@@ -53,16 +53,10 @@ fn main() / {Console} {
 
     let mut cfg = Settings { port: 8080, workers: 4, retries: 3 };
     for_fields_mut(&mut cfg) { name, field =>
-        when(name == "workers") { *field = *field * 2 }
+        if(name == "workers") { *field = *field * 2 };
     };
     let total = sum_fields(&cfg);
     let tname = type_name<Settings>();
 
-    say(str_cat((
-        "fact6=", FACT_6,
-        " pow=", p3,
-        " unroll=", unrolled,
-        " type=", tname,
-        " sum=", total
-    )))
+    println("fact6=" + FACT_6 + " pow=" + p3 + " unroll=" + unrolled + " type=" + tname + " sum=" + total)
 }

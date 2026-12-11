@@ -6,6 +6,7 @@
 // Core IR, usable both inside pure `comptime { ... }` blocks and in regular
 // code, with zero runtime reflection overhead.
 
+use std::intrinsics::{ptr_mut_at, slice_at};
 pub use prelude::comptime_ops::{
     comptime_assert,
     size_of, align_of, type_name, field_count,

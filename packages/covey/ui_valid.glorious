@@ -21,7 +21,7 @@ fn main() -> i64 {
     let a = app.world.spawn_bundle((Value(0), Tag));
     let b = app.world.spawn_bundle((Value(10),));
     app.emit(&Update);
-    say(match(app.world.get<Value>(a)) { Some(v) => v.0, None => 0 - 1 });
-    say(match(app.world.get<Value>(b)) { Some(v) => v.0, None => 0 - 1 });
+    println(match(app.world.get<Value>(a)) { Some(v) => v.0, None => 0 - 1 });
+    println(match(app.world.get<Value>(b)) { Some(v) => v.0, None => 0 - 1 });
     0
 }

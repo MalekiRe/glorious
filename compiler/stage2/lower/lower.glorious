@@ -68,11 +68,11 @@ pub fn list_of(t: &mut Types, ids: &Vec<usize>) -> Span { push_span(&mut t.lists
 pub fn list_vec(t: &Types, s: Span) -> Vec<usize> { map_n(s.len) { k => t.lists[s.start + k] } }
 pub fn add_data(t: &mut Types, d: Data) {
     let k = t.datas.len(); Vec::push(&mut t.datas, d); let id = intern(t, Ty::Data(d.name, d.args));
-    when(not(HashMap::contains_key(&t.data_at, &id))) { HashMap::insert(&mut t.data_at, id, k); () }
+    if(not(HashMap::contains_key(&t.data_at, &id))) { HashMap::insert(&mut t.data_at, id, k); () };
 }
 pub fn find_data(t: &Types, data: usize) -> Option<Span> { HashMap::get(&t.data_at, &data) and { k => Some(t.datas[*k].ctors) } }
 fn fixed_raw_len(t: &Types, args: Span) -> Option<usize> {
-    if(args.len == 2) { match(t.tys[t.lists[args.start + 1]]) { Ty::Data(len, ls) => some_if(ls.len == 0, len), _ => None } } else { None }
+    if(args.len == 2) { match(t.tys[t.lists[args.start + 1]]) { Ty::Data(len, ls) => if(ls.len == 0) { Some(len) } else { None }, _ => None } } else { None }
 }
 pub fn ctor_fields_of(t: &Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
     match(t.tys[ty]) {
@@ -152,7 +152,7 @@ fn simple(p: &mut Program, c: &mut Cache, l: Lay, size: usize, align: usize) -> 
 fn align_up(size: usize, align: usize) -> usize { let m = if(align > 1) { align } else { 1 }; (if(size + align >= 1) { size + align - 1 } else { 0 }) / m * m }
 fn place_fields(p: &mut Program, start: usize, fs: &Vec<Laid>) -> (Span, usize, usize) {
     let (first, mut size, mut align) = (p.lay_fields.len(), start, 1);
-    for_n(fs.len()) { k => let f = fs[k]; let at = align_up(size, f.align); Vec::push(&mut p.lay_fields, (at, f.lay)); size = at + f.size; when(f.align > align) { align = f.align } };
+    for(0..fs.len()) { k => let f = fs[k]; let at = align_up(size, f.align); Vec::push(&mut p.lay_fields, (at, f.lay)); size = at + f.size; if(f.align > align) { align = f.align }; };
     (Span { start: first, len: fs.len() }, size, align)
 }
 fn fields_lay(p: &mut Program, c: &mut Cache, tag: usize, fs: &Vec<Laid>) -> Laid {
@@ -163,13 +163,13 @@ fn fields_lay(p: &mut Program, c: &mut Cache, tag: usize, fs: &Vec<Laid>) -> Lai
 
 fn held_within(t: &Types, seen: &mut Vec<usize>, ty: usize) {
     match(t.tys[ty]) {
-        Ty::Tuple(fs) => for_n(fs.len) { k => held_within(t, seen, t.lists[fs.start + k]) },
-        Ty::Data(_, _) => when(not(Vec::contains(seen, &ty))) { when(find_data(t, ty)) { cs => Vec::push(seen, ty); ctors_within(t, seen, cs) } },
+        Ty::Tuple(fs) => for(0..fs.len) { k => held_within(t, seen, t.lists[fs.start + k]) },
+        Ty::Data(_, _) => if(not(Vec::contains(seen, &ty))) { if(find_data(t, ty)) { cs => Vec::push(seen, ty); ctors_within(t, seen, cs) }; };,
         _ => ()
     }
 }
 fn ctors_within(t: &Types, seen: &mut Vec<usize>, cs: Span) {
-    for_n(cs.len) { k => let fs = t.ctors[cs.start + k].1; for_n(fs.len) { i => held_within(t, seen, t.lists[fs.start + i]) } }
+    for(0..cs.len) { k => let fs = t.ctors[cs.start + k].1; for(0..fs.len) { i => held_within(t, seen, t.lists[fs.start + i]) } }
 }
 pub fn holds(t: &Types, c: &mut Cache, data: usize) -> Bool {
     match(HashMap::get(&c.holds, &data)) {
@@ -192,17 +192,17 @@ fn declared(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize, allow_nich
                 // and the payload contains a non-null pointer (`&T`, `&mut T`, `&str`, `fn(...)`) or tag-byte
                 // niche (`Bool`, `Ordering`, nested `Option<...>`), pack the payload at offset 0 with ZERO tag byte!
                 let all_lays: Vec<Vec<Laid>> = map_n(cs.len) { k => lays_of(p, t, c, t.ctors[cs.start + k].1) };
-                when(allow_niche and { cs.len >= 2 }) {
+                if(allow_niche and { cs.len >= 2 }) {
                     let (mut n_pay, mut pay_ix) = (0usize, 0usize);
-                    for_n(cs.len) { k =>
-                        when(any_of(all_lays[k].len()) { j => all_lays[k][j].size > 0 }) { n_pay = n_pay + 1; pay_ix = k }
+                    for(0..cs.len) { k =>
+                        if(any_of(all_lays[k].len()) { j => all_lays[k][j].size > 0 }) { n_pay = n_pay + 1; pay_ix = k };
                     };
-                    when(n_pay == 1) {
+                    if(n_pay == 1) {
                         let prev_f = p.lay_fields.len();
                         let (pat, psz, pal) = place_fields(p, 0, &all_lays[pay_ix]);
                         if(psz > 0 and { find_fields_niche(p, pat, cs.len - 1).is_some() }) {
                             let mut each: Vec<(usize, Span)> = Vec::with_capacity(cs.len);
-                            for_n(cs.len) { k =>
+                            for(0..cs.len) { k =>
                                 let tag = t.ctors[cs.start + k].0;
                                 if(k == pay_ix) { Vec::push(&mut each, (tag, pat)) }
                                 else {
@@ -214,13 +214,13 @@ fn declared(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize, allow_nich
                         } else {
                             Vec::truncate(&mut p.lay_fields, prev_f)
                         }
-                    }
+                    };
                 };
                 let (mut each, mut size, mut align) = (Vec::with_capacity(cs.len), 1, 1);
-                for_n(cs.len) { k =>
+                for(0..cs.len) { k =>
                     let tag = t.ctors[cs.start + k].0;
                     let (at, sz, al) = place_fields(p, 1, &all_lays[k]);
-                    when(sz > size) { size = sz }; when(al > align) { align = al }; Vec::push(&mut each, (tag, at))
+                    if(sz > size) { size = sz }; if(al > align) { align = al }; Vec::push(&mut each, (tag, at))
                 };
                 simple(p, c, Lay::Tagged(push_span(&mut p.lay_ctors, &each)), align_up(size, align), align)
             }
@@ -243,7 +243,7 @@ pub fn lay_of(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize) -> Laid 
                         }
                     } else if(name == ANY_NAME) { simple(p, c, Lay::Held, 8, 8) }
                     else if(holds(t, c, ty)) {
-                        let text_id = p.texts.len(); Vec::push(&mut p.texts, str_cat(("box#", ty)));
+                        let text_id = p.texts.len(); Vec::push(&mut p.texts, "box#" + ty);
                         let b = Laid { lay: push_lay(p, Lay::Boxed(text_id)), size: 8, align: 8 }; HashMap::insert(&mut c.lays, ty, b);
                         let inner = declared(p, t, c, ty, false); HashMap::insert(&mut c.boxes, text_id, inner); b
                     } else { declared(p, t, c, ty, true) },
@@ -303,24 +303,24 @@ pub fn undecided(t: &Types, c: &mut Cache, ty: usize) -> Bool {
 pub fn lay_boxes(p: &Program, l: usize, out: &mut Vec<usize>) {
     match(p.lays[l]) {
         Lay::Boxed(k) => Vec::push(out, k),
-        Lay::Fields(_, fs) => for_n(fs.len) { i => lay_boxes(p, p.lay_fields[fs.start + i].1, out) },
-        Lay::Tagged(cs) => for_n(cs.len) { i => let (_, fs) = p.lay_ctors[cs.start + i]; for_n(fs.len) { j => lay_boxes(p, p.lay_fields[fs.start + j].1, out) } },
+        Lay::Fields(_, fs) => for(0..fs.len) { i => lay_boxes(p, p.lay_fields[fs.start + i].1, out) },
+        Lay::Tagged(cs) => for(0..cs.len) { i => let (_, fs) = p.lay_ctors[cs.start + i]; for(0..fs.len) { j => lay_boxes(p, p.lay_fields[fs.start + j].1, out) } },
         _ => ()
     }
 }
 
 pub fn boxes_of(p: &Program, c: &Cache, ls: &Vec<usize>) -> Vec<(usize, Laid)> {
     let (mut first, mut todo, mut seen) = (Vec::new(), Vec::new(), Vec::new());
-    for_n(ls.len()) { k => lay_boxes(p, ls[k], &mut first) };
-    for_n_rev(first.len()) { k => Vec::push(&mut todo, first[k]) };
+    for(0..ls.len()) { k => lay_boxes(p, ls[k], &mut first) };
+    for((0..first.len()).rev()) { k => Vec::push(&mut todo, first[k]) };
     while({ todo.len() > 0 }) {
         let key = Vec::pop(&mut todo) else { NO };
-        when(key != NO and { not(any_of(seen.len()) { i => seen[i].0 == key }) }) {
-            when(HashMap::get(&c.boxes, &key)) { l =>
+        if(key != NO and { not(any_of(seen.len()) { i => seen[i].0 == key }) }) {
+            if(HashMap::get(&c.boxes, &key)) { l =>
                 let (inner, mut more) = (*l, Vec::new()); lay_boxes(p, inner.lay, &mut more);
-                Vec::push(&mut seen, (key, inner)); for_n_rev(more.len()) { k => Vec::push(&mut todo, more[k]) }
-            }
-        }
+                Vec::push(&mut seen, (key, inner)); for((0..more.len()).rev()) { k => Vec::push(&mut todo, more[k]) }
+            };
+        };
     };
     seen
 }

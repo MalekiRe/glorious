@@ -246,9 +246,9 @@ fn main() {
                 match(&app.cmd) {
                     DemoCmd::Build(b) =>
                         let rel = if(b.release) { "1" } else { "0" };
-                        println(str_cat(("BUILD:v=", app.verbose, ",p=", app.port, ",r=", rel, ",j=", b.jobs)).as_str()),
+                        println(("BUILD:v=" + app.verbose + ",p=" + app.port + ",r=" + rel + ",j=" + b.jobs).as_str()),
                     DemoCmd::Clean =>
-                        println(str_cat(("CLEAN:v=", app.verbose, ",p=", app.port)).as_str()),
+                        println(("CLEAN:v=" + app.verbose + ",p=" + app.port).as_str()),
                     DemoCmd::Completions(c) =>
                         let sh = if(c.shell.as_str() == "zsh") { Shell::Zsh }
                             else if(c.shell.as_str() == "fish") { Shell::Fish }

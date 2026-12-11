@@ -47,15 +47,15 @@ fn said(r: Result<Described, String>) -> String { match(r) { Ok(d) => shown(d), 
 fn main() -> i64 {
     let mut app = App::new().register<Armor>().register<Hp>().build();
     let e = app.world.spawn_bundle((Armor { value: 3, tough: false }, Hp(1)));
-    say(match(app.world.describe_component(e, "Armor")) { Some(d) => shown(d), None => String::from("none") });
-    say(match(app.world.editable_fields("Armor")) { Some(fs) => std::text::join(fs, " "), None => String::from("none") });
+    println(match(app.world.describe_component(e, "Armor")) { Some(d) => shown(d), None => String::from("none") });
+    println(match(app.world.editable_fields("Armor")) { Some(fs) => std::text::join(fs, " "), None => String::from("none") });
     let before = app.world.tick();
-    say(said(app.world.set_field(e, "Armor", "value", "200")));
-    say(said(app.world.set_field(e, "Armor", "value", "300")));
-    say(said(app.world.set_field(e, "Armor", "tough", "true")));
-    match(app.world.get<Armor>(e)) { Some(a) => say(int(a.value).to_string() + " " + (if(a.tough) { "true" } else { "false" })), None => () };
-    say(if(len_at(&app.world.changes_since<Armor>(before)) == 1) { "true" } else { "false" });
-    say(said(app.world.set_field(e, "Hp", "0", "7")));
-    say(said(app.world.set_field(e, "Nothing", "0", "7")));
+    println(said(app.world.set_field(e, "Armor", "value", "200")));
+    println(said(app.world.set_field(e, "Armor", "value", "300")));
+    println(said(app.world.set_field(e, "Armor", "tough", "true")));
+    match(app.world.get<Armor>(e)) { Some(a) => println(int(a.value).to_string() + " " + (if(a.tough) { "true" } else { "false" })), None => () };
+    println(if(len_at(&app.world.changes_since<Armor>(before)) == 1) { "true" } else { "false" });
+    println(said(app.world.set_field(e, "Hp", "0", "7")));
+    println(said(app.world.set_field(e, "Nothing", "0", "7")));
     0
 }

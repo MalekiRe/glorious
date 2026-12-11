@@ -128,9 +128,9 @@ fn written(j: &Json) -> String {
         &Json::Null => String::from("null"),
         &Json::Bool(b) => String::from(if(*b) { "true" } else { "false" }),
         &Json::Num(n) => n.to_string(),
-        &Json::Text(s) => str_cat(("\"", s.as_str(), "\"")),
-        &Json::List(items) => str_cat(("[", join(each(items, 0, Vec::new()), ", ").as_str(), "]")),
-        &Json::Object(pairs) => str_cat(("{", join(each_field(pairs, 0, Vec::new()), ", ").as_str(), "}"))
+        &Json::Text(s) => "\"" + s.as_str() + "\"",
+        &Json::List(items) => "[" + join(each(items, 0, Vec::new()), ", ").as_str() + "]",
+        &Json::Object(pairs) => "{" + join(each_field(pairs, 0, Vec::new()), ", ").as_str() + "}"
     }
 }
 fn each(items: &Vec<Json>, i: usize, out: Vec<String>) -> Vec<String> {
@@ -138,7 +138,7 @@ fn each(items: &Vec<Json>, i: usize, out: Vec<String>) -> Vec<String> {
 }
 fn each_field(pairs: &Vec<(String, Json)>, i: usize, out: Vec<String>) -> Vec<String> {
     match(element(pairs, i)) {
-        Some(pair) => each_field(pairs, i + 1, pushed(out, str_cat(("\"", pair.0.as_str(), "\": ", written(&pair.1).as_str())))),
+        Some(pair) => each_field(pairs, i + 1, pushed(out, "\"" + pair.0.as_str() + "\": " + written(&pair.1).as_str())),
         None => out
     }
 }
@@ -155,18 +155,18 @@ fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: usize) -> Option<&'a 
 }
 
 fn report(text: &str) -> String {
-    match(parse(text)) { Ok(_) => String::from("fine"), Err(e) => str_cat(("1:", e.at + 1, ": ", e.wanted)) }
+    match(parse(text)) { Ok(_) => String::from("fine"), Err(e) => "1:" + (e.at + 1) + ": " + e.wanted }
 }
 
 fn main() -> i64 {
     match(parse("{\"name\": \"glorious\", \"tags\": [\"a\", \"b\"], \"size\": 42, \"ok\": true, \"none\": null}")) {
-        Err(e) => say(e.wanted); 0 - 1,
+        Err(e) => println(e.wanted); 0 - 1,
         Ok(doc) =>
-            say(written(&doc));
-            say(match(get(&doc, "size")) { Some(&Json::Num(n)) => *n, _ => 0 - 1 });
-            say(match(get(&doc, "tags")) { Some(&Json::List(items)) => len_at(items), _ => 0 - 1 });
-            say(report("{\"a\": 1, \"b\": }"));
-            say(report("[1, 2 3]"));
+            println(written(&doc));
+            println(match(get(&doc, "size")) { Some(&Json::Num(n)) => *n, _ => 0 - 1 });
+            println(match(get(&doc, "tags")) { Some(&Json::List(items)) => len_at(items), _ => 0 - 1 });
+            println(report("{\"a\": 1, \"b\": }"));
+            println(report("[1, 2 3]"));
             0
     }
 }

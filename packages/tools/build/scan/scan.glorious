@@ -70,8 +70,8 @@ fn tokens(text: &str) -> Vec<Tok> {
         else if(b == 34) {
             i = i + 1;
             while({ i < n and { int(s[i]) != 34 } }) {
-                when(int(s[i]) == 92) { i = i + 1 };
-                when(i < n and { int(s[i]) == 10 }) { line = line + 1 };
+                if(int(s[i]) == 92) { i = i + 1 };
+                if(i < n and { int(s[i]) == 10 }) { line = line + 1 };
                 i = i + 1
             };
             i = i + 1
@@ -84,7 +84,7 @@ fn tokens(text: &str) -> Vec<Tok> {
                 i = i + 1
             } else {
                 let mut j = i + 1;
-                when(at_byte(s, j) >= 0) { j = j + 1 };
+                if(at_byte(s, j) >= 0) { j = j + 1 };
                 while({ at_byte(s, j) >= 128 and { at_byte(s, j) < 192 } }) { j = j + 1 };
                 if(at_byte(s, j) == 39) { i = j + 1 } else { i = i + 1 }
             }
@@ -112,21 +112,21 @@ pub fn scan(text: &str) -> Scan {
     // (The `mod name { .. }` we are inside, and how deep its body is.)
     let mut inside: Vec<String> = Vec::new();
     let mut inside_depth: Vec<i64> = Vec::new();
-    for_n(ts.len()) { i =>
+    for(0..ts.len()) { i =>
         let t = &ts[i];
-        when(not(t.ident) and { t.text.as_str() == "}" }) {
+        if(not(t.ident) and { t.text.as_str() == "}" }) {
             let closes = match(inside_depth.last()) { Some(d) => *d == t.depth, None => false };
-            when(closes) { inside.pop(); inside_depth.pop(); () }
+            if(closes) { inside.pop(); inside_depth.pop(); () };
         };
-        when(t.ident and { t.text.as_str() == "fn" } and { t.depth == 0 } and { i + 1 < ts.len() } and { ts[i + 1].text.as_str() == "main" }) { has_main = true };
-        when(t.ident and { t.text.as_str() == "mod" } and { i + 2 < ts.len() } and { ts[i + 1].ident }) {
+        if(t.ident and { t.text.as_str() == "fn" } and { t.depth == 0 } and { i + 1 < ts.len() } and { ts[i + 1].text.as_str() == "main" }) { has_main = true };
+        if(t.ident and { t.text.as_str() == "mod" } and { i + 2 < ts.len() } and { ts[i + 1].ident }) {
             let after = ts[i + 2].text.as_str();
             if(after == ";") {
                 let mut path = inside.clone();
                 path.push(ts[i + 1].text.clone());
                 mods.push(ModDecl { path: path, line: t.line })
             } else if(after == "{") { inside.push(ts[i + 1].text.clone()); inside_depth.push(t.depth) } else { () }
-        }
+        };
     };
     Scan { mods: mods, has_main: has_main }
 }
@@ -134,14 +134,14 @@ pub fn scan(text: &str) -> Scan {
 // Parts with a separator between: `a::b`, `a/b`.
 pub fn joined(parts: &Vec<String>, between: &str) -> String {
     let mut out = String::new();
-    for_n(parts.len()) { i => when(i > 0) { out.push_str(between) }; out.push_str(parts[i].as_str()) };
+    for(0..parts.len()) { i => if(i > 0) { out.push_str(between) }; out.push_str(parts[i].as_str()) };
     out
 }
 
 fn blank_same_lines(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
-    for_n(b.len()) { i =>
+    for(0..b.len()) { i =>
         let c = b[i];
         if(int(c) == 10 or { int(c) == 13 }) { out.push(c) } else { out.push(32u8) }
     };
@@ -149,22 +149,22 @@ fn blank_same_lines(s: &str) -> String {
 }
 
 fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
-    when(edits.len() == 0) { @apply_edits(String::from(text)) };
+    if(edits.len() == 0) { @apply_edits(String::from(text)) };
     Vec::sort_by(&mut edits, fn(a, b) {
         a.0 < b.0 or { a.0 == b.0 and { a.1 < b.1 } }
     });
     let mut out = String::new();
     let mut cursor = 0usize;
-    for_n(edits.len()) { i =>
+    for(0..edits.len()) { i =>
         let s = edits[i].0;
         let e = edits[i].1;
-        when(s >= cursor and { e <= text.len() }) {
+        if(s >= cursor and { e <= text.len() }) {
             out.push_str(text.slice(cursor, s));
             out.push_str(edits[i].2.as_str());
             cursor = e
-        }
+        };
     };
-    when(cursor <= text.len()) { out.push_str(text.slice(cursor, text.len())) };
+    if(cursor <= text.len()) { out.push_str(text.slice(cursor, text.len())) };
     out
 }
 
@@ -187,7 +187,7 @@ pub fn scan_attrs(text: &str) -> AttrScan {
         let mod_depth = inside_depth.len() as i64;
         if(not(t.ident) and { t.text.as_str() == "}" }) {
             let closes = match(inside_depth.last()) { Some(d) => *d == t.depth, None => false };
-            when(closes) { inside.pop(); inside_depth.pop(); () };
+            if(closes) { inside.pop(); inside_depth.pop(); () };
             pending_test = false;
             pending_bench = false;
             saw_pub = false;
@@ -196,7 +196,7 @@ pub fn scan_attrs(text: &str) -> AttrScan {
             if(i + 3 < ts.len() and { ts[i + 2].ident } and { ts[i + 3].text.as_str() == "]" }
                 and { ts[i + 2].text.as_str() == "test" or { ts[i + 2].text.as_str() == "bench" } }) {
                 attr_spans.push((t.start, ts[i + 3].end));
-                when(t.depth == mod_depth) {
+                if(t.depth == mod_depth) {
                     if(ts[i + 2].text.as_str() == "test") { pending_test = true } else { pending_bench = true }
                 };
                 i = i + 4
@@ -218,7 +218,7 @@ pub fn scan_attrs(text: &str) -> AttrScan {
             i = i + 1
         } else if(t.depth == mod_depth and { t.ident } and { t.text.as_str() == "fn" } and { i + 1 < ts.len() } and { ts[i + 1].ident }) {
             let fname = ts[i + 1].text.as_str();
-            when(t.depth == 0 and { fname == "main" } and { main_span.is_none() }) {
+            if(t.depth == 0 and { fname == "main" } and { main_span.is_none() }) {
                 let item_start = if(saw_pub) { pub_start } else { t.start };
                 let mut j = i + 2;
                 let mut open_found = false;
@@ -231,9 +231,9 @@ pub fn scan_attrs(text: &str) -> AttrScan {
                     } else { () };
                     j = j + 1
                 };
-                when(end_pos > item_start) { main_span = Some((item_start, end_pos)) }
+                if(end_pos > item_start) { main_span = Some((item_start, end_pos)) };
             };
-            when(pending_test) {
+            if(pending_test) {
                 tests.push(AttrFn {
                     is_bench: false,
                     name: String::from(fname),
@@ -243,7 +243,7 @@ pub fn scan_attrs(text: &str) -> AttrScan {
                     line: t.line
                 })
             };
-            when(pending_bench) {
+            if(pending_bench) {
                 benches.push(AttrFn {
                     is_bench: true,
                     name: String::from(fname),
@@ -259,19 +259,19 @@ pub fn scan_attrs(text: &str) -> AttrScan {
             i = i + 2
         } else if(t.depth == mod_depth and { t.ident } and { t.text.as_str() == "mod" } and { i + 2 < ts.len() } and { ts[i + 1].ident }) {
             let after = ts[i + 2].text.as_str();
-            when(after == ";" or { after == "{" }) {
-                when(not(saw_pub)) { private_mods.push(t.start) };
-                when(after == "{") {
+            if(after == ";" or { after == "{" }) {
+                if(not(saw_pub)) { private_mods.push(t.start) };
+                if(after == "{") {
                     inside.push(ts[i + 1].text.clone());
                     inside_depth.push(t.depth)
-                }
+                };
             };
             pending_test = false;
             pending_bench = false;
             saw_pub = false;
             i = i + 3
         } else {
-            when(t.depth == mod_depth and {
+            if(t.depth == mod_depth and {
                 let s = t.text.as_str();
                 s == ";" or { s == "{" } or { s == "struct" } or { s == "enum" } or { s == "trait" }
                     or { s == "impl" } or { s == "effect" } or { s == "use" } or { s == "const" } or { s == "type" }
@@ -288,9 +288,9 @@ pub fn scan_attrs(text: &str) -> AttrScan {
 
 pub fn strip_test_bench_attrs(text: &str) -> String {
     let sc = scan_attrs(text);
-    when(sc.attr_spans.len() == 0) { @strip_test_bench_attrs(String::from(text)) };
+    if(sc.attr_spans.len() == 0) { @strip_test_bench_attrs(String::from(text)) };
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for_n(sc.attr_spans.len()) { i =>
+    for(0..sc.attr_spans.len()) { i =>
         let (a, b) = sc.attr_spans[i];
         edits.push((a, b, blank_same_lines(text.slice(a, b))))
     };
@@ -300,27 +300,27 @@ pub fn strip_test_bench_attrs(text: &str) -> String {
 pub fn prepare_harness_source(text: &str, rename_main: Bool) -> String {
     let sc = scan_attrs(text);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for_n(sc.attr_spans.len()) { i =>
+    for(0..sc.attr_spans.len()) { i =>
         let (a, b) = sc.attr_spans[i];
         edits.push((a, b, blank_same_lines(text.slice(a, b))))
     };
-    for_n(sc.tests.len()) { i =>
-        when(not(sc.tests[i].is_pub)) {
+    for(0..sc.tests.len()) { i =>
+        if(not(sc.tests[i].is_pub)) {
             let p = sc.tests[i].fn_start;
             edits.push((p, p, String::from("pub ")))
-        }
+        };
     };
-    for_n(sc.benches.len()) { i =>
-        when(not(sc.benches[i].is_pub)) {
+    for(0..sc.benches.len()) { i =>
+        if(not(sc.benches[i].is_pub)) {
             let p = sc.benches[i].fn_start;
             edits.push((p, p, String::from("pub ")))
-        }
+        };
     };
-    for_n(sc.private_mods.len()) { i =>
+    for(0..sc.private_mods.len()) { i =>
         let p = sc.private_mods[i];
         edits.push((p, p, String::from("pub ")))
     };
-    when(rename_main) {
+    if(rename_main) {
         match(sc.main_span) {
             Some((ms, me)) => edits.push((ms, me, blank_same_lines(text.slice(ms, me)))),
             None => ()

@@ -8,6 +8,7 @@
 // under `run_reactor` multiplexes concurrent fibers on a real OS `epoll` +
 // `timerfd` + `eventfd` event loop with zero busy-waiting.
 
+use std::intrinsics::{heap_new, heap_put, heap_take, int_and, int_or, ptr_read, ptr_write};
 use std::c::{malloc, free};
 use std::error::{IoError};
 use std::vec::{Vec};
@@ -165,7 +166,7 @@ impl Epoll {
 
 impl Drop for Epoll {
     fn drop(ep: &mut Epoll) {
-        when(ep.fd >= 0i32) { unsafe { discard(glo_abi_close(ep.fd)) } }
+        if(ep.fd >= 0i32) { unsafe { discard(glo_abi_close(ep.fd)) } };
     }
 }
 
@@ -229,7 +230,7 @@ impl EventFd {
 
 impl Drop for EventFd {
     fn drop(ev: &mut EventFd) {
-        when(ev.fd >= 0i32) { unsafe { discard(glo_abi_close(ev.fd)) } }
+        if(ev.fd >= 0i32) { unsafe { discard(glo_abi_close(ev.fd)) } };
     }
 }
 
@@ -293,7 +294,7 @@ impl TimerFd {
 
 impl Drop for TimerFd {
     fn drop(t: &mut TimerFd) {
-        when(t.fd >= 0i32) { unsafe { discard(glo_abi_close(t.fd)) } }
+        if(t.fd >= 0i32) { unsafe { discard(glo_abi_close(t.fd)) } };
     }
 }
 
@@ -651,11 +652,11 @@ fn wake_fd_waiters(
                 discard(Vec::swap_remove(reg, idx))
             } else {
                 let new_interest: u32 = to(rem_mask);
-                when(new_interest != (*Vec::index(&*reg, idx)).1) {
+                if(new_interest != (*Vec::index(&*reg, idx)).1) {
                     let ev_bits: u32 = to(int_or(rem_mask, err_hup));
                     discard(Epoll::modify(ep, fd, ev_bits, fd as u64));
                     (*Vec::index_mut(reg, idx)).1 = new_interest
-                }
+                };
             }
     }
 }
@@ -750,7 +751,7 @@ fn try_drive_reactor(
         let earliest = wake_expired_timers(&mut timers, &mut ready, now_ns);
 
         let has_waiters = Vec::len(&fd_waiters) > 0 or { earliest.is_some() };
-        when(has_waiters) {
+        if(has_waiters) {
             let timeout_ms = if(VecDeque::len(&ready) > 0) {
                 // Non-blocking poll so I/O stays responsive while fibers remain ready.
                 0i32
@@ -779,12 +780,12 @@ fn try_drive_reactor(
                             wake_fd_waiters(&driver.ep, &mut driver.registered, &mut fd_waiters, &mut ready, ev.token as i32, ev.events)
                         };
 };
-                    when(timer_fired or { earliest.is_some() }) {
+                    if(timer_fired or { earliest.is_some() }) {
                         discard(wake_expired_timers(&mut timers, &mut ready, monotonic_now_ns()))
-                    },
+                    };,
                 Err(_) => ()
             }
-        }
+        };
     };
     Ok(())
 }
@@ -1004,7 +1005,7 @@ pub fn try_run_reactor_pool<T>(
                 match(Vec::pop(&mut threads)) {
                     Some(t) =>
                         let rc = join_os(t);
-                        when(rc != 0 and { err_code == 0 }) { err_code = rc },
+                        if(rc != 0 and { err_code == 0 }) { err_code = rc };,
                     None => ()
                 }
             };

@@ -123,10 +123,10 @@ fn build_primes() -> [i64; 10] {
         let mut is_p = true;
         let mut d = 2;
         while({ d * d <= cand }) {
-            when(cand % d == 0) { is_p = false };
+            if(cand % d == 0) { is_p = false };
             d = d + 1
         };
-        when(is_p) { out[found] = cand; found = found + 1 };
+        if(is_p) { out[found] = cand; found = found + 1 };
         cand = cand + 1
     };
     out
@@ -148,7 +148,7 @@ fn main() / {Console} {
     let op_res = comptime { eval_op(Op::Mul(6, 7)) + eval_op(Op::Add(10, 5)) };
     let sum_sq = comptime {
         let mut s = 0;
-        for_n(6) { i => s = s + (i as i64) * (i as i64) };
+        for(0..6) { i => s = s + (i as i64) * (i as i64) };
         s
     };
     let greeting: String = comptime {
@@ -260,7 +260,7 @@ fn main() / {Console} {
     let p5 = pow_n(5, 2);
     let s_scaled = step(4, true, 1);
     let s_plain = step(4, false, 1);
-    println(str_cat((p0, "|", p4, "|", p5, "|", s_scaled, "|", s_plain)).as_str())
+    println(("" + p0 + "|" + p4 + "|" + p5 + "|" + s_scaled + "|" + s_plain).as_str())
 }
 EOF
 
@@ -393,7 +393,7 @@ fn serialize_struct<T>(v: &T) -> String {
     out.push_str("{");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push_str(", ") };
+        if(not(first)) { out.push_str(", ") };
         first = false;
         out.push_str(name);
         out.push_str(":");
@@ -410,7 +410,7 @@ fn serialize_debug<T>(v: &T) -> String {
     out.push_str("(");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push_str(", ") };
+        if(not(first)) { out.push_str(", ") };
         first = false;
         out.push_str(name);
         out.push_str("=");
@@ -437,7 +437,7 @@ fn main() / {Console} {
     println(serialize_struct(&u).as_str());
     println(serialize_debug(&m).as_str());
     println(serialize_struct(&tup).as_str());
-    println(str_cat((sum_field_sizes(&u), "|", p.a, "|", p.b)).as_str())
+    println(("" + sum_field_sizes(&u) + "|" + p.a + "|" + p.b).as_str())
 }
 EOF
 

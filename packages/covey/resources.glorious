@@ -45,17 +45,17 @@ fn had(score: Option<Score>) -> i64 { match(score) { Some(s) => s.0, None => -1 
 // `world_resources_insert_replace_read_write_and_remove`
 fn by_hand() / Console {
     let mut world = App::new().register_resource<Score>().build().into_world();
-    say(shown(world.resource<Score>()));
-    say(had(world.remove_resource<Score>()));
-    say(had(world.insert_resource(Score(1))));
-    say(had(world.insert_resource(Score(2))));
+    println(shown(world.resource<Score>()));
+    println(had(world.remove_resource<Score>()));
+    println(had(world.insert_resource(Score(1))));
+    println(had(world.insert_resource(Score(2))));
     match(world.resource_mut<Score>()) { Some(s) => s.0 = s.0 + 1;, None => () };
-    say(shown(world.resource<Score>()));
+    println(shown(world.resource<Score>()));
     world.init_resource<Score>();
-    say(shown(world.resource<Score>()));
-    say(had(world.remove_resource<Score>()));
+    println(shown(world.resource<Score>()));
+    println(had(world.remove_resource<Score>()));
     world.init_resource<Score>();
-    say(shown(world.resource<Score>()))
+    println(shown(world.resource<Score>()))
 }
 
 // `queries_never_see_resources_even_with_identical_components`
@@ -64,10 +64,10 @@ fn unseen() / Console {
     let _ = world.insert_resource(Score(1));
     let entity = world.spawn_bundle((Score(2),));
     let mut rows = world.query<(Entity, &Score)>();
-    rows.for_each() { e, s => say(e.index); say(s.0) };
+    rows.for_each() { e, s => println(e.index); println(s.0) };
     discard(rows);
-    say(world.query<Entity>().count());
-    say(shown(world.resource<Score>()))
+    println(world.query<Entity>().count());
+    println(shown(world.resource<Score>()))
 }
 
 // `missing_resources_skip_systems_and_options_run_regardless`
@@ -79,7 +79,7 @@ fn either(score: Option<Res<Score>>, tally: ResMut<Tally>) {
     tally.saw = tally.saw + match(score) { Some(s) => s.0, None => 100 }
 }
 fn tally_of<S, L>(app: &App<S, L>) / Console where S: ecs::Holds<Tally> {
-    match(app.world.resource<Tally>()) { Some(t) => say(t.ran); say(t.saw), None => () }
+    match(app.world.resource<Tally>()) { Some(t) => println(t.ran); println(t.saw), None => () }
 }
 fn skipping() / Console {
     let mut app = App::new()
@@ -96,8 +96,8 @@ fn skipping() / Console {
     let _ = app.world.insert_resource(Speed(1));
     app.emit(&Update);
     app.emit(&Update);
-    match(app.world.resource<Tally>()) { Some(t) => say(t.ran), None => () };
-    match(app.world.resource<Speed>()) { Some(s) => say(s.0), None => () }
+    match(app.world.resource<Tally>()) { Some(t) => println(t.ran), None => () };
+    match(app.world.resource<Speed>()) { Some(s) => println(s.0), None => () }
 }
 
 // `commands_insert_and_remove_resources_when_applied`
@@ -115,11 +115,11 @@ fn commanded() -> i64 / Console {
         .add_systems(Update, toggle)
         .build();
     app.emit(&Update);
-    say(shown(app.world.resource<Score>()));
+    println(shown(app.world.resource<Score>()));
     app.emit(&Update);
-    match(app.world.resource<Speed>()) { Some(s) => say(s.0), None => () };
+    match(app.world.resource<Speed>()) { Some(s) => println(s.0), None => () };
     app.emit(&Update);
-    say(shown(app.world.resource<Score>()));
+    println(shown(app.world.resource<Score>()));
     match(app.world.resource<Speed>()) { Some(s) => s.0, None => -1 }
 }
 

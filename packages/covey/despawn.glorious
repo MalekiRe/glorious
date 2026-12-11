@@ -14,7 +14,7 @@ use ecs::{App, Entity, Column, Commands, end};
 
 // A handle to something outside, closed when it is destroyed.
 struct Handle(i64)
-impl Drop for Handle { fn drop(h: &mut Handle) { run_main(fn() { say(h.0) }) } }
+impl Drop for Handle { fn drop(h: &mut Handle) { run_main(fn() { println(h.0) }) } }
 
 // How many ticks an entity has left.
 struct Life(i64)
@@ -35,8 +35,8 @@ fn main() -> i64 {
     game.world.spawn_bundle((Handle(8), Life(1)));
     game.world.spawn_bundle((Handle(9), Life(5)));
     game.world.despawn(a);
-    say(game.world.count<Handle>());
+    println(game.world.count<Handle>());
     game.emit(&Tick);
-    say(game.world.count<Handle>());
+    println(game.world.count<Handle>());
     3
 }

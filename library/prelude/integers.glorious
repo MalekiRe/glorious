@@ -328,7 +328,7 @@ impl Display for i8 { fn fmt(x: &i8, out: &mut Formatter) { write_small(out, *x 
 impl Debug for i8 { fn fmt(x: &i8, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for i8 { fn clone(v: &i8) -> i8 { *v } }
 impl FromStr for i8 { type Err = IntParseError; fn from_str(text: &str) -> Result<i8, IntParseError> { int_parse(text, 10u32, -128i8, 127i8) } }
-fn i8(n: i64) -> i8 { n as i8 }
+pub fn i8(n: i64) -> i8 { n as i8 }
 impl i8 {
     pub const MIN: i8 = -128i8;
     pub const MAX: i8 = 127i8;
@@ -413,7 +413,7 @@ impl Display for i16 { fn fmt(x: &i16, out: &mut Formatter) { write_small(out, *
 impl Debug for i16 { fn fmt(x: &i16, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for i16 { fn clone(v: &i16) -> i16 { *v } }
 impl FromStr for i16 { type Err = IntParseError; fn from_str(text: &str) -> Result<i16, IntParseError> { int_parse(text, 10u32, -32768i16, 32767i16) } }
-fn i16(n: i64) -> i16 { n as i16 }
+pub fn i16(n: i64) -> i16 { n as i16 }
 impl i16 {
     pub const MIN: i16 = -32768i16;
     pub const MAX: i16 = 32767i16;
@@ -498,7 +498,7 @@ impl Display for i32 { fn fmt(x: &i32, out: &mut Formatter) { write_small(out, *
 impl Debug for i32 { fn fmt(x: &i32, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for i32 { fn clone(v: &i32) -> i32 { *v } }
 impl FromStr for i32 { type Err = IntParseError; fn from_str(text: &str) -> Result<i32, IntParseError> { int_parse(text, 10u32, -2147483648i32, 2147483647i32) } }
-fn i32(n: i64) -> i32 { n as i32 }
+pub fn i32(n: i64) -> i32 { n as i32 }
 impl i32 {
     pub const MIN: i32 = -2147483648i32;
     pub const MAX: i32 = 2147483647i32;
@@ -667,7 +667,7 @@ impl Display for isize { fn fmt(x: &isize, out: &mut Formatter) { write_small(ou
 impl Debug for isize { fn fmt(x: &isize, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for isize { fn clone(v: &isize) -> isize { *v } }
 impl FromStr for isize { type Err = IntParseError; fn from_str(text: &str) -> Result<isize, IntParseError> { int_parse(text, 10u32, (-9223372036854775807isize - 1isize), 9223372036854775807isize) } }
-fn isize(n: i64) -> isize { n as isize }
+pub fn isize(n: i64) -> isize { n as isize }
 impl isize {
     pub const MIN: isize = (-9223372036854775807isize - 1isize);
     pub const MAX: isize = 9223372036854775807isize;
@@ -752,7 +752,7 @@ impl Display for i128 { fn fmt(x: &i128, out: &mut Formatter) { write_whole(out,
 impl Debug for i128 { fn fmt(x: &i128, out: &mut Formatter) { write_whole(out, *x as i128) } }
 impl Clone for i128 { fn clone(v: &i128) -> i128 { *v } }
 impl FromStr for i128 { type Err = IntParseError; fn from_str(text: &str) -> Result<i128, IntParseError> { int_parse(text, 10u32, (-170141183460469231731687303715884105727i128 - 1i128), 170141183460469231731687303715884105727i128) } }
-fn i128(n: i64) -> i128 { n as i128 }
+pub fn i128(n: i64) -> i128 { n as i128 }
 impl i128 {
     pub const MIN: i128 = (-170141183460469231731687303715884105727i128 - 1i128);
     pub const MAX: i128 = 170141183460469231731687303715884105727i128;
@@ -836,7 +836,7 @@ impl Display for u8 { fn fmt(x: &u8, out: &mut Formatter) { write_small(out, *x 
 impl Debug for u8 { fn fmt(x: &u8, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for u8 { fn clone(v: &u8) -> u8 { *v } }
 impl FromStr for u8 { type Err = IntParseError; fn from_str(text: &str) -> Result<u8, IntParseError> { int_parse(text, 10u32, 0u8, 255u8) } }
-fn u8(n: i64) -> u8 { n as u8 }
+pub fn u8(n: i64) -> u8 { n as u8 }
 impl u8 {
     pub const MIN: u8 = 0u8;
     pub const MAX: u8 = 255u8;
@@ -913,7 +913,7 @@ impl Display for u16 { fn fmt(x: &u16, out: &mut Formatter) { write_small(out, *
 impl Debug for u16 { fn fmt(x: &u16, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for u16 { fn clone(v: &u16) -> u16 { *v } }
 impl FromStr for u16 { type Err = IntParseError; fn from_str(text: &str) -> Result<u16, IntParseError> { int_parse(text, 10u32, 0u16, 65535u16) } }
-fn u16(n: i64) -> u16 { n as u16 }
+pub fn u16(n: i64) -> u16 { n as u16 }
 impl u16 {
     pub const MIN: u16 = 0u16;
     pub const MAX: u16 = 65535u16;
@@ -990,7 +990,7 @@ impl Display for u32 { fn fmt(x: &u32, out: &mut Formatter) { write_small(out, *
 impl Debug for u32 { fn fmt(x: &u32, out: &mut Formatter) { write_small(out, *x as i64) } }
 impl Clone for u32 { fn clone(v: &u32) -> u32 { *v } }
 impl FromStr for u32 { type Err = IntParseError; fn from_str(text: &str) -> Result<u32, IntParseError> { int_parse(text, 10u32, 0u32, 4294967295u32) } }
-fn u32(n: i64) -> u32 { n as u32 }
+pub fn u32(n: i64) -> u32 { n as u32 }
 impl u32 {
     pub const MIN: u32 = 0u32;
     pub const MAX: u32 = 4294967295u32;
@@ -1067,7 +1067,7 @@ impl Display for u64 { fn fmt(x: &u64, out: &mut Formatter) { let v = *x; if(v <
 impl Debug for u64 { fn fmt(x: &u64, out: &mut Formatter) { let v = *x; if(v <= 9223372036854775807u64) { write_small(out, v as i64) } else { write_whole(out, v as i128) } } }
 impl Clone for u64 { fn clone(v: &u64) -> u64 { *v } }
 impl FromStr for u64 { type Err = IntParseError; fn from_str(text: &str) -> Result<u64, IntParseError> { int_parse(text, 10u32, 0u64, 18446744073709551615u64) } }
-fn u64(n: i64) -> u64 { n as u64 }
+pub fn u64(n: i64) -> u64 { n as u64 }
 impl u64 {
     pub const MIN: u64 = 0u64;
     pub const MAX: u64 = 18446744073709551615u64;
@@ -1144,7 +1144,7 @@ impl Display for usize { fn fmt(x: &usize, out: &mut Formatter) { let v = *x; if
 impl Debug for usize { fn fmt(x: &usize, out: &mut Formatter) { let v = *x; if(v <= 9223372036854775807usize) { write_small(out, v as i64) } else { write_whole(out, v as i128) } } }
 impl Clone for usize { fn clone(v: &usize) -> usize { *v } }
 impl FromStr for usize { type Err = IntParseError; fn from_str(text: &str) -> Result<usize, IntParseError> { int_parse(text, 10u32, 0usize, 18446744073709551615usize) } }
-fn usize(n: i64) -> usize { n as usize }
+pub fn usize(n: i64) -> usize { n as usize }
 impl usize {
     pub const MIN: usize = 0usize;
     pub const MAX: usize = 18446744073709551615usize;
@@ -1221,7 +1221,7 @@ impl Display for u128 { fn fmt(x: &u128, out: &mut Formatter) { write_unsigned(o
 impl Debug for u128 { fn fmt(x: &u128, out: &mut Formatter) { write_unsigned(out, *x) } }
 impl Clone for u128 { fn clone(v: &u128) -> u128 { *v } }
 impl FromStr for u128 { type Err = IntParseError; fn from_str(text: &str) -> Result<u128, IntParseError> { int_parse(text, 10u32, 0u128, 340282366920938463463374607431768211455u128) } }
-fn u128(n: i64) -> u128 { n as u128 }
+pub fn u128(n: i64) -> u128 { n as u128 }
 impl u128 {
     pub const MIN: u128 = 0u128;
     pub const MAX: u128 = 340282366920938463463374607431768211455u128;

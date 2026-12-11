@@ -169,61 +169,61 @@ fn main() {
     // i64 basic bitwise + precedence
     let a: i64 = 0x1234;
     let b: i64 = 0xabcd;
-    say((a << 16) | (b & 0xffff));
-    say(a << 16 | b & 0xffff);
-    say(a & 1 == 0);
-    say((a | 1) & 1 == 1);
-    say(1 << 4 - 1);
-    say(0xff ^ 0x0f);
-    say(~ ~42);
-    say(~0);
-    say(~(-1));
-    say(~0x0f & 0xff);
+    println((a << 16) | (b & 0xffff));
+    println(a << 16 | b & 0xffff);
+    println(a & 1 == 0);
+    println((a | 1) & 1 == 1);
+    println(1 << 4 - 1);
+    println(0xff ^ 0x0f);
+    println(~ ~42);
+    println(~0);
+    println(~(-1));
+    println(~0x0f & 0xff);
 
     // Signed arithmetic right shift vs unsigned logical right shift
     let s32: i32 = -16i32;
     let u32_hi: u32 = 0x80000000u32;
-    say(s32 >> 2i32);
-    say(u32_hi >> 31u32);
+    println(s32 >> 2i32);
+    println(u32_hi >> 31u32);
     let s64: i64 = -1024;
     let u64_hi: u64 = 0x8000000000000000u64;
-    say(s64 >> 3);
-    say(u64_hi >> 63u64);
+    println(s64 >> 3);
+    println(u64_hi >> 63u64);
 
     // u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, i128, u128
     let b8: u8 = 0xf0u8;
-    say(b8 >> 4u8);
-    say((b8 >> 4u8) << 2u8);
-    say(~0u8);
-    say(~0u32);
-    say((0x12u32 << 16u32) | (0x3456u32 & 0xffffu32));
+    println(b8 >> 4u8);
+    println((b8 >> 4u8) << 2u8);
+    println(~0u8);
+    println(~0u32);
+    println((0x12u32 << 16u32) | (0x3456u32 & 0xffffu32));
     let us: usize = 0xdeadusize;
-    say(((us << 4usize) ^ 0xffusize) & 0xffffusize);
+    println(((us << 4usize) ^ 0xffusize) & 0xffffusize);
     let s8: i8 = -8i8;
-    say(s8 >> 1i8);
+    println(s8 >> 1i8);
     let u128_v: u128 = 1u128 << 100u128;
-    say(u128_v >> 96u128);
+    println(u128_v >> 96u128);
     let i128_v: i128 = -32i128;
-    say(i128_v >> 2i128);
+    println(i128_v >> 2i128);
 
     // Comptime bitwise + ~
     let mask_ct: u32 = comptime { ((0x000au32 << 8u32) | 0x0055u32) ^ 0x00ffu32 };
     let inv8_ct: u8 = comptime { ~0x0fu8 };
-    say(mask_ct);
-    say(inv8_ct);
+    println(mask_ct);
+    println(inv8_ct);
 
     // No regression on unary &x / &mut x, or-patterns A | B, nested generics Vec<Option<Vec<i64>>>
     let mut rx = 5;
     let ry = 7;
-    say(bump_ref(&mut rx, &ry));
-    say(classify(Tag::A) + classify(Tag::B) + classify(Tag::C));
+    println(bump_ref(&mut rx, &ry));
+    println(classify(Tag::A) + classify(Tag::B) + classify(Tag::C));
     let mut outer: Vec<Option<Vec<i64>>> = Vec::new();
     let inner = Vec::from_array([100, 200]);
     Vec::push(&mut outer, Some(inner));
     let kept: Vec<Option<Vec<i64>>> = id<Vec<Option<Vec<i64>>>>(outer);
     match(&kept[0]) {
-        Some(v) => say(v[0] + v[1]),
-        None => say(-1)
+        Some(v) => println(v[0] + v[1]),
+        None => println(-1)
     }
 }
 EOF
@@ -304,7 +304,7 @@ fn main() {
     x &= 0x37;   // 53
     x ^= 0x03;   // 54
     x >>= 1;     // 27
-    say(x);
+    println(x);
 
     // Unsigned compound ops (logical >>=)
     let mut u: u32 = 0x80000000u32;
@@ -313,7 +313,7 @@ fn main() {
     u <<= 1u32;   // 48
     u &= 0x38u32; // 48
     u ^= 0x08u32; // 56
-    say(u);
+    println(u);
 
     // Struct fields + tuple fields
     let mut st = State { score: 100, flags: 1u32, name: String::from("hero") };
@@ -322,20 +322,20 @@ fn main() {
     st.flags |= 4u32;
     st.flags <<= 2u32;
     st.name += "_v2";
-    say(st.score);
-    say(st.flags);
-    say(st.name.as_str());
+    println(st.score);
+    println(st.flags);
+    println(st.name.as_str());
 
     let mut tup = (3, 16u32);
     tup.0 *= 7;
     tup.1 >>= 2u32;
-    say(tup.0);
-    say(tup.1);
+    println(tup.0);
+    println(tup.1);
 
     // Dereferenced &mut
     let mut count = 10;
     add_via_ref(&mut count, 5);
-    say(count);
+    println(count);
 
     // Indexed Vec + side-effecting index evaluated EXACTLY ONCE!
     let mut xs = Vec::from_array([10, 20, 30, 40]);
@@ -347,16 +347,16 @@ fn main() {
     xs[next_idx()] += 7;
     xs[next_idx()] *= 2;
     xs[next_idx()] -= 4;
-    say(xs[1]);       // ((20 + 7) * 2) - 4 = 50
-    say(idx_calls);   // MUST be 3 (1 per statement, NOT 6!)
+    println(xs[1]);       // ((20 + 7) * 2) - 4 = 50
+    println(idx_calls);   // MUST be 3 (1 per statement, NOT 6!)
 
     // Fixed array + mutable slice
     let mut arr = [1, 10, 0x0f];
     arr[0] += 9;
     mutate_slice(arr.as_mut_slice());
-    say(arr[0]);
-    say(arr[1]);
-    say(arr[2]);
+    println(arr[0]);
+    println(arr[1]);
+    println(arr[2]);
 
     // String in-place append (&str, owned String, &String, temp .as_str(), inner scope, Vec<String>[idx])
     let mut s = String::from("hello");
@@ -370,30 +370,30 @@ fn main() {
         let scoped = String::from(" end");
         s += scoped.as_str()
     };
-    say(s.as_str());
-    say(borrowed.as_str());
+    println(s.as_str());
+    println(borrowed.as_str());
 
     let mut strs = Vec::from_array([String::from("a"), String::from("b")]);
     let mut s_calls = 0;
     let pick_str = fn() -> usize { s_calls += 1; 0usize };
     strs[pick_str()] += "_1";
     strs[pick_str()] += String::from("_2");
-    say(strs[0].as_str());
-    say(s_calls);
+    println(strs[0].as_str());
+    println(s_calls);
 
     // Custom AddAssign impl
     let mut ctr = Counter { n: 5 };
     ctr += 4;
-    say(ctr.n);
+    println(ctr.n);
 
     // Floats + SIMD
     let mut fl: f64 = 1.5;
     fl += 2.5;
     fl *= 3.0;
-    say(fl as i64);
+    println(fl as i64);
     let mut v4 = F32x4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32);
     v4 += F32x4::splat(10.0f32);
-    say(v4.x as i64 + v4.w as i64);
+    println(v4.x as i64 + v4.w as i64);
 
     // Comptime compound assignment
     let ct_sum: i64 = comptime {
@@ -404,7 +404,7 @@ fn main() {
         acc -= 2;
         acc
     };
-    say(ct_sum)
+    println(ct_sum)
 }
 EOF
 cat > "$work/compound_assign.expect" <<'EOF'
@@ -438,7 +438,7 @@ cat > "$work/cf_immut_local.glorious" <<'EOF'
 fn main() {
     let x = 1;
     x += 1;
-    say(x)
+    println(x)
 }
 EOF
 expect_reject "immutable_local_add_assign" "$work/cf_immut_local.glorious" "mut"
@@ -448,7 +448,7 @@ struct S { v: i64 }
 fn main() {
     let s = S { v: 1 };
     s.v += 1;
-    say(s.v)
+    println(s.v)
 }
 EOF
 expect_reject "immutable_field_add_assign" "$work/cf_immut_field.glorious" "mut"
@@ -458,7 +458,7 @@ fn main() {
     let x = 1;
     let r = &x;
     *r += 1;
-    say(x)
+    println(x)
 }
 EOF
 expect_reject "immutable_deref_add_assign" "$work/cf_immut_deref.glorious" "mut"
@@ -468,7 +468,7 @@ fn main() {
     let mut x = 1;
     let r = &x;
     x += 1;
-    say(*r)
+    println(*r)
 }
 EOF
 expect_reject "borrowed_local_add_assign" "$work/cf_borrowed_local.glorious" "borrow"
@@ -478,7 +478,7 @@ fn main() {
     let mut s = String::from("hi");
     let r = s.as_str();
     s += "!";
-    say(r)
+    println(r)
 }
 EOF
 expect_reject "borrowed_string_add_assign" "$work/cf_borrowed_string.glorious" "borrow"
@@ -488,7 +488,7 @@ fn main() {
     let mut s = String::from("hi");
     let t = s;
     s += "!";
-    say(t.as_str())
+    println(t.as_str())
 }
 EOF
 expect_reject "moved_string_add_assign" "$work/cf_moved_string.glorious" "moved"
@@ -497,7 +497,7 @@ cat > "$work/cf_type_mismatch.glorious" <<'EOF'
 fn main() {
     let mut x: i64 = 1;
     x += "bad";
-    say(x)
+    println(x)
 }
 EOF
 expect_reject "type_mismatch_add_assign" "$work/cf_type_mismatch.glorious" ""
@@ -506,7 +506,7 @@ cat > "$work/cf_expr_pos.glorious" <<'EOF'
 fn main() {
     let mut x = 1;
     let y = (x += 2);
-    say(x)
+    println(x)
 }
 EOF
 expect_reject "compound_assign_in_expr_pos" "$work/cf_expr_pos.glorious" ""
@@ -518,7 +518,7 @@ use std::gpu::{global_id_x, gpu_ld_global_u32, gpu_st_global_u32};
 #[gpu_kernel]
 pub fn pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let idx = i as u64;
         let a = unsafe { gpu_ld_global_u32(pa, idx) };
         let b = unsafe { gpu_ld_global_u32(pb, idx) };
@@ -529,7 +529,7 @@ pub fn pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
         acc &= 0x7fffffffu32;
         acc <<= 1u32;
         unsafe { gpu_st_global_u32(pout, idx, acc) }
-    }
+    };
 }
 EOF
 
@@ -552,7 +552,7 @@ use std::gpu::{global_id_x, gpu_ld_global_u32, gpu_st_global_u32};
 #[spirv_compute]
 pub fn shader_pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let idx = i as u64;
         let a = unsafe { gpu_ld_global_u32(pa, idx) };
         let b = unsafe { gpu_ld_global_u32(pb, idx) };
@@ -563,7 +563,7 @@ pub fn shader_pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
         acc &= 0x7fffffffu32;
         acc <<= 1u32;
         unsafe { gpu_st_global_u32(pout, idx, acc) }
-    }
+    };
 }
 EOF
 

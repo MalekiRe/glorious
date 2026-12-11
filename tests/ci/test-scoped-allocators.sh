@@ -333,18 +333,18 @@ fn test_tracking_basic() {
         let mut m: HashMap<i64, String> = HashMap::new();
         let mut k = 0i64;
         while({ k < 30i64 }) {
-            HashMap::insert(&mut m, k, str_cat(("key_", k)));
+            HashMap::insert(&mut m, k, "key_" + k);
             k = k + 1i64
         };
         let b = Box::new(1234i64);
         v[199] + *Box::as_ref(&b) + (s.len() as i64) + (HashMap::len(&m) as i64)
     };
-    when(sum != 199i64 + 1234i64 + 126i64 + 30i64) { abort("tracking_basic: wrong sum") };
-    when(stats.alloc_count == 0usize) { abort("tracking_basic: alloc_count == 0") };
-    when(stats.free_count != stats.alloc_count) { abort("tracking_basic: free_count != alloc_count") };
-    when(stats.live_bytes != 0usize or { stats.live_allocs != 0usize }) { abort("tracking_basic: non-zero live") };
-    when(stats.peak_bytes == 0usize) { abort("tracking_basic: peak_bytes == 0") };
-    when(stats.bytes_allocated != stats.bytes_freed) { abort("tracking_basic: bytes mismatch") };
+    if(sum != 199i64 + 1234i64 + 126i64 + 30i64) { abort("tracking_basic: wrong sum") };
+    if(stats.alloc_count == 0usize) { abort("tracking_basic: alloc_count == 0") };
+    if(stats.free_count != stats.alloc_count) { abort("tracking_basic: free_count != alloc_count") };
+    if(stats.live_bytes != 0usize or { stats.live_allocs != 0usize }) { abort("tracking_basic: non-zero live") };
+    if(stats.peak_bytes == 0usize) { abort("tracking_basic: peak_bytes == 0") };
+    if(stats.bytes_allocated != stats.bytes_freed) { abort("tracking_basic: bytes mismatch") };
 
     // Verify returning heap-allocated Vec & String from with_tracking_alloc
     let ((rv, rs), rstats) = with_tracking_alloc {
@@ -352,8 +352,8 @@ fn test_tracking_basic() {
         let s = String::from("returned safely from tracker");
         (v, s)
     };
-    when(rv[2] != 30i64 or { rs.as_str() != "returned safely from tracker" }) { abort("tracking_return: bad data") };
-    when(rstats.live_allocs < 2usize or { rstats.live_bytes == 0usize }) { abort("tracking_return: expected live allocs") }
+    if(rv[2] != 30i64 or { rs.as_str() != "returned safely from tracker" }) { abort("tracking_return: bad data") };
+    if(rstats.live_allocs < 2usize or { rstats.live_bytes == 0usize }) { abort("tracking_return: expected live allocs") };
 }
 
 fn test_assert_no_leaks_clean() {
@@ -361,7 +361,7 @@ fn test_assert_no_leaks_clean() {
         let mut v: Vec<String> = Vec::new();
         let mut i = 0i64;
         while({ i < 50i64 }) {
-            Vec::push(&mut v, str_cat(("item-", i)));
+            Vec::push(&mut v, "item-" + i);
             i = i + 1i64
         };
         let mut m: HashMap<String, i64> = HashMap::new();
@@ -372,7 +372,7 @@ fn test_assert_no_leaks_clean() {
         };
         HashMap::len(&m) as i64
     };
-    when(ans != 50i64) { abort("assert_no_leaks_clean: wrong result") }
+    if(ans != 50i64) { abort("assert_no_leaks_clean: wrong result") };
 }
 
 fn test_arena_heavy_and_nested() {
@@ -395,7 +395,7 @@ fn test_arena_heavy_and_nested() {
             while({ k < 64i64 }) { HashMap::insert(&mut hm, k, k * k); k = k + 1i64 };
             // Over-aligned allocation check inside arena (64-byte alignment)
             let p64 = unsafe { mem_alloc(256usize, 64usize) };
-            when((p64 & 63usize) != 0usize) { abort("arena: 64-byte align broken") };
+            if((p64 & 63usize) != 0usize) { abort("arena: 64-byte align broken") };
             unsafe { ptr_write(p64, 64, 777i64) };
             let read_back = unsafe { ptr_read<i64>(p64, 64) };
             unsafe { mem_free(p64) };
@@ -403,13 +403,13 @@ fn test_arena_heavy_and_nested() {
         }
     };
     // 500 * 22 + 3 * (499*500/2) + 777 + 64 = 11000 + 374250 + 841 = 386091
-    when(res != 386091i64) { abort("arena_heavy: wrong result") };
+    if(res != 386091i64) { abort("arena_heavy: wrong result") };
     // Arena should hit parent allocator only for its chunk(s) (<= 2 chunks for 65536 cap!)
-    when(outer_stats.alloc_count == 0usize or { outer_stats.alloc_count > 2usize }) {
+    if(outer_stats.alloc_count == 0usize or { outer_stats.alloc_count > 2usize }) {
         abort("arena_heavy: expected <= 2 chunk allocations in outer tracker")
     };
-    when(outer_stats.free_count != outer_stats.alloc_count) { abort("arena_heavy: chunk free mismatch") };
-    when(outer_stats.live_bytes != 0usize or { outer_stats.live_allocs != 0usize }) { abort("arena_heavy: leak after arena exit") };
+    if(outer_stats.free_count != outer_stats.alloc_count) { abort("arena_heavy: chunk free mismatch") };
+    if(outer_stats.live_bytes != 0usize or { outer_stats.live_allocs != 0usize }) { abort("arena_heavy: leak after arena exit") };
 
     // Multi-chunk growth (tiny initial capacity 256) + nested with_arena
     let (nested_sum, nstats) = with_tracking_alloc {
@@ -426,8 +426,8 @@ fn test_arena_heavy_and_nested() {
             big[499] + inner
         }
     };
-    when(nested_sum != 499i64 + 247i64) { abort("arena_nested: wrong sum") };
-    when(nstats.live_bytes != 0usize or { nstats.live_allocs != 0usize }) { abort("arena_nested: leak") }
+    if(nested_sum != 499i64 + 247i64) { abort("arena_nested: wrong sum") };
+    if(nstats.live_bytes != 0usize or { nstats.live_allocs != 0usize }) { abort("arena_nested: leak") };
 }
 
 fn test_bump_zero_heap() {
@@ -441,13 +441,13 @@ fn test_bump_zero_heap() {
             s.push_str("hello-glorious");
             let b = Box::new(42i64);
             let p64 = unsafe { mem_alloc(128usize, 64usize) };
-            when((p64 & 63usize) != 0usize) { abort("bump: 64-byte align broken") };
+            if((p64 & 63usize) != 0usize) { abort("bump: 64-byte align broken") };
             unsafe { mem_free(p64) };
             v[119] + *Box::as_ref(&b) + (s.len() as i64)
         }
     };
-    when(res != 357i64 + 42i64 + 32i64) { abort("bump_zero_heap: wrong res") };
-    when(outer_stats.alloc_count != 0usize or { outer_stats.realloc_count != 0usize } or { outer_stats.free_count != 0usize } or { outer_stats.bytes_allocated != 0usize }) {
+    if(res != 357i64 + 42i64 + 32i64) { abort("bump_zero_heap: wrong res") };
+    if(outer_stats.alloc_count != 0usize or { outer_stats.realloc_count != 0usize } or { outer_stats.free_count != 0usize } or { outer_stats.bytes_allocated != 0usize }) {
         abort("bump_zero_heap: expected ZERO system heap allocations!")
     };
 
@@ -459,7 +459,7 @@ fn test_bump_zero_heap() {
             s.len() as i64
         }
     };
-    when(res2 != 13i64 or { stats2.alloc_count != 0usize }) { abort("bump_array: failed") }
+    if(res2 != 13i64 or { stats2.alloc_count != 0usize }) { abort("bump_array: failed") };
 }
 
 fn test_cross_scope_safety() {
@@ -484,10 +484,10 @@ fn test_cross_scope_safety() {
             s0 + sys_len
         };
         // pre_grow_arena MUST still be valid after arena teardown!
-        when(pre_grow_arena.len() != 102usize or { pre_grow_arena[0] != 10i64 } or { pre_grow_arena[101] != 99i64 }) {
+        if(pre_grow_arena.len() != 102usize or { pre_grow_arena[0] != 10i64 } or { pre_grow_arena[101] != 99i64 }) {
             abort("cross_scope: pre_grow_arena corrupted after arena exit")
         };
-        when(r1 != 4i64 + 24i64) { abort("cross_scope: r1 wrong") };
+        if(r1 != 4i64 + 24i64) { abort("cross_scope: r1 wrong") };
 
         // 2. Create heap String outside bump, drop & grow inside bump
         let pre_drop_bump = String::from("drop me inside bump (heap allocated string > 23 bytes)");
@@ -499,7 +499,7 @@ fn test_cross_scope_safety() {
             pre_grow_bump.push_str(" safely grown outside bump buffer!");
             n
         };
-        when(r2 != 54i64 or { pre_grow_bump.as_str() != "existing_heap_string_before_bump: safely grown outside bump buffer!" }) {
+        if(r2 != 54i64 or { pre_grow_bump.as_str() != "existing_heap_string_before_bump: safely grown outside bump buffer!" }) {
             abort("cross_scope: bump pre_grow corrupted")
         };
         ()
@@ -512,7 +512,7 @@ fn helper_early_label_arena() -> i64 {
             let mut v: Vec<i64> = Vec::new();
             let mut i = 0i64;
             while({ i < 50i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
-            when(v[10] == 10i64) {
+            if(v[10] == 10i64) {
                 return(4242i64, @outer)
             };
             0i64
@@ -538,13 +538,13 @@ fn test_early_exit_and_effects() {
     assert_no_leaks {
         let a = helper_early_label_arena();
         let b = helper_early_label_tracking();
-        when(a != 4242i64 or { b != 7777i64 }) { abort("early_label: wrong value") };
+        if(a != 4242i64 or { b != 7777i64 }) { abort("early_label: wrong value") };
         // Verify allocator is properly restored after early @label exit
         let (ok_sum, st) = with_tracking_alloc {
             let v = Vec::from_array([5i64, 6i64]);
             v[0] + v[1]
         };
-        when(ok_sum != 11i64 or { st.alloc_count != 1usize } or { st.live_bytes != 0usize }) {
+        if(ok_sum != 11i64 or { st.alloc_count != 1usize } or { st.live_bytes != 0usize }) {
             abort("early_label: allocator hook not restored")
         };
         ()
@@ -564,7 +564,7 @@ fn test_early_exit_and_effects() {
             done => done,
             bail(code) => code + 9i64
         };
-        when(caught != 9010i64) { abort("cancelled_effect_arena: wrong code") };
+        if(caught != 9010i64) { abort("cancelled_effect_arena: wrong code") };
 
         let caught2 = handle {
             let (r, _) = with_tracking_alloc {
@@ -577,7 +577,7 @@ fn test_early_exit_and_effects() {
             done => done,
             bail(code) => code * 2i64
         };
-        when(caught2 != 26i64) { abort("cancelled_effect_tracking: wrong code") };
+        if(caught2 != 26i64) { abort("cancelled_effect_tracking: wrong code") };
 
         // 3. Resumptive effect inside with_arena
         let resumed_sum = handle {
@@ -593,7 +593,7 @@ fn test_early_exit_and_effects() {
             done => done,
             yield_v(x) => x * 3i64
         };
-        when(resumed_sum != 90i64) { abort("resumptive_effect_arena: wrong sum") };
+        if(resumed_sum != 90i64) { abort("resumptive_effect_arena: wrong sum") };
         ()
     }
 }
@@ -612,7 +612,7 @@ fn test_multithreaded_isolation() {
                 while({ i < 80i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
                 v[79]
             };
-            when(s != 79i64) { abort("mt_t1: bad sum") };
+            if(s != 79i64) { abort("mt_t1: bad sum") };
             iter = iter + 1i64
         };
         let _ = AtomicUsize::fetch_add(Arc::as_ref(&mine), 1usize, Ordering::SeqCst);
@@ -627,10 +627,10 @@ fn test_multithreaded_isolation() {
             let (n, st) = with_tracking_alloc {
                 let mut v: Vec<String> = Vec::new();
                 let mut i = 0i64;
-                while({ i < 20i64 }) { Vec::push(&mut v, str_cat(("mt_", i))); i = i + 1i64 };
+                while({ i < 20i64 }) { Vec::push(&mut v, "mt_" + i); i = i + 1i64 };
                 v.len() as i64
             };
-            when(n != 20i64 or { st.alloc_count == 0usize } or { st.free_count != st.alloc_count } or { st.live_bytes != 0usize }) {
+            if(n != 20i64 or { st.alloc_count == 0usize } or { st.free_count != st.alloc_count } or { st.live_bytes != 0usize }) {
                 abort("mt_t2: tracking interference")
             };
             iter = iter + 1i64
@@ -653,7 +653,7 @@ fn test_multithreaded_isolation() {
                     v[59]
                 }
             };
-            when(n != 59i64 or { st.alloc_count != 0usize }) { abort("mt_t3: bump interference") };
+            if(n != 59i64 or { st.alloc_count != 0usize }) { abort("mt_t3: bump interference") };
             iter = iter + 1i64
         };
         let _ = AtomicUsize::fetch_add(Arc::as_ref(&mine), 1usize, Ordering::SeqCst);
@@ -673,7 +673,7 @@ fn test_multithreaded_isolation() {
                     HashMap::len(&m) as i64
                 }
             };
-            when(n != 30i64 or { st.alloc_count > 2usize } or { st.live_bytes != 0usize }) {
+            if(n != 30i64 or { st.alloc_count > 2usize } or { st.live_bytes != 0usize }) {
                 abort("mt_t4: nested interference")
             };
             iter = iter + 1i64
@@ -686,8 +686,8 @@ fn test_multithreaded_isolation() {
     let r2 = join_os(t2);
     let r3 = join_os(t3);
     let r4 = join_os(t4);
-    when(r1 + r2 + r3 + r4 != 10i64) { abort("mt: join mismatch") };
-    when(AtomicUsize::load(Arc::as_ref(&ok_count), Ordering::SeqCst) != 4usize) { abort("mt: ok_count != 4") }
+    if(r1 + r2 + r3 + r4 != 10i64) { abort("mt: join mismatch") };
+    if(AtomicUsize::load(Arc::as_ref(&ok_count), Ordering::SeqCst) != 4usize) { abort("mt: ok_count != 4") };
 }
 
 fn alloc_effect_helper() -> i64 / {Alloc} {
@@ -709,30 +709,30 @@ fn test_standalone_and_effects_and_custom() {
             while({ i < 100i64 }) { Vec::push(&mut v, i + frame); i = i + 1i64 };
             v[99]
         };
-        when(r != 99i64 + frame) { abort("standalone_arena: wrong value") };
-        when(Arena::bytes_used(&arena) == 0usize) { abort("standalone_arena: expected bytes_used > 0") };
+        if(r != 99i64 + frame) { abort("standalone_arena: wrong value") };
+        if(Arena::bytes_used(&arena) == 0usize) { abort("standalone_arena: expected bytes_used > 0") };
         Arena::reset(&mut arena);
-        when(Arena::bytes_used(&arena) != 0usize) { abort("standalone_arena: reset did not clear bytes_used") };
+        if(Arena::bytes_used(&arena) != 0usize) { abort("standalone_arena: reset did not clear bytes_used") };
         frame = frame + 1i64
     };
 
     // 2. Standalone Bump (try_alloc + scope + reset)
     let mut raw_buf: [u8; 4096] = [0u8; 4096];
     let mut bump = Bump::new(raw_buf.as_mut_slice());
-    when(Bump::capacity(&bump) != 4096usize) { abort("standalone_bump: bad cap") };
+    if(Bump::capacity(&bump) != 4096usize) { abort("standalone_bump: bad cap") };
     let p_opt = Bump::try_alloc(&mut bump, 128usize, 16usize);
     match(p_opt) {
-        Some(p) => when((p & 15usize) != 0usize) { abort("standalone_bump: unaligned") },
+        Some(p) => if((p & 15usize) != 0usize) { abort("standalone_bump: unaligned") };,
         None => abort("standalone_bump: try_alloc failed")
     };
     let bres = Bump::scope(&mut bump) {
         let s = String::from("inside Bump::scope");
         s.len() as i64
     };
-    when(bres != 18i64) { abort("standalone_bump: bad scope res") };
-    when(Bump::bytes_used(&bump) == 0usize) { abort("standalone_bump: expected used > 0") };
+    if(bres != 18i64) { abort("standalone_bump: bad scope res") };
+    if(Bump::bytes_used(&bump) == 0usize) { abort("standalone_bump: expected used > 0") };
     Bump::reset(&mut bump);
-    when(Bump::bytes_used(&bump) != 0usize or { Bump::remaining(&bump) != 4096usize }) { abort("standalone_bump: reset failed") };
+    if(Bump::bytes_used(&bump) != 0usize or { Bump::remaining(&bump) != 4096usize }) { abort("standalone_bump: reset failed") };
 
     // 3. Explicit `effect Alloc` handlers
     assert_no_leaks {
@@ -745,10 +745,10 @@ fn test_standalone_and_effects_and_custom() {
         let v5 = handle_allocator(&mut sys) { alloc_effect_helper() };
         let v6 = handle_allocator(&mut arena) { alloc_effect_helper() };
         let v7 = handle_allocator(&mut bump) { alloc_effect_helper() };
-        when(v1 != 555i64 or { v2 != 555i64 } or { v3 != 555i64 } or { v4 != 555i64 } or { v5 != 555i64 } or { v6 != 555i64 } or { v7 != 555i64 }) {
+        if(v1 != 555i64 or { v2 != 555i64 } or { v3 != 555i64 } or { v4 != 555i64 } or { v5 != 555i64 } or { v6 != 555i64 } or { v7 != 555i64 }) {
             abort("effect_alloc: wrong value")
         };
-        when(estats.alloc_count != 1usize or { estats.free_count != 1usize } or { estats.live_bytes != 0usize }) {
+        if(estats.alloc_count != 1usize or { estats.free_count != 1usize } or { estats.live_bytes != 0usize }) {
             abort("effect_alloc: bad tracking stats")
         };
         ()
@@ -798,10 +798,10 @@ fn test_standalone_and_effects_and_custom() {
             v[31]
         }
     };
-    when(csum != 31i64) { abort("custom_hook: wrong sum") };
-    when(counts[0] == 0usize or { counts[1] == 0usize } or { counts[2] != counts[0] }) {
+    if(csum != 31i64) { abort("custom_hook: wrong sum") };
+    if(counts[0] == 0usize or { counts[1] == 0usize } or { counts[2] != counts[0] }) {
         abort("custom_hook: callback counts mismatch")
-    }
+    };
 }
 
 fn main() / {Console} {

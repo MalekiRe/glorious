@@ -7,6 +7,7 @@
 //   Forgetting to commit/cancel or double-committing a `FrameTicket` is a
 //   compile-time error!
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_const, ptr_read, ptr_write};
 use std::vec::{Vec};
 use super::scale::{Scale};
 
@@ -89,11 +90,11 @@ impl PixelRect {
 pub fn merge_rects(rects: &mut Vec<PixelRect>) {
     // Compact out empty rects first.
     let mut kept = Vec::with_capacity(Vec::len(&*rects));
-    for_n(Vec::len(&*rects)) { k =>
+    for(0..Vec::len(&*rects)) { k =>
         let r = rects[k];
-        when(not(PixelRect::is_empty(r))) {
+        if(not(PixelRect::is_empty(r))) {
             Vec::push(&mut kept, r)
-        }
+        };
     };
     *rects = kept;
 
@@ -115,15 +116,15 @@ pub fn merge_rects(rects: &mut Vec<PixelRect>) {
             }
         };
         // A grown rectangle may now overlap or touch ones it previously skipped.
-        when(not(grew)) {
+        if(not(grew)) {
             i = i + 1usize
-        }
+        };
     }
 }
 
 fn clone_rects(src: &Vec<PixelRect>) -> Vec<PixelRect> {
     let mut out = Vec::with_capacity(Vec::len(src));
-    for_n(Vec::len(src)) { i => Vec::push(&mut out, src[i]) };
+    for(0..Vec::len(src)) { i => Vec::push(&mut out, src[i]) };
     out
 }
 
@@ -145,14 +146,14 @@ pub struct ShmPool {
 
 impl Drop for ShmPool {
     fn drop(pool: &mut ShmPool) {
-        when(pool.ptr != 0usize and { pool.bytes > 0usize }) {
+        if(pool.ptr != 0usize and { pool.bytes > 0usize }) {
             let _ = unsafe { munmap(pool.ptr, pool.bytes) };
             pool.ptr = 0usize
         };
-        when(pool.fd >= 0i32) {
+        if(pool.fd >= 0i32) {
             let _ = unsafe { close(pool.fd) };
             pool.fd = 0i32 - 1i32
-        }
+        };
     }
 }
 
@@ -238,10 +239,10 @@ impl Use<[1, 1]> for FrameTicket {}
 impl FrameTicket {
     // Bounds-checked ARGB8888 / XRGB8888 pixel write.
     pub fn put_pixel(t: &mut FrameTicket, x: u32, y: u32, argb: u32) {
-        when(x < t.width and { y < t.height } and { t.pixels_ptr != 0usize }) {
+        if(x < t.width and { y < t.height } and { t.pixels_ptr != 0usize }) {
             let idx = (y as usize) * (t.width as usize) + (x as usize);
             unsafe { ptr_write(t.pixels_ptr + idx * 4usize, 32, argb as i64) }
-        }
+        };
     }
 
     // Bounds-checked pixel read.
@@ -257,7 +258,7 @@ impl FrameTicket {
     // Fill a clipped rectangle with `argb`.
     pub fn fill_rect(t: &mut FrameTicket, rect: PixelRect, argb: u32) {
         let c = PixelRect::clip(rect, t.width, t.height);
-        when(not(PixelRect::is_empty(c)) and { t.pixels_ptr != 0usize }) {
+        if(not(PixelRect::is_empty(c)) and { t.pixels_ptr != 0usize }) {
             let w = t.width as usize;
             let base = t.pixels_ptr;
             for(0u32..c.height) { ry =>
@@ -266,13 +267,13 @@ impl FrameTicket {
                     unsafe { ptr_write(base + (row_off + (rx as usize)) * 4usize, 32, argb as i64) };
 };
 }
-        }
+        };
     }
 
     // Fill all damaged regions of this backbuffer with `argb`.
     pub fn fill_damaged(t: &mut FrameTicket, argb: u32) {
         let n = Vec::len(&t.regions);
-        for_n(n) { i =>
+        for(0..n) { i =>
             let r = t.regions[i];
             FrameTicket::fill_rect(t, r, argb)
         }
@@ -346,9 +347,9 @@ impl Framebuffer {
 
     // Repaint `rect` (buffer pixels) on the next frame.
     pub fn request(fb: &mut Framebuffer, rect: PixelRect) {
-        when(not(PixelRect::is_empty(rect))) {
+        if(not(PixelRect::is_empty(rect))) {
             Vec::push(&mut fb.requested, rect)
-        }
+        };
     }
 
     // Repaint the entire buffer on the next frame.
@@ -394,7 +395,7 @@ impl Framebuffer {
         let all = fb.request_all;
         fb.request_all = false;
         let n_req = Vec::len(&fb.requested);
-        when(all or { n_req > 0usize }) {
+        if(all or { n_req > 0usize }) {
             let reqs = replace(&mut fb.requested, Vec::new());
             match(&mut fb.shm) {
                 Some(s) =>
@@ -406,19 +407,19 @@ impl Framebuffer {
                         s.pending_b = Vec::new();
                         Vec::push(&mut s.pending_b, whole)
                     } else {
-                        for_n(Vec::len(&reqs)) { i =>
+                        for(0..Vec::len(&reqs)) { i =>
                             let clipped = PixelRect::clip(reqs[i], s.width, s.height);
-                            when(not(PixelRect::is_empty(clipped))) {
+                            if(not(PixelRect::is_empty(clipped))) {
                                 Vec::push(&mut s.pending_a, clipped);
                                 Vec::push(&mut s.pending_b, clipped)
-                            }
+                            };
                         }
                     },
                 None =>
                     // Re-stash until SHM pool exists.
                     if(all) { fb.request_all = true } else { fb.requested = reqs }
             }
-        }
+        };
     }
 
     // Acquire a free backbuffer as a linear `FrameTicket` (`Use<[1, 1]>`).
@@ -474,7 +475,7 @@ impl Framebuffer {
                 let mut shm_bytes = 0usize;
                 match(&mut fb.shm) {
                     Some(s) =>
-                        when(s.generation == generation and { buf_idx < 2usize }) {
+                        if(s.generation == generation and { buf_idx < 2usize }) {
                             s.busy[buf_idx] = true
                         };
                         shm_fd = s.fd;
@@ -505,15 +506,15 @@ impl Framebuffer {
                 fb.wanted = true;
                 match(&mut fb.shm) {
                     Some(s) =>
-                        when(s.generation == generation) {
+                        if(s.generation == generation) {
                             if(buf_idx == 0usize) {
-                                for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_a, regions[i]) }
+                                for(0..Vec::len(&regions)) { i => Vec::push(&mut s.pending_a, regions[i]) }
                             } else {
-                                when(buf_idx == 1usize) {
-                                    for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_b, regions[i]) }
-                                }
+                                if(buf_idx == 1usize) {
+                                    for(0..Vec::len(&regions)) { i => Vec::push(&mut s.pending_b, regions[i]) }
+                                };
                             }
-                        },
+                        };,
                     None => ()
                 }
         }
@@ -524,9 +525,9 @@ impl Framebuffer {
     pub fn release_buffer(fb: &mut Framebuffer, generation: u32, buf_idx: usize) {
         match(&mut fb.shm) {
             Some(s) =>
-                when(s.generation == generation and { buf_idx < 2usize }) {
+                if(s.generation == generation and { buf_idx < 2usize }) {
                     s.busy[buf_idx] = false
-                },
+                };,
             None => ()
         }
     }

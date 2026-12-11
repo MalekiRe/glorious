@@ -11,6 +11,7 @@
 //      `MaybeUninit<T>` via `unsafe { assume_init(m) }`,
 //      `unsafe { assume_init_drop(m) }`, or `unsafe { discard_uninit(m) }`.
 
+use std::intrinsics::{fixed_ptr, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
 use std::ptr::{Ptr, PtrMut, from_addr, from_addr_mut};
 
 extern "C" {

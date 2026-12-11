@@ -65,13 +65,13 @@ impl Default for Right { fn default() -> Right { Right } }
 impl Requires for Left { type Required = (Right,); }
 impl Requires for Right { type Required = (Left,); }
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 fn pos_of(o: Option<&Pos>) -> i64 { match(o) { Some(p) => p.0, None => 0 - 1 } }
 
-fn add_bird(t: &OnAdd<Bird>) / Console { say("add bird") }
-fn add_pos(t: &OnAdd<Pos>) / Console { say("add pos") }
-fn insert_bird(t: &OnInsert<Bird>) / Console { say("insert bird") }
-fn insert_mass(t: &OnInsert<Mass>) / Console { if(len_at(&t.entities) == 2) { say("insert 2 mass") } else { say("insert mass") } }
+fn add_bird(t: &OnAdd<Bird>) / Console { println("add bird") }
+fn add_pos(t: &OnAdd<Pos>) / Console { println("add pos") }
+fn insert_bird(t: &OnInsert<Bird>) / Console { println("insert bird") }
+fn insert_mass(t: &OnInsert<Mass>) / Console { if(len_at(&t.entities) == 2) { println("insert 2 mass") } else { println("insert mass") } }
 
 struct Done(Vec<Entity>)
 fn spawn_birds<S>(commands: &mut Commands<S>, done: &mut Done)
@@ -97,24 +97,24 @@ fn main() -> i64 {
     let moving = world.spawn_bundle((Mass(2), Pos(7)));
     discard(world.insert(fresh, Bird));
     discard(world.insert(moving, Bird));
-    say(match(world.get<Mass>(fresh)) { Some(m) => m.0, None => 0 - 1 });
-    say(pos_of(world.get<Pos>(fresh)));
-    say(pos_of(world.get<Pos>(moving)));
-    say(match(world.get<Vel>(moving)) { Some(v) => v.0, None => 0 - 1 });
+    println(match(world.get<Mass>(fresh)) { Some(m) => m.0, None => 0 - 1 });
+    println(pos_of(world.get<Pos>(fresh)));
+    println(pos_of(world.get<Pos>(moving)));
+    println(match(world.get<Vel>(moving)) { Some(v) => v.0, None => 0 - 1 });
     // Putting it in again changes nothing else; taking a required one away is allowed.
     discard(world.insert(moving, Pos(8)));
     discard(world.insert(moving, Bird));
-    say(pos_of(world.get<Pos>(moving)));
-    say(match(world.remove<Vel>(moving)) { Some(v) => v.0, None => 0 - 1 });
+    println(pos_of(world.get<Pos>(moving)));
+    println(match(world.remove<Vel>(moving)) { Some(v) => v.0, None => 0 - 1 });
     flag(world.get<Bird>(moving).is_some());
-    say("--");
+    println("--");
 
     let mut cycle = App::new().register<Left>().register<Right>().build().into_world();
     let l = cycle.spawn_bundle((Left,));
     flag(cycle.get<Right>(l).is_some());
     let r = cycle.spawn_bundle((Right,));
     flag(cycle.get<Left>(r).is_some());
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>()
         .on<OnAdd<Bird>, _, _>(add_bird)
@@ -127,20 +127,20 @@ fn main() -> i64 {
     let placed = app.spawn_bundle((Pos(1), Mass(1)));
     discard(app.insert(placed, Bird));
     discard(app.spawn_batch(Vec::from_array([(Bird,), (Bird,)])));
-    say("--");
+    println("--");
 
     let mut asked = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>()
         .insert_resource(Done(Vec::new()))
         .add_systems(Update, spawn_birds).build();
     asked.emit(&Update);
     let made = match(asked.world.resource<Done>()) { Some(d) => clone(&d.0), None => Vec::new() };
-    say(pos_of(asked.world.get<Pos>(made[0])));
-    say(match(asked.world.get<Vel>(made[1])) { Some(v) => v.0, None => 0 - 1 });
-    say(match(asked.world.get<Mass>(made[1])) { Some(m) => m.0, None => 0 - 1 });
-    say("--");
+    println(pos_of(asked.world.get<Pos>(made[0])));
+    println(match(asked.world.get<Vel>(made[1])) { Some(v) => v.0, None => 0 - 1 });
+    println(match(asked.world.get<Mass>(made[1])) { Some(m) => m.0, None => 0 - 1 });
+    println("--");
 
     let mut flock = App::new().add_plugins(Flock).build().into_world();
     let e = flock.spawn_bundle((Bird,));
-    say(match(flock.get<Mass>(e)) { Some(m) => m.0, None => 0 - 1 });
+    println(match(flock.get<Mass>(e)) { Some(m) => m.0, None => 0 - 1 });
     0
 }

@@ -248,7 +248,7 @@ cat > "$work/w_defer_cancel.glorious" <<'EOF'
 effect Gen { yield_val(i64) }
 
 fn produce() / {Console, Gen} {
-    defer { say("cleanup_ran") };
+    defer { println("cleanup_ran") };
     yield_val(10);
     yield_val(20);
     yield_val(30)
@@ -258,10 +258,10 @@ fn main() / {Console} {
     let found = handle produce() {
         _ => -1,
         yield_val(v, k) =>
-            say(v);
+            println(v);
             if(v == 20) { cancel(k); v } else { k(()) }
     };
-    say(found)
+    println(found)
 }
 EOF
 if nice -n 19 ionice -c 3 "$G" wasm "$work/w_defer_cancel.glorious" -o "$work/w_dc.wasm" 2>"$work/w_dc.err" \
@@ -349,18 +349,18 @@ fn main() / {Console} {
     for_fields_of<Vertex>() { name, sz, al, tname =>
         sum_sz = sum_sz + sz;
         sum_al = sum_al + al;
-        say(str_cat((name, ":", tname, ":", sz, "/", al)))
+        println("" + name + ":" + tname + ":" + sz + "/" + al)
     };
-    say(sum_sz);
-    say(sum_al);
+    println(sum_sz);
+    println(sum_al);
 
     // Tuple iteration
     let mut tup_sz = 0usize;
     for_fields_of<(i64, u16, Bool)>() { name, sz, _al, _tname =>
         tup_sz = tup_sz + sz;
-        say(str_cat(("tup.", name, "=", sz)))
+        println("tup." + name + "=" + sz)
     };
-    say(tup_sz);
+    println(tup_sz);
 
     // Effectful body inside for_fields_of<T>
     let mut eff_sum = 0usize;
@@ -371,7 +371,7 @@ fn main() / {Console} {
     }() {
         record(_nm, sz) => eff_sum = eff_sum + sz
     };
-    say(eff_sum)
+    println(eff_sum)
 }
 EOF
 

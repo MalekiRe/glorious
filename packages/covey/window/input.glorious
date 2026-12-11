@@ -3,6 +3,7 @@
 
 // A physical key by Linux evdev code: `KeyCode::A` is the key where A sits
 // on a US keyboard regardless of active layout.
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 pub struct KeyCode { pub code: u16 }
 impl Use<[0, *]> for KeyCode {}
 
@@ -263,7 +264,7 @@ impl Keys {
                 let wi = i / 64usize;
                 let mask = int_shl(1u64, (i % 64usize) as u64);
                 k.pressed_words[wi] = int_xor(k.pressed_words[wi], mask);
-                when(KeyCode::is_modifier(code)) {
+                if(KeyCode::is_modifier(code)) {
                     k.modifiers = Keys::derive(&*k)
                 };
                 true
@@ -279,7 +280,7 @@ impl Keys {
         let mut wi = 0usize;
         while({ wi < 12usize and { not(found) } }) {
             let w = k.pressed_words[wi];
-            when(w != 0u64) {
+            if(w != 0u64) {
                 let bit = ctz64(w);
                 out = KeyCode::new((wi * 64usize + bit) as u16);
                 let _ = Keys::set(k, out, false);

@@ -2,6 +2,7 @@
 // Loads PTX strings emitted directly by `glorious2 ptx`, allocates device buffers,
 // launches kernels on local NVIDIA GPUs, and copies results back to host memory.
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_const, ptr_mut_address};
 use std::vec::{Vec};
 use std::gpu::{gpu_embedded_ptx};
 
@@ -48,7 +49,7 @@ impl Use<[0, *]> for DeviceBuf {}
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     Vec::push(&mut out, 0u8);
     out
 }
@@ -85,7 +86,7 @@ impl CudaCtx {
             let mut n = 0usize;
             while({ n < 128 and { buf[n] != 0u8 } }) { n = n + 1 };
             let mut out = String::with_capacity(n);
-            for_n(n) { i => out.push(char(int(buf[i])) else { '?' }) };
+            for(0..n) { i => out.push(char(int(buf[i])) else { '?' }) };
             out
         }
     }
@@ -108,7 +109,7 @@ impl CudaCtx {
             let mut n = 0usize;
             while({ n < 4096 and { log_buf[n] != 0u8 } }) { n = n + 1 };
             let mut msg = String::with_capacity(n);
-            for_n(n) { i => msg.push(char(int(log_buf[i])) else { '?' }) };
+            for(0..n) { i => msg.push(char(int(log_buf[i])) else { '?' }) };
             Err((rc, msg))
         }
     }
@@ -255,8 +256,8 @@ impl CudaFunc {
         let n = params.len();
         let base = ptr_address(ptr_const(Vec::as_mut_ptr(params))) as u64;
         let mut ptrs = Vec::with_capacity(if(n > 0) { n } else { 1 });
-        for_n(n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
-        when(n == 0) { Vec::push(&mut ptrs, 0u64) };
+        for(0..n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
+        if(n == 0) { Vec::push(&mut ptrs, 0u64) };
         let rc = cuLaunchKernel(
             self.handle, gx, gy, gz, bx, by, bz, shared_bytes, 0u64,
             ptr_address(ptr_const(Vec::as_mut_ptr(&ptrs))), 0usize

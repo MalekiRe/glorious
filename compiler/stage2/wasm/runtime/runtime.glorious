@@ -289,12 +289,12 @@ pub fn is_supported_ext(nm: &str) -> Bool {
 
 fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
     let mut nd = empty_needs();
-    when(emit_wasi_start) { nd.start_entry = true; nd.wasi_proc_exit = true };
-    for_n(sp.fns.len()) { fi =>
+    if(emit_wasi_start) { nd.start_entry = true; nd.wasi_proc_exit = true };
+    for(0..sp.fns.len()) { fi =>
         let f = &sp.fns[fi];
-        for_n(f.insts.len()) { ii =>
+        for(0..f.insts.len()) { ii =>
             let inst = f.insts[ii];
-            when(not(inst.dead)) {
+            if(not(inst.dead)) {
                 match(inst.op) {
                     SOp::Alloc(_, _) => nd.alloc = true; nd.mem = true,
                     SOp::Free(_) => nd.alloc = true,
@@ -303,7 +303,7 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                     SOp::MemDiffer(_, _, _) => nd.mem = true,
                     SOp::CheckedBin(_, _, _) => nd.checked = true,
                     SOp::CallExt(eid, _) =>
-                        when(eid < sp.ext_names.len()) {
+                        if(eid < sp.ext_names.len()) {
                             let nm = sp.ext_names[eid].as_str();
                             if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" }
                                 or { nm == "glo3_free" } or { nm == "malloc" } or { nm == "calloc" } or { nm == "realloc" } or { nm == "aligned_alloc" } or { nm == "free" }) {
@@ -320,7 +320,7 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                 nd.wasi_fd_write = true; nd.console = true; nd.alloc = true; nd.mem = true
                             } else if(nm == "glo3_write" or { nm == "glo3_result" } or { nm == "glo3_start" } or { nm == "glo3_enter" }) {
                                 nd.value_io = true; nd.alloc = true; nd.mem = true;
-                                when(nm == "glo3_write" or { nm == "glo3_result" }) { nd.wasi_fd_write = true; nd.console = true }
+                                if(nm == "glo3_write" or { nm == "glo3_result" }) { nd.wasi_fd_write = true; nd.console = true };
                             } else if(nm == "glo3_float") {
                                 nd.float_rt = true
                             } else if(nm == "glo3_read") {
@@ -356,20 +356,20 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                     nd.mem = true
                                 } else if(nm.starts_with("glo_intr_atomic_swap_") or { nm.starts_with("glo_intr_atomic_cas_") } or { nm.starts_with("glo_intr_atomic_fetch_") }) {
                                     nd.intr_atomics = true
-                                } else when(nm == "glo_intr_bswap_u32" or { nm == "glo_intr_bswap_u64" }
+                                } else { if(nm == "glo_intr_bswap_u32" or { nm == "glo_intr_bswap_u64" }
                                     or { nm == "glo_intr_bit_reverse_u32" } or { nm == "glo_intr_bit_reverse_u64" }
                                     or { nm == "glo_intr_widening_mul_u64" } or { nm == "glo_intr_carrying_add_u64" }
                                     or { nm == "glo_intr_borrowing_sub_u64" } or { nm == "glo_intr_saturating_add_u64" }
                                     or { nm == "glo_intr_saturating_sub_u64" } or { nm == "glo_intr_next_power_of_two_u64" }) {
                                     nd.intr_bits = true
-                                }
-                            } else when(nm == "wasm_args_count" or { nm == "wasm_args_buf_size" } or { nm == "wasm_args_get" }) {
+                                }; }
+                            } else { if(nm == "wasm_args_count" or { nm == "wasm_args_buf_size" } or { nm == "wasm_args_get" }) {
                                 nd.wasi_args = true
-                            }
-                        },
+                            }; }
+                        };,
                     _ => ()
                 }
-            }
+            };
         }
     };
     nd
@@ -747,7 +747,7 @@ fn emit_fd_write_all_body(imp_fd_write: u32) -> Vec<u8> {
 fn emit_write_body(fn_fd_write_all: u32, fn_vfd_write: u32) -> Vec<u8> {
     // params: 0=fd(i32), 1=ptr(i32), 2=len(i32) -> i64
     let mut b: Vec<u8> = Vec::new();
-    when(fn_vfd_write != NO_IDX) {
+    if(fn_vfd_write != NO_IDX) {
         local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_GE_S);
         if_void(&mut b);
             local_get(&mut b, 0u32); local_get(&mut b, 1u32); local_get(&mut b, 2u32);
@@ -762,7 +762,7 @@ fn emit_write_body(fn_fd_write_all: u32, fn_vfd_write: u32) -> Vec<u8> {
 fn emit_read_body(imp_fd_read: u32, fn_vfd_read: u32) -> Vec<u8> {
     // params: 0=fd(i32), 1=ptr(i32), 2=len(i32); local: 3=err -> i64
     let mut b: Vec<u8> = Vec::new();
-    when(fn_vfd_read != NO_IDX) {
+    if(fn_vfd_read != NO_IDX) {
         local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_GE_S);
         if_void(&mut b);
             local_get(&mut b, 0u32); local_get(&mut b, 1u32); local_get(&mut b, 2u32);
@@ -1542,7 +1542,7 @@ fn emit_trig_body(is_cos: Bool) -> Vec<u8> {
     local_get(&mut b, 0u32); f64_const_bits(&mut b, 4603909380684499075u64); push_u8(&mut b, OP_F64_MUL);
     push_u8(&mut b, OP_F64_NEAREST); local_tee(&mut b, 1u32);
     push_u8(&mut b, OP_I64_TRUNC_F64_S); push_u8(&mut b, OP_I32_WRAP_I64);
-    when(is_cos) { i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD) };
+    if(is_cos) { i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD) };
     local_set(&mut b, 5u32);
 
     // Cody-Waite 3-part range reduction: r = ((x - kf*HI) - kf*MID) - kf*LO; r2 = r*r
@@ -1558,13 +1558,13 @@ fn emit_trig_body(is_cos: Bool) -> Vec<u8> {
     local_get(&mut b, 2u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL);
     f64_const_bits(&mut b, 13648976655441704991u64);
     let sc = Vec::from_array([4460272573143870729u64, 13716528800881525988u64, 4523617214285662004u64, 13774824197408792602u64, 4575957461383581969u64, 13818544856648471893u64]);
-    for_n(sc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, sc[i]); push_u8(&mut b, OP_F64_ADD) };
+    for(0..sc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, sc[i]); push_u8(&mut b, OP_F64_ADD) };
     push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_ADD); local_set(&mut b, 4u32);
     else_op(&mut b);
     f64_const_bits(&mut b, 4607182418800017408u64); local_get(&mut b, 3u32);
     f64_const_bits(&mut b, 4407590220077447199u64);
     let cc = Vec::from_array([13666517717442657437u64, 4477122120089393304u64, 13732177094651715420u64, 4537941361671905306u64, 13787419979223755799u64, 4586165620538955093u64, 13826050856027422720u64]);
-    for_n(cc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, cc[i]); push_u8(&mut b, OP_F64_ADD) };
+    for(0..cc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, cc[i]); push_u8(&mut b, OP_F64_ADD) };
     push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_ADD); local_set(&mut b, 4u32);
     end_op(&mut b);
 
@@ -1581,7 +1581,7 @@ fn emit_eff_save_body(fn_alloc: u32) -> Vec<u8> {
     // local 0 = k(i32) -> i32
     let mut b: Vec<u8> = Vec::new();
     i32_const(&mut b, 32i32); i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc); local_set(&mut b, 0u32);
-    for_n(4) { i =>
+    for(0..4) { i =>
         let off = (i * 8) as u32;
         local_get(&mut b, 0u32);
         i32_const(&mut b, ADDR_TLS_BASE + 24i32 + (off as i32)); push_mem(&mut b, OP_I64_LOAD, 3u8);
@@ -1594,7 +1594,7 @@ fn emit_eff_save_body(fn_alloc: u32) -> Vec<u8> {
 fn emit_eff_restore_body(fn_free: u32) -> Vec<u8> {
     // param 0 = k(i32) -> ()
     let mut b: Vec<u8> = Vec::new();
-    for_n(4) { i =>
+    for(0..4) { i =>
         let off = (i * 8) as u32;
         i32_const(&mut b, ADDR_TLS_BASE + 24i32 + (off as i32));
         local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, off);
@@ -1735,9 +1735,9 @@ fn emit_eff_far_back_body() -> Vec<u8> {
 fn emit_wasi_start_body(main_wasm_idx: u32, main_nparams: usize, main_ret_void: Bool, imp_proc_exit: u32) -> Vec<u8> {
     // `_start() -> ()`: calls `main(0, 0)` (or `main()`), exits cleanly on 0 or calls `proc_exit(code)` on non-zero!
     let mut b: Vec<u8> = Vec::new();
-    for_n(main_nparams) { _ => i32_const(&mut b, 0i32) };
+    for(0..main_nparams) { _ => i32_const(&mut b, 0i32) };
     call_fn(&mut b, main_wasm_idx);
-    when(not(main_ret_void)) {
+    if(not(main_ret_void)) {
         local_tee(&mut b, 0u32);
         if_void(&mut b);
             local_get(&mut b, 0u32); call_fn(&mut b, imp_proc_exit); unreachable_op(&mut b);
@@ -2554,21 +2554,21 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
     };
 
     // 1. Register ONLY needed WASI imports (function indices 0..num_imports-1).
-    when(nd.wasi_fd_write) { rt.imp_fd_write = add_import(&mut rt, pool, "fd_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
-    when(nd.wasi_fd_read) { rt.imp_fd_read = add_import(&mut rt, pool, "fd_read", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
-    when(nd.wasi_proc_exit) { rt.imp_proc_exit = add_import(&mut rt, pool, "proc_exit", Vec::from_array([VAL_I32]), VAL_VOID) };
-    when(nd.wasi_clock) { rt.imp_clock_time_get = add_import(&mut rt, pool, "clock_time_get", Vec::from_array([VAL_I32, VAL_I64, VAL_I32]), VAL_I32) };
-    when(nd.wasi_random) { rt.imp_random_get = add_import(&mut rt, pool, "random_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32) };
-    when(nd.wasi_args) {
+    if(nd.wasi_fd_write) { rt.imp_fd_write = add_import(&mut rt, pool, "fd_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
+    if(nd.wasi_fd_read) { rt.imp_fd_read = add_import(&mut rt, pool, "fd_read", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
+    if(nd.wasi_proc_exit) { rt.imp_proc_exit = add_import(&mut rt, pool, "proc_exit", Vec::from_array([VAL_I32]), VAL_VOID) };
+    if(nd.wasi_clock) { rt.imp_clock_time_get = add_import(&mut rt, pool, "clock_time_get", Vec::from_array([VAL_I32, VAL_I64, VAL_I32]), VAL_I32) };
+    if(nd.wasi_random) { rt.imp_random_get = add_import(&mut rt, pool, "random_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32) };
+    if(nd.wasi_args) {
         rt.imp_args_sizes_get = add_import(&mut rt, pool, "args_sizes_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
         rt.imp_args_get = add_import(&mut rt, pool, "args_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32)
     };
-    when(nd.wasi_poll) { rt.imp_poll_oneoff = add_import(&mut rt, pool, "poll_oneoff", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
+    if(nd.wasi_poll) { rt.imp_poll_oneoff = add_import(&mut rt, pool, "poll_oneoff", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
     rt.num_imports = rt.imports.len() as u32;
     rt.rt_base = rt.num_imports + (sp.fns.len() as u32);
 
     // 2. Reserve & emit ONLY needed runtime helper functions (placed right after `sp.fns`).
-    when(nd.mem) {
+    if(nd.mem) {
         let f_memset = reserve_rt(&mut rt, pool, "__wasm_memset", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
         let f_memmove = reserve_rt(&mut rt, pool, "__wasm_memmove", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
         let f_memdiffer = reserve_rt(&mut rt, pool, "__wasm_memdiffer", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
@@ -2581,7 +2581,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_memcmp, emit_memcmp_body());
         set_rt_body(&mut rt, f_strlen, emit_strlen_body())
     };
-    when(nd.alloc) {
+    if(nd.alloc) {
         let (f_ms, f_mm) = (rt.fn_memset, rt.fn_memmove);
         let f_alloc = reserve_rt(&mut rt, pool, "__wasm_alloc", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
         let f_az = reserve_rt(&mut rt, pool, "__wasm_alloc_zeroed", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
@@ -2593,7 +2593,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_free, emit_free_body());
         set_rt_body(&mut rt, f_realloc, emit_realloc_body(f_alloc, f_az, f_free, f_mm, f_ms))
     };
-    when(nd.env) {
+    if(nd.env) {
         let (f_al, f_fr) = (rt.fn_alloc, rt.fn_free);
         let f_ea = reserve_rt(&mut rt, pool, "__wasm_env_alloc", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
         let f_er = reserve_rt(&mut rt, pool, "__wasm_env_release", Vec::from_array([VAL_I32]), VAL_I32);
@@ -2601,7 +2601,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ea, emit_env_alloc_body(f_al));
         set_rt_body(&mut rt, f_er, emit_env_release_body(f_fr))
     };
-    when(nd.checked) {
+    if(nd.checked) {
         let c0 = reserve_rt(&mut rt, pool, "__wasm_ck_uadd64", Vec::from_array([VAL_I64, VAL_I64]), VAL_I64);
         let c1 = reserve_rt(&mut rt, pool, "__wasm_ck_sadd64", Vec::from_array([VAL_I64, VAL_I64]), VAL_I64);
         let c2 = reserve_rt(&mut rt, pool, "__wasm_ck_usub64", Vec::from_array([VAL_I64, VAL_I64]), VAL_I64);
@@ -2629,7 +2629,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, d4, emit_ck_bin32_body(4));
         set_rt_body(&mut rt, d5, emit_ck_bin32_body(5))
     };
-    when(nd.wasi_clock) {
+    if(nd.wasi_clock) {
         let imp_ck = rt.imp_clock_time_get;
         let f_ns = reserve_rt(&mut rt, pool, "__wasm_clock_time_ns", Vec::from_array([VAL_I32]), VAL_I64);
         let f_gt = reserve_rt(&mut rt, pool, "__wasm_clock_gettime", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
@@ -2637,13 +2637,13 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ns, emit_clock_time_ns_body(imp_ck));
         set_rt_body(&mut rt, f_gt, emit_clock_gettime_body(imp_ck))
     };
-    when(nd.sleep_ns) {
+    if(nd.sleep_ns) {
         let imp_po = rt.imp_poll_oneoff;
         let f_slp = reserve_rt(&mut rt, pool, "__wasm_sleep_ns", Vec::from_array([VAL_I64, VAL_I64]), VAL_VOID);
         rt.fn_sleep_ns = f_slp;
         set_rt_body(&mut rt, f_slp, emit_sleep_ns_body(imp_po))
     };
-    when(nd.reactor) {
+    if(nd.reactor) {
         let (f_az, f_ck, imp_po) = (rt.fn_alloc_zeroed, rt.fn_clock_time_ns, rt.imp_poll_oneoff);
         let f_vc = reserve_rt(&mut rt, pool, "__wasm_vfd_create", Vec::from_array([VAL_I32, VAL_I64]), VAL_I32);
         let f_vx = reserve_rt(&mut rt, pool, "__wasm_vfd_close", Vec::from_array([VAL_I32]), VAL_I32);
@@ -2662,14 +2662,14 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ec, emit_epoll_ctl_body());
         set_rt_body(&mut rt, f_ew, emit_epoll_wait_body(f_ck, imp_po))
     };
-    when(nd.wasi_fd_write and { nd.console }) {
+    if(nd.wasi_fd_write and { nd.console }) {
         let (imp_fw, f_vw) = (rt.imp_fd_write, rt.fn_vfd_write);
         let f_fwa = reserve_rt(&mut rt, pool, "__wasm_fd_write_all", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
         let f_wr = reserve_rt(&mut rt, pool, "__wasm_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
         rt.fn_fd_write_all = f_fwa; rt.fn_write = f_wr;
         set_rt_body(&mut rt, f_fwa, emit_fd_write_all_body(imp_fw));
         set_rt_body(&mut rt, f_wr, emit_write_body(f_fwa, f_vw));
-        when(nd.alloc) {
+        if(nd.alloc) {
             let f_ra = rt.fn_realloc;
             let f_bp = reserve_rt(&mut rt, pool, "__wasm_buf_push", Vec::from_array([VAL_I32]), VAL_VOID);
             let f_gc = reserve_rt(&mut rt, pool, "__wasm_glo3_char", Vec::from_array([VAL_I64]), VAL_VOID);
@@ -2682,15 +2682,15 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
             set_rt_body(&mut rt, f_gl, emit_glo3_line_body(f_bp, f_fwa));
             set_rt_body(&mut rt, f_pu, emit_push_u64_body(f_bp));
             set_rt_body(&mut rt, f_pi, emit_push_i64_body(f_bp, f_pu))
-        }
+        };
     };
-    when(nd.wasi_fd_read) {
+    if(nd.wasi_fd_read) {
         let (imp_fr, f_vr) = (rt.imp_fd_read, rt.fn_vfd_read);
         let f_rd = reserve_rt(&mut rt, pool, "__wasm_read", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
         rt.fn_read = f_rd;
         set_rt_body(&mut rt, f_rd, emit_read_body(imp_fr, f_vr))
     };
-    when(nd.value_io) {
+    if(nd.value_io) {
         let (f_al, f_bp, f_pu, f_pi, f_gl) = (rt.fn_alloc, rt.fn_buf_push, rt.fn_push_u64, rt.fn_push_i64, rt.fn_glo3_line);
         let f_dn = reserve_rt(&mut rt, pool, "__wasm_dec_nat", Vec::from_array([VAL_I32, VAL_I32]), VAL_I64);
         let f_sl = reserve_rt(&mut rt, pool, "__wasm_skip_lay", Vec::from_array([VAL_I32, VAL_I32]), VAL_VOID);
@@ -2701,26 +2701,26 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_sl, emit_skip_lay_body(f_dn, f_sl));
         set_rt_body(&mut rt, f_it, emit_init_tables_body(f_al, f_dn, f_sl));
         set_rt_body(&mut rt, f_gs, emit_glo3_start_body(f_it, void_sig));
-        when(f_bp != NO_IDX) {
+        if(f_bp != NO_IDX) {
             let f_sv = reserve_rt(&mut rt, pool, "__wasm_show_val", Vec::from_array([VAL_I32, VAL_I32]), VAL_VOID);
             let f_gw = reserve_rt(&mut rt, pool, "__wasm_glo3_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_VOID);
             rt.fn_show_val = f_sv; rt.fn_glo3_write = f_gw;
             set_rt_body(&mut rt, f_sv, emit_show_val_body(f_bp, f_pu, f_pi, f_dn, f_sl, f_sv));
             set_rt_body(&mut rt, f_gw, emit_glo3_write_body(f_sv, f_gl))
-        }
+        };
     };
-    when(nd.float_rt) {
+    if(nd.float_rt) {
         let f_fl = reserve_rt(&mut rt, pool, "__wasm_glo3_float", Vec::from_array([VAL_I64, VAL_I32]), VAL_VOID);
         rt.fn_glo3_float = f_fl;
         set_rt_body(&mut rt, f_fl, emit_glo3_float_body())
     };
-    when(nd.wasi_random) {
+    if(nd.wasi_random) {
         let imp_rg = rt.imp_random_get;
         let f_gr = reserve_rt(&mut rt, pool, "__wasm_getrandom", Vec::from_array([VAL_I32, VAL_I32]), VAL_I64);
         rt.fn_getrandom = f_gr;
         set_rt_body(&mut rt, f_gr, emit_getrandom_body(imp_rg))
     };
-    when(nd.wasi_args) {
+    if(nd.wasi_args) {
         let (imp_as, imp_ag) = (rt.imp_args_sizes_get, rt.imp_args_get);
         let f_ac = reserve_rt(&mut rt, pool, "__wasm_args_count", Vec::new(), VAL_I32);
         let f_ab = reserve_rt(&mut rt, pool, "__wasm_args_buf_size", Vec::new(), VAL_I32);
@@ -2730,20 +2730,20 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ab, emit_args_sizes_body(imp_as, true));
         set_rt_body(&mut rt, f_ag, emit_args_get_body(imp_ag))
     };
-    when(nd.glo3_read) {
+    if(nd.glo3_read) {
         let (imp_as, imp_ag, f_al, imp_pe) = (rt.imp_args_sizes_get, rt.imp_args_get, rt.fn_alloc, rt.imp_proc_exit);
         let f_gr = reserve_rt(&mut rt, pool, "__wasm_glo3_read", Vec::from_array([VAL_I32]), VAL_VOID);
         rt.fn_glo3_read = f_gr;
         set_rt_body(&mut rt, f_gr, emit_glo3_read_body(imp_as, imp_ag, f_al, imp_pe))
     };
-    when(nd.math_trig) {
+    if(nd.math_trig) {
         let f_sn = reserve_rt(&mut rt, pool, "__wasm_sin", Vec::from_array([VAL_F64]), VAL_F64);
         let f_cs = reserve_rt(&mut rt, pool, "__wasm_cos", Vec::from_array([VAL_F64]), VAL_F64);
         rt.fn_sin = f_sn; rt.fn_cos = f_cs;
         set_rt_body(&mut rt, f_sn, emit_trig_body(false));
         set_rt_body(&mut rt, f_cs, emit_trig_body(true))
     };
-    when(nd.effects) {
+    if(nd.effects) {
         let (f_al, f_fr) = (rt.fn_alloc, rt.fn_free);
         let f_sv = reserve_rt(&mut rt, pool, "__wasm_eff_save", Vec::new(), VAL_I32);
         let f_rs = reserve_rt(&mut rt, pool, "__wasm_eff_restore", Vec::from_array([VAL_I32]), VAL_VOID);
@@ -2762,7 +2762,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_far, emit_eff_far_body());
         set_rt_body(&mut rt, f_fb, emit_eff_far_back_body())
     };
-    when(nd.par) {
+    if(nd.par) {
         let adapt_sig = intern_sig(pool, &Vec::from_array([VAL_I32, VAL_I32, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I32]), VAL_I64);
         let f_pj = reserve_rt(&mut rt, pool, "__wasm_par_join", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_VOID);
         let f_ps = reserve_rt(&mut rt, pool, "__wasm_par_spawn", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_VOID);
@@ -2770,7 +2770,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_pj, emit_par_join_body(adapt_sig));
         set_rt_body(&mut rt, f_ps, emit_par_spawn_body(adapt_sig))
     };
-    when(nd.intr_atomics) {
+    if(nd.intr_atomics) {
         let f_r32 = reserve_rt(&mut rt, pool, "__wasm_intr_rmw32", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
         let f_r64 = reserve_rt(&mut rt, pool, "__wasm_intr_rmw64", Vec::from_array([VAL_I32, VAL_I32, VAL_I64]), VAL_I64);
         let f_c32 = reserve_rt(&mut rt, pool, "__wasm_intr_cas32", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
@@ -2781,7 +2781,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_c32, emit_intr_cas32_body());
         set_rt_body(&mut rt, f_c64, emit_intr_cas64_body())
     };
-    when(nd.intr_bits) {
+    if(nd.intr_bits) {
         let f_b32 = reserve_rt(&mut rt, pool, "__wasm_bswap32", Vec::from_array([VAL_I32]), VAL_I32);
         let f_b64 = reserve_rt(&mut rt, pool, "__wasm_bswap64", Vec::from_array([VAL_I64]), VAL_I64);
         let f_rv32 = reserve_rt(&mut rt, pool, "__wasm_bitrev32", Vec::from_array([VAL_I32]), VAL_I32);
@@ -2806,7 +2806,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ss, emit_sat_sub_u64_body());
         set_rt_body(&mut rt, f_np, emit_next_pow2_u64_body())
     };
-    when(nd.cells) {
+    if(nd.cells) {
         let (f_al, f_ra, f_fr, f_mm) = (rt.fn_alloc, rt.fn_realloc, rt.fn_free, rt.fn_memmove);
         let f_hn = reserve_rt(&mut rt, pool, "__wasm_heap_new", Vec::from_array([VAL_I32, VAL_I64]), VAL_I64);
         let f_ht = reserve_rt(&mut rt, pool, "__wasm_heap_try_take", Vec::from_array([VAL_I64, VAL_I32, VAL_I64]), VAL_I32);
@@ -2818,7 +2818,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_hp, emit_heap_put_body(f_al, f_fr, f_mm));
         set_rt_body(&mut rt, f_hf, emit_heap_free_body(f_fr))
     };
-    when(nd.start_entry and { sp.has_main } and { sp.main_fn < sp.fns.len() }) {
+    if(nd.start_entry and { sp.has_main } and { sp.main_fn < sp.fns.len() }) {
         let mf = &sp.fns[sp.main_fn];
         let main_idx = rt.num_imports + (sp.main_fn as u32);
         let imp_pe = rt.imp_proc_exit;
@@ -2832,7 +2832,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
 pub fn encode_import_section(rt: &WasmRt) -> Vec<u8> {
     let mut s: Vec<u8> = Vec::new();
     push_u32_leb(&mut s, rt.imports.len() as u32);
-    for_n(rt.imports.len()) { i =>
+    for(0..rt.imports.len()) { i =>
         let imp = &rt.imports[i];
         push_str(&mut s, imp.mod_name.as_str());
         push_str(&mut s, imp.field_name.as_str());

@@ -24,7 +24,7 @@ pub fn gray_scott_step_gpu(
     let vi: GpuSlice<f32> = GpuSlice::new(v_in, total);
     let uo: GpuMutSlice<f32> = GpuMutSlice::new(u_out, total);
     let vo: GpuMutSlice<f32> = GpuMutSlice::new(v_out, total);
-    when(idx < total) {
+    if(idx < total) {
         let y = idx / width;
         let x = idx - y * width;
         let xm = if(x == 0u32) { width - 1u32 } else { x - 1u32 };
@@ -69,5 +69,5 @@ pub fn gray_scott_step_gpu(
 
         uo.set(idx, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nu)));
         vo.set(idx, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nv)))
-    }
+    };
 }

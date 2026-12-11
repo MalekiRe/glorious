@@ -7,6 +7,7 @@
 //   - Linux / macOS: system OpenSSL (`libssl.so.3` / `libssl.dylib` via `dlopen`)
 // Zero extra link flags required on either platform.
 
+use std::intrinsics::{ptr_mut_address};
 use std::c::{c_string, text_at, read_bytes, malloc, free};
 use std::net::{Net, to_socket_addrs, socket_connect};
 use std::vec::{Vec};
@@ -71,7 +72,7 @@ pub fn tls_server_context(cert_path: &str, key_path: &str) -> Result<TlsContext,
 pub fn tls_context_free(c: TlsContext) {
     match(c) {
         TlsContext { ptr } =>
-            when(ptr != 0usize) { unsafe { glo_abi_tls_ctx_free(ptr) } }
+            if(ptr != 0usize) { unsafe { glo_abi_tls_ctx_free(ptr) } };
     }
 }
 
@@ -89,12 +90,12 @@ pub fn tls_connect_fd(ctx: &TlsContext, fd: i32, host: &str, verify_host: Bool) 
 }
 
 pub fn tls_connect(ctx: &TlsContext, host: &str, port: u16, verify_host: Bool) -> Result<TlsStream, HttpError> / {Net} {
-    let target = str_cat((host, ":", format(&int(port))));
+    let target = "" + host + ":" + format(&int(port));
     let addrs = match(to_socket_addrs(String::as_str(&target))) {
         Ok(a) => a,
         Err(e) => return(Err(HttpError::Io(e.code)), @tls_connect)
     };
-    when(Vec::len(&addrs) == 0usize) {
+    if(Vec::len(&addrs) == 0usize) {
         return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @tls_connect)
     };
     let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
@@ -148,7 +149,7 @@ pub fn tls_read(s: &TlsStream, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
 
 fn tls_write_ptr(ptr: usize, bytes: &[u8]) -> Result<usize, HttpError> {
     let n = bytes.len();
-    when(n == 0usize) { return(Ok(0usize), @tls_write_ptr) };
+    if(n == 0usize) { return(Ok(0usize), @tls_write_ptr) };
     unsafe {
         let mut copy = bytes.to_vec();
         let bptr = ptr_mut_address(Vec::as_mut_ptr(&copy));
@@ -165,7 +166,7 @@ pub fn tls_write(s: &TlsStream, bytes: &[u8]) -> Result<usize, HttpError> {
 pub fn tls_close(s: TlsStream) {
     match(s) {
         TlsStream { ptr } =>
-            when(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } }
+            if(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } };
     }
 }
 
@@ -196,12 +197,12 @@ pub fn https_request(
     req: &Request,
     verify_peer: Bool
 ) -> Result<Response, HttpError> / {Net} {
-    let target = str_cat((host, ":", format(&int(port))));
+    let target = "" + host + ":" + format(&int(port));
     let addrs = match(to_socket_addrs(String::as_str(&target))) {
         Ok(a) => a,
         Err(e) => return(Err(HttpError::Io(e.code)), @https_request)
     };
-    when(Vec::len(&addrs) == 0usize) {
+    if(Vec::len(&addrs) == 0usize) {
         return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @https_request)
     };
     let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
@@ -229,7 +230,7 @@ pub fn https_request_on_fd(
         Err(e) => return(Err(e), @https_request_on_fd)
     };
     let alpn = tls_alpn(&stream);
-    let authority = if(port == 443u16) { String::from(host) } else { str_cat((host, ":", format(&int(port)))) };
+    let authority = if(port == 443u16) { String::from(host) } else { "" + host + ":" + format(&int(port)) };
 
     let resp = if(String::as_str(&alpn) == "h2") {
         run_http_net_tls(&stream, fn() -> Result<Response, HttpError> / {HttpNet} {
@@ -242,7 +243,7 @@ pub fn https_request_on_fd(
         let mut req11 = Request::new(clone(&req.method), String::as_str(&req.target));
         req11.headers = clone(&req.headers);
         req11.body = clone(&req.body);
-        when(Headers::get(&req11.headers, "Host").is_none()) {
+        if(Headers::get(&req11.headers, "Host").is_none()) {
             Headers::set(&mut req11.headers, "Host", String::as_str(&authority))
         };
         Headers::set(&mut req11.headers, "Connection", "close");

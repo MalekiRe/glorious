@@ -54,17 +54,17 @@ pub fn trace_spheres_gpu(
     let smem_dirty: SmemView<f32, Dirty> = SmemArena::alloc_view(&mut arena, 128u32);
 
     let tid = gpu_tid_x();
-    when(tid < scene_floats) {
-        when(tid < 128u32) {
+    if(tid < scene_floats) {
+        if(tid < 128u32) {
             smem_dirty.store(tid, scene.get(tid))
-        }
+        };
     };
 
     // Linear typestate barrier: transitions SmemView from Dirty -> Ready across the entire block!
     let (blk, smem_ready) = publish_block(blk, smem_dirty);
 
     let gid = global_id_x();
-    when(gid < total_pixels) {
+    if(gid < total_pixels) {
         let px = gid % width;
         let py = gid / width;
 
@@ -107,15 +107,15 @@ pub fn trace_spheres_gpu(
             let hb = gpu_f32_fma(ocx, rdx, gpu_f32_fma(ocy, rdy, gpu_f32_mul(ocz, rdz)));
             let c = gpu_f32_sub(gpu_f32_fma(ocx, ocx, gpu_f32_fma(ocy, ocy, gpu_f32_mul(ocz, ocz))), gpu_f32_mul(rad, rad));
             let disc = gpu_f32_sub(gpu_f32_mul(hb, hb), c);
-            when(disc >= 0.0f32) {
+            if(disc >= 0.0f32) {
                 let t = gpu_f32_sub(gpu_f32_sub(0.0f32, hb), gpu_f32_sqrt(disc));
-                when(t > 0.001f32) {
-                    when(t < best_t) {
+                if(t > 0.001f32) {
+                    if(t < best_t) {
                         best_t = t;
                         best_i = si;
                         hit = 1u32
-                    }
-                }
+                    };
+                };
             };
             si = si + 1u32
         };

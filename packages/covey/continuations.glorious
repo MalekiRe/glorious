@@ -59,9 +59,9 @@ fn main() -> i64 {
         )))
         .build();
     for(0..20) { _ => app.emit(&Update); };
-    say(load(&count));
-    say(load(&wrong));
-    say("--");
+    println(load(&count));
+    println(load(&wrong));
+    println("--");
 
     let total = AtomicInt::new(0);
     let visits: Shared<Vec<i64>> = Shared::new(Vec::new());
@@ -80,8 +80,8 @@ fn main() -> i64 {
         match(app.world.get_mut<Gate>(gate)) { Some(mut g) => g.0 = enabled[k];, None => () };
         app.emit(&Update);
 };
-    say(with_shared_mut(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
-    say("--");
+    println(with_shared_mut(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
+    println("--");
 
     let active = AtomicInt::new(0);
     let overlapped = AtomicInt::new(0);
@@ -105,7 +105,7 @@ fn main() -> i64 {
         .build();
     let entity = app.world.spawn_bundle((Value(0),));
     for(0..20) { _ => app.emit(&Update); };
-    say(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
-    say(load(&overlapped));
+    println(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
+    println(load(&overlapped));
     0
 }

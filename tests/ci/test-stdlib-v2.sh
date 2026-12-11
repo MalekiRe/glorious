@@ -213,7 +213,7 @@ fn main() {
     let trail_sp = "x,y,".split_iter(",").collect_vec();
     must(trail_sp.len() == 3usize and { trail_sp[2] == "" }, "trailing split_iter");
 
-    say("ITER_V2_OK dot=260 csv=60")
+    println("ITER_V2_OK dot=260 csv=60")
 }
 EOF
 run_case "iter_v2" "ITER_V2_OK"
@@ -284,7 +284,7 @@ fn main() {
     let s2 = BTreeSet::from([3, 4, 6, 7]);
     must(s1.len() == 5usize and { s1.union(&s2).len() == 7usize }, "btreeset i32");
 
-    say("BTREE_V2_OK n=5000 str=600")
+    println("BTREE_V2_OK n=5000 str=600")
 }
 EOF
 run_case "btree_v2" "BTREE_V2_OK"
@@ -333,7 +333,6 @@ fn main() {
     must((o_none or { Some(42) }).unwrap() == 42, "or fallback");
     must((o_some else { 5 }) == 10 and { (o_none else { 5 }) == 5 }, "else default");
     must((o_none else { 88 }) == 88, "else lazy");
-    must(o_none.unwrap_or_default() == 0 and { o_some.unwrap_or_default() == 10 }, "unwrap_or_default");
 
     // Drop String payloads (verify zero leaks under LSan when discarding default/err!)
     let s_ok: Result<String, String> = Ok(String::from("kept"));
@@ -347,8 +346,8 @@ fn main() {
     must((r_ok or { e => Err(e.len()) }).unwrap() == 7, "or map_err ok");
     must((r_err or { e => Err(e.len()) }).unwrap_err() == 4usize, "or map_err + unwrap_err");
     must(r_err.expect_err("must be err") == "boom", "expect_err");
-    must(option(r_ok).unwrap() == 7 and { option(r_err).is_none() }, "option(result)");
-    must(option(not(r_ok)).is_none() and { option(not(r_err)).unwrap() == "boom" }, "option(not(result))");
+    must((match(r_ok) { Ok(v) => Some(v), Err(_) => None }).unwrap() == 7 and { (match(r_err) { Ok(v) => Some(v), Err(_) => None }).is_none() }, "match result->option");
+    must((match(not(r_ok)) { Ok(v) => Some(v), Err(_) => None }).is_none() and { (match(not(r_err)) { Ok(v) => Some(v), Err(_) => None }).unwrap() == "boom" }, "match not(result)->option");
     must((o_some or { Err("missing") }).unwrap() == 10 and { (o_none or { Err("missing") }).unwrap_err() == "missing" }, "or Err");
     must((o_none or { Err(String::from("lazy")) }).unwrap_err().as_str() == "lazy", "or lazy Err");
 
@@ -359,34 +358,12 @@ fn main() {
 
     let mut log_v: i64 = 0;
     let r_ins: Result<i64, &str> = Ok(12i64);
-    when(r_ins.as_ref()) { x => log_v = *x };
+    if(r_ins.as_ref()) { x => log_v = *x };
     must(r_ins.unwrap() == 12 and { log_v == 12 }, "when as_ref");
     let mut log_e: usize = 0;
     let re2: Result<i64, &str> = Err("xyz");
-    when(not(re2.as_ref())) { e => log_e = e.len() };
+    if(not(re2.as_ref())) { e => log_e = e.len() };
     must(re2.unwrap_err() == "xyz" and { log_e == 3usize }, "when not as_ref");
-
-    let n = 55i64;
-    let nref: Option<&i64> = Some(&n);
-    must(nref.copied().unwrap() == 55, "copied");
-    let owned = String::from("clone_me");
-    let oref: Option<&String> = Some(&owned);
-    must(oref.cloned().unwrap().as_str() == "clone_me", "cloned");
-
-    let oo: Option<Option<i64>> = Some(Some(99));
-    must(oo.flatten().unwrap() == 99, "flatten");
-    let or1: Option<Result<i64, &str>> = Some(Ok(5));
-    let or2: Option<Result<i64, &str>> = Some(Err("e"));
-    let or3: Option<Result<i64, &str>> = None;
-    must(or1.transpose().unwrap().unwrap() == 5, "opt<res> transpose ok");
-    must(or2.transpose().unwrap_err() == "e", "opt<res> transpose err");
-    must(or3.transpose().unwrap().is_none(), "opt<res> transpose none");
-    let ro1: Result<Option<i64>, &str> = Ok(Some(6));
-    let ro2: Result<Option<i64>, &str> = Ok(None);
-    let ro3: Result<Option<i64>, &str> = Err("f");
-    must(ro1.transpose().unwrap().unwrap() == 6, "res<opt> transpose some");
-    must(ro2.transpose().is_none(), "res<opt> transpose none");
-    must(ro3.transpose().unwrap().unwrap_err() == "f", "res<opt> transpose err");
 
     // --- Into / TryFrom / TryInto / AsRef / AsMut ---
     let cm: Centimeters = Into::into(Meters { v: 4 });
@@ -417,7 +394,7 @@ fn main() {
     let out = MemoryCursor::into_inner(wcur);
     must(out.len() == 2usize and { out[1] == 75u8 }, "BufWriter");
 
-    say("COMBINATORS_V2_OK count=22")
+    println("COMBINATORS_V2_OK count=22")
 }
 EOF
 run_case "combinators_v2" "COMBINATORS_V2_OK"
@@ -436,7 +413,7 @@ fn pipeline(xs: &[i64]) -> i64 {
 }
 fn main() {
     let xs = Vec::from_array([1i64, 2, 3, 4, 5, 6]);
-    say(to_string(&pipeline(xs.as_slice())))
+    println(to_string(&pipeline(xs.as_slice())))
 }
 EOF
 if (ulimit -c 0; nice -n 19 ionice -c 3 "$G" ir --library "$LIB" "$WORK/iter_ir_check.glorious" -o "$WORK/iter_ir_check.ll" >"$WORK/ir.log" 2>&1); then

@@ -82,12 +82,12 @@ fn b3_compress(cv: &Vec<u32>, block_words: &Vec<u32>, block_len: u32, flags: u32
         iv[0], iv[1], iv[2], iv[3], 0u32, 0u32, block_len, flags
     ]);
     let mut m = Vec::with_capacity(16);
-    for_n(16) { i => Vec::push(&mut m, block_words[i]) };
-    for_n(7) { r =>
+    for(0..16) { i => Vec::push(&mut m, block_words[i]) };
+    for(0..7) { r =>
         b3_round(&mut s, &m);
-        when(r < 6) { m = b3_permute(&m) }
+        if(r < 6) { m = b3_permute(&m) };
     };
-    for_n(8) { i =>
+    for(0..8) { i =>
         s[i] = int_xor(s[i], s[i + 8]);
         s[i + 8] = int_xor(s[i + 8], cv[i])
     };
@@ -96,23 +96,23 @@ fn b3_compress(cv: &Vec<u32>, block_words: &Vec<u32>, block_len: u32, flags: u32
 
 fn b3_hash_chunk(key_words: &Vec<u32>, data: &Vec<u8>, base_flags: u32) -> Vec<u32> {
     let mut cv = Vec::with_capacity(8);
-    for_n(8) { i => Vec::push(&mut cv, key_words[i]) };
+    for(0..8) { i => Vec::push(&mut cv, key_words[i]) };
     let total = data.len();
     let n_blocks = if(total == 0) { 1 } else { (total + 63) / 64 };
-    for_n(n_blocks) { b =>
+    for(0..n_blocks) { b =>
         let start = b * 64;
         let rem = if(total > start) { total - start } else { 0 };
         let blen = if(rem < 64) { rem } else { 64 };
         let mut blk = Vec::filled(64, 0u8);
-        for_n(blen) { k => blk[k] = data[start + k] };
+        for(0..blen) { k => blk[k] = data[start + k] };
         let mut words = Vec::with_capacity(16);
-        for_n(16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
+        for(0..16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
         let mut f = base_flags;
-        when(b == 0) { f = int_or(f, B3_CHUNK_START) };
-        when(b + 1 == n_blocks) { f = int_or(f, int_or(B3_CHUNK_END, B3_ROOT)) };
+        if(b == 0) { f = int_or(f, B3_CHUNK_START) };
+        if(b + 1 == n_blocks) { f = int_or(f, int_or(B3_CHUNK_END, B3_ROOT)) };
         let out = b3_compress(&cv, &words, blen as u32, f);
         let mut next_cv = Vec::with_capacity(8);
-        for_n(8) { i => Vec::push(&mut next_cv, out[i]) };
+        for(0..8) { i => Vec::push(&mut next_cv, out[i]) };
         cv = next_cv
     };
     cv
@@ -124,7 +124,7 @@ fn blake3_derive_key(context: &str, key_material: &Vec<u8>) -> Vec<u8> {
     let ctx_key = b3_hash_chunk(&iv, &ctx_bytes, B3_DERIVE_KEY_CONTEXT);
     let out_words = b3_hash_chunk(&ctx_key, key_material, B3_DERIVE_KEY_MATERIAL);
     let mut out = Vec::with_capacity(32);
-    for_n(8) { i => push_le32(&mut out, out_words[i]) };
+    for(0..8) { i => push_le32(&mut out, out_words[i]) };
     out
 }
 
@@ -196,13 +196,13 @@ fn load_be16(b: &Vec<u8>, o: usize) -> u16 {
 fn str_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
 fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
     let mut out = String::with_capacity(len);
-    for_n(len) { i =>
+    for(0..len) { i =>
         let c = bs[start + i];
         if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
         else if(c == 10u8) { out.push('\n') }
@@ -214,7 +214,7 @@ fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
 fn json_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -243,7 +243,7 @@ fn derive_tag(label: &str, seed: &Vec<u8>, salt: i64) -> Vec<u8> {
 fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
     let n = if(len <= 0i32 or { ptr == 0i32 }) { 0 } else { len as usize };
     let mut out = Vec::with_capacity(n);
-    for_n(n) { i =>
+    for(0..n) { i =>
         Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) })
     };
     out
@@ -252,7 +252,7 @@ fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
 fn write_bytes_capped(out_ptr: i32, out_cap: i32, bs: &Vec<u8>) -> i32 {
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
-    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
 
@@ -260,7 +260,7 @@ fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
     let bs = s.as_bytes();
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
-    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
 
@@ -270,32 +270,32 @@ fn frame_short_name(f: &Frame) -> String {
     match(f) {
         Frame::Padding => String::from("PADDING"),
         Frame::Ping => String::from("PING"),
-        Frame::Ack(largest, _, first_r, _) => str_cat(("ACK(#", *largest as i64, ",r=", *first_r as i64, ")")),
-        Frame::ResetStream(sid, _, _) => str_cat(("RESET_STREAM(", *sid as i64, ")")),
-        Frame::StopSending(sid, _) => str_cat(("STOP_SENDING(", *sid as i64, ")")),
-        Frame::Crypto(off, d) => str_cat(("CRYPTO(off=", *off as i64, ",len=", d.len() as i64, ")")),
+        Frame::Ack(largest, _, first_r, _) => "ACK(#" + *largest as i64 + ",r=" + *first_r as i64 + ")",
+        Frame::ResetStream(sid, _, _) => "RESET_STREAM(" + *sid as i64 + ")",
+        Frame::StopSending(sid, _) => "STOP_SENDING(" + *sid as i64 + ")",
+        Frame::Crypto(off, d) => "CRYPTO(off=" + *off as i64 + ",len=" + d.len() as i64 + ")",
         Frame::NewToken(_) => String::from("NEW_TOKEN"),
         Frame::Stream(sid, off, fin, d) =>
-            str_cat(("STREAM(id=", *sid as i64, ",off=", *off as i64, ",len=", d.len() as i64, if(*fin) { ",FIN)" } else { ")" })),
-        Frame::MaxData(m) => str_cat(("MAX_DATA(", *m as i64, ")")),
-        Frame::MaxStreamData(sid, m) => str_cat(("MAX_STREAM_DATA(", *sid as i64, ",", *m as i64, ")")),
-        Frame::MaxStreams(_, m) => str_cat(("MAX_STREAMS(", *m as i64, ")")),
-        Frame::NewConnectionId(seq, _, _, _) => str_cat(("NEW_CID(", *seq as i64, ")")),
-        Frame::RetireConnectionId(seq) => str_cat(("RETIRE_CID(", *seq as i64, ")")),
+            "STREAM(id=" + *sid as i64 + ",off=" + *off as i64 + ",len=" + d.len() as i64 + (if(*fin) { ",FIN)" } else { ")" }),
+        Frame::MaxData(m) => "MAX_DATA(" + *m as i64 + ")",
+        Frame::MaxStreamData(sid, m) => "MAX_STREAM_DATA(" + *sid as i64 + "," + *m as i64 + ")",
+        Frame::MaxStreams(_, m) => "MAX_STREAMS(" + *m as i64 + ")",
+        Frame::NewConnectionId(seq, _, _, _) => "NEW_CID(" + *seq as i64 + ")",
+        Frame::RetireConnectionId(seq) => "RETIRE_CID(" + *seq as i64 + ")",
         Frame::PathChallenge(_) => String::from("PATH_CHALLENGE"),
         Frame::PathResponse(_) => String::from("PATH_RESPONSE"),
-        Frame::ConnectionClose(_, err, _, _) => str_cat(("CONN_CLOSE(", *err as i64, ")")),
+        Frame::ConnectionClose(_, err, _, _) => "CONN_CLOSE(" + *err as i64 + ")",
         Frame::HandshakeDone => String::from("HANDSHAKE_DONE"),
-        Frame::Datagram(d) => str_cat(("DATAGRAM(", d.len() as i64, "B)"))
+        Frame::Datagram(d) => "DATAGRAM(" + d.len() as i64 + "B)"
     }
 }
 
 fn append_frame_info(frames: &Vec<Frame>, kname: &str, pn: i64, summary: &mut String, frames_json: &mut String, fcount: &mut usize) {
-    for_n(frames.len()) { fi =>
+    for(0..frames.len()) { fi =>
         let is_pad = match(&frames[fi]) { Frame::Padding => true, _ => false };
-        when(not(is_pad)) {
+        if(not(is_pad)) {
             let nm = frame_short_name(&frames[fi]);
-            when(*fcount > 0) {
+            if(*fcount > 0) {
                 summary.push_str(" + ");
                 frames_json.push_str(",")
             };
@@ -305,7 +305,7 @@ fn append_frame_info(frames: &Vec<Frame>, kname: &str, pn: i64, summary: &mut St
                 ",\"frame\":\"", json_escape(nm.as_str()).as_str(), "\"}"
             ));
             *fcount = *fcount + 1
-        }
+        };
     }
 }
 
@@ -326,14 +326,14 @@ fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (String
             Some(v) => v,
             None => { keep = false; (PKT_1RTT, Vec::new()) }
         };
-        when(keep) {
+        if(keep) {
             let sp_idx = if(ptype == PKT_INITIAL) { SPACE_INITIAL }
                 else if(ptype == PKT_HANDSHAKE) { SPACE_HANDSHAKE }
                 else { SPACE_APP };
             let kname = if(ptype == PKT_INITIAL) { "Initial" }
                 else if(ptype == PKT_HANDSHAKE) { "Handshake" }
                 else { "1-RTT" };
-            when(iter == 1) { kind = String::from(kname) };
+            if(iter == 1) { kind = String::from(kname) };
             let lrx = if(is_tx) {
                 if(conn.spaces[sp_idx].next_pn > 0u64) { conn.spaces[sp_idx].next_pn - 1u64 } else { 0u64 }
             } else {
@@ -353,30 +353,30 @@ fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (String
             match(dec_opt) {
                 None => keep = false,
                 Some(dp) =>
-                    when(first_pn < 0) { first_pn = dp.pn as i64 };
+                    if(first_pn < 0) { first_pn = dp.pn as i64 };
                     offset = dp.next_offset;
-                    when(decode_frames(&dp.payload)) { frames =>
+                    if(decode_frames(&dp.payload)) { frames =>
                         append_frame_info(&frames, kname, dp.pn as i64, &mut summary, &mut frames_json, &mut fcount)
-                    }
+                    };
             }
-        }
+        };
     };
     frames_json.push_str("]");
-    when(summary.is_empty()) { summary = String::from("QUIC Encrypted") };
+    if(summary.is_empty()) { summary = String::from("QUIC Encrypted") };
     (kind, first_pn, summary, frames_json)
 }
 
 fn extract_initial_cids(dgram: &Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
-    when(dgram.len() < 8) { return(None, @extract_initial_cids) };
+    if(dgram.len() < 8) { return(None, @extract_initial_cids) };
     let b0 = dgram[0];
     let is_long = int_and(b0, 0x80u8) != 0u8;
     let ptype = int_and(shr8(b0, 4u32), 0x03u8);
-    when(not(is_long) or { ptype != PKT_INITIAL }) { return(None, @extract_initial_cids) };
+    if(not(is_long) or { ptype != PKT_INITIAL }) { return(None, @extract_initial_cids) };
     let dlen = dgram[5] as usize;
-    when(6 + dlen + 1 > dgram.len()) { return(None, @extract_initial_cids) };
+    if(6 + dlen + 1 > dgram.len()) { return(None, @extract_initial_cids) };
     let dcid = slice_bytes(dgram, 6, dlen);
     let slen = dgram[6 + dlen] as usize;
-    when(7 + dlen + slen > dgram.len()) { return(None, @extract_initial_cids) };
+    if(7 + dlen + slen > dgram.len()) { return(None, @extract_initial_cids) };
     let scid = slice_bytes(dgram, 7 + dlen, slen);
     Some((dcid, scid))
 }
@@ -439,12 +439,12 @@ struct IrohNode {
 
 fn push_event(node: &mut IrohNode, ev_json: String) {
     Vec::push(&mut node.events, ev_json);
-    when(node.events.len() > 64) {
+    if(node.events.len() > 64) {
         let mut next_e: Vec<String> = Vec::with_capacity(64);
         let skip = node.events.len() - 64;
-        for_n(node.events.len() - skip) { i => Vec::push(&mut next_e, clone(&node.events[skip + i])) };
+        for(0..node.events.len() - skip) { i => Vec::push(&mut next_e, clone(&node.events[skip + i])) };
         node.events = next_e
-    }
+    };
 }
 
 fn push_capture(
@@ -477,10 +477,10 @@ fn push_capture(
         frames_json: String::from(frames_json),
         wire_hex: hex_preview(raw_bytes, 64)
     });
-    when(node.captures.len() > 48) {
+    if(node.captures.len() > 48) {
         let mut trimmed: Vec<WireCapture> = Vec::with_capacity(48);
         let skip = node.captures.len() - 48;
-        for_n(node.captures.len() - skip) { i =>
+        for(0..node.captures.len() - skip) { i =>
             let c = &node.captures[skip + i];
             Vec::push(&mut trimmed, WireCapture {
                 id: c.id, ts_ms: c.ts_ms, dir: clone(&c.dir), layer: clone(&c.layer),
@@ -491,7 +491,7 @@ fn push_capture(
             })
         };
         node.captures = trimmed
-    }
+    };
 }
 
 fn queue_tx_frame(node: &mut IrohNode, frame: Vec<u8>) {
@@ -501,10 +501,10 @@ fn queue_tx_frame(node: &mut IrohNode, frame: Vec<u8>) {
 }
 
 fn flush_quic_outbound(node: &mut IrohNode, now_ms: i64) -> i32 {
-    when(not(node.has_peer)) { return(0i32, @flush_quic_outbound) };
+    if(not(node.has_peer)) { return(0i32, @flush_quic_outbound) };
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut queued = 0i32;
-    for_n(dgrams.len()) { i =>
+    for(0..dgrams.len()) { i =>
         let dg = &dgrams[i];
         let (kind, pn, summary, fjson) = describe_quic_dgram(dg, &node.peer_conn, true);
         let wire = encode_relay_dgram(&node.peer_id, dg);
@@ -520,7 +520,7 @@ fn flush_quic_outbound(node: &mut IrohNode, now_ms: i64) -> i32 {
 }
 
 fn find_stream_slot(node: &mut IrohNode, sid: u64) -> usize {
-    for_n(node.stream_ids.len()) { i => when(node.stream_ids[i] == sid) { return(i, @find_stream_slot) } };
+    for(0..node.stream_ids.len()) { i => if(node.stream_ids[i] == sid) { return(i, @find_stream_slot) }; };
     let idx = node.stream_ids.len();
     Vec::push(&mut node.stream_ids, sid);
     Vec::push(&mut node.stream_bufs, Vec::new());
@@ -529,7 +529,7 @@ fn find_stream_slot(node: &mut IrohNode, sid: u64) -> usize {
 }
 
 fn send_app_stream(node: &mut IrohNode, app_tag: u8, payload: &Vec<u8>, now_ms: i64) -> i32 {
-    when(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @send_app_stream) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @send_app_stream) };
     let sid = quic_open_bidi(&mut node.peer_conn);
     let mut framed = Vec::with_capacity(1 + payload.len());
     Vec::push(&mut framed, app_tag);
@@ -540,33 +540,23 @@ fn send_app_stream(node: &mut IrohNode, app_tag: u8, payload: &Vec<u8>, now_ms: 
 }
 
 fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms: i64) {
-    when(data.len() == 0) { return((), @handle_completed_stream) };
+    if(data.len() == 0) { return((), @handle_completed_stream) };
     let tag = data[0];
     let peer_hex = to_hex(&node.peer_id);
 
     if(tag == APP_TEXT) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"message\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"is_echo\":false,\"bytes\":", (data.len() - 1) as i64,
-            ",\"text\":\"", json_escape(txt.as_str()).as_str(), "\"}"
-        )));
-        when(node.echo_mode) {
-            let reply = str_cat(("Echo via Live Iroh Relay: ", txt.as_str()));
+        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":false,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}");
+        if(node.echo_mode) {
+            let reply = "Echo via Live Iroh Relay: " + txt.as_str();
             let rbytes = str_bytes(reply.as_str());
             discard(send_app_stream(node, APP_ECHO_REPLY, &rbytes, now_ms))
-        }
+        };
     } else if(tag == APP_ECHO_REPLY) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"message\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"is_echo\":true,\"bytes\":", (data.len() - 1) as i64,
-            ",\"text\":\"", json_escape(txt.as_str()).as_str(), "\"}"
-        )))
+        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":true,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}")
     } else if(tag == APP_BURST and { data.len() >= 33 }) {
         let expected_sha = slice_bytes(data, 1, 32);
         let body = slice_bytes(data, 33, data.len() - 33);
@@ -574,53 +564,44 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
         let ok = ct_eq(&expected_sha, &actual_sha);
         let sha_hex = to_hex(&actual_sha);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"burst_verified\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"bytes\":", body.len() as i64,
-            ",\"verified\":", if(ok) { "true" } else { "false" },
-            ",\"sha256\":\"", sha_hex.as_str(), "\"}"
-        )));
-        when(node.echo_mode) {
+        push_event(node, "{\"type\":\"burst_verified\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"bytes\":" + body.len() as i64 + ",\"verified\":" + (if(ok) { "true" } else { "false" }) + ",\"sha256\":\"" + sha_hex.as_str() + "\"}");
+        if(node.echo_mode) {
             let short_sha = to_hex(&slice_bytes(&actual_sha, 0, 8));
-            let reply = str_cat((
-                "Verified ", body.len() as i64, "B QUIC 1-RTT stream | SHA-256 ",
-                short_sha.as_str(), "... (", if(ok) { "OK" } else { "MISMATCH" }, ")"
-            ));
+            let reply = "Verified " + body.len() as i64 + "B QUIC 1-RTT stream | SHA-256 " + short_sha.as_str() + "... (" + (if(ok) { "OK" } else { "MISMATCH" }) + ")";
             let rbytes = str_bytes(reply.as_str());
             discard(send_app_stream(node, APP_ECHO_REPLY, &rbytes, now_ms))
-        }
+        };
     } else { () }
 }
 
 fn drain_peer_streams(node: &mut IrohNode, now_ms: i64) {
-    when(not(node.has_peer)) { return((), @drain_peer_streams) };
+    if(not(node.has_peer)) { return((), @drain_peer_streams) };
     let n_streams = node.peer_conn.streams.len();
-    for_n(n_streams) { i =>
+    for(0..n_streams) { i =>
         let sid = node.peer_conn.streams[i].id;
         let slot = find_stream_slot(node, sid);
-        when(not(node.stream_done[slot])) {
+        if(not(node.stream_done[slot])) {
             let (chunk, fin) = quic_stream_recv(&mut node.peer_conn, sid);
-            when(chunk.len() > 0) {
-                for_n(chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
+            if(chunk.len() > 0) {
+                for(0..chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
             };
-            when(fin) {
+            if(fin) {
                 node.stream_done[slot] = true;
                 let completed = slice_bytes(&node.stream_bufs[slot], 0, node.stream_bufs[slot].len());
                 handle_completed_stream(node, sid, &completed, now_ms)
-            }
-        }
+            };
+        };
     }
 }
 
 fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Vec<u8>, wire_frame: &Vec<u8>, now_ms: i64) {
     // Auto-accept incoming QUIC v1 Initial from any remote Iroh EndpointId!
-    when(extract_initial_cids(dgram)) { (in_dcid, in_scid) =>
+    if(extract_initial_cids(dgram)) { (in_dcid, in_scid) =>
         let is_client_reply = node.has_peer and { not(node.peer_conn.is_server) } and { ct_eq(&node.peer_id, src_id) } and { ct_eq(&node.peer_conn.local_cid, &in_dcid) };
         let same_server_conn = node.has_peer and { node.peer_conn.is_server } and { ct_eq(&node.peer_id, src_id) } and {
             ct_eq(&node.peer_conn.orig_dcid, &in_dcid) or { ct_eq(&node.peer_conn.local_cid, &in_dcid) }
         };
-        when(not(is_client_reply) and { not(same_server_conn) }) {
+        if(not(is_client_reply) and { not(same_server_conn) }) {
             let srv_cid = slice_bytes(&derive_tag("srv-cid", &node.ed_seed, now_ms), 0, 8);
             let x_sk = derive_tag("srv-x25519", &node.ed_seed, now_ms);
             let rand32 = derive_tag("srv-rand", &node.ed_seed, now_ms);
@@ -634,11 +615,11 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             node.stream_bufs = Vec::new();
             node.stream_done = Vec::new();
             let src_hex = to_hex(src_id);
-            push_event(node, str_cat(("{\"type\":\"peer_accepting\",\"peer_id\":\"", src_hex.as_str(), "\"}")))
-        }
+            push_event(node, "{\"type\":\"peer_accepting\",\"peer_id\":\"" + src_hex.as_str() + "\"}")
+        };
     };
 
-    when(not(node.has_peer) or { not(ct_eq(&node.peer_id, src_id)) }) {
+    if(not(node.has_peer) or { not(ct_eq(&node.peer_id, src_id)) }) {
         push_capture(
             node, now_ms, "rx", "relay", "RelayToClientDatagram (0x06)",
             "Unknown", -1, wire_frame.len(), "n/a",
@@ -658,18 +639,13 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             pre_kind.as_str(), pre_pn, wire_frame.len(), "verified",
             pre_sum.as_str(), pre_fjson.as_str(), wire_frame
         );
-        when(node.peer_conn.established and { not(node.peer_was_established) }) {
+        if(node.peer_conn.established and { not(node.peer_was_established) }) {
             node.peer_was_established = true;
             let phex = to_hex(&node.peer_id);
             let verified_ed = if(node.peer_conn.peer_node_id.len() == 32) {
                 ct_eq(&node.peer_conn.peer_node_id, &node.peer_id)
             } else { false };
-            push_event(node, str_cat((
-                "{\"type\":\"quic_established\",\"peer_id\":\"", phex.as_str(),
-                "\",\"alpn\":\"", json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str(),
-                "\",\"ed25519_verified\":", if(verified_ed) { "true" } else { "false" },
-                ",\"srtt_ms\":", node.peer_conn.srtt_ms, "}"
-            )))
+            push_event(node, "{\"type\":\"quic_established\",\"peer_id\":\"" + phex.as_str() + "\",\"alpn\":\"" + json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str() + "\",\"ed25519_verified\":" + (if(verified_ed) { "true" } else { "false" }) + ",\"srtt_ms\":" + node.peer_conn.srtt_ms + "}")
         };
         drain_peer_streams(node, now_ms);
         discard(flush_quic_outbound(node, now_ms))
@@ -680,10 +656,7 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             pre_kind.as_str(), pre_pn, wire_frame.len(), "rejected",
             "RFC 9001 AEAD TAG VERIFICATION FAILED — DROPPED", "[]", wire_frame
         );
-        push_event(node, str_cat((
-            "{\"type\":\"aead_rejected\",\"bytes\":", dgram.len() as i64,
-            ",\"total_rejected\":", node.aead_reject_cnt as i64, "}"
-        )))
+        push_event(node, "{\"type\":\"aead_rejected\",\"bytes\":" + dgram.len() as i64 + ",\"total_rejected\":" + node.aead_reject_cnt as i64 + "}")
     }
 }
 
@@ -697,7 +670,7 @@ pub extern "C" fn alloc(n: i32) -> i32 {
 
 #[export_name = "dealloc"]
 pub extern "C" fn dealloc(p: i32) {
-    when(p != 0i32) { unsafe { mem_free(p as usize) } }
+    if(p != 0i32) { unsafe { mem_free(p as usize) } };
 }
 
 #[export_name = "iroh_node_create"]
@@ -753,23 +726,23 @@ pub extern "C" fn iroh_node_create(seed_ptr: i32, seed_len: i32, echo_mode: i32)
 
 #[export_name = "iroh_node_destroy"]
 pub extern "C" fn iroh_node_destroy(h: i32) {
-    when(h != 0i32) {
+    if(h != 0i32) {
         let owned: IrohNode = unsafe { read(from_addr<IrohNode>(h as usize)) };
         discard(owned);
         unsafe { mem_free(h as usize) }
-    }
+    };
 }
 
 #[export_name = "iroh_set_echo_mode"]
 pub extern "C" fn iroh_set_echo_mode(h: i32, enabled: i32) {
-    when(h == 0i32) { return((), @iroh_set_echo_mode) };
+    if(h == 0i32) { return((), @iroh_set_echo_mode) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     node.echo_mode = enabled != 0i32
 }
 
 #[export_name = "iroh_get_node_id"]
 pub extern "C" fn iroh_get_node_id(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_get_node_id) };
+    if(h == 0i32) { return(0i32, @iroh_get_node_id) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let hex_id = to_hex(&node.node_id);
     write_str_capped(out_ptr, out_cap, hex_id.as_str())
@@ -777,7 +750,7 @@ pub extern "C" fn iroh_get_node_id(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 
 #[export_name = "iroh_on_relay_frame"]
 pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, now_ms: i64) -> i32 {
-    when(h == 0i32 or { frame_len <= 0i32 }) { return(0i32, @iroh_on_relay_frame) };
+    if(h == 0i32 or { frame_len <= 0i32 }) { return(0i32, @iroh_on_relay_frame) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let frame = read_bytes_ptr(frame_ptr, frame_len);
     node.rx_frames_cnt = node.rx_frames_cnt + 1;
@@ -792,7 +765,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "ServerChallenge (0x00)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("16B challenge: ", ch_hex.as_str())).as_str(), "[]", &frame
+            ("16B challenge: " + ch_hex.as_str()).as_str(), "[]", &frame
         );
         // Official `iroh-relay-v1`/`v2` challenge signing: BLAKE3 derive_key + Ed25519 sign!
         let digest = blake3_derive_key("iroh-relay handshake v1 challenge signature", &challenge);
@@ -815,7 +788,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             "Relay accepted Ed25519 EndpointId signature", "[]", &frame
         );
         let nid_hex = to_hex(&node.node_id);
-        push_event(node, str_cat(("{\"type\":\"relay_authed\",\"node_id\":\"", nid_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"relay_authed\",\"node_id\":\"" + nid_hex.as_str() + "\"}")
     } else if(tag == FT_SERVER_DENIES_AUTH) {
         node.relay_authed = false;
         node.relay_status = String::from("denied");
@@ -825,7 +798,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             "-", -1, frame.len(), "rejected",
             reason.as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"relay_denied\",\"reason\":\"", json_escape(reason.as_str()).as_str(), "\"}")))
+        push_event(node, "{\"type\":\"relay_denied\",\"reason\":\"" + json_escape(reason.as_str()).as_str() + "\"}")
     } else if(tag == FT_RELAY_TO_CLIENT_DGRAM and { frame.len() > 34 }) {
         let src_id = slice_bytes(&frame, 1, 32);
         let payload = slice_bytes(&frame, 34, frame.len() - 34);
@@ -853,37 +826,37 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "Ping (0x09)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &frame
+            ("token=" + tok_hex.as_str()).as_str(), "[]", &frame
         );
         let pong = encode_relay_pong(&tok);
         push_capture(
             node, now_ms, "tx", "relay", "Pong (0x0a)",
             "-", -1, pong.len(), "n/a",
-            str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &pong
+            ("token=" + tok_hex.as_str()).as_str(), "[]", &pong
         );
         queue_tx_frame(node, pong)
     } else if(tag == FT_PONG and { frame.len() >= 9 }) {
         let tok = slice_bytes(&frame, 1, 8);
         let tok_hex = to_hex(&tok);
         let matched = node.last_ping_token.len() == 8 and { ct_eq(&node.last_ping_token, &tok) };
-        when(matched) {
+        if(matched) {
             let rtt = now_ms - node.last_ping_ms;
             node.relay_rtt_ms = if(rtt < 0) { 0 } else { rtt }
         };
         push_capture(
             node, now_ms, "rx", "relay", "Pong (0x0a)",
             "-", -1, frame.len(), "verified",
-            str_cat(("RTT=", node.relay_rtt_ms, "ms · token=", tok_hex.as_str())).as_str(), "[]", &frame
+            ("RTT=" + node.relay_rtt_ms + "ms · token=" + tok_hex.as_str()).as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"pong\",\"rtt_ms\":", node.relay_rtt_ms, ",\"token\":\"", tok_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"pong\",\"rtt_ms\":" + node.relay_rtt_ms + ",\"token\":\"" + tok_hex.as_str() + "\"}")
     } else if(tag == FT_ENDPOINT_GONE and { frame.len() >= 33 }) {
         let gone_hex = to_hex(&slice_bytes(&frame, 1, 32));
         push_capture(
             node, now_ms, "rx", "relay", "EndpointGone (0x08)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("peer=", gone_hex.as_str())).as_str(), "[]", &frame
+            ("peer=" + gone_hex.as_str()).as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"endpoint_gone\",\"peer_id\":\"", gone_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"endpoint_gone\",\"peer_id\":\"" + gone_hex.as_str() + "\"}")
     } else if(tag == FT_STATUS and { frame.len() >= 2 }) {
         let code = frame[1];
         let label = if(code == 0u8) { "Healthy" }
@@ -894,7 +867,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             node, now_ms, "rx", "relay", "Status (0x0d)",
             "-", -1, frame.len(), "n/a", label, "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"relay_status\",\"status\":\"", label, "\"}")))
+        push_event(node, "{\"type\":\"relay_status\",\"status\":\"" + label + "\"}")
     } else if(tag == FT_HEALTH) {
         let msg = if(frame.len() > 1) { bytes_to_ascii(&frame, 1, frame.len() - 1) } else { String::from("ok") };
         push_capture(
@@ -906,7 +879,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "Restarting (0x0c)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("reconnect_in=", rec_ms, "ms")).as_str(), "[]", &frame
+            ("reconnect_in=" + rec_ms + "ms").as_str(), "[]", &frame
         )
     } else { () };
 
@@ -915,7 +888,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
 
 #[export_name = "iroh_send_ping"]
 pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_send_ping) };
+    if(h == 0i32) { return(0i32, @iroh_send_ping) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     node.ping_seq = node.ping_seq + 1u64;
     let tok = slice_bytes(&derive_tag("ping", &node.ed_seed, now_ms + (node.ping_seq as i64)), 0, 8);
@@ -926,7 +899,7 @@ pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
     push_capture(
         node, now_ms, "tx", "relay", "Ping (0x09)",
         "-", -1, wire.len(), "n/a",
-        str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &wire
+        ("token=" + tok_hex.as_str()).as_str(), "[]", &wire
     );
     queue_tx_frame(node, wire);
     1i32
@@ -934,12 +907,12 @@ pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
 
 #[export_name = "iroh_connect_peer"]
 pub extern "C" fn iroh_connect_peer(h: i32, peer_hex_ptr: i32, peer_hex_len: i32, now_ms: i64) -> i32 {
-    when(h == 0i32) { return(-1i32, @iroh_connect_peer) };
+    if(h == 0i32) { return(-1i32, @iroh_connect_peer) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let raw = read_bytes_ptr(peer_hex_ptr, peer_hex_len);
     let hex_str = bytes_to_ascii(&raw, 0, raw.len());
     let peer_bytes = from_hex(hex_str.as_str());
-    when(peer_bytes.len() != 32) { return(-2i32, @iroh_connect_peer) };
+    if(peer_bytes.len() != 32) { return(-2i32, @iroh_connect_peer) };
 
     let local_cid = slice_bytes(&derive_tag("cli-lcid", &node.ed_seed, now_ms), 0, 8);
     let init_dcid = slice_bytes(&derive_tag("cli-dcid", &peer_bytes, now_ms), 0, 8);
@@ -959,37 +932,37 @@ pub extern "C" fn iroh_connect_peer(h: i32, peer_hex_ptr: i32, peer_hex_len: i32
 
 #[export_name = "iroh_send_message"]
 pub extern "C" fn iroh_send_message(h: i32, msg_ptr: i32, msg_len: i32, now_ms: i64) -> i32 {
-    when(h == 0i32 or { msg_len <= 0i32 }) { return(-1i32, @iroh_send_message) };
+    if(h == 0i32 or { msg_len <= 0i32 }) { return(-1i32, @iroh_send_message) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let payload = read_bytes_ptr(msg_ptr, msg_len);
     let sid = send_app_stream(node, APP_TEXT, &payload, now_ms);
-    when(sid >= 0i32) { node.msgs_sent = node.msgs_sent + 1 };
+    if(sid >= 0i32) { node.msgs_sent = node.msgs_sent + 1 };
     sid
 }
 
 #[export_name = "iroh_send_4kb_burst"]
 pub extern "C" fn iroh_send_4kb_burst(h: i32, now_ms: i64) -> i32 {
-    when(h == 0i32) { return(-1i32, @iroh_send_4kb_burst) };
+    if(h == 0i32) { return(-1i32, @iroh_send_4kb_burst) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    when(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_4kb_burst) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_4kb_burst) };
     node.burst_seq = node.burst_seq + 1;
     let mut body = Vec::with_capacity(4096);
     let bias = ((node.burst_seq * 29) % 251) as usize;
-    for_n(4096) { i => Vec::push(&mut body, ((i * 41 + 17 + bias) % 251) as u8) };
+    for(0..4096) { i => Vec::push(&mut body, ((i * 41 + 17 + bias) % 251) as u8) };
     let digest = sha256(&body);
     let mut framed = Vec::with_capacity(32 + 4096);
     push_bytes(&mut framed, &digest);
     push_bytes(&mut framed, &body);
     let sid = send_app_stream(node, APP_BURST, &framed, now_ms);
-    when(sid >= 0i32) { node.msgs_sent = node.msgs_sent + 1 };
+    if(sid >= 0i32) { node.msgs_sent = node.msgs_sent + 1 };
     sid
 }
 
 #[export_name = "iroh_send_tampered_probe"]
 pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
-    when(h == 0i32) { return(-1i32, @iroh_send_tampered_probe) };
+    if(h == 0i32) { return(-1i32, @iroh_send_tampered_probe) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    when(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_tampered_probe) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_tampered_probe) };
     // Build a real encrypted 1-RTT QUIC packet, then flip 1 byte in its AEAD tag before sending!
     let sid = quic_open_bidi(&mut node.peer_conn);
     let probe = str_bytes("AEAD-tamper-probe");
@@ -999,10 +972,10 @@ pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
     quic_stream_send(&mut node.peer_conn, sid, &framed, true);
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut sent = 0i32;
-    for_n(dgrams.len()) { i =>
+    for(0..dgrams.len()) { i =>
         let mut dg = slice_bytes(&dgrams[i], 0, dgrams[i].len());
         let (kind, pn, _, fjson) = describe_quic_dgram(&dg, &node.peer_conn, true);
-        when(dg.len() > 24) {
+        if(dg.len() > 24) {
             let off = dg.len() - 6;
             dg[off] = int_xor(dg[off], 0xffu8)
         };
@@ -1020,21 +993,21 @@ pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
 
 #[export_name = "iroh_tick"]
 pub extern "C" fn iroh_tick(h: i32, now_ms: i64) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_tick) };
+    if(h == 0i32) { return(0i32, @iroh_tick) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    when(not(node.has_peer)) { return(0i32, @iroh_tick) };
+    if(not(node.has_peer)) { return(0i32, @iroh_tick) };
     quic_on_timeout(&mut node.peer_conn, now_ms);
     flush_quic_outbound(node, now_ms)
 }
 
 #[export_name = "iroh_pop_tx_frame"]
 pub extern "C" fn iroh_pop_tx_frame(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_pop_tx_frame) };
+    if(h == 0i32) { return(0i32, @iroh_pop_tx_frame) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    when(node.tx_frames.len() == 0) { return(0i32, @iroh_pop_tx_frame) };
+    if(node.tx_frames.len() == 0) { return(0i32, @iroh_pop_tx_frame) };
     let n = write_bytes_capped(out_ptr, out_cap, &node.tx_frames[0]);
     let mut rest: Vec<Vec<u8>> = Vec::with_capacity(node.tx_frames.len() - 1);
-    for_n(node.tx_frames.len() - 1) { i =>
+    for(0..node.tx_frames.len() - 1) { i =>
         let src = &node.tx_frames[i + 1];
         Vec::push(&mut rest, slice_bytes(src, 0, src.len()))
     };
@@ -1044,19 +1017,19 @@ pub extern "C" fn iroh_pop_tx_frame(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 
 #[export_name = "iroh_pop_event"]
 pub extern "C" fn iroh_pop_event(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_pop_event) };
+    if(h == 0i32) { return(0i32, @iroh_pop_event) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    when(node.events.len() == 0) { return(0i32, @iroh_pop_event) };
+    if(node.events.len() == 0) { return(0i32, @iroh_pop_event) };
     let n = write_str_capped(out_ptr, out_cap, node.events[0].as_str());
     let mut rest: Vec<String> = Vec::with_capacity(node.events.len() - 1);
-    for_n(node.events.len() - 1) { i => Vec::push(&mut rest, clone(&node.events[i + 1])) };
+    for(0..node.events.len() - 1) { i => Vec::push(&mut rest, clone(&node.events[i + 1])) };
     node.events = rest;
     n
 }
 
 #[export_name = "iroh_get_snapshot"]
 pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_get_snapshot) };
+    if(h == 0i32) { return(0i32, @iroh_get_snapshot) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
     let mut js = String::with_capacity(4096);
@@ -1081,8 +1054,8 @@ pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     push_parts(&mut js, (",\"msgs_sent\":", node.msgs_sent as i64, ",\"msgs_recv\":", node.msgs_recv as i64));
 
     js.push_str(",\"captures\":[");
-    for_n(node.captures.len()) { i =>
-        when(i > 0) { js.push_str(",") };
+    for(0..node.captures.len()) { i =>
+        if(i > 0) { js.push_str(",") };
         let c = &node.captures[i];
         push_parts(&mut js, ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\""));
         push_parts(&mut js, (",\"layer\":\"", c.layer.as_str(), "\",\"ft\":\"", json_escape(c.frame_type.as_str()).as_str(), "\""));
@@ -1095,11 +1068,11 @@ pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 
 #[export_name = "iroh_inspect_capture"]
 pub extern "C" fn iroh_inspect_capture(h: i32, cap_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_inspect_capture) };
+    if(h == 0i32) { return(0i32, @iroh_inspect_capture) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let target = cap_id as i64;
-    for_n(node.captures.len()) { i =>
-        when(node.captures[i].id == target) {
+    for(0..node.captures.len()) { i =>
+        if(node.captures[i].id == target) {
             let c = &node.captures[i];
             let mut js = String::with_capacity(1024);
             push_parts(&mut js, ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\""));
@@ -1108,14 +1081,14 @@ pub extern "C" fn iroh_inspect_capture(h: i32, cap_id: i32, out_ptr: i32, out_ca
             push_parts(&mut js, (",\"aead\":\"", c.aead_status.as_str(), "\",\"summary\":\"", json_escape(c.summary.as_str()).as_str(), "\""));
             push_parts(&mut js, (",\"wire_hex\":\"", c.wire_hex.as_str(), "\",\"frames\":", c.frames_json.as_str(), "}"));
             return(write_str_capped(out_ptr, out_cap, js.as_str()), @iroh_inspect_capture)
-        }
+        };
     };
     write_str_capped(out_ptr, out_cap, "{\"error\":\"not_found\"}")
 }
 
 #[export_name = "iroh_protocol_self_check"]
 pub extern "C" fn iroh_protocol_self_check(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
-    when(h == 0i32) { return(0i32, @iroh_protocol_self_check) };
+    if(h == 0i32) { return(0i32, @iroh_protocol_self_check) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     // Verify DERP frame codec + DISCO ChaCha20-Poly1305 seal/open + BLAKE3 derive_key!
     let sample_payload = str_bytes("iroh-live-wire-ok");
@@ -1133,10 +1106,6 @@ pub extern "C" fn iroh_protocol_self_check(h: i32, out_ptr: i32, out_cap: i32) -
     };
     let b3 = blake3_derive_key("iroh-relay handshake v1 challenge signature", &from_hex("00112233445566778899aabbccddeeff"));
     let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
-    let out = str_cat((
-        "{\"derp_codec\":", b(derp_ok),
-        ",\"disco_aead\":", b(disco_ok),
-        ",\"blake3_hex\":\"", to_hex(&b3).as_str(), "\"}"
-    ));
+    let out = "{\"derp_codec\":" + b(derp_ok) + ",\"disco_aead\":" + b(disco_ok) + ",\"blake3_hex\":\"" + to_hex(&b3).as_str() + "\"}";
     write_str_capped(out_ptr, out_cap, out.as_str())
 }

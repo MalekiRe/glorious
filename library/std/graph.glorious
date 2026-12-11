@@ -116,7 +116,7 @@ struct Search<N> { seen: HashMap<N, i64>, low: HashMap<N, i64>, open: HashMap<N,
 fn number<N: Eq + Hash>(m: &HashMap<N, i64>, node: N) -> i64 where N: Use<[0, *]> { match(HashMap::get(m, &node)) { Some(n) => *n, None => 0 - 1 } }
 
 fn lower<N: Eq + Hash>(s: &mut Search<N>, node: N, to: i64) where N: Use<[0, *]> {
-    when(to < number(&s.low, node)) { std::value::discard(HashMap::insert(&mut s.low, node, to)) }
+    if(to < number(&s.low, node)) { std::value::discard(HashMap::insert(&mut s.low, node, to)) };
 }
 
 // The nodes at the top of the stack down to one of them, as a group.

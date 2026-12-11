@@ -1,6 +1,7 @@
 // A text processing pipeline: a generated text of three million words is
 // split into words, stripped of punctuation and lowercased; the words are
 // counted, sorted by count (and then alphabetically) and the top ten shown.
+use std::intrinsics::{char_of, int_and};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }
@@ -71,10 +72,10 @@ fn main() -> i64 {
 
     let mut ranked = counts.into_entries();
     ranked.sort_by(fn(a, b) { a.1 > b.1 or { a.1 == b.1 and { a.0.as_str() < b.0.as_str() } } });
-    say(total);
+    println(total);
     let mut k = 0;
     while({ k < 10 }) {
-        say(ranked[k].0.clone() + " " + ranked[k].1.to_string().as_str());
+        println(ranked[k].0.clone() + " " + ranked[k].1.to_string().as_str());
         k = k + 1
     };
     ranked.len() as i64

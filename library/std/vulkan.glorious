@@ -3,6 +3,7 @@
 // `std::gpu::gpu_embedded_spirv()`, allocates host-coherent storage buffers,
 // builds compute pipelines, dispatches workgroups, and reads results back.
 
+use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, mem_copy, ptr_address, ptr_const, ptr_mut_address};
 use std::vec::{Vec};
 use std::gpu::{gpu_embedded_spirv};
 
@@ -103,7 +104,7 @@ fn vptr(b: &Vec<u8>) -> usize { ptr_address(ptr_const(Vec::as_mut_ptr(b))) }
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     Vec::push(&mut out, 0u8);
     out
 }
@@ -113,12 +114,12 @@ fn find_mem_type(pd: u64, type_bits: u32, want_flags: u32) -> Option<u32> {
     unsafe { vkGetPhysicalDeviceMemoryProperties(pd, vptr(&mp)) };
     let cnt = get_u32(&mp, 0);
     let mut res: Option<u32> = None;
-    for_n(cnt as usize) { i =>
-        when(res.is_none()) {
+    for(0..cnt as usize) { i =>
+        if(res.is_none()) {
             let bit_ok = int_and(type_bits, int_shl(1u32, i as u32)) != 0u32;
             let props = get_u32(&mp, 4 + i * 8);
-            when(bit_ok and { int_and(props, want_flags) == want_flags }) { res = Some(i as u32) }
-        }
+            if(bit_ok and { int_and(props, want_flags) == want_flags }) { res = Some(i as u32) };
+        };
     };
     res
 }
@@ -142,16 +143,16 @@ impl VkCtx {
         put_u64(&mut ici, 24, vptr(&app) as u64);
         let inst_out = [0u64; 1];
         let rc0 = unsafe { vkCreateInstance(vptr(&ici), 0usize, ptr_address(ptr_const(fixed_ptr(&inst_out)))) };
-        when(rc0 != 0i32) { return(Err(rc0), @new) };
+        if(rc0 != 0i32) { return(Err(rc0), @new) };
         let inst = inst_out[0];
 
         let ndev = [0u32; 1];
         let rc1 = unsafe { vkEnumeratePhysicalDevices(inst, ptr_address(ptr_const(fixed_ptr(&ndev))), 0usize) };
-        when(rc1 != 0i32 or { ndev[0] == 0u32 }) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(if(rc1 != 0i32) { rc1 } else { -1i32 }), @new) };
+        if(rc1 != 0i32 or { ndev[0] == 0u32 }) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(if(rc1 != 0i32) { rc1 } else { -1i32 }), @new) };
         let mut ntake = if(ndev[0] > 8u32) { 8u32 } else { ndev[0] };
         let devs = [0u64; 8];
         let rc2 = unsafe { vkEnumeratePhysicalDevices(inst, ptr_address(ptr_const(fixed_ptr(&[ntake]))), ptr_address(ptr_const(fixed_ptr(&devs)))) };
-        when(rc2 != 0i32) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(rc2), @new) };
+        if(rc2 != 0i32) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(rc2), @new) };
         let pd = devs[0];
 
         // Pick first compute-capable queue family
@@ -162,8 +163,8 @@ impl VkCtx {
         let nqf2 = [nqf];
         unsafe { vkGetPhysicalDeviceQueueFamilyProperties(pd, ptr_address(ptr_const(fixed_ptr(&nqf2))), vptr(&qfps)) };
         let mut qf_opt: Option<u32> = None;
-        for_n(nqf as usize) { i =>
-            when(qf_opt.is_none() and { int_and(get_u32(&qfps, i * 24), 2u32) != 0u32 }) { qf_opt = Some(i as u32) }
+        for(0..nqf as usize) { i =>
+            if(qf_opt.is_none() and { int_and(get_u32(&qfps, i * 24), 2u32) != 0u32 }) { qf_opt = Some(i as u32) };
         };
         let qf = match(qf_opt) {
             Some(idx) => idx,
@@ -191,7 +192,7 @@ impl VkCtx {
 
         let dev_out = [0u64; 1];
         let rc3 = unsafe { vkCreateDevice(pd, vptr(&dci), 0usize, ptr_address(ptr_const(fixed_ptr(&dev_out)))) };
-        when(rc3 != 0i32) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(rc3), @new) };
+        if(rc3 != 0i32) { unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(rc3), @new) };
         let dev = dev_out[0];
 
         let q_out = [0u64; 1];
@@ -203,7 +204,7 @@ impl VkCtx {
         put_u32(&mut cpci, 20, qf);
         let cp_out = [0u64; 1];
         let rc4 = unsafe { vkCreateCommandPool(dev, vptr(&cpci), 0usize, ptr_address(ptr_const(fixed_ptr(&cp_out)))) };
-        when(rc4 != 0i32) { unsafe { vkDestroyDevice(dev, 0usize); vkDestroyInstance(inst, 0usize) }; return(Err(rc4), @new) };
+        if(rc4 != 0i32) { unsafe { vkDestroyDevice(dev, 0usize); vkDestroyInstance(inst, 0usize) }; return(Err(rc4), @new) };
 
         Ok(VkCtx { instance: inst, phys_dev: pd, device: dev, queue: q_out[0], cmd_pool: cp_out[0], queue_family: qf })
     }
@@ -214,7 +215,7 @@ impl VkCtx {
         let mut n = 0usize;
         while({ n < 256 and { props[20 + n] != 0u8 } }) { n = n + 1 };
         let mut out = String::with_capacity(n);
-        for_n(n) { i => out.push(char(int(props[20 + i])) else { '?' }) };
+        for(0..n) { i => out.push(char(int(props[20 + i])) else { '?' }) };
         out
     }
 
@@ -226,7 +227,7 @@ impl VkCtx {
         put_u32(&mut bci, 32, 128u32); // VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         let buf_out = [0u64; 1];
         let rc0 = unsafe { vkCreateBuffer(self.device, vptr(&bci), 0usize, ptr_address(ptr_const(fixed_ptr(&buf_out)))) };
-        when(rc0 != 0i32) { return(Err(rc0), @create_buffer) };
+        if(rc0 != 0i32) { return(Err(rc0), @create_buffer) };
         let buf = buf_out[0];
 
         let mr = Vec::filled(24, 0u8);
@@ -245,15 +246,15 @@ impl VkCtx {
         put_u32(&mut mai, 24, mem_idx);
         let mem_out = [0u64; 1];
         let rc1 = unsafe { vkAllocateMemory(self.device, vptr(&mai), 0usize, ptr_address(ptr_const(fixed_ptr(&mem_out)))) };
-        when(rc1 != 0i32) { unsafe { vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc1), @create_buffer) };
+        if(rc1 != 0i32) { unsafe { vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc1), @create_buffer) };
         let mem = mem_out[0];
 
         let rc2 = unsafe { vkBindBufferMemory(self.device, buf, mem, 0u64) };
-        when(rc2 != 0i32) { unsafe { vkFreeMemory(self.device, mem, 0usize); vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc2), @create_buffer) };
+        if(rc2 != 0i32) { unsafe { vkFreeMemory(self.device, mem, 0usize); vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc2), @create_buffer) };
 
         let mapped_out = [0usize; 1];
         let rc3 = unsafe { vkMapMemory(self.device, mem, 0u64, bytes as u64, 0u32, ptr_address(ptr_const(fixed_ptr(&mapped_out)))) };
-        when(rc3 != 0i32) { unsafe { vkFreeMemory(self.device, mem, 0usize); vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc3), @create_buffer) };
+        if(rc3 != 0i32) { unsafe { vkFreeMemory(self.device, mem, 0usize); vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(rc3), @create_buffer) };
 
         Ok(VkBuf { buffer: buf, memory: mem, mapped: mapped_out[0], bytes: bytes })
     }
@@ -270,7 +271,7 @@ impl VkCtx {
         // Copy SPIR-V bytes into a 4-byte-aligned `Vec<u32>`
         let nw = spv.len() / 4;
         let mut code = Vec::with_capacity(nw);
-        for_n(nw) { i =>
+        for(0..nw) { i =>
             let off = i * 4;
             let w = int_or(
                 int_or(spv[off] as u32, int_shl(spv[off + 1] as u32, 8u32)),
@@ -285,12 +286,12 @@ impl VkCtx {
         put_u64(&mut smci, 32, ptr_address(ptr_const(Vec::as_mut_ptr(&code))) as u64);
         let sm_out = [0u64; 1];
         let rc0 = unsafe { vkCreateShaderModule(self.device, vptr(&smci), 0usize, ptr_address(ptr_const(fixed_ptr(&sm_out)))) };
-        when(rc0 != 0i32) { return(Err(rc0), @create_compute_pipeline) };
+        if(rc0 != 0i32) { return(Err(rc0), @create_compute_pipeline) };
         let sm = sm_out[0];
 
         // VkDescriptorSetLayoutBinding (24 B each): binding@0, descriptorType@4 (STORAGE_BUFFER=7), descriptorCount@8 (1), stageFlags@12 (COMPUTE=0x20)
         let mut binds = Vec::filled(if(n_buffers > 0) { n_buffers * 24 } else { 24 }, 0u8);
-        for_n(n_buffers) { i =>
+        for(0..n_buffers) { i =>
             let o = i * 24;
             put_u32(&mut binds, o, i as u32);
             put_u32(&mut binds, o + 4, 7u32);
@@ -304,7 +305,7 @@ impl VkCtx {
         put_u64(&mut dslci, 24, if(n_buffers > 0) { vptr(&binds) as u64 } else { 0u64 });
         let dsl_out = [0u64; 1];
         let rc1 = unsafe { vkCreateDescriptorSetLayout(self.device, vptr(&dslci), 0usize, ptr_address(ptr_const(fixed_ptr(&dsl_out)))) };
-        when(rc1 != 0i32) { unsafe { vkDestroyShaderModule(self.device, sm, 0usize) }; return(Err(rc1), @create_compute_pipeline) };
+        if(rc1 != 0i32) { unsafe { vkDestroyShaderModule(self.device, sm, 0usize) }; return(Err(rc1), @create_compute_pipeline) };
         let dsl = dsl_out[0];
 
         // VkPushConstantRange (12 B): stageFlags@0 (0x20), offset@4 (0), size@8
@@ -317,13 +318,13 @@ impl VkCtx {
         put_u32(&mut plci, 0, 30u32);
         put_u32(&mut plci, 20, 1u32);
         put_u64(&mut plci, 24, ptr_address(ptr_const(unsafe { fixed_ptr(&dsl_arr) })) as u64);
-        when(push_bytes > 0) {
+        if(push_bytes > 0) {
             put_u32(&mut plci, 32, 1u32);
             put_u64(&mut plci, 40, vptr(&pcr) as u64)
         };
         let pl_out = [0u64; 1];
         let rc2 = unsafe { vkCreatePipelineLayout(self.device, vptr(&plci), 0usize, ptr_address(ptr_const(fixed_ptr(&pl_out)))) };
-        when(rc2 != 0i32) { unsafe { vkDestroyDescriptorSetLayout(self.device, dsl, 0usize); vkDestroyShaderModule(self.device, sm, 0usize) }; return(Err(rc2), @create_compute_pipeline) };
+        if(rc2 != 0i32) { unsafe { vkDestroyDescriptorSetLayout(self.device, dsl, 0usize); vkDestroyShaderModule(self.device, sm, 0usize) }; return(Err(rc2), @create_compute_pipeline) };
         let pl = pl_out[0];
 
         // VkComputePipelineCreateInfo (96 B): sType=29, stage@24 (sType=18, stage@+20=0x20, module@+24, pName@+32), layout@72
@@ -337,7 +338,7 @@ impl VkCtx {
         put_u64(&mut cpci, 72, pl);
         let pipe_out = [0u64; 1];
         let rc3 = unsafe { vkCreateComputePipelines(self.device, 0u64, 1u32, vptr(&cpci), 0usize, ptr_address(ptr_const(fixed_ptr(&pipe_out)))) };
-        when(rc3 != 0i32) {
+        if(rc3 != 0i32) {
             unsafe { vkDestroyPipelineLayout(self.device, pl, 0usize); vkDestroyDescriptorSetLayout(self.device, dsl, 0usize); vkDestroyShaderModule(self.device, sm, 0usize) };
             return(Err(rc3), @create_compute_pipeline)
         };
@@ -359,7 +360,7 @@ impl VkCtx {
     }
 
     pub fn dispatch(self, pipe: VkComputePipeline, bufs: &Vec<VkBuf>, push_u32s: &Vec<u32>, gx: u32, gy: u32, gz: u32) -> Result<(), i32> {
-        when(pipe.push_bytes > 0) {
+        if(pipe.push_bytes > 0) {
             assert_message(push_u32s.len() * 4 >= pipe.push_bytes, "std::vulkan: push_u32s buffer smaller than pipe.push_bytes")
         };
         let nb = bufs.len();
@@ -374,7 +375,7 @@ impl VkCtx {
         put_u64(&mut dpci, 32, vptr(&dps) as u64);
         let dp_out = [0u64; 1];
         let rc0 = unsafe { vkCreateDescriptorPool(self.device, vptr(&dpci), 0usize, ptr_address(ptr_const(fixed_ptr(&dp_out)))) };
-        when(rc0 != 0i32) { return(Err(rc0), @dispatch) };
+        if(rc0 != 0i32) { return(Err(rc0), @dispatch) };
         let dp = dp_out[0];
 
         let dsl_arr = [pipe.desc_layout];
@@ -385,14 +386,14 @@ impl VkCtx {
         put_u64(&mut dsai, 32, ptr_address(ptr_const(unsafe { fixed_ptr(&dsl_arr) })) as u64);
         let ds_out = [0u64; 1];
         let rc1 = unsafe { vkAllocateDescriptorSets(self.device, vptr(&dsai), ptr_address(ptr_const(fixed_ptr(&ds_out)))) };
-        when(rc1 != 0i32) { unsafe { vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc1), @dispatch) };
+        if(rc1 != 0i32) { unsafe { vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc1), @dispatch) };
         let ds = ds_out[0];
 
-        when(nb > 0) {
+        if(nb > 0) {
             let mut dbis = Vec::filled(nb * 24, 0u8);
             let mut wds = Vec::filled(nb * 64, 0u8);
             let dbi_base = vptr(&dbis) as u64;
-            for_n(nb) { i =>
+            for(0..nb) { i =>
                 let bo = i * 24;
                 put_u64(&mut dbis, bo, bufs[i].buffer);
                 put_u64(&mut dbis, bo + 8, 0u64);
@@ -416,20 +417,20 @@ impl VkCtx {
         put_u32(&mut cbai, 28, 1u32);
         let cb_out = [0u64; 1];
         let rc2 = unsafe { vkAllocateCommandBuffers(self.device, vptr(&cbai), ptr_address(ptr_const(fixed_ptr(&cb_out)))) };
-        when(rc2 != 0i32) { unsafe { vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc2), @dispatch) };
+        if(rc2 != 0i32) { unsafe { vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc2), @dispatch) };
         let cb = cb_out[0];
 
         let mut cbbi = Vec::filled(32, 0u8);
         put_u32(&mut cbbi, 0, 42u32);
         put_u32(&mut cbbi, 16, 1u32); // ONE_TIME_SUBMIT
         let rc3 = unsafe { vkBeginCommandBuffer(cb, vptr(&cbbi)) };
-        when(rc3 != 0i32) { unsafe { vkFreeCommandBuffers(self.device, self.cmd_pool, 1u32, ptr_address(ptr_const(fixed_ptr(&cb_out)))); vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc3), @dispatch) };
+        if(rc3 != 0i32) { unsafe { vkFreeCommandBuffers(self.device, self.cmd_pool, 1u32, ptr_address(ptr_const(fixed_ptr(&cb_out)))); vkDestroyDescriptorPool(self.device, dp, 0usize) }; return(Err(rc3), @dispatch) };
 
         let ds_arr = [ds];
         unsafe {
             vkCmdBindPipeline(cb, 1u32, pipe.pipeline);
             vkCmdBindDescriptorSets(cb, 1u32, pipe.pipe_layout, 0u32, 1u32, ptr_address(ptr_const(fixed_ptr(&ds_arr))), 0u32, 0usize);
-            when(pipe.push_bytes > 0 and { push_u32s.len() > 0 }) {
+            if(pipe.push_bytes > 0 and { push_u32s.len() > 0 }) {
                 vkCmdPushConstants(cb, pipe.pipe_layout, 32u32, 0u32, pipe.push_bytes as u32, ptr_address(ptr_const(Vec::as_mut_ptr(push_u32s))))
             };
             vkCmdDispatch(cb, gx, gy, gz)
@@ -461,29 +462,29 @@ impl VkBuf {
     pub fn upload_f32(self, src: &Vec<f32>) {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_f32 exceeds buffer size");
-        when(nbytes > 0) {
+        if(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
-        }
+        };
     }
     pub fn download_f32(self, dst: &mut Vec<f32>) {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_f32 exceeds buffer size");
-        when(nbytes > 0) {
+        if(nbytes > 0) {
             unsafe { mem_copy(ptr_mut_address(Vec::as_mut_ptr(dst)), self.mapped, nbytes) }
-        }
+        };
     }
     pub fn upload_u32(self, src: &Vec<u32>) {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_u32 exceeds buffer size");
-        when(nbytes > 0) {
+        if(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
-        }
+        };
     }
     pub fn download_u32(self, dst: &mut Vec<u32>) {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_u32 exceeds buffer size");
-        when(nbytes > 0) {
+        if(nbytes > 0) {
             unsafe { mem_copy(ptr_mut_address(Vec::as_mut_ptr(dst)), self.mapped, nbytes) }
-        }
+        };
     }
 }

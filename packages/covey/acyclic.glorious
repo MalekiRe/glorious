@@ -26,7 +26,7 @@ fn main() -> i64 {
     discard(world.relate(right, Precedes, top));
     discard(world.relate(bottom, Precedes, left));
     discard(world.relate(bottom, Precedes, right));
-    say(len_at(&world.targets<Precedes>(bottom)));
-    say(len_at(&world.targets<Precedes>(top)));
+    println(len_at(&world.targets<Precedes>(bottom)));
+    println(len_at(&world.targets<Precedes>(top)));
     0
 }

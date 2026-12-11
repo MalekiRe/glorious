@@ -54,13 +54,13 @@ fn main() -> i64 {
         match(Json::parse(text.as_str())) {
             Ok(doc) =>
                 let s = summarise(&doc);
-                say(s.ids + s.active + s.tags + s.name_bytes + s.nulls);
+                println(s.ids + s.active + s.tags + s.name_bytes + s.nulls);
                 let again = doc.write();
                 if(again.as_str() == text.as_str()) { same = same + 1 } else { () },
-            Err(e) => say(e.at.to_string() + ": " + e.what)
+            Err(e) => println(e.at.to_string() + ": " + e.what)
         };
         round = round + 1
     };
-    say(same);
+    println(same);
     text.len() as i64
 }

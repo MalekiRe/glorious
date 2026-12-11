@@ -182,7 +182,7 @@ impl Debug for DirEntry {
 
 fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
-    when(not(dir.len() > 0 and { int(dir.byte(dir.len() - 1)) == 47 })) {
+    if(not(dir.len() > 0 and { int(dir.byte(dir.len() - 1)) == 47 })) {
         String::push_str(&mut out, "/")
     };
     String::push_str(&mut out, name);
@@ -225,12 +225,12 @@ fn entries_onto(
                                 out,
                                 DirEntry { path: clone(&inner), name: name, file_type: kind }
                             );
-                            when(deep and { FileType::is_dir(kind) }) {
+                            if(deep and { FileType::is_dir(kind) }) {
                                 match(entries_onto(String::as_str(&inner), true, out)) {
                                     Err(e) => return(Err(e), @entries_onto),
                                     Ok(_) => ()
                                 }
-                            }
+                            };
                     }
             };
             Ok(())

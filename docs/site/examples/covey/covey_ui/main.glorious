@@ -76,12 +76,12 @@ fn fill_sdf_shadow(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f3
         let mut x = sx0;
         while({ x < sx1 }) {
             let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
-            when(d < blur) {
+            if(d < blur) {
                 let t = if(d <= 0.0f32) { 1.0f32 } else { 1.0f32 - d / blur };
                 let a = (t * t * (col.a as f32)) as u32;
-                when(a > 0u32) {
+                if(a > 0u32) {
                     fb[row + x] = blend_rgba(fb[row + x], col, a)
-                }
+                };
             };
             x = x + 1
         };
@@ -90,7 +90,7 @@ fn fill_sdf_shadow(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f3
 }
 
 fn fill_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32, col: Color, touched: &mut u64) {
-    when(r.w > 0.5f32 and { r.h > 0.5f32 } and { col.a > 0u32 }) {
+    if(r.w > 0.5f32 and { r.h > 0.5f32 } and { col.a > 0u32 }) {
         let x0 = f32_max(0.0f32, f32_floor(r.x - 1.0f32)) as usize;
         let y0 = f32_max(0.0f32, f32_floor(r.y - 1.0f32)) as usize;
         let x1 = f32_min(stride as f32, f32_ceil(r.x + r.w + 1.0f32)) as usize;
@@ -127,25 +127,25 @@ fn fill_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32,
                     if(d <= -0.5f32) {
                         fb[row + x] = if(opaque) { packed } else { blend_rgba(fb[row + x], col, col.a) }
                     } else {
-                        when(d < 0.5f32) {
+                        if(d < 0.5f32) {
                             let cov = 0.5f32 - d;
                             let a = (cov * (col.a as f32) + 0.5f32) as u32;
                             fb[row + x] = blend_rgba(fb[row + x], col, a)
-                        }
+                        };
                     };
                     x = x + 1
                 }
             };
             y = y + 1
         };
-        when(x1 > x0 and { y1 > y0 }) {
+        if(x1 > x0 and { y1 > y0 }) {
             *touched = *touched + ((x1 - x0) * (y1 - y0)) as u64
-        }
-    }
+        };
+    };
 }
 
 fn stroke_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32, bw: f32, col: Color) {
-    when(r.w > 1.0f32 and { r.h > 1.0f32 } and { col.a > 0u32 }) {
+    if(r.w > 1.0f32 and { r.h > 1.0f32 } and { col.a > 0u32 }) {
         let x0 = f32_max(0.0f32, f32_floor(r.x - 1.0f32)) as usize;
         let y0 = f32_max(0.0f32, f32_floor(r.y - 1.0f32)) as usize;
         let x1 = f32_min(stride as f32, f32_ceil(r.x + r.w + 1.0f32)) as usize;
@@ -157,20 +157,20 @@ fn stroke_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f3
             let mut x = x0;
             while({ x < x1 }) {
                 let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
-                when(d >= (0.0f32 - bw - 0.6f32) and { d <= 0.6f32 }) {
+                if(d >= (0.0f32 - bw - 0.6f32) and { d <= 0.6f32 }) {
                     let outer_cov = f32_min(1.0f32, f32_max(0.0f32, 0.5f32 - d));
                     let inner_cov = f32_min(1.0f32, f32_max(0.0f32, 0.5f32 - (d + bw)));
                     let ring = f32_max(0.0f32, outer_cov - inner_cov);
                     let a = (ring * (col.a as f32) + 0.5f32) as u32;
-                    when(a > 0u32) {
+                    if(a > 0u32) {
                         fb[row + x] = blend_rgba(fb[row + x], col, a)
-                    }
+                    };
                 };
                 x = x + 1
             };
             y = y + 1
         }
-    }
+    };
 }
 
 fn draw_wireframe_box(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, col: Color) {
@@ -178,10 +178,10 @@ fn draw_wireframe_box(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, col:
     let y0 = f32_max(0.0f32, f32_floor(r.y)) as usize;
     let x1 = f32_min((stride - 1) as f32, f32_floor(r.x + r.w - 1.0f32)) as usize;
     let y1 = f32_min((vh - 1) as f32, f32_floor(r.y + r.h - 1.0f32)) as usize;
-    when(x1 > x0 and { y1 > y0 }) {
+    if(x1 > x0 and { y1 > y0 }) {
         let mut x = x0;
         while({ x <= x1 }) {
-            when(((x - x0) / 3) % 2 == 0) {
+            if(((x - x0) / 3) % 2 == 0) {
                 fb[y0 * stride + x] = blend_rgba(fb[y0 * stride + x], col, col.a);
                 fb[y1 * stride + x] = blend_rgba(fb[y1 * stride + x], col, col.a)
             };
@@ -189,13 +189,13 @@ fn draw_wireframe_box(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, col:
         };
         let mut y = y0;
         while({ y <= y1 }) {
-            when(((y - y0) / 3) % 2 == 0) {
+            if(((y - y0) / 3) % 2 == 0) {
                 fb[y * stride + x0] = blend_rgba(fb[y * stride + x0], col, col.a);
                 fb[y * stride + x1] = blend_rgba(fb[y * stride + x1], col, col.a)
             };
             y = y + 1
         }
-    }
+    };
 }
 
 // Built-in crisp 8x8 ASCII bitmap font (adapted from `packages/covey/ui/raster.glorious`)
@@ -297,27 +297,27 @@ fn draw_text(fb: &mut Vec<u32>, stride: usize, vh: usize, text: &str, x: f32, y:
     let mut i = 0usize;
     while({ i < n }) {
         let px_start = pen_x as i32;
-        when(px_start + (char_adv as i32) <= max_x and { px_start >= gx0 }) {
+        if(px_start + (char_adv as i32) <= max_x and { px_start >= gx0 }) {
             let code = bs[i] as u32;
-            when(code > 32u32) {
+            if(code > 32u32) {
                 let bits = glyph_bits(code);
                 let mut r = 0usize;
                 while({ r < 8 }) {
                     let shift_r = (7 - r) * 8;
                     let row_byte = int_and(int_shr(bits as i64, shift_r as i64), 255i64);
-                    when(row_byte != 0i64) {
+                    if(row_byte != 0i64) {
                         let mut c = 0usize;
                         while({ c < 8 }) {
-                            when(int_and(int_shr(row_byte, (7 - c) as i64), 1i64) != 0i64) {
+                            if(int_and(int_shr(row_byte, (7 - c) as i64), 1i64) != 0i64) {
                                 let mut sy = 0usize;
                                 while({ sy < scale }) {
                                     let py = gy0 + ((r * scale + sy) as i32);
-                                    when(py >= 0i32 and { py < hi }) {
+                                    if(py >= 0i32 and { py < hi }) {
                                         let row_off = (py as usize) * stride;
                                         let mut sx = 0usize;
                                         while({ sx < scale }) {
                                             let px = px_start + ((c * scale + sx) as i32);
-                                            when(px >= 0i32 and { px < wi }) {
+                                            if(px >= 0i32 and { px < wi }) {
                                                 fb[row_off + (px as usize)] = blend_rgba(fb[row_off + (px as usize)], col, col.a)
                                             };
                                             sx = sx + 1
@@ -331,7 +331,7 @@ fn draw_text(fb: &mut Vec<u32>, stride: usize, vh: usize, text: &str, x: f32, y:
                     };
                     r = r + 1
                 }
-            }
+            };
         };
         pen_x = pen_x + char_adv;
         i = i + 1
@@ -494,7 +494,7 @@ fn add_child(nodes: &mut Vec<FlexNode>, parent: usize, child: usize) {
 fn layout_node(nodes: &mut Vec<FlexNode>, id: usize, avail: Rect) {
     nodes[id].rect = avail;
     let n_ch = nodes[id].children.len();
-    when(n_ch > 0) {
+    if(n_ch > 0) {
         let dir = nodes[id].dir;
         let pad = nodes[id].pad;
         let gap = nodes[id].gap;
@@ -555,7 +555,7 @@ fn layout_node(nodes: &mut Vec<FlexNode>, id: usize, avail: Rect) {
             layout_node(nodes, cid, child_rect);
             j = j + 1
         }
-    }
+    };
 }
 
 // ---------------------------------------------------------------- UI App State
@@ -690,7 +690,7 @@ fn build_and_render(app: &mut UiApp) {
             fill_sdf_shadow(&mut app.fb, vw, vh, sh_r, nodes[i].radius, 5.0f32, th.shadow);
             fill_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, nodes[i].bg, &mut touched);
             stroke_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, 1.2f32, nodes[i].border);
-            when(nodes[i].label.len() > 0) {
+            if(nodes[i].label.len() > 0) {
                 let lbl = nodes[i].label.as_str();
                 if(nodes[i].value_text.len() > 0) {
                     draw_text(&mut app.fb, vw, vh, lbl, r.x + 9.0f32, r.y + 9.0f32, 1, r.w - 14.0f32, th.muted);
@@ -698,13 +698,13 @@ fn build_and_render(app: &mut UiApp) {
                 } else {
                     draw_text(&mut app.fb, vw, vh, lbl, r.x + 9.0f32, r.y + (r.h - 8.0f32) * 0.5f32, 1, r.w - 14.0f32, nodes[i].fg)
                 }
-            }
+            };
         } else if(k == WIDGET_BADGE) {
             fill_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, nodes[i].bg, &mut touched);
             stroke_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, 1.0f32, nodes[i].border);
-            when(nodes[i].label.len() > 0) {
+            if(nodes[i].label.len() > 0) {
                 draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 8.0f32, r.y + (r.h - 8.0f32) * 0.5f32, 1, r.w - 10.0f32, nodes[i].fg)
-            }
+            };
         } else if(k == WIDGET_PROGRESS) {
             // Label + value header + anti-aliased SDF track + glowing filled pill
             draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 2.0f32, r.y + 2.0f32, 1, r.w - 40.0f32, th.muted);
@@ -718,15 +718,15 @@ fn build_and_render(app: &mut UiApp) {
             let fill_r = Rect { x: track_r.x, y: track_r.y, w: fill_w, h: track_h };
             fill_sdf_rect(&mut app.fb, vw, vh, fill_r, rad, nodes[i].accent, &mut touched)
         } else {
-            when(nodes[i].label.len() > 0) {
+            if(nodes[i].label.len() > 0) {
                 draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 4.0f32, r.y + (r.h - 8.0f32) * 0.5f32, if(r.w >= 260.0f32) { 2 } else { 1 }, r.w - 6.0f32, nodes[i].fg)
-            }
+            };
         };
         i = i + 1
     };
 
     // Optional Layout-Box Wireframe Overlay
-    when(app.wireframe != 0i32) {
+    if(app.wireframe != 0i32) {
         let mut wi = 0usize;
         while({ wi < nn }) {
             draw_wireframe_box(&mut app.fb, vw, vh, nodes[wi].rect, th.wire);
@@ -868,8 +868,8 @@ pub extern "C" fn set_viewport(ctx_ptr: i32, w: i32, h: i32) {
     let app = app_mut(ctx_ptr);
     let mut vw = if(w < 280i32) { 280usize } else { w as usize };
     let mut vh = if(h < 220i32) { 220usize } else { h as usize };
-    when(vw > MAX_W) { vw = MAX_W };
-    when(vh > MAX_H) { vh = MAX_H };
+    if(vw > MAX_W) { vw = MAX_W };
+    if(vh > MAX_H) { vh = MAX_H };
     app.vw = vw;
     app.vh = vh;
     build_and_render(app);
@@ -933,8 +933,8 @@ pub extern "C" fn get_pixels_touched(ctx_ptr: i32) -> i64 {
 
 #[export_name = "destroy"]
 pub extern "C" fn destroy(ctx_ptr: i32) {
-    when(ctx_ptr != 0i32) {
+    if(ctx_ptr != 0i32) {
         let _old = unsafe { std::ptr::read(from_addr<UiApp>(ctx_ptr as usize)) };
         unsafe { mem_free(ctx_ptr as usize) }
-    }
+    };
 }

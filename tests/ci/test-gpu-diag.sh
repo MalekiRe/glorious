@@ -199,7 +199,7 @@ use std::gpu::{global_id_x, gpu_st_global_u32};
 #[gpu_kernel]
 pub fn bad_early_ret(out: u64, n: u32) {
     let i = global_id_x();
-    when(i >= n) { return((), @bad_early_ret) };
+    if(i >= n) { return((), @bad_early_ret) };
     unsafe { gpu_st_global_u32(out, i as u64, i) }
 }
 EOF

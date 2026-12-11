@@ -9,6 +9,7 @@
 //    built-in 8x16 font, real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU cache,
 //    bit-for-bit `paint_cmds_damaged` == `paint_cmds_full`, and `write_ppm`!
 
+use std::intrinsics::{int_or};
 pub mod layout;
 pub mod ui;
 pub mod raster;
@@ -41,10 +42,10 @@ use raster::{
 };
 
 fn assert_true(cond: Bool, msg: &str) / Console {
-    when(not(cond)) {
-        say(msg);
+    if(not(cond)) {
+        println(msg);
         abort("ASSERTION FAILED")
-    }
+    };
 }
 
 fn near(a: f32, b: f32, eps: f32) -> Bool {
@@ -111,7 +112,7 @@ fn test_clay_sizing_and_direction() / Console {
     assert_true(near(r_grow1.x, 130.0f32, 0.1f32), "grow1 x = 10 + 100 + 20");
     assert_true(near(r_grow2.x, 440.0f32, 0.1f32), "grow2 x = 130 + 290 + 20");
     assert_true(near(r_pct.x, 610.0f32, 0.1f32), "pct x = 440 + 150 + 20");
-    say("PASS: test_clay_sizing_and_direction");
+    println("PASS: test_clay_sizing_and_direction");
 }
 
 fn test_clay_align_fit_and_overflow_shrink() / Console {
@@ -159,7 +160,7 @@ fn test_clay_align_fit_and_overflow_shrink() / Console {
     // Equalized Grow children in 100px => 50 + 50
     assert_true(near(LayoutArena::rect(&arena, i_s1).width, 50.0f32, 0.5f32), "grow equalized s1=50");
     assert_true(near(LayoutArena::rect(&arena, i_s2).width, 50.0f32, 0.5f32), "grow equalized s2=50");
-    say("PASS: test_clay_align_fit_and_overflow_shrink");
+    println("PASS: test_clay_align_fit_and_overflow_shrink");
 }
 
 fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
@@ -288,7 +289,7 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
         };
 };
     assert_true(sc_starts == 1 and { sc_ends == 1 }, "balanced ScissorStart/ScissorEnd cmds");
-    say("PASS: test_clay_floating_clip_aspect_and_text_wrap");
+    println("PASS: test_clay_floating_clip_aspect_and_text_wrap");
 }
 
 // =========================================================================
@@ -393,7 +394,7 @@ fn test_ecs_hiding_pruning_transitions_and_damage() / Console {
         UiApp::update_frame_monospace(app);
         assert_true(UiWorld::is_hidden(&app.world, anim_box), "exit transition closed anim_box");
     };
-    say("PASS: test_ecs_hiding_pruning_transitions_and_damage");
+    println("PASS: test_ecs_hiding_pruning_transitions_and_damage");
 }
 
 // =========================================================================
@@ -526,7 +527,7 @@ fn test_widget_behaviors() / Console {
     UiApp::update_frame_monospace(&mut app);
     assert_true(UiWorld::is_hidden(&app.world, modal_bd), "modal closed on Escape");
 
-    say("PASS: test_widget_behaviors");
+    println("PASS: test_widget_behaviors");
 }
 
 // =========================================================================
@@ -680,11 +681,11 @@ fn test_rasterizer_full_scene_and_damage() / Console {
                 }
             });
             assert_true(wrote, "write_ppm wrote /tmp/wt-ui-scene.ppm");
-            say("PASS: test_rasterizer_ttf_and_ppm"),
+            println("PASS: test_rasterizer_ttf_and_ppm"),
         &None =>
-            say("SKIP: LiberationSans-Regular.ttf not found")
+            println("SKIP: LiberationSans-Regular.ttf not found")
     };
-    say("PASS: test_rasterizer_full_scene_and_damage");
+    println("PASS: test_rasterizer_full_scene_and_damage");
 }
 
 // =========================================================================
@@ -761,7 +762,7 @@ fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
             assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after reset_in_place");
 }
     };
-    say("PASS: test_issue20_uiapp_rebuild_no_fiber_leak");
+    println("PASS: test_issue20_uiapp_rebuild_no_fiber_leak");
 }
 
 fn test_issue20_defer_runs_on_cancel() / Console {
@@ -868,7 +869,7 @@ fn test_issue20_defer_runs_on_cancel() / Console {
         None => ()
     };
     assert_true(read_cleanups(&cleanups) == 6, "defer ran on UiApp::close");
-    say("PASS: test_issue20_defer_runs_on_cancel");
+    println("PASS: test_issue20_defer_runs_on_cancel");
 }
 
 fn test_issue20_scoped_uiapp() / Console {
@@ -913,7 +914,7 @@ fn test_issue20_scoped_uiapp() / Console {
     };
     assert_true(early_val == 77i64, "UiApp::scope propagated early exit value");
     assert_true(read_cleanups(&cleanups) == 2i64, "UiApp::scope ran fiber defer on early exit");
-    say("PASS: test_issue20_scoped_uiapp");
+    println("PASS: test_issue20_scoped_uiapp");
 }
 
 fn test_utf8_decoding() / Console {
@@ -935,7 +936,7 @@ fn test_utf8_decoding() / Console {
     assert_true(c3 == 128512u32 and { s3 == 4usize }, "utf8 4-byte emoji U+1F600");
     let (c4, s4) = decode_utf8_at(&b, 10usize, n);
     assert_true(c4 == 65533u32 and { s4 == 1usize }, "utf8 invalid byte -> U+FFFD");
-    say("PASS: test_utf8_decoding");
+    println("PASS: test_utf8_decoding");
 }
 
 fn test_dropdown_widget() / Console {
@@ -987,7 +988,7 @@ fn test_dropdown_widget() / Console {
         UiApp::update_frame_monospace(app);
         assert_true(not(dropdown_is_open(app, dd)), "dropdown closes on click outside");
     };
-    say("PASS: test_dropdown_widget");
+    println("PASS: test_dropdown_widget");
 }
 
 fn main() -> i64 / Console {
@@ -1002,6 +1003,6 @@ fn main() -> i64 / Console {
     test_issue20_uiapp_rebuild_no_fiber_leak();
     test_issue20_defer_runs_on_cancel();
     test_issue20_scoped_uiapp();
-    say("ALL COVEY UI TESTS PASSED!");
+    println("ALL COVEY UI TESTS PASSED!");
     0
 }

@@ -1,2 +1,3 @@
+use std::intrinsics::{host_write};
 fn f(n: i64) -> i64 { defer host_write(n); if(n == 0) { 0 } else { tail f(n - 1) } }
 fn main() -> i64 { 0 }

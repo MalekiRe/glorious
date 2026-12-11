@@ -109,10 +109,10 @@ fn main() {
         let sp = new_sprog();
         let glue = emit_js_glue(&sp, "./app.wasm");
         let glue_dts = emit_ts_dts(&sp, "app");
-        let _ = write_text(str_cat((out_dir, "/browser_host.mjs")).as_str(), js.as_str());
-        let _ = write_text(str_cat((out_dir, "/browser_host.d.ts")).as_str(), dts.as_str());
-        let _ = write_text(str_cat((out_dir, "/app_glue.mjs")).as_str(), glue.as_str());
-        let _ = write_text(str_cat((out_dir, "/app_glue.d.ts")).as_str(), glue_dts.as_str());
+        let _ = write_text(("" + out_dir + "/browser_host.mjs").as_str(), js.as_str());
+        let _ = write_text(("" + out_dir + "/browser_host.d.ts").as_str(), dts.as_str());
+        let _ = write_text(("" + out_dir + "/app_glue.mjs").as_str(), glue.as_str());
+        let _ = write_text(("" + out_dir + "/app_glue.d.ts").as_str(), glue_dts.as_str());
         ()
     })
 }
@@ -318,11 +318,11 @@ use std::gpu::{gpu_tid_x, gpu_bid_x, gpu_bdim_x, gpu_ld_global_f32, gpu_st_globa
 #[export_name = "scale_add"]
 pub extern "C" fn scale_add(inp: u64, out: u64, n: u32) {
     let i = gpu_bid_x() * gpu_bdim_x() + gpu_tid_x();
-    when(i < n) {
+    if(i < n) {
         let x = unsafe { gpu_ld_global_f32(inp, i as u64) };
         let y = x * narrow(2.0) + narrow(1.0);
         unsafe { gpu_st_global_f32(out, i as u64, y) }
-    }
+    };
 }
 EOF
 
@@ -372,14 +372,14 @@ fn main() {
 
         // 3. HTTP fetch GET + POST string marshaling across linear memory
         let g_res = match(fetch_get(String::from("https://api.glorious.web/status"))) {
-            Ok(r) => str_cat((r.status as usize, ":", r.body.as_str())),
+            Ok(r) => "" + r.status as usize + ":" + r.body.as_str(),
             Err(e) => String::from("ERR:") + e.message.as_str()
         };
         print("http_get:");
         println(g_res.as_str());
 
         let p_res = match(fetch_post(String::from("https://api.glorious.web/echo"), String::from("hello-utf8-λ"))) {
-            Ok(r) => str_cat((r.status as usize, ":", r.body.as_str())),
+            Ok(r) => "" + r.status as usize + ":" + r.body.as_str(),
             Err(e) => String::from("ERR:") + e.message.as_str()
         };
         print("http_post:");
@@ -400,7 +400,7 @@ fn main() {
         match(webgpu_dispatch_f32(wgsl_src.as_str(), "scale_add", 1u32, fixed_slice(&in_f32), 4)) {
             Ok(out_f32) =>
                 let mut sum: f64 = 0.0;
-                for_n(Vec::len(&out_f32)) { i => sum = sum + widen(out_f32[i]) };
+                for(0..Vec::len(&out_f32)) { i => sum = sum + widen(out_f32[i]) };
                 // Expected: [3.0, 5.0, 7.0, 9.0] -> sum = 24.0
                 print("webgpu_sum:");
                 let s = format(&sum);
@@ -546,6 +546,7 @@ echo "=== [4/5] Test 3: Browser --lib Export + Linear-Memory String Marshaling +
 cat > "$tmp/t2/browser_lib.glorious" << 'EOF'
 use std::browser::{run_browser_host, dom_set_text, storage_set, storage_get};
 use std::wasm::{wasm_read_str, wasm_write_str};
+use std::intrinsics::{int_or, int_shl};
 
 #[export_name = "greet_and_store"]
 pub extern "C" fn greet_and_store(ptr: i32, len: i32) -> i64 {

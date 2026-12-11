@@ -3,6 +3,7 @@
 // neighbours are found through a uniform grid rebuilt every step; 200
 // steps. The particles are structs in a `Vec`, and so are the grid's cells.
 
+use std::intrinsics::{int_and};
 struct Rng { state: i64 }
 impl Rng {
     fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
@@ -140,7 +141,7 @@ fn main() -> i64 {
                 height = height + p.y;
                 i = i + 1
             };
-            say(String::from("step ") + (s + 1).to_string().as_str() + ": energy " + int(energy).to_string().as_str()
+            println(String::from("step ") + (s + 1).to_string().as_str() + ": energy " + int(energy).to_string().as_str()
                 + ", mean height " + int(height / 20.0).to_string().as_str() + ", contacts " + world.contacts.to_string().as_str())
         } else { () };
         s = s + 1

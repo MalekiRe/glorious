@@ -38,18 +38,18 @@ fn main() -> i64 {
     // Running and dead share no group: they stay together.
     let e = app.world.spawn_bundle((Running(1), Dead, Pos(7)));
     app.world.insert(e, Walking(2));
-    match(app.world.get<Walking>(e)) { Some(w) => say(w.0), None => say(9) };
-    say(has<Running, _>(&app.world, e));
-    say(has<Dead, _>(&app.world, e));
-    match(app.world.get<Pos>(e)) { Some(p) => say(p.0), None => say(9) };
+    match(app.world.get<Walking>(e)) { Some(w) => println(w.0), None => println(9) };
+    println(has<Running, _>(&app.world, e));
+    println(has<Dead, _>(&app.world, e));
+    match(app.world.get<Pos>(e)) { Some(p) => println(p.0), None => println(9) };
     // Dead shares only life with walking.
     app.world.insert(e, Dead);
-    say(has<Dead, _>(&app.world, e));
-    say(has<Walking, _>(&app.world, e));
+    println(has<Dead, _>(&app.world, e));
+    println(has<Walking, _>(&app.world, e));
     app.world.insert(e, Running(3));
-    say(has<Dead, _>(&app.world, e));
+    println(has<Dead, _>(&app.world, e));
     // Again: the value it had comes back, and nothing else goes.
-    match(app.world.insert(e, Running(4))) { Some(r) => say(r.0), None => say(9) };
-    say(has<Dead, _>(&app.world, e));
+    match(app.world.insert(e, Running(4))) { Some(r) => println(r.0), None => println(9) };
+    println(has<Dead, _>(&app.world, e));
     app.world.count<Running>() as i64
 }

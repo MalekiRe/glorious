@@ -15,24 +15,24 @@ fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 / Conso
     Diagnostic::note(&mut unknown, "names are looked for in the block they are written in");
     Diagnostic::note(&mut unknown, "and in the blocks around it");
     Diagnostic::help(&mut unknown, "declare it with `let z = ..;`");
-    say(shown(&unknown, sources, 8, 400));
-    say(shown(&unknown, sources, 1, 400));
-    say(shown(&unknown, sources, 8, 40));
+    println(shown(&unknown, sources, 8, 400));
+    println(shown(&unknown, sources, 1, 400));
+    println(shown(&unknown, sources, 8, 40));
     let mut unused = Diagnostic::new(Severity::Warning, DiagnosticCode::from_u32(3u32), "`y` is never used");
     Diagnostic::primary(&mut unused, SourceSpan { source: id, start: 15, end: 16 }, "");
     let mut lost = Diagnostic::new(Severity::Note, DiagnosticCode::from_u32(1u32), "somewhere else");
     Diagnostic::primary(&mut lost, SourceSpan { source: elsewhere, start: 0, end: 1 }, "in a text nobody has");
-    say(shown(&lost, sources, 8, 400));
+    println(shown(&lost, sources, 8, 400));
     let mut bag = DiagnosticBag::new(2);
     let a = match(DiagnosticBag::push(&mut bag, unknown)) { Ok(_) => "kept", Err(_) => "given back" };
     let b = match(DiagnosticBag::push(&mut bag, unused)) { Ok(_) => "kept", Err(_) => "given back" };
     let c = match(DiagnosticBag::push(&mut bag, lost)) { Ok(_) => String::from("kept"), Err(d) => String::from("given back: ") + Diagnostic::message(&d) };
-    say(String::from(a) + ", " + b + ", " + c.as_str());
-    say(DiagnosticBag::has_errors(&bag));
+    println(String::from(a) + ", " + b + ", " + c.as_str());
+    println(DiagnosticBag::has_errors(&bag));
     let n = DiagnosticBag::len(&bag);
     let all = DiagnosticBag::into_vec(bag);
-    say(Diagnostic::code(&all[0]));
-    say(Diagnostic::code(&all[1]));
+    println(Diagnostic::code(&all[0]));
+    println(Diagnostic::code(&all[1]));
     n as i64
 }
 

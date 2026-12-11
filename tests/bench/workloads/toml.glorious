@@ -4,6 +4,7 @@
 // by name, downloads and ratings summed, checksums folded), written back in
 // canonical form, and the written text parsed and written again: the two
 // written texts must agree.
+use std::intrinsics::{char_of, int_and, int_xor};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }
@@ -533,10 +534,10 @@ fn summarise(d: &Doc) {
     while({ k < used.len() }) { if(used[k] > used[most]) { most = k } else { () }; k = k + 1 };
     let release = d.table_of(d.find(d.table_of(d.find(0, "profile").unwrap()), "release").unwrap());
     let opt = d.get_int(release, "opt-level").unwrap() * 10 + d.get_int(d.table_of(d.find(release, "build-override").unwrap()), "opt-level").unwrap();
-    say(packages.len().to_string() + " packages, " + registry.to_string().as_str() + " from the registry, " + edges.to_string().as_str()
+    println(packages.len().to_string() + " packages, " + registry.to_string().as_str() + " from the registry, " + edges.to_string().as_str()
         + " dependencies, " + unresolved.to_string().as_str() + " unresolved");
-    say(String::from("most used: ") + d.get_str(d.table_of(packages[most]), "name").unwrap() + " by " + used[most].to_string().as_str());
-    say(String::from("downloads ") + downloads.to_string().as_str() + ", rating " + rating.to_string().as_str() + ", yanked "
+    println(String::from("most used: ") + d.get_str(d.table_of(packages[most]), "name").unwrap() + " by " + used[most].to_string().as_str());
+    println(String::from("downloads ") + downloads.to_string().as_str() + ", rating " + rating.to_string().as_str() + ", yanked "
         + yanked.to_string().as_str() + ", described " + described.to_string().as_str() + ", checksum " + checksum.to_string().as_str()
         + ", opt " + opt.to_string().as_str())
 }
@@ -544,7 +545,7 @@ fn summarise(d: &Doc) {
 fn main() -> i64 {
     let mut rng = Rng { state: 1234 };
     let text = generate(&mut rng, 30000);
-    say(text.len());
+    println(text.len());
     let mut agree = 0;
     let mut round = 0;
     while({ round < 2 }) {
@@ -553,7 +554,7 @@ fn main() -> i64 {
         let once = write(&doc);
         let again = write(&parse(once.as_str()));
         if(once.as_str() == again.as_str()) { agree = agree + 1 } else { () };
-        say(once.len());
+        println(once.len());
         round = round + 1
     };
     agree

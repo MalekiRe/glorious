@@ -79,13 +79,13 @@ echo "=== Prelude Polish Test Suite (GLORIOUS=$G) ==="
 cat << 'EOF' > "$tmp/t1_spread_tuples.glorious"
 fn main() / Console {
     // WritePart across 0-, 1-, 2-, 3-, 4-, 5-, 8-, and 16-tuples
-    assert(str_cat(()).as_str() == "");
-    assert(str_cat(("only",)).as_str() == "only");
-    assert(str_cat(("a", 2)).as_str() == "a2");
-    assert(str_cat(("x", "=", 42i64)).as_str() == "x=42");
-    assert(str_cat(("a", "-", "b", "-", 4)).as_str() == "a-b-4");
-    assert(str_cat((1, 2, 3, 4, 5, 6, 7, 8)).as_str() == "12345678");
-    let s16 = str_cat(("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"));
+    assert(String::new().as_str() == "");
+    assert(String::from("only").as_str() == "only");
+    assert(("a" + 2).as_str() == "a2");
+    assert(("x" + "=" + 42i64).as_str() == "x=42");
+    assert(("a" + "-" + "b" + "-" + 4).as_str() == "a-b-4");
+    assert(("" + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8).as_str() == "12345678");
+    let s16 = "a" + "b" + "c" + "d" + "e" + "f" + "g" + "h" + "i" + "j" + "k" + "l" + "m" + "n" + "o" + "p";
     assert(s16.as_str() == "abcdefghijklmnop");
 
     // Clone, Eq, Debug across 0-, 1-, 2-, 3-, 4-, 5-, 8-, and 16-tuples
@@ -122,7 +122,7 @@ fn main() / Console {
     assert(format_debug(&t16).as_str() == "(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)");
     assert(format_debug(&tnested).as_str() == "((1,), (2, 3), (4, 5, 6, 7))");
 
-    say("t1_ok")
+    println("t1_ok")
 }
 EOF
 run_ok "t1_spread_tuples" "$tmp/t1_spread_tuples.glorious"
@@ -134,7 +134,7 @@ cat << 'EOF' > "$tmp/t2_slice_valid.glorious"
 fn read_sum(s: &[i64]) -> i64 { s[0] + s[1] + s[2] }
 fn double_all(s: &mut [i64]) {
     let mut s = s;
-    for_n(s.len()) { i => s[i] = s[i] * 2 }
+    for(0..s.len()) { i => s[i] = s[i] * 2 }
 }
 fn main() / Console {
     let mut a = [10i64, 20i64, 30i64];
@@ -145,7 +145,7 @@ fn main() / Console {
     let s2 = index_set(Vec::as_mut_slice(&mut v), 1, 99i64);
     assert(s2.len() == 3);
     assert(v[1] == 99);
-    say("t2_ok")
+    println("t2_ok")
 }
 EOF
 run_ok "t2_slice_valid" "$tmp/t2_slice_valid.glorious"
@@ -164,7 +164,7 @@ fn bad(s: &[i64]) -> i64 {
     let r = &mut s[0];
     *r
 }
-fn main() / Console { let a = [1i64, 2i64]; say(bad(&a)) }
+fn main() / Console { let a = [1i64, 2i64]; println(bad(&a)) }
 EOF
 run_compile_fail "t2_fail_slice_mut_borrow" "$tmp/t2_fail_slice_mut_borrow.glorious" "immutable slice"
 
@@ -233,7 +233,7 @@ fn main() / Console {
     s_big.shrink_to_fit();
     assert(s_big.capacity() == 30 and { s_big.as_str() == "012345678901234567890123456789" });
 
-    say("t3_ok")
+    println("t3_ok")
 }
 EOF
 run_ok "t3_shrink_to_fit" "$tmp/t3_shrink_to_fit.glorious"
@@ -299,7 +299,7 @@ fn main() / Console {
     assert(b32("1.4e-45") == 1);
     assert(b32("3.4028234e38") == 2139095039);
 
-    say("t4_ok")
+    println("t4_ok")
 }
 EOF
 run_ok "t4_exact_float_parse" "$tmp/t4_exact_float_parse.glorious"
@@ -354,7 +354,7 @@ fn main() / Console {
     assert(f64::from_bits(4607182418800017408u64) == 1.0);
     assert(f64::mul_add(2.0, 3.0, 4.0) == 10.0);
 
-    say("t5_ok")
+    println("t5_ok")
 }
 EOF
 run_ok "t5_integer_scalars" "$tmp/t5_integer_scalars.glorious"
@@ -400,7 +400,7 @@ fn main() / Console {
     assert("".to_uppercase().as_str() == "");
     assert("".to_lowercase().as_str() == "");
 
-    say("t6_ok")
+    println("t6_ok")
 }
 EOF
 run_ok "t6_unicode_case" "$tmp/t6_unicode_case.glorious"

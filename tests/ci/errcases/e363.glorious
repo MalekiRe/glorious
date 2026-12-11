@@ -1,2 +1,3 @@
+use std::intrinsics::{ptr_mut_at};
 fn f(p: *const i64) -> i64 { 0 }
 fn main() { let q: *mut i64 = ptr_mut_at((8 as usize)); f(q) }

@@ -3,6 +3,7 @@
 // bytecode and runs linear-time lockstep state-set simulation over a generated
 // corpus of structured log lines.
 
+use std::intrinsics::{int_and};
 struct Rng { state: i64 }
 impl Rng {
     fn next(r: &mut Rng) -> i64 {
@@ -409,7 +410,7 @@ fn main() -> i64 {
         };
         p = p + 1
     };
-    say(corpus.len());
-    say(total_matches);
+    println(corpus.len());
+    println(total_matches);
     checksum
 }

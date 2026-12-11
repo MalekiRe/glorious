@@ -55,9 +55,9 @@ pub struct TelemetryPacket {
 fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
     if(cond) {
         *passed = *passed + 1usize;
-        println(str_cat(("  PASS  ", name)).as_str())
+        println(("  PASS  " + name).as_str())
     } else {
-        eprintln(str_cat(("  FAIL  ", name)).as_str());
+        eprintln(("  FAIL  " + name).as_str());
         exit(1i32)
     }
 }
@@ -178,29 +178,27 @@ fn test_json(passed: &mut usize) / Console + Process {
 }
 
 fn test_toml(passed: &mut usize) / Console + Process {
-    let doc_s = str_cat((
-        "# Server manifest\n",
-        "title = \"Glorious Service\"\n",
-        "hex_flags = 0xFF\n",
-        "oct_perm = 0o755\n",
-        "bin_mask = 0b1010_0101\n",
-        "count = 1_000_000\n",
-        "ratio = 3.14\n",
-        "enabled = true\n",
-        "literal = 'C:\\raw\\path'\n",
-        "ports = [\n",
-        "  80,\n",
-        "  443, # https\n",
-        "  8080,\n",
-        "]\n",
-        "inline = { x = 10, y = \"ok\" }\n\n",
-        "[tls]\n",
-        "enabled = true\n",
-        "cert_path = \"/srv/cert.pem\"\n",
-        "max_sessions = 512\n\n",
-        "[nested.deep]\n",
-        "flag = false\n"
-    ));
+    let doc_s = "# Server manifest\n"
+        + "title = \"Glorious Service\"\n"
+        + "hex_flags = 0xFF\n"
+        + "oct_perm = 0o755\n"
+        + "bin_mask = 0b1010_0101\n"
+        + "count = 1_000_000\n"
+        + "ratio = 3.14\n"
+        + "enabled = true\n"
+        + "literal = 'C:\\raw\\path'\n"
+        + "ports = [\n"
+        + "  80,\n"
+        + "  443, # https\n"
+        + "  8080,\n"
+        + "]\n"
+        + "inline = { x = 10, y = \"ok\" }\n\n"
+        + "[tls]\n"
+        + "enabled = true\n"
+        + "cert_path = \"/srv/cert.pem\"\n"
+        + "max_sessions = 512\n\n"
+        + "[nested.deep]\n"
+        + "flag = false\n";
     let doc = doc_s.as_str();
 
     let parsed = parse_toml(doc);
@@ -375,7 +373,7 @@ fn main() -> i64 {
         test_json(&mut passed);
         test_toml(&mut passed);
         test_cbor(&mut passed);
-        println(str_cat(("SERDE_TESTS_PASSED: ", passed, " checks")).as_str())
+        println(("SERDE_TESTS_PASSED: " + passed + " checks").as_str())
     });
     0
 }

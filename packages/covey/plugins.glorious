@@ -51,13 +51,13 @@ fn spawner<S>(spawned: &mut Local<i64>, commands: &mut Commands<S>) where S: ecs
 }
 fn looker<S>(q: &mut Query<(&Pos,), ()>, commands: &mut Commands<S>) { () }
 
-fn hp_added(trigger: &OnAdd<Hp>) / Console { say(String::from("hp added x") + len_at(&trigger.entities).to_string().as_str()) }
+fn hp_added(trigger: &OnAdd<Hp>) / Console { println(String::from("hp added x") + len_at(&trigger.entities).to_string().as_str()) }
 fn linked<S>(world: &mut World<S>) / Console where S: ecs::Get<Hp>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>> {
     let parent = world.spawn_bundle((Hp,));
     let child = world.spawn_bundle((Hp,));
     discard(world.relate(child, ChildOf, parent));
     world.despawn_linked<ChildOf>(parent);
-    say(String::from("child alive: ") + (if(world.contains(child)) { "1" } else { "0" }))
+    println(String::from("child alive: ") + (if(world.contains(child)) { "1" } else { "0" }))
 }
 fn count_up(q: &mut Query<(&mut Spawned,), ()>) -> i64 {
     q.for_each() { (mut s,) => s.0 = s.0 + 1; };
@@ -122,29 +122,29 @@ fn main() -> i64 {
     app.emit(&Update);
     let mut movers = Vec::new();
     app.world.query<(&Pos, &Vel)>().for_each() { p, v => Vec::push(&mut movers, (p.0, v.0)); };
-    say_debug(sort(movers));
-    say(match(app.world.get<Spawned>(counter)) { Some(s) => s.0, None => 0 });
-    say("--");
+    println(format_debug(&sort(movers)));
+    println(match(app.world.get<Spawned>(counter)) { Some(s) => s.0, None => 0 });
+    println("--");
 
     // (The plugin's components, kept as it says: in covey, said once they are there.)
     let mut app = App::new().add_plugins(Tuned).add_systems((), heat).build();
-    say(if(app.world.stores<Hot>().summary) { 1 } else { 0 });
-    say(if(app.world.stores<Cold>().summary) { 1 } else { 0 });
-    say(if(app.world.stores<Flag>().sparse) { 1 } else { 0 });
+    println(if(app.world.stores<Hot>().summary) { 1 } else { 0 });
+    println(if(app.world.stores<Cold>().summary) { 1 } else { 0 });
+    println(if(app.world.stores<Flag>().sparse) { 1 } else { 0 });
     let e = app.world.spawn_bundle((Hot(0), Cold(0), Flag));
     app.emit(&());
-    say(match(app.world.get<Hot>(e)) { Some(h) => h.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Hot>(e)) { Some(h) => h.0, None => 0 });
+    println("--");
 
     let mut app = App::new().add_plugins(Vocabulary).add_systems((), count_marked).build();
     let e = app.world.spawn_bundle((Count(0), Marker));
     app.emit(&());
-    say(match(app.world.get<Count>(e)) { Some(c) => c.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Count>(e)) { Some(c) => c.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<Health>().on<Hit, _, _>(hurt).build();
     let target = app.world.spawn_bundle((Health(10),));
     app.emit(&Hit { target: target, amount: 4 });
-    say(match(app.world.get<Health>(target)) { Some(h) => h.0, None => 0 });
+    println(match(app.world.get<Health>(target)) { Some(h) => h.0, None => 0 });
     0
 }

@@ -5,6 +5,7 @@
 // A source gives the bytes it was asked for as an array, or fails: there is
 // no array half filled.
 
+use std::intrinsics::{int_wrapping_mul};
 pub use std::host::Entropy;
 use std::vec::{Vec};
 use std::host::{IoError};

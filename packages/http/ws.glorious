@@ -5,6 +5,7 @@
 //   payload length encoding
 // - Effect-polymorphic `ws_send_frame` / `ws_recv_frame` over `HttpNet`
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::bytes::{base64_encode, Base64Options, Base64Alphabet, Padding};
 use super::http::{
@@ -212,7 +213,7 @@ pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
 
 pub fn ws_verify_server_response(resp: &Response, client_key: &str) -> Result<(), WsError> {
     if(resp.status != 101u16) {
-        return(Err(WsError::InvalidHandshake(str_cat(("expected status 101, got ", int(resp.status))))), @ws_verify_server_response)
+        return(Err(WsError::InvalidHandshake("expected status 101, got " + int(resp.status))), @ws_verify_server_response)
     };
     let upg_ok = match(Response::header(resp, "Upgrade")) {
         Some(v) => ascii_eq_ignore_case(trim_ascii_ows(v), "websocket"),

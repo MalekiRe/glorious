@@ -275,7 +275,7 @@ pub extern "C" fn init(width: i32, height: i32, count: i32, mode: i32) -> i32 {
     let prev_w = if(st != 0usize) { rd_i32(st) } else { 0i32 };
     let prev_h = if(st != 0usize) { rd_i32(st + 4usize) } else { 0i32 };
 
-    when(st == 0usize or { prev_w != w } or { prev_h != h }) {
+    if(st == 0usize or { prev_w != w } or { prev_h != h }) {
         let max_n = MAX_PARTICLES as usize;
         let col_bytes = max_n * 4usize;
         let head_bytes = (GRID_CELLS as usize) * 4usize;
@@ -439,7 +439,7 @@ pub extern "C" fn step_galaxy(dt_in: f32, gravity_scale: f32) {
         let mut ax = dx0 * f0 + dx1 * f1;
         let mut ay = dy0 * f0 + dy1 * f1;
 
-        when(has_ptr) {
+        if(has_ptr) {
             let mdx = mx - x;
             let mdy = my - y;
             let inv_m = 1.0f32 / f32_sqrt(mdx * mdx + mdy * mdy + 400.0f32);
@@ -454,10 +454,10 @@ pub extern "C" fn step_galaxy(dt_in: f32, gravity_scale: f32) {
         y = y + vy_i * dt;
 
         // Soft wrap far-flung tidal ejecta back across the universe border
-        when(x < -40.0f32) { x = w + 38.0f32 };
-        when(x > w + 40.0f32) { x = -38.0f32 };
-        when(y < -40.0f32) { y = h + 38.0f32 };
-        when(y > h + 40.0f32) { y = -38.0f32 };
+        if(x < -40.0f32) { x = w + 38.0f32 };
+        if(x > w + 40.0f32) { x = -38.0f32 };
+        if(y < -40.0f32) { y = h + 38.0f32 };
+        if(y > h + 40.0f32) { y = -38.0f32 };
 
         col_f32_set(px, i, x);
         col_f32_set(py, i, y);
@@ -503,10 +503,10 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
         let y = col_f32_get(py, i);
         let mut gx = (x * inv_cw) as i32;
         let mut gy = (y * inv_ch) as i32;
-        when(gx < 0i32) { gx = 0i32 };
-        when(gx >= GRID_W) { gx = GRID_W - 1i32 };
-        when(gy < 0i32) { gy = 0i32 };
-        when(gy >= GRID_H) { gy = GRID_H - 1i32 };
+        if(gx < 0i32) { gx = 0i32 };
+        if(gx >= GRID_W) { gx = GRID_W - 1i32 };
+        if(gy < 0i32) { gy = 0i32 };
+        if(gy >= GRID_H) { gy = GRID_H - 1i32 };
         let cell = int_wrapping_add(int_wrapping_mul(gy, GRID_W), gx);
         let prev = col_i32_get(head, cell);
         col_i32_set(next, i, prev);
@@ -543,10 +543,10 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
 
         let mut gx = (x * inv_cw) as i32;
         let mut gy = (y * inv_ch) as i32;
-        when(gx < 0i32) { gx = 0i32 };
-        when(gx >= GRID_W) { gx = grid_wm1 };
-        when(gy < 0i32) { gy = 0i32 };
-        when(gy >= GRID_H) { gy = grid_hm1 };
+        if(gx < 0i32) { gx = 0i32 };
+        if(gx >= GRID_W) { gx = grid_wm1 };
+        if(gy < 0i32) { gy = 0i32 };
+        if(gy >= GRID_H) { gy = grid_hm1 };
 
         let mut coh_x: f32 = 0.0f32;
         let mut coh_y: f32 = 0.0f32;
@@ -559,31 +559,31 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
         let mut dy = -1i32;
         while({ dy <= 1i32 and { cnt < max_nbrs } }) {
             let ny = int_wrapping_add(gy, dy);
-            when(ny >= 0i32 and { ny < GRID_H }) {
+            if(ny >= 0i32 and { ny < GRID_H }) {
                 let row_base = int_wrapping_mul(ny, GRID_W);
                 let mut dx = -1i32;
                 while({ dx <= 1i32 and { cnt < max_nbrs } }) {
                     let nx = int_wrapping_add(gx, dx);
-                    when(nx >= 0i32 and { nx < GRID_W }) {
+                    if(nx >= 0i32 and { nx < GRID_W }) {
                         let mut j = col_i32_get(head, int_wrapping_add(row_base, nx));
                         let mut steps = 0i32;
                         while({ j >= 0i32 and { steps < max_cell_steps } and { cnt < max_nbrs } }) {
-                            when(j != i) {
+                            if(j != i) {
                                 let ddx = col_f32_get(px, j) - x;
                                 let ddy = col_f32_get(py, j) - y;
                                 let d2 = ddx * ddx + ddy * ddy;
-                                when(d2 < percep2 and { d2 > 0.01f32 }) {
+                                if(d2 < percep2 and { d2 > 0.01f32 }) {
                                     coh_x = coh_x + ddx;
                                     coh_y = coh_y + ddy;
                                     ali_x = ali_x + col_f32_get(vx, j);
                                     ali_y = ali_y + col_f32_get(vy, j);
-                                    when(d2 < sep2) {
+                                    if(d2 < sep2) {
                                         let inv = 1.0f32 / d2;
                                         sep_x = sep_x - ddx * inv;
                                         sep_y = sep_y - ddy * inv
                                     };
                                     cnt = int_wrapping_add(cnt, 1i32)
-                                }
+                                };
                             };
                             j = col_i32_get(next, j);
                             steps = int_wrapping_add(steps, 1i32)
@@ -598,7 +598,7 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
         let mut fx: f32 = 0.0f32;
         let mut fy: f32 = 0.0f32;
 
-        when(cnt > 0i32) {
+        if(cnt > 0i32) {
             let inv_c = 1.0f32 / (cnt as f32);
             fx = fx + (coh_x * inv_c) * (cohesion * 3.8f32);
             fy = fy + (coh_y * inv_c) * (cohesion * 3.8f32);
@@ -609,40 +609,40 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
         };
 
         // Mouse attractor / predator repulsor
-        when(has_ptr) {
+        if(has_ptr) {
             let mdx = mx - x;
             let mdy = my - y;
             let md2 = mdx * mdx + mdy * mdy + 120.0f32;
-            when(md2 < 32400.0f32) {
+            if(md2 < 32400.0f32) {
                 let inv_m = 1.0f32 / f32_sqrt(md2);
                 let mag = mstr * 420.0f32;
                 fx = fx + mdx * inv_m * mag;
                 fy = fy + mdy * inv_m * mag
-            }
+            };
         };
 
         // Smooth boundary turn-back forces
-        when(x < margin) { fx = fx + (margin - x) * 18.0f32 };
-        when(x > max_x) { fx = fx - (x - max_x) * 18.0f32 };
-        when(y < margin) { fy = fy + (margin - y) * 18.0f32 };
-        when(y > max_y) { fy = fy - (y - max_y) * 18.0f32 };
+        if(x < margin) { fx = fx + (margin - x) * 18.0f32 };
+        if(x > max_x) { fx = fx - (x - max_x) * 18.0f32 };
+        if(y < margin) { fy = fy + (margin - y) * 18.0f32 };
+        if(y > max_y) { fy = fy - (y - max_y) * 18.0f32 };
 
         vx_i = vx_i + fx * dt;
         vy_i = vy_i + fy * dt;
 
         // Clamp speed to [min_spd, max_spd]
         let sp2 = vx_i * vx_i + vy_i * vy_i;
-        when(sp2 > 0.0001f32) {
+        if(sp2 > 0.0001f32) {
             let sp = f32_sqrt(sp2);
             if(sp > max_spd) {
                 let sc = max_spd / sp;
                 vx_i = vx_i * sc;
                 vy_i = vy_i * sc
-            } else when(sp < min_spd) {
+            } else { if(sp < min_spd) {
                 let sc = min_spd / sp;
                 vx_i = vx_i * sc;
                 vy_i = vy_i * sc
-            }
+            }; }
         };
 
         x = f32_min(f32_max(x + vx_i * dt, 1.0f32), clamp_x);
@@ -684,20 +684,20 @@ fn draw_core_flare(rgba: usize, w: i32, h: i32, cx_f: f32, cy_f: f32, cr: u32, c
     let mut dy = -rad;
     while({ dy <= rad }) {
         let py = int_wrapping_add(cy, dy);
-        when(py >= 0i32 and { py < h }) {
+        if(py >= 0i32 and { py < h }) {
             let row = int_wrapping_mul(py, w);
             let mut dx = -rad;
             while({ dx <= rad }) {
                 let px = int_wrapping_add(cx, dx);
-                when(px >= 0i32 and { px < w }) {
+                if(px >= 0i32 and { px < w }) {
                     let d2 = int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy));
-                    when(d2 <= 81i32) {
+                    if(d2 <= 81i32) {
                         let wgt = (85i32 - d2) as u32;
                         let dr = int_shr(int_wrapping_mul(cr, wgt), 7u32);
                         let dg = int_shr(int_wrapping_mul(cg, wgt), 7u32);
                         let db = int_shr(int_wrapping_mul(cb, wgt), 7u32);
                         add_pixel_rgb(rgba, int_wrapping_add(row, px), dr, dg, db)
-                    }
+                    };
                 };
                 dx = int_wrapping_add(dx, 1i32)
             }
@@ -748,7 +748,7 @@ pub extern "C" fn render_rgba() -> i32 {
     while({ i < n }) {
         let ix = col_f32_get(px, i) as i32;
         let iy = col_f32_get(py, i) as i32;
-        when(ix >= 1i32 and { ix < w - 1i32 } and { iy >= 1i32 } and { iy < h - 1i32 }) {
+        if(ix >= 1i32 and { ix < w - 1i32 } and { iy >= 1i32 } and { iy < h - 1i32 }) {
             let vxi = col_f32_get(vx, i);
             let vyi = col_f32_get(vy, i);
             let sp = f32_min((vxi * vxi + vyi * vyi) * 0.000045f32, 1.0f32);
@@ -800,7 +800,7 @@ pub extern "C" fn render_rgba() -> i32 {
     };
 
     // 3. Supermassive galactic core flares in Galaxy mode
-    when(mode == 0i32) {
+    if(mode == 0i32) {
         draw_core_flare(rgba, w, h, rd_f32(st + 32usize), rd_f32(st + 36usize), 140u32, 225u32, 255u32);
         draw_core_flare(rgba, w, h, rd_f32(st + 48usize), rd_f32(st + 52usize), 255u32, 185u32, 120u32)
     };

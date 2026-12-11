@@ -15,6 +15,7 @@
 // API: `Regex::compile`, `Regex::compile_case_insensitive`, `is_match`, `find`,
 //      `find_from`, `find_bytes_from`, `find_all`, `replace_all`.
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::mem::{swap};
 use std::vec::{Vec};
 
@@ -194,9 +195,9 @@ fn push_class(classes: &mut Vec<CharClass>, rs: Vec<CharRange>, negated: Bool) -
 
 fn patch_inst(insts: &mut Vec<Inst>, idx: usize, target: usize) {
     let op = insts[idx].op;
-    when(op != OP_SPLIT and { op != OP_MATCH }) {
+    if(op != OP_SPLIT and { op != OP_MATCH }) {
         insts[idx].out1 = target
-    }
+    };
 }
 
 fn add_digit_ranges(rs: &mut Vec<CharRange>) {
@@ -227,7 +228,7 @@ fn class_matches(cls: &CharClass, cp: u32, ignore_case: Bool) -> Bool {
         let mut i = 0usize;
         while({ i < n and { not(hit) } }) {
             let r = rs[i];
-            when((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
+            if((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
                 hit = true
             };
             i = i + 1usize
@@ -384,7 +385,7 @@ fn parse_char_class(
     *pos = *pos + 1usize; // skip '['
     let n = bs.len();
     let mut negated = false;
-    when(*pos < n and { bs[*pos] == 94u8 }) {
+    if(*pos < n and { bs[*pos] == 94u8 }) {
         negated = true;
         *pos = *pos + 1usize
     };
@@ -500,17 +501,17 @@ fn parse_repeat(
                 if(c == 42u8) {
                     *pos = *pos + 1usize;
                     let lazy = *pos < bs.len() and { bs[*pos] == 63u8 };
-                    when(lazy) { *pos = *pos + 1usize };
+                    if(lazy) { *pos = *pos + 1usize };
                     f = frag_star(insts, f, lazy)
                 } else if(c == 43u8) {
                     *pos = *pos + 1usize;
                     let lazy = *pos < bs.len() and { bs[*pos] == 63u8 };
-                    when(lazy) { *pos = *pos + 1usize };
+                    if(lazy) { *pos = *pos + 1usize };
                     f = frag_plus(insts, f, lazy)
                 } else if(c == 63u8) {
                     *pos = *pos + 1usize;
                     let lazy = *pos < bs.len() and { bs[*pos] == 63u8 };
-                    when(lazy) { *pos = *pos + 1usize };
+                    if(lazy) { *pos = *pos + 1usize };
                     f = frag_quest(insts, f, lazy)
                 } else {
                     more = false
@@ -632,7 +633,7 @@ fn build_closures(
             while({ stack.len() > 0usize and { not(has_anchor) } }) {
                 match(Vec::pop(&mut stack)) {
                     Some(cur) =>
-                        when(cur != NO_NEXT and { seen[cur] != gen }) {
+                        if(cur != NO_NEXT and { seen[cur] != gen }) {
                             seen[cur] = gen;
                             let inst = insts[cur];
                             let op = inst.op;
@@ -646,7 +647,7 @@ fn build_closures(
                             } else {
                                 Vec::push(&mut tmp_out, cur)
                             }
-                        },
+                        };,
                     None => ()
                 }
             };
@@ -671,23 +672,23 @@ fn build_closures(
 
         // Detect single required ASCII start byte for fast unanchored skip when NFA is idle
         let mut start_ascii = -1i32;
-        when(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
+        if(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
             let co = closure_off[start_state];
             let cl = closure_len[start_state];
-            when(cl > 0usize) {
+            if(cl > 0usize) {
                 let first_inst = insts[closure_pool[co]];
-                when(first_inst.op == OP_LITERAL and { first_inst.arg < 128u32 }) {
+                if(first_inst.op == OP_LITERAL and { first_inst.arg < 128u32 }) {
                     let want = first_inst.arg;
                     let mut all_same = true;
                     let mut k = 1usize;
                     while({ k < cl and { all_same } }) {
                         let st = insts[closure_pool[co + k]];
-                        when(st.op != OP_LITERAL or { st.arg != want }) { all_same = false };
+                        if(st.op != OP_LITERAL or { st.arg != want }) { all_same = false };
                         k = k + 1usize
                     };
-                    when(all_same) { start_ascii = want as i32 }
-                }
-            }
+                    if(all_same) { start_ascii = want as i32 };
+                };
+            };
         };
 
         (closure_off, closure_len, closure_pool, start_ascii)
@@ -733,7 +734,7 @@ fn compile_internal(pattern: &str, ignore_case: Bool) -> Result<Regex, RegexErro
                 i = 0usize;
                 while({ i < total }) {
                     let o1 = insts[i].out1;
-                    when(o1 != NO_NEXT and { o1 < total }) {
+                    if(o1 != NO_NEXT and { o1 < total }) {
                         insts[i].c_off = closure_off[o1];
                         insts[i].c_len = closure_len[o1]
                     };
@@ -787,13 +788,13 @@ fn add_thread_dyn(
     input_len: usize
 ) -> usize {
     let mut list_len = list_len_in;
-    when(init_state != NO_NEXT and { visited[init_state] != gen }) {
+    if(init_state != NO_NEXT and { visited[init_state] != gen }) {
         work_s[0usize] = init_state;
         let mut top = 1usize;
         while({ top > 0usize }) {
             top = top - 1usize;
             let s = work_s[top];
-            when(s != NO_NEXT and { visited[s] != gen }) {
+            if(s != NO_NEXT and { visited[s] != gen }) {
                 visited[s] = gen;
                 let inst = insts[s];
                 let op = inst.op;
@@ -807,21 +808,21 @@ fn add_thread_dyn(
                     work_s[top] = inst.out1;
                     top = top + 1usize
                 } else if(op == OP_ANCHOR_START) {
-                    when(pos == 0usize) {
+                    if(pos == 0usize) {
                         work_s[top] = inst.out1;
                         top = top + 1usize
-                    }
+                    };
                 } else if(op == OP_ANCHOR_END) {
-                    when(pos == input_len) {
+                    if(pos == input_len) {
                         work_s[top] = inst.out1;
                         top = top + 1usize
-                    }
+                    };
                 } else {
                     list[list_len] = s;
                     list_st[list_len] = tstart;
                     list_len = list_len + 1usize
                 }
-            }
+            };
         }
     };
     list_len
@@ -879,7 +880,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
 
         while({ going }) {
             // Fast start-byte scan when NFA has no active threads yet (UTF-8 safe: ASCII < 128)
-            when(cur_len == 0usize and { not(found) } and { start_ascii >= 0i32 } and { pos < n }) {
+            if(cur_len == 0usize and { not(found) } and { start_ascii >= 0i32 } and { pos < n }) {
                 let sb = start_ascii as u8;
                 while({ pos < n and { bs[pos] != sb } }) {
                     pos = pos + 1usize
@@ -887,19 +888,19 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
             };
 
             // Seed new candidate thread starting at `pos` only while no match exists yet
-            when(not(found)) {
+            if(not(found)) {
                 if(start_cl == 1usize) {
-                    when(visited[start_only] != cur_gen) {
+                    if(visited[start_only] != cur_gen) {
                         visited[start_only] = cur_gen;
                         cur[cur_len] = start_only;
                         cur_st[cur_len] = pos;
                         cur_len = cur_len + 1usize
-                    }
+                    };
                 } else if(start_cl != DYNAMIC_CLOSURE) {
                     let mut ci = start_co;
                     while({ ci < start_ce }) {
                         let dst = cpool[ci];
-                        when(visited[dst] != cur_gen) {
+                        if(visited[dst] != cur_gen) {
                             visited[dst] = cur_gen;
                             cur[cur_len] = dst;
                             cur_st[cur_len] = pos;
@@ -920,7 +921,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                 let mut hit_match = false;
                 while({ i < cur_len and { not(hit_match) } }) {
                     let s = cur[i];
-                    when(insts[s].op == OP_MATCH) {
+                    if(insts[s].op == OP_MATCH) {
                         found = true;
                         best_start = cur_st[i];
                         best_end = pos;
@@ -961,7 +962,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                     let inst = insts[s];
                     let op = inst.op;
                     if(op == OP_LITERAL) {
-                        when(lit_cp == inst.arg) {
+                        if(lit_cp == inst.arg) {
                             let tstart = cur_st[i];
                             let cl = inst.c_len;
                             if(cl != DYNAMIC_CLOSURE) {
@@ -970,7 +971,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                 let mut ci = co;
                                 while({ ci < ce }) {
                                     let dst = cpool[ci];
-                                    when(visited[dst] != next_gen) {
+                                    if(visited[dst] != next_gen) {
                                         visited[dst] = next_gen;
                                         next[next_len] = dst;
                                         next_st[next_len] = tstart;
@@ -984,9 +985,9 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                     next_gen, inst.out1, tstart, next_pos, n
                                 )
                             }
-                        }
+                        };
                     } else if(op == OP_ANY) {
-                        when(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
+                        if(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
                             let tstart = cur_st[i];
                             let cl = inst.c_len;
                             if(cl != DYNAMIC_CLOSURE) {
@@ -995,7 +996,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                 let mut ci = co;
                                 while({ ci < ce }) {
                                     let dst = cpool[ci];
-                                    when(visited[dst] != next_gen) {
+                                    if(visited[dst] != next_gen) {
                                         visited[dst] = next_gen;
                                         next[next_len] = dst;
                                         next_st[next_len] = tstart;
@@ -1009,9 +1010,9 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                     next_gen, inst.out1, tstart, next_pos, n
                                 )
                             }
-                        }
+                        };
                     } else if(op == OP_CLASS) {
-                        when(class_matches(&classes[inst.arg as usize], cp, ic)) {
+                        if(class_matches(&classes[inst.arg as usize], cp, ic)) {
                             let tstart = cur_st[i];
                             let cl = inst.c_len;
                             if(cl != DYNAMIC_CLOSURE) {
@@ -1020,7 +1021,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                 let mut ci = co;
                                 while({ ci < ce }) {
                                     let dst = cpool[ci];
-                                    when(visited[dst] != next_gen) {
+                                    if(visited[dst] != next_gen) {
                                         visited[dst] = next_gen;
                                         next[next_len] = dst;
                                         next_st[next_len] = tstart;
@@ -1034,7 +1035,7 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                                     next_gen, inst.out1, tstart, next_pos, n
                                 )
                             }
-                        }
+                        };
                     } else if(op == OP_MATCH) {
                         found = true;
                         best_start = cur_st[i];
@@ -1049,9 +1050,9 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                 cur_len = next_len;
                 cur_gen = next_gen;
                 pos = next_pos;
-                when(found and { cur_len == 0usize }) {
+                if(found and { cur_len == 0usize }) {
                     going = false
-                }
+                };
             }
         };
 

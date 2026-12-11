@@ -30,12 +30,12 @@ struct Link(Entity)
 
 fn first<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
     for(0..100) { i => discard(commands.spawn((Value(i),))); };
-    commands.queue(fn(world: &mut World<S>) { say(0) })
+    commands.queue(fn(world: &mut World<S>) { println(0) })
 }
 fn second<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
     let mut i = 100;
     while({ i < 200 }) { discard(commands.spawn((Value(i),))); i = i + 1 };
-    commands.queue(fn(world: &mut World<S>) { say(1) })
+    commands.queue(fn(world: &mut World<S>) { println(1) })
 }
 
 fn undo<S>(commands: &mut Commands<S>, query: &mut Query<(Entity, &Value), ()>)
@@ -47,7 +47,7 @@ fn undo<S>(commands: &mut Commands<S>, query: &mut Query<(Entity, &Value), ()>)
     }
 }
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn main() -> i64 {
     let mut app = App::new().register<Value>().add_systems(Update, parallel((first, second))).build();
@@ -55,17 +55,17 @@ fn main() -> i64 {
     let mut values = Vec::new();
     let mut lowest = 1000;
     app.world.query<(&Value,)>().for_each() { (v,) => Vec::push(&mut values, v.0); if(v.0 < lowest) { lowest = v.0 }; };
-    say(len_at(&values));
-    say(lowest);
-    say(fold(values, 0, fn(sum: i64, v: i64) -> i64 { sum + v }));
+    println(len_at(&values));
+    println(lowest);
+    println(fold(values, 0, fn(sum: i64, v: i64) -> i64 { sum + v }));
     let direct = app.world.spawn_bundle((Value(999),));
-    say(match(app.world.get<Value>(direct)) { Some(v) => v.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Value>(direct)) { Some(v) => v.0, None => 0 });
+    println("--");
 
     let mut ended = App::new().register<Value>().register<Link>().add_systems(Update, undo).build();
     let entity = ended.world.spawn_bundle((Value(1),));
     ended.emit(&Update);
     flag(ended.world.contains(entity));
-    say(ended.world.query<(&Link,)>().count());
+    println(ended.world.query<(&Link,)>().count());
     0
 }

@@ -64,7 +64,7 @@ pub fn dir_of(path: &str) -> &str {
     let mut found = None;
     while({ found.is_none() and { k > 0 } }) {
         k = k - 1;
-        when(int(b[k]) == 47) { found = Some(k) }
+        if(int(b[k]) == 47) { found = Some(k) };
     };
     match(found) { Some(at) => path.slice(0, at), None => "" }
 }
@@ -73,22 +73,22 @@ pub fn normalize_path(raw: &str) -> String {
     let abs = raw.starts_with("/");
     let segs = raw.split("/");
     let mut stack: Vec<&str> = Vec::new();
-    for_n(segs.len()) { i =>
+    for(0..segs.len()) { i =>
         let s = segs[i];
         if(s.len() == 0 or { s == "." }) { () }
         else if(s == "..") {
             if(stack.len() > 0 and { stack[stack.len() - 1] != ".." }) {
                 let _ = Vec::pop(&mut stack); ()
-            } else when(not(abs)) {
+            } else { if(not(abs)) {
                 Vec::push(&mut stack, "..")
-            }
+            }; }
         } else {
             Vec::push(&mut stack, s)
         }
     };
     let mut out = if(abs) { String::from("/") } else { String::new() };
-    for_n(stack.len()) { i =>
-        when(i > 0) { out.push_str("/") };
+    for(0..stack.len()) { i =>
+        if(i > 0) { out.push_str("/") };
         out.push_str(stack[i])
     };
     out
@@ -97,7 +97,7 @@ pub fn normalize_path(raw: &str) -> String {
 pub fn join_norm(base: &str, rel: &str) -> String {
     if(rel.starts_with("/")) { normalize_path(rel) }
     else if(base.len() == 0) { normalize_path(rel) }
-    else { normalize_path(str_cat((base, "/", rel)).as_str()) }
+    else { normalize_path(("" + base + "/" + rel).as_str()) }
 }
 
 // ---------------------------------------------------------------- git url key (matches glorious-build/fetch)
@@ -107,7 +107,7 @@ fn url_slug(url: &str) -> String {
     while({ s.len() > 1 and { s.ends_with("/") or { s.ends_with("\\") } } }) {
         s = s.slice(0, s.len() - 1)
     };
-    when(s.ends_with(".git") and { s.len() > 4 }) { s = s.slice(0, s.len() - 4) };
+    if(s.ends_with(".git") and { s.len() > 4 }) { s = s.slice(0, s.len() - 4) };
     let bs = s.as_bytes();
     let mut start = bs.len();
     while({ start > 0 and { bs[start - 1] != 47u8 } and { bs[start - 1] != 92u8 } and { bs[start - 1] != 58u8 } }) {
@@ -116,7 +116,7 @@ fn url_slug(url: &str) -> String {
     let seg = s.slice(start, bs.len());
     let tb = seg.as_bytes();
     let mut out = String::new();
-    for_n(tb.len()) { i =>
+    for(0..tb.len()) { i =>
         let c = int(tb[i]);
         let ok = (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } }
             or { c >= 48 and { c <= 57 } } or { c == 95 } or { c == 45 };
@@ -129,7 +129,7 @@ fn git_url_key(url: &str) -> String {
     let mut w = FingerprintWriter::new("glorious-build/git-url", 1u32);
     FingerprintWriter::text(&mut w, url);
     let hex = Digest256::to_hex(&FingerprintWriter::finish(w));
-    str_cat((url_slug(url), "-", hex.as_str().slice(0, 16)))
+    "" + url_slug(url) + "-" + hex.as_str().slice(0, 16)
 }
 
 // ---------------------------------------------------------------- lightweight TOML parser
@@ -145,13 +145,13 @@ fn strip_comment(line: &str) -> &str {
         if(esc) { esc = false }
         else if(in_dq) {
             if(c == 92) { esc = true }
-            else when(c == 34) { in_dq = false }
+            else { if(c == 34) { in_dq = false }; }
         } else if(in_sq) {
-            when(c == 39) { in_sq = false }
+            if(c == 39) { in_sq = false };
         } else {
             if(c == 34) { in_dq = true }
             else if(c == 39) { in_sq = true }
-            else when(c == 35) { return(line.slice(0, i), @strip_comment) }
+            else { if(c == 35) { return(line.slice(0, i), @strip_comment) }; }
         };
         i = i + 1
     };
@@ -197,17 +197,17 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
         let c = int(bs[i]);
         if(esc) { esc = false }
         else if(in_dq) {
-            if(c == 92) { esc = true } else when(c == 34) { in_dq = false }
+            if(c == 92) { esc = true } else { if(c == 34) { in_dq = false }; }
         } else if(in_sq) {
-            when(c == 39) { in_sq = false }
+            if(c == 39) { in_sq = false };
         } else {
             if(c == 34) { in_dq = true }
             else if(c == 39) { in_sq = true }
-            else when(c == 61) {
+            else { if(c == 61) {
                 let k = line.slice(0, i).trim();
                 let v = line.slice(i + 1, line.len()).trim();
                 return(Some((k, v)), @split_kv)
-            }
+            }; }
         };
         i = i + 1
     };
@@ -228,24 +228,24 @@ fn split_inline_items(inner: &str) -> Vec<&str> {
         let c = int(bs[i]);
         if(esc) { esc = false }
         else if(in_dq) {
-            if(c == 92) { esc = true } else when(c == 34) { in_dq = false }
+            if(c == 92) { esc = true } else { if(c == 34) { in_dq = false }; }
         } else if(in_sq) {
-            when(c == 39) { in_sq = false }
+            if(c == 39) { in_sq = false };
         } else {
             if(c == 34) { in_dq = true }
             else if(c == 39) { in_sq = true }
             else if(c == 123 or { c == 91 }) { depth = depth + 1 }
-            else if(c == 125 or { c == 93 }) { when(depth > 0) { depth = depth - 1 } }
-            else when(c == 44 and { depth == 0 }) {
+            else if(c == 125 or { c == 93 }) { if(depth > 0) { depth = depth - 1 }; }
+            else { if(c == 44 and { depth == 0 }) {
                 let seg = inner.slice(start, i).trim();
-                when(seg.len() > 0) { Vec::push(&mut out, seg) };
+                if(seg.len() > 0) { Vec::push(&mut out, seg) };
                 start = i + 1
-            }
+            }; }
         };
         i = i + 1
     };
     let rest = inner.slice(start, inner.len()).trim();
-    when(rest.len() > 0) { Vec::push(&mut out, rest) };
+    if(rest.len() > 0) { Vec::push(&mut out, rest) };
     out
 }
 
@@ -275,7 +275,7 @@ fn parse_dep_value(name: &str, val: &str) -> DepSpec {
     if(v.starts_with("{") and { v.ends_with("}") }) {
         let inner = v.slice(1, v.len() - 1);
         let items = split_inline_items(inner);
-        for_n(items.len()) { i =>
+        for(0..items.len()) { i =>
             match(split_kv(items[i])) {
                 Some((fk, fv)) => apply_dep_field(&mut d, unquote(fk).as_str(), fv),
                 None => ()
@@ -298,23 +298,23 @@ fn parse_manifest(text: &str) -> ParsedManifest {
     let mut section = String::new();
     let mut cur_dep_idx: Option<usize> = None;
     let lines = text.split("\n");
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let raw = strip_comment(lines[i]).trim();
-        when(raw.len() > 0) {
+        if(raw.len() > 0) {
             if(raw.starts_with("[[") and { raw.ends_with("]]") }) {
                 section = String::from(raw.slice(2, raw.len() - 2).trim());
                 cur_dep_idx = None
             } else if(raw.starts_with("[") and { raw.ends_with("]") }) {
                 section = String::from(raw.slice(1, raw.len() - 1).trim());
                 cur_dep_idx = None;
-                when(section.as_str() == "package") { out.has_package = true };
-                when(section.as_str().starts_with("dependencies.")) {
+                if(section.as_str() == "package") { out.has_package = true };
+                if(section.as_str().starts_with("dependencies.")) {
                     let dname = unquote(section.as_str().slice(13, section.len()));
-                    when(dname.len() > 0) {
+                    if(dname.len() > 0) {
                         Vec::push(&mut out.deps, empty_dep(dname.as_str()));
                         cur_dep_idx = Some(out.deps.len() - 1)
-                    }
-                }
+                    };
+                };
             } else {
                 match(split_kv(raw)) {
                     None => (),
@@ -329,7 +329,7 @@ fn parse_manifest(text: &str) -> ParsedManifest {
                         } else if(sec == "dependencies") {
                             Vec::push(&mut out.deps, parse_dep_value(ks, v_raw))
                         } else if(sec == "bin" or { sec == "test" }) {
-                            when(ks == "entry") { Vec::push(&mut out.bins, unquote(v_raw)) }
+                            if(ks == "entry") { Vec::push(&mut out.bins, unquote(v_raw)) };
                         } else {
                             match(cur_dep_idx) {
                                 Some(di) => apply_dep_field(&mut out.deps[di], ks, v_raw),
@@ -338,7 +338,7 @@ fn parse_manifest(text: &str) -> ParsedManifest {
                         }
                 }
             }
-        }
+        };
     };
     out
 }
@@ -347,23 +347,23 @@ fn parse_lock(text: &str) -> Vec<LockEntry> {
     let mut out: Vec<LockEntry> = Vec::new();
     let mut in_pkg = false;
     let lines = text.split("\n");
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let raw = strip_comment(lines[i]).trim();
-        when(raw.len() > 0) {
+        if(raw.len() > 0) {
             if(raw.starts_with("[[") and { raw.ends_with("]]") }) {
                 let sec = raw.slice(2, raw.len() - 2).trim();
                 in_pkg = sec == "package";
-                when(in_pkg) {
+                if(in_pkg) {
                     Vec::push(&mut out, LockEntry {
                         name: String::new(),
                         version: String::new(),
                         source: String::new(),
                         subdir: String::new()
                     })
-                }
+                };
             } else if(raw.starts_with("[")) {
                 in_pkg = false
-            } else when(in_pkg and { out.len() > 0 }) {
+            } else { if(in_pkg and { out.len() > 0 }) {
                 match(split_kv(raw)) {
                     None => (),
                     Some((k_raw, v_raw)) =>
@@ -376,8 +376,8 @@ fn parse_lock(text: &str) -> Vec<LockEntry> {
                         else if(ks == "subdir") { out[last].subdir = unquote(v_raw) }
                         else { () }
                 }
-            }
-        }
+            }; }
+        };
     };
     out
 }
@@ -385,14 +385,14 @@ fn parse_lock(text: &str) -> Vec<LockEntry> {
 // ---------------------------------------------------------------- dependency resolution
 
 fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_lib: Bool) -> Option<String> / {FileList} {
-    when(entry_field.len() > 0) {
+    if(entry_field.len() > 0) {
         let p = join_norm(pkg_dir, entry_field);
-        when(is_file(p.as_str())) { return(Some(p), @resolve_entry_file) }
+        if(is_file(p.as_str())) { return(Some(p), @resolve_entry_file) };
     };
     let cands = if(prefer_lib) {
         Vec::from_array([
             String::from("src/lib.glorious"),
-            str_cat((pkg_name, ".glorious")),
+            "" + pkg_name + ".glorious",
             String::from("lib.glorious"),
             String::from("src/main.glorious"),
             String::from("main.glorious")
@@ -401,14 +401,14 @@ fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_l
         Vec::from_array([
             String::from("src/main.glorious"),
             String::from("src/lib.glorious"),
-            str_cat((pkg_name, ".glorious")),
+            "" + pkg_name + ".glorious",
             String::from("main.glorious"),
             String::from("lib.glorious")
         ])
     };
-    for_n(cands.len()) { i =>
+    for(0..cands.len()) { i =>
         let p = join_norm(pkg_dir, cands[i].as_str());
-        when(is_file(p.as_str())) { return(Some(p), @resolve_entry_file) }
+        if(is_file(p.as_str())) { return(Some(p), @resolve_entry_file) };
     };
     None
 }
@@ -416,18 +416,18 @@ fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_l
 fn find_lock_entry(locks: &Vec<LockEntry>, name: &str) -> Option<usize> {
     let mut i = 0;
     while({ i < locks.len() }) {
-        when(locks[i].name.as_str() == name) { return(Some(i), @find_lock_entry) };
+        if(locks[i].name.as_str() == name) { return(Some(i), @find_lock_entry) };
         i = i + 1
     };
     None
 }
 
 fn extract_git_commit(source: &str, url: &str) -> String {
-    let pref = str_cat(("git+", url));
-    when(not(source.starts_with(pref.as_str()))) { return(String::new(), @extract_git_commit) };
+    let pref = "git+" + url;
+    if(not(source.starts_with(pref.as_str()))) { return(String::new(), @extract_git_commit) };
     let bs = source.as_bytes();
     let mut hash = bs.len();
-    for_n(bs.len()) { i => when(int(bs[i]) == 35) { hash = i } };
+    for(0..bs.len()) { i => if(int(bs[i]) == 35) { hash = i }; };
     if(hash + 1 < bs.len()) { String::from(source.slice(hash + 1, bs.len())) } else { String::new() }
 }
 
@@ -443,7 +443,7 @@ fn resolve_dep_dir(
         if(is_dir(d.as_str())) { Some(d) } else { None }
     } else if(dep.git.len() > 0 and { glorious_home.len() > 0 }) {
         let key = git_url_key(dep.git.as_str());
-        let checkouts = join_norm(glorious_home, str_cat(("git/checkouts/", key.as_str())).as_str());
+        let checkouts = join_norm(glorious_home, ("git/checkouts/" + key.as_str()).as_str());
         let mut commit = String::new();
         let mut locked_subdir = String::new();
         match(find_lock_entry(locks, dep.name.as_str())) {
@@ -453,18 +453,18 @@ fn resolve_dep_dir(
                 locked_subdir = clone(&le.subdir),
             None => ()
         };
-        when(commit.len() == 0 and { dep.rev.len() > 0 }) { commit = clone(&dep.rev) };
-        when(commit.len() == 0 and { is_dir(checkouts.as_str()) }) {
+        if(commit.len() == 0 and { dep.rev.len() > 0 }) { commit = clone(&dep.rev) };
+        if(commit.len() == 0 and { is_dir(checkouts.as_str()) }) {
             match(list_dir(clone(&checkouts))) {
                 Ok(mut entries) =>
                     Vec::sort(&mut entries);
-                    for_n(entries.len()) { ei =>
-                        when(commit.len() == 0) {
+                    for(0..entries.len()) { ei =>
+                        if(commit.len() == 0) {
                             let cand = join_norm(checkouts.as_str(), entries[ei].as_str());
-                            when(is_file(join_norm(cand.as_str(), ".glorious-checkout").as_str()) or { is_dir(cand.as_str()) }) {
+                            if(is_file(join_norm(cand.as_str(), ".glorious-checkout").as_str()) or { is_dir(cand.as_str()) }) {
                                 commit = clone(&entries[ei])
-                            }
-                        }
+                            };
+                        };
                     },
                 Err(_) => ()
             }
@@ -482,15 +482,15 @@ fn resolve_dep_dir(
         if(reg.len() == 0) { None } else {
             let mut ver = String::new();
             match(find_lock_entry(locks, dep.name.as_str())) {
-                Some(li) => let le = &locks[li]; when(le.source.as_str() == "registry") { ver = clone(&le.version) },
+                Some(li) => let le = &locks[li]; if(le.source.as_str() == "registry") { ver = clone(&le.version) };,
                 None => ()
             };
             let pkg_reg = join_norm(reg.as_str(), dep.name.as_str());
-            when(ver.len() == 0 and { is_dir(pkg_reg.as_str()) }) {
+            if(ver.len() == 0 and { is_dir(pkg_reg.as_str()) }) {
                 match(list_dir(clone(&pkg_reg))) {
                     Ok(mut vs) =>
                         Vec::sort(&mut vs);
-                        when(vs.len() > 0) { ver = clone(&vs[vs.len() - 1]) },
+                        if(vs.len() > 0) { ver = clone(&vs[vs.len() - 1]) };,
                     Err(_) => ()
                 }
             };
@@ -508,7 +508,7 @@ fn find_lock_file(manifest_dir: &str) -> Vec<LockEntry> / {FileRead, FileList} {
     while({ fuel > 0 and { cur.len() > 0 } }) {
         fuel = fuel - 1;
         let lf = join_norm(cur.as_str(), "Glorious.lock");
-        when(is_file(lf.as_str())) {
+        if(is_file(lf.as_str())) {
             match(read_text(lf.as_str())) {
                 Ok(t) => return(parse_lock(t.as_str()), @find_lock_file),
                 Err(_) => ()
@@ -534,21 +534,21 @@ pub fn discover(
     while({ fuel > 0 and { cur.len() > 0 } and { root_manifest.is_none() } }) {
         fuel = fuel - 1;
         let mf = join_norm(cur.as_str(), "Glorious.toml");
-        when(is_file(mf.as_str())) {
+        if(is_file(mf.as_str())) {
             match(read_text(mf.as_str())) {
                 Ok(text) =>
                     let parsed = parse_manifest(text.as_str());
-                    when(parsed.has_package) {
+                    if(parsed.has_package) {
                         found_dir = clone(&cur);
                         root_manifest = Some(parsed)
-                    },
+                    };,
                 Err(_) => ()
             }
         };
-        when(root_manifest.is_none()) {
+        if(root_manifest.is_none()) {
             let up = dir_of(cur.as_str());
             if(up.len() == 0 or { up == cur.as_str() }) { fuel = 0 } else { cur = String::from(up) }
-        }
+        };
     };
     match(root_manifest) {
         None => None,
@@ -567,14 +567,14 @@ pub fn discover(
                 Some(le) => le,
                 None => String::new()
             };
-            when(rm.name.len() > 0 and { lib_entry.len() > 0 } and { lib_entry.as_str() != norm_doc.as_str() }) {
+            if(rm.name.len() > 0 and { lib_entry.len() > 0 } and { lib_entry.as_str() != norm_doc.as_str() }) {
                 let mut is_extra_bin = false;
-                for_n(rm.bins.len()) { bi =>
-                    when(join_norm(found_dir.as_str(), rm.bins[bi].as_str()).as_str() == norm_doc.as_str()) {
+                for(0..rm.bins.len()) { bi =>
+                    if(join_norm(found_dir.as_str(), rm.bins[bi].as_str()).as_str() == norm_doc.as_str()) {
                         is_extra_bin = true
-                    }
+                    };
                 };
-                when(is_extra_bin) {
+                if(is_extra_bin) {
                     Vec::push(&mut seen, clone(&rm.name));
                     let edir = String::from(dir_of(lib_entry.as_str()));
                     Vec::push(&mut deps, DepMount {
@@ -582,12 +582,12 @@ pub fn discover(
                         entry_file: lib_entry,
                         entry_dir: edir
                     })
-                }
+                };
             };
             // BFS over direct + transitive dependencies.
             let mut queue_dir: Vec<String> = Vec::new();
             let mut queue_dep: Vec<DepSpec> = Vec::new();
-            for_n(rm.deps.len()) { i =>
+            for(0..rm.deps.len()) { i =>
                 Vec::push(&mut queue_dir, clone(&found_dir));
                 let d = &rm.deps[i];
                 Vec::push(&mut queue_dep, DepSpec {
@@ -607,7 +607,7 @@ pub fn discover(
                     subdir: clone(&qd.subdir), version: clone(&qd.version)
                 };
                 qi = qi + 1;
-                when(dep.name.len() > 0 and { not(seen.contains(&dep.name)) }) {
+                if(dep.name.len() > 0 and { not(seen.contains(&dep.name)) }) {
                     match(resolve_dep_dir(pdir.as_str(), &dep, &locks, glorious_home, glorious_registry)) {
                         None => (),
                         Some(dep_dir) =>
@@ -632,22 +632,22 @@ pub fn discover(
                                     });
                                     match(&dman) {
                                         Some(dm) =>
-                                            for_n(dm.deps.len()) { ti =>
+                                            for(0..dm.deps.len()) { ti =>
                                                 let td = &dm.deps[ti];
-                                                when(not(seen.contains(&td.name))) {
+                                                if(not(seen.contains(&td.name))) {
                                                     Vec::push(&mut queue_dir, clone(&dep_dir));
                                                     Vec::push(&mut queue_dep, DepSpec {
                                                         name: clone(&td.name), path: clone(&td.path),
                                                         git: clone(&td.git), rev: clone(&td.rev),
                                                         subdir: clone(&td.subdir), version: clone(&td.version)
                                                     })
-                                                }
+                                                };
                                             },
                                         None => ()
                                     }
                             }
                     }
-                }
+                };
             };
             Some(Project {
                 manifest_dir: found_dir,

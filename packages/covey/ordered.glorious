@@ -59,7 +59,7 @@ fn main() -> i64 {
             let existed = has(&targets[a], b);
             let was = match(world.unlink<Ordered>(es[a], es[b])) { Some(_) => true, None => false };
             if(was == existed) { () } else { wrong = wrong + 1 };
-            when(existed) { targets[a] = without_one(&targets[a], b); sources[b] = without_one(&sources[b], a) }
+            if(existed) { targets[a] = without_one(&targets[a], b); sources[b] = without_one(&sources[b], a) };
         } else if(len_at(&alive) > 8) {
             discard(world.despawn(es[a]));
             alive = without_one(&alive, a);
@@ -77,6 +77,6 @@ fn main() -> i64 {
             if(got_s == want_s) { () } else { wrong = wrong + 1 };
 };
 };
-    say(wrong);
+    println(wrong);
     0
 }

@@ -32,7 +32,7 @@ Every effect operation is invoked like an ordinary function inside any function 
 
 ```glorious
 fn emit_stub(name: &str) / {Emit} {
-    line(str_cat(("define void @", name, "() {")));
+    line("define void @" + name + "() {");
     line(String::from("  ret void\n}"))
 }
 ```
@@ -156,7 +156,7 @@ effect AuditLog {
 
 fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, AuditLog} {
     let ts = now_ms();
-    record(str_cat(("t=", format(&ts), " sku=", sku, " qty=", format(&qty))));
+    record("t=" + format(&ts) + " sku=" + sku + " qty=" + format(&qty));
     ts + qty
 }
 ```

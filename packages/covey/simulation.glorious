@@ -62,7 +62,7 @@ fn main() -> i64 {
     if(get_int(&app.world, inactive, 0) == 50) { () } else { abort("inactive moved") };
     if(get_int(&app.world, inactive, 1) == 100) { () } else { abort("inactive decayed") };
     if(get_int(&app.world, global, 2) == 10) { () } else { abort("ticks") };
-    say("10 updates: 32 active entities integrated, health=90, local ticks=10; inactive entity unchanged");
+    println("10 updates: 32 active entities integrated, health=90, local ticks=10; inactive entity unchanged");
 
     match(app.world.get_mut<Running>(global)) { Some(mut r) => r.0 = false;, None => () };
     app.emit(&Update);
@@ -76,6 +76,6 @@ fn main() -> i64 {
     if(get_int(&app.world, entities[1], 1) == 90) { () } else { abort("filtered health") };
     if(get_int(&app.world, entities[2], 0) == 33) { () } else { abort("third") };
     if(get_int(&app.world, global, 2) == 11) { () } else { abort("ticks 11") };
-    say("condition skipped the group; resumed after despawn and filter removal with local ticks=11");
+    println("condition skipped the group; resumed after despawn and filter removal with local ticks=11");
     0
 }

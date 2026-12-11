@@ -15,6 +15,7 @@
 //       SET <k> <v> | GET <k> | DEL <k> | BEGIN | COMMIT | ROLLBACK | COMPACT | STATS | KEYS | PING | QUIT
 //   - 100% safe Glorious (zero `unsafe` blocks)
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 use std::collections::{BTreeMap};
 use std::env::{args};
 use std::fs::{File, OpenMode, remove_file};
@@ -85,7 +86,7 @@ fn crc32_update(crc_in: u32, b: u8) -> u32 {
     while({ bit < 8usize }) {
         let lsb = int_and(c, 1u32);
         c = int_shr(c, 1u32);
-        when(lsb != 0u32) {
+        if(lsb != 0u32) {
             c = int_xor(c, 3988292384u32) // 0xEDB88320
         };
         bit = bit + 1usize
@@ -175,20 +176,20 @@ fn push_str_bytes(dst: &mut Vec<u8>, s: &str) {
 //   END <crc32_hex>\n
 fn encode_tx_frame(tx_id: u64, ts_ms: u64, ops: &Vec<WalOp>) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::with_capacity(64usize + ops.len() * 32usize);
-    let hdr = str_cat(("TX ", tx_id, " ", ts_ms, " ", ops.len(), "\n"));
+    let hdr = "TX " + tx_id + " " + ts_ms + " " + ops.len() + "\n";
     push_str_bytes(&mut body, hdr.as_str());
     let mut i = 0usize;
     while({ i < ops.len() }) {
         match(&ops[i]) {
             &WalOp::Set(k, v) =>
-                let pre = str_cat(("S ", k.len(), " ", v.len(), " "));
+                let pre = "S " + k.len() + " " + v.len() + " ";
                 push_str_bytes(&mut body, pre.as_str());
                 push_bytes(&mut body, k.as_bytes());
                 Vec::push(&mut body, 32u8);
                 push_bytes(&mut body, v.as_bytes());
                 Vec::push(&mut body, 10u8),
             &WalOp::Del(k) =>
-                let pre = str_cat(("D ", k.len(), " "));
+                let pre = "D " + k.len() + " ";
                 push_str_bytes(&mut body, pre.as_str());
                 push_bytes(&mut body, k.as_bytes());
                 Vec::push(&mut body, 10u8)
@@ -197,7 +198,7 @@ fn encode_tx_frame(tx_id: u64, ts_ms: u64, ops: &Vec<WalOp>) -> Vec<u8> {
     };
     let checksum = crc32_bytes(body.as_slice());
     let hex = u32_to_hex(checksum);
-    let trailer = str_cat(("END ", hex.as_str(), "\n"));
+    let trailer = "END " + hex.as_str() + "\n";
     push_str_bytes(&mut body, trailer.as_str());
     body
 }
@@ -360,7 +361,7 @@ pub fn kv_open() -> Result<KvStore, String> / {DiskLog} {
         match(parse_tx_frame(bytes, pos)) {
             Some(frame) =>
                 apply_ops(&mut data, &frame.ops);
-                when(frame.tx_id > max_tx) { max_tx = frame.tx_id };
+                if(frame.tx_id > max_tx) { max_tx = frame.tx_id };
                 last_ms = frame.ts_ms;
                 recovered = recovered + 1u64;
                 pos = frame.next_pos,
@@ -440,9 +441,9 @@ pub fn tx_get_staged(db: &KvStore, tx: &LinearTx, key: &str) -> Option<String> {
         i = i - 1usize;
         match(&tx.ops[i]) {
             &WalOp::Set(k, v) =>
-                when(k.as_str() == key) { found_staged = true; staged_val = Some(clone(v)) },
+                if(k.as_str() == key) { found_staged = true; staged_val = Some(clone(v)) };,
             &WalOp::Del(k) =>
-                when(k.as_str() == key) { found_staged = true; staged_val = None }
+                if(k.as_str() == key) { found_staged = true; staged_val = None };
         }
     };
     if(found_staged) { staged_val } else { kv_get(db, key) }
@@ -544,14 +545,14 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
         x => x,
         log_append(bytes) =>
             match(File::open_with(wal_path, OpenMode::Append)) {
-                Err(err) => Err(str_cat(("open append failed: errno ", err.code as i64))),
+                Err(err) => Err("open append failed: errno " + err.code as i64),
                 Ok(mut f) =>
                     let w = File::write_all(&mut f, bytes.as_slice());
                     let s = match(w) {
-                        Err(err) => Err(str_cat(("write failed: errno ", err.code as i64))),
+                        Err(err) => Err("write failed: errno " + err.code as i64),
                         Ok(_) => match(File::sync_all(&mut f)) {
                             Ok(_) => Ok(()),
-                            Err(err) => Err(str_cat(("fsync failed: errno ", err.code as i64)))
+                            Err(err) => Err("fsync failed: errno " + err.code as i64)
                         }
                     };
                     let _ = File::close(f);
@@ -559,11 +560,11 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
             },
         log_sync(k) =>
             let res = match(File::open_with(wal_path, OpenMode::Append)) {
-                Err(err) => Err(str_cat(("open sync failed: errno ", err.code as i64))),
+                Err(err) => Err("open sync failed: errno " + err.code as i64),
                 Ok(mut f) =>
                     let s = match(File::sync_all(&mut f)) {
                         Ok(_) => Ok(()),
-                        Err(err) => Err(str_cat(("fsync failed: errno ", err.code as i64)))
+                        Err(err) => Err("fsync failed: errno " + err.code as i64)
                     };
                     let _ = File::close(f);
                     s
@@ -574,7 +575,7 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
                 Err(err) =>
                     // ENOENT (2) => empty new WAL
                     if(err.code == 2) { Ok(Vec::new()) }
-                    else { Err(str_cat(("open read wal failed: errno ", err.code as i64))) },
+                    else { Err("open read wal failed: errno " + err.code as i64) },
                 Ok(mut f) =>
                     let mut buf: Vec<u8> = Vec::new();
                     let mut failed_code = 0;
@@ -589,7 +590,7 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
                     };
                     let _ = File::close(f);
                     if(failed_code != 0) {
-                        Err(str_cat(("read wal failed: errno ", failed_code)))
+                        Err("read wal failed: errno " + failed_code)
                     } else {
                         Ok(buf)
                     }
@@ -597,14 +598,14 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
             k(res),
         log_replace(bytes) =>
             match(File::open_with(wal_path, OpenMode::WriteTruncate)) {
-                Err(err) => Err(str_cat(("create compacted wal failed: errno ", err.code as i64))),
+                Err(err) => Err("create compacted wal failed: errno " + err.code as i64),
                 Ok(mut f) =>
                     let w = File::write_all(&mut f, bytes.as_slice());
                     let s = match(w) {
-                        Err(err) => Err(str_cat(("write compacted wal failed: errno ", err.code as i64))),
+                        Err(err) => Err("write compacted wal failed: errno " + err.code as i64),
                         Ok(_) => match(File::sync_all(&mut f)) {
                             Ok(_) => Ok(()),
-                            Err(err) => Err(str_cat(("fsync compacted wal failed: errno ", err.code as i64)))
+                            Err(err) => Err("fsync compacted wal failed: errno " + err.code as i64)
                         }
                     };
                     let _ = File::close(f);
@@ -673,7 +674,7 @@ fn snapshots_equal(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool
         let mut ok = true;
         let mut i = 0usize;
         while({ i < a.len() and { ok } }) {
-            when(a[i].0 != b[i].0 or { a[i].1 != b[i].1 }) { ok = false };
+            if(a[i].0 != b[i].0 or { a[i].1 != b[i].1 }) { ok = false };
             i = i + 1usize
         };
         ok
@@ -684,7 +685,7 @@ fn find_matching_snapshot(got: &Vec<(String, String)>, snaps: &Vec<Vec<(String, 
     let mut i = 0usize;
     let mut found: Option<usize> = None;
     while({ i < snaps.len() and { found.is_none() } }) {
-        when(snapshots_equal(got, &snaps[i])) { found = Some(i) };
+        if(snapshots_equal(got, &snaps[i])) { found = Some(i) };
         i = i + 1usize
     };
     found
@@ -708,11 +709,11 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
             Ok(mut db) =>
                 let mut ok = true;
                 // Tx 1: single-key SET
-                when(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 2: single-key SET
-                when(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 3: atomic multi-key transfer (debit alice, credit bob, record audit)
@@ -720,7 +721,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx3 = tx_set(tx3, String::from("acct:alice"), String::from("750"));
                 let tx3 = tx_set(tx3, String::from("acct:bob"), String::from("750"));
                 let tx3 = tx_set(tx3, String::from("audit:last"), String::from("alice->bob:250"));
-                when(kv_commit(&mut db, tx3).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx3).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 4: ROLLED BACK transaction (must NEVER appear on disk or in recovery!)
@@ -734,7 +735,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx5 = tx_set(tx5, String::from("acct:charlie"), String::from("300"));
                 let tx5 = tx_set(tx5, String::from("acct:bob"), String::from("650"));
                 let tx5 = tx_del(tx5, String::from("audit:last"));
-                when(kv_commit(&mut db, tx5).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx5).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 6: overwrite + verify read-your-own-writes
@@ -746,7 +747,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                     false
                 } else {
                     let tx6 = tx_set(tx6, String::from("status"), String::from("settled"));
-                    when(kv_commit(&mut db, tx6).is_err()) { ok = false };
+                    if(kv_commit(&mut db, tx6).is_err()) { ok = false };
                     Vec::push(&mut snaps, snapshot_entries(&db));
                     ok
                 }
@@ -760,7 +761,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
 
     let full_wal = disk.bytes;
     let total_bytes = full_wal.len();
-    println(str_cat(("  WAL generated: ", total_bytes, " bytes across 5 committed txs + 1 rolled-back tx (syncs=", disk.sync_count, ")")).as_str());
+    println(("  WAL generated: " + total_bytes + " bytes across 5 committed txs + 1 rolled-back tx (syncs=" + disk.sync_count + ")").as_str());
 
     // Phase 2: Exhaustive byte-boundary crash injection (cut = 0 .. total_bytes inclusive!)
     let mut prev_ver = 0usize;
@@ -780,37 +781,37 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         let rdb = match(recovered) {
             Ok(d) => d,
             Err(e) =>
-                eprintln(str_cat(("FAIL: recovery errored at cut=", cut, ": ", e.as_str())).as_str());
+                eprintln(("FAIL: recovery errored at cut=" + cut + ": " + e.as_str()).as_str());
                 return(false, @run_crash_simulation)
         };
         let got_snap = snapshot_entries(&rdb);
         match(find_matching_snapshot(&got_snap, &snaps)) {
             None =>
-                eprintln(str_cat(("FAIL: ACID VIOLATION at crash byte ", cut, " — recovered state matches NO committed snapshot!")).as_str());
+                eprintln(("FAIL: ACID VIOLATION at crash byte " + cut + " — recovered state matches NO committed snapshot!").as_str());
                 return(false, @run_crash_simulation),
             Some(ver) =>
-                when(ver < prev_ver) {
-                    eprintln(str_cat(("FAIL: MONOTONICITY VIOLATION at cut=", cut, ": ver ", ver, " < prev ", prev_ver)).as_str());
+                if(ver < prev_ver) {
+                    eprintln(("FAIL: MONOTONICITY VIOLATION at cut=" + cut + ": ver " + ver + " < prev " + prev_ver).as_str());
                     return(false, @run_crash_simulation)
                 };
                 // Also assert conservation invariant on account balances when alice & bob exist!
-                when(ver == 3usize) {
+                if(ver == 3usize) {
                     // After tx3 transfer: alice=750, bob=750 (atomic pair!)
-                    when(kv_get(&rdb, "acct:alice") != Some(String::from("750")) or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
+                    if(kv_get(&rdb, "acct:alice") != Some(String::from("750")) or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
                         eprintln("FAIL: atomic transfer torn!");
                         return(false, @run_crash_simulation)
-                    }
+                    };
                 };
                 prev_ver = ver
         };
         crash_points_tested = crash_points_tested + 1usize;
         cut = cut + 1usize
     };
-    when(prev_ver != snaps.len() - 1usize) {
-        eprintln(str_cat(("FAIL: durability violation — full WAL recovered ver ", prev_ver, ", expected ", snaps.len() - 1usize)).as_str());
+    if(prev_ver != snaps.len() - 1usize) {
+        eprintln(("FAIL: durability violation — full WAL recovered ver " + prev_ver + ", expected " + (snaps.len() - 1usize)).as_str());
         return(false, @run_crash_simulation)
     };
-    println(str_cat(("  PASS [1/4]: Exhaustive byte-boundary crash recovery — ", crash_points_tested, "/", total_bytes + 1usize, " crash points 100% ACID-valid!")).as_str());
+    println(("  PASS [1/4]: Exhaustive byte-boundary crash recovery — " + crash_points_tested + "/" + (total_bytes + 1usize) + " crash points 100% ACID-valid!").as_str());
 
     // Phase 3: Single-byte bit-flip corruption injection at EVERY byte offset of the WAL!
     let mut bitflips_tested = 0usize;
@@ -827,25 +828,25 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         let rdb = match(with_sim_disk(&mut cdisk, fn() -> Result<KvStore, String> / {DiskLog, Clock} { kv_open() })) {
             Ok(d) => d,
             Err(e) =>
-                eprintln(str_cat(("FAIL: corruption recovery errored at byte ", pos, ": ", e.as_str())).as_str());
+                eprintln(("FAIL: corruption recovery errored at byte " + pos + ": " + e.as_str()).as_str());
                 return(false, @run_crash_simulation)
         };
         let got_snap = snapshot_entries(&rdb);
         // Must match a strictly earlier committed snapshot (CRC32 catches the corrupted frame!)
         match(find_matching_snapshot(&got_snap, &snaps)) {
             None =>
-                eprintln(str_cat(("FAIL: CRC32 missed corruption at byte ", pos)).as_str());
+                eprintln(("FAIL: CRC32 missed corruption at byte " + pos).as_str());
                 return(false, @run_crash_simulation),
             Some(ver) =>
-                when(ver >= snaps.len() - 1usize) {
-                    eprintln(str_cat(("FAIL: corrupted byte ", pos, " was erroneously accepted as final state!")).as_str());
+                if(ver >= snaps.len() - 1usize) {
+                    eprintln(("FAIL: corrupted byte " + pos + " was erroneously accepted as final state!").as_str());
                     return(false, @run_crash_simulation)
-                }
+                };
         };
         bitflips_tested = bitflips_tested + 1usize;
         pos = pos + 1usize
     };
-    println(str_cat(("  PASS [2/4]: CRC32 bit-flip corruption rejection — ", bitflips_tested, "/", total_bytes, " corrupted WALs safely rejected!")).as_str());
+    println(("  PASS [2/4]: CRC32 bit-flip corruption rejection — " + bitflips_tested + "/" + total_bytes + " corrupted WALs safely rejected!").as_str());
 
     // Phase 4: Compaction + post-compaction byte-boundary crash recovery!
     let mut compact_disk = SimDisk { bytes: full_wal, sync_count: 0u64, clock_ms: 2000u64 };
@@ -860,7 +861,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 }
         }
     });
-    when(not(compact_ok)) {
+    if(not(compact_ok)) {
         eprintln("FAIL: compaction did not shrink WAL");
         return(false, @run_crash_simulation)
     };
@@ -879,19 +880,19 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         };
         let got = snapshot_entries(&rdb);
         if(ccut < clen) {
-            when(got.len() != 0usize) {
-                eprintln(str_cat(("FAIL: partial compacted snapshot accepted at byte ", ccut)).as_str());
+            if(got.len() != 0usize) {
+                eprintln(("FAIL: partial compacted snapshot accepted at byte " + ccut).as_str());
                 return(false, @run_crash_simulation)
-            }
+            };
         } else {
-            when(not(snapshots_equal(&got, final_snap))) {
+            if(not(snapshots_equal(&got, final_snap))) {
                 eprintln("FAIL: compacted snapshot mismatch!");
                 return(false, @run_crash_simulation)
-            }
+            };
         };
         ccut = ccut + 1usize
     };
-    println(str_cat(("  PASS [3/4]: Log compaction shrunk WAL ", total_bytes, "B -> ", clen, "B & verified across all ", clen + 1usize, " byte boundaries!")).as_str());
+    println(("  PASS [3/4]: Log compaction shrunk WAL " + total_bytes + "B -> " + clen + "B & verified across all " + (clen + 1usize) + " byte boundaries!").as_str());
 
     // Phase 5: Real append-only file backend roundtrip + compaction test!
     let tmp_wal = "/tmp/glorious_kv_selftest.wal";
@@ -905,12 +906,12 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx = kv_begin(&mut db);
                 let tx = tx_set(tx, String::from("lang"), String::from("glorious"));
                 let tx = tx_set(tx, String::from("safety"), String::from("linear"));
-                when(kv_commit(&mut db, tx).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx).is_err()) { ok = false };
                 let tx_bad = kv_begin(&mut db);
                 let tx_bad = tx_set(tx_bad, String::from("lang"), String::from("corrupted"));
                 let _ = kv_rollback(&mut db, tx_bad);
-                when(kv_compact(&mut db).is_err()) { ok = false };
-                when(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) { ok = false };
+                if(kv_compact(&mut db).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) { ok = false };
                 ok
         }
     });
@@ -925,12 +926,12 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         }
     });
     let _ = remove_file(String::from(tmp_wal));
-    when(not(real_ok) or { not(reopen_ok) }) {
+    if(not(real_ok) or { not(reopen_ok) }) {
         eprintln("FAIL: real append-only file backend persistence roundtrip failed");
         return(false, @run_crash_simulation)
     };
     println("  PASS [4/4]: Real append-only file backend (fsync + compact + reopen persistence)!");
-    println(str_cat(("ALL KV ACID TESTS PASSED (", crash_points_tested + bitflips_tested + clen + 2usize, " total fault-injection & persistence checks)")).as_str());
+    println(("ALL KV ACID TESTS PASSED (" + (crash_points_tested + bitflips_tested + clen + 2usize) + " total fault-injection & persistence checks)").as_str());
     true
 }
 
@@ -1015,7 +1016,7 @@ fn run_tx_loop(
                 },
                 CmdKind::Quit => {
                     let id = kv_rollback(db, tx);
-                    Vec::push(out, str_cat(("+OK ROLLBACK tx=", id, " BYE")));
+                    Vec::push(out, "+OK ROLLBACK tx=" + id + " BYE");
                     flush_out();
                     true
                 },
@@ -1026,15 +1027,15 @@ fn run_tx_loop(
                 },
                 CmdKind::Commit => {
                     match(kv_commit(db, tx)) {
-                        Ok(id) => Vec::push(out, str_cat(("+OK COMMIT tx=", id))),
-                        Err(e) => Vec::push(out, str_cat(("-ERR ", e.as_str())))
+                        Ok(id) => Vec::push(out, "+OK COMMIT tx=" + id),
+                        Err(e) => Vec::push(out, "-ERR " + e.as_str())
                     };
                     flush_out();
                     false
                 },
                 CmdKind::Rollback => {
                     let id = kv_rollback(db, tx);
-                    Vec::push(out, str_cat(("+OK ROLLBACK tx=", id)));
+                    Vec::push(out, "+OK ROLLBACK tx=" + id);
                     flush_out();
                     false
                 },
@@ -1067,7 +1068,7 @@ fn run_tx_loop(
                         Vec::push(out, String::from("-ERR usage: GET <key>"))
                     } else {
                         match(tx_get_staged(db, &tx, key.as_str())) {
-                            Some(v) => Vec::push(out, str_cat(("$", v.as_str()))),
+                            Some(v) => Vec::push(out, "$" + v.as_str()),
                             None => Vec::push(out, String::from("(nil)"))
                         }
                     };
@@ -1080,23 +1081,22 @@ fn run_tx_loop(
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Stats => {
-                    Vec::push(out, str_cat((
-                        "+STATS keys=", kv_len(db),
-                        " committed_txs=", db.stats.committed_txs,
-                        " rolled_back_txs=", db.stats.rolled_back_txs,
-                        " compactions=", db.stats.compactions,
-                        " wal_bytes=", db.stats.wal_bytes,
-                        " recovered_txs=", db.stats.recovered_txs,
-                        " discarded_tail_bytes=", db.stats.discarded_tail_bytes,
-                        " active_tx=yes"
-                    )));
+                    let stats_line = "+STATS keys=" + kv_len(db)
+                        + " committed_txs=" + db.stats.committed_txs
+                        + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions
+                        + " wal_bytes=" + db.stats.wal_bytes
+                        + " recovered_txs=" + db.stats.recovered_txs
+                        + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
+                        + " active_tx=yes";
+                    Vec::push(out, stats_line);
                     flush_out();
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Keys => {
                     {
                         let ks = kv_keys(db);
-                        Vec::push(out, str_cat(("*KEYS ", ks.len())));
+                        Vec::push(out, "*KEYS " + ks.len());
                         let mut ki = 0usize;
                         while({ ki < ks.len() }) {
                             Vec::push(out, clone(&ks[ki]));
@@ -1107,7 +1107,7 @@ fn run_tx_loop(
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Unknown => {
-                    Vec::push(out, str_cat(("-ERR unknown command: ", cmd.as_str())));
+                    Vec::push(out, "-ERR unknown command: " + cmd.as_str());
                     flush_out();
                     tail run_tx_loop(db, tx, out)
                 }
@@ -1139,11 +1139,14 @@ fn run_idle_loop(
                 },
                 CmdKind::Begin => {
                     let id = db.next_tx_id;
-                    Vec::push(out, str_cat(("+OK BEGIN tx=", id)));
+                    Vec::push(out, "+OK BEGIN tx=" + id);
                     flush_out();
                     let tx = kv_begin(db);
                     let quit = run_tx_loop(db, tx, out);
-                    when(not(quit)) { tail run_idle_loop(db, out) }
+                    match(quit) {
+                        false => tail run_idle_loop(db, out),
+                        true => ()
+                    }
                 },
                 CmdKind::Commit => {
                     Vec::push(out, String::from("-ERR no active transaction"));
@@ -1160,8 +1163,8 @@ fn run_idle_loop(
                         Vec::push(out, String::from("-ERR usage: SET <key> <value>"))
                     } else {
                         match(kv_put(db, key, val)) {
-                            Ok(id) => Vec::push(out, str_cat(("+OK tx=", id))),
-                            Err(e) => Vec::push(out, str_cat(("-ERR ", e.as_str())))
+                            Ok(id) => Vec::push(out, "+OK tx=" + id),
+                            Err(e) => Vec::push(out, "-ERR " + e.as_str())
                         }
                     };
                     flush_out();
@@ -1172,8 +1175,8 @@ fn run_idle_loop(
                         Vec::push(out, String::from("-ERR usage: DEL <key>"))
                     } else {
                         match(kv_delete(db, key)) {
-                            Ok(id) => Vec::push(out, str_cat(("+OK tx=", id))),
-                            Err(e) => Vec::push(out, str_cat(("-ERR ", e.as_str())))
+                            Ok(id) => Vec::push(out, "+OK tx=" + id),
+                            Err(e) => Vec::push(out, "-ERR " + e.as_str())
                         }
                     };
                     flush_out();
@@ -1184,7 +1187,7 @@ fn run_idle_loop(
                         Vec::push(out, String::from("-ERR usage: GET <key>"))
                     } else {
                         match(kv_get(db, key.as_str())) {
-                            Some(v) => Vec::push(out, str_cat(("$", v.as_str()))),
+                            Some(v) => Vec::push(out, "$" + v.as_str()),
                             None => Vec::push(out, String::from("(nil)"))
                         }
                     };
@@ -1193,30 +1196,29 @@ fn run_idle_loop(
                 },
                 CmdKind::Compact => {
                     match(kv_compact(db)) {
-                        Ok(sz) => Vec::push(out, str_cat(("+OK COMPACT wal_bytes=", sz))),
-                        Err(e) => Vec::push(out, str_cat(("-ERR ", e.as_str())))
+                        Ok(sz) => Vec::push(out, "+OK COMPACT wal_bytes=" + sz),
+                        Err(e) => Vec::push(out, "-ERR " + e.as_str())
                     };
                     flush_out();
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Stats => {
-                    Vec::push(out, str_cat((
-                        "+STATS keys=", kv_len(db),
-                        " committed_txs=", db.stats.committed_txs,
-                        " rolled_back_txs=", db.stats.rolled_back_txs,
-                        " compactions=", db.stats.compactions,
-                        " wal_bytes=", db.stats.wal_bytes,
-                        " recovered_txs=", db.stats.recovered_txs,
-                        " discarded_tail_bytes=", db.stats.discarded_tail_bytes,
-                        " active_tx=no"
-                    )));
+                    let stats_line = "+STATS keys=" + kv_len(db)
+                        + " committed_txs=" + db.stats.committed_txs
+                        + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions
+                        + " wal_bytes=" + db.stats.wal_bytes
+                        + " recovered_txs=" + db.stats.recovered_txs
+                        + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
+                        + " active_tx=no";
+                    Vec::push(out, stats_line);
                     flush_out();
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Keys => {
                     {
                         let ks = kv_keys(db);
-                        Vec::push(out, str_cat(("*KEYS ", ks.len())));
+                        Vec::push(out, "*KEYS " + ks.len());
                         let mut ki = 0usize;
                         while({ ki < ks.len() }) {
                             Vec::push(out, clone(&ks[ki]));
@@ -1227,7 +1229,7 @@ fn run_idle_loop(
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Unknown => {
-                    Vec::push(out, str_cat(("-ERR unknown command: ", cmd.as_str())));
+                    Vec::push(out, "-ERR unknown command: " + cmd.as_str());
                     flush_out();
                     tail run_idle_loop(db, out)
                 }
@@ -1241,7 +1243,7 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
     let is_batch = match(batch_script) {
         Some(script) =>
             let parts = script.as_str().split(";");
-            for_n(parts.len()) { i => Vec::push(&mut batch_cmds, String::from(parts[i])) };
+            for(0..parts.len()) { i => Vec::push(&mut batch_cmds, String::from(parts[i])) };
             true,
         None => false
     };
@@ -1253,7 +1255,7 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
         handle {
             match(kv_open()) {
                 Err(e) =>
-                    Vec::push(&mut out_buf, str_cat(("-ERR failed to open WAL: ", e.as_str())));
+                    Vec::push(&mut out_buf, "-ERR failed to open WAL: " + e.as_str());
                     flush_out();
                     1i32,
                 Ok(mut db) =>
@@ -1285,17 +1287,17 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
                     while({ found_nl.is_none() and { not(eof) } }) {
                         let mut i = 0usize;
                         while({ i < stdin_buf.len() and { found_nl.is_none() } }) {
-                            when(stdin_buf[i] == 10u8) { found_nl = Some(i) };
+                            if(stdin_buf[i] == 10u8) { found_nl = Some(i) };
                             i = i + 1usize
                         };
-                        when(found_nl.is_none()) {
+                        if(found_nl.is_none()) {
                             match(read_stdin(4096usize)) {
                                 Ok(chunk) =>
                                     if(chunk.len() == 0usize) { eof = true }
                                     else { push_bytes(&mut stdin_buf, chunk.as_slice()) },
                                 Err(_) => eof = true
                             }
-                        }
+                        };
                     };
                     match(found_nl) {
                         Some(nl) =>
@@ -1357,15 +1359,15 @@ fn main() {
             } else if(a == "--selftest") {
                 selftest = true
             } else if(a == "--db") {
-                when(i + 1usize >= argv.len()) { eprintln("glorious_kv: --db requires a path"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --db requires a path"); exit(2i32) };
                 i = i + 1usize;
                 db_path = clone(&argv[i])
             } else if(a == "--exec") {
-                when(i + 1usize >= argv.len()) { eprintln("glorious_kv: --exec requires commands"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --exec requires commands"); exit(2i32) };
                 i = i + 1usize;
                 batch = Some(clone(&argv[i]))
             } else {
-                eprintln(str_cat(("glorious_kv: unknown option: ", a)).as_str());
+                eprintln(("glorious_kv: unknown option: " + a).as_str());
                 exit(2i32)
             };
             i = i + 1usize

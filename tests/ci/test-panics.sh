@@ -72,7 +72,7 @@ fn middle_step(y: i64) -> i64 {
 }
 
 fn main() / Console {
-    say("flushed-before-panic");
+    println("flushed-before-panic");
     let _ = middle_step(2);
 }
 EOF
@@ -150,7 +150,7 @@ fn bad_div(a: i64, b: i64) -> i64 { a / b }
 #[inline(never)]
 fn div_caller(x: i64) -> i64 { bad_div(100, x) }
 fn main() / Console {
-    say(div_caller(0))
+    println(div_caller(0))
 }
 EOF
 if "$G" native -g "$work/div0.glorious" -o "$work/div0" --library "$lib" >"$work/c5.out" 2>"$work/c5.err"; then
@@ -175,7 +175,7 @@ cat > "$work/ovf.glorious" << 'EOF'
 #[inline(never)]
 fn bump_overflow(x: i64) -> i64 { x + 1i64 }
 fn main() / Console {
-    say(bump_overflow(9223372036854775807i64))
+    println(bump_overflow(9223372036854775807i64))
 }
 EOF
 if "$G" native -g "$work/ovf.glorious" -o "$work/ovf" --library "$lib" >"$work/c6.out" 2>"$work/c6.err"; then
@@ -198,7 +198,7 @@ cat > "$work/arr_oob.glorious" << 'EOF'
 #[inline(never)]
 fn array_at(a: [i64; 3], i: usize) -> i64 { a[i] }
 fn main() / Console {
-    say(array_at([10, 20, 30], 5usize))
+    println(array_at([10, 20, 30], 5usize))
 }
 EOF
 if "$G" native -g "$work/arr_oob.glorious" -o "$work/arr_oob" --library "$lib" >"$work/c7.out" 2>"$work/c7.err"; then
@@ -222,7 +222,7 @@ cat > "$work/slice_oob.glorious" << 'EOF'
 fn slice_grab(s: &[i64], idx: usize) -> i64 { s[idx] }
 fn main() / Console {
     let a: [i64; 3] = [10, 20, 30];
-    say(slice_grab(&a, 5usize))
+    println(slice_grab(&a, 5usize))
 }
 EOF
 if "$G" native -g "$work/slice_oob.glorious" -o "$work/slice_oob" --library "$lib" >"$work/c8.out" 2>"$work/c8.err"; then
@@ -248,7 +248,7 @@ fn bad_split(s: &[i64]) -> usize {
 }
 fn main() / Console {
     let a: [i64; 3] = [1, 2, 3];
-    say(bad_split(&a))
+    println(bad_split(&a))
 }
 EOF
 if "$G" native -g "$work/split_oob.glorious" -o "$work/split_oob" --library "$lib" >"$work/c8b.out" 2>"$work/c8b.err"; then
@@ -271,7 +271,7 @@ cat > "$work/unwrap_none.glorious" << 'EOF'
 fn unwrap_helper(v: Option<i64>) -> i64 { v.unwrap() }
 fn main() / Console {
     let x: Option<i64> = None;
-    say(unwrap_helper(x))
+    println(unwrap_helper(x))
 }
 EOF
 if "$G" native -g "$work/unwrap_none.glorious" -o "$work/unwrap_none" --library "$lib" >"$work/c9a.out" 2>"$work/c9a.err"; then

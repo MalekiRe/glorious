@@ -1,8 +1,8 @@
 // Pure-Glorious FIPS 180-4 SHA-256 (zero C / OpenSSL dependencies):
 // Runs identically on x86-64, aarch64, Android, and WebAssembly!
 
-fn rotr(x: u32, s: u32) -> u32 { (x >> s) | int_wrapping_mul(x, 1u32 << (32u32 - s)) }
-fn add(a: u32, b: u32) -> u32 { int_wrapping_add(a, b) }
+fn rotr(x: u32, s: u32) -> u32 { (x >> s) | x.wrapping_mul(1u32 << (32u32 - s)) }
+fn add(a: u32, b: u32) -> u32 { a.wrapping_add(b) }
 fn bnot(x: u32) -> u32 { ~x }
 
 fn sha256_short(msg: &str) -> String {

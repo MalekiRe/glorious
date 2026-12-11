@@ -2,6 +2,7 @@
 // 100 ticks with velocity integration, wall bounce, periodic sparse-set
 // despawn/respawn churn, and 2D spatial hash grid collision resolution.
 
+use std::intrinsics::{int_and};
 const MAX_ENTITIES: usize = 24576;
 const INIT_ENTITIES: usize = 20000;
 const TICKS: i64 = 100;
@@ -236,8 +237,8 @@ fn main() -> i64 {
         i = i + 1
     };
 
-    say(world.dense_id.len());
-    say(total_collisions);
-    say(int(vel_energy * 10.0));
+    println(world.dense_id.len());
+    println(total_collisions);
+    println(int(vel_energy * 10.0));
     int(pos_sum * 1000.0)
 }

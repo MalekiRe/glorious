@@ -1,11 +1,11 @@
 // Chapter 1: Hello World, explicit `/ {Console}`, and variadic `str_cat`.
 
 fn greet(target: &str) -> String {
-    str_cat(("Hello, ", target, "!"))
+    "Hello, " + target + "!"
 }
 
 fn main() / {Console} {
     let msg = greet("Glorious");
-    say(msg);
-    say(str_cat(("2 + 2 = ", 2 + 2)))
+    println(msg);
+    println("2 + 2 = " + (2 + 2))
 }

@@ -1,5 +1,6 @@
 // Shortest paths on a generated road network: Dijkstra's algorithm with a
 // binary heap, from several sources; the sum of the distances found.
+use std::intrinsics::{int_and};
 use std::collections::{BinaryHeap};
 
 struct Edge { to: usize, weight: i64 }
@@ -75,6 +76,6 @@ fn main() -> i64 {
         };
         s = s + 1
     };
-    say(farthest);
+    println(farthest);
     total
 }

@@ -55,20 +55,20 @@ fn semantics() / Console {
     let b = app.world.spawn_bundle((Value(2),));
     app.emit(&Update);
     // Merely fetching mutable data does not change it.
-    match(app.world.get_mut<Value>(a)) { Some(m) => say(m.0), None => () };
+    match(app.world.get_mut<Value>(a)) { Some(m) => println(m.0), None => () };
     app.world.query<(&mut Value,)>().for_each() { (v,) => discard(v) };
     let _ = app.world.remove<Tag>(a);
     let _ = app.world.insert(b, Tag);
     app.emit(&Update);
     match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 3;, None => () };
-    match(app.world.insert(b, Value(4))) { Some(old) => say(old.0), None => () };
+    match(app.world.insert(b, Value(4))) { Some(old) => println(old.0), None => () };
     app.emit(&Update);
     let _ = app.world.remove<Value>(a);
     let _ = app.world.insert(a, Value(5));
     let _ = app.world.despawn(b);
     app.emit(&Update);
     match(app.world.resource<Log>()) {
-        Some(log) => say(shown("added", &log.added)); say(shown("changed", &log.changed)),
+        Some(log) => println(shown("added", &log.added)); println(shown("changed", &log.changed)),
         None => ()
     }
 }
@@ -87,7 +87,7 @@ fn quiet() -> i64 / Console {
     match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 2;, None => () };
     app.emit(&Update);
     match(app.world.resource<Seen>()) {
-        Some(seen) => say(String::from("single: ") + (seen.0[0]).to_string().as_str() + " " + (seen.0[1]).to_string().as_str()); (len_at(&seen.0) as i64) - 2,
+        Some(seen) => println(String::from("single: ") + (seen.0[0]).to_string().as_str() + " " + (seen.0[1]).to_string().as_str()); (len_at(&seen.0) as i64) - 2,
         None => 9
     }
 }

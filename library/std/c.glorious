@@ -1,6 +1,7 @@
 // What C has: its memory, and texts as it writes them. Everything here is
 // unsafe: an address is whatever a program says it is.
 
+use std::intrinsics::{ptr_read, ptr_write, vec_append_raw};
 use std::vec::{Vec};
 use std::value::{Rejected};
 
@@ -35,7 +36,7 @@ pub unsafe fn write_byte(at: usize, b: u8) { ptr_write(at, 8, int(b)) }
 // at an address.
 pub unsafe fn write_bytes<A>(at: usize, bytes: &A) where A: Indexed<Element = u8> { write_from(at, bytes, 0) }
 unsafe fn write_from<A>(at: usize, bytes: &A, i: usize) where A: Indexed<Element = u8> {
-    when(i < size_at(bytes)) { write_byte(at, *element_at(bytes, i)); tail write_from(at + 1usize, bytes, i + 1) }
+    if(i < size_at(bytes)) { write_byte(at, *element_at(bytes, i)); tail write_from(at + 1usize, bytes, i + 1) };
 }
 
 // So many bytes from an address.

@@ -9,6 +9,7 @@
 // unaligned accesses, typed bulk memory ops (`copy_nonoverlapping`, `copy`,
 // `write_bytes`, `memcmp_bytes`), pointer arithmetic, and `drop_in_place`.
 
+use std::intrinsics::{fixed_ptr, int_mul, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_ref};
 extern "C" {
     fn glo_intr_volatile_read_u8(at: usize) -> u8;
     fn glo_intr_volatile_read_u16(at: usize) -> u16;

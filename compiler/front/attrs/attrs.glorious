@@ -25,7 +25,7 @@ pub struct Attr {
 
 fn unquote_text(s: &str) -> String {
     let bs = s.as_bytes();
-    when(bs.len() < 2 or { int(bs[0]) != 34 } or { int(bs[bs.len() - 1]) != 34 }) {
+    if(bs.len() < 2 or { int(bs[0]) != 34 } or { int(bs[bs.len() - 1]) != 34 }) {
         return(String::from(s), @unquote_text)
     };
     let mut out = String::with_capacity(bs.len() - 2);
@@ -35,7 +35,7 @@ fn unquote_text(s: &str) -> String {
     while({ i < end }) {
         let c = int(bs[i]);
         if(c == 92 and { i + 1 < end }) {
-            when(i > run_start) { out.push_str(s.slice(run_start, i)) };
+            if(i > run_start) { out.push_str(s.slice(run_start, i)) };
             let n = int(bs[i + 1]);
             if(n == 110) { out.push('\n') }
             else if(n == 114) { out.push('\r') }
@@ -51,7 +51,7 @@ fn unquote_text(s: &str) -> String {
             i = i + 1
         }
     };
-    when(end > run_start) { out.push_str(s.slice(run_start, end)) };
+    if(end > run_start) { out.push_str(s.slice(run_start, end)) };
     out
 }
 
@@ -82,7 +82,7 @@ fn parse_attr_args(t: &Tree, toks: &Vec<usize>, from: usize, to: usize) -> Vec<A
         let at_end = i == to;
         let at_comma = not(at_end) and { depth == 0 } and { Tree::token_text(t, toks[i]) == "," };
         if(at_end or { at_comma }) {
-            when(seg < i) {
+            if(seg < i) {
                 let is_kv = (seg + 2 <= i)
                     and { t.tokens[toks[seg]].kind == TokenKind::Ident }
                     and { t.tokens[toks[seg + 1]].kind == TokenKind::Punct }
@@ -100,7 +100,7 @@ fn parse_attr_args(t: &Tree, toks: &Vec<usize>, from: usize, to: usize) -> Vec<A
         } else {
             let s = Tree::token_text(t, toks[i]);
             if(s == "(" or { s == "[" } or { s == "{" }) { depth = depth + 1 }
-            else when((s == ")" or { s == "]" } or { s == "}" }) and { depth > 0 }) { depth = depth - 1 }
+            else { if((s == ")" or { s == "]" } or { s == "}" }) and { depth > 0 }) { depth = depth - 1 }; }
         };
         i = i + 1
     };
@@ -113,16 +113,16 @@ pub fn parse_attr(t: &Tree, attr_node: usize) -> Attr {
         (t.tokens[toks[0]].start, t.tokens[toks[toks.len() - 1]].end)
     } else { Tree::span(t, attr_node) };
     let mut i = 0usize;
-    when(i < toks.len() and { Tree::token_text(t, toks[i]) == "#" }) { i = i + 1 };
+    if(i < toks.len() and { Tree::token_text(t, toks[i]) == "#" }) { i = i + 1 };
     let inner = i < toks.len() and { Tree::token_text(t, toks[i]) == "!" };
-    when(inner) { i = i + 1 };
-    when(i < toks.len() and { Tree::token_text(t, toks[i]) == "[" }) { i = i + 1 };
+    if(inner) { i = i + 1 };
+    if(i < toks.len() and { Tree::token_text(t, toks[i]) == "[" }) { i = i + 1 };
     let mut close_idx = toks.len();
-    when(close_idx > i and { Tree::token_text(t, toks[close_idx - 1]) == "]" }) { close_idx = close_idx - 1 };
+    if(close_idx > i and { Tree::token_text(t, toks[close_idx - 1]) == "]" }) { close_idx = close_idx - 1 };
 
     let mut path = String::new();
     let mut segs: Vec<String> = Vec::new();
-    when(i < close_idx and { t.tokens[toks[i]].kind == TokenKind::Ident }) {
+    if(i < close_idx and { t.tokens[toks[i]].kind == TokenKind::Ident }) {
         let s0 = Tree::token_text(t, toks[i]);
         path.push_str(s0);
         Vec::push(&mut segs, String::from(s0));
@@ -142,8 +142,8 @@ pub fn parse_attr(t: &Tree, attr_node: usize) -> Attr {
         (String::new(), clone(&segs[0]))
     } else {
         let mut ns = String::new();
-        for_n(segs.len() - 1) { k =>
-            when(k > 0) { ns.push_str("::") };
+        for(0..segs.len() - 1) { k =>
+            if(k > 0) { ns.push_str("::") };
             ns.push_str(segs[k].as_str())
         };
         (ns, clone(&segs[segs.len() - 1]))
@@ -156,7 +156,7 @@ pub fn parse_attr(t: &Tree, attr_node: usize) -> Attr {
         let sep = Tree::token_text(t, toks[i]);
         if(sep == "=") {
             raw = slice_toks(t, &toks, i + 1, close_idx);
-            when(i + 1 < close_idx) { value = Some(value_from_toks(t, &toks, i + 1, close_idx)) }
+            if(i + 1 < close_idx) { value = Some(value_from_toks(t, &toks, i + 1, close_idx)) };
         } else if(sep == "(" and { close_idx > i + 1 } and { Tree::token_text(t, toks[close_idx - 1]) == ")" }) {
             raw = slice_toks(t, &toks, i + 1, close_idx - 1);
             args = parse_attr_args(t, &toks, i + 1, close_idx - 1)
@@ -174,7 +174,7 @@ pub fn parse_attr(t: &Tree, attr_node: usize) -> Attr {
 // Collect all outer attributes attached to `node` (works for items, struct fields,
 // and enum variants, whether `node` is the inner declaration or an outer `Kind::Attr`).
 pub fn attrs_of(t: &Tree, node: usize) -> Vec<Attr> {
-    when(node >= t.nodes.len()) { return(Vec::new(), @attrs_of) };
+    if(node >= t.nodes.len()) { return(Vec::new(), @attrs_of) };
     if(t.nodes[node].kind == Kind::Attr and { Tree::last_child(t, node).is_none() }) {
         return(Vec::from_array([parse_attr(t, node)]), @attrs_of)
     };
@@ -200,11 +200,11 @@ pub fn attrs_of(t: &Tree, node: usize) -> Vec<Attr> {
 // Collect all inner attributes (`#![...]`) directly inside a module or file node (`0` for file root).
 pub fn mod_inner_attrs(t: &Tree, mod_node: usize) -> Vec<Attr> {
     let mut out: Vec<Attr> = Vec::new();
-    when(mod_node >= t.nodes.len()) { return(out, @mod_inner_attrs) };
+    if(mod_node >= t.nodes.len()) { return(out, @mod_inner_attrs) };
     each_child(t, mod_node) { c =>
-        when(t.nodes[c].kind == Kind::Attr and { own_has_text(t, c, "!") } and { Tree::last_child(t, c).is_none() }) {
+        if(t.nodes[c].kind == Kind::Attr and { own_has_text(t, c, "!") } and { Tree::last_child(t, c).is_none() }) {
             Vec::push(&mut out, parse_attr(t, c))
-        }
+        };
     };
     out
 }
@@ -217,36 +217,36 @@ pub fn has_attr(attrs: &Vec<Attr>, path: &str) -> Bool {
 
 pub fn attr_value(attrs: &Vec<Attr>, path: &str) -> Option<String> {
     let mut res: Option<String> = None;
-    for_n(attrs.len()) { i =>
-        when(res.is_none() and { attrs[i].path.as_str() == path }) {
+    for(0..attrs.len()) { i =>
+        if(res.is_none() and { attrs[i].path.as_str() == path }) {
             let a = &attrs[i];
             match(&a.value) {
                 Some(v) => res = Some(clone(v)),
-                None => when(a.args.len() == 1 and { a.args[0].key.is_none() }) {
+                None => if(a.args.len() == 1 and { a.args[0].key.is_none() }) {
                     let arg0 = &a.args[0];
                     res = Some(clone(&arg0.value))
-                }
+                };
             }
-        }
+        };
     };
     res
 }
 
 pub fn attr_kv(attrs: &Vec<Attr>, path: &str, key: &str) -> Option<String> {
     let mut res: Option<String> = None;
-    for_n(attrs.len()) { i =>
-        when(res.is_none() and { attrs[i].path.as_str() == path }) {
+    for(0..attrs.len()) { i =>
+        if(res.is_none() and { attrs[i].path.as_str() == path }) {
             let args = &attrs[i].args;
-            for_n(args.len()) { j =>
-                when(res.is_none()) {
+            for(0..args.len()) { j =>
+                if(res.is_none()) {
                     let arg = &args[j];
                     match(&arg.key) {
-                        Some(k) => when(k.as_str() == key) { res = Some(clone(&arg.value)) },
+                        Some(k) => if(k.as_str() == key) { res = Some(clone(&arg.value)) };,
                         None => ()
                     }
-                }
+                };
             }
-        }
+        };
     };
     res
 }

@@ -2,6 +2,7 @@
 // (arithmetic, bitwise ops, comparisons, branches, function calls/returns with
 // local frames, and heap array allocation/load/store) for ~40M instructions.
 
+use std::intrinsics::{int_and, int_shr, int_xor};
 enum Op {
     Push(i64),
     Pop,
@@ -416,7 +417,7 @@ fn run_vm(code: &Vec<Op>) -> (i64, i64, usize) {
 fn main() -> i64 {
     let code = build_program();
     let (steps, result, allocs) = run_vm(&code);
-    say(steps);
-    say(allocs);
+    println(steps);
+    println(allocs);
     result
 }

@@ -1,3 +1,3 @@
 enum E<T> { A(T), B }
 enum F { C }
-fn main() { let x = E<i64>::C; say(1) }
+fn main() { let x = E<i64>::C; println(1) }

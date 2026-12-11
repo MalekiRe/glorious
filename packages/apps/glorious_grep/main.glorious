@@ -17,6 +17,7 @@
 //   - Standard grep exit codes: 0 = matched, 1 = no match, 2 = error
 //   - 100% safe Glorious (zero raw memory blocks)
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::env::{args, var};
 use std::fs::{read, metadata, read_dir_recursive, Metadata, FileType, DirEntry};
 use std::host::{run_host, println, eprintln, exit};
@@ -157,7 +158,7 @@ fn is_binary_buffer(data: &[u8]) -> Bool {
     let mut i = 0usize;
     let mut found_nul = false;
     while({ i < n and { not(found_nul) } }) {
-        when(data[i] == 0u8) { found_nul = true };
+        if(data[i] == 0u8) { found_nul = true };
         i = i + 1usize
     };
     found_nul
@@ -168,7 +169,7 @@ fn has_regex_meta(pat: &[u8]) -> Bool {
     let mut meta = false;
     while({ i < pat.len() and { not(meta) } }) {
         let b = pat[i];
-        when(
+        if(
             b == 94u8 or { b == 36u8 } or { b == 46u8 } or { b == 42u8 }
             or { b == 43u8 } or { b == 63u8 } or { b == 91u8 }
             or { b == 124u8 } or { b == 92u8 } or { b == 40u8 } or { b == 41u8 }
@@ -199,17 +200,17 @@ fn find_literal_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_
         let mut found: Option<(usize, usize)> = None;
         while({ i <= max_i and { found.is_none() } }) {
             let b0 = if(ignore_case) { ascii_lower(buf[lstart + i]) } else { buf[lstart + i] };
-            when(b0 == first) {
+            if(b0 == first) {
                 let bend = if(ignore_case) { ascii_lower(buf[lstart + i + m - 1usize]) } else { buf[lstart + i + m - 1usize] };
-                when(bend == last) {
+                if(bend == last) {
                     let mut j = 1usize;
                     let mut ok = true;
                     while({ j + 1usize < m and { ok } }) {
-                        when(not(byte_eq(buf[lstart + i + j], pat[j], ignore_case))) { ok = false };
+                        if(not(byte_eq(buf[lstart + i + j], pat[j], ignore_case))) { ok = false };
                         j = j + 1usize
                     };
-                    when(ok) { found = Some((i, i + m)) }
-                }
+                    if(ok) { found = Some((i, i + m)) };
+                };
             };
             i = i + 1usize
         };
@@ -328,9 +329,9 @@ fn push_class(classes: &mut Vec<CharClass>, rs: Vec<CharRange>, negated: Bool) -
 
 fn patch_inst(insts: &mut Vec<Inst>, idx: usize, target: usize) {
     let op = insts[idx].op;
-    when(op != OP_SPLIT and { op != OP_MATCH }) {
+    if(op != OP_SPLIT and { op != OP_MATCH }) {
         insts[idx].out1 = target
-    }
+    };
 }
 
 fn add_digit_ranges(rs: &mut Vec<CharRange>) {
@@ -361,7 +362,7 @@ fn class_matches(cls: &CharClass, cp: u32, ignore_case: Bool) -> Bool {
         let mut i = 0usize;
         while({ i < n and { not(hit) } }) {
             let r = rs[i];
-            when((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
+            if((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
                 hit = true
             };
             i = i + 1usize
@@ -500,7 +501,7 @@ fn parse_char_class(
     *pos = *pos + 1usize;
     let n = bs.len();
     let mut negated = false;
-    when(*pos < n and { bs[*pos] == 94u8 }) {
+    if(*pos < n and { bs[*pos] == 94u8 }) {
         negated = true;
         *pos = *pos + 1usize
     };
@@ -729,7 +730,7 @@ fn build_closures(
             while({ stack.len() > 0usize and { not(has_anchor) } }) {
                 match(Vec::pop(&mut stack)) {
                     Some(cur) =>
-                        when(cur != NO_NEXT and { seen[cur] != gen }) {
+                        if(cur != NO_NEXT and { seen[cur] != gen }) {
                             seen[cur] = gen;
                             let inst = insts[cur];
                             let op = inst.op;
@@ -743,7 +744,7 @@ fn build_closures(
                             } else {
                                 Vec::push(&mut tmp_out, cur)
                             }
-                        },
+                        };,
                     None => ()
                 }
             };
@@ -767,23 +768,23 @@ fn build_closures(
         };
 
         let mut start_ascii = -1i32;
-        when(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
+        if(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
             let co = closure_off[start_state];
             let cl = closure_len[start_state];
-            when(cl > 0usize) {
+            if(cl > 0usize) {
                 let first_inst = insts[closure_pool[co]];
-                when(first_inst.op == OP_LITERAL and { first_inst.arg < 128u32 }) {
+                if(first_inst.op == OP_LITERAL and { first_inst.arg < 128u32 }) {
                     let want = first_inst.arg;
                     let mut all_same = true;
                     let mut k = 1usize;
                     while({ k < cl and { all_same } }) {
                         let st = insts[closure_pool[co + k]];
-                        when(st.op != OP_LITERAL or { st.arg != want }) { all_same = false };
+                        if(st.op != OP_LITERAL or { st.arg != want }) { all_same = false };
                         k = k + 1usize
                     };
-                    when(all_same) { start_ascii = want as i32 }
-                }
-            }
+                    if(all_same) { start_ascii = want as i32 };
+                };
+            };
         };
 
         (closure_off, closure_len, closure_pool, start_ascii)
@@ -828,7 +829,7 @@ fn compile_nfa(pattern: &str, ignore_case: Bool) -> Result<NfaRegex, String> {
                 i = 0usize;
                 while({ i < total }) {
                     let o1 = insts[i].out1;
-                    when(o1 != NO_NEXT and { o1 < total }) {
+                    if(o1 != NO_NEXT and { o1 < total }) {
                         insts[i].c_off = closure_off[o1];
                         insts[i].c_len = closure_len[o1]
                     };
@@ -862,13 +863,13 @@ fn add_thread_dyn(
     input_len: usize
 ) -> usize {
     let mut list_len = list_len_in;
-    when(init_state != NO_NEXT and { visited[init_state] != gen }) {
+    if(init_state != NO_NEXT and { visited[init_state] != gen }) {
         work_s[0usize] = init_state;
         let mut top = 1usize;
         while({ top > 0usize }) {
             top = top - 1usize;
             let s = work_s[top];
-            when(s != NO_NEXT and { visited[s] != gen }) {
+            if(s != NO_NEXT and { visited[s] != gen }) {
                 visited[s] = gen;
                 let inst = insts[s];
                 let op = inst.op;
@@ -881,21 +882,21 @@ fn add_thread_dyn(
                     work_s[top] = inst.out1;
                     top = top + 1usize
                 } else if(op == OP_ANCHOR_START) {
-                    when(pos == 0usize) {
+                    if(pos == 0usize) {
                         work_s[top] = inst.out1;
                         top = top + 1usize
-                    }
+                    };
                 } else if(op == OP_ANCHOR_END) {
-                    when(pos == input_len) {
+                    if(pos == input_len) {
                         work_s[top] = inst.out1;
                         top = top + 1usize
-                    }
+                    };
                 } else {
                     list[list_len] = s;
                     list_st[list_len] = tstart;
                     list_len = list_len + 1usize
                 }
-            }
+            };
         }
     };
     list_len
@@ -926,26 +927,26 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
     let mut going = true;
 
     while({ going }) {
-        when(cur_len == 0usize and { not(found) } and { start_ascii >= 0i32 } and { pos < llen }) {
+        if(cur_len == 0usize and { not(found) } and { start_ascii >= 0i32 } and { pos < llen }) {
             let sb = start_ascii as u8;
             while({ pos < llen and { buf[lstart + pos] != sb } }) {
                 pos = pos + 1usize
             }
         };
 
-        when(not(found)) {
+        if(not(found)) {
             if(start_cl == 1usize) {
-                when(sc.visited[start_only] != cur_gen) {
+                if(sc.visited[start_only] != cur_gen) {
                     sc.visited[start_only] = cur_gen;
                     sc.cur[cur_len] = start_only;
                     sc.cur_st[cur_len] = pos;
                     cur_len = cur_len + 1usize
-                }
+                };
             } else if(start_cl != DYNAMIC_CLOSURE) {
                 let mut ci = start_co;
                 while({ ci < start_ce }) {
                     let dst = cpool[ci];
-                    when(sc.visited[dst] != cur_gen) {
+                    if(sc.visited[dst] != cur_gen) {
                         sc.visited[dst] = cur_gen;
                         sc.cur[cur_len] = dst;
                         sc.cur_st[cur_len] = pos;
@@ -966,7 +967,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
             let mut hit_match = false;
             while({ i < cur_len and { not(hit_match) } }) {
                 let s = sc.cur[i];
-                when(insts[s].op == OP_MATCH) {
+                if(insts[s].op == OP_MATCH) {
                     found = true;
                     best_start = sc.cur_st[i];
                     best_end = pos;
@@ -1006,7 +1007,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                 let inst = insts[s];
                 let op = inst.op;
                 if(op == OP_LITERAL) {
-                    when(lit_cp == inst.arg) {
+                    if(lit_cp == inst.arg) {
                         let tstart = sc.cur_st[i];
                         let cl = inst.c_len;
                         if(cl != DYNAMIC_CLOSURE) {
@@ -1015,7 +1016,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                             let mut ci = co;
                             while({ ci < ce }) {
                                 let dst = cpool[ci];
-                                when(sc.visited[dst] != next_gen) {
+                                if(sc.visited[dst] != next_gen) {
                                     sc.visited[dst] = next_gen;
                                     sc.next[next_len] = dst;
                                     sc.next_st[next_len] = tstart;
@@ -1029,9 +1030,9 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                                 next_gen, inst.out1, tstart, next_pos, llen
                             )
                         }
-                    }
+                    };
                 } else if(op == OP_ANY) {
-                    when(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
+                    if(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
                         let tstart = sc.cur_st[i];
                         let cl = inst.c_len;
                         if(cl != DYNAMIC_CLOSURE) {
@@ -1040,7 +1041,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                             let mut ci = co;
                             while({ ci < ce }) {
                                 let dst = cpool[ci];
-                                when(sc.visited[dst] != next_gen) {
+                                if(sc.visited[dst] != next_gen) {
                                     sc.visited[dst] = next_gen;
                                     sc.next[next_len] = dst;
                                     sc.next_st[next_len] = tstart;
@@ -1054,9 +1055,9 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                                 next_gen, inst.out1, tstart, next_pos, llen
                             )
                         }
-                    }
+                    };
                 } else if(op == OP_CLASS) {
-                    when(class_matches(&classes[inst.arg as usize], cp, ic)) {
+                    if(class_matches(&classes[inst.arg as usize], cp, ic)) {
                         let tstart = sc.cur_st[i];
                         let cl = inst.c_len;
                         if(cl != DYNAMIC_CLOSURE) {
@@ -1065,7 +1066,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                             let mut ci = co;
                             while({ ci < ce }) {
                                 let dst = cpool[ci];
-                                when(sc.visited[dst] != next_gen) {
+                                if(sc.visited[dst] != next_gen) {
                                     sc.visited[dst] = next_gen;
                                     sc.next[next_len] = dst;
                                     sc.next_st[next_len] = tstart;
@@ -1079,7 +1080,7 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
                                 next_gen, inst.out1, tstart, next_pos, llen
                             )
                         }
-                    }
+                    };
                 } else if(op == OP_MATCH) {
                     found = true;
                     best_start = sc.cur_st[i];
@@ -1094,9 +1095,9 @@ fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, 
             cur_len = next_len;
             cur_gen = next_gen;
             pos = next_pos;
-            when(found and { cur_len == 0usize }) {
+            if(found and { cur_len == 0usize }) {
                 going = false
-            }
+            };
         }
     };
 
@@ -1185,29 +1186,29 @@ fn scan_bytes(
                 None => find_literal_span(bytes, pos, line_end, pat_bytes, ignore_case)
             };
             if(invert_match) {
-                when(hit.is_none()) {
+                if(hit.is_none()) {
                     count = count + 1usize;
-                    when(store_lines) {
+                    if(store_lines) {
                         Vec::push(&mut matches, MatchLine {
                             line_no: line_no,
                             text: slice_to_string(bytes, pos, line_end),
                             match_start: 0usize,
                             match_end: 0usize
                         })
-                    }
-                }
+                    };
+                };
             } else {
                 match(hit) {
                     Some((ms, me)) =>
                         count = count + 1usize;
-                        when(store_lines) {
+                        if(store_lines) {
                             Vec::push(&mut matches, MatchLine {
                                 line_no: line_no,
                                 text: slice_to_string(bytes, pos, line_end),
                                 match_start: ms,
                                 match_end: me
                             })
-                        },
+                        };,
                     None => ()
                 }
             };
@@ -1262,7 +1263,7 @@ fn scan_file_list(
                     path: p,
                     matches: Vec::new(),
                     count: 0usize,
-                    err_msg: str_cat(("io error code ", e.code as i64)),
+                    err_msg: "io error code " + e.code as i64,
                     is_binary: false,
                     skipped_binary: false
                 }
@@ -1290,7 +1291,7 @@ fn collect_files(paths: &Vec<String>, recursive: Bool) -> (Vec<String>, Bool) / 
         let p = paths[i].as_str();
         match(metadata(p)) {
             Err(e) =>
-                eprintln(str_cat(("glorious_grep: ", p, ": cannot stat (errno ", e.code as i64, ")")).as_str());
+                eprintln(("glorious_grep: " + p + ": cannot stat (errno " + e.code as i64 + ")").as_str());
                 had_error = true,
             Ok(m) =>
                 if(Metadata::is_dir(m)) {
@@ -1300,20 +1301,20 @@ fn collect_files(paths: &Vec<String>, recursive: Bool) -> (Vec<String>, Bool) / 
                                 let mut j = 0usize;
                                 while({ j < entries.len() }) {
                                     let ft = DirEntry::file_type(&entries[j]);
-                                    when(FileType::is_file(ft)) {
+                                    if(FileType::is_file(ft)) {
                                         let ep = DirEntry::path(&entries[j]);
-                                        when(not(is_git_path(ep.as_str()))) {
+                                        if(not(is_git_path(ep.as_str()))) {
                                             Vec::push(&mut files, ep)
-                                        }
+                                        };
                                     };
                                     j = j + 1usize
                                 },
                             Err(e) =>
-                                eprintln(str_cat(("glorious_grep: ", p, ": read_dir failed (errno ", e.code as i64, ")")).as_str());
+                                eprintln(("glorious_grep: " + p + ": read_dir failed (errno " + e.code as i64 + ")").as_str());
                                 had_error = true
                         }
                     } else {
-                        eprintln(str_cat(("glorious_grep: ", p, ": is a directory (use -r to search recursively)")).as_str());
+                        eprintln(("glorious_grep: " + p + ": is a directory (use -r to search recursively)").as_str());
                         had_error = true
                     }
                 } else {
@@ -1350,21 +1351,21 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
     while({ i < results.len() }) {
         let r = &results[i];
         if(r.err_msg.len() > 0usize) {
-            eprintln(str_cat(("glorious_grep: ", r.path.as_str(), ": ", r.err_msg.as_str())).as_str());
+            eprintln(("glorious_grep: " + r.path.as_str() + ": " + r.err_msg.as_str()).as_str());
             had_err = true
         } else if(cfg.files_with_matches) {
-            when(not(r.skipped_binary) and { r.count > 0usize }) {
+            if(not(r.skipped_binary) and { r.count > 0usize }) {
                 total_matches = total_matches + r.count;
                 if(cfg.color) {
-                    println(str_cat(("\u{1b}[35m", r.path.as_str(), "\u{1b}[0m")).as_str())
+                    println(("\u{1b}[35m" + r.path.as_str() + "\u{1b}[0m").as_str())
                 } else {
                     println(r.path.as_str())
                 }
-            }
+            };
         } else if(cfg.count_only) {
             total_matches = total_matches + r.count;
             let mut line = String::new();
-            when(cfg.show_filename) {
+            if(cfg.show_filename) {
                 if(cfg.color) {
                     String::push_str(&mut line, "\u{1b}[35m");
                     String::push_string(&mut line, &r.path);
@@ -1374,20 +1375,20 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                     String::push_str(&mut line, ":")
                 }
             };
-            String::push_string(&mut line, &str_cat((r.count,)));
+            String::push_string(&mut line, &("" + r.count));
             println(line.as_str())
         } else if(r.is_binary) {
-            when(not(r.skipped_binary) and { r.count > 0usize }) {
+            if(not(r.skipped_binary) and { r.count > 0usize }) {
                 total_matches = total_matches + r.count;
-                println(str_cat(("Binary file ", r.path.as_str(), " matches")).as_str())
-            }
+                println(("Binary file " + r.path.as_str() + " matches").as_str())
+            };
         } else {
             total_matches = total_matches + r.count;
             let mut j = 0usize;
             while({ j < r.matches.len() }) {
                 let m = &r.matches[j];
                 let mut out = String::with_capacity(m.text.len() + 48usize);
-                when(cfg.show_filename) {
+                if(cfg.show_filename) {
                     if(cfg.color) {
                         String::push_str(&mut out, "\u{1b}[35m");
                         String::push_string(&mut out, &r.path);
@@ -1397,13 +1398,13 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                         String::push_str(&mut out, ":")
                     }
                 };
-                when(cfg.line_numbers) {
+                if(cfg.line_numbers) {
                     if(cfg.color) {
                         String::push_str(&mut out, "\u{1b}[32m");
-                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_string(&mut out, &("" + m.line_no));
                         String::push_str(&mut out, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
                     } else {
-                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_string(&mut out, &("" + m.line_no));
                         String::push_str(&mut out, ":")
                     }
                 };
@@ -1456,7 +1457,7 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
         Ok(v) => v.len() > 0usize and { v.as_str() != "0" },
         Err(_) => false
     };
-    when(var("NO_COLOR").is_ok()) { color = false };
+    if(var("NO_COLOR").is_ok()) { color = false };
     let mut workers = 4usize;
     let mut positional: Vec<String> = Vec::new();
     let mut end_of_flags = false;
@@ -1523,12 +1524,12 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
                 else if(b == 70u8) { fixed_strings = true }
                 else if(b == 69u8) { fixed_strings = false }
                 else {
-                    return(Err(str_cat(("unknown flag in ", a))), @parse_args)
+                    return(Err("unknown flag in " + a), @parse_args)
                 };
                 k = k + 1usize
             }
         } else if(a.starts_with("--")) {
-            return(Err(str_cat(("unknown option: ", a))), @parse_args)
+            return(Err("unknown option: " + a), @parse_args)
         } else {
             Vec::push(&mut positional, String::from(a))
         };
@@ -1575,7 +1576,7 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
         Vec::new()
     } else if(nfiles == 1usize or { cfg.workers <= 1usize }) {
         let mut all_copy: Vec<String> = Vec::with_capacity(nfiles);
-        for_n(nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
+        for(0..nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
         scan_file_list(
             all_copy, clone(&cfg.pattern), cfg.ignore_case, use_regex,
             cfg.count_only, cfg.invert_match, cfg.files_with_matches, cfg.skip_binary
@@ -1586,10 +1587,10 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
         let rem = nfiles % nw;
         let mut handles: Vec<OsThread<Vec<FileResult>>> = Vec::with_capacity(nw);
         let mut offset = 0usize;
-        for_n(nw) { w =>
+        for(0..nw) { w =>
             let sz = base_chunk + (if(w < rem) { 1usize } else { 0usize });
             let mut shard: Vec<String> = Vec::with_capacity(sz);
-            for_n(sz) { k => Vec::push(&mut shard, clone(&files[offset + k])) };
+            for(0..sz) { k => Vec::push(&mut shard, clone(&files[offset + k])) };
             offset = offset + sz;
             let pat = clone(&cfg.pattern);
             let ic = cfg.ignore_case;
@@ -1638,14 +1639,14 @@ fn main() {
         let cfg = match(parse_args(&argv)) {
             Ok(c) => c,
             Err(msg) =>
-                eprintln(str_cat(("glorious_grep: ", msg.as_str())).as_str());
+                eprintln(("glorious_grep: " + msg.as_str()).as_str());
                 exit(2i32)
         };
-        when(not(cfg.fixed_strings) and { has_regex_meta(cfg.pattern.as_bytes()) }) {
+        if(not(cfg.fixed_strings) and { has_regex_meta(cfg.pattern.as_bytes()) }) {
             match(compile_nfa(cfg.pattern.as_str(), cfg.ignore_case)) {
                 Ok(_) => (),
                 Err(msg) =>
-                    eprintln(str_cat(("glorious_grep: invalid regex: ", msg.as_str())).as_str());
+                    eprintln(("glorious_grep: invalid regex: " + msg.as_str()).as_str());
                     exit(2i32)
             }
         };

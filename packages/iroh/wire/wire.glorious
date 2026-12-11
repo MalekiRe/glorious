@@ -1,6 +1,7 @@
 // RFC 9000 QUIC v1 & RFC 9001 Packet Protection / Header Protection / Frame Codec.
 // Compact, zero-copy-friendly idiomatic Glorious implementation.
 
+use std::intrinsics::{int_and, int_or, int_xor};
 use std::vec::{Vec};
 use crate::crypto::{
     shl8, shr8, shl16, shr16, shl32, shr32, shl64, shr64,
@@ -42,13 +43,13 @@ pub fn varint_len(v: u64) -> usize {
 }
 
 pub fn decode_varint(buf: &Vec<u8>, pos: usize) -> Option<(u64, usize)> {
-    when(pos >= buf.len()) { return(None, @decode_varint) };
+    if(pos >= buf.len()) { return(None, @decode_varint) };
     let b0 = buf[pos];
     let tag = shr8(b0, 6u32);
     let len = if(tag == 0u8) { 1 } else if(tag == 1u8) { 2 } else if(tag == 2u8) { 4 } else { 8 };
-    when(pos + len > buf.len()) { return(None, @decode_varint) };
+    if(pos + len > buf.len()) { return(None, @decode_varint) };
     let mut v = int_and(b0, 0x3fu8) as u64;
-    for_n(len - 1) { i => v = int_or(shl64(v, 8u32), buf[pos + 1 + i] as u64) };
+    for(0..len - 1) { i => v = int_or(shl64(v, 8u32), buf[pos + 1 + i] as u64) };
     Some((v, pos + len))
 }
 
@@ -84,7 +85,7 @@ pub fn derive_initial_keys(dcid: &Vec<u8>) -> (QuicKeys, QuicKeys) {
 
 pub fn quic_nonce(iv: &Vec<u8>, pn: u64) -> Vec<u8> {
     let mut n = slice_bytes(iv, 0, 12);
-    for_n(8) { i =>
+    for(0..8) { i =>
         let byte = int_and(shr64(pn, ((7 - i) * 8) as u32), 255u64) as u8;
         n[4 + i] = int_xor(n[4 + i], byte)
     };
@@ -163,19 +164,19 @@ pub fn protect_long_packet(
     push_bytes(&mut hdr, dcid);
     Vec::push(&mut hdr, scid.len() as u8);
     push_bytes(&mut hdr, scid);
-    when(pkt_type == PKT_INITIAL) {
+    if(pkt_type == PKT_INITIAL) {
         encode_varint(&mut hdr, token.len() as u64);
         push_bytes(&mut hdr, token)
     };
     let cur_total = hdr.len() + 2 + pn_len + pt.len() + 16;
-    when(pad_to > cur_total) {
+    if(pad_to > cur_total) {
         let extra = pad_to - cur_total;
-        for_n(extra) { _ => Vec::push(&mut pt, 0u8) }
+        for(0..extra) { _ => Vec::push(&mut pt, 0u8) }
     };
     let rem_len = (pn_len + pt.len() + 16) as u64;
     encode_varint(&mut hdr, rem_len);
     let pn_offset = hdr.len();
-    for_n(pn_len) { i =>
+    for(0..pn_len) { i =>
         let sh = ((pn_len - 1 - i) * 8) as u32;
         Vec::push(&mut hdr, int_and(shr64(pn, sh), 255u64) as u8)
     };
@@ -187,7 +188,7 @@ pub fn protect_long_packet(
     let sample = slice_bytes(&pkt, pn_offset + 4, 16);
     let mask = hp_mask(keys, &sample);
     pkt[0] = int_xor(pkt[0], int_and(mask[0], 0x0fu8));
-    for_n(pn_len) { i => pkt[pn_offset + i] = int_xor(pkt[pn_offset + i], mask[1 + i]) };
+    for(0..pn_len) { i => pkt[pn_offset + i] = int_xor(pkt[pn_offset + i], mask[1 + i]) };
     pkt
 }
 
@@ -208,7 +209,7 @@ pub fn protect_short_packet(
     Vec::push(&mut hdr, first_byte);
     push_bytes(&mut hdr, dcid);
     let pn_offset = hdr.len();
-    for_n(pn_len) { i =>
+    for(0..pn_len) { i =>
         let sh = ((pn_len - 1 - i) * 8) as u32;
         Vec::push(&mut hdr, int_and(shr64(pn, sh), 255u64) as u8)
     };
@@ -219,23 +220,23 @@ pub fn protect_short_packet(
     let sample = slice_bytes(&pkt, pn_offset + 4, 16);
     let mask = hp_mask(keys, &sample);
     pkt[0] = int_xor(pkt[0], int_and(mask[0], 0x1fu8));
-    for_n(pn_len) { i => pkt[pn_offset + i] = int_xor(pkt[pn_offset + i], mask[1 + i]) };
+    for(0..pn_len) { i => pkt[pn_offset + i] = int_xor(pkt[pn_offset + i], mask[1 + i]) };
     pkt
 }
 
 // Peek packet type & DCID without decrypting (used for connection/space routing)
 pub fn peek_packet_header(datagram: &Vec<u8>, offset: usize, local_cid_len: usize) -> Option<(u8, Vec<u8>)> {
-    when(offset >= datagram.len()) { return(None, @peek_packet_header) };
+    if(offset >= datagram.len()) { return(None, @peek_packet_header) };
     let b0 = datagram[offset];
     let is_long = int_and(b0, 0x80u8) != 0u8;
     if(is_long) {
-        when(offset + 6 > datagram.len()) { return(None, @peek_packet_header) };
+        if(offset + 6 > datagram.len()) { return(None, @peek_packet_header) };
         let ptype = int_and(shr8(b0, 4u32), 0x03u8);
         let dlen = datagram[offset + 5] as usize;
-        when(offset + 6 + dlen > datagram.len()) { return(None, @peek_packet_header) };
+        if(offset + 6 + dlen > datagram.len()) { return(None, @peek_packet_header) };
         Some((ptype, slice_bytes(datagram, offset + 6, dlen)))
     } else {
-        when(offset + 1 + local_cid_len > datagram.len()) { return(None, @peek_packet_header) };
+        if(offset + 1 + local_cid_len > datagram.len()) { return(None, @peek_packet_header) };
         Some((PKT_1RTT, slice_bytes(datagram, offset + 1, local_cid_len)))
     }
 }
@@ -248,27 +249,27 @@ pub fn unprotect_packet(
     largest_pn: u64,
     keys: &QuicKeys
 ) -> Option<DecodedPacket> {
-    when(offset >= datagram.len()) { return(None, @unprotect_packet) };
+    if(offset >= datagram.len()) { return(None, @unprotect_packet) };
     let b0 = datagram[offset];
     let is_long = int_and(b0, 0x80u8) != 0u8;
 
     if(is_long) {
-        when(offset + 7 > datagram.len()) { return(None, @unprotect_packet) };
+        if(offset + 7 > datagram.len()) { return(None, @unprotect_packet) };
         let ptype = int_and(shr8(b0, 4u32), 0x03u8);
         let version = load_be32(datagram, offset + 1);
         let mut p = offset + 5;
         let dlen = datagram[p] as usize; p = p + 1;
-        when(p + dlen + 1 > datagram.len()) { return(None, @unprotect_packet) };
+        if(p + dlen + 1 > datagram.len()) { return(None, @unprotect_packet) };
         let dcid = slice_bytes(datagram, p, dlen); p = p + dlen;
         let slen = datagram[p] as usize; p = p + 1;
-        when(p + slen > datagram.len()) { return(None, @unprotect_packet) };
+        if(p + slen > datagram.len()) { return(None, @unprotect_packet) };
         let scid = slice_bytes(datagram, p, slen); p = p + slen;
         let mut token: Vec<u8> = Vec::new();
-        when(ptype == PKT_INITIAL) {
+        if(ptype == PKT_INITIAL) {
             match(decode_varint(datagram, p)) {
                 None => return(None, @unprotect_packet),
                 Some((tlen, p2)) =>
-                    when(p2 + (tlen as usize) > datagram.len()) { return(None, @unprotect_packet) };
+                    if(p2 + (tlen as usize) > datagram.len()) { return(None, @unprotect_packet) };
                     token = slice_bytes(datagram, p2, tlen as usize);
                     p = p2 + (tlen as usize)
             }
@@ -278,7 +279,7 @@ pub fn unprotect_packet(
             None => return(None, @unprotect_packet)
         };
         let pkt_end = pn_off + (rem_len as usize);
-        when(pkt_end > datagram.len() or { pn_off + 20 > pkt_end }) { return(None, @unprotect_packet) };
+        if(pkt_end > datagram.len() or { pn_off + 20 > pkt_end }) { return(None, @unprotect_packet) };
         let sample = slice_bytes(datagram, pn_off + 4, 16);
         let mask = hp_mask(keys, &sample);
         let unmasked_b0 = int_xor(b0, int_and(mask[0], 0x0fu8));
@@ -286,7 +287,7 @@ pub fn unprotect_packet(
         let mut aad = slice_bytes(datagram, offset, (pn_off - offset) + pn_len);
         aad[0] = unmasked_b0;
         let mut trunc_pn = 0u64;
-        for_n(pn_len) { i =>
+        for(0..pn_len) { i =>
             let ub = int_xor(datagram[pn_off + i], mask[1 + i]);
             aad[(pn_off - offset) + i] = ub;
             trunc_pn = int_or(shl64(trunc_pn, 8u32), ub as u64)
@@ -302,7 +303,7 @@ pub fn unprotect_packet(
         }
     } else {
         let pn_off = offset + 1 + local_cid_len;
-        when(pn_off + 20 > datagram.len()) { return(None, @unprotect_packet) };
+        if(pn_off + 20 > datagram.len()) { return(None, @unprotect_packet) };
         let dcid = slice_bytes(datagram, offset + 1, local_cid_len);
         let sample = slice_bytes(datagram, pn_off + 4, 16);
         let mask = hp_mask(keys, &sample);
@@ -311,7 +312,7 @@ pub fn unprotect_packet(
         let mut aad = slice_bytes(datagram, offset, (pn_off - offset) + pn_len);
         aad[0] = unmasked_b0;
         let mut trunc_pn = 0u64;
-        for_n(pn_len) { i =>
+        for(0..pn_len) { i =>
             let ub = int_xor(datagram[pn_off + i], mask[1 + i]);
             aad[(pn_off - offset) + i] = ub;
             trunc_pn = int_or(shl64(trunc_pn, 8u32), ub as u64)
@@ -363,7 +364,7 @@ pub fn encode_frame(out: &mut Vec<u8>, f: &Frame) {
             encode_varint(out, *delay);
             encode_varint(out, ranges.len() as u64);
             encode_varint(out, *first_range);
-            for_n(ranges.len()) { i =>
+            for(0..ranges.len()) { i =>
                 encode_varint(out, ranges[i].gap);
                 encode_varint(out, ranges[i].len)
             },
@@ -387,11 +388,11 @@ pub fn encode_frame(out: &mut Vec<u8>, f: &Frame) {
             push_bytes(out, token),
         Frame::Stream(stream_id, offset, fin, data) =>
             let mut ft = 0x0au8; // STREAM | LEN (0x02)
-            when(*offset > 0u64) { ft = int_or(ft, 0x04u8) };
-            when(*fin) { ft = int_or(ft, 0x01u8) };
+            if(*offset > 0u64) { ft = int_or(ft, 0x04u8) };
+            if(*fin) { ft = int_or(ft, 0x01u8) };
             Vec::push(out, ft);
             encode_varint(out, *stream_id);
-            when(*offset > 0u64) { encode_varint(out, *offset) };
+            if(*offset > 0u64) { encode_varint(out, *offset) };
             encode_varint(out, data.len() as u64);
             push_bytes(out, data),
         Frame::MaxData(m) =>
@@ -416,7 +417,7 @@ pub fn encode_frame(out: &mut Vec<u8>, f: &Frame) {
         Frame::ConnectionClose(is_app, err_code, frame_type, reason) =>
             Vec::push(out, if(*is_app) { 0x1du8 } else { 0x1cu8 });
             encode_varint(out, *err_code);
-            when(not(*is_app)) { encode_varint(out, *frame_type) };
+            if(not(*is_app)) { encode_varint(out, *frame_type) };
             encode_varint(out, reason.len() as u64);
             push_bytes(out, reason),
         Frame::HandshakeDone => Vec::push(out, 0x1eu8),
@@ -445,15 +446,15 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
             let (first_r, p4) = match(decode_varint(payload, p3))  { Some(v) => v, None => return(None, @decode_frames) };
             pos = p4;
             let mut ranges: Vec<AckRange> = Vec::new();
-            for_n(rcnt as usize) { _ =>
+            for(0..rcnt as usize) { _ =>
                 let (g, pa) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
                 let (l, pb) = match(decode_varint(payload, pa))  { Some(v) => v, None => return(None, @decode_frames) };
                 Vec::push(&mut ranges, AckRange { gap: g, len: l });
                 pos = pb
             };
-            when(ft == 0x03u64) {
+            if(ft == 0x03u64) {
                 // Skip 3 ECN counts
-                for_n(3) { _ =>
+                for(0..3) { _ =>
                     match(decode_varint(payload, pos)) { Some((_, pn)) => pos = pn, None => return(None, @decode_frames) }
                 }
             };
@@ -472,13 +473,13 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
         } else if(ft == 0x06u64) {
             let (off, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
             let (len, p2) = match(decode_varint(payload, p1))  { Some(v) => v, None => return(None, @decode_frames) };
-            when(p2 + (len as usize) > payload.len()) { return(None, @decode_frames) };
+            if(p2 + (len as usize) > payload.len()) { return(None, @decode_frames) };
             let data = slice_bytes(payload, p2, len as usize);
             pos = p2 + (len as usize);
             Vec::push(&mut frames, Frame::Crypto(off, data))
         } else if(ft == 0x07u64) {
             let (len, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
-            when(p1 + (len as usize) > payload.len()) { return(None, @decode_frames) };
+            if(p1 + (len as usize) > payload.len()) { return(None, @decode_frames) };
             let tok = slice_bytes(payload, p1, len as usize);
             pos = p1 + (len as usize);
             Vec::push(&mut frames, Frame::NewToken(tok))
@@ -489,7 +490,7 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
             let (sid, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
             pos = p1;
             let mut off = 0u64;
-            when(has_off) {
+            if(has_off) {
                 let (o, p2) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
                 off = o; pos = p2
             };
@@ -497,7 +498,7 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
                 let (l, p3) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
                 pos = p3; l as usize
             } else { payload.len() - pos };
-            when(pos + dlen > payload.len()) { return(None, @decode_frames) };
+            if(pos + dlen > payload.len()) { return(None, @decode_frames) };
             let data = slice_bytes(payload, pos, dlen);
             pos = pos + dlen;
             Vec::push(&mut frames, Frame::Stream(sid, off, fin, data))
@@ -520,9 +521,9 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
         } else if(ft == 0x18u64) {
             let (seq, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
             let (ret, p2) = match(decode_varint(payload, p1))  { Some(v) => v, None => return(None, @decode_frames) };
-            when(p2 >= payload.len()) { return(None, @decode_frames) };
+            if(p2 >= payload.len()) { return(None, @decode_frames) };
             let clen = payload[p2] as usize;
-            when(p2 + 1 + clen + 16 > payload.len()) { return(None, @decode_frames) };
+            if(p2 + 1 + clen + 16 > payload.len()) { return(None, @decode_frames) };
             let cid = slice_bytes(payload, p2 + 1, clen);
             let rtok = slice_bytes(payload, p2 + 1 + clen, 16);
             pos = p2 + 1 + clen + 16;
@@ -531,7 +532,7 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
             let (seq, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
             pos = p1; Vec::push(&mut frames, Frame::RetireConnectionId(seq))
         } else if(ft == 0x1au64 or { ft == 0x1bu64 }) {
-            when(pos + 8 > payload.len()) { return(None, @decode_frames) };
+            if(pos + 8 > payload.len()) { return(None, @decode_frames) };
             let d = slice_bytes(payload, pos, 8);
             pos = pos + 8;
             Vec::push(&mut frames, if(ft == 0x1au64) { Frame::PathChallenge(d) } else { Frame::PathResponse(d) })
@@ -540,12 +541,12 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
             let (ec, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
             pos = p1;
             let mut cft = 0u64;
-            when(not(is_app)) {
+            if(not(is_app)) {
                 let (c, p2) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
                 cft = c; pos = p2
             };
             let (rlen, p3) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
-            when(p3 + (rlen as usize) > payload.len()) { return(None, @decode_frames) };
+            if(p3 + (rlen as usize) > payload.len()) { return(None, @decode_frames) };
             let rsn = slice_bytes(payload, p3, rlen as usize);
             pos = p3 + (rlen as usize);
             Vec::push(&mut frames, Frame::ConnectionClose(is_app, ec, cft, rsn))
@@ -556,7 +557,7 @@ pub fn decode_frames(payload: &Vec<u8>) -> Option<Vec<Frame>> {
                 let (l, p1) = match(decode_varint(payload, pos)) { Some(v) => v, None => return(None, @decode_frames) };
                 pos = p1; l as usize
             } else { payload.len() - pos };
-            when(pos + dlen > payload.len()) { return(None, @decode_frames) };
+            if(pos + dlen > payload.len()) { return(None, @decode_frames) };
             let data = slice_bytes(payload, pos, dlen);
             pos = pos + dlen;
             Vec::push(&mut frames, Frame::Datagram(data))

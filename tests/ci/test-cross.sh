@@ -51,7 +51,7 @@ fn fib(n: i64) -> i64 {
 
 fn main() {
     run_host({
-        println(str_cat(("cross-ok fib(10)=", fib(10))).as_str())
+        println(("cross-ok fib(10)=" + fib(10)).as_str())
     })
 }
 EOF
@@ -226,7 +226,7 @@ EOF
 cat >"$WS/cli/src/main.glorious" <<'EOF'
 use std::host::{run_host, println};
 fn main() {
-    run_host({ println(str_cat(("ws-cross=", math::answer())).as_str()) })
+    run_host({ println(("ws-cross=" + math::answer()).as_str()) })
 }
 EOF
 

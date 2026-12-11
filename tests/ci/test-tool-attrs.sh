@@ -408,8 +408,8 @@ fn to_json_struct<T>(val: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
     for_fields(val) { fname, fval =>
-        when(not(has_field_attr::<T>(fname, "serde::skip"))) {
-            when(not(first)) { out.push(',') };
+        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+            if(not(first)) { out.push(',') };
             first = false;
             let renamed = field_attr::<T>(fname, "serde::rename");
             let key = if(renamed.len() > 0) { renamed } else { fname };
@@ -417,7 +417,7 @@ fn to_json_struct<T>(val: &T) -> String {
             out.push_str(key);
             out.push_str("\":");
             JsonVal::push_json(fval, &mut out)
-        }
+        };
     };
     out.push('}');
     out
@@ -460,11 +460,7 @@ fn main() {
         let short_id = field_attr_kv::<User>("id", "cli::flag", "short");
         let short_name = field_attr_kv::<User>("name", "cli::flag", "short");
         let cont = type_attr::<User>("serde::container");
-        let out = str_cat((
-            j.as_str(), "|",
-            enum_tag_of(&m1), ",", enum_tag_of(&m2), ",", enum_tag_of(&m3), "|",
-            short_id, ",", short_name, "|", cont
-        ));
+        let out = j.as_str() + "|" + enum_tag_of(&m1) + "," + enum_tag_of(&m2) + "," + enum_tag_of(&m3) + "|" + short_id + "," + short_name + "|" + cont;
         println(out.as_str())
     })
 }

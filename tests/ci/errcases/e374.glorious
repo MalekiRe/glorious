@@ -1,3 +1,4 @@
+use std::intrinsics::{ptr_write};
 effect Ask { ask() -> i64 }
 extern "C" { fn qsort(base: usize, n: usize, size: usize, cmp: usize); fn malloc(n: usize) -> usize; }
 fn main() { handle(unsafe {

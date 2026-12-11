@@ -38,7 +38,7 @@ fn prelude_builtin_op(env: &mut Env, name: &str, ty: usize) -> Result<(), String
 }
 
 pub fn load_prelude(env: &mut Env) -> Result<(), String> {
-    when(env.prelude_loaded) { return(Ok(()), @load_prelude) };
+    if(env.prelude_loaded) { return(Ok(()), @load_prelude) };
     let l1 = mk_succ(env, 0);
     let (prop, type0) = (mk_sort(env, 0), mk_sort(env, l1));
     let (u_nm, v_nm, u1_nm, u2_nm) = (
@@ -552,20 +552,20 @@ fn split_ws(line: &str) -> Vec<String> {
         while({ i < bs.len() and { bs[i] != 32u8 } and { bs[i] != 9u8 } and { bs[i] != 13u8 } }) {
             i = i + 1
         };
-        when(i > start) { Vec::push(&mut out, String::from(line.slice(start, i))) }
+        if(i > start) { Vec::push(&mut out, String::from(line.slice(start, i))) };
     };
     out
 }
 
 fn parse_u64(s: &str) -> Result<u64, String> {
     let bs = s.as_bytes();
-    when(bs.len() == 0) { return(Err(String::from("empty integer")), @parse_u64) };
+    if(bs.len() == 0) { return(Err(String::from("empty integer")), @parse_u64) };
     let mut acc = 0u64;
-    for_n(bs.len()) {
+    for(0..bs.len()) {
         i =>
             let c = int(bs[i]);
-            when(c < 48 or { c > 57 }) {
-                return(Err(str_cat(("invalid integer `", s, "`"))), @parse_u64)
+            if(c < 48 or { c > 57 }) {
+                return(Err("invalid integer `" + s + "`"), @parse_u64)
             };
             acc = acc * 10u64 + ((c - 48) as u64)
     };
@@ -585,16 +585,16 @@ fn decode_hex_bytes(toks: &Vec<String>, from: usize) -> Result<String, String> {
     while({ k < toks.len() }) {
         let s = toks[k].as_str();
         let bs = s.as_bytes();
-        when(bs.len() != 2) {
-            return(Err(str_cat(("invalid hex byte `", s, "` in #ELS"))), @decode_hex_bytes)
+        if(bs.len() != 2) {
+            return(Err("invalid hex byte `" + s + "` in #ELS"), @decode_hex_bytes)
         };
         let hi = match(hex_nibble(int(bs[0]))) {
             Some(v) => v,
-            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
         let lo = match(hex_nibble(int(bs[1]))) {
             Some(v) => v,
-            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
         Vec::push(&mut bytes, hi * 16u8 + lo);
         k = k + 1
@@ -607,13 +607,13 @@ fn decode_hex_bytes(toks: &Vec<String>, from: usize) -> Result<String, String> {
 
 fn is_version_header(s: &str) -> Bool {
     let bs = s.as_bytes();
-    when(bs.len() < 3) { return(false, @is_version_header) };
+    if(bs.len() < 3) { return(false, @is_version_header) };
     let mut dots = 0usize;
-    for_n(bs.len()) {
+    for(0..bs.len()) {
         i =>
             let c = int(bs[i]);
             if(c == 46) { dots = dots + 1 }
-            else when(c < 48 or { c > 57 }) { return(false, @is_version_header) }
+            else { if(c < 48 or { c > 57 }) { return(false, @is_version_header) }; }
     };
     dots >= 1
 }
@@ -623,12 +623,12 @@ fn is_binder_info_tok(s: &str) -> Bool {
 }
 
 fn tok_u(toks: &Vec<String>, idx: usize, ln: usize) -> Result<usize, String> {
-    when(idx >= toks.len()) {
-        return(Err(str_cat(("line ", ln, ": missing argument ", idx))), @tok_u)
+    if(idx >= toks.len()) {
+        return(Err("line " + ln + ": missing argument " + idx), @tok_u)
     };
     match(parse_u64(toks[idx].as_str())) {
         Ok(v) => Ok(v as usize),
-        Err(e) => Err(str_cat(("line ", ln, ": ", e.as_str())))
+        Err(e) => Err("line " + ln + ": " + e.as_str())
     }
 }
 
@@ -642,7 +642,7 @@ fn tok_id(
     let k = tok_u(toks, idx, ln).?(@tok_id);
     match(HashMap::get(m, &k)) {
         Some(v) => Ok(*v),
-        None => Err(str_cat(("line ", ln, ": undefined ", kind, " id ", k)))
+        None => Err("line " + ln + ": undefined " + kind + " id " + k)
     }
 }
 
@@ -674,19 +674,19 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
     let _ = HashMap::insert(&mut ut, 0, 0);
     let lines = text.split("\n");
     let mut decl_count = 0usize;
-    for_n(lines.len()) {
+    for(0..lines.len()) {
         li =>
             let toks = split_ws(lines[li]);
-            when(toks.len() > 0) {
+            if(toks.len() > 0) {
                 let (tag, ln) = (toks[0].as_str(), li + 1);
-                when(not(tag.starts_with("--")) and { not(tag.starts_with("//")) }
+                if(not(tag.starts_with("--")) and { not(tag.starts_with("//")) }
                     and { not(toks.len() == 1 and { is_version_header(tag) }) }) {
                     if(tag == "#PRELUDE") {
                         match(load_prelude(env)) {
                             Ok(_) => (),
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -695,14 +695,14 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 4,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
                     } else if(tag == "#NS" or { tag == "#NI" }) {
-                        when(toks.len() != 4) {
+                        if(toks.len() != 4) {
                             return(
-                                Err(str_cat(("line ", ln, ": ", tag, " expects 3 args"))),
+                                Err("line " + ln + ": " + tag + " expects 3 args"),
                                 @check_cert_text
                             )
                         };
@@ -712,7 +712,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         );
                         let pid = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
                         let full = if(par == 0) { clone(&toks[3]) } else {
-                            str_cat((name_str(env, pid), ".", toks[3].as_str()))
+                            "" + name_str(env, pid) + "." + toks[3].as_str()
                         };
                         let nid = intern_name(env, full.as_str());
                         let _ = HashMap::insert(&mut nt, id, nid); ()
@@ -754,7 +754,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(v) => v,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         };
@@ -819,10 +819,10 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             let val = tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text);
                             let mut lf = 4usize;
                             // Optional lean4export v2 reducibility hint on #DEF (`#O`, `#A`, or `#R <h>`)
-                            when(tag == "#DEF" and { lf < toks.len() }) {
+                            if(tag == "#DEF" and { lf < toks.len() }) {
                                 let ht = toks[lf].as_str();
                                 if(ht == "#O" or { ht == "#A" }) { lf = lf + 1 }
-                                else when(ht == "#R" and { lf + 1 < toks.len() }) { lf = lf + 2 }
+                                else { if(ht == "#R" and { lf + 1 < toks.len() }) { lf = lf + 2 }; }
                             };
                             (
                                 if(tag == "#DEF") { DeclKind::Def(val, 0) } else {
@@ -838,7 +838,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -866,7 +866,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -896,7 +896,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -918,7 +918,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         );
                         let mut rules: Vec<RecRule> = Vec::new();
                         let mut k = 10usize;
-                        for_n(nr) {
+                        for(0..nr) {
                             _ =>
                                 let cnm = tok_id(&toks, k, &nt, "name", ln).?(@check_cert_text);
                                 let nf = tok_u(&toks, k + 1, ln).?(@check_cert_text);
@@ -945,7 +945,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -959,12 +959,12 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         Vec::push(&mut env.bindings, Binding { fn_name: fn_s, def_name: def_s })
                     } else {
                         return(
-                            Err(str_cat(("line ", ln, ": unknown certificate tag `", tag, "`"))),
+                            Err("line " + ln + ": unknown certificate tag `" + tag + "`"),
                             @check_cert_text
                         )
                     }
-                }
-            }
+                };
+            };
     };
     Ok(decl_count)
 }

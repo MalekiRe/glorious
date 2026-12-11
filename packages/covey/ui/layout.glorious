@@ -696,11 +696,11 @@ impl LayoutArena {
         e.attached = if(target < n) { target } else { NONE_ELEM };
     }
     pub fn set_root_size(arena: &mut LayoutArena, width: f32, height: f32) {
-        when(Vec::len(&arena.elems) > 0) {
+        if(Vec::len(&arena.elems) > 0) {
             let r = Vec::index_mut(&mut arena.elems, 0);
             r.config.width = SizingAxis::fixed(width);
             r.config.height = SizingAxis::fixed(height);
-        }
+        };
     }
     pub fn is_text(arena: &LayoutArena, idx: usize) -> Bool { (*Vec::index(&arena.elems, idx)).is_text }
     pub fn text_bytes(arena: &LayoutArena) -> &Vec<u8> { &arena.text_buf }
@@ -820,15 +820,15 @@ fn close_element_internal(arena: &mut LayoutArena, idx: usize) {
 
 fn update_aspect_ratio(e: &mut LayoutElem) {
     let ratio = e.config.aspect_ratio;
-    when(ratio != 0.0f32) {
+    if(ratio != 0.0f32) {
         if(e.dimensions.width == 0.0f32 and { e.dimensions.height != 0.0f32 }) {
             e.dimensions.width = e.dimensions.height * ratio;
         } else {
-            when(e.dimensions.width != 0.0f32 and { e.dimensions.height == 0.0f32 }) {
+            if(e.dimensions.width != 0.0f32 and { e.dimensions.height == 0.0f32 }) {
                 e.dimensions.height = e.dimensions.width * (1.0f32 / ratio);
-            }
+            };
         }
-    }
+    };
 }
 
 fn fit_pass(arena: &mut LayoutArena) / {TextMeasure} {
@@ -1056,7 +1056,7 @@ fn size_along_axis(arena: &mut LayoutArena, is_x: Bool) {
                 let mut dist = parent_size - parent_pad - inner_content;
                 if(dist < 0.0f32) {
                     // Clipping parent does not compress children
-                    when(not(LayoutElem::clips(parent, is_x))) {
+                    if(not(LayoutElem::clips(parent, is_x))) {
                         while({ dist < 0.0f32 - CLAY_EPSILON and { Vec::len(&arena.resizable) > 0 } }) {
                             let before = dist;
                             let count = Vec::len(&arena.resizable);
@@ -1102,14 +1102,14 @@ fn size_along_axis(arena: &mut LayoutArena, is_x: Bool) {
                                     ri = ri + 1
                                 }
                             };
-                            when(dist == before and { Vec::len(&arena.resizable) == count }) {
+                            if(dist == before and { Vec::len(&arena.resizable) == count }) {
                                 arena.stalls = arena.stalls + 1u64;
                                 Vec::clear(&mut arena.resizable);
-                            }
+                            };
                         }
-                    }
+                    };
                 } else {
-                    when(dist > 0.0f32 and { grow_count > 0 }) {
+                    if(dist > 0.0f32 and { grow_count > 0 }) {
                         // Filter resizable to Grow only
                         let mut ri = 0;
                         while({ ri < Vec::len(&arena.resizable) }) {
@@ -1165,12 +1165,12 @@ fn size_along_axis(arena: &mut LayoutArena, is_x: Bool) {
                                     ri = ri + 1
                                 }
                             };
-                            when(dist == before and { Vec::len(&arena.resizable) == count }) {
+                            if(dist == before and { Vec::len(&arena.resizable) == count }) {
                                 arena.stalls = arena.stalls + 1u64;
                                 Vec::clear(&mut arena.resizable);
-                            }
+                            };
                         }
-                    }
+                    };
                 }
             } else {
                 // Cross-axis sizing
@@ -1268,7 +1268,7 @@ fn propagate_heights(arena: &mut LayoutArena) {
     while({ index > 0 }) {
         index = index - 1;
         let el = *Vec::index(&arena.elems, index);
-        when(not(el.is_text) and { el.children_len > 0 }) {
+        if(not(el.is_text) and { el.children_len > 0 }) {
             let pad = el.config.padding;
             let tb = pad.top + pad.bottom;
             let sy = el.sizing_y;
@@ -1291,7 +1291,7 @@ fn propagate_heights(arena: &mut LayoutArena) {
                 h = fclamp(content, sy.min, sy.max);
             };
             Vec::index_mut(&mut arena.elems, index).dimensions.height = h;
-        }
+        };
     }
 }
 
@@ -1318,9 +1318,9 @@ fn position_pass(arena: &mut LayoutArena) {
                 _ => pbox.y + pbox.height
             };
             let ex = attach_x(fc.elem_anchor);
-            if(ex == 1) { tx = tx - sz.width * 0.5f32 } else { when(ex == 2) { tx = tx - sz.width } };
+            if(ex == 1) { tx = tx - sz.width * 0.5f32 } else { if(ex == 2) { tx = tx - sz.width }; };
             let ey = attach_y(fc.elem_anchor);
-            if(ey == 1) { ty = ty - sz.height * 0.5f32 } else { when(ey == 2) { ty = ty - sz.height } };
+            if(ey == 1) { ty = ty - sz.height * 0.5f32 } else { if(ey == 2) { ty = ty - sz.height }; };
             rx = tx + fc.offset_x;
             ry = ty + fc.offset_y;
         };
@@ -1353,7 +1353,7 @@ fn position_pass(arena: &mut LayoutArena) {
                     };
                 };
                 *Vec::index_mut(&mut arena.boxes, node.elem) = b;
-                when(not(el.is_text)) {
+                if(not(el.is_text)) {
                     let pad = el.config.padding;
                     let cstart = el.children_start;
                     let clen = el.children_len;
@@ -1438,7 +1438,7 @@ fn position_pass(arena: &mut LayoutArena) {
                     let top_ref = Vec::index_mut(&mut arena.walk, top);
                     top_ref.next_x = nx;
                     top_ref.next_y = ny;
-                }
+                };
             }
         };
 }

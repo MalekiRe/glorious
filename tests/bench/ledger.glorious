@@ -1,6 +1,7 @@
 // A ledger: a generated CSV file of half a million transactions is parsed
 // line by line, the balances of the accounts kept in a hash map, and a
 // report written of the accounts with the largest balances.
+use std::intrinsics::{int_and};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }
@@ -78,13 +79,13 @@ fn main() -> i64 {
     let mut k = 0;
     while({ k < 5 }) {
         let entry = &ranked[k];
-        say(String::from(entry.0) + ": " + money(entry.1.balance).as_str() + " in " + entry.1.transactions.to_string().as_str());
+        println(String::from(entry.0) + ": " + money(entry.1.balance).as_str() + " in " + entry.1.transactions.to_string().as_str());
         k = k + 1
     };
     let mut total = 0;
     let mut j = 0;
     while({ j < ranked.len() }) { total = total + ranked[j].1.balance; j = j + 1 };
-    say(money(total));
-    say(bad);
+    println(money(total));
+    println(bad);
     ranked.len() as i64
 }

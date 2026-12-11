@@ -269,8 +269,8 @@ fn main() / {Console} {
     let (a_tot, s_tot) = test_multithreaded_contention();
     check(a_tot == 400000u64, "atomic contention mismatch");
     check(s_tot == 100000, "spinlock contention mismatch");
-    say(a_tot);
-    say(s_tot)
+    println(a_tot);
+    println(s_tot)
 }
 EOF
 run_test "atomic" "$work/test_atomic.glorious" "$(printf '400000\n100000')"
@@ -450,7 +450,7 @@ fn main() / {Console} {
         mem_free(mem);
     };
 
-    say("ptr_ok")
+    println("ptr_ok")
 }
 EOF
 run_test "ptr" "$work/test_ptr.glorious" "ptr_ok"
@@ -566,7 +566,7 @@ fn main() / {Console} {
     let w: u64 = unsafe { transmute_copy(&bytes) };
     check(w == 0x9ABCDEF012345678u64, "transmute_copy [u8;8]->u64");
 
-    say("mem_ok")
+    println("mem_ok")
 }
 EOF
 run_test "mem" "$work/test_mem.glorious" "mem_ok"
@@ -669,7 +669,7 @@ fn main() / {Console} {
         i = i + 1
     };
 
-    say("hint_ok")
+    println("hint_ok")
 }
 EOF
 run_test "hint" "$work/test_hint.glorious" "hint_ok"
@@ -799,7 +799,7 @@ fn main() / {Console} {
         None => abort("checked npot 17 should be Some"),
     };
 
-    say("bits_ok")
+    println("bits_ok")
 }
 EOF
 run_test "bits" "$work/test_bits.glorious" "bits_ok"

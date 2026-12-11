@@ -105,24 +105,24 @@ fn main() {
         let s_max = a.max(b);
         let s_cl = F32x4::new(-5.0f32, 0.5f32, 2.5f32, 10.0f32).clamp(F32x4::zero(), F32x4::splat(3.0f32));
 
-        when(not(close32(s_add.x, 3.5f32, 1.0e-5f32)) or { not(close32(s_sub.y, -2.5f32, 1.0e-5f32)) }
+        if(not(close32(s_add.x, 3.5f32, 1.0e-5f32)) or { not(close32(s_sub.y, -2.5f32, 1.0e-5f32)) }
              or { not(close32(s_mul.z, -3.25f32, 1.0e-5f32)) } or { not(close32(s_div.z, 2.5f32, 1.0e-5f32)) }
              or { not(close32(s_neg.y, 2.0f32, 1.0e-5f32)) } or { not(close32(s_fma.w, 41.0f32, 1.0e-5f32)) }) {
             fail("F32x4 arithmetic mismatch")
         };
-        when(not(close32(s_sq.x, 2.0f32, 1.0e-5f32)) or { not(close32(s_sq.w, 5.0f32, 1.0e-5f32)) }
+        if(not(close32(s_sq.x, 2.0f32, 1.0e-5f32)) or { not(close32(s_sq.w, 5.0f32, 1.0e-5f32)) }
              or { not(close32(s_abs.y, 2.0f32, 1.0e-5f32)) } or { not(close32(s_min.x, 1.5f32, 1.0e-5f32)) }
              or { not(close32(s_max.y, 0.5f32, 1.0e-5f32)) }
              or { not(s_cl == F32x4::new(0.0f32, 0.5f32, 2.5f32, 3.0f32)) }) {
             fail("F32x4 math/clamp mismatch")
         };
-        when(not(close32(a.dot(b), -0.25f32, 1.0e-5f32)) or { not(close32(c.reduce_add(), 100.0f32, 1.0e-5f32)) }
+        if(not(close32(a.dot(b), -0.25f32, 1.0e-5f32)) or { not(close32(c.reduce_add(), 100.0f32, 1.0e-5f32)) }
              or { not(close32(c.sum(), 100.0f32, 1.0e-5f32)) }
              or { not(close32(a.reduce_min(), -2.0f32, 1.0e-5f32)) }
              or { not(close32(a.reduce_max(), 4.0f32, 1.0e-5f32)) }) {
             fail("F32x4 reductions mismatch")
         };
-        when(not(a.reverse() == F32x4::new(4.0f32, 3.25f32, -2.0f32, 1.5f32))
+        if(not(a.reverse() == F32x4::new(4.0f32, 3.25f32, -2.0f32, 1.5f32))
              or { not(a.splat_z() == F32x4::splat(3.25f32)) }
              or { not(a.zip_lo(b) == F32x4::new(1.5f32, 2.0f32, -2.0f32, 0.5f32)) }
              or { not(a.zip_hi(b) == F32x4::new(3.25f32, -1.0f32, 4.0f32, 0.25f32)) }) {
@@ -130,15 +130,15 @@ fn main() {
         };
         // Branchless ReLU via Mask4::select
         let m_pos = a.gt(F32x4::zero());
-        when(m_pos.bitmask() != 13u32 or { not(m_pos.any()) } or { m_pos.all() }) {
+        if(m_pos.bitmask() != 13u32 or { not(m_pos.any()) } or { m_pos.all() }) {
             fail("Mask4 bitmask/any/all mismatch")
         };
         let relu = m_pos.select(a, F32x4::zero());
-        when(not(relu == F32x4::new(1.5f32, 0.0f32, 3.25f32, 4.0f32))) {
+        if(not(relu == F32x4::new(1.5f32, 0.0f32, 3.25f32, 4.0f32))) {
             fail("Mask4::select ReLU mismatch")
         };
         let m_inv = m_pos.not();
-        when(m_inv.bitmask() != 2u32 or { not(m_pos.or(m_inv).all()) } or { m_pos.and(m_inv).any() }) {
+        if(m_inv.bitmask() != 2u32 or { not(m_pos.or(m_inv).all()) } or { m_pos.and(m_inv).any() }) {
             fail("Mask4 logical ops mismatch")
         };
         // Slice / Vec / Ptr load & store
@@ -146,13 +146,13 @@ fn main() {
         let l0 = F32x4::load_vec(&vf, 0);
         let l1 = F32x4::load_slice(Vec::as_slice(&vf), 4);
         F32x4::store_vec(&mut vf, 0, l0 + l1);
-        when(not(F32x4::load_vec(&vf, 0) == F32x4::new(6.0f32, 8.0f32, 10.0f32, 12.0f32))) {
+        if(not(F32x4::load_vec(&vf, 0) == F32x4::new(6.0f32, 8.0f32, 10.0f32, 12.0f32))) {
             fail("F32x4 load_vec/store_vec mismatch")
         };
         let mut arr4 = [0.0f32; 4];
         unsafe { F32x4::store_ptr(ptr_mut_address(fixed_ptr(&arr4)), l1 * F32x4::splat(2.0f32)) };
         let lp4 = unsafe { F32x4::load_ptr(ptr_mut_address(fixed_ptr(&arr4))) };
-        when(not(lp4 == F32x4::new(10.0f32, 12.0f32, 14.0f32, 16.0f32))) {
+        if(not(lp4 == F32x4::new(10.0f32, 12.0f32, 14.0f32, 16.0f32))) {
             fail("F32x4 load_ptr/store_ptr mismatch")
         };
 
@@ -161,21 +161,21 @@ fn main() {
         let b8 = F32x8::new(2.0f32, 2.0f32, 2.0f32, 2.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32);
         let c8 = F32x8::splat(10.0f32);
         let f8 = a8.fma(b8, c8);
-        when(not(close32(f8.a0, 12.0f32, 1.0e-5f32)) or { not(close32(f8.a1, 6.0f32, 1.0e-5f32)) }
+        if(not(close32(f8.a0, 12.0f32, 1.0e-5f32)) or { not(close32(f8.a1, 6.0f32, 1.0e-5f32)) }
              or { not(close32(f8.a7, -14.0f32, 1.0e-5f32)) }) {
             fail("F32x8 fma mismatch")
         };
         let m8 = a8.gt(F32x8::zero());
-        when(m8.bitmask() != 85u32 or { not(m8.any()) } or { m8.all() }) {
+        if(m8.bitmask() != 85u32 or { not(m8.any()) } or { m8.all() }) {
             fail("Mask8 bitmask mismatch")
         };
         let r8 = m8.select(a8, F32x8::zero());
-        when(not(close32(r8.reduce_add(), 16.0f32, 1.0e-5f32)) or { not(close32(a8.abs().reduce_add(), 36.0f32, 1.0e-5f32)) }) {
+        if(not(close32(r8.reduce_add(), 16.0f32, 1.0e-5f32)) or { not(close32(a8.abs().reduce_add(), 36.0f32, 1.0e-5f32)) }) {
             fail("F32x8 Mask8::select / abs mismatch")
         };
         let mut vf8 = Vec::filled(8, 0.0f32);
         F32x8::store_vec(&mut vf8, 0, r8 + F32x8::splat(1.0f32));
-        when(not(close32(F32x8::load_vec(&vf8, 0).reduce_add(), 24.0f32, 1.0e-5f32))) {
+        if(not(close32(F32x8::load_vec(&vf8, 0).reduce_add(), 24.0f32, 1.0e-5f32))) {
             fail("F32x8 load_vec/store_vec mismatch")
         };
 
@@ -184,7 +184,7 @@ fn main() {
         let d2 = F64x4::new(2.0, 4.0, -1.0, 0.5);
         let d3 = F64x4::splat(1.0);
         let df = d1.fma(d2, d3);
-        when(not(close64(df.x, 4.0, 1.0e-12)) or { not(close64(df.y, -9.0, 1.0e-12)) }
+        if(not(close64(df.x, 4.0, 1.0e-12)) or { not(close64(df.y, -9.0, 1.0e-12)) }
              or { not(close64(df.z, -2.0, 1.0e-12)) } or { not(close64(df.w, 3.0, 1.0e-12)) }
              or { not(close64(d1.dot(d2), -8.0, 1.0e-12)) }
              or { not(close64(F64x4::new(4.0, 9.0, 16.0, 25.0).sqrt().reduce_add(), 14.0, 1.0e-12)) }) {
@@ -192,7 +192,7 @@ fn main() {
         };
         let dm = d1.gt(F64x4::zero());
         let dr = dm.select(d1, F64x4::zero());
-        when(not(close64(dr.reduce_add(), 8.5, 1.0e-12))) { fail("F64x4 Mask4::select mismatch") };
+        if(not(close64(dr.reduce_add(), 8.5, 1.0e-12))) { fail("F64x4 Mask4::select mismatch") };
 
         // ---- I32x4 & U32x4
         let i1 = I32x4::new(-10i32, 20i32, -30i32, 40i32);
@@ -200,7 +200,7 @@ fn main() {
         let isum = i1 + i2;
         let idiff = i1 - i2;
         let iprod = i1 * i2;
-        when(not(isum == I32x4::new(-7i32, 16i32, -25i32, 34i32))
+        if(not(isum == I32x4::new(-7i32, 16i32, -25i32, 34i32))
              or { not(idiff == I32x4::new(-13i32, 24i32, -35i32, 46i32)) }
              or { not(iprod == I32x4::new(-30i32, -80i32, -150i32, -240i32)) }
              or { not(i1.abs() == I32x4::new(10i32, 20i32, 30i32, 40i32)) }
@@ -208,11 +208,11 @@ fn main() {
             fail("I32x4 ops mismatch")
         };
         let im = i1.lt(I32x4::zero());
-        when(not(im.select(i1.neg(), i1) == i1.abs())) { fail("I32x4 Mask4::select mismatch") };
+        if(not(im.select(i1.neg(), i1) == i1.abs())) { fail("I32x4 Mask4::select mismatch") };
 
         let u1 = U32x4::new(10u32, 20u32, 30u32, 40u32);
         let u2 = U32x4::new(1u32, 2u32, 3u32, 4u32);
-        when(not((u1 + u2) == U32x4::new(11u32, 22u32, 33u32, 44u32))
+        if(not((u1 + u2) == U32x4::new(11u32, 22u32, 33u32, 44u32))
              or { not((u1 - u2) == U32x4::new(9u32, 18u32, 27u32, 36u32)) }
              or { u1.dot(u2) != 300u32 }
              or { u1.reduce_max() != 40u32 } or { u1.reduce_min() != 10u32 }) {
@@ -225,11 +225,11 @@ fn main() {
         let h3 = F16x2::pack(0.5f32, 1.0f32);
         let hf = h1.fma(h2, h3);
         let (hlo, hhi) = hf.unpack();
-        when(not(close32(hlo, 3.5f32, 1.0e-3f32)) or { not(close32(hhi, -8.0f32, 1.0e-3f32)) }) {
+        if(not(close32(hlo, 3.5f32, 1.0e-3f32)) or { not(close32(hhi, -8.0f32, 1.0e-3f32)) }) {
             fail("F16x2 pack/fma/unpack mismatch")
         };
         let hsub = F16x2::pack(0.000030517578125f32, -0.0f32);
-        when(not(close32(hsub.unpack_lo(), 0.000030517578125f32, 1.0e-7f32))) {
+        if(not(close32(hsub.unpack_lo(), 0.000030517578125f32, 1.0e-7f32))) {
             fail("F16x2 subnormal mismatch")
         };
 
@@ -237,7 +237,7 @@ fn main() {
         let bf1 = Bf16x2::pack(3.5f32, -7.25f32);
         let bf2 = Bf16x2::pack(2.0f32, -4.0f32);
         let bfr = bf1 * bf2 + Bf16x2::splat(1.0f32);
-        when(not(close32(bfr.unpack_lo(), 8.0f32, 1.0e-2f32)) or { not(close32(bfr.unpack_hi(), 30.0f32, 1.0e-2f32)) }) {
+        if(not(close32(bfr.unpack_lo(), 8.0f32, 1.0e-2f32)) or { not(close32(bfr.unpack_hi(), 30.0f32, 1.0e-2f32)) }) {
             fail("Bf16x2 pack/mul/add mismatch")
         };
 
@@ -245,7 +245,7 @@ fn main() {
         let q1 = I8x4::from_raw(bb_u32(I8x4::new(10i32, -20i32, 30i32, -128i32).raw));
         let q2 = I8x4::from_raw(bb_u32(I8x4::new(2i32, 3i32, -4i32, -1i32).raw));
         // 20 - 60 - 120 + 128 = -32; + 100 = 68
-        when(q1.dot(q2) != -32i32 or { q1.dot_acc(q2, 100i32) != 68i32 } or { q1.w() != -128i32 }) {
+        if(q1.dot(q2) != -32i32 or { q1.dot_acc(q2, 100i32) != 68i32 } or { q1.w() != -128i32 }) {
             fail("I8x4 dot_acc mismatch")
         };
 
@@ -256,16 +256,16 @@ fn main() {
         let c4 = [10.0f32, 10.0f32, 10.0f32, 10.0f32];
         unsafe {
             simd_f32x4_add(ptr_mut_address(fixed_ptr(&r4)), ptr_mut_address(fixed_ptr(&a4)), ptr_mut_address(fixed_ptr(&b4)));
-            when(not(close32(r4[3], 12.0f32, 1.0e-5f32))) { fail("simd_f32x4_add mismatch") };
+            if(not(close32(r4[3], 12.0f32, 1.0e-5f32))) { fail("simd_f32x4_add mismatch") };
             simd_f32x4_fma(ptr_mut_address(fixed_ptr(&r4)), ptr_mut_address(fixed_ptr(&a4)), ptr_mut_address(fixed_ptr(&b4)), ptr_mut_address(fixed_ptr(&c4)));
-            when(not(close32(r4[3], 42.0f32, 1.0e-5f32))) { fail("simd_f32x4_fma mismatch") };
+            if(not(close32(r4[3], 42.0f32, 1.0e-5f32))) { fail("simd_f32x4_fma mismatch") };
             let dp = simd_f32x4_dot(ptr_mut_address(fixed_ptr(&a4)), ptr_mut_address(fixed_ptr(&b4)));
-            when(not(close32(dp, 70.0f32, 1.0e-5f32))) { fail("simd_f32x4_dot mismatch") }
+            if(not(close32(dp, 70.0f32, 1.0e-5f32))) { fail("simd_f32x4_dot mismatch") };
         };
         let x32 = F32x32::iota();
         let r32 = x32.fma(F32x32::splat(2.0f32), F32x32::splat(1.0f32));
-        when(not(close32(r32.reduce_sum(), 1024.0f32, 1.0e-3f32))) { fail("F32x32 mismatch") };
-        when(U32x32::iota().reduce_sum() != 496u32 or { Mask32::all().count_ones() != 32u32 }) { fail("U32x32/Mask32 mismatch") };
+        if(not(close32(r32.reduce_sum(), 1024.0f32, 1.0e-3f32))) { fail("F32x32 mismatch") };
+        if(U32x32::iota().reduce_sum() != 496u32 or { Mask32::all().count_ones() != 32u32 }) { fail("U32x32/Mask32 mismatch") };
 
         println("CPU_SIMD_ALL_OK")
     })
@@ -435,7 +435,7 @@ use std::simd::{F32x4, U32x4, Mask4, F16x2, Bf16x2, I8x4};
 #[smem(4096)]
 pub fn simd_saxpy_relu_v4(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         let va = F32x4::gpu_load_global(a, i as u64);
         let vb = F32x4::gpu_load_global(b, i as u64);
         let vs = F32x4::splat(alpha);
@@ -447,13 +447,13 @@ pub fn simd_saxpy_relu_v4(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
         unsafe { gpu_syncthreads() };
         let sh = F32x4::gpu_load_shared(off);
         F32x4::gpu_store_global(out, i as u64, sh)
-    }
+    };
 }
 
 #[gpu_kernel]
 pub fn simd_f16x2_bf16_dp4a(p_a: u64, p_b: u64, p_c: u64, p_out: u64, p_dot: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let idx = i as u64;
         let (ha, hb, hc) = unsafe { (F16x2::from_raw(gpu_ld_global_u32(p_a, idx)), F16x2::from_raw(gpu_ld_global_u32(p_b, idx)), F16x2::from_raw(gpu_ld_global_u32(p_c, idx))) };
         let hr = ha.gpu_fma(hb, hc);
@@ -465,17 +465,17 @@ pub fn simd_f16x2_bf16_dp4a(p_a: u64, p_b: u64, p_c: u64, p_out: u64, p_dot: u64
             let qb = I8x4::from_raw(gpu_ld_global_u32(p_b, idx));
             gpu_st_global_u32(p_dot, idx, qa.gpu_dp4a(qb, 0i32) as u32)
         }
-    }
+    };
 }
 
 #[gpu_kernel]
 pub fn simd_u32x4_ops(a: u64, b: u64, out: u64, n4: u32) {
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         let va = U32x4::gpu_load_global(a, i as u64);
         let vb = U32x4::gpu_load_global(b, i as u64);
         U32x4::gpu_store_global(out, i as u64, (va + vb) * va)
-    }
+    };
 }
 EOF
 
@@ -510,7 +510,7 @@ use std::simd::{F32x4, U32x4, Mask4};
 #[smem(4096)]
 pub fn shader_f32x4_saxpy_relu(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         let va = F32x4::gpu_load_global(a, i as u64);
         let vb = F32x4::gpu_load_global(b, i as u64);
         let vs = F32x4::splat(alpha);
@@ -522,17 +522,17 @@ pub fn shader_f32x4_saxpy_relu(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
         unsafe { gpu_syncthreads() };
         let sh = F32x4::gpu_load_shared(off);
         F32x4::gpu_store_global(out, i as u64, sh)
-    }
+    };
 }
 
 #[spirv_compute]
 pub fn shader_u32x4_add(a: u64, b: u64, out: u64, n4: u32) {
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         let va = U32x4::gpu_load_global(a, i as u64);
         let vb = U32x4::gpu_load_global(b, i as u64);
         U32x4::gpu_store_global(out, i as u64, va + vb)
-    }
+    };
 }
 EOF
 

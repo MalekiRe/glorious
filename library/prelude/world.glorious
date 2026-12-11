@@ -1,6 +1,6 @@
 // The outside world. (What writes is `console.glorious`'s.)
 
-fn read() -> Option<i64> {
+pub fn read() -> Option<i64> {
     match(host_read()) {
         (1, value) => Some(value),
         _ => None
@@ -8,12 +8,12 @@ fn read() -> Option<i64> {
 }
 
 // Loops: a handler for `break` and `continue` around a body run again by a tail call.
-effect LoopControl<B> {
+pub effect LoopControl<B> {
     break(B) -> !,
     continue() -> !
 }
 
-fn loop<T, U, E: EffectRow>(body: fn() -> T / LoopControl<U> + E) -> U / E where U: Use<[1, 1]> {
+pub fn loop<T, U, E: EffectRow>(body: fn() -> T / LoopControl<U> + E) -> U / E where U: Use<[1, 1]> {
     handle body() {
         _ => tail loop(body),
         break(value) => value,
@@ -24,32 +24,8 @@ fn loop<T, U, E: EffectRow>(body: fn() -> T / LoopControl<U> + E) -> U / E where
 // Leaving for a label with a value: out of a function, `return(v, @f)`, or
 // out of a scope, `break_at(v, @outer)`. A label is where to go; these are
 // functions like any other.
-fn return<T, L, E: EffectRow>(value: T, target: L) -> ! / E where L: Label<T>, T: Use<[1, 1]> {
+pub fn return<T, L, E: EffectRow>(value: T, target: L) -> ! / E where L: Label<T>, T: Use<[1, 1]> {
     target(value)
-}
-
-fn break_at<T, L, E: EffectRow>(value: T, target: L) -> ! / E where L: Label<T>, T: Use<[1, 1]> {
-    target(value)
-}
-
-// A loop that hands its state on: each turn gives the state for the next, or
-// what the loop gives.
-enum LoopStep<S, B> { Continue(S), Break(B) }
-
-fn loop_state<T, U, E: EffectRow>(initial: T, body: fn(T) -> LoopStep<T, U> / E) -> U / E
-where T: Use<[1, 1]>, U: Use<[1, 1]> {
-    match(body(initial)) {
-        Continue(next) => tail loop_state(next, body),
-        Break(value) => value
-    }
-}
-
-// The body so many times.
-fn repeat_n<T, E: EffectRow>(count: i64, body: fn() -> T / E) -> () / E {
-    match(int_lt(0, count)) {
-        0 => (),
-        _ => body(); tail repeat_n(int_sub(count, 1), body)
-    }
 }
 
 // Result of a `for` / `while` loop: `()` when no non-unit value is broken out of
@@ -339,7 +315,7 @@ impl<T> EachAll for StepRangeInclusive<T> where T: Ord, T: Add<T, Output = T>, T
 // found; both may leave the loop (`LoopControl`), and perform what `while`
 // does. Returns `()` (kept for Stage-0 bootstrap compatibility; Gen1+ redirects
 // `while` to `while_loop` below which is polymorphic over `LoopResult<B>`).
-fn while<Found, Miss, Cond, Body, E: EffectRow>(condition: Cond, body: Body) -> () / E
+pub fn while<Found, Miss, Cond, Body, E: EffectRow>(condition: Cond, body: Body) -> () / E
 where
     Cond: Fn<(), Output = Result<Found, Miss>, Effects = LoopControl<()> + E>,
     Body: Fn<(Found,), Output = (), Effects = LoopControl<()> + E>,
@@ -377,25 +353,8 @@ where
     }
 }
 
-// Run `body(i)` for each `i` from `start` up to `end` (exclusive).
-fn for_range<F, E: EffectRow>(start: usize, end: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    let mut i = start;
-    while({ i < end }) { body(i); i = i + 1 }
-}
-
-// Run `body(i)` for each `i` in `0..count`.
-fn for_n<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    for_range(0, count, body)
-}
-
 // The first `i` in `0..count` for which `pred(i)` holds, if any.
-fn find_idx<F, E: EffectRow>(count: usize, pred: F) -> Option<usize> / E
+pub fn find_idx<F, E: EffectRow>(count: usize, pred: F) -> Option<usize> / E
 where
     F: Fn<(usize,), Output = Bool, Effects = E>
 {
@@ -408,7 +367,7 @@ where
 }
 
 // Whether `pred(i)` holds for any `i` in `0..count`.
-fn any_of<F, E: EffectRow>(count: usize, pred: F) -> Bool / E
+pub fn any_of<F, E: EffectRow>(count: usize, pred: F) -> Bool / E
 where
     F: Fn<(usize,), Output = Bool, Effects = E>
 {
@@ -416,7 +375,7 @@ where
 }
 
 // Whether `pred(i)` holds for every `i` in `0..count`.
-fn all_of<F, E: EffectRow>(count: usize, pred: F) -> Bool / E
+pub fn all_of<F, E: EffectRow>(count: usize, pred: F) -> Bool / E
 where
     F: Fn<(usize,), Output = Bool, Effects = E>
 {
@@ -428,28 +387,8 @@ where
     ok
 }
 
-// Run `body(i)` for each `i` from `count - 1` down to `0`.
-fn for_n_rev<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    let mut i = count;
-    while({ i > 0 }) { i = i - 1; body(i) }
-}
-
-// Run `body(i)` for `i` in `0..count`, allowing early exit via `break(())` / `continue()`.
-fn for_n_break<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = LoopControl<()> + E>
-{
-    let mut i = 0;
-    loop {
-        if(i < count) { let j = i; i = i + 1; body(j) } else { break(()) }
-    }
-}
-
 // First `Some(v)` returned by `f(i)` for `i` in `0..count`.
-fn find_map_n<T, F, E: EffectRow>(count: usize, f: F) -> Option<T> / E
+pub fn find_map_n<T, F, E: EffectRow>(count: usize, f: F) -> Option<T> / E
 where
     F: Fn<(usize,), Output = Option<T>, Effects = E>
 {
@@ -462,7 +401,7 @@ where
 }
 
 // First `Some(v)` returned by `f(i)` scanning from `count - 1` down to `0`.
-fn find_map_rev<T, F, E: EffectRow>(count: usize, f: F) -> Option<T> / E
+pub fn find_map_rev<T, F, E: EffectRow>(count: usize, f: F) -> Option<T> / E
 where
     F: Fn<(usize,), Output = Option<T>, Effects = E>
 {
@@ -476,32 +415,32 @@ where
 }
 
 // Collect `[f(0), ..., f(count - 1)]` into a pre-sized `Vec`.
-fn map_n<T, F, E: EffectRow>(count: usize, f: F) -> Vec<T> / E
+pub fn map_n<T, F, E: EffectRow>(count: usize, f: F) -> Vec<T> / E
 where
     F: Fn<(usize,), Output = T, Effects = E>
 {
     let mut out = Vec::with_capacity(count);
-    for_n(count) { i => Vec::push(&mut out, f(i)) };
+    for(0..count) { i => Vec::push(&mut out, f(i)) };
     out
 }
 
 // Collect every `Some(v)` returned by `f(i)` for `i` in `0..count`.
-fn filter_map_n<T, F, E: EffectRow>(count: usize, f: F) -> Vec<T> / E
+pub fn filter_map_n<T, F, E: EffectRow>(count: usize, f: F) -> Vec<T> / E
 where
     F: Fn<(usize,), Output = Option<T>, Effects = E>
 {
     let mut out = Vec::new();
-    for_n(count) { i => when(f(i)) { v => Vec::push(&mut out, v) } };
+    for(0..count) { i => if(f(i)) { v => Vec::push(&mut out, v) }; };
     out
 }
 
 // Fold `0..count` left-to-right starting from `init`.
-fn fold_n<A, F, E: EffectRow>(count: usize, init: A, f: F) -> A / E
+pub fn fold_n<A, F, E: EffectRow>(count: usize, init: A, f: F) -> A / E
 where
     F: Fn<(A, usize), Output = A, Effects = E>,
     A: Use<[0, *]>
 {
     let mut acc = init;
-    for_n(count) { i => acc = f(acc, i) };
+    for(0..count) { i => acc = f(acc, i) };
     acc
 }

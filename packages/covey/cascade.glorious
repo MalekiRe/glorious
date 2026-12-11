@@ -41,13 +41,13 @@ fn main() -> i64 {
     discard(app.world.relate(leaf, Attached, mid));
     discard(app.world.relate(mid, Attached, root));
     app.emit(&Update);
-    say(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
     discard(app.world.insert(root, Local(2)));
     app.emit(&Update);
-    say(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
     // (The leaf moved to the root.)
     discard(app.world.relate(leaf, Attached, root));
     app.emit(&Update);
-    say(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
     0
 }

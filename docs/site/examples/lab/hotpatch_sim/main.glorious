@@ -33,7 +33,7 @@ fn wr(h: usize, slot: usize, v: i64) {
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -52,10 +52,10 @@ fn pack_string(s: &str) -> i64 {
 fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
     let mut h = 1469598103934665603i64;
     let tb = type_name.as_bytes();
-    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
+    for(0..tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
     h = int_wrapping_mul(int_xor(h, 46i64), 1099511628211i64);
     let fb = field_name.as_bytes();
-    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
+    for(0..fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
     if(h >= 0i64) { h as u64 } else { int_or(int_and(h, 9223372036854775807i64) as u64, 9223372036854775808u64) }
 }
 
@@ -82,7 +82,7 @@ fn push_history(h: usize) {
     let len = rd(h, S_HIST_LEN) as usize;
     let idx = if(len < 12) { len } else {
         // shift left
-        for_n(11) { i =>
+        for(0..11) { i =>
             let dst = S_HIST_BASE + i * 4;
             let src = S_HIST_BASE + (i + 1) * 4;
             wr(h, dst, rd(h, src));
@@ -97,7 +97,7 @@ fn push_history(h: usize) {
     wr(h, base + 1, rd(h, S_FORMULA));
     wr(h, base + 2, rd(h, S_REORDERED));
     wr(h, base + 3, rd(h, S_HAS_EXT));
-    when(len < 12) { wr(h, S_HIST_LEN, (len + 1) as i64) }
+    if(len < 12) { wr(h, S_HIST_LEN, (len + 1) as i64) };
 }
 
 fn push_spark(h: usize, val: i64) {
@@ -106,7 +106,7 @@ fn push_spark(h: usize, val: i64) {
         wr(h, S_SPARK_BASE + len, val);
         wr(h, S_SPARK_LEN, (len + 1) as i64)
     } else {
-        for_n(47) { i =>
+        for(0..47) { i =>
             wr(h, S_SPARK_BASE + i, rd(h, S_SPARK_BASE + i + 1))
         };
         wr(h, S_SPARK_BASE + 47, val)
@@ -171,12 +171,12 @@ fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym
     out.push_str(",\"layout\":{\"byteSize\":16,\"align\":8,\"fields\":[");
     out.push_str("{\"name\":\"count\",\"type\":\"i64\",\"offset\":0,\"size\":8,\"storage\":\"inline\"}");
     out.push_str(",{\"name\":\"mult\",\"type\":\"i64\",\"offset\":8,\"size\":8,\"storage\":\"inline\"}");
-    when(has_ext != 0i64) {
+    if(has_ext != 0i64) {
         out.push_str(",{\"name\":\"bonus\",\"type\":\"i64\",\"offset\":-1,\"size\":8,\"storage\":\"side-table (__glo_ext_get)\"}")
     };
     out.push_str("]},\"sparkline\":[");
-    for_n(spark_len) { i =>
-        when(i > 0) { out.push(',') };
+    for(0..spark_len) { i =>
+        if(i > 0) { out.push(',') };
         let sv = rd(h, S_SPARK_BASE + i);
         out.push_str(format(&sv).as_str())
     };
@@ -187,7 +187,7 @@ fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym
 #[export_name = "sim_init"]
 pub extern "C" fn sim_init() -> i32 {
     let h = unsafe { mem_alloc(TOTAL_SLOTS * 8, 8) };
-    for_n(TOTAL_SLOTS) { i => wr(h, i, 0i64) };
+    for(0..TOTAL_SLOTS) { i => wr(h, i, 0i64) };
     wr(h, S_FRAME, 1i64);
     wr(h, S_COUNT, 1i64);
     wr(h, S_MULT, 3i64);
@@ -202,7 +202,7 @@ pub extern "C" fn sim_init() -> i32 {
 
 #[export_name = "sim_free"]
 pub extern "C" fn sim_free(sim_ptr: i32) {
-    when(sim_ptr != 0i32) { unsafe { mem_free(sim_ptr as usize) } }
+    if(sim_ptr != 0i32) { unsafe { mem_free(sim_ptr as usize) } };
 }
 
 #[export_name = "sim_tick"]
@@ -214,7 +214,7 @@ pub extern "C" fn sim_tick(sim_ptr: i32) -> i64 {
     let has_ext = rd(h, S_HAS_EXT);
     let mut bonus = rd(h, S_EXT_BONUS);
     // When side-table field `bonus` is active, `__glo_ext_set` updates it live every tick!
-    when(has_ext != 0i64) {
+    if(has_ext != 0i64) {
         bonus = 40 + ((count * 5) % 80);
         wr(h, S_EXT_BONUS, bonus)
     };
@@ -294,7 +294,7 @@ pub extern "C" fn sim_apply_patch(sim_ptr: i32, patch_id: i32) -> i64 {
         // 3: Widen effect / {} -> / {Console} -> REJECT [effect-widening]
         // Pure old_mask = 0, new_mask = 1 (Console) => subset check fails!
         let ok = effects_subset(1i64, 0i64);
-        when(not(ok)) { wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1) };
+        if(not(ok)) { wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1) };
         let s = build_snapshot(
             h, "BLOCKED", "REJECT [effect-widening]",
             "Static safety gate blocked patch: `step_output` widened effect row `/ {}` -> `/ {Console}`. Live process untouched!",
@@ -334,7 +334,7 @@ pub extern "C" fn sim_rollback(sim_ptr: i32) -> i64 {
     wr(h, S_HIST_LEN, top as i64);
     let y = eval_output(rd(h, S_COUNT), rd(h, S_MULT), rd(h, S_EXT_BONUS), prev_formula);
     wr(h, S_LAST_OUT, y);
-    let msg = str_cat(("Rolled back live trampolines to v", prev_ver, " with ZERO restart — frame & State.count preserved!"));
+    let msg = "Rolled back live trampolines to v" + prev_ver + " with ZERO restart — frame & State.count preserved!";
     let sym = if(prev_formula == 1i64) { "__glo_patch_body_v2" }
         else if(prev_formula == 2i64) { "__glo_patch_ext_v3" }
         else { "__glo_x86_step_v1" };

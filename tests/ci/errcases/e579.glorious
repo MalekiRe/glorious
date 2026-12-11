@@ -1,3 +1,4 @@
+use std::intrinsics::{mem_alloc, ptr_write};
 trait W { unsafe fn put(at: usize, v: Self); }
 impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, (v as i64)) } }
 fn main() -> i64 {

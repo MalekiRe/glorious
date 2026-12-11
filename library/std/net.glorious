@@ -6,6 +6,7 @@
 // A socket is the operating system's for as long as its value is held:
 // letting the `TcpStream`, `TcpListener` or `UdpSocket` go closes it.
 
+use std::intrinsics::{int_shr, ptr_mut_address, ptr_read, ptr_write, vec_append_raw};
 use std::error::{IoError};
 use std::time::{Duration};
 use std::vec::{Vec};
@@ -237,7 +238,7 @@ fn byte_from(text: &str, b: i64, i: usize) -> Option<usize> {
 fn last_byte(text: &str, b: i64) -> Option<usize> {
     let mut i = text.len();
     let mut found = None;
-    while({ found.is_none() and { i > 0 } }) { i = i - 1; when(int(text.byte(i)) == b) { found = Some(i) } };
+    while({ found.is_none() and { i > 0 } }) { i = i - 1; if(int(text.byte(i)) == b) { found = Some(i) }; };
     found
 }
 fn v4_in(text: &str, from: usize, upto: usize) -> Option<Ipv4Addr> {
@@ -491,7 +492,7 @@ fn read_rest(fd: i32, n: Option<usize>) -> Result<Vec<u8>, IoError> / {Net} {
                 Ok(got) =>
                     if(Vec::len(&got) == 0) {
                         ended = true;
-                        when(n.is_some()) { failed = Some(IoError { code: 61 }) }
+                        if(n.is_some()) { failed = Some(IoError { code: 61 }) };
                     } else { Vec::extend_from_slice(&mut all, &got) }
             }
         }
@@ -630,7 +631,7 @@ unsafe fn addr_at(at: usize) -> SocketAddr {
     } else {
         if(family == 6) {
             let mut bits = 0u128;
-            for_n(16usize) { i => bits = bits * 256u128 + to(read_byte(at + 4usize + i)) };
+            for(0..16usize) { i => bits = bits * 256u128 + to(read_byte(at + 4usize + i)) };
             SocketAddr::new(IpAddr::V6(Ipv6Addr { bits: bits }), port)
         } else { SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port) }
     }
@@ -781,14 +782,14 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
     free(out_p);
     free(count_p);
     if(rc != 0) {
-        when(buf != 0usize) { free(buf) };
+        if(buf != 0usize) { free(buf) };
         Err(IoError { code: rc })
     } else {
         let mut out = Vec::new();
-        for_n(count) { i =>
+        for(0..count) { i =>
             Vec::push(&mut out, addr_at(buf + i * 20usize))
         };
-        when(buf != 0usize) { free(buf) };
+        if(buf != 0usize) { free(buf) };
         if(Vec::len(&out) == 0) { Err(IoError { code: 22 }) } else { Ok(out) }
     }
 }

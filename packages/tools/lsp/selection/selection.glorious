@@ -16,7 +16,7 @@ fn add(out: &mut Vec<(usize, usize)>, from: usize, to: usize) {
         let (a, b) = out[n - 1];
         from <= a and { to >= b } and { from < a or { to > b } }
     };
-    when(more) { Vec::push(out, (from, to)) }
+    if(more) { Vec::push(out, (from, to)) };
 }
 
 // The ranges around a byte, the innermost first.
@@ -44,7 +44,7 @@ fn around(s: &Source, owner: &Vec<usize>, up: &Vec<usize>, at: usize) -> Vec<(us
 fn chain(s: &Source, spans: &Vec<(usize, usize)>, j: usize) -> Json {
     let (from, to) = spans[j];
     let mut members = Vec::from_array([member("range", range(s, from, to))]);
-    when(j + 1 < spans.len()) { Vec::push(&mut members, member("parent", chain(s, spans, j + 1))) };
+    if(j + 1 < spans.len()) { Vec::push(&mut members, member("parent", chain(s, spans, j + 1))) };
     Json::Object(members)
 }
 
@@ -52,7 +52,7 @@ pub fn selection_ranges(s: &Source, positions: &Vec<Json>) -> Json {
     let owner = owners(&s.tree);
     let up = parents(&s.tree);
     let mut out = Vec::with_capacity(positions.len());
-    for_n(positions.len()) { k =>
+    for(0..positions.len()) { k =>
         let spans = around(s, &owner, &up, byte_at(s, &positions[k]));
         Vec::push(&mut out, chain(s, &spans, 0))
     };

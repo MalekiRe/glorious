@@ -9,6 +9,7 @@
 // waits for which is what a program can tell, not whether they run at the
 // same moment.)
 
+use std::intrinsics::{heap_machine_coming, heap_new, heap_put, heap_take, os_available_parallelism, ptr_read};
 use std::vec::{Vec};
 use core::value::discard;
 

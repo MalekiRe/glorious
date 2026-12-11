@@ -53,7 +53,7 @@ pub extern "C" fn fib(n: i64) -> i64 {
 #[export_name = "greet_packed"]
 pub extern "C" fn greet_packed(ptr: usize, len: usize) -> i64 {
     let name = unsafe { wasm_read_str(ptr, len) };
-    let msg = str_cat(("Hello from Glorious WASM, ", name.as_str(), "!"));
+    let msg = "Hello from Glorious WASM, " + name.as_str() + "!";
     let (out_ptr, out_len) = unsafe { wasm_write_str(msg.as_str()) };
     ((out_ptr as i64) << 32i64) | (out_len as i64)
 }

@@ -86,8 +86,8 @@ struct A(i64)
 struct B(i64)
 struct Player
 
-fn before(q: &mut Query<(&A,), ()>) / Console { say(String::from("before ") + q.count().to_string().as_str()) }
-fn after(q: &mut Query<(&A,), (With<Player>,)>) / Console { say(String::from("after ") + q.count().to_string().as_str()) }
+fn before(q: &mut Query<(&A,), ()>) / Console { println(String::from("before ") + q.count().to_string().as_str()) }
+fn after(q: &mut Query<(&A,), (With<Player>,)>) / Console { println(String::from("after ") + q.count().to_string().as_str()) }
 fn spawn_a<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<A>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> { commands.spawn((A(5), Player)) }
 fn spawn_a3<S>(commands: &mut Commands<S>) where S: ecs::Get<A>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((A(3),))) }
 fn wait_for<S>(remote: &Remote<S>, n: usize) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
@@ -128,8 +128,8 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    say(match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 });
-    say("--");
+    println(match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
@@ -155,9 +155,9 @@ fn main() -> i64 {
             let mut each = into_iter(workers);
             while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
         });
-        say(load(&flight.most));
+        println(load(&flight.most));
 };
-    say("--");
+    println("--");
 
     let mut app = App::new().register<A>().register<Player>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
@@ -168,7 +168,7 @@ fn main() -> i64 {
         let worker = s.spawn({
             let mut m = mine;
             let mut to = finished;
-            match(m.bridge(Net, needs_player)) { Err(BridgeError::Invalid) => say("invalid"), Err(BridgeError::Closed) => say("closed"), Ok(_) => say("ran") };
+            match(m.bridge(Net, needs_player)) { Err(BridgeError::Invalid) => println("invalid"), Err(BridgeError::Closed) => println("closed"), Ok(_) => println("ran") };
             let value = ecs::Remote::until(&m, Net, player_a);
             store(&to, value)
         });
@@ -176,13 +176,13 @@ fn main() -> i64 {
         app.emit(&Update);
         wait_for(&remote, 1);
         for(0..3) { _ => app.emit(&Update); };
-        say(load(&done));
+        println(load(&done));
         discard(app.world.spawn_bundle((A(9), Player)));
         while({ load(&done) == 0 }) { app.emit(&Update); yield_now() };
         join(worker)
     });
-    say(load(&done));
-    say("--");
+    println(load(&done));
+    println("--");
 
     let mut app = App::new().register<A>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
@@ -197,22 +197,22 @@ fn main() -> i64 {
             let mut going = true;
             while({ going }) {
                 let done = match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) -> Bool { let (r3, st3) = (r2, st2); discard(fetch_add(&r3, 1)); load(&st3) == 1 })) { Ok(d) => d, Err(_) => true };
-                when(done) { going = false }
+                if(done) { going = false };
             }
         });
         let mut emit = 1;
         while({ emit <= 5 }) {
             wait_for(&remote, 1);
             app.emit(&Update);
-            say(if(load(&runs) <= emit) { 1 } else { 0 });
+            println(if(load(&runs) <= emit) { 1 } else { 0 });
             emit = emit + 1
         };
         store(&stop, 1);
         while({ load(&runs) <= 5 }) { app.emit(&Update); yield_now() };
         join(worker)
     });
-    say(load(&runs));
-    say("--");
+    println(load(&runs));
+    println("--");
 
     // `systems_hand_the_remote_to_other_threads`
     let mut app = App::new().register<A>().add_systems(Update, sync_point(Net)).build();
@@ -225,8 +225,8 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    say(got);
-    say("--");
+    println(got);
+    println("--");
 
     // `envelope_commands_apply_when_the_emit_ends`
     let seen = AtomicInt::new(0 - 1);
@@ -242,9 +242,9 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    say(load(&seen));
-    say(app.world.count<A>());
-    say("--");
+    println(load(&seen));
+    println(app.world.count<A>());
+    println("--");
 
     let mut app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
@@ -278,8 +278,8 @@ fn main() -> i64 {
         join(one);
         join(two)
     });
-    say((match(app.world.get<A>(both)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(both)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str());
-    say("--");
+    println((match(app.world.get<A>(both)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(both)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str());
+    println("--");
 
     let meeting = AtomicInt::new(0);
     let met = AtomicInt::new(0);
@@ -316,8 +316,8 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    say((match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(entity)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str() + " " + load(&met).to_string().as_str());
-    say("--");
+    println((match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(entity)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str() + " " + load(&met).to_string().as_str());
+    println("--");
 
     let mut app = App::new().register<A>().register<B>()
         .add_systems(Update, parallel((sync_point(Reads), sync_point(Reads), fn(q: &mut Query<(&B,), ()>) { () })))
@@ -349,8 +349,8 @@ fn main() -> i64 {
         let mut each = into_iter(workers);
         while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
     });
-    say(load(&right));
-    say("--");
+    println(load(&right));
+    println("--");
 
     let started = AtomicInt::new(0);
     let y_ran = AtomicInt::new(0);
@@ -387,8 +387,8 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    say(if(load(&y_ran) == 1) { "ran" } else { "not" });
-    say("--");
+    println(if(load(&y_ran) == 1) { "ran" } else { "not" });
+    println("--");
 
     let app = App::new().register<A>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
@@ -398,8 +398,8 @@ fn main() -> i64 {
         let waiter = s.spawn({ let m = mine; match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) { Err(BridgeError::Closed) => "closed", Err(_) => "invalid", Ok(_) => "ran" } });
         wait_for(&remote, 1);
         discard(replace(&mut held, None));
-        say(join(waiter))
+        println(join(waiter))
     });
-    say(scope(fn(s: &Scope) -> &'static str / {Console, Threads} { match(remote.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) { Err(BridgeError::Closed) => "closed", Err(_) => "invalid", Ok(_) => "ran" } }));
+    println(scope(fn(s: &Scope) -> &'static str / {Console, Threads} { match(remote.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) { Err(BridgeError::Closed) => "closed", Err(_) => "invalid", Ok(_) => "ran" } }));
     0
 }

@@ -10,6 +10,7 @@
 // transparently routed through the object-address-keyed side-table (`ext_get` /
 // `ext_set`). Programs may also call `std::hot` directly.
 
+use std::intrinsics::{int_shr, int_wrapping_mul, int_xor};
 use std::hash::{HashMap};
 
 extern "C" {
@@ -24,10 +25,10 @@ extern "C" {
 pub fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
     let mut h = 14695981039346656037u64;
     let tb = type_name.as_bytes();
-    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, tb[i] as u64), 1099511628211u64) };
+    for(0..tb.len()) { i => h = int_wrapping_mul(int_xor(h, tb[i] as u64), 1099511628211u64) };
     h = int_wrapping_mul(int_xor(h, 46u64), 1099511628211u64);
     let fb = field_name.as_bytes();
-    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, fb[i] as u64), 1099511628211u64) };
+    for(0..fb.len()) { i => h = int_wrapping_mul(int_xor(h, fb[i] as u64), 1099511628211u64) };
     h
 }
 

@@ -107,7 +107,7 @@ fn step_particles(dt: f32) / {Console} {
 
     // Typed column views (`SoaCol<f32>` / `SoaColMut<f32>`) and row access work seamlessly:
     let first = ps.index(0usize);
-    say(str_cat(("p0.x=", format(&first.x), " p0.y=", format(&first.y))))
+    println("p0.x=" + format(&first.x) + " p0.y=" + format(&first.y))
 }
 ```
 
@@ -170,11 +170,11 @@ use std::soa::GpuSoaMutView;
 #[gpu_kernel]
 pub fn integrate_soa(particles: GpuSoaMutView<Particle>, dt: f32) {
     let i = global_id_x();
-    when(i < particles.len()) {
+    if(i < particles.len()) {
         let x: f32 = particles.get_col(0u32, i);
         let vx: f32 = particles.get_col(2u32, i);
         particles.set_col(0u32, i, x + vx * dt)
-    }
+    };
 }
 ```
 

@@ -1,1 +1,2 @@
+use std::intrinsics::{ptr_read};
 fn main() { ptr_read<i64>(0usize, 8) }

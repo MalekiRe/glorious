@@ -244,7 +244,7 @@ pub fn row_contains(row: &Vec<usize>, op: usize) -> Bool { any_of(row.len()) { i
 pub fn row_le(sub: &Vec<usize>, sup: &Vec<usize>) -> Bool { all_of(sub.len()) { i => row_contains(sup, sub[i]) } }
 fn row_le_span(ctx: &Ctx, s: Span, sup: &Vec<usize>) -> Bool { all_of(s.len) { i => row_contains(sup, ctx.nums[s.start + i]) } }
 pub fn row_span_to_vec(ctx: &Ctx, s: Span) -> Vec<usize> { map_n(s.len) { i => ctx.nums[s.start + i] } }
-pub fn row_remove(row: &Vec<usize>, handled: &Vec<usize>) -> Vec<usize> { filter_map_n(row.len()) { i => some_if(not(row_contains(handled, row[i])), row[i]) } }
+pub fn row_remove(row: &Vec<usize>, handled: &Vec<usize>) -> Vec<usize> { filter_map_n(row.len()) { i => if(not(row_contains(handled, row[i]))) { Some(row[i]) } else { None } } }
 pub fn row_eq_vec(ctx: &Ctx, s: Span, v: &Vec<usize>) -> Bool { s.len == v.len() and { all_of(s.len) { i => ctx.nums[s.start + i] == v[i] } } }
 
 // ---------------------------------------------------------------- structural derivations
@@ -259,7 +259,7 @@ pub fn use_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> UseClass {
         FTy::Data(id) =>
             if(fuel == 0) { UseClass::Affine } else if(id >= ctx.data.len()) { UseClass::Linear } else {
                 let (d, mut acc) = (ctx.data[id], ctx.data[id].use_cap);
-                for_n(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; for_n(c.fields.len) { fi => acc = use_meet(acc, use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])) } };
+                for(0..d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; for(0..c.fields.len) { fi => acc = use_meet(acc, use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])) } };
                 acc
             },
         _ => UseClass::Dup
@@ -292,7 +292,7 @@ pub fn ctx_fuel(ctx: &Ctx) -> usize { ctx.data.len() + 1 }
 pub fn ctor_by_tag(ctx: &Ctx, tag: usize) -> Option<(usize, Span)> {
     find_map_n(ctx.data.len()) { id =>
         let d = ctx.data[id];
-        find_map_n(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; some_if(c.tag == tag, (id, c.fields)) }
+        find_map_n(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; if(c.tag == tag) { Some((id, c.fields)) } else { None } }
     }
 }
 
@@ -336,7 +336,7 @@ pub fn infer_rhs(ctx: &Ctx, p: &Program, env: &Vec<usize>, rhs: Rhs) -> Option<u
         Rhs::Atom(a) => infer_atom(ctx, env, a),
         Rhs::Place(var, path) => infer_place(ctx, p, env, var, path),
         Rhs::Prim(prim, args) => match((prim_arity(prim), infer_atoms(ctx, p, env, args))) {
-            (Some(n), Some(ts)) => some_if(ts.len() == n and { all_of(ts.len()) { i => fty_eq(ctx, ts[i], ctx.int_ty) } }, ctx.int_ty),
+            (Some(n), Some(ts)) => if(ts.len() == n and { all_of(ts.len()) { i => fty_eq(ctx, ts[i], ctx.int_ty) } }) { Some(ctx.int_ty) } else { None },
             _ => None
         },
         Rhs::Construct(tag, args) =>
@@ -413,7 +413,7 @@ fn infer_mem_load(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, is_tag: 
 }
 fn infer_mem_write(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, is_store: Bool) -> Option<usize> {
     if(args.len != 2) { None } else { match((infer_ty(ctx, env, p.atoms[args.start]), infer_atom(ctx, env, p.atoms[args.start + 1]))) {
-        (Some(FTy::Ref(true, _, inner)), Some(tv)) => some_if(fty_eq(ctx, tv, inner), if(is_store) { ctx.unit_ty } else { inner }), _ => None
+        (Some(FTy::Ref(true, _, inner)), Some(tv)) => if(fty_eq(ctx, tv, inner)) { Some(if(is_store) { ctx.unit_ty } else { inner }) } else { None }, _ => None
     } }
 }
 pub fn infer_safe_mem(ctx: &Ctx, p: &Program, env: &Vec<usize>, op: MemOp, args: Span) -> Option<usize> {
@@ -455,7 +455,7 @@ pub fn check_handler_ops(ctx: &Ctx, p: &Program, cap_tys: &Vec<usize>, h_ret: us
 }
 
 fn extend_env(env: &Vec<usize>, t: usize) -> Vec<usize> { let mut out = clone(env); Vec::push(&mut out, t); out }
-fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> { let mut out = clone(env); for_n(extra.len()) { i => Vec::push(&mut out, extra[i]) }; out }
+fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> { let mut out = clone(env); for(0..extra.len()) { i => Vec::push(&mut out, extra[i]) }; out }
 
 fn check_cont(ctx: &Ctx, p: &Program, env: &Vec<usize>, val_ty: usize, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
     if(has_body) { let env2 = extend_env(env, val_ty); check_tm(ctx, p, &env2, body, ret, eff) } else { fty_eq(ctx, val_ty, ret) }
@@ -572,7 +572,7 @@ pub fn check_tm(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize, ret: usi
             match(infer_atoms(ctx, p, env, caps)) {
                 Some(cap_tys) => ret_sig.params.len == 1 and {
                     let mut body_eff = clone(eff);
-                    for_n(ops.len) { i => Vec::push(&mut body_eff, p.pairs[ops.start + i].0) };
+                    for(0..ops.len) { i => Vec::push(&mut body_eff, p.pairs[ops.start + i].0) };
                     fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps) and { fty_eq(ctx, ret_sig.ret, ret) } and { row_le_span(ctx, ret_sig.eff, eff) }
                     and { check_handler_ops(ctx, p, &cap_tys, ret, eff, ops) } and { check_tm(ctx, p, env, body, ctx.nums[ret_sig.params.start], &body_eff) }
                 },
@@ -595,7 +595,7 @@ fn guess_label(ctx: &Ctx, env: &Vec<usize>, thunk: Atom) -> Option<usize> {
 }
 fn guess_fn_ret(ctx: &Ctx, env: &Vec<usize>, thunk: Atom, want_arity: Option<usize>) -> Option<usize> {
     match(infer_ty(ctx, env, thunk)) {
-        Some(FTy::Fn(ps, tret, _, _, _)) => match(want_arity) { Some(n) => some_if(ps.len == n, tret), None => Some(tret) },
+        Some(FTy::Fn(ps, tret, _, _, _)) => match(want_arity) { Some(n) => if(ps.len == n) { Some(tret) } else { None }, None => Some(tret) },
         _ => None
     }
 }
@@ -712,5 +712,5 @@ fn main() -> () {
         and { check_handler_arm_arity(2, 1, true, 3, 3) }
         and { check_lend_borrow_sig(true, true, 4, 1, 2) }
         and { check_closure_drop_sig(2, 2, 0, 0) };
-    when(not(ok_all)) { let _boom = 1 / 0; () }
+    if(not(ok_all)) { let _boom = 1 / 0; () };
 }

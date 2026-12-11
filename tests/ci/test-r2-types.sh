@@ -125,7 +125,7 @@ fn bad(c: &Cell<&'static str>) {
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     bad(&c);
-    say(Cell::get(&c)); 0
+    println(Cell::get(&c)); 0
 }
 EOF
 expect_reject "r2_p0_5_fn_static_to_anon_str_contra_uaf" "$work/r2_p0_5_fn_str_contra.glorious"
@@ -202,7 +202,7 @@ fn main() -> i64 / Console {
     let a = use_contra(fn(s: &str) -> usize { s.len() });
     let b = use_contra_anon(fn(s: &str) -> usize { s.len() });
     let c = use_ret_cov(fn() -> &'static str { "ok" });
-    say(a + b + c.len());
+    println(a + b + c.len());
     0
 }
 EOF
@@ -227,7 +227,7 @@ fn bad(c: &<Hold<'static> as Boxed>::Elem) {
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     bad(&c);
-    say(Cell::get(&c)); 0
+    println(Cell::get(&c)); 0
 }
 EOF
 expect_reject "r2_p0_6_assoc_type_cell_uaf" "$work/r2_p0_6_assoc_cell.glorious"
@@ -245,7 +245,7 @@ fn bad(c: &<H as Gat>::Elem<'static>) {
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     bad(&c);
-    say(Cell::get(&c)); 0
+    println(Cell::get(&c)); 0
 }
 EOF
 expect_reject "r2_p0_6_gat_cell_uaf" "$work/r2_p0_6_gat_cell.glorious"
@@ -275,7 +275,7 @@ fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     let local = String::from("heap-string-gat-direct-cell-uaf");
     put(&c, local.as_str());
-    say(Cell::get(&c)); 0
+    println(Cell::get(&c)); 0
 }
 EOF
 expect_reject "r2_p0_6_gat_direct_cell_uaf" "$work/r2_p0_6_gat_direct_cell.glorious"
@@ -292,7 +292,7 @@ fn good(c: &<H as Gat>::Elem<'static>) {
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     good(&c);
-    say(Cell::get(&c)); 0
+    println(Cell::get(&c)); 0
 }
 EOF
 expect_accept "r2_p0_6_valid_gat_same_lifetime" "$work/r2_p0_6_valid_gat.glorious"
@@ -312,7 +312,7 @@ fn bad(m: &Mutex<&'static str>) {
 fn main() -> i64 / Console {
     let m: Mutex<&'static str> = Mutex::new("ok");
     bad(&m);
-    lock(&m, { slot => say(*slot) }); 0
+    lock(&m, { slot => println(*slot) }); 0
 }
 EOF
 expect_reject "r2_p0_7_thread_mutex_variance_uaf" "$work/r2_p0_7_thread_mutex.glorious"
@@ -367,7 +367,7 @@ fn put<'a>(m: &Mutex<&'a str>, r: &'a str) { lock(m, { slot => *slot = r }) }
 fn main() -> i64 / Console {
     let m: Mutex<&'static str> = Mutex::new("init");
     put(&m, "updated");
-    lock(&m, { slot => say(*slot) });
+    lock(&m, { slot => println(*slot) });
     0
 }
 EOF
@@ -410,10 +410,10 @@ fn main() -> i64 / Console {
     let v5 = with_shared(&s1, { r => *r });
 
     if(v1 == 5 and { v2.as_str() == "after-jump-0123456789" } and { v3 == 42 } and { v4.as_str() == "after-abort-0123456789" } and { v5 == 77 }) {
-        say("THREAD_LOCK_DEFER_OK");
+        println("THREAD_LOCK_DEFER_OK");
         0
     } else {
-        say("THREAD_LOCK_DEFER_BAD");
+        println("THREAD_LOCK_DEFER_BAD");
         1
     }
 }
@@ -427,7 +427,7 @@ echo "=== [5] R2-P1-3: Const Generics Validation & Array Bounds ==="
 
 cat > "$work/r2_p1_3_string_arg.glorious" <<'EOF'
 fn f<const N: usize>() -> usize { N }
-fn main() -> i64 / Console { say(f::<String>()); 0 }
+fn main() -> i64 / Console { println(f::<String>()); 0 }
 EOF
 expect_reject "r2_p1_3_const_generic_string_arg_rejected" "$work/r2_p1_3_string_arg.glorious" "const integer"
 
@@ -440,7 +440,7 @@ expect_reject "r2_p1_3_const_generic_type_param_rejected" "$work/r2_p1_3_type_pa
 
 cat > "$work/r2_p1_3_uninferred.glorious" <<'EOF'
 fn f<const N: usize>() -> usize { N }
-fn main() -> i64 / Console { say(f()); 0 }
+fn main() -> i64 / Console { println(f()); 0 }
 EOF
 expect_reject "r2_p1_3_const_generic_uninferred_rejected" "$work/r2_p1_3_uninferred.glorious" "cannot infer"
 
@@ -499,7 +499,7 @@ fn main() -> i64 / Console {
     let t = swap_dims(&m);
     let d = dot(&[1, 2, 3], &[4, 5, 6]);
     let d2 = dot::<2>(&[3, 4], &[5, 6]);
-    say(t.dims() + id_const::<7>() + (d as usize) + (d2 as usize));
+    println(t.dims() + id_const::<7>() + (d as usize) + (d2 as usize));
     0
 }
 EOF

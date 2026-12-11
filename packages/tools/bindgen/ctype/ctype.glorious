@@ -82,16 +82,16 @@ pub fn is_glorious_keyword(name: &str) -> Bool {
         "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64"
     ];
     let mut found = false;
-    for_n(kws.len()) { i =>
-        when(kws[i] == name) { found = true }
+    for(0..kws.len()) { i =>
+        if(kws[i] == name) { found = true };
     };
     found
 }
 
 pub fn escape_ident(name: &str) -> String {
-    when(name.is_empty()) { return(String::from("_unnamed"), @escape_ident) };
+    if(name.is_empty()) { return(String::from("_unnamed"), @escape_ident) };
     if(is_glorious_keyword(name)) {
-        str_cat((name, "_"))
+        "" + name + "_"
     } else {
         String::from(name)
     }
@@ -99,15 +99,15 @@ pub fn escape_ident(name: &str) -> String {
 
 pub fn is_valid_ident(s: &str) -> Bool {
     let b = s.as_bytes();
-    when(b.len() == 0) { return(false, @is_valid_ident) };
+    if(b.len() == 0) { return(false, @is_valid_ident) };
     let c0 = int(b[0]);
     let ok0 = (c0 >= 65 and { c0 <= 90 }) or { c0 >= 97 and { c0 <= 122 } } or { c0 == 95 };
-    when(not(ok0)) { return(false, @is_valid_ident) };
+    if(not(ok0)) { return(false, @is_valid_ident) };
     let mut ok = true;
-    for_n(b.len()) { i =>
+    for(0..b.len()) { i =>
         let c = int(b[i]);
         let good = (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } } or { c >= 48 and { c <= 57 } } or { c == 95 };
-        when(not(good)) { ok = false }
+        if(not(good)) { ok = false };
     };
     ok
 }
@@ -158,15 +158,15 @@ fn strip_trailing_quals(raw: &str) -> (String, Bool) {
             let t2 = s.as_str();
             let words = ["restrict", "__restrict", "__restrict__", "volatile", "_Nullable", "_Nonnull", "_Null_unspecified", "__unaligned"];
             let mut found: Option<(String, Bool)> = None;
-            for_n(words.len()) { i =>
-                when(found.is_none()) {
+            for(0..words.len()) { i =>
+                if(found.is_none()) {
                     match(strip_word_suffix(t2, words[i])) {
                         Some(r) => found = Some((String::from(r), false)),
                         None => ()
                     }
-                }
+                };
             };
-            when(found.is_none()) {
+            if(found.is_none()) {
                 match(strip_word_suffix(t2, "const")) {
                     Some(r) => found = Some((String::from(r), true)),
                     None => ()
@@ -175,7 +175,7 @@ fn strip_trailing_quals(raw: &str) -> (String, Bool) {
             found
         };
         match(next_word) {
-            Some((ns, is_c)) => s = ns; when(is_c) { saw_const = true }; changed = true,
+            Some((ns, is_c)) => s = ns; if(is_c) { saw_const = true }; changed = true,
             None => ()
         }
     };
@@ -192,15 +192,15 @@ fn strip_leading_quals(raw: &str) -> (String, Bool) {
             let t = s.as_str();
             let words = ["restrict", "__restrict", "__restrict__", "volatile", "_Nullable", "_Nonnull", "_Null_unspecified", "register", "__extension__"];
             let mut found: Option<(String, Bool)> = None;
-            for_n(words.len()) { i =>
-                when(found.is_none()) {
+            for(0..words.len()) { i =>
+                if(found.is_none()) {
                     match(strip_word_prefix(t, words[i])) {
                         Some(r) => found = Some((String::from(r), false)),
                         None => ()
                     }
-                }
+                };
             };
-            when(found.is_none()) {
+            if(found.is_none()) {
                 match(strip_word_prefix(t, "const")) {
                     Some(r) => found = Some((String::from(r), true)),
                     None => ()
@@ -209,7 +209,7 @@ fn strip_leading_quals(raw: &str) -> (String, Bool) {
             found
         };
         match(next_word) {
-            Some((ns, is_c)) => s = ns; when(is_c) { saw_const = true }; changed = true,
+            Some((ns, is_c)) => s = ns; if(is_c) { saw_const = true }; changed = true,
             None => ()
         }
     };
@@ -223,10 +223,10 @@ fn strip_outer_parens(raw: &str) -> &str {
         let bs = s.as_bytes();
         let mut depth = 0i64;
         let mut matches_end = true;
-        for_n(bs.len() - 1) { i =>
+        for(0..bs.len() - 1) { i =>
             let c = int(bs[i]);
             if(c == 40) { depth = depth + 1 }
-            else if(c == 41) { depth = depth - 1; when(depth == 0) { matches_end = false } }
+            else if(c == 41) { depth = depth - 1; if(depth == 0) { matches_end = false }; }
             else { () }
         };
         if(matches_end and { depth == 1 }) {
@@ -246,10 +246,10 @@ pub fn is_c_fn_ptr(raw: &str) -> Bool {
     let mut i = 0usize;
     let mut found = false;
     while({ i + 1 < bs.len() and { not(found) } }) {
-        when(int(bs[i]) == 40) {
+        if(int(bs[i]) == 40) {
             let mut j = i + 1;
             while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
-            when(j < bs.len() and { int(bs[j]) == 42 }) {
+            if(j < bs.len() and { int(bs[j]) == 42 }) {
                 // Count '*' inside `(...)` before matching ')'
                 let mut depth = 1i64;
                 let mut stars = 0usize;
@@ -258,13 +258,13 @@ pub fn is_c_fn_ptr(raw: &str) -> Bool {
                     let c = int(bs[k]);
                     if(c == 40) { depth = depth + 1 }
                     else if(c == 41) { depth = depth - 1 }
-                    else when(c == 42 and { depth == 1 }) { stars = stars + 1 };
+                    else { if(c == 42 and { depth == 1 }) { stars = stars + 1 }; };
                     k = k + 1
                 };
                 // Skip spaces after ')'
                 while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
-                when(stars == 1usize and { k < bs.len() } and { int(bs[k]) == 40 }) { found = true }
-            }
+                if(stars == 1usize and { k < bs.len() } and { int(bs[k]) == 40 }) { found = true };
+            };
         };
         i = i + 1
     };
@@ -277,10 +277,10 @@ pub fn is_c_fn_ptr_ptr(raw: &str) -> Option<Bool> {
     let bs = s.as_bytes();
     let mut i = 0usize;
     while({ i + 2 < bs.len() }) {
-        when(int(bs[i]) == 40) {
+        if(int(bs[i]) == 40) {
             let mut j = i + 1;
             while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
-            when(j < bs.len() and { int(bs[j]) == 42 }) {
+            if(j < bs.len() and { int(bs[j]) == 42 }) {
                 let mut depth = 1i64;
                 let mut stars = 0usize;
                 let mut k = j;
@@ -288,17 +288,17 @@ pub fn is_c_fn_ptr_ptr(raw: &str) -> Option<Bool> {
                 while({ k < bs.len() and { depth > 0 } }) {
                     let c = int(bs[k]);
                     if(c == 40) { depth = depth + 1 }
-                    else if(c == 41) { depth = depth - 1; when(depth == 0) { close_idx = k } }
-                    else when(c == 42 and { depth == 1 }) { stars = stars + 1 };
+                    else if(c == 41) { depth = depth - 1; if(depth == 0) { close_idx = k }; }
+                    else { if(c == 42 and { depth == 1 }) { stars = stars + 1 }; };
                     k = k + 1
                 };
                 while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
-                when(stars >= 2usize and { k < bs.len() } and { int(bs[k]) == 40 }) {
+                if(stars >= 2usize and { k < bs.len() } and { int(bs[k]) == 40 }) {
                     let inside = if(close_idx < bs.len()) { s.slice(j, close_idx) } else { "" };
                     let is_c = inside.contains("const");
                     return(Some(is_c), @is_c_fn_ptr_ptr)
-                }
-            }
+                };
+            };
         };
         i = i + 1
     };
@@ -310,8 +310,8 @@ pub fn is_c_fn_type(raw: &str) -> Bool {
     let (cleaned, _) = strip_trailing_quals(raw);
     let s = cleaned.as_str().trim();
     let bs = s.as_bytes();
-    when(bs.len() < 4 or { int(bs[bs.len() - 1]) != 41 }) { return(false, @is_c_fn_type) };
-    when(is_c_fn_ptr(s)) { return(false, @is_c_fn_type) };
+    if(bs.len() < 4 or { int(bs[bs.len() - 1]) != 41 }) { return(false, @is_c_fn_type) };
+    if(is_c_fn_ptr(s)) { return(false, @is_c_fn_type) };
     // Find matching '(' for the trailing ')'
     let mut depth = 0i64;
     let mut k = bs.len();
@@ -322,10 +322,10 @@ pub fn is_c_fn_type(raw: &str) -> Bool {
         if(c == 41) { depth = depth + 1 }
         else if(c == 40) {
             depth = depth - 1;
-            when(depth == 0) { open_pos = k }
+            if(depth == 0) { open_pos = k };
         } else { () }
     };
-    when(open_pos == 0 or { open_pos >= bs.len() }) { return(false, @is_c_fn_type) };
+    if(open_pos == 0 or { open_pos >= bs.len() }) { return(false, @is_c_fn_type) };
     let ret = s.slice(0, open_pos).trim();
     not(ret.is_empty()) and { not(ret.ends_with("(")) }
 }
@@ -334,7 +334,7 @@ pub fn is_c_fn_type(raw: &str) -> Bool {
 pub fn func_qual_returns_fn_ptr(raw: &str) -> Bool {
     let s = raw.trim();
     // Case 1: `ret (*(params))(ret_params)` -> has `(*(`
-    when(s.contains("(*(")) { return(true, @func_qual_returns_fn_ptr) };
+    if(s.contains("(*(")) { return(true, @func_qual_returns_fn_ptr) };
     // Case 2: extract return prefix and check `is_c_fn_ptr`
     let ret = extract_fn_ret_type(s);
     is_c_fn_ptr(ret.as_str())
@@ -344,9 +344,9 @@ pub fn func_qual_returns_fn_ptr(raw: &str) -> Bool {
 pub fn extract_fn_ret_type(raw: &str) -> String {
     let (cleaned, _) = strip_trailing_quals(raw);
     let s = cleaned.as_str().trim();
-    when(s.contains("(*(")) { return(String::from("void (*)(void)"), @extract_fn_ret_type) };
+    if(s.contains("(*(")) { return(String::from("void (*)(void)"), @extract_fn_ret_type) };
     let bs = s.as_bytes();
-    when(bs.len() == 0 or { int(bs[bs.len() - 1]) != 41 }) { return(String::from(s), @extract_fn_ret_type) };
+    if(bs.len() == 0 or { int(bs[bs.len() - 1]) != 41 }) { return(String::from(s), @extract_fn_ret_type) };
     // Scan backwards from the final ')' to find matching '('
     let mut depth = 0i64;
     let mut k = bs.len();
@@ -357,7 +357,7 @@ pub fn extract_fn_ret_type(raw: &str) -> String {
         if(c == 41) { depth = depth + 1 }
         else if(c == 40) {
             depth = depth - 1;
-            when(depth == 0) { open_pos = k }
+            if(depth == 0) { open_pos = k };
         } else { () }
     };
     if(open_pos < bs.len()) {
@@ -372,27 +372,27 @@ pub fn extract_fn_ret_type(raw: &str) -> String {
 fn split_trailing_array(s: &str) -> Option<(String, String)> {
     let t = s.trim();
     let bs = t.as_bytes();
-    when(bs.len() < 2 or { int(bs[bs.len() - 1]) != 93 }) { return(None, @split_trailing_array) };
+    if(bs.len() < 2 or { int(bs[bs.len() - 1]) != 93 }) { return(None, @split_trailing_array) };
     // Find first `[` at paren depth 0
     let mut depth = 0i64;
     let mut open = bs.len();
-    for_n(bs.len()) { i =>
-        when(open == bs.len()) {
+    for(0..bs.len()) { i =>
+        if(open == bs.len()) {
             let c = int(bs[i]);
             if(c == 40) { depth = depth + 1 }
             else if(c == 41) { depth = depth - 1 }
-            else when(c == 91 and { depth == 0 }) { open = i }
-        }
+            else { if(c == 91 and { depth == 0 }) { open = i }; }
+        };
     };
-    when(open == bs.len()) { return(None, @split_trailing_array) };
+    if(open == bs.len()) { return(None, @split_trailing_array) };
     // Find matching `]`
     let mut close = open + 1;
     while({ close < bs.len() and { int(bs[close]) != 93 } }) { close = close + 1 };
-    when(close >= bs.len()) { return(None, @split_trailing_array) };
+    if(close >= bs.len()) { return(None, @split_trailing_array) };
     let prefix = t.slice(0, open).trim();
     let dim = t.slice(open + 1, close).trim();
     let suffix = t.slice(close + 1, bs.len()).trim();
-    let elem = if(suffix.is_empty()) { String::from(prefix) } else { str_cat((prefix, suffix)) };
+    let elem = if(suffix.is_empty()) { String::from(prefix) } else { "" + prefix + suffix };
     Some((elem, String::from(dim)))
 }
 
@@ -400,7 +400,7 @@ fn split_trailing_array(s: &str) -> Option<(String, String)> {
 fn split_trailing_ptr(s: &str) -> Option<String> {
     let (cleaned, _) = strip_trailing_quals(s);
     let t = cleaned.as_str().trim();
-    when(t.ends_with("*")) {
+    if(t.ends_with("*")) {
         return(Some(String::from(t.slice(0, t.len() - 1).trim())), @split_trailing_ptr)
     };
     None
@@ -446,20 +446,20 @@ fn lower_builtin_c_type(raw: &str) -> Option<LoweredType> {
 
 fn push_unique_str(out: &mut Vec<String>, s: &str) {
     let mut found = false;
-    for_n(out.len()) { i => when(out[i].as_str() == s) { found = true } };
-    when(not(found)) { Vec::push(out, String::from(s)) }
+    for(0..out.len()) { i => if(out[i].as_str() == s) { found = true }; };
+    if(not(found)) { Vec::push(out, String::from(s)) };
 }
 
 fn merge_refs(dst: &mut Vec<String>, src: &Vec<String>) {
-    for_n(src.len()) { i => push_unique_str(dst, src[i].as_str()) }
+    for(0..src.len()) { i => push_unique_str(dst, src[i].as_str()) }
 }
 
 // Lower a C type string to a Glorious ABI type.
 // `in_param`: true when lowering a function parameter (arrays decay to pointers).
 pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: Bool, depth: usize) -> LoweredType {
-    when(depth > 24) { return(lowered_unsupported("recursion limit in typedef chain"), @lower_c_type) };
+    if(depth > 24) { return(lowered_unsupported("recursion limit in typedef chain"), @lower_c_type) };
     let q = strip_outer_parens(qual);
-    when(q.is_empty()) {
+    if(q.is_empty()) {
         if(not(desugared.is_empty())) { return(lower_c_type(hdr, desugared, "", in_param, depth + 1), @lower_c_type) }
         else { return(lowered_unsupported("empty type"), @lower_c_type) }
     };
@@ -471,7 +471,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
     };
 
     // 2. Function pointers: `ret (*)(args)` and pointers-to-function-pointers: `ret (**)(args)`
-    when(is_c_fn_ptr(q)) { return(lowered_fn_ptr(), @lower_c_type) };
+    if(is_c_fn_ptr(q)) { return(lowered_fn_ptr(), @lower_c_type) };
     match(is_c_fn_ptr_ptr(q)) {
         Some(is_c) =>
             let gl = if(is_c) { String::from("*const usize") } else { String::from("*mut usize") };
@@ -488,7 +488,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
         None => ()
     };
     // Bare C function type (e.g. `typedef void (cb_fn)(int, void *);`): decays to function pointer in params or when pointed to
-    when(is_c_fn_type(q)) {
+    if(is_c_fn_type(q)) {
         if(in_param) { return(lowered_fn_ptr(), @lower_c_type) }
         else { return(lowered_unsupported("__c_bare_fn_type__"), @lower_c_type) }
     };
@@ -500,9 +500,9 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 // C array parameter decays to pointer!
                 let (e_clean, elem_is_const) = strip_leading_quals(elem_s.as_str());
                 let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, e_clean.as_str(), "", false, depth + 1);
-                when(inner_unsup) { return(lowered_unsupported(inner_gl.as_str()), @lower_c_type) };
+                if(inner_unsup) { return(lowered_unsupported(inner_gl.as_str()), @lower_c_type) };
                 let target = if(inner_void) { String::from("u8") } else { inner_gl };
-                let gl = if(elem_is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+                let gl = if(elem_is_const) { "*const " + target.as_str() } else { "*mut " + target.as_str() };
                 return(LoweredType {
                     gl: gl,
                     is_void: false,
@@ -514,14 +514,14 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                     ref_records: inner_refs
                 }, @lower_c_type)
             } else {
-                when(dim_s.is_empty()) { return(lowered_unsupported("flexible array member"), @lower_c_type) };
+                if(dim_s.is_empty()) { return(lowered_unsupported("flexible array member"), @lower_c_type) };
                 match(dim_s.as_str().parse_int()) {
                     Some(n) =>
-                        when(n <= 0) { return(lowered_unsupported("non-positive array length"), @lower_c_type) };
+                        if(n <= 0) { return(lowered_unsupported("non-positive array length"), @lower_c_type) };
                         let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, elem_s.as_str(), "", false, depth + 1);
-                        when(inner_unsup or { inner_void }) { return(lowered_unsupported("unsupported array element"), @lower_c_type) };
+                        if(inner_unsup or { inner_void }) { return(lowered_unsupported("unsupported array element"), @lower_c_type) };
                         return(LoweredType {
-                            gl: str_cat(("[", inner_gl.as_str(), "; ", dim_s.as_str(), "]")),
+                            gl: "[" + inner_gl.as_str() + "; " + dim_s.as_str() + "]",
                             is_void: false,
                             is_ptr: false,
                             is_const_ptr: false,
@@ -548,9 +548,9 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
             };
             let is_const = trail_const or { lead_const };
             let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, p_clean.as_str(), "", false, depth + 1);
-            when(inner_unsup) {
+            if(inner_unsup) {
                 // Pointer to bare C function type (e.g. `typedef void (cb_fn)(int);` -> `cb_fn *`) lowers to fn pointer (`usize`)!
-                when(inner_gl.as_str() == "__c_bare_fn_type__") {
+                if(inner_gl.as_str() == "__c_bare_fn_type__") {
                     return(lowered_fn_ptr(), @lower_c_type)
                 };
                 // Fallback for pointer to unsupported/opaque type: *const u8 / *mut u8
@@ -567,7 +567,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 }, @lower_c_type)
             };
             let target = if(inner_void) { String::from("u8") } else { inner_gl };
-            let gl = if(is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+            let gl = if(is_const) { "*const " + target.as_str() } else { "*mut " + target.as_str() };
             return(LoweredType {
                 gl: gl,
                 is_void: false,
@@ -587,7 +587,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
     let name = s_clean.as_str().trim();
 
     // 5a. `struct X` / `union X`
-    when(name.starts_with("struct ") or { name.starts_with("union ") }) {
+    if(name.starts_with("struct ") or { name.starts_with("union ") }) {
         let key = String::from(name);
         match(HashMap::get(&hdr.record_by_tag, &key)) {
             Some(idx) =>
@@ -611,7 +611,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
     };
 
     // 5b. `enum X` -> lower to i32 (or underlying integer type)
-    when(name.starts_with("enum ")) {
+    if(name.starts_with("enum ")) {
         let key = String::from(name);
         match(HashMap::get(&hdr.enum_by_tag, &key)) {
             Some(idx) =>
@@ -650,7 +650,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
         Some(idx) =>
             let td = &hdr.typedefs[*idx];
             // Check if this typedef directly names a record by target_decl_id
-            when(not(td.target_decl_id.is_empty())) {
+            if(not(td.target_decl_id.is_empty())) {
                 match(HashMap::get(&hdr.record_by_id, &td.target_decl_id)) {
                     Some(ridx) =>
                         let rec = &hdr.records[*ridx];
@@ -671,18 +671,18 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
             };
             let next_q = td.qual_type.as_str();
             let next_d = td.desugared_type.as_str();
-            when(next_q != name) {
+            if(next_q != name) {
                 let res = lower_c_type(hdr, next_q, next_d, in_param, depth + 1);
-                when(not(res.is_unsupported) or { res.gl.as_str() == "__c_bare_fn_type__" }) { return(res, @lower_c_type) }
+                if(not(res.is_unsupported) or { res.gl.as_str() == "__c_bare_fn_type__" }) { return(res, @lower_c_type) };
             };
-            when(not(next_d.is_empty()) and { next_d != name }) {
+            if(not(next_d.is_empty()) and { next_d != name }) {
                 return(lower_c_type(hdr, next_d, "", in_param, depth + 1), @lower_c_type)
-            },
+            };,
         None => ()
     };
 
     // 6. Fallback to Clang's `desugaredQualType` if provided and different
-    when(not(desugared.is_empty()) and { desugared != qual }) {
+    if(not(desugared.is_empty()) and { desugared != qual }) {
         return(lower_c_type(hdr, desugared, "", in_param, depth + 1), @lower_c_type)
     };
 

@@ -176,27 +176,27 @@ fn main() / {Console} {
     comptime_assert(SOA_CPU_ALIGN == 64usize, "CPU alignment must be 64B");
     comptime_assert(SOA_GPU_ALIGN == 256usize, "GPU alignment must be 256B");
     comptime_assert(SOA_GPU_WARP == 32usize, "GPU warp pad must be 32");
-    when(soa_column_count<MixedParticle>() != 6usize) { die("soa_column_count != 6") };
-    when(soa_column_elem_size<MixedParticle>(0) != 4usize) { die("col 0 size != 4") };
-    when(soa_column_elem_size<MixedParticle>(1) != 4usize) { die("col 1 size != 4") };
-    when(soa_column_elem_size<MixedParticle>(2) != 8usize) { die("col 2 size != 8") };
-    when(soa_column_elem_size<MixedParticle>(3) != 8usize) { die("col 3 size != 8") };
-    when(soa_column_elem_size<MixedParticle>(4) != 1usize) { die("col 4 size != 1") };
-    when(soa_column_elem_size<MixedParticle>(5) != 1usize) { die("col 5 size != 1") };
-    when(soa_column_elem_align<MixedParticle>(2) != 8usize) { die("col 2 align != 8") };
-    when(soa_column_name<MixedParticle>(2) != "energy") { die("col 2 name != energy") };
+    if(soa_column_count<MixedParticle>() != 6usize) { die("soa_column_count != 6") };
+    if(soa_column_elem_size<MixedParticle>(0) != 4usize) { die("col 0 size != 4") };
+    if(soa_column_elem_size<MixedParticle>(1) != 4usize) { die("col 1 size != 4") };
+    if(soa_column_elem_size<MixedParticle>(2) != 8usize) { die("col 2 size != 8") };
+    if(soa_column_elem_size<MixedParticle>(3) != 8usize) { die("col 3 size != 8") };
+    if(soa_column_elem_size<MixedParticle>(4) != 1usize) { die("col 4 size != 1") };
+    if(soa_column_elem_size<MixedParticle>(5) != 1usize) { die("col 5 size != 1") };
+    if(soa_column_elem_align<MixedParticle>(2) != 8usize) { die("col 2 align != 8") };
+    if(soa_column_name<MixedParticle>(2) != "energy") { die("col 2 name != energy") };
     match(soa_column_index<MixedParticle>("tag")) {
-        Some(ix) => when(ix != 4usize) { die("tag index != 4") },
+        Some(ix) => if(ix != 4usize) { die("tag index != 4") };,
         None => die("tag index missing")
     };
-    when(soa_column_stride<MixedParticle>(10) != 64usize) { die("mixed stride(10) != 64") };
-    when(soa_gpu_padded_cap(50) != 64usize) { die("gpu_padded_cap(50) != 64") };
+    if(soa_column_stride<MixedParticle>(10) != 64usize) { die("mixed stride(10) != 64") };
+    if(soa_gpu_padded_cap(50) != 64usize) { die("gpu_padded_cap(50) != 64") };
     // 64 * (f32:4->256B, f32:4->256B, f64:8->512B, i64:8->512B, u8:1->256B, Bool:1->256B) = 2048B
-    when(soa_gpu_slab_bytes<MixedParticle>(50) != 2048usize) { die("gpu slab bytes mismatch") };
+    if(soa_gpu_slab_bytes<MixedParticle>(50) != 2048usize) { die("gpu slab bytes mismatch") };
 
     // Lifecycle starting with small capacity = 4, growing past 4 -> 8 -> 16 -> 32 -> 64
     let mut soa: SoaVec<MixedParticle> = SoaVec::with_capacity(4);
-    when(not(soa.is_empty()) or { soa.capacity() != 4usize }) { die("initial cap/empty mismatch") };
+    if(not(soa.is_empty()) or { soa.capacity() != 4usize }) { die("initial cap/empty mismatch") };
 
     let mut i = 0usize;
     while({ i < 50usize }) {
@@ -211,7 +211,7 @@ fn main() / {Console} {
         soa.push(p);
         i = i + 1usize
     };
-    when(soa.len() != 50usize or { soa.capacity() < 50usize }) { die("post-growth len/cap mismatch") };
+    if(soa.len() != 50usize or { soa.capacity() < 50usize }) { die("post-growth len/cap mismatch") };
 
     // Verify every single element survived multiple geometric reallocs!
     let mut j = 0usize;
@@ -225,48 +225,48 @@ fn main() / {Console} {
             active: (j % 3usize) != 0usize
         };
         match(soa.get(j)) {
-            Some(got) => when(not(eq_particle(got, want))) { die("row mismatch after growth") },
+            Some(got) => if(not(eq_particle(got, want))) { die("row mismatch after growth") };,
             None => die("unexpected None from get")
         };
         j = j + 1usize
     };
-    when(soa.get(50usize).is_some()) { die("OOB get must return None") };
+    if(soa.get(50usize).is_some()) { die("OOB get must return None") };
 
     // Test set + try_set + unchecked access
     let updated = MixedParticle { x: 99.5f32, y: -88.25f32, energy: 42.5, id: -777i64, tag: 200u8, active: false };
     soa.set(17usize, updated);
-    when(not(eq_particle(soa.index(17usize), updated))) { die("set/index mismatch") };
-    when(soa.try_set(999usize, updated)) { die("OOB try_set must return false") };
+    if(not(eq_particle(soa.index(17usize), updated))) { die("set/index mismatch") };
+    if(soa.try_set(999usize, updated)) { die("OOB try_set must return false") };
     let unchk = unsafe { soa.get_unchecked(17usize) };
-    when(not(eq_particle(unchk, updated))) { die("get_unchecked mismatch") };
+    if(not(eq_particle(unchk, updated))) { die("get_unchecked mismatch") };
 
     // Test pop (LIFO)
     let last_expected = soa.index(49usize);
     match(soa.pop()) {
-        Some(p) => when(not(eq_particle(p, last_expected))) { die("pop value mismatch") },
+        Some(p) => if(not(eq_particle(p, last_expected))) { die("pop value mismatch") };,
         None => die("pop returned None")
     };
-    when(soa.len() != 49usize) { die("len after pop != 49") };
+    if(soa.len() != 49usize) { die("len after pop != 49") };
 
     // Test swap_remove(10): returns row 10, moves row 48 into slot 10 across ALL 6 columns!
     let r10 = soa.index(10usize);
     let r48 = soa.index(48usize);
     match(soa.swap_remove(10usize)) {
-        Some(removed) => when(not(eq_particle(removed, r10))) { die("swap_remove returned wrong row") },
+        Some(removed) => if(not(eq_particle(removed, r10))) { die("swap_remove returned wrong row") };,
         None => die("swap_remove returned None")
     };
-    when(soa.len() != 48usize) { die("len after swap_remove != 48") };
-    when(not(eq_particle(soa.index(10usize), r48))) { die("swap_remove failed to move last row into slot 10") };
-    when(soa.swap_remove(48usize).is_some()) { die("OOB swap_remove must return None") };
+    if(soa.len() != 48usize) { die("len after swap_remove != 48") };
+    if(not(eq_particle(soa.index(10usize), r48))) { die("swap_remove failed to move last row into slot 10") };
+    if(soa.swap_remove(48usize).is_some()) { die("OOB swap_remove must return None") };
 
     // Test AoS <-> SoA round-trip
     let aos: Vec<MixedParticle> = soa.to_aos();
-    when(aos.len() != 48usize) { die("to_aos len mismatch") };
+    if(aos.len() != 48usize) { die("to_aos len mismatch") };
     let mut rt: SoaVec<MixedParticle> = SoaVec::from_vec(&aos);
-    when(rt.len() != 48usize) { die("from_vec len mismatch") };
+    if(rt.len() != 48usize) { die("from_vec len mismatch") };
     let mut k = 0usize;
     while({ k < 48usize }) {
-        when(not(eq_particle(soa.index(k), rt.index(k)))) { die("AoS round-trip mismatch") };
+        if(not(eq_particle(soa.index(k), rt.index(k)))) { die("AoS round-trip mismatch") };
         k = k + 1usize
     };
 
@@ -276,18 +276,18 @@ fn main() / {Console} {
     rt.for_each_mut() { _idx, item => item.id = item.id + 1i64 };
     let mut id_sum2 = 0i64;
     for_each_soa(&rt) { _idx, item => id_sum2 = id_sum2 + item.id };
-    when(id_sum2 != id_sum + 48i64) { die("for_each_mut sum mismatch") };
+    if(id_sum2 != id_sum + 48i64) { die("for_each_mut sum mismatch") };
 
     // Direct column slice & typed handle check
     let tags: SoaCol<u8> = rt.col(4usize);
-    when(tags.len() != 48usize or { tags.index(17usize) != 200u8 }) { die("SoaCol<u8> mismatch") };
+    if(tags.len() != 48usize or { tags.index(17usize) != 200u8 }) { die("SoaCol<u8> mismatch") };
     let mut active_col: SoaColMut<Bool> = rt.col_mut(5usize);
     active_col.set(17usize, true);
-    when(not(rt.index(17usize).active)) { die("SoaColMut<Bool> set mismatch") };
+    if(not(rt.index(17usize).active)) { die("SoaColMut<Bool> set mismatch") };
 
     // Clear + explicit free
     rt.clear();
-    when(not(rt.is_empty())) { die("clear failed") };
+    if(not(rt.is_empty())) { die("clear failed") };
     rt.free();
     soa.free();
 
@@ -375,15 +375,15 @@ fn main() / {Console} {
     let mut c = 0usize;
     while({ c < 6usize }) {
         let addr = ps.col_addr(c);
-        when(addr == 0usize or { not(soa_is_aligned(addr, SOA_CPU_ALIGN)) }) {
+        if(addr == 0usize or { not(soa_is_aligned(addr, SOA_CPU_ALIGN)) }) {
             die("column pointer is NOT 64-byte aligned!")
         };
         let col_view: SoaCol<f32> = ps.col(c);
-        when(not(col_view.is_aligned(64usize))) {
+        if(not(col_view.is_aligned(64usize))) {
             die("SoaCol::is_aligned(64) returned false!")
         };
         let sl: &[f32] = ps.col_slice(c);
-        when(sl.len() != n) { die("col_slice len mismatch") };
+        if(sl.len() != n) { die("col_slice len mismatch") };
         c = c + 1usize
     };
 
@@ -426,7 +426,7 @@ fn main() / {Console} {
         let want_pz = fi * 3.0f32 + orig_vz * dt;
         let want_vx = orig_vx * 0.5f32;
         let got = ps.index(idx);
-        when(not(close32(got.px, want_px, 1.0e-5f32))
+        if(not(close32(got.px, want_px, 1.0e-5f32))
              or { not(close32(got.py, want_py, 1.0e-5f32)) }
              or { not(close32(got.pz, want_pz, 1.0e-5f32)) }
              or { not(close32(got.vx, want_vx, 1.0e-5f32)) }) {
@@ -519,17 +519,17 @@ fn main() / {Console} {
     with_cpu_sim_vram(&mut stats) {
         // 1. Allocate linear GpuSoa<Particle> for 50 items -> warp-padded capacity 64, 256B aligned!
         let gpu: GpuSoa<Particle> = GpuSoa::alloc(n);
-        when(gpu.capacity() != 64usize or { (gpu.capacity() % SOA_GPU_WARP) != 0usize }) {
+        if(gpu.capacity() != 64usize or { (gpu.capacity() % SOA_GPU_WARP) != 0usize }) {
             err = "GpuSoa capacity was not warp-32 padded to 64!"
         };
-        when(not(soa_is_aligned(gpu.device_ptr() as usize, SOA_GPU_ALIGN))) {
+        if(not(soa_is_aligned(gpu.device_ptr() as usize, SOA_GPU_ALIGN))) {
             err = "GpuSoa base device_ptr is not 256-byte aligned!"
         };
         let mut c = 0usize;
         while({ c < 5usize }) {
             let off = gpu.col_offset(c);
             let ptr = gpu.col_device_ptr(c);
-            when(not(soa_is_aligned(off, SOA_GPU_ALIGN)) or { not(soa_is_aligned(ptr as usize, SOA_GPU_ALIGN)) }) {
+            if(not(soa_is_aligned(off, SOA_GPU_ALIGN)) or { not(soa_is_aligned(ptr as usize, SOA_GPU_ALIGN)) }) {
                 err = "GpuSoa column pointer/offset is not 256-byte aligned!"
             };
             c = c + 1usize
@@ -537,7 +537,7 @@ fn main() / {Console} {
 
         // 2. Zero-transpose full upload_all + download_all round-trip
         let gpu = gpu.upload_all(&cpu).download_all(&mut roundtrip);
-        when(gpu.len() != n) { err = "gpu.len() != n after upload_all" };
+        if(gpu.len() != n) { err = "gpu.len() != n after upload_all" };
 
         // 3. Per-column upload_col(0): modify BOTH col 0 (px) and col 1 (py) on CPU,
         //    upload ONLY col 0 -> verify VRAM via with_mut_view has new col 0 & OLD untouched col 1,
@@ -561,8 +561,8 @@ fn main() / {Console} {
                     let got_py = unsafe { *ptr_ref(ptr_elem(vram_py, m)) };
                     let want_px = 700.0f32 + (m as f32);
                     let want_old_py = (m as f32) * -2.0f32;
-                    when(got_px != want_px) { err = "upload_col(0) failed to update col 0 in VRAM" };
-                    when(got_py != want_old_py) { err = "upload_col(0) unexpectedly modified col 1 in VRAM!" };
+                    if(got_px != want_px) { err = "upload_col(0) failed to update col 0 in VRAM" };
+                    if(got_py != want_old_py) { err = "upload_col(0) unexpectedly modified col 1 in VRAM!" };
                     unsafe { *ptr_mut_ref(ptr_elem(vram_px, m)) = got_px + 1.0f32 };
                     unsafe { *ptr_mut_ref(ptr_elem(vram_vx, m)) = -1.0f32 };
                     m = m + 1usize
@@ -574,15 +574,15 @@ fn main() / {Console} {
         // 4. Linear teardown: consume GpuSoa<Particle> via gpu_soa_free on every path!
         gpu_soa_free(gpu)
     };
-    when(not(err.is_empty())) { die(err) };
+    if(not(err.is_empty())) { die(err) };
 
     // Verify full round-trip values (against original pre-mutation values)
-    when(roundtrip.len() != n) { die("roundtrip.len() != n after download_all") };
+    if(roundtrip.len() != n) { die("roundtrip.len() != n after download_all") };
     let mut r = 0usize;
     while({ r < n }) {
         let fi = r as f32;
         let b = roundtrip.index(r);
-        when(not(close32(b.px, fi * 1.5f32)) or { not(close32(b.py, fi * -2.0f32)) }
+        if(not(close32(b.px, fi * 1.5f32)) or { not(close32(b.py, fi * -2.0f32)) }
              or { not(close32(b.vx, 10.0f32 + fi)) } or { not(close32(b.vy, -5.0f32 - fi)) }
              or { b.id != (r as u32) + 100u32 }) {
             die("upload_all/download_all round-trip mismatch!")
@@ -594,8 +594,8 @@ fn main() / {Console} {
     let mut t = 0usize;
     while({ t < n }) {
         let p = col0_dst.index(t);
-        when(not(close32(p.px, 701.0f32 + (t as f32)))) { die("download_col(0) px mismatch") };
-        when(not(close32(p.py, 12345.0f32)) or { not(close32(p.vx, 12345.0f32)) }
+        if(not(close32(p.px, 701.0f32 + (t as f32)))) { die("download_col(0) px mismatch") };
+        if(not(close32(p.py, 12345.0f32)) or { not(close32(p.vx, 12345.0f32)) }
              or { not(close32(p.vy, 12345.0f32)) } or { p.id != 99999u32 }) {
             die("download_col(0) unexpectedly overwrote untouched columns!")
         };
@@ -607,7 +607,7 @@ fn main() / {Console} {
     while({ u < n }) {
         let p = range_dst.index(u);
         let want_vx = if(u >= 10usize and { u < 18usize }) { -1.0f32 } else { 12345.0f32 };
-        when(not(close32(p.vx, want_vx)) or { not(close32(p.px, 12345.0f32)) } or { p.id != 99999u32 }) {
+        if(not(close32(p.vx, want_vx)) or { not(close32(p.px, 12345.0f32)) } or { p.id != 99999u32 }) {
             die("download_col_range mismatch")
         };
         u = u + 1usize
@@ -616,17 +616,17 @@ fn main() / {Console} {
     // Verify exact DMA accounting and ZERO VRAM leaks!
     // Expected HtoD: upload_all (5 cols * 200B = 1000B) + upload_col(0) (1 col * 200B) = 6 transfers, 1200B
     // Expected DtoH: download_all (5 cols * 200B = 1000B) + download_col(0) (200B) + download_col_range (32B) = 7 transfers, 1232B
-    when(not(stats.all_aligned_256)) { die("SimVram reported non-256B allocation") };
-    when(stats.alloc_count != 1usize or { stats.free_count != 1usize } or { stats.live_allocs != 0usize }) {
+    if(not(stats.all_aligned_256)) { die("SimVram reported non-256B allocation") };
+    if(stats.alloc_count != 1usize or { stats.free_count != 1usize } or { stats.live_allocs != 0usize }) {
         die("VRAM alloc/free leak accounting mismatch")
     };
-    when(stats.htod_count != 6usize or { stats.htod_bytes != 1200usize }) {
+    if(stats.htod_count != 6usize or { stats.htod_bytes != 1200usize }) {
         die("HtoD transfer count/bytes mismatch")
     };
-    when(stats.dtoh_count != 7usize or { stats.dtoh_bytes != 1232usize }) {
+    if(stats.dtoh_count != 7usize or { stats.dtoh_bytes != 1232usize }) {
         die("DtoH transfer count/bytes mismatch")
     };
-    when(stats.last_htod_bytes != 200usize or { stats.last_dtoh_bytes != 32usize }) {
+    if(stats.last_htod_bytes != 200usize or { stats.last_dtoh_bytes != 32usize }) {
         die("last per-col/range DMA byte count mismatch")
     };
 
@@ -705,14 +705,14 @@ impl Use<[0, *]> for Particle {}
 #[gpu_kernel]
 pub fn soa_particle_integrate(view: GpuSoaMutView<Particle>, dt: f32) {
     let tid = global_id_x();
-    when(tid < view.len()) {
+    if(tid < view.len()) {
         let px: f32 = view.get_col(0u32, tid);
         let py: f32 = view.get_col(1u32, tid);
         let vx: f32 = view.get_col(2u32, tid);
         let vy: f32 = view.get_col(3u32, tid);
         view.set_col(0u32, tid, gpu_f32_fma(vx, dt, px));
         view.set_col(1u32, tid, gpu_f32_fma(vy, dt, py))
-    }
+    };
 }
 
 // 5b. Coalesced 128-bit SIMD v4.f32 physics kernel taking GpuSoaMutView<Particle> by value
@@ -720,24 +720,24 @@ pub fn soa_particle_integrate(view: GpuSoaMutView<Particle>, dt: f32) {
 pub fn soa_particle_integrate_v4(view: GpuSoaMutView<Particle>, dt: f32) {
     let tid = global_id_x();
     let n4 = view.len() / 4u32;
-    when(tid < n4) {
+    if(tid < n4) {
         let px = view.load_col_f32x4(0u32, tid);
         let vx = view.load_col_f32x4(2u32, tid);
         let vdt = F32x4::splat(dt);
         view.store_col_f32x4(0u32, tid, vx.fma(vdt, px))
-    }
+    };
 }
 
 // 5c. Read-only GpuSoaView<Particle> -> mutable output view kinetic-energy kernel
 #[gpu_kernel]
 pub fn soa_particle_speed_sq(src: GpuSoaView<Particle>, dst: GpuSoaMutView<Particle>) {
     let tid = global_id_x();
-    when(tid < src.len()) {
+    if(tid < src.len()) {
         let vx: f32 = src.get_col(2u32, tid);
         let vy: f32 = src.get_col(3u32, tid);
         let v2 = gpu_f32_add(gpu_f32_mul(vx, vx), gpu_f32_mul(vy, vy));
         dst.set_col(0u32, tid, v2)
-    }
+    };
 }
 EOF
 

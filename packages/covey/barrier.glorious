@@ -43,7 +43,7 @@ fn main() -> i64 {
                 let b = barrier;
                 let r = rx;
                 meet(&b);
-                say(match(recv(&r)) { Some(n) => n % 11, None => 0 - 1 })
+                println(match(recv(&r)) { Some(n) => n % 11, None => 0 - 1 })
             })),
             node(C, fn(value: &mut Single<(&Value,), ()>) {
                 let t = tx;
@@ -56,8 +56,8 @@ fn main() -> i64 {
         .build();
     let entity = app.world.spawn_bundle((Value(0),));
     app.emit(&Update);
-    say(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
+    println(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
     app.emit(&Update);
-    say(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
+    println(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
     0
 }

@@ -9,6 +9,7 @@
 //   - `OnceLock<T>`              : futex thread-safe one-time lazy initializer
 //   - `Barrier`                  : multi-phase N-thread futex barrier
 
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::ptr::{addr_mut};
 use std::mem::{forget};
@@ -81,7 +82,7 @@ impl<T> Arc<T> {
         unsafe {
             let inner = ptr_ref(self.ptr);
             let old = AtomicUsize::fetch_add(&inner.strong, 1usize, Ordering::Relaxed);
-            when(old > 0x7fffffffffffffffusize) { abort("Arc strong count overflow") };
+            if(old > 0x7fffffffffffffffusize) { abort("Arc strong count overflow") };
             Arc { ptr: self.ptr }
         }
     }
@@ -110,7 +111,7 @@ impl<T> Arc<T> {
         unsafe {
             let inner = ptr_ref(self.ptr);
             let old = AtomicUsize::fetch_add(&inner.weak, 1usize, Ordering::Relaxed);
-            when(old > 0x7fffffffffffffffusize) { abort("Arc weak count overflow") };
+            if(old > 0x7fffffffffffffffusize) { abort("Arc weak count overflow") };
             Weak { ptr: self.ptr }
         }
     }
@@ -138,7 +139,7 @@ impl<T> Arc<T> {
                 let inner = ptr_ref(p);
                 let val: T = read_out(ptr_ref(unsafe_cell_get(&inner.value)));
                 let prev_w = AtomicUsize::fetch_sub(&inner.weak, 1usize, Ordering::Release);
-                when(prev_w == 1usize) {
+                if(prev_w == 1usize) {
                     fence(Ordering::Acquire);
                     mem_free(ptr_mut_address(p))
                 };
@@ -165,24 +166,24 @@ impl<T> Deref for Arc<T> {
 impl<T> Drop for Arc<T> {
     fn drop(self: &mut Arc<T>) {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
                 let inner = ptr_ref(p);
                 let prev = AtomicUsize::fetch_sub(&inner.strong, 1usize, Ordering::Release);
-                when(prev == 1usize) {
+                if(prev == 1usize) {
                     fence(Ordering::Acquire);
                     let val: T = read_out(ptr_ref(unsafe_cell_get(&inner.value)));
                     discard(val);
                     let prev_w = AtomicUsize::fetch_sub(&inner.weak, 1usize, Ordering::Release);
-                    when(prev_w == 1usize) {
+                    if(prev_w == 1usize) {
                         fence(Ordering::Acquire);
                         mem_free(addr)
-                    }
-                }
+                    };
+                };
             }
-        }
+        };
     }
 }
 
@@ -193,11 +194,11 @@ impl<T> Weak<T> {
 
     pub fn clone(self: &Weak<T>) -> Weak<T> {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let old = AtomicUsize::fetch_add(&inner.weak, 1usize, Ordering::Relaxed);
-                when(old > 0x7fffffffffffffffusize) { abort("Weak count overflow") }
+                if(old > 0x7fffffffffffffffusize) { abort("Weak count overflow") };
             }
         };
         Weak { ptr: self.ptr }
@@ -246,18 +247,18 @@ impl<T> Clone for Weak<T> {
 impl<T> Drop for Weak<T> {
     fn drop(self: &mut Weak<T>) {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
                 let inner = ptr_ref(p);
                 let prev_w = AtomicUsize::fetch_sub(&inner.weak, 1usize, Ordering::Release);
-                when(prev_w == 1usize) {
+                if(prev_w == 1usize) {
                     fence(Ordering::Acquire);
                     mem_free(addr)
-                }
+                };
             }
-        }
+        };
     }
 }
 
@@ -300,28 +301,28 @@ fn mutex_lock_raw<T>(m: &Mutex<T>) {
                             Err(_) => ()
                         }
                     } else {
-                        when(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true }
+                        if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true };
                     }
                 } else if(spins < 40 and { st == 1u32 }) {
                     spin_loop();
                     spins = spins + 1
                 } else {
-                    when(st == 1u32) {
+                    if(st == 1u32) {
                         let _ = AtomicU32::compare_exchange(&m.state, 1u32, 2u32, Ordering::Relaxed, Ordering::Relaxed); ()
                     };
-                    when(AtomicU32::load(&m.state, Ordering::Relaxed) == 2u32) {
+                    if(AtomicU32::load(&m.state, Ordering::Relaxed) == 2u32) {
                         futex_wait(&m.state, 2u32)
                     };
-                    when(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true }
+                    if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true };
                 }
             }
     }
 }
 
 fn mutex_unlock_raw<T>(m: &Mutex<T>) {
-    when(AtomicU32::swap(&m.state, 0u32, Ordering::Release) == 2u32) {
+    if(AtomicU32::swap(&m.state, 0u32, Ordering::Release) == 2u32) {
         futex_wake_one(&m.state)
-    }
+    };
 }
 
 impl<T> Mutex<T> {
@@ -453,10 +454,10 @@ fn rwlock_read_raw<T>(rw: &RwLock<T>) {
 
 fn rwlock_read_unlock_raw<T>(rw: &RwLock<T>) {
     let prev = AtomicU32::fetch_sub(&rw.state, 2u32, Ordering::Release);
-    when(prev == 3u32) {
+    if(prev == 3u32) {
         discard(AtomicU32::fetch_add(&rw.writer_wake, 1u32, Ordering::Release));
         futex_wake_one(&rw.writer_wake)
-    }
+    };
 }
 
 fn rwlock_write_raw<T>(rw: &RwLock<T>) {
@@ -470,20 +471,20 @@ fn rwlock_write_raw<T>(rw: &RwLock<T>) {
             }
         } else {
             let mut need_wait = true;
-            when(s % 2u32 == 0u32) {
+            if(s % 2u32 == 0u32) {
                 match(AtomicU32::compare_exchange(&rw.state, s, s + 1u32, Ordering::Relaxed, Ordering::Relaxed)) {
                     Ok(_) => (),
                     Err(cur) => s = cur; need_wait = false
                 }
             };
-            when(need_wait) {
+            if(need_wait) {
                 let w = AtomicU32::load(&rw.writer_wake, Ordering::Acquire);
                 s = AtomicU32::load(&rw.state, Ordering::Relaxed);
-                when(s >= 2u32) {
+                if(s >= 2u32) {
                     futex_wait(&rw.writer_wake, w);
                     s = AtomicU32::load(&rw.state, Ordering::Relaxed)
-                }
-            }
+                };
+            };
         }
     }
 }
@@ -740,7 +741,7 @@ impl<T> OnceLock<T> {
                     futex_wait(&self.state, 1u32)
                 }
             };
-            when(won) {
+            if(won) {
                 let val = f();
                 unsafe {
                     let sz = size_of<T>();
@@ -819,7 +820,7 @@ impl<T> OnceLock<T> {
 impl<T> Drop for OnceLock<T> {
     fn drop(self: &mut OnceLock<T>) {
         let p = AtomicUsize::load(&self.ptr, Ordering::Acquire);
-        when(p != 0usize) {
+        if(p != 0usize) {
             AtomicUsize::store(&self.ptr, 0usize, Ordering::Relaxed);
             AtomicU32::store(&self.state, 0u32, Ordering::Relaxed);
             unsafe {
@@ -828,7 +829,7 @@ impl<T> Drop for OnceLock<T> {
                 discard(val);
                 mem_free(p)
             }
-        }
+        };
     }
 }
 
@@ -1106,10 +1107,10 @@ impl<T> Drop for Sender<T> {
         let inner = Arc::as_ref(&self.inner);
         let mut g = Mutex::lock(&inner.state);
         let st = MutexGuard::get_mut(&mut g);
-        when(st.senders > 0usize) { st.senders = st.senders - 1usize };
+        if(st.senders > 0usize) { st.senders = st.senders - 1usize };
         let last = st.senders == 0usize;
         MutexGuard::unlock(g);
-        when(last) { Condvar::notify_all(&inner.not_empty) }
+        if(last) { Condvar::notify_all(&inner.not_empty) };
     }
 }
 
@@ -1128,21 +1129,21 @@ impl<T> Receiver<T> {
                     } else {
                         let is_zero = MutexGuard::get(&g).bounded
                             and { MutexGuard::get(&g).cap == 0usize };
-                        when(is_zero) {
+                        if(is_zero) {
                             let st = MutexGuard::get_mut(&mut g);
                             st.waiting_rx = st.waiting_rx + 1usize;
                             Condvar::notify_one(&inner.not_full)
                         };
                         g = Condvar::wait(&inner.not_empty, g);
-                        when(is_zero) {
+                        if(is_zero) {
                             let st = MutexGuard::get_mut(&mut g);
-                            when(st.waiting_rx > 0usize) { st.waiting_rx = st.waiting_rx - 1usize }
-                        }
+                            if(st.waiting_rx > 0usize) { st.waiting_rx = st.waiting_rx - 1usize };
+                        };
                     }
             }
         };
         MutexGuard::unlock(g);
-        when(wake_sender) { Condvar::notify_one(&inner.not_full) };
+        if(wake_sender) { Condvar::notify_one(&inner.not_full) };
         out
     }
 
@@ -1156,7 +1157,7 @@ impl<T> Receiver<T> {
         MutexGuard::unlock(g);
         match(item) {
             Some(v) =>
-                when(bounded) { Condvar::notify_one(&inner.not_full) };
+                if(bounded) { Condvar::notify_one(&inner.not_full) };
                 Ok(v),
             None =>
                 if(disconnected) { Err(TryRecvError::Disconnected) }
@@ -1190,25 +1191,25 @@ impl<T> Receiver<T> {
                             let rem = total_ns - elapsed;
                             let is_zero = MutexGuard::get(&g).bounded
                                 and { MutexGuard::get(&g).cap == 0usize };
-                            when(is_zero) {
+                            if(is_zero) {
                                 let st = MutexGuard::get_mut(&mut g);
                                 st.waiting_rx = st.waiting_rx + 1usize;
                                 Condvar::notify_one(&inner.not_full)
                             };
                             let (g2, _) = Condvar::wait_timeout(&inner.not_empty, g, rem);
                             g = g2;
-                            when(is_zero) {
+                            if(is_zero) {
                                 let st = MutexGuard::get_mut(&mut g);
-                                when(st.waiting_rx > 0usize) {
+                                if(st.waiting_rx > 0usize) {
                                     st.waiting_rx = st.waiting_rx - 1usize
-                                }
-                            }
+                                };
+                            };
                         }
                     }
             }
         };
         MutexGuard::unlock(g);
-        when(wake_sender) { Condvar::notify_one(&inner.not_full) };
+        if(wake_sender) { Condvar::notify_one(&inner.not_full) };
         out
     }
 

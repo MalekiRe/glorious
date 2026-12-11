@@ -29,7 +29,7 @@ pub fn exe_suffix_for_host() -> &'static str {
 
 pub fn host_triple() -> String / {ProcessEnvironment} {
     match(env(String::from("GLORIOUS_HOST_TARGET"))) {
-        Ok(Some(v)) => when(v.len() > 0) { @host_triple(v) },
+        Ok(Some(v)) => if(v.len() > 0) { @host_triple(v) };,
         _ => ()
     };
     if(is_windows_host()) { String::from("x86_64-windows-gnu") }
@@ -96,14 +96,14 @@ fn normalize_match_alias(raw: &str) -> String {
 
 pub fn target_matches_key(key: &str, active_triple: &str) -> Bool {
     let k = key.trim();
-    when(k.len() == 0) { @target_matches_key(false) };
+    if(k.len() == 0) { @target_matches_key(false) };
     let os = target_os(active_triple);
-    when(k == os) { @target_matches_key(true) };
-    when(k == active_triple) { @target_matches_key(true) };
+    if(k == os) { @target_matches_key(true) };
+    if(k == active_triple) { @target_matches_key(true) };
     let nk = normalize_match_alias(k);
-    when(nk.as_str() == active_triple) { @target_matches_key(true) };
+    if(nk.as_str() == active_triple) { @target_matches_key(true) };
     // Match `aarch64-linux-android` against `aarch64-linux-android35`
-    when((nk.as_str() == "aarch64-linux-android" or { nk.as_str() == "x86_64-linux-android" }) and { active_triple.starts_with(nk.as_str()) }) {
+    if((nk.as_str() == "aarch64-linux-android" or { nk.as_str() == "x86_64-linux-android" }) and { active_triple.starts_with(nk.as_str()) }) {
         @target_matches_key(true)
     };
     false
@@ -136,7 +136,7 @@ fn hash_str_hex(s: &str) -> String {
 }
 
 fn hash_path_state(path: &str, depth: usize) -> String / {FileRead, FileList} {
-    when(depth > 6usize) { @hash_path_state(text("depth-limit")) };
+    if(depth > 6usize) { @hash_path_state(text("depth-limit")) };
     if(fsx::is_file(path)) {
         match(read_file(text(path))) {
             Ok(b) => text("f:") + hash_bytes_hex(&b).as_str(),
@@ -147,13 +147,13 @@ fn hash_path_state(path: &str, depth: usize) -> String / {FileRead, FileList} {
         match(list_dir(text(path))) {
             Ok(mut entries) =>
                 entries.sort();
-                for_n(entries.len()) { i =>
+                for(0..entries.len()) { i =>
                     let e = entries[i].as_str();
-                    when(e != ".git" and { e != "target" } and { e != ".glorious-cache" }) {
+                    if(e != ".git" and { e != "target" } and { e != ".glorious-cache" }) {
                         let child = paths::join(path, e);
                         FingerprintWriter::text(&mut w, e);
                         FingerprintWriter::text(&mut w, hash_path_state(child.as_str(), depth + 1usize).as_str())
-                    }
+                    };
                 },
             Err(_) => ()
         };
@@ -168,27 +168,27 @@ fn is_header_name(name: &str) -> Bool {
 }
 
 fn hash_headers_in_dir(dir: &str, w: &mut FingerprintWriter, depth: usize) / {FileRead, FileList} {
-    when(depth > 4usize or { not(fsx::is_dir(dir)) }) { @hash_headers_in_dir(()) };
+    if(depth > 4usize or { not(fsx::is_dir(dir)) }) { @hash_headers_in_dir(()) };
     match(list_dir(text(dir))) {
         Err(_) => (),
         Ok(mut entries) =>
             entries.sort();
-            for_n(entries.len()) { i =>
+            for(0..entries.len()) { i =>
                 let e = entries[i].as_str();
-                when(e != ".git" and { e != "target" } and { e != ".glorious-cache" }) {
+                if(e != ".git" and { e != "target" } and { e != ".glorious-cache" }) {
                     let full = paths::join(dir, e);
                     if(fsx::is_file(full.as_str())) {
-                        when(is_header_name(e)) {
+                        if(is_header_name(e)) {
                             FingerprintWriter::text(w, full.as_str());
                             match(read_file(full)) {
                                 Ok(b) => FingerprintWriter::bytes(w, b.as_slice()),
                                 Err(_) => ()
                             }
-                        }
-                    } else when(fsx::is_dir(full.as_str())) {
+                        };
+                    } else { if(fsx::is_dir(full.as_str())) {
                         hash_headers_in_dir(full.as_str(), w, depth + 1usize)
-                    }
-                }
+                    }; }
+                };
             }
     }
 }
@@ -201,11 +201,11 @@ fn split_tab(line: &str) -> Vec<String> {
     let bs = line.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for_n(bs.len()) { i =>
-        when(bs[i] == 9u8) {
+    for(0..bs.len()) { i =>
+        if(bs[i] == 9u8) {
             out.push(text(line.slice(start, i)));
             start = i + 1usize
-        }
+        };
     };
     out.push(text(line.slice(start, bs.len())));
     out
@@ -220,16 +220,16 @@ fn parse_script_directives(lines: &Vec<String>, pkg_dir: &str) -> (NativeConfig,
     let mut cfg = empty_native_config();
     let mut watch_files: Vec<String> = Vec::new();
     let mut watch_envs: Vec<String> = Vec::new();
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let raw = strip_cr(lines[i].as_str());
-        when(raw.starts_with("glorious:")) {
+        if(raw.starts_with("glorious:")) {
             let body = raw.slice(9, raw.len());
             match(body.find("=")) {
                 None => (),
                 Some(eq) =>
                     let k = body.slice(0, eq).trim();
                     let v = body.slice(eq + 1, body.len()).trim();
-                    when(v.len() > 0) {
+                    if(v.len() > 0) {
                         if(k == "native-src") { cfg.sources.push(paths::join(pkg_dir, v)) }
                         else if(k == "include-dir") { cfg.include_dirs.push(paths::join(pkg_dir, v)) }
                         else if(k == "cflags") { cfg.cflags.push(text(v)) }
@@ -240,22 +240,22 @@ fn parse_script_directives(lines: &Vec<String>, pkg_dir: &str) -> (NativeConfig,
                         else if(k == "link-arg") { cfg.link_args.push(text(v)) }
                         else if(k == "rerun-if-changed") {
                             let wp = paths::join(pkg_dir, v);
-                            when(not(watch_files.contains(&wp))) { watch_files.push(wp) }
+                            if(not(watch_files.contains(&wp))) { watch_files.push(wp) };
                         }
                         else if(k == "rerun-if-env-changed") {
                             let we = text(v);
-                            when(not(watch_envs.contains(&we))) { watch_envs.push(we) }
+                            if(not(watch_envs.contains(&we))) { watch_envs.push(we) };
                         }
                         else { () }
-                    }
+                    };
             }
-        }
+        };
     };
     (cfg, watch_files, watch_envs)
 }
 
 fn try_load_script_cache(cache_path: &str, expected_meta: &str, out_dir: &str, pkg_hash: &str) -> Option<Vec<String>> / {FileRead, FileList, ProcessEnvironment} {
-    when(not(fsx::is_dir(out_dir))) { @try_load_script_cache(None) };
+    if(not(fsx::is_dir(out_dir))) { @try_load_script_cache(None) };
     let content = match(fsx::read(cache_path)) { Ok(t) => t, Err(_) => @try_load_script_cache(None) };
     let raw_lines = content.as_str().split("\n");
     let mut ok_v = false;
@@ -264,18 +264,18 @@ fn try_load_script_cache(cache_path: &str, expected_meta: &str, out_dir: &str, p
     let mut cached_pkg_hash = String::new();
     let mut in_dirs = false;
     let mut directives: Vec<String> = Vec::new();
-    for_n(raw_lines.len()) { i =>
+    for(0..raw_lines.len()) { i =>
         let ln = strip_cr(raw_lines[i]);
         if(in_dirs) {
-            when(ln.len() > 0) { directives.push(text(ln)) }
+            if(ln.len() > 0) { directives.push(text(ln)) };
         } else if(ln == "---DIRECTIVES---") {
             in_dirs = true
-        } else when(ln.len() > 0) {
+        } else { if(ln.len() > 0) {
             let f = split_tab(ln);
             let tag = f[0].as_str();
             if(tag == "v1") { ok_v = true }
             else if(tag == "meta" and { f.len() == 2 }) {
-                when(f[1].as_str() != expected_meta) { @try_load_script_cache(None) };
+                if(f[1].as_str() != expected_meta) { @try_load_script_cache(None) };
                 ok_meta = true
             } else if(tag == "has-watch" and { f.len() == 2 }) {
                 has_watch = f[1].as_str() == "1"
@@ -283,20 +283,20 @@ fn try_load_script_cache(cache_path: &str, expected_meta: &str, out_dir: &str, p
                 cached_pkg_hash = f[1].clone()
             } else if(tag == "watch-file" and { f.len() == 3 }) {
                 let cur_h = hash_path_state(f[1].as_str(), 0usize);
-                when(cur_h.as_str() != f[2].as_str()) { @try_load_script_cache(None) }
+                if(cur_h.as_str() != f[2].as_str()) { @try_load_script_cache(None) };
             } else if(tag == "watch-env" and { f.len() >= 3 }) {
                 let var_name = f[1].as_str();
                 let was_set = f[2].as_str() == "1";
                 let old_val = if(f.len() >= 4) { f[3].as_str() } else { "" };
                 match(var_raw(var_name)) {
-                    None => when(was_set) { @try_load_script_cache(None) },
-                    Some(cur_v) => when(not(was_set) or { cur_v.as_str() != old_val }) { @try_load_script_cache(None) }
+                    None => if(was_set) { @try_load_script_cache(None) };,
+                    Some(cur_v) => if(not(was_set) or { cur_v.as_str() != old_val }) { @try_load_script_cache(None) };
                 }
             } else { @try_load_script_cache(None) }
-        }
+        }; }
     };
-    when(not(ok_v and { ok_meta } and { in_dirs })) { @try_load_script_cache(None) };
-    when(not(has_watch) and { cached_pkg_hash.as_str() != pkg_hash }) { @try_load_script_cache(None) };
+    if(not(ok_v and { ok_meta } and { in_dirs })) { @try_load_script_cache(None) };
+    if(not(has_watch) and { cached_pkg_hash.as_str() != pkg_hash }) { @try_load_script_cache(None) };
     Some(directives)
 }
 
@@ -313,12 +313,12 @@ fn save_script_cache(
     out.push_str("has-watch\t");
     out.push_str(if(has_watch) { "1\n" } else { "0\n" });
     out.push_str("pkg-hash\t"); out.push_str(pkg_hash); out.push_str("\n");
-    for_n(watch_files.len()) { i =>
+    for(0..watch_files.len()) { i =>
         let wp = watch_files[i].as_str();
         let wh = hash_path_state(wp, 0usize);
         out.push_str("watch-file\t"); out.push_str(wp); out.push_str("\t"); out.push_str(wh.as_str()); out.push_str("\n")
     };
-    for_n(watch_envs.len()) { i =>
+    for(0..watch_envs.len()) { i =>
         let we = watch_envs[i].as_str();
         match(var_raw(we)) {
             None => out.push_str("watch-env\t"); out.push_str(we); out.push_str("\t0\t\n"),
@@ -326,7 +326,7 @@ fn save_script_cache(
         }
     };
     out.push_str("---DIRECTIVES---\n");
-    for_n(directives.len()) { i =>
+    for(0..directives.len()) { i =>
         out.push_str(directives[i].as_str());
         out.push_str("\n")
     };
@@ -354,7 +354,7 @@ fn run_pkg_build_script(
         BuildScript::Disabled => @run_pkg_build_script(Ok(ScriptResult { native: empty_native_config(), fingerprint: String::new() })),
         BuildScript::Path(rel) =>
             let full = paths::join(pkg.dir.as_str(), rel.as_str());
-            when(not(fsx::is_file(full.as_str()))) {
+            if(not(fsx::is_file(full.as_str()))) {
                 @run_pkg_build_script(Err(text("build script ") + tick(rel.as_str()).as_str() + " for package " + tick(pkg.name.as_str()).as_str() + " does not exist"))
             };
             full,
@@ -380,7 +380,7 @@ fn run_pkg_build_script(
     let bin_fresh = fsx::is_file(script_bin.as_str()) and {
         match(fsx::read(script_stamp_path.as_str())) { Ok(old) => old.as_str() == script_stamp.as_str(), Err(_) => false }
     };
-    when(not(bin_fresh)) {
+    if(not(bin_fresh)) {
         say::status("Compiling", (pkg.name.clone() + " build script (" + paths::relative(script_path.as_str(), cwd).as_str() + ")").as_str());
         let cache_dir = paths::join(target_dir, ".glorious-cache");
         let mut args: Vec<String> = Vec::new();
@@ -388,7 +388,7 @@ fn run_pkg_build_script(
         args.push(script_path.clone());
         args.push(text("-o"));
         args.push(script_bin.clone());
-        when(var_opt("GLORIOUS_CACHE_DIR").is_none()) {
+        if(var_opt("GLORIOUS_CACHE_DIR").is_none()) {
             args.push(text("--cache-dir"));
             args.push(cache_dir)
         };
@@ -398,9 +398,9 @@ fn run_pkg_build_script(
         };
         let err_s = bytes_text(done.stderr);
         let out_s = bytes_text(done.stdout);
-        when(done.code != 0i32) {
-            when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
-            when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
+        if(done.code != 0i32) {
+            if(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
+            if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
             @run_pkg_build_script(Err(text("failed to compile build script for ") + tick(pkg.name.as_str()).as_str()))
         };
         let _ = fsx::remove_tree((script_bin.clone() + ".ll").as_str());
@@ -446,16 +446,16 @@ fn run_pkg_build_script(
             };
             let out_s = bytes_text(done.stdout);
             let err_s = bytes_text(done.stderr);
-            when(done.code != 0i32) {
-                when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
-                when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
+            if(done.code != 0i32) {
+                if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
+                if(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
                 @run_pkg_build_script(Err(text("build script for ") + tick(pkg.name.as_str()).as_str() + " failed (exit " + done.code.to_string().as_str() + ")"))
             };
             let raw_lines = out_s.as_str().split("\n");
             let mut dirs: Vec<String> = Vec::new();
-            for_n(raw_lines.len()) { li =>
+            for(0..raw_lines.len()) { li =>
                 let ln = strip_cr(raw_lines[li]);
-                when(ln.starts_with("glorious:")) { dirs.push(text(ln)) }
+                if(ln.starts_with("glorious:")) { dirs.push(text(ln)) };
             };
             let (_, wfiles, wenvs) = parse_script_directives(&dirs, pkg.dir.as_str());
             match(save_script_cache(cache_path.as_str(), meta_hash.as_str(), pkg.hash.as_str(), &wfiles, &wenvs, &dirs)) {
@@ -467,25 +467,25 @@ fn run_pkg_build_script(
     let (cfg, _, _) = parse_script_directives(&directives, pkg.dir.as_str());
     let mut fp_w = FingerprintWriter::new("glorious-build/script-out", 1u32);
     FingerprintWriter::text(&mut fp_w, meta_hash.as_str());
-    for_n(directives.len()) { i => FingerprintWriter::text(&mut fp_w, directives[i].as_str()) };
+    for(0..directives.len()) { i => FingerprintWriter::text(&mut fp_w, directives[i].as_str()) };
     Ok(ScriptResult { native: cfg, fingerprint: Digest256::to_hex(&FingerprintWriter::finish(fp_w)) })
 }
 
 fn append_native(dst: &mut NativeConfig, src: &NativeConfig) {
-    for_n(src.sources.len()) { i => dst.sources.push(src.sources[i].clone()) };
-    for_n(src.include_dirs.len()) { i => dst.include_dirs.push(src.include_dirs[i].clone()) };
-    for_n(src.defines.len()) { i => dst.defines.push(src.defines[i].clone()) };
-    for_n(src.cflags.len()) { i => dst.cflags.push(src.cflags[i].clone()) };
-    for_n(src.cxxflags.len()) { i => dst.cxxflags.push(src.cxxflags[i].clone()) };
-    for_n(src.links.len()) { i => dst.links.push(src.links[i].clone()) };
-    for_n(src.link_dirs.len()) { i => dst.link_dirs.push(src.link_dirs[i].clone()) };
-    for_n(src.link_args.len()) { i => dst.link_args.push(src.link_args[i].clone()) }
+    for(0..src.sources.len()) { i => dst.sources.push(src.sources[i].clone()) };
+    for(0..src.include_dirs.len()) { i => dst.include_dirs.push(src.include_dirs[i].clone()) };
+    for(0..src.defines.len()) { i => dst.defines.push(src.defines[i].clone()) };
+    for(0..src.cflags.len()) { i => dst.cflags.push(src.cflags[i].clone()) };
+    for(0..src.cxxflags.len()) { i => dst.cxxflags.push(src.cxxflags[i].clone()) };
+    for(0..src.links.len()) { i => dst.links.push(src.links[i].clone()) };
+    for(0..src.link_dirs.len()) { i => dst.link_dirs.push(src.link_dirs[i].clone()) };
+    for(0..src.link_args.len()) { i => dst.link_args.push(src.link_args[i].clone()) }
 }
 
 fn has_opt_flag(flags: &Vec<String>) -> Bool {
-    for_n(flags.len()) { i =>
+    for(0..flags.len()) { i =>
         let f = flags[i].as_str();
-        when(f.starts_with("-O")) { @has_opt_flag(true) }
+        if(f.starts_with("-O")) { @has_opt_flag(true) };
     };
     false
 }
@@ -494,7 +494,7 @@ fn sanitize_stem(path: &str) -> String {
     let fname = paths::file_name(path);
     let bs = fname.as_bytes();
     let mut out = String::new();
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         let ok = (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } } or { c >= 48 and { c <= 57 } } or { c == 95 } or { c == 45 };
         if(ok) { out.push_str(fname.as_str().slice(i, i + 1)) } else { out.push_str("_") }
@@ -506,17 +506,17 @@ fn locate_android_cc(ndk_dir: &str, active_triple: &str, is_cpp: Bool) -> Result
     let arch = if(active_triple.starts_with("aarch64")) { "aarch64" } else { "x86_64" };
     let mut api = match(var_opt("ANDROID_API")) { Some(v) => v, None => text("35") };
     let pfx1 = text(arch) + "-linux-android";
-    when(active_triple.starts_with(pfx1.as_str()) and { active_triple.len() > pfx1.len() }) {
+    if(active_triple.starts_with(pfx1.as_str()) and { active_triple.len() > pfx1.len() }) {
         let rest = active_triple.slice(pfx1.len(), active_triple.len());
-        when(rest.len() > 0) { api = text(rest) }
+        if(rest.len() > 0) { api = text(rest) };
     };
     let tool = if(is_cpp) { "clang++" } else { "clang" };
     let exact = paths::join(ndk_dir, (text("toolchains/llvm/prebuilt/linux-x86_64/bin/") + arch + "-linux-android" + api.as_str() + "-" + tool).as_str());
-    when(fsx::is_file(exact.as_str())) { @locate_android_cc(Ok(exact)) };
+    if(fsx::is_file(exact.as_str())) { @locate_android_cc(Ok(exact)) };
     let fb35 = paths::join(ndk_dir, (text("toolchains/llvm/prebuilt/linux-x86_64/bin/") + arch + "-linux-android35-" + tool).as_str());
-    when(fsx::is_file(fb35.as_str())) { @locate_android_cc(Ok(fb35)) };
+    if(fsx::is_file(fb35.as_str())) { @locate_android_cc(Ok(fb35)) };
     let fb24 = paths::join(ndk_dir, (text("toolchains/llvm/prebuilt/linux-x86_64/bin/") + arch + "-linux-android24-" + tool).as_str());
-    when(fsx::is_file(fb24.as_str())) { @locate_android_cc(Ok(fb24)) };
+    if(fsx::is_file(fb24.as_str())) { @locate_android_cc(Ok(fb24)) };
     Err(text("Android NDK compiler not found at ") + exact.as_str())
 }
 
@@ -558,48 +558,48 @@ pub fn prepare_native_plan(
     let mut per_pkg: Vec<PkgNativeLinks> = Vec::new();
     let mut any_cpp = false;
 
-    for_n(pkgs.len()) { pi =>
+    for(0..pkgs.len()) { pi =>
         let pkg = &pkgs[pi];
         let sres = match(run_pkg_build_script(pkg, target_dir, compiler_bin, active_triple.as_str(), release, cwd)) {
             Ok(sr) => sr,
             Err(e) => @prepare_native_plan(Err(e))
         };
-        when(sres.fingerprint.len() > 0) {
+        if(sres.fingerprint.len() > 0) {
             FingerprintWriter::text(&mut plan_fp, pkg.name.as_str());
             FingerprintWriter::text(&mut plan_fp, sres.fingerprint.as_str())
         };
         let mut eff = empty_native_config();
         append_native(&mut eff, &pkg.native);
-        for_n(pkg.target_native.len()) { ti =>
+        for(0..pkg.target_native.len()) { ti =>
             let tn = &pkg.target_native[ti];
-            when(target_matches_key(tn.target.as_str(), active_triple.as_str())) {
+            if(target_matches_key(tn.target.as_str(), active_triple.as_str())) {
                 append_native(&mut eff, &tn.native)
-            }
+            };
         };
         append_native(&mut eff, &sres.native);
 
         let mut inc_dirs: Vec<String> = Vec::new();
-        for_n(eff.include_dirs.len()) { ii =>
+        for(0..eff.include_dirs.len()) { ii =>
             let d = paths::join(pkg.dir.as_str(), eff.include_dirs[ii].as_str());
-            when(not(inc_dirs.contains(&d))) { inc_dirs.push(d) }
+            if(not(inc_dirs.contains(&d))) { inc_dirs.push(d) };
         };
         let mut link_dirs: Vec<String> = Vec::new();
-        for_n(eff.link_dirs.len()) { li =>
+        for(0..eff.link_dirs.len()) { li =>
             let d = paths::join(pkg.dir.as_str(), eff.link_dirs[li].as_str());
-            when(not(link_dirs.contains(&d))) { link_dirs.push(d) }
+            if(not(link_dirs.contains(&d))) { link_dirs.push(d) };
         };
         let mut hdr_hash = String::new();
-        when(eff.sources.len() > 0 and { inc_dirs.len() > 0 }) {
+        if(eff.sources.len() > 0 and { inc_dirs.len() > 0 }) {
             let mut hw = FingerprintWriter::new("glorious-build/native-headers", 1u32);
-            for_n(inc_dirs.len()) { ii => hash_headers_in_dir(inc_dirs[ii].as_str(), &mut hw, 0usize) };
+            for(0..inc_dirs.len()) { ii => hash_headers_in_dir(inc_dirs[ii].as_str(), &mut hw, 0usize) };
             hdr_hash = Digest256::to_hex(&FingerprintWriter::finish(hw))
         };
 
         let mut objs: Vec<String> = Vec::new();
-        for_n(eff.sources.len()) { si =>
+        for(0..eff.sources.len()) { si =>
             let raw_src = eff.sources[si].as_str();
             let src_path = paths::join(pkg.dir.as_str(), raw_src);
-            when(not(fsx::is_file(src_path.as_str()))) {
+            if(not(fsx::is_file(src_path.as_str()))) {
                 @prepare_native_plan(Err(text("native source ") + tick(raw_src).as_str() + " of package " + tick(pkg.name.as_str()).as_str() + " not found at " + paths::relative(src_path.as_str(), cwd).as_str()))
             };
             let src_bytes = match(read_file(src_path.clone())) {
@@ -613,11 +613,11 @@ pub fn prepare_native_plan(
                 FingerprintWriter::text(&mut plan_fp, src_hash.as_str());
                 objs.push(src_path)
             } else {
-                when(is_wasm) {
+                if(is_wasm) {
                     @prepare_native_plan(Err(text("native source ") + tick(raw_src).as_str() + " cannot be compiled for wasm32 target " + tick(active_triple.as_str()).as_str()))
                 };
                 let is_cpp = src_path.as_str().ends_with(".cpp") or { src_path.as_str().ends_with(".cc") } or { src_path.as_str().ends_with(".cxx") };
-                when(is_cpp) { any_cpp = true };
+                if(is_cpp) { any_cpp = true };
                 let (cc_prog, cc_prefix): (String, Vec<String>) = if(not(is_cross)) {
                     let cc = if(is_cpp) {
                         match(var_opt("GLORIOUS_CXX")) { Some(v) => v, None => text("clang++") }
@@ -648,27 +648,27 @@ pub fn prepare_native_plan(
                 };
 
                 let mut cargs: Vec<String> = Vec::new();
-                for_n(cc_prefix.len()) { ki => cargs.push(cc_prefix[ki].clone()) };
+                for(0..cc_prefix.len()) { ki => cargs.push(cc_prefix[ki].clone()) };
                 cargs.push(text("-c"));
                 let user_flags = if(is_cpp) { &eff.cxxflags } else { &eff.cflags };
-                when(not(has_opt_flag(user_flags))) {
+                if(not(has_opt_flag(user_flags))) {
                     if(release) { cargs.push(text("-O2")) }
                     else { cargs.push(text("-O0")); cargs.push(text("-g")) }
                 };
-                when((shared or { is_android }) and { not(is_windows) }) { cargs.push(text("-fPIC")) };
-                when(not(is_macos)) {
+                if((shared or { is_android }) and { not(is_windows) }) { cargs.push(text("-fPIC")) };
+                if(not(is_macos)) {
                     cargs.push(text("-ffunction-sections"));
                     cargs.push(text("-fdata-sections"))
                 };
-                for_n(inc_dirs.len()) { ii => cargs.push(text("-I") + inc_dirs[ii].as_str()) };
-                for_n(eff.defines.len()) { di => cargs.push(text("-D") + eff.defines[di].as_str()) };
-                for_n(user_flags.len()) { fi => cargs.push(user_flags[fi].clone()) };
+                for(0..inc_dirs.len()) { ii => cargs.push(text("-I") + inc_dirs[ii].as_str()) };
+                for(0..eff.defines.len()) { di => cargs.push(text("-D") + eff.defines[di].as_str()) };
+                for(0..user_flags.len()) { fi => cargs.push(user_flags[fi].clone()) };
 
                 // Key object cache by content hash of source + headers + flags + target + compiler
                 let mut kw = FingerprintWriter::new("glorious-build/native-obj", 1u32);
                 FingerprintWriter::text(&mut kw, cc_prog.as_str());
                 FingerprintWriter::text(&mut kw, active_triple.as_str());
-                for_n(cargs.len()) { ai => FingerprintWriter::text(&mut kw, cargs[ai].as_str()) };
+                for(0..cargs.len()) { ai => FingerprintWriter::text(&mut kw, cargs[ai].as_str()) };
                 FingerprintWriter::text(&mut kw, src_path.as_str());
                 FingerprintWriter::text(&mut kw, src_hash.as_str());
                 FingerprintWriter::text(&mut kw, hdr_hash.as_str());
@@ -680,7 +680,7 @@ pub fn prepare_native_plan(
                 FingerprintWriter::text(&mut plan_fp, "obj");
                 FingerprintWriter::text(&mut plan_fp, obj_key.as_str());
 
-                when(not(fsx::is_file(obj_path.as_str()))) {
+                if(not(fsx::is_file(obj_path.as_str()))) {
                     match(fsx::make_dirs(native_cache_dir.as_str())) { Ok(_) => (), Err(e) => @prepare_native_plan(Err(e)) };
                     say::status("Compiling", (pkg.name.clone() + " native " + paths::relative(src_path.as_str(), cwd).as_str()).as_str());
                     let tmp_obj = obj_path.clone() + ".tmp";
@@ -693,10 +693,10 @@ pub fn prepare_native_plan(
                     };
                     let err_s = bytes_text(done.stderr);
                     let out_s = bytes_text(done.stdout);
-                    when(done.code != 0i32) {
+                    if(done.code != 0i32) {
                         let _ = fsx::remove_tree(tmp_obj.as_str());
-                        when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
-                        when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
+                        if(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
+                        if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
                         @prepare_native_plan(Err(text("failed to compile native source ") + paths::relative(src_path.as_str(), cwd).as_str()))
                     };
                     match(rename_path(tmp_obj.clone(), obj_path.clone())) {
@@ -708,9 +708,9 @@ pub fn prepare_native_plan(
             }
         };
 
-        for_n(link_dirs.len()) { i => FingerprintWriter::text(&mut plan_fp, "L"); FingerprintWriter::text(&mut plan_fp, link_dirs[i].as_str()) };
-        for_n(eff.links.len()) { i => FingerprintWriter::text(&mut plan_fp, "l"); FingerprintWriter::text(&mut plan_fp, eff.links[i].as_str()) };
-        for_n(eff.link_args.len()) { i => FingerprintWriter::text(&mut plan_fp, "a"); FingerprintWriter::text(&mut plan_fp, eff.link_args[i].as_str()) };
+        for(0..link_dirs.len()) { i => FingerprintWriter::text(&mut plan_fp, "L"); FingerprintWriter::text(&mut plan_fp, link_dirs[i].as_str()) };
+        for(0..eff.links.len()) { i => FingerprintWriter::text(&mut plan_fp, "l"); FingerprintWriter::text(&mut plan_fp, eff.links[i].as_str()) };
+        for(0..eff.link_args.len()) { i => FingerprintWriter::text(&mut plan_fp, "a"); FingerprintWriter::text(&mut plan_fp, eff.link_args[i].as_str()) };
 
         per_pkg.push(PkgNativeLinks {
             objs: objs,
@@ -722,40 +722,40 @@ pub fn prepare_native_plan(
 
     let mut plan = empty_link_plan();
     // 1. All compiled object files first
-    for_n(per_pkg.len()) { pi =>
+    for(0..per_pkg.len()) { pi =>
         let objs = &per_pkg[pi].objs;
-        for_n(objs.len()) { oi => plan.link_args.push(objs[oi].clone()) }
+        for(0..objs.len()) { oi => plan.link_args.push(objs[oi].clone()) }
     };
     // 2. Link search dirs, link args, and link libs in dependent-first order (root -> deps)
     let mut ri = per_pkg.len();
     while({ ri > 0usize }) {
         ri = ri - 1usize;
         let p = &per_pkg[ri];
-        for_n(p.link_dirs.len()) { di =>
+        for(0..p.link_dirs.len()) { di =>
             let d = &p.link_dirs[di];
-            when(not(plan.link_search.contains(d))) { plan.link_search.push(d.clone()) }
+            if(not(plan.link_search.contains(d))) { plan.link_search.push(d.clone()) };
         };
-        for_n(p.link_args.len()) { ai => plan.link_args.push(p.link_args[ai].clone()) };
-        for_n(p.links.len()) { li => plan.link_libs.push(p.links[li].clone()) }
+        for(0..p.link_args.len()) { ai => plan.link_args.push(p.link_args[ai].clone()) };
+        for(0..p.links.len()) { li => plan.link_libs.push(p.links[li].clone()) }
     };
 
     // 3. Automatically link C++ runtime if any C++ sources were compiled and not already linked
-    when(any_cpp) {
+    if(any_cpp) {
         let mut has_cxx_rt = false;
-        for_n(plan.link_libs.len()) { i =>
+        for(0..plan.link_libs.len()) { i =>
             let l = plan.link_libs[i].as_str();
-            when(l == "stdc++" or { l == "-lstdc++" } or { l == "c++" } or { l == "-lc++" }) { has_cxx_rt = true }
+            if(l == "stdc++" or { l == "-lstdc++" } or { l == "c++" } or { l == "-lc++" }) { has_cxx_rt = true };
         };
-        for_n(plan.link_args.len()) { i =>
+        for(0..plan.link_args.len()) { i =>
             let a = plan.link_args[i].as_str();
-            when(a == "-lstdc++" or { a == "-lc++" }) { has_cxx_rt = true }
+            if(a == "-lstdc++" or { a == "-lc++" }) { has_cxx_rt = true };
         };
-        when(not(has_cxx_rt)) {
+        if(not(has_cxx_rt)) {
             let cxx_lib = if(is_macos or { is_cross and { not(is_android) } }) { "c++" } else { "stdc++" };
             plan.link_libs.push(text(cxx_lib));
             FingerprintWriter::text(&mut plan_fp, "auto-cxx");
             FingerprintWriter::text(&mut plan_fp, cxx_lib)
-        }
+        };
     };
 
     plan.fingerprint = Digest256::to_hex(&FingerprintWriter::finish(plan_fp));

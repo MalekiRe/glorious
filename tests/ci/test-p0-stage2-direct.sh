@@ -153,8 +153,8 @@ fn main() -> i64 / Console {
     let g = counter.as_ref().lock();
     let mv = *g.get();
     g.unlock();
-    say(done);
-    say(mv);
+    println(done);
+    println(mv);
 
     // B. Arc<RwLock<i64>> in while loop
     let rw = Arc::new(RwLock::new(10i64));
@@ -179,7 +179,7 @@ fn main() -> i64 / Console {
     while({ rhs.len() > 0 }) {
         match(rhs.pop()) { Some(h) => rsum = rsum + join_os(h), None => () }
     };
-    say(rsum);
+    println(rsum);
     if(done == 4 and { mv == 20000 } and { rsum == 8000 }) { 0 } else { 1 }
 }
 EOF
@@ -235,7 +235,7 @@ fn main() -> i64 / Console {
     };
 
     // for_n loop: Arc + String captured directly in spawn_os
-    for_n(4) { j =>
+    for(0..4) { j =>
         let s = String::from("for-n-thread-payload-0123456789");
         let spy = mk_spy(&tr, "for-n-spy-payload-0123456789");
         let jj = (j as i64) + 1;
@@ -248,9 +248,9 @@ fn main() -> i64 / Console {
     };
     let c = AtomicI64::load(&tr.as_ref().created, Ordering::SeqCst);
     let d = AtomicI64::load(&tr.as_ref().dropped, Ordering::SeqCst);
-    say(total);
-    say(c);
-    say(d);
+    println(total);
+    println(c);
+    println(d);
     if(c == 8 and { d == 8 } and { total == 1370 }) { 0 } else { 1 }
 }
 EOF
@@ -276,11 +276,11 @@ fn main() -> i64 / Console {
 
     let s3 = String::from("abc");
     let mut acc: usize = 0;
-    for_n(3) { _ => acc = acc + s3.len() };
+    for(0..3) { _ => acc = acc + s3.len() };
 
-    say(a + b);
-    say(c);
-    say(acc);
+    println(a + b);
+    println(c);
+    println(acc);
     if(a + b == 10 and { c == 14 } and { acc == 9 }) { 0 } else { 1 }
 }
 EOF
@@ -354,10 +354,10 @@ fn main() -> i64 / Console {
 
     let c = AtomicI64::load(&tr.as_ref().created, Ordering::SeqCst);
     let d = AtomicI64::load(&tr.as_ref().dropped, Ordering::SeqCst);
-    say(sum);
-    say(c);
-    say(d);
-    say(inner.len() + inner2.len());
+    println(sum);
+    println(c);
+    println(d);
+    println(inner.len() + inner2.len());
     if(c == d and { c == 3072 } and { inner.len() == 37 }) { 0 } else { 1 }
 }
 EOF
@@ -437,14 +437,14 @@ fn main() -> i64 / Console {
     let mut pkt = Packet::Data { id: 5u32, payload: String::from("abc") };
     let pv = packet_mut(&mut pkt);
 
-    say(a as i64);
-    say(b);
-    say(c as i64);
-    say(d as i64);
-    say(e);
-    say(f as i64);
-    say(g as i64);
-    say(pv as i64);
+    println(a as i64);
+    println(b);
+    println(c as i64);
+    println(d as i64);
+    println(e);
+    println(f as i64);
+    println(g as i64);
+    println(pv as i64);
     0
 }
 EOF
@@ -516,11 +516,11 @@ fn main() -> i64 / Console {
     let d3 = dot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]);
     let d4 = dot(&[1.0, 2.0, 3.0, 4.0], &[1.0, 1.0, 1.0, 1.0]);
 
-    say(str_cat(("t1[1][0]=", to_string(&t1.data[1][0]).as_str(), " t1[2][1]=", to_string(&t1.data[2][1]).as_str())));
-    say(str_cat(("t1.dims=", to_string(&t1.rows()).as_str(), "x", to_string(&t1.cols()).as_str())));
-    say(str_cat(("t2[3][2]=", to_string(&t2.data[3][2]).as_str(), " t2.dims=", to_string(&t2.rows()).as_str(), "x", to_string(&t2.cols()).as_str())));
-    say(str_cat(("d3=", to_string(&d3).as_str(), " d4=", to_string(&d4).as_str())));
-    say(id_const::<7>() + id_const::<19>());
+    println("t1[1][0]=" + to_string(&t1.data[1][0]).as_str() + " t1[2][1]=" + to_string(&t1.data[2][1]).as_str());
+    println("t1.dims=" + to_string(&t1.rows()).as_str() + "x" + to_string(&t1.cols()).as_str());
+    println("t2[3][2]=" + to_string(&t2.data[3][2]).as_str() + " t2.dims=" + to_string(&t2.rows()).as_str() + "x" + to_string(&t2.cols()).as_str());
+    println("d3=" + to_string(&d3).as_str() + " d4=" + to_string(&d4).as_str());
+    println(id_const::<7>() + id_const::<19>());
     0
 }
 EOF

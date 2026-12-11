@@ -2,6 +2,7 @@
 // tasks that take turns (`round_robin`), and a real OS-backed multi-threaded
 // work-stealing executor (`run_pool`, `run_async`).
 
+use std::intrinsics::{heap_new, heap_put, heap_take, os_yield_now};
 use std::generator::{Yield, yield, Coroutine, Generator, GeneratorStep, resume};
 use std::vec::{Vec, IntoIter, ToVec};
 use std::collections::{VecDeque};
@@ -96,15 +97,15 @@ unsafe fn task_ev_create() -> usize {
 }
 
 unsafe fn task_ev_signal(ev: usize) {
-    when(ev != 0usize) { glo_abi_task_event_signal(ev) }
+    if(ev != 0usize) { glo_abi_task_event_signal(ev) };
 }
 
 unsafe fn task_ev_wait(ev: usize) {
-    when(ev != 0usize) { glo_abi_task_event_wait(ev) }
+    if(ev != 0usize) { glo_abi_task_event_wait(ev) };
 }
 
 unsafe fn task_ev_destroy(ev: usize) {
-    when(ev != 0usize) { glo_abi_task_event_destroy(ev) }
+    if(ev != 0usize) { glo_abi_task_event_destroy(ev) };
 }
 
 // ---- Pooled task join / cancel (race-free with worker completion) ----
@@ -295,7 +296,7 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                         false
                     }
             };
-            when(should_run) {
+            if(should_run) {
                 let r = work();
                 let s2 = take_lcell(slot);
                 match(s2) {
@@ -310,7 +311,7 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                         unsafe { task_ev_signal(done_ev) };
                         put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_ev: done_ev })
                 }
-            }
+            };
     }
 }
 
@@ -330,7 +331,7 @@ fn worker_loop<T>(
                 executed = executed + 1,
             None =>
                 let shutting_down = unsafe { sync_wait_if_unchanged(sync_ptr, ep) };
-                when(shutting_down) {
+                if(shutting_down) {
                     // Drain any final queued job before exiting.
                     match(try_find_job(my_id, &deques)) {
                         Some(job) =>
@@ -338,7 +339,7 @@ fn worker_loop<T>(
                             executed = executed + 1,
                         None => running = false
                     }
-                }
+                };
         }
     };
     executed

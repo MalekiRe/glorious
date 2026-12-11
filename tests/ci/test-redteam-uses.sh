@@ -97,7 +97,7 @@ echo "=== [1] P0-3: Move-closure coerced to copyable fn(...) ==="
 
 cat > "$work/p0_3_vec_string_double_free.glorious" <<'EOF'
 use std::vec::Vec;
-fn eat(s: String) -> usize / Console { say(s.len()); s.len() }
+fn eat(s: String) -> usize / Console { println(s.len()); s.len() }
 fn main() -> i64 / Console {
     let s = String::from("heap-string-for-vec-closure-double-free-0123456789abcdef");
     let mut fs: Vec<fn() -> usize / Console> = Vec::new();
@@ -110,7 +110,7 @@ expect_reject "P0-3a Vec<fn()> move-closure String double-free (B2_14)" "$work/p
 
 cat > "$work/p0_3_struct_string_double_free.glorious" <<'EOF'
 struct BoxFn { f: fn() -> usize / Console }
-fn eat(s: String) -> usize / Console { say(s.len()); s.len() }
+fn eat(s: String) -> usize / Console { println(s.len()); s.len() }
 fn main() -> i64 / Console {
     let s = String::from("heap-string-for-struct-closure-double-free-0123456789abcdef");
     let b = BoxFn { f: { => eat(s) } };
@@ -129,7 +129,7 @@ fn main() -> i64 / Console {
     let mut fs: Vec<fn() -> i64> = Vec::new();
     fs.push({ => redeem(t) });
     let f = fs[0];
-    say(f() + f());
+    println(f() + f());
     0
 }
 EOF
@@ -144,7 +144,7 @@ fn work(t: Ticket) / Save { save({ => redeem(t) }) }
 fn main() -> i64 / Console {
     let mut total = 0;
     handle work(Ticket(555)) { save(f, k) => total = f() + f(); k(()) };
-    say(total);
+    println(total);
     0
 }
 EOF
@@ -165,7 +165,7 @@ EOF
 expect_reject "P0-3e Vec<fn()> move-closure linear Ticket leak (S1_05)" "$work/p0_3_vec_ticket_leak.glorious"
 
 cat > "$work/p0_3_return_fn_double_free.glorious" <<'EOF'
-fn eat(s: String) -> usize / Console { say(s.len()); s.len() }
+fn eat(s: String) -> usize / Console { println(s.len()); s.len() }
 fn make(s: String) -> fn() -> usize / Console { { => eat(s) } }
 fn main() -> i64 / Console {
     let f = make(String::from("returned-move-closure-double-free"));
@@ -175,7 +175,7 @@ EOF
 expect_reject "P0-3f returning move-closure as copyable fn()" "$work/p0_3_return_fn_double_free.glorious"
 
 cat > "$work/p0_3_mut_var_move_clo.glorious" <<'EOF'
-fn eat(s: String) -> usize / Console { say(s.len()); s.len() }
+fn eat(s: String) -> usize / Console { println(s.len()); s.len() }
 fn main() -> i64 / Console {
     let s = String::from("mut-var-move-closure");
     let mut f = { => eat(s) };
@@ -185,7 +185,7 @@ EOF
 expect_reject "P0-3g let mut move-closure double-free" "$work/p0_3_mut_var_move_clo.glorious"
 
 cat > "$work/p0_3_tuple_move_clo.glorious" <<'EOF'
-fn eat(s: String) -> usize / Console { say(s.len()); s.len() }
+fn eat(s: String) -> usize / Console { println(s.len()); s.len() }
 fn main() -> i64 / Console {
     let s = String::from("tuple-move-closure");
     let p = ({ => eat(s) }, 1);
@@ -208,7 +208,7 @@ fn make_bad() -> Cb {
     let r = Vec::index(&v, 0);
     Cb { f: { => *r } }
 }
-fn main() -> i64 / Console { say((make_bad().f)()); 0 }
+fn main() -> i64 / Console { println((make_bad().f)()); 0 }
 EOF
 expect_reject "P0-4a non-generic struct Cb returning borrowing closure (S2_10)" "$work/p0_4_struct_escape.glorious"
 
@@ -220,8 +220,8 @@ fn main() -> i64 / Console {
     v.push(42);
     let r = Vec::index(&v, 0);
     let cb = Cb { f: { => *r } };
-    for_n(1000) { i => v.push(i as i64) };
-    say((cb.f)());
+    for(0..1000) { i => v.push(i as i64) };
+    println((cb.f)());
     0
 }
 EOF
@@ -239,7 +239,7 @@ fn inner() / SendClo {
 fn main() -> i64 / Console {
     let mut saved: Option<fn() -> i64> = None;
     handle inner() { send_clo(f, k) => saved = Some(f); k(()) };
-    match(saved) { Some(f) => say(f()), None => () }; 0
+    match(saved) { Some(f) => println(f()), None => () }; 0
 }
 EOF
 expect_reject "P0-4c closure capturing local borrow escaped via effect op (S2_13)" "$work/p0_4_effect_escape.glorious"
@@ -257,7 +257,7 @@ fn inner() / SendCb {
 fn main() -> i64 / Console {
     let mut saved: Option<Cb> = None;
     handle inner() { send_cb(c, k) => saved = Some(c); k(()) };
-    match(saved) { Some(c) => say((c.f)()), None => () }; 0
+    match(saved) { Some(c) => println((c.f)()), None => () }; 0
 }
 EOF
 expect_reject "P0-4d struct-wrapped borrowing closure escaped via effect op" "$work/p0_4_effect_struct_escape.glorious"
@@ -275,7 +275,7 @@ fn main() -> i64 / Console {
     let f = { => v.clear(); 0usize };
     let r = &v[0];
     let _ = f();
-    say(r.as_str());
+    println(r.as_str());
     0
 }
 EOF
@@ -291,7 +291,7 @@ fn exploit<F>(v: &mut Vec<i64>, f: F) -> i64 where F: Fn<(), Output = ()> {
 fn main() -> i64 / Console {
     let mut v: Vec<i64> = Vec::new();
     v.push(1337);
-    say(exploit(&mut v, { => for_n(1000) { i => v.push(i as i64) } }));
+    println(exploit(&mut v, { => for(0..1000) { i => v.push(i as i64) } }));
     0
 }
 EOF
@@ -306,7 +306,7 @@ fn exploit<F>(r: &i64, f: F) -> i64 where F: Fn<(), Output = ()> {
 fn main() -> i64 / Console {
     let mut v: Vec<i64> = Vec::new();
     v.push(1337);
-    say(exploit(&v[0], { => for_n(1000) { i => v.push(i as i64) } }));
+    println(exploit(&v[0], { => for(0..1000) { i => v.push(i as i64) } }));
     0
 }
 EOF
@@ -322,8 +322,8 @@ fn exploit<F>(v: &mut Vec<i64>, f: F) -> i64 where F: Fn<(), Output = ()> {
 fn main() -> i64 / Console {
     let mut v: Vec<i64> = Vec::new();
     v.push(1337);
-    let mutator = { => for_n(1000) { i => v.push(i as i64) } };
-    say(exploit(&mut v, mutator));
+    let mutator = { => for(0..1000) { i => v.push(i as i64) } };
+    println(exploit(&mut v, mutator));
     0
 }
 EOF
@@ -338,7 +338,7 @@ fn main() -> i64 / Console {
     let f = { => h.v.clear() };
     let r = &h.v[0];
     f();
-    say(*r);
+    println(*r);
     0
 }
 EOF
@@ -350,7 +350,7 @@ fn run2(x: &i64, f: fn(i64)) -> i64 { f(*x); *x }
 fn main() -> i64 / Console {
     let mut v: Vec<i64> = Vec::new();
     v.push(42);
-    say(run2(&v[0], { _: i64 => for_n(1000) { i => v.push(i as i64) } }));
+    println(run2(&v[0], { _: i64 => for(0..1000) { i => v.push(i as i64) } }));
     0
 }
 EOF
@@ -372,7 +372,7 @@ fn bad<'a>(out: &mut &'a i64) {
 }
 fn main() -> i64 / Console {
     let base = 1i64; let mut r: &i64 = &base;
-    bad(&mut r); say(*r); 0
+    bad(&mut r); println(*r); 0
 }
 EOF
 expect_reject "P0-6b-a swap smuggling local &i64 into out (S2_19)" "$work/p0_6b_swap_ref.glorious"
@@ -387,7 +387,7 @@ fn bad<'a>(out: &mut BoxRef<'a>) {
 }
 fn main() -> i64 / Console {
     let mut b = BoxRef { s: "ok" };
-    bad(&mut b); say(b.s); 0
+    bad(&mut b); println(b.s); 0
 }
 EOF
 expect_reject "P0-6b-b swap smuggling BoxRef<'local> into out (B4_14)" "$work/p0_6b_swap_boxref.glorious"
@@ -403,7 +403,7 @@ fn bad<'a>(out: &mut &'a i64) {
 }
 fn main() -> i64 / Console {
     let base = 1i64; let mut r: &i64 = &base;
-    bad(&mut r); say(*r); 0
+    bad(&mut r); println(*r); 0
 }
 EOF
 expect_reject "P0-6b-c generic my_copy_ref<T>(&mut T, &T) smuggling local ref (B5_05)" "$work/p0_6b_generic_copy_ref.glorious"
@@ -418,7 +418,7 @@ effect Fork { fork() -> i64 }
 fn work() -> i64 / Fork + Console {
     let s = String::from("heap-string-for-saved-resumption-double-free-0123456789abc");
     let x = fork();
-    say(s.len()); x
+    println(s.len()); x
 }
 fn main() -> i64 / Console {
     let mut saved: Option<fn(i64) -> i64 / Console> = None;
@@ -467,7 +467,7 @@ fn f(cell: &mut fn() -> i64) -> i64 { *cell = { => @f(1) }; 0 }
 fn main() -> i64 / Console {
     let mut c: fn() -> i64 = { => 0 };
     let _ = f(&mut c);
-    say(c()); 0
+    println(c()); 0
 }
 EOF
 expect_reject "P0-9a escaping label stored through &mut fn() (e60 / S2_24)" "$work/p0_9_label_escape_mut.glorious"
@@ -476,7 +476,7 @@ cat > "$work/p0_9_label_escape_struct.glorious" <<'EOF'
 struct Callback { run: fn() -> i64 }
 fn main() -> i64 / Console {
     let cb = @out { Callback { run: { => @out(1) } } };
-    say((cb.run)());
+    println((cb.run)());
     0
 }
 EOF
@@ -499,7 +499,7 @@ fn with<F>(body: F) where F: Fn<(&i64,), Output = ()>, F: Use<[1, 1]> {
 fn main() -> i64 / Console {
     let mut saved: Option<&i64> = None;
     with({ r => saved = Some(r) });
-    match(saved) { Some(r) => say(*r), None => () }; 0
+    match(saved) { Some(r) => println(*r), None => () }; 0
 }
 EOF
 expect_reject "P0-10a non-HRTB Fn<(&i64,)> borrow escape (B5_01)" "$work/p0_10_non_hrtb_escape.glorious"
@@ -566,7 +566,7 @@ fn main() -> i64 / Console {
     let mut a: &i64 = &x;
     let mut b: &i64 = &y;
     swap(&mut a, &mut b);
-    say(*a + *b);
+    println(*a + *b);
     0
 }
 EOF
@@ -581,7 +581,7 @@ fn main() -> i64 / Console {
         v.push(i as i64);
         i = i + 1
     };
-    say(v.len());
+    println(v.len());
     0
 }
 EOF
@@ -591,9 +591,9 @@ cat > "$work/ok_capture_mutable_no_loan.glorious" <<'EOF'
 fn main() -> i64 / Console {
     let mut c = 0;
     let inc = { => c = c + 1 };
-    say(c);
+    println(c);
     inc();
-    say(c);
+    println(c);
     0
 }
 EOF

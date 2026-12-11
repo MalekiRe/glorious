@@ -53,7 +53,7 @@ cat > "$tmp/fp_prog.glorious" <<'EOF'
 fn calc(a: i64, b: i64) -> i64 { a + b }
 fn main() / {Console} {
     let x = calc(10, 3);
-    say(x)
+    println(x)
 }
 EOF
 if GLORIOUS_BACKEND=x86 GLORIOUS_CACHE_DIR="$tmp/fp_cache" XDG_CACHE_HOME="$tmp/fp_cache" run_cpu "$G" native "$tmp/fp_prog.glorious" -o "$tmp/fp_bin1" >"$tmp/fp1.log" 2>&1; then
@@ -71,7 +71,7 @@ cat > "$tmp/fp_prog.glorious" <<'EOF'
 fn calc(a: i64, b: i64) -> i64 { a - b }
 fn main() / {Console} {
     let x = calc(10, 3);
-    say(x)
+    println(x)
 }
 EOF
 if GLORIOUS_BACKEND=x86 GLORIOUS_CACHE_DIR="$tmp/fp_cache" XDG_CACHE_HOME="$tmp/fp_cache" run_cpu "$G" native "$tmp/fp_prog.glorious" -o "$tmp/fp_bin2" >"$tmp/fp2.log" 2>&1; then
@@ -90,7 +90,7 @@ cat > "$tmp/hot_fnv.glorious" <<'EOF'
 use std::hot::{ext_field_key};
 fn main() / {Console} {
     let k = ext_field_key("A", "b");
-    say(k)
+    println(k)
 }
 EOF
 expected_fnv=$(python3 -c '
@@ -248,7 +248,7 @@ fn show_d(d: Described) -> String {
         TextValue(t) => t,
         StructValue(name, fields) =>
             let mut out = String::from(name) + "{";
-            for_n(fields.len()) { i =>
+            for(0..fields.len()) { i =>
                 let f = &fields[i];
                 let shown = show_d(clone_d(&f.1));
                 out = out + " " + f.0 + ": " + shown.as_str()
@@ -274,27 +274,27 @@ fn clone_d(d: &Described) -> Described {
 
 fn main() / {Console} {
     let mut a = Armor { value: 3u8, tough: false };
-    say(show_d(describe(&a)));
-    say(show_d(unsafe { describe_unchecked(&a) }));
-    say(match(set_field(&mut a, "value", "200")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(set_field(&mut a, "value", "300")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(set_field(&mut a, "tough", "true")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(unsafe { set_field_unchecked(&mut a, "tough", "true") }) { Ok(d) => show_d(d), Err(e) => e });
-    say(show_d(unsafe { describe_unchecked(&a) }));
+    println(show_d(describe(&a)));
+    println(show_d(unsafe { describe_unchecked(&a) }));
+    println(match(set_field(&mut a, "value", "200")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(set_field(&mut a, "value", "300")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(set_field(&mut a, "tough", "true")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(unsafe { set_field_unchecked(&mut a, "tough", "true") }) { Ok(d) => show_d(d), Err(e) => e });
+    println(show_d(unsafe { describe_unchecked(&a) }));
     let s = Secret { code: 7 };
-    say(show_d(describe(&s)));
-    say(show_d(unsafe { describe_unchecked(&s) }));
-    say(show_d(describe(&Shape::Line(1, 2))));
-    say(show_d(describe(&Color::Rgb(10u8, 20u8, 30u8))));
+    println(show_d(describe(&s)));
+    println(show_d(unsafe { describe_unchecked(&s) }));
+    println(show_d(describe(&Shape::Line(1, 2))));
+    println(show_d(describe(&Color::Rgb(10u8, 20u8, 30u8))));
     let info = type_info<Armor>();
-    say(info.variants[0].fields.len());
+    println(info.variants[0].fields.len());
     let all = unsafe { type_info_unchecked<Armor>() };
-    say(all.variants[0].fields[1].name);
+    println(all.variants[0].fields[1].name);
     let mut m = Metrics { big: 18446744073709551615u64, ratio: 1.5, small: 2.25f32 };
-    say(show_d(describe(&m)));
+    println(show_d(describe(&m)));
     let _ = set_field(&mut m, "ratio", "3.25");
     let _ = set_field(&mut m, "small", "4.5");
-    say(show_d(describe(&m)))
+    println(show_d(describe(&m)))
 }
 EOF
 cat > "$tmp/reflect_expect.txt" <<'EOF'
@@ -350,6 +350,7 @@ fi
 
 echo "=== [5/7] comptime ct_val_key handles u64::MAX / i64::MIN / i128 without trapping ==="
 cat > "$tmp/ct_wide.glorious" <<'EOF'
+use std::intrinsics::{int_and};
 fn wide_u64(comptime K: u64, x: u64) -> u64 { int_and(K, x) }
 fn wide_i128(comptime K: i128, x: i128) -> i128 { K + x }
 fn main() / {Console} {
@@ -357,7 +358,7 @@ fn main() / {Console} {
     let b = wide_u64(9223372036854775808u64, 9223372036854775808u64);
     let c = wide_i128(100000000000000000000i128, 7i128);
     let d = wide_i128(-100000000000000000000i128, 7i128);
-    say(str_cat((a, "|", b, "|", c, "|", d)))
+    println("" + a + "|" + b + "|" + c + "|" + d)
 }
 EOF
 if run_cpu "$G" native "$tmp/ct_wide.glorious" -o "$tmp/ct_wide_bin" >"$tmp/ct_wide.log" 2>&1; then
@@ -374,6 +375,7 @@ fi
 
 echo "=== [6/7] Runtime glo3_heap_free freelist recycling & glo3_callback_free ==="
 cat > "$tmp/rt_cells.glorious" <<'EOF'
+use std::intrinsics::{ptr_at, ptr_mut_at, ptr_mut_address, fixed_ptr};
 extern "C" {
     fn glo3_heap_new(at: *const u8, size: i64) -> i64;
     fn glo3_heap_take(at: i64, out: *mut u8, size: i64);
@@ -385,12 +387,12 @@ extern "C" {
 fn main() / {Console} {
     let mut max_id = 0i64;
     let mut sum = 0i64;
-    for_n(500) { i =>
+    for(0..500) { i =>
         let v: [i64; 1] = [(i as i64) + 100i64];
         let mut out: [i64; 1] = [0i64];
         unsafe {
             let id = glo3_heap_new(ptr_at<u8>(ptr_mut_address(fixed_ptr(&v))), 8i64);
-            when(id > max_id) { max_id = id };
+            if(id > max_id) { max_id = id };
             glo3_heap_take(id, ptr_mut_at<u8>(ptr_mut_address(fixed_ptr(&out))), 8i64);
             let v2: [i64; 1] = [out[0] + 1i64];
             glo3_heap_put(id, ptr_at<u8>(ptr_mut_address(fixed_ptr(&v2))), 8i64);
@@ -402,12 +404,12 @@ fn main() / {Console} {
     };
     unsafe {
         glo3_callback_free(0u64);
-        for_n(64) { _ =>
+        for(0..64) { _ =>
             let cb = glo3_callback(ptr_at<u8>(0), ptr_at<u8>(0), ptr_at<u8>(0));
             glo3_callback_free(cb)
         }
     };
-    say(str_cat((max_id, "|", sum)))
+    println("" + max_id + "|" + sum)
 }
 EOF
 if run_cpu "$G" native "$tmp/rt_cells.glorious" -o "$tmp/rt_cells_bin" >"$tmp/rt_cells.log" 2>&1; then

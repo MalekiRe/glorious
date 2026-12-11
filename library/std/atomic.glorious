@@ -6,6 +6,7 @@
 // in `runtime/intrinsics.c` so they work identically across LLVM, direct x86-64,
 // and C99 backends and inline down to single hardware instructions under LTO.
 
+use std::intrinsics::{fixed_ptr, ptr_mut_address, unsafe_cell_get, unsafe_cell_new};
 use std::ptr::{PtrMut, from_addr_mut};
 
 extern "C" {

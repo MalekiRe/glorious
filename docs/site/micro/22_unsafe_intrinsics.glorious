@@ -4,6 +4,7 @@
 
 use std::atomic::{AtomicU64, Ordering};
 use std::ptr::{read_unaligned_u32, from_addr};
+use std::intrinsics::{ptr_mut_address, fixed_ptr};
 use std::bits::{widening_mul_u64, popcnt_u64};
 use std::hint::{spin_loop};
 

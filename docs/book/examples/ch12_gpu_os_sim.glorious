@@ -50,12 +50,5 @@ fn main() / {Console} {
     let handled = run_host(fn() { server.serve_until_stop() });
     let echo_val = join_os(worker);
 
-    say(str_cat((
-        "warp_lanes=", warp_ok,
-        " msg=", msg_text.as_str(),
-        " gvec_sum=", v_sum,
-        " slab_live=", slab_leaked,
-        " hc_handled=", handled,
-        " echo=", echo_val
-    )))
+    println("warp_lanes=" + warp_ok + " msg=" + msg_text.as_str() + " gvec_sum=" + v_sum + " slab_live=" + slab_leaked + " hc_handled=" + handled + " echo=" + echo_val)
 }

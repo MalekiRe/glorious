@@ -190,10 +190,10 @@ fn main() -> i64 / Console {
        and { ok_try1 == 26 } and { ok_try2 == 30 } and { final_m == 30 }
        and { s_out.as_str() == "hello-unified" }
        and { r0 == 100 } and { r1 == 250 } and { r2 == 300 } and { r3 == 300 }) {
-        say("MUTEX_RWLOCK_IDENTITY_OK");
+        println("MUTEX_RWLOCK_IDENTITY_OK");
         0
     } else {
-        say("MUTEX_RWLOCK_IDENTITY_BAD");
+        println("MUTEX_RWLOCK_IDENTITY_BAD");
         1
     }
 }
@@ -267,10 +267,10 @@ fn main() -> i64 / Console {
     let s = join_os(t0) + join_os(t1) + join_os(t2) + join_os(t3);
     let total = lock(shared.as_ref(), { v => *v });
     if(s == 20000 and { total == 20000 }) {
-        say("CONTENTION_4THREADS_20000_OK");
+        println("CONTENTION_4THREADS_20000_OK");
         0
     } else {
-        say(total);
+        println(total);
         1
     }
 }
@@ -315,10 +315,10 @@ fn main() -> i64 / Console {
     let v5 = rw.with_read({ v => *v });
 
     if(v1 == 11 and { v2.as_str() == "escaped-label-ok" } and { v3 == 33 } and { v4 == 100 } and { v5 == 77 }) {
-        say("DEFER_UNLOCK_ALL_OK");
+        println("DEFER_UNLOCK_ALL_OK");
         0
     } else {
-        say("DEFER_UNLOCK_ALL_BAD");
+        println("DEFER_UNLOCK_ALL_BAD");
         1
     }
 }
@@ -375,7 +375,7 @@ expect_reject "reject_stack_thread_mutex_borrow_in_spawn_os" "$work/reject_stack
 echo "=== [5] std::iter & std::iterator Type Identity & Monomorphized Adapter Parity ==="
 
 cat > "$work/iter_iterator_identity.glorious" <<'EOF'
-use std::iter;
+use core::iter;
 use std::iterator;
 use std::vec::Vec;
 
@@ -431,10 +431,10 @@ fn main() -> i64 / Console {
        and { v_chain.len() == 4usize } and { zip_sum == 39 }
        and { v_collected.len() == 4usize } and { v_collected[0] == 5 } and { v_collected[3] == 8 }
        and { n_lines == 3usize } and { n_parts == 4usize }) {
-        say("ITER_ITERATOR_IDENTITY_OK");
+        println("ITER_ITERATOR_IDENTITY_OK");
         0
     } else {
-        say("ITER_ITERATOR_IDENTITY_BAD");
+        println("ITER_ITERATOR_IDENTITY_BAD");
         1
     }
 }

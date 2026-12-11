@@ -73,15 +73,12 @@ rm -f "$out/.outside" "$out/.outside-once"
 if [ -n "$lib" ]; then
     # (Module, kind, name of each item written at the top of a module: at
     # no depth of braces, counted outside comments, texts and characters.
-    # `prelude/int_operators.glorious` is the prelude of a program that is
-    # not checked, in place of `operators.glorious`: not the library's.)
     for f in "$lib"/*.glorious "$lib"/*/*.glorious "$lib"/*/*/*.glorious; do
         [ -f "$f" ] || continue
         rel=${f#"$lib"/}
         rel=${rel%.glorious}
         case $rel in
-            prelude/int_operators) continue ;;
-            prelude/*) module=prelude; all=1 ;;
+            prelude/*) module=prelude; all=0 ;;
             *) module=$(printf '%s' "$rel" | sed 's|/|::|g'); all=0 ;;
         esac
         awk -v m="$module" -v all="$all" '

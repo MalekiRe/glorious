@@ -230,7 +230,7 @@ pub fn new_program() -> Program {
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
 
 pub fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span {
-    let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
+    let s = dst.len(); for(0..src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
 }
 
 pub fn tm_next(p: &Program, t: usize) -> usize {
@@ -269,7 +269,7 @@ pub fn niche_unit_code(n: Niche, k: usize) -> usize {
 }
 
 pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize, usize, Bool)> {
-    when(need_vals == 0 or { l >= p.lays.len() }) { return(None, @find_lay_niche) };
+    if(need_vals == 0 or { l >= p.lays.len() }) { return(None, @find_lay_niche) };
     match(p.lays[l]) {
         Lay::Addr => if(need_vals == 1) { Some((0, 0, true)) } else { None },
         Lay::Callable => if(need_vals == 1) { Some((0, 0, true)) } else { None },
@@ -289,24 +289,24 @@ pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize,
 
 pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usize, usize, Bool)> {
     let mut best_null: Option<(usize, usize, Bool)> = None;
-    for_n(fs.len) { k =>
+    for(0..fs.len) { k =>
         let (foff, fl) = p.lay_fields[fs.start + k];
-        when(find_lay_niche(p, fl, need_vals)) { (sub_off, btag, is_null) =>
+        if(find_lay_niche(p, fl, need_vals)) { (sub_off, btag, is_null) =>
             if(not(is_null)) { return(Some((foff + sub_off, btag, false)), @find_fields_niche) }
-            else when(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) }
-        }
+            else { if(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) }; }
+        };
     };
     best_null
 }
 
 pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
-    when(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
+    if(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
     let mut pay_ix = 1000000000000usize;
-    for_n(cs.len) { k =>
+    for(0..cs.len) { k =>
         let fs = p.lay_ctors[cs.start + k].1;
-        when(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k }
+        if(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k };
     };
-    when(pay_ix == 1000000000000usize) { return(Niche::NoNiche, @niche_of_tagged) };
+    if(pay_ix == 1000000000000usize) { return(Niche::NoNiche, @niche_of_tagged) };
     let fs = p.lay_ctors[cs.start + pay_ix].1;
     let m = cs.len - 1;
     match(find_fields_niche(p, fs, m)) {

@@ -201,7 +201,7 @@ pub extern "C" fn init(width: i32, height: i32) -> i32 {
     let prev_w = if(st != 0usize) { rd_i32(st) } else { 0i32 };
     let prev_h = if(st != 0usize) { rd_i32(st + 4usize) } else { 0i32 };
 
-    when(st == 0usize or { prev_w != w } or { prev_h != h }) {
+    if(st == 0usize or { prev_w != w } or { prev_h != h }) {
         let nf = (NUM_NODES as usize) * 4usize;
         let nu = (((NUM_NODES as usize) + 15usize) / 16usize) * 16usize;
         let lf = (NUM_LINKS as usize) * 4usize;
@@ -269,7 +269,7 @@ pub extern "C" fn grab(gx: f32, gy: f32) {
     wr_f32(st + 24usize, gx);
     wr_f32(st + 28usize, gy);
 
-    when(cur < 0i32) {
+    if(cur < 0i32) {
         let xp = rd_u32(st + 64usize) as usize;
         let yp = rd_u32(st + 68usize) as usize;
         let pinp = rd_u32(st + 80usize) as usize;
@@ -277,19 +277,19 @@ pub extern "C" fn grab(gx: f32, gy: f32) {
         let mut best_d2: f32 = 1600.0f32; // 40 px grab radius
         let mut i = 0i32;
         while({ i < NUM_NODES }) {
-            when(get_u8(pinp, i) == 0u8) {
+            if(get_u8(pinp, i) == 0u8) {
                 let dx = get_f32(xp, i) - gx;
                 let dy = get_f32(yp, i) - gy;
                 let d2 = dx * dx + dy * dy;
-                when(d2 < best_d2) {
+                if(d2 < best_d2) {
                     best_d2 = d2;
                     best = i
-                }
+                };
             };
             i = int_wrapping_add(i, 1i32)
         };
         wr_i32(st + 20usize, best)
-    }
+    };
 }
 
 #[export_name = "release"]
@@ -358,7 +358,7 @@ pub extern "C" fn cut(x0: f32, y0: f32, x1: f32, y1: f32) -> i32 {
     let mut cut_now = 0i32;
     let mut i = 0i32;
     while({ i < NUM_LINKS }) {
-        when(get_u8(alivep, i) != 0u8) {
+        if(get_u8(alivep, i) != 0u8) {
             let a = get_i32(cap, i);
             let b = get_i32(cbp, i);
             let ax = get_f32(xp, a);
@@ -368,15 +368,15 @@ pub extern "C" fn cut(x0: f32, y0: f32, x1: f32, y1: f32) -> i32 {
 
             let in_box = f32_max(ax, bx) >= min_x and { f32_min(ax, bx) <= max_x }
                 and { f32_max(ay, by) >= min_y } and { f32_min(ay, by) <= max_y };
-            when(in_box and { segs_intersect(x0, y0, x1, y1, ax, ay, bx, by) }) {
+            if(in_box and { segs_intersect(x0, y0, x1, y1, ax, ay, bx, by) }) {
                 set_u8(alivep, i, 0u8);
                 cut_now = int_wrapping_add(cut_now, 1i32)
-            }
+            };
         };
         i = int_wrapping_add(i, 1i32)
     };
 
-    when(cut_now > 0i32) {
+    if(cut_now > 0i32) {
         wr_i32(st + 32usize, rd_i32(st + 32usize) - cut_now);
         wr_i32(st + 36usize, int_wrapping_add(rd_i32(st + 36usize), cut_now))
     };
@@ -408,7 +408,7 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
     wr_f32(st + 16usize, t);
 
     let ttl = rd_f32(st + 56usize);
-    when(ttl > 0.0f32) {
+    if(ttl > 0.0f32) {
         wr_f32(st + 56usize, f32_max(0.0f32, ttl - dt))
     };
 
@@ -418,7 +418,7 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
     // 1. Position-based Verlet integration with travelling aerodynamic wind gusts
     let mut i = 0i32;
     while({ i < NUM_NODES }) {
-        when(get_u8(pinp, i) == 0u8) {
+        if(get_u8(pinp, i) == 0u8) {
             let x = get_f32(xp, i);
             let y = get_f32(yp, i);
             let ox = get_f32(oxp, i);
@@ -437,10 +437,10 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
             let mut ny = y + vy + ay * dt2;
 
             // Keep fabric cleanly inside viewport walls & floor
-            when(nx < 4.0f32) { nx = 4.0f32 };
-            when(nx > w - 5.0f32) { nx = w - 5.0f32 };
-            when(ny < 4.0f32) { ny = 4.0f32 };
-            when(ny > h - 6.0f32) { ny = h - 6.0f32 };
+            if(nx < 4.0f32) { nx = 4.0f32 };
+            if(nx > w - 5.0f32) { nx = w - 5.0f32 };
+            if(ny < 4.0f32) { ny = 4.0f32 };
+            if(ny > h - 6.0f32) { ny = h - 6.0f32 };
 
             set_f32(oxp, i, x);
             set_f32(oyp, i, y);
@@ -459,7 +459,7 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
     let mut torn_now = 0i32;
     let mut iter = 0i32;
     while({ iter < stiffness }) {
-        when(grab_idx >= 0i32 and { grab_idx < NUM_NODES } and { get_u8(pinp, grab_idx) == 0u8 }) {
+        if(grab_idx >= 0i32 and { grab_idx < NUM_NODES } and { get_u8(pinp, grab_idx) == 0u8 }) {
             let cur_x = get_f32(xp, grab_idx);
             let cur_y = get_f32(yp, grab_idx);
             set_f32(xp, grab_idx, cur_x + (gx - cur_x) * 0.72f32);
@@ -469,7 +469,7 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
         let is_last = iter + 1i32 == stiffness;
         let mut li = 0i32;
         while({ li < NUM_LINKS }) {
-            when(get_u8(alivep, li) != 0u8) {
+            if(get_u8(alivep, li) != 0u8) {
                 let a = get_i32(cap, li);
                 let b = get_i32(cbp, li);
                 let ax = get_f32(xp, a);
@@ -500,15 +500,15 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
                     } else if(not(pa)) {
                         set_f32(xp, a, ax - dx * diff);
                         set_f32(yp, a, ay - dy * diff)
-                    } else when(not(pb)) {
+                    } else { if(not(pb)) {
                         set_f32(xp, b, bx + dx * diff);
                         set_f32(yp, b, by + dy * diff)
-                    };
+                    }; };
 
-                    when(is_last) {
+                    if(is_last) {
                         let stretch = f32_max(0.0f32, (dist - rest) / rest);
                         set_f32(stressp, li, stretch)
-                    }
+                    };
                 }
             };
             li = int_wrapping_add(li, 1i32)
@@ -516,17 +516,17 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
         iter = int_wrapping_add(iter, 1i32)
     };
 
-    when(torn_now > 0i32) {
+    if(torn_now > 0i32) {
         wr_i32(st + 32usize, rd_i32(st + 32usize) - torn_now);
         wr_i32(st + 36usize, int_wrapping_add(rd_i32(st + 36usize), torn_now))
-    }
+    };
 }
 
 #[inline(always)]
 fn plot(rgba: usize, w: i32, h: i32, x: i32, y: i32, col: u32) {
-    when(x >= 0i32 and { x < w } and { y >= 0i32 } and { y < h }) {
+    if(x >= 0i32 and { x < w } and { y >= 0i32 } and { y < h }) {
         set_u32(rgba, int_wrapping_add(int_wrapping_mul(y, w), x), col)
-    }
+    };
 }
 
 // Fast integer Bresenham line drawer directly into linear-memory RGBA8 buffer
@@ -545,7 +545,7 @@ fn draw_line(rgba: usize, w: i32, h: i32, x0_f: f32, y0_f: f32, x1_f: f32, y1_f:
     let mut guard = 0i32;
     while({ guard < 900i32 }) {
         plot(rgba, w, h, x0, y0, col);
-        when(thick) {
+        if(thick) {
             plot(rgba, w, h, x0 + 1i32, y0, col);
             plot(rgba, w, h, x0, y0 + 1i32, col)
         };
@@ -553,8 +553,8 @@ fn draw_line(rgba: usize, w: i32, h: i32, x0_f: f32, y0_f: f32, x1_f: f32, y1_f:
             guard = 900i32
         } else {
             let e2 = int_shl(err, 1i32);
-            when(e2 > -dy) { err = err - dy; x0 = int_wrapping_add(x0, sx) };
-            when(e2 < dx) { err = err + dx; y0 = int_wrapping_add(y0, sy) };
+            if(e2 > -dy) { err = err - dy; x0 = int_wrapping_add(x0, sx) };
+            if(e2 < dx) { err = err + dx; y0 = int_wrapping_add(y0, sy) };
             guard = int_wrapping_add(guard, 1i32)
         }
     }
@@ -571,13 +571,13 @@ fn fill_tri(
     let mut min_y = f32_min(ay, f32_min(by, cy)) as i32;
     let mut max_y = (f32_max(ay, f32_max(by, cy)) as i32) + 1i32;
 
-    when(min_x < 0i32) { min_x = 0i32 };
-    when(max_x >= w) { max_x = w - 1i32 };
-    when(min_y < 0i32) { min_y = 0i32 };
-    when(max_y >= h) { max_y = h - 1i32 };
+    if(min_x < 0i32) { min_x = 0i32 };
+    if(max_x >= w) { max_x = w - 1i32 };
+    if(min_y < 0i32) { min_y = 0i32 };
+    if(max_y >= h) { max_y = h - 1i32 };
 
     let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    when(f32_abs(area) > 0.5f32) {
+    if(f32_abs(area) > 0.5f32) {
         let sign: f32 = if(area > 0.0f32) { 1.0f32 } else { -1.0f32 };
         let mut py = min_y;
         while({ py <= max_y }) {
@@ -589,14 +589,14 @@ fn fill_tri(
                 let e0 = ((bx - ax) * (fy - ay) - (by - ay) * (fx - ax)) * sign;
                 let e1 = ((cx - bx) * (fy - by) - (cy - by) * (fx - bx)) * sign;
                 let e2 = ((ax - cx) * (fy - cy) - (ay - cy) * (fx - cx)) * sign;
-                when(e0 >= -0.2f32 and { e1 >= -0.2f32 } and { e2 >= -0.2f32 }) {
+                if(e0 >= -0.2f32 and { e1 >= -0.2f32 } and { e2 >= -0.2f32 }) {
                     set_u32(rgba, int_wrapping_add(row, px), col)
                 };
                 px = int_wrapping_add(px, 1i32)
             };
             py = int_wrapping_add(py, 1i32)
         }
-    }
+    };
 }
 
 fn draw_disc(rgba: usize, w: i32, h: i32, cx: i32, cy: i32, r: i32, col: u32) {
@@ -604,10 +604,10 @@ fn draw_disc(rgba: usize, w: i32, h: i32, cx: i32, cy: i32, r: i32, col: u32) {
     let mut dy = -r;
     while({ dy <= r }) {
         let py = int_wrapping_add(cy, dy);
-        when(py >= 0i32 and { py < h }) {
+        if(py >= 0i32 and { py < h }) {
             let mut dx = -r;
             while({ dx <= r }) {
-                when(int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy)) <= r2) {
+                if(int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy)) <= r2) {
                     plot(rgba, w, h, int_wrapping_add(cx, dx), py, col)
                 };
                 dx = int_wrapping_add(dx, 1i32)
@@ -676,7 +676,7 @@ pub extern "C" fn render_rgba() -> i32 {
             let left_l = int_wrapping_add(v_base, int_wrapping_add(int_wrapping_mul(r, COLS), c));
             let right_l = int_wrapping_add(left_l, 1i32);
 
-            when(get_u8(alivep, top_l) != 0u8 and { get_u8(alivep, bot_l) != 0u8 }
+            if(get_u8(alivep, top_l) != 0u8 and { get_u8(alivep, bot_l) != 0u8 }
                 and { get_u8(alivep, left_l) != 0u8 } and { get_u8(alivep, right_l) != 0u8 }) {
                 let n00 = int_wrapping_add(int_wrapping_mul(r, COLS), c);
                 let n10 = int_wrapping_add(n00, 1i32);
@@ -712,7 +712,7 @@ pub extern "C" fn render_rgba() -> i32 {
     // 4. Tension-colored structural threads (glow bright coral-red right before tearing!)
     let mut li = 0i32;
     while({ li < NUM_LINKS }) {
-        when(get_u8(alivep, li) != 0u8) {
+        if(get_u8(alivep, li) != 0u8) {
             let a = get_i32(cap, li);
             let b = get_i32(cbp, li);
             let st_v = f32_min(1.0f32, get_f32(stressp, li) * 1.4f32);
@@ -733,7 +733,7 @@ pub extern "C" fn render_rgba() -> i32 {
     // 5. Pinned curtain rings along the top rail
     let mut c = 0i32;
     while({ c < COLS }) {
-        when(get_u8(pinp, c) != 0u8) {
+        if(get_u8(pinp, c) != 0u8) {
             draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 4i32, pack_rgba(250u32, 204u32, 21u32));
             draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 2i32, pack_rgba(255u32, 248u32, 210u32))
         };
@@ -742,12 +742,12 @@ pub extern "C" fn render_rgba() -> i32 {
 
     // 6. Active grab handle indicator
     let gi = rd_i32(st + 20usize);
-    when(gi >= 0i32 and { gi < NUM_NODES }) {
+    if(gi >= 0i32 and { gi < NUM_NODES }) {
         draw_disc(rgba, w, h, get_f32(xp, gi) as i32, get_f32(yp, gi) as i32, 5i32, pack_rgba(56u32, 189u32, 248u32))
     };
 
     // 7. Glowing crimson-white knife slash trail
-    when(rd_f32(st + 56usize) > 0.0f32) {
+    if(rd_f32(st + 56usize) > 0.0f32) {
         draw_line(
             rgba, w, h,
             rd_f32(st + 40usize), rd_f32(st + 44usize),

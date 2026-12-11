@@ -37,7 +37,7 @@ fn in_rounded_rect(x: i32, y: i32, cx: i32, cy: i32, hx: i32, hy: i32, r: i32) -
 fn draw_pattern(buf: &mut LockedBuffer) {
     let w = buf.width();
     let h = buf.height();
-    when(w <= 0i32 or { h <= 0i32 }) { return((), @draw_pattern) };
+    if(w <= 0i32 or { h <= 0i32 }) { return((), @draw_pattern) };
     let cx = w / 2i32;
     let cy = h / 2i32;
     let min_dim = if(w < h) { w } else { h };
@@ -81,13 +81,13 @@ fn render_window(win: NativeWindow) / AndroidLog {
     let _ = win.set_buffers_geometry(0i32, 0i32, WINDOW_FORMAT_RGBA_8888);
     let w = win.width();
     let h = win.height();
-    log_info(str_cat(("Glorious rendering frame on ANativeWindow (", w as i64, "x", h as i64, ")")));
+    log_info("Glorious rendering frame on ANativeWindow (" + w as i64 + "x" + h as i64 + ")");
     match(window_lock(win)) {
-        Err(rc) => log_warn(str_cat(("ANativeWindow_lock failed with code ", rc as i64))),
+        Err(rc) => log_warn("ANativeWindow_lock failed with code " + rc as i64),
         Ok(mut buf) =>
             draw_pattern(&mut buf);
             let post_rc = window_unlock_and_post(buf);
-            log_info(str_cat(("Glorious frame posted via linear LockedBuffer (rc=", post_rc as i64, ")")))
+            log_info("Glorious frame posted via linear LockedBuffer (rc=" + post_rc as i64 + ")")
     }
 }
 
@@ -110,7 +110,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
         let win = unsafe { NativeWindow::from_raw(window_raw) };
-        when(win.is_valid()) { render_window(win) }
+        if(win.is_valid()) { render_window(win) };
     }
 }
 
@@ -119,7 +119,7 @@ pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize)
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
         let win = unsafe { NativeWindow::from_raw(window_raw) };
-        when(win.is_valid()) { render_window(win) }
+        if(win.is_valid()) { render_window(win) };
     }
 }
 
@@ -142,7 +142,7 @@ pub extern "C" fn on_create(activity_raw: usize, _saved_state: usize, _saved_siz
     with_android_log(APP_TAG) {
         let act = NativeActivity::from_raw(activity_raw);
         let sdk = act.sdk_version();
-        log_info(str_cat(("Hello from Glorious NativeActivity! (Android SDK ", sdk as i64, ")")));
+        log_info("Hello from Glorious NativeActivity! (Android SDK " + sdk as i64 + ")");
         act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
         act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
         act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));

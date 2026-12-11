@@ -2,6 +2,7 @@
 // has it (22.3): a single-allocation owning heap pointer with deterministic
 // `Drop` that destroys the inner `T` and frees the heap block.
 
+use std::intrinsics::{mem_alloc_unset, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
 use std::value::{Rejected};
 use std::c::{AllocError};
 use std::mem::{forget};
@@ -53,7 +54,7 @@ impl<T> Box<T> {
             let addr = ptr_mut_address(p);
             let val: T = read_out(ptr_ref(p));
             forget(value);
-            when(size_of<T>() != 0usize) { mem_free(addr) };
+            if(size_of<T>() != 0usize) { mem_free(addr) };
             val
         }
     }
@@ -78,14 +79,14 @@ impl<T> Clone for Box<T> where T: Clone {
 impl<T> Drop for Box<T> {
     fn drop(self: &mut Box<T>) {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
                 let val: T = read_out(ptr_ref(p));
                 discard(val);
-                when(size_of<T>() != 0usize) { mem_free(addr) }
+                if(size_of<T>() != 0usize) { mem_free(addr) };
             }
-        }
+        };
     }
 }

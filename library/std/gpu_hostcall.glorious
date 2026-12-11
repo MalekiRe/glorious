@@ -16,6 +16,7 @@
 //   - Supports both real CUDA pinned zero-copy memory (`new_cuda_pinned`) and
 //     deterministic CPU-backed multi-threaded simulation (`new_cpu_backed`).
 
+use std::intrinsics::{atomic_cmpxchg, atomic_fence, atomic_load, atomic_rmw, atomic_store, f32_bits, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_copy, mem_free, os_yield_now, ptr_address, ptr_const, ptr_mut_at, ptr_read, ptr_write};
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, Clock, println, read_file, write_file, monotonic};
 use std::gpu::{
@@ -151,10 +152,10 @@ pub fn gpu_hostcall_call_ex(
     let mut claimed = false;
     while({ not(claimed) }) {
         let st = unsafe { gpu_ld_acquire_sys_u32(slot, 0u64) };
-        when(st == HC_STATE_FREE) {
+        if(st == HC_STATE_FREE) {
             let prev = unsafe { gpu_atomic_cas_sys_u32(slot, 0u64, HC_STATE_FREE, HC_STATE_CLAIMED) };
-            when(prev == HC_STATE_FREE) { claimed = true }
-        }
+            if(prev == HC_STATE_FREE) { claimed = true };
+        };
     };
 
     // 3. Copy payload segments into `slot + 64` (capped to 512 bytes).
@@ -164,7 +165,7 @@ pub fn gpu_hostcall_call_ex(
     let c1 = if(src1 == 0u64) { 0u32 } else if(len1 > rem) { rem } else { len1 };
     let total_len = c0 + c1;
 
-    when(c0 > 0u32) {
+    if(c0 > 0u32) {
         // Fast 4-byte-word copy for full words + exact byte-by-byte tail (never reads/writes past `c0`).
         let full_words = c0 / 4u32;
         for(0u32..full_words) { wi =>
@@ -178,7 +179,7 @@ pub fn gpu_hostcall_call_ex(
             bi = bi + 1u32
         }
     };
-    when(c1 > 0u32) {
+    if(c1 > 0u32) {
         for(0u32..c1) { bi =>
             let b = gpu_read_byte_gmem(src1, bi);
             gpu_write_byte_gmem(payload_ptr, c0 + bi, b);
@@ -204,7 +205,7 @@ pub fn gpu_hostcall_call_ex(
     // 6. Read return values and optional response payload.
     let ret0 = unsafe { gpu_ld_global_u64(slot, 6u64) };
     let ret1 = unsafe { gpu_ld_global_u64(slot, 7u64) };
-    when(dst != 0u64 and { dst_cap > 0u32 }) {
+    if(dst != 0u64 and { dst_cap > 0u32 }) {
         let out_len = unsafe { gpu_ld_global_u32(slot, 2u64) };
         let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
         let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
@@ -353,7 +354,7 @@ impl HostcallRingDev {
             let st = unsafe { atomic_load<u32>(ptr_const(state_p), 1) };
             if(st == HC_STATE_FREE) {
                 let prev = unsafe { atomic_cmpxchg<u32>(state_p, HC_STATE_FREE, HC_STATE_CLAIMED, 3, 1) };
-                when(prev == HC_STATE_FREE) { claimed = true }
+                if(prev == HC_STATE_FREE) { claimed = true };
             } else {
                 os_yield_now()
             }
@@ -365,10 +366,10 @@ impl HostcallRingDev {
         let c1 = if(src1 == 0u64) { 0u32 } else if(len1 > rem) { rem } else { len1 };
         let total_len = c0 + c1;
 
-        when(c0 > 0u32) {
+        if(c0 > 0u32) {
             unsafe { mem_copy(payload_addr, src0 as usize, c0 as usize) }
         };
-        when(c1 > 0u32) {
+        if(c1 > 0u32) {
             unsafe { mem_copy(payload_addr + (c0 as usize), src1 as usize, c1 as usize) }
         };
 
@@ -391,13 +392,13 @@ impl HostcallRingDev {
 
         let ret0 = unsafe { ptr_read<u64>(sa + 48usize, -64) };
         let ret1 = unsafe { ptr_read<u64>(sa + 56usize, -64) };
-        when(dst != 0u64 and { dst_cap > 0u32 }) {
+        if(dst != 0u64 and { dst_cap > 0u32 }) {
             let out_len = unsafe { ptr_read<u32>(sa + 8usize, -32) };
             let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
             let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
-            when(lim > 0u32) {
+            if(lim > 0u32) {
                 unsafe { mem_copy(dst as usize, payload_addr, lim as usize) }
-            }
+            };
         };
 
         unsafe { atomic_store<u32>(state_p, HC_STATE_FREE, 2) };
@@ -465,12 +466,12 @@ impl HostcallRingDev {
 fn bytes_to_lossy_string(addr: usize, len: usize) -> String {
     if(len == 0) { String::new() } else {
         let mut bs: Vec<u8> = Vec::with_capacity(len);
-        for_n(len) { i => Vec::push(&mut bs, unsafe { ptr_read<u8>(addr + i, -8) }) };
+        for(0..len) { i => Vec::push(&mut bs, unsafe { ptr_read<u8>(addr + i, -8) }) };
         match(String::from_utf8(clone(&bs))) {
             Ok(s) => s,
             Err(_) =>
                 let mut out = String::with_capacity(len);
-                for_n(bs.len()) { i =>
+                for(0..bs.len()) { i =>
                     let b = bs[i];
                     if(b >= 32u8 and { b < 127u8 }) { out.push(b as char) } else { out.push('?') }
                 };
@@ -482,14 +483,14 @@ fn bytes_to_lossy_string(addr: usize, len: usize) -> String {
 fn format_f32_4(mut val: f32) -> String {
     let mut out = String::new();
     let bits = int_and(f32_bits(val), 4294967295i64) as u32;
-    when(int_and(bits, 2147483648u32) != 0u32) {
+    if(int_and(bits, 2147483648u32) != 0u32) {
         out.push('-');
         val = 0.0f32 - val
     };
     let ipart = val as u64;
     let frac = ((val - (ipart as f32)) * 10000.0f32 + 0.5f32) as u64;
     let mut f4 = if(frac >= 10000u64) { 9999u64 } else { frac };
-    let ip_s = str_cat((ipart as i64, "."));
+    let ip_s = "" + ipart as i64 + ".";
     out.push_str(ip_s.as_str());
     let mut div = 1000u64;
     while({ div > 0u64 }) {
@@ -539,7 +540,7 @@ impl HostcallServer {
                 Err(rc2)
             } else {
                 // Zero-initialize header and all slot states to `HC_STATE_FREE`.
-                for_n(total / 8usize) { i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) } };
+                for(0..total / 8usize) { i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) } };
                 unsafe { ptr_write(host_addr + 8usize, 32, n as i64) };
                 Ok(HostcallServer {
                     host_ptr: host_addr as u64,
@@ -606,13 +607,13 @@ impl HostcallServer {
             ret0 = arg0
         } else if(opcode == HC_PRINTLN) {
             if(flags == 1u32) {
-                let line = str_cat(("[gpu#", arg0 as i64, "] ", arg1 as i64));
+                let line = "[gpu#" + arg0 as i64 + "] " + arg1 as i64;
                 println(line.as_str());
                 ret0 = 1u64
             } else if(flags == 2u32) {
                 let fval: f32 = unsafe { transmute(arg1 as u32) };
                 let ftxt = format_f32_4(fval);
-                let line = str_cat(("[gpu#", arg0 as i64, "] ", ftxt.as_str()));
+                let line = "[gpu#" + arg0 as i64 + "] " + ftxt.as_str();
                 println(line.as_str());
                 ret0 = 1u64
             } else {
@@ -631,7 +632,7 @@ impl HostcallServer {
             let data_len = plen - path_len;
             let path = bytes_to_lossy_string(payload_addr, path_len as usize);
             let mut data: Vec<u8> = Vec::with_capacity(data_len as usize);
-            for_n(data_len as usize) { i =>
+            for(0..data_len as usize) { i =>
                 Vec::push(&mut data, unsafe { ptr_read<u8>(payload_addr + (path_len as usize) + i, -8) })
             };
             match(write_file(path, data)) {
@@ -647,7 +648,7 @@ impl HostcallServer {
                 Ok(bytes) =>
                     let total_file = bytes.len();
                     let n = if(total_file < (max_len as usize)) { total_file } else { max_len as usize };
-                    for_n(n) { i => unsafe { ptr_write(payload_addr + i, 8, bytes[i]) } };
+                    for(0..n) { i => unsafe { ptr_write(payload_addr + i, 8, bytes[i]) } };
                     unsafe { ptr_write(slot_addr + 8usize, 32, n as u32) };
                     ret0 = n as u64;
                     ret1 = total_file as u64,
@@ -678,7 +679,7 @@ impl HostcallServer {
         for(0u32..self.num_slots) { i =>
             let slot_addr = hc_slot_ptr(self.host_ptr, i) as usize;
             let st = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(slot_addr)), 1) };
-            when(st == HC_STATE_READY) {
+            if(st == HC_STATE_READY) {
                 self.dispatch_slot(i);
                 handled = handled + 1u32
             };
@@ -693,7 +694,7 @@ impl HostcallServer {
         while({ not(self.is_stopped()) }) {
             let n = self.poll_once();
             total = total + n;
-            when(n == 0u32) { os_yield_now() }
+            if(n == 0u32) { os_yield_now() };
         };
         // Final drain pass for any in-flight RPCs posted right before stop.
         let mut drained = self.poll_once();
@@ -707,9 +708,9 @@ impl HostcallServer {
     // Consume the linear handle and free pinned/CPU ring memory.
     pub fn free(self: HostcallServer) {
         let HostcallServer { host_ptr, dev_ptr: _, num_slots: _, slot_mask: _, total_bytes: _, is_cuda_pinned, rng_state: _ } = self;
-        when(host_ptr != 0u64) {
+        if(host_ptr != 0u64) {
             if(is_cuda_pinned) { let _ = unsafe { glo_abi_cu_mem_free_host(host_ptr as usize) }; () }
             else { unsafe { mem_free(host_ptr as usize) } }
-        }
+        };
     }
 }

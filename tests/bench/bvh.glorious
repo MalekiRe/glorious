@@ -2,6 +2,7 @@
 // Heuristic (SAH) partitioning over 16,384 3D spheres, followed by 150,000
 // iterative stack-based ray-AABB / ray-sphere intersection queries.
 
+use std::intrinsics::{int_and};
 struct Vec3 { x: f64, y: f64, z: f64 }
 
 fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x: x, y: y, z: z } }
@@ -298,7 +299,7 @@ fn main() -> i64 {
         r = r + 1
     };
 
-    say(nodes.len());
-    say(hits);
+    println(nodes.len());
+    println(hits);
     checksum
 }

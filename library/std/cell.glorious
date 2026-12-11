@@ -5,6 +5,7 @@
 // None of these types implement `ThreadSafe`: the compiler statically rejects
 // sending or sharing them across OS threads via `spawn_os`.
 
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::mem::{forget};
 
 // ============================================================================
@@ -44,14 +45,14 @@ impl<T> Cell<T> {
     pub fn swap(self: &Cell<T>, other: &Cell<T>) {
         let pa = unsafe_cell_get(&self.value);
         let pb = unsafe_cell_get(&other.value);
-        when(ptr_mut_address(pa) != ptr_mut_address(pb)) {
+        if(ptr_mut_address(pa) != ptr_mut_address(pb)) {
             unsafe {
                 let a: T = read_out(ptr_ref(pa));
                 let b: T = read_out(ptr_ref(pb));
                 overwrite(ptr_mut_ref(pa), b);
                 overwrite(ptr_mut_ref(pb), a)
             }
-        }
+        };
     }
 
     pub fn update<F>(self: &Cell<T>, f: F) -> T
@@ -159,7 +160,7 @@ impl<T> RefCell<T> {
     pub fn with_borrow<R, F, E: EffectRow>(self: &RefCell<T>, f: F) -> R / E
     where F: for<'a> Fn<(&'a T,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
         let cur = refcell_flag(self);
-        when(cur < 0isize) { abort("RefCell already mutably borrowed") };
+        if(cur < 0isize) { abort("RefCell already mutably borrowed") };
         refcell_set_flag(self, cur + 1isize);
         defer { refcell_set_flag(self, refcell_flag(self) - 1isize) };
         f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) })
@@ -168,7 +169,7 @@ impl<T> RefCell<T> {
     pub fn with_borrow_mut<R, F, E: EffectRow>(self: &RefCell<T>, f: F) -> R / E
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
         let cur = refcell_flag(self);
-        when(cur != 0isize) { abort("RefCell already borrowed") };
+        if(cur != 0isize) { abort("RefCell already borrowed") };
         refcell_set_flag(self, -1isize);
         defer { refcell_set_flag(self, 0isize) };
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
@@ -292,7 +293,7 @@ impl<T> Rc<T> {
         unsafe {
             let inner = ptr_ref(self.ptr);
             let cur = rc_get_strong(inner);
-            when(cur > 0x7fffffffffffffffusize) { abort("Rc strong count overflow") };
+            if(cur > 0x7fffffffffffffffusize) { abort("Rc strong count overflow") };
             rc_set_strong(inner, cur + 1usize);
             Rc { ptr: self.ptr }
         }
@@ -345,7 +346,7 @@ impl<T> Rc<T> {
                 let val: T = read_out(ptr_ref(unsafe_cell_get(&inner.value)));
                 let w = rc_get_weak(inner) - 1usize;
                 rc_set_weak(inner, w);
-                when(w == 0usize) { mem_free(ptr_mut_address(p)) };
+                if(w == 0usize) { mem_free(ptr_mut_address(p)) };
                 forget(self);
                 Ok(val)
             }
@@ -369,7 +370,7 @@ impl<T> Deref for Rc<T> {
 impl<T> Drop for Rc<T> {
     fn drop(self: &mut Rc<T>) {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
@@ -377,15 +378,15 @@ impl<T> Drop for Rc<T> {
                 let cur = rc_get_strong(inner);
                 let next = cur - 1usize;
                 rc_set_strong(inner, next);
-                when(next == 0usize) {
+                if(next == 0usize) {
                     let val: T = read_out(ptr_ref(unsafe_cell_get(&inner.value)));
                     discard(val);
                     let w = rc_get_weak(inner) - 1usize;
                     rc_set_weak(inner, w);
-                    when(w == 0usize) { mem_free(addr) }
-                }
+                    if(w == 0usize) { mem_free(addr) };
+                };
             }
-        }
+        };
     }
 }
 
@@ -396,7 +397,7 @@ impl<T> RcWeak<T> {
 
     pub fn clone(self: &RcWeak<T>) -> RcWeak<T> {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 rc_set_weak(inner, rc_get_weak(inner) + 1usize)
@@ -446,15 +447,15 @@ impl<T> Clone for RcWeak<T> {
 impl<T> Drop for RcWeak<T> {
     fn drop(self: &mut RcWeak<T>) {
         let addr = ptr_mut_address(self.ptr);
-        when(addr != 0usize) {
+        if(addr != 0usize) {
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
                 let inner = ptr_ref(p);
                 let w = rc_get_weak(inner) - 1usize;
                 rc_set_weak(inner, w);
-                when(w == 0usize) { mem_free(addr) }
+                if(w == 0usize) { mem_free(addr) };
             }
-        }
+        };
     }
 }

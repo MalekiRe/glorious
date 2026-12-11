@@ -2,6 +2,7 @@
 // Zero LLVM, zero external assembler: emits standard `ET_REL` / `EM_X86_64`
 // `.o` bytes linkable directly by `cc` / `ld` / `ld.lld`.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, ptr_mut_address, vec_append_raw};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::x86::enc::{Reloc};
@@ -12,14 +13,14 @@ pub struct ElfSym {
 }
 
 fn p_u8(o: &mut Vec<u8>, v: u8) { Vec::push(o, v) }
-fn p_le(o: &mut Vec<u8>, v: u64, n: usize) { for_n(n) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as u64), 255u64) as u8) } }
+fn p_le(o: &mut Vec<u8>, v: u64, n: usize) { for(0..n) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as u64), 255u64) as u8) } }
 fn p_u16(o: &mut Vec<u8>, v: u16) { p_le(o, v as u64, 2) }
 fn p_u32(o: &mut Vec<u8>, v: u32) { p_le(o, v as u64, 4) }
 fn p_u64(o: &mut Vec<u8>, v: u64) { p_le(o, v, 8) }
-fn p_i64(o: &mut Vec<u8>, v: i64) { for_n(8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
-fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) { when(src.len() > 0) { unsafe { vec_append_raw(o, ptr_mut_address(Vec::as_mut_ptr(src)), src.len()) } } }
+fn p_i64(o: &mut Vec<u8>, v: i64) { for(0..8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
+fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) { if(src.len() > 0) { unsafe { vec_append_raw(o, ptr_mut_address(Vec::as_mut_ptr(src)), src.len()) } }; }
 fn align_to(o: &mut Vec<u8>, al: usize) { while({ o.len() % al != 0 }) { Vec::push(o, 0u8) } }
-fn add_str(tbl: &mut Vec<u8>, s: &str) -> u32 { let (off, bs) = (tbl.len() as u32, s.as_bytes()); for_n(bs.len()) { i => Vec::push(tbl, bs[i]) }; Vec::push(tbl, 0u8); off }
+fn add_str(tbl: &mut Vec<u8>, s: &str) -> u32 { let (off, bs) = (tbl.len() as u32, s.as_bytes()); for(0..bs.len()) { i => Vec::push(tbl, bs[i]) }; Vec::push(tbl, 0u8); off }
 fn push_sym_entry(out: &mut Vec<u8>, name_off: u32, bind: u8, stype: u8, other: u8, shndx: u16, val: u64, sz: u64) {
     p_u32(out, name_off); p_u8(out, int_or(int_shl(bind, 4u8), int_and(stype, 15u8))); p_u8(out, other); p_u16(out, shndx); p_u64(out, val); p_u64(out, sz)
 }
@@ -33,7 +34,7 @@ fn build_elf_note(meta: &Vec<u8>) -> Vec<u8> {
     p_u32(&mut note, meta.len() as u32);   // n_descsz
     p_u32(&mut note, 1u32);                // n_type = 1 (GLOMETA1)
     let nm = "GLORIOUS".as_bytes();
-    for_n(nm.len()) { i => Vec::push(&mut note, nm[i]) };
+    for(0..nm.len()) { i => Vec::push(&mut note, nm[i]) };
     Vec::push(&mut note, 0u8);
     align_to(&mut note, 4);
     p_bytes(&mut note, meta);
@@ -61,35 +62,35 @@ pub fn write_elf64_o_meta(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_
     HashMap::insert(&mut sym_idx, String::from(".rodata"), 2u32);
 
     let mut first_global = 3u32;
-    for_n(2) { pass =>
+    for(0..2) { pass =>
         let want_glob = pass == 1;
-        when(want_glob) { first_global = cur_idx };
-        for_n(syms_in.len()) { i =>
+        if(want_glob) { first_global = cur_idx };
+        for(0..syms_in.len()) { i =>
             let s = &syms_in[i];
-            when(s.is_global == want_glob) {
+            if(s.is_global == want_glob) {
                 let (no, st) = (add_str(&mut strtab, s.name.as_str()), if(s.is_tls) { 6u8 } else if(s.is_func) { 2u8 } else { 1u8 });
                 push_sym_entry(&mut symtab, no, pass as u8, st, if(want_glob and { s.is_hidden }) { 2u8 } else { 0u8 }, s.sec, s.off, s.size);
                 HashMap::insert(&mut sym_idx, clone(&s.name), cur_idx); cur_idx = cur_idx + 1u32
-            }
+            };
         }
     };
-    for_n(relocs.len()) { i =>
+    for(0..relocs.len()) { i =>
         let nm = &relocs[i].sym;
-        when(not(HashMap::contains_key(&sym_idx, nm))) {
+        if(not(HashMap::contains_key(&sym_idx, nm))) {
             let no = add_str(&mut strtab, nm.as_str());
             push_sym_entry(&mut symtab, no, 1u8, 0u8, 0u8, 0u16, 0u64, 0u64);
             HashMap::insert(&mut sym_idx, clone(nm), cur_idx); cur_idx = cur_idx + 1u32
-        }
+        };
     };
 
     let mut rela: Vec<u8> = Vec::with_capacity(relocs.len() * 24);
-    for_n(relocs.len()) { i =>
+    for(0..relocs.len()) { i =>
         let r = &relocs[i]; let si = match(HashMap::get(&sym_idx, &r.sym)) { Some(id) => *id as u64, None => 0u64 };
         p_u64(&mut rela, r.off as u64); p_u64(&mut rela, int_or(int_shl(si, 32u64), r.rtype as u64)); p_i64(&mut rela, r.addend)
     };
 
     let mut out: Vec<u8> = Vec::with_capacity(64 + text.len() + rodata.len() + rela.len() + symtab.len() + strtab.len() + shstrtab.len() + note_bytes.len() + 768);
-    for_n(64) { _ => Vec::push(&mut out, 0u8) };
+    for(0..64) { _ => Vec::push(&mut out, 0u8) };
     align_to(&mut out, 16); let off_text = out.len() as u64; p_bytes(&mut out, text);
     align_to(&mut out, 16); let off_rodata = out.len() as u64; p_bytes(&mut out, rodata);
     align_to(&mut out, 8); let off_rela = out.len() as u64; p_bytes(&mut out, &rela);
@@ -110,7 +111,7 @@ pub fn write_elf64_o_meta(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_
     push_shdr(&mut out, so[7], 8u32, 3u64,    off_shdrs,  bss_sz as u64,         0u32, 0u32,         16u64, 0u64);
     push_shdr(&mut out, so[8], 8u32, 1027u64, off_shdrs,  tbss_sz as u64,        0u32, 0u32,         8u64,  0u64);
     // Section 10: non-allocated SHT_NOTE `.note.glorious.meta` (sh_flags = 0 -> 0 bytes RAM at runtime!)
-    when(has_meta) {
+    if(has_meta) {
         push_shdr(&mut out, so_meta, 7u32, 0u64, off_meta, note_bytes.len() as u64, 0u32, 0u32, 4u64, 0u64)
     };
 
@@ -118,5 +119,5 @@ pub fn write_elf64_o_meta(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_
     let mut hdr = Vec::from_array([127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]);
     p_u16(&mut hdr, 1u16); p_u16(&mut hdr, 62u16); p_u32(&mut hdr, 1u32); p_u64(&mut hdr, 0u64); p_u64(&mut hdr, 0u64); p_u64(&mut hdr, off_shdrs);
     p_u32(&mut hdr, 0u32); p_u16(&mut hdr, 64u16); p_u16(&mut hdr, 0u16); p_u16(&mut hdr, 0u16); p_u16(&mut hdr, 64u16); p_u16(&mut hdr, nsec); p_u16(&mut hdr, 6u16);
-    for_n(64) { i => out[i] = hdr[i] }; out
+    for(0..64) { i => out[i] = hdr[i] }; out
 }

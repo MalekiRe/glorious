@@ -81,10 +81,10 @@ fn trim_ws(s: &str) -> &str {
 
 fn strip_ref_prefix(raw: &str) -> (Bool, Bool, String) {
     let t = trim_ws(raw);
-    when(not(t.starts_with("&"))) { return((false, false, String::from(t)), @strip_ref_prefix) };
+    if(not(t.starts_with("&"))) { return((false, false, String::from(t)), @strip_ref_prefix) };
     let mut rest = trim_ws(t.slice(1, t.len()));
     // Optional lifetime `'a `
-    when(rest.starts_with("'")) {
+    if(rest.starts_with("'")) {
         let bs = rest.as_bytes();
         let mut i = 1usize;
         while({ i < bs.len() and { int(bs[i]) != 32 } and { int(bs[i]) != 9 } }) { i = i + 1 };
@@ -108,14 +108,14 @@ fn split_top_level_commas(s: &str) -> Vec<String> {
         let at_comma = not(at_end) and { depth == 0 } and { int(bs[i]) == 44 };
         if(at_end or { at_comma }) {
             let part = trim_ws(s.slice(start, i));
-            when(part.len() > 0) { Vec::push(&mut out, String::from(part)) };
+            if(part.len() > 0) { Vec::push(&mut out, String::from(part)) };
             start = i + 1
         } else {
             let c = int(bs[i]);
             if(c == 40 or { c == 60 } or { c == 91 }) { depth = depth + 1 }
-            else when((c == 41 or { c == 62 } or { c == 93 }) and { depth > 0 }) {
+            else { if((c == 41 or { c == 62 } or { c == 93 }) and { depth > 0 }) {
                 depth = depth - 1
-            }
+            }; }
         };
         i = i + 1
     };
@@ -124,58 +124,52 @@ fn split_top_level_commas(s: &str) -> Vec<String> {
 
 pub fn glorious_ty_to_lean(raw: &str) -> String {
     let t = trim_ws(raw);
-    when(t.len() == 0 or { t == "()" }) { return(String::from("Unit"), @glorious_ty_to_lean) };
-    when(t == "usize" or { t == "u64" } or { t == "u32" } or { t == "u16" } or { t == "u8" }
+    if(t.len() == 0 or { t == "()" }) { return(String::from("Unit"), @glorious_ty_to_lean) };
+    if(t == "usize" or { t == "u64" } or { t == "u32" } or { t == "u16" } or { t == "u8" }
         or { t == "u128" } or { t == "isize" } or { t == "i64" } or { t == "i32" } or { t == "i16" }
         or { t == "i8" } or { t == "i128" }) {
         return(String::from("Nat"), @glorious_ty_to_lean)
     };
-    when(t == "Bool" or { t == "bool" }) { return(String::from("Bool"), @glorious_ty_to_lean) };
-    when(t == "String" or { t == "&str" } or { t == "&'static str" }) {
+    if(t == "Bool" or { t == "bool" }) { return(String::from("Bool"), @glorious_ty_to_lean) };
+    if(t == "String" or { t == "&str" } or { t == "&'static str" }) {
         return(String::from("String"), @glorious_ty_to_lean)
     };
-    when(t.starts_with("&")) {
+    if(t.starts_with("&")) {
         let (_, _, base) = strip_ref_prefix(t);
         return(glorious_ty_to_lean(base.as_str()), @glorious_ty_to_lean)
     };
-    when(t.starts_with("(") and { t.ends_with(")") }) {
+    if(t.starts_with("(") and { t.ends_with(")") }) {
         let inner = trim_ws(t.slice(1, t.len() - 1));
-        when(inner.len() == 0) { return(String::from("Unit"), @glorious_ty_to_lean) };
+        if(inner.len() == 0) { return(String::from("Unit"), @glorious_ty_to_lean) };
         let parts = split_top_level_commas(inner);
-        when(parts.len() == 1) {
+        if(parts.len() == 1) {
             return(glorious_ty_to_lean(parts[0].as_str()), @glorious_ty_to_lean)
         };
         let mut out = String::from("(");
-        for_n(parts.len()) {
+        for(0..parts.len()) {
             i =>
-                when(i > 0) { out.push_str(" × ") };
+                if(i > 0) { out.push_str(" × ") };
                 out.push_str(glorious_ty_to_lean(parts[i].as_str()).as_str())
         };
         out.push(')');
         return(out, @glorious_ty_to_lean)
     };
-    when(t.starts_with("Option<") and { t.ends_with(">") }) {
+    if(t.starts_with("Option<") and { t.ends_with(">") }) {
         let inner = t.slice(7, t.len() - 1);
         return(
-            str_cat(("(Option ", glorious_ty_to_lean(inner).as_str(), ")")),
+            "(Option " + glorious_ty_to_lean(inner).as_str() + ")",
             @glorious_ty_to_lean
         )
     };
-    when(t.starts_with("Result<") and { t.ends_with(">") }) {
+    if(t.starts_with("Result<") and { t.ends_with(">") }) {
         let inner = t.slice(7, t.len() - 1);
         let parts = split_top_level_commas(inner);
-        when(parts.len() == 2) {
+        if(parts.len() == 2) {
             return(
-                str_cat((
-                    "(Except ",
-                    glorious_ty_to_lean(parts[1].as_str()).as_str(),
-                    " ",
-                    glorious_ty_to_lean(parts[0].as_str()).as_str(),
-                    ")"
-                )),
+                "(Except " + glorious_ty_to_lean(parts[1].as_str()).as_str() + " " + glorious_ty_to_lean(parts[0].as_str()).as_str() + ")",
                 @glorious_ty_to_lean
             )
-        }
+        };
     };
     String::from(t)
 }
@@ -183,7 +177,7 @@ pub fn glorious_ty_to_lean(raw: &str) -> String {
 fn collect_struct_def(t: &Tree, n: usize) -> StructDef {
     let name = String::from(Tree::name_text(t, n));
     let mut fields: Vec<StructFieldDef> = Vec::new();
-    when(match(Tree::child(t, n, Kind::RecordFields)) {
+    if(match(Tree::child(t, n, Kind::RecordFields)) {
         Some(r) => Some(r),
         None => Tree::child(t, n, Kind::TupleFields)
     }) {
@@ -193,9 +187,9 @@ fn collect_struct_def(t: &Tree, n: usize) -> StructDef {
             each_child(t, h) {
                 raw_f =>
                     let f = Tree::inner_item(t, raw_f);
-                    when(t.nodes[f].kind == Kind::Field) {
+                    if(t.nodes[f].kind == Kind::Field) {
                         let fname = if(named) { String::from(Tree::name_text(t, f)) } else {
-                            str_cat(("f", idx))
+                            "f" + idx
                         };
                         let ty_n = first_type_kid(t, f);
                         let fty = if(ty_n != TREE_NONE) {
@@ -203,7 +197,7 @@ fn collect_struct_def(t: &Tree, n: usize) -> StructDef {
                         } else { String::from("usize") };
                         Vec::push(&mut fields, StructFieldDef { name: fname, ty: fty });
                         idx = idx + 1
-                    }
+                    };
             }
     };
     StructDef { name: name, fields: fields }
@@ -215,10 +209,10 @@ fn collect_enum_def(t: &Tree, n: usize) -> EnumDef {
     each_child(t, n) {
         raw_v =>
             let v = Tree::inner_item(t, raw_v);
-            when(t.nodes[v].kind == Kind::Variant) {
+            if(t.nodes[v].kind == Kind::Variant) {
                 let vname = String::from(Tree::name_text(t, v));
                 let mut ftys: Vec<String> = Vec::new();
-                when(match(Tree::child(t, v, Kind::TupleFields)) {
+                if(match(Tree::child(t, v, Kind::TupleFields)) {
                     Some(r) => Some(r),
                     None => Tree::child(t, v, Kind::RecordFields)
                 }) {
@@ -226,17 +220,17 @@ fn collect_enum_def(t: &Tree, n: usize) -> EnumDef {
                         each_child(t, h) {
                             raw_f =>
                                 let f = Tree::inner_item(t, raw_f);
-                                when(t.nodes[f].kind == Kind::Field) {
+                                if(t.nodes[f].kind == Kind::Field) {
                                     let ty_n = first_type_kid(t, f);
                                     let fty = if(ty_n != TREE_NONE) {
                                         String::from(trim_ws(Tree::text_of(t, ty_n)))
                                     } else { String::from("usize") };
                                     Vec::push(&mut ftys, fty)
-                                }
+                                };
                         }
                 };
                 Vec::push(&mut variants, EnumVariantDef { name: vname, field_tys: ftys })
-            }
+            };
     };
     EnumDef { name: name, variants: variants }
 }
@@ -246,12 +240,12 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
     let (fn_start, fn_end) = Tree::span(t, n);
     let ps = Tree::fn_params(t, n);
     let mut params: Vec<FnParamSig> = Vec::with_capacity(ps.len());
-    for_n(ps.len()) {
+    for(0..ps.len()) {
         i =>
             let p = ps[i];
             let pnm = match(Tree::param_pattern(t, p)) {
                 Some(pat) => String::from(trim_ws(Tree::text_of(t, pat))),
-                None => str_cat(("x", i))
+                None => "x" + i
             };
             let raw_ty = match(Tree::param_type(t, p)) {
                 Some(tn) => String::from(trim_ws(Tree::text_of(t, tn))),
@@ -259,7 +253,7 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
             };
             let (is_mut, is_ref, base_ty) = strip_ref_prefix(raw_ty.as_str());
             Vec::push(&mut params, FnParamSig {
-                name: if(pnm.len() > 0) { pnm } else { str_cat(("x", i)) },
+                name: if(pnm.len() > 0) { pnm } else { "x" + i },
                 raw_ty: raw_ty,
                 is_mut_ref: is_mut,
                 is_ref: is_ref,
@@ -268,25 +262,25 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
     };
     let mut ret_ty = String::from("()");
     let mut is_pure = true;
-    when(Tree::fn_result(t, n)) {
+    if(Tree::fn_result(t, n)) {
         r =>
-            when(Tree::result_type(t, r)) {
+            if(Tree::result_type(t, r)) {
                 rt => ret_ty = String::from(trim_ws(Tree::text_of(t, rt)))
             };
-            when(Tree::result_effects(t, r)) {
+            if(Tree::result_effects(t, r)) {
                 er =>
                     each_child(t, er) {
                         c =>
-                            when(t.nodes[c].kind == Kind::PathType) { is_pure = false }
+                            if(t.nodes[c].kind == Kind::PathType) { is_pure = false };
                     }
-            }
+            };
     };
     let attrs = attrs_of(t, n);
     let mut lean_attrs: Vec<VerifyLeanAttr> = Vec::new();
     let mut requires: Vec<String> = Vec::new();
     let mut ensures: Vec<String> = Vec::new();
     let mut has_mem = false;
-    for_n(attrs.len()) {
+    for(0..attrs.len()) {
         i =>
             let a = &attrs[i];
             let p = a.path.as_str();
@@ -294,14 +288,14 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
                 let mut f_opt: Option<String> = None;
                 let mut t_opt: Option<String> = None;
                 let mut c_opt: Option<String> = None;
-                for_n(a.args.len()) {
+                for(0..a.args.len()) {
                     j =>
                         let arg = &a.args[j];
                         match(&arg.key) {
                             Some(k) =>
                                 if(k.as_str() == "file") { f_opt = Some(clone(&arg.value)) }
                                 else if(k.as_str() == "theorem") { t_opt = Some(clone(&arg.value)) }
-                                else when(k.as_str() == "cert") { c_opt = Some(clone(&arg.value)) },
+                                else { if(k.as_str() == "cert") { c_opt = Some(clone(&arg.value)) }; },
                             None => ()
                         }
                 };
@@ -313,19 +307,19 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
                 if(a.args.len() == 1 and { a.args[0].key.is_none() }) {
                     let arg0 = &a.args[0];
                     Vec::push(&mut requires, clone(&arg0.value))
-                } else when(a.raw.len() > 0) {
+                } else { if(a.raw.len() > 0) {
                     Vec::push(&mut requires, clone(&a.raw))
-                }
+                }; }
             } else if(p == "verify::ensures") {
                 if(a.args.len() == 1 and { a.args[0].key.is_none() }) {
                     let arg0 = &a.args[0];
                     Vec::push(&mut ensures, clone(&arg0.value))
-                } else when(a.raw.len() > 0) {
+                } else { if(a.raw.len() > 0) {
                     Vec::push(&mut ensures, clone(&a.raw))
-                }
-            } else when(p == "verify::mem") {
+                }; }
+            } else { if(p == "verify::mem") {
                 has_mem = true
-            }
+            }; }
     };
     let _ = (attr_kv, attr_value);
     FnSpec {
@@ -340,39 +334,39 @@ pub fn parse_source_meta(src: &str) -> SourceMeta {
     let mut structs: Vec<StructDef> = Vec::new();
     let mut enums: Vec<EnumDef> = Vec::new();
     let mut fns: Vec<FnSpec> = Vec::new();
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         n =>
             let k = t.nodes[n].kind;
             if(k == Kind::Struct) { Vec::push(&mut structs, collect_struct_def(&t, n)) }
             else if(k == Kind::Enum) { Vec::push(&mut enums, collect_enum_def(&t, n)) }
-            else when(k == Kind::Fn) { Vec::push(&mut fns, collect_fn_spec(&t, n)) }
+            else { if(k == Kind::Fn) { Vec::push(&mut fns, collect_fn_spec(&t, n)) }; }
     };
     SourceMeta { structs: structs, enums: enums, fns: fns }
 }
 
 pub fn find_fn_spec<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a FnSpec> {
     let mut found: Option<usize> = None;
-    for_n(meta.fns.len()) {
+    for(0..meta.fns.len()) {
         i =>
-            when(found.is_none() and { meta.fns[i].name.as_str() == name }) { found = Some(i) }
+            if(found.is_none() and { meta.fns[i].name.as_str() == name }) { found = Some(i) };
     };
     match(found) { Some(i) => Some(&meta.fns[i]), None => None }
 }
 
 pub fn find_struct_def<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a StructDef> {
     let mut found: Option<usize> = None;
-    for_n(meta.structs.len()) {
+    for(0..meta.structs.len()) {
         i =>
-            when(found.is_none() and { meta.structs[i].name.as_str() == name }) { found = Some(i) }
+            if(found.is_none() and { meta.structs[i].name.as_str() == name }) { found = Some(i) };
     };
     match(found) { Some(i) => Some(&meta.structs[i]), None => None }
 }
 
 pub fn find_enum_def<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a EnumDef> {
     let mut found: Option<usize> = None;
-    for_n(meta.enums.len()) {
+    for(0..meta.enums.len()) {
         i =>
-            when(found.is_none() and { meta.enums[i].name.as_str() == name }) { found = Some(i) }
+            if(found.is_none() and { meta.enums[i].name.as_str() == name }) { found = Some(i) };
     };
     match(found) { Some(i) => Some(&meta.enums[i]), None => None }
 }
@@ -407,23 +401,23 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
     let filter_on = used_names.len() > 0;
     let mut out = String::new();
     // Emit enums first so structs referencing enum fields (e.g. `UseClass`) always type-check.
-    for_n(meta.enums.len()) {
+    for(0..meta.enums.len()) {
         i =>
             let en = &meta.enums[i];
             let keep = enum_lean_compatible(en)
                 and { not(filter_on) or { used_names.contains(&en.name) } };
-            when(keep) {
+            if(keep) {
                 out.push_str("inductive ");
                 out.push_str(en.name.as_str());
                 out.push_str(" where\n");
-                for_n(en.variants.len()) {
+                for(0..en.variants.len()) {
                     vi =>
                         let vr = &en.variants[vi];
                         out.push_str("  | ");
                         out.push_str(vr.name.as_str());
-                        when(vr.field_tys.len() > 0) {
+                        if(vr.field_tys.len() > 0) {
                             out.push_str(" : ");
-                            for_n(vr.field_tys.len()) {
+                            for(0..vr.field_tys.len()) {
                                 fi =>
                                     out.push_str(
                                         glorious_ty_to_lean(vr.field_tys[fi].as_str()).as_str()
@@ -435,18 +429,18 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
                         out.push('\n')
                 };
                 out.push_str("  deriving DecidableEq, Repr\n\n")
-            }
+            };
     };
-    for_n(meta.structs.len()) {
+    for(0..meta.structs.len()) {
         i =>
             let st = &meta.structs[i];
             let keep = struct_lean_compatible(st)
                 and { not(filter_on) or { used_names.contains(&st.name) } };
-            when(keep) {
+            if(keep) {
                 out.push_str("structure ");
                 out.push_str(st.name.as_str());
                 out.push_str(" where\n");
-                for_n(st.fields.len()) {
+                for(0..st.fields.len()) {
                     fi =>
                         let fld = &st.fields[fi];
                         out.push_str("  ");
@@ -456,7 +450,7 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
                         out.push('\n')
                 };
                 out.push_str("  deriving DecidableEq, Repr\n\n")
-            }
+            };
     };
     out
 }
@@ -475,7 +469,7 @@ fn is_ident_ch(c: i64) -> Bool {
 fn replace_ident(expr: &str, target: &str, replacement: &str) -> String {
     let bs = expr.as_bytes();
     let tb = target.as_bytes();
-    when(tb.len() == 0 or { bs.len() < tb.len() }) { return(String::from(expr), @replace_ident) };
+    if(tb.len() == 0 or { bs.len() < tb.len() }) { return(String::from(expr), @replace_ident) };
     let mut out = String::with_capacity(bs.len() + 16);
     let mut i = 0usize;
     while({ i < bs.len() }) {
@@ -520,31 +514,27 @@ pub fn spec_expr_to_lean(raw: &str, call_expr: &str) -> String {
 // Auto-generate Lean 4 specification obligation `Prop` definitions & theorem signatures
 // from `#[verify::requires(...)]` and `#[verify::ensures(...)]`.
 pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
-    when(spec.requires.len() == 0 and { spec.ensures.len() == 0 }) {
+    if(spec.requires.len() == 0 and { spec.ensures.len() == 0 }) {
         return(String::new(), @emit_lean_spec_obligation)
     };
     let has_mut = fn_has_mut_params(spec);
     let mut call_expr = String::from("(");
     call_expr.push_str(spec.name.as_str());
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             call_expr.push(' ');
             call_expr.push_str(spec.params[i].name.as_str())
     };
     call_expr.push(')');
-    let result_expr = if(has_mut) { str_cat(("(", call_expr.as_str(), ").1")) }
-    else if(is_mem) { str_cat(("(", spec.name.as_str(), " ", "m", ")")) }
+    let result_expr = if(has_mut) { "(" + call_expr.as_str() + ").1" }
+    else if(is_mem) { "(" + spec.name.as_str() + " " + "m" + ")" }
     else { clone(&call_expr) };
 
-    let mut out = str_cat((
-        "-- Auto-generated specification from #[verify::requires] / #[verify::ensures] for `",
-        spec.name.as_str(),
-        "`\n"
-    ));
+    let mut out = "-- Auto-generated specification from #[verify::requires] / #[verify::ensures] for `" + spec.name.as_str() + "`\n";
     out.push_str("def ");
     out.push_str(spec.name.as_str());
     out.push_str("_spec");
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             out.push_str(" (");
             out.push_str(spec.params[i].name.as_str());
@@ -552,9 +542,9 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
             out.push_str(glorious_ty_to_lean(spec.params[i].base_ty.as_str()).as_str());
             out.push(')')
     };
-    when(is_mem) { out.push_str(" (m : Glorious.Mem)") };
+    if(is_mem) { out.push_str(" (m : Glorious.Mem)") };
     out.push_str(" : Prop :=\n  ");
-    for_n(spec.requires.len()) {
+    for(0..spec.requires.len()) {
         ri =>
             out.push('(');
             out.push_str(spec_expr_to_lean(
@@ -568,18 +558,18 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     } else if(is_mem) {
         out.push_str("∃ r m', ");
         out.push_str(spec.name.as_str());
-        for_n(spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
+        for(0..spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
         out.push_str(" m = some (r, m')");
-        for_n(spec.ensures.len()) {
+        for(0..spec.ensures.len()) {
             ei =>
                 out.push_str(" ∧ (");
                 out.push_str(spec_expr_to_lean(spec.ensures[ei].as_str(), "r").as_str());
                 out.push(')')
         }
     } else {
-        for_n(spec.ensures.len()) {
+        for(0..spec.ensures.len()) {
             ei =>
-                when(ei > 0) { out.push_str(" ∧ ") };
+                if(ei > 0) { out.push_str(" ∧ ") };
                 out.push('(');
                 out.push_str(spec_expr_to_lean(
                     spec.ensures[ei].as_str(),
@@ -593,7 +583,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     out.push_str("-- theorem ");
     out.push_str(spec.name.as_str());
     out.push_str("_correct");
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             out.push_str(" (");
             out.push_str(spec.params[i].name.as_str());
@@ -601,12 +591,12 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
             out.push_str(glorious_ty_to_lean(spec.params[i].base_ty.as_str()).as_str());
             out.push(')')
     };
-    when(is_mem) { out.push_str(" (m : Glorious.Mem)") };
+    if(is_mem) { out.push_str(" (m : Glorious.Mem)") };
     out.push_str(" : ");
     out.push_str(spec.name.as_str());
     out.push_str("_spec");
-    for_n(spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
-    when(is_mem) { out.push_str(" m") };
+    for(0..spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
+    if(is_mem) { out.push_str(" m") };
     out.push_str(" := ...\n\n");
     out
 }

@@ -254,7 +254,7 @@ fn is_sorted_pairs(v: &Vec<Pair>) -> Bool {
     while({ i < v.len() and { ok } }) {
         let a = &v[i - 1];
         let b = &v[i];
-        when(a.key > b.key or { a.key == b.key and { a.idx > b.idx } }) { ok = false };
+        if(a.key > b.key or { a.key == b.key and { a.idx > b.idx } }) { ok = false };
         i = i + 1
     };
     ok
@@ -277,7 +277,7 @@ fn check_size(n: usize) -> Bool {
     Vec::sort_by(&mut v, fn(a: &Pair, b: &Pair) -> Bool { a.key < b.key });
     let mut j: usize = 1;
     while({ j < v.len() }) {
-        when(v[j - 1].key > v[j].key) { return(false, @check_size) };
+        if(v[j - 1].key > v[j].key) { return(false, @check_size) };
         j = j + 1
     };
     true
@@ -298,7 +298,7 @@ fn check_effect_unwind() -> Bool {
     handle {
         Vec::sort_by(&mut v, fn(a: &i64, b: &i64) -> Bool / {Abort} {
             cmp_count = cmp_count + 1;
-            when(cmp_count > 120) { abort_sort() };
+            if(cmp_count > 120) { abort_sort() };
             *a < *b
         })
     } {

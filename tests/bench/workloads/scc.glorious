@@ -3,6 +3,7 @@
 // connected components are found by Tarjan's algorithm (without recursion),
 // the components' graph is walked for the heaviest chain of dependencies,
 // and the nodes are visited breadth first from node 0.
+use std::intrinsics::{int_and};
 use std::collections::{VecDeque};
 
 struct Rng { state: i64 }
@@ -203,7 +204,7 @@ fn breadth_first(g: &Graph, source: usize) -> (usize, usize, usize) {
 fn main() -> i64 {
     let mut rng = Rng { state: 2024 };
     let g = generate(&mut rng, 1000000, 4);
-    say(g.targets.len());
+    println(g.targets.len());
     let comps = components(&g);
     let mut largest = 0;
     let mut single = 0;
@@ -213,12 +214,12 @@ fn main() -> i64 {
         if(comps.sizes[k] == 1) { single = single + 1 };
         k = k + 1
     };
-    say(comps.sizes.len());
-    say(largest);
-    say(single);
-    say(heaviest_chain(&g, &comps));
+    println(comps.sizes.len());
+    println(largest);
+    println(single);
+    println(heaviest_chain(&g, &comps));
     let (reached, total, deepest) = breadth_first(&g, 0);
-    say(reached);
-    say(total);
+    println(reached);
+    println(total);
     deepest as i64
 }

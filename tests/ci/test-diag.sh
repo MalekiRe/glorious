@@ -264,22 +264,22 @@ fn main() -> i64 {
         let lib = argv[1].as_str();
         let dir = argv[2].as_str();
         println("=== CASE: TYPE_MISMATCH ===");
-        render_case("example.glorious", str_cat((dir, "/type_mismatch.glorious")).as_str(), lib, false);
+        render_case("example.glorious", ("" + dir + "/type_mismatch.glorious").as_str(), lib, false);
 
         println("=== CASE: EFFECT_MISSING ===");
-        render_case("effect_missing.glorious", str_cat((dir, "/effect_missing.glorious")).as_str(), lib, false);
+        render_case("effect_missing.glorious", ("" + dir + "/effect_missing.glorious").as_str(), lib, false);
 
         println("=== CASE: LINEAR_TWICE ===");
-        render_case("linear_twice.glorious", str_cat((dir, "/linear_twice.glorious")).as_str(), lib, false);
+        render_case("linear_twice.glorious", ("" + dir + "/linear_twice.glorious").as_str(), lib, false);
 
         println("=== CASE: TYPO_VAR ===");
-        render_case("typo_var.glorious", str_cat((dir, "/typo_var.glorious")).as_str(), lib, false);
+        render_case("typo_var.glorious", ("" + dir + "/typo_var.glorious").as_str(), lib, false);
 
         println("=== CASE: SYNTAX_MULTI ===");
-        render_case("syntax_multi.glorious", str_cat((dir, "/syntax_multi.glorious")).as_str(), lib, false);
+        render_case("syntax_multi.glorious", ("" + dir + "/syntax_multi.glorious").as_str(), lib, false);
 
         println("=== CASE: COLOR_CHECK ===");
-        render_case("example.glorious", str_cat((dir, "/type_mismatch.glorious")).as_str(), lib, true);
+        render_case("example.glorious", ("" + dir + "/type_mismatch.glorious").as_str(), lib, true);
 
         println("=== CASE: MULTILINE_AND_MULTIFILE ===");
         let src_a = String::from("fn alpha() -> i64 {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n    let f = 6;\n    let g = 7;\n    a + g\n}\n");

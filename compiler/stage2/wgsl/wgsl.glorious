@@ -5,6 +5,7 @@
 // directly to `@compute @workgroup_size(64, 1, 1)` WGSL shaders with storage buffers,
 // uniform parameter structs, workgroup shared memory, barriers, and structured CFG.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use crate::stage2::core::{
     Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE,
@@ -26,7 +27,7 @@ use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, bu
 effect WgslErr { [0, 0] fail_wgsl(msg: String) -> ! }
 
 fn wgsl_ty(t: STy) -> &'static str { match(t) { STy::I1 => "bool", STy::F16 => "f16", STy::F32 => "f32", STy::F64 => "f32", _ => "u32" } }
-fn vname(v: usize) -> String { str_cat(("v", v)) }
+fn vname(v: usize) -> String { "v" + v }
 fn wgsl_tbl(k: usize, tbl: &[(usize, &'static str)]) -> Option<&'static str> { find_idx(tbl.len()) { i => tbl[i].0 == k } and { i => Some(tbl[i].1) } }
 
 // IEEE-754 binary64 -> binary32 round-to-nearest-even bit conversion (WGSL has no f64).
@@ -89,7 +90,7 @@ fn fn_uses_f16(f: &SFn) -> Bool {
 }
 
 fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, ii: usize) / {WgslErr} {
-    let inst = f.insts[ii]; when(inst.dead) { return((), @emit_wgsl_inst) };
+    let inst = f.insts[ii]; if(inst.dead) { return((), @emit_wgsl_inst) };
     let r = if(inst.res != SNO) { vname(inst.res) } else { String::new() };
     let a = fn(idx: usize) -> String { vname(idx) };
     match(inst.op) {
@@ -156,7 +157,7 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                         None =>
                             if(k == GPU_F16_ADD or { k == GPU_F16_SUB } or { k == GPU_F16_MUL }) { push_parts(out, ("    ", r.as_str(), " = ", ga(0).as_str(), if(k == GPU_F16_ADD) { " + " } else if(k == GPU_F16_SUB) { " - " } else { " * " }, ga(1).as_str(), ";\n")) }
                             else if(k == GPU_F16_FMA) { push_parts(out, (("    ", r.as_str(), " = fma(", ga(0).as_str(), ", "), (ga(1).as_str(), ", ", ga(2).as_str(), ");\n"))) }
-                            else { fail_wgsl(str_cat(("wgsl: unsupported gpu.prim#", k))) }
+                            else { fail_wgsl("wgsl: unsupported gpu.prim#" + k) }
                     }
                 }
             },
@@ -167,7 +168,7 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
             else if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 } or { k == GM_ST_GLOBAL_F32 } or { k == GM_ST_GLOBAL_U32 }) {
                 let pv = f.args[asp.start];
                 let bi = if(pv < buf_binding.len() and { buf_binding[pv] != SNO }) { buf_binding[pv] } else { 0 };
-                let slot = str_cat(("buf_", bi, "[", ga(1).as_str(), "]"));
+                let slot = "buf_" + bi + "[" + ga(1).as_str() + "]";
                 if(k == GM_LD_GLOBAL_F32) { push_parts(out, ("    ", r.as_str(), " = bitcast<f32>(", slot.as_str(), ");\n")) }
                 else if(k == GM_LD_GLOBAL_U32) { push_parts(out, ("    ", r.as_str(), " = ", slot.as_str(), ";\n")) }
                 else if(k == GM_ST_GLOBAL_F32) { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", ga(2).as_str(), ");\n")) }
@@ -179,24 +180,24 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                 let bi = if(pv < buf_binding.len() and { buf_binding[pv] != SNO }) { buf_binding[pv] } else { 0 };
                 let idx_s = ga(1);
                 if(is_ld) {
-                    when(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
+                    if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
-                        for_n(4) { lane => when(vs[lane] != SNO) {
-                            let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
+                        for(0..4) { lane => if(vs[lane] != SNO) {
+                            let slot = "buf_" + bi + "[(" + idx_s.as_str() + " << 2u) + " + lane + "u]";
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
-                        } }
-                    }
+                        }; }
+                    };
                 } else {
-                    for_n(4) { lane =>
-                        let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
+                    for(0..4) { lane =>
+                        let slot = "buf_" + bi + "[(" + idx_s.as_str() + " << 2u) + " + lane + "u]";
                         let src = ga(2 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
                         else { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", src.as_str(), ");\n")) }
                     }
                 }
             } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 } or { k == GM_ST_SHARED_F32 } or { k == GM_ST_SHARED_U32 }) {
-                let slot = str_cat(("glo_smem[", ga(0).as_str(), " >> 2u]"));
+                let slot = "glo_smem[" + ga(0).as_str() + " >> 2u]";
                 if(k == GM_LD_SHARED_F32) { push_parts(out, ("    ", r.as_str(), " = bitcast<f32>(", slot.as_str(), ");\n")) }
                 else if(k == GM_LD_SHARED_U32) { push_parts(out, ("    ", r.as_str(), " = ", slot.as_str(), ";\n")) }
                 else if(k == GM_ST_SHARED_F32) { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", ga(1).as_str(), ");\n")) }
@@ -206,23 +207,23 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                 let is_ld = k == GM_LD_SHARED_F32X4 or { k == GM_LD_SHARED_U32X4 };
                 let off_s = ga(0);
                 if(is_ld) {
-                    when(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
+                    if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
-                        for_n(4) { lane => when(vs[lane] != SNO) {
-                            let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
+                        for(0..4) { lane => if(vs[lane] != SNO) {
+                            let slot = "glo_smem[(" + off_s.as_str() + " >> 2u) + " + lane + "u]";
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
-                        } }
-                    }
+                        }; }
+                    };
                 } else {
-                    for_n(4) { lane =>
-                        let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
+                    for(0..4) { lane =>
+                        let slot = "glo_smem[(" + off_s.as_str() + " >> 2u) + " + lane + "u]";
                         let src = ga(1 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
                         else { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", src.as_str(), ");\n")) }
                     }
                 }
-            } else { fail_wgsl(str_cat(("wgsl: unsupported gpu.mem#", k))) },
+            } else { fail_wgsl("wgsl: unsupported gpu.mem#" + k) },
         SOp::GpuMemOut(_, _) => (),
         _ => fail_wgsl(String::from("wgsl: unsupported SSA instruction"))
     }
@@ -230,32 +231,32 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
 
 fn emit_wgsl_edge(out: &mut String, f: &SFn, tb: usize, asp: Span) {
     let bps = &f.blocks[tb].params; let n = if(asp.len < bps.len()) { asp.len } else { bps.len() };
-    for_n(n) { i => push_parts(out, ("    let _t", i, " = v", f.args[asp.start + i], ";\n")) };
-    for_n(n) { i => push_parts(out, ("    v", bps[i], " = _t", i, ";\n")) }
+    for(0..n) { i => push_parts(out, ("    let _t", i, " = v", f.args[asp.start + i], ";\n")) };
+    for(0..n) { i => push_parts(out, ("    v", bps[i], " = _t", i, ";\n")) }
 }
 
 fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
     let (sym, nv) = (if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() }, f.val_tys.len());
     let (mut buf_binding, mut n_bufs, mut scalar_params) = (Vec::filled(nv, SNO), 0usize, Vec::new());
-    for_n(f.params.len()) { i =>
+    for(0..f.params.len()) { i =>
         let (pv, ty) = (f.params[i], f.val_tys[f.params[i]]);
         if(ty is STy::I64 or { ty is STy::Ptr }) {
             buf_binding[pv] = n_bufs;
             push_parts(out, ("@group(", entry_idx, ") @binding(", n_bufs, ") var<storage, read_write> buf_", n_bufs, ": array<u32>;\n")); n_bufs = n_bufs + 1
         } else { Vec::push(&mut scalar_params, (i, pv)) }
     };
-    when(scalar_params.len() > 0) {
+    if(scalar_params.len() > 0) {
         push_parts(out, ("struct Params_", entry_idx, " {\n"));
-        for_n(scalar_params.len()) { k => push_parts(out, ("  p", k, ": ", wgsl_ty(f.val_tys[scalar_params[k].1]), ",\n")) };
+        for(0..scalar_params.len()) { k => push_parts(out, ("  p", k, ": ", wgsl_ty(f.val_tys[scalar_params[k].1]), ",\n")) };
         push_parts(out, ("};\n@group(", entry_idx, ") @binding(", n_bufs, ") var<uniform> params_", entry_idx, ": Params_", entry_idx, ";\n"))
     };
-    when(any_of(f.insts.len()) { i => not(f.insts[i].dead) and { match(f.insts[i].op) { SOp::GpuMem(k, _) => (k >= 16 and { k <= 23 }) or { k == GM_LD_SHARED_U32X4 } or { k == GM_ST_SHARED_U32X4 }, _ => false } } }) {
+    if(any_of(f.insts.len()) { i => not(f.insts[i].dead) and { match(f.insts[i].op) { SOp::GpuMem(k, _) => (k >= 16 and { k <= 23 }) or { k == GM_LD_SHARED_U32X4 } or { k == GM_ST_SHARED_U32X4 }, _ => false } } }) {
         out.push_str("var<workgroup> glo_smem: array<u32, 4096>;\n")
     };
     let mut v4_outs: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
-    for_n(f.insts.len()) { i =>
+    for(0..f.insts.len()) { i =>
         let inst = f.insts[i];
-        when(not(inst.dead)) { match(inst.op) {
+        if(not(inst.dead)) { match(inst.op) {
             SOp::GpuMemOut(h, lane) =>
                 let pos = match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == h }) {
                     Some(j) => j, None => Vec::push(&mut v4_outs, (h, SNO, SNO, SNO, SNO)); v4_outs.len() - 1
@@ -264,25 +265,25 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
                 v4_outs[pos] = if(lane == 0) { (h, inst.res, b, c, d) } else if(lane == 1) { (h, a, inst.res, c, d) }
                     else if(lane == 2) { (h, a, b, inst.res, d) } else { (h, a, b, c, inst.res) },
             _ => ()
-        } }
+        } };
     };
     if(fn_uses_subgroups(f)) {
         push_parts(out, ("\n@compute @workgroup_size(64, 1, 1)\nfn ", sym, "(\n  @builtin(local_invocation_id) lid: vec3<u32>,\n  @builtin(workgroup_id) wid: vec3<u32>,\n  @builtin(num_workgroups) nwg: vec3<u32>,\n  @builtin(subgroup_invocation_id) sub_lid: u32,\n  @builtin(subgroup_size) sub_sz: u32\n) {\n"))
     } else {
         push_parts(out, ("\n@compute @workgroup_size(64, 1, 1)\nfn ", sym, "(\n  @builtin(local_invocation_id) lid: vec3<u32>,\n  @builtin(workgroup_id) wid: vec3<u32>,\n  @builtin(num_workgroups) nwg: vec3<u32>\n) {\n"))
     };
-    for_n(nv) { v => when(not(f.val_tys[v] is STy::Void)) {
+    for(0..nv) { v => if(not(f.val_tys[v] is STy::Void)) {
         let init = if(f.val_tys[v] is STy::I1) { "false" } else if(f.val_tys[v] is STy::F16) { "0.0h" } else if(f.val_tys[v] is STy::F32 or { f.val_tys[v] is STy::F64 }) { "0.0" } else { "0u" };
         push_parts(out, ("  var v", v, ": ", wgsl_ty(f.val_tys[v]), " = ", init, ";\n"))
-    } };
-    for_n(scalar_params.len()) { k => push_parts(out, ("  v", scalar_params[k].1, " = params_", entry_idx, ".p", k, ";\n")) };
+    }; };
+    for(0..scalar_params.len()) { k => push_parts(out, ("  v", scalar_params[k].1, " = params_", entry_idx, ".p", k, ";\n")) };
     let nb = f.blocks.len();
-    if(nb <= 1) { when(nb == 1) { for_n(f.blocks[0].insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, f.blocks[0].insts[k]) } } }
+    if(nb <= 1) { if(nb == 1) { for(0..f.blocks[0].insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, f.blocks[0].insts[k]) } }; }
     else {
         out.push_str("  var _bb: u32 = 0u;\n  loop {\n    switch (_bb) {\n");
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             let blk = &f.blocks[bi]; push_parts(out, ("      case ", bi, "u: {\n"));
-            for_n(blk.insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, blk.insts[k]) };
+            for(0..blk.insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, blk.insts[k]) };
             match(blk.term) {
                 STerm::Ret(_) => out.push_str("        return;\n"), STerm::Unreachable => out.push_str("        return;\n"),
                 STerm::Br(tb, asp) => emit_wgsl_edge(out, f, tb, asp); push_parts(out, ("        _bb = ", tb, "u;\n")),
@@ -292,7 +293,7 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
                     push_parts(out, ("          _bb = ", fb, "u;\n        }\n")),
                 STerm::Switch(vv, db, dsp, cs) =>
                     push_parts(out, ("        switch (v", vv, ") {\n"));
-                    for_n(cs.len) { j =>
+                    for(0..cs.len) { j =>
                         let (cv, tb) = f.sw_cases[cs.start + j];
                         push_parts(out, ("          case ", int_and(cv, 4294967295i64) as usize, "u: {\n"));
                         emit_wgsl_edge(out, f, tb, dsp);
@@ -310,20 +311,20 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
 pub fn emit_wgsl_module(p: &mut Program, ctors: &Vec<String>) -> Result<String, String> {
     let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_wgsl_module), Ok(s) => s };
     let (mut need_f16, mut need_sub) = (false, false);
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let ek = sp.fns[i].export_kind;
-        when(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) {
-            when(fn_uses_f16(&sp.fns[i])) { need_f16 = true };
-            when(fn_uses_subgroups(&sp.fns[i])) { need_sub = true }
-        }
+        if(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) {
+            if(fn_uses_f16(&sp.fns[i])) { need_f16 = true };
+            if(fn_uses_subgroups(&sp.fns[i])) { need_sub = true };
+        };
     };
     let (mut out, mut err, mut emitted) = (String::from("// Generated directly by Glorious Stage 2 WebGPU WGSL backend (zero LLVM)\n\n"), String::new(), 0usize);
-    when(need_f16) { out.push_str("enable f16;\n") };
-    when(need_sub) { out.push_str("enable subgroups;\n") };
-    when(need_f16 or { need_sub }) { out.push_str("\n") };
+    if(need_f16) { out.push_str("enable f16;\n") };
+    if(need_sub) { out.push_str("enable subgroups;\n") };
+    if(need_f16 or { need_sub }) { out.push_str("\n") };
     handle {
-        for_n(sp.fns.len()) { i => let ek = sp.fns[i].export_kind; when(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) { emit_wgsl_entry(&mut out, &sp.fns[i], emitted); emitted = emitted + 1 } };
-        when(emitted == 0) { fail_wgsl(String::from("wgsl: no compute kernel functions found")) }
+        for(0..sp.fns.len()) { i => let ek = sp.fns[i].export_kind; if(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) { emit_wgsl_entry(&mut out, &sp.fns[i], emitted); emitted = emitted + 1 }; };
+        if(emitted == 0) { fail_wgsl(String::from("wgsl: no compute kernel functions found")) };
     }() { _ => (), fail_wgsl(msg) => err = msg };
     if(not(err.is_empty())) { Err(err) } else { Ok(out) }
 }

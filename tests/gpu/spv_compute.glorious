@@ -13,20 +13,20 @@ use std::gpu::{
 #[spirv_compute]
 pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 // 2. Vulkan Compute Subgroup reduction + Workgroup shared memory + strict f16 arithmetic!
 #[spirv_compute]
 pub fn spv_subgroup_f16(inp: u64, out: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let v = unsafe { gpu_ld_global_f32(inp, i as u64) };
         // Strict hardware binary16 multiply-add (OpTypeFloat 16, never widened to f32!)
         let h = gpu_f16_from_f32(v);
@@ -38,8 +38,8 @@ pub fn spv_subgroup_f16(inp: u64, out: u64, n: u32) {
             gpu_ld_shared_f32(gpu_tid_x() * 4u32)
         };
         let s = warp_reduce_sum_f32(sv);
-        when(gpu_lane_id() == 0u32) {
+        if(gpu_lane_id() == 0u32) {
             unsafe { gpu_st_global_f32(out, (i / 32u32) as u64, s) }
-        }
-    }
+        };
+    };
 }

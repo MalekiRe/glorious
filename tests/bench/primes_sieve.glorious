@@ -1,6 +1,7 @@
 // Segmented Sieve of Eratosthenes up to 60,000,000 using L1-sized 32 KiB
 // `Vec<u8>` segments and tight strided odd-multiple marking loops.
 
+use std::intrinsics::{int_and};
 const LIMIT: usize = 60000000;
 const SEG_SIZE: usize = 32768;
 
@@ -86,7 +87,7 @@ fn main() -> i64 {
         low = low + SEG_SIZE
     };
 
-    say(count);
-    say(last_prime);
+    println(count);
+    println(last_prime);
     checksum
 }

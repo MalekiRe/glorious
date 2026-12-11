@@ -3,6 +3,7 @@
 // transforms over N = 65536 repeated across perturbed signals; spectral and
 // roundtrip checksums.
 
+use std::intrinsics::{int_and};
 extern "C" {
     fn sin(x: f64) -> f64;
     fn cos(x: f64) -> f64;
@@ -135,7 +136,7 @@ fn main() -> i64 {
         r = r + 1
     };
 
-    say(int(spec_energy * 100.0));
-    say(roundtrip_err < 0.000001);
+    println(int(spec_energy * 100.0));
+    println(roundtrip_err < 0.000001);
     int(sample_acc * 100000.0)
 }

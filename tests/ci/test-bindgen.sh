@@ -386,7 +386,7 @@ fn main() / {Console} {
         let f = fma(2.5, 4.0, 7.0);
         let s0 = sin(0.0);
         let c0 = cos(0.0);
-        println(str_cat(((h * 10.0) as i64, "|", (f * 10.0) as i64, "|", (s0 * 10.0) as i64, "|", (c0 * 10.0) as i64)).as_str())
+        println(("" + (h * 10.0) as i64 + "|" + (f * 10.0) as i64 + "|" + (s0 * 10.0) as i64 + "|" + (c0 * 10.0) as i64).as_str())
     }
 }
 EOF
@@ -450,15 +450,11 @@ fn main() / {Console} {
         let mut i = 0usize;
         while({ ok_bytes and { i < sb.len() } }) {
             let b = ptr_read<u8>(ptr_mut_address(obuf) + i, -8);
-            when(b != sb[i]) { ok_bytes = false };
+            if(b != sb[i]) { ok_bytes = false };
             i = i + 1
         };
         free_of(dst_cap); free_of(cbuf); free_of(out_cap); free_of(obuf);
-        println(str_cat((
-            if(ver_match) { "V1" } else { "V0" }, "|",
-            c as i64, "|",
-            if(rc1 == Z_OK and { rc2 == Z_OK } and { ok_bytes }) { "ZOK" } else { "ZBAD" }
-        )).as_str())
+        println(("" + (if(ver_match) { "V1" } else { "V0" }) + "|" + c as i64 + "|" + (if(rc1 == Z_OK and { rc2 == Z_OK } and { ok_bytes }) { "ZOK" } else { "ZBAD" })).as_str())
     }
 }
 EOF
@@ -501,7 +497,7 @@ fn main() / {Console} {
         ptr_store(req, timespec::new(0i64, 1000000i64));
         let rc = nanosleep(ptr_const(req), ptr_mut_at(0usize));
         free_of(req);
-        println(str_cat((if(lay) { "T1" } else { "T0" }, "|", if(now > 1700000000i64) { "EPOCH_OK" } else { "EPOCH_BAD" }, "|", rc as i64)).as_str())
+        println(("" + (if(lay) { "T1" } else { "T0" }) + "|" + (if(now > 1700000000i64) { "EPOCH_OK" } else { "EPOCH_BAD" }) + "|" + rc as i64).as_str())
     }
 }
 EOF

@@ -1,5 +1,0 @@
-// Canonical re-export of `std::iterator` (matching `core::iter`) so
-// `use std::iter::*` and `use std::iterator::*` expose the exact same
-// monomorphized iterator traits, adapters, and consumers.
-pub use std::iterator::*;
-pub use std::vec::{collect, map_collect};

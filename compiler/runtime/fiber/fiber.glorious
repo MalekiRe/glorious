@@ -1,6 +1,7 @@
 // Unwinding, direct/resumptive effect fibers, stack-overflow guard,
 // and closure/resumption release (`glo3_give_up`, `glo3_cancel_callable`, etc.).
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address, ptr_mut_at};
 use crate::mem::{
     OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
     TLS_STACKS_PTR, TLS_MADE_PTR, TLS_ALTSTACK,
@@ -96,7 +97,7 @@ pub extern "C" fn glo3_scope_exp() -> u64 {
 pub extern "C" fn glo3_arm_left_exp(scope: u64) {
     unsafe {
         let w = running() + RUN_UNWIND;
-        when(r_u64(w) == U64_MAX) { w_u64(w, scope) };
+        if(r_u64(w) == U64_MAX) { w_u64(w, scope) };
         w_u64(w + 24, scope)
     }
 }
@@ -105,9 +106,9 @@ pub extern "C" fn glo3_arm_left_exp(scope: u64) {
 pub extern "C" fn glo3_handler_left_exp(scope: u64) -> u8 {
     unsafe {
         let w = running() + RUN_UNWIND;
-        when(r_u64(w + 24) == scope) { w_u64(w + 24, 0u64) };
+        if(r_u64(w + 24) == scope) { w_u64(w + 24, 0u64) };
         let raised = r_u64(w) == scope;
-        when(raised) { w_u64(w, U64_MAX) };
+        if(raised) { w_u64(w, U64_MAX) };
         if(raised) { 1u8 } else { 0u8 }
     }
 }
@@ -119,7 +120,7 @@ pub extern "C" fn glo3_save_exp() -> *mut u8 {
         let k = xmalloc(32);
         let pay0 = r_usize(w + 16);
         let pay = if(pay0 != 0) { glo_alloc_detach_scoped(pay0) } else { 0usize };
-        when(pay != pay0) { w_usize(w + 16, pay) };
+        if(pay != pay0) { w_usize(w + 16, pay) };
         w_u64(k, r_u64(w));
         w_u64(k + 8, r_u64(w + 8));
         w_usize(k + 16, pay);
@@ -146,7 +147,7 @@ pub extern "C" fn glo3_discard_exp(kept: *mut u8) {
     unsafe {
         let k = ptr_mut_address(kept);
         let pay = r_usize(k + 16);
-        when(pay != 0) { rt_scoped_free(pay) };
+        if(pay != 0) { rt_scoped_free(pay) };
         free(k)
     }
 }
@@ -159,7 +160,7 @@ unsafe fn direct_arm(d: usize, op: u64) -> usize {
     let mut i = 0;
     let mut res = 0;
     while({ res == 0 and { i < n } }) {
-        when(r_u64(arms + i * 16) == op) { res = r_usize(arms + i * 16 + 8) };
+        if(r_u64(arms + i * 16) == op) { res = r_usize(arms + i * 16 + 8) };
         i = i + 1
     };
     res
@@ -196,7 +197,7 @@ pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
                     going = false
                 } else { d = r_usize(d + D_PREV) }
             };
-            when(going) {
+            if(going) {
                 if(f == 0) {
                     going = false
                 } else {
@@ -205,13 +206,13 @@ pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
                     let mut i = 0;
                     let mut served = false;
                     while({ not(served) and { i < nops } }) {
-                        when(r_u64(ops + i * 8) == op) { served = true };
+                        if(r_u64(ops + i * 8) == op) { served = true };
                         i = i + 1
                     };
                     if(served) { going = false }
                     else { f = r_usize(f + F_PARENT); list = r_usize(kept_handlers(run, f)) }
                 }
-            }
+            };
         };
         ptr_mut_at(out)
     }
@@ -240,7 +241,7 @@ pub extern "C" fn glo3_fiber_main_exp(f: *mut u8) {
 unsafe fn new_stack() -> usize {
     let sz = glo3_default_fiber_stack();
     let p = mmap(0, sz, 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
-    when(p == 18446744073709551615usize) { rt_wrong() };
+    if(p == 18446744073709551615usize) { rt_wrong() };
     let _ = mprotect(p, 4096, 0i32);
     let _ = madvise(p, sz, 16i32);
     p
@@ -313,14 +314,14 @@ pub extern "C" fn glo3_fiber_finish_exp(f: *mut u8, unwound: u8) {
 unsafe fn perform_in_fiber(op: u64, payload: usize) -> usize {
     let run = running();
     let f = r_usize(run + RUN_CURRENT);
-    when(f == 0) { rt_wrong() };
+    if(f == 0) { rt_wrong() };
     w_u64(f + F_STATE, 2u64);
     w_u64(f + F_OP, op);
     w_usize(f + F_PAYLOAD, payload);
     w_usize(f + F_HANDLERS, r_usize(run + RUN_HANDLERS));
     glo3_switch(f + F_SP, r_usize(f + F_BACK));
     let r = r_usize(f + F_RESUME);
-    when(r == 0) { unwind_to(CANCEL_TARGET) };
+    if(r == 0) { unwind_to(CANCEL_TARGET) };
     r
 }
 
@@ -390,12 +391,12 @@ pub unsafe fn on_overflow() {
 }
 
 pub unsafe fn setup_altstack_with_low(low: usize) {
-    when(low != 0) {
+    if(low != 0) {
         let tls = tls_get();
         w_usize(tls + TLS_THREAD_LOW, low)
     };
     let sp = mmap(0, 65536, 3i32, MAP_OWN, -1i32, 0i64);
-    when(sp != 18446744073709551615usize) {
+    if(sp != 18446744073709551615usize) {
         // Linux `stack_t`: sp at 0, flags at 8, size at 16.
         let mut ss: [usize; 3] = [0usize; 3];
         let ssp = ptr_mut_address(fixed_ptr(&ss));
@@ -406,20 +407,20 @@ pub unsafe fn setup_altstack_with_low(low: usize) {
         let tls = tls_get();
         let old = r_usize(tls + TLS_ALTSTACK);
         w_usize(tls + TLS_ALTSTACK, sp);
-        when(old != 0) { let _ = munmap(old, 65536); () }
-    }
+        if(old != 0) { let _ = munmap(old, 65536); () };
+    };
 }
 
 pub unsafe fn note_stack() {
     let mut low: usize = 0;
     let mut attr: [u64; 8] = [0u64; 8];
     let ap = ptr_mut_address(fixed_ptr(&attr));
-    when(pthread_getattr_np(pthread_self(), ap) == 0i32) {
+    if(pthread_getattr_np(pthread_self(), ap) == 0i32) {
         let mut addr: [usize; 1] = [0usize];
         let mut sz: [usize; 1] = [0usize];
         let got = pthread_attr_getstack(ap, ptr_mut_address(fixed_ptr(&addr)), ptr_mut_address(fixed_ptr(&sz))) == 0i32;
         let _ = pthread_attr_destroy(ap);
-        when(got) { low = r_usize(ptr_mut_address(fixed_ptr(&addr))) }
+        if(got) { low = r_usize(ptr_mut_address(fixed_ptr(&addr))) };
     };
     setup_altstack_with_low(low)
 }
@@ -430,19 +431,19 @@ pub extern "C" fn glo3_overflowed_exp(sig: i32, info: *const u8, _ctx: *mut u8) 
         let at = r_usize(ptr_address(info) + SI_ADDR);
         let tls = tls_peek();
         let mut ex = false;
-        when(tls != 0) {
+        if(tls != 0) {
             let low = r_usize(tls + TLS_THREAD_LOW);
-            when(low != 0 and { at + 1048576 >= low } and { at < low + 65536 }) { ex = true };
-            when(not(ex)) {
+            if(low != 0 and { at + 1048576 >= low } and { at < low + 65536 }) { ex = true };
+            if(not(ex)) {
                 let mptr = r_usize(tls + TLS_MADE_PTR);
                 let mlen = r_usize(tls + TLS_MADE_PTR + 8);
                 let mut i = 0;
                 while({ not(ex) and { i < mlen } }) {
                     let base = r_usize(mptr + i * 8);
-                    when(at >= base and { at < base + 65536 }) { ex = true };
+                    if(at >= base and { at < base + 65536 }) { ex = true };
                     i = i + 1
                 }
-            }
+            };
         };
         if(not(ex)) {
             let mut act: [u64; 20] = [0u64; 20];

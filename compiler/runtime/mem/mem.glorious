@@ -1,6 +1,7 @@
 // Low-level libc FFI, global .bss state offsets, per-thread TLS block,
 // raw memory helpers, and the native allocator / closure-env hooks (`glo3_*`).
 
+use std::intrinsics::{atomic_cmpxchg, atomic_load, atomic_rmw, atomic_store, fixed_ptr, int_and, int_xor, ptr_address, ptr_at, ptr_mut_address, ptr_mut_at, ptr_read, ptr_write};
 pub extern "C" {
     fn glo3_rt_state() -> usize;
     fn glo3_switch(save: usize, to: usize);
@@ -176,17 +177,17 @@ pub unsafe fn a_store_usize(at: usize, v: usize, ord: i64) { atomic_store<usize>
 
 pub unsafe fn xmalloc(n: usize) -> usize {
     let p = malloc(if(n == 0) { 1 } else { n });
-    when(p == 0) { abort() };
+    if(p == 0) { abort() };
     p
 }
 pub unsafe fn xcalloc(n: usize) -> usize {
     let p = calloc(1, if(n == 0) { 1 } else { n });
-    when(p == 0) { abort() };
+    if(p == 0) { abort() };
     p
 }
 pub unsafe fn xrealloc(at: usize, n: usize) -> usize {
     let p = realloc(at, if(n == 0) { 1 } else { n });
-    when(p == 0) { abort() };
+    if(p == 0) { abort() };
     p
 }
 
@@ -223,25 +224,25 @@ pub unsafe fn tls_peek() -> usize {
 pub extern "C" fn glo3_tls_dtor_exp(p_raw: *mut u8) {
     unsafe {
         let p = ptr_mut_address(p_raw);
-        when(p != 0) {
+        if(p != 0) {
             let line_ptr = r_usize(p + TLS_LINE_PTR);
-            when(line_ptr != 0) { free(line_ptr) };
+            if(line_ptr != 0) { free(line_ptr) };
             let stacks_ptr = r_usize(p + TLS_STACKS_PTR);
             let stacks_len = r_usize(p + TLS_STACKS_LEN);
-            when(stacks_ptr != 0) {
+            if(stacks_ptr != 0) {
                 let fsz = glo3_default_fiber_stack();
                 let mut i = 0usize;
                 while({ i < stacks_len }) {
                     let sp = r_usize(stacks_ptr + i * 8);
-                    when(sp != 0) { let _ = munmap(sp, fsz); () };
+                    if(sp != 0) { let _ = munmap(sp, fsz); () };
                     i = i + 1
                 };
                 free(stacks_ptr)
             };
             let made_ptr = r_usize(p + TLS_MADE_PTR);
-            when(made_ptr != 0) { free(made_ptr) };
+            if(made_ptr != 0) { free(made_ptr) };
             let alt = r_usize(p + TLS_ALTSTACK);
-            when(alt != 0) {
+            if(alt != 0) {
                 let mut ss: [usize; 3] = [0usize; 3];
                 let ssp = ptr_mut_address(fixed_ptr(&ss));
                 w_usize(ssp, 0);
@@ -251,7 +252,7 @@ pub extern "C" fn glo3_tls_dtor_exp(p_raw: *mut u8) {
                 let _ = munmap(alt, 65536); ()
             };
             free(p)
-        }
+        };
     }
 }
 
@@ -260,7 +261,7 @@ pub unsafe fn raw_vec_push(base: usize, val: usize) {
     let mut ptr = r_usize(base);
     let len = r_usize(base + 8);
     let cap = r_usize(base + 16);
-    when(len >= cap) {
+    if(len >= cap) {
         let ncap = if(cap == 0) { 16 } else { cap * 2 };
         ptr = xrealloc(ptr, ncap * 8);
         w_usize(base, ptr);
@@ -283,13 +284,13 @@ pub unsafe fn raw_vec_pop(base: usize) -> usize {
 pub unsafe fn raw_buf_reserve(base: usize, extra: usize) {
     let len = r_usize(base + 8);
     let cap = r_usize(base + 16);
-    when(len + extra > cap) {
+    if(len + extra > cap) {
         let mut ncap = if(cap == 0) { 256 } else { cap * 2 };
         while({ ncap < len + extra }) { ncap = ncap * 2 };
         let ptr = xrealloc(r_usize(base), ncap);
         w_usize(base, ptr);
         w_usize(base + 16, ncap)
-    }
+    };
 }
 
 pub unsafe fn raw_buf_push_byte(base: usize, b: u8) {
@@ -300,24 +301,24 @@ pub unsafe fn raw_buf_push_byte(base: usize, b: u8) {
 }
 
 pub unsafe fn raw_buf_push_bytes(base: usize, src: usize, n: usize) {
-    when(n > 0) {
+    if(n > 0) {
         raw_buf_reserve(base, n);
         let len = r_usize(base + 8);
         let _ = memcpy(r_usize(base) + len, src, n);
         w_usize(base + 8, len + n)
-    }
+    };
 }
 
 pub unsafe fn raw_buf_push_str(base: usize, s: &str) {
     let bs = s.as_bytes();
     let n = bs.len();
-    when(n > 0) {
+    if(n > 0) {
         raw_buf_reserve(base, n);
         let dst = r_usize(base) + r_usize(base + 8);
         let mut i = 0;
         while({ i < n }) { w_u8(dst + i, bs[i]); i = i + 1 };
         w_usize(base + 8, r_usize(base + 8) + n)
-    }
+    };
 }
 
 pub unsafe fn raw_buf_push_utf8(base: usize, cp: u32) {
@@ -348,7 +349,7 @@ pub unsafe fn tsan_sync(release: Bool, at: usize) {
         if(a_cas_u64(init_at, 0u64, 1u64, 3, 1) == 0u64) {
             let acq = dlsym(0, cstr_ptr("__tsan_acquire\0"));
             let rel = dlsym(0, cstr_ptr("__tsan_release\0"));
-            when(acq != 0 and { rel != 0 }) {
+            if(acq != 0 and { rel != 0 }) {
                 w_usize(st_at(OFF_TSAN_ACQ), acq);
                 w_usize(st_at(OFF_TSAN_REL), rel)
             };
@@ -358,7 +359,7 @@ pub unsafe fn tsan_sync(release: Bool, at: usize) {
         }
     } else { () };
     let fn_ptr = r_usize(st_at(if(release) { OFF_TSAN_REL } else { OFF_TSAN_ACQ }));
-    when(fn_ptr != 0) { glo3_call_void1(fn_ptr, at) }
+    if(fn_ptr != 0) { glo3_call_void1(fn_ptr, at) };
 }
 
 // ---------------------------------------------------------------- allocator & closure env
@@ -381,16 +382,16 @@ pub unsafe fn rt_alloc(size: i64, align: i64) -> usize {
         let rc = posix_memalign(sp, al, sz);
         if(rc == 0i32) { r_usize(sp) } else { 0usize }
     };
-    when(p == 0) { abort() };
+    if(p == 0) { abort() };
     p
 }
 
 pub unsafe fn rt_free(at: usize) {
-    when(at != 0) { free(at) }
+    if(at != 0) { free(at) };
 }
 
 pub unsafe fn rt_scoped_free(at: usize) {
-    when(at != 0) { glo_scoped_free(at) }
+    if(at != 0) { glo_scoped_free(at) };
 }
 
 #[export_name = "glo3_alloc"]
@@ -471,11 +472,11 @@ pub unsafe fn write_stderr_str(s: &str) {
 
 pub unsafe fn io_flush_locked() {
     let len = r_usize(st_at(OFF_IO_OUT_LEN));
-    when(len > 0) {
+    if(len > 0) {
         let ptr = r_usize(st_at(OFF_IO_OUT_PTR));
         write_all(1i32, ptr, len);
         w_usize(st_at(OFF_IO_OUT_LEN), 0)
-    }
+    };
 }
 
 pub unsafe fn rt_flush() {
@@ -488,10 +489,10 @@ pub unsafe fn rt_flush() {
 
 pub unsafe fn rt_try_flush() {
     let m = st_at(OFF_IO_MUTEX);
-    when(pthread_mutex_trylock(m) == 0i32) {
+    if(pthread_mutex_trylock(m) == 0i32) {
         io_flush_locked();
         let _ = pthread_mutex_unlock(m); ()
-    }
+    };
 }
 
 pub unsafe fn rt_wrong_msg(msg: usize, len: usize) {

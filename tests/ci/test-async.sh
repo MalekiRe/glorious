@@ -147,8 +147,8 @@ fn main() -> i64 {
         m = m + 1usize
     };
 
-    say(String::from("20x80ms_async_sleep: sum=") + sum.to_string().as_str() + " elapsed_ms=" + elapsed_ms.to_string().as_str());
-    say(String::from("10x50ms_std_sleep: sum=") + std_sum.to_string().as_str() + " elapsed_ms=" + std_ms.to_string().as_str());
+    println(String::from("20x80ms_async_sleep: sum=") + sum.to_string().as_str() + " elapsed_ms=" + elapsed_ms.to_string().as_str());
+    println(String::from("10x50ms_std_sleep: sum=") + std_sum.to_string().as_str() + " elapsed_ms=" + std_ms.to_string().as_str());
     if(ordered and { sum == 1900 } and { elapsed_ms >= 70 } and { elapsed_ms < 300 }
        and { std_sum == 1045 } and { std_ms >= 40 } and { std_ms < 250 }) { 0 } else { 1 }
 }
@@ -261,7 +261,7 @@ fn main() -> i64 {
     let elapsed_ms = (monotonic_now_ns() - t0) / 1000000;
     let sc = load(&served);
     let oc = load(&ok_count);
-    say(String::from("tcp_echo32: served=") + sc.to_string().as_str() + " ok=" + oc.to_string().as_str() + " elapsed_ms=" + elapsed_ms.to_string().as_str());
+    println(String::from("tcp_echo32: served=") + sc.to_string().as_str() + " ok=" + oc.to_string().as_str() + " elapsed_ms=" + elapsed_ms.to_string().as_str());
     if(sc == 32 and { oc == 32 } and { elapsed_ms < 2000 }) { 0 } else { 1 }
 }
 EOF
@@ -345,7 +345,7 @@ fn main() -> i64 {
     let mut j = 0usize;
     while({ j < Vec::len(&res) }) { sum = sum + *Vec::index(&res, j); j = j + 1usize };
 
-    say(String::from("asyncio_len=") + (echoed_len as i64).to_string().as_str() + " reactor_pool_sum=" + sum.to_string().as_str() + " ms=" + pool_ms.to_string().as_str());
+    println(String::from("asyncio_len=") + (echoed_len as i64).to_string().as_str() + " reactor_pool_sum=" + sum.to_string().as_str() + " ms=" + pool_ms.to_string().as_str());
     if(echoed_len == 18 and { sum == 506 } and { pool_ms < 300 }) { 0 } else { 1 }
 }
 EOF
@@ -405,9 +405,9 @@ fn main() -> i64 {
         c1 + c2
     });
 
-    say(String::from("serial_sum=") + serial_sum.to_string().as_str() + " serial_ms=" + serial_ms.to_string().as_str());
-    say(String::from("parallel_sum=") + parallel_sum.to_string().as_str() + " parallel_ms=" + parallel_ms.to_string().as_str());
-    say(String::from("cancelled=") + cancelled.to_string().as_str());
+    println(String::from("serial_sum=") + serial_sum.to_string().as_str() + " serial_ms=" + serial_ms.to_string().as_str());
+    println(String::from("parallel_sum=") + parallel_sum.to_string().as_str() + " parallel_ms=" + parallel_ms.to_string().as_str());
+    println(String::from("cancelled=") + cancelled.to_string().as_str());
     if(serial_sum == parallel_sum and { parallel_ms < serial_ms } and { cancelled >= 1 }) { 0 } else { 1 }
 }
 EOF
@@ -438,7 +438,7 @@ fn main() -> i64 {
             and { sc.as_str() == "owned-worker-payload-string-3" }
             and { sd.as_str() == "owned-worker-payload-string-4" }
     });
-    say(String::from("string_pool=") + (if(ok) { "ok" } else { "fail" }));
+    println(String::from("string_pool=") + (if(ok) { "ok" } else { "fail" }));
     if(ok) { 0 } else { 1 }
 }
 EOF
@@ -566,9 +566,9 @@ fn main() -> i64 {
     let mut m = 0usize;
     while({ m < Vec::len(&sleep_res) }) { async_sleep_ok = async_sleep_ok + *Vec::index(&sleep_res, m); m = m + 1usize };
 
-    say(String::from("poly_tasks: inline=") + r_inline.to_string().as_str() + " pool=" + r_pool.to_string().as_str());
-    say(String::from("poly_net: sync=") + (if(sync_net_ok) { "ok" } else { "fail" }) + " async=" + load(&async_net_ok).to_string().as_str() + "/8");
-    say(String::from("poly_sleep: sync=") + sync_sleep_ok.to_string().as_str() + " async=" + async_sleep_ok.to_string().as_str() + "/8 ms=" + sleep_ms_total.to_string().as_str());
+    println(String::from("poly_tasks: inline=") + r_inline.to_string().as_str() + " pool=" + r_pool.to_string().as_str());
+    println(String::from("poly_net: sync=") + (if(sync_net_ok) { "ok" } else { "fail" }) + " async=" + load(&async_net_ok).to_string().as_str() + "/8");
+    println(String::from("poly_sleep: sync=") + sync_sleep_ok.to_string().as_str() + " async=" + async_sleep_ok.to_string().as_str() + "/8 ms=" + sleep_ms_total.to_string().as_str());
 
     if(r_inline == 385 and { r_pool == 385 } and { sync_net_ok } and { load(&async_net_ok) == 8 }
        and { sync_sleep_ok == 1 } and { async_sleep_ok == 8 } and { sleep_ms_total < 200 }) { 0 } else { 1 }
@@ -601,7 +601,7 @@ fn main() -> i64 {
     });
     let rr = round_robin([worker(2, 10), worker(1, 20), worker(3, 30)]);
     let sum = *Vec::index(&rr, 0) + *Vec::index(&rr, 1) + *Vec::index(&rr, 2);
-    say(String::from("backcompat: inline=") + n.to_string().as_str() + " rr_sum=" + sum.to_string().as_str());
+    println(String::from("backcompat: inline=") + n.to_string().as_str() + " rr_sum=" + sum.to_string().as_str());
     if(n == 425 and { sum == 130 }) { 0 } else { 1 }
 }
 EOF
@@ -713,7 +713,7 @@ fn main() -> i64 {
         Err(_) => false
     };
 
-    say(String::from("reactor_err: bad_reg=") + (if(bad_reg_ok) { "ok" } else { "fail" })
+    println(String::from("reactor_err: bad_reg=") + (if(bad_reg_ok) { "ok" } else { "fail" })
         + " bad_unreg=" + (if(bad_unreg_ok) { "ok" } else { "fail" })
         + " reg_poll=" + (if(reg_ok and { wake_ok } and { poll_ok } and { unreg_ok }) { "ok" } else { "fail" })
         + " bad_wait_err=" + (if(bad_wait_revents == EPOLLERR) { "ok" } else { "fail" })

@@ -38,12 +38,12 @@ fn main() -> i64 {
     let alpha = world.spawn_bundle((Name(1),));
     let beta = world.spawn_bundle((Name(2),));
     let member = world.spawn_bundle((Name(3), InSquad.to(alpha)));
-    say_debug(names(&world, world.targets<InSquad>(member)));
-    say(match(world.get<Relates<InSquad>>(member)) { Some(_) => "some", None => "none" });
+    println(format_debug(&(names(&world, world.targets<InSquad>(member)))));
+    println(match(world.get<Relates<InSquad>>(member)) { Some(_) => "some", None => "none" });
     discard(world.insert(member, InSquad.to(beta)));
-    say_debug(names(&world, world.targets<InSquad>(member)));
-    say_debug(names(&world, world.sources<InSquad>(beta)));
-    say_debug(names(&world, world.sources<InSquad>(alpha)));
+    println(format_debug(&(names(&world, world.targets<InSquad>(member)))));
+    println(format_debug(&(names(&world, world.sources<InSquad>(beta)))));
+    println(format_debug(&(names(&world, world.sources<InSquad>(alpha)))));
 
     let mut first = None;
     let mut grew = 0;
@@ -53,12 +53,12 @@ fn main() -> i64 {
         let mut members = Vec::new();
         for(0..3) { k => Vec::push(&mut members, world.spawn_bundle((Name(k),))); };
         for(0..3) { m => discard(world.relate(members[m], InSquad, squad)); };
-        if(shown) { () } else { say_debug(names(&world, world.sources<InSquad>(squad))); shown = true };
+        if(shown) { () } else { println(format_debug(&(names(&world, world.sources<InSquad>(squad))))); shown = true };
         for(0..3) { d => discard(world.despawn(members[d])); };
         discard(world.despawn(squad));
         let tables = world.archetype_count();
-        if(first is Some(f)) { when(tables != f) { grew = grew + 1 } } else { first = Some(tables) };
+        if(first is Some(f)) { if(tables != f) { grew = grew + 1 }; } else { first = Some(tables) };
 };
-    say(grew);
+    println(grew);
     0
 }

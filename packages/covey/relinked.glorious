@@ -56,6 +56,6 @@ fn main() -> i64 {
     discard(app.world.despawn(b));
     app.emit(&Update);
     let lines = match(app.world.get<Seen>(seen)) { Some(s) => clone(&s.0), None => Vec::new() };
-    for(0..len_at(&lines)) { i => say(lines[i].as_str()); };
+    for(0..len_at(&lines)) { i => println(lines[i].as_str()); };
     0
 }

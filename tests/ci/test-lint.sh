@@ -78,7 +78,7 @@ echo "=== [2/5] Positive triggers for GLINT001..GLINT014 ==="
 # GLINT001: if(cond) { ... } else { () }
 cat > "$tmp/pos001.glorious" <<'EOF'
 fn demo(flag: Bool) / {Console} {
-    if(flag) { say("yes") } else { () }
+    if(flag) { println("yes") } else { () }
 }
 EOF
 out=$(run_lint "$tmp/pos001.glorious")
@@ -89,7 +89,7 @@ assert_contains "GLINT001 suggestion" "$out" "use \`if(flag) { ... };\` or \`whe
 cat > "$tmp/pos002.glorious" <<'EOF'
 fn demo(opt: Option<i64>) / {Console} {
     match(opt) {
-        Some(v) => say(v.to_string().as_str()),
+        Some(v) => println(v.to_string().as_str()),
         None => ()
     }
 }
@@ -135,10 +135,10 @@ cat > "$tmp/pos004.glorious" <<'EOF'
 #[gpu_kernel]
 pub fn bad_kernel(x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let v = unsafe { gpu_ld_global_f32(x + (i as u64) * 4u64) };
         unsafe { gpu_st_global_f32(y + (i as u64) * 4u64, v) }
-    }
+    };
 }
 EOF
 out=$(run_lint "$tmp/pos004.glorious")
@@ -212,7 +212,7 @@ fn search_bool(xs: &[i64], target: i64) -> Bool {
     let mut found = false;
     let mut i = 0usize;
     while({ not(found) and { i < xs.len() } }) {
-        when(xs[i] == target) { found = true };
+        if(xs[i] == target) { found = true };
         i = i + 1
     };
     found
@@ -222,7 +222,7 @@ fn search_int(xs: &[i64], target: i64) -> i64 {
     let mut hit = 0;
     let mut i = 0usize;
     while({ hit == 0 and { i < xs.len() } }) {
-        when(xs[i] == target) { hit = 1 };
+        if(xs[i] == target) { hit = 1 };
         i = i + 1
     };
     hit
@@ -278,9 +278,9 @@ assert_not_contains "GLINT012 allows library/std/" "$out_std" "GLINT012"
 # GLINT013: Redundant format(&...) in str_cat and chained String::from(...) + ... + ...
 cat > "$tmp/pos013.glorious" <<'EOF'
 fn fmt_bad(n: i64, path: &str) -> String {
-    let a = str_cat(("n=", format(&n), " sum=", format(&(2 + 2))));
+    let a = "n=" + format(&n) + " sum=" + format(&(2 + 2));
     let b = String::from(path) + ": error " + "details";
-    str_cat((a, " / ", b))
+    "" + a + " / " + b
 }
 EOF
 out=$(run_lint "$tmp/pos013.glorious")
@@ -327,7 +327,7 @@ pub fn clean_kernel(x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) { y.set(i, x.get(i)) }
+    if(i < n) { y.set(i, x.get(i)) };
 }
 
 unsafe fn allowed_unsafe_fn_decl(x: i64) -> i64 { x + 1 }
@@ -341,8 +341,8 @@ fn clean_logic<E: EffectRow>(
 ) -> i64 / Console + E {
     // Non-unit else and else-if chain are valid.
     let mut total = if(a) { 10 } else { 20 };
-    if(a) { say("a") } else if(b) { say("b") } else { () };
-    when(opt) { v => total = total + f(v) };
+    if(a) { println("a") } else if(b) { println("b") } else { () };
+    if(opt) { v => total = total + f(v) };
     // Idiomatic else unwrap and non-identity match are valid.
     let extra = opt else { 0 };
     let mapped = match(opt) { Some(x) => x + 1, None => 0 };
@@ -352,7 +352,7 @@ fn clean_logic<E: EffectRow>(
     let mut found = 0;
     let mut step = 0;
     while({ found < 3 }) {
-        when(step % 2 == 0) { found = found + 1 };
+        if(step % 2 == 0) { found = found + 1 };
         step = step + 1
     };
     // Mutated via &mut borrow, method call, or ignored with leading `_`.
@@ -363,12 +363,12 @@ fn clean_logic<E: EffectRow>(
     let _raw = unsafe { read_unaligned_u32(ptr) };
     let _d = unsafe { *raw_ptr }; // SAFETY: non-null pointer owned by caller
     // Bool formatting in str_cat and single String::from + are not flagged by GLINT013.
-    let _bmsg = str_cat(("flag=", format(&a), " eq=", format(&(step == 0))));
+    let _bmsg = "flag=" + format(&a) + " eq=" + format(&(step == 0));
     let _single = String::from("a") + "b";
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";
     // Idiomatic for_n and unified for(0..n) / for(&xs) / compound assign / one-armed if / bitwise ops.
-    for_n(4usize) { idx => total += idx as i64 };
+    for(0..4usize) { idx => total += idx as i64 };
     for(0usize..4usize) { idx => total += idx as i64 };
     for(&items) { x => total += *x };
     for(&mut items) { x => *x -= 1 };

@@ -328,7 +328,7 @@ expect_accept "pos_returns_bound_valid" "$work/pos_returns_ok.glorious"
 
 cat > "$work/pos_tail_defer_direct.glorious" <<'EOF'
 fn f<T>(n: T) -> T / Console where T: Use<[0, *]> { defer std::host::console(fn() { print(n) }); tail g(n) }
-fn g<T>(n: T) -> T / Console { say(2); n }
+fn g<T>(n: T) -> T / Console { println(2); n }
 fn main() -> i64 { f(1) }
 EOF
 expect_accept "pos_tail_defer_direct_valid" "$work/pos_tail_defer_direct.glorious"

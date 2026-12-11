@@ -1,6 +1,7 @@
 // Bytes read and written a number at a time, as the library specification
 // has them (23). Places and lengths are `usize`.
 
+use std::intrinsics::{char_of};
 use std::vec::{Vec};
 use std::text::{from_utf8};
 

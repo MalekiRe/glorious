@@ -41,21 +41,21 @@ fn main() -> i64 {
     let other = world.spawn_bundle((Name(200),));
     let mut kids = Vec::new();
     for(0..5) { i => Vec::push(&mut kids, world.spawn_bundle((Name(i), Child.to(root)))); };
-    say_debug(names(&mut world, root));
+    println(format_debug(&names(&mut world, root)));
     discard(world.despawn(kids[1]));
-    say_debug(names(&mut world, root));
+    println(format_debug(&names(&mut world, root)));
     discard(world.relate_at(kids[4], Child, root, 0));
-    say_debug(names(&mut world, root));
+    println(format_debug(&names(&mut world, root)));
     discard(world.relate_at(kids[4], Child, root, 99));
-    say_debug(names(&mut world, root));
+    println(format_debug(&names(&mut world, root)));
     discard(world.relate_at(kids[2], Child, other, 0));
-    say_debug(names(&mut world, root));
-    say_debug(names(&mut world, other));
+    println(format_debug(&names(&mut world, root)));
+    println(format_debug(&names(&mut world, other)));
     discard(world.relate_at(kids[0], Child, root, 2));
-    say_debug(names(&mut world, root));
+    println(format_debug(&names(&mut world, root)));
     discard(world.despawn(root));
     let mut alive = 0;
     for(0..len_at(&kids)) { k => if(world.contains(kids[k])) { alive = alive + 1 }; };
-    say((alive - (if(world.contains(kids[2])) { 1 } else { 0 })).to_string() + " " + (if(world.contains(kids[2])) { 1 } else { 0 }).to_string().as_str());
+    println((alive - (if(world.contains(kids[2])) { 1 } else { 0 })).to_string() + " " + (if(world.contains(kids[2])) { 1 } else { 0 }).to_string().as_str());
     0
 }

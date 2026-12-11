@@ -3,6 +3,7 @@
 use std::atomic::{AtomicU64, Ordering};
 use std::mem::{MaybeUninit, assume_init, discard_uninit};
 use std::ptr::{read_unaligned_u32, from_addr};
+use std::intrinsics::{ptr_mut_address, fixed_ptr};
 use std::hint::{black_box, spin_loop};
 use std::bits::{widening_mul_u64, carrying_add_u64, ctz_u64, popcnt_u64};
 
@@ -46,8 +47,8 @@ fn main() / {Console} {
     let z = ctz_u64(0u64);
     let pop = popcnt_u64(black_box(0xffu64));
 
-    let p1 = str_cat(("atomic=", prev, "->", now, " mu=", v_ok, ",", v_no));
-    let p2 = str_cat((" unal=", unaligned_val, " mul_hi=", hi, " lo_even=", format(&(lo == 0xffff_ffff_ffff_fffeu64))));
-    let p3 = str_cat((" carry=", format(&carry_out), ",", sum_c, " ctz0=", z, " pop=", pop));
-    say(str_cat((p1.as_str(), p2.as_str(), p3.as_str())))
+    let p1 = "atomic=" + prev + "->" + now + " mu=" + v_ok + "," + v_no;
+    let p2 = " unal=" + unaligned_val + " mul_hi=" + hi + " lo_even=" + format(&(lo == 0xffff_ffff_ffff_fffeu64));
+    let p3 = " carry=" + format(&carry_out) + "," + sum_c + " ctz0=" + z + " pop=" + pop;
+    println(p1.as_str() + p2.as_str() + p3.as_str())
 }

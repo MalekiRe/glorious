@@ -2,5 +2,5 @@ impl<T> Vec<T> { fn len(v: &Vec<T>) -> usize { 99usize } }
 fn main() {
     let mut v: Vec<i64> = Vec::new();
     v.push(1);
-    say(v.len())
+    println(v.len())
 }

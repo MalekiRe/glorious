@@ -42,5 +42,5 @@ fn add3(a: i64, b: i64, c: i64) -> i64 { a + b + c }
 fn main() / {Console} {
     let line = render_ir(("%", 3i64, " = add i64 %", 1i64, ", %", 2i64));
     let total = spread_call(add3, (10i64, 20i64, 12i64));
-    say(str_cat((line.as_str(), " total=", total)))
+    println(line.as_str() + " total=" + total)
 }

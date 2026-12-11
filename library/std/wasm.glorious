@@ -18,6 +18,7 @@
 //   glorious2 wasm --lib my_lib.glorious -o my_lib.wasm   # zero-WASI JS/browser library
 //   glorious2 wasm my_cli.glorious -o my_cli.wasm         # WASI `_start` executable
 
+use std::intrinsics::{int_or, int_shl, mem_alloc, mem_free, ptr_address, ptr_mut_address, ptr_read, ptr_write};
 use std::vec::{Vec};
 
 pub const WASM_PAGE_SIZE: usize = 65536;
@@ -162,7 +163,7 @@ pub fn wasm_try_random_u64() -> Result<u64, i32> {
         Err(rc)
     } else {
         let mut acc = 0u64;
-        for_n(8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
+        for(0..8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
         Ok(acc)
     }
 }
@@ -178,14 +179,14 @@ pub fn wasm_args() -> Vec<String> {
     let argc = unsafe { raw::wasm_args_count() };
     let buf_sz = unsafe { raw::wasm_args_buf_size() };
     let mut out: Vec<String> = Vec::new();
-    when(argc > 0i32 and { buf_sz > 0i32 }) {
+    if(argc > 0i32 and { buf_sz > 0i32 }) {
         let ac = argc as usize;
         let bsz = buf_sz as usize;
         let argv_p = unsafe { mem_alloc(ac * 4 + 4, 8) };
         let buf_p = unsafe { mem_alloc(bsz + 4, 8) };
         let rc = unsafe { raw::wasm_args_get(argv_p, buf_p) };
-        when(rc == 0i32) {
-            for_n(ac) { i =>
+        if(rc == 0i32) {
+            for(0..ac) { i =>
                 let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
                 let mut bs: Vec<u8> = Vec::new();
                 let mut k = 0usize;
@@ -233,19 +234,19 @@ pub fn wasm_alloc_bytes(n: usize) -> usize {
 }
 
 pub unsafe fn wasm_free_bytes(ptr: usize) {
-    when(ptr != 0) { mem_free(ptr) }
+    if(ptr != 0) { mem_free(ptr) };
 }
 
 pub unsafe fn wasm_read_bytes(ptr: usize, len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
-    for_n(len) { i => Vec::push(&mut out, ptr_read<u8>(ptr + i, -8)) };
+    for(0..len) { i => Vec::push(&mut out, ptr_read<u8>(ptr + i, -8)) };
     out
 }
 
 pub unsafe fn wasm_write_bytes(bytes: &[u8]) -> usize {
     let n = bytes.len();
     let ptr = wasm_alloc_bytes(n);
-    for_n(n) { i => ptr_write(ptr + i, 8, int(bytes[i])) };
+    for(0..n) { i => ptr_write(ptr + i, 8, int(bytes[i])) };
     ptr
 }
 

@@ -2,6 +2,7 @@
 // Defines `#[spirv_compute] pub fn spv_saxpy` AND `fn main()` in ONE file, embeds binary
 // SPIR-V 1.5 at compile time, and dispatches live on the local Vulkan 1.2 GPU via `std::vulkan`.
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_add, gpu_f32_mul};
@@ -10,26 +11,26 @@ use std::vulkan::{VkCtx, VkBuf};
 #[spirv_compute]
 pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 fn check_vk<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("VULKAN ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("VULKAN ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
 fn main() {
     run_host({
         let ctx = check_vk("VkCtx::new", VkCtx::new());
-        println(str_cat(("Vulkan GPU (pure Glorious std::vulkan): ", ctx.device_name().as_str())).as_str());
+        println(("Vulkan GPU (pure Glorious std::vulkan): " + ctx.device_name().as_str()).as_str());
 
         let pipe = check_vk("create_embedded_pipeline", ctx.create_embedded_pipeline("spv_saxpy", 2, 8));
         let n = 4096usize;
@@ -49,10 +50,10 @@ fn main() {
         let mut hy = Vec::filled(n, 0.0f32);
         by.download_f32(&mut hy);
         let mut ok = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let d = hy[i] - (alpha * hx[i] + hy0[i]);
             let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
-            when(ad > 0.0001f32) { ok = false }
+            if(ad > 0.0001f32) { ok = false };
         };
         ctx.destroy_buffer(bx);
         ctx.destroy_buffer(by);

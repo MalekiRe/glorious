@@ -6,6 +6,7 @@
 //   forgetting to close a connection or finalize a prepared statement is
 //   statically rejected at compile time (`Error[E0302]`).
 
+use std::intrinsics::{ptr_read, ptr_write};
 use std::vec::{Vec};
 use std::c::{malloc, free, c_string, text_at, read_bytes, write_bytes};
 

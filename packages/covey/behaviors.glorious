@@ -72,7 +72,7 @@ struct Count(i64)
 struct Polls(i64)
 
 struct Guard
-impl Drop for Guard { fn drop(g: &mut Guard) { run_main(fn() { say("dropped") }) } }
+impl Drop for Guard { fn drop(g: &mut Guard) { run_main(fn() { println("dropped") }) } }
 
 fn add_count(q: &mut Query<(Entity, &mut Count), ()>, at: Entity, n: i64) { match(q.get_mut(at)) { Some((_, mut c)) => c.0 = c.0 + n;, None => () } }
 fn poll<S>(cx: &mut Cx<S>) / Console where S: ecs::Holds<Polls> { discard(with(cx, fn(p: &mut Polls) { p.0 = p.0 + 1 })) }
@@ -169,7 +169,7 @@ impl<S> Behavior<S> for Echo where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Coun
     }
 }
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 fn count_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Count> { match(world.get<Count>(e)) { Some(c) => c.0, None => 0 - 1 } }
 fn polls<S>(world: &mut World<S>) -> i64 where S: ecs::Holds<Polls> {
     match(world.resource_mut<Polls>()) { Some(p) => let n = p.0; p.0 = 0; n, None => 0 - 1 }
@@ -185,18 +185,18 @@ fn main() -> i64 {
     let mut buttons = Vec::new();
     for(0..1000) { _ => Vec::push(&mut buttons, app.world.spawn_bundle((Counter, Count(0)))); };
     app.emit(&Frame);
-    say(polls(&mut app.world));
+    println(polls(&mut app.world));
     for(0..5) { _ => app.emit(&Frame); };
-    say(polls(&mut app.world));
+    println(polls(&mut app.world));
     flag(app.world.deliver(buttons[17], Press(3)));
     flag(app.world.deliver(buttons[18], Release));
     app.emit(&Frame);
-    say(polls(&mut app.world));
-    say(count_of(&app.world, buttons[17]));
+    println(polls(&mut app.world));
+    println(count_of(&app.world, buttons[17]));
     let mut others = true;
-    for(0..1000) { i => if(i != 17) { when(count_of(&app.world, buttons[i]) != 0) { others = false } }; };
+    for(0..1000) { i => if(i != 17) { if(count_of(&app.world, buttons[i]) != 0) { others = false }; }; };
     flag(others);
-    say("--");
+    println("--");
 
     // `removing_the_marker_or_despawning_drops_the_future_and_its_waiters`
     let mut app = App::new().register<Guarded>().register<Count>().insert_resource(Polls(0))
@@ -204,21 +204,21 @@ fn main() -> i64 {
     let a = app.world.spawn_bundle((Guarded, Count(0)));
     let b = app.world.spawn_bundle((Guarded, Count(0)));
     app.emit(&Frame);
-    say(waiting_of<Press, _>(&app.world, a));
-    say(waiting_of<Press, _>(&app.world, b));
+    println(waiting_of<Press, _>(&app.world, a));
+    println(waiting_of<Press, _>(&app.world, b));
     discard(app.world.remove<Guarded>(a));
     discard(app.world.despawn(b));
     app.emit(&Frame);
-    say(waiting_of<Press, _>(&app.world, a));
-    say(waiting_of<Press, _>(&app.world, b));
+    println(waiting_of<Press, _>(&app.world, a));
+    println(waiting_of<Press, _>(&app.world, b));
     flag(app.world.deliver(a, Press(1)));
     // Putting it back starts it anew.
     discard(app.world.insert(a, Guarded));
     app.emit(&Frame);
     discard(app.world.deliver(a, Press(4)));
     app.emit(&Frame);
-    say(count_of(&app.world, a));
-    say("--");
+    println(count_of(&app.world, a));
+    println("--");
 
     // `hidden_entities_freeze_their_behaviors_until_shown`
     let mut app = App::new().register<Counter>().register<Count>().register<Disabled>().insert_resource(Polls(0))
@@ -230,20 +230,20 @@ fn main() -> i64 {
     discard(polls(&mut app.world));
     app.emit(&Frame);
     app.emit(&Frame);
-    say(polls(&mut app.world));
-    say(count_of(&app.world, button));
+    println(polls(&mut app.world));
+    println(count_of(&app.world, button));
     discard(app.world.remove<Disabled>(button));
     app.emit(&Frame);
-    say(polls(&mut app.world));
-    say(count_of(&app.world, button));
+    println(polls(&mut app.world));
+    println(count_of(&app.world, button));
     // Started while hidden: its first run waits too.
     let hidden = app.world.spawn_bundle((Counter, Count(0), Disabled));
     app.emit(&Frame);
-    say(polls(&mut app.world));
+    println(polls(&mut app.world));
     discard(app.world.remove<Disabled>(hidden));
     app.emit(&Frame);
-    say(polls(&mut app.world));
-    say("--");
+    println(polls(&mut app.world));
+    println("--");
 
     // `racing_events_leaves_no_stale_waiters`
     let mut app = App::new().register<Racer>().register<Count>()
@@ -258,9 +258,9 @@ fn main() -> i64 {
         if(waiting_of<Release, _>(&app.world, racer) != 1) { stale = true };
 };
     flag(if(stale) { false } else { true });
-    say(waiting_of<Press, _>(&app.world, racer));
-    say(count_of(&app.world, racer));
-    say("--");
+    println(waiting_of<Press, _>(&app.world, racer));
+    println(count_of(&app.world, racer));
+    println("--");
 
     // `external_wakers_queue_the_behavior_and_call_wakeup`
     let mut app = App::new().register<Waiter>().register<Count>().register<Signal>()
@@ -269,12 +269,12 @@ fn main() -> i64 {
     let entity = app.world.spawn_bundle((Waiter, Count(0), Signal(std::thread::share(&flagged))));
     app.emit(&Frame);
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
+    println(count_of(&app.world, entity));
     let remote = std::thread::share(&flagged);
     spawn_detached(fn() { std::thread::store(&remote, 1) }).wait();
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
-    say("--");
+    println(count_of(&app.world, entity));
+    println("--");
 
     // `a_behavior_may_despawn_its_own_entity`
     let mut app = App::new().register<SelfDestruct>().register<Count>()
@@ -285,7 +285,7 @@ fn main() -> i64 {
     app.emit(&Frame);
     flag(app.world.contains(entity));
     app.emit(&Frame);
-    say("--");
+    println("--");
 
     // `a_burst_delivered_while_suspended_is_handled_in_order`
     let mut app = App::new().register<PressRelease>().register<Count>()
@@ -298,11 +298,11 @@ fn main() -> i64 {
     discard(app.world.deliver(entity, Press(10)));
     discard(app.world.deliver(entity, Release));
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
+    println(count_of(&app.world, entity));
     // What came before it last ran is not given again.
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
-    say("--");
+    println(count_of(&app.world, entity));
+    println("--");
 
     // `events_for_a_running_behavior_wait_even_before_it_first_awaits_their_type`
     let mut app = App::new().register<PressRelease>().register<Count>()
@@ -312,12 +312,12 @@ fn main() -> i64 {
     flag(app.world.deliver(entity, Press(5)));
     flag(app.world.deliver(entity, Release));
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
+    println(count_of(&app.world, entity));
     // An entity with no behaviors keeps nothing.
     let plain = app.world.spawn_bundle((Count(0),));
     flag(app.world.deliver(plain, Release));
-    say(waiting_of<Release, _>(&app.world, plain));
-    say("--");
+    println(waiting_of<Release, _>(&app.world, plain));
+    println("--");
 
     // `every_behavior_listening_on_an_entity_takes_each_event_once`
     let mut app = App::new().register<Counter>().register<Echo>().register<Count>().insert_resource(Polls(0))
@@ -327,9 +327,9 @@ fn main() -> i64 {
     discard(app.world.deliver(entity, Press(1)));
     app.emit(&Frame);
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
+    println(count_of(&app.world, entity));
     discard(app.world.deliver(entity, Press(2)));
     app.emit(&Frame);
-    say(count_of(&app.world, entity));
+    println(count_of(&app.world, entity));
     0
 }

@@ -10,6 +10,7 @@
 //   3. Full TypeScript `.d.ts` declarations (`WasmLoadOptions`, `GloriousWasmModule`,
 //      `BrowserHostOptions`, `GloriousBrowserHost`, `GloriousBrowserInstance`)
 
+use std::intrinsics::{char_of};
 use std::vec::{Vec};
 use crate::stage2::core::{EXP_C};
 use crate::stage2::ssa::{STy, SFn, SProg};
@@ -38,7 +39,7 @@ fn is_exported_fn(f: &SFn) -> Bool {
 fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     let bs = s.as_bytes();
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -56,28 +57,28 @@ pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> V
     j.push_str(if(has_alloc) { "true" } else { "false" });
     j.push_str(",\"browserHost\":true,\"exports\":[");
     let mut first = true;
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
-        when(is_exported_fn(f)) {
-            when(not(first)) { j.push(',') };
+        if(is_exported_fn(f)) {
+            if(not(first)) { j.push(',') };
             first = false;
             let nm = export_name_of(f);
             j.push_str("{\"name\":");
             push_json_str(&mut j, nm.as_str());
             j.push_str(",\"params\":[");
-            for_n(f.params.len()) { pi =>
-                when(pi > 0) { j.push(',') };
+            for(0..f.params.len()) { pi =>
+                if(pi > 0) { j.push(',') };
                 push_json_str(&mut j, sty_abi_name(f.val_tys[f.params[pi]]))
             };
             j.push_str("],\"ret\":");
             push_json_str(&mut j, sty_abi_name(f.ret_ty));
             j.push('}')
-        }
+        };
     };
     j.push_str("]}");
     let bs = j.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
@@ -655,25 +656,25 @@ pub fn emit_js_glue(sp: &SProg, wasm_file: &str) -> String {
     s.push_str("    writeBytes: inst.writeBytes,\n");
     s.push_str("    readString: inst.readString,\n");
     s.push_str("    writeString: inst.writeString,\n");
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
-        when(is_exported_fn(f)) {
+        if(is_exported_fn(f)) {
             let nm = export_name_of(f);
             push_parts(&mut s, ("    ", nm.as_str(), "("));
-            for_n(f.params.len()) { pi =>
-                when(pi > 0) { s.push_str(", ") };
+            for(0..f.params.len()) { pi =>
+                if(pi > 0) { s.push_str(", ") };
                 push_parts(&mut s, ("a", pi))
             };
             push_parts(&mut s, (") { return raw["));
             push_json_str(&mut s, nm.as_str());
             s.push_str("](");
-            for_n(f.params.len()) { pi =>
-                when(pi > 0) { s.push_str(", ") };
+            for(0..f.params.len()) { pi =>
+                if(pi > 0) { s.push_str(", ") };
                 if(f.val_tys[f.params[pi]] is STy::I64) { push_parts(&mut s, ("BigInt(a", pi, ")")) }
                 else { push_parts(&mut s, ("a", pi)) }
             };
             s.push_str("); },\n")
-        }
+        };
     };
     s.push_str("  };\n");
     s.push_str("  return api;\n");
@@ -832,19 +833,19 @@ pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
     s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
     s.push_str("  readString(ptr: number, len: number): string;\n");
     s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
-        when(is_exported_fn(f)) {
+        if(is_exported_fn(f)) {
             let nm = export_name_of(f);
             push_parts(&mut s, ("  ", nm.as_str(), "("));
-            for_n(f.params.len()) { pi =>
-                when(pi > 0) { s.push_str(", ") };
+            for(0..f.params.len()) { pi =>
+                if(pi > 0) { s.push_str(", ") };
                 let pt = f.val_tys[f.params[pi]];
                 if(pt is STy::I64) { push_parts(&mut s, ("a", pi, ": bigint | number")) }
                 else { push_parts(&mut s, ("a", pi, ": ", sty_ts_name(pt))) }
             };
             push_parts(&mut s, ("): ", sty_ts_name(f.ret_ty), ";\n"))
-        }
+        };
     };
     s.push_str("}\n\n");
     s.push_str("export function load(source?: string | URL | Uint8Array | ArrayBuffer, opts?: WasmLoadOptions): Promise<GloriousWasmModule>;\n");

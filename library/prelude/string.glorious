@@ -2,7 +2,7 @@
 // An owned text that grows where it is, as Rust's `String`: inline up to 23
 // bytes (SSO: bit 63 of `buf[2]` set, byte 23 = `0x80 | len`), or heap
 // (`buf = [at, cap, len]`, bit 63 of `buf[2]` clear). (`std::text` names it again.)
-struct String { buf: [u64; 3] }
+pub struct String { buf: [u64; 3] }
 
 #[inline(always)]
 fn str_len_raw(s: &String) -> usize {
@@ -21,7 +21,7 @@ unsafe fn str_grow_heap(s: &mut String, want: usize) {
         let mut cap = 64usize;
         while({ cap < want }) { cap = cap * 2 };
         let dst = mem_alloc_unset(cap, 1);
-        when(len > 0) { mem_copy(dst, ptr_mut_address(fixed_ptr(&s.buf)), len) };
+        if(len > 0) { mem_copy(dst, ptr_mut_address(fixed_ptr(&s.buf)), len) };
         s.buf[0] = dst as u64;
         s.buf[1] = cap as u64;
         s.buf[2] = len as u64
@@ -43,16 +43,16 @@ unsafe fn str_set_len_raw(s: &mut String, n: usize) {
 #[inline(always)]
 unsafe fn str_ensure_cap(s: &mut String, want: usize) {
     let cap = if(s.buf[2] >= 9223372036854775808u64) { 23usize } else { s.buf[1] as usize };
-    when(want > cap) { str_grow_heap(s, want) }
+    if(want > cap) { str_grow_heap(s, want) };
 }
 #[inline(always)]
 unsafe fn string_push_raw(s: &mut String, src: usize, add: usize) {
-    when(add > 0) {
+    if(add > 0) {
         let w = s.buf[2];
         if(w < 9223372036854775808u64) {
             let len = w as usize;
             let want = int_wrapping_add(len, add);
-            when(want > s.buf[1] as usize) { str_grow_heap(s, want) };
+            if(want > s.buf[1] as usize) { str_grow_heap(s, want) };
             mem_copy(int_wrapping_add(s.buf[0] as usize, len), src, add);
             s.buf[2] = want as u64
         } else {
@@ -68,7 +68,7 @@ unsafe fn string_push_raw(s: &mut String, src: usize, add: usize) {
                 s.buf[2] = want as u64
             }
         }
-    }
+    };
 }
 #[inline(never)]
 unsafe fn string_push_byte_slow(s: &mut String, b: u8) {
@@ -135,7 +135,7 @@ impl String {
             let mut s = Self { buf: [0u64, 0u64, 9223372036854775808u64] };
             unsafe {
                 let dst = ptr_mut_address(fixed_ptr(&s.buf));
-                when(n > 0) { mem_copy(dst, text.address(), n) };
+                if(n > 0) { mem_copy(dst, text.address(), n) };
                 ptr_write(int_wrapping_add(dst, 23), 8, int_or(128usize, n) as u8)
             };
             s
@@ -194,7 +194,7 @@ impl String {
     #[inline(always)]
     pub fn push(value: &mut Self, c: char) { string_push_code(char_bits(c), value) }
     pub fn clear(value: &mut Self) { unsafe { str_set_len_raw(value, 0) } }
-    pub fn truncate(value: &mut Self, length: usize) { when(length < str_len_raw(value)) { unsafe { str_set_len_raw(value, length) } } }
+    pub fn truncate(value: &mut Self, length: usize) { if(length < str_len_raw(value)) { unsafe { str_set_len_raw(value, length) } }; }
     // The text, borrowed where it is.
     #[inline(always)]
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
@@ -207,7 +207,7 @@ coerce string_as_str
 fn string_as_str<'a>(s: &'a String) -> &'a str { String::as_str(s) }
 
 // Text that can be appended to a `String`: `&str`, `String`, and `&String`.
-trait StrAppend {
+pub trait StrAppend {
     fn str_append_len(&Self) -> usize
     fn str_append_to(Self, &mut String)
 }
@@ -228,6 +228,74 @@ impl<'a> StrAppend for &'a String {
     fn str_append_len(s: &&'a String) -> usize { String::len(*s) }
     #[inline(always)]
     fn str_append_to(s: &'a String, out: &mut String) { String::push_string(out, s) }
+}
+impl StrAppend for char {
+    #[inline(always)]
+    fn str_append_len(_: &char) -> usize { 4 }
+    #[inline(always)]
+    fn str_append_to(v: char, out: &mut String) { String::push(out, v) }
+}
+impl StrAppend for Result<(), ()> {
+    #[inline(always)]
+    fn str_append_len(v: &Result<(), ()>) -> usize { match(*v) { Ok(_) => 4, Err(_) => 5 } }
+    #[inline(always)]
+    fn str_append_to(v: Result<(), ()>, out: &mut String) { String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" }) }
+}
+impl StrAppend for i8 {
+    #[inline(always)] fn str_append_len(_: &i8) -> usize { 4 }
+    #[inline(always)] fn str_append_to(v: i8, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u8 {
+    #[inline(always)] fn str_append_len(_: &u8) -> usize { 3 }
+    #[inline(always)] fn str_append_to(v: u8, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i16 {
+    #[inline(always)] fn str_append_len(_: &i16) -> usize { 6 }
+    #[inline(always)] fn str_append_to(v: i16, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u16 {
+    #[inline(always)] fn str_append_len(_: &u16) -> usize { 5 }
+    #[inline(always)] fn str_append_to(v: u16, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i32 {
+    #[inline(always)] fn str_append_len(_: &i32) -> usize { 11 }
+    #[inline(always)] fn str_append_to(v: i32, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u32 {
+    #[inline(always)] fn str_append_len(_: &u32) -> usize { 10 }
+    #[inline(always)] fn str_append_to(v: u32, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i64 {
+    #[inline(always)] fn str_append_len(_: &i64) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: i64, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u64 {
+    #[inline(always)] fn str_append_len(_: &u64) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: u64, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for isize {
+    #[inline(always)] fn str_append_len(_: &isize) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: isize, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for usize {
+    #[inline(always)] fn str_append_len(_: &usize) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: usize, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i128 {
+    #[inline(always)] fn str_append_len(_: &i128) -> usize { 40 }
+    #[inline(always)] fn str_append_to(v: i128, out: &mut String) { push_whole(out, v) }
+}
+impl StrAppend for u128 {
+    #[inline(always)] fn str_append_len(_: &u128) -> usize { 39 }
+    #[inline(always)] fn str_append_to(v: u128, out: &mut String) { push_unsigned(out, v) }
+}
+impl StrAppend for f32 {
+    #[inline(always)] fn str_append_len(_: &f32) -> usize { 16 }
+    #[inline(always)] fn str_append_to(v: f32, out: &mut String) { push_f32(out, v) }
+}
+impl StrAppend for f64 {
+    #[inline(always)] fn str_append_len(_: &f64) -> usize { 24 }
+    #[inline(always)] fn str_append_to(v: f64, out: &mut String) { push_f64(out, v) }
 }
 
 // `owned + rhs` and `"lit" + rhs` across all 6 `String`/`&str`/`&String`
@@ -341,7 +409,7 @@ fn str_from_utf8<'a>(bytes: &'a [u8]) -> Option<&'a str> {
 }
 
 // What is text to borrow: `&str` and `String` (Rust's `AsRef<str>`).
-trait AsStr { fn as_str(&Self) -> &str }
+pub trait AsStr { fn as_str(&Self) -> &str }
 impl<'a> AsStr for StrRef<'a> { fn as_str(s: &StrRef<'a>) -> &str { *s } }
 impl AsStr for String { fn as_str(s: &String) -> &str { String::as_str(s) } }
 
@@ -388,7 +456,7 @@ impl<'a> StrRef<'a> {
             while({ i < n and { str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) }) } }) { i = int_wrapping_add(i, 1) };
             let start = i;
             while({ i < n and { not(str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) })) } }) { i = int_wrapping_add(i, 1) };
-            when(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) }) }
+            if(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) }) };
         };
         out
     }
@@ -444,7 +512,6 @@ impl<'a> StrRef<'a> {
         while({ i < n }) { String::push_str(&mut out, s); i = i + 1 };
         out
     }
-    pub fn to_owned(s: Self) -> String { String::from(s) }
     // The whole number it writes, if it is one: `-12`.
     pub fn parse_int(s: Self) -> Option<i64> {
         let len = s.len;
@@ -604,7 +671,7 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
 
 // A text's characters, decoded from UTF-8 one at a time, from the front
 // (`at`) and from the back (`end`).
-struct Chars<'a> { text: &'a str, at: usize, end: usize }
+pub struct Chars<'a> { text: &'a str, at: usize, end: usize }
 impl<'a> Chars<'a> {
     // The next character of bytes held in a `Vec`, read as its elements.
     fn next_typed(it: &mut Chars<'a>, bytes: &Vec<u8>) -> Option<char> {
@@ -666,13 +733,13 @@ impl String {
 
 // What a value is written as for a reader, `{}`, as Rust's `Display`; and for
 // a programmer, `{:?}`, as Rust's `Debug`. Each writes into a `Formatter`.
-trait Display { fn fmt(&Self, &mut Formatter) }
-trait Debug {
+pub trait Display { fn fmt(&Self, &mut Formatter) }
+pub trait Debug {
     fn fmt(value: &Self, out: &mut Formatter) {
         if(comptime_ops::is_enum_of(value)) {
             comptime_ops::for_variants(value) { vname, payload =>
                 Formatter::write_str(out, vname);
-                when(comptime_ops::field_count_of(payload) > 0usize) {
+                if(comptime_ops::field_count_of(payload) > 0usize) {
                     let mut is_tup = false;
                     let mut first = true;
                     comptime_ops::for_fields(payload) { fname, fval =>
@@ -684,7 +751,7 @@ trait Debug {
                         } else {
                             Formatter::write_str(out, ", ")
                         };
-                        when(not(is_tup)) {
+                        if(not(is_tup)) {
                             Formatter::write_str(out, fname);
                             Formatter::write_str(out, ": ")
                         };
@@ -692,11 +759,11 @@ trait Debug {
                     };
                     if(is_tup) { Formatter::write_str(out, ")") }
                     else { Formatter::write_str(out, " }") }
-                }
+                };
             }
         } else {
             Formatter::write_str(out, comptime_ops::type_name_of(value));
-            when(comptime_ops::field_count_of(value) > 0usize) {
+            if(comptime_ops::field_count_of(value) > 0usize) {
                 let mut is_tup = false;
                 let mut first = true;
                 comptime_ops::for_fields(value) { fname, fval =>
@@ -708,7 +775,7 @@ trait Debug {
                     } else {
                         Formatter::write_str(out, ", ")
                     };
-                    when(not(is_tup)) {
+                    if(not(is_tup)) {
                         Formatter::write_str(out, fname);
                         Formatter::write_str(out, ": ")
                     };
@@ -716,18 +783,18 @@ trait Debug {
                 };
                 if(is_tup) { Formatter::write_str(out, ")") }
                 else { Formatter::write_str(out, " }") }
-            }
+            };
         }
     }
 }
 
 // Why writing failed.
-enum FormatError { OutputLimit, InvalidIndent }
+pub enum FormatError { OutputLimit, InvalidIndent }
 
 // Where a value is written: the text so far, how deep the indentation is,
 // how wide a step of it is, and whether the line being written has nothing
 // on it yet.
-struct Formatter { text: String, depth: i64, width: i64, fresh: Bool }
+pub struct Formatter { text: String, depth: i64, width: i64, fresh: Bool }
 
 impl Formatter {
     pub fn new() -> Self { Self { text: String::new(), depth: 0, width: 4, fresh: true } }
@@ -749,11 +816,6 @@ impl Formatter {
     pub fn write_str(value: &mut Self, text: &str) {
         if(not(text.is_empty())) { Formatter::begin(value) } else { () };
         String::push_str(&mut value.text, text)
-    }
-    // A `String`, written as `write_str` writes.
-    pub fn write_string(value: &mut Self, text: &String) {
-        if(not(String::is_empty(text))) { Formatter::begin(value) } else { () };
-        String::push_string(&mut value.text, text)
     }
     // A character, written as `write_str` writes.
     pub fn write_char(value: &mut Self, character: char) {
@@ -819,18 +881,18 @@ impl Ord for String {
 }
 
 // What a value is written as, by `Display` and by `Debug`.
-fn format<T: Display>(value: &T) -> String where T: Use<[1, 1]> {
+pub fn format<T: Display>(value: &T) -> String where T: Use<[1, 1]> {
     let mut out = Formatter::new();
     Display::fmt(value, &mut out);
     match(out) { Formatter { text, depth, width, fresh } => text }
 }
-fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
+pub fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
     let mut out = Formatter::new();
     Debug::fmt(value, &mut out);
     match(out) { Formatter { text, depth, width, fresh } => text }
 }
 // `x.to_string()`: what `Display` writes it as, as Rust's.
-fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
+pub fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
 
 impl<'a, T> Display for &'a T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) } }
 impl<'a, T> Display for &'a mut T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) } }
@@ -909,7 +971,7 @@ impl Debug for char {
 }
 impl<'a> Display for StrRef<'a> { fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::write_str(out, *s) } }
 impl<'a> Debug for StrRef<'a> { fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::quoted(out, *s) } }
-impl Display for String { fn fmt(s: &String, out: &mut Formatter) { Formatter::write_string(out, s) } }
+impl Display for String { fn fmt(s: &String, out: &mut Formatter) { Formatter::write_str(out, String::as_str(s)) } }
 impl Debug for String { fn fmt(s: &String, out: &mut Formatter) { Formatter::quoted(out, String::as_str(s)) } }
 impl Display for () { fn fmt(u: &(), out: &mut Formatter) { Formatter::write_str(out, "()") } }
 impl Debug for () { fn fmt(u: &(), out: &mut Formatter) { Formatter::write_str(out, "()") } }
@@ -1568,7 +1630,7 @@ impl String {
     }
     pub fn shrink_to_fit(value: &mut Self) {
         let w = value.buf[2];
-        when(w < 9223372036854775808u64) {
+        if(w < 9223372036854775808u64) {
             let len = w as usize;
             let cap = value.buf[1] as usize;
             if(len <= 23) {
@@ -1578,16 +1640,16 @@ impl String {
                 value.buf[2] = 9223372036854775808u64;
                 unsafe {
                     let dst = ptr_mut_address(fixed_ptr(&value.buf));
-                    when(len > 0) { mem_copy(dst, old_ptr, len) };
+                    if(len > 0) { mem_copy(dst, old_ptr, len) };
                     ptr_write(int_wrapping_add(dst, 23), 8, int_or(128usize, len) as u8);
-                    when(cap > 0) { mem_free(old_ptr) }
+                    if(cap > 0) { mem_free(old_ptr) };
                 }
-            } else when(len < cap) {
+            } else { if(len < cap) {
                 let fresh = unsafe { mem_realloc_unset(value.buf[0] as usize, len, 1) };
                 value.buf[0] = fresh as u64;
                 value.buf[1] = len as u64
-            }
-        }
+            }; }
+        };
     }
     // A character put at a place, what was there and after it moving up.
     pub fn insert(value: &mut Self, index: usize, c: char) -> Result<(), StringRangeError> {
@@ -1599,7 +1661,7 @@ impl String {
                 unsafe {
                     str_ensure_cap(value, n + k);
                     let base = str_ptr_raw(value);
-                    when(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
+                    if(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
                     let mut j = 0;
                     while({ j < k }) { ptr_write(int_wrapping_add(base, index + j), 8, char_utf8_byte(code, j)); j = j + 1 };
                     str_set_len_raw(value, n + k)
@@ -1617,8 +1679,8 @@ impl String {
                 unsafe {
                     str_ensure_cap(value, n + k);
                     let base = str_ptr_raw(value);
-                    when(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
-                    when(k > 0) { mem_copy(int_wrapping_add(base, index), text.address(), k) };
+                    if(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
+                    if(k > 0) { mem_copy(int_wrapping_add(base, index), text.address(), k) };
                     str_set_len_raw(value, n + k)
                 };
                 Ok(()),
@@ -1633,7 +1695,7 @@ impl String {
                 let k = char_utf8_len(int(c));
                 unsafe {
                     let base = str_ptr_raw(value);
-                    when(n > index + k) { mem_copy(int_wrapping_add(base, index), int_wrapping_add(base, index + k), n - index - k) };
+                    if(n > index + k) { mem_copy(int_wrapping_add(base, index), int_wrapping_add(base, index + k), n - index - k) };
                     str_set_len_raw(value, n - k)
                 };
                 Ok(c),
@@ -1657,7 +1719,7 @@ impl String {
                 let n = str_len_raw(value);
                 unsafe {
                     let base = str_ptr_raw(value);
-                    when(n > to) { mem_copy(int_wrapping_add(base, from), int_wrapping_add(base, to), n - to) };
+                    if(n > to) { mem_copy(int_wrapping_add(base, from), int_wrapping_add(base, to), n - to) };
                     str_set_len_raw(value, n - (to - from))
                 };
                 Ok(taken),
@@ -1832,7 +1894,7 @@ fn bu_from_u64(v: u64) -> Vec<u32> {
     if(v > 0u64) {
         Vec::push(&mut out, int_and(v, 4294967295u64) as u32);
         let hi = int_shr(v, 32u64);
-        when(hi > 0u64) { Vec::push(&mut out, hi as u32) }
+        if(hi > 0u64) { Vec::push(&mut out, hi as u32) };
     } else { () };
     out
 }
@@ -1883,7 +1945,7 @@ fn bu_shl(a: &Vec<u32>, bits: usize) -> Vec<u32> {
                 carry = int_shr(v, 32u64);
                 i = i + 1
             };
-            when(carry > 0u64) { Vec::push(&mut out, carry as u32) }
+            if(carry > 0u64) { Vec::push(&mut out, carry as u32) };
         };
         out
     }
@@ -1891,11 +1953,11 @@ fn bu_shl(a: &Vec<u32>, bits: usize) -> Vec<u32> {
 fn bu_u32_bits(x: u32) -> usize {
     let mut v = x;
     let mut b = 0usize;
-    when(v >= 65536u32) { b = b + 16; v = int_shr(v, 16u32) };
-    when(v >= 256u32) { b = b + 8; v = int_shr(v, 8u32) };
-    when(v >= 16u32) { b = b + 4; v = int_shr(v, 4u32) };
-    when(v >= 4u32) { b = b + 2; v = int_shr(v, 2u32) };
-    when(v >= 2u32) { b = b + 1; v = int_shr(v, 1u32) };
+    if(v >= 65536u32) { b = b + 16; v = int_shr(v, 16u32) };
+    if(v >= 256u32) { b = b + 8; v = int_shr(v, 8u32) };
+    if(v >= 16u32) { b = b + 4; v = int_shr(v, 4u32) };
+    if(v >= 4u32) { b = b + 2; v = int_shr(v, 2u32) };
+    if(v >= 2u32) { b = b + 1; v = int_shr(v, 1u32) };
     b + (v as usize)
 }
 fn bu_bit_len(a: &Vec<u32>) -> usize {
@@ -1958,10 +2020,10 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
                 chunk_val = chunk_val * 10u32 + d;
                 chunk_mul = chunk_mul * 10u32;
                 sig_count = sig_count + 1;
-                when(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 }
+                if(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 };
             } else {
                 exp10 = exp10 + 1;
-                when(d > 0u32) { sticky = true }
+                if(d > 0u32) { sticky = true };
             }
         } else { () };
         i = i + 1
@@ -1975,14 +2037,14 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
             chunk_mul = chunk_mul * 10u32;
             sig_count = sig_count + 1;
             exp10 = exp10 - 1;
-            when(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 }
+            if(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 };
         } else {
-            when(d > 0u32) { sticky = true }
+            if(d > 0u32) { sticky = true };
         };
         j = j + 1
     };
-    when(chunk_mul > 1u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val) };
-    when(sticky) { bu_mul_add_small(&mut d_big, 10u32, 1u32); exp10 = exp10 - 1; sig_count = sig_count + 1 };
+    if(chunk_mul > 1u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val) };
+    if(sticky) { bu_mul_add_small(&mut d_big, 10u32, 1u32); exp10 = exp10 - 1; sig_count = sig_count + 1 };
 
     let sign_bits = if(is_f32) { if(negative) { 2147483648 } else { 0 } } else { if(negative) { -9223372036854775808 } else { 0 } };
     let inf_bits = if(is_f32) { int_or(sign_bits, 2139095040) } else { int_or(sign_bits, 9218868437227405312) };
@@ -2001,7 +2063,7 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
             let mb = bu_bit_len(&den) as i64;
             let mut diff = nb - mb;
             let cmp0 = if(diff >= 0) { bu_cmp(&num, &bu_shl(&den, diff as usize)) } else { bu_cmp(&bu_shl(&num, (0 - diff) as usize), &den) };
-            when(cmp0 < 0) { diff = diff - 1 };
+            if(cmp0 < 0) { diff = diff - 1 };
             let exp2 = k + diff;
             let prec = if(is_f32) { 24 } else { 53 };
             let e_min = if(is_f32) { -126 } else { -1022 };
@@ -2016,12 +2078,12 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
                 let nb2 = bu_bit_len(&num);
                 let mb2 = bu_bit_len(&den);
                 let mut q = 0u64;
-                when(nb2 >= mb2) {
+                if(nb2 >= mb2) {
                     let mut sh = nb2 - mb2;
                     let mut going = true;
                     while({ going }) {
                         let dsh = bu_shl(&den, sh);
-                        when(bu_cmp(&num, &dsh) >= 0) {
+                        if(bu_cmp(&num, &dsh) >= 0) {
                             bu_sub_in_place(&mut num, &dsh);
                             q = int_or(q, int_shl(1u64, sh as u64))
                         };
@@ -2031,14 +2093,14 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
                 let rem2 = bu_shl(&num, 1);
                 let cmp_r = bu_cmp(&rem2, &den);
                 let round_up = cmp_r > 0 or { cmp_r == 0 and { int_and(q, 1u64) == 1u64 } };
-                when(round_up) { q = q + 1u64 };
+                if(round_up) { q = q + 1u64 };
                 let hidden = int_shl(1u64, (prec - 1) as u64);
                 let mut biased = if(exp2 >= e_min) { exp2 + bias } else { 0 };
                 let mut overflowed = false;
                 if(biased == 0) {
-                    when(q >= hidden) { biased = 1; q = q - hidden }
+                    if(q >= hidden) { biased = 1; q = q - hidden };
                 } else {
-                    when(q >= int_shl(hidden, 1u64)) { q = hidden; biased = biased + 1 };
+                    if(q >= int_shl(hidden, 1u64)) { q = hidden; biased = biased + 1 };
                     if(biased > e_max + bias) { overflowed = true } else { q = q - hidden }
                 };
                 if(overflowed) { inf_bits }
@@ -2151,7 +2213,7 @@ impl FromStr for f32 {
 }
 
 // Zero-allocation streaming text builder over heterogeneous tuples.
-trait WritePart { fn write_part(Self, &mut String) -> () }
+pub trait WritePart { fn write_part(Self, &mut String) -> () }
 impl<'a> WritePart for &'a str { fn write_part(v: &'a str, out: &mut String) { String::push_str(out, v) } }
 impl<'a> WritePart for &'a String { fn write_part(v: &'a String, out: &mut String) { String::push_str(out, String::as_str(v)) } }
 impl WritePart for String { fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) } }
@@ -2180,9 +2242,7 @@ impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
     }
 }
 
-fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
-fn fmt_cap<P: WritePart>(cap: usize, parts: P) -> String { let mut out = String::with_capacity(cap); WritePart::write_part(parts, &mut out); out }
-fn str_cat<P: WritePart>(parts: P) -> String { fmt_cap(32, parts) }
+pub fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
 
 // Bounds- and UTF-8 char-boundary-checked range slicing for `String` and `&str`.
 #[inline(never)]

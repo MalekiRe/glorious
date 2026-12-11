@@ -135,8 +135,8 @@ Compare that with Rust's `.and_then(|s| parse_u16(s).ok()).or_else(|| fallback).
 The `is` test integrates directly into the same algebra via `coerce branch_result`:
 
 ```glorious
-when(shape is Shape::Circle(r)) {
-    say(str_cat(("radius = ", format(&r))))
+if(shape is Shape::Circle(r)) {
+    println("radius = " + format(&r))
 };
 ```
 
@@ -279,15 +279,15 @@ When a function's final argument is a callable, pass a `{ ... }` block directly 
 ```glorious
 fn with_bracket<R, F, E: EffectRow>(tag: &str, body: F) -> R / Console + E
 where F: Fn<(), Output = R, Effects = Console + E> {
-    say(str_cat(("<", tag, ">")));
+    println("<" + tag + ">");
     let result = body();
-    say(str_cat(("</", tag, ">")));
+    println("</" + tag + ">");
     result
 }
 
 // Call site reads like built-in syntax:
 with_bracket("section") {
-    say("inside section")
+    println("inside section")
 };
 ```
 
@@ -326,7 +326,7 @@ You can write your own control-flow helpers just as easily:
 ```glorious
 fn ret_if<T, L>(cond: Bool, val: T, target: L)
 where L: Label<T> {
-    when(cond) { return(val, target) }
+    if(cond) { return(val, target) };
 }
 ```
 
@@ -348,7 +348,7 @@ Comparison operators carry an optional `ref` fallback (`infix 4 == ref eq`) so c
 let a = String::from("glorious");
 let b = String::from("glorious");
 // Neither `a` nor `b` is moved by `==`:
-if(a == b) { say(a) } else { say(b) };
+if(a == b) { println(a) } else { println(b) };
 ```
 
 ---

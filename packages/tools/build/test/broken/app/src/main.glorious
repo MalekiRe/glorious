@@ -1,1 +1,1 @@
-fn main() { say(util::text::shout("hi")) }
+fn main() { println(util::text::shout("hi")) }

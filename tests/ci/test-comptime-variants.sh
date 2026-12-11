@@ -164,7 +164,7 @@ const SOLO_IS_STRUCT: Bool = comptime { is_struct::<Solo>() };
 const ROLE_SUMMARY: String = comptime {
     let mut s = String::new();
     for_variants_of<Role>() { name, tag, fcnt =>
-        when(tag > 0usize) { s.push_str(",") };
+        if(tag > 0usize) { s.push_str(",") };
         s.push_str(name);
         s.push_str(":");
         if(tag == 0usize) { s.push_str("0") }
@@ -213,7 +213,7 @@ fn main() / {Console} {
 
     let mut rt_desc = String::new();
     for_variants_of<Role>() { name, tag, fcnt =>
-        when(tag > 0usize) { rt_desc.push_str(",") };
+        if(tag > 0usize) { rt_desc.push_str(",") };
         push_parts(&mut rt_desc, (name, ":", tag, "/", fcnt))
     };
 
@@ -278,11 +278,11 @@ enum Rich {
 
 // Separate generic helper taking payload `&P` to prove distinct variant specializations don't collide.
 fn format_payload<P>(p: &P, out: &mut String) {
-    when(field_count_of(p) > 0usize) {
+    if(field_count_of(p) > 0usize) {
         out.push_str("(");
         let mut first = true;
         for_fields(p) { fname, fval =>
-            when(not(first)) { out.push_str(", ") };
+            if(not(first)) { out.push_str(", ") };
             first = false;
             out.push_str(fname);
             out.push_str(":");
@@ -291,7 +291,7 @@ fn format_payload<P>(p: &P, out: &mut String) {
             out.push_str(format_debug(fval).as_str())
         };
         out.push_str(")")
-    }
+    };
 }
 
 fn show_enum<T>(v: &T) -> String {
@@ -367,25 +367,25 @@ fn debug_any<T>(x: &T, out: &mut String) {
     if(is_enum::<T>()) {
         for_variants(x) { vname, payload =>
             out.push_str(vname);
-            when(field_count_of(payload) > 0usize) {
+            if(field_count_of(payload) > 0usize) {
                 out.push_str("(");
                 let mut first = true;
                 for_fields(payload) { fname, fval =>
-                    when(not(first)) { out.push_str(", ") };
+                    if(not(first)) { out.push_str(", ") };
                     first = false;
                     out.push_str(fname);
                     out.push_str("=");
                     out.push_str(format_debug(fval).as_str())
                 };
                 out.push_str(")")
-            }
+            };
         }
     } else {
         out.push_str(type_name::<T>());
         out.push_str("{");
         let mut first = true;
         for_fields(x) { fname, fval =>
-            when(not(first)) { out.push_str(", ") };
+            if(not(first)) { out.push_str(", ") };
             first = false;
             out.push_str(fname);
             out.push_str("=");
@@ -420,14 +420,14 @@ fn eq_any<T>(a: &T, b: &T) -> Bool {
         for_variants_pair(a, b) { _, pa, pb =>
             same = true;
             for_fields_pair(pa, pb) { _, fa, fb =>
-                when(same) { same = Eq::eq(fa, fb) }
+                if(same) { same = Eq::eq(fa, fb) };
             }
         };
         same
     } else {
         let mut same = true;
         for_fields_pair(a, b) { _, fa, fb =>
-            when(same) { same = Eq::eq(fa, fb) }
+            if(same) { same = Eq::eq(fa, fb) };
         };
         same
     }
@@ -488,7 +488,7 @@ fn main() / {Console} {
     println(d2.as_str());
     println(d3.as_str());
     println(dr.as_str());
-    println(str_cat((format(&h_same).as_str(), "|", format(&h_diff).as_str(), "|", format(&e_same).as_str(), "|", format(&e_diff).as_str())).as_str())
+    println((format(&h_same).as_str() + "|" + format(&h_diff).as_str() + "|" + format(&e_same).as_str() + "|" + format(&e_diff).as_str()).as_str())
 }
 EOF
 

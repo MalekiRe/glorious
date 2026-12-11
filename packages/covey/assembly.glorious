@@ -16,11 +16,11 @@ use asm::{Target, Code, scan, stats};
 fn main() -> i64 {
     let objdump = std::vec::Vec::from_array(["<frame>:", "game::apply_damage:", "/src/game.rs:10", "inlined by /src/game.rs:30 (run)", "\tmov    %rax,%rbx", "\tcall   1234 <helper+0x10>", "other::finish:", "/src/other.rs:5", "\tret"]);
     let (found, saw): (Code, Bool) = scan(clone(&objdump), Target::Function(String::from("apply_damage")));
-    say(if(saw) { "true" } else { "false" });
+    println(if(saw) { "true" } else { "false" });
     let instructions = found.instructions;
-    for(0..instructions.len()) { i => say(instructions[i].as_str()); };
+    for(0..instructions.len()) { i => println(instructions[i].as_str()); };
     let (lines, _): (Code, Bool) = scan(objdump, Target::Lines(String::from("game.rs"), 28, 31));
-    say(len_at(&lines.instructions));
-    say(stats(&lines));
+    println(len_at(&lines.instructions));
+    println(stats(&lines));
     0
 }

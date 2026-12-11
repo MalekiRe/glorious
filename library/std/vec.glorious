@@ -20,18 +20,18 @@ pub fn last<A, T>(a: A) -> Option<T> where A: Indexed<Element = T>, T: Use<[0, *
 // The numbers from `from` up to, not including, `to`.
 pub fn range<T>(from: T, to: T) -> Vec<T> where T: Ord, T: Step, T: Use<[0, *]> { let mut out = Vec::new(); range_onto(from, to, &mut out); out }
 fn range_onto<T>(i: T, to: T, out: &mut Vec<T>) where T: Ord, T: Step, T: Use<[0, *]> {
-    when(i < to) { Vec::push(out, i); tail range_onto(step_up(i), to, out) }
+    if(i < to) { Vec::push(out, i); tail range_onto(step_up(i), to, out) };
 }
 
 // `n` elements, the one at each place what `f` gives for the place.
 pub fn from_fn<T, e: EffectRow>(n: usize, f: fn(usize) -> T / e) -> Vec<T> / e { let mut out = Vec::new(); from_fn_onto(n, f, 0, &mut out); out }
 fn from_fn_onto<T, e: EffectRow>(n: usize, f: fn(usize) -> T / e, i: usize, out: &mut Vec<T>) / e {
-    when(i < n) { Vec::push(out, f(i)); tail from_fn_onto(n, f, i + 1, out) }
+    if(i < n) { Vec::push(out, f(i)); tail from_fn_onto(n, f, i + 1, out) };
 }
 
 // The elements from `i` up to `to`, each copied onto `out`.
 fn copy_onto<A, T>(a: &A, i: usize, to: usize, out: &mut Vec<T>) where A: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i < to) { Vec::push(out, *element_at(a, i)); tail copy_onto(a, i + 1, to, out) }
+    if(i < to) { Vec::push(out, *element_at(a, i)); tail copy_onto(a, i + 1, to, out) };
 }
 // The elements from `from` up to `to`.
 fn between<A, T>(a: &A, from: usize, to: usize) -> Vec<T> where A: Indexed<Element = T>, T: Use<[0, *]> { let mut out = Vec::new(); copy_onto(a, from, to, &mut out); out }
@@ -43,7 +43,7 @@ pub fn map<A, T, U, e: EffectRow>(a: A, f: fn(T) -> U / e) -> Vec<U> / e where A
     out
 }
 fn map_elements_onto<A, T, U, e: EffectRow>(a: &A, n: usize, f: fn(T) -> U / e, i: usize, out: &mut Vec<U>) / e where A: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i < n) { Vec::push(out, f(*element_at(a, i))); tail map_elements_onto(a, n, f, i + 1, out) }
+    if(i < n) { Vec::push(out, f(*element_at(a, i))); tail map_elements_onto(a, n, f, i + 1, out) };
 }
 
 // The elements `keep` says yes to.
@@ -54,11 +54,11 @@ pub fn filter<A, T, U, V, e: EffectRow>(a: A, keep: fn(T) -> Result<U, V> / e) -
     out
 }
 fn filter_onto<A, T, U, V, e: EffectRow>(a: &A, n: usize, keep: fn(T) -> Result<U, V> / e, i: usize, out: &mut Vec<T>) / e where A: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i < n) {
+    if(i < n) {
         let x = *element_at(a, i);
         if(keep(x)) { Vec::push(out, x) };
         tail filter_onto(a, n, keep, i + 1, out)
-    }
+    };
 }
 
 // Each element with its place.
@@ -69,7 +69,7 @@ pub fn enumerate<A, T>(a: A) -> Vec<(usize, T)> where A: Indexed<Element = T>, T
     out
 }
 fn enumerate_onto<A, T>(a: &A, n: usize, i: usize, out: &mut Vec<(usize, T)>) where A: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i < n) { Vec::push(out, (i, *element_at(a, i))); tail enumerate_onto(a, n, i + 1, out) }
+    if(i < n) { Vec::push(out, (i, *element_at(a, i))); tail enumerate_onto(a, n, i + 1, out) };
 }
 
 pub fn reverse<A, T>(a: A) -> Vec<T> where A: Indexed<Element = T>, T: Use<[0, *]> {
@@ -79,7 +79,7 @@ pub fn reverse<A, T>(a: A) -> Vec<T> where A: Indexed<Element = T>, T: Use<[0, *
     out
 }
 fn reverse_onto<A, T>(a: &A, i: usize, out: &mut Vec<T>) where A: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i > 0) { Vec::push(out, *element_at(a, i - 1)); tail reverse_onto(a, i - 1, out) }
+    if(i > 0) { Vec::push(out, *element_at(a, i - 1)); tail reverse_onto(a, i - 1, out) };
 }
 
 // One after another.
@@ -100,7 +100,7 @@ pub fn concat<A, B, T>(parts: A) -> Vec<T> where A: Indexed<Element = B>, B: Ind
     out
 }
 fn concat_onto<A, B, T>(parts: &A, n: usize, i: usize, out: &mut Vec<T>) where A: Indexed<Element = B>, B: Indexed<Element = T>, T: Use<[0, *]> {
-    when(i < n) { let part = element_at(parts, i); copy_onto(part, 0, size_at(part), out); tail concat_onto(parts, n, i + 1, out) }
+    if(i < n) { let part = element_at(parts, i); copy_onto(part, 0, size_at(part), out); tail concat_onto(parts, n, i + 1, out) };
 }
 
 // The first `n` elements, and the rest.
@@ -125,7 +125,7 @@ pub fn zip<A, B, T, U>(a: A, b: B) -> Vec<(T, U)> where A: Indexed<Element = T>,
     out
 }
 fn zip_onto<A, B, T, U>(a: &A, b: &B, n: usize, i: usize, out: &mut Vec<(T, U)>) where A: Indexed<Element = T>, B: Indexed<Element = U>, T: Use<[0, *]>, U: Use<[0, *]> {
-    when(i < n) { Vec::push(out, (*element_at(a, i), *element_at(b, i))); tail zip_onto(a, b, n, i + 1, out) }
+    if(i < n) { Vec::push(out, (*element_at(a, i), *element_at(b, i))); tail zip_onto(a, b, n, i + 1, out) };
 }
 
 // The place of the first element `wanted` says yes to.
@@ -212,11 +212,11 @@ pub fn dedup<A, T>(a: A) -> Vec<T> where A: Indexed<Element = T>, T: Eq, T: Use<
     out
 }
 fn dedup_onto<A, T>(a: &A, n: usize, i: usize, out: &mut Vec<T>) where A: Indexed<Element = T>, T: Eq, T: Use<[0, *]> {
-    when(i < n) {
+    if(i < n) {
         let x = *element_at(a, i);
         if(i > 0 and { *element_at(a, i - 1) == x }) { () } else { Vec::push(out, x) };
         tail dedup_onto(a, n, i + 1, out)
-    }
+    };
 }
 
 // `f(f(init, a0, b0), a1, b1)` and so on, of pairs one after another.

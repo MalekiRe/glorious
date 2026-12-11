@@ -3,6 +3,7 @@
 // live in the same file as `fn main()`, are automatically compiled and embedded at
 // compile time, and launch directly on the RTX 3080 with ZERO manual `glorious2 ptx` step!
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::gpu::{
@@ -14,31 +15,31 @@ use std::cuda::{CudaCtx, DeviceBuf};
 #[gpu_kernel]
 pub fn sf_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 #[spirv_compute]
 pub fn sf_spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
@@ -46,16 +47,16 @@ fn main() {
     run_host({
         let ptx = gpu_embedded_ptx();
         let spv = gpu_embedded_spirv();
-        when(ptx.len() < 64) { eprintln("FAIL: embedded PTX too short"); exit(2i32) };
-        when(spv.len() < 20 or { spv[0] != 3u8 } or { spv[1] != 2u8 } or { spv[2] != 35u8 } or { spv[3] != 7u8 }) {
+        if(ptx.len() < 64) { eprintln("FAIL: embedded PTX too short"); exit(2i32) };
+        if(spv.len() < 20 or { spv[0] != 3u8 } or { spv[1] != 2u8 } or { spv[2] != 35u8 } or { spv[3] != 7u8 }) {
             eprintln("FAIL: embedded SPIR-V missing magic 0x07230203"); exit(3i32)
         };
-        println(str_cat(("Embedded GPU binaries: PTX ", ptx.len(), " B, SPIR-V ", spv.len(), " B")).as_str());
+        println(("Embedded GPU binaries: PTX " + ptx.len() + " B, SPIR-V " + spv.len() + " B").as_str());
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
         let m = match(ctx.load_embedded()) {
             Ok(md) => md,
-            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(4i32)
+            Err((rc, log)) => eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str()); exit(4i32)
         };
 
         let n = 4096usize;
@@ -75,10 +76,10 @@ fn main() {
         let mut hy = Vec::filled(n, 0.0f32);
         let _ = check_rc("download y", dy.download_f32(&mut hy));
         let mut ok = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let d = hy[i] - (alpha * hx[i] + hy0[i]);
             let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
-            when(ad > 0.0001f32) { ok = false }
+            if(ad > 0.0001f32) { ok = false };
         };
         let _ = dx.free(); let _ = dy.free(); let _ = m.unload(); let _ = ctx.destroy();
         if(not(ok)) { eprintln("FAIL: single-file CUDA mismatch"); exit(5i32) };

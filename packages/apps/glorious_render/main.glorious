@@ -139,13 +139,13 @@ fn intersect_scene_simd(
 
         // Extract lanes where disc >= 0 and t_near in (t_min, best_t)
         let d0 = disc.x; let t0 = t_near.x;
-        when(d0 >= 0.0f32 and { t0 > t_min } and { t0 < best_t }) { best_t = t0; best_idx = base; found = true };
+        if(d0 >= 0.0f32 and { t0 > t_min } and { t0 < best_t }) { best_t = t0; best_idx = base; found = true };
         let d1 = disc.y; let t1 = t_near.y;
-        when(d1 >= 0.0f32 and { t1 > t_min } and { t1 < best_t }) { best_t = t1; best_idx = base + 1usize; found = true };
+        if(d1 >= 0.0f32 and { t1 > t_min } and { t1 < best_t }) { best_t = t1; best_idx = base + 1usize; found = true };
         let d2 = disc.z; let t2 = t_near.z;
-        when(d2 >= 0.0f32 and { t2 > t_min } and { t2 < best_t }) { best_t = t2; best_idx = base + 2usize; found = true };
+        if(d2 >= 0.0f32 and { t2 > t_min } and { t2 < best_t }) { best_t = t2; best_idx = base + 2usize; found = true };
         let d3 = disc.w; let t3 = t_near.w;
-        when(d3 >= 0.0f32 and { t3 > t_min } and { t3 < best_t }) { best_t = t3; best_idx = base + 3usize; found = true };
+        if(d3 >= 0.0f32 and { t3 > t_min } and { t3 < best_t }) { best_t = t3; best_idx = base + 3usize; found = true };
 
         base = base + 4usize
     };
@@ -157,13 +157,13 @@ fn intersect_scene_simd(
         let hb = oc.dot(rd);
         let c = oc.dot(oc) - sp.radius * sp.radius;
         let d = hb * hb - c;
-        when(d >= 0.0f32) {
+        if(d >= 0.0f32) {
             let t = 0.0f32 - hb - fast_f32_sqrt(d);
-            when(t > t_min and { t < best_t }) {
+            if(t > t_min and { t < best_t }) {
                 best_t = t;
                 best_idx = base;
                 found = true
-            }
+            };
         };
         base = base + 1usize
     };
@@ -227,7 +227,7 @@ fn trace_ray(scene: &SoaVec<Sphere>, ro_in: Vec3, rd_in: Vec3, sun_dir: Vec3) ->
             let p = ro.add(rd.scale(h.t));
             let n = Vec3::new(p.x - sp.cx, p.y - sp.cy, p.z - sp.cz).scale(1.0f32 / sp.radius);
             let mut albedo = Vec3::new(sp.ar, sp.ag, sp.ab);
-            when(h.idx == 0usize) {
+            if(h.idx == 0usize) {
                 albedo = floor_checker(p.x, p.z, albedo)
             };
 
@@ -361,7 +361,7 @@ fn render_parallel(width: usize, height: usize, threads: usize, spp_side: usize)
         let rem = height % nw;
         let mut handles: Vec<OsThread<Vec<u8>>> = Vec::with_capacity(nw);
         let mut y_cur = 0usize;
-        for_n(nw) { w =>
+        for(0..nw) { w =>
             let sz = base_rows + (if(w < rem) { 1usize } else { 0usize });
             let job = StripeJob { width: width, height: height, y_start: y_cur, y_end: y_cur + sz, spp_side: spp_side };
             y_cur = y_cur + sz;
@@ -400,7 +400,7 @@ fn push_str_bytes(dst: &mut Vec<u8>, s: &str) {
 }
 
 fn encode_ppm_p6(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
-    let hdr = str_cat(("P6\n", width, " ", height, "\n255\n"));
+    let hdr = "P6\n" + width + " " + height + "\n255\n";
     let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len());
     push_str_bytes(&mut out, hdr.as_str());
     let mut i = 0usize;
@@ -412,14 +412,14 @@ fn encode_ppm_p6(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
 }
 
 fn encode_ppm_p3(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
-    let hdr = str_cat(("P3\n", width, " ", height, "\n255\n"));
+    let hdr = "P3\n" + width + " " + height + "\n255\n";
     let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len() * 4usize);
     push_str_bytes(&mut out, hdr.as_str());
     let pixels = width * height;
     let mut p = 0usize;
     while({ p < pixels }) {
         let base = p * 3usize;
-        let line = str_cat((rgb[base] as i64, " ", rgb[base + 1usize] as i64, " ", rgb[base + 2usize] as i64, "\n"));
+        let line = "" + rgb[base] as i64 + " " + rgb[base + 1usize] as i64 + " " + rgb[base + 2usize] as i64 + "\n";
         push_str_bytes(&mut out, line.as_str());
         p = p + 1usize
     };
@@ -454,39 +454,39 @@ fn main() {
             } else if(a == "--ascii") {
                 ascii = true
             } else if(a == "-w" or { a == "--width" }) {
-                when(i + 1usize >= argv.len()) { eprintln("-w requires integer"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("-w requires integer"); exit(2i32) };
                 i = i + 1usize;
                 match(argv[i].as_str().parse_int()) {
-                    Some(v) => when(v > 0 and { v <= 4096 }) { width = v as usize },
+                    Some(v) => if(v > 0 and { v <= 4096 }) { width = v as usize };,
                     None => eprintln("invalid width"); exit(2i32)
                 }
             } else if(a == "-h" or { a == "--height" }) {
-                when(i + 1usize >= argv.len()) { eprintln("-h requires integer"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("-h requires integer"); exit(2i32) };
                 i = i + 1usize;
                 match(argv[i].as_str().parse_int()) {
-                    Some(v) => when(v > 0 and { v <= 4096 }) { height = v as usize },
+                    Some(v) => if(v > 0 and { v <= 4096 }) { height = v as usize };,
                     None => eprintln("invalid height"); exit(2i32)
                 }
             } else if(a == "-t" or { a == "--threads" }) {
-                when(i + 1usize >= argv.len()) { eprintln("-t requires integer"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("-t requires integer"); exit(2i32) };
                 i = i + 1usize;
                 match(argv[i].as_str().parse_int()) {
-                    Some(v) => when(v > 0 and { v <= 64 }) { threads = v as usize },
+                    Some(v) => if(v > 0 and { v <= 64 }) { threads = v as usize };,
                     None => eprintln("invalid threads"); exit(2i32)
                 }
             } else if(a == "--spp") {
-                when(i + 1usize >= argv.len()) { eprintln("--spp requires 1 or 2"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("--spp requires 1 or 2"); exit(2i32) };
                 i = i + 1usize;
                 match(argv[i].as_str().parse_int()) {
-                    Some(v) => when(v >= 1 and { v <= 4 }) { spp_side = v as usize },
+                    Some(v) => if(v >= 1 and { v <= 4 }) { spp_side = v as usize };,
                     None => eprintln("invalid spp"); exit(2i32)
                 }
             } else if(a == "-o" or { a == "--output" }) {
-                when(i + 1usize >= argv.len()) { eprintln("-o requires output path"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("-o requires output path"); exit(2i32) };
                 i = i + 1usize;
                 out_path = clone(&argv[i])
             } else {
-                eprintln(str_cat(("glorious_render: unknown option: ", a)).as_str());
+                eprintln(("glorious_render: unknown option: " + a).as_str());
                 exit(2i32)
             };
             i = i + 1usize
@@ -495,12 +495,12 @@ fn main() {
         // Verify 64-byte SoA alignment of every Sphere column!
         let check_scene = build_scene();
         let mut all_aligned = soa_is_aligned(SoaVec::slab_addr(&check_scene), 64usize);
-        for_n(SoaVec::column_count<Sphere>()) { col =>
-            when(not(soa_is_aligned(SoaVec::col_addr(&check_scene, col), 64usize))) {
+        for(0..SoaVec::column_count<Sphere>()) { col =>
+            if(not(soa_is_aligned(SoaVec::col_addr(&check_scene, col), 64usize))) {
                 all_aligned = false
-            }
+            };
         };
-        when(not(all_aligned)) {
+        if(not(all_aligned)) {
             eprintln("FAIL: SoaVec<Sphere> columns are not 64B-aligned!");
             exit(3i32)
         };
@@ -509,7 +509,7 @@ fn main() {
         let ppm = if(ascii) { encode_ppm_p3(width, height, &rgb) } else { encode_ppm_p6(width, height, &rgb) };
         match(write(out_path.as_str(), ppm.as_slice())) {
             Ok(_) => (),
-            Err(e) => eprintln(str_cat(("FAIL: could not write PPM (errno ", e.code as i64, ")")).as_str()); exit(4i32)
+            Err(e) => eprintln(("FAIL: could not write PPM (errno " + e.code as i64 + ")").as_str()); exit(4i32)
         };
 
         // Compute image telemetry (min/max luma & non-blank verification)
@@ -519,30 +519,20 @@ fn main() {
         let mut sum_g = 0u64;
         let mut sum_b = 0u64;
         let pixels = width * height;
-        for_n(pixels) { p =>
+        for(0..pixels) { p =>
             let r = rgb[p * 3usize] as usize;
             let g = rgb[p * 3usize + 1usize] as usize;
             let b = rgb[p * 3usize + 2usize] as usize;
             let lum = (r * 3usize + g * 6usize + b) / 10usize;
-            when(lum < min_lum) { min_lum = lum };
-            when(lum > max_lum) { max_lum = lum };
+            if(lum < min_lum) { min_lum = lum };
+            if(lum > max_lum) { max_lum = lum };
             sum_r = sum_r + (r as u64);
             sum_g = sum_g + (g as u64);
             sum_b = sum_b + (b as u64)
         };
         let fmt_tag = if(ascii) { "P3" } else { "P6" };
-        println(str_cat((
-            "glorious_render: wrote ", out_path.as_str(),
-            " (", fmt_tag, " ", width, "x", height, ", ", spp_side * spp_side, " spp, ",
-            threads, " threads, ", ppm.len(), " bytes)"
-        )).as_str());
-        println(str_cat((
-            "  SoaVec<Sphere>: ", SoaVec::len(&check_scene), " spheres, ",
-            SoaVec::column_count<Sphere>(), " columns, 64B-aligned=true, F32x4 SIMD=active"
-        )).as_str());
-        println(str_cat((
-            "  Image stats: luma=[", min_lum, "..", max_lum, "], avg_rgb=(",
-            sum_r / (pixels as u64), ",", sum_g / (pixels as u64), ",", sum_b / (pixels as u64), ")"
-        )).as_str())
+        println(("glorious_render: wrote " + out_path.as_str() + " (" + fmt_tag + " " + width + "x" + height + ", " + spp_side * spp_side + " spp, " + threads + " threads, " + ppm.len() + " bytes)").as_str());
+        println(("  SoaVec<Sphere>: " + SoaVec::len(&check_scene) + " spheres, " + (SoaVec::column_count<Sphere>()) + " columns, 64B-aligned=true, F32x4 SIMD=active").as_str());
+        println(("  Image stats: luma=[" + min_lum + ".." + max_lum + "], avg_rgb=(" + sum_r / (pixels as u64) + "," + sum_g / (pixels as u64) + "," + sum_b / (pixels as u64) + ")").as_str())
     })
 }

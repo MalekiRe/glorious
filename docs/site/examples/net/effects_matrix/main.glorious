@@ -22,14 +22,14 @@ fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
     let bs = s.as_bytes();
     let cap = if(out_cap <= 0i32) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
-    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
 
 fn json_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -55,7 +55,7 @@ pub extern "C" fn alloc(n: i32) -> i32 {
 
 #[export_name = "dealloc"]
 pub extern "C" fn dealloc(p: i32) {
-    when(p != 0i32) { unsafe { mem_free(p as usize) } }
+    if(p != 0i32) { unsafe { mem_free(p as usize) } };
 }
 
 // ================================================================
@@ -87,29 +87,29 @@ effect Fail {
 fn run_payment_workflow(order_id: i64, amount_cents: i64) -> i64 / {Console, Clock, Random, State, Fail} {
     let t0 = now_ms();
     let start_bal = get_balance();
-    log_line(str_cat(("order=#", order_id, " t=", t0, " start_bal=$", start_bal / 100)));
+    log_line("order=#" + order_id + " t=" + t0 + " start_bal=$" + start_bal / 100);
 
     // Step 1: Risk scoring via Random effect
     let risk_raw = rand_u32();
     let risk = (risk_raw % 100u32) as i64;
-    log_line(str_cat(("risk_score=", risk, "/100")));
-    when(risk >= 92) {
-        abort_tx(str_cat(("fraud_guard: risk ", risk, " >= 92")))
+    log_line("risk_score=" + risk + "/100");
+    if(risk >= 92) {
+        abort_tx("fraud_guard: risk " + risk + " >= 92")
     };
 
     // Step 2: Balance check & ledger debit via State effect
-    when(start_bal < amount_cents) {
-        abort_tx(str_cat(("insufficient_funds: have ", start_bal, " need ", amount_cents)))
+    if(start_bal < amount_cents) {
+        abort_tx("insufficient_funds: have " + start_bal + " need " + amount_cents)
     };
     let next_bal = start_bal - amount_cents;
     set_balance(next_bal);
-    log_line(str_cat(("debited=$", amount_cents / 100, " new_bal=$", next_bal / 100)));
+    log_line("debited=$" + amount_cents / 100 + " new_bal=$" + next_bal / 100);
 
     // Step 3: Settlement gateway confirmation via Random + Clock
     let ack_tok = rand_u32();
     let t1 = now_ms();
     let receipt = (order_id * 10000) + ((ack_tok % 9973u32) as i64);
-    log_line(str_cat(("settled receipt=#", receipt, " elapsed=", t1 - t0, "ms")));
+    log_line("settled receipt=#" + receipt + " elapsed=" + (t1 - t0) + "ms");
     receipt
 }
 
@@ -138,13 +138,13 @@ fn format_run_json(r: &HandlerRun) -> String {
     push_parts(&mut js, ("{\"ok\":", if(r.ok) { "true" } else { "false" }, ",\"receipt\":", r.receipt));
     push_parts(&mut js, (",\"error\":\"", json_escape(r.error.as_str()).as_str(), "\",\"final_bal\":", r.final_bal));
     js.push_str(",\"logs\":[");
-    for_n(r.logs.len()) { i =>
-        when(i > 0) { js.push_str(",") };
+    for(0..r.logs.len()) { i =>
+        if(i > 0) { js.push_str(",") };
         push_parts(&mut js, ("\"", json_escape(r.logs[i].as_str()).as_str(), "\""))
     };
     js.push_str("],\"events\":[");
-    for_n(r.events.len()) { i =>
-        when(i > 0) { js.push_str(",") };
+    for(0..r.events.len()) { i =>
+        if(i > 0) { js.push_str(",") };
         let ev = &r.events[i];
         push_parts(&mut js, ("{\"step\":", ev.step, ",\"phase\":\"", ev.phase.as_str(), "\",\"eff\":\"", ev.eff.as_str()));
         push_parts(&mut js, ("\",\"op\":\"", ev.op.as_str(), "\",\"arg\":\"", json_escape(ev.arg.as_str()).as_str()));
@@ -196,7 +196,7 @@ fn execute_with_handler(
                                 arg: clone(&msg), ret: String::from("()"), bal_after: bal, ok: true
                             });
                             Vec::push(&mut logs, msg);
-                            when(phase_idx < 3i32) { phase_idx = phase_idx + 1i32 };
+                            if(phase_idx < 3i32) { phase_idx = phase_idx + 1i32 };
                             ()
                         }
                     }
@@ -208,7 +208,7 @@ fn execute_with_handler(
                         clock_ms = clock_ms + delta;
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Clock"), op: String::from("now_ms"),
-                            arg: String::from("()"), ret: str_cat((t, "ms")), bal_after: bal, ok: true
+                            arg: String::from("()"), ret: "" + t + "ms", bal_after: bal, ok: true
                         });
                         t
                     }
@@ -220,17 +220,17 @@ fn execute_with_handler(
                     if(mode == 2i32 and { chaos_fail_pct > 0i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < chaos_fail_pct }) {
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32 [CHAOS!]"),
-                            arg: str_cat(("p=", chaos_fail_pct as i64, "%")), ret: String::from("FAULT_INJECTED"), bal_after: bal, ok: false
+                            arg: "p=" + chaos_fail_pct as i64 + "%", ret: String::from("FAULT_INJECTED"), bal_after: bal, ok: false
                         });
-                        abort_tx(str_cat(("CHAOS_FAULT_INJECTED(p=", chaos_fail_pct as i64, "% at step ", step, ")")))
+                        abort_tx("CHAOS_FAULT_INJECTED(p=" + chaos_fail_pct as i64 + "% at step " + step + ")")
                     } else {
                         let raw = lcg_next(&mut rng_state);
                         // Keep non-chaos host/replay/trace mostly healthy (< 85) unless seed specifically triggers risk
                         let v = if(mode == 0i32 or { mode == 3i32 }) { raw % 80u32 } else { raw % 95u32 };
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32"),
-                            arg: if(mode == 1i32) { str_cat(("seed=", seed)) } else { String::from("()") },
-                            ret: str_cat((v as i64)), bal_after: bal, ok: true
+                            arg: if(mode == 1i32) { "seed=" + seed } else { String::from("()") },
+                            ret: "" + v as i64, bal_after: bal, ok: true
                         });
                         v
                     }
@@ -241,7 +241,7 @@ fn execute_with_handler(
                 step = step + 1;
                 Vec::push(&mut events, TraceEvent {
                     step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("get_balance"),
-                    arg: String::from("()"), ret: str_cat(("$", bal / 100)), bal_after: bal, ok: true
+                    arg: String::from("()"), ret: "$" + bal / 100, bal_after: bal, ok: true
                 });
                 bal
             },
@@ -250,14 +250,14 @@ fn execute_with_handler(
                 if(mode == 2i32 and { chaos_fail_pct >= 35i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < (chaos_fail_pct / 2i32) }) {
                     Vec::push(&mut events, TraceEvent {
                         step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance [CHAOS!]"),
-                        arg: str_cat(("$", v / 100)), ret: String::from("LEDGER_WRITE_TIMEOUT"), bal_after: bal, ok: false
+                        arg: "$" + v / 100, ret: String::from("LEDGER_WRITE_TIMEOUT"), bal_after: bal, ok: false
                     });
                     abort_tx(String::from("CHAOS_LEDGER_WRITE_TIMEOUT (rolled back)"))
                 } else {
                     bal = v;
                     Vec::push(&mut events, TraceEvent {
                         step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance"),
-                        arg: str_cat(("$", v / 100)), ret: String::from("()"), bal_after: bal, ok: true
+                        arg: "$" + v / 100, ret: String::from("()"), bal_after: bal, ok: true
                     });
                     ()
                 }
@@ -306,9 +306,9 @@ pub extern "C" fn run_handler_matrix(
 
     // 10-trial chaos Monte-Carlo reliability sweep at current chaos_fail_pct
     let mut chaos_ok_cnt = 0i64;
-    for_n(10) { k =>
+    for(0..10) { k =>
         let tr = execute_with_handler(2i32, 2000 + (k as i64), amt, init_bal, 1700000000000, replay_seed + ((k as i64) * 13) + 1, chaos_fail_pct);
-        when(tr.ok) { chaos_ok_cnt = chaos_ok_cnt + 1 }
+        if(tr.ok) { chaos_ok_cnt = chaos_ok_cnt + 1 };
     };
 
     let mut js = String::with_capacity(8192);
@@ -341,14 +341,14 @@ effect Prune {
 }
 
 fn check_queen_safe(board: &Vec<i32>, row: usize, col: i32) / {Choose, Prune} {
-    for_n(row) { r =>
+    for(0..row) { r =>
         let qc = board[r];
         let dr = (row - r) as i32;
         let dc = if(col >= qc) { col - qc } else { qc - col };
-        when(qc == col or { dc == dr }) {
+        if(qc == col or { dc == dr }) {
             on_conflict(row as i32, col, r as i32, qc);
             prune()
-        }
+        };
     }
 }
 
@@ -356,7 +356,7 @@ fn nqueens_search(n: usize, row: usize, board: &mut Vec<i32>) / {Choose} {
     if(row == n) {
         on_solution(n as i32)
     } else {
-        for_n(n) { col_u =>
+        for(0..n) { col_u =>
             let col = col_u as i32;
             on_try(row as i32, col);
             let safe = handle {
@@ -366,13 +366,13 @@ fn nqueens_search(n: usize, row: usize, board: &mut Vec<i32>) / {Choose} {
                 v => v,
                 prune() => false
             };
-            when(safe) {
+            if(safe) {
                 board[row] = col;
                 on_place(row as i32, col);
                 nqueens_search(n, row + 1, board);
                 board[row] = -1i32;
                 on_backtrack(row as i32, col)
-            }
+            };
         }
     }
 }
@@ -394,8 +394,8 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
     handle nqueens_search(n, 0, &mut board) {
         on_try(r, c) => {
             total_tries = total_tries + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"T\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -403,16 +403,16 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         },
         on_conflict(r, c, cr, cc) => {
             total_conflicts = total_conflicts + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"C\",", r as i64, ",", c as i64, ",", cr as i64, ",", cc as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
             ()
         },
         on_place(r, c) => {
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"P\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -420,8 +420,8 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         },
         on_backtrack(r, c) => {
             total_backtracks = total_backtracks + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"B\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -430,13 +430,13 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         on_solution(code) => {
             let _ = code;
             total_solutions = total_solutions + 1;
-            when(total_solutions == 1) {
-                for_n(n) { i => first_sol[i] = board[i] }
+            if(total_solutions == 1) {
+                for(0..n) { i => first_sol[i] = board[i] }
             };
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 ev_json.push_str("[\"S\"");
-                for_n(n) { i => push_parts(&mut ev_json, (",", board[i] as i64)) };
+                for(0..n) { i => push_parts(&mut ev_json, (",", board[i] as i64)) };
                 ev_json.push_str("]");
                 ev_cnt = ev_cnt + 1
             };
@@ -448,7 +448,7 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
     let mut js = String::with_capacity(ev_json.len() + 256);
     push_parts(&mut js, ("{\"n\":", n as i64, ",\"solutions\":", total_solutions, ",\"tries\":", total_tries));
     push_parts(&mut js, (",\"conflicts\":", total_conflicts, ",\"backtracks\":", total_backtracks, ",\"first_sol\":["));
-    for_n(n) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (first_sol[i] as i64)) };
+    for(0..n) { i => if(i > 0) { js.push_str(",") }; push_parts(&mut js, (first_sol[i] as i64)) };
     push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
     write_str_capped(out_ptr, out_cap, js.as_str())
 }
@@ -499,9 +499,9 @@ fn build_maze(maze_id: i32) -> Vec<u8> {
         ])
     };
     let mut grid = Vec::with_capacity(121);
-    for_n(11) { r =>
+    for(0..11) { r =>
         let bs = rows[r].as_bytes();
-        for_n(11) { c =>
+        for(0..11) { c =>
             Vec::push(&mut grid, if(bs[c] == 35u8) { 1u8 } else { 0u8 })
         }
     };
@@ -509,18 +509,18 @@ fn build_maze(maze_id: i32) -> Vec<u8> {
 }
 
 fn check_maze_step(grid: &Vec<u8>, visited: &Vec<u8>, nr: i32, nc: i32) / {Choose, Prune} {
-    when(nr < 0i32 or { nr >= 11i32 } or { nc < 0i32 } or { nc >= 11i32 }) {
+    if(nr < 0i32 or { nr >= 11i32 } or { nc < 0i32 } or { nc >= 11i32 }) {
         prune()
     };
     let idx = (nr as usize) * 11 + (nc as usize);
-    when(grid[idx] != 0u8 or { visited[idx] != 0u8 }) {
+    if(grid[idx] != 0u8 or { visited[idx] != 0u8 }) {
         on_conflict(nr, nc, grid[idx] as i32, visited[idx] as i32);
         prune()
-    }
+    };
 }
 
 fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut Bool) / {Choose} {
-    when(*found) { return((), @maze_dfs) };
+    if(*found) { return((), @maze_dfs) };
     if(r == 9i32 and { c == 9i32 }) {
         *found = true;
         on_solution(1i32)
@@ -528,8 +528,8 @@ fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut B
         // Multi-shot choice over 4 cardinal directions: East, South, West, North
         let dr = Vec::from_array([0i32, 1i32, 0i32, -1i32]);
         let dc = Vec::from_array([1i32, 0i32, -1i32, 0i32]);
-        for_n(4) { d =>
-            when(not(*found)) {
+        for(0..4) { d =>
+            if(not(*found)) {
                 let nr = r + dr[d];
                 let nc = c + dc[d];
                 on_try(nr, nc);
@@ -540,16 +540,16 @@ fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut B
                     v => v,
                     prune() => false
                 };
-                when(ok) {
+                if(ok) {
                     let idx = (nr as usize) * 11 + (nc as usize);
                     visited[idx] = 1u8;
                     on_place(nr, nc);
                     maze_dfs(grid, visited, nr, nc, found);
-                    when(not(*found)) {
+                    if(not(*found)) {
                         on_backtrack(nr, nc)
-                    }
-                }
-            }
+                    };
+                };
+            };
         }
     }
 }
@@ -597,7 +597,7 @@ pub extern "C" fn solve_maze(maze_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
     let mut js = String::with_capacity(ev_json.len() + 512);
     push_parts(&mut js, ("{\"size\":11,\"found\":", if(found) { "true" } else { "false" }));
     push_parts(&mut js, (",\"tries\":", tries, ",\"conflicts\":", conflicts, ",\"backtracks\":", backtracks, ",\"grid\":["));
-    for_n(121) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (grid[i] as i64)) };
+    for(0..121) { i => if(i > 0) { js.push_str(",") }; push_parts(&mut js, (grid[i] as i64)) };
     push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
     write_str_capped(out_ptr, out_cap, js.as_str())
 }

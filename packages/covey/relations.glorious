@@ -76,14 +76,14 @@ fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) / Console {
     stations.for_each() { hold, hulls =>
         let mut sum = 0;
         for(0..len_at(&hulls)) { i => sum = sum + hulls[i].0; };
-        if(len_at(&hulls) > 0) { say(sum); say(len_at(&hulls)) };
+        if(len_at(&hulls) > 0) { println(sum); println(len_at(&hulls)) };
     }
 }
 
 // Each station with ships docked says how many, from the ships themselves.
 fn census(stations: &mut Query<(&Hold, From<DockedAt, Entity>)>) / Console {
     stations.for_each() { hold, ships =>
-        if(len_at(&ships) > 0) { say(len_at(&ships) + 10) };
+        if(len_at(&ships) > 0) { println(len_at(&ships) + 10) };
     }
 }
 
@@ -105,45 +105,45 @@ fn main() -> i64 {
     fleet.world.relate(other, DockedAt { berth: 2 }, station);
     fleet.world.relate(pilot, Piloting, ship);
     fleet.world.relate(ace, Piloting, other);
-    say(len_at(&fleet.world.sources<DockedAt>(station)));
-    match(fleet.world.get<Relates<DockedAt>>(ship)) { Some(link) => say(link.relation.berth), None => () };
+    println(len_at(&fleet.world.sources<DockedAt>(station)));
+    match(fleet.world.get<Relates<DockedAt>>(ship)) { Some(link) => println(link.relation.berth), None => () };
     fleet.emit(&Update);
-    match(fleet.world.get<Hull>(ship)) { Some(h) => say(h.0), None => () };
-    match(fleet.world.get<Hull>(other)) { Some(h) => say(h.0), None => () };
-    match(fleet.world.get<Hold>(station)) { Some(h) => say(h.0 - 4), None => () };
+    match(fleet.world.get<Hull>(ship)) { Some(h) => println(h.0), None => () };
+    match(fleet.world.get<Hull>(other)) { Some(h) => println(h.0), None => () };
+    match(fleet.world.get<Hold>(station)) { Some(h) => println(h.0 - 4), None => () };
     fleet.emit(&Look);
     // Docking again moves the ship: what the old link carried comes back.
-    match(fleet.world.relate(ship, DockedAt { berth: 7 }, depot)) { Some(old) => say(old.berth + 6), None => () };
-    say(len_at(&fleet.world.sources<DockedAt>(depot)) - 1);
-    say(len_at(&fleet.world.sources<DockedAt>(station)));
+    match(fleet.world.relate(ship, DockedAt { berth: 7 }, depot)) { Some(old) => println(old.berth + 6), None => () };
+    println(len_at(&fleet.world.sources<DockedAt>(depot)) - 1);
+    println(len_at(&fleet.world.sources<DockedAt>(station)));
     // The station ends: its ships are docked nowhere.
     fleet.world.despawn(station);
-    match(fleet.world.target<DockedAt>(other)) { Some(t) => say(9), None => say(0) };
+    match(fleet.world.target<DockedAt>(other)) { Some(t) => println(9), None => println(0) };
     // A ship that ends is no longer among the depot's.
     fleet.world.despawn(ship);
-    say(len_at(&fleet.world.sources<DockedAt>(depot)) + 1);
+    println(len_at(&fleet.world.sources<DockedAt>(depot)) + 1);
     // One pilot to a ship: another taking it over leaves the first piloting
     // nothing.
     fleet.world.relate(ace, Piloting, other);
     let rookie = fleet.world.spawn_bundle((Skill(1),));
     fleet.world.relate(rookie, Piloting, other);
-    match(fleet.world.target<Piloting>(ace)) { Some(_) => say(9), None => say(0) };
-    say(len_at(&fleet.world.sources<Piloting>(other)));
+    match(fleet.world.target<Piloting>(ace)) { Some(_) => println(9), None => println(0) };
+    println(len_at(&fleet.world.sources<Piloting>(other)));
     // Allies, any number each way; one that ends is no one's ally.
     fleet.world.relate(ace, Allied, rookie);
     fleet.world.relate(ace, Allied, other);
     fleet.world.relate(rookie, Allied, other);
-    say(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
+    println(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
     fleet.world.despawn(rookie);
-    say(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
-    match(fleet.world.unlink<Allied>(ace, other)) { Some(_) => say(len_at(&fleet.world.targets<Allied>(ace))), None => say(9) };
+    println(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
+    match(fleet.world.unlink<Allied>(ace, other)) { Some(_) => println(len_at(&fleet.world.targets<Allied>(ace))), None => println(9) };
     // A carrier, its drones, and theirs: ending it ends all of them.
     let carrier = fleet.world.spawn_bundle((Hull(50),));
     let drone = fleet.world.spawn_bundle((Hull(5),));
     let mite = fleet.world.spawn_bundle((Hull(1),));
     fleet.world.relate(drone, ChildOf, carrier);
     fleet.world.relate(mite, ChildOf, drone);
-    say(fleet.world.count<Hull>());
+    println(fleet.world.count<Hull>());
     fleet.world.despawn_linked<ChildOf>(carrier);
     fleet.world.count<Hull>() as i64
 }

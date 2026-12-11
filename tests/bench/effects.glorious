@@ -1,6 +1,7 @@
 // Effect handlers at work: a binary tree's keys walked by a generator,
 // consumed by a handler that sums them and as iterators compared pairwise
 // (same fringe); and a counter kept by a state effect in a loop.
+use std::intrinsics::{int_and};
 use std::generator::{Yield, yield, generator, iterate};
 use std::iterator::{next};
 
@@ -76,8 +77,8 @@ fn main() -> i64 {
         handle walk(&a) { yield(v) => total = total + v };
         round = round + 1
     };
-    say(total);
-    say(same_fringe(a, b));
+    println(total);
+    println(same_fringe(a, b));
 
     let mut count = 0;
     let steps = handle collatz_steps(100000) { get() => count, put(v) => count = v };

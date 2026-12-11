@@ -81,21 +81,21 @@ fn parent_is_else(t: &Tree, node: usize) -> Bool {
 // Quick fix 1: `if(c) { ... } else { () }` -> `when(c) { ... }`.
 fn collect_if_else_unit_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
     let t = &src.tree;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::BinaryExpr and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::BinaryExpr and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
             let (a, b) = Tree::span(t, c);
-            when(overlaps(a, b, rfrom, rto)) {
+            if(overlaps(a, b, rfrom, rto)) {
                 let kids = Tree::children(t, c);
-                when(kids.len() == 2 and { is_if_call(t, kids[0]) } and { is_unit_block(t, kids[1]) }) {
+                if(kids.len() == 2 and { is_if_call(t, kids[0]) } and { is_unit_block(t, kids[1]) }) {
                     let lhs_text = Tree::text_of(t, kids[0]);
-                    when(lhs_text.starts_with("if")) {
+                    if(lhs_text.starts_with("if")) {
                         let new_text = String::from("when") + lhs_text.slice(2, lhs_text.len());
                         let edit = make_edit(src, uri, a, b, new_text.as_str());
                         Vec::push(out, make_action("Rewrite as `when(...) { ... }`", "quickfix", edit))
-                    }
-                }
-            }
-        }
+                    };
+                };
+            };
+        };
     }
 }
 
@@ -108,11 +108,11 @@ fn missing_effects_for_fn(t: &Tree, cx: &Cx, f: usize, fn_node: usize, params: &
         Some(ctx) => match(Json::get(ctx, "diagnostics")) {
             Some(ds) => match(Json::as_array(ds)) {
                 Some(arr) =>
-                    for_n(arr.len()) { j =>
+                    for(0..arr.len()) { j =>
                         match(Json::get(&arr[j], "message")) {
                             Some(mv) => match(Json::as_str(mv)) {
                                 Some(msg) => match(extract_unhandled_effect(msg)) {
-                                    Some(en) => when(not(effs.contains(&en))) { Vec::push(&mut effs, en) },
+                                    Some(en) => if(not(effs.contains(&en))) { Vec::push(&mut effs, en) };,
                                     None => ()
                                 },
                                 None => ()
@@ -126,16 +126,16 @@ fn missing_effects_for_fn(t: &Tree, cx: &Cx, f: usize, fn_node: usize, params: &
         },
         None => ()
     };
-    for_n(cx.errors.len()) { ei =>
+    for(0..cx.errors.len()) { ei =>
         let err = &cx.errors[ei];
         let in_fn = (err.file == f and { err.at >= fn_s } and { err.at <= fn_e })
             or { err.sec_file == f and { err.sec_start >= fn_s } and { err.sec_end <= fn_e } };
-        when(in_fn and { err.code.as_str() == "E0202" }) {
+        if(in_fn and { err.code.as_str() == "E0202" }) {
             match(extract_unhandled_effect(err.message.as_str())) {
-                Some(en) => when(not(effs.contains(&en))) { Vec::push(&mut effs, en) },
+                Some(en) => if(not(effs.contains(&en))) { Vec::push(&mut effs, en) };,
                 None => ()
             }
-        }
+        };
     };
     effs
 }
@@ -146,19 +146,19 @@ fn collect_missing_effect_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfro
     // Find innermost `Kind::Fn` overlapping the requested range.
     let mut best_fn = NONE;
     let mut best_w = NONE;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::Fn and { Tree::fn_body(t, c).is_some() }) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::Fn and { Tree::fn_body(t, c).is_some() }) {
             let (fs, fe) = Tree::span(t, c);
-            when(overlaps(fs, fe, rfrom, rto) and { fe - fs <= best_w }) {
+            if(overlaps(fs, fe, rfrom, rto) and { fe - fs <= best_w }) {
                 best_fn = c;
                 best_w = fe - fs
-            }
-        }
+            };
+        };
     };
-    when(best_fn != NONE) {
+    if(best_fn != NONE) {
         let effs = missing_effects_for_fn(t, cx, f, best_fn, params);
         let fname = Tree::name_text(t, best_fn);
-        for_n(effs.len()) { ei =>
+        for(0..effs.len()) { ei =>
             let ename = effs[ei].as_str();
             let existing_er = match(Tree::fn_result(t, best_fn)) {
                 Some(r) => Tree::result_effects(t, r),
@@ -171,9 +171,9 @@ fn collect_missing_effect_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfro
                     if(raw.starts_with("{") and { raw.ends_with("}") }) {
                         let inner = raw.slice(1, raw.len() - 1).trim();
                         let (from, to, new_text) = if(inner.len() == 0) {
-                            (es, ee, str_cat(("{", ename, "}")))
+                            (es, ee, "{" + ename + "}")
                         } else {
-                            (ee - 1, ee - 1, str_cat((", ", ename)))
+                            (ee - 1, ee - 1, ", " + ename)
                         };
                         let title = String::from("Add effect `") + ename + "` to `" + fname + "`";
                         Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, from, to, new_text.as_str())))
@@ -187,14 +187,14 @@ fn collect_missing_effect_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfro
                         Some(r) => Tree::span(t, r).1,
                         None => match(Tree::child(t, best_fn, Kind::Params)) { Some(pn) => Tree::span(t, pn).1, None => NONE }
                     };
-                    when(ins != NONE) {
+                    if(ins != NONE) {
                         let new_text = String::from(" / {") + ename + "}";
                         let title = String::from("Add `/ {") + ename + "}` to `" + fname + "`";
                         Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, ins, ins, new_text.as_str())))
-                    }
+                    };
             }
         }
-    }
+    };
 }
 
 // Name token of a simple `NamePat` or `MutPat`.
@@ -206,7 +206,7 @@ fn simple_pat_name_span(t: &Tree, pat: usize) -> Option<(usize, usize)> {
         let mut tok = NONE;
         while({ tok == NONE and { j > 0 } }) {
             j = j - 1;
-            when(is_name(t, own[j])) { tok = own[j] }
+            if(is_name(t, own[j])) { tok = own[j] };
         };
         if(tok != NONE) { Some((t.tokens[tok].start, t.tokens[tok].end)) } else { None }
     } else { None }
@@ -215,73 +215,73 @@ fn simple_pat_name_span(t: &Tree, pat: usize) -> Option<(usize, usize)> {
 // Quick fix 3: Add explicit `: Type` annotation to an untyped `let` binding.
 fn collect_let_type_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
     let t = &src.tree;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::LetStmt) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::LetStmt) {
             let (ls, le) = Tree::span(t, c);
-            when(overlaps(ls, le, rfrom, rto)) {
+            if(overlaps(ls, le, rfrom, rto)) {
                 let kids = Tree::children(t, c);
                 let mut typed = false;
                 let mut pat = NONE;
-                for_n(kids.len()) { j =>
+                for(0..kids.len()) { j =>
                     let kk = Tree::kind(t, kids[j]);
-                    when(is_type(kk)) { typed = true };
-                    when(pat == NONE and { is_pattern(kk) }) { pat = kids[j] }
+                    if(is_type(kk)) { typed = true };
+                    if(pat == NONE and { is_pattern(kk) }) { pat = kids[j] };
                 };
-                when(not(typed) and { pat != NONE }) {
+                if(not(typed) and { pat != NONE }) {
                     match(simple_pat_name_span(t, pat)) {
                         Some((ns, ne)) => match(span_type(cx, f, ns, ne)) {
                             Some(ty) =>
-                                when(ty.len() > 0 and { ty.as_str() != "_" } and { not(ty.as_str().contains("?")) }) {
+                                if(ty.len() > 0 and { ty.as_str() != "_" } and { not(ty.as_str().contains("?")) }) {
                                     let (_, pe) = Tree::span(t, pat);
                                     let new_text = String::from(": ") + ty.as_str();
                                     let title = String::from("Add explicit type `: ") + ty.as_str() + "`";
                                     Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, pe, pe, new_text.as_str())))
-                                },
+                                };,
                             None => ()
                         },
                         None => ()
                     }
-                }
-            }
-        }
+                };
+            };
+        };
     }
 }
 
 // Quick fix 4: Rewrite legacy braced-pipe effect row `{| E}` / `{A | E}` -> `E` / `A + E`.
 fn collect_legacy_effect_row_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
     let t = &src.tree;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::EffectRow) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::EffectRow) {
             let (es, ee) = Tree::span(t, c);
-            when(overlaps(es, ee, rfrom, rto)) {
+            if(overlaps(es, ee, rfrom, rto)) {
                 let raw = Tree::text_of(t, c).trim();
-                when(raw.starts_with("{") and { raw.ends_with("}") }) {
+                if(raw.starts_with("{") and { raw.ends_with("}") }) {
                     match(find_substr(raw, "|")) {
                         Some(bar) =>
                             let head = raw.slice(1, bar).trim();
                             let rtail = raw.slice(bar + 1, raw.len() - 1).trim();
-                            when(rtail.len() > 0) {
+                            if(rtail.len() > 0) {
                                 let mut modern = String::new();
-                                when(head.len() > 0) {
+                                if(head.len() > 0) {
                                     let parts = head.split(",");
-                                    for_n(parts.len()) { pi =>
+                                    for(0..parts.len()) { pi =>
                                         let p = parts[pi].trim();
-                                        when(p.len() > 0) {
-                                            when(modern.len() > 0) { modern.push_str(" + ") };
+                                        if(p.len() > 0) {
+                                            if(modern.len() > 0) { modern.push_str(" + ") };
                                             modern.push_str(p)
-                                        }
+                                        };
                                     };
-                                    when(modern.len() > 0) { modern.push_str(" + ") }
+                                    if(modern.len() > 0) { modern.push_str(" + ") };
                                 };
                                 modern.push_str(rtail);
                                 let title = String::from("Rewrite legacy effect row as `") + modern.as_str() + "`";
                                 Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, es, ee, modern.as_str())))
-                            },
+                            };,
                         None => ()
                     }
-                }
-            }
-        }
+                };
+            };
+        };
     }
 }
 
@@ -304,27 +304,27 @@ fn unwrap_single_expr(t: &Tree, node: usize) -> usize {
 
 fn collect_while_true_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
     let t = &src.tree;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::CallExpr) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::CallExpr) {
             let (cs, ce) = Tree::span(t, c);
-            when(overlaps(cs, ce, rfrom, rto)) {
+            if(overlaps(cs, ce, rfrom, rto)) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                if(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
                     and { Tree::text_of(t, kids[0]) == "while" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::Block }) {
                     let akids = Tree::children(t, kids[1]);
-                    when(akids.len() == 1) {
+                    if(akids.len() == 1) {
                         let cond = unwrap_single_expr(t, akids[0]);
-                        when(Tree::text_of(t, cond).trim() == "true") {
+                        if(Tree::text_of(t, cond).trim() == "true") {
                             let (_, arg_end) = Tree::span(t, kids[1]);
                             let edit = make_edit(src, uri, cs, arg_end, "loop");
                             Vec::push(out, make_action("Rewrite as `loop { ... }`", "quickfix", edit))
-                        }
-                    }
-                }
-            }
-        }
+                        };
+                    };
+                };
+            };
+        };
     }
 }
 
@@ -358,7 +358,7 @@ fn extract_unknown_symbol(msg: &str) -> Option<String> {
         "unresolved symbol `",
         "unresolved `"
     ];
-    for_n(10usize) { i =>
+    for(0..10usize) { i =>
         match(extract_backtick_after(msg, patterns[i])) {
             Some(s) => return(Some(s), @extract_unknown_symbol),
             None => ()
@@ -369,23 +369,23 @@ fn extract_unknown_symbol(msg: &str) -> Option<String> {
 
 fn workspace_modules_for_symbol(p: &Program, f: usize, sym: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for_n(p.decls.len()) { d =>
+    for(0..p.decls.len()) { d =>
         let x = &p.decls[d];
         let ok_kind = x.kind == K_FN or { x.kind == K_TYPE } or { x.kind == K_EFFECT }
             or { x.kind == K_TRAIT } or { x.kind == K_CONST } or { x.kind == K_CTOR };
-        when(ok_kind and { x.name.as_str() == sym } and { x.file != NO } and { x.file != f } and { x.file < p.files.len() }) {
+        if(ok_kind and { x.name.as_str() == sym } and { x.file != NO } and { x.file != f } and { x.file < p.files.len() }) {
             let msegs = &p.files[x.file].module;
-            when(msegs.len() > 0 and { msegs[0].as_str() != "prelude" }) {
+            if(msegs.len() > 0 and { msegs[0].as_str() != "prelude" }) {
                 let mut mpath = String::new();
-                for_n(msegs.len()) { mi =>
-                    when(mi > 0) { mpath.push_str("::") };
+                for(0..msegs.len()) { mi =>
+                    if(mi > 0) { mpath.push_str("::") };
                     mpath.push_str(msegs[mi].as_str())
                 };
-                when(mpath.len() > 0 and { not(out.contains(&mpath)) }) {
+                if(mpath.len() > 0 and { not(out.contains(&mpath)) }) {
                     Vec::push(&mut out, mpath)
-                }
-            }
-        }
+                };
+            };
+        };
     };
     out
 }
@@ -407,11 +407,11 @@ fn collect_auto_import_fixes(
         Some(ctx) => match(Json::get(ctx, "diagnostics")) {
             Some(ds) => match(Json::as_array(ds)) {
                 Some(arr) =>
-                    for_n(arr.len()) { j =>
+                    for(0..arr.len()) { j =>
                         match(Json::get(&arr[j], "message")) {
                             Some(mv) => match(Json::as_str(mv)) {
                                 Some(msg) => match(extract_unknown_symbol(msg)) {
-                                    Some(sym) => when(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) },
+                                    Some(sym) => if(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) };,
                                     None => ()
                                 },
                                 None => ()
@@ -427,52 +427,52 @@ fn collect_auto_import_fixes(
     };
     // 2. Stage 2 name-resolution errors overlapping the requested range.
     let text = src.tree.text.as_str();
-    for_n(p.errors.len()) { ei =>
+    for(0..p.errors.len()) { ei =>
         let err = &p.errors[ei];
-        when(err.file == f and { overlaps(err.start, err.end, rfrom, rto) }) {
+        if(err.file == f and { overlaps(err.start, err.end, rfrom, rto) }) {
             let rendered = render(p, err);
             match(extract_unknown_symbol(rendered.as_str())) {
-                Some(sym) => when(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) },
+                Some(sym) => if(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) };,
                 None => ()
             };
-            when(err.start < err.end and { err.end <= text.len() }) {
+            if(err.start < err.end and { err.end <= text.len() }) {
                 let slice_txt = text.slice(err.start, err.end).trim();
                 let segs = slice_txt.split("::");
                 let head = segs[0].trim();
-                when(head.len() > 0) {
+                if(head.len() > 0) {
                     let hs = String::from(head);
-                    when(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) }
-                }
-            }
-        }
+                    if(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) };
+                };
+            };
+        };
     };
     // 3. Unresolved qualified paths like `AtomicI64::new` where the name error lands on the tail segment.
     let t = &src.tree;
-    for_n(t.nodes.len()) { c =>
-        when(Tree::kind(t, c) == Kind::NameExpr or { Tree::kind(t, c) == Kind::PathType }) {
+    for(0..t.nodes.len()) { c =>
+        if(Tree::kind(t, c) == Kind::NameExpr or { Tree::kind(t, c) == Kind::PathType }) {
             let (ps, pe) = Tree::span(t, c);
-            when(overlaps(ps, pe, rfrom, rto)) {
+            if(overlaps(ps, pe, rfrom, rto)) {
                 let mut has_err = false;
-                for_n(p.errors.len()) { ei =>
+                for(0..p.errors.len()) { ei =>
                     let err = &p.errors[ei];
-                    when(err.file == f and { overlaps(err.start, err.end, ps, pe) }) { has_err = true }
+                    if(err.file == f and { overlaps(err.start, err.end, ps, pe) }) { has_err = true };
                 };
-                when(has_err and { ps < pe } and { pe <= text.len() }) {
+                if(has_err and { ps < pe } and { pe <= text.len() }) {
                     let segs = text.slice(ps, pe).trim().split("::");
-                    when(segs.len() >= 2) {
+                    if(segs.len() >= 2) {
                         let head = segs[0].trim();
-                        when(head.len() > 0) {
+                        if(head.len() > 0) {
                             let hs = String::from(head);
-                            when(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) }
-                        }
-                    }
-                }
-            }
-        }
+                            if(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) };
+                        };
+                    };
+                };
+            };
+        };
     };
-    when(syms.len() == 0) { return((), @collect_auto_import_fixes) };
+    if(syms.len() == 0) { return((), @collect_auto_import_fixes) };
     let ins = import_insert_byte(src);
-    for_n(syms.len()) { si =>
+    for(0..syms.len()) { si =>
         let sym = syms[si].as_str();
         let mut mods: Vec<String> = Vec::new();
         match(known_std_module(sym)) {
@@ -480,16 +480,16 @@ fn collect_auto_import_fixes(
             None => ()
         };
         let ws_mods = workspace_modules_for_symbol(p, f, sym);
-        for_n(ws_mods.len()) { wi =>
-            when(not(mods.contains(&ws_mods[wi]))) { Vec::push(&mut mods, clone(&ws_mods[wi])) }
+        for(0..ws_mods.len()) { wi =>
+            if(not(mods.contains(&ws_mods[wi]))) { Vec::push(&mut mods, clone(&ws_mods[wi])) };
         };
-        for_n(mods.len()) { mi =>
+        for(0..mods.len()) { mi =>
             let mp = mods[mi].as_str();
-            when(not(already_imported(text, mp, sym))) {
+            if(not(already_imported(text, mp, sym))) {
                 let stmt = String::from("use ") + mp + "::{" + sym + "};\n";
                 let title = String::from("Import `") + sym + "` (`use " + mp + "::{" + sym + "};`)";
                 Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, ins, ins, stmt.as_str())))
-            }
+            };
         }
     }
 }

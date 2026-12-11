@@ -133,13 +133,13 @@ fn main() -> i64 / Console {
     let f1 = fn(x: i64) -> i64 { x + base };
     let f2 = fn(x: i64, y: i64) -> i64 { x * base + y };
     let add5 = make_adder(5);
-    say(apply1(f1, 32));
-    say(apply2(f2, 4, 2));
-    say(apply1(add5, 37));
+    println(apply1(f1, 32));
+    println(apply2(f2, 4, 2));
+    println(apply1(add5, 37));
 
     let t1 = spawn_os(fn() -> i64 / Console { 100 });
     let t2 = spawn_os(fn() -> i64 / Console { 200 });
-    say(join_os(t1) + join_os(t2));
+    println(join_os(t1) + join_os(t2));
     0
 }
 EOF
@@ -194,12 +194,12 @@ fn main() -> i64 / Console {
         // Case C: conditionally called (both true and false paths)
         let r1 = run_cond(&tr, true);
         let r2 = run_cond(&tr, false);
-        say(r1 + r2)
+        println(r1 + r2)
     };
     let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
     let d = AtomicI64::load(&Arc::as_ref(&tr).dropped, Ordering::SeqCst);
-    say(c);
-    say(d);
+    println(c);
+    println(d);
     if(c == d and { c == 4i64 }) { 0 } else { 1 }
 }
 EOF
@@ -245,7 +245,7 @@ fn main() -> i64 / Console {
         fs.push(OnceCb { cb: { => eat(s2) } });
         fs.push(OnceCb { cb: { => eat(s3) } });
         let called = match(Vec::pop(&mut fs)) { Some(w) => let f = w.cb; f(), None => 0 };
-        say(called);
+        println(called);
 
         // Option<OnceCb> dropped without calling
         let s4 = mk(&tr, 40);
@@ -258,8 +258,8 @@ fn main() -> i64 / Console {
     };
     let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
     let d = AtomicI64::load(&Arc::as_ref(&tr).dropped, Ordering::SeqCst);
-    say(c);
-    say(d);
+    println(c);
+    println(d);
     if(c == d and { c == 5i64 }) { 0 } else { 1 }
 }
 EOF
@@ -333,9 +333,9 @@ fn main() -> i64 / Console {
     let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
     let d = AtomicI64::load(&Arc::as_ref(&tr).dropped, Ordering::SeqCst);
     let df = AtomicI64::load(&Arc::as_ref(&tr).defers, Ordering::SeqCst);
-    say(c);
-    say(d);
-    say(df);
+    println(c);
+    println(d);
+    println(df);
     if(c == d and { c == 15i64 } and { df == 5i64 }) { 0 } else { 1 }
 }
 EOF
@@ -361,7 +361,7 @@ fn tick_work(base: i64) -> i64 / Tick {
 
 fn main() -> i64 / Console {
     let mut hs: Vec<OsThread<i64>> = Vec::new();
-    for_n(8) { i =>
+    for(0..8) { i =>
         let k = (i as i64) + 1i64;
         hs.push(spawn_os(fn() -> i64 / Console {
             let mut v: Vec<String> = Vec::new();
@@ -379,7 +379,7 @@ fn main() -> i64 / Console {
             None => ()
         }
     };
-    say(total);
+    println(total);
     0
 }
 EOF
@@ -418,17 +418,17 @@ fn main() -> i64 / Console {
         // Closure called where its body does NOT move its captured Spy on false branch
         let s2 = mk(&tr, 2);
         let f2 = { => if(false) { eat(s2) } else { 99 } };
-        say(f2());
+        println(f2());
 
         // Closure called where its body DOES move its captured Spy on true branch
         let s3 = mk(&tr, 3);
         let f3 = { => if(true) { eat(s3) } else { 99 } };
-        say(f3())
+        println(f3())
     };
     let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
     let d = AtomicI64::load(&Arc::as_ref(&tr).dropped, Ordering::SeqCst);
-    say(c);
-    say(d);
+    println(c);
+    println(d);
     if(c == d and { c == 3i64 }) { 0 } else { 1 }
 }
 EOF
@@ -454,7 +454,7 @@ extern "C" {
 
 fn main() -> i64 / Console {
     let r = unsafe { redteam_c_add(19, 23) };
-    say(r);
+    println(r);
     0
 }
 EOF

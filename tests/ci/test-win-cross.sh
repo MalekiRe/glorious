@@ -77,7 +77,7 @@ fn main() {
             let t = spawn(fn() -> i64 { 99 });
             match(join(t)) { Ok(r) => r, Err(_) => 0 }
         });
-        println(str_cat(("win-intr=", xs.len(), " tr=", tr)).as_str())
+        println(("win-intr=" + xs.len() + " tr=" + tr).as_str())
     })
 }
 EOF
@@ -139,7 +139,7 @@ use std::host::{run_host, println};
 fn f1(x: i64) -> i64 { x + 1 }
 fn f2(x: i64) -> i64 { f1(x) + 2 }
 fn f3(x: i64) -> i64 { f2(x) + 3 }
-fn main() { run_host({ println(str_cat(("safe=", f3(36))).as_str()) }) }
+fn main() { run_host({ println(("safe=" + f3(36)).as_str()) }) }
 EOF
 if GLORIOUS_CACHE_DIR="$evil_cache" GLORIOUS_SHARDS=4 \
     "$GLORIOUS" native "$work/multi.glorious" -o "$work/multi_bin" --library "$GLORIOUS_LIBRARY"; then
@@ -183,7 +183,7 @@ fn main() {
             match(join(t)) { Ok(r) => r, Err(_) => 0 }
         });
         assert(tr == 42);
-        println(str_cat(("abi-ok ", l1.as_str(), "/", l2.as_str(), "/", l3.as_str(), " tr=", tr)).as_str())
+        println(("abi-ok " + l1.as_str() + "/" + l2.as_str() + "/" + l3.as_str() + " tr=" + tr).as_str())
     })
 }
 EOF

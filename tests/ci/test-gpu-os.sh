@@ -84,7 +84,7 @@ use std::gpu_hostcall::{
 pub fn kernel_warp_arena_string(arena: GpuArenaDev, ring: HostcallRingDev, out_ptrs: u64) {
     let tid = global_id_x();
     let (ok, _off, ptr) = arena.warp_alloc_bytes(64u32, 16u32);
-    when(ok and { ptr != 0u64 }) {
+    if(ok and { ptr != 0u64 }) {
         let mut s = GpuString::from_raw(ptr, 64u32);
         // "TID=" packed little-endian: 'T'=84, 'I'=73, 'D'=68, '='=61
         GpuString::push_ascii_u32(&mut s, 1027885396u32, 4u32);
@@ -93,9 +93,9 @@ pub fn kernel_warp_arena_string(arena: GpuArenaDev, ring: HostcallRingDev, out_p
         GpuString::push_i32_dec(&mut s, 0i32 - (tid as i32));
         GpuString::push_byte(&mut s, 32u8);
         GpuString::push_f32_fixed(&mut s, gpu_f32_mul(gpu_f32_from_u32(tid), 0.25f32), 2u32);
-        when(gpu_lane_id() == 0u32) {
+        if(gpu_lane_id() == 0u32) {
             gpu_println_str(ring, &s)
-        }
+        };
     };
     let _ = out_ptrs;
 }
@@ -126,7 +126,7 @@ pub fn kernel_slab_vec(slab: GpuSlabDev, ring: HostcallRingDev, n: u32) {
     let _ = GpuVec::push(&mut vg, slab, sum);
     let g0 = vg.get(0u32);
 
-    when(gpu_tid_x() == 0u32) {
+    if(gpu_tid_x() == 0u32) {
         gpu_println_u32(ring, 1u32, g0);
         gpu_println_f32(ring, 2u32, f0)
     };
@@ -140,7 +140,7 @@ pub fn kernel_slab_vec(slab: GpuSlabDev, ring: HostcallRingDev, n: u32) {
 #[gpu_kernel]
 pub fn kernel_hostcall_std(arena: GpuArenaDev, ring: HostcallRingDev) {
     let tid = global_id_x();
-    when(tid == 0u32) {
+    if(tid == 0u32) {
         let t0 = gpu_host_monotonic_ns(ring);
         let r0 = gpu_host_random_u64(ring);
         let echo = gpu_host_nop(ring, t0 + r0);
@@ -155,14 +155,14 @@ pub fn kernel_hostcall_std(arena: GpuArenaDev, ring: HostcallRingDev) {
 
         let nw = gpu_host_write_file(ring, path.data_ptr(), path.len(), payload.data_ptr(), payload.len());
         let (ok, _, rbuf) = arena.alloc_bytes_scalar(64u32, 4u32);
-        when(ok and { nw > 0i64 } and { rbuf != 0u64 }) {
+        if(ok and { nw > 0i64 } and { rbuf != 0u64 }) {
             let nr = gpu_host_read_file(ring, path.data_ptr(), path.len(), rbuf, 64u32);
-            when(nr > 0i64) {
+            if(nr > 0i64) {
                 gpu_println_u32(ring, 99u32, nr as u32)
-            }
+            };
         };
         gpu_host_exit(ring, 0u32)
-    }
+    };
 }
 EOF
 
@@ -266,26 +266,26 @@ use std::gpu_alloc::{
 use std::gpu_hostcall::{HostcallServer, HostcallRingDev};
 
 fn fail(msg: &str) / {Console, std::host::Process} {
-    eprintln(str_cat(("FAIL: ", msg)).as_str());
+    eprintln(("FAIL: " + msg).as_str());
     exit(1i32)
 }
 
 fn check(cond: Bool, msg: &str) / {Console, std::host::Process} {
-    when(not(cond)) { fail(msg) }
+    if(not(cond)) { fail(msg) };
 }
 
 fn check_eq_u32(tag: &str, got: u32, want: u32) / {Console, std::host::Process} {
-    when(got != want) {
-        eprintln(str_cat(("FAIL ", tag, ": got ", got as i64, ", want ", want as i64)).as_str());
+    if(got != want) {
+        eprintln(("FAIL " + tag + ": got " + got as i64 + ", want " + want as i64).as_str());
         exit(1i32)
-    }
+    };
 }
 
 fn check_eq_str(tag: &str, got: &str, want: &str) / {Console, std::host::Process} {
-    when(got != want) {
-        eprintln(str_cat(("FAIL ", tag, ": got '", got, "', want '", want, "'")).as_str());
+    if(got != want) {
+        eprintln(("FAIL " + tag + ": got '" + got + "', want '" + want + "'").as_str());
         exit(1i32)
-    }
+    };
 }
 
 // ---- Part A: Multi-threaded GpuArena + Warp Prefix Sum + GpuString + Reset + OOM ----
@@ -296,11 +296,11 @@ fn test_gpu_arena() / {Console, std::host::Process} {
 
     // 1. Simulated 32-lane warp-aggregated allocation (1 single atomic RMW for all 32 lanes!)
     let mut lane_reqs: Vec<u32> = Vec::with_capacity(32);
-    for_n(32) { i => Vec::push(&mut lane_reqs, ((i as u32) % 4u32 + 1u32) * 16u32) };
+    for(0..32) { i => Vec::push(&mut lane_reqs, ((i as u32) % 4u32 + 1u32) * 16u32) };
     let res = dev.warp_alloc_bytes_cpu(lane_reqs.as_slice(), 16u32);
     check_eq_u32("warp.len", res.len() as u32, 32u32);
     let mut expected_off = 0u32;
-    for_n(32) { i =>
+    for(0..32) { i =>
         let (ok, off, ptr) = res[i];
         check(ok, "warp lane alloc ok");
         check_eq_u32("warp.off", off, expected_off);
@@ -325,7 +325,7 @@ fn test_gpu_arena() / {Console, std::host::Process} {
             let mut k = 0u32;
             while({ k < 32u32 }) {
                 let mut s = GpuString::new_in_arena_cpu(d, 48u32);
-                when(s.is_valid()) {
+                if(s.is_valid()) {
                     // "T=" -> 'T'=84, '='=61 => 84 + 61*256 = 15700
                     GpuString::push_ascii_u32_cpu(&mut s, 15700u32, 2u32);
                     GpuString::push_u32_dec_cpu(&mut s, tid);
@@ -334,8 +334,8 @@ fn test_gpu_arena() / {Console, std::host::Process} {
                     GpuString::push_byte_cpu(&mut s, 44u8);
                     GpuString::push_f32_fixed_cpu(&mut s, 3.25f32, 2u32);
                     let got = s.to_string_cpu();
-                    let want = str_cat(("T=", tid as i64, ",", 0i64 - ((tid * 100u32 + k) as i64), ",3.25"));
-                    when(got.as_str() == want.as_str()) { ok_cnt = ok_cnt + 1i64 }
+                    let want = "T=" + tid as i64 + "," + (0i64 - ((tid * 100u32 + k) as i64)) + ",3.25";
+                    if(got.as_str() == want.as_str()) { ok_cnt = ok_cnt + 1i64 };
                 };
                 k = k + 1u32
             };
@@ -345,7 +345,7 @@ fn test_gpu_arena() / {Console, std::host::Process} {
         t = t + 1u32
     };
     let mut total_ok = 0i64;
-    for_n(threads.len()) { i => total_ok = total_ok + unsafe { os_thread_join(threads[i]) } };
+    for(0..threads.len()) { i => total_ok = total_ok + unsafe { os_thread_join(threads[i]) } };
     check(total_ok == 256i64, "all 8x32 concurrent GpuString arena allocations & formats match");
 
     // 4. OOM bounds check
@@ -387,7 +387,7 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
                 let mut ci = 0usize;
                 while({ ci < 7usize }) {
                     let p = d.alloc_cpu(sizes[ci], tid);
-                    when(p != 0u64) {
+                    if(p != 0u64) {
                         let tag = (tid * 1000u32 + round * 10u32 + (ci as u32)) as i64;
                         unsafe { ptr_write(p as usize, 32, tag) };
                         unsafe { ptr_write((p as usize) + (sizes[ci] as usize) - 4usize, 32, tag) }
@@ -398,11 +398,11 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
                 ci = 0usize;
                 while({ ci < 7usize }) {
                     let p = ptrs[ci];
-                    when(p != 0u64) {
+                    if(p != 0u64) {
                         let tag = tid * 1000u32 + round * 10u32 + (ci as u32);
                         let v0 = unsafe { ptr_read<u32>(p as usize, -32) };
                         let v1 = unsafe { ptr_read<u32>((p as usize) + (sizes[ci] as usize) - 4usize, -32) };
-                        when(v0 == tag and { v1 == tag }) { ok_ops = ok_ops + 1i64 };
+                        if(v0 == tag and { v1 == tag }) { ok_ops = ok_ops + 1i64 };
                         d.free_cpu(p)
                     };
                     ci = ci + 1usize
@@ -415,7 +415,7 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
         t = t + 1u32
     };
     let mut total_ops = 0i64;
-    for_n(threads.len()) { i => total_ops = total_ops + unsafe { os_thread_join(threads[i]) } };
+    for(0..threads.len()) { i => total_ops = total_ops + unsafe { os_thread_join(threads[i]) } };
     check(total_ops == 2240i64, "all 8x40x7 concurrent slab alloc/verify/free cycles succeeded without corruption");
     check_eq_u32("slab.zero_leaks_after_threads", slab.allocated_blocks_cpu(), 0u32);
 
@@ -464,9 +464,9 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
     // Prepare 4 file paths in `arena` before launching simulated GPU threads
     let mut path_ptrs: Vec<u64> = Vec::with_capacity(4);
     let mut path_lens: Vec<u32> = Vec::with_capacity(4);
-    for_n(4) { i =>
+    for(0..4) { i =>
         let mut ps = GpuString::new_in_arena_cpu(adev, 128u32);
-        let ptxt = str_cat((tmp_dir, "/gpu_hc_", i as i64, ".txt"));
+        let ptxt = "" + tmp_dir + "/gpu_hc_" + i as i64 + ".txt";
         GpuString::push_str_cpu(&mut ps, ptxt.as_str());
         Vec::push(&mut path_ptrs, ps.data_ptr());
         Vec::push(&mut path_lens, ps.len())
@@ -475,7 +475,7 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
     // Counter of finished workers so the last worker sends `HC_EXIT` cleanly
     let done_cnt = unsafe { mem_alloc(8usize, 8usize) };
     let mut workers: Vec<u64> = Vec::with_capacity(4);
-    for_n(4) { wi =>
+    for(0..4) { wi =>
         let wid = wi as u32;
         let r = ring;
         let ad = adev;
@@ -506,7 +506,7 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
             let nr = if(ok_rb) { r.read_file_cpu(pp, pl, rbuf, 64u32) } else { 0i64 - 1i64 };
 
             let mut read_back = GpuString::from_raw(rbuf, 64u32);
-            when(nr > 0i64) { read_back.len = nr as u32 };
+            if(nr > 0i64) { read_back.len = nr as u32 };
             let match_file = (nw == (content.len() as i64)) and { nr == nw }
                 and { read_back.to_string_cpu().as_str() == content.to_string_cpu().as_str() };
 
@@ -515,7 +515,7 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
                 and { echo == 1000u64 + (wid as u64) } and { match_file };
 
             let finished = unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(dc), 1u32, 3) } + 1u32;
-            when(finished == 4u32) { r.exit_cpu(0u32) };
+            if(finished == 4u32) { r.exit_cpu(0u32) };
             if(all_good) { 1i64 } else { 0i64 }
         }, 0usize) };
         Vec::push(&mut workers, h)
@@ -524,19 +524,19 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
     // Host thread serves all GPU RPCs via real `run_host` effects until `HC_EXIT`!
     let served = server.serve_until_stop();
     let mut passed_workers = 0i64;
-    for_n(workers.len()) { i => passed_workers = passed_workers + unsafe { os_thread_join(workers[i]) } };
+    for(0..workers.len()) { i => passed_workers = passed_workers + unsafe { os_thread_join(workers[i]) } };
     check(passed_workers == 4i64, "all 4 simulated GPU worker threads passed real run_host RPC checks");
     // 4 workers * 10 RPCs (clock, rand, rand, nop, println_str, println_u32, println_f32, write, read, clock) + 1 exit = 41
     check_eq_u32("real_os.served_count", served, 41u32);
     check_eq_u32("real_os.completed_count", server.completed_count(), 41u32);
 
     // Double-check files exist on host disk with exact contents
-    for_n(4) { i =>
-        let p = str_cat((tmp_dir, "/gpu_hc_", i as i64, ".txt"));
+    for(0..4) { i =>
+        let p = "" + tmp_dir + "/gpu_hc_" + i as i64 + ".txt";
         match(read_file(p)) {
             Ok(bs) =>
                 let got = match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() };
-                let want = str_cat(("hello-from-gpu-warp-", i as i64));
+                let want = "hello-from-gpu-warp-" + i as i64;
                 check_eq_str("disk_file", got.as_str(), want.as_str()),
             Err(_) => fail("expected GPU-written file on host disk")
         }
@@ -590,7 +590,7 @@ fn test_hostcall_custom_handler() / {Console, std::host::Process} {
         let (ok_rb, _, rbuf) = adev.alloc_bytes_cpu(64u32, 4u32);
         let nr = if(ok_rb) { ring.read_file_cpu(path.data_ptr(), path.len(), rbuf, 64u32) } else { 0i64 - 1i64 };
         let mut got = GpuString::from_raw(rbuf, 64u32);
-        when(nr > 0i64) { got.len = nr as u32 };
+        if(nr > 0i64) { got.len = nr as u32 };
 
         ring.exit_cpu(0u32);
 

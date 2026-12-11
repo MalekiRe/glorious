@@ -2,6 +2,7 @@
 // a leaf, and flat pre-order nodes over token ranges `start..end` with subtree
 // node counts `size`. Reprinting all tokens reproduces the source byte for byte.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use crate::front::lex::{Token, Kind as TokenKind, kind_code as tok_kind_code, kind_from_code as tok_kind_from_code, is_trivia};
 
@@ -105,9 +106,9 @@ pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>
 pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
     let mut out = Vec::filled(nodes.len(), TREE_NONE);
     let mut stk: Vec<(usize, usize)> = Vec::new();
-    for_n(nodes.len()) { i =>
+    for(0..nodes.len()) { i =>
         while({ stk.len() > 0 and { stk[stk.len() - 1].1 < i } }) { Vec::pop(&mut stk); () };
-        when(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
+        if(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
         Vec::push(&mut stk, (i, i + nodes[i].size))
     };
     out
@@ -115,7 +116,7 @@ pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
 
 pub fn compute_lines(text: &str) -> Vec<usize> {
     let (src, mut out) = (text.as_bytes(), Vec::from_array([0]));
-    for_n(src.len()) { i => when(int(src[i]) == 10) { Vec::push(&mut out, i + 1) } }; out
+    for(0..src.len()) { i => if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) }; }; out
 }
 pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
     let (last, mut c) = (n + t.nodes[n].size, n + 1);
@@ -123,7 +124,7 @@ pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e where F: Fn<(us
 }
 pub fn find_child<F, e: EffectRow>(t: &Tree, n: usize, pred: F) -> Option<usize> / e where F: Fn<(usize,), Output = Bool, Effects = e> {
     let (last, mut c) = (n + t.nodes[n].size, n + 1);
-    while({ c <= last }) { when(pred(c)) { return(Some(c), @find_child) }; c = c + 1 + t.nodes[c].size }; None
+    while({ c <= last }) { if(pred(c)) { return(Some(c), @find_child) }; c = c + 1 + t.nodes[c].size }; None
 }
 pub fn each_kid<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> { each_child(t, n, f) }
 
@@ -132,16 +133,16 @@ pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e where F: Fn<(
     while({ i < node.end }) {
         while({ c <= last and { t.nodes[c].end <= i } and { t.nodes[c].start <= i } }) { c = c + 1 + t.nodes[c].size };
         if(c <= last and { t.nodes[c].start <= i } and { i < t.nodes[c].end }) { i = t.nodes[c].end; c = c + 1 + t.nodes[c].size }
-        else { when(not(is_trivia(t.tokens[i].kind))) { f(i) }; i = i + 1 }
+        else { if(not(is_trivia(t.tokens[i].kind))) { f(i) }; i = i + 1 }
     }
 }
 
-pub fn own_first_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => when(r == TREE_NONE and { t.tokens[i].kind == TokenKind::Ident }) { r = i } }; r }
-pub fn own_last_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { r = i } }; r }
-pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool { let mut h = false; each_own_tok(t, n) { i => when(not(h) and { Tree::token_text(t, i) == s }) { h = true } }; h }
+pub fn own_first_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => if(r == TREE_NONE and { t.tokens[i].kind == TokenKind::Ident }) { r = i }; }; r }
+pub fn own_last_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => if(t.tokens[i].kind == TokenKind::Ident) { r = i }; }; r }
+pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool { let mut h = false; each_own_tok(t, n) { i => if(not(h) and { Tree::token_text(t, i) == s }) { h = true }; }; h }
 pub fn own_token_after(t: &Tree, n: usize, marker: &str) -> usize {
     let (mut seen, mut r) = (false, TREE_NONE);
-    each_own_tok(t, n) { i => if(seen and { r == TREE_NONE }) { r = i } else when(Tree::token_text(t, i) == marker) { seen = true } }; r
+    each_own_tok(t, n) { i => if(seen and { r == TREE_NONE }) { r = i } else { if(Tree::token_text(t, i) == marker) { seen = true }; } }; r
 }
 
 pub fn first_expr_kid(t: &Tree, n: usize) -> usize { find_child(t, n) { c => is_expr(t.nodes[c].kind) } else { TREE_NONE } }
@@ -155,15 +156,15 @@ impl Tree {
     pub fn kind(t: &Tree, n: usize) -> Kind { t.nodes[n].kind }
     pub fn children(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_child(t, n) { c => Vec::push(&mut o, c) }; o }
     pub fn child(t: &Tree, n: usize, k: Kind) -> Option<usize> { find_child(t, n) { c => t.nodes[c].kind == k } }
-    pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> { let mut o = Vec::new(); each_child(t, n) { c => when(t.nodes[c].kind == k) { Vec::push(&mut o, c) } }; o }
+    pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> { let mut o = Vec::new(); each_child(t, n) { c => if(t.nodes[c].kind == k) { Vec::push(&mut o, c) }; }; o }
     pub fn nth_child(t: &Tree, n: usize, i: usize) -> Option<usize> {
         let (last, mut c, mut k) = (n + t.nodes[n].size, n + 1, 0);
-        while({ k < i and { c <= last } }) { c = c + 1 + t.nodes[c].size; k = k + 1 }; some_if(c <= last, c)
+        while({ k < i and { c <= last } }) { c = c + 1 + t.nodes[c].size; k = k + 1 }; if(c <= last) { Some(c) } else { None }
     }
     pub fn last_child(t: &Tree, n: usize) -> Option<usize> { let mut r = None; each_child(t, n) { c => r = Some(c) }; r }
     pub fn parent(t: &Tree, n: usize) -> Option<usize> { if(n < t.parents.len() and { t.parents[n] != TREE_NONE }) { Some(t.parents[n]) } else { None } }
     pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_own_tok(t, n) { i => Vec::push(&mut o, i) }; o }
-    pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> { let mut r = None; each_own_tok(t, n) { i => when(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) } }; r }
+    pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> { let mut r = None; each_own_tok(t, n) { i => if(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) }; }; r }
     pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str { let tok = t.tokens[i]; t.text.as_str().slice(tok.start, tok.end) }
     pub fn binary_op_text<'a>(t: &'a Tree, i: usize) -> &'a str {
         let a = Tree::token_text(t, i);
@@ -177,10 +178,10 @@ impl Tree {
         else if(node.start < t.tokens.len()) { let s = t.tokens[node.start].start; (s, s) } else { (t.text.len(), t.text.len()) }
     }
     pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str { let (a, b) = Tree::span(t, n); t.text.as_str().slice(a, b) }
-    pub fn reprint(t: &Tree) -> String { let mut o = String::with_capacity(t.text.len()); for_n(t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o }
+    pub fn reprint(t: &Tree) -> String { let mut o = String::with_capacity(t.text.len()); for(0..t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o }
     pub fn items(t: &Tree) -> Vec<usize> { Tree::children(t, 0) }
     pub fn items_of(t: &Tree, n: usize) -> Vec<usize> {
-        if(n == 0) { Tree::children(t, 0) } else { let mut o = Vec::new(); each_child(t, n) { c => when(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) } }; o }
+        if(n == 0) { Tree::children(t, 0) } else { let mut o = Vec::new(); each_child(t, n) { c => if(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) }; }; o }
     }
     pub fn inner_item(t: &Tree, n: usize) -> usize { if(t.nodes[n].kind == Kind::Attr) { if(Tree::last_child(t, n)) { c => tail Tree::inner_item(t, c) } else { n } } else { n } }
     pub fn enclosing_parent(t: &Tree, n: usize) -> Option<usize> {
@@ -208,12 +209,12 @@ impl Tree {
             Kind::Const => Some("const"), Kind::TraitConst => Some("const"), Kind::ImplConst => Some("const"), _ => None
         };
         match(kw) {
-            Some(w) => let tok = own_token_after(t, n, w); some_if(tok != TREE_NONE, tok),
+            Some(w) => let tok = own_token_after(t, n, w); if(tok != TREE_NONE) { Some(tok) } else { None },
             None =>
                 let (mut idx, mut skip, mut found) = (0, if(k == Kind::Fixity) { 2 } else { 0 }, None);
                 each_own_tok(t, n) { i =>
-                    when(idx == 0 and { k == Kind::GenericParam } and { Tree::token_text(t, i) == "const" }) { skip = 1 };
-                    when(idx == skip and { found.is_none() }) { found = Some(i) }; idx = idx + 1
+                    if(idx == 0 and { k == Kind::GenericParam } and { Tree::token_text(t, i) == "const" }) { skip = 1 };
+                    if(idx == skip and { found.is_none() }) { found = Some(i) }; idx = idx + 1
                 }; found
         }
     }
@@ -223,13 +224,13 @@ impl Tree {
     pub fn fn_result(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::RetType) }
     pub fn fn_where(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Where) }
     pub fn fn_body(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Block) }
-    pub fn param_pattern(t: &Tree, p: usize) -> Option<usize> { Tree::nth_child(t, p, 0) and { c => some_if(is_pattern(t.nodes[c].kind), c) } }
+    pub fn param_pattern(t: &Tree, p: usize) -> Option<usize> { Tree::nth_child(t, p, 0) and { c => if(is_pattern(t.nodes[c].kind)) { Some(c) } else { None } } }
     pub fn param_type(t: &Tree, p: usize) -> Option<usize> { find_child(t, p) { c => is_type(t.nodes[c].kind) } }
-    pub fn result_type(t: &Tree, r: usize) -> Option<usize> { Tree::nth_child(t, r, 0) and { c => some_if(t.nodes[c].kind != Kind::EffectRow, c) } }
+    pub fn result_type(t: &Tree, r: usize) -> Option<usize> { Tree::nth_child(t, r, 0) and { c => if(t.nodes[c].kind != Kind::EffectRow) { Some(c) } else { None } } }
     pub fn result_effects(t: &Tree, r: usize) -> Option<usize> { Tree::child(t, r, Kind::EffectRow) }
     pub fn statements(t: &Tree, b: usize) -> Vec<usize> {
         if(t.nodes[b].kind != Kind::Arm) { Tree::children(t, b) }
-        else { let (arrow, mut o) = (Tree::own_token(t, b, "=>") else { 0 }, Vec::new()); each_child(t, b) { c => when(t.nodes[c].start > arrow) { Vec::push(&mut o, c) } }; o }
+        else { let (arrow, mut o) = (Tree::own_token(t, b, "=>") else { 0 }, Vec::new()); each_child(t, b) { c => if(t.nodes[c].start > arrow) { Vec::push(&mut o, c) }; }; o }
     }
     // O(log L) line and column lookup using `t.lines`.
     pub fn line_col_at(t: &Tree, at: usize) -> (usize, usize) {
@@ -237,7 +238,7 @@ impl Tree {
         let to = if(at > src.len()) { src.len() } else { at };
         while({ lo + 1 < hi }) { let mid = lo + (hi - lo) / 2; if(t.lines[mid] <= to) { lo = mid } else { hi = mid } };
         let mut col = 1;
-        for_range(if(lo < t.lines.len()) { t.lines[lo] } else { 0 }, to) { i => let b = int(src[i]); when(b < 128 or { b >= 192 }) { col = col + 1 } };
+        for((if(lo < t.lines.len()) { t.lines[lo] } else { 0 })..to) { i => let b = int(src[i]); if(b < 128 or { b >= 192 }) { col = col + 1 }; };
         (lo + 1, col)
     }
 }
@@ -249,7 +250,7 @@ pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::
 // 1-based line and UTF-8 character column at byte offset `at`.
 pub fn line_col(text: &str, at: usize) -> (usize, usize) {
     let (src, mut line, mut col) = (text.as_bytes(), 1, 1);
-    for_n(if(at > src.len()) { src.len() } else { at }) { i => let b = int(src[i]); if(b == 10) { line = line + 1; col = 1 } else when(b < 128 or { b >= 192 }) { col = col + 1 } };
+    for(0..(if(at > src.len()) { src.len() } else { at })) { i => let b = int(src[i]); if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 }; } };
     (line, col)
 }
 
@@ -287,7 +288,7 @@ fn c_put_u32(o: &mut Vec<u8>, v: usize) {
 }
 
 fn c_put_i64(o: &mut Vec<u8>, v: i64) {
-    for_n(8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
+    for(0..8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
 }
 
 fn c_get_u32(b: &Vec<u8>, p: usize) -> usize {
@@ -318,9 +319,9 @@ pub fn ast_hash_recs(recs: &Vec<String>) -> (i64, i64) {
     let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
     h1 = int_wrapping_mul(int_xor(h1, recs.len() as i64), 1099511628211i64);
     h2 = int_wrapping_mul(int_xor(h2, recs.len() as i64), 6364136223846793005i64);
-    for_n(recs.len()) { i =>
+    for(0..recs.len()) { i =>
         let bs = recs[i].as_bytes();
-        for_n(bs.len()) { j =>
+        for(0..bs.len()) { j =>
             let b = int(bs[j]);
             h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
             h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
@@ -342,11 +343,11 @@ pub fn ast_hex(h1: i64, h2: i64) -> String {
 }
 
 pub fn encode_tree(t: &Tree, rec_h1: i64, rec_h2: i64) -> Option<Vec<u8>> {
-    when(t.diags.len() > 0 or { t.text.len() > 100000000 }) { return(None, @encode_tree) };
+    if(t.diags.len() > 0 or { t.text.len() > 100000000 }) { return(None, @encode_tree) };
     let nt = t.tokens.len();
     let mut i = 0usize;
     while({ i < nt }) {
-        when(t.tokens[i].kind == TokenKind::Bad) { return(None, @encode_tree) };
+        if(t.tokens[i].kind == TokenKind::Bad) { return(None, @encode_tree) };
         i = i + 1
     };
     let (nn, nl) = (t.nodes.len(), t.lines.len());
@@ -393,9 +394,9 @@ fn ast_magic_ok(b: &Vec<u8>) -> Bool {
 }
 
 pub fn decode_tokens(b: &Vec<u8>) -> Option<Vec<Token>> {
-    when(not(ast_magic_ok(b))) { return(None, @decode_tokens) };
+    if(not(ast_magic_ok(b))) { return(None, @decode_tokens) };
     let nt = c_get_u32(b, 24);
-    when(b.len() < 36 + nt * 9) { return(None, @decode_tokens) };
+    if(b.len() < 36 + nt * 9) { return(None, @decode_tokens) };
     let mut toks: Vec<Token> = Vec::with_capacity(nt);
     let (mut p, mut i) = (36usize, 0usize);
     while({ i < nt }) {

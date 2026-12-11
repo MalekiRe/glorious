@@ -61,10 +61,10 @@ struct TestStats {
 fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
     if(cond) {
         st.passed += 1;
-        println(String::as_str(&str_cat(("  PASS  ", name))))
+        println(String::as_str(&("  PASS  " + name)))
     } else {
         st.failed += 1;
-        eprintln(String::as_str(&str_cat(("  FAIL  ", name))))
+        eprintln(String::as_str(&("  FAIL  " + name)))
     }
 }
 
@@ -183,7 +183,7 @@ fn ws_server_echo_loop(ws: &mut WsConn) -> Bool / {HttpNet} {
     while({ ok and { not(done) } }) {
         match(WsConn::recv_message(ws)) {
             Ok(WsMessage::Text(txt)) =>
-                let reply = str_cat(("echo:", String::as_str(&txt)));
+                let reply = "echo:" + String::as_str(&txt);
                 if(WsConn::send_text(ws, String::as_str(&reply)).is_err()) { ok = false };,
             Ok(WsMessage::Binary(bin)) =>
                 if(WsConn::send_binary(ws, bin).is_err()) { ok = false };,
@@ -242,7 +242,7 @@ fn test_ws_loopback_tcp(st: &mut TestStats) / {Console} {
         return((), @test_ws_loopback_tcp)
     };
     let srv = spawn_os(fn() -> Bool / {Console} { ws_loopback_server_worker(listener) });
-    let addr = str_cat(("127.0.0.1:", int(port)));
+    let addr = "127.0.0.1:" + int(port);
 
     let (full_ok, unm_ok) = run_net(fn() -> (Bool, Bool) / {Net} {
         run_http_net_tcp(fn() -> (Bool, Bool) / {HttpNet, Net} {
@@ -671,7 +671,7 @@ fn h2_app_handler(req: &Request) -> Response {
         r
     } else if(path == "/echo") {
         let s = match(Request::body_str(req)) { Some(t) => t, None => String::new() };
-        let out = str_cat(("echo:", String::as_str(&s)));
+        let out = "echo:" + String::as_str(&s);
         let mut r = Response::text(200u16, String::as_str(&out));
         Headers::set(&mut r.headers, "x-handler", "echo");
         r
@@ -800,7 +800,7 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
         return((), @test_h2_loopback_tcp)
     };
     let srv = spawn_os(fn() -> Bool / {Console} { h2_mux_server_worker(listener) });
-    let addr = str_cat(("127.0.0.1:", int(port)));
+    let addr = "127.0.0.1:" + int(port);
 
     let (mux_ok, flow_ok, rst_goaway_ok) = run_net(fn() -> (Bool, Bool, Bool) / {Net} {
         run_http_net_tcp(fn() -> (Bool, Bool, Bool) / {HttpNet, Net} {
@@ -1022,7 +1022,7 @@ fn test_http11_chunked_loopback_tcp(st: &mut TestStats) / {Console} {
         return((), @test_http11_chunked_loopback_tcp)
     };
     let srv = spawn_os(fn() -> Bool / {Console} { chunked_server_worker(listener) });
-    let addr = str_cat(("127.0.0.1:", int(port)));
+    let addr = "127.0.0.1:" + int(port);
 
     let cli_ok = run_net(fn() -> Bool / {Net} {
         run_http_net_tcp(fn() -> Bool / {HttpNet, Net} {
@@ -1068,7 +1068,7 @@ fn main() / {Console} {
         test_h2_loopback_tcp(&mut st);
         test_http11_chunked_unit(&mut st);
         test_http11_chunked_loopback_tcp(&mut st);
-        println(String::as_str(&str_cat(("WS/H2/CHUNKED SUITE: ", st.passed, " passed, ", st.failed, " failed"))));
+        println(String::as_str(&("WS/H2/CHUNKED SUITE: " + st.passed + " passed, " + st.failed + " failed")));
         if(st.failed != 0) { exit(1i32) } else { () }
     })
 }

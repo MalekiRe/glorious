@@ -79,7 +79,7 @@ fn main() -> i64 / {Console} {
     let mut v: Vec<i64> = Vec::new();
     v.push(41);
     let r = Vec::index(&v, 0);
-    for_n(100000) { i => v.push(7) };
+    for(0..100000) { i => v.push(7) };
     print(*r);
     0
 }
@@ -260,7 +260,7 @@ fn mkvec() -> Vec<i64> { let mut v = Vec::new(); v.push(42); v }
 fn eat(v: Vec<i64>) {}
 fn main() -> i64 / {Console} {
     let v = mkvec();
-    when(1 < 2) { eat(v) };
+    if(1 < 2) { eat(v) };
     print(v.len());
     0
 }
@@ -490,7 +490,7 @@ fn main() -> i64 / {Console} {
     let slot: &mut &i64 = &mut slot_val;
     let mut x = mkvec(42);
     *slot = Vec::index(&x, 0);
-    for_n(1000) { i => x.push(i as i64) };
+    for(0..1000) { i => x.push(i as i64) };
     print(**slot);
     0
 }
@@ -520,7 +520,7 @@ fn main() -> i64 / {Console} {
     let mut refs: Vec<&i64> = Vec::new();
     let mut x = mkvec(42);
     Vec::push(&mut refs, Vec::index(&x, 0));
-    for_n(1000) { i => x.push(i as i64) };
+    for(0..1000) { i => x.push(i as i64) };
     print(*refs[0]);
     0
 }
@@ -550,7 +550,7 @@ fn main() -> i64 / {Console} {
     let mut holder = Holder { r: Vec::index(&base, 0) };
     let mut x = mkvec(42);
     holder.r = Vec::index(&x, 0);
-    for_n(1000) { i => x.push(i as i64) };
+    for(0..1000) { i => x.push(i as i64) };
     print(*holder.r);
     0
 }
@@ -623,7 +623,7 @@ fn main() -> i64 / {Console} {
 
     // Temporaries used only within the same expression stay valid
     let slen = String::from("hello").as_str().len();
-    say(String::from("ok").as_str());
+    println(String::from("ok").as_str());
 
     // Slice param borrow-return stays valid
     let sf = *slice_first(v.as_slice());
@@ -659,7 +659,7 @@ struct BoxV { v: Vec<i64> }
 fn mkb() -> BoxV { let mut v = Vec::new(); v.push(1); BoxV { v: v } }
 fn main() -> i64 {
     let mut b = mkb();
-    for_n(3) { i => let v = b.v; discard(v) };
+    for(0..3) { i => let v = b.v; discard(v) };
     0
 }
 EOF

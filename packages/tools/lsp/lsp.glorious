@@ -116,11 +116,11 @@ fn compile_path(s: &Server, uri: &str) -> String {
         Some(path) =>
             let p = path.as_str();
             let mut slash = p.len();
-            for_n(p.len()) { i => when(int(p.byte(i)) == 47) { slash = i } };
+            for(0..p.len()) { i => if(int(p.byte(i)) == 47) { slash = i }; };
             if(slash == p.len()) { s.scratch.clone() } else {
                 let base = p.slice(slash + 1, p.len());
                 let mut out = String::from(p.slice(0, slash + 1)) + ".glorious-lsp-" + base;
-                when(not(base.ends_with(".glorious"))) { out.push_str(".glorious") };
+                if(not(base.ends_with(".glorious"))) { out.push_str(".glorious") };
                 out
             }
     }
@@ -190,7 +190,7 @@ fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process, F
         if(file_idx > 0) {
             publish_said(s, k, &early)
         } else {
-            when(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) };
+            if(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) };
             let d = Vec::index(&s.docs, k);
             let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
             match(ran) {
@@ -355,7 +355,7 @@ fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChan
                         let unchanged = source::text(&Vec::index(&s.docs, k).src) == t;
                         let d = Vec::index_mut(&mut s.docs, k);
                         d.version = version;
-                        when(not(unchanged)) {
+                        if(not(unchanged)) {
                             d.src = source::source(String::from(t));
                             let path = clone(&d.path);
                             navigate::forget(&mut s.names, path.as_str());
@@ -419,7 +419,7 @@ fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Pro
                         // (A notification's: one not known is let be, as the
                         // protocol asks; what went wrong in another, logged.)
                         None => match(reply) {
-                            Reply::Fail(code, why) => when(code != rpc::method_not_found()) { log(why.as_str()) },
+                            Reply::Fail(code, why) => if(code != rpc::method_not_found()) { log(why.as_str()) };,
                             _ => ()
                         },
                         Some(i) => match(reply) {
@@ -435,7 +435,7 @@ fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Pro
 fn hex_of(bytes: &Vec<u8>) -> String {
     let digits = "0123456789abcdef";
     let mut out = String::new();
-    for_n(Vec::len(bytes)) { i =>
+    for(0..Vec::len(bytes)) { i =>
         let b = int(*Vec::index(bytes, i));
         out.push_str(digits.slice((b / 16) as usize, (b / 16 + 1) as usize));
         out.push_str(digits.slice((b % 16) as usize, (b % 16 + 1) as usize))
@@ -449,15 +449,15 @@ fn lsp_usage() -> &'static str {
 
 fn scratch_dir() -> String / {ProcessEnvironment} {
     match(env(String::from("TMPDIR"))) {
-        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        Ok(Some(d)) => if(d.len() > 0) { @scratch_dir(d) };,
         _ => ()
     };
     match(env(String::from("TEMP"))) {
-        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        Ok(Some(d)) => if(d.len() > 0) { @scratch_dir(d) };,
         _ => ()
     };
     match(env(String::from("TMP"))) {
-        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        Ok(Some(d)) => if(d.len() > 0) { @scratch_dir(d) };,
         _ => ()
     };
     String::from("/tmp")
@@ -485,18 +485,18 @@ fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process
     let library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
     let search = match(env(String::from("PATH"))) { Ok(Some(p)) => p, _ => String::new() };
     let mut compiler_library = navigate::library_of_compiler(compiler.as_str(), search.as_str());
-    when(compiler_library.len() == 0) {
+    if(compiler_library.len() == 0) {
         let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
-        when(argv.len() > 0) { compiler_library = navigate::library_of_compiler(argv[0].as_str(), search.as_str()) }
+        if(argv.len() > 0) { compiler_library = navigate::library_of_compiler(argv[0].as_str(), search.as_str()) };
     };
     let home = match(env(String::from("HOME"))) { Ok(Some(h)) => h, _ => String::new() };
-    when(compiler_library.len() == 0) {
+    if(compiler_library.len() == 0) {
         let xdg = match(env(String::from("XDG_DATA_HOME"))) { Ok(Some(d)) => d, _ => String::new() };
         compiler_library = navigate::library_installed(xdg.as_str(), home.as_str())
     };
     let glorious_home = match(env(String::from("GLORIOUS_HOME"))) {
         Ok(Some(gh)) => gh,
-        _ => if(home.len() > 0) { str_cat((home.as_str(), "/.glorious")) } else { String::new() }
+        _ => if(home.len() > 0) { home.as_str() + "/.glorious" } else { String::new() }
     };
     let glorious_registry = match(env(String::from("GLORIOUS_REGISTRY"))) { Ok(Some(r)) => r, _ => String::new() };
     let stage1 = match(env(String::from("GLORIOUS_LSP_STAGE1"))) {

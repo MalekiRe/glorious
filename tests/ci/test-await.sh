@@ -121,7 +121,7 @@ fn main() -> i64 {
         a + b + c + d + e + f + g
     });
     // 42 + 41 + 123 + 77 + 5 + 10 + 7 = 305
-    say(String::from("t1_basic=") + ans.to_string().as_str());
+    println(String::from("t1_basic=") + ans.to_string().as_str());
     if(ans == 305) { 0 } else { 1 }
 }
 EOF
@@ -174,7 +174,7 @@ fn main() -> i64 {
     let bres = run_async_tasks(batch);
     let bsum = *Vec::index(&bres, 0usize) + *Vec::index(&bres, 1usize);
 
-    say(String::from("t2_concurrent: pair=(") + va.to_string().as_str() + "," + vb.to_string().as_str()
+    println(String::from("t2_concurrent: pair=(") + va.to_string().as_str() + "," + vb.to_string().as_str()
         + ") ms1=" + ms1.to_string().as_str()
         + " join2=(" + j1.to_string().as_str() + "," + j2.to_string().as_str()
         + ") winner=" + winner.to_string().as_str() + " ms2=" + ms2.to_string().as_str()
@@ -225,7 +225,7 @@ fn flaky_fetch(attempt: i64) -> Task<Result<i64, i64>> / {Reactor} {
 fn workflow() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
     let mut acc = 0;
     // Plain prelude `for_n` calling `.await` directly with zero async adapters!
-    for_n(5usize) { i =>
+    for(0..5usize) { i =>
         let k = i as i64;
         let v = if(k % 2 == 0) {
             spawn_task { sleep_ms(5u64); k * 10 }.await
@@ -247,7 +247,7 @@ fn main() -> i64 {
     let t0 = monotonic_now_ns();
     let r_inline = run_tasks_inline(workflow);
     let inline_ms = (monotonic_now_ns() - t0) / 1000000;
-    say(String::from("t3_zero_color: real=") + r_real.to_string().as_str()
+    println(String::from("t3_zero_color: real=") + r_real.to_string().as_str()
         + " inline=" + r_inline.to_string().as_str()
         + " inline_ms=" + inline_ms.to_string().as_str());
     if(r_real == 566 and { r_inline == 566 } and { inline_ms < 50 }) { 0 } else { 1 }
@@ -279,7 +279,7 @@ fn main() -> i64 {
     let (c, d) = run_tasks_inline(fn() -> (i64, i64) / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
         (choose_branch(true, 0), choose_branch(false, 13))
     });
-    say(String::from("t4_branching: real=(") + a.to_string().as_str() + "," + b.to_string().as_str()
+    println(String::from("t4_branching: real=(") + a.to_string().as_str() + "," + b.to_string().as_str()
         + ") inline=(" + c.to_string().as_str() + "," + d.to_string().as_str() + ")");
     if(a == 42 and { b == 7 } and { c == 42 } and { d == 13 }) { 0 } else { 1 }
 }
@@ -336,7 +336,7 @@ fn main() -> i64 {
 
     // 70 + 5 + 100 + 200 + 33 = 408
     let total = custom + pure_v + os_v + det_v + scoped_v;
-    say(String::from("t5_custom_threads=") + total.to_string().as_str());
+    println(String::from("t5_custom_threads=") + total.to_string().as_str());
     if(total == 408) { 0 } else { 1 }
 }
 EOF

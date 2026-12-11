@@ -349,6 +349,7 @@ fi
 echo "--- [5] Live CPU runtime verification ---"
 
 cat > "$work/live_audit.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::vec::{Vec};
 use std::collections::{VecDeque};
 use std::iterator::{ArrayIntoIter, next, into_iter};
@@ -396,7 +397,7 @@ struct GoodRow { x: usize, y: i64, z: f64 }
 effect CustomTag { get_tag() -> i64 }
 
 fn check(cond: Bool, msg: &str) {
-    when(not(cond)) { abort(msg) }
+    if(not(cond)) { abort(msg) };
 }
 
 // Verify RMW byte-by-byte tail logic preserves canary bytes inside the same 32-bit word!
@@ -507,12 +508,12 @@ fn main() {
     // 10. gpu_hostcall non-4B copy with 0xCC canary bytes (both RMW tail algorithm & live HostcallServer)
     let src_buf = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xDDu8];
     let src_a = unsafe { ptr_mut_address(fixed_ptr(&src_buf)) };
-    for_n(12) { len_i =>
+    for(0..12) { len_i =>
         let lim = len_i as u32;
         let dst_buf = [0xCCu8; 16];
         let dst_a = unsafe { ptr_mut_address(fixed_ptr(&dst_buf)) };
         sim_rmw_word_tail_copy(dst_a, src_a, lim);
-        for_n(16) { k =>
+        for(0..16) { k =>
             if(k < len_i) { check(dst_buf[k] == src_buf[k], "rmw tail data mismatch") }
             else { check(dst_buf[k] == 0xCCu8, "rmw tail overwrote canary byte!") }
         }
@@ -528,17 +529,17 @@ fn main() {
             let paddr = ptr_mut_address(fixed_ptr(&path)) as u64;
             let lens = [1u32, 2u32, 3u32, 5u32, 6u32, 7u32];
             let mut ok_all = 1i64;
-            for_n(6) { li =>
+            for(0..6) { li =>
                 let cap = lens[li];
                 let mut dst = [0xCCu8; 16];
                 let daddr = ptr_mut_address(fixed_ptr(&dst)) as u64;
                 let nread = ring.read_file_cpu(paddr, 3u32, daddr, cap);
-                when(nread != (cap as i64)) { ok_all = 0i64 };
-                for_n(16) { k =>
+                if(nread != (cap as i64)) { ok_all = 0i64 };
+                for(0..16) { k =>
                     if(k < (cap as usize)) {
-                        when(dst[k] != ((65usize + k) as u8)) { ok_all = 0i64 }
+                        if(dst[k] != ((65usize + k) as u8)) { ok_all = 0i64 };
                     } else {
-                        when(dst[k] != 0xCCu8) { ok_all = 0i64 }
+                        if(dst[k] != 0xCCu8) { ok_all = 0i64 };
                     }
                 }
             };
@@ -557,7 +558,7 @@ fn main() {
         now(k) => k(1000i64),
         read_file(_, k) =>
             let mut bs: Vec<u8> = Vec::new();
-            for_n(10) { i => Vec::push(&mut bs, (65usize + i) as u8) };
+            for(0..10) { i => Vec::push(&mut bs, (65usize + i) as u8) };
             k(Ok(bs)),
         write_file(_, _, k) => k(Ok(())),
         write_file_atomic(_, _, k) => k(Ok(()))
@@ -584,7 +585,7 @@ fn main() {
     check(tag_res == 9001i64, "browser polymorphic effect row result");
     check(bstate.stdout.as_str() == "browser-poly-ok\n", "browser mock stdout");
 
-    say("AUDIT_STDLIB_LIVE_OK")
+    println("AUDIT_STDLIB_LIVE_OK")
 }
 EOF
 

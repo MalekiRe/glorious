@@ -11,6 +11,7 @@
 //      - `.local` frame buffer spill detection
 //   3. AST source-span attribution mapping every finding back to exact file/line/col/span.
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind, is_trivia};
@@ -93,7 +94,7 @@ pub fn empty_ssa_analysis() -> SsaAnalysis {
 
 fn parse_uint_tok(s: &str) -> Option<usize> {
     let bs = s.as_bytes();
-    when(bs.len() == 0) { return(None, @parse_uint_tok) };
+    if(bs.len() == 0) { return(None, @parse_uint_tok) };
     let (mut i, mut acc, mut got) = (0usize, 0usize, false);
     while({ i < bs.len() }) {
         let c = int(bs[i]);
@@ -118,7 +119,7 @@ pub fn bank_conflict_ways_words(words: usize) -> usize {
 }
 
 fn node_span_trimmed(t: &Tree, n: usize) -> (usize, usize) {
-    when(n >= t.nodes.len()) { return((0, 0), @node_span_trimmed) };
+    if(n >= t.nodes.len()) { return((0, 0), @node_span_trimmed) };
     let nd = t.nodes[n];
     let mut s = nd.start;
     let mut e = nd.end;
@@ -173,12 +174,12 @@ fn make_finding(
 
 pub fn discover_gpu_kernels(p: &Source) -> Vec<KernelSource> {
     let mut out: Vec<KernelSource> = Vec::new();
-    for_n(p.files.len()) { fi =>
+    for(0..p.files.len()) { fi =>
         let f = &p.files[fi];
-        when(not(f.library)) {
+        if(not(f.library)) {
             let t = &f.tree;
-            for_n(t.nodes.len()) { ni =>
-                when(t.nodes[ni].kind == Kind::Fn and { Tree::fn_body(t, ni).is_some() }) {
+            for(0..t.nodes.len()) { ni =>
+                if(t.nodes[ni].kind == Kind::Fn and { Tree::fn_body(t, ni).is_some() }) {
                     let mut gkind = EXP_C;
                     let mut sym = String::new();
                     let (mut smem_a, mut req_t, mut max_t, mut max_r, mut min_b) = (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -200,17 +201,17 @@ pub fn discover_gpu_kernels(p: &Source) -> Vec<KernelSource> {
                             else if(s == "smem") { mode = 2 }
                             else if(s == "reqntid") { mode = 3 }
                             else if(s == "maxnreg") { mode = 4 }
-                            else when(t.tokens[ti].kind == TokenKind::Int) {
-                                when(parse_uint_tok(s)) { v =>
+                            else { if(t.tokens[ti].kind == TokenKind::Int) {
+                                if(parse_uint_tok(s)) { v =>
                                     if(mode == 1) { if(not(got_first)) { max_t = v; got_first = true } else { min_b = v } }
                                     else if(mode == 2) { smem_a = v }
                                     else if(mode == 3) { req_t = v }
-                                    else when(mode == 4) { max_r = v }
-                                }
-                            }
+                                    else { if(mode == 4) { max_r = v }; }
+                                };
+                            }; }
                         }
                     };
-                    when(gkind != EXP_C) {
+                    if(gkind != EXP_C) {
                         let nm = if(not(sym.is_empty())) { sym } else { String::from(Tree::name_text(t, ni)) };
                         let (st, en) = fn_name_span(t, ni);
                         let (ln, cl) = Tree::line_col_at(t, st);
@@ -219,10 +220,10 @@ pub fn discover_gpu_kernels(p: &Source) -> Vec<KernelSource> {
                             start: st, end: en, line: ln, col: cl,
                             smem_attr: smem_a, req_threads: req_t, max_threads: max_t, max_nreg: max_r, min_blocks: min_b
                         })
-                    }
-                }
+                    };
+                };
             }
-        }
+        };
     };
     out
 }
@@ -271,11 +272,11 @@ fn pdom_set(bits: &mut Vec<u64>, idx: usize) {
 pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     let mut out = empty_ssa_analysis();
     out.frame_buf_count = f.frame_bufs.len();
-    for_n(f.frame_bufs.len()) { i => out.frame_buf_bytes = out.frame_buf_bytes + f.frame_bufs[i].size };
+    for(0..f.frame_bufs.len()) { i => out.frame_buf_bytes = out.frame_buf_bytes + f.frame_bufs[i].size };
 
     let nv = f.val_tys.len();
     let nb = f.blocks.len();
-    when(nb == 0) { return(out, @analyze_sfn) };
+    if(nb == 0) { return(out, @analyze_sfn) };
 
     // 1. Track constant values, thread-ID taint, and linear thread-ID stride per SSA value.
     let mut is_const = Vec::filled(nv, false);
@@ -290,41 +291,41 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     while({ chg and { pass < 8 } }) {
         chg = false;
         pass = pass + 1;
-        for_n(f.insts.len()) { ii =>
+        for(0..f.insts.len()) { ii =>
             let inst = f.insts[ii];
-            when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+            if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
                 let r = inst.res;
                 match(inst.op) {
                     SOp::ConstInt(k) =>
-                        when(not(is_const[r])) { is_const[r] = true; const_val[r] = k; chg = true },
+                        if(not(is_const[r])) { is_const[r] = true; const_val[r] = k; chg = true };,
                     SOp::GpuPrim(k, _) =>
-                        when(k == GPU_TID_X or { k == GPU_LANE_ID }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
-                            when(not(is_linear[r])) { is_linear[r] = true; tid_stride[r] = 1i64; chg = true }
+                        if(k == GPU_TID_X or { k == GPU_LANE_ID }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                            if(not(is_linear[r])) { is_linear[r] = true; tid_stride[r] = 1i64; chg = true };
                         };
-                        when(k == GPU_TID_Y or { k == GPU_TID_Z } or { k == GPU_WARP_ID }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if(k == GPU_TID_Y or { k == GPU_TID_Z } or { k == GPU_WARP_ID }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     SOp::Copy(a) =>
-                        when(a < nv) {
-                            when(is_const[a] and { not(is_const[r]) }) { is_const[r] = true; const_val[r] = const_val[a]; chg = true };
-                            when(tid_taint[a] and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
-                            when(is_linear[a] and { not(is_linear[r]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true }
-                        },
+                        if(a < nv) {
+                            if(is_const[a] and { not(is_const[r]) }) { is_const[r] = true; const_val[r] = const_val[a]; chg = true };
+                            if(tid_taint[a] and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
+                            if(is_linear[a] and { not(is_linear[r]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true };
+                        };,
                     SOp::Cast(cop, a) =>
-                        when(a < nv) {
-                            when(tid_taint[a] and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
-                            when(is_linear[a] and { not(is_linear[r]) } and { cop is SCast::ZExt or { cop is SCast::SExt } or { cop is SCast::Trunc } }) {
+                        if(a < nv) {
+                            if(tid_taint[a] and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
+                            if(is_linear[a] and { not(is_linear[r]) } and { cop is SCast::ZExt or { cop is SCast::SExt } or { cop is SCast::Trunc } }) {
                                 is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true
                             };
-                            when(is_const[a] and { not(is_const[r]) } and { cop is SCast::ZExt or { cop is SCast::SExt } or { cop is SCast::Trunc } }) {
+                            if(is_const[a] and { not(is_const[r]) } and { cop is SCast::ZExt or { cop is SCast::SExt } or { cop is SCast::Trunc } }) {
                                 is_const[r] = true; const_val[r] = const_val[a]; chg = true
-                            }
-                        },
+                            };
+                        };,
                     SOp::Bin(op, a, b) =>
-                        when(a < nv and { b < nv }) {
-                            when((tid_taint[a] or { tid_taint[b] }) and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
-                            when(is_const[a] and { is_const[b] } and { not(is_const[r]) }) {
+                        if(a < nv and { b < nv }) {
+                            if((tid_taint[a] or { tid_taint[b] }) and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };
+                            if(is_const[a] and { is_const[b] } and { not(is_const[r]) }) {
                                 let cv = match(op) {
                                     SBin::Add => const_val[a] + const_val[b],
                                     SBin::Sub => const_val[a] - const_val[b],
@@ -332,71 +333,71 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
                                     SBin::Shl => if(const_val[b] >= 0i64 and { const_val[b] < 32i64 }) { int_shl(const_val[a], const_val[b]) } else { 0i64 },
                                     _ => 0i64
                                 };
-                                when(op is SBin::Add or { op is SBin::Sub } or { op is SBin::Mul } or { op is SBin::Shl }) {
+                                if(op is SBin::Add or { op is SBin::Sub } or { op is SBin::Mul } or { op is SBin::Shl }) {
                                     is_const[r] = true; const_val[r] = cv; chg = true
-                                }
+                                };
                             };
-                            when(not(is_linear[r])) {
+                            if(not(is_linear[r])) {
                                 match(op) {
                                     SBin::Add =>
                                         if(is_linear[a] and { not(tid_taint[b]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true }
                                         else if(is_linear[b] and { not(tid_taint[a]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[b]; chg = true }
-                                        else when(is_linear[a] and { is_linear[b] }) { is_linear[r] = true; tid_stride[r] = tid_stride[a] + tid_stride[b]; chg = true },
+                                        else { if(is_linear[a] and { is_linear[b] }) { is_linear[r] = true; tid_stride[r] = tid_stride[a] + tid_stride[b]; chg = true }; },
                                     SBin::Sub =>
-                                        when(is_linear[a] and { not(tid_taint[b]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true },
+                                        if(is_linear[a] and { not(tid_taint[b]) }) { is_linear[r] = true; tid_stride[r] = tid_stride[a]; chg = true };,
                                     SBin::Mul =>
                                         if(is_linear[a] and { is_const[b] } and { const_val[b] > 0i64 }) {
                                             is_linear[r] = true; tid_stride[r] = tid_stride[a] * const_val[b]; chg = true
-                                        } else when(is_linear[b] and { is_const[a] } and { const_val[a] > 0i64 }) {
+                                        } else { if(is_linear[b] and { is_const[a] } and { const_val[a] > 0i64 }) {
                                             is_linear[r] = true; tid_stride[r] = tid_stride[b] * const_val[a]; chg = true
-                                        },
+                                        }; },
                                     SBin::Shl =>
-                                        when(is_linear[a] and { is_const[b] } and { const_val[b] >= 0i64 } and { const_val[b] < 20i64 }) {
+                                        if(is_linear[a] and { is_const[b] } and { const_val[b] >= 0i64 } and { const_val[b] < 20i64 }) {
                                             is_linear[r] = true; tid_stride[r] = int_shl(tid_stride[a], const_val[b]); chg = true
-                                        },
+                                        };,
                                     _ => ()
                                 }
-                            }
-                        },
+                            };
+                        };,
                     SOp::Cmp(_, a, b) =>
-                        when((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     SOp::Select(c, a, b) =>
-                        when((c < nv and { tid_taint[c] }) or { a < nv and { tid_taint[a] } } or { b < nv and { tid_taint[b] } }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if((c < nv and { tid_taint[c] }) or { a < nv and { tid_taint[a] } } or { b < nv and { tid_taint[b] } }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     SOp::Fma(a, b, c) =>
-                        when((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } } or { c < nv and { tid_taint[c] } }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } } or { c < nv and { tid_taint[c] } }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     SOp::Load(a, _) =>
-                        when(a < nv and { tid_taint[a] } and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true },
+                        if(a < nv and { tid_taint[a] } and { not(tid_taint[r]) }) { tid_taint[r] = true; chg = true };,
                     SOp::PtrAdd(a, b) =>
-                        when((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if((a < nv and { tid_taint[a] }) or { b < nv and { tid_taint[b] } }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     SOp::GpuMem(_, asp) =>
-                        when(any_of(asp.len) { j => let v = f.args[asp.start + j]; v < nv and { tid_taint[v] } }) {
-                            when(not(tid_taint[r])) { tid_taint[r] = true; chg = true }
-                        },
+                        if(any_of(asp.len) { j => let v = f.args[asp.start + j]; v < nv and { tid_taint[v] } }) {
+                            if(not(tid_taint[r])) { tid_taint[r] = true; chg = true };
+                        };,
                     _ => ()
                 }
-            }
+            };
         };
         // Propagate taint across block argument edges.
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             let prop_edge = fn(dst: usize, sp: crate::stage2::core::Span) {
-                when(dst < nb) {
+                if(dst < nb) {
                     let ps = &f.blocks[dst].params;
                     let n = if(sp.len < ps.len()) { sp.len } else { ps.len() };
-                    for_n(n) { j =>
+                    for(0..n) { j =>
                         let (av, pv) = (f.args[sp.start + j], ps[j]);
-                        when(av < nv and { pv < nv } and { tid_taint[av] } and { not(tid_taint[pv]) }) {
+                        if(av < nv and { pv < nv } and { tid_taint[av] } and { not(tid_taint[pv]) }) {
                             tid_taint[pv] = true; chg = true
-                        }
+                        };
                     }
-                }
+                };
             };
             match(f.blocks[bi].term) {
                 STerm::Br(dst, sp) => prop_edge(dst, sp),
@@ -408,33 +409,33 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     };
 
     // 2. Scan global and shared memory ops for coalescing and SMEM bank conflicts.
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         let inst = f.insts[ii];
-        when(not(inst.dead)) {
+        if(not(inst.dead)) {
             match(inst.op) {
                 SOp::GpuMem(k, asp) =>
                     if(is_global_ld_st(k) and { asp.len >= 2 }) {
-                        when(is_global_v4(k)) { out.vectorized_gmem_ops = out.vectorized_gmem_ops + 1 };
+                        if(is_global_v4(k)) { out.vectorized_gmem_ops = out.vectorized_gmem_ops + 1 };
                         let idx_v = f.args[asp.start + 1];
-                        when(idx_v < nv and { is_linear[idx_v] } and { tid_stride[idx_v] > 0i64 }) {
+                        if(idx_v < nv and { is_linear[idx_v] } and { tid_stride[idx_v] > 0i64 }) {
                             let s = tid_stride[idx_v] as usize;
                             if(s == 1) { out.coalesced_gmem_ops = out.coalesced_gmem_ops + 1 }
                             else {
                                 out.uncoalesced_gmem_ops = out.uncoalesced_gmem_ops + 1;
-                                when(s > out.max_gmem_stride) { out.max_gmem_stride = s }
+                                if(s > out.max_gmem_stride) { out.max_gmem_stride = s };
                             }
-                        }
+                        };
                     } else if(is_shared_ld_st(k) and { asp.len >= 1 }) {
                         out.smem_ops = out.smem_ops + 1;
                         let off_v = f.args[asp.start];
-                        when(off_v < nv and { is_linear[off_v] } and { tid_stride[off_v] > 0i64 }) {
+                        if(off_v < nv and { is_linear[off_v] } and { tid_stride[off_v] > 0i64 }) {
                             let byte_stride = tid_stride[off_v] as usize;
                             let ebytes = shared_elem_bytes(k);
                             // Check bank conflicts: 32 banks of 4 bytes each.
                             // Unit-stride 4B access (byte_stride == 4) has word_stride == 1 (conflict-free).
                             // Unit-stride 16B v4 access (byte_stride == 16) spans 4 banks per thread;
                             // conflict arises when word_stride is a multiple of 8/16/32.
-                            when(byte_stride >= 4 and { byte_stride % 4 == 0 }) {
+                            if(byte_stride >= 4 and { byte_stride % 4 == 0 }) {
                                 let word_stride = byte_stride / 4;
                                 let ways = if(ebytes == 16) {
                                     if(word_stride % 32 == 0) { 32 }
@@ -444,47 +445,47 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
                                 } else {
                                     bank_conflict_ways_words(word_stride)
                                 };
-                                when(ways > 1) {
+                                if(ways > 1) {
                                     out.smem_bank_conflict_ops = out.smem_bank_conflict_ops + 1;
-                                    when(ways > out.max_smem_conflict_ways) {
+                                    if(ways > out.max_smem_conflict_ways) {
                                         out.max_smem_conflict_ways = ways;
                                         out.max_smem_stride_words = word_stride
-                                    }
-                                }
-                            }
-                        }
-                    } else when(is_cta_barrier(k)) {
+                                    };
+                                };
+                            };
+                        };
+                    } else { if(is_cta_barrier(k)) {
                         out.total_barriers = out.total_barriers + 1
-                    },
+                    }; },
                 _ => ()
             }
-        }
+        };
     };
 
     // 3. Build CFG successors & compute post-dominators to detect barriers inside divergent branches!
     let mut succs: Vec<Vec<usize>> = map_n(nb) { _ => Vec::new() };
     let mut has_bar = Vec::filled(nb, false);
-    for_n(nb) { bi =>
-        for_n(f.blocks[bi].insts.len()) { ki =>
+    for(0..nb) { bi =>
+        for(0..f.blocks[bi].insts.len()) { ki =>
             let inst = f.insts[f.blocks[bi].insts[ki]];
-            when(not(inst.dead)) {
+            if(not(inst.dead)) {
                 match(inst.op) {
-                    SOp::GpuMem(k, _) => when(is_cta_barrier(k)) { has_bar[bi] = true },
+                    SOp::GpuMem(k, _) => if(is_cta_barrier(k)) { has_bar[bi] = true };,
                     _ => ()
                 }
-            }
+            };
         };
         let add_s = fn(dst: usize) {
-            when(dst < nb and { not(any_of(succs[bi].len()) { j => succs[bi][j] == dst }) }) {
+            if(dst < nb and { not(any_of(succs[bi].len()) { j => succs[bi][j] == dst }) }) {
                 Vec::push(&mut succs[bi], dst)
-            }
+            };
         };
         match(f.blocks[bi].term) {
             STerm::Br(d, _) => add_s(d),
             STerm::CondBr(_, tb, _, fb, _) => add_s(tb); add_s(fb),
             STerm::Switch(_, db, _, cs) =>
                 add_s(db);
-                for_n(cs.len) { j => add_s(f.sw_cases[cs.start + j].1) },
+                for(0..cs.len) { j => add_s(f.sw_cases[cs.start + j].1) },
             _ => ()
         }
     };
@@ -509,55 +510,55 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
         let mut bi = nb;
         while({ bi > 0 }) {
             bi = bi - 1;
-            when(succs[bi].len() > 0) {
+            if(succs[bi].len() > 0) {
                 let mut nxt = clone(&pdom[succs[bi][0]]);
-                for_range(1, succs[bi].len()) { si =>
+                for(1..succs[bi].len()) { si =>
                     let s = succs[bi][si];
-                    for_n(nwords) { w => nxt[w] = int_and(nxt[w], pdom[s][w]) }
+                    for(0..nwords) { w => nxt[w] = int_and(nxt[w], pdom[s][w]) }
                 };
                 pdom_set(&mut nxt, bi);
-                for_n(nwords) { w =>
-                    when(nxt[w] != pdom[bi][w]) { pdom[bi][w] = nxt[w]; p_chg = true }
+                for(0..nwords) { w =>
+                    if(nxt[w] != pdom[bi][w]) { pdom[bi][w] = nxt[w]; p_chg = true };
                 }
-            }
+            };
         }
     };
 
     // Check every divergent branch: find blocks reachable from its arms before reaching any post-dominator.
     let mut flagged_bar_bb = Vec::filled(nb, false);
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         let is_div_br = match(f.blocks[bi].term) {
             STerm::CondBr(c, tb, _, fb, _) => tb != fb and { c < nv } and { tid_taint[c] },
             STerm::Switch(v, _, _, cs) => cs.len > 0 and { v < nv } and { tid_taint[v] },
             _ => false
         };
-        when(is_div_br) {
+        if(is_div_br) {
             out.divergent_branches = out.divergent_branches + 1;
             // BFS from successors of `bi`, stopping at any block that post-dominates `bi`.
             let mut vis = Vec::filled(nb, false);
             let mut q: Vec<usize> = Vec::new();
-            for_n(succs[bi].len()) { si =>
+            for(0..succs[bi].len()) { si =>
                 let s = succs[bi][si];
-                when(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
+                if(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
                     vis[s] = true; Vec::push(&mut q, s)
-                }
+                };
             };
             let mut qi = 0usize;
             while({ qi < q.len() }) {
                 let u = q[qi];
                 qi = qi + 1;
-                when(has_bar[u] and { not(flagged_bar_bb[u]) }) {
+                if(has_bar[u] and { not(flagged_bar_bb[u]) }) {
                     flagged_bar_bb[u] = true;
                     out.divergent_barriers = out.divergent_barriers + 1
                 };
-                for_n(succs[u].len()) { si =>
+                for(0..succs[u].len()) { si =>
                     let s = succs[u][si];
-                    when(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
+                    if(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
                         vis[s] = true; Vec::push(&mut q, s)
-                    }
+                    };
                 }
             }
-        }
+        };
     };
 
     out
@@ -633,7 +634,7 @@ fn is_global_load_store_callee(nm: &str) -> (Bool, Bool) {
 // Evaluate an AST expression for:
 //   (is_const, const_val, is_tid_tainted, linear_tid_stride)
 fn eval_expr_info(t: &Tree, n: usize, env: &AstEnv) -> (Bool, usize, Bool, usize) {
-    when(n >= t.nodes.len()) { return((false, 0, false, 0), @eval_expr_info) };
+    if(n >= t.nodes.len()) { return((false, 0, false, 0), @eval_expr_info) };
     let k = t.nodes[n].kind;
     if(k == Kind::Literal) {
         let tx = Tree::text_of(t, n);
@@ -659,22 +660,22 @@ fn eval_expr_info(t: &Tree, n: usize, env: &AstEnv) -> (Bool, usize, Bool, usize
         else {
             let args = call_args_nodes(t, n);
             let mut any_t = false;
-            for_n(args.len()) { i =>
+            for(0..args.len()) { i =>
                 let (_, _, tnt, _) = eval_expr_info(t, args[i], env);
-                when(tnt) { any_t = true }
+                if(tnt) { any_t = true };
             };
             (false, 0, any_t, 0)
         }
     } else if(k == Kind::BinaryExpr) {
         let kids = Tree::children(t, n);
-        when(kids.len() < 2) { return((false, 0, false, 0), @eval_expr_info) };
+        if(kids.len() < 2) { return((false, 0, false, 0), @eval_expr_info) };
         let (lc, lv, lt, ls) = eval_expr_info(t, kids[0], env);
         let (rc, rv, rt, rs) = eval_expr_info(t, kids[1], env);
         // Determine operator token
         let mut op = String::new();
         each_own_tok(t, n) { ti =>
             let s = Tree::token_text(t, ti);
-            when(op.is_empty()) { op = String::from(s) }
+            if(op.is_empty()) { op = String::from(s) };
         };
         let tnt = lt or { rt };
         if(op.as_str() == "*") {
@@ -703,7 +704,7 @@ fn eval_expr_info(t: &Tree, n: usize, env: &AstEnv) -> (Bool, usize, Bool, usize
         let mut tnt = false;
         each_child(t, n) { c =>
             let (_, _, ct, _) = eval_expr_info(t, c, env);
-            when(ct) { tnt = true }
+            if(ct) { tnt = true };
         };
         (false, 0, tnt, 0)
     } else {
@@ -711,14 +712,14 @@ fn eval_expr_info(t: &Tree, n: usize, env: &AstEnv) -> (Bool, usize, Bool, usize
         let mut tnt = false;
         each_child(t, n) { c =>
             let (_, _, ct, _) = eval_expr_info(t, c, env);
-            when(ct) { tnt = true }
+            if(ct) { tnt = true };
         };
         (false, 0, tnt, 0)
     }
 }
 
 fn extract_pat_name(t: &Tree, pat_node: usize) -> String {
-    when(pat_node >= t.nodes.len()) { return(String::new(), @extract_pat_name) };
+    if(pat_node >= t.nodes.len()) { return(String::new(), @extract_pat_name) };
     let k = t.nodes[pat_node].kind;
     if(k == Kind::NamePat) {
         let tok = own_last_ident(t, pat_node);
@@ -731,12 +732,12 @@ fn extract_pat_name(t: &Tree, pat_node: usize) -> String {
 }
 
 fn expr_contains_local_array(t: &Tree, n: usize) -> Bool {
-    when(n >= t.nodes.len()) { return(false, @expr_contains_local_array) };
+    if(n >= t.nodes.len()) { return(false, @expr_contains_local_array) };
     let last = n + t.nodes[n].size;
     let mut i = n;
     while({ i <= last and { i < t.nodes.len() } }) {
         let k = t.nodes[i].kind;
-        when(k == Kind::ArrayExpr or { k == Kind::RepeatExpr } or { k == Kind::ArrayType }) {
+        if(k == Kind::ArrayExpr or { k == Kind::RepeatExpr } or { k == Kind::ArrayType }) {
             return(true, @expr_contains_local_array)
         };
         i = i + 1
@@ -745,7 +746,7 @@ fn expr_contains_local_array(t: &Tree, n: usize) -> Bool {
 }
 
 fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
-    when(n >= t.nodes.len()) { return((), @walk_ast_node) };
+    if(n >= t.nodes.len()) { return((), @walk_ast_node) };
     let k = t.nodes[n].kind;
 
     if(k == Kind::LetStmt) {
@@ -753,36 +754,36 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
         let pat_n = if(kids.len() > 0) { kids[0] } else { TREE_NONE };
         let vname = if(pat_n != TREE_NONE) { extract_pat_name(t, pat_n) } else { String::new() };
         let expr_n = if(kids.len() > 0) { kids[kids.len() - 1] } else { TREE_NONE };
-        when(expr_n != TREE_NONE and { expr_n != pat_n }) {
+        if(expr_n != TREE_NONE and { expr_n != pat_n }) {
             walk_ast_node(t, file_idx, expr_n, env);
             let (_, _, tnt, st) = eval_expr_info(t, expr_n, env);
-            when(not(vname.is_empty())) {
-                when(tnt) { HashMap::insert(&mut env.tid_taint, clone(&vname), true); () };
-                when(st > 0) { HashMap::insert(&mut env.tid_stride, clone(&vname), st); () }
+            if(not(vname.is_empty())) {
+                if(tnt) { HashMap::insert(&mut env.tid_taint, clone(&vname), true); () };
+                if(st > 0) { HashMap::insert(&mut env.tid_stride, clone(&vname), st); () };
             };
             // Track local array declarations for exact `.local` spill attribution!
-            when(expr_contains_local_array(t, n)) {
+            if(expr_contains_local_array(t, n)) {
                 let (ls, le) = node_span_trimmed(t, n);
                 let label = if(not(vname.is_empty())) { clone(&vname) } else { String::from("<local array>") };
                 Vec::push(&mut env.local_buf_spans, (label, ls, le))
             };
             // Track unpadded `SmemTile2D::new` / `SmemTile2D::new_unpadded` calls!
-            when(t.nodes[expr_n].kind == Kind::CallExpr and { not(vname.is_empty()) }) {
+            if(t.nodes[expr_n].kind == Kind::CallExpr and { not(vname.is_empty()) }) {
                 let txt = Tree::text_of(t, expr_n);
-                when(txt.contains("SmemTile2D") and { txt.contains("unpadded") or { txt.contains("false") } }) {
+                if(txt.contains("SmemTile2D") and { txt.contains("unpadded") or { txt.contains("false") } }) {
                     let args = call_args_nodes(t, expr_n);
                     // Look for power-of-2 column count in arguments.
                     let mut cols = 0usize;
-                    for_n(args.len()) { ai =>
+                    for(0..args.len()) { ai =>
                         let (ic, iv, _, _) = eval_expr_info(t, args[ai], env);
-                        when(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv }
+                        if(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv };
                     };
-                    when(cols > 0) {
+                    if(cols > 0) {
                         let (ls, le) = node_span_trimmed(t, expr_n);
                         HashMap::insert(&mut env.unpadded_tiles, clone(&vname), (cols, 4usize, ls, le)); ()
-                    }
-                }
-            }
+                    };
+                };
+            };
         };
         return((), @walk_ast_node)
     };
@@ -799,41 +800,41 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
             let mut is_div = false;
             let (mut cs, mut ce) = (0usize, 0usize);
             let mut ctxt = String::new();
-            when(cond_node != TREE_NONE) {
+            if(cond_node != TREE_NONE) {
                 walk_ast_node(t, file_idx, cond_node, env);
                 let (_, _, tnt, _) = eval_expr_info(t, cond_node, env);
-                when(tnt) {
+                if(tnt) {
                     is_div = true;
                     let sp = node_span_trimmed(t, cond_node);
                     cs = sp.0; ce = sp.1;
                     ctxt = String::from(Tree::text_of(t, cond_node))
-                }
+                };
             };
-            when(is_div) {
+            if(is_div) {
                 env.divergent_branch_count = env.divergent_branch_count + 1;
                 Vec::push(&mut env.div_conds, (cs, ce, ctxt));
-                when(env.div_conds.len() > env.max_div_depth) { env.max_div_depth = env.div_conds.len() }
+                if(env.div_conds.len() > env.max_div_depth) { env.max_div_depth = env.div_conds.len() };
             };
             // Walk branch body blocks (skipping child 0 callee and ArgList).
-            for_n(kids.len()) { ki =>
+            for(0..kids.len()) { ki =>
                 let c = kids[ki];
-                when(ki > 0 and { t.nodes[c].kind != Kind::ArgList }) {
+                if(ki > 0 and { t.nodes[c].kind != Kind::ArgList }) {
                     walk_ast_node(t, file_idx, c, env)
-                }
+                };
             };
-            when(is_div) { Vec::pop(&mut env.div_conds); () };
+            if(is_div) { Vec::pop(&mut env.div_conds); () };
             return((), @walk_ast_node)
         };
 
         // 2. Divergent barrier hazard check!
-        when(is_barrier_callee(cname) and { env.div_conds.len() > 0 }) {
+        if(is_barrier_callee(cname) and { env.div_conds.len() > 0 }) {
             let (bs, be) = node_span_trimmed(t, n);
             let top = &env.div_conds[env.div_conds.len() - 1];
             let mut fnd = make_finding(
                 t, file_idx, "GPU004", "error", "divergent_barrier",
-                str_cat(("potential deadlock: barrier `", cname, "` reachable under thread-dependent divergent branch")),
+                "potential deadlock: barrier `" + cname + "` reachable under thread-dependent divergent branch",
                 bs, be,
-                str_cat(("barrier `", cname, "` executed inside divergent branch")),
+                "barrier `" + cname + "` executed inside divergent branch",
                 String::from("all threads in a thread block (CTA) must reach `bar.sync` / `gpu_syncthreads` uniformly or execution can deadlock"),
                 String::from("hoist the barrier out of the thread-ID conditional, or use linear `BlockToken<P>` (`enter_block` / `sync_block`) to enforce uniform barriers at compile time")
             );
@@ -846,9 +847,9 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
 
         // 3. SMEM bank-conflict hazard check on raw/helper shared memory calls!
         let (is_smem, ebytes) = is_shared_load_store_callee(cname);
-        when(is_smem) {
+        if(is_smem) {
             let args = call_args_nodes(t, n);
-            when(args.len() >= 1) {
+            if(args.len() >= 1) {
                 let off_arg = args[0];
                 let (_, _, _, byte_stride) = eval_expr_info(t, off_arg, env);
                 // Raw `gpu_ld_shared_*` takes byte offset; `smem_load`/`smem_store` may take element or byte offset.
@@ -857,89 +858,89 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                 } else {
                     if(byte_stride >= 4 and { byte_stride % 4 == 0 }) { byte_stride / 4 } else { 0 }
                 };
-                when(eff_words > 1) {
+                if(eff_words > 1) {
                     let ways = if(ebytes == 16) {
                         if(eff_words % 32 == 0) { 32 } else if(eff_words % 16 == 0) { 16 } else if(eff_words % 8 == 0) { 8 } else { 1 }
                     } else {
                         bank_conflict_ways_words(eff_words)
                     };
-                    when(ways > 1) {
+                    if(ways > 1) {
                         let (ss, se) = node_span_trimmed(t, n);
                         let (as_, ae_) = node_span_trimmed(t, off_arg);
                         let padded_w = eff_words + 1;
                         let mut fnd = make_finding(
                             t, file_idx, "GPU002", "warning", "smem_bank_conflict",
-                            str_cat((ways, "-way shared memory bank conflict in `", cname, "` (thread stride = ", eff_words, " x 4B words)")),
+                            "" + ways + "-way shared memory bank conflict in `" + cname + "` (thread stride = " + eff_words + " x 4B words)",
                             ss, se,
-                            str_cat((ways, "-way 32-bank conflict (stride ", eff_words, " words)")),
-                            str_cat(("NVIDIA shared memory has 32 banks x 4 bytes; a per-thread stride of ", eff_words, " words maps ", ways, " lanes to the same bank")),
-                            str_cat(("add +1 element padding to the row stride (e.g. ", eff_words, " -> ", padded_w, " elements, or use `smem_padded_stride(", eff_words, ", 4)` / padded `SmemTile2D`)"))
+                            "" + ways + "-way 32-bank conflict (stride " + eff_words + " words)",
+                            "NVIDIA shared memory has 32 banks x 4 bytes; a per-thread stride of " + eff_words + " words maps " + ways + " lanes to the same bank",
+                            "add +1 element padding to the row stride (e.g. " + eff_words + " -> " + padded_w + " elements, or use `smem_padded_stride(" + eff_words + ", 4)` / padded `SmemTile2D`)"
                         );
-                        when(as_ > ss and { ae_ <= se }) {
+                        if(as_ > ss and { ae_ <= se }) {
                             fnd.has_sec = true;
                             fnd.sec_start = as_;
                             fnd.sec_end = ae_;
-                            fnd.sec_label = str_cat(("strided SMEM offset expression (stride ", eff_words, " words)"))
+                            fnd.sec_label = "strided SMEM offset expression (stride " + eff_words + " words)"
                         };
                         Vec::push(&mut env.findings, fnd)
-                    }
-                }
-            }
+                    };
+                };
+            };
         };
 
         // Check `SmemTile2D::new_unpadded` / `SmemTile2D::new(..., padded = false)` directly!
         let call_txt = Tree::text_of(t, n);
-        when(call_txt.contains("SmemTile2D") and { call_txt.contains("unpadded") or { call_txt.contains("false") } }) {
+        if(call_txt.contains("SmemTile2D") and { call_txt.contains("unpadded") or { call_txt.contains("false") } }) {
             let args = call_args_nodes(t, n);
             let mut cols = 0usize;
-            for_n(args.len()) { ai =>
+            for(0..args.len()) { ai =>
                 let (ic, iv, _, _) = eval_expr_info(t, args[ai], env);
-                when(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv }
+                if(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv };
             };
-            when(cols > 0) {
+            if(cols > 0) {
                 let ways = bank_conflict_ways_words(cols);
-                when(ways > 1) {
+                if(ways > 1) {
                     let (ss, se) = node_span_trimmed(t, n);
                     let fnd = make_finding(
                         t, file_idx, "GPU002", "warning", "smem_bank_conflict",
-                        str_cat(("unpadded `SmemTile2D` width ", cols, " causes ", ways, "-way SMEM bank conflicts on column access")),
+                        "unpadded `SmemTile2D` width " + cols + " causes " + ways + "-way SMEM bank conflicts on column access",
                         ss, se,
-                        str_cat(("power-of-2 / even tile stride ", cols, " (", ways, "-way bank conflict)")),
+                        "power-of-2 / even tile stride " + cols + " (" + ways + "-way bank conflict)",
                         String::from("column-major reads across a power-of-2 SMEM tile serialize up to 32-way on NVIDIA 32-bank shared memory"),
-                        str_cat(("pad the tile width by +1 element (", cols, " -> ", cols + 1, ") using padded `SmemTile2D` or `smem_padded_stride(", cols, ", 4)`"))
+                        "pad the tile width by +1 element (" + cols + " -> " + (cols + 1) + ") using padded `SmemTile2D` or `smem_padded_stride(" + cols + ", 4)`"
                     );
                     Vec::push(&mut env.findings, fnd)
-                }
-            }
+                };
+            };
         };
 
         // 4. Global memory coalescing check!
         let (is_gmem, is_v4) = is_global_load_store_callee(cname);
-        when(is_gmem and { not(is_v4) }) {
+        if(is_gmem and { not(is_v4) }) {
             let args = call_args_nodes(t, n);
-            when(args.len() >= 2) {
+            if(args.len() >= 2) {
                 let idx_arg = args[1];
                 let (_, _, _, elem_stride) = eval_expr_info(t, idx_arg, env);
-                when(elem_stride > 1) {
+                if(elem_stride > 1) {
                     let (gs, ge) = node_span_trimmed(t, n);
                     let (is_, ie_) = node_span_trimmed(t, idx_arg);
                     let mut fnd = make_finding(
                         t, file_idx, "GPU003", "warning", "coalescing",
-                        str_cat(("uncoalesced strided global memory access in `", cname, "` (thread stride = ", elem_stride, " elements)")),
+                        "uncoalesced strided global memory access in `" + cname + "` (thread stride = " + elem_stride + " elements)",
                         gs, ge,
-                        str_cat(("non-unit stride ", elem_stride, " across warp lanes (AoS pattern)")),
-                        str_cat(("adjacent threads in a warp access addresses separated by ", elem_stride, " elements instead of contiguous 128-byte cache lines")),
+                        "non-unit stride " + elem_stride + " across warp lanes (AoS pattern)",
+                        "adjacent threads in a warp access addresses separated by " + elem_stride + " elements instead of contiguous 128-byte cache lines",
                         String::from("transpose data layout to Structure-of-Arrays (SoA) for unit-stride coalescing, or load 4 floats per thread via vectorized `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
                     );
-                    when(is_ > gs and { ie_ <= ge }) {
+                    if(is_ > gs and { ie_ <= ge }) {
                         fnd.has_sec = true;
                         fnd.sec_start = is_;
                         fnd.sec_end = ie_;
-                        fnd.sec_label = str_cat(("thread-strided index (stride ", elem_stride, ")"))
+                        fnd.sec_label = "thread-strided index (stride " + elem_stride + ")"
                     };
                     Vec::push(&mut env.findings, fnd)
-                }
-            }
+                };
+            };
         };
 
         // Walk all children of the call expression.
@@ -970,16 +971,16 @@ pub fn analyze_kernel_ast(p: &Source, ks: &KernelSource) -> AstAnalysis {
         max_div_depth: 0,
         findings: Vec::new()
     };
-    when(Tree::fn_body(t, ks.fn_node)) { blk =>
+    if(Tree::fn_body(t, ks.fn_node)) { blk =>
         walk_ast_node(t, ks.file_idx, blk, &mut env)
     };
     // Flag heavy warp divergence if deeply nested (>= 2) or many divergent branches (>= 4).
-    when(env.max_div_depth >= 2 or { env.divergent_branch_count >= 4 }) {
+    if(env.max_div_depth >= 2 or { env.divergent_branch_count >= 4 }) {
         let fnd = make_finding(
             t, ks.file_idx, "GPU005", "warning", "warp_divergence",
-            str_cat(("heavy warp divergence in kernel `", ks.name.as_str(), "` (", env.divergent_branch_count, " thread-dependent branches, max nesting depth ", env.max_div_depth, ")")),
+            "heavy warp divergence in kernel `" + ks.name.as_str() + "` (" + env.divergent_branch_count + " thread-dependent branches, max nesting depth " + env.max_div_depth + ")",
             ks.start, ks.end,
-            str_cat((env.divergent_branch_count, " divergent branches (depth ", env.max_div_depth, ")")),
+            "" + env.divergent_branch_count + " divergent branches (depth " + env.max_div_depth + ")",
             String::from("divergent branches serialize warp execution across active lane masks"),
             String::from("replace simple conditional values with branchless `select`/predication (`selp`) or partition work by warp (`gpu_warp_id()`)")
         );
@@ -1005,30 +1006,30 @@ pub fn make_spill_finding(
 ) -> Finding {
     let t = &p.files[ks.file_idx].tree;
     let detail = if(from_ptxas and { spill_stores > 0 or { spill_loads > 0 } }) {
-        str_cat(("ptxas reported ", spill_stores, " B spill stores, ", spill_loads, " B spill loads (", local_bytes, " B local frame)"))
+        "ptxas reported " + spill_stores + " B spill stores, " + spill_loads + " B spill loads (" + local_bytes + " B local frame)"
     } else {
-        str_cat(("kernel allocates ", local_bytes, " bytes in `.local` memory (per-thread stack/spill frame)"))
+        "kernel allocates " + local_bytes + " bytes in `.local` memory (per-thread stack/spill frame)"
     };
     if(ast.local_buf_spans.len() > 0) {
         let item = &ast.local_buf_spans[0];
         let (vname, vs, ve) = (item.0.as_str(), item.1, item.2);
         let mut fnd = make_finding(
             t, ks.file_idx, "GPU001", "error", "spill",
-            str_cat(("local memory spill in kernel `", ks.name.as_str(), "`: ", detail.as_str())),
+            "local memory spill in kernel `" + ks.name.as_str() + "`: " + detail.as_str(),
             vs, ve,
-            str_cat(("local buffer `", vname, "` lowers to `.local` memory (", local_bytes, " B)")),
+            "local buffer `" + vname + "` lowers to `.local` memory (" + local_bytes + " B)",
             String::from("`.local` memory resides in off-chip DRAM/L1 and causes severe latency & bandwidth degradation per thread"),
             String::from("keep small tiles in registers (unrolled scalars) or shared memory (`#[smem(N)]`), or reduce live register count")
         );
         fnd.has_sec = true;
         fnd.sec_start = ks.start;
         fnd.sec_end = ks.end;
-        fnd.sec_label = str_cat(("in kernel `", ks.name.as_str(), "`"));
+        fnd.sec_label = "in kernel `" + ks.name.as_str() + "`";
         fnd
     } else {
         make_finding(
             t, ks.file_idx, "GPU001", "error", "spill",
-            str_cat(("local memory spill in kernel `", ks.name.as_str(), "`: ", detail.as_str())),
+            "local memory spill in kernel `" + ks.name.as_str() + "`: " + detail.as_str(),
             ks.start, ks.end,
             detail,
             String::from("`.local` memory spills traverse L1/L2/DRAM per thread and hurt kernel throughput"),

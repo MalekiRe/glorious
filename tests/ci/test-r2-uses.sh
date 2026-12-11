@@ -99,7 +99,7 @@ enum E { Text(String), Fake(usize, usize, usize) }
 fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     match(&e) {
-        E::Text(s) if { e = E::Fake(0x41414141usize, 16usize, 16usize); true } => say(s.as_str()),
+        E::Text(s) if { e = E::Fake(0x41414141usize, 16usize, 16usize); true } => println(s.as_str()),
         _ => ()
     };
     0
@@ -113,7 +113,7 @@ fn main() -> i64 / Console {
     let mut v: Vec<String> = Vec::new();
     v.push(String::from("guard-mutate-slice-heap-uaf-0123456789abcdef"));
     match(v.as_slice()) {
-        [a, ..] if { v.clear(); true } => say(a.as_str()),
+        [a, ..] if { v.clear(); true } => println(a.as_str()),
         _ => ()
     };
     0
@@ -125,7 +125,7 @@ cat > "$work/p0_1c_option_none.glorious" <<'EOF'
 fn main() -> i64 / Console {
     let mut opt = Some(String::from("guard-option-none-uaf-0123456789"));
     match(&opt) {
-        Some(s) if { opt = None; true } => say(s.as_str()),
+        Some(s) if { opt = None; true } => println(s.as_str()),
         _ => ()
     };
     0
@@ -138,7 +138,7 @@ use std::boxed::Box;
 fn main() -> i64 / Console {
     let mut b = Box::new(String::from("guard-box-replace-uaf-0123456789"));
     match(Box::as_ref(&b)) {
-        s if { let _ = replace(&mut b, Box::new(String::from("new"))); true } => say(s.as_str()),
+        s if { let _ = replace(&mut b, Box::new(String::from("new"))); true } => println(s.as_str()),
         _ => ()
     };
     0
@@ -151,7 +151,7 @@ enum V { S { a: String }, Other }
 fn main() -> i64 / Console {
     let mut v = V::S { a: String::from("struct-variant-guard-uaf-0123456789") };
     match(&v) {
-        V::S { a } if { v = V::Other; true } => say(a.as_str()),
+        V::S { a } if { v = V::Other; true } => println(a.as_str()),
         _ => ()
     };
     0
@@ -165,7 +165,7 @@ fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     let f = { => e = E::Fake(0x41414141usize, 16usize, 16usize) };
     match(&e) {
-        E::Text(s) if { f(); true } => say(s.as_str()),
+        E::Text(s) if { f(); true } => println(s.as_str()),
         _ => ()
     };
     0
@@ -178,7 +178,7 @@ enum E { Text(String), Fake(usize, usize, usize) }
 fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     match(&e) {
-        E::Text(s) if { when(true) { e = E::Fake(0x41414141usize, 16usize, 16usize) }; true } => say(s.as_str()),
+        E::Text(s) if { if(true) { e = E::Fake(0x41414141usize, 16usize, 16usize) }; true } => println(s.as_str()),
         _ => ()
     };
     0
@@ -191,7 +191,7 @@ enum E { Text(String), Fake(usize, usize, usize) }
 fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     match(&e) {
-        E::Text(s) if match(1i64) { _ => { e = E::Fake(0x41414141usize, 16usize, 16usize); true } } => say(s.as_str()),
+        E::Text(s) if match(1i64) { _ => { e = E::Fake(0x41414141usize, 16usize, 16usize); true } } => println(s.as_str()),
         _ => ()
     };
     0
@@ -205,7 +205,7 @@ fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     match(&e) {
         E::Text(_) if { e = E::Fake(0x41414141usize, 16usize, 16usize); false } => (),
-        E::Text(s) => say(s.as_str()),
+        E::Text(s) => println(s.as_str()),
         _ => ()
     };
     0
@@ -217,7 +217,7 @@ cat > "$work/p0_1j_mut_param_slice_guard.glorious" <<'EOF'
 use std::vec::Vec;
 fn bad(v: &mut Vec<String>) / Console {
     match(v.as_slice()) {
-        [a, ..] if { v.clear(); true } => say(a.as_str()),
+        [a, ..] if { v.clear(); true } => println(a.as_str()),
         _ => ()
     }
 }
@@ -239,7 +239,7 @@ effect Fork { fork() -> i64 }
 fn work() -> i64 / Fork + Console {
     let s = String::from("heap-string-guard-double-resume-k-uaf-0123456789abcdef");
     let x = fork();
-    say(s.as_str());
+    println(s.as_str());
     x
 }
 fn main() -> i64 / Console {
@@ -249,7 +249,7 @@ fn main() -> i64 / Console {
             _ => k(2)
         }
     };
-    say(v); 0
+    println(v); 0
 }
 EOF
 expect_reject "R2-P0-2a guard double-resumes k via fallthrough (guard_double_resume_k_uaf)" "$work/p0_2a_guard_double_resume_k.glorious"
@@ -259,8 +259,8 @@ fn eat(s: String) -> Bool { s.len() > 1000 }
 fn main() -> i64 / Console {
     let outer = String::from("guard-move-outer-double-free-0123456789abcdef");
     match(1i64) {
-        1 if eat(outer) => say("arm1"),
-        _ => say(outer.as_str())
+        1 if eat(outer) => println("arm1"),
+        _ => println(outer.as_str())
     };
     0
 }
@@ -277,7 +277,7 @@ fn main() -> i64 / Console {
         1 if { let _ = redeem(t); false } => 0,
         _ => redeem(t)
     };
-    say(r); 0
+    println(r); 0
 }
 EOF
 expect_reject "R2-P0-2c guard double-consumes linear Ticket (guard_double_consume_ticket)" "$work/p0_2c_guard_double_consume_ticket.glorious"
@@ -301,7 +301,7 @@ fn eat(s: String) -> Bool { s.len() > 0 }
 fn main() -> i64 / Console {
     let outer = String::from("hello");
     match(1i64) {
-        1 if eat(outer) => say(outer.as_str()),
+        1 if eat(outer) => println(outer.as_str()),
         _ => ()
     };
     0
@@ -317,7 +317,7 @@ fn main() -> i64 / Console {
         1 if eat(outer) => 1,
         _ => 2
     };
-    say(outer.as_str()); 0
+    println(outer.as_str()); 0
 }
 EOF
 expect_reject "R2-P0-2f guard moves outer String then code after match uses it" "$work/p0_2f_guard_move_then_after_match.glorious"
@@ -345,7 +345,7 @@ enum E { Text(String), Fake(usize, usize, usize) }
 fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello-heap-0123456789"));
     match(&mut e) {
-        whole @ E::Text(s) => *whole = E::Fake(0x41414141usize, 16usize, 16usize); say(s.as_str()),
+        whole @ E::Text(s) => *whole = E::Fake(0x41414141usize, 16usize, 16usize); println(s.as_str()),
         _ => ()
     };
     0
@@ -362,8 +362,8 @@ fn main() -> i64 / Console {
         whole @ [first, ..] =>
             let sref: &str = first.as_str();
             whole[0].clear();
-            for_n(20) { _ => whole[0].push_str("ZZZZZZZZZZ") };
-            say(sref),
+            for(0..20) { _ => whole[0].push_str("ZZZZZZZZZZ") };
+            println(sref),
         _ => ()
     };
     0
@@ -375,7 +375,7 @@ cat > "$work/p0_3c_at_mut_option_string.glorious" <<'EOF'
 fn main() -> i64 / Console {
     let mut opt = Some(String::from("option-mut-at-aliasing-uaf"));
     match(&mut opt) {
-        whole @ Some(s) => *whole = None; say(s.as_str()),
+        whole @ Some(s) => *whole = None; println(s.as_str()),
         _ => ()
     };
     0
@@ -399,7 +399,7 @@ enum E { Text(String), Fake(usize, usize, usize) }
 fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello"));
     match((&mut e, 1i64)) {
-        whole @ (E::Text(s), _) => *(whole.0) = E::Fake(0x41414141usize, 16usize, 16usize); say(s.as_str()),
+        whole @ (E::Text(s), _) => *(whole.0) = E::Fake(0x41414141usize, 16usize, 16usize); println(s.as_str()),
         _ => ()
     };
     0
@@ -413,7 +413,7 @@ fn main() -> i64 / Console {
     let mut e = E::Text(String::from("hello"));
     if(&mut e is whole @ E::Text(s)) {
         *whole = E::Fake(0x41414141usize, 16usize, 16usize);
-        say(s.as_str())
+        println(s.as_str())
     };
     0
 }
@@ -424,7 +424,7 @@ cat > "$work/p0_3g_by_val_at_noncopy.glorious" <<'EOF'
 fn main() -> i64 / Console {
     let opt = Some(String::from("double-free"));
     match(opt) {
-        whole @ Some(s) => say(s.as_str()); let _ = whole; 0,
+        whole @ Some(s) => println(s.as_str()); let _ = whole; 0,
         None => 0
     }
 }
@@ -459,7 +459,7 @@ fn stash(c: &Cell<fn() -> i64>) -> i64 {
 fn main() -> i64 / Console {
     let c: Cell<fn() -> i64> = Cell::new(fn() -> i64 { 0 });
     let _ = stash(&c);
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -477,7 +477,7 @@ fn stash(c: &Cell<fn() -> i64>) {
 fn main() -> i64 / Console {
     let c: Cell<fn() -> i64> = Cell::new(fn() -> i64 { 0 });
     stash(&c);
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -496,7 +496,7 @@ fn main() -> i64 / Console {
     let c: RefCell<fn() -> i64> = RefCell::new(fn() -> i64 { 0 });
     stash(&c);
     let r = RefCell::with_borrow(&c, { f => (*f)() });
-    say(r); 0
+    println(r); 0
 }
 EOF
 expect_reject "R2-P0-4c borrowing closure escape via &RefCell<fn()> (refcell_clo_ref_escape_uaf)" "$work/p0_4c_refcell_clo_ref_escape.glorious"
@@ -513,7 +513,7 @@ fn stash(c: &OnceLock<fn() -> i64>) {
 fn main() -> i64 / Console {
     let c: OnceLock<fn() -> i64> = OnceLock::new();
     stash(&c);
-    match(OnceLock::get(&c)) { Some(f) => say((*f)()), None => () };
+    match(OnceLock::get(&c)) { Some(f) => println((*f)()), None => () };
     0
 }
 EOF
@@ -527,7 +527,7 @@ fn main() -> i64 / Console {
         Cell::set(&c, { => @blk(99) });
         0
     };
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -544,7 +544,7 @@ fn main() -> i64 / Console {
         let r = Vec::index(&v, 0);
         Cell::set(&c, { => *r })
     };
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -562,7 +562,7 @@ fn main() -> i64 / Console {
         let r = Vec::index(&v, 0);
         Cell::set(rc, { => *r })
     };
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -581,7 +581,7 @@ fn stash(h: &Holder) {
 fn main() -> i64 / Console {
     let h = Holder { c: Cell::new(fn() -> i64 { 0 }) };
     stash(&h);
-    say((Cell::get(&h.c))());
+    println((Cell::get(&h.c))());
     0
 }
 EOF
@@ -603,7 +603,7 @@ fn stash(h: &Holder) {
 fn main() -> i64 / Console {
     let h = Holder { c: Cell::new(fn() -> i64 { 0 }) };
     stash(&h);
-    say((Cell::get(&h.c))());
+    println((Cell::get(&h.c))());
     0
 }
 EOF
@@ -621,7 +621,7 @@ fn stash(c: &RefCell<fn() -> i64>) {
 fn main() -> i64 / Console {
     let c: RefCell<fn() -> i64> = RefCell::new(fn() -> i64 { 0 });
     stash(&c);
-    say(RefCell::with_borrow(&c, { f => (*f)() }));
+    println(RefCell::with_borrow(&c, { f => (*f)() }));
     0
 }
 EOF
@@ -639,7 +639,7 @@ fn stash(m: &Mutex<fn() -> i64>) {
 fn main() -> i64 / Console {
     let m: Mutex<fn() -> i64> = Mutex::new(fn() -> i64 { 0 });
     stash(&m);
-    say(m.with_lock({ slot => (*slot)() }));
+    println(m.with_lock({ slot => (*slot)() }));
     0
 }
 EOF
@@ -659,7 +659,7 @@ fn stash(m: &Mutex<fn() -> i64>) {
 fn main() -> i64 / Console {
     let m: Mutex<fn() -> i64> = Mutex::new(fn() -> i64 { 0 });
     stash(&m);
-    say(m.with_lock({ slot => (*slot)() }));
+    println(m.with_lock({ slot => (*slot)() }));
     0
 }
 EOF
@@ -677,7 +677,7 @@ fn stash(m: &Mutex<fn() -> i64>) {
 fn main() -> i64 / Console {
     let m: Mutex<fn() -> i64> = Mutex::new(fn() -> i64 { 0 });
     stash(&m);
-    say(lock(&m, { slot => (*slot)() }));
+    println(lock(&m, { slot => (*slot)() }));
     0
 }
 EOF
@@ -694,7 +694,7 @@ fn main() -> i64 / Console {
         let s = String::from("hello-heap-0123456789");
         bad(&c, &s)
     };
-    say((Cell::get(&c))());
+    println((Cell::get(&c))());
     0
 }
 EOF
@@ -708,7 +708,7 @@ fn main() -> i64 / Console {
         let s = String::from("local-heap-string-0123456789");
         Cell::set(&c, s.as_str())
     };
-    say(Cell::get(&c));
+    println(Cell::get(&c));
     0
 }
 EOF
@@ -729,7 +729,7 @@ fn main() -> i64 / Console {
         g.unlock(); 0
     };
     let locked = match(m.try_lock()) { Some(g) => { g.unlock(); 0 }, None => 999 };
-    say(locked); 0
+    println(locked); 0
 }
 EOF
 expect_reject "R2-P1-1a @out in match guard leaks linear MutexGuard (W_C2_10)" "$work/p1_1a_guard_label_jump_mutex.glorious"
@@ -755,7 +755,7 @@ fn redeem(t: Ticket) -> i64 { let Ticket { v } = t; v }
 fn bad(flag: Bool) -> i64 {
     @out {
         let t = Ticket { v: 1 };
-        let _ = match(1i64) { _ if { when(flag) { @out(99) }; true } => 1, _ => 0 };
+        let _ = match(1i64) { _ if { if(flag) { @out(99) }; true } => 1, _ => 0 };
         redeem(t)
     }
 }
@@ -824,7 +824,7 @@ fn main() -> i64 / Console {
     let e = E::Text(String::from("hello"));
     let mut count = 0i64;
     match(&e) {
-        E::Text(s) if { count = count + 1; s.len() > 2 } => say(s.as_str()),
+        E::Text(s) if { count = count + 1; s.len() > 2 } => println(s.as_str()),
         _ => ()
     };
     count
@@ -877,7 +877,7 @@ cat > "$work/ok_7_refcell_with_borrow_local.glorious" <<'EOF'
 use std::cell::RefCell;
 fn read_with_local(c: &RefCell<fn() -> i64>) -> i64 / Console {
     let s = String::from("ok-local");
-    RefCell::with_borrow(c, { f => say(s.as_str()); (*f)() })
+    RefCell::with_borrow(c, { f => println(s.as_str()); (*f)() })
 }
 fn main() -> i64 / Console {
     let c: RefCell<fn() -> i64> = RefCell::new(fn() -> i64 { 7 });
@@ -890,7 +890,7 @@ cat > "$work/ok_8_refcell_with_borrow_mut_read_local.glorious" <<'EOF'
 use std::cell::RefCell;
 fn read_in_mut_cb(c: &RefCell<fn() -> i64>) -> i64 / Console {
     let s = String::from("ok-local");
-    RefCell::with_borrow_mut(c, { slot => say(s.as_str()); (*slot)() })
+    RefCell::with_borrow_mut(c, { slot => println(s.as_str()); (*slot)() })
 }
 fn main() -> i64 / Console {
     let c: RefCell<fn() -> i64> = RefCell::new(fn() -> i64 { 7 });

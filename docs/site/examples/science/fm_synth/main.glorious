@@ -130,7 +130,7 @@ fn midi_to_freq(midi: i32) -> f64 {
     let semi = (midi as i64) - 69i64;
     let mut oct = semi / 12i64;
     let mut rem = semi % 12i64;
-    when(rem < 0i64) {
+    if(rem < 0i64) {
         rem = rem + 12i64;
         oct = oct - 1i64
     };
@@ -220,8 +220,8 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
     let mut found = false;
     let mut best_priority = 9223372036854775000i64;
 
-    for_n(MAX_VOICES) { i =>
-        when(not(found)) {
+    for(0..MAX_VOICES) { i =>
+        if(not(found)) {
             let va = voice_addr(st, i);
             let stage = ld_i64(va + V_STAGE);
             let vm = ld_i64(va + V_MIDI);
@@ -235,12 +235,12 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
                 // Releasing voices are preferred for stealing over held notes
                 let age = ld_i64(va + V_AGE);
                 let prio = if(stage == 4i64) { age } else { age + 1000000000i64 };
-                when(best_priority >= 0i64 and { prio < best_priority }) {
+                if(best_priority >= 0i64 and { prio < best_priority }) {
                     best_priority = prio;
                     chosen = i
-                }
+                };
             }
-        }
+        };
     };
 
     let age_next = ld_i64(st + OFF_AGE_CTR) + 1i64;
@@ -253,7 +253,7 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
     st_f64(va + V_FREQ, midi_to_freq(midi));
     st_f64(va + V_VEL, v_clamped);
     // Keep existing env smoothly if retriggering same note to prevent clicks
-    when(not(found)) {
+    if(not(found)) {
         st_f64(va + V_CPHASE, 0.0);
         st_f64(va + V_MPHASE, 0.0);
         st_f64(va + V_ENV, 0.0);
@@ -268,23 +268,23 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
 pub extern "C" fn note_off(midi: i32) {
     let st = ensure_state();
     let midi64 = midi as i64;
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         let va = voice_addr(st, i);
         let stage = ld_i64(va + V_STAGE);
-        when(stage > 0i64 and { stage < 4i64 } and { ld_i64(va + V_MIDI) == midi64 }) {
+        if(stage > 0i64 and { stage < 4i64 } and { ld_i64(va + V_MIDI) == midi64 }) {
             st_i64(va + V_STAGE, 4i64)
-        }
+        };
     }
 }
 
 #[export_name = "all_notes_off"]
 pub extern "C" fn all_notes_off() {
     let st = ensure_state();
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         let va = voice_addr(st, i);
-        when(ld_i64(va + V_STAGE) > 0i64) {
+        if(ld_i64(va + V_STAGE) > 0i64) {
             st_i64(va + V_STAGE, 4i64)
-        }
+        };
     }
 }
 
@@ -292,10 +292,10 @@ pub extern "C" fn all_notes_off() {
 pub extern "C" fn active_voices() -> i32 {
     let st = ensure_state();
     let mut cnt = 0i32;
-    for_n(MAX_VOICES) { i =>
-        when(ld_i64(voice_addr(st, i) + V_STAGE) > 0i64) {
+    for(0..MAX_VOICES) { i =>
+        if(ld_i64(voice_addr(st, i) + V_STAGE) > 0i64) {
             cnt = cnt + 1i32
-        }
+        };
     };
     cnt
 }
@@ -304,7 +304,7 @@ pub extern "C" fn active_voices() -> i32 {
 #[export_name = "fill_audio"]
 pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
     let st = ensure_state();
-    when(frames <= 0i32) { return((), @fill_audio) };
+    if(frames <= 0i32) { return((), @fill_audio) };
 
     let sr = f64_max(8000.0, f64_min(192000.0, sample_rate));
     let inv_sr = 1.0 / sr;
@@ -330,15 +330,15 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
     let base_out = out_ptr as usize;
 
     // Zero output buffer first (in f32 units)
-    for_n(n) { s =>
+    for(0..n) { s =>
         st_f32(base_out + s * 4usize, narrow(0.0))
     };
 
     // Accumulate every active voice in an inner sample loop (zero allocations!)
-    for_n(MAX_VOICES) { vi =>
+    for(0..MAX_VOICES) { vi =>
         let va = voice_addr(st, vi);
         let mut stage = ld_i64(va + V_STAGE);
-        when(stage > 0i64) {
+        if(stage > 0i64) {
             let freq = ld_f64(va + V_FREQ);
             let vel = ld_f64(va + V_VEL);
             let mut c_ph = ld_f64(va + V_CPHASE);
@@ -359,15 +359,15 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
                 // ADSR envelope progression
                 if(stage == 1i64) {
                     env = env + atk_step;
-                    when(env >= 1.0) { env = 1.0; stage = 2i64 }
+                    if(env >= 1.0) { env = 1.0; stage = 2i64 };
                 } else if(stage == 2i64) {
                     env = sus_level + (env - sus_level) * dec_rate;
-                    when(env <= sus_level + 0.001) { env = sus_level; stage = 3i64 }
+                    if(env <= sus_level + 0.001) { env = sus_level; stage = 3i64 };
                 } else {
-                    when(stage == 4i64) {
+                    if(stage == 4i64) {
                         env = env * rel_rate;
-                        when(env < 0.00025) { env = 0.0; stage = 0i64 }
-                    }
+                        if(env < 0.00025) { env = 0.0; stage = 0i64 };
+                    };
                 };
 
                 // Modulator brightness decays subtly toward 0.35 for organic FM timbre
@@ -401,9 +401,9 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
                 st_f32(base_out + s * 4usize, narrow(prev + voice_out));
 
                 c_ph = c_ph + c_inc;
-                when(c_ph >= 1.0) { c_ph = c_ph - 1.0 };
+                if(c_ph >= 1.0) { c_ph = c_ph - 1.0 };
                 m_ph = m_ph + m_inc;
-                when(m_ph >= 1.0) { m_ph = m_ph - 1.0 };
+                if(m_ph >= 1.0) { m_ph = m_ph - 1.0 };
 
                 s = s + 1usize
             };
@@ -416,11 +416,11 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
             st_f64(va + V_LP, lp);
             st_f64(va + V_BP, bp);
             st_f64(va + V_FB, fb)
-        }
+        };
     };
 
     // Final master soft-limiter pass (tanh saturation prevents harsh digital clipping on chords)
-    for_n(n) { s =>
+    for(0..n) { s =>
         let addr = base_out + s * 4usize;
         let v = widen(ld_f32(addr));
         st_f32(addr, narrow(fast_tanh(v)))
@@ -444,7 +444,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let inv_nm1 = 1.0 / ((n - 1usize) as f64);
 
     // Load samples with Hann window
-    for_n(n) { i =>
+    for(0..n) { i =>
         let w = 0.5 * (1.0 - cos_turns((i as f64) * inv_nm1));
         let sample = widen(ld_f32(src + i * 4usize));
         st_f64(re_base + i * 8usize, sample * w);
@@ -461,7 +461,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
             bit = bit / 2usize
         };
         j = j + bit;
-        when(i < j) {
+        if(i < j) {
             let ri = ld_f64(re_base + i * 8usize);
             let rj = ld_f64(re_base + j * 8usize);
             st_f64(re_base + i * 8usize, rj);
@@ -477,7 +477,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
         let inv_len = 1.0 / (len as f64);
         let mut start = 0usize;
         while({ start < n }) {
-            for_n(half) { k =>
+            for(0..half) { k =>
                 let ang = -(k as f64) * inv_len;
                 let wr = cos_turns(ang);
                 let wi = sin_turns(ang);
@@ -503,7 +503,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let bins = n / 2usize;
     let dst = out_ptr as usize;
     let scale = 2.0 / (n as f64);
-    for_n(bins) { b =>
+    for(0..bins) { b =>
         let r = ld_f64(re_base + b * 8usize);
         let im = ld_f64(im_base + b * 8usize);
         let mag = f64_sqrt(r * r + im * im) * scale;

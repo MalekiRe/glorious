@@ -18,6 +18,7 @@
 //     arbitrary-length framed RPC channel over WASI `fd=100` (`FD_BROWSER_RPC`)
 //     implemented by `createBrowserHost(...)` in `stage2::wasm::bindgen`.
 
+use std::intrinsics::{f32_bits, f32_of, f64_bits, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_free, ptr_mut_address, ptr_read, vec_append_raw};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::time::{Duration};
@@ -176,27 +177,27 @@ fn read_u32_le(buf: &Vec<u8>, off: usize) -> u32 {
 
 pub fn f32_slice_to_bytes(xs: &[f32]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(xs.len() * 4);
-    for_n(xs.len()) { i => push_u32_le(&mut out, f32_bits(xs[i]) as u32) };
+    for(0..xs.len()) { i => push_u32_le(&mut out, f32_bits(xs[i]) as u32) };
     out
 }
 
 pub fn bytes_to_f32_vec(bytes: &Vec<u8>) -> Vec<f32> {
     let n = Vec::len(bytes) / 4;
     let mut out: Vec<f32> = Vec::with_capacity(n);
-    for_n(n) { i => Vec::push(&mut out, f32_of(read_u32_le(bytes, i * 4) as i64)) };
+    for(0..n) { i => Vec::push(&mut out, f32_of(read_u32_le(bytes, i * 4) as i64)) };
     out
 }
 
 pub fn u32_slice_to_bytes(xs: &[u32]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(xs.len() * 4);
-    for_n(xs.len()) { i => push_u32_le(&mut out, xs[i]) };
+    for(0..xs.len()) { i => push_u32_le(&mut out, xs[i]) };
     out
 }
 
 pub fn bytes_to_u32_vec(bytes: &Vec<u8>) -> Vec<u32> {
     let n = Vec::len(bytes) / 4;
     let mut out: Vec<u32> = Vec::with_capacity(n);
-    for_n(n) { i => Vec::push(&mut out, read_u32_le(bytes, i * 4)) };
+    for(0..n) { i => Vec::push(&mut out, read_u32_le(bytes, i * 4)) };
     out
 }
 
@@ -212,7 +213,7 @@ pub fn webgpu_dispatch_wgsl(
 ) -> Result<usize, BrowserError> / {BrowserWebGpu} {
     let want_len = if(Vec::len(out_buf) > 0) { Vec::len(out_buf) } else { in_buf.len() };
     let mut req_in: Vec<u8> = Vec::with_capacity(in_buf.len());
-    for_n(in_buf.len()) { i => Vec::push(&mut req_in, in_buf[i]) };
+    for(0..in_buf.len()) { i => Vec::push(&mut req_in, in_buf[i]) };
     match(webgpu_dispatch_raw(String::from(wgsl_source), String::from(entry), workgroups_x, req_in, want_len)) {
         Err(e) => Err(e),
         Ok(got) =>
@@ -355,7 +356,7 @@ pub fn browser_random_u64() -> u64 {
         Err(_) => 0u64,
         Ok(bs) =>
             let mut acc = 0u64;
-            for_n(8) { i => acc = int_or(acc, int_shl(bs[i] as u64, (i * 8) as u64)) };
+            for(0..8) { i => acc = int_or(acc, int_shl(bs[i] as u64, (i * 8) as u64)) };
             acc
     }
 }
@@ -377,7 +378,7 @@ struct RpcResp {
 }
 
 fn push_slice_bytes(dst: &mut Vec<u8>, src: &[u8]) {
-    for_n(src.len()) { i => Vec::push(dst, src[i]) }
+    for(0..src.len()) { i => Vec::push(dst, src[i]) }
 }
 
 fn rpc_call(
@@ -413,7 +414,7 @@ fn rpc_call(
     let hr = unsafe { fd_read_exact(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&hdr_bytes)), 16) };
     match(hr) {
         Err(e) => return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
-        Ok(got) => when(got < 16) { return(Err(61i32), @rpc_call) }
+        Ok(got) => if(got < 16) { return(Err(61i32), @rpc_call) };
     };
 
     let status = read_u32_le(&hdr_bytes, 0) as i32;
@@ -422,7 +423,7 @@ fn rpc_call(
     let body_len = read_u32_le(&hdr_bytes, 12) as usize;
 
     let mut body: Vec<u8> = Vec::new();
-    when(body_len > 0) {
+    if(body_len > 0) {
         unsafe {
             let buf = mem_alloc(body_len, 8);
             let br = fd_read_exact(FD_BROWSER_RPC, buf, body_len);
@@ -446,17 +447,17 @@ fn utf8_or_empty(bytes: Vec<u8>) -> String {
 fn split_lines_bytes(bytes: &Vec<u8>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur: Vec<u8> = Vec::new();
-    for_n(Vec::len(bytes)) { i =>
+    for(0..Vec::len(bytes)) { i =>
         let b = bytes[i];
         if(b == 10u8) {
-            when(Vec::len(&cur) > 0) {
+            if(Vec::len(&cur) > 0) {
                 Vec::push(&mut out, utf8_or_empty(replace(&mut cur, Vec::new())))
-            }
+            };
         } else {
             Vec::push(&mut cur, b)
         }
     };
-    when(Vec::len(&cur) > 0) {
+    if(Vec::len(&cur) > 0) {
         Vec::push(&mut out, utf8_or_empty(cur))
     };
     out
@@ -803,7 +804,7 @@ fn mock_random_bytes(st: &mut BrowserMockState, n: usize) -> Result<Vec<u8>, IoE
     while({ rem > 0 }) {
         let mut w = mock_next_u64(st);
         let k = if(rem < 8) { rem } else { 8 };
-        for_n(k) { _ => Vec::push(&mut out, int_and(w, 255u64) as u8); w = int_shr(w, 8u64) };
+        for(0..k) { _ => Vec::push(&mut out, int_and(w, 255u64) as u8); w = int_shr(w, 8u64) };
         rem = rem - k
     };
     Ok(out)
@@ -814,7 +815,7 @@ fn mock_fs_read(st: &mut BrowserMockState, path: String) -> Result<Vec<u8>, IoEr
         None => Err(IoError { code: 2 }),
         Some(bs) =>
             let mut copy: Vec<u8> = Vec::with_capacity(Vec::len(bs));
-            for_n(Vec::len(bs)) { i => Vec::push(&mut copy, (*bs)[i]) };
+            for(0..Vec::len(bs)) { i => Vec::push(&mut copy, (*bs)[i]) };
             Ok(copy)
     }
 }
@@ -829,10 +830,10 @@ fn mock_fs_append(st: &mut BrowserMockState, path: String, bytes: Vec<u8>) -> Re
         None => Vec::new(),
         Some(bs) =>
             let mut copy: Vec<u8> = Vec::with_capacity(Vec::len(bs) + Vec::len(&bytes));
-            for_n(Vec::len(bs)) { i => Vec::push(&mut copy, (*bs)[i]) };
+            for(0..Vec::len(bs)) { i => Vec::push(&mut copy, (*bs)[i]) };
             copy
     };
-    for_n(Vec::len(&bytes)) { i => Vec::push(&mut cur, bytes[i]) };
+    for(0..Vec::len(&bytes)) { i => Vec::push(&mut cur, bytes[i]) };
     HashMap::insert(&mut st.files, path, cur);
     Ok(())
 }
@@ -922,12 +923,12 @@ fn mock_canvas_rect(st: &mut BrowserMockState, sel: String, x: f64, y: f64, w: f
 }
 
 fn mock_webgpu_dispatch(st: &mut BrowserMockState, wgsl: String, entry: String, wgx: u32, in_buf: Vec<u8>, out_len: usize) -> Result<Vec<u8>, BrowserError> {
-    let desc = str_cat((entry.as_str(), "@", wgx as usize, ":", Vec::len(&in_buf), "->", out_len));
+    let desc = entry.as_str() + "@" + wgx as usize + ":" + Vec::len(&in_buf) + "->" + out_len;
     Vec::push(&mut st.webgpu_dispatches, desc);
     let _ = wgsl;
     // Default pure-CPU mock: pass through / zero-pad to `out_len` bytes.
     let mut out: Vec<u8> = Vec::with_capacity(out_len);
-    for_n(out_len) { i => Vec::push(&mut out, if(i < Vec::len(&in_buf)) { in_buf[i] } else { 0u8 }) };
+    for(0..out_len) { i => Vec::push(&mut out, if(i < Vec::len(&in_buf)) { in_buf[i] } else { 0u8 }) };
     Ok(out)
 }
 
@@ -968,17 +969,17 @@ fn mock_timer_sleep(st: &mut BrowserMockState, ms: u64) -> Result<(), BrowserErr
 
 fn mock_fs_list(st: &mut BrowserMockState, dir: String) -> Result<Vec<String>, IoError> {
     let mut prefix = clone(&dir);
-    when(not(prefix.is_empty()) and { not(prefix.as_str().ends_with("/")) }) { prefix.push('/') };
+    if(not(prefix.is_empty()) and { not(prefix.as_str().ends_with("/")) }) { prefix.push('/') };
     let mut out: Vec<String> = Vec::new();
     let ks = HashMap::keys(&st.files);
-    for_n(Vec::len(&ks)) { i =>
+    for(0..Vec::len(&ks)) { i =>
         let k = ks[i].as_str();
-        when(k.starts_with(prefix.as_str())) {
+        if(k.starts_with(prefix.as_str())) {
             let rest = k.slice(prefix.len(), k.len());
-            when(not(rest.is_empty()) and { rest.find("/").is_none() }) {
+            if(not(rest.is_empty()) and { rest.find("/").is_none() }) {
                 Vec::push(&mut out, String::from(rest))
-            }
-        }
+            };
+        };
     };
     Ok(out)
 }

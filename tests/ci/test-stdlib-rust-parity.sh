@@ -324,7 +324,7 @@ fn main() {
     String::push_string(&mut summary, &to_string(&seq_nodes));
     String::push_str(&mut summary, " rnd_unique=");
     String::push_string(&mut summary, &to_string(&rnd_len));
-    say(summary)
+    println(summary)
 }
 EOF
 run_case "btree_stress" "BTREE_STRESS_OK"
@@ -428,7 +428,7 @@ fn main() {
     let ss = BinaryHeap::into_sorted_vec(sh);
     must(String::as_str(Vec::index(&ss, 0)) == "alpha" and { String::as_str(Vec::index(&ss, 3)) == "omega" }, "string heapsort");
 
-    say("BTREESET_HEAP_OK set_2k=pass heap_5k_heapsort=pass")
+    println("BTREESET_HEAP_OK set_2k=pass heap_5k_heapsort=pass")
 }
 EOF
 run_case "btreeset_heap" "BTREESET_HEAP_OK"
@@ -505,7 +505,7 @@ fn main() {
         i = i + 1
     };
 
-    say("HASHMAP_ENTRY_OK keys_1k_5x=pass")
+    println("HASHMAP_ENTRY_OK keys_1k_5x=pass")
 }
 EOF
 run_case "hashmap_entry" "HASHMAP_ENTRY_OK"
@@ -525,7 +525,7 @@ use std::fmt::{
 
 fn eq_str(actual: String, expected: &str, label: &str) / Console {
     if(String::as_str(&actual) != expected) {
-        say(String::from("MISMATCH [") + label + "]: expected '" + expected + "', got '" + String::as_str(&actual) + "'");
+        println(String::from("MISMATCH [") + label + "]: expected '" + expected + "', got '" + String::as_str(&actual) + "'");
         abort("fmt assertion failed")
     } else { () }
 }
@@ -622,7 +622,7 @@ fn main() {
     let pos = fmt_template("{1:04x}-{0:+}-{1:b}", &[FmtArg::Int(9), FmtArg::Int(12)]);
     eq_str(pos, "000c-+9-1100", "positional template");
 
-    say("FMT_PARITY_OK all_specifiers=pass")
+    println("FMT_PARITY_OK all_specifiers=pass")
 }
 EOF
 run_case "fmt_parity" "FMT_PARITY_OK"
@@ -665,7 +665,7 @@ fn main() {
     String::push_string(&mut out, &to_string(&sum));
     String::push_str(&mut out, " remaining=");
     String::push_string(&mut out, &to_string(&m.len()));
-    say(out)
+    println(out)
 }
 EOF
 if (ulimit -c 0; nice -n 19 ionice -c 3 "$G" native --library "$LIB" "$WORK/btree_bench.glorious" -o "$WORK/btree_bench_llvm" >"$WORK/bench.comp.log" 2>&1); then

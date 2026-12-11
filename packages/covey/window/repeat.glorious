@@ -34,9 +34,9 @@ impl KeyRepeat {
         r.rate = if(rate > 0i32) { rate as u32 } else { 0u32 };
         let d = if(delay_ms > 0i32) { delay_ms as u64 } else { 0u64 };
         r.delay_ns = d * NS_PER_MS;
-        when(r.rate == 0u32) {
+        if(r.rate == 0u32) {
             r.active = false
-        }
+        };
     }
 
     // Record `code` going down at `now_ns`; `repeats` is false for modifiers.
@@ -52,9 +52,9 @@ impl KeyRepeat {
 
     // Release `code`: stops repeating only if it was the active repeating key.
     pub fn release(r: &mut KeyRepeat, code: u32) {
-        when(r.active and { r.code == code }) {
+        if(r.active and { r.code == code }) {
             r.active = false
-        }
+        };
     }
 
     // Focus left: nothing repeats.

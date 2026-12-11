@@ -74,7 +74,7 @@ fn some_hp(q: &mut Query<(&Hp,), ()>) -> Bool { q.count() > 0 }
 struct Dead
 fn watcher(alive: &mut Query<(&Hp,), (ecs::Without<Dead>,)>, hurt: &mut Query<(&Damage,), (ecs::Changed<Damage>,)>) { () }
 fn say_all(why: Option<Vec<String>>) / Console {
-    match(why) { Some(reasons) => say(len_at(&reasons).to_string() + ": " + std::text::join(reasons, "; ").as_str()), None => say("no such system") }
+    match(why) { Some(reasons) => println(len_at(&reasons).to_string() + ": " + std::text::join(reasons, "; ").as_str()), None => println("no such system") }
 }
 // A step as `kind flag`, or `done` where the pass is.
 fn shown(step: ecs::StepReport) -> String {
@@ -105,16 +105,16 @@ fn hp_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Hp> { match(wo
 
 fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
-    say(std::text::join(app.systems(), ", "));
+    println(std::text::join(app.systems(), ", "));
     let e = app.world.spawn_bundle((Hp(3), Damage(1)));
     let spawn = app.world.changes_since<Hp>(0);
-    say(len_at(&spawn) + len_at(&app.world.changes_since<Damage>(0)));
-    say(if(spawn[0].1) { 1 } else { 0 });
+    println(len_at(&spawn) + len_at(&app.world.changes_since<Damage>(0)));
+    println(if(spawn[0].1) { 1 } else { 0 });
     let before = app.world.tick();
     app.emit(&Update);
-    say(len_at(&app.world.changes_since<Hp>(before)));
-    say(len_at(&app.world.changes_since<Damage>(before)));
-    say("--");
+    println(len_at(&app.world.changes_since<Hp>(before)));
+    println(len_at(&app.world.changes_since<Damage>(before)));
+    println("--");
 
     let mut app = App::new().register<Hp>().register<Damage>().insert_resource(new_history())
         .add_systems(Update, (ramp, apply_damage, record_hp).chain()).build();
@@ -122,35 +122,35 @@ fn main() -> i64 {
     for(0..5) { _ => app.emit(&Update); };
     match(app.world.resource<History<Hp>>()) {
         Some(history) =>
-            say(match(history.value_at(e, 0)) { Some(h) => h.0, None => 0 });
-            say(match(history.value_at(e, 3)) { Some(h) => h.0, None => 0 });
-            say(match(history.first(e, below_12)) { Some(f) => f, None => 0 - 1 });
-            say_debug(history.when(e, below_12));
-            say_debug(history.when(e, from_10_to_17)),
+            println(match(history.value_at(e, 0)) { Some(h) => h.0, None => 0 });
+            println(match(history.value_at(e, 3)) { Some(h) => h.0, None => 0 });
+            println(match(history.first(e, below_12)) { Some(f) => f, None => 0 - 1 });
+            println(format_debug(&(history.when(e, below_12))));
+            println(format_debug(&(history.when(e, from_10_to_17)))),
         None => ()
     };
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Hp>().add_task(console).build();
-    say(status(&app.tasks()[0]));
+    println(status(&app.tasks()[0]));
     app.emit(&Update);
     app.emit(&Update);
-    say(status(&app.tasks()[0]));
+    println(status(&app.tasks()[0]));
     app.emit(&Later);
-    say(status(&app.tasks()[0]));
-    say("--");
+    println(status(&app.tasks()[0]));
+    println("--");
 
     let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
     let e = app.world.spawn_bundle((Hp(100), Damage(0)));
     let mut snapshots = std::vec::Vec::new();
     for(0..4) { _ => app.emit(&Update); std::vec::Vec::push(&mut snapshots, app.world.snapshot()); };
-    say(hp_of(&app.world, e));
+    println(hp_of(&app.world, e));
     // Back to the second frame.
     app.world = match(std::vec::Vec::remove(&mut snapshots, 1)) { Some(w) => w, None => abort("no second snapshot") };
-    say(hp_of(&app.world, e));
+    println(hp_of(&app.world, e));
     // Running on from there repeats what happened.
     app.emit(&Update);
-    say(hp_of(&app.world, e));
+    println(hp_of(&app.world, e));
     // A copy run apart.
     let snap = app.world.snapshot();
     let kept = replace(&mut app.world, snap);
@@ -158,27 +158,27 @@ fn main() -> i64 {
     app.emit(&Update);
     app.emit(&Update);
     let fork = replace(&mut app.world, kept);
-    say(hp_of(&fork, e));
-    say(if(app.world.contains(other)) { 1 } else { 0 });
+    println(hp_of(&fork, e));
+    println(if(app.world.contains(other)) { 1 } else { 0 });
     let diff = app.world.diff<Hp>(&fork);
-    say(if(if(len_at(&diff.spawned) == 1) { diff.changed[0] == e } else { false }) { 1 } else { 0 });
+    println(if(if(len_at(&diff.spawned) == 1) { diff.changed[0] == e } else { false }) { 1 } else { 0 });
     app.emit(&Update);
-    say(hp_of(&app.world, e));
-    say("--");
+    println(hp_of(&app.world, e));
+    println("--");
 
     // `stepping_runs_one_system_or_condition_at_a_time`
     let mut app = App::new().register<Hp>().register<Damage>()
         .add_systems(Update, (ramp, apply_damage.run_if(some_hp)).chain()).build();
     let e = app.world.spawn_bundle((Hp(20), Damage(0)));
-    say(shown(app.step(&Update)));
-    say(match(app.world.get<Damage>(e)) { Some(d) => d.0, None => 0 });
-    say(hp_of(&app.world, e));
-    say(shown(app.step(&Update)));
-    say(shown(app.step(&Update)));
-    say(hp_of(&app.world, e));
-    say(shown(app.step(&Update)));
-    say(app.step(&Update).index);
-    say("--");
+    println(shown(app.step(&Update)));
+    println(match(app.world.get<Damage>(e)) { Some(d) => d.0, None => 0 });
+    println(hp_of(&app.world, e));
+    println(shown(app.step(&Update)));
+    println(shown(app.step(&Update)));
+    println(hp_of(&app.world, e));
+    println(shown(app.step(&Update)));
+    println(app.step(&Update).index);
+    println("--");
 
     // `why_not_names_the_mismatch_of_each_query`
     let mut app = App::new().register<Hp>().register<Damage>().register<Dead>().register<ecs::Disabled>()

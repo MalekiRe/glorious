@@ -1,6 +1,7 @@
 // Rust's `std::f64`: the constants of mathematics as `f64`s, `consts::PI` and the
 // others (the type's own, `f64::MAX` and the rest, are the prelude's), each the
 // float nearest the number, given by its bits.
+use std::intrinsics::{f64_of};
 pub mod consts {
     // Archimedes' constant, π
     pub const PI: f64 = f64_of(4614256656552045848);

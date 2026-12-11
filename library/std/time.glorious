@@ -176,11 +176,11 @@ impl Display for Duration {
     fn fmt(d: &Duration, out: &mut Formatter) {
         Display::fmt(&d.seconds, out);
         Formatter::write_str(out, "s");
-        when(d.nanos > 0u32) {
+        if(d.nanos > 0u32) {
             Formatter::write_str(out, "+");
             Display::fmt(&d.nanos, out);
             Formatter::write_str(out, "ns")
-        }
+        };
     }
 }
 impl Debug for Duration {

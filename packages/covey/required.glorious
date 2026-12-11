@@ -33,18 +33,18 @@ fn main() -> i64 {
     let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>().build();
     // Spawned alone: what it requires, at its start.
     let plain = app.world.spawn_bundle((Bird,));
-    match(app.world.get<Pos>(plain)) { Some(p) => say(p.0), None => say(9) };
-    match(app.world.get<Vel>(plain)) { Some(v) => say(v.0), None => say(9) };
-    match(app.world.get<Mass>(plain)) { Some(m) => say(m.0), None => say(9) };
+    match(app.world.get<Pos>(plain)) { Some(p) => println(p.0), None => println(9) };
+    match(app.world.get<Vel>(plain)) { Some(v) => println(v.0), None => println(9) };
+    match(app.world.get<Mass>(plain)) { Some(m) => println(m.0), None => println(9) };
     // Given with it: as given; and what that requires.
     let given = app.world.spawn_bundle((Vel(5), Bird));
-    match(app.world.get<Vel>(given)) { Some(v) => say(v.0), None => say(9) };
-    match(app.world.get<Mass>(given)) { Some(m) => say(m.0), None => say(9) };
+    match(app.world.get<Vel>(given)) { Some(v) => println(v.0), None => println(9) };
+    match(app.world.get<Mass>(given)) { Some(m) => println(m.0), None => println(9) };
     // Put on an entity that has some: those stay.
     let placed = app.world.spawn_bundle((Mass(1), Pos(7)));
     app.world.insert(placed, Bird);
-    match(app.world.get<Mass>(placed)) { Some(m) => say(m.0), None => say(9) };
-    match(app.world.get<Pos>(placed)) { Some(p) => say(p.0), None => say(9) };
-    match(app.world.get<Vel>(placed)) { Some(v) => say(v.0), None => say(9) };
+    match(app.world.get<Mass>(placed)) { Some(m) => println(m.0), None => println(9) };
+    match(app.world.get<Pos>(placed)) { Some(p) => println(p.0), None => println(9) };
+    match(app.world.get<Vel>(placed)) { Some(v) => println(v.0), None => println(9) };
     (app.world.count<Mass>() as i64) + 1
 }
