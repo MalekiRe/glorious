@@ -201,6 +201,7 @@ jobs:
           bash tests/ci/test-await.sh
           bash tests/ci/test-dot-try.sh
           bash tests/ci/test-postfix-and-dot-op.sh
+          bash tests/ci/test-prelude-hygiene.sh
           bash tests/ci/test-bitwise-assign.sh
           bash tests/ci/test-unified-for.sh
           bash tests/ci/test-index-slicing.sh
