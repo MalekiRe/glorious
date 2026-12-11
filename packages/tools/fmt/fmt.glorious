@@ -14,7 +14,7 @@ use std::vec::{Vec};
 use std::host::{run_host, print, eprintln, read_text, write_text, args, read_stdin, exit};
 
 fn usage() -> &'static str {
-    "usage: glorious-fmt [--check] FILE...\n       glorious-fmt -    (standard input to standard output)"
+    "usage: glorious-fmt [--check] [-h|--help] [-V|--version] FILE...\n       glorious-fmt -    (standard input to standard output)"
 }
 
 // All of standard input, as text.
@@ -70,15 +70,25 @@ fn main() -> i64 {
         let a = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
         let mut check = false;
         let mut stdin = false;
+        let mut show_help = false;
+        let mut show_version = false;
         let mut paths: Vec<String> = Vec::new();
         let mut k = 1;
         while({ k < a.len() }) {
             let s = a[k].as_str();
             if(s == "--check") { check = true }
+            else if(s == "-h" or { s == "--help" }) { show_help = true }
+            else if(s == "-V" or { s == "--version" }) { show_version = true }
             else if(s == "-") { stdin = true } else { Vec::push(&mut paths, a[k].clone()) };
             k = k + 1
         };
-        let code = if(stdin) {
+        let code = if(show_help) {
+            print((String::from(usage()) + "\n").as_str());
+            0
+        } else if(show_version) {
+            print("glorious-fmt 0.1.0\n");
+            0
+        } else if(stdin) {
             match(read_all()) {
                 Err(why) => eprintln((String::from("glorious-fmt: ") + why.as_str()).as_str()); 1,
                 Ok(text) => match(format::format(text)) {

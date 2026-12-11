@@ -8,6 +8,7 @@
 #   gloriousup default <toolchain>
 #   gloriousup update [toolchain]
 #   gloriousup target list
+#   gloriousup self update
 #   gloriousup self uninstall [-y]
 #   gloriousup --version | --help
 set -eu
@@ -15,6 +16,7 @@ set -eu
 GLORIOUSUP_VERSION="0.2.0"
 GLORIOUS_HOME="${GLORIOUS_HOME:-$HOME/.glorious}"
 GLORIOUS_REPO="${GLORIOUS_REPO:-MalekiRe/glorious}"
+SITE_BASE="${GLORIOUS_SITE_URL:-https://malekire.github.io/glorious}"
 
 die() {
     printf 'gloriousup: error: %s\n' "$*" >&2
@@ -38,11 +40,7 @@ detect_target() {
         aarch64|arm64)  arch_tag="aarch64" ;;
         *)              die "unsupported architecture: $arch (expected x86_64 or aarch64/arm64)" ;;
     esac
-    if [ "$os_tag" = "macos" ] && [ "$arch_tag" = "aarch64" ]; then
-        printf 'arm64-macos\n'
-    else
-        printf '%s-%s\n' "$arch_tag" "$os_tag"
-    fi
+    printf '%s-%s\n' "$os_tag" "$arch_tag"
 }
 
 sha256_file() {
@@ -145,7 +143,7 @@ EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
     done
     cur_tc=$(active_toolchain)
-    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
         if [ -n "$cur_tc" ] && { [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/lib/glorious/$tool" ] || [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/bin/$tool" ]; }; then
             cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
 #!/bin/sh
@@ -195,15 +193,19 @@ install_from_archive() {
 
     tar -xzf "$archive" -C "$tmp" || die "failed to extract $archive"
 
-    # Find top-level directory inside tarball
+    # Find single top-level directory inside tarball if present
     src_dir=""
+    entry_count=0
     for entry in "$tmp"/*; do
+        [ -e "$entry" ] || continue
+        entry_count=$((entry_count + 1))
         if [ -d "$entry" ]; then
             src_dir="$entry"
-            break
         fi
     done
-    [ -n "$src_dir" ] || src_dir="$tmp"
+    if [ "$entry_count" -ne 1 ] || [ -z "$src_dir" ]; then
+        src_dir="$tmp"
+    fi
 
     if [ ! -d "$src_dir/library" ]; then
         die "archive $archive does not look like a Glorious release (missing library/)"
@@ -214,8 +216,10 @@ install_from_archive() {
     rm -rf "$dest"
     mkdir -p "$dest"
     cp -R "$src_dir"/. "$dest/"
+    chmod 755 "$dest"/bin/* 2>/dev/null || true
+    chmod 755 "$dest"/lib/glorious/* 2>/dev/null || true
 
-    # Update gloriousup itself if the archive ships one and we are not overwriting a read-only mount
+    # Update gloriousup itself if the archive ships one
     if [ -f "$src_dir/bin/gloriousup" ]; then
         cp "$src_dir/bin/gloriousup" "$GLORIOUS_HOME/bin/gloriousup.new"
         chmod 755 "$GLORIOUS_HOME/bin/gloriousup.new"
@@ -265,6 +269,9 @@ cmd_show() {
         ver=$(toolchain_version "$tc_dir")
         printf '%s (version %s)\n' "$cur" "$ver"
         printf '  compiler: %s/bin/glorious2\n' "$GLORIOUS_HOME"
+        if [ -x "$GLORIOUS_HOME/bin/glorious-build" ]; then
+            printf '  build:    %s/bin/glorious-build\n' "$GLORIOUS_HOME"
+        fi
         printf '  library:  %s/library\n' "$tc_dir"
         printf '  runtime:  %s/compiler/runtime\n' "$tc_dir"
     else
@@ -343,18 +350,18 @@ cmd_toolchain_install() {
     target=$(detect_target)
 
     if [ -n "${GLORIOUS_RELEASE_URL:-}" ]; then
-        base_url="${GLORIOUS_RELEASE_URL%/}"
+        trimmed="${GLORIOUS_RELEASE_URL%/}"
+        case "$trimmed" in
+            */download) base_url="${trimmed}/${spec}" ;;
+            *)          base_url="$trimmed" ;;
+        esac
     elif [ "$spec" = "latest" ]; then
         base_url="https://github.com/${GLORIOUS_REPO}/releases/latest/download"
     else
         base_url="https://github.com/${GLORIOUS_REPO}/releases/download/${spec}"
     fi
 
-    ver_part="$spec"
-    case "$ver_part" in
-        v*) ver_part="${ver_part#v}" ;;
-    esac
-    tar_name="glorious-${ver_part}-${target}.tar.gz"
+    tar_name="glorious-${target}.tar.gz"
 
     dl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gloriousup-dl.XXXXXX")
     trap 'rm -rf "$dl_tmp"' EXIT
@@ -400,6 +407,14 @@ android-arm64 (installed — built-in)
 EOF
 }
 
+cmd_self_update() {
+    mkdir -p "$GLORIOUS_HOME/bin"
+    download_file "${SITE_BASE%/}/gloriousup" "$GLORIOUS_HOME/bin/gloriousup.new"
+    chmod 755 "$GLORIOUS_HOME/bin/gloriousup.new"
+    mv -f "$GLORIOUS_HOME/bin/gloriousup.new" "$GLORIOUS_HOME/bin/gloriousup"
+    info "updated gloriousup at $GLORIOUS_HOME/bin/gloriousup"
+}
+
 cmd_self_uninstall() {
     yes=0
     while [ $# -gt 0 ]; do
@@ -443,6 +458,7 @@ SUBCOMMANDS:
     default <TOOLCHAIN>               Set the default active toolchain
     update [TOOLCHAIN]                Update the active (or specified) toolchain from GitHub Releases
     target list                       List built-in zero-install compilation targets
+    self update                       Update gloriousup itself
     self uninstall [-y]               Uninstall gloriousup and all Glorious toolchains
     --version                         Print gloriousup version
     --help                            Print this help message
@@ -491,20 +507,22 @@ main() {
             ;;
         target)
             shift
-            [ $# -gt 0 ] || die "usage: gloriousup target list"
+            [ $# -gt 0 ] || die "usage: gloriousup target <list|add>"
             sub=$1
             shift
             case "$sub" in
                 list) cmd_target_list "$@" ;;
+                add)  info "all Glorious targets (Linux, Windows, WASM, PTX, SPIR-V, WGSL, C99, Android) are built in" ;;
                 *)    die "unknown target subcommand: $sub" ;;
             esac
             ;;
         self)
             shift
-            [ $# -gt 0 ] || die "usage: gloriousup self uninstall [-y]"
+            [ $# -gt 0 ] || die "usage: gloriousup self <update|uninstall>"
             sub=$1
             shift
             case "$sub" in
+                update)    cmd_self_update "$@" ;;
                 uninstall) cmd_self_uninstall "$@" ;;
                 *)         die "unknown self subcommand: $sub" ;;
             esac

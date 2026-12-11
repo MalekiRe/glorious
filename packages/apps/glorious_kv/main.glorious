@@ -27,10 +27,10 @@ use std::vec::{Vec};
 // ================================================================
 
 pub effect DiskLog {
-    [1, 1] log_append(bytes: &Vec<u8>) -> Result<(), String>
+    [1, 1] log_append(bytes: Vec<u8>) -> Result<(), String>
     [1, 1] log_sync() -> Result<(), String>
     [1, 1] log_read_all() -> Result<Vec<u8>, String>
-    [1, 1] log_replace(bytes: &Vec<u8>) -> Result<(), String>
+    [1, 1] log_replace(bytes: Vec<u8>) -> Result<(), String>
 }
 
 pub effect Clock {
@@ -454,7 +454,7 @@ pub fn kv_commit(db: &mut KvStore, tx: LinearTx) -> Result<u64, String> / {DiskL
     let commit_ts = now_ms();
     let frame = encode_tx_frame(tx_id, commit_ts, &ops);
     let flen = frame.len() as u64;
-    match(log_append(&frame)) {
+    match(log_append(frame)) {
         Err(e) => return(Err(e), @kv_commit),
         Ok(_) => ()
     };
@@ -506,7 +506,7 @@ pub fn kv_compact(db: &mut KvStore) -> Result<u64, String> / {DiskLog, Clock} {
     };
     let snap = encode_tx_frame(tx_id, ts, &ops);
     let snap_len = snap.len() as u64;
-    match(log_replace(&snap)) {
+    match(log_replace(snap)) {
         Err(e) => return(Err(e), @kv_compact),
         Ok(_) => ()
     };
@@ -542,8 +542,8 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
             k(base_ms + tick)
     }) {
         x => x,
-        log_append(bytes, k) =>
-            let res = match(File::open_with(wal_path, OpenMode::Append)) {
+        log_append(bytes) =>
+            match(File::open_with(wal_path, OpenMode::Append)) {
                 Err(err) => Err(str_cat(("open append failed: errno ", err.code as i64))),
                 Ok(mut f) =>
                     let w = File::write_all(&mut f, bytes.as_slice());
@@ -556,8 +556,7 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
                     };
                     let _ = File::close(f);
                     s
-            };
-            k(res),
+            },
         log_sync(k) =>
             let res = match(File::open_with(wal_path, OpenMode::Append)) {
                 Err(err) => Err(str_cat(("open sync failed: errno ", err.code as i64))),
@@ -596,8 +595,8 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
                     }
             };
             k(res),
-        log_replace(bytes, k) =>
-            let res = match(File::open_with(wal_path, OpenMode::WriteTruncate)) {
+        log_replace(bytes) =>
+            match(File::open_with(wal_path, OpenMode::WriteTruncate)) {
                 Err(err) => Err(str_cat(("create compacted wal failed: errno ", err.code as i64))),
                 Ok(mut f) =>
                     let w = File::write_all(&mut f, bytes.as_slice());
@@ -610,8 +609,7 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
                     };
                     let _ = File::close(f);
                     s
-            };
-            k(res)
+            }
     }
 }
 
@@ -638,9 +636,9 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
             k(disk.clock_ms)
     }) {
         x => x,
-        log_append(chunk, k) =>
+        log_append(chunk) =>
             push_bytes(&mut disk.bytes, chunk.as_slice());
-            k(Ok(())),
+            Ok(()),
         log_sync(k) =>
             disk.sync_count = disk.sync_count + 1u64;
             k(Ok(())),
@@ -648,12 +646,12 @@ where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: U
             let mut copy: Vec<u8> = Vec::with_capacity(disk.bytes.len());
             push_bytes(&mut copy, disk.bytes.as_slice());
             k(Ok(copy)),
-        log_replace(new_bytes, k) =>
+        log_replace(new_bytes) =>
             let mut copy: Vec<u8> = Vec::with_capacity(new_bytes.len());
             push_bytes(&mut copy, new_bytes.as_slice());
             disk.bytes = copy;
             disk.sync_count = disk.sync_count + 1u64;
-            k(Ok(()))
+            Ok(())
     }
 }
 

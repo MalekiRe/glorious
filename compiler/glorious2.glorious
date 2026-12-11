@@ -10,7 +10,7 @@ pub mod stage2;
 pub mod front;
 pub mod native;
 
-use std::host::{run_host, eprintln, exit};
+use std::host::{run_host, println, eprintln, args, exit};
 use stage2::compile::{parse_cli, run_cli_cmd};
 use native::{stem_of, NativeExtraOpts, build_native_target_ext};
 
@@ -20,6 +20,17 @@ fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprin
 
 fn main() {
     run_host({
+        let argv = args() else { std::vec::Vec::new() };
+        when(argv.len() == 2) {
+            let a1 = argv[1].as_str();
+            if(a1 == "-h" or { a1 == "--help" }) {
+                println(USAGE);
+                exit(0i32)
+            } else if(a1 == "-V" or { a1 == "--version" }) {
+                println("glorious2 0.2.0");
+                exit(0i32)
+            } else { () }
+        };
         match(parse_cli(true)) {
             None => fail(64i32, USAGE),
             Some(mut o) =>

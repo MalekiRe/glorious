@@ -171,9 +171,9 @@ fn collect_missing_effect_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfro
                     if(raw.starts_with("{") and { raw.ends_with("}") }) {
                         let inner = raw.slice(1, raw.len() - 1).trim();
                         let (from, to, new_text) = if(inner.len() == 0) {
-                            (es, ee, String::from("{") + ename + "}")
+                            (es, ee, str_cat(("{", ename, "}")))
                         } else {
-                            (ee - 1, ee - 1, String::from(", ") + ename)
+                            (ee - 1, ee - 1, str_cat((", ", ename)))
                         };
                         let title = String::from("Add effect `") + ename + "` to `" + fname + "`";
                         Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, from, to, new_text.as_str())))

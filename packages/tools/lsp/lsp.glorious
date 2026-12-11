@@ -39,7 +39,7 @@ const STAGE1: Bool = true;
 use std::vec::{Vec};
 use std::json::{Json};
 use std::host::{run_host, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs, Entropy,
-    write_text, remove_file, run_process, env, args, random_bytes, exit};
+    println, write_text, remove_file, run_process, env, args, random_bytes, exit};
 use rpc::{Incoming, reader, read_message, respond, respond_error, notify, member, copy};
 use diag::{Found, parse_output};
 use source::{Source, Doc};
@@ -436,10 +436,43 @@ fn hex_of(bytes: &Vec<u8>) -> String {
     out
 }
 
+fn lsp_usage() -> &'static str {
+    "usage: glorious-lsp [-h|--help] [-V|--version]\n  Starts the Glorious Language Server (LSP) over stdin/stdout."
+}
+
+fn scratch_dir() -> String / {ProcessEnvironment} {
+    match(env(String::from("TMPDIR"))) {
+        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        _ => ()
+    };
+    match(env(String::from("TEMP"))) {
+        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        _ => ()
+    };
+    match(env(String::from("TMP"))) {
+        Ok(Some(d)) => when(d.len() > 0) { @scratch_dir(d) },
+        _ => ()
+    };
+    String::from("/tmp")
+}
+
 fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs, Entropy} {
+    let argv0 = args() else { Vec::new() };
+    let mut ai = 1usize;
+    while({ ai < argv0.len() }) {
+        let arg = argv0[ai].as_str();
+        if(arg == "-h" or { arg == "--help" }) {
+            println(lsp_usage());
+            @serve(0)
+        } else if(arg == "-V" or { arg == "--version" }) {
+            println("glorious-lsp 0.1.0");
+            @serve(0)
+        } else { () };
+        ai = ai + 1
+    };
     let compiler = match(env(String::from("GLORIOUS"))) { Ok(Some(c)) => c, _ => String::from("glorious") };
     let tag = match(random_bytes(8)) { Ok(b) => hex_of(&b), Err(_) => String::from("0") };
-    let scratch = String::from("/tmp/glorious-lsp-") + tag.as_str() + ".glorious";
+    let scratch = scratch_dir() + "/glorious-lsp-" + tag.as_str() + ".glorious";
     // (The library: named, else found for each program, else above the
     // compiler, else above the server binary, else in standard share dirs.)
     let library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };

@@ -42,9 +42,14 @@ echo ""
 echo "=== [0/6] Shell Script Syntax Verification ==="
 sh -n "$ROOT/tests/release/install.sh"
 sh -n "$ROOT/tests/release/gloriousup"
+sh -n "$ROOT/docs/site/install.sh"
+sh -n "$ROOT/docs/site/gloriousup"
 bash -n "$ROOT/tests/release/package-release.sh"
 bash -n "$ROOT/tests/release/test-release.sh"
-ok "POSIX sh -n (install.sh, gloriousup) & bash -n (package-release.sh, test-release.sh)"
+diff -u "$ROOT/docs/site/install.sh" "$ROOT/tests/release/install.sh"
+diff -u "$ROOT/docs/site/install.ps1" "$ROOT/tests/release/install.ps1"
+diff -u "$ROOT/docs/site/gloriousup" "$ROOT/tests/release/gloriousup"
+ok "POSIX sh -n, bash -n, and 100% sync between docs/site and tests/release installers"
 
 # Build shared runtime archive in $TMP (never modifying $ROOT/compiler/)
 RT="$TMP/libglorious_rt.a"
@@ -295,6 +300,14 @@ EOF
     out=$(timeout 30s "$FRESH_DIR/hello")
     echo "  fresh app output: $out"
     [[ "$out" == "HELLO_INSTALLED_GLORIOUS sum=100" ]]
+    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint; do
+        if [[ -x "$INST_HOME/bin/$tool" ]]; then
+            env -u GLORIOUS -u GLORIOUS_LIBRARY -u GLORIOUS_RT -u GLORIOUS_RT_SRC \
+                GLORIOUS_HOME="$INST_HOME" timeout 30s "$INST_HOME/bin/$tool" --help >/dev/null 2>&1
+            env -u GLORIOUS -u GLORIOUS_LIBRARY -u GLORIOUS_RT -u GLORIOUS_RT_SRC \
+                GLORIOUS_HOME="$INST_HOME" timeout 30s "$INST_HOME/bin/$tool" --version >/dev/null 2>&1
+        fi
+    done
 )
 ok "fresh Glorious program compiled & executed cleanly using installed toolchain"
 
