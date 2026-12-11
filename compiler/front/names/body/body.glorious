@@ -937,7 +937,7 @@ fn trait_item(p: &mut Program, cx: &mut Cx, n: usize) {
     let tglobal = dglobal_or(p, d, tname.as_str()); cx.at.checked = str_cat(("in `", &tglobal, "`: "));
     let (ts, _) = name_span(ftree(p, cx.file), n); generic_name(p, cx, "Self", ts, ts); cx.self_decl = d;
     when(kid(p, cx, n, Kind::Generics)) { g => generics(p, cx, g) };
-    each_f_kid(p, cx.file, n) { p, c => when(kind_of(p, cx, c) == Kind::TraitType) { when(name_seg(p, cx, c)) { s => generic_name(p, cx, s.text.as_str(), s.start, s.end); () } } };
+    each_f_kid(p, cx.file, n) { p, raw_c => let c = Tree::inner_item(ftree(p, cx.file), raw_c); when(kind_of(p, cx, c) == Kind::TraitType) { when(name_seg(p, cx, c)) { s => generic_name(p, cx, s.text.as_str(), s.start, s.end); () } } };
     each_f_kid(p, cx.file, n) { p, raw_c =>
         let c = Tree::inner_item(ftree(p, cx.file), raw_c);
         match(kind_of(p, cx, c)) {

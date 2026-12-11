@@ -234,7 +234,7 @@ fn norm_bump_align(align: usize) -> usize {
         let mut p = 8usize;
         while({ p < a and { p < 4611686018427387904usize } }) { p = p * 2usize };
         a = p
-    } else { () };
+    };
     a
 }
 

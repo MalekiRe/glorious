@@ -77,24 +77,29 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
     match(list) {
         None => (),
         Some(l) =>
-            let fs = Tree::children_of(t, l, Kind::Field);
-            for_n(fs.len()) { k =>
-                let f = fs[k];
-                if(named_ones.is_some()) {
-                    match(named(s, FIELD, f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
-                } else {
-                    // (Named by its place, its range and its selection its
-                    // type's.)
-                    let (from, to) = Tree::span(t, f);
-                    when(to > from) {
-                        Vec::push(&mut out, Json::Object(Vec::from_array([
-                            member("name", Json::Text(k.to_string())),
-                            member("kind", Json::from_i64(FIELD)),
-                            member("range", range(s, from, to)),
-                            member("selectionRange", range(s, from, to)),
-                            member("children", Json::Array(Vec::new()))
-                        ])))
-                    }
+            let raw_fs = Tree::children(t, l);
+            let mut idx = 0usize;
+            for_n(raw_fs.len()) { k =>
+                let outer_f = raw_fs[k];
+                let f = Tree::inner_item(t, outer_f);
+                when(Tree::kind(t, f) == Kind::Field) {
+                    if(named_ones.is_some()) {
+                        match(named(s, FIELD, outer_f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
+                    } else {
+                        // (Named by its place, its range and its selection its
+                        // type's.)
+                        let (from, to) = Tree::span(t, f);
+                        when(to > from) {
+                            Vec::push(&mut out, Json::Object(Vec::from_array([
+                                member("name", Json::Text(idx.to_string())),
+                                member("kind", Json::from_i64(FIELD)),
+                                member("range", range(s, from, to)),
+                                member("selectionRange", range(s, from, to)),
+                                member("children", Json::Array(Vec::new()))
+                            ])))
+                        }
+                    };
+                    idx = idx + 1
                 }
             }
     };
@@ -121,10 +126,13 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
     else if(k == Kind::ExternFn) { named(s, FUNCTION, outer, n, Vec::new()) }
     else if(k == Kind::Struct) { named(s, STRUCT, outer, n, fields(s, n)) }
     else if(k == Kind::Enum) {
-        let vs = Tree::children_of(t, n, Kind::Variant);
+        let raw_vs = Tree::children(t, n);
         let mut children = Vec::new();
-        for_n(vs.len()) { j =>
-            match(named(s, ENUM_MEMBER, vs[j], vs[j], fields(s, vs[j]))) { Some(c) => Vec::push(&mut children, c), None => () }
+        for_n(raw_vs.len()) { j =>
+            let v = Tree::inner_item(t, raw_vs[j]);
+            when(Tree::kind(t, v) == Kind::Variant) {
+                match(named(s, ENUM_MEMBER, raw_vs[j], v, fields(s, v))) { Some(c) => Vec::push(&mut children, c), None => () }
+            }
         };
         named(s, ENUM, outer, n, children)
     }

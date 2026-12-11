@@ -185,6 +185,7 @@ jobs:
           bash tests/ci/test-comptime-variants.sh
           bash tests/ci/test-comptime-defaults.sh
           bash tests/ci/test-embed-bytes.sh
+          bash tests/ci/test-tool-attrs.sh
           sh tests/ci/test-async.sh
           bash tests/ci/test-await.sh
           bash tests/ci/test-dot-try.sh

@@ -50,7 +50,7 @@ pub fn resolve_library_file(p: &mut Program, file: usize) {
 
 fn bare(t: &Tree) -> Bool {
     let mut hit = false;
-    each_kid(t, 0) { n => when(not(hit) and { Tree::kind(t, n) == Kind::Attr } and { own_has_text(t, n, "!") } and { own_has_text(t, n, "no_std") or { own_has_text(t, n, "no_implicit_prelude") } }) { hit = true } }; hit
+    each_kid(t, 0) { n => when(not(hit) and { Tree::kind(t, n) == Kind::Attr } and { own_has_text(t, n, "!") } and { not(own_has_text(t, n, "::")) } and { own_has_text(t, n, "no_std") or { own_has_text(t, n, "no_implicit_prelude") } }) { hit = true } }; hit
 }
 
 fn declared_twice(p: &mut Program) {

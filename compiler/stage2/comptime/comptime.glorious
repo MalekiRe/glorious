@@ -12,7 +12,8 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{run_host, read_file};
 use crate::front::lex::{Kind as TokenKind, digit_of};
-use crate::front::syntax::{Kind, Tree, own_has_text};
+use crate::front::syntax::{Kind, Tree, own_has_text, each_child};
+use crate::front::attrs::{Attr, attrs_of, has_attr, attr_value, attr_kv};
 use crate::front::names::{
     Program as Source, Target, refers_at,
     K_FN, K_BLOCK_FN, K_TYPE, K_CTOR, K_OP, K_CONST, NO as NAMES_NO
@@ -311,6 +312,108 @@ pub fn ct_struct_fields(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<u
 
 pub fn ct_field_count_of(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> usize {
     match(ct_struct_fields(p, cx, ctors_of, st)) { Some(fs) => fs.len(), None => 0 }
+}
+
+fn ct_type_attrs_of(p: &Source, cx: &Cx, st: usize) -> Vec<Attr> {
+    when(st == NONE) { return(Vec::new(), @ct_type_attrs_of) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    when(n.k != T_CON) { return(Vec::new(), @ct_type_attrs_of) };
+    let decl = cx.s.heads[n.h].decl;
+    when(decl == NONE or { p.decls[decl].file == NAMES_NO }) { return(Vec::new(), @ct_type_attrs_of) };
+    attrs_of(ftree(p, p.decls[decl].file), p.decls[decl].node)
+}
+
+fn ct_field_attrs_of(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, field_name: &str) -> Vec<Attr> {
+    when(st == NONE) { return(Vec::new(), @ct_field_attrs_of) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    when(n.k != T_CON or { cx.s.heads[n.h].decl == NONE }) { return(Vec::new(), @ct_field_attrs_of) };
+    let decl = cx.s.heads[n.h].decl;
+    let cd = if(p.decls[decl].kind == K_CTOR) {
+        decl
+    } else if(ct_is_enum(p, cx, ctors_of, x)) {
+        return(Vec::new(), @ct_field_attrs_of)
+    } else {
+        let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+        if(ctors.len() != 1) { return(Vec::new(), @ct_field_attrs_of) } else { ctors[0] }
+    };
+    let (file, node) = (p.decls[cd].file, p.decls[cd].node);
+    when(file == NAMES_NO) { return(Vec::new(), @ct_field_attrs_of) };
+    let t = ftree(p, file);
+    let mut found = NAMES_NO;
+    when(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
+        let named = t.nodes[h].kind == Kind::RecordFields;
+        let mut idx = 0usize;
+        each_child(t, h) { raw_f =>
+            let f = Tree::inner_item(t, raw_f);
+            when(t.nodes[f].kind == Kind::Field) {
+                when(found == NAMES_NO) {
+                    let matched = if(named) { Tree::name_text(t, f) == field_name } else { idx.to_string().as_str() == field_name };
+                    when(matched) { found = f }
+                };
+                idx = idx + 1
+            }
+        }
+    };
+    if(found != NAMES_NO) { attrs_of(t, found) } else { Vec::new() }
+}
+
+fn ct_variant_attrs_of(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, variant_name: &str) -> Vec<Attr> {
+    match(ct_enum_variants(p, cx, ctors_of, st)) {
+        None => Vec::new(),
+        Some((_, ctors, _)) =>
+            let mut found = NAMES_NO;
+            for_n(ctors.len()) { i =>
+                when(found == NAMES_NO) {
+                    let cd = ctors[i];
+                    let own = p.decls[cd].own_name.as_str();
+                    when((own.len() > 0 and { own == variant_name }) or { p.decls[cd].name.as_str() == variant_name }) {
+                        found = cd
+                    }
+                }
+            };
+            if(found != NAMES_NO and { p.decls[found].file != NAMES_NO }) {
+                attrs_of(ftree(p, p.decls[found].file), p.decls[found].node)
+            } else { Vec::new() }
+    }
+}
+
+pub fn ct_has_type_attr(p: &Source, cx: &Cx, st: usize, path: &str) -> Bool {
+    let attrs = ct_type_attrs_of(p, cx, st);
+    has_attr(&attrs, path)
+}
+pub fn ct_type_attr(p: &Source, cx: &Cx, st: usize, path: &str) -> String {
+    let attrs = ct_type_attrs_of(p, cx, st);
+    match(attr_value(&attrs, path)) { Some(v) => v, None => String::new() }
+}
+pub fn ct_type_attr_kv(p: &Source, cx: &Cx, st: usize, path: &str, key: &str) -> String {
+    let attrs = ct_type_attrs_of(p, cx, st);
+    match(attr_kv(&attrs, path, key)) { Some(v) => v, None => String::new() }
+}
+pub fn ct_has_field_attr(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, field_name: &str, path: &str) -> Bool {
+    let attrs = ct_field_attrs_of(p, cx, ctors_of, st, field_name);
+    has_attr(&attrs, path)
+}
+pub fn ct_field_attr(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, field_name: &str, path: &str) -> String {
+    let attrs = ct_field_attrs_of(p, cx, ctors_of, st, field_name);
+    match(attr_value(&attrs, path)) { Some(v) => v, None => String::new() }
+}
+pub fn ct_field_attr_kv(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, field_name: &str, path: &str, key: &str) -> String {
+    let attrs = ct_field_attrs_of(p, cx, ctors_of, st, field_name);
+    match(attr_kv(&attrs, path, key)) { Some(v) => v, None => String::new() }
+}
+pub fn ct_has_variant_attr(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, variant_name: &str, path: &str) -> Bool {
+    let attrs = ct_variant_attrs_of(p, cx, ctors_of, st, variant_name);
+    has_attr(&attrs, path)
+}
+pub fn ct_variant_attr(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, variant_name: &str, path: &str) -> String {
+    let attrs = ct_variant_attrs_of(p, cx, ctors_of, st, variant_name);
+    match(attr_value(&attrs, path)) { Some(v) => v, None => String::new() }
+}
+pub fn ct_variant_attr_kv(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize, variant_name: &str, path: &str, key: &str) -> String {
+    let attrs = ct_variant_attrs_of(p, cx, ctors_of, st, variant_name);
+    match(attr_kv(&attrs, path, key)) { Some(v) => v, None => String::new() }
 }
 
 pub fn fn_comptime_mask(t: &Tree, fn_node: usize) -> Vec<Bool> {
@@ -1193,6 +1296,51 @@ fn ct_eval_intrinsic(
         else if(name == "is_struct") { return(Some(CtVal::Bool(ct_is_struct(p, cx, ctors_of, st))), @ct_eval_intrinsic) }
         else if(name == "variant_count") { return(Some(CtVal::Int(ct_variant_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
         else { return(Some(CtVal::Int(ct_field_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
+    };
+    if((name == "has_type_attr" or { name == "type_attr" }) and { args.len() == 1 }) {
+        let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+        let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+        let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let path_s = match(ct_deref_val(env, &pv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute path must be a compile-time `&str` constant")) };
+        if(name == "has_type_attr") { return(Some(CtVal::Bool(ct_has_type_attr(p, cx, st, path_s.as_str()))), @ct_eval_intrinsic) }
+        else { return(Some(CtVal::Str(ct_type_attr(p, cx, st, path_s.as_str()))), @ct_eval_intrinsic) }
+    };
+    if(name == "type_attr_kv" and { args.len() == 2 }) {
+        let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+        let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+        let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let kv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+        let path_s = match(ct_deref_val(env, &pv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute path must be a compile-time `&str` constant")) };
+        let key_s = match(ct_deref_val(env, &kv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute key must be a compile-time `&str` constant")) };
+        return(Some(CtVal::Str(ct_type_attr_kv(p, cx, st, path_s.as_str(), key_s.as_str()))), @ct_eval_intrinsic)
+    };
+    if((name == "has_field_attr" or { name == "field_attr" } or { name == "has_variant_attr" } or { name == "variant_attr" }) and { args.len() == 2 }) {
+        let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+        let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+        let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+        let nv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+        let mname = match(ct_deref_val(env, &nv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("field/variant name must be a compile-time `&str` constant")) };
+        let path_s = match(ct_deref_val(env, &pv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute path must be a compile-time `&str` constant")) };
+        if(name == "has_field_attr") { return(Some(CtVal::Bool(ct_has_field_attr(p, cx, ctors_of, st, mname.as_str(), path_s.as_str()))), @ct_eval_intrinsic) }
+        else if(name == "field_attr") { return(Some(CtVal::Str(ct_field_attr(p, cx, ctors_of, st, mname.as_str(), path_s.as_str()))), @ct_eval_intrinsic) }
+        else if(name == "has_variant_attr") { return(Some(CtVal::Bool(ct_has_variant_attr(p, cx, ctors_of, st, mname.as_str(), path_s.as_str()))), @ct_eval_intrinsic) }
+        else { return(Some(CtVal::Str(ct_variant_attr(p, cx, ctors_of, st, mname.as_str(), path_s.as_str()))), @ct_eval_intrinsic) }
+    };
+    if((name == "field_attr_kv" or { name == "variant_attr_kv" }) and { args.len() == 3 }) {
+        let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+        let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+        let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+        let nv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+        let kv = eval_expr(p, cx, ctors_of, call_targs, env, args[2]);
+        let mname = match(ct_deref_val(env, &nv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("field/variant name must be a compile-time `&str` constant")) };
+        let path_s = match(ct_deref_val(env, &pv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute path must be a compile-time `&str` constant")) };
+        let key_s = match(ct_deref_val(env, &kv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("attribute key must be a compile-time `&str` constant")) };
+        if(name == "field_attr_kv") { return(Some(CtVal::Str(ct_field_attr_kv(p, cx, ctors_of, st, mname.as_str(), path_s.as_str(), key_s.as_str()))), @ct_eval_intrinsic) }
+        else { return(Some(CtVal::Str(ct_variant_attr_kv(p, cx, ctors_of, st, mname.as_str(), path_s.as_str(), key_s.as_str()))), @ct_eval_intrinsic) }
     };
     if((name == "size_of_val" or { name == "align_of_val" } or { name == "type_name_of" } or { name == "field_count_of" } or { name == "is_enum_of" } or { name == "is_struct_of" } or { name == "variant_count_of" }) and { args.len() == 1 }) {
         let st0 = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, args[0]), 0);

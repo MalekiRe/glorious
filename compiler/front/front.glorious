@@ -2,6 +2,7 @@
 // language server, the compiler of stage 2.
 pub mod lex;
 pub mod syntax;
+pub mod attrs;
 pub mod names;
 pub mod hir;
 pub mod types;
