@@ -16,7 +16,7 @@ use crate::front::lex::{Kind as TokenKind};
 use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
 use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST, K_TYPE, K_CTOR, K_OP};
 use crate::front::names::model::{ftree, V_PUB};
-use crate::front::types::model::{TNode, Head, LitKind, param, tuple, find, parts, is_cons, fn_params, fn_ret, fn_row, callable, subst, T_CON, T_TUPLE, T_FN, T_REF};
+use crate::front::types::model::{TNode, Head, LitKind, param, tuple, find, parts, is_cons, fn_params, fn_ret, fn_row, callable, subst, T_CON, T_TUPLE, T_FN, T_REF, T_ASSOC};
 use crate::front::types::declare::{new_cx, collect_impls, collect_lib_impls, collect_user_impls, inherent_key, fn_sig, impl_fn_sig, method_sig, trait_info, ctor_info, type_children, fail, GParam, BoundI, Ctor, TypeI, TraitI, ImplI};
 use crate::front::types::infer::{check_fn, const_type, check_const_val, check_const_val_keep, impl_subsumes, head_subsumes, impls_overlap, neg_matches_ty, eval_const_decl, eval_all_const_blocks};
 
@@ -474,7 +474,7 @@ fn build_lib_index(p: &Program) -> LibIndex {
         LibIndex { ok: false, key: String::new(), lib_files: lib_files, file_to_ord: file_to_ord, lib_mods: lib_mods, mod_to_ord: mod_to_ord, lib_decls: lib_decls, decl_to_ord: decl_to_ord }
     } else {
         let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
-        cx_mix_str(&mut h1, &mut h2, "GLCX01");
+        cx_mix_str(&mut h1, &mut h2, "GLCX02");
         cx_mix(&mut h1, &mut h2, if(p.bare) { 1i64 } else { 0i64 });
         cx_mix(&mut h1, &mut h2, lib_files.len() as i64);
         cx_mix(&mut h1, &mut h2, lib_mods.len() as i64);
@@ -507,7 +507,7 @@ fn encode_lib_cx(cx: &Cx, li: &LibIndex, inh_log: &Vec<(usize, String, usize)>) 
     let mut ok = true;
     let mut out: Vec<u8> = Vec::with_capacity(65536);
     Vec::push(&mut out, 71u8); Vec::push(&mut out, 76u8); Vec::push(&mut out, 67u8);
-    Vec::push(&mut out, 88u8); Vec::push(&mut out, 48u8); Vec::push(&mut out, 49u8);
+    Vec::push(&mut out, 88u8); Vec::push(&mut out, 48u8); Vec::push(&mut out, 50u8);
     // 1. Store
     cx_put_opt(&mut out, cx.s.unit); cx_put_opt(&mut out, cx.s.cons);
     cx_put_opt(&mut out, cx.s.never); cx_put_opt(&mut out, cx.s.spread);
@@ -516,7 +516,8 @@ fn encode_lib_cx(cx: &Cx, li: &LibIndex, inh_log: &Vec<(usize, String, usize)>) 
         let nd = cx.s.nodes[i];
         cx_put_u32(&mut out, nd.k as usize); cx_put_opt(&mut out, nd.h);
         cx_put_u32(&mut out, nd.a); cx_put_u32(&mut out, nd.n);
-        cx_put_u32(&mut out, nd.m); cx_put_opt(&mut out, nd.row)
+        if(nd.k == T_ASSOC) { cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, nd.m, &mut ok)) } else { cx_put_u32(&mut out, nd.m) };
+        cx_put_opt(&mut out, nd.row)
     };
     cx_put_u32(&mut out, cx.s.kids.len());
     for_n(cx.s.kids.len()) { i => cx_put_opt(&mut out, cx.s.kids[i]) };
@@ -653,7 +654,7 @@ fn encode_lib_cx(cx: &Cx, li: &LibIndex, inh_log: &Vec<(usize, String, usize)>) 
 
 fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
     let magic = b.len() >= 6 and { b[0] == 71u8 } and { b[1] == 76u8 } and { b[2] == 67u8 }
-        and { b[3] == 88u8 } and { b[4] == 48u8 } and { b[5] == 49u8 };
+        and { b[3] == 88u8 } and { b[4] == 48u8 } and { b[5] == 50u8 };
     when(not(magic)) { return(None, @decode_lib_cx) };
     let mut pos = 6usize;
     let mut ok = true;
@@ -674,7 +675,7 @@ fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
         let h = cx_get_opt(b, &mut pos, &mut ok);
         let a = cx_get_u32(b, &mut pos, &mut ok);
         let n = cx_get_u32(b, &mut pos, &mut ok);
-        let m = cx_get_u32(b, &mut pos, &mut ok);
+        let m = if(k == T_ASSOC) { map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok) } else { cx_get_u32(b, &mut pos, &mut ok) };
         let row = cx_get_opt(b, &mut pos, &mut ok);
         Vec::push(&mut cx.s.nodes, TNode { k: k, h: h, a: a, n: n, m: m, row: row })
     };
@@ -876,7 +877,7 @@ pub fn prepare_cx_cached(p: &Program, cache_dir: &str) -> Cx / {FileRead, FileWr
     when(cache_dir.is_empty()) { return(prepare_cx(p), @prepare_cx_cached) };
     let li = build_lib_index(p);
     when(not(li.ok)) { return(prepare_cx(p), @prepare_cx_cached) };
-    let cpath = str_cat((cache_dir, "/lib-cx-v1-", li.key.as_str(), ".bin"));
+    let cpath = str_cat((cache_dir, "/lib-cx-v2-", li.key.as_str(), ".bin"));
     let loaded = match(read_file(clone(&cpath))) {
         Ok(bytes) => decode_lib_cx(p, &li, &bytes),
         Err(_) => None

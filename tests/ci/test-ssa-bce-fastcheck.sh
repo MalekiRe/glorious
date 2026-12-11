@@ -377,7 +377,7 @@ else
 fi
 
 # Verify persistent bundle + lib-cx files under $XDG_CACHE_HOME/glorious/front-cache/
-if ls "$fc_xdg/glorious/front-cache"/prelude-v2-*.bin >/dev/null 2>&1 && ls "$fc_xdg/glorious/front-cache"/lib-cx-v1-*.bin >/dev/null 2>&1; then
+if ls "$fc_xdg/glorious/front-cache"/prelude-v2-*.bin >/dev/null 2>&1 && ls "$fc_xdg/glorious/front-cache"/lib-cx-v2-*.bin >/dev/null 2>&1; then
     ok "3b_xdg_front_cache_populated_prelude_and_libcx"
 else
     bad "3b_xdg_front_cache_populated_prelude_and_libcx ($(ls -la "$fc_xdg/glorious/front-cache" 2>&1))"
