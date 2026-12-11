@@ -39,7 +39,7 @@ fn is_exported_fn(f: &SFn) -> Bool {
 fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     let bs = s.as_bytes();
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -57,7 +57,7 @@ pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> V
     j.push_str(if(has_alloc) { "true" } else { "false" });
     j.push_str(",\"browserHost\":true,\"exports\":[");
     let mut first = true;
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
         if(is_exported_fn(f)) {
             if(not(first)) { j.push(',') };
@@ -66,7 +66,7 @@ pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> V
             j.push_str("{\"name\":");
             push_json_str(&mut j, nm.as_str());
             j.push_str(",\"params\":[");
-            for_n(f.params.len()) { pi =>
+            for(0..f.params.len()) { pi =>
                 if(pi > 0) { j.push(',') };
                 push_json_str(&mut j, sty_abi_name(f.val_tys[f.params[pi]]))
             };
@@ -78,7 +78,7 @@ pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> V
     j.push_str("]}");
     let bs = j.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
@@ -656,19 +656,19 @@ pub fn emit_js_glue(sp: &SProg, wasm_file: &str) -> String {
     s.push_str("    writeBytes: inst.writeBytes,\n");
     s.push_str("    readString: inst.readString,\n");
     s.push_str("    writeString: inst.writeString,\n");
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
         if(is_exported_fn(f)) {
             let nm = export_name_of(f);
             push_parts(&mut s, ("    ", nm.as_str(), "("));
-            for_n(f.params.len()) { pi =>
+            for(0..f.params.len()) { pi =>
                 if(pi > 0) { s.push_str(", ") };
                 push_parts(&mut s, ("a", pi))
             };
             push_parts(&mut s, (") { return raw["));
             push_json_str(&mut s, nm.as_str());
             s.push_str("](");
-            for_n(f.params.len()) { pi =>
+            for(0..f.params.len()) { pi =>
                 if(pi > 0) { s.push_str(", ") };
                 if(f.val_tys[f.params[pi]] is STy::I64) { push_parts(&mut s, ("BigInt(a", pi, ")")) }
                 else { push_parts(&mut s, ("a", pi)) }
@@ -833,12 +833,12 @@ pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
     s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
     s.push_str("  readString(ptr: number, len: number): string;\n");
     s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let f = &sp.fns[i];
         if(is_exported_fn(f)) {
             let nm = export_name_of(f);
             push_parts(&mut s, ("  ", nm.as_str(), "("));
-            for_n(f.params.len()) { pi =>
+            for(0..f.params.len()) { pi =>
                 if(pi > 0) { s.push_str(", ") };
                 let pt = f.val_tys[f.params[pi]];
                 if(pt is STy::I64) { push_parts(&mut s, ("a", pi, ": bigint | number")) }

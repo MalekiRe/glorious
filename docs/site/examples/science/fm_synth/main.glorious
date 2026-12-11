@@ -220,7 +220,7 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
     let mut found = false;
     let mut best_priority = 9223372036854775000i64;
 
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         if(not(found)) {
             let va = voice_addr(st, i);
             let stage = ld_i64(va + V_STAGE);
@@ -268,7 +268,7 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
 pub extern "C" fn note_off(midi: i32) {
     let st = ensure_state();
     let midi64 = midi as i64;
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         let va = voice_addr(st, i);
         let stage = ld_i64(va + V_STAGE);
         if(stage > 0i64 and { stage < 4i64 } and { ld_i64(va + V_MIDI) == midi64 }) {
@@ -280,7 +280,7 @@ pub extern "C" fn note_off(midi: i32) {
 #[export_name = "all_notes_off"]
 pub extern "C" fn all_notes_off() {
     let st = ensure_state();
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         let va = voice_addr(st, i);
         if(ld_i64(va + V_STAGE) > 0i64) {
             st_i64(va + V_STAGE, 4i64)
@@ -292,7 +292,7 @@ pub extern "C" fn all_notes_off() {
 pub extern "C" fn active_voices() -> i32 {
     let st = ensure_state();
     let mut cnt = 0i32;
-    for_n(MAX_VOICES) { i =>
+    for(0..MAX_VOICES) { i =>
         if(ld_i64(voice_addr(st, i) + V_STAGE) > 0i64) {
             cnt = cnt + 1i32
         };
@@ -330,12 +330,12 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
     let base_out = out_ptr as usize;
 
     // Zero output buffer first (in f32 units)
-    for_n(n) { s =>
+    for(0..n) { s =>
         st_f32(base_out + s * 4usize, narrow(0.0))
     };
 
     // Accumulate every active voice in an inner sample loop (zero allocations!)
-    for_n(MAX_VOICES) { vi =>
+    for(0..MAX_VOICES) { vi =>
         let va = voice_addr(st, vi);
         let mut stage = ld_i64(va + V_STAGE);
         if(stage > 0i64) {
@@ -420,7 +420,7 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
     };
 
     // Final master soft-limiter pass (tanh saturation prevents harsh digital clipping on chords)
-    for_n(n) { s =>
+    for(0..n) { s =>
         let addr = base_out + s * 4usize;
         let v = widen(ld_f32(addr));
         st_f32(addr, narrow(fast_tanh(v)))
@@ -444,7 +444,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let inv_nm1 = 1.0 / ((n - 1usize) as f64);
 
     // Load samples with Hann window
-    for_n(n) { i =>
+    for(0..n) { i =>
         let w = 0.5 * (1.0 - cos_turns((i as f64) * inv_nm1));
         let sample = widen(ld_f32(src + i * 4usize));
         st_f64(re_base + i * 8usize, sample * w);
@@ -477,7 +477,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
         let inv_len = 1.0 / (len as f64);
         let mut start = 0usize;
         while({ start < n }) {
-            for_n(half) { k =>
+            for(0..half) { k =>
                 let ang = -(k as f64) * inv_len;
                 let wr = cos_turns(ang);
                 let wi = sin_turns(ang);
@@ -503,7 +503,7 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let bins = n / 2usize;
     let dst = out_ptr as usize;
     let scale = 2.0 / (n as f64);
-    for_n(bins) { b =>
+    for(0..bins) { b =>
         let r = ld_f64(re_base + b * 8usize);
         let im = ld_f64(im_base + b * 8usize);
         let mag = f64_sqrt(r * r + im * im) * scale;

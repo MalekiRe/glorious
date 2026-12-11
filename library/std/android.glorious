@@ -162,7 +162,7 @@ pub extern "C" {
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     Vec::push(&mut out, 0u8);
     out
 }

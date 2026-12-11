@@ -259,7 +259,7 @@ pub fn use_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> UseClass {
         FTy::Data(id) =>
             if(fuel == 0) { UseClass::Affine } else if(id >= ctx.data.len()) { UseClass::Linear } else {
                 let (d, mut acc) = (ctx.data[id], ctx.data[id].use_cap);
-                for_n(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; for_n(c.fields.len) { fi => acc = use_meet(acc, use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])) } };
+                for(0..d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; for(0..c.fields.len) { fi => acc = use_meet(acc, use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])) } };
                 acc
             },
         _ => UseClass::Dup
@@ -455,7 +455,7 @@ pub fn check_handler_ops(ctx: &Ctx, p: &Program, cap_tys: &Vec<usize>, h_ret: us
 }
 
 fn extend_env(env: &Vec<usize>, t: usize) -> Vec<usize> { let mut out = clone(env); Vec::push(&mut out, t); out }
-fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> { let mut out = clone(env); for_n(extra.len()) { i => Vec::push(&mut out, extra[i]) }; out }
+fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> { let mut out = clone(env); for(0..extra.len()) { i => Vec::push(&mut out, extra[i]) }; out }
 
 fn check_cont(ctx: &Ctx, p: &Program, env: &Vec<usize>, val_ty: usize, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
     if(has_body) { let env2 = extend_env(env, val_ty); check_tm(ctx, p, &env2, body, ret, eff) } else { fty_eq(ctx, val_ty, ret) }
@@ -572,7 +572,7 @@ pub fn check_tm(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize, ret: usi
             match(infer_atoms(ctx, p, env, caps)) {
                 Some(cap_tys) => ret_sig.params.len == 1 and {
                     let mut body_eff = clone(eff);
-                    for_n(ops.len) { i => Vec::push(&mut body_eff, p.pairs[ops.start + i].0) };
+                    for(0..ops.len) { i => Vec::push(&mut body_eff, p.pairs[ops.start + i].0) };
                     fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps) and { fty_eq(ctx, ret_sig.ret, ret) } and { row_le_span(ctx, ret_sig.eff, eff) }
                     and { check_handler_ops(ctx, p, &cap_tys, ret, eff, ops) } and { check_tm(ctx, p, env, body, ctx.nums[ret_sig.params.start], &body_eff) }
                 },

@@ -100,7 +100,7 @@ fn main() -> i64 {
             }
         } else if(paths.len() == 0) { eprintln(usage()); 1 } else {
             let mut code = 0;
-            for_n(paths.len()) { i =>
+            for(0..paths.len()) { i =>
                 match(one(paths[i].as_str(), check)) {
                     Ok(changed) =>
                         if(changed and { check }) {

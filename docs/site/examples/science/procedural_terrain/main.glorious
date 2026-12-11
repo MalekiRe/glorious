@@ -179,10 +179,10 @@ fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
     let mut min_h = 1e9;
     let mut max_h = -1e9;
 
-    for_n(GRID) { y =>
+    for(0..GRID) { y =>
         let ny = (y as f64) * inv_g;
         let dy = ny * 2.0 - 1.0;
-        for_n(GRID) { x =>
+        for(0..GRID) { x =>
             let nx = (x as f64) * inv_g;
             let dx = nx * 2.0 - 1.0;
 
@@ -194,7 +194,7 @@ fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
             let mut amp_sum = 0.0;
             let mut weight = 1.0;
 
-            for_n(octs) { o =>
+            for(0..octs) { o =>
                 let o_seed = int_wrapping_add(u_seed, (o as u64) * 1013904223u64);
                 let n = value_noise_2d(nx * freq + ox, ny * freq + oy, o_seed);
                 fbm = fbm + n * amp;
@@ -222,7 +222,7 @@ fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
 
     // Normalize nicely into [0.04, 0.96]
     let span = f64_max(1e-5, max_h - min_h);
-    for_n(GRID_CELLS) { i =>
+    for(0..GRID_CELLS) { i =>
         let addr = st + OFF_HMAP + i * 4usize;
         let h = (ld_f32(addr) - min_h) / span;
         // Slight power curve sharpens peaks and opens valleys for erosion
@@ -268,8 +268,8 @@ fn sample_h_and_grad(st: usize, px: f64, py: f64) -> (f64, f64, f64) {
 
 fn apply_brush(st: usize, cx: usize, cy: usize, delta: f64) {
     // Smooth 3x3 weighted brush prevents single-cell pitting and carves natural valleys
-    for_n(3usize) { y_off =>
-        for_n(3usize) { x_off =>
+    for(0..3usize) { y_off =>
+        for(0..3usize) { x_off =>
             let tx = cx + x_off - 1usize;
             let ty = cy + y_off - 1usize;
             let w = if(x_off == 1usize and { y_off == 1usize }) { 0.36 }
@@ -301,7 +301,7 @@ pub extern "C" fn erode_droplets(count: i32) {
 
     let mut moved_total = ld_f64(st + OFF_EROSION_SUM);
 
-    for_n(n_drops) { _ =>
+    for(0..n_drops) { _ =>
         let mut px = 1.5 + rng_f64(st) * (max_coord - 1.5);
         let mut py = 1.5 + rng_f64(st) * (max_coord - 1.5);
         let mut dir_x = 0.0;
@@ -646,7 +646,7 @@ pub extern "C" fn get_erosion_total() -> f64 {
 pub extern "C" fn get_avg_height() -> f64 {
     let st = ensure_state();
     let mut sum = 0.0;
-    for_n(GRID_CELLS) { i => sum = sum + ld_f32(st + OFF_HMAP + i * 4usize) };
+    for(0..GRID_CELLS) { i => sum = sum + ld_f32(st + OFF_HMAP + i * 4usize) };
     sum / (GRID_CELLS as f64)
 }
 
@@ -663,11 +663,11 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let hf = h as f64;
 
     // 1. Deep twilight sky background gradient
-    for_n(h) { y =>
+    for(0..h) { y =>
         let t = (y as f64) / hf;
         let bg = pack_rgba(lerp(7.0, 15.0, t), lerp(12.0, 26.0, t), lerp(24.0, 48.0, t));
         let row = fb + y * w * 4usize;
-        for_n(w) { x => st_u32(row + x * 4usize, bg) }
+        for(0..w) { x => st_u32(row + x * 4usize, bg) }
     };
 
     let cy = cos_rad(yaw);
@@ -685,9 +685,9 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let mode = ld_i64(st + OFF_MODE);
 
     // 2. Project all 128x128 vertices once into screen space
-    for_n(GRID) { gy =>
+    for(0..GRID) { gy =>
         let dy = (gy as f64) - half;
-        for_n(GRID) { gx =>
+        for(0..GRID) { gx =>
             let dx = (gx as f64) - half;
             let hv = f64_max(wl, h_get(st, gx, gy));
             let rx = dx * cy - dy * sy;
@@ -705,9 +705,9 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let y_asc = cy >= 0.0;
     let cells = GRID - 1usize;
 
-    for_n(cells) { yi =>
+    for(0..cells) { yi =>
         let gy = if(y_asc) { yi } else { cells - 1usize - yi };
-        for_n(cells) { xi =>
+        for(0..cells) { xi =>
             let gx = if(x_asc) { xi } else { cells - 1usize - xi };
 
             let i00 = (gy * GRID + gx) * 4usize;
@@ -765,7 +765,7 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let front_x = if(x_asc) { GRID - 1usize } else { 0usize };
 
     // Front Y edge (along x)
-    for_n(cells) { gx =>
+    for(0..cells) { gx =>
         let dx0 = (gx as f64) - half;
         let dx1 = ((gx + 1usize) as f64) - half;
         let dy = (front_y as f64) - half;
@@ -785,7 +785,7 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     };
 
     // Front X edge (along y)
-    for_n(cells) { gy =>
+    for(0..cells) { gy =>
         let dy0 = (gy as f64) - half;
         let dy1 = ((gy + 1usize) as f64) - half;
         let dx = (front_x as f64) - half;

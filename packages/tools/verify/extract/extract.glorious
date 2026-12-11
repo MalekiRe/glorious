@@ -127,31 +127,31 @@ fn push_pe(cx: &mut ExtractCx, e: PExpr) -> usize {
 
 fn push_pe_list(cx: &mut ExtractCx, xs: &Vec<usize>) -> Span {
     let s = cx.arg_lists.len();
-    for_n(xs.len()) { i => Vec::push(&mut cx.arg_lists, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut cx.arg_lists, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
 fn push_caps(cx: &mut ExtractCx, xs: &Vec<CVal>) -> Span {
     let s = cx.clo_caps.len();
-    for_n(xs.len()) { i => Vec::push(&mut cx.clo_caps, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut cx.clo_caps, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
 fn push_str(cx: &mut ExtractCx, s: &str) -> usize {
-    for_n(cx.str_pool.len()) { i => if(cx.str_pool[i].as_str() == s) { return(i, @push_str) }; };
+    for(0..cx.str_pool.len()) { i => if(cx.str_pool[i].as_str() == s) { return(i, @push_str) }; };
     Vec::push(&mut cx.str_pool, String::from(s));
     cx.str_pool.len() - 1
 }
 
 fn push_str_list(cx: &mut ExtractCx, xs: &Vec<usize>) -> Span {
     let s = cx.arg_lists.len();
-    for_n(xs.len()) { i => Vec::push(&mut cx.arg_lists, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut cx.arg_lists, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
 fn push_arms(cx: &mut ExtractCx, xs: &Vec<MatchArm>) -> Span {
     let s = cx.match_arms.len();
-    for_n(xs.len()) { i => Vec::push(&mut cx.match_arms, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut cx.match_arms, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
@@ -163,7 +163,7 @@ fn fresh_tmp(cx: &mut ExtractCx, prefix: &str) -> usize {
 }
 
 fn intern_call_name(cx: &mut ExtractCx, s: &str) -> usize {
-    for_n(cx.call_names.len()) {
+    for(0..cx.call_names.len()) {
         i => if(cx.call_names[i].as_str() == s) { return(i, @intern_call_name) };
     };
     Vec::push(&mut cx.call_names, String::from(s));
@@ -194,7 +194,7 @@ fn is_ptr_wrapper_fn(name: &str) -> Bool {
 }
 
 fn find_fn_id(prog: &Program, target: &str) -> Option<usize> {
-    for_n(prog.names.len()) {
+    for(0..prog.names.len()) {
         i =>
             let nm = prog.names[i].as_str();
             if(nm == target or { fn_short_name(nm) == target }) { return(Some(i), @find_fn_id) };
@@ -232,11 +232,11 @@ fn field_name_for_struct(meta: &SourceMeta, sname: &str, fidx: usize) -> String 
 // Lookup user enum name that owns variant `vname`.
 fn find_enum_for_variant<'a>(meta: &'a SourceMeta, vname: &str) -> Option<&'a EnumDef> {
     let mut found: Option<usize> = None;
-    for_n(meta.enums.len()) {
+    for(0..meta.enums.len()) {
         i =>
             if(found.is_none()) {
                 let en = &meta.enums[i];
-                for_n(en.variants.len()) {
+                for(0..en.variants.len()) {
                     vi =>
                         if(found.is_none() and { en.variants[vi].name.as_str() == vname }) {
                             found = Some(i)
@@ -390,7 +390,7 @@ fn is_option_match(prog: &Program, ctors: &Vec<String>, fid: usize) -> Bool {
 
 fn fn_uses_raw_mem_ops(prog: &Program, fid: usize) -> Bool {
     let cs = prog.fns[fid];
-    for_n(cs.len) {
+    for(0..cs.len) {
         ci =>
             let cl = prog.clauses[prog.nums[cs.start + ci]];
             let mut tm = cl.body;
@@ -503,7 +503,7 @@ fn extract_clause_tm(
                         },
                     Rhs::Closure(child_fid, cap_sp) =>
                         let mut caps: Vec<CVal> = Vec::with_capacity(cap_sp.len);
-                        for_n(cap_sp.len) {
+                        for(0..cap_sp.len) {
                             i =>
                                 Vec::push(
                                     &mut caps,
@@ -519,7 +519,7 @@ fn extract_clause_tm(
                             CVal::Unit
                         } else if(cname == "()" and { arg_sp.len >= 2 }) {
                             let mut elems: Vec<usize> = Vec::with_capacity(arg_sp.len);
-                            for_n(arg_sp.len) {
+                            for(0..arg_sp.len) {
                                 i =>
                                     let ev = eval_atom(cx, env, prog.atoms[arg_sp.start + i]).?(
                                         @extract_clause_tm
@@ -564,7 +564,7 @@ fn extract_clause_tm(
                             } else {
                                 let lnm = lean_ctor_name(meta, cname, is_opt);
                                 let mut cargs: Vec<usize> = Vec::new();
-                                for_n(arg_sp.len) {
+                                for(0..arg_sp.len) {
                                     i =>
                                         let ev = eval_atom(cx, env, prog.atoms[arg_sp.start + i]).?(
                                             @extract_clause_tm
@@ -593,7 +593,7 @@ fn extract_clause_tm(
                             @extract_clause_tm
                         );
                         let sname_opt = struct_name_of_var(prog, ctors, meta, cl, base_vi);
-                        for_n(path_sp.len) {
+                        for(0..path_sp.len) {
                             pi =>
                                 let fidx = prog.nums[path_sp.start + pi];
                                 let fname = if(pi == 0) {
@@ -1077,7 +1077,7 @@ fn extract_cell(
     let cl = prog.clauses[prog.nums[cs.start]];
     let mut c_env: Vec<CVal> = Vec::with_capacity(1 + cap_sp.len);
     Vec::push(&mut c_env, CVal::MutRoot(slot));
-    for_n(cap_sp.len) { i => Vec::push(&mut c_env, cx.clo_caps[cap_sp.start + i]) };
+    for(0..cap_sp.len) { i => Vec::push(&mut c_env, cx.clo_caps[cap_sp.start + i]) };
     let body = extract_clause_tm(prog, ctors, meta, cl, cx, &mut c_env, cl.body, depth + 1).?(
         @extract_cell
     );
@@ -1167,7 +1167,7 @@ fn extract_call(
             let mut e_env: Vec<CVal> = Vec::with_capacity(1 + cap_sp.len);
             Vec::push(&mut t_env, CVal::Unit);
             Vec::push(&mut e_env, CVal::Unit);
-            for_n(cap_sp.len) {
+            for(0..cap_sp.len) {
                 i =>
                     let cap_v = cx.clo_caps[cap_sp.start + i];
                     Vec::push(&mut t_env, cap_v);
@@ -1200,7 +1200,7 @@ fn extract_call(
             let n_st = if(then_states.len() < else_states.len()) { then_states.len() } else {
                 else_states.len()
             };
-            for_n(n_st) {
+            for(0..n_st) {
                 si =>
                     if(then_states[si] != else_states[si]) {
                         cx.mut_states[si] = push_pe(
@@ -1230,7 +1230,7 @@ fn extract_call(
         ).?(@extract_call);
         let opt_match = is_option_match(prog, ctors, child_fid);
         let mut arms: Vec<MatchArm> = Vec::with_capacity(cs.len);
-        for_n(cs.len) {
+        for(0..cs.len) {
             ci =>
                 let cid = prog.nums[cs.start + ci];
                 let cl = prog.clauses[cid];
@@ -1240,7 +1240,7 @@ fn extract_call(
                 let pat = prog.pats[prog.nums[cl.pats.start]];
                 let mut m_env: Vec<CVal> = Vec::new();
                 Vec::push(&mut m_env, CVal::Expr(scrut_e));
-                for_n(cap_sp.len) { k => Vec::push(&mut m_env, cx.clo_caps[cap_sp.start + k]) };
+                for(0..cap_sp.len) { k => Vec::push(&mut m_env, cx.clo_caps[cap_sp.start + k]) };
                 let mpat = match(pat) {
                     Pat::Wild => MPat::Wild,
                     Pat::Bind =>
@@ -1259,7 +1259,7 @@ fn extract_call(
                         let lnm = lean_ctor_name(meta, cname, opt_match);
                         let c_sid = push_str(cx, lnm.as_str());
                         let mut bnames: Vec<usize> = Vec::new();
-                        for_n(sub_sp.len) {
+                        for(0..sub_sp.len) {
                             si =>
                                 let sp_pat = prog.pats[prog.nums[sub_sp.start + si]];
                                 match(sp_pat) {
@@ -1303,7 +1303,7 @@ fn extract_call(
 
     // 4. Direct self-recursion OR user-function call in topological call graph
     let mut a_exprs: Vec<usize> = Vec::with_capacity(arg_sp.len);
-    for_n(arg_sp.len) {
+    for(0..arg_sp.len) {
         i =>
             let ae = val_to_expr(
                 cx,
@@ -1330,8 +1330,8 @@ fn extract_call(
         };
         let cl = prog.clauses[prog.nums[cs.start]];
         let mut h_env: Vec<CVal> = Vec::with_capacity(a_exprs.len() + cap_sp.len);
-        for_n(a_exprs.len()) { i => Vec::push(&mut h_env, CVal::Expr(a_exprs[i])) };
-        for_n(cap_sp.len) { i => Vec::push(&mut h_env, cx.clo_caps[cap_sp.start + i]) };
+        for(0..a_exprs.len()) { i => Vec::push(&mut h_env, CVal::Expr(a_exprs[i])) };
+        for(0..cap_sp.len) { i => Vec::push(&mut h_env, cx.clo_caps[cap_sp.start + i]) };
         let body = extract_clause_tm(prog, ctors, meta, cl, cx, &mut h_env, cl.body, depth + 1).?(
             @extract_call
         );
@@ -1348,7 +1348,7 @@ fn collect_user_callees_rec(
     out: &mut Vec<usize>
 ) {
     let cs = prog.fns[fid];
-    for_n(cs.len) {
+    for(0..cs.len) {
         ci =>
             let cl = prog.clauses[prog.nums[cs.start + ci]];
             let mut tm = cl.body;
@@ -1384,7 +1384,7 @@ fn collect_user_callees_rec(
 fn topo_sort_fids(prog: &Program, roots: &Vec<usize>, user_fids: &Vec<usize>) -> Vec<usize> {
     let mut state: HashMap<usize, usize> = HashMap::new(); // 1 = visiting, 2 = done
     let mut order: Vec<usize> = Vec::new();
-    for_n(roots.len()) { i => topo_dfs(prog, roots[i], user_fids, &mut state, &mut order) };
+    for(0..roots.len()) { i => topo_dfs(prog, roots[i], user_fids, &mut state, &mut order) };
     order
 }
 
@@ -1401,7 +1401,7 @@ fn topo_dfs(
     let mut visited_syn: Vec<usize> = Vec::new();
     let mut callees: Vec<usize> = Vec::new();
     collect_user_callees_rec(prog, fid, user_fids, &mut visited_syn, &mut callees);
-    for_n(callees.len()) { i => topo_dfs(prog, callees[i], user_fids, state, order) };
+    for(0..callees.len()) { i => topo_dfs(prog, callees[i], user_fids, state, order) };
     let _ = HashMap::insert(state, fid, 2usize);
     Vec::push(order, fid)
 }
@@ -1431,7 +1431,7 @@ fn extract_one_fn(
     match(spec_opt) {
         Some(sp) =>
             if(sp.params.len() == nparams) {
-                for_n(nparams) {
+                for(0..nparams) {
                     i =>
                         let pi = &sp.params[i];
                         Vec::push(&mut params, clone(&pi.name));
@@ -1447,7 +1447,7 @@ fn extract_one_fn(
         params = Vec::with_capacity(nparams);
         param_tys = Vec::with_capacity(nparams);
         param_is_mut = Vec::with_capacity(nparams);
-        for_n(nparams) {
+        for(0..nparams) {
             i =>
                 Vec::push(&mut params, str_cat(("x", i)));
                 Vec::push(&mut param_tys, String::from("Nat"));
@@ -1465,7 +1465,7 @@ fn extract_one_fn(
     };
     let mut env: Vec<CVal> = Vec::with_capacity(nparams);
     let mut mut_param_slots: Vec<usize> = Vec::new();
-    for_n(nparams) {
+    for(0..nparams) {
         i =>
             let ve = push_pe(&mut cx, PExpr::Var(i));
             if(param_is_mut[i]) {
@@ -1488,7 +1488,7 @@ fn extract_one_fn(
         @extract_one_fn
     );
     let mut mut_final: Vec<usize> = Vec::with_capacity(mut_param_slots.len());
-    for_n(mut_param_slots.len()) {
+    for(0..mut_param_slots.len()) {
         i => Vec::push(&mut mut_final, cx.mut_states[mut_param_slots[i]])
     };
     Ok(PureFn {
@@ -1583,7 +1583,7 @@ pub fn extract_module(
 
     let mut user_fids: Vec<usize> = Vec::new();
     let mut user_names: HashMap<usize, String> = HashMap::new();
-    for_n(meta.fns.len()) {
+    for(0..meta.fns.len()) {
         i =>
             let nm = meta.fns[i].name.as_str();
             if(nm != "main") {
@@ -1614,7 +1614,7 @@ pub fn extract_module(
                     )
             },
         None =>
-            for_n(user_fids.len()) {
+            for(0..user_fids.len()) {
                 i =>
                     let fid = user_fids[i];
                     let nm = match(HashMap::get(&user_names, &fid)) {
@@ -1637,7 +1637,7 @@ pub fn extract_module(
     };
 
     let mut has_annotated = false;
-    for_n(meta.fns.len()) {
+    for(0..meta.fns.len()) {
         i =>
             let sp = &meta.fns[i];
             if(sp.lean_attrs.len() > 0 or { sp.requires.len() > 0 } or { sp.ensures.len() > 0 }
@@ -1648,7 +1648,7 @@ pub fn extract_module(
     let ordered = topo_sort_fids(prog, &roots, &user_fids);
     let mut fns: Vec<PureFn> = Vec::new();
     let mut uses_mem = allow_mem;
-    for_n(ordered.len()) {
+    for(0..ordered.len()) {
         i =>
             let fid = ordered[i];
             let nm = match(HashMap::get(&user_names, &fid)) {
@@ -1763,7 +1763,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
             if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
         PExpr::Call(cid, sp) =>
             let mut s = clone(&pf.call_names[cid]);
-            for_n(sp.len) {
+            for(0..sp.len) {
                 i =>
                     s.push(' ');
                     s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], true).as_str())
@@ -1771,7 +1771,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
             if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
         PExpr::Ctor(sid, sp) =>
             let mut s = clone(&pf.str_pool[sid]);
-            for_n(sp.len) {
+            for(0..sp.len) {
                 i =>
                     s.push(' ');
                     s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], true).as_str())
@@ -1779,7 +1779,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
             if(parens and { sp.len > 0 }) { str_cat(("(", s.as_str(), ")")) } else { s },
         PExpr::Tuple(sp) =>
             let mut s = String::from("(");
-            for_n(sp.len) {
+            for(0..sp.len) {
                 i =>
                     if(i > 0) { s.push_str(", ") };
                     s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], false).as_str())
@@ -1800,7 +1800,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
             )),
         PExpr::Match(scrut, arm_sp) =>
             let mut s = str_cat(("match ", fmt_pe_lean(pf, scrut, false).as_str(), " with"));
-            for_n(arm_sp.len) {
+            for(0..arm_sp.len) {
                 i =>
                     let arm = pf.match_arms[arm_sp.start + i];
                     s.push_str("\n  | ");
@@ -1809,7 +1809,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                         MPat::Int(n) => s.push_str(format(&n).as_str()),
                         MPat::Ctor(csid, bsp) =>
                             s.push_str(pf.str_pool[csid].as_str());
-                            for_n(bsp.len) {
+                            for(0..bsp.len) {
                                 bi =>
                                     s.push(' ');
                                     s.push_str(pf.str_pool[pf.arg_lists[bsp.start + bi]].as_str())
@@ -1882,7 +1882,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
 
 pub fn pure_to_lean(pf: &PureFn) -> String {
     let mut out = str_cat(("def ", pf.name.as_str()));
-    for_n(pf.params.len()) {
+    for(0..pf.params.len()) {
         i =>
             out.push_str(" (");
             out.push_str(pf.params[i].as_str());
@@ -1896,7 +1896,7 @@ pub fn pure_to_lean(pf: &PureFn) -> String {
         out.push_str(pf.ret_ty.as_str())
     } else if(pf.is_mut_state) {
         out.push_str(pf.ret_ty.as_str());
-        for_n(pf.params.len()) {
+        for(0..pf.params.len()) {
             i =>
                 if(pf.param_is_mut[i]) {
                     out.push_str(" × ");
@@ -1910,7 +1910,7 @@ pub fn pure_to_lean(pf: &PureFn) -> String {
     if(pf.is_mut_state and { pf.mut_final_states.len() > 0 }) {
         out.push('(');
         out.push_str(fmt_pe_lean(pf, pf.body, false).as_str());
-        for_n(pf.mut_final_states.len()) {
+        for(0..pf.mut_final_states.len()) {
             i =>
                 out.push_str(", ");
                 out.push_str(fmt_pe_lean(pf, pf.mut_final_states[i], false).as_str())
@@ -1924,22 +1924,22 @@ pub fn pure_to_lean(pf: &PureFn) -> String {
 
 fn collect_used_type_names(m: &ExtractedModule) -> Vec<String> {
     let mut used: Vec<String> = Vec::new();
-    for_n(m.fns.len()) {
+    for(0..m.fns.len()) {
         i =>
             let pf = &m.fns[i];
             if(not(used.contains(&pf.ret_ty))) { Vec::push(&mut used, clone(&pf.ret_ty)) };
-            for_n(pf.param_tys.len()) {
+            for(0..pf.param_tys.len()) {
                 pi =>
                     if(not(used.contains(&pf.param_tys[pi]))) {
                         Vec::push(&mut used, clone(&pf.param_tys[pi]))
                     };
             };
             // Also include any enum/struct names referenced as `Type.Ctor` in str_pool
-            for_n(pf.str_pool.len()) {
+            for(0..pf.str_pool.len()) {
                 si =>
                     let s = pf.str_pool[si].as_str();
                     let bs = s.as_bytes();
-                    for_n(bs.len()) {
+                    for(0..bs.len()) {
                         k =>
                             if(int(bs[k]) == 46) {
                                 let pref = String::from(s.slice(0, k));
@@ -1952,11 +1952,11 @@ fn collect_used_type_names(m: &ExtractedModule) -> Vec<String> {
     let mut changed = true;
     while({ changed }) {
         changed = false;
-        for_n(m.meta.structs.len()) {
+        for(0..m.meta.structs.len()) {
             i =>
                 let st = &m.meta.structs[i];
                 if(used.contains(&st.name)) {
-                    for_n(st.fields.len()) {
+                    for(0..st.fields.len()) {
                         fi =>
                             let lft = glorious_ty_to_lean(st.fields[fi].ty.as_str());
                             if(not(used.contains(&lft))) {
@@ -1966,14 +1966,14 @@ fn collect_used_type_names(m: &ExtractedModule) -> Vec<String> {
                     }
                 };
         };
-        for_n(m.meta.enums.len()) {
+        for(0..m.meta.enums.len()) {
             i =>
                 let en = &m.meta.enums[i];
                 if(used.contains(&en.name)) {
-                    for_n(en.variants.len()) {
+                    for(0..en.variants.len()) {
                         vi =>
                             let vr = &en.variants[vi];
-                            for_n(vr.field_tys.len()) {
+                            for(0..vr.field_tys.len()) {
                                 fi =>
                                     let lft = glorious_ty_to_lean(vr.field_tys[fi].as_str());
                                     if(not(used.contains(&lft))) {
@@ -2002,7 +2002,7 @@ pub fn module_to_lean(m: &ExtractedModule) -> String {
     let used_tys = collect_used_type_names(m);
     let types_s = emit_lean_types_filtered(&m.meta, &used_tys);
     if(types_s.len() > 0) { out.push_str(types_s.as_str()) };
-    for_n(m.fns.len()) {
+    for(0..m.fns.len()) {
         i =>
             let pf = &m.fns[i];
             out.push_str(pure_to_lean(pf).as_str());
@@ -2139,7 +2139,7 @@ fn compile_pe_cic(
                 )
             };
             let mut acc = mk_const(env, cnm, empty_span());
-            for_n(sp.len) {
+            for(0..sp.len) {
                 i =>
                     let ca = compile_pe_cic(
                         env,
@@ -2155,7 +2155,7 @@ fn compile_pe_cic(
         PExpr::Match(scrut, arm_sp) =>
             // Find inductive type from the first Ctor pattern arm
             let mut ind_opt: Option<usize> = None;
-            for_n(arm_sp.len) {
+            for(0..arm_sp.len) {
                 ai =>
                     if(ind_opt.is_none()) {
                         match(pf.match_arms[arm_sp.start + ai].pat) {
@@ -2209,11 +2209,11 @@ fn compile_pe_cic(
             let rec_e = mk_const(env, rec_nm, ls1);
             let mot = mk_lam(env, 0, ind_e, exp_ty);
             let mut acc = mk_app(env, rec_e, mot);
-            for_n(ctors.len()) {
+            for(0..ctors.len()) {
                 ci =>
                     let want_ctor = ctors[ci];
                     let mut chosen: Option<usize> = None;
-                    for_n(arm_sp.len) {
+                    for(0..arm_sp.len) {
                         ai =>
                             if(chosen.is_none()) {
                                 let arm = pf.match_arms[arm_sp.start + ai];
@@ -2274,7 +2274,7 @@ fn compile_pe_cic(
             // Direct call to already-defined function in env
             let callee_e = mk_const0(env, pf.call_names[cid].as_str());
             let mut acc = callee_e;
-            for_n(sp.len) {
+            for(0..sp.len) {
                 i =>
                     let ca = compile_pe_cic(
                         env,
@@ -2295,7 +2295,7 @@ pub fn pure_to_cic(env: &mut Env, pf: &PureFn) -> Result<(usize, usize), String>
     let nat_e = mk_const0(env, "Nat");
     let np = pf.params.len();
     let mut param_cic: Vec<usize> = Vec::with_capacity(np);
-    for_n(np) { i => Vec::push(&mut param_cic, lean_ty_to_cic(env, pf.param_tys[i].as_str())) };
+    for(0..np) { i => Vec::push(&mut param_cic, lean_ty_to_cic(env, pf.param_tys[i].as_str())) };
     let ret_cic = if(pf.is_mut_state and { pf.mut_final_states.len() == 1 }) {
         let ls00 = push_lvls(env, &Vec::from_array([0usize, 0usize]));
         let prod_e = mk_const(env, intern_name(env, "Prod"), ls00);
@@ -2304,7 +2304,7 @@ pub fn pure_to_cic(env: &mut Env, pf: &PureFn) -> Result<(usize, usize), String>
         lean_ty_to_cic(env, pf.ret_ty.as_str())
     };
     let mut ty = ret_cic;
-    for_n(np) { k => ty = arr(env, param_cic[np - 1 - k], ty) };
+    for(0..np) { k => ty = arr(env, param_cic[np - 1 - k], ty) };
 
     let body = if(pe_has_self_call(pf, pf.body)) {
         match(pf.exprs[pf.body]) {
@@ -2359,7 +2359,7 @@ pub fn pure_to_cic(env: &mut Env, pf: &PureFn) -> Result<(usize, usize), String>
     };
 
     let mut val = body;
-    for_n(np) {
+    for(0..np) {
         k =>
             let pi = np - 1 - k;
             let pnm = intern_name(env, pf.params[pi].as_str());

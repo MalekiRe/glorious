@@ -225,7 +225,7 @@ fn flaky_fetch(attempt: i64) -> Task<Result<i64, i64>> / {Reactor} {
 fn workflow() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
     let mut acc = 0;
     // Plain prelude `for_n` calling `.await` directly with zero async adapters!
-    for_n(5usize) { i =>
+    for(0..5usize) { i =>
         let k = i as i64;
         let v = if(k % 2 == 0) {
             spawn_task { sleep_ms(5u64); k * 10 }.await

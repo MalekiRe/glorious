@@ -116,7 +116,7 @@ fn anf_host(anf: &mut OpenAnf, id: usize, args: Vec<Atom>, ret_ty: usize) -> Ato
 fn anf_tail(anf: OpenAnf, tail_tm: usize) -> (usize, Vec<usize>) / {CoreEmit} {
     let OpenAnf { steps, step_tys, step_locs, cur_loc: _, depth: _, done } = anf;
     let mut cur = match(done) { Some(d_tm) => d_tm, None => tail_tm };
-    for_n_rev(steps.len()) { i => cur = emit_tm_loc(set_tm_next(steps[i], cur), step_locs[i]) };
+    for((0..steps.len()).rev()) { i => cur = emit_tm_loc(set_tm_next(steps[i], cur), step_locs[i]) };
     (cur, step_tys)
 }
 fn anf_ret(anf: OpenAnf, a: Atom) -> (usize, Vec<usize>) / {CoreEmit} { anf_tail(anf, emit_tm(Tm::Ret(a))) }
@@ -134,7 +134,7 @@ fn anf_prim(anf: &mut OpenAnf, prim: Prim, atoms: Vec<Atom>, ty: usize) -> Atom 
 fn anf_cast(anf: &mut OpenAnf, a: Atom, bits: i128, ty: usize) -> Atom / {CoreEmit} { anf_prim(anf, Prim::Cast(bits, true), vec1(a), ty) }
 fn anf_load(anf: &mut OpenAnf, ptr: Atom, elem_ty: usize) -> Atom / {CoreEmit} { anf_mem(anf, MemOp::Load, vec1(ptr), emit_ty(Ty::Ref(elem_ty)), elem_ty) }
 fn anf_read_binding(anf: &mut OpenAnf, b: Binding) -> Atom / {CoreEmit} { if(b.is_cell) { anf_load(anf, Atom::Var(b.slot), b.ty) } else { Atom::Var(b.slot) } }
-fn anf_deref_n(anf: &mut OpenAnf, mut a: Atom, mut ty: usize, n: usize) -> (Atom, usize) / {CoreEmit} { for_n(n) { _ => ty = deref_ty(ty); a = anf_load(anf, a, ty) }; (a, ty) }
+fn anf_deref_n(anf: &mut OpenAnf, mut a: Atom, mut ty: usize, n: usize) -> (Atom, usize) / {CoreEmit} { for(0..n) { _ => ty = deref_ty(ty); a = anf_load(anf, a, ty) }; (a, ty) }
 
 fn close_fn_hint(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> usize / {CoreEmit} { let OpenFn { id, clauses } = ofn; finish_fn_typed(id, clauses, caps, params, ret, param_refs, inline_hint); id }
 fn close_fn_refs(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span) -> usize / {CoreEmit} { close_fn_hint(ofn, caps, params, ret, param_refs, INLINE_DEFAULT) }
@@ -364,7 +364,7 @@ fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> String {
         if(n.n == 0) { String::from("()") }
         else {
             let mut s = String::from("(");
-            for_n(n.n) { i =>
+            for(0..n.n) { i =>
                 if(i > 0) { s.push_str(", ") };
                 let part = dbg_type_name(cx, bool_decl, kid(&cx.s, x, i), depth + 1);
                 s.push_str(part.as_str())
@@ -392,7 +392,7 @@ fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> String {
             if(nm == "PtrMut") { str_cat(("*mut ", el.as_str())) } else { str_cat(("*", el.as_str())) }
         } else {
             let mut args: Vec<String> = Vec::new();
-            for_n(n.n) { i =>
+            for(0..n.n) { i =>
                 let ak = find(&cx.s, kid(&cx.s, x, i));
                 if(ak != NONE and { cx.s.nodes[ak].k != T_LIFE }) {
                     Vec::push(&mut args, dbg_type_name(cx, bool_decl, ak, depth + 1))
@@ -401,7 +401,7 @@ fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> String {
             if(args.len() == 0) { String::from(nm) }
             else {
                 let mut s = str_cat((nm, "<"));
-                for_n(args.len()) { i => if(i > 0) { s.push_str(", ") }; s.push_str(args[i].as_str()) };
+                for(0..args.len()) { i => if(i > 0) { s.push_str(", ") }; s.push_str(args[i].as_str()) };
                 s.push('>'); s
             }
         }
@@ -486,7 +486,7 @@ fn intern_dbg_type(
         let mut fields: Vec<DbgFieldDesc> = Vec::new();
         let nf = if(n.n < ty_fs.len) { n.n } else { ty_fs.len };
         let nf2 = if(nf < lay_fs.len) { nf } else { lay_fs.len };
-        for_n(nf2) { fi =>
+        for(0..nf2) { fi =>
             let f_core = types.lists[ty_fs.start + fi];
             let f_st = find(&cx.s, kid(&cx.s, x, fi));
             let f_laid = lay_of(prog, types, cache, f_core);
@@ -556,7 +556,7 @@ fn intern_dbg_type(
                     } else { (Vec::new(), Vec::new()) };
                     let mut fields: Vec<DbgFieldDesc> = Vec::new();
                     let nf = if(ty_fs.len < lay_fs.len) { ty_fs.len } else { lay_fs.len };
-                    for_n(nf) { fi =>
+                    for(0..nf) { fi =>
                         let f_core = types.lists[ty_fs.start + fi];
                         let f_st = if(fi < ftys.len()) { find(&cx.s, ftys[fi]) } else { NONE };
                         let f_laid = lay_of(prog, types, cache, f_core);
@@ -581,7 +581,7 @@ fn intern_dbg_type(
                             Vec::push(&mut fields, DbgFieldDesc { name: str_cat(("__niche_tag_", btag)), ty_code: 5, off_bits: boff * 8, size_bits: 8 })
                     };
                     let nv = if(lay_cs.len < t_cs.len) { lay_cs.len } else { t_cs.len };
-                    for_n(nv) { vi =>
+                    for(0..nv) { vi =>
                         let v_lay_fs = prog.lay_ctors[lay_cs.start + vi].1;
                         let v_ty_fs = types.ctors[t_cs.start + vi].1;
                         let vname = if(is_opt and { vi == 0 }) { String::from("Some") }
@@ -595,8 +595,8 @@ fn intern_dbg_type(
                         } else { Vec::new() };
                         let nf = if(v_ty_fs.len < v_lay_fs.len) { v_ty_fs.len } else { v_lay_fs.len };
                         let mut nz = 0usize;
-                        for_n(nf) { fi => if(lay_of(prog, types, cache, types.lists[v_ty_fs.start + fi]).size > 0) { nz = nz + 1 }; };
-                        for_n(nf) { fi =>
+                        for(0..nf) { fi => if(lay_of(prog, types, cache, types.lists[v_ty_fs.start + fi]).size > 0) { nz = nz + 1 }; };
+                        for(0..nf) { fi =>
                             let f_core = types.lists[v_ty_fs.start + fi];
                             let f_st = if(fi < ftys.len()) { find(&cx.s, ftys[fi]) } else { NONE };
                             let f_laid = lay_of(prog, types, cache, f_core);
@@ -672,7 +672,7 @@ fn mk_bind_st(local_id: usize, slot: usize, ty: usize, is_cell: Bool, st: usize)
 struct FnCtx { file: usize, binds: Vec<Binding>, next_id: usize, cur_fn: usize }
 
 fn open_synth(fc: &mut FnCtx, prefix: &str) -> OpenFn / {CoreEmit} { let fid = fc.next_id; fc.next_id = fid + 1; open_fn(str_cat((prefix, fid))) }
-fn append_vec<T: Use<[0, *]>>(dest: &mut Vec<T>, xs: &Vec<T>) { for_n(xs.len()) { i => Vec::push(dest, xs[i]) } }
+fn append_vec<T: Use<[0, *]>>(dest: &mut Vec<T>, xs: &Vec<T>) { for(0..xs.len()) { i => Vec::push(dest, xs[i]) } }
 fn copy_vec<T: Use<[0, *]>>(xs: &Vec<T>) -> Vec<T> { let mut out = Vec::with_capacity(xs.len()); append_vec(&mut out, xs); out }
 fn grow_none(v: &mut Vec<usize>, idx: usize) { while({ v.len() <= idx }) { Vec::push(v, NONE) } }
 fn is_k(cx: &Cx, x: usize, k: i64) -> Bool { x != NONE and { cx.s.nodes[x].k == k } }
@@ -736,7 +736,7 @@ fn lower_tys(p: &Source, cx: &mut Cx, le: &mut LowerEnv, ts: &Vec<usize>) -> Vec
 fn resolve_tys_deep(cx: &mut Cx, le: &LowerEnv, ts: &Vec<usize>) -> Vec<usize> { map_n(ts.len()) { i => resolve_deep(cx, le, ts[i], 0) } }
 fn build_rigids(cx: &Cx, gstart: usize, glen: usize, resolved_targs: &Vec<usize>, offset: usize) -> Vec<(usize, usize)> {
     let mut rigids = Vec::new();
-    for_n(glen) { gi => if(gi + offset < resolved_targs.len() and { resolved_targs[gi + offset] != NONE }) { Vec::push(&mut rigids, (cx.gparams[gstart + gi].name, resolved_targs[gi + offset])) }; };
+    for(0..glen) { gi => if(gi + offset < resolved_targs.len() and { resolved_targs[gi + offset] != NONE }) { Vec::push(&mut rigids, (cx.gparams[gstart + gi].name, resolved_targs[gi + offset])) }; };
     rigids
 }
 
@@ -790,13 +790,13 @@ fn match_targs(cx: &mut Cx, pat_t: usize, arg_t: usize, out: &mut Vec<usize>, de
         match_targs(cx, hp, ha, out, depth + 1);
         match_targs(cx, rp, ra, out, depth + 1)
     } else if(pn.k == T_FN and { an.k == T_FN } and { pn.n == an.n }) {
-        for_n(pn.n + 1) { i => match_targs(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1) };
+        for(0..pn.n + 1) { i => match_targs(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1) };
         if(pn.row != NONE) {
             let pr = find(&cx.s, pn.row);
             if(cx.s.nodes[pr].k == T_PARAM) { let idx = cx.s.nodes[pr].h; grow_none(out, idx); if(out[idx] == NONE and { an.row != NONE }) { out[idx] = find(&cx.s, an.row) }; };
         };
     } else if((pn.k == T_CON or { pn.k == T_TUPLE } or { pn.k == T_REF } or { pn.k == T_EFF }) and { an.k == pn.k } and { pn.n == an.n }) {
-        for_n(pn.n) { i => match_targs(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1) }
+        for(0..pn.n) { i => match_targs(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1) }
     } else if(pn.k == T_REF and { an.k != T_REF } and { pn.n > 0 }) { match_targs(cx, cx.s.kids[pn.a], ax, out, depth + 1) }
     else { if(pn.k != T_REF and { an.k == T_REF } and { an.n > 0 }) { match_targs(cx, px, cx.s.kids[an.a], out, depth + 1) }; }
 }
@@ -819,8 +819,8 @@ fn known_value_in_env(cx: &Cx, le: &LowerEnv, t: &Tree, n: usize) -> Option<i128
         let sx = resolve_store_ty(cx, le, le.cur_self_ty);
         if(is_k(cx, sx, T_CON) and { cx.s.nodes[sx].n > 1 }) { if(type_nat_val(cx, le, cx.s.kids[cx.s.nodes[sx].a + 1], 0)) { v => return(Some(v), @known_value_in_env) }; };
     };
-    for_n(le.cur_params.len()) { i => if(type_nat_val(cx, le, le.cur_params[i], 0)) { v => return(Some(v), @known_value_in_env) }; };
-    for_n(le.cur_rigids.len()) { j => if(type_nat_val(cx, le, le.cur_rigids[j].1, 0)) { v => return(Some(v), @known_value_in_env) }; };
+    for(0..le.cur_params.len()) { i => if(type_nat_val(cx, le, le.cur_params[i], 0)) { v => return(Some(v), @known_value_in_env) }; };
+    for(0..le.cur_rigids.len()) { j => if(type_nat_val(cx, le, le.cur_rigids[j].1, 0)) { v => return(Some(v), @known_value_in_env) }; };
     None
 }
 
@@ -856,7 +856,7 @@ fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {Co
                     }
                 } else {
                     let (tid, ps0, mut ts, mut resolved_ps) = (type_id_of(le, tdecl), parts(&cx.s, x), Vec::new(), Vec::new());
-                    for_n(ps0.len()) { i => let rp = resolve_store_ty(cx, le, ps0[i]); Vec::push(&mut resolved_ps, rp); if(not(is_k(cx, rp, T_LIFE))) { Vec::push(&mut ts, lower_ty(p, cx, le, rp)) }; };
+                    for(0..ps0.len()) { i => let rp = resolve_store_ty(cx, le, ps0[i]); Vec::push(&mut resolved_ps, rp); if(not(is_k(cx, rp, T_LIFE))) { Vec::push(&mut ts, lower_ty(p, cx, le, rp)) }; };
                     let args_s = emit_ty_list(ts); let dt = emit_ty(Ty::Data(tid, args_s)); ensure_data(p, cx, le, tdecl, &resolved_ps, args_s, dt); dt
                 }
         }
@@ -874,7 +874,7 @@ where F: for<'a> Fn<(&'a mut Cx, usize), Output = usize> {
     if(b.eq_len > 0) {
         let s0 = if(targs.len() > 0) { subst(&mut cx.s, b.subject, targs) } else { b.subject };
         let csubj = norm(cx, s0);
-        for_n(b.eq_len) { ei =>
+        for(0..b.eq_len) { ei =>
             let (anm, eq_rhs) = cx.eqs[b.eq_start + ei];
             let found = lookup_impl_assoc_d(cx, b.trait_decl, anm, csubj, depth);
             if(found != NONE) { let fr = norm(cx, found); match_targs(cx, eq_rhs, fr, targs, 0) };
@@ -901,7 +901,7 @@ fn lookup_impl_assoc_d(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concre
     if(pick == NONE) { return(NONE, @lookup_impl_assoc_d) };
     let (im, mut itargs) = (cx.impls[pick], Vec::new());
     match_targs(cx, im.self_ty, sx, &mut itargs, 0);
-    for_n(im.blen) { bi => resolve_bound_eqs(cx, cx.bounds[im.bstart + bi], &mut itargs, depth + 1) { _, t => t } };
+    for(0..im.blen) { bi => resolve_bound_eqs(cx, cx.bounds[im.bstart + bi], &mut itargs, depth + 1) { _, t => t } };
     match(find_idx(im.eq_len) { e => cx.eqs[im.eq_start + e].0 == assoc_name }) {
         Some(e) => let rhs = cx.eqs[im.eq_start + e].1; if(itargs.len() > 0) { subst(&mut cx.s, rhs, &itargs) } else { rhs },
         None => NONE
@@ -927,7 +927,7 @@ fn resolve_deep(cx: &mut Cx, le: &LowerEnv, t0: usize, depth: usize) -> usize {
             let rps = parts(&cx.s, rnx);
             let mut flat = Vec::with_capacity(1 + rps.len());
             Vec::push(&mut flat, nh);
-            for_n(rps.len()) { i => Vec::push(&mut flat, rps[i]) };
+            for(0..rps.len()) { i => Vec::push(&mut flat, rps[i]) };
             return(tuple(&mut cx.s, &flat), @resolve_deep)
         } else if(nh != cx.s.kids[n.a] or { nr != cx.s.kids[n.a + 1] }) {
             return(push_node(&mut cx.s, n.k, n.h, &vec2(nh, nr), 2, 0, NONE), @resolve_deep)
@@ -969,7 +969,7 @@ fn merge_cst_const_targs(p: &Source, cx: &mut Cx, le: &LowerEnv, file: usize, de
     if(ta0 == HNONE and { ta1 == HNONE }) { return((), @merge_cst_const_targs) };
     let (t, sig) = (ftree(p, file), fn_sig(p, cx, decl));
     let mut raw: Vec<(usize, usize)> = Vec::new();
-    for_n(2) { pass =>
+    for(0..2) { pass =>
         let ta = if(pass == 0) { ta0 } else { ta1 };
         if(ta != HNONE) {
             each_kid(t, ta) { c =>
@@ -998,7 +998,7 @@ fn merge_cst_const_targs(p: &Source, cx: &mut Cx, le: &LowerEnv, file: usize, de
     };
     if(raw.len() == 0) { return((), @merge_cst_const_targs) };
     let mut ei = 0usize;
-    for_n(sig.glen) { gi =>
+    for(0..sig.glen) { gi =>
         let gp = cx.gparams[sig.gstart + gi];
         if((gp.kind == 0 or { gp.kind == 3 }) and { ei < raw.len() }) {
             let (uv, rv) = raw[ei]; ei = ei + 1;
@@ -1017,7 +1017,7 @@ fn ensure_fn_with_targs(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize,
     let sig = fn_sig(p, cx, decl);
     let (concrete_store, mut targs) = (if(call_ty_store != NONE) { resolve_deep(cx, le, call_ty_store, 0) } else { sig.ty }, Vec::new());
     if(sig.glen > 0 and { concrete_store != NONE }) { match_targs(cx, sig.ty, concrete_store, &mut targs, 0) };
-    for_n(explicit_targs.len()) { ei0 =>
+    for(0..explicit_targs.len()) { ei0 =>
         grow_none(&mut targs, ei0);
         if(explicit_targs[ei0] != NONE and { targs[ei0] == NONE or { cx.s.nodes[find(&cx.s, targs[ei0])].k == T_VAR } }) {
             let ex = find(&cx.s, explicit_targs[ei0]);
@@ -1026,7 +1026,7 @@ fn ensure_fn_with_targs(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize,
     };
     let mut resolved_targs = resolve_tys_deep(cx, le, &targs);
     if(sig.glen > 0 and { sig.blen > 0 }) {
-        for_n(sig.blen) { bi =>
+        for(0..sig.blen) { bi =>
             let b = cx.bounds[sig.bstart + bi];
             resolve_bound_eqs(cx, b, &mut resolved_targs, 0) { cx, t => resolve_deep(cx, le, t, 0) };
             if(b.callable and { b.args != NONE }) {
@@ -1044,7 +1044,7 @@ fn ensure_fn_with_targs(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize,
     let inst_ty = if(sig.glen > 0 and { resolved_targs.len() > 0 }) { subst(&mut cx.s, sig.ty, &resolved_targs) }
         else if(sig.glen == 0 and { concrete_store != NONE } and { p.decls[decl].global.as_str() == "main" }) { concrete_store } else { sig.ty };
     let (fty, mut ct_args) = (lower_ty(p, cx, le, inst_ty), Vec::new());
-    for_n(resolved_targs.len()) { ti =>
+    for(0..resolved_targs.len()) { ti =>
         let rt = resolved_targs[ti];
         if(rt != NONE and { cx.s.nodes[rt].k != T_LIFE }) {
             Vec::push(&mut ct_args, lower_ty(p, cx, le, rt));
@@ -1077,7 +1077,7 @@ fn intern_method_spec(p: &Source, cx: &mut Cx, le: &mut LowerEnv, tag: usize, ke
     let resolved_targs = resolve_tys_deep(cx, le, &targs);
     let inst_ty = if(resolved_targs.len() > 0) { subst(&mut cx.s, sig_ty, &resolved_targs) } else { sig_ty };
     let (fty, mut ct_args) = (lower_ty(p, cx, le, inst_ty), Vec::new());
-    for_n(resolved_targs.len()) { ti =>
+    for(0..resolved_targs.len()) { ti =>
         let rt = resolved_targs[ti];
         if(rt != NONE and { cx.s.nodes[rt].k != T_LIFE }) {
             Vec::push(&mut ct_args, lower_ty(p, cx, le, rt));
@@ -1255,7 +1255,7 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
     };
     let (mut found_j, mut found_cons, mut found_blanket) = (NONE, NONE, NONE);
     if(HashMap::get(&le.impl_fns_by_name, &mh)) { idxs =>
-        for_n(2) { pass => if(found_j == NONE and { found_cons == NONE } and { found_blanket == NONE }) {
+        for(0..2) { pass => if(found_j == NONE and { found_cons == NONE } and { found_blanket == NONE }) {
             let exact_r = pass == 0;
             let mut k = 0;
             while({ found_j == NONE and { k < idxs.len() } }) {
@@ -1320,7 +1320,7 @@ fn ensure_default_eq_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, self_store_t
 fn lower_str_val(le: &LowerEnv, anf: &mut OpenAnf, s: &str) -> (Atom, usize) / {CoreEmit} {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     lower_static_bytes(le, anf, out)
 }
 
@@ -1420,7 +1420,7 @@ fn emit_describe_ctor_body(
     let (mut fields_a, fields_ty) = call_reflect_helper(p, cx, le, anf, "reflect_fields_new", Vec::new());
     let fields = collect_reflect_ctor_fields(p, cx, le, ctor_decl, type_args, is_enum, type_is_pub);
     let ctag = ctor_tag_of(p, le, ctor_decl);
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         let f = &fields[fi];
         let (fname, ftname, fst, fpub) = (f.0.as_str(), f.1.as_str(), f.2, f.3);
         if(fpub) {
@@ -1455,7 +1455,7 @@ fn emit_describe_all_ctors(
     } else {
         let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
         let mut sw = next_refl_fn(le, "%refl_dsw_");
-        for_n(ctors.len()) { ci =>
+        for(0..ctors.len()) { ci =>
             let ctag = ctor_tag_of(p, le, ctors[ci]);
             let mut ai = open_anf(4);
             let res = emit_describe_ctor_body(p, cx, le, &mut ai, Atom::Var(1), Atom::Var(2), Atom::Var(3), ref_self_ty, ctors[ci], type_args, is_enum, type_is_pub, true, described_ty, unchecked_ty);
@@ -1552,7 +1552,7 @@ fn emit_set_all_ctors(
     } else {
         let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
         let mut sw = next_refl_fn(le, "%refl_ssw_");
-        for_n(ctors.len()) { ci =>
+        for(0..ctors.len()) { ci =>
             let ctag = ctor_tag_of(p, le, ctors[ci]);
             let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], type_args, is_enum, type_is_pub);
             let mut ai = open_anf(6);
@@ -1605,10 +1605,10 @@ fn synthesize_reflect_method(p: &Source, cx: &mut Cx, le: &mut LowerEnv, base: u
         let mut ofn = open_fn_reserved(fid);
         let mut anf = open_anf(1);
         let (mut vs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_variants_new", Vec::new());
-        for_n(ctors.len()) { ci =>
+        for(0..ctors.len()) { ci =>
             let (mut fs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_finfo_new", Vec::new());
             let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], &type_args, is_enum, type_is_pub);
-            for_n(fields.len()) { fi =>
+            for(0..fields.len()) { fi =>
                 let f = &fields[fi];
                 let (fn_a, _) = lower_str_val(le, &mut anf, f.0.as_str());
                 let (ft_a, _) = lower_str_val(le, &mut anf, f.1.as_str());
@@ -1681,8 +1681,8 @@ fn synthesize_reflect_method(p: &Source, cx: &mut Cx, le: &mut LowerEnv, base: u
     Some((res_pair.0, res_pair.1, rd))
 }
 fn index_cx_tables(cx: &Cx, le: &mut LowerEnv, b0: usize, c0: usize) {
-    for_range(b0, cx.all_bind_tys.len()) { i => let (f, ba, ty) = cx.all_bind_tys[i]; HashMap::insert(&mut le.bind_tys, expr_key(f, ba), ty); () };
-    for_range(c0, cx.all_call_targs.len()) { i => let e = &cx.all_call_targs[i]; HashMap::insert(&mut le.call_targs, expr_key(e.0, e.1), clone(&e.2)); () }
+    for(b0..cx.all_bind_tys.len()) { i => let (f, ba, ty) = cx.all_bind_tys[i]; HashMap::insert(&mut le.bind_tys, expr_key(f, ba), ty); () };
+    for(c0..cx.all_call_targs.len()) { i => let e = &cx.all_call_targs[i]; HashMap::insert(&mut le.call_targs, expr_key(e.0, e.1), clone(&e.2)); () }
 }
 fn ensure_library_ready(p: &mut Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, decl: usize, impl_fn_idx: usize) {
     if(file != NAMES_NO and { p.files[file].library }) {
@@ -1744,7 +1744,7 @@ fn parse_float_lit(s: &str, mut neg: Bool, is_f32: Bool) -> i128 {
     if(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
         i = i + 1; let mut exp_neg = false;
         if(i < end and { int(b[i]) == 45 }) { exp_neg = true; i = i + 1 } else { if(i < end and { int(b[i]) == 43 }) { i = i + 1 }; };
-        for_range(i, end) { k => let c = int(b[k]); if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) }; };
+        for(i..end) { k => let c = int(b[k]); if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) }; };
         if(exp_neg) { exp_val = 0 - exp_val };
     };
     let mut bits = if(digits == 0) { 0 } else { f64_of_decimal(digits, exp_val + extra_exp - frac_digits) };
@@ -1811,7 +1811,7 @@ fn unescape_str(raw: &str) -> Vec<u8> {
         while({ i < b.len() and { int(b[i]) == 35 } }) { hashes = hashes + 1; i = i + 1 };
         if(i < b.len() and { int(b[i]) == 34 }) { i = i + 1 };
         let end = if(b.len() >= i + 1 + hashes) { b.len() - 1 - hashes } else { b.len() };
-        for_range(i, end) { k => Vec::push(&mut out, b[k]) }
+        for(i..end) { k => Vec::push(&mut out, b[k]) }
     } else {
         let (mut i, end) = (if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 }, if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() });
         while({ i < end }) {
@@ -1843,7 +1843,7 @@ fn marker_bytes(tag: &str) -> Vec<u8> {
     let bs = tag.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
     Vec::push(&mut out, 0u8);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 fn scalar_bits_of_store(cx: &Cx, le: &LowerEnv, st: usize) -> Option<(i128, Bool)> {
@@ -1948,7 +1948,7 @@ fn resolve_qualified_self_ty(p: &Source, cx: &mut Cx, le: &LowerEnv, fc: &FnCtx,
                 let mut targs = Vec::new();
                 if(Tree::child(t, sty, Kind::TypeArgs)) { ta =>
                     let kids = type_children(t, ta);
-                    for_n(kids.len()) { k => let a = resolve_qualified_self_ty(p, cx, le, fc, kids[k]); if(a != NONE) { Vec::push(&mut targs, a) }; }
+                    for(0..kids.len()) { k => let a = resolve_qualified_self_ty(p, cx, le, fc, kids[k]); if(a != NONE) { Vec::push(&mut targs, a) }; }
                 };
                 let d_head = type_info(p, cx, d).head;
                 return(con(&mut cx.s, d_head, &targs), @resolve_qualified_self_ty)
@@ -2074,7 +2074,7 @@ fn eval_ct_expr_here(p: &Source, cx: &mut Cx, le: &LowerEnv, fc: &FnCtx, e: usiz
 fn materialize_sso_string(p: &Source, le: &mut LowerEnv, anf: &mut OpenAnf, s: &str, core_ty: usize) -> (Atom, usize) / {CoreEmit} {
     let bs = s.as_bytes();
     let (mut w0, mut w1, mut w2) = (0u64, 0u64, int_shl((128usize + bs.len()) as u64, 56u64));
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let b = bs[i] as u64;
         if(i < 8) { w0 = int_or(w0, int_shl(b, (i * 8) as u64)) }
         else if(i < 16) { w1 = int_or(w1, int_shl(b, ((i - 8) * 8) as u64)) }
@@ -2133,7 +2133,7 @@ fn materialize_ct_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut Open
         CtVal::Tuple(xs) =>
             let elem_sts = if(rst != NONE and { is_k(cx, rst, T_TUPLE) }) { parts(&cx.s, rst) } else { Vec::new() };
             let (mut atoms, mut tys) = (Vec::with_capacity(xs.len()), Vec::with_capacity(xs.len()));
-            for_n(xs.len()) { i =>
+            for(0..xs.len()) { i =>
                 let est = if(i < elem_sts.len()) { elem_sts[i] } else { NONE };
                 let ect = if(est != NONE) { lower_ty(p, cx, le, est) } else { le.int_ty };
                 let (ea, et) = materialize_ct_val(p, cx, le, anf, clone_ct_val(&xs[i]), est, ect);
@@ -2149,7 +2149,7 @@ fn materialize_ct_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut Open
             let is_slice_u8 = rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.heads[cx.s.nodes[rst].h].name.as_str() == "SliceRef" };
             if(is_vec_u8 or { is_slice_u8 }) {
                 let mut bs: Vec<u8> = Vec::with_capacity(xs.len());
-                for_n(xs.len()) { i =>
+                for(0..xs.len()) { i =>
                     match(&xs[i]) {
                         CtVal::Int(n, _) => Vec::push(&mut bs, int_and(*n, 255i128) as u8),
                         _ => abort_lower(String::from("comptime: cannot materialize non-byte array as byte slice or Vec<u8>"))
@@ -2283,7 +2283,7 @@ fn lower_for_fields_unrolled(
         } else { NONE }
     };
     let vctag = variant_focus_ctag(p, cx, le, target_st);
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         let fname = clone(&fields[fi].0);
         let f_st = resolve_deep(cx, le, fields[fi].1, 0);
         let f_core_ty = lower_ty(p, cx, le, f_st);
@@ -2336,7 +2336,7 @@ fn lower_for_fields_pair_unrolled(
         } else { NONE }
     };
     let vctag = variant_focus_ctag(p, cx, le, target_st);
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         let fname = clone(&fields[fi].0);
         let f_st = resolve_deep(cx, le, fields[fi].1, 0);
         let f_core_ty = lower_ty(p, cx, le, f_st);
@@ -2418,7 +2418,7 @@ fn lower_for_variants_dispatch(
         Vec::push(&mut cap_atoms, val_ptr_a);
         Vec::push(&mut cap_tys, val_ptr_ty);
         with_switch1_env(fc, anf, "%fvar_", tag_a, le.int_ty, le.unit_ty, (cap_atoms, cap_tys, inner_binds)) { ofn, fc, inner_binds, nc =>
-            for_n(ctors.len()) { ci =>
+            for(0..ctors.len()) { ci =>
                 let cd = ctors[ci];
                 let ctag = ctor_tag_of(p, le, cd);
                 let payload_st = ct_variant_payload_ty(p, cx, cd, &targs);
@@ -2495,7 +2495,7 @@ fn lower_for_variants_pair_dispatch(
         let b_cap_slot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, b_ptr_a); Vec::push(&mut cap_tys, b_ptr_ty);
         let tb_cap_slot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, tag_b); Vec::push(&mut cap_tys, le.int_ty);
         with_switch1_env(fc, anf, "%fvpair_", tag_a, le.int_ty, le.unit_ty, (cap_atoms, cap_tys, inner_binds)) { ofn, fc, inner_binds, nc =>
-            for_n(ctors.len()) { ci =>
+            for(0..ctors.len()) { ci =>
                 let cd = ctors[ci];
                 let ctag = ctor_tag_of(p, le, cd);
                 let payload_st = ct_variant_payload_ty(p, cx, cd, &targs);
@@ -2554,7 +2554,7 @@ fn lower_for_variants_of(
     let tag_lid = if(cl.pats.len >= 2) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 1]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
     let fcnt_lid = if(cl.pats.len >= 3) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 2]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
     let usize_ty = emit_ty(Ty::Scalar(-64i128));
-    for_n(ctors.len()) { ci =>
+    for(0..ctors.len()) { ci =>
         let cd = ctors[ci];
         let vname = clone(&p.decls[cd].name);
         let fcnt = parts(&cx.s, ctor_info(p, cx, cd).fields).len();
@@ -2585,7 +2585,7 @@ fn lower_variant_tag(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
                 with_temp_ref(p, cx, le, fc, anf, val_e) { _, le, fc1, anf1, vp_a, vp_ty =>
                     let tag_a = anf_mem(anf1, MemOp::Tag, vec1(vp_a), vp_ty, le.int_ty);
                     let mut sw = open_synth(fc1, "%vtag_");
-                    for_n(ctors.len()) { ci =>
+                    for(0..ctors.len()) { ci =>
                         let ctag = ctor_tag_of(p, le, ctors[ci]);
                         with_clause(&mut sw, vec1(emit_pat(Pat::Int(ctag as i128))), 1) { ai =>
                             anf_cast(ai, Atom::Int(ci as i128), -64i128, rty)
@@ -2631,7 +2631,7 @@ fn lower_comptime_clone(
                     let ftup = if(targs.len() > 0) { subst(&mut cx.s, ci_info.fields, &targs) } else { ci_info.fields };
                     let fts = parts(&cx.s, find(&cx.s, ftup));
                     let mut cloned = Vec::with_capacity(fts.len());
-                    for_n(fts.len()) { fi =>
+                    for(0..fts.len()) { fi =>
                         let f_st = resolve_deep(cx, le, fts[fi], 0);
                         let f_core_ty = lower_ty(p, cx, le, f_st);
                         let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
@@ -2642,7 +2642,7 @@ fn lower_comptime_clone(
                 } else {
                     let tag_a = anf_mem(anf1, MemOp::Tag, vec1(vp_a), vp_ty, le.int_ty);
                     let mut sw = open_synth(fc1, "%cclone_");
-                    for_n(ctors.len()) { ci =>
+                    for(0..ctors.len()) { ci =>
                         let cd = ctors[ci];
                         let ctag = ctor_tag_of(p, le, cd);
                         let ci_info = ctor_info(p, cx, cd);
@@ -2651,7 +2651,7 @@ fn lower_comptime_clone(
                         let pat = if(ci + 1 == ctors.len()) { emit_pat(Pat::Wild) } else { emit_pat(Pat::Int(ctag as i128)) };
                         with_clause(&mut sw, vec1(pat), 2) { ai =>
                             let mut cloned = Vec::with_capacity(fts.len());
-                            for_n(fts.len()) { fi =>
+                            for(0..fts.len()) { fi =>
                                 let f_st = resolve_deep(cx, le, fts[fi], 0);
                                 let f_core_ty = lower_ty(p, cx, le, f_st);
                                 let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
@@ -2671,7 +2671,7 @@ fn lower_comptime_clone(
                             if(fields.len() == 0) { lower_unit(le, anf1) }
                             else {
                                 let mut cloned = Vec::with_capacity(fields.len());
-                                for_n(fields.len()) { fi =>
+                                for(0..fields.len()) { fi =>
                                     let f_st = resolve_deep(cx, le, fields[fi].1, 0);
                                     let f_core_ty = lower_ty(p, cx, le, f_st);
                                     let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
@@ -2685,7 +2685,7 @@ fn lower_comptime_clone(
                             let ctors = ctors_of_type(le, decl);
                             let ctag = if(ctors.len() > 0) { ctor_tag_of(p, le, ctors[0]) } else { 0 };
                             let mut cloned = Vec::with_capacity(fields.len());
-                            for_n(fields.len()) { fi =>
+                            for(0..fields.len()) { fi =>
                                 let f_st = resolve_deep(cx, le, fields[fi].1, 0);
                                 let f_core_ty = lower_ty(p, cx, le, f_st);
                                 let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
@@ -2781,7 +2781,7 @@ fn lower_for_fields_of(
     let align_lid = if(cl.pats.len >= 3) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 2]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
     let tname_lid = if(cl.pats.len >= 4) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 3]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
     let usize_ty = emit_ty(Ty::Scalar(-64i128));
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         let fname = clone(&fields[fi].0);
         let f_st = resolve_deep(cx, le, fields[fi].1, 0);
         let f_core_ty = lower_ty(p, cx, le, f_st);
@@ -2816,7 +2816,7 @@ fn lower_unroll(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     if(clauses.len == 0) { return(lower_unit(le, anf), @lower_unroll) };
     let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
     let idx_lid = if(cl.pats.len >= 1) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
-    for_n(n) { k =>
+    for(0..n) { k =>
         let saved_ct = le.cur_ct_binds.len();
         if(idx_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (idx_lid, CtVal::Int(k as i128, -64i128))) };
         with_scope(fc) { fc => let _ = lower_stmts_val(p, cx, le, fc, anf, cl.stmts); () };
@@ -2836,7 +2836,7 @@ fn lower_comptime_fn_call(
     let call_st = build_call_store_ty(cx, le, callee, NONE, args, e);
     let (concrete_store, mut targs) = (if(call_st != NONE) { resolve_deep(cx, le, call_st, 0) } else { sig.ty }, Vec::new());
     if(sig.glen > 0 and { concrete_store != NONE }) { match_targs(cx, sig.ty, concrete_store, &mut targs, 0) };
-    for_n(cta.len()) { ei0 =>
+    for(0..cta.len()) { ei0 =>
         grow_none(&mut targs, ei0);
         if(targs[ei0] == NONE) { let ex = find(&cx.s, cta[ei0]); if(ex != NONE and { cx.s.nodes[ex].k != T_VAR }) { targs[ei0] = ex }; };
     };
@@ -2845,7 +2845,7 @@ fn lower_comptime_fn_call(
     let inst_fn = find(&cx.s, inst_ty);
     let (all_ps, ret_s) = (fn_params(&cx.s, inst_fn), fn_ret(&cx.s, inst_fn));
     let (mut ct_vals, mut rt_args, mut rt_ptys, mut ct_key): (Vec<(usize, CtVal)>, Vec<usize>, Vec<usize>, String) = (Vec::new(), Vec::new(), Vec::new(), String::new());
-    for_n(args.len()) { i =>
+    for(0..args.len()) { i =>
         if(i < mask.len() and { mask[i] }) {
             let v = eval_ct_expr_here(p, cx, le, fc, args[i], pos);
             if(ct_key.len() > 0) { ct_key.push('_') };
@@ -3013,7 +3013,7 @@ fn lower_expr_raw_default(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut F
                 lower_expr(p, cx, le, fc, anf, inner)
             } else {
                 let (mut atoms, mut tys) = (Vec::with_capacity(sp.len), Vec::with_capacity(sp.len));
-                for_n(sp.len) { i =>
+                for(0..sp.len) { i =>
                     let ei = cx.hir.ids[sp.start + i];
                     match(cx.hir.ex[ei]) {
                         HExpr::Spread(inner) =>
@@ -3023,7 +3023,7 @@ fn lower_expr_raw_default(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut F
                                 let rps = parts(&cx.s, ist);
                                 if(rps.len() > 0) {
                                     let iv = match(ia) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ia), ity)) { Atom::Var(v) => v, _ => 0 } };
-                                    for_n(rps.len()) { k =>
+                                    for(0..rps.len()) { k =>
                                         let ety = lower_ty(p, cx, le, rps[k]);
                                         Vec::push(&mut atoms, anf_let(anf, Rhs::Place(iv, emit_nums(vec1(k))), ety));
                                         Vec::push(&mut tys, ety)
@@ -3109,7 +3109,7 @@ fn lower_expr_raw_default(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut F
                                         let (ps0, ctors) = (parts(&cx.s, bx), ctors_of_type(le, cx.s.heads[cx.s.nodes[bx].h].decl));
                                         if(ctors.len() == 1) { let c_i = ctor_info(p, cx, ctors[0]); let ft = if(ps0.len() > 0) { subst(&mut cx.s, c_i.fields, &ps0) } else { c_i.fields }; parts(&cx.s, ft) } else { Vec::new() }
                                     } else { Vec::new() };
-                                for_n_rev(fts.len()) { fi =>
+                                for((0..fts.len()).rev()) { fi =>
                                     if(fi != idx) {
                                         if(ensure_drop_glue(p, cx, le, fts[fi])) { (fdfid, fdfty) =>
                                             let ofp = anf_mem(ci, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(fi as i128)), ref_bty, emit_ty(Ty::Ref(lower_ty(p, cx, le, fts[fi]))));
@@ -3483,11 +3483,11 @@ fn lower_record(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     };
     let fnames = &p.decls[cd].fields; let tag = ctor_tag_of(p, le, cd);
     let mut vals = Vec::filled(fnames.len(), Atom::Int(0i128));
-    for_n(fsp.len) { k =>
+    for(0..fsp.len) { k =>
         let rf = cx.hir.rf[fsp.start + k];
         if(rf.name_tok != HNONE) {
             let (fnm, (va, _)) = (Tree::token_text(t, rf.name_tok), lower_expr(p, cx, le, fc, anf, rf.val));
-            for_n(fnames.len()) { fi => if(fnames[fi].as_str() == fnm) { Vec::replace(&mut vals, fi, va); () }; }
+            for(0..fnames.len()) { fi => if(fnames[fi].as_str() == fnm) { Vec::replace(&mut vals, fi, va); () }; }
         };
     };
     (anf_ctor(anf, tag, vals, rty), rty)
@@ -3681,7 +3681,7 @@ fn lower_call_args_rec(
             Some(inner_e) =>
                 let ((va, vty), (mut cap_atoms, mut cap_tys, base_binds)) = (lower_expr(p, cx, le, fc, anf, inner_e), capture_env(fc));
                 let (ref_ty, drop_opt, mut inner_acc) = (emit_ty(Ty::Ref(vty)), if(is_borrowed_place(cx, le, fc, inner_e)) { None } else { ensure_drop_glue(p, cx, le, expr_store_ty(cx, inner_e)) }, Vec::new());
-                for_n(acc.len()) { ai => let slot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, acc[ai]); Vec::push(&mut cap_tys, acc_tys[ai]); Vec::push(&mut inner_acc, Atom::Var(slot)) };
+                for(0..acc.len()) { ai => let slot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, acc[ai]); Vec::push(&mut cap_tys, acc_tys[ai]); Vec::push(&mut inner_acc, Atom::Var(slot)) };
                 let inner_target = match(target) {
                     CallTarget::CFn(fa, fty) => let fslot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, fa); Vec::push(&mut cap_tys, fty); CallTarget::CFn(Atom::Var(fslot), fty),
                     other => other
@@ -3695,7 +3695,7 @@ fn lower_call_args_rec(
                             let (mut bd_caps, mut bd_ctys, bd_binds) = capture_env(fci);
                             let cslot = bd_caps.len(); Vec::push(&mut bd_caps, Atom::Var(0)); Vec::push(&mut bd_ctys, ref_ty);
                             let mut bd_acc = Vec::with_capacity(na.len());
-                            for_n(na.len()) { ai => let sl = bd_caps.len(); Vec::push(&mut bd_caps, na[ai]); Vec::push(&mut bd_ctys, nt[ai]); Vec::push(&mut bd_acc, Atom::Var(sl)) };
+                            for(0..na.len()) { ai => let sl = bd_caps.len(); Vec::push(&mut bd_caps, na[ai]); Vec::push(&mut bd_ctys, nt[ai]); Vec::push(&mut bd_acc, Atom::Var(sl)) };
                             let bd_target = match(inner_target) {
                                 CallTarget::CFn(fa, fty) => let fsl = bd_caps.len(); Vec::push(&mut bd_caps, fa); Vec::push(&mut bd_ctys, fty); CallTarget::CFn(Atom::Var(fsl), fty),
                                 other => other
@@ -3835,7 +3835,7 @@ fn build_call_store_ty(cx: &mut Cx, le: &LowerEnv, callee: usize, recv_st: usize
     if(call_st0 != NONE and { cx.s.nodes[find(&cx.s, call_st0)].k == T_FN }) { call_st0 } else {
         let mut fps: Vec<usize> = Vec::new();
         if(recv_st != NONE) { Vec::push(&mut fps, resolve_store_ty(cx, le, recv_st)) };
-        for_n(args.len()) { ai => Vec::push(&mut fps, resolve_store_ty(cx, le, coerced_store_ty(cx, args[ai]))) };
+        for(0..args.len()) { ai => Vec::push(&mut fps, resolve_store_ty(cx, le, coerced_store_ty(cx, args[ai]))) };
         make_call_st(cx, le, &fps, expr_store_ty(cx, call_e))
     }
 }
@@ -4173,7 +4173,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let h_a = anf_let(anf, Rhs::Place(tv, emit_nums(vec1(0))), h_ty);
         let (rest_a, rest_ty) = if(tps.len() <= 1) { lower_unit(le, anf) } else {
             let (mut ras, mut rtys) = (Vec::with_capacity(tps.len() - 1), Vec::with_capacity(tps.len() - 1));
-            for_range(1, tps.len()) { k =>
+            for(1..tps.len()) { k =>
                 let ek_ty = lower_ty(p, cx, le, tps[k]);
                 Vec::push(&mut ras, anf_let(anf, Rhs::Place(tv, emit_nums(vec1(k))), ek_ty));
                 Vec::push(&mut rtys, ek_ty)
@@ -4192,7 +4192,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         Vec::push(&mut atoms, ha); Vec::push(&mut tys, hty);
         if(rps.len() > 0) {
             let rv = match(ra) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ra), rty_in)) { Atom::Var(v) => v, _ => 0 } };
-            for_n(rps.len()) { k =>
+            for(0..rps.len()) { k =>
                 let ek_ty = lower_ty(p, cx, le, rps[k]);
                 Vec::push(&mut atoms, anf_let(anf, Rhs::Place(rv, emit_nums(vec1(k))), ek_ty));
                 Vec::push(&mut tys, ek_ty)
@@ -4208,7 +4208,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let (mut atoms, mut tys) = (Vec::with_capacity(1 + rps.len()), Vec::with_capacity(1 + rps.len()));
         if(rps.len() > 0) {
             let rv = match(ra) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ra), rty_in)) { Atom::Var(v) => v, _ => 0 } };
-            for_n(rps.len()) { k =>
+            for(0..rps.len()) { k =>
                 let ek_ty = lower_ty(p, cx, le, rps[k]);
                 Vec::push(&mut atoms, anf_let(anf, Rhs::Place(rv, emit_nums(vec1(k))), ek_ty));
                 Vec::push(&mut tys, ek_ty)
@@ -4228,7 +4228,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let h_ref = anf_mem(anf, MemOp::Focus, vec2(pa, Atom::Int(0i128)), pty, h_ref_ty);
         let (tail_val, tail_ty) = if(tps.len() <= 1) { lower_unit(le, anf) } else {
             let (mut vals, mut tys) = (Vec::with_capacity(tps.len() - 1), Vec::with_capacity(tps.len() - 1));
-            for_range(1, tps.len()) { k =>
+            for(1..tps.len()) { k =>
                 let ek_ty = lower_ty(p, cx, le, tps[k]);
                 let ek_ptr = anf_mem(anf, MemOp::Focus, vec2(pa, Atom::Int(k as i128)), pty, emit_ty(Ty::Ref(ek_ty)));
                 Vec::push(&mut vals, anf_load(anf, ek_ptr, ek_ty));
@@ -4306,7 +4306,7 @@ fn scan_used_expr(cx: &Cx, le: &mut LowerEnv, e: usize, g: usize) {
     }
 }
 fn scan_used_stmts(cx: &Cx, le: &mut LowerEnv, stmts: HSpan, g: usize) {
-    for_n(stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => scan_used_expr(cx, le, init_e, g),
         HStmt::Expr(e, _) => scan_used_expr(cx, le, e, g),
         HStmt::Defer(e) => scan_used_expr(cx, le, e, g),
@@ -4315,12 +4315,12 @@ fn scan_used_stmts(cx: &Cx, le: &mut LowerEnv, stmts: HSpan, g: usize) {
     } }
 }
 fn scan_used_clauses(cx: &Cx, le: &mut LowerEnv, cs: HSpan, g: usize) {
-    for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_used_expr(cx, le, cl.guard, g) }; scan_used_stmts(cx, le, cl.stmts, g) }
+    for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_used_expr(cx, le, cl.guard, g) }; scan_used_stmts(cx, le, cl.stmts, g) }
 }
 fn capture_env_marked(fc: &FnCtx, le: &LowerEnv, g: usize) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit} {
     let (n, ref_int_ty) = (fc.binds.len(), emit_ty(Ty::Ref(le.int_ty)));
     let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
-    for_n(n) { i =>
+    for(0..n) { i =>
         let b = fc.binds[i];
         if(lid_is_marked(le, b.local_id, g)) {
             let slot = cap_atoms.len();
@@ -4356,7 +4356,7 @@ fn capture_env_for_closure(
     let mode = HashMap::get_or(&le.move_clo_exprs, &clo_e, MOVE_CLO_NONE);
     let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let mut moved_any_cell = false;
-    for_n(n) { i =>
+    for(0..n) { i =>
         let b = fc.binds[i];
         if(lid_is_marked(le, b.local_id, g)) {
             let mut moved_val = false;
@@ -4419,7 +4419,7 @@ fn capture_for_closure_clauses(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &
 fn capture_env(fc: &FnCtx) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit} {
     let (n, ref_int_ty) = (fc.binds.len(), emit_ty(Ty::Ref(emit_ty(Ty::Int))));
     let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
-    for_n(n) { i =>
+    for(0..n) { i =>
         let b = fc.binds[i];
         let slot = cap_atoms.len();
         Vec::push(&mut cap_atoms, Atom::Var(b.slot));
@@ -4437,7 +4437,7 @@ fn capture_env(fc: &FnCtx) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit}
 fn capture_env_skip(fc: &FnCtx, skip: &Vec<usize>) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit} {
     let (n, ref_int_ty) = (fc.binds.len(), emit_ty(Ty::Ref(emit_ty(Ty::Int))));
     let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
-    for_n(n) { i =>
+    for(0..n) { i =>
         let b = fc.binds[i];
         if(skip.contains(&i)) {
             Vec::push(&mut inner_binds, Binding { local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: DropFlag::AlignUnchecked })
@@ -4458,7 +4458,7 @@ fn capture_env_skip(fc: &FnCtx, skip: &Vec<usize>) -> (Vec<Atom>, Vec<usize>, Ve
 }
 fn find_align16_binds(fc: &FnCtx) -> Vec<usize> / {CoreEmit} {
     let mut out = Vec::new();
-    for_n(fc.binds.len()) { i =>
+    for(0..fc.binds.len()) { i =>
         let b = fc.binds[i];
         if(not(b.is_cell) and { lay_of_ty(b.ty).align > 8 }) { Vec::push(&mut out, i) };
     };
@@ -4479,14 +4479,14 @@ where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize)
         with_cell_scope(fc, anf, "%acell_", Atom::Var(b.slot), ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai => body(fci, ai) }
     } else {
         let (mut vals, mut vtys) = (Vec::with_capacity(a_idxs.len()), Vec::with_capacity(a_idxs.len()));
-        for_n(a_idxs.len()) { j => let b = fc.binds[a_idxs[j]]; Vec::push(&mut vals, Atom::Var(b.slot)); Vec::push(&mut vtys, b.ty) };
+        for(0..a_idxs.len()) { j => let b = fc.binds[a_idxs[j]]; Vec::push(&mut vals, Atom::Var(b.slot)); Vec::push(&mut vtys, b.ty) };
         let tup_ty = emit_ty(Ty::Tuple(emit_ty_list(vtys)));
         let tup_a = anf_ctor(anf, 0, vals, tup_ty);
         let tup_ref_ty = emit_ty(Ty::Ref(tup_ty));
         let (cap_atoms, cap_tys, base_binds) = capture_env_skip(fc, &a_idxs);
         let inner_binds = shift_binds(&base_binds, 1);
         with_cell_scope(fc, anf, "%acell_", tup_a, tup_ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
-            for_n(a_idxs.len()) { j =>
+            for(0..a_idxs.len()) { j =>
                 let idx = a_idxs[j];
                 let b = fci.binds[idx];
                 let fp = anf_mem(ai, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(j as i128)), tup_ref_ty, emit_ty(Ty::Ref(b.ty)));
@@ -4501,7 +4501,7 @@ fn lower_else_branch(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
     if(else_e == HNONE) { if(rty == le.unit_ty) { lower_unit(le, anf).0 } else { lower_none_val(le, anf, rty).0 } } else { lower_block_body(p, cx, le, fc, anf, else_e).0 }
 }
 fn emit_wild_drops(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, wds: &Vec<(usize, usize, usize, usize)>) / {CoreEmit} {
-    for_n_rev(wds.len()) { i => let (sl, ty, dfid, dfty) = wds[i]; emit_drop_val(le, fc, anf, Atom::Var(sl), ty, dfid, dfty) }
+    for((0..wds.len()).rev()) { i => let (sl, ty, dfid, dfty) = wds[i]; emit_drop_val(le, fc, anf, Atom::Var(sl), ty, dfid, dfty) }
 }
 fn with_pat_switch1<F, G>(
     p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
@@ -4535,7 +4535,7 @@ where F: for<'a, 'b, 'c, 'd> Fn<(&'a mut Cx, &'b mut LowerEnv, &'c mut FnCtx, &'
         let bbi = with_sub_ctx(fc, shift_binds(&body_base_binds, nb)) { fc0 =>
             fc0.cur_fn = boid;
             let base_n = fc0.binds.len();
-            for_n(nb) { bi => Vec::push(&mut fc0.binds, mk_bind_st(body_lids[bi], bi, body_tys[bi], false, body_sts[bi])) };
+            for(0..nb) { bi => Vec::push(&mut fc0.binds, mk_bind_st(body_lids[bi], bi, body_tys[bi], false, body_sts[bi])) };
             let mut a0 = open_anf(nb + body_caps.len());
             let r0 = on_match(cx, le, fc0, &mut a0, base_n);
             anf_ret(a0, r0)
@@ -4574,7 +4574,7 @@ fn lower_is_cps(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     with_pat_switch1(p, cx, le, fc, anf, "%is_cps_", sa, sty, sst, pat_q, rty) { _cx, le, fc0, a0, base_n =>
         let nb = fc0.binds.len() - base_n;
         let (mut caps, mut cap_tys) = (Vec::with_capacity(nb), Vec::with_capacity(nb));
-        for_n(nb) { bi => let b = fc0.binds[base_n + bi]; Vec::push(&mut caps, Atom::Var(b.slot)); Vec::push(&mut cap_tys, b.ty) };
+        for(0..nb) { bi => let b = fc0.binds[base_n + bi]; Vec::push(&mut caps, Atom::Var(b.slot)); Vec::push(&mut cap_tys, b.ty) };
         let mut ofn_yes = open_synth(fc0, "%is_yes_");
         let yes_b = {
             let mut ay = open_anf(2 + nb);
@@ -4692,7 +4692,7 @@ fn lower_short_circuit(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCt
     let (prefix, eval_tag, short_tag) = if(is_and) { (if(is_bool) { "%if_" } else { "%and_" }, le.true_tag, le.false_tag) } else { ("%or_", le.false_tag, le.true_tag) };
     let env = capture_for_exprs(cx, le, fc, rhs_e, HNONE);
     with_switch1_env(fc, anf, prefix, va, vty, rty, env) { ofn, fc, inner_binds, nc =>
-        for_n(2) { step =>
+        for(0..2) { step =>
             if((step == 0) == is_and) { finish_eval_clause(p, cx, le, ofn, fc, inner_binds, nc, eval_tag, is_bool, rhs_e, rty) }
             else if(is_bool) { with_clause(ofn, vec1(emit_bool_pat(short_tag)), 1 + nc) { a1 => lower_bool(le, a1, not(is_and)).0 } }
             else { with_clause(ofn, vec1(emit_bind_ctor_pat(short_tag)), 2 + nc) { a1 => anf_ctor(a1, short_tag, vec1(Atom::Var(1 + nc)), rty) } }
@@ -4744,7 +4744,7 @@ fn emit_closure_drop_if_needed(
 ) -> Bool / {CoreEmit, LowerErr} {
     let mut drop_caps: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut is_drop_bind: Vec<Bool> = Vec::filled(inner_binds.len(), false);
-    for_n(inner_binds.len()) { i =>
+    for(0..inner_binds.len()) { i =>
         let b = inner_binds[i];
         if(not(b.is_cell)) {
             match(b.flag_info) {
@@ -4766,7 +4766,7 @@ fn emit_closure_drop_if_needed(
         };
     };
     if(drop_caps.len() == 0) { return(false, @emit_closure_drop_if_needed) };
-    for_n(inner_binds.len()) { i =>
+    for(0..inner_binds.len()) { i =>
         let b = inner_binds[i];
         let is_none = match(b.flag_info) { DropFlag::Plain => true, _ => false };
         if(not(b.is_cell) and { not(is_drop_bind[i]) } and { is_none }) {
@@ -4776,7 +4776,7 @@ fn emit_closure_drop_if_needed(
     let nc = cap_tys.len();
     let mut dofn = next_drop_fn(le, "%clo_drop_");
     with_clause(&mut dofn, map_n(nc) { _ => emit_pat(Pat::Wild) }, nc) { danf =>
-        for_n_rev(drop_caps.len()) { ci =>
+        for((0..drop_caps.len()).rev()) { ci =>
             let (slot, ty, dfid, dfty) = drop_caps[ci];
             emit_drop_slot(le, fc, danf, slot, ty, dfid, dfty)
         };
@@ -4792,7 +4792,7 @@ fn lower_thunk_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCt
     let (np, oid) = (param_tys.len(), ofn.id);
     let has_drop_caps = emit_closure_drop_if_needed(p, cx, le, fc, oid, &cap_tys, &mut inner_binds);
     if(clo_mode == MOVE_CLO_MULTI and { has_drop_caps }) {
-        for_n(inner_binds.len()) { i =>
+        for(0..inner_binds.len()) { i =>
             let b = inner_binds[i];
             if(not(b.is_cell)) {
                 inner_binds[i] = Binding { local_id: b.local_id, slot: b.slot, ty: b.ty, is_cell: false, st: b.st, flag_slot: b.flag_slot, flag_info: DropFlag::SkipDrop }
@@ -4802,7 +4802,7 @@ fn lower_thunk_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCt
     let (oc, bi) = (open_clause(map_n(np) { _ => emit_pat(Pat::Wild) }), with_sub_ctx(fc, shift_binds(&inner_binds, np)) { fci =>
         fci.cur_fn = oid;
         let (b_start, empty_mut) = (if(has_drop_caps or { moved_any_cell }) { 0 } else { fci.binds.len() }, Vec::new());
-        for_n(np) { j =>
+        for(0..np) { j =>
             if(ref_depth(cx, le, ps0[j]) == 0 and { type_needs_drop(p, cx, le, ps0[j]) }) {
                 Vec::push(&mut fci.binds, mk_bind_st(WILD_PARAM_BASE + j, j, param_tys[j], false, ps0[j]))
             };
@@ -4821,7 +4821,7 @@ fn lower_closure_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx
     let oid = ofn.id;
     let has_drop_caps = emit_closure_drop_if_needed(p, cx, le, fc, oid, &cap_tys, &mut inner_binds);
     if(clo_mode == MOVE_CLO_MULTI and { has_drop_caps }) {
-        for_n(inner_binds.len()) { i =>
+        for(0..inner_binds.len()) { i =>
             let b = inner_binds[i];
             if(not(b.is_cell)) {
                 inner_binds[i] = Binding { local_id: b.local_id, slot: b.slot, ty: b.ty, is_cell: false, st: b.st, flag_slot: b.flag_slot, flag_info: DropFlag::SkipDrop }
@@ -4839,7 +4839,7 @@ fn lower_closure_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx
         finish_clause(&mut ofn, open_clause(map_n(np) { _ => emit_pat(Pat::Wild) }), bi);
         close_fn_clo(anf, ofn, cap_atoms, cap_tys, param_tys, rty)
     } else {
-        for_n(if(is_arms) { clauses.len } else { 1 }) { i =>
+        for(0..(if(is_arms) { clauses.len } else { 1 })) { i =>
             let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
             let ps = if(is_arms and { cl.pats.len == 1 } and { np > 1 }) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Tuple(subs, _) => subs, _ => cl.pats } } else { cl.pats };
             let (oc, bi) = with_sub_ctx(fc, shift_binds(&inner_binds, np)) { fci =>
@@ -4907,7 +4907,7 @@ fn lower_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, q: usiz
             } else { parts(&cx.s, ci.fields) };
             let mut present = Vec::filled(fnames.len(), false);
             let mut field_q = Vec::filled(fnames.len(), HNONE);
-            for_n(fsp.len) { ki =>
+            for(0..fsp.len) { ki =>
                 let rf = cx.hir.rf[fsp.start + ki];
                 if(rf.name_tok != HNONE) {
                     let fnm = Tree::token_text(t, rf.name_tok);
@@ -5021,12 +5021,12 @@ fn capture_ext_state(
     let (mut cap_atoms, mut cap_tys, base_binds) = capture_env(fc);
     let inner_binds = shift_binds(&base_binds, param_count);
     let mut itasks = Vec::with_capacity(if(tasks.len() > task_from) { tasks.len() - task_from } else { 0 });
-    for_range(task_from, tasks.len()) { ti =>
+    for(task_from..tasks.len()) { ti =>
         let tk = tasks[ti];
         Vec::push(&mut itasks, PatTask { atom: cap_atom(tk.atom, tk.ty, param_count, &mut cap_atoms, &mut cap_tys), ty: tk.ty, st: tk.st, pat: tk.pat, no_wild_drop: tk.no_wild_drop })
     };
     let mut iwds = Vec::with_capacity(wds.len());
-    for_n(wds.len()) { wi =>
+    for(0..wds.len()) { wi =>
         let (sl, wty, dfid, dfty) = wds[wi];
         let wa = cap_atom(Atom::Var(sl), wty, param_count, &mut cap_atoms, &mut cap_tys);
         Vec::push(&mut iwds, (atom_slot(wa), wty, dfid, dfty))
@@ -5073,10 +5073,10 @@ fn collect_ext_pat_lids_rec(cx: &Cx, q: usize, lids: &mut Vec<usize>, toks: &mut
     match(cx.hir.pt[q]) {
         HPat::Bind(l, _, tok) => if(l != HNONE and { not(lids.contains(&l)) }) { Vec::push(lids, l); Vec::push(toks, tok) };,
         HPat::Ref(inner, _) => collect_ext_pat_lids_rec(cx, inner, lids, toks),
-        HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
-        HPat::Tuple(sp, _) => for_n(sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
-        HPat::Array(sp, _) => for_n(sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
-        HPat::Record(_, _, fsp, _) => for_n(fsp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.rf[fsp.start + i].val, lids, toks) },
+        HPat::Ctor(_, _, sp, _) => for(0..sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
+        HPat::Tuple(sp, _) => for(0..sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
+        HPat::Array(sp, _) => for(0..sp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks) },
+        HPat::Record(_, _, fsp, _) => for(0..fsp.len) { i => collect_ext_pat_lids_rec(cx, cx.hir.rf[fsp.start + i].val, lids, toks) },
         HPat::Rest(inner, l, tok) =>
             if(inner != HNONE) { collect_ext_pat_lids_rec(cx, inner, lids, toks) }
             else { if(l != HNONE and { not(lids.contains(&l)) }) { Vec::push(lids, l); Vec::push(toks, tok) }; },
@@ -5089,7 +5089,7 @@ fn collect_ext_pat_binders(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usi
     collect_ext_pat_lids_rec(cx, q, &mut lids, &mut toks);
     let t = ftree(p, file);
     let (mut tys, mut sts) = (Vec::with_capacity(lids.len()), Vec::with_capacity(lids.len()));
-    for_n(lids.len()) { i =>
+    for(0..lids.len()) { i =>
         let (lid, tok) = (lids[i], toks[i]);
         let mut st = NONE;
         if(tok != HNONE) { st = bind_store_ty(le, file, t.tokens[tok].start) };
@@ -5158,7 +5158,7 @@ fn call_ext_body(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, wds: &Vec<(us
 
 fn prepend_tasks(front: Vec<PatTask>, rest: &Vec<PatTask>, from: usize) -> Vec<PatTask> {
     let mut out = front;
-    for_range(from, rest.len()) { i => Vec::push(&mut out, rest[i]) };
+    for(from..rest.len()) { i => Vec::push(&mut out, rest[i]) };
     out
 }
 
@@ -5369,7 +5369,7 @@ fn lower_pat_worklist(
                 let tv = atom_slot(ensure_var_atom(anf, tk.atom, tk.ty));
                 let mut front: Vec<PatTask> = Vec::new();
                 let mut wds2 = map_n(wds.len()) { i => wds[i] };
-                for_n(n_elems) { fi =>
+                for(0..n_elems) { fi =>
                     let est = if(fi < tps.len()) { tps[fi] } else { NONE };
                     let (ea, ety, ef_st) = if(is_ref_val) {
                         let e_rty = emit_ty(Ty::Ref(if(est != NONE) { lower_ty(p, cx, le, est) } else { le.unit_ty }));
@@ -5406,7 +5406,7 @@ fn lower_pat_worklist(
                     let b_ok = with_sub_ctx(fc, clone_binds(&inner_binds)) { fc0 =>
                         fc0.cur_fn = oid; let mut a0 = open_anf(1 + nc);
                         let mut front: Vec<PatTask> = Vec::new();
-                        for_n(n_fields) { fi =>
+                        for(0..n_fields) { fi =>
                             let fst = if(fi < fts_s.len()) { fts_s[fi] } else { NONE };
                             let f_rty = emit_ty(Ty::Ref(if(fst != NONE) { lower_ty(p, cx, le, fst) } else { le.unit_ty }));
                             let f_rst = if(fst != NONE) { reference(&mut cx.s, inner_ref_mut, fst) } else { NONE };
@@ -5436,7 +5436,7 @@ fn lower_pat_worklist(
                         let mut a0 = open_anf(1 + nc + n_fields);
                         let mut front: Vec<PatTask> = Vec::new();
                         let mut iwds2 = map_n(iwds.len()) { i => iwds[i] };
-                        for_n(n_fields) { fi =>
+                        for(0..n_fields) { fi =>
                             let fst = if(fi < fts_s.len()) { fts_s[fi] } else { NONE };
                             let fty = if(fst != NONE) { lower_ty(p, cx, le, fst) } else { le.unit_ty };
                             let fslot = 1 + nc + fi;
@@ -5469,7 +5469,7 @@ fn lower_pat_worklist(
                 } else { parts(&cx.s, ci.fields) };
                 let mut present = Vec::filled(fnames.len(), false);
                 let mut field_q = Vec::filled(fnames.len(), HNONE);
-                for_n(fsp.len) { ki =>
+                for(0..fsp.len) { ki =>
                     let rf = cx.hir.rf[fsp.start + ki];
                     if(rf.name_tok != HNONE) {
                         let fnm = Tree::token_text(t, rf.name_tok);
@@ -5485,7 +5485,7 @@ fn lower_pat_worklist(
                     let b_ok = with_sub_ctx(fc, clone_binds(&inner_binds)) { fc0 =>
                         fc0.cur_fn = oid; let mut a0 = open_anf(1 + nc);
                         let mut front: Vec<PatTask> = Vec::new();
-                        for_n(fnames.len()) { fi =>
+                        for(0..fnames.len()) { fi =>
                             if(present[fi]) {
                                 let fst = if(fi < fts_s.len()) { fts_s[fi] } else { NONE };
                                 let f_rty = emit_ty(Ty::Ref(if(fst != NONE) { lower_ty(p, cx, le, fst) } else { le.int_ty }));
@@ -5510,7 +5510,7 @@ fn lower_pat_worklist(
                         fc0.cur_fn = oid; let mut a0 = open_anf(1 + nc + fnames.len());
                         let mut front: Vec<PatTask> = Vec::new();
                         let mut iwds2 = map_n(iwds.len()) { i => iwds[i] };
-                        for_n(fnames.len()) { fi =>
+                        for(0..fnames.len()) { fi =>
                             let fst = if(fi < fts_s.len()) { fts_s[fi] } else { NONE };
                             let fty = if(fst != NONE) { lower_ty(p, cx, le, fst) } else { le.int_ty };
                             let fslot = 1 + nc + fi;
@@ -5562,7 +5562,7 @@ fn lower_pat_worklist(
                     ) -> Atom / {CoreEmit, LowerErr} {
                         let elem_sz = anf_mem(a0, MemOp::SizeOf, vec1(pa), ptr_ty, usize_ty);
                         let mut front: Vec<PatTask> = Vec::new();
-                        for_n(n_pre) { pi =>
+                        for(0..n_pre) { pi =>
                             let ep = if(pi == 0) { pa } else {
                                 let boff = anf_prim(a0, Prim::Int(IntOp::Wmul, -64i128), vec2(anf_cast(a0, Atom::Int(pi as i128), -64i128, usize_ty), elem_sz), usize_ty);
                                 anf_mem(a0, MemOp::Offset, vec2(pa, boff), ptr_ty, ptr_ty)
@@ -5587,7 +5587,7 @@ fn lower_pat_worklist(
                                 Vec::push(&mut front, PatTask { atom: sub_sl, ty: sl_ty, st: base_st, pat: rq, no_wild_drop: true })
                             };
                         };
-                        for_n(n_suf) { si =>
+                        for(0..n_suf) { si =>
                             let off_end = n_suf - si;
                             let idx_a = anf_prim(a0, Prim::Int(IntOp::Sub, -64i128), vec2(la, anf_cast(a0, Atom::Int(off_end as i128), -64i128, usize_ty)), usize_ty);
                             let boff = anf_prim(a0, Prim::Int(IntOp::Wmul, -64i128), vec2(idx_a, elem_sz), usize_ty);
@@ -5633,7 +5633,7 @@ fn lower_pat_worklist(
                     } else { min_len };
                     let mut front: Vec<PatTask> = Vec::new();
                     let usize_ty = emit_ty(Ty::Scalar(-64i128));
-                    for_n(n_pre) { pi =>
+                    for(0..n_pre) { pi =>
                         let (ea, ety, est) = if(is_ref_val) {
                             let e_rty = emit_ty(Ty::Ref(elem_ty));
                             let e_rst = reference(&mut cx.s, inner_ref_mut, elem_st);
@@ -5643,7 +5643,7 @@ fn lower_pat_worklist(
                         };
                         Vec::push(&mut front, PatTask { atom: ea, ty: ety, st: est, pat: cx.hir.ids[subs.start + pi], no_wild_drop: tk.no_wild_drop })
                     };
-                    for_n(n_suf) { si =>
+                    for(0..n_suf) { si =>
                         let idx = arr_len - n_suf + si;
                         let (ea, ety, est) = if(is_ref_val) {
                             let e_rty = emit_ty(Ty::Ref(elem_ty));
@@ -5667,7 +5667,7 @@ fn parse_uint_opt(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     if(b.len() == 0) { return(None, @parse_uint_opt) };
     let mut v = 0usize;
-    for_n(b.len()) { i => let c = int(b[i]); if(c < 48 or { c > 57 }) { return(None, @parse_uint_opt) }; v = v * 10 + ((c - 48) as usize) };
+    for(0..b.len()) { i => let c = int(b[i]); if(c < 48 or { c > 57 }) { return(None, @parse_uint_opt) }; v = v * 10 + ((c - 48) as usize) };
     Some(v)
 }
 
@@ -5681,11 +5681,11 @@ fn lower_ext_arm(
     let n_p = if(ps.len < np) { ps.len } else { np };
     let (mut body_lids, mut body_tys, mut body_sts): (Vec<usize>, Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
     let mut mut_lids: Vec<usize> = Vec::new();
-    for_n(n_p) { j =>
+    for(0..n_p) { j =>
         let pq = cx.hir.ids[ps.start + j];
         collect_mut_pat_lids(cx, pq, &mut mut_lids);
         let (ls, ts, ss) = collect_ext_pat_binders(p, cx, le, fc.file, pq, scrut_sts[j]);
-        for_n(ls.len()) { k =>
+        for(0..ls.len()) { k =>
             if(not(body_lids.contains(&ls[k]))) {
                 Vec::push(&mut body_lids, ls[k]); Vec::push(&mut body_tys, ts[k]); Vec::push(&mut body_sts, ss[k])
             };
@@ -5698,7 +5698,7 @@ fn lower_ext_arm(
     let bbi = with_sub_ctx(fc, shift_binds(&body_base_binds, nb)) { fci =>
         fci.cur_fn = boid;
         let bind_start = fci.binds.len();
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             Vec::push(&mut fci.binds, mk_bind_st(body_lids[bi], bi, body_tys[bi], false, body_sts[bi]));
             record_dbg_var(p, cx, le, boid, body_lids[bi], bi, bi + 1, body_tys[bi], body_sts[bi], false)
         };
@@ -5763,7 +5763,7 @@ fn lower_ref_arm_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fci: &mut FnCtx
             if(cdecl != NONE) {
                 let ctag = ctor_tag_of(p, le, cdecl);
                 let fnames = &p.decls[cdecl].fields;
-                for_n(fsp.len) { ki =>
+                for(0..fsp.len) { ki =>
                     let rf = cx.hir.rf[fsp.start + ki];
                     if(rf.name_tok != HNONE) {
                         let fnm = Tree::token_text(t, rf.name_tok);
@@ -5784,7 +5784,7 @@ fn lower_ref_arm_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fci: &mut FnCtx
     };
     match(ref_arm_tag(p, cx, le, t, pat_q)) {
         Some((ctag, sub_ps)) =>
-            for_n(sub_ps.len) { fi => match(cx.hir.pt[cx.hir.ids[sub_ps.start + fi]]) {
+            for(0..sub_ps.len) { fi => match(cx.hir.pt[cx.hir.ids[sub_ps.start + fi]]) {
                 HPat::Bind(lid, _, tok) =>
                     let fty = if(tok != HNONE) { bind_ty_at(p, cx, le, fci.file, t.tokens[tok].start, le.int_ty) } else { le.int_ty };
                     match(anf_mem(ai, MemOp::Focus, vec3(Atom::Var(ref_slot), Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_ty, fty)) { Atom::Var(slot) => Vec::push(&mut fci.binds, mk_bind(lid, slot, fty, false)), _ => () },
@@ -5802,11 +5802,11 @@ fn emit_ref_clause(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, b
     }
 }
 fn lower_ref_switch(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, sa: Atom, sty: usize, arms: &Vec<(usize, HSpan)>, allow_bind: Bool, rty: usize) -> (Atom, usize, Atom) / {CoreEmit, LowerErr} {
-    let env = if(fc.binds.len() == 0) { (Vec::new(), Vec::new(), Vec::new()) } else { le.used_gen = le.used_gen + 1; let g = le.used_gen; for_n(arms.len()) { i => scan_used_stmts(cx, le, arms[i].1, g) }; capture_env_marked(fc, le, g) };
+    let env = if(fc.binds.len() == 0) { (Vec::new(), Vec::new(), Vec::new()) } else { le.used_gen = le.used_gen + 1; let g = le.used_gen; for(0..arms.len()) { i => scan_used_stmts(cx, le, arms[i].1, g) }; capture_env_marked(fc, le, g) };
     let (tag_a, (mut cap_atoms, mut cap_tys, base_binds), t) = (anf_mem(anf, MemOp::Tag, vec1(sa), sty, le.int_ty), env, ftree(p, fc.file));
     let ref_cap_slot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, sa); Vec::push(&mut cap_tys, sty);
     let (nc, mut ofn) = (cap_atoms.len(), open_synth(fc, prefix));
-    for_n(arms.len()) { i => let (pq, stmts) = arms[i]; let (oc, bi) = emit_ref_clause(p, cx, le, fc, &base_binds, nc, t, pq, stmts, ref_cap_slot, sty, allow_bind); finish_clause(&mut ofn, oc, bi) };
+    for(0..arms.len()) { i => let (pq, stmts) = arms[i]; let (oc, bi) = emit_ref_clause(p, cx, le, fc, &base_binds, nc, t, pq, stmts, ref_cap_slot, sty, allow_bind); finish_clause(&mut ofn, oc, bi) };
     let (clo, fty) = close_fn_clo(anf, ofn, cap_atoms, cap_tys, vec1(le.int_ty), rty); (clo, fty, tag_a)
 }
 fn lower_ref_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, sa: Atom, sty: usize, clauses: HSpan, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
@@ -5847,7 +5847,7 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
     if(has_ref_pat) { lower_ref_match(p, cx, le, fc, anf, sa, sty, clauses, rty) } else {
         let ((cap_atoms, cap_tys, inner_binds), fid, (m_at, _)) = (capture_for_clauses(cx, le, fc, clauses), fc.next_id, Tree::span(t, cx.hir.ex_cst[arms_e]));
         fc.next_id = fid + 1; let (nc, mut ofn) = (cap_atoms.len(), open_fn(str_cat(("%match_", fid, "@", Tree::line_col_at(t, m_at).0))));
-        for_n(clauses.len) { i =>
+        for(0..clauses.len) { i =>
             let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
             let (oc, bi) = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fci =>
                 let (mut d, bind_start, mut mut_lids, mut wds, pr0, prev_scrut) = (1 + nc, fci.binds.len(), Vec::new(), Vec::new(), le.pending_refs.len(), le.cur_match_scrut);
@@ -6048,7 +6048,7 @@ fn expr_loop_ctrl_status(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize
 }
 fn stmts_loop_ctrl_status(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, ss: HSpan, break_d: usize, cont_d: usize) -> usize / {CoreEmit, LowerErr} {
     let mut st = 0usize;
-    for_n(ss.len) { i =>
+    for(0..ss.len) { i =>
         if(st < 2) {
             match(cx.hir.st[cx.hir.ids[ss.start + i]]) {
                 HStmt::Let(pat_q, _, init_e, _) =>
@@ -6341,7 +6341,7 @@ fn try_lower_loop(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
         if(le.bool_decl == NONE) { return(None, @try_lower_loop) };
         let res_h = cx.s.heads.len();
         let mut rh = NONE;
-        for_n(res_h) { hi => if(rh == NONE and { cx.s.heads[hi].decl == le.bool_decl }) { rh = hi }; };
+        for(0..res_h) { hi => if(rh == NONE and { cx.s.heads[hi].decl == le.bool_decl }) { rh = hi }; };
         if(rh == NONE) { return(None, @try_lower_loop) };
         let u_st = cx.s.unit;
         let opt_st = con(&mut cx.s, rh, &vec2(ret_st, u_st));
@@ -6704,7 +6704,7 @@ fn lower_op_arm(
 ) -> usize / {CoreEmit, LowerErr} {
     let t = ftree(p, fc.file);
     let op_sig = fn_sig(p, cx, op_decl); let (ops_ps0, mut eff_targs) = (fn_params(&cx.s, op_sig.ty), Vec::new());
-    for_n(if(ops_ps0.len() < sub_ps.len) { ops_ps0.len() } else { sub_ps.len }) { ej => match(cx.hir.pt[cx.hir.ids[sub_ps.start + ej]]) {
+    for(0..(if(ops_ps0.len() < sub_ps.len) { ops_ps0.len() } else { sub_ps.len })) { ej => match(cx.hir.pt[cx.hir.ids[sub_ps.start + ej]]) {
         HPat::Bind(_, _, btok) => if(btok != HNONE) { let bst = bind_store_ty(le, fc.file, t.tokens[btok].start); if(bst != NONE) { match_targs(cx, ops_ps0[ej], bst, &mut eff_targs, 0) }; };, _ => ()
     } };
     if(sub_ps.len > ops_ps0.len()) { match(cx.hir.pt[cx.hir.ids[sub_ps.start + ops_ps0.len()]]) {
@@ -6720,7 +6720,7 @@ fn lower_op_arm(
     let arm_p = ops_ps.len() + (if(op_res != NO) { 1 } else { 0 });
     with_sub_ctx(fc, shift_binds(inner_binds, arm_p)) { fci =>
         let (mut d, bind_start, mut mut_lids, mut arm_pats, mut arm_ptys, mut wds) = (arm_p + nc, fci.binds.len(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for_n(ops_ps.len()) { j =>
+        for(0..ops_ps.len()) { j =>
             let pt = lower_ty(p, cx, le, ops_ps[j]); Vec::push(&mut arm_ptys, pt);
             Vec::push(&mut arm_pats, if(j < sub_ps.len) {
                 let pq = cx.hir.ids[sub_ps.start + j];
@@ -6824,7 +6824,7 @@ fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     let (rty, subj_ty, (cap_atoms, cap_tys, inner_binds)) = (expr_ty(p, cx, le, e), expr_ty(p, cx, le, subj_e), capture_for_clauses(cx, le, fc, clauses));
     let (nc, h_idx, mut ret_fn_id) = (cap_atoms.len(), le.handle_ops.len(), NONE);
     Vec::push(&mut le.handle_ops, Vec::new());
-    for_n(clauses.len) { i =>
+    for(0..clauses.len) { i =>
         let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
         let op_arm = if(cl.pats.len > 0) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Ctor(op_decl, _, sub_ps, _) => if(op_decl != HNONE) { Some((op_decl, sub_ps)) } else { None }, _ => None } } else { None };
         match(op_arm) {
@@ -6946,13 +6946,13 @@ fn scan_borrowed_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, usize>) {
     };
     match(cx.hir.ex[e]) {
         HExpr::Block(stmts, _, _) => scan_borrowed_stmts(cx, stmts, m),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
-        HExpr::Handle(subj, cs) => scan_borrowed_expr(cx, subj, m); for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
+        HExpr::Closure(cs, _, _) => for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
+        HExpr::Handle(subj, cs) => scan_borrowed_expr(cx, subj, m); for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
         _ => for_hex_sub(&cx.hir, e) { sub => scan_borrowed_expr(cx, sub, m) }
     }
 }
 fn scan_borrowed_stmts(cx: &Cx, stmts: HSpan, m: &mut HashMap<usize, usize>) {
-    for_n(stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => if(init_e != HNONE) { scan_borrowed_expr(cx, init_e, m) };,
         HStmt::Expr(e, _) => scan_borrowed_expr(cx, e, m),
         HStmt::Defer(e) => scan_borrowed_expr(cx, e, m),
@@ -6979,21 +6979,21 @@ fn scan_mut_lids_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, Bool>) {
     if(e == HNONE) { return((), @scan_mut_lids_expr) };
     match(cx.hir.ex[e]) {
         HExpr::Block(stmts, _, _) => scan_mut_lids_stmts(cx, stmts, m),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i =>
+        HExpr::Closure(cs, _, _) => for(0..cs.len) { i =>
             let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
             let mut ml = Vec::new();
-            for_n(cl.pats.len) { k => collect_mut_pat_lids(cx, cx.hir.ids[cl.pats.start + k], &mut ml) };
-            for_n(ml.len()) { k => HashMap::insert(m, ml[k], true); () };
+            for(0..cl.pats.len) { k => collect_mut_pat_lids(cx, cx.hir.ids[cl.pats.start + k], &mut ml) };
+            for(0..ml.len()) { k => HashMap::insert(m, ml[k], true); () };
             if(cl.guard != HNONE) { scan_mut_lids_expr(cx, cl.guard, m) };
             scan_mut_lids_stmts(cx, cl.stmts, m)
         },
         HExpr::Handle(subj, cs) =>
             scan_mut_lids_expr(cx, subj, m);
-            for_n(cs.len) { i =>
+            for(0..cs.len) { i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
                 let mut ml = Vec::new();
-                for_n(cl.pats.len) { k => collect_mut_pat_lids(cx, cx.hir.ids[cl.pats.start + k], &mut ml) };
-                for_n(ml.len()) { k => HashMap::insert(m, ml[k], true); () };
+                for(0..cl.pats.len) { k => collect_mut_pat_lids(cx, cx.hir.ids[cl.pats.start + k], &mut ml) };
+                for(0..ml.len()) { k => HashMap::insert(m, ml[k], true); () };
                 if(cl.guard != HNONE) { scan_mut_lids_expr(cx, cl.guard, m) };
                 scan_mut_lids_stmts(cx, cl.stmts, m)
             },
@@ -7001,10 +7001,10 @@ fn scan_mut_lids_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, Bool>) {
     }
 }
 fn scan_mut_lids_stmts(cx: &Cx, stmts: HSpan, m: &mut HashMap<usize, Bool>) {
-    for_n(stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(pat_q, _, init_e, _) =>
             let mut ml = Vec::new(); collect_mut_pat_lids(cx, pat_q, &mut ml);
-            for_n(ml.len()) { k => HashMap::insert(m, ml[k], true); () };
+            for(0..ml.len()) { k => HashMap::insert(m, ml[k], true); () };
             scan_mut_lids_expr(cx, init_e, m),
         HStmt::Expr(e, _) => scan_mut_lids_expr(cx, e, m),
         HStmt::Defer(e) => scan_mut_lids_expr(cx, e, m),
@@ -7019,13 +7019,13 @@ fn collect_expr_lids(cx: &Cx, e: usize, out: &mut Vec<usize>) {
     match(cx.hir.ex[e]) {
         HExpr::Local(l) => if(not(out.contains(&l))) { Vec::push(out, l) };,
         HExpr::Block(stmts, _, _) => collect_stmts_lids(cx, stmts, 0, out),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) }; collect_stmts_lids(cx, cl.stmts, 0, out) },
-        HExpr::Handle(subj, cs) => collect_expr_lids(cx, subj, out); for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) }; collect_stmts_lids(cx, cl.stmts, 0, out) },
+        HExpr::Closure(cs, _, _) => for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) }; collect_stmts_lids(cx, cl.stmts, 0, out) },
+        HExpr::Handle(subj, cs) => collect_expr_lids(cx, subj, out); for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) }; collect_stmts_lids(cx, cl.stmts, 0, out) },
         _ => for_hex_sub(&cx.hir, e) { sub => collect_expr_lids(cx, sub, out) }
     }
 }
 fn collect_stmts_lids(cx: &Cx, stmts: HSpan, start: usize, out: &mut Vec<usize>) {
-    for_range(start, stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(start..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => collect_expr_lids(cx, init_e, out),
         HStmt::Expr(e, _) => collect_expr_lids(cx, e, out),
         HStmt::Defer(e) => collect_expr_lids(cx, e, out),
@@ -7061,12 +7061,12 @@ fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usize, i
             let is_lp = is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { cname == "while" } or { cname == "for_n" } or { cname == "for_range" };
             let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
             let mut c = count_lid_uses_expr(p, cx, file, callee, lid, in_loop);
-            for_n(args_sp.len) { k => c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp } or { is_for and { k >= 1 } }) };
+            for(0..args_sp.len) { k => c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp } or { is_for and { k >= 1 } }) };
             c,
         HExpr::Block(stmts, _, _) => count_lid_uses_stmts(p, cx, file, stmts, 0, lid, in_loop),
         HExpr::Closure(cs, _, _) =>
             let mut c = 0usize;
-            for_n(cs.len) { i =>
+            for(0..cs.len) { i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
                 if(cl.guard != HNONE) { c = c + count_lid_uses_expr(p, cx, file, cl.guard, lid, in_loop) };
                 c = c + count_lid_uses_stmts(p, cx, file, cl.stmts, 0, lid, in_loop)
@@ -7074,7 +7074,7 @@ fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usize, i
             c,
         HExpr::Handle(subj, cs) =>
             let mut c = count_lid_uses_expr(p, cx, file, subj, lid, in_loop);
-            for_n(cs.len) { i =>
+            for(0..cs.len) { i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
                 if(cl.guard != HNONE) { c = c + count_lid_uses_expr(p, cx, file, cl.guard, lid, true) };
                 c = c + count_lid_uses_stmts(p, cx, file, cl.stmts, 0, lid, true)
@@ -7088,7 +7088,7 @@ fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usize, i
 }
 fn count_lid_uses_stmts(p: &Source, cx: &Cx, file: usize, stmts: HSpan, start: usize, lid: usize, in_loop: Bool) -> usize {
     let mut c = 0usize;
-    for_range(start, stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(start..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => c = c + count_lid_uses_expr(p, cx, file, init_e, lid, in_loop),
         HStmt::Expr(e, _) => c = c + count_lid_uses_expr(p, cx, file, e, lid, in_loop),
         HStmt::Defer(e) => c = c + count_lid_uses_expr(p, cx, file, e, lid, in_loop),
@@ -7189,7 +7189,7 @@ fn param_move_mode_raw(p: &Source, cx: &Cx, sig_ty: usize, gstart: usize, glen: 
         let pidx = cx.s.nodes[pt].h;
         let mut has_static = false;
         let mut has_callable = false;
-        for_n(blen) { bi =>
+        for(0..blen) { bi =>
             let b = cx.bounds[bstart + bi];
             let bsx = find(&cx.s, b.subject);
             if(bsx == pt or { cx.s.nodes[bsx].k == T_PARAM and { cx.s.nodes[bsx].h == pidx } }) {
@@ -7263,7 +7263,7 @@ fn record_move_clo(
     let (s0, s1) = Tree::span(ftree(p, file), cx.hir.ex_cst[clo_e]);
     let mut lids: Vec<usize> = Vec::new();
     collect_expr_lids(cx, clo_e, &mut lids);
-    for_n(lids.len()) { i =>
+    for(0..lids.len()) { i =>
         let lid = lids[i];
         let outside = lid < p.locals.len() and { not(p.locals[lid].file == file and { p.locals[lid].start >= s0 } and { p.locals[lid].start < s1 }) };
         if(outside) {
@@ -7290,7 +7290,7 @@ fn scan_move_closures_expr(
             let push_lp = ck != CLO_ARMS and { esc_mode == MOVE_CLO_NONE or { esc_mode == MOVE_CLO_MULTI } };
             let lp_mark = loop_spans.len();
             if(push_lp) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
-            for_n(cs.len) { i =>
+            for(0..cs.len) { i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
                 if(cl.guard != HNONE) { scan_move_closures_expr(p, cx, le, file, cl.guard, MOVE_CLO_NONE, cl.stmts, 0, loop_spans, &Vec::new()) };
                 let tail_esc = if(ck == CLO_ARMS) { esc_mode } else { MOVE_CLO_ONCE };
@@ -7321,12 +7321,12 @@ fn scan_move_closures_expr(
             scan_move_closures_expr(p, cx, le, file, callee, MOVE_CLO_NONE, stmts, next_stmt, loop_spans, after_exprs);
             let lp_mark = loop_spans.len();
             if(is_while) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
-            for_n(args_sp.len) { k =>
+            for(0..args_sp.len) { k =>
                 let ae = cx.hir.ids[args_sp.start + k];
                 let mut sibs: Vec<usize> = Vec::new();
-                for_n(after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
+                for(0..after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
                 if(not(is_if) and { not(is_match) }) {
-                    for_range(k + 1, args_sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[args_sp.start + kj]) }
+                    for(k + 1..args_sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[args_sp.start + kj]) }
                 };
                 if(is_for and { k == 1 }) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
                 let amode = if(is_while) { MOVE_CLO_NONE }
@@ -7340,41 +7340,41 @@ fn scan_move_closures_expr(
             Vec::truncate(loop_spans, lp_mark),
         HExpr::DotCall(recv, mtok, _, args_sp, _) =>
             let mut rsibs: Vec<usize> = Vec::new();
-            for_n(after_exprs.len()) { si => Vec::push(&mut rsibs, after_exprs[si]) };
-            for_n(args_sp.len) { kj => Vec::push(&mut rsibs, cx.hir.ids[args_sp.start + kj]) };
+            for(0..after_exprs.len()) { si => Vec::push(&mut rsibs, after_exprs[si]) };
+            for(0..args_sp.len) { kj => Vec::push(&mut rsibs, cx.hir.ids[args_sp.start + kj]) };
             scan_move_closures_expr(p, cx, le, file, recv, MOVE_CLO_NONE, stmts, next_stmt, loop_spans, &rsibs);
-            for_n(args_sp.len) { k =>
+            for(0..args_sp.len) { k =>
                 let ae = cx.hir.ids[args_sp.start + k];
                 let mut sibs: Vec<usize> = Vec::new();
-                for_n(after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
-                for_range(k + 1, args_sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[args_sp.start + kj]) };
+                for(0..after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
+                for(k + 1..args_sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[args_sp.start + kj]) };
                 let amode = dot_arg_move_mode(p, cx, le, file, recv, mtok, k);
                 scan_move_closures_expr(p, cx, le, file, ae, amode, stmts, next_stmt, loop_spans, &sibs)
             },
         HExpr::Tuple(sp) =>
-            for_n(sp.len) { k =>
+            for(0..sp.len) { k =>
                 let mut sibs: Vec<usize> = Vec::new();
-                for_n(after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
-                for_range(k + 1, sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[sp.start + kj]) };
+                for(0..after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
+                for(k + 1..sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[sp.start + kj]) };
                 scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs)
             },
         HExpr::Array(sp) =>
-            for_n(sp.len) { k =>
+            for(0..sp.len) { k =>
                 let mut sibs: Vec<usize> = Vec::new();
-                for_n(after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
-                for_range(k + 1, sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[sp.start + kj]) };
+                for(0..after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
+                for(k + 1..sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[sp.start + kj]) };
                 scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs)
             },
         HExpr::Record(_, _, fsp, _) =>
-            for_n(fsp.len) { k =>
+            for(0..fsp.len) { k =>
                 let mut sibs: Vec<usize> = Vec::new();
-                for_n(after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
-                for_range(k + 1, fsp.len) { kj => Vec::push(&mut sibs, cx.hir.rf[fsp.start + kj].val) };
+                for(0..after_exprs.len()) { si => Vec::push(&mut sibs, after_exprs[si]) };
+                for(k + 1..fsp.len) { kj => Vec::push(&mut sibs, cx.hir.rf[fsp.start + kj].val) };
                 scan_move_closures_expr(p, cx, le, file, cx.hir.rf[fsp.start + k].val, MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs)
             },
         HExpr::Handle(subj, cs) =>
             scan_move_closures_expr(p, cx, le, file, subj, MOVE_CLO_NONE, stmts, next_stmt, loop_spans, after_exprs);
-            for_n(cs.len) { i =>
+            for(0..cs.len) { i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
                 if(cl.guard != HNONE) { scan_move_closures_expr(p, cx, le, file, cl.guard, MOVE_CLO_NONE, cl.stmts, 0, loop_spans, &Vec::new()) };
                 scan_move_closures_stmts(p, cx, le, file, cl.stmts, esc_mode, loop_spans)
@@ -7386,7 +7386,7 @@ fn scan_move_closures_expr(
 }
 fn scan_move_closures_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, stmts: HSpan, tail_esc: usize, loop_spans: &mut Vec<(usize, usize)>) {
     let empty_sibs: Vec<usize> = Vec::new();
-    for_n(stmts.len) { i =>
+    for(0..stmts.len) { i =>
         let is_last = i + 1 == stmts.len;
         match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
             HStmt::Let(pat_q, _, init_e, _) => if(init_e != HNONE) {
@@ -7551,7 +7551,7 @@ fn ensure_drop_glue(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Op
         let ps = parts(&cx.s, x);
         let mut ofn = open_fn_reserved(fid);
         with_clause(&mut ofn, vec1(emit_pat(Pat::Wild)), 1) { anf =>
-            for_n_rev(ps.len()) { fi =>
+            for((0..ps.len()).rev()) { fi =>
                 if(ensure_drop_glue(p, cx, le, ps[fi])) { (dfid, dfty) =>
                     let f_ref_ty = emit_ty(Ty::Ref(lower_ty(p, cx, le, ps[fi])));
                     let fp = anf_mem(anf, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(fi as i128)), ref_ty, f_ref_ty);
@@ -7574,7 +7574,7 @@ fn ensure_drop_glue(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Op
         let mut ofn = open_fn_reserved(fid);
         if(n_val <= 32) {
             with_clause(&mut ofn, vec1(emit_pat(Pat::Wild)), 1) { anf =>
-                for_n_rev(n_val) { fi =>
+                for((0..n_val).rev()) { fi =>
                     let fp = anf_mem(anf, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(fi as i128)), ref_ty, el_ref_ty);
                     let dclo = anf_closure(anf, el_dfid, Vec::new(), el_dfty);
                     let _ = anf_call(anf, dclo, vec1(fp), el_dfty, le.unit_ty); ()
@@ -7612,7 +7612,7 @@ fn ensure_drop_glue(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Op
         };
         let mut any_field_drops = false;
         let mut ctor_has_drop: Vec<Bool> = Vec::with_capacity(ctors.len());
-        for_n(ctors.len()) { ci =>
+        for(0..ctors.len()) { ci =>
             let has = any_of(ctor_fts[ci].len()) { fi =>
                 let mut s2: Vec<usize> = Vec::new();
                 type_needs_drop_go(p, cx, le, ctor_fts[ci][fi], &mut s2, true)
@@ -7648,7 +7648,7 @@ fn ensure_drop_glue(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Op
                 };
                 if(ctors.len() == 1) {
                     let fts = &ctor_fts[0];
-                    for_n_rev(fts.len()) { fi =>
+                    for((0..fts.len()).rev()) { fi =>
                         if(ensure_drop_glue(p, cx, le, fts[fi])) { (dfid, dfty) =>
                             let f_ref_ty = emit_ty(Ty::Ref(lower_ty(p, cx, le, fts[fi])));
                             let fp = anf_mem(anf, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(fi as i128)), ref_ty, f_ref_ty);
@@ -7659,12 +7659,12 @@ fn ensure_drop_glue(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Op
                 } else {
                     let tag_a = anf_mem(anf, MemOp::Tag, vec1(Atom::Var(0)), ref_ty, le.int_ty);
                     let mut sw = next_drop_fn(le, "%drop_sw_");
-                    for_n(ctors.len()) { ci =>
+                    for(0..ctors.len()) { ci =>
                         if(ctor_has_drop[ci]) {
                             let ctag = ctor_tag_of(p, le, ctors[ci]);
                             let fts = &ctor_fts[ci];
                             let mut ai = open_anf(2);
-                            for_n_rev(fts.len()) { fi =>
+                            for((0..fts.len()).rev()) { fi =>
                                 if(ensure_drop_glue(p, cx, le, fts[fi])) { (dfid, dfty) =>
                                     let f_ref_ty = emit_ty(Ty::Ref(lower_ty(p, cx, le, fts[fi])));
                                     let fp = anf_mem(&mut ai, MemOp::Focus, vec3(Atom::Var(1), Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_ty, f_ref_ty);
@@ -7763,7 +7763,7 @@ fn collect_droppable_leaves_go(
             let f_ty = if(ps0.len() > 0) { subst(&mut cx.s, ci.fields, &ps0) } else { ci.fields };
             parts(&cx.s, f_ty)
         };
-        for_n(fts.len()) { fi =>
+        for(0..fts.len()) { fi =>
             if(type_needs_drop(p, cx, le, fts[fi])) {
                 let p0 = cur_path.len();
                 Vec::push(cur_path, fi);
@@ -7783,7 +7783,7 @@ fn register_partial_info(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) 
     collect_droppable_leaves_go(p, cx, le, st, &mut path, &mut refs, &mut leaves);
     if(leaves.len() == 0 or { leaves.len() > 62 }) { None } else {
         let mut init_mask = 0i64;
-        for_n(leaves.len()) { k => init_mask = int_or(init_mask, int_shl(1usize, k) as i64) };
+        for(0..leaves.len()) { k => init_mask = int_or(init_mask, int_shl(1usize, k) as i64) };
         let idx = le.partial_infos.len();
         Vec::push(&mut le.partial_infos, PartialDropInfo { leaves: leaves });
         Some((idx, init_mask))
@@ -7795,7 +7795,7 @@ fn path_has_prefix(path: &Vec<usize>, prefix: &Vec<usize>) -> Bool {
 fn partial_bits_for_prefix(le: &LowerEnv, info_idx: usize, prefix: &Vec<usize>) -> i64 {
     let leaves = &le.partial_infos[info_idx].leaves;
     let mut m = 0i64;
-    for_n(leaves.len()) { k =>
+    for(0..leaves.len()) { k =>
         if(path_has_prefix(&leaves[k].path, prefix)) { m = int_or(m, int_shl(1usize, k) as i64) };
     };
     m
@@ -7806,7 +7806,7 @@ fn emit_partial_drop_steps(
 ) / {CoreEmit} {
     let n_leaves = le.partial_infos[info_idx].leaves.len();
     let plen = prefix.len();
-    for_n_rev(n_leaves) { k =>
+    for((0..n_leaves).rev()) { k =>
         let matches = path_has_prefix(&le.partial_infos[info_idx].leaves[k].path, prefix);
         if(matches) {
             let bit_k = int_shl(1usize, k) as i128;
@@ -7817,7 +7817,7 @@ fn emit_partial_drop_steps(
                 let leaf = &le.partial_infos[info_idx].leaves[k];
                 let mut cur = Atom::Var(1);
                 let mut cur_rty = base_ref_ty;
-                for_range(plen, leaf.path.len()) { step =>
+                for(plen..leaf.path.len()) { step =>
                     let nxt_rty = leaf.ref_tys[step + 1];
                     cur = anf_mem(a1, MemOp::Focus, vec2(cur, Atom::Int(leaf.path[step] as i128)), cur_rty, nxt_rty);
                     cur_rty = nxt_rty
@@ -7931,13 +7931,13 @@ fn scan_moves_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, e: u
             scan_moves_expr(p, cx, le, file, idx, lid, false, in_clo, ms),
         HExpr::DotCall(recv, mtok, _, args_sp, _) =>
             scan_moves_expr(p, cx, le, file, recv, lid, dot_borrows_recv(p, cx, le, file, recv, mtok), in_clo, ms);
-            for_n(args_sp.len) { k => scan_moves_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], lid, false, in_clo, ms) },
+            for(0..args_sp.len) { k => scan_moves_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], lid, false, in_clo, ms) },
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
             let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { is_prelude_fn(p, cdecl, "match") }
                 or { cname == "if" } or { cname == "when" } or { cname == "while" } or { cname == "match" };
             scan_moves_expr(p, cx, le, file, callee, lid, false, in_clo, ms);
-            for_n(args_sp.len) { k =>
+            for(0..args_sp.len) { k =>
                 let ae = cx.hir.ids[args_sp.start + k];
                 let arg_in_clo = in_clo or { not(is_ctrl) and { match(cx.hir.ex[ae]) { HExpr::Block(_, _, bk) => bk == BLK_PLAIN and { is_k(cx, resolve_store_ty(cx, le, expr_store_ty(cx, ae)), T_FN) }, _ => false } } };
                 scan_moves_expr(p, cx, le, file, ae, lid, false, arg_in_clo, ms)
@@ -7952,15 +7952,15 @@ fn scan_moves_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, e: u
                 ms.whole = true; ms.in_clo = true
             };
             let child_clo = in_clo or { flags != CLO_ARMS };
-            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_moves_expr(p, cx, le, file, cl.guard, lid, false, child_clo, ms) }; scan_moves_stmts(p, cx, le, file, cl.stmts, 0, lid, child_clo, ms) },
+            for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_moves_expr(p, cx, le, file, cl.guard, lid, false, child_clo, ms) }; scan_moves_stmts(p, cx, le, file, cl.stmts, 0, lid, child_clo, ms) },
         HExpr::Handle(subj, cs) =>
             scan_moves_expr(p, cx, le, file, subj, lid, false, in_clo, ms);
-            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_moves_expr(p, cx, le, file, cl.guard, lid, false, true, ms) }; scan_moves_stmts(p, cx, le, file, cl.stmts, 0, lid, true, ms) },
+            for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_moves_expr(p, cx, le, file, cl.guard, lid, false, true, ms) }; scan_moves_stmts(p, cx, le, file, cl.stmts, 0, lid, true, ms) },
         _ => for_hex_sub(&cx.hir, e) { sub => scan_moves_expr(p, cx, le, file, sub, lid, false, in_clo, ms) }
     }
 }
 fn scan_moves_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, stmts: HSpan, start: usize, lid: usize, in_clo: Bool, ms: &mut MoveScan) / {CoreEmit, LowerErr} {
-    for_range(start, stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+    for(start..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => if(init_e != HNONE) {
             let init_clo = in_clo or { match(cx.hir.ex[init_e]) { HExpr::Block(_, _, bk) => bk == BLK_PLAIN and { is_k(cx, resolve_store_ty(cx, le, expr_store_ty(cx, init_e)), T_FN) }, _ => false } };
             scan_moves_expr(p, cx, le, file, init_e, lid, false, init_clo, ms)
@@ -8033,7 +8033,7 @@ fn collect_borrowing_temps(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCt
         HExpr::DotCall(recv, mtok, _, args_sp, _) =>
             let ret_borrows = type_may_borrow(p, cx, le, expr_store_ty(cx, e));
             collect_borrowing_temps(p, cx, le, fc, recv, false, out);
-            for_n(args_sp.len) { k => collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start + k], not(ret_borrows), out) };
+            for(0..args_sp.len) { k => collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start + k], not(ret_borrows), out) };
             if(ret_borrows and { ref_depth(cx, le, expr_store_ty(cx, recv)) == 0 } and { dot_borrows_recv(p, cx, le, fc.file, recv, mtok) } and { not(is_direct_place(cx, le, fc, recv)) } and { not(is_borrowed_place(cx, le, fc, recv)) } and { not(out.contains(&recv)) } and { type_needs_drop(p, cx, le, expr_store_ty(cx, recv)) }) {
                 Vec::push(out, recv)
             };,
@@ -8045,7 +8045,7 @@ fn collect_borrowing_temps(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCt
             if(not(is_ctrl) and { not(is_for) }) {
                 let ret_borrows = type_may_borrow(p, cx, le, expr_store_ty(cx, e));
                 collect_borrowing_temps(p, cx, le, fc, callee, false, out);
-                for_n(args_sp.len) { k => collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start + k], not(ret_borrows), out) }
+                for(0..args_sp.len) { k => collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start + k], not(ret_borrows), out) }
             };,
         HExpr::Binary(op_tok, _, lhs, rhs) =>
             let op = tok_text(t, op_tok);
@@ -8094,10 +8094,10 @@ fn collect_mut_pat_lids(cx: &Cx, q: usize, out: &mut Vec<usize>) {
     };
     match(cx.hir.pt[q]) {
         HPat::Bind(lid, is_mut, _) => if(is_mut) { Vec::push(out, lid) };,
-        HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Tuple(sp, _) => for_n(sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Array(sp, _) => for_n(sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Record(_, _, fsp, _) => for_n(fsp.len) { i => collect_mut_pat_lids(cx, cx.hir.rf[fsp.start + i].val, out) },
+        HPat::Ctor(_, _, sp, _) => for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
+        HPat::Tuple(sp, _) => for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
+        HPat::Array(sp, _) => for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
+        HPat::Record(_, _, fsp, _) => for(0..fsp.len) { i => collect_mut_pat_lids(cx, cx.hir.rf[fsp.start + i].val, out) },
         HPat::Ref(inner, _) => collect_mut_pat_lids(cx, inner, out),
         HPat::Rest(inner, _, _) => if(inner != HNONE) { collect_mut_pat_lids(cx, inner, out) };,
         _ => ()
@@ -8417,7 +8417,7 @@ fn lower_let_after_init(
                     let tps = if(vst_res != NONE and { is_k(cx, vst_res, T_TUPLE) }) { parts(&cx.s, vst_res) } else { Vec::new() };
                     let (b_start, mut mut_lids) = (fc.binds.len(), Vec::new());
                     collect_mut_pat_lids(cx, pat_q, &mut mut_lids);
-                    for_n(rest) { k =>
+                    for(0..rest) { k =>
                         let ek_st = if(k < tps.len()) { tps[k] } else { NONE };
                         let ek_ty = if(ek_st != NONE) { lower_ty(p, cx, le, ek_st) } else { le.unit_ty };
                         let ek_a = anf_let(anf, Rhs::Place(tv, emit_nums(vec1(k))), ek_ty);
@@ -8432,7 +8432,7 @@ fn lower_let_after_init(
                             let (ta, tty, r_st) = if(tps.len() <= rest) { let (u, ut) = lower_unit(le, anf); (u, ut, cx.s.unit) } else {
                                 let cnt = tps.len() - rest;
                                 let (mut ras, mut rtys, mut rsts) = (Vec::with_capacity(cnt), Vec::with_capacity(cnt), Vec::with_capacity(cnt));
-                                for_n(cnt) { j =>
+                                for(0..cnt) { j =>
                                     let ek_ty = lower_ty(p, cx, le, tps[rest + j]);
                                     Vec::push(&mut ras, anf_let(anf, Rhs::Place(tv, emit_nums(vec1(rest + j))), ek_ty));
                                     Vec::push(&mut rtys, ek_ty); Vec::push(&mut rsts, tps[rest + j])
@@ -8463,7 +8463,7 @@ fn lower_let_after_init(
                         let (bbi, res_ty) = with_sub_ctx(fc, shift_binds(&body_base_binds, nb)) { fci =>
                             fci.cur_fn = boid;
                             let b_start = fci.binds.len();
-                            for_n(nb) { bi =>
+                            for(0..nb) { bi =>
                                 Vec::push(&mut fci.binds, mk_bind_st(body_lids[bi], bi, body_tys[bi], false, body_sts[bi]));
                                 record_dbg_var(p, cx, le, boid, body_lids[bi], bi, bi + 1, body_tys[bi], body_sts[bi], false)
                             };
@@ -8635,7 +8635,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let (root_cl, mut fc, mut mut_lids, mut wds) = (cx.hir.cl[body.root], FnCtx { file: file, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, Vec::new(), Vec::new());
         HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, root_cl.stmts, &mut le.borrowed_lids);
         HashMap::clear(&mut le.move_clo_exprs); HashMap::clear(&mut le.no_move_cap); HashMap::clear(&mut le.fn_mut_lids);
-        for_n(root_cl.pats.len) { pi => let mut ml = Vec::new(); collect_mut_pat_lids(cx, cx.hir.ids[root_cl.pats.start + pi], &mut ml); for_n(ml.len()) { k => HashMap::insert(&mut le.fn_mut_lids, ml[k], true); () } };
+        for(0..root_cl.pats.len) { pi => let mut ml = Vec::new(); collect_mut_pat_lids(cx, cx.hir.ids[root_cl.pats.start + pi], &mut ml); for(0..ml.len()) { k => HashMap::insert(&mut le.fn_mut_lids, ml[k], true); () } };
         scan_mut_lids_stmts(cx, root_cl.stmts, &mut le.fn_mut_lids);
         let mut init_lp_spans: Vec<(usize, usize)> = Vec::new();
         scan_move_closures_stmts(p, cx, le, file, root_cl.stmts, MOVE_CLO_ONCE, &mut init_lp_spans);
@@ -8645,9 +8645,9 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
             (d0, pt, pp)
         } else {
             let mut rt_count = 0usize;
-            for_n(ps0.len()) { i => if(find_idx(ct_vals.len()) { k => ct_vals[k].0 == i }.is_none()) { rt_count = rt_count + 1 }; };
+            for(0..ps0.len()) { i => if(find_idx(ct_vals.len()) { k => ct_vals[k].0 == i }.is_none()) { rt_count = rt_count + 1 }; };
             let (mut d0, mut rt_slot, mut pt, mut pp) = (rt_count, 0usize, Vec::with_capacity(rt_count), Vec::with_capacity(rt_count));
-            for_n(ps0.len()) { i =>
+            for(0..ps0.len()) { i =>
                 match(find_idx(ct_vals.len()) { k => ct_vals[k].0 == i }) {
                     Some(k) =>
                         if(i < root_cl.pats.len) {
@@ -8674,9 +8674,9 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let body_tm = if(is_extern) {
             let cb = Tree::name_text(t, node).as_bytes(); let mut hargs = map_n(cb.len()) { ci => Atom::Int(int(cb[ci]) as i128) };
             let (ret_w, mut classes, mut mult) = (if(rty == le.unit_ty) { 0i128 } else { c_scalar_kind(cx, le, r0) }, 0i128, 1i128);
-            for_n(ps0.len()) { ci => classes = classes + match(scalar_bits_of_store(cx, le, ps0[ci])) { Some((b, true)) => if(b == 64i128) { 1i128 } else { 2i128 }, _ => 0i128 } * mult; mult = mult * 4i128 };
+            for(0..ps0.len()) { ci => classes = classes + match(scalar_bits_of_store(cx, le, ps0[ci])) { Some((b, true)) => if(b == 64i128) { 1i128 } else { 2i128 }, _ => 0i128 } * mult; mult = mult * 4i128 };
             Vec::push(&mut hargs, Atom::Int(0i128)); Vec::push(&mut hargs, Atom::Int(ret_w)); Vec::push(&mut hargs, Atom::Int(classes));
-            for_n(ps0.len()) { ci => Vec::push(&mut hargs, Atom::Var(ci)) };
+            for(0..ps0.len()) { ci => Vec::push(&mut hargs, Atom::Var(ci)) };
             let mut anf = open_anf(d); let out = anf_host(&mut anf, 2, hargs, rty); anf_ret(anf, out)
         } else if(Tree::fn_body(t, node).is_some()) {
             let mut anf0 = open_anf(d);
@@ -8691,7 +8691,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         finish_clause(&mut ofn, open_clause(param_pats), body_tm);
         let param_refs = if(is_extern) { empty() } else {
             let (decl_ps, mut any_ref, mut refs) = (fn_params(&cx.s, find(&cx.s, sig.ty)), false, Vec::with_capacity(param_tys.len()));
-            for_n(decl_ps.len()) { ri =>
+            for(0..decl_ps.len()) { ri =>
                 if(find_idx(ct_vals.len()) { k => ct_vals[k].0 == ri }.is_none()) {
                     let dn = cx.s.nodes[find(&cx.s, decl_ps[ri])];
                     let code = if(dn.k == T_REF) { any_ref = true; if(dn.h == 1) { 1 } else { 0 } } else { 2 };
@@ -8712,12 +8712,12 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
 fn pat_tys(p: &Program, t: &Types, q: usize, ty: usize, out: &mut Vec<usize>) {
     match(p.pats[q]) {
         Pat::Bind => Vec::push(out, ty),
-        Pat::Ctor(tag, ps) => if(ctor_fields_of(t, tag, ty)) { fs => for_n(if(ps.len < fs.len()) { ps.len } else { fs.len() }) { k => pat_tys(p, t, p.nums[ps.start + k], fs[k], out) } };,
+        Pat::Ctor(tag, ps) => if(ctor_fields_of(t, tag, ty)) { fs => for(0..(if(ps.len < fs.len()) { ps.len } else { fs.len() })) { k => pat_tys(p, t, p.nums[ps.start + k], fs[k], out) } };,
         _ => ()
     }
 }
 fn laids_of(p: &mut Program, t: &mut Types, c: &mut Cache, tys: &Vec<usize>) -> Span { let ls = map_n(tys.len()) { k => lay_of(p, t, c, tys[k]) }; push_span(&mut p.laids, &ls) }
-fn plain_of(p: &mut Program, t: &Types, c: &mut Cache, tys: &Vec<usize>) -> Span { let start = p.flags.len(); for_n(tys.len()) { k => Vec::push(&mut p.flags, not(reaches(t, c, tys[k]))) }; Span { start: start, len: tys.len() } }
+fn plain_of(p: &mut Program, t: &Types, c: &mut Cache, tys: &Vec<usize>) -> Span { let start = p.flags.len(); for(0..tys.len()) { k => Vec::push(&mut p.flags, not(reaches(t, c, tys[k]))) }; Span { start: start, len: tys.len() } }
 
 fn tm_lays(p: &Program, mut tm: usize, out: &mut Vec<usize>) {
     while({ tm != NO }) {
@@ -8731,8 +8731,8 @@ fn tm_lays(p: &Program, mut tm: usize, out: &mut Vec<usize>) {
 }
 fn collect_boxes(p: &mut Program, c: &Cache) {
     let mut ls = Vec::new();
-    for_n(p.fns.len()) { f => let cs = p.fns[f]; for_n(cs.len) { k => let cl = p.clauses[p.nums[cs.start + k]]; for_n(cl.lays.len) { i => Vec::push(&mut ls, p.laids[cl.lays.start + i].lay) }; tm_lays(p, cl.body, &mut ls) } };
-    for_n(p.main_lays.len) { k => Vec::push(&mut ls, p.laids[p.main_lays.start + k].lay) };
+    for(0..p.fns.len()) { f => let cs = p.fns[f]; for(0..cs.len) { k => let cl = p.clauses[p.nums[cs.start + k]]; for(0..cl.lays.len) { i => Vec::push(&mut ls, p.laids[cl.lays.start + i].lay) }; tm_lays(p, cl.body, &mut ls) } };
+    for(0..p.main_lays.len) { k => Vec::push(&mut ls, p.laids[p.main_lays.start + k].lay) };
     tm_lays(p, p.main, &mut ls); p.boxes = boxes_of(p, c, &ls)
 }
 fn ref_attr_str(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize, base: &str) -> String {
@@ -8752,13 +8752,13 @@ fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, p
     let has_cap_refs = caps.len() > 0 and { caps.len() <= 12 } and { any_of(caps.len()) { i => t.tys[caps[i]] is Ty::Ref(_) } };
     let attrs = if(param_refs.len == 0 and { not(has_cap_refs) }) { empty() } else {
         let start = p.texts.len();
-        for_n(params.len()) { i =>
+        for(0..params.len()) { i =>
             let pr = if(i < param_refs.len) { t.lists[param_refs.start + i] } else { 2 };
             let base = match(t.tys[params[i]]) { Ty::Ref(inner) => if(pr == 1) { "noalias" } else if(pr == 0 and { freeze_ty(t, c, inner) }) { "noalias readonly" } else { "" }, _ => "" };
             let a = ref_attr_str(p, t, c, params[i], base); Vec::push(&mut p.texts, a)
         };
         if(has_cap_refs) {
-            for_n(caps.len()) { i =>
+            for(0..caps.len()) { i =>
                 let base = match(t.tys[caps[i]]) { Ty::Ref(inner) => if(freeze_ty(t, c, inner)) { "noalias" } else { "" }, _ => "" };
                 let a = ref_attr_str(p, t, c, caps[i], base); Vec::push(&mut p.texts, a)
             }
@@ -8803,7 +8803,7 @@ pub struct DirectOut {
 
 fn parse_attr_usize(s: &str) -> usize {
     let (bs, mut acc) = (s.as_bytes(), 0usize);
-    for_n(bs.len()) { i => let c = int(bs[i]); if(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) }; };
+    for(0..bs.len()) { i => let c = int(bs[i]); if(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) }; };
     acc
 }
 struct GpuHints {
@@ -8858,9 +8858,9 @@ fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
 }
 fn collect_c_export_names(p: &Source) -> HashMap<usize, GpuHints> {
     let mut out: HashMap<usize, GpuHints> = HashMap::new();
-    for_n(p.modules.len()) { m =>
+    for(0..p.modules.len()) { m =>
         let items = &p.modules[m].items;
-        for_n(items.len()) { i =>
+        for(0..items.len()) { i =>
             let (f, mut cur) = (items[i].file, items[i].node);
             let mut h = GpuHints { sym: String::new(), gkind: EXP_C, max_t: 0, min_b: 0, smem_b: 0, fast_m: false, req_t: 0, max_r: 0, gflags: 0, ro_m: 0, ptr_m: 0 };
             if(not(p.files[f].library)) {
@@ -8946,7 +8946,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             slice_split_at_loc_d: NONE
         };
         record_ctor_name(0, String::from("()")); index_cx_tables(cx, &mut le, 0, 0);
-        for_n(cx.impl_fns.len()) { j =>
+        for(0..cx.impl_fns.len()) { j =>
             let (ii, fnode) = cx.impl_fns[j]; let im = cx.impls[ii]; let mnm = Tree::name_text(ftree(p, im.file), fnode);
             HashMap::push_at(&mut le.impl_fns_by_name, name_hash(mnm), j);
             if(im.trait_decl == NONE and { im.node != NONE } and { mnm == "drop" }) {
@@ -8960,7 +8960,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             };
         };
         let (mut main_decl, mut ptr_mut_decl, mut ptr_decl, mut uc_decl, mut c_export_decls) = (NONE, NONE, NONE, NONE, Vec::new());
-        for_n(p.decls.len()) { d =>
+        for(0..p.decls.len()) { d =>
             let dk = p.decls[d].kind;
             if(dk == K_CTOR and { p.decls[d].owner != NAMES_NO }) { HashMap::push_at(&mut le.ctors_of, p.decls[d].owner, d) }
             else if(dk == K_METHOD and { p.decls[d].owner != NAMES_NO }) { HashMap::push_at(&mut le.trait_methods, p.decls[d].owner, d) }
@@ -9004,7 +9004,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             let (tid, bargs_s) = (type_id_of(&mut le, bd), emit_ty_list(vec2(le.unit_ty, le.unit_ty)));
             let bty = emit_ty(Ty::Data(tid, bargs_s)); le.bool_ty = bty;
             let (bctors, mut cdata) = (ctors_of_type(&le, bd), Vec::new());
-            for_n(bctors.len()) { bi =>
+            for(0..bctors.len()) { bi =>
                 let cd = bctors[bi]; let tag = ctor_tag_of(p, &mut le, cd);
                 if(p.decls[cd].name.as_str() == "Ok") { le.true_tag = tag } else { if(p.decls[cd].name.as_str() == "Err") { le.false_tag = tag }; };
                 Vec::push(&mut cdata, (tag, emit_ty_list(vec1(le.unit_ty))))
@@ -9048,7 +9048,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
                 };
             };
         };
-        for_n(c_export_decls.len()) { ei =>
+        for(0..c_export_decls.len()) { ei =>
             let ed = c_export_decls[ei]; let (eid, _) = ensure_fn_at(p, cx, &mut le, ed, NONE);
             let fty_s = find(&cx.s, fn_sig(p, cx, ed).ty); let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
             let rk = c_kind_of_store(p, cx, &mut le, r0); let pks = map_n(ps0.len()) { pi => c_kind_of_store(p, cx, &mut le, ps0[pi]) };
@@ -9058,7 +9058,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
                 None => (clone(&p.decls[ed].name), EXP_C, 0usize, 0usize, 0usize, false, 0usize, 0usize, 0usize, 0usize, 0usize)
             };
             // Automatically infer global pointer & read-only knowledge from Glorious `Ptr<T>` / `PtrMut<T>` parameter types (zero attributes needed!).
-            for_n(ps0.len()) { pi =>
+            for(0..ps0.len()) { pi =>
                 if(pi < 60) {
                     let pt = resolve_store_ty(cx, &le, ps0[pi]);
                     if(is_k(cx, pt, T_CON)) {
@@ -9123,19 +9123,19 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
                     types: Vec::new(), by_key: HashMap::new(), visiting: HashMap::new(),
                     bool_decl: dbg_bool_decl, ctors_of: dbg_ctors_of
                 };
-                for_n(dbg_vars.len()) { i =>
+                for(0..dbg_vars.len()) { i =>
                     if((dbg_vars[i].ty_code == 0 or { dbg_vars[i].ty_code == 15 }) and { dbg_vars[i].st != NONE }) {
                         let tc = intern_dbg_type(p, cx, &mut prog, &mut types, &mut cache, &mut dt_ctx, dbg_vars[i].core_ty, dbg_vars[i].st, false, 0);
                         if(tc > 0) { dbg_vars[i].ty_code = tc };
                     };
                 };
-                for_n(dt_ctx.types.len()) { ti =>
+                for(0..dt_ctx.types.len()) { ti =>
                     let s = match(&dt_ctx.types[ti]) {
                         DbgTypeDesc::Ptr(el) => str_cat(("__glo_dt:", ti, "|P|", *el)),
                         DbgTypeDesc::Array(el, cnt, tbits) => str_cat(("__glo_dt:", ti, "|A|", *el, "|", *cnt, "|", *tbits)),
                         DbgTypeDesc::Struct(nm, sbits, abits, fs) =>
                             let mut st = str_cat(("__glo_dt:", ti, "|S|", *sbits, "|", *abits, "|", nm.as_str(), "|"));
-                            for_n(fs.len()) { fi =>
+                            for(0..fs.len()) { fi =>
                                 let fld = &fs[fi];
                                 if(fi > 0) { st.push(';') };
                                 push_parts(&mut st, (fld.name.as_str(), ",", fld.ty_code, ",", fld.off_bits, ",", fld.size_bits))
@@ -9146,16 +9146,16 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
                 };
                 let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
                 let mut fn_order: Vec<usize> = Vec::new();
-                for_n(dbg_vars.len()) { i =>
+                for(0..dbg_vars.len()) { i =>
                     let fid = dbg_vars[i].fn_id;
                     if(not(HashMap::contains_key(&by_fn, &fid))) { Vec::push(&mut fn_order, fid) };
                     HashMap::push_at(&mut by_fn, fid, i)
                 };
-                for_n(fn_order.len()) { oi =>
+                for(0..fn_order.len()) { oi =>
                     let fid = fn_order[oi];
                     if(HashMap::get(&by_fn, &fid)) { idxs =>
                         let mut s = str_cat(("__glo_dv:", fid, "|"));
-                        for_n(idxs.len()) { k =>
+                        for(0..idxs.len()) { k =>
                             let v = &dbg_vars[idxs[k]];
                             if(k > 0) { s.push(';') };
                             push_parts(&mut s, (v.slot, ",", v.arg_idx, ",", v.line, ",", v.ty_code, ",", if(v.is_cell) { 1usize } else { 0usize }, ",", v.name.as_str()))
@@ -9178,10 +9178,10 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             Vec::push(&mut prog.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty(), inline_hint: INLINE_DEFAULT }); id,
         finish_fn_typed(id, clauses, caps, params, ret, param_refs, inline_hint) =>
             let cs_start = prog.nums.len();
-            for_n(clauses.len()) { ci =>
+            for(0..clauses.len()) { ci =>
                 let cpair = &clauses[ci]; let (cid, step_tys) = (cpair.0, &cpair.1); Vec::push(&mut prog.nums, cid);
                 let (cl, mut bs) = (prog.clauses[cid], Vec::new());
-                for_n(if(cl.pats.len < params.len()) { cl.pats.len } else { params.len() }) { pk => pat_tys(&prog, &types, prog.nums[cl.pats.start + pk], params[pk], &mut bs) };
+                for(0..(if(cl.pats.len < params.len()) { cl.pats.len } else { params.len() })) { pk => pat_tys(&prog, &types, prog.nums[cl.pats.start + pk], params[pk], &mut bs) };
                 let mut locals: Vec<usize> = Vec::with_capacity(params.len() + caps.len() + bs.len() + step_tys.len());
                 append_vec(&mut locals, &params); append_vec(&mut locals, &caps); append_vec(&mut locals, &bs); append_vec(&mut locals, step_tys);
                 let (lays, plain) = (laids_of(&mut prog, &mut types, &mut cache, &locals), plain_of(&mut prog, &types, &mut cache, &locals));
@@ -9199,7 +9199,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             };
             if(hit != NONE) { hit } else {
                 let (start, prev, j) = (prog.nums.len(), HashMap::get_or(&static_buckets, &sh, NONE), prog.statics.len());
-                for_n(bytes.len()) { k => Vec::push(&mut prog.nums, int(bytes[k]) as usize) };
+                for(0..bytes.len()) { k => Vec::push(&mut prog.nums, int(bytes[k]) as usize) };
                 Vec::push(&mut prog.statics, Span { start: start, len: bytes.len() }); Vec::push(&mut static_next, prev); HashMap::insert(&mut static_buckets, sh, j); j
             },
         set_special_tys(uc, ptrs) => types.unsafe_cell = uc; types.ptr_types = ptrs; (),
@@ -9213,7 +9213,7 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
         call_param0_ty(fty, fallback) => if(fty < types.tys.len()) { match(types.tys[fty]) { Ty::Fn(ps, _) => if(ps.len > 0) { types.lists[ps.start] } else { fallback }, _ => fallback } } else { fallback },
         lower_mem_step(op, args, arg0_ty, fallback_rty) => lower_mem_op(&mut prog, &mut types, &mut cache, op, args, arg0_ty, fallback_rty),
         patch_handles(ops_by_handle) =>
-            for_n(prog.tms.len()) { ti => match(prog.tms[ti]) {
+            for(0..prog.tms.len()) { ti => match(prog.tms[ti]) {
                 Tm::Handle(rf, sp, caps, th, nx) => prog.tms[ti] = Tm::Handle(rf, push_span(&mut prog.pairs, &ops_by_handle[sp.start]), caps, th, nx),
                 _ => ()
             } }; (),
@@ -9224,13 +9224,13 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
                 Vec::push(&mut prog.tms, Tm::Ret(Atom::Var(1)));
                 let ctor_tm = prog.tms.len();
                 Vec::push(&mut prog.tms, Tm::Let(Rhs::Construct(0, empty()), ret_tm));
-                for_n(fn_drop_fids.len()) { i =>
+                for(0..fn_drop_fids.len()) { i =>
                     let (fid, ref_ty) = fn_drop_fids[i];
                     if(fid < prog.fns.len()) {
                         let cs = prog.fns[fid];
                         let locs = vec2(ref_ty, unit_ty);
                         let (lays, plain) = (laids_of(&mut prog, &mut types, &mut cache, &locs), plain_of(&mut prog, &types, &mut cache, &locs));
-                        for_n(cs.len) { ci =>
+                        for(0..cs.len) { ci =>
                             let cid = prog.nums[cs.start + ci];
                             let cl = prog.clauses[cid];
                             Vec::replace(&mut prog.clauses, cid, Clause { pats: cl.pats, body: ctor_tm, lays: lays, plain: plain }); ()

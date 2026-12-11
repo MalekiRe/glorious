@@ -47,7 +47,7 @@ fn handle_fns(tm: Tm) -> Option<(usize, Span)> {
 }
 
 pub fn for_clauses<F, e: EffectRow>(p: &Program, fi: usize, body: F) / e where F: Fn<(usize, Clause), Output = (), Effects = e> {
-    let cs = p.fns[fi]; for_n(cs.len) { ci => body(ci, clause_at(p, cs, ci)) }
+    let cs = p.fns[fi]; for(0..cs.len) { ci => body(ci, clause_at(p, cs, ci)) }
 }
 pub fn walk_anf<F, e: EffectRow>(p: &Program, n0: usize, t0: usize, step: F) / e where F: Fn<(usize, usize), Output = (), Effects = e> {
     let (mut n, mut t) = (n0, t0); while({ t != NO }) { step(n, t); n = n + 1; t = tm_next(p, t) }
@@ -56,7 +56,7 @@ fn each_atom_var<F, e: EffectRow>(a: Atom, body: F) / e where F: Fn<(usize,), Ou
     match(a) { Atom::Var(i) => body(i), _ => () }
 }
 fn each_span_var<F, e: EffectRow>(p: &Program, s: Span, body: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
-    for_n(s.len) { k => each_atom_var(p.atoms[s.start + k]) { i => body(i) } }
+    for(0..s.len) { k => each_atom_var(p.atoms[s.start + k]) { i => body(i) } }
 }
 
 pub fn each_tm_var<F, e: EffectRow>(p: &Program, t: Tm, body: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
@@ -81,12 +81,12 @@ pub fn each_tm_var<F, e: EffectRow>(p: &Program, t: Tm, body: F) / e where F: Fn
 
 fn caller_fixpoint_reach<F, e: EffectRow>(nf: usize, callers: &Vec<Vec<usize>>, reach: &Vec<Bool>, step: F) / e where F: Fn<(usize,), Output = Bool, Effects = e> {
     let (mut queue, mut in_q) = (Vec::with_capacity(nf), Vec::filled(nf, false));
-    for_n(nf) { k => let i = nf - 1 - k; if(get_bool(reach, i)) { in_q[i] = true; Vec::push(&mut queue, i) }; };
+    for(0..nf) { k => let i = nf - 1 - k; if(get_bool(reach, i)) { in_q[i] = true; Vec::push(&mut queue, i) }; };
     while({ queue.len() > 0 }) {
         let fi = Vec::pop(&mut queue) else { 0 }; in_q[fi] = false;
         if(step(fi)) {
             let cs = &callers[fi];
-            for_n(cs.len()) { k => let c = cs[k]; if(get_bool(reach, c) and { not(in_q[c]) }) { in_q[c] = true; Vec::push(&mut queue, c) }; }
+            for(0..cs.len()) { k => let c = cs[k]; if(get_bool(reach, c) and { not(in_q[c]) }) { in_q[c] = true; Vec::push(&mut queue, c) }; }
         };
     }
 }
@@ -98,7 +98,7 @@ pub struct Bound { pub v: usize, pub path: Vec<(usize, usize)> }
 fn pat_binds(p: &Program, v: usize, path: &Vec<(usize, usize)>, q: usize, out: &mut Vec<Bound>) {
     match(p.pats[q]) {
         Pat::Bind => Vec::push(out, Bound { v: v, path: clone(path) }),
-        Pat::Ctor(tag, ps) => for_n(ps.len) { j => let mut c = clone(path); Vec::push(&mut c, (tag, j)); pat_binds(p, v, &c, p.nums[ps.start + j], out) },
+        Pat::Ctor(tag, ps) => for(0..ps.len) { j => let mut c = clone(path); Vec::push(&mut c, (tag, j)); pat_binds(p, v, &c, p.nums[ps.start + j], out) },
         _ => ()
     }
 }
@@ -111,7 +111,7 @@ fn pat_binds_count(p: &Program, q: usize) -> usize {
 }
 pub fn clause_binds(p: &Program, c: Clause) -> Vec<Bound> {
     let (mut out, none): (Vec<Bound>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
-    for_n(c.pats.len) { j => pat_binds(p, j, &none, p.nums[c.pats.start + j], &mut out) }; out
+    for(0..c.pats.len) { j => pat_binds(p, j, &none, p.nums[c.pats.start + j], &mut out) }; out
 }
 pub fn binds_count(p: &Program, c: Clause) -> usize {
     let (mut n, mut j) = (0usize, 0usize);
@@ -124,11 +124,11 @@ pub fn binds_count(p: &Program, c: Clause) -> usize {
 
 fn aliases_of(p: &Program, c: Clause, from: usize) -> Vec<(usize, usize)> {
     let (mut out, mut next) = (Vec::new(), from);
-    for_n(c.pats.len) { j => for_n(pat_binds_count(p, p.nums[c.pats.start + j])) { _ => Vec::push(&mut out, (next, j)); next = next + 1 } }; out
+    for(0..c.pats.len) { j => for(0..pat_binds_count(p, p.nums[c.pats.start + j])) { _ => Vec::push(&mut out, (next, j)); next = next + 1 } }; out
 }
 fn alias_source(p: &Program, c: Clause, from: usize, target: usize) -> usize {
     let (mut next, mut found) = (from, NO);
-    for_n(c.pats.len) { j => if(found == NO) {
+    for(0..c.pats.len) { j => if(found == NO) {
         let cnt = pat_binds_count(p, p.nums[c.pats.start + j]);
         if(target >= next and { target < next + cnt }) { found = j } else { next = next + cnt }
     }; }; found
@@ -147,7 +147,7 @@ fn may_hold(p: &Program, l: usize) -> Bool {
 pub fn refs(p: &Program, t0: usize, out: &mut Vec<usize>) {
     walk_anf(p, 0, t0) { _, t => match(p.tms[t]) {
         Tm::Let(Rhs::Closure(f, _), _) => Vec::push(out, f),
-        tm => if(handle_fns(tm)) { (r, ops) => Vec::push(out, r); for_n(ops.len) { k => Vec::push(out, p.pairs[ops.start + k].1) } };
+        tm => if(handle_fns(tm)) { (r, ops) => Vec::push(out, r); for(0..ops.len) { k => Vec::push(out, p.pairs[ops.start + k].1) } };
     } }
 }
 
@@ -156,10 +156,10 @@ pub fn call_graph(p: &Program, need_callers: Bool) -> (Vec<Vec<usize>>, Vec<Bool
     let (mut firsts, mut targets, mut seen, mut tmp) = (Vec::with_capacity(n + 1), Vec::new(), Vec::filled(n, NO), Vec::new());
     let (mut named, mut loops) = (Vec::filled(n, 0), Vec::filled(n, false));
     let mut callers: Vec<Vec<usize>> = if(need_callers) { map_n(n) { _ => Vec::new() } } else { Vec::new() };
-    for_n(n) { f =>
+    for(0..n) { f =>
         Vec::push(&mut firsts, targets.len()); Vec::clear(&mut tmp);
         for_clauses(p, f) { _, c => refs(p, c.body, &mut tmp) };
-        for_n(tmp.len()) { k =>
+        for(0..tmp.len()) { k =>
             let g = tmp[k];
             if(g < n) {
                 named[g] = named[g] + 1;
@@ -173,10 +173,10 @@ pub fn call_graph(p: &Program, need_callers: Bool) -> (Vec<Vec<usize>>, Vec<Bool
     };
     Vec::push(&mut firsts, targets.len());
     Vec::clear(&mut tmp); refs(p, p.main, &mut tmp);
-    for_n(tmp.len()) { k => if(tmp[k] < n) { named[tmp[k]] = named[tmp[k]] + 1 }; };
+    for(0..tmp.len()) { k => if(tmp[k] < n) { named[tmp[k]] = named[tmp[k]] + 1 }; };
     let (mut index, mut low, mut on, mut cyclic) = (Vec::filled(n, NO), Vec::filled(n, 0), Vec::filled(n, false), Vec::filled(n, false));
     let (mut stack, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
-    for_n(n) { root =>
+    for(0..n) { root =>
         if(index[root] == NO) {
             let mut work = Vec::filled(1, (root, 0));
             index[root] = next; low[root] = next; next = next + 1;
@@ -195,7 +195,7 @@ pub fn call_graph(p: &Program, need_callers: Bool) -> (Vec<Vec<usize>>, Vec<Bool
                     if(low[v] == index[v]) {
                         let (mut comp, mut going) = (Vec::new(), true);
                         while({ going }) { let w = Vec::pop(&mut stack) else { v }; on[w] = false; Vec::push(&mut comp, w); going = w != v };
-                        if(comp.len() > 1 or { loops[v] }) { for_n(comp.len()) { k => cyclic[comp[k]] = true } };
+                        if(comp.len() > 1 or { loops[v] }) { for(0..comp.len()) { k => cyclic[comp[k]] = true } };
                     };
                 }
             }
@@ -208,7 +208,7 @@ pub fn reached_fns(p: &Program, entry: usize, seen: &mut Vec<Bool>) {
     if(not(get_bool(seen, entry))) {
         let nf = p.fns.len();
         let mut drops = Vec::filled(nf, NO);
-        for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; if(f0 < nf and { drops[f0] == NO }) { drops[f0] = d0 }; };
+        for(0..p.drops.len()) { k => let (f0, d0) = p.drops[k]; if(f0 < nf and { drops[f0] == NO }) { drops[f0] = d0 }; };
         mark_bool(seen, entry);
         let (mut todo, mut next) = (Vec::filled(1, entry), Vec::new());
         while({ todo.len() > 0 }) {
@@ -216,7 +216,7 @@ pub fn reached_fns(p: &Program, entry: usize, seen: &mut Vec<Bool>) {
             Vec::clear(&mut next);
             if(f < nf and { drops[f] != NO }) { Vec::push(&mut next, drops[f]) };
             if(f < nf) { for_clauses(p, f) { _, c => refs(p, c.body, &mut next) } };
-            for_n(next.len()) { k => let g = next[k]; if(not(get_bool(seen, g))) { mark_bool(seen, g); Vec::push(&mut todo, g) }; }
+            for(0..next.len()) { k => let g = next[k]; if(not(get_bool(seen, g))) { mark_bool(seen, g); Vec::push(&mut todo, g) }; }
         }
     };
 }
@@ -287,10 +287,10 @@ fn lets(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, depth: usi
             Some((h, caps)) => if(bm2_has(&e.always, h, j)) { None } else {
                 let (nph, mut acc, mut ok) = (arity(p, h), Vec::new(), true);
                 if(bm2_get(&e.has_calls, &e.calls, h, j)) { cs =>
-                    for_n(cs.len()) { i => if(ok) {
+                    for(0..cs.len()) { i => if(ok) {
                         let (k, j2) = cs[i];
                         if(k < nph) { ok = false } else { match(cap_at(p, caps, k - nph)) {
-                            Some(a2) => match(lets(e, p, c, a, a2, j2, depth - 1)) { Some(more) => for_n(more.len()) { q => Vec::push(&mut acc, more[q]) }, None => ok = false },
+                            Some(a2) => match(lets(e, p, c, a, a2, j2, depth - 1)) { Some(more) => for(0..more.len()) { q => Vec::push(&mut acc, more[q]) }, None => ok = false },
                             None => ok = false
                         } }
                     }; }
@@ -317,7 +317,7 @@ fn gives_param(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, dep
             Some((h, caps)) => if(bm2_has(&e.back, h, j)) { Gives::GAny } else {
                 let (nph, mut acc) = (arity(p, h), Gives::GNone);
                 if(bm2_get(&e.has_back_if, &e.back_if, h, j)) { rs =>
-                    for_n(rs.len()) { i =>
+                    for(0..rs.len()) { i =>
                         let (rk, is_held, rj) = match(rs[i]) { Returns::Param(k, jj) => (k, false, jj), Returns::Held(k) => (k, true, 0) };
                         let one = if(rk < nph) { Gives::GAny } else { match(cap_at(p, caps, rk - nph)) {
                             None => Gives::GAny,
@@ -340,7 +340,7 @@ fn gives_held(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom) -> Vec<(usize,
         None => Vec::push(&mut out, (v, if(v < c.np + c.nc) { Gives::GOn(Returns::Held(v)) } else { Gives::GAny })),
         Some((h, caps)) =>
             let nph = arity(p, h);
-            for_n(caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { w =>
+            for(0..caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { w =>
                 if(bm2_has(&e.back, h, nph + k)) { Vec::push(&mut out, (w, Gives::GAny)) }
                 else { if(bm2_get(&e.has_back_if, &e.back_if, h, nph + k)) { rs => if(rs.len() > 0) {
                     let g = gives_param(e, p, c, a, Atom::Var(v), nph + k, 4);
@@ -352,7 +352,7 @@ fn gives_held(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom) -> Vec<(usize,
 }
 
 fn record_gives(a: &mut Acc, into: usize, gs: &Vec<(usize, Gives)>) {
-    for_n(gs.len()) { z => let (w, g) = gs[z]; match(g) { Gives::GOn(r) => Vec::push(&mut a.held_if, (into, w, r)), _ => Vec::push(&mut a.held, (into, w)) } }
+    for(0..gs.len()) { z => let (w, g) = gs[z]; match(g) { Gives::GOn(r) => Vec::push(&mut a.held_if, (into, w, r)), _ => Vec::push(&mut a.held, (into, w)) } }
 }
 
 fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: usize, f: Atom, args: Args) {
@@ -361,11 +361,11 @@ fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: us
         Some((fun, caps)) =>
             if(keep) { let gs = gives_held(e, p, c, a, f); record_gives(a, into, &gs) };
             let np2 = arity(p, fun);
-            for_n(alen) { j => each_atom_var(args_at(p, args, j)) { i =>
+            for(0..alen) { j => each_atom_var(args_at(p, args, j)) { i =>
                 if(keep) {
                     if(bm2_has(&e.back, fun, j)) { Vec::push(&mut a.held, (into, i)) }
                     else { if(bm2_get(&e.has_back_if, &e.back_if, fun, j)) { rs =>
-                        for_n(rs.len()) { q =>
+                        for(0..rs.len()) { q =>
                             let (rk, is_held, rj) = match(rs[q]) { Returns::Param(k, jj) => (k, false, jj), Returns::Held(k) => (k, true, 0) };
                             match(arg_or_cap(p, args, caps, np2, rk)) {
                                 None => Vec::push(&mut a.held, (into, i)),
@@ -379,27 +379,27 @@ fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: us
                 if(bm2_has(&e.always, fun, j)) { mark_bool(&mut a.out, i) }
                 else { if(bm2_get(&e.has_calls, &e.calls, fun, j)) { cs =>
                     let (mut each, mut ok) = (Vec::new(), true);
-                    for_n(cs.len()) { q => if(ok) {
+                    for(0..cs.len()) { q => if(ok) {
                         let (k, j2) = cs[q];
                         match(arg_or_cap(p, args, caps, np2, k)) {
-                            Some(a2) => match(lets(e, p, c, a, a2, j2, 4)) { Some(more) => for_n(more.len()) { z => Vec::push(&mut each, more[z]) }, None => ok = false },
+                            Some(a2) => match(lets(e, p, c, a, a2, j2, 4)) { Some(more) => for(0..more.len()) { z => Vec::push(&mut each, more[z]) }, None => ok = false },
                             None => ok = false
                         }
                     }; };
-                    if(not(ok)) { mark_bool(&mut a.out, i) } else { for_n(each.len()) { z => Vec::push(&mut a.conds, (i, each[z].0, each[z].1)) } }
+                    if(not(ok)) { mark_bool(&mut a.out, i) } else { for(0..each.len()) { z => Vec::push(&mut a.conds, (i, each[z].0, each[z].1)) } }
                 }; }
             } },
         None =>
             if(cv < c.np + c.nc) {
                 if(keep) { Vec::push(&mut a.held_if, (into, cv, Returns::Held(cv))) };
-                for_n(alen) { j => each_atom_var(args_at(p, args, j)) { i => if(keep) { Vec::push(&mut a.held_if, (into, i, Returns::Param(cv, j))) }; Vec::push(&mut a.conds, (i, cv, j)) } }
-            } else { for_n(alen) { j => mark_atom(&mut a.out, args_at(p, args, j)) } }
+                for(0..alen) { j => each_atom_var(args_at(p, args, j)) { i => if(keep) { Vec::push(&mut a.held_if, (into, i, Returns::Param(cv, j))) }; Vec::push(&mut a.conds, (i, cv, j)) } }
+            } else { for(0..alen) { j => mark_atom(&mut a.out, args_at(p, args, j)) } }
     } }
 }
 
 pub fn make_has_drop(p: &Program) -> Vec<Bool> {
     let mut hd = Vec::filled(p.fns.len(), false);
-    for_n(p.drops.len()) { k => mark_bool(&mut hd, p.drops[k].0) };
+    for(0..p.drops.len()) { k => mark_bool(&mut hd, p.drops[k].0) };
     hd
 }
 
@@ -412,7 +412,7 @@ fn esc_go(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<Bool>, c:
                 Rhs::Closure(fun, caps) =>
                     let np2 = arity(p, fun);
                     let hd = get_bool(has_drop, fun);
-                    for_n(caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { i =>
+                    for(0..caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { i =>
                         if(hd or { bm2_has(&e.always, fun, np2 + k) } or { bm2_has(&e.has_calls, fun, np2 + k) }) { mark_bool(&mut a.out, i) };
                         Vec::push(&mut a.held, (n, i))
                     } };
@@ -449,16 +449,16 @@ struct Adj { off: Vec<usize>, dst: Vec<usize> }
 fn esc_node(x: usize, result: usize) -> usize { if(x == result) { 0 } else { x + 1 } }
 fn build_adj(held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, include_if: Bool, result: usize, sz: usize) -> Adj {
     let mut deg = Vec::filled(sz, 0usize);
-    for_n(held.len()) { k => let a = esc_node(held[k].0, result); if(a < sz) { deg[a] = deg[a] + 1 }; };
-    if(include_if) { for_n(held_if.len()) { k => let a = esc_node(held_if[k].0, result); if(a < sz) { deg[a] = deg[a] + 1 }; } };
+    for(0..held.len()) { k => let a = esc_node(held[k].0, result); if(a < sz) { deg[a] = deg[a] + 1 }; };
+    if(include_if) { for(0..held_if.len()) { k => let a = esc_node(held_if[k].0, result); if(a < sz) { deg[a] = deg[a] + 1 }; } };
     let mut off = Vec::with_capacity(sz + 1);
     let mut sum = 0usize;
-    for_n(sz) { i => Vec::push(&mut off, sum); sum = sum + deg[i] };
+    for(0..sz) { i => Vec::push(&mut off, sum); sum = sum + deg[i] };
     Vec::push(&mut off, sum);
     let mut cur = clone(&off);
     let mut dst = Vec::filled(sum, 0usize);
-    for_n(held.len()) { k => let (a, b) = (esc_node(held[k].0, result), esc_node(held[k].1, result)); if(a < sz) { let pos = cur[a]; dst[pos] = b; cur[a] = pos + 1 }; };
-    if(include_if) { for_n(held_if.len()) { k => let (a, b) = (esc_node(held_if[k].0, result), esc_node(held_if[k].1, result)); if(a < sz) { let pos = cur[a]; dst[pos] = b; cur[a] = pos + 1 }; } };
+    for(0..held.len()) { k => let (a, b) = (esc_node(held[k].0, result), esc_node(held[k].1, result)); if(a < sz) { let pos = cur[a]; dst[pos] = b; cur[a] = pos + 1 }; };
+    if(include_if) { for(0..held_if.len()) { k => let (a, b) = (esc_node(held_if[k].0, result), esc_node(held_if[k].1, result)); if(a < sz) { let pos = cur[a]; dst[pos] = b; cur[a] = pos + 1 }; } };
     Adj { off: off, dst: dst }
 }
 fn close_adj_csr<F>(adj: &Adj, mut todo: Vec<usize>, visit: F) where F: Fn<(usize,), Output = Bool> {
@@ -491,14 +491,14 @@ fn close_conds_adj(adj: &Adj, result: usize, conds: &Vec<(usize, usize, usize)>)
             else {
                 if(out.len() >= 16) {
                     *use_map = true;
-                    for_n(out.len()) { q => HashMap::insert(at, cond3_key(out[q].0, out[q].1, out[q].2), true); () };
+                    for(0..out.len()) { q => HashMap::insert(at, cond3_key(out[q].0, out[q].1, out[q].2), true); () };
                     HashMap::insert(at, cond3_key(i, kk, j), true); ()
                 };
                 false
             };
         if(not(dup)) { Vec::push(out, (i, kk, j)); Vec::push(todo, (i, kk, j)) };
     };
-    for_n(conds.len()) { k => let (i, kk, j) = conds[k]; add_one(&mut at, &mut use_map, &mut out, &mut todo, i, kk, j) };
+    for(0..conds.len()) { k => let (i, kk, j) = conds[k]; add_one(&mut at, &mut use_map, &mut out, &mut todo, i, kk, j) };
     while({ todo.len() > 0 }) {
         let (cv, kk, j) = Vec::pop(&mut todo) else { (0, 0, 0) };
         for_adj_vars(adj, cv, result) { _, x => add_one(&mut at, &mut use_map, &mut out, &mut todo, x, kk, j) }
@@ -512,7 +512,7 @@ fn map_has_ret(m: &HashMap<usize, Vec<Returns>>, k: usize, r: Returns) -> Bool {
 fn given_if(adj: &Adj, held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, result: usize, sz: usize) -> HashMap<usize, Vec<Returns>> {
     let sure = if(held.len() > 0) { let hadj = build_adj(held, held_if, false, result, sz); reach_from_zero(&hadj, sz) } else { let mut v = Vec::filled(sz, false); v[0] = true; v };
     let (mut m, mut todo) = (HashMap::new(), Vec::new());
-    for_n(held_if.len()) { k =>
+    for(0..held_if.len()) { k =>
         let (cv, i, r) = held_if[k];
         if(get_bool(&sure, esc_node(cv, result)) and { not(get_bool(&sure, esc_node(i, result))) } and { not(map_has_ret(&m, i, r)) }) { HashMap::push_at(&mut m, i, r); Vec::push(&mut todo, (i, r)) };
     };
@@ -526,11 +526,11 @@ struct Escaped { out: Vec<Bool>, given: Vec<Bool>, conds: Vec<(usize, usize, usi
 
 fn max_esc_node(a: &Acc, result: usize) -> usize {
     let mut max_n = a.upto + 1;
-    for_n(a.held.len()) { k =>
+    for(0..a.held.len()) { k =>
         let (u, v) = (esc_node(a.held[k].0, result), esc_node(a.held[k].1, result));
         if(u > max_n) { max_n = u }; if(v > max_n) { max_n = v };
     };
-    for_n(a.held_if.len()) { k =>
+    for(0..a.held_if.len()) { k =>
         let (u, v) = (esc_node(a.held_if[k].0, result), esc_node(a.held_if[k].1, result));
         if(u > max_n) { max_n = u }; if(v > max_n) { max_n = v };
     };
@@ -540,8 +540,8 @@ fn max_esc_node(a: &Acc, result: usize) -> usize {
 fn mark_tailed(a: &mut Acc, start: usize) {
     if(a.tailed != NO) {
         let kt = acc_known_get(a, a.tailed).is_some();
-        for_n(a.held.len()) { k => let (cv, i) = a.held[k]; if(cv == a.tailed and { i >= start or { not(kt) } }) { mark_bool(&mut a.out, i) }; };
-        for_n(a.held_if.len()) { k => let (cv, i, _) = a.held_if[k]; if(cv == a.tailed and { i >= start or { not(kt) } }) { mark_bool(&mut a.out, i) }; }
+        for(0..a.held.len()) { k => let (cv, i) = a.held[k]; if(cv == a.tailed and { i >= start or { not(kt) } }) { mark_bool(&mut a.out, i) }; };
+        for(0..a.held_if.len()) { k => let (cv, i, _) = a.held_if[k]; if(cv == a.tailed and { i >= start or { not(kt) } }) { mark_bool(&mut a.out, i) }; }
     };
 }
 
@@ -557,7 +557,7 @@ fn escapes_with(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<Boo
         let sz = max_esc_node(&a, result);
         let adj = build_adj(&a.held, &a.held_if, true, result, sz);
         let mut outs = Vec::new();
-        for_n(a.out.len()) { k => if(a.out[k]) { Vec::push(&mut outs, k + 1) }; };
+        for(0..a.out.len()) { k => if(a.out[k]) { Vec::push(&mut outs, k + 1) }; };
         if(outs.len() > 0) { close_adj_csr(&adj, outs) { xn => if(xn == 0 or { get_bool(&a.out, xn - 1) }) { false } else { mark_bool(&mut a.out, xn - 1); true } } };
         let conds = if(a.conds.len() == 0) { Vec::new() } else { close_conds_adj(&adj, result, &a.conds) };
         let given_v = reach_from_zero(&adj, sz);
@@ -575,7 +575,7 @@ pub fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<
     esc_go(e, p, cyclic, has_drop, &ec, mh, &mut a, start, c.body);
     if(a.held.len() == 0 and { a.held_if.len() == 0 }) {
         let mut out = replace(&mut a.out, Vec::new());
-        for_n(a.conds.len()) { k => mark_bool(&mut out, a.conds[k].0) };
+        for(0..a.conds.len()) { k => mark_bool(&mut out, a.conds[k].0) };
         out
     } else {
         mark_tailed(&mut a, start);
@@ -585,8 +585,8 @@ pub fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<
         let mut todo = Vec::with_capacity(1 + a.out.len() + a.conds.len());
         vis[0] = true; Vec::push(&mut todo, 0usize);
         let mut out = replace(&mut a.out, Vec::new());
-        for_n(out.len()) { k => if(out[k] and { k + 1 < sz } and { not(vis[k + 1]) }) { vis[k + 1] = true; Vec::push(&mut todo, k + 1) }; };
-        for_n(a.conds.len()) { k => let v = a.conds[k].0; mark_bool(&mut out, v); if(v + 1 < sz and { not(vis[v + 1]) }) { vis[v + 1] = true; Vec::push(&mut todo, v + 1) }; };
+        for(0..out.len()) { k => if(out[k] and { k + 1 < sz } and { not(vis[k + 1]) }) { vis[k + 1] = true; Vec::push(&mut todo, k + 1) }; };
+        for(0..a.conds.len()) { k => let v = a.conds[k].0; mark_bool(&mut out, v); if(v + 1 < sz and { not(vis[v + 1]) }) { vis[v + 1] = true; Vec::push(&mut todo, v + 1) }; };
         close_adj_csr(&adj, todo) { xn =>
             if(xn >= sz or { vis[xn] }) { false }
             else { vis[xn] = true; if(xn > 0) { mark_bool(&mut out, xn - 1) }; true }
@@ -607,10 +607,10 @@ pub fn escaping_params_with(p: &Program, callers: &Vec<Vec<usize>>, cyclic: &Vec
     let has_drop = make_has_drop(p);
     let mut c_start: Vec<usize> = Vec::filled(p.clauses.len(), 0);
     let mut c_alias: Vec<Vec<(usize, usize)>> = map_n(p.clauses.len()) { _ => Vec::new() };
-    for_n(nf) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
+    for(0..nf) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
         let base0 = s.params.len + s.caps.len;
         let cs = p.fns[fi];
-        for_n(cs.len) { ci =>
+        for(0..cs.len) { ci =>
             let cid = p.nums[cs.start + ci];
             let c = p.clauses[cid];
             c_start[cid] = base0 + binds_count(p, c);
@@ -622,22 +622,22 @@ pub fn escaping_params_with(p: &Program, callers: &Vec<Vec<usize>>, cyclic: &Vec
         if(sig_of(p, fi)) { s =>
             let (np, nc, cs) = (s.params.len, s.caps.len, p.fns[fi]);
             let ret_holds = mh_of(p, &mh, s.ret.lay) and { not(s.ret_plain) };
-            for_n(cs.len) { ci =>
+            for(0..cs.len) { ci =>
                 let cid = p.nums[cs.start + ci];
                 let c = p.clauses[cid];
                 let x = escapes_with(&e, p, cyclic, &has_drop, &mh, fi, c.lays, c.plain, ret_holds, np, nc, c_start[cid], &c_alias[cid], c.body);
-                for_n(np + nc) { j =>
+                for(0..np + nc) { j =>
                     if(get_bool(&x.out, j) and { not(bm2_has(&e.always, fi, j)) }) { bm2_put(&mut e.always, fi, j); changed = true };
                     if(get_bool(&x.given, j + 1) and { not(HashMap::contains_key(&x.given_if, &j)) } and { not(bm2_has(&e.back, fi, j)) }) { bm2_put(&mut e.back, fi, j); changed = true };
                     if(HashMap::get(&x.given_if, &j)) { rs =>
-                        for_n(rs.len()) { q =>
+                        for(0..rs.len()) { q =>
                             let r = rs[q];
                             let had = bm2_has(&e.back, fi, j) or { match(bm2_get(&e.has_back_if, &e.back_if, fi, j)) { Some(v) => has_ret(v, r), None => false } };
                             if(not(had)) { bm2_put(&mut e.has_back_if, fi, j); HashMap::push_at(&mut e.back_if, key2(fi, j), r); changed = true };
                         }
                     };
                 };
-                for_n(x.conds.len()) { q =>
+                for(0..x.conds.len()) { q =>
                     let (i, k, j2) = x.conds[q];
                     if(i < np + nc) {
                         let had = match(bm2_get(&e.has_calls, &e.calls, fi, i)) { Some(v) => any_of(v.len()) { z => v[z].0 == k and { v[z].1 == j2 } }, None => false };
@@ -658,7 +658,7 @@ fn w_at(w: &BitMap2, ws: &mut Vec<Bool>, fun: usize, j: usize, a: Atom) {
 }
 fn w_span(p: &Program, w: &BitMap2, known: &Vec<usize>, ws: &mut Vec<Bool>, f: Atom, args: Span) {
     let fun = get_known(known, f);
-    for_n(args.len) { j => w_at(w, ws, fun, j, p.atoms[args.start + j]) }
+    for(0..args.len) { j => w_at(w, ws, fun, j, p.atoms[args.start + j]) }
 }
 
 pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<Bool>) -> BitMap2 {
@@ -666,10 +666,10 @@ pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<B
     let mut w = bm2_new(nf);
     let mut c_start: Vec<usize> = Vec::filled(p.clauses.len(), 0);
     let mut c_alias: Vec<Vec<(usize, usize)>> = map_n(p.clauses.len()) { _ => Vec::new() };
-    for_n(nf) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
+    for(0..nf) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
         let base0 = s.params.len + s.caps.len;
         let cs = p.fns[fi];
-        for_n(cs.len) { ci =>
+        for(0..cs.len) { ci =>
             let cid = p.nums[cs.start + ci];
             let c = p.clauses[cid];
             c_start[cid] = base0 + binds_count(p, c);
@@ -681,7 +681,7 @@ pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<B
         let mut changed = false;
         if(sig_of(p, fi)) { s =>
             let (np, nc, cs) = (s.params.len, s.caps.len, p.fns[fi]);
-            for_n(cs.len) { ci =>
+            for(0..cs.len) { ci =>
                 let cid = p.nums[cs.start + ci];
                 let c = p.clauses[cid];
                 let (mut ws, mut alias, mut known) = (Vec::new(), clone(&c_alias[cid]), Vec::new());
@@ -690,7 +690,7 @@ pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<B
                     Tm::Let(r, _) => match(r) {
                         Rhs::Closure(fun, caps) =>
                             let np2 = arity(p, fun);
-                            for_n(caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { i => if(bm2_has(&w, fun, np2 + k)) { mark_bool(&mut ws, i) }; } };
+                            for(0..caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { i => if(bm2_has(&w, fun, np2 + k)) { mark_bool(&mut ws, i) }; } };
                             vec_set_no(&mut known, n, fun),
                         Rhs::Construct(_, args) => mark_span(p, &mut ws, args),
                         Rhs::Atom(Atom::Var(i)) => Vec::push(&mut alias, (n, i)),
@@ -706,17 +706,17 @@ pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<B
                     Tm::CellTail(i, _) => mark_atom(&mut ws, i), Tm::CellTailL(_, i, _) => mark_atom(&mut ws, i),
                     Tm::Lend(_, r, th, pre, post, _) =>
                         let fun = get_known(&known, th);
-                        for_n(pre.len) { j => w_at(&w, &mut ws, fun, j, p.atoms[pre.start + j]) };
+                        for(0..pre.len) { j => w_at(&w, &mut ws, fun, j, p.atoms[pre.start + j]) };
                         w_at(&w, &mut ws, fun, pre.len, r);
-                        for_n(post.len) { j => w_at(&w, &mut ws, fun, pre.len + 1 + j, p.atoms[post.start + j]) },
+                        for(0..post.len) { j => w_at(&w, &mut ws, fun, pre.len + 1 + j, p.atoms[post.start + j]) },
                     _ => ()
                 } };
                 let mut grew = true;
                 while({ grew }) {
                     grew = false;
-                    for_n(alias.len()) { k => let (a, i) = alias[k]; if(get_bool(&ws, a) and { not(get_bool(&ws, i)) }) { mark_bool(&mut ws, i); grew = true }; }
+                    for(0..alias.len()) { k => let (a, i) = alias[k]; if(get_bool(&ws, a) and { not(get_bool(&ws, i)) }) { mark_bool(&mut ws, i); grew = true }; }
                 };
-                for_n(np + nc) { j => if(get_bool(&ws, j) and { not(bm2_has(&w, fi, j)) }) { bm2_put(&mut w, fi, j); changed = true }; }
+                for(0..np + nc) { j => if(get_bool(&ws, j) and { not(bm2_has(&w, fi, j)) }) { bm2_put(&mut w, fi, j); changed = true }; }
             }
         };
         changed
@@ -730,14 +730,14 @@ pub struct Effects { pub resumed_at: HashMap<usize, Laid>, pub arity: HashMap<us
 
 pub fn effects_of(p: &Program) -> Effects {
     let (mut resumed_at, mut ar, mut arms) = (HashMap::new(), HashMap::new(), Vec::new());
-    for_n(p.fns.len()) { fi => if(sig_of(p, fi)) { s =>
+    for(0..p.fns.len()) { fi => if(sig_of(p, fi)) { s =>
         for_clauses(p, fi) { _, c => walk_anf(p, s.params.len + s.caps.len + binds_count(p, c), c.body) { n, t => match(p.tms[t]) {
             Tm::Perform(op, args, _) => if(n < c.lays.len) { HashMap::insert(&mut resumed_at, op, p.laids[c.lays.start + n]); () }; HashMap::insert(&mut ar, op, args.len); (),
-            tm => if(handle_fns(tm)) { (_, ops) => for_n(ops.len) { k => Vec::push(&mut arms, p.pairs[ops.start + k]) } };
+            tm => if(handle_fns(tm)) { (_, ops) => for(0..ops.len) { k => Vec::push(&mut arms, p.pairs[ops.start + k]) } };
         } } }
     }; };
     let mut resumptions = bm2_new(p.fns.len());
-    for_n(arms.len()) { k =>
+    for(0..arms.len()) { k =>
         let (op, arm) = arms[k];
         if(HashMap::contains_key(&resumed_at, &op)) { if(sig_of(p, arm)) { s => if(s.params.len > 0) { bm2_put(&mut resumptions, arm, s.params.len - 1) }; }; };
     };
@@ -804,7 +804,7 @@ fn ef_check_call(p: &Program, base: &Vec<Bool>, deps: &Vec<u64>, kn_f: &Vec<usiz
                 }
             } else if(not(is_label) and { v < np_nc } and { v < 64 }) {
                 let (alen, mut ok, mut out) = (args_len(args), true, int_shl(1u64, v as u64));
-                for_n(alen) { k => if(ok) { match(args_at(p, args, k)) {
+                for(0..alen) { k => if(ok) { match(args_at(p, args, k)) {
                     Atom::Var(av) => if(is_callable_var(p, lays, av)) {
                         let (ok1, m1) = ef_check_atom(p, base, deps, kn_f, kn_c, np_nc, Atom::Var(av), 6);
                         if(ok1) { out = int_or(out, m1) } else { ok = false }
@@ -865,7 +865,7 @@ pub fn effect_free_pair(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<Bool
                 None => fqb = false; fnb = false,
                 Some(s) =>
                     let (cs, np_nc) = (p.fns[fi], s.params.len + s.caps.len);
-                    for_n(cs.len) { ci => if(fqb or { fnb }) {
+                    for(0..cs.len) { ci => if(fqb or { fnb }) {
                         let c = clause_at(p, cs, ci);
                         let (rqb, rqd, rnb, rnd) = ef_step(p, &qb, &qd, &nub, &nud, c.lays, np_nc, np_nc + binds_count(p, c), c.body, fqb, fqd, fnb, fnd);
                         fqb = rqb; fqd = rqd; fnb = rnb; fnd = rnd
@@ -889,21 +889,21 @@ fn dab_scan_body(p: &Program, ok: &mut Vec<Bool>, n0: usize, t0: usize) {
     walk_anf(p, n0, t0) { n, t =>
         let tm = p.tms[t];
         match(tm) {
-            Tm::Let(Rhs::Closure(f, caps), _) => vec_set_no(&mut made, n, f); for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) },
-            Tm::Call(_, a, _) => for_n(a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
-            Tm::Tail(_, a) => for_n(a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
-            Tm::Lend(_, r, _, pre, post, _) => dab_kill(&made, ok, r); for_n(pre.len) { k => dab_kill(&made, ok, p.atoms[pre.start + k]) }; for_n(post.len) { k => dab_kill(&made, ok, p.atoms[post.start + k]) },
+            Tm::Let(Rhs::Closure(f, caps), _) => vec_set_no(&mut made, n, f); for(0..caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) },
+            Tm::Call(_, a, _) => for(0..a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
+            Tm::Tail(_, a) => for(0..a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
+            Tm::Lend(_, r, _, pre, post, _) => dab_kill(&made, ok, r); for(0..pre.len) { k => dab_kill(&made, ok, p.atoms[pre.start + k]) }; for(0..post.len) { k => dab_kill(&made, ok, p.atoms[post.start + k]) },
             Tm::Cell(init, _, _) => dab_kill(&made, ok, init), Tm::CellTail(init, _) => dab_kill(&made, ok, init),
             Tm::CellL(_, init, _, _) => dab_kill(&made, ok, init), Tm::CellTailL(_, init, _) => dab_kill(&made, ok, init),
             Tm::Guard(_, _, _) => (), Tm::GuardTail(_, _) => (),
             Tm::Handle(hr, ops, caps, th, _) =>
                 if(hr < ok.len()) { ok[hr] = false };
-                for_n(ops.len) { k => let arm = p.pairs[ops.start + k].1; if(arm < ok.len()) { ok[arm] = false }; };
-                for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
+                for(0..ops.len) { k => let arm = p.pairs[ops.start + k].1; if(arm < ok.len()) { ok[arm] = false }; };
+                for(0..caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
             Tm::HandleTail(hr, ops, caps, th) =>
                 if(hr < ok.len()) { ok[hr] = false };
-                for_n(ops.len) { k => let arm = p.pairs[ops.start + k].1; if(arm < ok.len()) { ok[arm] = false }; };
-                for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
+                for(0..ops.len) { k => let arm = p.pairs[ops.start + k].1; if(arm < ok.len()) { ok[arm] = false }; };
+                for(0..caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
             _ => each_tm_var(p, tm) { v => dab_kill(&made, ok, Atom::Var(v)) }
         }
     }
@@ -912,9 +912,9 @@ fn dab_scan_body(p: &Program, ok: &mut Vec<Bool>, n0: usize, t0: usize) {
 pub fn direct_abi_fns(p: &Program, reach: &Vec<Bool>, no_unwind: &Vec<Bool>, direct_set: &Vec<Bool>, entry: usize) -> Vec<Bool> {
     let nf = p.fns.len();
     let mut ok = map_n(nf) { fi => get_bool(reach, fi) and { get_bool(no_unwind, fi) } and { not(get_bool(direct_set, fi)) } and { fi != entry } and { sig_of(p, fi).is_some() } };
-    for_n(p.exports.len()) { k => let fi = p.exports[k].fn_id; if(fi < nf) { ok[fi] = false }; };
-    for_n(p.drops.len()) { k => let d = p.drops[k].1; if(d < nf) { ok[d] = false }; };
-    for_n(nf) { fi => if(get_bool(reach, fi) or { get_bool(direct_set, fi) }) { if(sig_of(p, fi)) { s =>
+    for(0..p.exports.len()) { k => let fi = p.exports[k].fn_id; if(fi < nf) { ok[fi] = false }; };
+    for(0..p.drops.len()) { k => let d = p.drops[k].1; if(d < nf) { ok[d] = false }; };
+    for(0..nf) { fi => if(get_bool(reach, fi) or { get_bool(direct_set, fi) }) { if(sig_of(p, fi)) { s =>
         for_clauses(p, fi) { _, c => dab_scan_body(p, &mut ok, s.params.len + s.caps.len + binds_count(p, c), c.body) }
     }; }; };
     dab_scan_body(p, &mut ok, 0, p.main);
@@ -927,7 +927,7 @@ fn atom_in_vec(set: &Vec<Bool>, a: Atom) -> Bool { match(a) { Atom::Var(v) => ge
 
 fn ends(p: &Program, out: &Vec<Bool>, lays: Span, np: usize, n0: usize, t0: usize) -> Bool {
     let (mut known, mut empties, mut labels) = (Vec::new(), Vec::new(), Vec::new());
-    for_n(if(np < lays.len) { np } else { lays.len }) { v => match(p.lays[p.laids[lays.start + v].lay]) { Lay::Callable => mark_bool(&mut labels, v), _ => () } };
+    for(0..(if(np < lays.len) { np } else { lays.len })) { v => match(p.lays[p.laids[lays.start + v].lay]) { Lay::Callable => mark_bool(&mut labels, v), _ => () } };
     let (mut n, mut t, mut res, mut going) = (n0, t0, false, true);
     while({ going }) {
         let nxt = tm_next(p, t);
@@ -996,7 +996,7 @@ impl Use<[0, *]> for UseOf {}
 fn push_call_uses(p: &Program, occ: &mut Vec<(usize, UseOf)>, f: Atom, args: Span, n: usize) {
     each_atom_var(f) { i => Vec::push(occ, (i, UseOf::Callee(n))) };
     match(f) {
-        Atom::Var(g) => for_n(args.len) { i => each_atom_var(p.atoms[args.start + i]) { v => Vec::push(occ, (v, UseOf::Passed(n, g, i))) } },
+        Atom::Var(g) => for(0..args.len) { i => each_atom_var(p.atoms[args.start + i]) { v => Vec::push(occ, (v, UseOf::Passed(n, g, i))) } },
         _ => each_span_var(p, args) { i => Vec::push(occ, (i, UseOf::Other)) }
     }
 }
@@ -1011,7 +1011,7 @@ where F: Fn<(usize, Tm), Output = ()>
         let mut mk = false;
         match(tm) {
             Tm::Let(Rhs::Closure(fn_, caps), _) =>
-                for_n(caps.len) { j => each_atom_var(p.atoms[caps.start + j]) { i => Vec::push(&mut occ, (i, UseOf::Captured(fn_, j))) } }; mk = true,
+                for(0..caps.len) { j => each_atom_var(p.atoms[caps.start + j]) { i => Vec::push(&mut occ, (i, UseOf::Captured(fn_, j))) } }; mk = true,
             Tm::Call(f, a, _) => push_call_uses(p, &mut occ, f, a, n); mk = true,
             Tm::Tail(f, a) => push_call_uses(p, &mut occ, f, a, n),
             Tm::Handle(_, _, cs, th, _) => each_atom_var(th) { i => Vec::push(&mut occ, (i, UseOf::Callee(n))) }; each_span_var(p, cs) { i => Vec::push(&mut occ, (i, UseOf::Other)) }; mk = true,
@@ -1036,9 +1036,9 @@ fn is_callable(p: &Program, l: usize) -> Bool {
 fn uses_by_var(occ: &Vec<(usize, UseOf)>) -> Vec<Vec<UseOf>> {
     if(occ.len() == 0) { Vec::new() } else {
         let mut mx = 0;
-        for_n(occ.len()) { k => if(occ[k].0 > mx) { mx = occ[k].0 }; };
+        for(0..occ.len()) { k => if(occ[k].0 > mx) { mx = occ[k].0 }; };
         let mut m: Vec<Vec<UseOf>> = map_n(mx + 1) { _ => Vec::new() };
-        for_n(occ.len()) { k => Vec::push(&mut m[occ[k].0], occ[k].1) };
+        for(0..occ.len()) { k => Vec::push(&mut m[occ[k].0], occ[k].1) };
         m
     }
 }
@@ -1061,7 +1061,7 @@ pub fn resumptions_of(eff: &Effects, fi: usize, np: usize) -> usize {
 
 pub fn label_thunks_of(p: &Program) -> Vec<Bool> {
     let mut out = Vec::filled(p.fns.len(), false);
-    for_n(p.fns.len()) { fi => if(sig_of(p, fi)) { s =>
+    for(0..p.fns.len()) { fi => if(sig_of(p, fi)) { s =>
         for_clauses(p, fi) { _, c =>
             let mut cl: Vec<usize> = Vec::new();
             walk_anf(p, s.params.len + s.caps.len + binds_count(p, c), c.body) { n, t => match(p.tms[t]) {
@@ -1113,9 +1113,9 @@ fn release_scan_range(
 ) -> RelChunk {
     if(not(par) or { hi - lo <= 64 }) {
         let mut ch = empty_rel_chunk();
-        for_range(lo, hi) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
+        for(lo..hi) { fi => if(get_bool(reach, fi)) { if(sig_of(p, fi)) { s =>
             let (np, nc, cs) = (s.params.len, s.caps.len, p.fns[fi]);
-            for_n(cs.len) { ci =>
+            for(0..cs.len) { ci =>
                 let cid = p.nums[cs.start + ci]; let c = p.clauses[cid];
                 let out = escaping_mh(esc, p, cyclic, has_drop, mh, fi, c, s.ret, s.ret_plain, np, nc);
                 let (mut sites, mut closures) = (Vec::new(), Vec::new());
@@ -1123,7 +1123,7 @@ fn release_scan_range(
                     Tm::Let(Rhs::Closure(g, caps), _) =>
                         Vec::push(&mut sites, (n, g, caps)); vec_set_no(&mut closures, n, g);
                         if(caps.len > 0) { Vec::push(&mut ch.tagged, g); if(get_bool(&out, n)) { Vec::push(&mut ch.heap, g); ch.any_heap = true }; };,
-                    _ => if(handle_fns(tm)) { (r, ops) => Vec::push(&mut ch.handlers, r); for_n(ops.len) { k => Vec::push(&mut ch.handlers, p.pairs[ops.start + k].1) } };
+                    _ => if(handle_fns(tm)) { (r, ops) => Vec::push(&mut ch.handlers, r); for(0..ops.len) { k => Vec::push(&mut ch.handlers, p.pairs[ops.start + k].1) } };
                 } };
                 Vec::push(&mut ch.outlives, (cid, out));
                 let (uses, no) = (uses_by_var(&occ), not_owned_of(labels, fi, resumptions_of(eff, fi, np)));
@@ -1156,38 +1156,38 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
     let par = nf >= 128 and { os_available_parallelism() > 1i64 };
     let mut ch = release_scan_range(0, nf, par, p, esc, eff, labels, reach, cyclic, &has_drop, &mh);
     let (mut outlives, mut by_fn) = (map_n(p.clauses.len()) { _ => Vec::new() }, map_n(nf) { _ => Vec::new() });
-    for_n(ch.outlives.len()) { i => let cid = ch.outlives[i].0; let v = replace(&mut ch.outlives[i].1, Vec::new()); outlives[cid] = v };
+    for(0..ch.outlives.len()) { i => let cid = ch.outlives[i].0; let v = replace(&mut ch.outlives[i].1, Vec::new()); outlives[cid] = v };
     let cls = replace(&mut ch.cls, Vec::new());
-    for_n(cls.len()) { i => Vec::push(&mut by_fn[cls[i].fi], i) };
+    for(0..cls.len()) { i => Vec::push(&mut by_fn[cls[i].fi], i) };
     let (mut heap, mut tagged, mut handlers, any_heap) = (Vec::filled(nf, false), Vec::filled(nf, false), Vec::filled(nf, false), ch.any_heap);
-    for_n(ch.heap.len()) { i => mark_bool(&mut heap, ch.heap[i]) };
-    for_n(ch.tagged.len()) { i => mark_bool(&mut tagged, ch.tagged[i]) };
-    for_n(ch.handlers.len()) { i => mark_bool(&mut handlers, ch.handlers[i]) };
+    for(0..ch.heap.len()) { i => mark_bool(&mut heap, ch.heap[i]) };
+    for(0..ch.tagged.len()) { i => mark_bool(&mut tagged, ch.tagged[i]) };
+    for(0..ch.handlers.len()) { i => mark_bool(&mut handlers, ch.handlers[i]) };
     let rel = if(not(any_heap)) {
         Release { on: false, heap: Vec::new(), tagged: Vec::new(), owned: bm2_new(0), owned_list: Vec::new(), owning: Vec::new(), needs: Vec::new(), given: Vec::new() }
     } else {
         let (empty_own, mut once, mut once_list) = (bm2_new(0), bm2_new(nf), Vec::new());
-        for_n(nf) { fi => let ixs = &by_fn[fi]; if(ixs.len() > 0) { if(sig_of(p, fi)) { s =>
-            for_n(s.params.len) { i => if(is_callable(p, p.laids[s.params.start + i].lay) and { all_of(ixs.len()) { k => owned_in_cu(p, &cls[ixs[k]], i, false, &empty_own) } }) {
+        for(0..nf) { fi => let ixs = &by_fn[fi]; if(ixs.len() > 0) { if(sig_of(p, fi)) { s =>
+            for(0..s.params.len) { i => if(is_callable(p, p.laids[s.params.start + i].lay) and { all_of(ixs.len()) { k => owned_in_cu(p, &cls[ixs[k]], i, false, &empty_own) } }) {
                 bm2_put(&mut once, fi, i); Vec::push(&mut once_list, (fi, i))
             }; }
         }; }; };
         let mut changed = true;
         while({ changed }) {
             let (mut next, mut nlist) = (bm2_new(nf), Vec::new());
-            for_n(once_list.len()) { k =>
+            for(0..once_list.len()) { k =>
                 let (fn_, i) = once_list[k]; let ixs = &by_fn[fn_];
                 if(all_of(ixs.len()) { q => used_once(&once, &cls[ixs[q]], i) }) { bm2_put(&mut next, fn_, i); Vec::push(&mut nlist, (fn_, i)) };
             };
             changed = nlist.len() != once_list.len(); once = next; once_list = nlist
         };
         let (mut not_given, mut given) = (Vec::filled(nf, false), Vec::filled(nf, false));
-        for_n(cls.len()) { ci => let cu = &cls[ci]; for_n(cu.sites.len()) { k => let (n, g, caps) = cu.sites[k]; if(caps.len > 0 and { not(used_once(&once, cu, n)) }) { mark_bool(&mut not_given, g) }; } };
-        for_n(nf) { fi => if(get_bool(&tagged, fi) and { not(get_bool(&not_given, fi)) } and { not(get_bool(cyclic, fi)) }) { given[fi] = true }; };
+        for(0..cls.len()) { ci => let cu = &cls[ci]; for(0..cu.sites.len()) { k => let (n, g, caps) = cu.sites[k]; if(caps.len > 0 and { not(used_once(&once, cu, n)) }) { mark_bool(&mut not_given, g) }; } };
+        for(0..nf) { fi => if(get_bool(&tagged, fi) and { not(get_bool(&not_given, fi)) } and { not(get_bool(cyclic, fi)) }) { given[fi] = true }; };
         let (mut owned, mut owned_list, mut growing) = (bm2_new(nf), Vec::new(), true);
         while({ growing }) {
             let (mut made_fns, mut made_list, mut bad) = (Vec::filled(nf, false), Vec::new(), bm2_new(nf));
-            for_n(cls.len()) { ci => let cu = &cls[ci]; for_n(cu.occ.len()) { k =>
+            for(0..cls.len()) { ci => let cu = &cls[ci]; for(0..cu.occ.len()) { k =>
                 let (v, u) = cu.occ[k];
                 match(u) {
                     UseOf::Captured(fn_, j) =>
@@ -1198,14 +1198,14 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
                 }
             } };
             let (mut next, mut nlist) = (bm2_new(nf), Vec::new());
-            for_n(made_list.len()) { k => let fn_ = made_list[k]; if(not(get_bool(&handlers, fn_))) { if(sig_of(p, fn_)) { s =>
-                for_n(s.caps.len) { j => if(is_callable(p, p.laids[s.caps.start + j].lay) and { not(bm2_has(&bad, fn_, j)) }) { bm2_put(&mut next, fn_, j); Vec::push(&mut nlist, (fn_, j)) }; }
+            for(0..made_list.len()) { k => let fn_ = made_list[k]; if(not(get_bool(&handlers, fn_))) { if(sig_of(p, fn_)) { s =>
+                for(0..s.caps.len) { j => if(is_callable(p, p.laids[s.caps.start + j].lay) and { not(bm2_has(&bad, fn_, j)) }) { bm2_put(&mut next, fn_, j); Vec::push(&mut nlist, (fn_, j)) }; }
             }; }; };
             growing = nlist.len() != owned_list.len(); owned = next; owned_list = nlist
         };
         let (mut owning, mut needs) = (Vec::filled(nf, false), Vec::filled(nf, false));
-        for_n(owned_list.len()) { k => mark_bool(&mut owning, owned_list[k].0) };
-        for_n(nf) { fi => if(get_bool(&heap, fi) or { get_bool(&owning, fi) }) { needs[fi] = true }; };
+        for(0..owned_list.len()) { k => mark_bool(&mut owning, owned_list[k].0) };
+        for(0..nf) { fi => if(get_bool(&heap, fi) or { get_bool(&owning, fi) }) { needs[fi] = true }; };
         Release { on: true, heap: heap, tagged: tagged, owned: owned, owned_list: owned_list, owning: owning, needs: needs, given: given }
     };
     (rel, outlives)
@@ -1222,9 +1222,9 @@ pub fn consume_plan(p: &Program, r: &Release, fi: usize, c: Clause, np: usize, n
         let (by_var, mut plan, mut unused) = (uses_by_var(&occ), HashMap::new(), Vec::new());
         let lim = if(base < c.lays.len) { base } else { c.lays.len };
         let mut vs: Vec<usize> = Vec::with_capacity(lim + mlist.len());
-        for_n(lim) { i => Vec::push(&mut vs, i) };
-        for_n(mlist.len()) { i => Vec::push(&mut vs, mlist[i]) };
-        for_n(vs.len()) { k =>
+        for(0..lim) { i => Vec::push(&mut vs, i) };
+        for(0..mlist.len()) { i => Vec::push(&mut vs, mlist[i]) };
+        for(0..vs.len()) { k =>
             let v = vs[k];
             let cond = if(np <= v and { v < np + nc }) {
                 if(bm2_has(&r.owned, fi, v - np) and { consumed.as_str() != "false" }) { clone(&consumed) } else { String::new() }
@@ -1234,7 +1234,7 @@ pub fn consume_plan(p: &Program, r: &Release, fi: usize, c: Clause, np: usize, n
                 else {
                     let us = &by_var[v];
                     let (mut all_c, mut last) = (true, 0);
-                    for_n(us.len()) { q => match(us[q]) { UseOf::Callee(ck) => if(ck > last) { last = ck };, _ => all_c = false } };
+                    for(0..us.len()) { q => match(us[q]) { UseOf::Callee(ck) => if(ck > last) { last = ck };, _ => all_c = false } };
                     if(all_c) { HashMap::insert(&mut plan, last, cond); () };
                 }
             };
@@ -1245,7 +1245,7 @@ pub fn consume_plan(p: &Program, r: &Release, fi: usize, c: Clause, np: usize, n
 
 // ---------------------------------------------------------------- shared backend helpers
 
-pub fn pow2u(n: usize) -> u128 { let mut m = 1u128; for_n(n) { _ => m = m * 2u128 }; m }
+pub fn pow2u(n: usize) -> u128 { let mut m = 1u128; for(0..n) { _ => m = m * 2u128 }; m }
 pub fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
 pub fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
 pub fn abs_i128(x: i128) -> i128 { if(x < 0i128) { 0i128 - x } else { x } }
@@ -1275,14 +1275,14 @@ pub fn find_lay(p: &mut Program, want: Lay) -> usize {
 
 pub fn tuple_of(ls: &Vec<Laid>) -> (Vec<(usize, Laid)>, usize, usize) {
     let (mut out, mut size, mut align) = (Vec::with_capacity(ls.len()), 0, 1);
-    for_n(ls.len()) { k => let l = ls[k]; let a = align_up(size, l.align); Vec::push(&mut out, (a, l)); size = a + l.size; if(l.align > align) { align = l.align }; };
+    for(0..ls.len()) { k => let l = ls[k]; let a = align_up(size, l.align); Vec::push(&mut out, (a, l)); size = a + l.size; if(l.align > align) { align = l.align }; };
     (out, align_up(size, align), align)
 }
 pub fn caps_of(ls: &Vec<Laid>) -> (Vec<(usize, Laid)>, usize, usize) {
     let (fields, size, align) = tuple_of(ls);
     if(align <= 8) { (fields, size, align) } else {
         let (mut out, mut end) = (Vec::with_capacity(ls.len()), 8);
-        for_n(ls.len()) { k => let l = ls[k]; let a = align_up(end, l.align); Vec::push(&mut out, (a - 8, l)); end = a + l.size };
+        for(0..ls.len()) { k => let l = ls[k]; let a = align_up(end, l.align); Vec::push(&mut out, (a - 8, l)); end = a + l.size };
         (out, align_up(end, align) - 8, align)
     }
 }
@@ -1299,7 +1299,7 @@ pub fn enc_nat(out: &mut Vec<usize>, n0: u128) {
     while({ n >= 128u128 }) { Vec::push(out, ((n % 128u128) + 128u128) as usize); n = n / 128u128 };
     Vec::push(out, n as usize)
 }
-pub fn enc_bytes(out: &mut Vec<usize>, t: &String) { let b = t.as_bytes(); enc_nat(out, b.len() as u128); for_n(b.len()) { k => Vec::push(out, b[k] as usize) } }
+pub fn enc_bytes(out: &mut Vec<usize>, t: &String) { let b = t.as_bytes(); enc_nat(out, b.len() as u128); for(0..b.len()) { k => Vec::push(out, b[k] as usize) } }
 pub fn enc_lay(p: &Program, box_by_text: &Vec<usize>, l: usize, out: &mut Vec<usize>) {
     match(p.lays[l]) {
         Lay::Int(n, sg) => Vec::push(out, 0); enc_nat(out, n as u128); Vec::push(out, if(sg) { 1 } else { 0 }),
@@ -1313,7 +1313,7 @@ pub fn enc_lay(p: &Program, box_by_text: &Vec<usize>, l: usize, out: &mut Vec<us
                 Niche::NoNiche => Vec::push(out, 2)
             };
             enc_nat(out, cs.len as u128);
-            for_n(cs.len) { k => let (tag, fs) = p.lay_ctors[cs.start + k]; enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out) },
+            for(0..cs.len) { k => let (tag, fs) = p.lay_ctors[cs.start + k]; enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out) },
         Lay::Addr => Vec::push(out, 3),
         Lay::Pointer => Vec::push(out, 0); enc_nat(out, 8u128); Vec::push(out, 0),
         Lay::Held => Vec::push(out, 4), Lay::Nothing => Vec::push(out, 5),
@@ -1323,7 +1323,7 @@ pub fn enc_lay(p: &Program, box_by_text: &Vec<usize>, l: usize, out: &mut Vec<us
 }
 pub fn enc_fields(p: &Program, box_by_text: &Vec<usize>, fs: Span, out: &mut Vec<usize>) {
     enc_nat(out, fs.len as u128);
-    for_n(fs.len) { k => let (o, x) = p.lay_fields[fs.start + k]; enc_nat(out, o as u128); enc_lay(p, box_by_text, x, out) }
+    for(0..fs.len) { k => let (o, x) = p.lay_fields[fs.start + k]; enc_nat(out, o as u128); enc_lay(p, box_by_text, x, out) }
 }
 pub fn find_box(box_by_text: &Vec<usize>, p: &Program, k: usize) -> Option<Laid> {
     if(k < box_by_text.len() and { box_by_text[k] != NO }) { Some(p.boxes[box_by_text[k]].1) } else { None }
@@ -1345,7 +1345,7 @@ pub fn parse_foreign_hdr(consts: &HashMap<usize, i128>, args: &Vec<Atom>) -> Res
         None => Err("a C function whose name is not written"),
         Some(end_) =>
             let (mut name, mut ok) = (String::new(), true);
-            for_n(end_) { k => match(const_of(consts, args[k])) { Some(c) => name.push(char(c as i64) else { '?' }), None => ok = false } };
+            for(0..end_) { k => match(const_of(consts, args[k])) { Some(c) => name.push(char(c as i64) else { '?' }), None => ok = false } };
             if(not(ok)) { Err("a C function whose name is not written") }
             else if(end_ + 2 < args.len()) {
                 match((const_of(consts, args[end_ + 1]), const_of(consts, args[end_ + 2]))) {

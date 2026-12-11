@@ -32,7 +32,7 @@ const TYPE_PARAMETER: i64 = 26;
 fn squeezed(text: &str) -> String {
     let mut out = String::new();
     let mut space = false;
-    for_n(text.len()) { i =>
+    for(0..text.len()) { i =>
         let b = int(text.byte(i));
         if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
             if(space and { out.len() > 0 }) { out.push_str(" ") };
@@ -79,7 +79,7 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
         Some(l) =>
             let raw_fs = Tree::children(t, l);
             let mut idx = 0usize;
-            for_n(raw_fs.len()) { k =>
+            for(0..raw_fs.len()) { k =>
                 let outer_f = raw_fs[k];
                 let f = Tree::inner_item(t, outer_f);
                 if(Tree::kind(t, f) == Kind::Field) {
@@ -112,7 +112,7 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
 fn items(s: &Source, n: usize, in_type: Bool, out: &mut Vec<Json>) {
     let t = &s.tree;
     let all = Tree::children(t, n);
-    for_n(all.len()) { k =>
+    for(0..all.len()) { k =>
         let outer = all[k];
         let item = Tree::inner_item(t, outer);
         match(item_symbol(s, outer, item, in_type, out)) { Some(j) => Vec::push(out, j), None => () }
@@ -128,7 +128,7 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
     else if(k == Kind::Enum) {
         let raw_vs = Tree::children(t, n);
         let mut children = Vec::new();
-        for_n(raw_vs.len()) { j =>
+        for(0..raw_vs.len()) { j =>
             let v = Tree::inner_item(t, raw_vs[j]);
             if(Tree::kind(t, v) == Kind::Variant) {
                 match(named(s, ENUM_MEMBER, raw_vs[j], v, fields(s, v))) { Some(c) => Vec::push(&mut children, c), None => () }
@@ -139,7 +139,7 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
     else if(k == Kind::Effect) {
         let ops = Tree::children_of(t, n, Kind::EffectOp);
         let mut children = Vec::new();
-        for_n(ops.len()) { j =>
+        for(0..ops.len()) { j =>
             match(named(s, FUNCTION, ops[j], ops[j], Vec::new())) { Some(c) => Vec::push(&mut children, c), None => () }
         };
         named(s, INTERFACE, outer, n, children)

@@ -228,7 +228,7 @@ fn file_uri(path: &str) -> String {
     let digits = "0123456789ABCDEF";
     let b = path.as_bytes();
     let mut out = String::from("file://");
-    for_n(b.len()) { i =>
+    for(0..b.len()) { i =>
         let c = int(b[i]);
         let plain = (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }
             or { c == 45 } or { c == 46 } or { c == 95 } or { c == 126 } or { c == 47 };
@@ -255,15 +255,15 @@ fn text_at_path(docs: &Vec<Doc>, path: &str) -> Option<String> / {FileRead} {
 // directory's files in the order of their names.
 fn parent_file(docs: &Vec<Doc>, dir: &str, name: &str, skip: &str) -> Option<String> / {FileRead, FileList} {
     let mut candidates: Vec<String> = Vec::new();
-    for_n(docs.len()) { k =>
+    for(0..docs.len()) { k =>
         let p = docs[k].path.as_str();
         if(dir_of(p) == dir) { Vec::push(&mut candidates, String::from(p)) };
     };
     let mut listed = match(list_dir(String::from(if(dir.len() == 0) { "/" } else { dir }))) { Ok(names) => names, Err(_) => Vec::new() };
     Vec::sort(&mut listed);
-    for_n(listed.len()) { k => Vec::push(&mut candidates, joined(dir, listed[k].as_str())) };
+    for(0..listed.len()) { k => Vec::push(&mut candidates, joined(dir, listed[k].as_str())) };
     let said = String::from("mod ") + name + ";";
-    for_n(candidates.len()) { k =>
+    for(0..candidates.len()) { k =>
         let c = candidates[k].as_str();
         if(c != skip and { c.ends_with(".glorious") } and { not(base_of(c).starts_with(".")) }) {
             match(text_at_path(docs, c)) { Some(t) => if(t.as_str().contains(said.as_str())) { return(Some(String::from(c)), @parent_file) };, None => () }
@@ -324,7 +324,7 @@ fn has_mod_decl(src: &str, name: &str) -> Bool {
 }
 
 fn find_virtual_real(map: &Vec<(String, String)>, vpath: &str) -> Option<String> {
-    for_n(map.len()) { i =>
+    for(0..map.len()) { i =>
         if(map[i].0.as_str() == vpath) { return(Some(clone(&map[i].1)), @find_virtual_real) };
     };
     None
@@ -335,7 +335,7 @@ fn find_virtual_real(map: &Vec<(String, String)>, vpath: &str) -> Option<String>
 // (so `front::names::load` falls through to `<root_dir>/<dep>/<dep>.glorious`),
 // or `Some(Some(real_path))` if it maps to a real dependency file.
 fn map_dep_virtual(root_dir: &str, mounts: &Vec<DepMount>, path: &str) -> Option<Option<String>> {
-    for_n(mounts.len()) { i =>
+    for(0..mounts.len()) { i =>
         let m = &mounts[i];
         let flat = joined(root_dir, str_cat((m.name.as_str(), ".glorious")).as_str());
         if(path == flat.as_str()) { return(Some(None), @map_dep_virtual) };
@@ -390,7 +390,7 @@ fn read_files(
                                 Err(_) => match(open_text(docs, root)) { Some(t) => Ok(t.as_bytes().to_vec()), None => Err(IoError { code: 22 }) },
                                 Ok(mut txt) =>
                                     let mut extra = String::new();
-                                    for_n(mounts.len()) { mi =>
+                                    for(0..mounts.len()) { mi =>
                                         let m = &mounts[mi];
                                         if(m.entry_file.as_str() != root and { not(has_mod_decl(txt.as_str(), m.name.as_str())) }) {
                                             extra.push_str("pub mod ");
@@ -459,7 +459,7 @@ fn read_files(
         x => x
     };
     if(virtual_to_real.len() > 0) {
-        for_n(prog.files.len()) { fi =>
+        for(0..prog.files.len()) { fi =>
             match(find_virtual_real(&virtual_to_real, prog.files[fi].path.as_str())) {
                 Some(real) =>
                     prog.files[fi].path = real;
@@ -501,7 +501,7 @@ fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, 
 fn places(docs: &Vec<Doc>, p: &Program) -> (Vec<String>, Vec<Vec<usize>>) {
     let mut uris = Vec::new();
     let mut starts: Vec<Vec<usize>> = Vec::new();
-    for_n(p.files.len()) { f =>
+    for(0..p.files.len()) { f =>
         let file = &p.files[f];
         let path = file.path.as_str();
         Vec::push(&mut uris, match(uri_of_open(docs, path)) { Some(u) => u, None => if(path.starts_with("<")) { String::new() } else { file_uri(path) } });
@@ -617,7 +617,7 @@ fn group(p: &Program, d: usize) -> Vec<usize> {
     let file = p.decls[d].file;
     if(file == NO) { Vec::push(&mut out, d) } else {
         let (s, e) = (p.decls[d].start, p.decls[d].end);
-        for_n(p.decls.len()) { k =>
+        for(0..p.decls.len()) { k =>
             let x = &p.decls[k];
             if(x.file == file and { x.start == s } and { x.end == e }) { Vec::push(&mut out, k) };
         }
@@ -637,14 +637,14 @@ impl Use<[0, *]> for Place {}
 pub fn uses(p: &Program, t: Target) -> Vec<Place> {
     let mut found: Vec<Place> = Vec::new();
     let add = fn(out: &mut Vec<Place>, list: Vec<usize>) {
-        for_n(list.len()) { j => let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }) }
+        for(0..list.len()) { j => let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }) }
     };
     match(t) {
         Binding(l) => add(&mut found, uses_of(p, Binding(l))),
         Declared(d) =>
             let g = group(p, d);
-            for_n(g.len()) { k => add(&mut found, uses_of(p, Declared(g[k]))) };
-            for_n(g.len()) { k =>
+            for(0..g.len()) { k => add(&mut found, uses_of(p, Declared(g[k]))) };
+            for(0..g.len()) { k =>
                 let x = &p.decls[g[k]];
                 // (Not a root of the library's: its name is written nowhere.)
                 if(x.file != NO and { x.start < x.end }) { Vec::push(&mut found, Place { file: x.file, start: x.start, end: x.end, how: H_DECLARED }) };
@@ -652,7 +652,7 @@ pub fn uses(p: &Program, t: Target) -> Vec<Place> {
     };
     Vec::sort_by(&mut found, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start or { a.start == b.start and { a.how < b.how } } } } });
     let mut out: Vec<Place> = Vec::new();
-    for_n(found.len()) { k =>
+    for(0..found.len()) { k =>
         let x = found[k];
         let again = out.len() > 0 and { let q = out[out.len() - 1]; q.file == x.file and { q.start == x.start } };
         if(not(again)) { Vec::push(&mut out, x) };
@@ -721,14 +721,14 @@ fn references_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, par
                     } else { None }
             };
             if(def_key.is_some()) {
-                for_n(docs.len()) { dk => let _ = program_of(n, docs, dk); () }
+                for(0..docs.len()) { dk => let _ = program_of(n, docs, dk); () }
             };
             let mut out = Vec::new();
             let mut seen_uri: Vec<String> = Vec::new();
             let mut seen_at: Vec<(usize, usize)> = Vec::new();
             let add_from = fn(r: &Resolved, target: Target, with_decl: Bool, out: &mut Vec<Json>, su: &mut Vec<String>, sa: &mut Vec<(usize, usize)>) {
                 let found = uses(&r.program, target);
-                for_n(found.len()) { k =>
+                for(0..found.len()) { k =>
                     let x = found[k];
                     if(with_decl or { x.how != H_DECLARED }) {
                         let uri = uri_at(r, x.file).as_str();
@@ -748,7 +748,7 @@ fn references_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, par
             match(def_key) {
                 None => (),
                 Some((def_path, ds, de)) =>
-                    for_n(n.resolved.len()) { ri =>
+                    for(0..n.resolved.len()) { ri =>
                         if(ri != primary) {
                             match(find_decl_at(&n.resolved[ri].program, def_path.as_str(), ds, de)) {
                                 Some(d2) => add_from(&n.resolved[ri], Declared(d2), with_declaration, &mut out, &mut seen_uri, &mut seen_at),
@@ -774,7 +774,7 @@ fn highlights(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, u: &Under) -> O
             let up = parents(t);
             let found = uses(p, target);
             let mut out = Vec::new();
-            for_n(found.len()) { j =>
+            for(0..found.len()) { j =>
                 let x = found[j];
                 if(x.file == f) {
                     let write = x.how == H_DECLARED or { match(token_at(t, x.start)) { Some(i) => written(t, &up, owner[i], i), None => false } };
@@ -889,7 +889,7 @@ fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params:
                             } else { None }
                     };
                     if(def_key.is_some()) {
-                        for_n(docs.len()) { dk => let _ = program_of(n, docs, dk); () }
+                        for(0..docs.len()) { dk => let _ = program_of(n, docs, dk); () }
                     };
                     let mut uris: Vec<String> = Vec::new();
                     let mut edits: Vec<Vec<Json>> = Vec::new();
@@ -899,7 +899,7 @@ fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params:
                         uris: &mut Vec<String>, edits: &mut Vec<Vec<Json>>, su: &mut Vec<String>, sa: &mut Vec<(usize, usize)>) {
                         let p = &r.program;
                         let found = uses(p, target);
-                        for_n(found.len()) { k =>
+                        for(0..found.len()) { k =>
                             let x = found[k];
                             let uri = uri_at(r, x.file).as_str();
                             if(text_of_ref(p, x.file, x.start, x.end) == old_s and { uri.len() > 0 }) {
@@ -909,7 +909,7 @@ fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params:
                                     Vec::push(sa, (x.start, x.end));
                                     let edit = Json::Object(Vec::from_array([member("range", range_in(r, x.file, x.start, x.end)), member("newText", Json::from_str(new_s))]));
                                     let mut at = uris.len();
-                                    for_n(uris.len()) { j => if(uris[j].as_str() == uri) { at = j }; };
+                                    for(0..uris.len()) { j => if(uris[j].as_str() == uri) { at = j }; };
                                     if(at == uris.len()) { Vec::push(uris, String::from(uri)); Vec::push(edits, Vec::new()) };
                                     Vec::push(&mut edits[at], edit)
                                 };
@@ -920,7 +920,7 @@ fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params:
                     match(def_key) {
                         None => (),
                         Some((def_path, ds, de)) =>
-                            for_n(n.resolved.len()) { ri =>
+                            for(0..n.resolved.len()) { ri =>
                                 if(ri != primary) {
                                     match(find_decl_at(&n.resolved[ri].program, def_path.as_str(), ds, de)) {
                                         Some(d2) => add_edits(&n.resolved[ri], Declared(d2), old.as_str(), new_name, &mut uris, &mut edits, &mut seen_uri, &mut seen_at),
@@ -931,7 +931,7 @@ fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params:
                     };
                     let mut changes = Vec::new();
                     Vec::reverse(&mut edits);
-                    for_n(uris.len()) { k =>
+                    for(0..uris.len()) { k =>
                         let e = match(Vec::pop(&mut edits)) { Some(e) => e, None => Vec::new() };
                         Vec::push(&mut changes, (clone(&uris[k]), Json::Array(e)))
                     };
@@ -1020,11 +1020,11 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
     let mut items: Vec<Json> = Vec::new();
     let mut seen_uri: Vec<String> = Vec::new();
     let mut seen_at: Vec<usize> = Vec::new();
-    for_n(docs.len()) { k =>
+    for(0..docs.len()) { k =>
         let (i, _) = program_of(n, docs, k);
         let r = &n.resolved[i];
         let p = &r.program;
-        for_n(p.decls.len()) { d =>
+        for(0..p.decls.len()) { d =>
             let x = &p.decls[d];
             if(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }
                 and { not(x.file == 0 and { r.root_orig_len > 0 } and { x.start >= r.root_orig_len }) }) {
@@ -1055,10 +1055,10 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
         }
     };
     let mut order: Vec<usize> = Vec::new();
-    for_n(items.len()) { idx => Vec::push(&mut order, idx) };
+    for(0..items.len()) { idx => Vec::push(&mut order, idx) };
     Vec::sort_by(&mut order, fn(a, b) { let ia = *a; let ib = *b; scores[ia] < scores[ib] or { scores[ia] == scores[ib] and { ia < ib } } });
     let mut out = Vec::new();
-    for_n(order.len()) { idx => Vec::push(&mut out, crate::rpc::copy(&items[order[idx]])) };
+    for(0..order.len()) { idx => Vec::push(&mut out, crate::rpc::copy(&items[order[idx]])) };
     Json::Array(out)
 }
 

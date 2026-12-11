@@ -303,8 +303,8 @@ fn test_wayland_wire(pass: &mut i64, fail: &mut i64) / Console {
 
     // Concatenate both packets into one stream buffer and decode back-to-back!
     let mut stream = Vec::new();
-    for_n(Vec::len(&b1)) { i => Vec::push(&mut stream, b1[i]) };
-    for_n(Vec::len(&b2)) { i => Vec::push(&mut stream, b2[i]) };
+    for(0..Vec::len(&b1)) { i => Vec::push(&mut stream, b1[i]) };
+    for(0..Vec::len(&b2)) { i => Vec::push(&mut stream, b2[i]) };
 
     match(decode_wire_packet(&stream, 0usize)) {
         None => check(false, "decode packet 1", pass, fail),

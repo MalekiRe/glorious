@@ -52,7 +52,7 @@ pub fn selection_ranges(s: &Source, positions: &Vec<Json>) -> Json {
     let owner = owners(&s.tree);
     let up = parents(&s.tree);
     let mut out = Vec::with_capacity(positions.len());
-    for_n(positions.len()) { k =>
+    for(0..positions.len()) { k =>
         let spans = around(s, &owner, &up, byte_at(s, &positions[k]));
         Vec::push(&mut out, chain(s, &spans, 0))
     };

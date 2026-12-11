@@ -112,11 +112,11 @@ pub fn json_clone(v: &JsonValue) -> JsonValue {
         JsonValue::Str(s) => JsonValue::Str(clone(s)),
         JsonValue::Array(xs) =>
             let mut out = Vec::with_capacity(xs.len());
-            for_n(xs.len()) { i => Vec::push(&mut out, json_clone(&xs[i])) };
+            for(0..xs.len()) { i => Vec::push(&mut out, json_clone(&xs[i])) };
             JsonValue::Array(out),
         JsonValue::Object(fs) =>
             let mut out = Vec::with_capacity(fs.len());
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 let entry = &fs[i];
                 let k = clone(&entry.0);
                 let val = json_clone(&entry.1);
@@ -137,7 +137,7 @@ pub fn json_eq(a: &JsonValue, b: &JsonValue) -> Bool {
             JsonValue::Array(ys) =>
                 if(xs.len() != ys.len()) { false } else {
                     let mut same = true;
-                    for_n(xs.len()) { i =>
+                    for(0..xs.len()) { i =>
                         if(same and { not(json_eq(&xs[i], &ys[i])) }) { same = false };
                     };
                     same
@@ -148,7 +148,7 @@ pub fn json_eq(a: &JsonValue, b: &JsonValue) -> Bool {
             JsonValue::Object(ys) =>
                 if(xs.len() != ys.len()) { false } else {
                     let mut same = true;
-                    for_n(xs.len()) { i =>
+                    for(0..xs.len()) { i =>
                         if(same) {
                             let ex = &xs[i];
                             let ey = &ys[i];
@@ -184,7 +184,7 @@ fn match_literal(bs: &[u8], pos: &mut usize, lit: &str) -> Bool {
     let n = lb.len();
     if(*pos + n > bs.len()) { false } else {
         let mut ok = true;
-        for_n(n) { i => if(bs[*pos + i] != lb[i]) { ok = false }; };
+        for(0..n) { i => if(bs[*pos + i] != lb[i]) { ok = false }; };
         if(ok) { *pos = *pos + n };
         ok
     }
@@ -313,7 +313,7 @@ fn parse_json_string(bs: &[u8], pos: &mut usize) -> Result<String, JsonError> {
 
 fn slice_to_string(bs: &[u8], start: usize, end: usize) -> String {
     let mut out = Vec::with_capacity(end - start);
-    for_n(end - start) { k => Vec::push(&mut out, bs[start + k]) };
+    for(0..end - start) { k => Vec::push(&mut out, bs[start + k]) };
     match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }
 }
 
@@ -556,7 +556,7 @@ pub fn write_json_escaped(s: &str, out: &mut String) {
                 i = i + 1usize
             };
             let mut chunk = Vec::with_capacity(i - start);
-            for_n(i - start) { k => Vec::push(&mut chunk, bs[start + k]) };
+            for(0..i - start) { k => Vec::push(&mut chunk, bs[start + k]) };
             if(String::from_utf8(chunk)) { seg => out.push_str(seg.as_str()) };
         }
     };
@@ -564,7 +564,7 @@ pub fn write_json_escaped(s: &str, out: &mut String) {
 }
 
 fn write_indent(out: &mut String, spaces: usize) {
-    for_n(spaces) { _ => out.push_str(" ") }
+    for(0..spaces) { _ => out.push_str(" ") }
 }
 
 fn write_json_f64(f: f64, out: &mut String) {
@@ -584,14 +584,14 @@ pub fn write_json_value(v: &JsonValue, out: &mut String) {
         JsonValue::Str(s) => write_json_escaped(s.as_str(), out),
         JsonValue::Array(xs) =>
             out.push_str("[");
-            for_n(xs.len()) { i =>
+            for(0..xs.len()) { i =>
                 if(i > 0usize) { out.push_str(",") };
                 write_json_value(&xs[i], out)
             };
             out.push_str("]"),
         JsonValue::Object(fs) =>
             out.push_str("{");
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 if(i > 0usize) { out.push_str(",") };
                 let entry = &fs[i];
                 write_json_escaped(entry.0.as_str(), out);
@@ -614,7 +614,7 @@ fn write_json_pretty_rec(v: &JsonValue, out: &mut String, indent: usize, level: 
                 out.push_str("[]")
             } else {
                 out.push_str("[\n");
-                for_n(xs.len()) { i =>
+                for(0..xs.len()) { i =>
                     if(i > 0usize) { out.push_str(",\n") };
                     write_indent(out, (level + 1usize) * indent);
                     write_json_pretty_rec(&xs[i], out, indent, level + 1usize)
@@ -628,7 +628,7 @@ fn write_json_pretty_rec(v: &JsonValue, out: &mut String, indent: usize, level: 
                 out.push_str("{}")
             } else {
                 out.push_str("{\n");
-                for_n(fs.len()) { i =>
+                for(0..fs.len()) { i =>
                     if(i > 0usize) { out.push_str(",\n") };
                     write_indent(out, (level + 1usize) * indent);
                     let entry = &fs[i];
@@ -697,7 +697,7 @@ impl<T> JsonEncode for Result<T, ()> where T: JsonEncode {
 impl<T> JsonEncode for Vec<T> where T: JsonEncode {
     fn encode_json(v: &Vec<T>, out: &mut String) {
         out.push_str("[");
-        for_n(v.len()) { i =>
+        for(0..v.len()) { i =>
             if(i > 0usize) { out.push_str(",") };
             JsonEncode::encode_json(&v[i], out)
         };
@@ -748,14 +748,14 @@ fn encode_described_json(d: &Described, out: &mut String) {
         Described::TextValue(s) => write_json_escaped(s.as_str(), out),
         Described::ListValue(xs) =>
             out.push_str("[");
-            for_n(xs.len()) { i =>
+            for(0..xs.len()) { i =>
                 if(i > 0usize) { out.push_str(",") };
                 encode_described_json(&xs[i], out)
             };
             out.push_str("]"),
         Described::StructValue(_, fs) =>
             out.push_str("{");
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 if(i > 0usize) { out.push_str(",") };
                 let entry = &fs[i];
                 write_json_escaped(entry.0, out);
@@ -935,7 +935,7 @@ impl<T> JsonDecode for Vec<T> where T: Default, T: JsonDecode {
             JsonValue::Array(xs) =>
                 let mut out = Vec::with_capacity(xs.len());
                 let mut fail: Option<JsonError> = None;
-                for_n(xs.len()) { i =>
+                for(0..xs.len()) { i =>
                     if(fail.is_none()) {
                         let mut elem: T = Default::default();
                         match(JsonDecode::decode_json(&mut elem, &xs[i])) {

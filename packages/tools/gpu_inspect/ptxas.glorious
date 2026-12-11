@@ -56,7 +56,7 @@ pub fn detect_ptxas(explicit: &str) -> Option<String> / {FileList, ProcessEnviro
         if(opt_path) { path_s =>
             let bs = path_s.as_bytes();
             let mut start = 0usize;
-            for_n(bs.len() + 1) { i =>
+            for(0..bs.len() + 1) { i =>
                 if(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
                     if(i > start) {
                         let dir = path_s.as_str().slice(start, i);
@@ -99,7 +99,7 @@ fn parse_uint_before(s: &str, before_pos: usize) -> Option<usize> {
     while({ start > 0 and { int(bs[start - 1]) >= 48 and { int(bs[start - 1]) <= 57 } } }) { start = start - 1 };
     if(start == end) { return(None, @parse_uint_before) };
     let mut acc = 0usize;
-    for_range(start, end) { i => acc = acc * 10 + ((int(bs[i]) - 48) as usize) };
+    for(start..end) { i => acc = acc * 10 + ((int(bs[i]) - 48) as usize) };
     Some(acc)
 }
 
@@ -120,7 +120,7 @@ fn split_log_lines(s: &str) -> Vec<String> {
     let bs = s.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         if(int(bs[i]) == 10) {
             let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
             Vec::push(&mut out, String::from(s.slice(start, end)));
@@ -170,7 +170,7 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
         };
     };
 
-    for_n(lines.len()) { li =>
+    for(0..lines.len()) { li =>
         let ln = lines[li].as_str();
         // Check for new entry function header: `Compiling entry function '<name>' for '<sm>'`
         match(parse_quoted_name(ln, "Compiling entry function '")) {

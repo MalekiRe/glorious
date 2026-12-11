@@ -1576,7 +1576,7 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
         Vec::new()
     } else if(nfiles == 1usize or { cfg.workers <= 1usize }) {
         let mut all_copy: Vec<String> = Vec::with_capacity(nfiles);
-        for_n(nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
+        for(0..nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
         scan_file_list(
             all_copy, clone(&cfg.pattern), cfg.ignore_case, use_regex,
             cfg.count_only, cfg.invert_match, cfg.files_with_matches, cfg.skip_binary
@@ -1587,10 +1587,10 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
         let rem = nfiles % nw;
         let mut handles: Vec<OsThread<Vec<FileResult>>> = Vec::with_capacity(nw);
         let mut offset = 0usize;
-        for_n(nw) { w =>
+        for(0..nw) { w =>
             let sz = base_chunk + (if(w < rem) { 1usize } else { 0usize });
             let mut shard: Vec<String> = Vec::with_capacity(sz);
-            for_n(sz) { k => Vec::push(&mut shard, clone(&files[offset + k])) };
+            for(0..sz) { k => Vec::push(&mut shard, clone(&files[offset + k])) };
             offset = offset + sz;
             let pat = clone(&cfg.pattern);
             let ic = cfg.ignore_case;

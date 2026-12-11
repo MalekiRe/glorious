@@ -94,7 +94,7 @@ fn segment(t: &Tree, n: usize, i: usize) -> (Vec<usize>, usize) {
     let own = Tree::own_tokens(t, n);
     let mut segs = Vec::new();
     let mut at = 0;
-    for_n(own.len()) { k =>
+    for(0..own.len()) { k =>
         if(t.tokens[own[k]].kind == TokenKind::Ident) {
             if(own[k] == i) { at = segs.len() };
             Vec::push(&mut segs, own[k])
@@ -217,7 +217,7 @@ fn record_path(t: &Tree, n: usize, i: usize) -> i64 {
 // In each function's body, the names its parameters are named: its
 // parameters.
 fn parameters(t: &Tree, owner: &Vec<usize>, types: &mut Vec<i64>) {
-    for_n(t.nodes.len()) { f =>
+    for(0..t.nodes.len()) { f =>
         let k = Tree::kind(t, f);
         if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
             match((Tree::child(t, f, Kind::Params), Tree::fn_body(t, f))) {
@@ -230,7 +230,7 @@ fn parameters(t: &Tree, owner: &Vec<usize>, types: &mut Vec<i64>) {
                         while({ j < t.nodes[body].end }) {
                             if(types[j] == VARIABLE and { Tree::kind(t, owner[j]) == Kind::NameExpr } and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
                                 let word = Tree::token_text(t, j);
-                                for_n(names.len()) { m => if(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER }; }
+                                for(0..names.len()) { m => if(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER }; }
                             };
                             j = j + 1
                         }
@@ -287,7 +287,7 @@ pub fn semantic_tokens(s: &Source) -> Json {
     let mut data = Vec::new();
     let mut last_line = 0;
     let mut last_col = 0;
-    for_n(t.tokens.len()) { i =>
+    for(0..t.tokens.len()) { i =>
         let tok = t.tokens[i];
         let kind = types[i];
         if(kind >= 0) {

@@ -56,7 +56,7 @@ fn placed(text: &str) -> Option<Found> {
 pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
     let lines = output.split("\n");
     let mut out: Vec<Found> = Vec::new();
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let whole = lines[i].trim_end();
         let line = if(whole.starts_with(prefix)) { whole.slice(prefix.len(), whole.len()) } else { whole };
         if(line.len() > 0) {
@@ -79,7 +79,7 @@ pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
 pub fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
     let mut out = Vec::new();
     let mut words: Vec<Token> = Vec::new();
-    for_n(Vec::len(tokens)) { i =>
+    for(0..Vec::len(tokens)) { i =>
         let t = *Vec::index(tokens, i);
         if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) };
     };
@@ -112,7 +112,7 @@ pub fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Tok
             let qualified = i < rest.len() and { int(rest.byte(i)) == 58 };
             if(not(qualified) and { from == 4 }) { None } else {
                 let mut found: Option<Token> = None;
-                for_n(Vec::len(modules)) { k =>
+                for(0..Vec::len(modules)) { k =>
                     let m = Vec::index(modules, k);
                     if(m.0.as_str() == first and { found.is_none() }) { found = Some(m.1) };
                 };
@@ -192,7 +192,7 @@ pub struct Said {
 pub fn syntax(s: &Source) -> Vec<Said> {
     let diags = &s.tree.diags;
     let mut out = Vec::with_capacity(diags.len());
-    for_n(diags.len()) { i =>
+    for(0..diags.len()) { i =>
         let d = Vec::index(diags, i);
         // (Where something is missing, the token there.)
         let to = if(d.end > d.start) { d.end } else { said_end(s, d.start) };
@@ -214,7 +214,7 @@ pub fn compiled(s: &Source, found: &Vec<Found>) -> Vec<Said> {
     let src = text.as_bytes();
     let modules = file_modules(text, &s.tree.tokens);
     let mut out = Vec::new();
-    for_n(Vec::len(found)) { i =>
+    for(0..Vec::len(found)) { i =>
         let f = Vec::index(found, i);
         let (from, to, message, placed) = match(module_named(f.message.as_str(), &modules)) {
             // (Wrong in a module of its own file: said at its `mod`, with
@@ -276,7 +276,7 @@ pub fn merged(compiled: Vec<Said>, syntax: Vec<Said>) -> Vec<Said> {
 // The protocol's diagnostics.
 pub fn to_json(s: &Source, said: &Vec<Said>) -> Json {
     let mut out = Vec::with_capacity(said.len());
-    for_n(said.len()) { i =>
+    for(0..said.len()) { i =>
         let d = Vec::index(said, i);
         let mut fields = Vec::from_array([
             member("range", range(s, d.from, d.to)),
@@ -289,7 +289,7 @@ pub fn to_json(s: &Source, said: &Vec<Said>) -> Json {
         Vec::push(&mut fields, member("message", Json::from_str(d.message.as_str())));
         if(d.related.len() > 0) {
             let mut rels = Vec::with_capacity(d.related.len());
-            for_n(d.related.len()) { j =>
+            for(0..d.related.len()) { j =>
                 let r = &d.related[j];
                 let rrange = Json::Object(Vec::from_array([
                     member("start", Json::Object(Vec::from_array([

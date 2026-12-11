@@ -47,7 +47,7 @@ pub fn file_is_target(cfg: &Config, cur_file: &str, cur_inc: &str) -> Bool {
     };
     // Explicit --include-header <substr> filters
     let mut matched = false;
-    for_n(cfg.include_headers.len()) { i =>
+    for(0..cfg.include_headers.len()) { i =>
         let sub = cfg.include_headers[i].as_str();
         if(not(sub.is_empty()) and { cur_file.contains(sub) or { cur_inc.contains(sub) } }) {
             matched = true
@@ -61,7 +61,7 @@ pub fn file_is_target(cfg: &Config, cur_file: &str, cur_inc: &str) -> Bool {
 fn push_unique_cfg(v: &mut Vec<String>, s: &str) {
     if(s.is_empty()) { return((), @push_unique_cfg) };
     let mut found = false;
-    for_n(v.len()) { i => if(v[i].as_str() == s) { found = true }; };
+    for(0..v.len()) { i => if(v[i].as_str() == s) { found = true }; };
     if(not(found)) { Vec::push(v, String::from(s)) };
 }
 
@@ -105,7 +105,7 @@ fn split_shell_words(raw: &str) -> Vec<String> {
 
 pub fn resolve_pkg_config(cfg: &mut Config) -> Result<(), String> / {Process} {
     if(cfg.pkg_configs.len() == 0) { return(Ok(()), @resolve_pkg_config) };
-    for_n(cfg.pkg_configs.len()) { pi =>
+    for(0..cfg.pkg_configs.len()) { pi =>
         let lib = clone(&cfg.pkg_configs[pi]);
         let mut args: Vec<String> = Vec::new();
         Vec::push(&mut args, String::from("--cflags"));
@@ -165,15 +165,15 @@ fn push_common_clang_flags(args: &mut Vec<String>, cfg: &Config) {
     Vec::push(args, String::from("-x"));
     Vec::push(args, String::from("c"));
     Vec::push(args, str_cat(("-std=", cfg.c_std.as_str())));
-    for_n(cfg.include_dirs.len()) { i =>
+    for(0..cfg.include_dirs.len()) { i =>
         Vec::push(args, String::from("-I"));
         Vec::push(args, clone(&cfg.include_dirs[i]))
     };
-    for_n(cfg.defines.len()) { i =>
+    for(0..cfg.defines.len()) { i =>
         Vec::push(args, String::from("-D"));
         Vec::push(args, clone(&cfg.defines[i]))
     };
-    for_n(cfg.clang_args.len()) { i =>
+    for(0..cfg.clang_args.len()) { i =>
         Vec::push(args, clone(&cfg.clang_args[i]))
     }
 }
@@ -262,7 +262,7 @@ fn find_const_expr_value(node: &Json) -> Option<String> {
     match(Json::get(node, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     match(find_const_expr_value(&items[i])) {
                         Some(found) => return(Some(found), @find_const_expr_value),
                         None => ()
@@ -294,7 +294,7 @@ fn find_int_lit_fallback(node: &Json) -> Option<i64> {
         match(Json::get(node, "inner")) {
             Some(arr_v) => match(Json::as_array(arr_v)) {
                 Some(items) =>
-                    for_n(items.len()) { i =>
+                    for(0..items.len()) { i =>
                         match(find_int_lit_fallback(&items[i])) {
                             Some(n) => return(Some(n), @find_int_lit_fallback),
                             None => ()
@@ -324,7 +324,7 @@ fn find_typedef_decl_id(node: &Json) -> String {
         match(Json::get(node, "inner")) {
             Some(arr_v) => match(Json::as_array(arr_v)) {
                 Some(items) =>
-                    for_n(items.len()) { i =>
+                    for(0..items.len()) { i =>
                         let sub = find_typedef_decl_id(&items[i]);
                         if(not(sub.is_empty())) { return(sub, @find_typedef_decl_id) };
                     },
@@ -346,7 +346,7 @@ fn collect_record_fields(
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
                 let mut last_anon_idx: Option<usize> = None;
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     let ch = &items[i];
                     let ck = j_str(ch, "kind");
                     if(ck == "FieldDecl") {
@@ -510,7 +510,7 @@ fn handle_enum_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
     match(Json::get(node, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     let ch = &items[i];
                     if(j_str(ch, "kind") == "EnumConstantDecl") {
                         let cname = j_str(ch, "name");
@@ -630,7 +630,7 @@ fn handle_func_decl(hdr: &mut ParsedHeader, func_idx_by_name: &mut HashMap<Strin
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
                 let mut pidx = 0usize;
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     let ch = &items[i];
                     if(j_str(ch, "kind") == "ParmVarDecl") {
                         let pname = j_str(ch, "name");
@@ -682,7 +682,7 @@ fn handle_func_decl(hdr: &mut ParsedHeader, func_idx_by_name: &mut HashMap<Strin
 }
 
 fn walk_decls(cfg: &Config, hdr: &mut ParsedHeader, func_idx: &mut HashMap<String, usize>, items: &Vec<Json>, st: &mut LocState) {
-    for_n(items.len()) { i =>
+    for(0..items.len()) { i =>
         let node = &items[i];
         update_loc(node, st);
         let in_target = file_is_target(cfg, st.file.as_str(), st.inc.as_str());
@@ -716,7 +716,7 @@ fn unwrap_balanced_parens(raw: &str) -> &str {
         let bs = s.as_bytes();
         let mut depth = 0i64;
         let mut ok = true;
-        for_n(bs.len() - 1) { i =>
+        for(0..bs.len() - 1) { i =>
             let c = int(bs[i]);
             if(c == 40) { depth = depth + 1 }
             else if(c == 41) { depth = depth - 1; if(depth == 0) { ok = false }; }
@@ -898,7 +898,7 @@ fn parse_int_body(body: &str, neg: Bool, is_unsigned: Bool, is_long: Bool) -> Op
     if(start >= bs.len()) { return(None, @parse_int_body) };
 
     let mut val = 0u128;
-    for_range(start, bs.len()) { i =>
+    for(start..bs.len()) { i =>
         let c = int(bs[i]);
         let d = if(radix == 16u128) {
             if(is_hex_digit(c)) { hex_val(c) } else { -1 }
@@ -1083,7 +1083,7 @@ fn ep_parse_atom(p: &mut ExprParser) -> Option<ExprVal> {
     else { () };
     if(idx >= bb.len()) { return(None, @ep_parse_atom) };
     let mut val = 0u128;
-    for_range(idx, bb.len()) { i =>
+    for(idx..bb.len()) { i =>
         let ch = int(bb[i]);
         let d = if(radix == 16u128) {
             if(is_hex_digit(ch)) { hex_val(ch) } else { -1 }
@@ -1277,7 +1277,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
     let mut allowed_names: HashMap<String, Bool> = HashMap::new();
     let mut cur_file = String::new();
     let dd_lines = dd_out.as_str().lines();
-    for_n(dd_lines.len()) { i =>
+    for(0..dd_lines.len()) { i =>
         let line = dd_lines[i];
         match(parse_linemarker_file(line)) {
             Some(f) => cur_file = f,
@@ -1310,7 +1310,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
     };
     let mut pending_exprs: Vec<(String, String)> = Vec::new();
     let dm_lines = dm_out.as_str().lines();
-    for_n(dm_lines.len()) { i =>
+    for(0..dm_lines.len()) { i =>
         let line = dm_lines[i];
         if(line.starts_with("#define ")) {
             let rest = line.slice(8, line.len());
@@ -1364,7 +1364,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
         };
         let mut exp_src = String::new();
         push_parts(&mut exp_src, ("#include \"", abs_header.as_str(), "\"\n"));
-        for_n(pending_exprs.len()) { pi =>
+        for(0..pending_exprs.len()) { pi =>
             push_parts(&mut exp_src, ("__GL_MAC_", pi, " = ", pending_exprs[pi].0.as_str(), "\n"))
         };
         let mut ep_args: Vec<String> = Vec::new();
@@ -1375,7 +1375,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
         match(run_clang(cfg, ep_args, exp_src.as_str())) {
             Ok(exp_out) =>
                 let exp_lines = exp_out.as_str().lines();
-                for_n(exp_lines.len()) { li =>
+                for(0..exp_lines.len()) { li =>
                     let ln = exp_lines[li].trim();
                     if(ln.starts_with("__GL_MAC_")) {
                         match(ln.find(" = ")) {
@@ -1419,7 +1419,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
 
 pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices: &Vec<usize>) -> Result<(), String> / {Process, ProcessEnvironment} {
     let mut to_probe: Vec<usize> = Vec::new();
-    for_n(record_indices.len()) { i =>
+    for(0..record_indices.len()) { i =>
         let ridx = record_indices[i];
         let rec = &hdr.records[ridx];
         if(rec.is_complete and { not(rec.probe_expr.is_empty()) }) {
@@ -1440,7 +1440,7 @@ pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices
     let mut probe_src = String::new();
     push_parts(&mut probe_src, ("#include \"", abs_header.as_str(), "\"\n"));
     probe_src.push_str("enum __glorious_bindgen_layout_probe {\n");
-    for_n(to_probe.len()) { k =>
+    for(0..to_probe.len()) { k =>
         let expr = hdr.records[to_probe[k]].probe_expr.as_str();
         push_parts(&mut probe_src, ("  __gl_sz_", k, " = sizeof(", expr, "),\n"));
         push_parts(&mut probe_src, ("  __gl_al_", k, " = _Alignof(", expr, ")", if(k + 1 < to_probe.len()) { ",\n" } else { "\n" }))
@@ -1467,7 +1467,7 @@ pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices
     match(Json::get(&root, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     let ch = &items[i];
                     if(j_str(ch, "kind") == "EnumConstantDecl") {
                         let cname = j_str(ch, "name");

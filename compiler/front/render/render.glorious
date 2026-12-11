@@ -91,8 +91,8 @@ fn push_c(out: &mut String, use_color: Bool, code: &str, text: &str) {
     }
 }
 
-fn push_spaces(out: &mut String, n: usize) { for_n(n) { _ => out.push(' ') } }
-fn push_repeat(out: &mut String, s: &str, n: usize) { for_n(n) { _ => out.push_str(s) } }
+fn push_spaces(out: &mut String, n: usize) { for(0..n) { _ => out.push(' ') } }
+fn push_repeat(out: &mut String, s: &str, n: usize) { for(0..n) { _ => out.push_str(s) } }
 
 fn num_digits(n: usize) -> usize {
     if(n < 10) { 1 } else if(n < 100) { 2 } else if(n < 1000) { 3 }
@@ -111,7 +111,7 @@ fn push_rjust(out: &mut String, use_color: Bool, n: usize, width: usize) {
 fn compute_line_starts(text: &str) -> Vec<usize> {
     let bs = text.as_bytes();
     let mut out = Vec::from_array([0usize]);
-    for_n(bs.len()) { i => if(int(bs[i]) == 10) { Vec::push(&mut out, i + 1) }; };
+    for(0..bs.len()) { i => if(int(bs[i]) == 10) { Vec::push(&mut out, i + 1) }; };
     out
 }
 
@@ -213,7 +213,7 @@ struct PlacedLabel {
 fn place_labels(sources: &Vec<(String, String)>, all_starts: &Vec<Vec<usize>>, labels: &Vec<DiagLabel>) -> Vec<PlacedLabel> {
     let mut out: Vec<PlacedLabel> = Vec::with_capacity(labels.len());
     let mut sec_n = 0usize;
-    for_n(labels.len()) { k =>
+    for(0..labels.len()) { k =>
         let lb = &labels[k];
         if(lb.file < sources.len()) {
             let txt = sources[lb.file].1.as_str();
@@ -248,12 +248,12 @@ fn push_unique_line(lines: &mut Vec<usize>, line: usize) {
 
 fn collect_file_lines(placed: &Vec<PlacedLabel>, idxs: &Vec<usize>, total_lines: usize) -> Vec<usize> {
     let mut lines: Vec<usize> = Vec::new();
-    for_n(idxs.len()) { k =>
+    for(0..idxs.len()) { k =>
         let pl = &placed[idxs[k]];
         // 1 context line above
         if(pl.l0 > 0) { push_unique_line(&mut lines, pl.l0 - 1) };
         if(pl.l1 - pl.l0 <= 5) {
-            for_range(pl.l0, pl.l1 + 1) { l => push_unique_line(&mut lines, l) }
+            for(pl.l0..pl.l1 + 1) { l => push_unique_line(&mut lines, l) }
         } else {
             push_unique_line(&mut lines, pl.l0);
             push_unique_line(&mut lines, pl.l0 + 1);
@@ -286,7 +286,7 @@ fn render_single_line_labels(
     let m = ord.len();
     let mut anchors: Vec<usize> = Vec::with_capacity(m);
     let mut max_col = 0usize;
-    for_n(m) { k =>
+    for(0..m) { k =>
         let pl = &placed[ord[k]];
         let w = if(pl.c1 > pl.c0) { pl.c1 - pl.c0 } else { 1 };
         let mut mid = pl.c0 + w / 2;
@@ -311,7 +311,7 @@ fn render_single_line_labels(
     while({ col < max_col }) {
         // Find which label owns this column (prefer primary on overlap).
         let mut owner = NO;
-        for_n(m) { k =>
+        for(0..m) { k =>
             let pl = &placed[ord[k]];
             let hi = if(pl.c1 > pl.c0) { pl.c1 } else { pl.c0 + 1 };
             if(col >= pl.c0 and { col < hi }) {
@@ -321,7 +321,7 @@ fn render_single_line_labels(
         if(owner == NO) {
             // Check if an anchor was nudged here
             let mut anch_owner = NO;
-            for_n(m) { k => if(anchors[k] == col and { placed[ord[k]].msg.len() > 0 }) { anch_owner = k }; };
+            for(0..m) { k => if(anchors[k] == col and { placed[ord[k]].msg.len() > 0 }) { anch_owner = k }; };
             if(anch_owner != NO) {
                 let pl = &placed[ord[anch_owner]];
                 push_c(out, use_color, label_color(pl.primary, pl.sec_idx), "┬")
@@ -353,7 +353,7 @@ fn render_single_line_labels(
             let mut c = 0usize;
             while({ c < target }) {
                 let mut bar_owner = NO;
-                for_n(row) { j => if(placed[ord[j]].msg.len() > 0 and { anchors[j] == c }) { bar_owner = j }; };
+                for(0..row) { j => if(placed[ord[j]].msg.len() > 0 and { anchors[j] == c }) { bar_owner = j }; };
                 if(bar_owner != NO) {
                     let bp = &placed[ord[bar_owner]];
                     push_c(out, use_color, label_color(bp.primary, bp.sec_idx), "│")
@@ -391,13 +391,13 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
     let placed = place_labels(sources, &all_starts, &diag.labels);
 
     if(placed.len() == 0) {
-        for_n(diag.notes.len()) { i =>
+        for(0..diag.notes.len()) { i =>
             out.push_str("  ");
             push_c(&mut out, use_color, C_NOTE, "note: ");
             out.push_str(diag.notes[i].as_str());
             out.push('\n')
         };
-        for_n(diag.helps.len()) { i =>
+        for(0..diag.helps.len()) { i =>
             out.push_str("  ");
             push_c(&mut out, use_color, C_HELP, "help: ");
             out.push_str(diag.helps[i].as_str());
@@ -408,33 +408,33 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
 
     // 2. Group labels by file, putting primary label's file first.
     let mut file_order: Vec<usize> = Vec::new();
-    for_n(placed.len()) { k =>
+    for(0..placed.len()) { k =>
         if(placed[k].primary and { not(file_order.contains(&placed[k].file)) }) { Vec::push(&mut file_order, placed[k].file) };
     };
-    for_n(placed.len()) { k =>
+    for(0..placed.len()) { k =>
         if(not(file_order.contains(&placed[k].file))) { Vec::push(&mut file_order, placed[k].file) };
     };
 
     // 3. Compute uniform gutter width across all file groups.
     let mut max_line_1 = 1usize;
-    for_n(placed.len()) { k =>
+    for(0..placed.len()) { k =>
         let l1 = placed[k].l1 + 2;
         if(l1 > max_line_1) { max_line_1 = l1 };
     };
     let gw = { let d = num_digits(max_line_1); if(d < 2) { 2 } else { d } };
 
     // 4. Render each file group.
-    for_n(file_order.len()) { gi =>
+    for(0..file_order.len()) { gi =>
         let fi = file_order[gi];
         let fpath = sources[fi].0.as_str();
         let ftext = sources[fi].1.as_str();
         let fstarts = &all_starts[fi];
         let mut idxs: Vec<usize> = Vec::new();
-        for_n(placed.len()) { k => if(placed[k].file == fi) { Vec::push(&mut idxs, k) }; };
+        for(0..placed.len()) { k => if(placed[k].file == fi) { Vec::push(&mut idxs, k) }; };
 
         // Pick anchor label for file header (first primary in file, else first label in file).
         let mut hdr_k = idxs[0];
-        for_n(idxs.len()) { j => if(placed[idxs[j]].primary and { not(placed[hdr_k].primary) }) { hdr_k = idxs[j] }; };
+        for(0..idxs.len()) { j => if(placed[idxs[j]].primary and { not(placed[hdr_k].primary) }) { hdr_k = idxs[j] }; };
         let (hl, hc) = (placed[hdr_k].l0 + 1, placed[hdr_k].c0 + 1);
 
         push_spaces(&mut out, gw);
@@ -455,12 +455,12 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
 
         // Check if this file group has any multi-line span.
         let mut ml_idx = NO;
-        for_n(idxs.len()) { j => if(ml_idx == NO and { placed[idxs[j]].l1 > placed[idxs[j]].l0 }) { ml_idx = idxs[j] }; };
+        for(0..idxs.len()) { j => if(ml_idx == NO and { placed[idxs[j]].l1 > placed[idxs[j]].l0 }) { ml_idx = idxs[j] }; };
         let has_ml = ml_idx != NO;
 
         let lines = collect_file_lines(&placed, &idxs, fstarts.len());
         let mut prev_l = NO;
-        for_n(lines.len()) { li =>
+        for(0..lines.len()) { li =>
             let l = lines[li];
             if(prev_l != NO and { l > prev_l + 1 }) {
                 push_spaces(&mut out, gw);
@@ -489,7 +489,7 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
 
             // Collect single-line labels on line `l`.
             let mut sl: Vec<usize> = Vec::new();
-            for_n(idxs.len()) { j =>
+            for(0..idxs.len()) { j =>
                 let k = idxs[j];
                 if(placed[k].l0 == l and { placed[k].l1 == l }) { Vec::push(&mut sl, k) };
             };
@@ -524,7 +524,7 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
         push_c(&mut out, use_color, C_DIM, "│");
         out.push('\n')
     };
-    for_n(diag.notes.len()) { i =>
+    for(0..diag.notes.len()) { i =>
         push_spaces(&mut out, gw);
         out.push(' ');
         push_c(&mut out, use_color, C_DIM, "├─ ");
@@ -532,7 +532,7 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
         out.push_str(diag.notes[i].as_str());
         out.push('\n')
     };
-    for_n(diag.helps.len()) { i =>
+    for(0..diag.helps.len()) { i =>
         push_spaces(&mut out, gw);
         out.push(' ');
         push_c(&mut out, use_color, C_DIM, "├─ ");
@@ -549,7 +549,7 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
 
 pub fn render_ariadne(sources: &Vec<(String, String)>, diags: &Vec<RichDiag>, use_color: Bool) -> String {
     let mut out = String::new();
-    for_n(diags.len()) { i =>
+    for(0..diags.len()) { i =>
         if(i > 0) { out.push('\n') };
         out.push_str(render_one_ariadne(sources, &diags[i], use_color).as_str())
     };
@@ -594,10 +594,10 @@ fn syntax_help_for(msg: &str) -> String {
 
 pub fn syntax_rich_diags(p: &Program) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
-    for_n(p.files.len()) { f =>
+    for(0..p.files.len()) { f =>
         let src = &p.files[f];
         if(not(src.library) and { src.tree.diags.len() > 0 }) {
-            for_n(src.tree.diags.len()) { k =>
+            for(0..src.tree.diags.len()) { k =>
                 let sd = &src.tree.diags[k];
                 let mut rd = rich_diag(Severity::Error, "E0001", clone(&sd.message));
                 add_label(&mut rd, f, sd.start, sd.end, clone(&sd.message), true);
@@ -613,10 +613,10 @@ pub fn names_rich_diags(p: &Program) -> Vec<RichDiag> {
     let chosen_lines = names_said(p);
     let mut out: Vec<RichDiag> = Vec::new();
     let mut used = Vec::filled(p.errors.len(), false);
-    for_n(chosen_lines.len()) { j =>
+    for(0..chosen_lines.len()) { j =>
         let target = chosen_lines[j].as_str();
         let mut found = NO;
-        for_n(p.errors.len()) { e =>
+        for(0..p.errors.len()) { e =>
             if(found == NO and { not(used[e]) } and { render_name_err(p, &p.errors[e]).as_str() == target }) { found = e };
         };
         if(found != NO) {
@@ -675,7 +675,7 @@ fn short_primary_label(msg: &str) -> String {
 pub fn types_rich_diags(p: &Program, cx: &Cx) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
     let mut seen: Vec<(usize, usize, String)> = Vec::new();
-    for_n(cx.errors.len()) { k =>
+    for(0..cx.errors.len()) { k =>
         let te = &cx.errors[k];
         let ps = if(te.at != NONE and { te.at > 0 or { te.end > 0 } }) { te.at } else if(te.stmt != NONE) { te.stmt } else { 0 };
         let dup = any_of(seen.len()) { si => seen[si].0 == te.file and { seen[si].1 == ps } and { seen[si].2.as_str() == te.message.as_str() } };
@@ -702,7 +702,7 @@ pub fn types_rich_diags(p: &Program, cx: &Cx) -> Vec<RichDiag> {
 
 pub fn uses_rich_diags(p: &Program, ux: &Ux) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
-    for_n(ux.errors.len()) { k =>
+    for(0..ux.errors.len()) { k =>
         let ue = &ux.errors[k];
         let code = if(ue.code.len() > 0) { ue.code.as_str() } else { "E0300" };
         let title = if(ue.within.len() > 0) { str_cat((ue.within.as_str(), ue.message.as_str())) } else { clone(&ue.message) };

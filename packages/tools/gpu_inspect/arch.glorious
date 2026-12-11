@@ -282,7 +282,7 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     let cands = [64usize, 128usize, 192usize, 256usize, 384usize, 512usize, 768usize, 1024usize];
     let mut best_bs = res.block_size;
     let mut best_occ = res.occupancy_pct_x10;
-    for_n(8) { i =>
+    for(0..8) { i =>
         let c = cands[i];
         if(c != res.block_size) {
             let alt_pct = raw_occ_pct_x10(spec, c, regs_per_thread, smem_bytes);

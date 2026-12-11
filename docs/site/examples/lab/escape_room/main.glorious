@@ -152,7 +152,7 @@ pub extern "C" fn reflect_gpu_job_json(
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -210,7 +210,7 @@ fn find_pos_in_code(src: &str, needle: &str) -> i64 {
     let clean = strip_line_comments(src);
     if(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
     let limit = clean.len() - nb.len() + 1;
-    for_n(limit) { pos =>
+    for(0..limit) { pos =>
         if(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
             return(pos as i64, @find_pos_in_code)
         };

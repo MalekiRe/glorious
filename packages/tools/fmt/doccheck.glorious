@@ -48,7 +48,7 @@ fn body(d: &mut Docs, stmts: Vec<Doc>) -> Doc {
 
 fn texts(d: &mut Docs, parts: Vec<&str>) -> Doc {
     let mut ds = Vec::new();
-    for_n(parts.len()) { i => let x = Docs::text(d, parts[i]); Vec::push(&mut ds, x) };
+    for(0..parts.len()) { i => let x = Docs::text(d, parts[i]); Vec::push(&mut ds, x) };
     Docs::cats(d, &ds)
 }
 
@@ -240,7 +240,7 @@ fn big(d: &mut Docs, n: i64) -> Doc {
 fn digest(s: &str) -> i64 {
     let bytes = s.as_bytes();
     let mut h = 0;
-    for_n(bytes.len()) { i => h = (h * 31 + int(bytes[i])) % 1000000007 };
+    for(0..bytes.len()) { i => h = (h * 31 + int(bytes[i])) % 1000000007 };
     h
 }
 

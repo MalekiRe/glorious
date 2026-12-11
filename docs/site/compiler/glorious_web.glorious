@@ -155,7 +155,7 @@ unsafe fn vfs_put_bytes(path_str: &str, data: &[u8]) {
                 let new_cap = if(cap == 0) { 128usize } else { cap * 2 };
                 let new_base = wasm_alloc_bytes(new_cap * 16);
                 if(base != 0 and { len > 0 }) {
-                    for_n(len * 4) { w =>
+                    for(0..len * 4) { w =>
                         let v = ptr_read<u32>(base + w * 4, -32);
                         ptr_write(new_base + w * 4, 32, v as i64)
                     };
@@ -180,7 +180,7 @@ unsafe fn vfs_reset_all() {
     let base = slot_get(SLOT_VFS_PTR);
     let len = slot_get(SLOT_VFS_LEN);
     if(base != 0) {
-        for_n(len) { i =>
+        for(0..len) { i =>
             let ent = base + i * 16;
             let pp = ptr_read<u32>(ent, -32) as usize;
             let dp = ptr_read<u32>(ent + 8, -32) as usize;
@@ -218,7 +218,7 @@ fn vfs_list_owned(path: String) -> Result<Vec<String>, IoError> {
     unsafe {
         let base = slot_get(SLOT_VFS_PTR);
         let len = slot_get(SLOT_VFS_LEN);
-        for_n(len) { i =>
+        for(0..len) { i =>
             let ent = base + i * 16;
             let pp = ptr_read<u32>(ent, -32) as usize;
             let pl = ptr_read<u32>(ent + 4, -32) as usize;
@@ -249,7 +249,7 @@ fn vfs_kind_owned(path: String) -> Result<FileKind, IoError> {
         let pfx = pfx_s.as_str();
         let base = slot_get(SLOT_VFS_PTR);
         let len = slot_get(SLOT_VFS_LEN);
-        for_n(len) { i =>
+        for(0..len) { i =>
             let ent = base + i * 16;
             let pp = ptr_read<u32>(ent, -32) as usize;
             let pl = ptr_read<u32>(ent + 4, -32) as usize;
@@ -279,7 +279,7 @@ fn run_vfs<T>(f: fn() -> T / FileRead + FileList + Clock) -> T where T: Use<[1, 
 fn push_json_escaped(out: &mut String, s: &str) {
     out.push('"');
     let bs = s.as_bytes();
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let b = int(bs[i]);
         if(b == 34) { out.push_str("\\\"") }
         else if(b == 92) { out.push_str("\\\\") }
@@ -294,12 +294,12 @@ fn push_json_escaped(out: &mut String, s: &str) {
 
 fn diags_to_json(p: &Source, diags: &Vec<RichDiag>) -> String {
     let mut out = String::from("[");
-    for_n(diags.len()) { i =>
+    for(0..diags.len()) { i =>
         if(i > 0) { out.push(',') };
         let d = &diags[i];
         let (mut line, mut col) = (1usize, 1usize);
         let mut found = false;
-        for_n(d.labels.len()) { li =>
+        for(0..d.labels.len()) { li =>
             if(not(found) and { d.labels[li].primary } and { d.labels[li].file < p.files.len() }) {
                 let (l, c) = Tree::line_col_at(&p.files[d.labels[li].file].tree, d.labels[li].start);
                 line = l; col = c; found = true
@@ -448,7 +448,7 @@ fn build_web_kernel_report(
     let has_cat = fn(fs: &Vec<Finding>, cat: &str) -> Bool {
         any_of(fs.len()) { i => fs[i].category.as_str() == cat }
     };
-    for_n(ast_a.findings.len()) { fi =>
+    for(0..ast_a.findings.len()) { fi =>
         let f = &ast_a.findings[fi];
         Vec::push(&mut findings, Finding {
             code: clone(&f.code), severity: clone(&f.severity), category: clone(&f.category),
@@ -752,7 +752,7 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                 };
                 let block_size = 256usize;
                 let mut reports: Vec<KernelReport> = Vec::with_capacity(ksources.len());
-                for_n(ksources.len()) { ki =>
+                for(0..ksources.len()) { ki =>
                     let ks = &ksources[ki];
                     let fpath = if(ks.file_idx < sources.len()) { clone(&sources[ks.file_idx].0) } else { String::from(MAIN_PATH) };
                     Vec::push(&mut reports, build_web_kernel_report(&src, ks, fpath, &spec, block_size, &ptx_stats_list, &ssa_res))

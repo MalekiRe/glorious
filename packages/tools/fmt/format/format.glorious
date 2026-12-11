@@ -274,7 +274,7 @@ fn sequence(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>, outer: Bool) -> Doc 
     while({ i < items.len() }) { if(is_hard(o, seps[i])) { broken = true }; i = i + 1 };
     if(broken) { runs(o, items, seps) } else {
         let mut parts = Vec::new();
-        for_n(items.len()) { i =>
+        for(0..items.len()) { i =>
             if(i > 0) { Vec::push(&mut parts, seps[i]) };
             Vec::push(&mut parts, items[i])
         };
@@ -346,7 +346,7 @@ fn list(
         // on lines of its own already and a call or a list. And a block of
         // one statement on lines of its own, written so: `or { a and {`.)
         let mut plain = true;
-        for_n(gaps.len()) { j =>
+        for(0..gaps.len()) { j =>
             if(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false };
         };
         let mut before = 0;
@@ -870,7 +870,7 @@ fn spine(t: &Tree, n: usize) -> Vec<usize> {
 // How many method calls, `.name(..)`, a spine has.
 fn method_calls(t: &Tree, sp: &Vec<usize>) -> usize {
     let mut count = 0;
-    for_n(sp.len()) { k =>
+    for(0..sp.len()) { k =>
         if(Tree::kind(t, sp[k]) == Kind::CallExpr) {
             let es = elems(t, sp[k]);
             if(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 };
@@ -920,7 +920,7 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
         let mut broken = false;
         let mut before = width(o, base);
         let mut last_hard = false;
-        for_n(docs.len()) { i =>
+        for(0..docs.len()) { i =>
             if(dot[i] and { has_newline(&gaps[i]) }) { broken = true };
             let w = width(o, docs[i]);
             if(i < last_dot) {
@@ -930,7 +930,7 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
         };
         let chained = broken or { not(last_hard) } or { before < 0 } or { before > 50 };
         let mut parts = Vec::new();
-        for_n(docs.len()) { i =>
+        for(0..docs.len()) { i =>
             let s = if(chained and { dot[i] }) { sep(o, &gaps[i], SOFT, true, false) } else {
                 sep(o, &gaps[i], kinds[i], false, false)
             };
@@ -1003,7 +1003,7 @@ fn broken(t: &Tree, n: usize) -> Bool {
         i = i + 1
     };
     let (a, b) = Tree::span(t, n);
-    for_n(t.diags.len()) { k =>
+    for(0..t.diags.len()) { k =>
         let d = &t.diags[k];
         if((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) { bad = true };
     };
@@ -1018,7 +1018,7 @@ fn file_parts(o: &mut Out) -> Vec<Doc> {
     let t = o.t;
     let es = elems(t, 0);
     let mut parts = Vec::new();
-    for_n(es.len()) { k =>
+    for(0..es.len()) { k =>
         let g = gap(o);
         let s = if(k == 0) { if(has_comments(&g)) { sep(o, &g, NONE, true, true) } else { nil(o) } }
         else { sep(o, &g, HARD, true, true) };
@@ -1077,7 +1077,7 @@ pub fn format_range(text: String, start: usize, end: usize) -> Result<Option<(
             let items = Tree::items(&t);
             let mut first = items.len();
             let mut last = 0;
-            for_n(items.len()) { k =>
+            for(0..items.len()) { k =>
                 let (a, b) = Tree::span(&t, items[k]);
                 if(a <= end and { b >= start }) {
                     if(first == items.len()) { first = k };

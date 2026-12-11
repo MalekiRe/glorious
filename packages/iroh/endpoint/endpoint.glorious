@@ -51,7 +51,7 @@ pub fn encode_node_ticket(addr: &NodeAddr) -> String {
     out.push_str(node_id_hex(&addr.node_id).as_str());
     out.push_str("|");
     out.push_str(addr.relay_url.as_str());
-    for_n(addr.direct_addrs.len()) { i =>
+    for(0..addr.direct_addrs.len()) { i =>
         out.push_str("|");
         out.push_str(addr.direct_addrs[i].as_str())
     };
@@ -64,7 +64,7 @@ pub fn decode_node_ticket(ticket: &str) -> Option<NodeAddr> {
     let bs = body.as_bytes();
     let mut parts: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         if(bs[i] == 124u8) { // '|'
             Vec::push(&mut parts, String::from(body.slice(start, i)));
             start = i + 1
@@ -75,7 +75,7 @@ pub fn decode_node_ticket(ticket: &str) -> Option<NodeAddr> {
     let nid = NodeId { bytes: from_hex(parts[0].as_str()) };
     let relay = String::from(parts[1].as_str());
     let mut addrs: Vec<String> = Vec::new();
-    for_n(parts.len() - 2) { i => Vec::push(&mut addrs, String::from(parts[i + 2].as_str())) };
+    for(0..parts.len() - 2) { i => Vec::push(&mut addrs, String::from(parts[i + 2].as_str())) };
     Some(NodeAddr { node_id: nid, relay_url: relay, direct_addrs: addrs })
 }
 
@@ -125,16 +125,16 @@ pub effect IrohLink {
 
 // Drive a QUIC client & server pair over ANY `IrohLink` handler until handshake completes
 pub fn drive_handshake(cli: &mut QuicConn, srv: &mut QuicConn, max_steps: usize) -> Bool / {IrohLink} {
-    for_n(max_steps) { _ =>
+    for(0..max_steps) { _ =>
         let now = link_now_ms();
         quic_on_timeout(cli, now);
         quic_on_timeout(srv, now);
 
         let c_tx = quic_poll_transmit(cli, now);
-        for_n(c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
+        for(0..c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
 
         let s_tx = quic_poll_transmit(srv, now);
-        for_n(s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
+        for(0..s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
 
         let mut drained = true;
         while({ drained }) {
@@ -159,9 +159,9 @@ pub fn pump_once(cli: &mut QuicConn, srv: &mut QuicConn) / {IrohLink} {
     quic_on_timeout(cli, now);
     quic_on_timeout(srv, now);
     let c_tx = quic_poll_transmit(cli, now);
-    for_n(c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
+    for(0..c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
     let s_tx = quic_poll_transmit(srv, now);
-    for_n(s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
+    for(0..s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
     let mut more = true;
     while({ more }) {
         more = false;
@@ -257,7 +257,7 @@ pub fn run_sim_network<T>(
             if(nat_blocked) {
                 let target_id = if(for_server) { srv_node_id } else { cli_node_id };
                 let frames = relay_poll(&mut relay, target_id);
-                for_n(frames.len()) { fi =>
+                for(0..frames.len()) { fi =>
                     if(decode_relay_frame(&frames[fi], 0)) { (rf, _) =>
                         match(rf) {
                             RelayFrame::RecvPacket(_, data) =>
@@ -275,7 +275,7 @@ pub fn run_sim_network<T>(
                 let pick = if(q.len() >= 2 and { seq % 5 == 0 }) { stats.reordered_pkts = stats.reordered_pkts + 1; 1 } else { 0 };
                 let pkt = slice_bytes(&q[pick], 0, q[pick].len());
                 let mut rest: Vec<Vec<u8>> = Vec::with_capacity(q.len() - 1);
-                for_n(q.len()) { i => if(i != pick) { Vec::push(&mut rest, slice_bytes(&q[i], 0, q[i].len())) }; };
+                for(0..q.len()) { i => if(i != pick) { Vec::push(&mut rest, slice_bytes(&q[i], 0, q[i].len())) }; };
                 *q = rest;
                 Some(pkt)
             };
@@ -306,12 +306,12 @@ pub fn router_register(r: &mut Router, alpn: &str, tag: usize) {
 
 pub fn router_alpns(r: &Router) -> Vec<String> {
     let mut out = Vec::with_capacity(r.routes.len());
-    for_n(r.routes.len()) { i => Vec::push(&mut out, String::from(r.routes[i].alpn.as_str())) };
+    for(0..r.routes.len()) { i => Vec::push(&mut out, String::from(r.routes[i].alpn.as_str())) };
     out
 }
 
 pub fn router_resolve(r: &Router, alpn: &str) -> Option<usize> {
-    for_n(r.routes.len()) { i => if(r.routes[i].alpn.as_str() == alpn) { return(Some(r.routes[i].tag), @router_resolve) }; };
+    for(0..r.routes.len()) { i => if(r.routes[i].alpn.as_str() == alpn) { return(Some(r.routes[i].tag), @router_resolve) }; };
     None
 }
 
@@ -319,7 +319,7 @@ pub fn router_resolve(r: &Router, alpn: &str) -> Option<usize> {
 pub fn derive_seed(label: &str) -> Vec<u8> {
     let bs = label.as_bytes();
     let mut v = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut v, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut v, bs[i]) };
     sha256(&v)
 }
 

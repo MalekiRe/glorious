@@ -1242,7 +1242,7 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
     let is_batch = match(batch_script) {
         Some(script) =>
             let parts = script.as_str().split(";");
-            for_n(parts.len()) { i => Vec::push(&mut batch_cmds, String::from(parts[i])) };
+            for(0..parts.len()) { i => Vec::push(&mut batch_cmds, String::from(parts[i])) };
             true,
         None => false
     };

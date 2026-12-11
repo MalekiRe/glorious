@@ -510,7 +510,7 @@ fn w_d_crystal(px: f32, py: f32, pz: f32, ct: f32, st: f32, pulse: f32) -> f32 {
         let mut y = py;
         let mut z = px * st + pz * ct;
         let mut scale = 1.0f32;
-        for_n(3usize) { _ =>
+        for(0..3usize) { _ =>
             x = f32_abs(x);
             y = f32_abs(y);
             z = f32_abs(z);
@@ -733,10 +733,10 @@ pub extern "C" fn render_frame(
     let h_u = height as usize;
     let total = w_u * h_u;
     let base = buf_ptr as usize;
-    for_n(h_u) { py_i =>
+    for(0..h_u) { py_i =>
         let uvy = (0.5f32 * hf - ((py_i as f32) + 0.5f32)) * inv_hf;
         let row_off = py_i * w_u;
-        for_n(w_u) { px_i =>
+        for(0..w_u) { px_i =>
             let uvx = ((px_i as f32) + 0.5f32 - 0.5f32 * wf) * inv_hf;
             let rdx0 = rx * uvx + ux * uvy + fx * 1.15f32;
             let rdy0 = uy * uvy + fy * 1.15f32;

@@ -39,7 +39,7 @@ pub fn unmark(s: String) -> String {
         let mut out = String::with_capacity(s.len());
         let bytes = s.as_bytes();
         let mut from = 0;
-        for_n(bytes.len()) { k =>
+        for(0..bytes.len()) { k =>
             if(int(bytes[k]) == 1) {
                 out.push_str(s.as_str().slice(from, k));
                 out.push('\n');
@@ -85,7 +85,7 @@ fn sum(a: i64, b: i64) -> i64 { if(a < 0 or { b < 0 }) { -1 } else { a + b } }
 fn chars(s: &str) -> i64 {
     let bytes = s.as_bytes();
     let mut n = 0;
-    for_n(bytes.len()) { i =>
+    for(0..bytes.len()) { i =>
         let b = int(bytes[i]);
         if(b < 128 or { b >= 192 }) { n = n + 1 };
     };
@@ -148,7 +148,7 @@ fn comment(o: &mut Out, i: usize) -> Doc { let t = o.t; marked(o, Tree::token_te
 fn newlines(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut n = 0;
-    for_n(bytes.len()) { i => if(int(bytes[i]) == 10) { n = n + 1 }; };
+    for(0..bytes.len()) { i => if(int(bytes[i]) == 10) { n = n + 1 }; };
     n
 }
 
@@ -217,7 +217,7 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
     let mut broken = false;
     let mut need = false;
     let mut inline = false;
-    for_n(g.comments.len()) { k =>
+    for(0..g.comments.len()) { k =>
         let c = g.comments[k];
         if(g.prev == 0 and { k == 0 }) { broken = true }
         else if(g.nls[k] > 0 or { need }) {

@@ -42,7 +42,7 @@ fn main() -> i64 {
             Ok(_) => (),
             Err(e) =>
                 let mut resolved = String::new();
-                for_n(cfg.include_dirs.len()) { i =>
+                for(0..cfg.include_dirs.len()) { i =>
                     if(resolved.is_empty()) {
                         let cand = str_cat((cfg.include_dirs[i].as_str(), "/", cfg.header.as_str()));
                         match(read_text(cand.as_str())) {

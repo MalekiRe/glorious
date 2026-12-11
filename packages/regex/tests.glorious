@@ -44,10 +44,10 @@ fn str_contains(hay: &str, needle: &str) -> Bool {
     else {
         let mut found = false;
         let limit = hb.len() - nb.len() + 1usize;
-        for_n(limit) { i =>
+        for(0..limit) { i =>
             if(not(found)) {
                 let mut ok = true;
-                for_n(nb.len()) { j => if(hb[i + j] != nb[j]) { ok = false }; };
+                for(0..nb.len()) { j => if(hb[i + j] != nb[j]) { ok = false }; };
                 if(ok) { found = true };
             };
         };
@@ -148,10 +148,10 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let mut pat = String::new();
     let mut text_match = String::new();
     let mut text_miss = String::new();
-    for_n(25usize) { _ => pat.push_str("a?") };
-    for_n(25usize) { _ => pat.push_str("a") };
-    for_n(25usize) { _ => text_match.push_str("a") };
-    for_n(24usize) { _ => text_miss.push_str("a") };
+    for(0..25usize) { _ => pat.push_str("a?") };
+    for(0..25usize) { _ => pat.push_str("a") };
+    for(0..25usize) { _ => text_match.push_str("a") };
+    for(0..24usize) { _ => text_miss.push_str("a") };
     text_miss.push_str("b");
 
     let r_patho = must_compile(pat.as_str());
@@ -167,7 +167,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
 
     // 4b. ReDoS proof: `(a+)+b` on 100 'a's finishes in < 5 ms!
     let mut a100 = String::new();
-    for_n(100usize) { _ => a100.push_str("a") };
+    for(0..100usize) { _ => a100.push_str("a") };
     let r_redos = must_compile("(a+)+b");
     let t_redos = monotonic();
     let m_redos = find(&r_redos, a100.as_str());
@@ -178,7 +178,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     // 4c. Linear-time O(n*m) proof on 3 MB of 'x' with `x+y` (mismatch & end-match)
     let big_n = 3000000usize;
     let mut big_bytes: Vec<u8> = Vec::with_capacity(big_n);
-    for_n(big_n) { _ => Vec::push(&mut big_bytes, 120u8) }; // 'x'
+    for(0..big_n) { _ => Vec::push(&mut big_bytes, 120u8) }; // 'x'
     let big_str = match(String::from_utf8(big_bytes)) { Ok(s) => s, Err(_) => String::new() };
     let r_xy = must_compile("x+y");
     let t1 = monotonic();
@@ -213,7 +213,7 @@ fn test_datetime(passed: &mut usize) / Console + Process {
 
     // 4. Exhaustive 400-year Gregorian cycle roundtrip (146,097 consecutive days!)
     let mut cycle_ok = true;
-    for_n(146097usize) { i =>
+    for(0..146097usize) { i =>
         let z = i as i64;
         let (y, m, d) = civil_from_days(z);
         if(days_from_civil(y, m, d) != z) { cycle_ok = false };

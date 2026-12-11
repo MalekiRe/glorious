@@ -408,7 +408,7 @@ pub extern "C" fn free_buf(ptr: i32) {
 pub extern "C" fn reset_accum(accum_ptr: i32, width: i32, height: i32) {
     let n = (width as usize) * (height as usize) * 3usize;
     let base = accum_ptr as usize;
-    for_n(n) { i => buf_store_f32(base, i, 0.0f32) }
+    for(0..n) { i => buf_store_f32(base, i, 0.0f32) }
 }
 
 // Trace 1 progressive Monte Carlo path per pixel with Next-Event Estimation (NEE),
@@ -478,7 +478,7 @@ fn trace_pixel_sample(
             };
         };
         // 3 Hero Spheres
-        for_n(3usize) { si_u =>
+        for(0..3usize) { si_u =>
             let si = si_u as i32;
             let scx = if(si == 0i32) { 0.0f32 - 0.60f32 } else if(si == 1i32) { 0.56f32 } else { 0.0f32 - 0.42f32 };
             let scy = if(si == 0i32) { 0.58f32 } else if(si == 1i32) { 0.54f32 } else { 0.36f32 };
@@ -672,9 +672,9 @@ pub extern "C" fn trace_sample(
     let spp_salt = int_wrapping_mul(cur_spp as u32, 1664525u32);
     let inv_spp = 1.0f32 / (cur_spp as f32);
 
-    for_n(h_u) { py_i =>
+    for(0..h_u) { py_i =>
         let row_off = py_i * w_u;
-        for_n(w_u) { px_i =>
+        for(0..w_u) { px_i =>
             let pix_idx = row_off + px_i;
             let mut rng = rng_next(int_wrapping_add(pix_idx as u32, spp_salt));
             rng = rng_next(rng); let jx = rng_f32(rng);

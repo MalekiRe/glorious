@@ -188,19 +188,19 @@ pub fn string_val(env: &Env, id: usize) -> &str {
 
 pub fn push_lvls(env: &mut Env, xs: &Vec<usize>) -> Span {
     let s = env.lvl_lists.len();
-    for_n(xs.len()) { i => Vec::push(&mut env.lvl_lists, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut env.lvl_lists, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
 pub fn push_names(env: &mut Env, xs: &Vec<usize>) -> Span {
     let s = env.name_lists.len();
-    for_n(xs.len()) { i => Vec::push(&mut env.name_lists, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut env.name_lists, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
 pub fn push_rules(env: &mut Env, xs: &Vec<RecRule>) -> Span {
     let s = env.rec_rules.len();
-    for_n(xs.len()) { i => Vec::push(&mut env.rec_rules, xs[i]) };
+    for(0..xs.len()) { i => Vec::push(&mut env.rec_rules, xs[i]) };
     Span { start: s, len: xs.len() }
 }
 
@@ -214,14 +214,14 @@ fn mix64(h: u64, v: u64) -> u64 {
 fn shl_u64(a: u64, b: u64) -> u64 {
     if(b >= 64u64) { return(0u64, @shl_u64) };
     let mut r = a;
-    for_n(b as usize) { _ => r = int_wrapping_mul(r, 2u64) };
+    for(0..b as usize) { _ => r = int_wrapping_mul(r, 2u64) };
     r
 }
 
 fn shr_u64(a: u64, b: u64) -> u64 {
     if(b >= 64u64) { return(0u64, @shr_u64) };
     let mut r = a;
-    for_n(b as usize) { _ => r = r / 2u64 };
+    for(0..b as usize) { _ => r = r / 2u64 };
     r
 }
 
@@ -269,7 +269,7 @@ pub fn mk_lvl(env: &mut Env, l: Level) -> usize {
             let h = hash_level(l);
             if(HashMap::get(&env.lvl_intern, &h)) {
                 bucket =>
-                    for_n(bucket.len()) {
+                    for(0..bucket.len()) {
                         i =>
                             let id = bucket[i];
                             if(level_node_eq(env.levels[id], l)) { return(id, @mk_lvl) };
@@ -353,7 +353,7 @@ fn to_offset(env: &Env, mut l: usize) -> (usize, usize) {
 }
 
 fn add_offset(env: &mut Env, mut l: usize, k: usize) -> usize {
-    for_n(k) { _ => l = mk_succ(env, l) };
+    for(0..k) { _ => l = mk_succ(env, l) };
     l
 }
 
@@ -378,7 +378,7 @@ pub fn subst_level(env: &mut Env, l: usize, params: Span, args: Span) -> usize {
     match(env.levels[l]) {
         Level::Zero => 0,
         Level::Param(p) =>
-            for_n(params.len) {
+            for(0..params.len) {
                 i =>
                     if(env.name_lists[params.start + i] == p) {
                         return(env.lvl_lists[args.start + i], @subst_level)
@@ -461,7 +461,7 @@ fn check_level_declared(env: &Env, l: usize) -> Result<(), String> {
             check_level_declared(env, a).?(@check_level_declared);
             check_level_declared(env, b),
         Level::Param(p) =>
-            for_n(env.cur_lparams.len) {
+            for(0..env.cur_lparams.len) {
                 i =>
                     if(env.name_lists[env.cur_lparams.start + i] == p) {
                         return(Ok(()), @check_level_declared)
@@ -480,7 +480,7 @@ fn hash_expr(env: &Env, e: Expr) -> u64 {
         Expr::FVar(i) => mix64(13u64, i as u64),
         Expr::Const(nm, ls) =>
             let mut h = mix64(mix64(14u64, nm as u64), ls.len as u64);
-            for_n(ls.len) { i => h = mix64(h, env.lvl_lists[ls.start + i] as u64) };
+            for(0..ls.len) { i => h = mix64(h, env.lvl_lists[ls.start + i] as u64) };
             h,
         Expr::App(f, a) => mix64(mix64(15u64, f as u64), a as u64),
         Expr::Lam(nm, ty, b) => mix64(mix64(mix64(16u64, nm as u64), ty as u64), b as u64),
@@ -500,7 +500,7 @@ fn expr_node_eq(env: &Env, a: Expr, b: Expr) -> Bool {
         (Expr::FVar(i1), Expr::FVar(i2)) => i1 == i2,
         (Expr::Const(n1, ls1), Expr::Const(n2, ls2)) =>
             if(n1 != n2 or { ls1.len != ls2.len }) { return(false, @expr_node_eq) };
-            for_n(ls1.len) {
+            for(0..ls1.len) {
                 i =>
                     if(env.lvl_lists[ls1.start + i] != env.lvl_lists[ls2.start + i]) {
                         return(false, @expr_node_eq)
@@ -560,7 +560,7 @@ pub fn mk_expr(env: &mut Env, e: Expr) -> usize {
     let h = hash_expr(env, e);
     if(HashMap::get(&env.expr_intern, &h)) {
         bucket =>
-            for_n(bucket.len()) {
+            for(0..bucket.len()) {
                 i =>
                     let id = bucket[i];
                     if(expr_node_eq(env, env.exprs[id], e)) { return(id, @mk_expr) };
@@ -683,7 +683,7 @@ pub fn inst_expr_levels(env: &mut Env, e: usize, params: Span, args: Span) -> us
             if(ls.len == 0) { return(e, @inst_expr_levels) };
             let mut nls: Vec<usize> = Vec::with_capacity(ls.len);
             let mut changed = false;
-            for_n(ls.len) {
+            for(0..ls.len) {
                 i =>
                     let old_l = env.lvl_lists[ls.start + i];
                     let new_l = subst_level(env, old_l, params, args);
@@ -725,7 +725,7 @@ pub fn inst_expr_levels(env: &mut Env, e: usize, params: Span, args: Span) -> us
 
 fn lvl_spans_eq(env: &mut Env, ls1: Span, ls2: Span) -> Bool {
     if(ls1.len != ls2.len) { return(false, @lvl_spans_eq) };
-    for_n(ls1.len) {
+    for(0..ls1.len) {
         i =>
             if(not(level_eq(env, env.lvl_lists[ls1.start + i], env.lvl_lists[ls2.start + i]))) {
                 return(false, @lvl_spans_eq)
@@ -766,13 +766,13 @@ fn unpack_app(env: &Env, mut e: usize) -> (usize, Vec<usize>) {
     }) { () };
     let n = rev.len();
     let mut args: Vec<usize> = Vec::with_capacity(n);
-    for_n(n) { i => Vec::push(&mut args, rev[n - 1 - i]) };
+    for(0..n) { i => Vec::push(&mut args, rev[n - 1 - i]) };
     (e, args)
 }
 
 fn lctx_lookup(lctx: &Vec<LocalEntry>, id: usize) -> Option<LocalEntry> {
     let n = lctx.len();
-    for_n(n) { k => let e = lctx[n - 1 - k]; if(e.id == id) { return(Some(e), @lctx_lookup) }; };
+    for(0..n) { k => let e = lctx[n - 1 - k]; if(e.id == id) { return(Some(e), @lctx_lookup) }; };
     None
 }
 
@@ -785,7 +785,7 @@ fn open_binder(env: &mut Env, lctx: &Vec<LocalEntry>, ty: usize, val: Option<usi
     env.next_fvar = env.next_fvar + 1;
     let fv = mk_fvar(env, fid);
     let mut ctx: Vec<LocalEntry> = Vec::with_capacity(lctx.len() + 1);
-    for_n(lctx.len()) { i => Vec::push(&mut ctx, lctx[i]) };
+    for(0..lctx.len()) { i => Vec::push(&mut ctx, lctx[i]) };
     Vec::push(&mut ctx, LocalEntry { id: fid, ty: ty, val: val });
     (fid, fv, ctx)
 }
@@ -958,13 +958,13 @@ fn reduce_recursor(
             let n_pre = np + nmo + nmi;
             match(env.exprs[mhead]) {
                 Expr::Const(cnm, _) =>
-                    for_n(rules.len) {
+                    for(0..rules.len) {
                         ri =>
                             let rule = env.rec_rules[rules.start + ri];
                             if(rule.ctor_name == cnm and { margs.len() == np + rule.nfields }) {
                                 let mut rhs = inst_expr_levels(env, rule.rhs, decl.lparams, lvls);
-                                for_n(n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
-                                for_n(rule.nfields) {
+                                for(0..n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
+                                for(0..rule.nfields) {
                                     fi => rhs = mk_app(env, rhs, margs[np + fi])
                                 };
                                 return(Some(mk_apps(env, rhs, args, maj_idx + 1)), @reduce_recursor)
@@ -977,7 +977,7 @@ fn reduce_recursor(
                 let rule = env.rec_rules[rules.start];
                 if(rule.nfields == 0 and { is_def_eq(env, lctx, args[1], args[n_pre]) }) {
                     let mut rhs = inst_expr_levels(env, rule.rhs, decl.lparams, lvls);
-                    for_n(n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
+                    for(0..n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
                     return(Some(mk_apps(env, rhs, args, maj_idx + 1)), @reduce_recursor)
                 };
             };
@@ -1127,7 +1127,7 @@ fn try_struct_eta(
                                                 if(onm != ind_nm) {
                                                     return(None, @try_struct_eta)
                                                 };
-                                                for_n(nf) {
+                                                for(0..nf) {
                                                     fi =>
                                                         let pj = mk_proj(env, ind_nm, fi, other);
                                                         if(
@@ -1218,7 +1218,7 @@ fn is_def_eq_uncached(
             (Expr::Const(n1, ls1), Expr::Const(n2, ls2)) =>
                 if(n1 == n2 and { at.len() == as_.len() } and { lvl_spans_eq(env, ls1, ls2) }) {
                     let mut ok = true;
-                    for_n(at.len()) {
+                    for(0..at.len()) {
                         i =>
                             if(ok
                                 and { not(is_def_eq_core(env, lctx, at[i], as_[i], depth + 1)) }) {
@@ -1469,7 +1469,7 @@ fn infer_proj_type(
     };
     let ind_is_prop = is_prop(env, lctx, wty);
     let mut cty = inst_expr_levels(env, ctor_d.ty, ctor_d.lparams, lvls);
-    for_n(nparams) {
+    for(0..nparams) {
         pi =>
             let wc = whnf(env, lctx, cty);
             match(env.exprs[wc]) {
@@ -1481,7 +1481,7 @@ fn infer_proj_type(
                     )
             }
     };
-    for_n(idx) {
+    for(0..idx) {
         fi =>
             let wc = whnf(env, lctx, cty);
             match(env.exprs[wc]) {
@@ -1574,7 +1574,7 @@ fn infer_type_core(
                     )
                 };
                 if(check) {
-                    for_n(ls.len) {
+                    for(0..ls.len) {
                         i =>
                             check_level_declared(env, env.lvl_lists[ls.start + i]).?(
                                 @infer_type_core
@@ -1776,7 +1776,7 @@ fn check_strictly_positive(
                             @check_strictly_positive
                         )
                     };
-                    for_n(args.len()) {
+                    for(0..args.len()) {
                         i =>
                             let wa = whnf(env, lctx, args[i]);
                             if(expr_mentions_const(env, args[i], ind_nm)
@@ -1810,7 +1810,7 @@ fn check_inductive_decl(
 ) -> Result<usize, String> {
     let mut ctx: Vec<LocalEntry> = Vec::new();
     let mut cur = d.ty;
-    for_n(nparams + nindices) {
+    for(0..nparams + nindices) {
         k =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -1912,7 +1912,7 @@ fn check_constructor_decl(
     };
     // Map inductive's level params to constructor's level params if names differ
     let mut ctor_lvl_args: Vec<usize> = Vec::with_capacity(d.lparams.len);
-    for_n(d.lparams.len) {
+    for(0..d.lparams.len) {
         i => Vec::push(&mut ctor_lvl_args, mk_lparam(env, env.name_lists[d.lparams.start + i]))
     };
     let ctor_lvl_sp = push_lvls(env, &ctor_lvl_args);
@@ -1922,7 +1922,7 @@ fn check_constructor_decl(
     let mut ctx: Vec<LocalEntry> = Vec::new();
     let mut cur = d.ty;
     let mut param_fvs: Vec<usize> = Vec::with_capacity(nparams);
-    for_n(nparams) {
+    for(0..nparams) {
         pi =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -1943,7 +1943,7 @@ fn check_constructor_decl(
                     )
             }
     };
-    for_n(nfields) {
+    for(0..nfields) {
         fi =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -2009,7 +2009,7 @@ fn check_constructor_decl(
                     @check_constructor_decl
                 )
             };
-            for_n(nparams) {
+            for(0..nparams) {
                 pi =>
                     if(not(is_def_eq(env, &ctx, rargs[pi], param_fvs[pi]))) {
                         return(
@@ -2054,7 +2054,7 @@ fn is_prop_subsingleton(env: &mut Env, ind_nm: usize) -> Bool {
     if(nf == 0) { return(true, @is_prop_subsingleton) };
     let mut ctx: Vec<LocalEntry> = Vec::new();
     let mut cur = cd.ty;
-    for_n(np) {
+    for(0..np) {
         _ =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -2065,7 +2065,7 @@ fn is_prop_subsingleton(env: &mut Env, ind_nm: usize) -> Bool {
                 _ => return(false, @is_prop_subsingleton)
             }
     };
-    for_n(nf) {
+    for(0..nf) {
         _ =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -2088,7 +2088,7 @@ fn motive_target_level(
 ) -> Option<usize> {
     let mut ctx: Vec<LocalEntry> = Vec::new();
     let mut cur = rec_ty;
-    for_n(nparams) {
+    for(0..nparams) {
         _ =>
             let w = whnf(env, &ctx, cur);
             match(env.exprs[w]) {
@@ -2104,7 +2104,7 @@ fn motive_target_level(
         Expr::Forall(_, dom, _) => dom,
         _ => return(None, @motive_target_level)
     };
-    for_n(nindices + 1) {
+    for(0..nindices + 1) {
         _ =>
             let w = whnf(env, &ctx, mty);
             match(env.exprs[w]) {
@@ -2235,7 +2235,7 @@ fn check_recursor_decl(
         };
     };
     // Validate every recursor rule references a real constructor of `ind_nm` with matching arity
-    for_n(rules.len) {
+    for(0..rules.len) {
         ri =>
             let rule = env.rec_rules[rules.start + ri];
             match(lookup_decl(env, rule.ctor_name)) {
@@ -2406,7 +2406,7 @@ pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
     if(HashMap::contains_key(&env.decl_map, &d.name)) {
         return(Err(str_cat(("duplicate declaration `", name_str(env, d.name), "`"))), @check_decl)
     };
-    for_n(d.lparams.len) {
+    for(0..d.lparams.len) {
         i =>
             let pi = env.name_lists[d.lparams.start + i];
             let mut j = i + 1;
@@ -2528,7 +2528,7 @@ pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
     // Type-check recursor rule RHS bodies now that the recursor itself is in scope
     if(rec_rules_to_check) {
         rules =>
-            for_n(rules.len) {
+            for(0..rules.len) {
                 ri =>
                     let rhs = env.rec_rules[rules.start + ri].rhs;
                     match(infer_type(env, &empty, rhs)) {
@@ -2588,7 +2588,7 @@ pub fn fmt_expr(env: &Env, e: usize) -> String {
             let mut out = String::from(name_str(env, nm));
             if(ls.len > 0) {
                 out.push_str(".{");
-                for_n(ls.len) {
+                for(0..ls.len) {
                     i =>
                         if(i > 0) { out.push_str(",") };
                         out.push_str(fmt_level(env, env.lvl_lists[ls.start + i]).as_str())

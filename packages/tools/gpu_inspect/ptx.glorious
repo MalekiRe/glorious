@@ -122,7 +122,7 @@ fn split_lines(text: &str) -> Vec<String> {
     let bs = text.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         if(int(bs[i]) == 10) {
             let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
             Vec::push(&mut out, String::from(text.slice(start, end)));
@@ -291,7 +291,7 @@ fn push_unique_id(v: &mut Vec<usize>, x: usize) {
 fn find_first_top_comma(s: &str) -> Option<usize> {
     let bs = s.as_bytes();
     let mut depth = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         if(c == 123 or { c == 91 }) { depth = depth + 1 }
         else if((c == 125 or { c == 93 }) and { depth > 0 }) { depth = depth - 1 }
@@ -438,7 +438,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
 
     // Map block label -> block index.
     let mut lbl_map: HashMap<String, usize> = HashMap::new();
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         let lbl_ref = &bbs[bi].label;
         if(not(lbl_ref.is_empty())) {
             HashMap::insert(&mut lbl_map, clone(lbl_ref), bi); ()
@@ -447,8 +447,8 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
 
     // Build successor index lists.
     let mut succs: Vec<Vec<usize>> = map_n(nb) { _ => Vec::new() };
-    for_n(nb) { bi =>
-        for_n(bbs[bi].succ_labels.len()) { si =>
+    for(0..nb) { bi =>
+        for(0..bbs[bi].succ_labels.len()) { si =>
             let sl = &bbs[bi].succ_labels[si];
             if(HashMap::get(&lbl_map, sl)) { dst_r =>
                 push_unique_id(&mut succs[bi], *dst_r)
@@ -462,14 +462,14 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
     // Compute per-block `use` (upward-exposed) and `def` bitsets.
     let mut blk_use: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
     let mut blk_def: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
-    for_n(nb) { bi =>
-        for_n(bbs[bi].insts.len()) { ii =>
+    for(0..nb) { bi =>
+        for(0..bbs[bi].insts.len()) { ii =>
             let inst = &bbs[bi].insts[ii];
-            for_n(inst.uses.len()) { ui =>
+            for(0..inst.uses.len()) { ui =>
                 let r = inst.uses[ui];
                 if(not(bit_get(&blk_def[bi], r))) { bit_set(&mut blk_use[bi], r); () };
             };
-            for_n(inst.defs.len()) { di =>
+            for(0..inst.defs.len()) { di =>
                 bit_set(&mut blk_def[bi], inst.defs[di]); ()
             }
         }
@@ -487,15 +487,15 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
         while({ bi > 0 }) {
             bi = bi - 1;
             // live_out[bi] = U live_in[s]
-            for_n(succs[bi].len()) { si =>
+            for(0..succs[bi].len()) { si =>
                 let s = succs[bi][si];
-                for_n(nwords) { w =>
+                for(0..nwords) { w =>
                     let nv = int_or(live_out[bi][w], live_in[s][w]);
                     if(nv != live_out[bi][w]) { live_out[bi][w] = nv; changed = true };
                 }
             };
             // live_in[bi] = use[bi] U (live_out[bi] & ~def[bi])
-            for_n(nwords) { w =>
+            for(0..nwords) { w =>
                 let inv_def = int_xor(18446744073709551615u64, blk_def[bi][w]);
                 let nv = int_or(blk_use[bi][w], int_and(live_out[bi][w], inv_def));
                 if(nv != live_in[bi][w]) { live_in[bi][w] = nv; changed = true };
@@ -508,7 +508,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
     let mut peak_preds = 0usize;
     let count_live = fn(live: &Vec<u64>) -> (usize, usize) {
         let (mut rs, mut ps) = (0usize, 0usize);
-        for_n(nregs) { r =>
+        for(0..nregs) { r =>
             if(bit_get(live, r)) {
                 if(reg_is_pred[r]) { ps = ps + 1 } else { rs = rs + reg_widths[r] }
             };
@@ -516,7 +516,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
         (rs, ps)
     };
 
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         let mut cur = clone(&live_out[bi]);
         let (r0, p0) = count_live(&cur);
         if(r0 > peak_regs) { peak_regs = r0 };
@@ -526,12 +526,12 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
             ii = ii - 1;
             let inst = &bbs[bi].insts[ii];
             // At the instruction itself, both defs (written) and live-out overlap briefly; include defs before clearing.
-            for_n(inst.defs.len()) { di => bit_set(&mut cur, inst.defs[di]); () };
+            for(0..inst.defs.len()) { di => bit_set(&mut cur, inst.defs[di]); () };
             let (ra, pa) = count_live(&cur);
             if(ra > peak_regs) { peak_regs = ra };
             if(pa > peak_preds) { peak_preds = pa };
-            for_n(inst.defs.len()) { di => bit_clear(&mut cur, inst.defs[di]) };
-            for_n(inst.uses.len()) { ui => bit_set(&mut cur, inst.uses[ui]); () };
+            for(0..inst.defs.len()) { di => bit_clear(&mut cur, inst.defs[di]) };
+            for(0..inst.uses.len()) { ui => bit_set(&mut cur, inst.uses[ui]); () };
             let (rb, pb) = count_live(&cur);
             if(rb > peak_regs) { peak_regs = rb };
             if(pb > peak_preds) { peak_preds = pb };
@@ -543,7 +543,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
 // ---------------------------------------------------------------- Kernel body parser
 
 fn parse_kernel_header_directives(header_lines: &Vec<String>, st: &mut PtxKernelStats) {
-    for_n(header_lines.len()) { hi =>
+    for(0..header_lines.len()) { hi =>
         let ln = trim_str(strip_line_comment(header_lines[hi].as_str()));
         if(find_substr(ln, ".reqntid", 0)) { p =>
             if(parse_uint_at(ln, p + 8)) { (n, _) => st.req_threads = n };
@@ -576,7 +576,7 @@ fn analyze_kernel_body_into(
     let mut cur_bb = 0usize;
     let mut refs_mod_smem = false;
 
-    for_n(body_lines.len()) { li =>
+    for(0..body_lines.len()) { li =>
         let raw = trim_str(strip_line_comment(body_lines[li].as_str()));
         if(not(raw.is_empty()) and { raw != "{" } and { raw != "}" }) {
             if(raw.contains("__glo_smem") and { not(raw.contains("__glo_smem_k")) }) { refs_mod_smem = true };
@@ -629,7 +629,7 @@ fn analyze_kernel_body_into(
                 };
                 if(is_no_def_inst(mn)) {
                     let rs = extract_vregs(ops_clean);
-                    for_n(rs.len()) { ri =>
+                    for(0..rs.len()) { ri =>
                         let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, rs[ri].as_str());
                         push_unique_id(&mut rec.uses, id)
                     }
@@ -637,18 +637,18 @@ fn analyze_kernel_body_into(
                     match(find_substr(ops_clean, "),", 0)) {
                         Some(p) =>
                             let drs = extract_vregs(ops_clean.slice(0, p));
-                            for_n(drs.len()) { ri =>
+                            for(0..drs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, drs[ri].as_str());
                                 push_unique_id(&mut rec.defs, id)
                             };
                             let urs = extract_vregs(ops_clean.slice(p + 2, ops_clean.len()));
-                            for_n(urs.len()) { ri =>
+                            for(0..urs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
                                 push_unique_id(&mut rec.uses, id)
                             },
                         None =>
                             let urs = extract_vregs(ops_clean);
-                            for_n(urs.len()) { ri =>
+                            for(0..urs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
                                 push_unique_id(&mut rec.uses, id)
                             }
@@ -659,18 +659,18 @@ fn analyze_kernel_body_into(
                             let lhs = ops_clean.slice(0, cpos);
                             let rhs = ops_clean.slice(cpos + 1, ops_clean.len());
                             let drs = extract_vregs(lhs);
-                            for_n(drs.len()) { ri =>
+                            for(0..drs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, drs[ri].as_str());
                                 push_unique_id(&mut rec.defs, id)
                             };
                             let urs = extract_vregs(rhs);
-                            for_n(urs.len()) { ri =>
+                            for(0..urs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
                                 push_unique_id(&mut rec.uses, id)
                             },
                         None =>
                             let urs = extract_vregs(ops_clean);
-                            for_n(urs.len()) { ri =>
+                            for(0..urs.len()) { ri =>
                                 let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
                                 push_unique_id(&mut rec.uses, id)
                             }
@@ -775,7 +775,7 @@ pub fn analyze_ptx_module(ptx_text: &str) -> Vec<PtxKernelStats> {
                 let clean = strip_line_comment(raw);
                 let bs = clean.as_bytes();
                 let was_open = opened;
-                for_n(bs.len()) { bi =>
+                for(0..bs.len()) { bi =>
                     if(int(bs[bi]) == 123) { depth = depth + 1; opened = true }
                     else { if(int(bs[bi]) == 125 and { depth > 0 }) { depth = depth - 1 }; }
                 };

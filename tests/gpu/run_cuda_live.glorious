@@ -30,7 +30,7 @@ fn main() {
             Err(_) => eprintln("cannot read PTX file"); exit(2i32)
         };
         let mut ptx = String::with_capacity(ptx_bytes.len());
-        for_n(ptx_bytes.len()) { i => ptx.push(char(int(ptx_bytes[i])) else { ' ' }) };
+        for(0..ptx_bytes.len()) { i => ptx.push(char(int(ptx_bytes[i])) else { ' ' }) };
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
         println(str_cat(("GPU: ", ctx.device_name().as_str())).as_str());
@@ -56,7 +56,7 @@ fn main() {
         let mut hy = Vec::filled(n, 0.0f32);
         let _ = check_rc("download y", dy.download_f32(&mut hy));
         let mut ok1 = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let exp = alpha * hx[i] + hy0[i];
             if(not(f32_close(hy[i], exp))) { ok1 = false };
         };
@@ -71,7 +71,7 @@ fn main() {
         let _ = check_rc("sync saxpy_v4", ctx.sync());
         let _ = check_rc("download y v4", dy.download_f32(&mut hy));
         let mut ok2 = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let exp = alpha * hx[i] + hy0[i];
             if(not(f32_close(hy[i], exp))) { ok2 = false };
         };
@@ -92,7 +92,7 @@ fn main() {
         let _ = check_rc("download dw_out", dw_out.download_f32(&mut hw_out));
         let mut ok3 = true;
         // sum(1..=32) = 528.0 for every warp!
-        for_n(8) { w => if(not(f32_close(hw_out[w], 528.0f32))) { ok3 = false }; };
+        for(0..8) { w => if(not(f32_close(hw_out[w], 528.0f32))) { ok3 = false }; };
         if(not(ok3)) { eprintln("FAIL: warp_sum mismatch!"); exit(12i32) };
         println("PASS: warp_sum (8 warps x shfl.sync.down.b32 = 528.0 each)");
 
@@ -110,7 +110,7 @@ fn main() {
         let mut hap_out = Vec::filled(n_ap, 0.0f32);
         let _ = check_rc("download dap_out", dap_out.download_f32(&mut hap_out));
         let mut ok4 = true;
-        for_n(n_ap) { i =>
+        for(0..n_ap) { i =>
             let exp = hap_in[i] * 3.0f32 + 1.0f32;
             if(not(f32_close(hap_out[i], exp))) { ok4 = false };
         };

@@ -7,9 +7,9 @@ use std::vec::{Vec};
 
 fn join_chunks(chunks: Vec<&'static str>) -> String {
     let mut cap = 0;
-    for_n(chunks.len()) { i => cap = cap + chunks[i].len() };
+    for(0..chunks.len()) { i => cap = cap + chunks[i].len() };
     let mut out = String::with_capacity(cap);
-    for_n(chunks.len()) { i => out.push_str(chunks[i]) };
+    for(0..chunks.len()) { i => out.push_str(chunks[i]) };
     out
 }
 

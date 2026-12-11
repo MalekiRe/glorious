@@ -82,12 +82,12 @@ fn b3_compress(cv: &Vec<u32>, block_words: &Vec<u32>, block_len: u32, flags: u32
         iv[0], iv[1], iv[2], iv[3], 0u32, 0u32, block_len, flags
     ]);
     let mut m = Vec::with_capacity(16);
-    for_n(16) { i => Vec::push(&mut m, block_words[i]) };
-    for_n(7) { r =>
+    for(0..16) { i => Vec::push(&mut m, block_words[i]) };
+    for(0..7) { r =>
         b3_round(&mut s, &m);
         if(r < 6) { m = b3_permute(&m) };
     };
-    for_n(8) { i =>
+    for(0..8) { i =>
         s[i] = int_xor(s[i], s[i + 8]);
         s[i + 8] = int_xor(s[i + 8], cv[i])
     };
@@ -96,23 +96,23 @@ fn b3_compress(cv: &Vec<u32>, block_words: &Vec<u32>, block_len: u32, flags: u32
 
 fn b3_hash_chunk(key_words: &Vec<u32>, data: &Vec<u8>, base_flags: u32) -> Vec<u32> {
     let mut cv = Vec::with_capacity(8);
-    for_n(8) { i => Vec::push(&mut cv, key_words[i]) };
+    for(0..8) { i => Vec::push(&mut cv, key_words[i]) };
     let total = data.len();
     let n_blocks = if(total == 0) { 1 } else { (total + 63) / 64 };
-    for_n(n_blocks) { b =>
+    for(0..n_blocks) { b =>
         let start = b * 64;
         let rem = if(total > start) { total - start } else { 0 };
         let blen = if(rem < 64) { rem } else { 64 };
         let mut blk = Vec::filled(64, 0u8);
-        for_n(blen) { k => blk[k] = data[start + k] };
+        for(0..blen) { k => blk[k] = data[start + k] };
         let mut words = Vec::with_capacity(16);
-        for_n(16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
+        for(0..16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
         let mut f = base_flags;
         if(b == 0) { f = int_or(f, B3_CHUNK_START) };
         if(b + 1 == n_blocks) { f = int_or(f, int_or(B3_CHUNK_END, B3_ROOT)) };
         let out = b3_compress(&cv, &words, blen as u32, f);
         let mut next_cv = Vec::with_capacity(8);
-        for_n(8) { i => Vec::push(&mut next_cv, out[i]) };
+        for(0..8) { i => Vec::push(&mut next_cv, out[i]) };
         cv = next_cv
     };
     cv
@@ -124,7 +124,7 @@ fn blake3_derive_key(context: &str, key_material: &Vec<u8>) -> Vec<u8> {
     let ctx_key = b3_hash_chunk(&iv, &ctx_bytes, B3_DERIVE_KEY_CONTEXT);
     let out_words = b3_hash_chunk(&ctx_key, key_material, B3_DERIVE_KEY_MATERIAL);
     let mut out = Vec::with_capacity(32);
-    for_n(8) { i => push_le32(&mut out, out_words[i]) };
+    for(0..8) { i => push_le32(&mut out, out_words[i]) };
     out
 }
 
@@ -196,13 +196,13 @@ fn load_be16(b: &Vec<u8>, o: usize) -> u16 {
 fn str_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
 fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
     let mut out = String::with_capacity(len);
-    for_n(len) { i =>
+    for(0..len) { i =>
         let c = bs[start + i];
         if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
         else if(c == 10u8) { out.push('\n') }
@@ -214,7 +214,7 @@ fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
 fn json_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -243,7 +243,7 @@ fn derive_tag(label: &str, seed: &Vec<u8>, salt: i64) -> Vec<u8> {
 fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
     let n = if(len <= 0i32 or { ptr == 0i32 }) { 0 } else { len as usize };
     let mut out = Vec::with_capacity(n);
-    for_n(n) { i =>
+    for(0..n) { i =>
         Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) })
     };
     out
@@ -252,7 +252,7 @@ fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
 fn write_bytes_capped(out_ptr: i32, out_cap: i32, bs: &Vec<u8>) -> i32 {
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
-    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
 
@@ -260,7 +260,7 @@ fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
     let bs = s.as_bytes();
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
-    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
 
@@ -291,7 +291,7 @@ fn frame_short_name(f: &Frame) -> String {
 }
 
 fn append_frame_info(frames: &Vec<Frame>, kname: &str, pn: i64, summary: &mut String, frames_json: &mut String, fcount: &mut usize) {
-    for_n(frames.len()) { fi =>
+    for(0..frames.len()) { fi =>
         let is_pad = match(&frames[fi]) { Frame::Padding => true, _ => false };
         if(not(is_pad)) {
             let nm = frame_short_name(&frames[fi]);
@@ -442,7 +442,7 @@ fn push_event(node: &mut IrohNode, ev_json: String) {
     if(node.events.len() > 64) {
         let mut next_e: Vec<String> = Vec::with_capacity(64);
         let skip = node.events.len() - 64;
-        for_n(node.events.len() - skip) { i => Vec::push(&mut next_e, clone(&node.events[skip + i])) };
+        for(0..node.events.len() - skip) { i => Vec::push(&mut next_e, clone(&node.events[skip + i])) };
         node.events = next_e
     };
 }
@@ -480,7 +480,7 @@ fn push_capture(
     if(node.captures.len() > 48) {
         let mut trimmed: Vec<WireCapture> = Vec::with_capacity(48);
         let skip = node.captures.len() - 48;
-        for_n(node.captures.len() - skip) { i =>
+        for(0..node.captures.len() - skip) { i =>
             let c = &node.captures[skip + i];
             Vec::push(&mut trimmed, WireCapture {
                 id: c.id, ts_ms: c.ts_ms, dir: clone(&c.dir), layer: clone(&c.layer),
@@ -504,7 +504,7 @@ fn flush_quic_outbound(node: &mut IrohNode, now_ms: i64) -> i32 {
     if(not(node.has_peer)) { return(0i32, @flush_quic_outbound) };
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut queued = 0i32;
-    for_n(dgrams.len()) { i =>
+    for(0..dgrams.len()) { i =>
         let dg = &dgrams[i];
         let (kind, pn, summary, fjson) = describe_quic_dgram(dg, &node.peer_conn, true);
         let wire = encode_relay_dgram(&node.peer_id, dg);
@@ -520,7 +520,7 @@ fn flush_quic_outbound(node: &mut IrohNode, now_ms: i64) -> i32 {
 }
 
 fn find_stream_slot(node: &mut IrohNode, sid: u64) -> usize {
-    for_n(node.stream_ids.len()) { i => if(node.stream_ids[i] == sid) { return(i, @find_stream_slot) }; };
+    for(0..node.stream_ids.len()) { i => if(node.stream_ids[i] == sid) { return(i, @find_stream_slot) }; };
     let idx = node.stream_ids.len();
     Vec::push(&mut node.stream_ids, sid);
     Vec::push(&mut node.stream_bufs, Vec::new());
@@ -596,13 +596,13 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
 fn drain_peer_streams(node: &mut IrohNode, now_ms: i64) {
     if(not(node.has_peer)) { return((), @drain_peer_streams) };
     let n_streams = node.peer_conn.streams.len();
-    for_n(n_streams) { i =>
+    for(0..n_streams) { i =>
         let sid = node.peer_conn.streams[i].id;
         let slot = find_stream_slot(node, sid);
         if(not(node.stream_done[slot])) {
             let (chunk, fin) = quic_stream_recv(&mut node.peer_conn, sid);
             if(chunk.len() > 0) {
-                for_n(chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
+                for(0..chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
             };
             if(fin) {
                 node.stream_done[slot] = true;
@@ -975,7 +975,7 @@ pub extern "C" fn iroh_send_4kb_burst(h: i32, now_ms: i64) -> i32 {
     node.burst_seq = node.burst_seq + 1;
     let mut body = Vec::with_capacity(4096);
     let bias = ((node.burst_seq * 29) % 251) as usize;
-    for_n(4096) { i => Vec::push(&mut body, ((i * 41 + 17 + bias) % 251) as u8) };
+    for(0..4096) { i => Vec::push(&mut body, ((i * 41 + 17 + bias) % 251) as u8) };
     let digest = sha256(&body);
     let mut framed = Vec::with_capacity(32 + 4096);
     push_bytes(&mut framed, &digest);
@@ -999,7 +999,7 @@ pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
     quic_stream_send(&mut node.peer_conn, sid, &framed, true);
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut sent = 0i32;
-    for_n(dgrams.len()) { i =>
+    for(0..dgrams.len()) { i =>
         let mut dg = slice_bytes(&dgrams[i], 0, dgrams[i].len());
         let (kind, pn, _, fjson) = describe_quic_dgram(&dg, &node.peer_conn, true);
         if(dg.len() > 24) {
@@ -1034,7 +1034,7 @@ pub extern "C" fn iroh_pop_tx_frame(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(node.tx_frames.len() == 0) { return(0i32, @iroh_pop_tx_frame) };
     let n = write_bytes_capped(out_ptr, out_cap, &node.tx_frames[0]);
     let mut rest: Vec<Vec<u8>> = Vec::with_capacity(node.tx_frames.len() - 1);
-    for_n(node.tx_frames.len() - 1) { i =>
+    for(0..node.tx_frames.len() - 1) { i =>
         let src = &node.tx_frames[i + 1];
         Vec::push(&mut rest, slice_bytes(src, 0, src.len()))
     };
@@ -1049,7 +1049,7 @@ pub extern "C" fn iroh_pop_event(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(node.events.len() == 0) { return(0i32, @iroh_pop_event) };
     let n = write_str_capped(out_ptr, out_cap, node.events[0].as_str());
     let mut rest: Vec<String> = Vec::with_capacity(node.events.len() - 1);
-    for_n(node.events.len() - 1) { i => Vec::push(&mut rest, clone(&node.events[i + 1])) };
+    for(0..node.events.len() - 1) { i => Vec::push(&mut rest, clone(&node.events[i + 1])) };
     node.events = rest;
     n
 }
@@ -1081,7 +1081,7 @@ pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     push_parts(&mut js, (",\"msgs_sent\":", node.msgs_sent as i64, ",\"msgs_recv\":", node.msgs_recv as i64));
 
     js.push_str(",\"captures\":[");
-    for_n(node.captures.len()) { i =>
+    for(0..node.captures.len()) { i =>
         if(i > 0) { js.push_str(",") };
         let c = &node.captures[i];
         push_parts(&mut js, ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\""));
@@ -1098,7 +1098,7 @@ pub extern "C" fn iroh_inspect_capture(h: i32, cap_id: i32, out_ptr: i32, out_ca
     if(h == 0i32) { return(0i32, @iroh_inspect_capture) };
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let target = cap_id as i64;
-    for_n(node.captures.len()) { i =>
+    for(0..node.captures.len()) { i =>
         if(node.captures[i].id == target) {
             let c = &node.captures[i];
             let mut js = String::with_capacity(1024);

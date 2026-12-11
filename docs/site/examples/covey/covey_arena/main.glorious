@@ -726,7 +726,7 @@ pub extern "C" fn trigger_nova(ctx_ptr: i32) {
     world.shield_flash = 1.0f32;
     let limit = world.high_water;
     let mut cleared = 0i32;
-    for_n(limit) { i =>
+    for(0..limit) { i =>
         let k = world.kind.data[i];
         if(k == KIND_ENEMY_BULLET or { k == KIND_HOMING }) {
             let dx = world.pos_x.data[i] - px;

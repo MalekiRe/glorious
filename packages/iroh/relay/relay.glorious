@@ -20,7 +20,7 @@ pub fn stun_encode_request(tx_id12: &Vec<u8>) -> Vec<u8> {
     push_be16(&mut out, STUN_BINDING_REQ);
     push_be16(&mut out, 0u16); // length = 0
     push_be32(&mut out, STUN_MAGIC_COOKIE);
-    for_n(12) { i => Vec::push(&mut out, tx_id12[i]) };
+    for(0..12) { i => Vec::push(&mut out, tx_id12[i]) };
     out
 }
 
@@ -29,7 +29,7 @@ pub fn stun_encode_response(tx_id12: &Vec<u8>, ip4: &Vec<u8>, port: u16) -> Vec<
     push_be16(&mut out, STUN_BINDING_RESP);
     push_be16(&mut out, 12u16); // 4B attr hdr + 8B XOR-MAPPED-ADDRESS IPv4
     push_be32(&mut out, STUN_MAGIC_COOKIE);
-    for_n(12) { i => Vec::push(&mut out, tx_id12[i]) };
+    for(0..12) { i => Vec::push(&mut out, tx_id12[i]) };
     push_be16(&mut out, STUN_ATTR_XOR_MAPPED);
     push_be16(&mut out, 8u16);
     Vec::push(&mut out, 0u8);
@@ -117,14 +117,14 @@ pub fn disco_seal(
             Vec::push(&mut pt, DISCO_PONG);
             Vec::push(&mut pt, 0u8);
             push_bytes(&mut pt, tx_id);
-            for_n(12) { _ => Vec::push(&mut pt, 0u8) }; // IPv4-mapped IPv6 prefix
+            for(0..12) { _ => Vec::push(&mut pt, 0u8) }; // IPv4-mapped IPv6 prefix
             push_bytes(&mut pt, src_ip);
             push_be16(&mut pt, *src_port),
         DiscoMessage::CallMeMaybe(my_addrs) =>
             Vec::push(&mut pt, DISCO_CALL_ME_MAYBE);
             Vec::push(&mut pt, 0u8);
-            for_n(my_addrs.len()) { i =>
-                for_n(12) { _ => Vec::push(&mut pt, 0u8) };
+            for(0..my_addrs.len()) { i =>
+                for(0..12) { _ => Vec::push(&mut pt, 0u8) };
                 let ip_ref = &my_addrs[i].ip;
                 push_bytes(&mut pt, ip_ref);
                 push_be16(&mut pt, my_addrs[i].port)
@@ -279,14 +279,14 @@ pub fn new_relay_server() -> RelayServer {
 }
 
 pub fn relay_register(srv: &mut RelayServer, node_id: &Vec<u8>) {
-    for_n(srv.mailboxes.len()) { i => if(ct_eq(&srv.mailboxes[i].node_id, node_id)) { return((), @relay_register) }; };
+    for(0..srv.mailboxes.len()) { i => if(ct_eq(&srv.mailboxes[i].node_id, node_id)) { return((), @relay_register) }; };
     Vec::push(&mut srv.mailboxes, RelayMailbox { node_id: slice_bytes(node_id, 0, 32), inbox: Vec::new() })
 }
 
 pub fn relay_send(srv: &mut RelayServer, src_node_id: &Vec<u8>, wire_frame: &Vec<u8>) -> Bool {
     match(decode_relay_frame(wire_frame, 0)) {
         Some((RelayFrame::SendPacket(dst_node_id, data), _)) =>
-            for_n(srv.mailboxes.len()) { i =>
+            for(0..srv.mailboxes.len()) { i =>
                 if(ct_eq(&srv.mailboxes[i].node_id, &dst_node_id)) {
                     let recv_f = encode_relay_frame(&RelayFrame::RecvPacket(
                         slice_bytes(src_node_id, 0, 32),
@@ -303,10 +303,10 @@ pub fn relay_send(srv: &mut RelayServer, src_node_id: &Vec<u8>, wire_frame: &Vec
 }
 
 pub fn relay_poll(srv: &mut RelayServer, node_id: &Vec<u8>) -> Vec<Vec<u8>> {
-    for_n(srv.mailboxes.len()) { i =>
+    for(0..srv.mailboxes.len()) { i =>
         if(ct_eq(&srv.mailboxes[i].node_id, node_id)) {
             let mut out = Vec::with_capacity(srv.mailboxes[i].inbox.len());
-            for_n(srv.mailboxes[i].inbox.len()) { k =>
+            for(0..srv.mailboxes[i].inbox.len()) { k =>
                 let mb = &srv.mailboxes[i].inbox[k];
                 Vec::push(&mut out, slice_bytes(mb, 0, mb.len()))
             };

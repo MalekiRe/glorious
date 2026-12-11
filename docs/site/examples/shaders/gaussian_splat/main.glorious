@@ -346,7 +346,7 @@ pub extern "C" fn init_scene(soa_ptr: i32, count: i32, scene_id: i32) -> i32 {
     let base = soa_ptr as usize;
     let st = SOA_COL_STRIDE;
 
-    for_n(n) { i =>
+    for(0..n) { i =>
         let fi = (i as f32) / (n as f32);
         let s0 = (i as u32) * 7u32 + (scene_id as u32) * 99991u32 + 13u32;
         let r0 = rand01(s0);
@@ -528,7 +528,7 @@ fn raster_sorted_splats(
 ) {
     let wf = w_u as f32;
     let hf = h_u as f32;
-    for_n(vis_count) { si =>
+    for(0..vis_count) { si =>
         let sp_idx = buf_load_u32(sorted_base, si) as usize;
         let pb = sp_idx * PROJ_STRIDE;
         let su = buf_load_f32(proj_base, pb + 0usize);
@@ -547,12 +547,12 @@ fn raster_sorted_splats(
         let x1 = f32_min(wf - 1.0f32, f32_floor(su + rad)) as usize;
         let y1 = f32_min(hf - 1.0f32, f32_floor(sv + rad)) as usize;
 
-        for_range(y0, y1 + 1usize) { py_i =>
+        for(y0..y1 + 1usize) { py_i =>
             let dy = ((py_i as f32) + 0.5f32) - sv;
             let row_o = py_i * w_u;
             let inv_c_dy2 = inv_c * dy * dy;
             let two_b_dy = 2.0f32 * inv_b * dy;
-            for_range(x0, x1 + 1usize) { px_i =>
+            for(x0..x1 + 1usize) { px_i =>
                 let p_off = (row_o + px_i) * 4usize;
                 let trans = buf_load_f32(acc_base, p_off + 3usize);
                 if(trans > 0.005f32) {
@@ -576,13 +576,13 @@ fn raster_sorted_splats(
 
 fn tonemap_backdrop(acc_base: usize, out_base: usize, w_u: usize, h_u: usize) {
     let inv_h = 1.0f32 / (h_u as f32);
-    for_n(h_u) { y =>
+    for(0..h_u) { y =>
         let uvy = ((y as f32) + 0.5f32) * inv_h;
         let bg_r = 0.015f32 + 0.025f32 * (1.0f32 - uvy);
         let bg_g = 0.020f32 + 0.045f32 * (1.0f32 - uvy);
         let bg_b = 0.055f32 + 0.095f32 * (1.0f32 - uvy);
         let row = y * w_u;
-        for_n(w_u) { x =>
+        for(0..w_u) { x =>
             let pid = row + x;
             let o = pid * 4usize;
             let ar = buf_load_f32(acc_base, o + 0usize);
@@ -657,12 +657,12 @@ pub extern "C" fn render_splats(
     let uz = rx * fy - ry * fx;
 
     // Zero depth histogram (1024 buckets)
-    for_n(DEPTH_BUCKETS) { bi => buf_store_u32(buckets_base, bi, 0u32) };
+    for(0..DEPTH_BUCKETS) { bi => buf_store_u32(buckets_base, bi, 0u32) };
 
     // Pass 1: Anisotropic 3D -> 2D Covariance Projection & Frustum Culling
     let st = SOA_COL_STRIDE;
     let mut vis_count = 0usize;
-    for_n(n) { i =>
+    for(0..n) { i =>
         let px = buf_load_f32(soa_base, 0usize * st + i);
         let py = buf_load_f32(soa_base, 1usize * st + i);
         let pz = buf_load_f32(soa_base, 2usize * st + i);
@@ -761,12 +761,12 @@ pub extern "C" fn render_splats(
 
     // Pass 2: Exclusive prefix sum over depth buckets & scatter into front-to-back order
     let mut sum = 0u32;
-    for_n(DEPTH_BUCKETS) { bi =>
+    for(0..DEPTH_BUCKETS) { bi =>
         let c = buf_load_u32(buckets_base, bi);
         buf_store_u32(buckets_base, bi, sum);
         sum = sum + c
     };
-    for_n(vis_count) { vi =>
+    for(0..vis_count) { vi =>
         let bk = buf_load_u32(keys_base, vi) as usize;
         let dst = buf_load_u32(buckets_base, bk) as usize;
         buf_store_u32(buckets_base, bk, (dst as u32) + 1u32);
@@ -774,7 +774,7 @@ pub extern "C" fn render_splats(
     };
 
     // Pass 3: Clear per-pixel linear RGB + Transmittance (T = 1.0)
-    for_n(pix) { pi =>
+    for(0..pix) { pi =>
         let o = pi * 4usize;
         buf_store_f32(acc_base, o + 0usize, 0.0f32);
         buf_store_f32(acc_base, o + 1usize, 0.0f32);

@@ -38,7 +38,7 @@ fn parse_pid(s: &str) -> Option<i32> {
     let bs = s.as_bytes();
     if(bs.len() == 0) { return(None, @parse_pid) };
     let mut acc: i64 = 0;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         if(c >= 48 and { c <= 57 }) { acc = acc * 10i64 + (c - 48) }
         else { return(None, @parse_pid) }
@@ -48,10 +48,10 @@ fn parse_pid(s: &str) -> Option<i32> {
 
 fn syntax_errs(p: &Source) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for_n(p.files.len()) { f =>
+    for(0..p.files.len()) { f =>
         let src = &p.files[f];
         if(not(src.library) and { src.tree.diags.len() > 0 }) {
-            for_n(src.tree.diags.len()) { k =>
+            for(0..src.tree.diags.len()) { k =>
                 let d = &src.tree.diags[k];
                 let (l, c) = Tree::line_col_at(&src.tree, d.start);
                 Vec::push(&mut out, str_cat((src.path.as_str(), ":", l, ":", c, ": ", d.message.as_str())))
@@ -63,7 +63,7 @@ fn syntax_errs(p: &Source) -> Vec<String> {
 
 fn join_lines(xs: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(xs.len()) { i => if(i > 0) { out.push('\n') }; out.push_str(xs[i].as_str()) };
+    for(0..xs.len()) { i => if(i > 0) { out.push('\n') }; out.push_str(xs[i].as_str()) };
     out
 }
 
@@ -115,27 +115,27 @@ fn compile_source_unit(path: &str, library: &str, inline_small: Bool) -> Result<
 fn print_meta_summary(mi: &MetaInfo) / {Console} {
     println(str_cat(("=== .note.glorious.meta (", mi.src_path.as_str(), ") ===")).as_str());
     println(str_cat(("Live ELF functions: ", mi.fns.len(), ", Source functions: ", mi.src_fns.len(), ", Structs: ", mi.structs.len(), ", Enums: ", mi.enums.len())).as_str());
-    for_n(mi.fns.len()) { i =>
+    for(0..mi.fns.len()) { i =>
         let f = &mi.fns[i];
         let mut inl = String::new();
-        for_n(f.inlined_callees.len()) { k => if(k > 0) { inl.push(',') }; inl.push_str(f.inlined_callees[k].as_str()) };
+        for(0..f.inlined_callees.len()) { k => if(k > 0) { inl.push(',') }; inl.push_str(f.inlined_callees[k].as_str()) };
         println(str_cat((
             ("  fn ", f.glorious_name.as_str(), " [", f.elf_sym.as_str(), "] sig=", f.src_sig.as_str()),
             (" eff=", f.eff_row.as_str(), " abi=", f.abi_sig.as_str(), if(inl.is_empty()) { "" } else { " inlined=[" }, inl.as_str(), if(inl.is_empty()) { "" } else { "]" })
         )).as_str())
     };
-    for_n(mi.structs.len()) { i =>
+    for(0..mi.structs.len()) { i =>
         let s = &mi.structs[i];
         println(str_cat(("  struct ", s.name.as_str(), if(s.is_ffi) { " [FFI]" } else { "" }, " size=", s.byte_size, " align=", s.align)).as_str());
-        for_n(s.fields.len()) { j =>
+        for(0..s.fields.len()) { j =>
             let fl = &s.fields[j];
             println(str_cat(("    .", fl.name.as_str(), ": ", fl.type_repr.as_str(), " @+", fl.byte_offset, " (", fl.byte_size, "B)")).as_str())
         }
     };
-    for_n(mi.enums.len()) { i =>
+    for(0..mi.enums.len()) { i =>
         let e = &mi.enums[i];
         println(str_cat(("  enum ", e.name.as_str(), if(e.is_ffi) { " [FFI]" } else { "" }, " size=", e.byte_size, " align=", e.align)).as_str());
-        for_n(e.variants.len()) { j =>
+        for(0..e.variants.len()) { j =>
             let v = &e.variants[j];
             println(str_cat(("    ", v.name.as_str(), " tag=", v.tag, " payload=", v.payload_type.as_str(), " @+", v.payload_offset, " (", v.payload_size, "B)")).as_str())
         }
@@ -144,15 +144,15 @@ fn print_meta_summary(mi: &MetaInfo) / {Console} {
 
 fn print_plan(plan: &PatchPlan) / {Console} {
     println("=== glorious-patch semantic plan ===");
-    for_n(plan.notes.len()) { i => println(str_cat(("  ", plan.notes[i].as_str())).as_str()) };
+    for(0..plan.notes.len()) { i => println(str_cat(("  ", plan.notes[i].as_str())).as_str()) };
     if(not(plan.ok)) {
         println("STATUS: REJECTED (static safety gate blocked patch)");
-        for_n(plan.rejections.len()) { i => println(str_cat(("  ", plan.rejections[i].as_str())).as_str()) }
+        for(0..plan.rejections.len()) { i => println(str_cat(("  ", plan.rejections[i].as_str())).as_str()) }
     } else if(plan.fn_actions.len() == 0) {
         println("STATUS: NOOP (no changed functions)")
     } else {
         println(str_cat(("STATUS: SAFE (", plan.fn_actions.len(), " function(s) in patch closure)")).as_str());
-        for_n(plan.fn_actions.len()) { i =>
+        for(0..plan.fn_actions.len()) { i =>
             let a = &plan.fn_actions[i];
             if(a.old_elf_sym.is_empty()) {
                 println(str_cat(("  + [", a.kind.as_str(), "] ", a.name.as_str(), " (", a.reason.as_str(), ")")).as_str())
@@ -221,7 +221,7 @@ fn build_and_apply_patch(
     let mut redirects: Vec<(String, String)> = Vec::new();
     let mut in_patch_ids: HashMap<usize, Bool> = HashMap::new();
 
-    for_n(plan.fn_actions.len()) { i =>
+    for(0..plan.fn_actions.len()) { i =>
         let act = &plan.fn_actions[i];
         match(find_sfn_by_gname(&unit.sfn_gnames, act.name.as_str())) {
             None => return(Err(str_cat(("cannot locate compiled SSA function for `", act.name.as_str(), "`"))), @build_and_apply_patch),
@@ -241,7 +241,7 @@ fn build_and_apply_patch(
     // Include any transitive non-live callee referenced by patched functions (e.g. internal closures/helpers
     // that don't have a matching symbol in the old binary!).
     let mut old_by_gname: HashMap<String, String> = HashMap::new();
-    for_n(old_meta.fns.len()) { i =>
+    for(0..old_meta.fns.len()) { i =>
         let of = &old_meta.fns[i];
         HashMap::insert(&mut old_by_gname, clone(&of.glorious_name), clone(&of.elf_sym)); ()
     };
@@ -250,9 +250,9 @@ fn build_and_apply_patch(
     while({ scan_i < patch_fn_ids.len() }) {
         let fi = patch_fn_ids[scan_i];
         let f = &unit.sp.fns[fi];
-        for_n(f.blocks.len()) { bi =>
+        for(0..f.blocks.len()) { bi =>
             let blk = &f.blocks[bi];
-            for_n(blk.insts.len()) { k =>
+            for(0..blk.insts.len()) { k =>
                 let inst = &f.insts[blk.insts[k]];
                 if(not(inst.dead)) {
                     let cal_opt = match(inst.op) {
@@ -278,7 +278,7 @@ fn build_and_apply_patch(
     };
 
     let mut live_sym_map: HashMap<usize, String> = HashMap::new();
-    for_n(unit.sp.fns.len()) { sid =>
+    for(0..unit.sp.fns.len()) { sid =>
         if(not(HashMap::contains_key(&in_patch_ids, &sid))) {
             let gn = &unit.sfn_gnames[sid];
             if(HashMap::get(&old_by_gname, gn)) { old_sym =>

@@ -18,7 +18,7 @@ fn first_error(p: &Program, cx: &Cx) -> Option<String> {
     if(names.len() > 0) { Some(clone(&names[0])) } else {
         let errors = said(p, cx);
         let mut best = NO;
-        for_n(cx.errors.len()) { k =>
+        for(0..cx.errors.len()) { k =>
             let e = &cx.errors[k];
             if(best == NO) { best = k }
             else {
@@ -70,7 +70,7 @@ fn colon_at(s: &str) -> usize {
 fn number(s: &str) -> usize {
     let b = s.as_bytes();
     let mut n = 0;
-    for_n(b.len()) { i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) }; };
+    for(0..b.len()) { i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) }; };
     n
 }
 
@@ -83,7 +83,7 @@ fn main() -> i64 {
                     if(opt) { list =>
                         let b = list.as_bytes();
                         let mut start = 0;
-                        for_n(b.len() + 1) { i =>
+                        for(0..b.len() + 1) { i =>
                             if(i == b.len() or { int(b[i]) == 58 }) {
                                 if(i > start) { Vec::push(&mut a, String::from(list.as_str().slice(start, i))) };
                                 start = i + 1
@@ -112,9 +112,9 @@ fn main() -> i64 {
                             k = k + 2
                         } else if(all_errors) {
                             let ns = names_said(&p);
-                            for_n(ns.len()) { ei => out.push_str("name_error "); out.push_str(ns[ei].as_str()); out.push_str("\n") };
+                            for(0..ns.len()) { ei => out.push_str("name_error "); out.push_str(ns[ei].as_str()); out.push_str("\n") };
                             let es = said(&p, &cx);
-                            for_n(es.len()) { ei => out.push_str("type_error "); out.push_str(es[ei].as_str()); out.push_str("\n") };
+                            for(0..es.len()) { ei => out.push_str("type_error "); out.push_str(es[ei].as_str()); out.push_str("\n") };
                             if(ns.len() == 0 and { es.len() == 0 }) { out.push_str("ok\n") };
                         } else {
                             match(first_error(&p, &cx)) {

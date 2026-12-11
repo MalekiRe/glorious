@@ -9,7 +9,7 @@ use std::vec::{Vec};
 pub fn line_starts(src: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     Vec::push(&mut out, 0);
-    for_n(src.len()) { i =>
+    for(0..src.len()) { i =>
         if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) };
     };
     out

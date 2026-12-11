@@ -221,7 +221,7 @@ fn parse_fixed_digits(bs: &[u8], start: usize, count: usize) -> Option<i64> {
     if(start + count > bs.len()) { None } else {
         let mut acc = 0i64;
         let mut ok = true;
-        for_n(count) { i =>
+        for(0..count) { i =>
             let c = bs[start + i];
             if(c >= 48u8 and { c <= 57u8 }) {
                 acc = acc * 10 + ((c - 48u8) as i64)
@@ -366,7 +366,7 @@ pub fn format_rfc3339(dt: DateTime) -> String {
         let mut digits: Vec<u8> = Vec::with_capacity(9usize);
         let mut rem = dt.nanos;
         let mut div = 100000000u32;
-        for_n(9usize) { _ =>
+        for(0..9usize) { _ =>
             Vec::push(&mut digits, ((rem / div) as u8) + 48u8);
             rem = rem % div;
             div = div / 10u32
@@ -376,7 +376,7 @@ pub fn format_rfc3339(dt: DateTime) -> String {
             end = end - 1usize
         };
         let mut trimmed: Vec<u8> = Vec::with_capacity(end);
-        for_n(end) { i => Vec::push(&mut trimmed, digits[i]) };
+        for(0..end) { i => Vec::push(&mut trimmed, digits[i]) };
         if(String::from_utf8(trimmed)) { fstr => out.push_str(fstr.as_str()) };
     };
     if(dt.offset_secs == 0i32) {

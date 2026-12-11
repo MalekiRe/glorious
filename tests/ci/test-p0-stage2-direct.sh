@@ -235,7 +235,7 @@ fn main() -> i64 / Console {
     };
 
     // for_n loop: Arc + String captured directly in spawn_os
-    for_n(4) { j =>
+    for(0..4) { j =>
         let s = String::from("for-n-thread-payload-0123456789");
         let spy = mk_spy(&tr, "for-n-spy-payload-0123456789");
         let jj = (j as i64) + 1;
@@ -276,7 +276,7 @@ fn main() -> i64 / Console {
 
     let s3 = String::from("abc");
     let mut acc: usize = 0;
-    for_n(3) { _ => acc = acc + s3.len() };
+    for(0..3) { _ => acc = acc + s3.len() };
 
     say(a + b);
     say(c);

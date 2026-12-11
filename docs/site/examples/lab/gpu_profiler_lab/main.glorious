@@ -158,7 +158,7 @@ fn calc_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_byt
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -197,7 +197,7 @@ fn split_lines(src: &str) -> Vec<String> {
     let bs = src.as_bytes();
     let mut lines: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         if(bs[i] == 10u8) {
             let end = if(i > start and { bs[i - 1] == 13u8 }) { i - 1 } else { i };
             Vec::push(&mut lines, String::from(src.slice(start, end)));
@@ -269,7 +269,7 @@ fn compute_advice(spec: &ArchSpec, res: &OccSummary, regs: usize, smem: usize) -
     let cands: [usize; 8] = [64, 128, 192, 256, 384, 512, 768, 1024];
     let mut best_bs = res.block_size;
     let mut best_occ = res.occ_x10;
-    for_n(8) { i =>
+    for(0..8) { i =>
         let c = cands[i];
         let alt = calc_occ(spec, c, regs, smem);
         if(alt.occ_x10 > best_occ) {
@@ -310,7 +310,7 @@ pub extern "C" fn occupancy_curve_json(regs_per_thread: i32, smem_bytes: i32, se
     out.push_str(format(&sel_bs).as_str());
     out.push_str(",\"archs\":[");
 
-    for_n(3) { a =>
+    for(0..3) { a =>
         if(a > 0) { out.push(',') };
         let spec = get_arch(a as i32);
         let cur = calc_occ(&spec, sel_bs, regs, smem);
@@ -345,13 +345,13 @@ pub extern "C" fn occupancy_curve_json(regs_per_thread: i32, smem_bytes: i32, se
         out.push_str(",\"limiter\":");
         push_json_escaped(&mut out, cur.limiter);
         out.push_str("},\"curve\":[");
-        for_n(14) { i =>
+        for(0..14) { i =>
             if(i > 0) { out.push(',') };
             let r = calc_occ(&spec, bs_points[i], regs, smem);
             out.push_str(format(&r.occ_x10).as_str())
         };
         out.push_str("],\"hints\":[");
-        for_n(hints.len()) { h =>
+        for(0..hints.len()) { h =>
             if(h > 0) { out.push(',') };
             push_json_escaped(&mut out, hints[h].as_str())
         };
@@ -373,7 +373,7 @@ pub extern "C" fn smem_bank_heatmap_json(stride: i32, elem_bytes: i32) -> i64 {
     let mut bank_distinct = Vec::filled(32, 0usize);
     let mut bank_words: Vec<usize> = Vec::filled(32 * 32, 0usize);
 
-    for_n(32) { lane =>
+    for(0..32) { lane =>
         let byte_addr = lane * st * eb;
         let word_addr = byte_addr / 4;
         let bank = word_addr % 32;
@@ -382,7 +382,7 @@ pub extern "C" fn smem_bank_heatmap_json(stride: i32, elem_bytes: i32) -> i64 {
         bank_hits[bank] = bank_hits[bank] + 1;
         let cnt = bank_distinct[bank];
         let mut seen = false;
-        for_n(cnt) { k =>
+        for(0..cnt) { k =>
             if(bank_words[bank * 32 + k] == word_addr) { seen = true };
         };
         if(not(seen)) {
@@ -394,7 +394,7 @@ pub extern "C" fn smem_bank_heatmap_json(stride: i32, elem_bytes: i32) -> i64 {
     let mut max_way = 1usize;
     let mut active_banks = 0usize;
     let mut worst_bank = 0usize;
-    for_n(32) { b =>
+    for(0..32) { b =>
         if(bank_hits[b] > 0) { active_banks = active_banks + 1 };
         if(bank_distinct[b] > max_way) {
             max_way = bank_distinct[b];
@@ -418,17 +418,17 @@ pub extern "C" fn smem_bank_heatmap_json(stride: i32, elem_bytes: i32) -> i64 {
     out.push_str(",\"recommendedStride\":");
     out.push_str(format(&pad_stride).as_str());
     out.push_str(",\"bankHits\":[");
-    for_n(32) { b =>
+    for(0..32) { b =>
         if(b > 0) { out.push(',') };
         out.push_str(format(&bank_distinct[b]).as_str())
     };
     out.push_str("],\"laneBanks\":[");
-    for_n(32) { l =>
+    for(0..32) { l =>
         if(l > 0) { out.push(',') };
         out.push_str(format(&lane_banks[l]).as_str())
     };
     out.push_str("],\"laneAddrs\":[");
-    for_n(32) { l =>
+    for(0..32) { l =>
         if(l > 0) { out.push(',') };
         out.push_str(format(&lane_addrs[l]).as_str())
     };
@@ -461,7 +461,7 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
     let mut in_cond_depth = 0usize;
     let mut detected_stride = st;
 
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let lno = i + 1;
         let ln = lines[i].as_str();
 
@@ -548,7 +548,7 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
     // Compute bank conflict degree at detected_stride
     let mut max_way = 1usize;
     let mut bcnt = Vec::filled(32, 0usize);
-    for_n(32) { lane =>
+    for(0..32) { lane =>
         let b = (lane * detected_stride) % 32;
         bcnt[b] = bcnt[b] + 1;
         if(bcnt[b] > max_way) { max_way = bcnt[b] };

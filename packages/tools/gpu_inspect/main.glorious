@@ -76,7 +76,7 @@ fn parse_uint_str(s: &str) -> Option<usize> {
     let bs = s.as_bytes();
     if(bs.len() == 0) { return(None, @parse_uint_str) };
     let mut acc = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         if(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) }
         else { return(None, @parse_uint_str) }
@@ -90,7 +90,7 @@ fn parse_pct_x10(s: &str) -> Option<usize> {
     if(bs.len() == 0) { return(None, @parse_pct_x10) };
     let (mut whole, mut frac, mut seen_dot, mut got_digit) = (0usize, 0usize, false, false);
     let mut frac_digits = 0usize;
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         if(c >= 48 and { c <= 57 }) {
             let d = (c - 48) as usize;
@@ -285,7 +285,7 @@ fn build_kernel_report(
         any_of(fs.len()) { i => fs[i].category.as_str() == cat }
     };
 
-    for_n(ast_a.findings.len()) { fi =>
+    for(0..ast_a.findings.len()) { fi =>
         let f = &ast_a.findings[fi];
         Vec::push(&mut findings, Finding {
             code: clone(&f.code), severity: clone(&f.severity), category: clone(&f.category),
@@ -379,7 +379,7 @@ fn run_inspect(o: &Opts) -> Result<i32, String> / {FileRead, FileWrite, FileList
     } else {
         let mut worst_code = 0i32;
         if(o.json) { print("[\n") };
-        for_n(o.paths.len()) { pi =>
+        for(0..o.paths.len()) { pi =>
             let (out, code) = match(run_inspect_one(o, o.paths[pi].as_str(), &spec)) {
                 Ok(v) => v,
                 Err(e) => return(Err(e), @run_inspect)
@@ -523,7 +523,7 @@ fn run_inspect_one(o: &Opts, input_path: &str, spec: &ArchSpec) -> Result<(Strin
     let mut min_occ_seen = 10000usize;
     let mut min_occ_kernel = String::new();
 
-    for_n(ksources.len()) { ki =>
+    for(0..ksources.len()) { ki =>
         let ks = &ksources[ki];
         let fpath = if(ks.file_idx < sources.len()) { clone(&sources[ks.file_idx].0) } else { String::from(input_path) };
         let kr = build_kernel_report(&src, ks, fpath, spec, o.block_size, &ptx_stats_list, &ssa_res, &ptxas_rep);

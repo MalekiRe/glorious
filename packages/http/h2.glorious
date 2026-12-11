@@ -411,7 +411,7 @@ fn huff_bit_lens() -> Vec<i64> {
         26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26
     ];
     let mut out = Vec::with_capacity(257usize);
-    for_n(256usize) { i => Vec::push(&mut out, raw[i]) };
+    for(0..256usize) { i => Vec::push(&mut out, raw[i]) };
     Vec::push(&mut out, 30); // EOS (symbol 256)
     out
 }
@@ -420,8 +420,8 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
     let lens = huff_bit_lens();
     // Build canonical tables indexed by bit length 1..=30.
     let mut counts: Vec<i64> = Vec::with_capacity(31usize);
-    for_n(31usize) { _ => Vec::push(&mut counts, 0) };
-    for_n(257usize) { s =>
+    for(0..31usize) { _ => Vec::push(&mut counts, 0) };
+    for(0..257usize) { s =>
         let l = (*Vec::index(&lens, s)) as usize;
         let slot = Vec::index_mut(&mut counts, l);
         *slot = *slot + 1
@@ -429,11 +429,11 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
 
     let mut first_code: Vec<i64> = Vec::with_capacity(31usize);
     let mut first_sym: Vec<usize> = Vec::with_capacity(31usize);
-    for_n(31usize) { _ => Vec::push(&mut first_code, 0); Vec::push(&mut first_sym, 0usize) };
+    for(0..31usize) { _ => Vec::push(&mut first_code, 0); Vec::push(&mut first_sym, 0usize) };
 
     let mut code = 0i64;
     let mut offset = 0usize;
-    for_n(30usize) { li =>
+    for(0..30usize) { li =>
         let l = li + 1usize;
         code = int_shl(code, 1);
         *Vec::index_mut(&mut first_code, l) = code;
@@ -444,9 +444,9 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
     };
 
     let mut syms: Vec<usize> = Vec::with_capacity(257usize);
-    for_n(257usize) { _ => Vec::push(&mut syms, 0usize) };
+    for(0..257usize) { _ => Vec::push(&mut syms, 0usize) };
     let mut next_idx: Vec<usize> = clone(&first_sym);
-    for_n(257usize) { sym =>
+    for(0..257usize) { sym =>
         let sl = (*Vec::index(&lens, sym)) as usize;
         let pos = *Vec::index(&next_idx, sl);
         *Vec::index_mut(&mut syms, pos) = sym;
@@ -456,9 +456,9 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
     let mut out: Vec<u8> = Vec::with_capacity(data.len() * 2usize);
     let mut cur_code = 0i64;
     let mut cur_len = 0usize;
-    for_n(data.len()) { bi =>
+    for(0..data.len()) { bi =>
         let byte_val = int(data[bi]);
-        for_n(8usize) { k =>
+        for(0..8usize) { k =>
             let bit = 7 - int(k);
             let b = int_and(int_shr(byte_val, bit), 1);
             cur_code = int_or(int_shl(cur_code, 1), b);
@@ -800,7 +800,7 @@ fn hpack_decode_str(data: &[u8], pos: &mut usize) -> Result<String, HttpError> {
     let slen = match(hpack_decode_int(data, pos, 7)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_str) };
     if(*pos + slen > data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_str) };
     let mut raw = Vec::with_capacity(slen);
-    for_n(slen) { i => Vec::push(&mut raw, data[*pos + i]) };
+    for(0..slen) { i => Vec::push(&mut raw, data[*pos + i]) };
     *pos = *pos + slen;
     let bytes = if(huffman) {
         match(hpack_huffman_decode(Vec::as_slice(&raw))) { Ok(b) => b, Err(e) => return(Err(e), @hpack_decode_str) }
@@ -813,7 +813,7 @@ fn hpack_decode_str(data: &[u8], pos: &mut usize) -> Result<String, HttpError> {
 
 pub fn hpack_encode_headers(headers: &Vec<(String, String)>) -> Vec<u8> {
     let mut out = Vec::new();
-    for_n(Vec::len(headers)) { i =>
+    for(0..Vec::len(headers)) { i =>
         let pair = Vec::index(headers, i);
         let k = String::as_str(&pair.0);
         let v = String::as_str(&pair.1);
@@ -901,7 +901,7 @@ pub fn hpack_decode_block(table: &mut HpackTable, block: &[u8]) -> Result<Vec<(S
 fn to_lower_str(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
-    for_n(bytes.len()) { i => Vec::push(&mut out, ascii_lower_byte(bytes[i])) };
+    for(0..bytes.len()) { i => Vec::push(&mut out, ascii_lower_byte(bytes[i])) };
     match(String::from_utf8(out)) { Ok(t) => t, Err(_) => String::from(s) }
 }
 
@@ -920,7 +920,7 @@ fn strip_h2_payload_padding(flags: u8, payload: &Vec<u8>, has_priority: Bool) ->
     if(start + pad_len > n) { return(Err(HttpError::Protocol(String::from("invalid H2 padding"))), @strip_h2_payload_padding) };
     let end = n - pad_len;
     let mut out = Vec::with_capacity(end - start);
-    for_n(end - start) { i => Vec::push(&mut out, *Vec::index(payload, start + i)) };
+    for(0..end - start) { i => Vec::push(&mut out, *Vec::index(payload, start + i)) };
     Ok(out)
 }
 
@@ -932,7 +932,7 @@ fn send_h2_data_chunks(conn: i64, stream_id: u32, body: &[u8]) -> Result<(), Htt
         let take = if(n - off > max_chunk) { max_chunk } else { n - off };
         let is_last = off + take == n;
         let mut chunk = Vec::with_capacity(take);
-        for_n(take) { i => Vec::push(&mut chunk, body[off + i]) };
+        for(0..take) { i => Vec::push(&mut chunk, body[off + i]) };
         let f = H2Frame {
             frame_type: h2_frame_data(),
             flags: if(is_last) { h2_flag_end_stream() } else { 0u8 },
@@ -971,7 +971,7 @@ pub fn h2_client_request(
     Vec::push(&mut hlist, (String::from(":path"), path_v));
 
     let items = Headers::items(&req.headers);
-    for_n(Vec::len(items)) { hi =>
+    for(0..Vec::len(items)) { hi =>
         let h = Vec::index(items, hi);
         let lk = to_lower_str(String::as_str(&h.name));
         let lks = String::as_str(&lk);
@@ -1037,7 +1037,7 @@ pub fn h2_client_request(
                     Err(e) => return(Err(e), @h2_client_request)
                 };
                 header_buf = Vec::new();
-                for_n(Vec::len(&pairs)) { pi =>
+                for(0..Vec::len(&pairs)) { pi =>
                     let pair = Vec::index(&pairs, pi);
                     let k = String::as_str(&pair.0);
                     let v = String::as_str(&pair.1);
@@ -1083,7 +1083,7 @@ pub fn h2_server_handshake(conn: i64) -> Result<(), HttpError> / {HttpNet} {
         Ok(b) => b,
         Err(e) => return(Err(e), @h2_server_handshake)
     };
-    for_n(want.len()) { i =>
+    for(0..want.len()) { i =>
         if(*Vec::index(&got, i) != want[i]) {
             return(Err(HttpError::Protocol(String::from("invalid H2 client preface"))), @h2_server_handshake)
         };
@@ -1132,7 +1132,7 @@ pub fn h2_server_read_request(conn: i64, dec: &mut HpackTable) -> Result<Option<
                         Err(e) => return(Err(e), @h2_server_read_request)
                     };
                     header_buf = Vec::new();
-                    for_n(Vec::len(&pairs)) { pi =>
+                    for(0..Vec::len(&pairs)) { pi =>
                         let pair = Vec::index(&pairs, pi);
                         let k = String::as_str(&pair.0);
                         let v = String::as_str(&pair.1);
@@ -1177,7 +1177,7 @@ pub fn h2_server_send_response(conn: i64, stream_id: u32, resp: &Response) -> Re
     let mut hlist: Vec<(String, String)> = Vec::new();
     Vec::push(&mut hlist, (String::from(":status"), format(&int(resp.status))));
     let items = Headers::items(&resp.headers);
-    for_n(Vec::len(items)) { hi =>
+    for(0..Vec::len(items)) { hi =>
         let h = Vec::index(items, hi);
         let lk = to_lower_str(String::as_str(&h.name));
         let lks = String::as_str(&lk);

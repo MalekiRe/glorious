@@ -353,23 +353,6 @@ where
     }
 }
 
-// Run `body(i)` for each `i` from `start` up to `end` (exclusive).
-pub fn for_range<F, E: EffectRow>(start: usize, end: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    let mut i = start;
-    while({ i < end }) { body(i); i = i + 1 }
-}
-
-// Run `body(i)` for each `i` in `0..count`.
-pub fn for_n<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    for_range(0, count, body)
-}
-
 // The first `i` in `0..count` for which `pred(i)` holds, if any.
 pub fn find_idx<F, E: EffectRow>(count: usize, pred: F) -> Option<usize> / E
 where
@@ -402,26 +385,6 @@ where
         if(pred(i)) { i = i + 1 } else { ok = false }
     };
     ok
-}
-
-// Run `body(i)` for each `i` from `count - 1` down to `0`.
-pub fn for_n_rev<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = E>
-{
-    let mut i = count;
-    while({ i > 0 }) { i = i - 1; body(i) }
-}
-
-// Run `body(i)` for `i` in `0..count`, allowing early exit via `break(())` / `continue()`.
-pub fn for_n_break<F, E: EffectRow>(count: usize, body: F) -> () / E
-where
-    F: Fn<(usize,), Output = (), Effects = LoopControl<()> + E>
-{
-    let mut i = 0;
-    loop {
-        if(i < count) { let j = i; i = i + 1; body(j) } else { break(()) }
-    }
 }
 
 // First `Some(v)` returned by `f(i)` for `i` in `0..count`.
@@ -457,7 +420,7 @@ where
     F: Fn<(usize,), Output = T, Effects = E>
 {
     let mut out = Vec::with_capacity(count);
-    for_n(count) { i => Vec::push(&mut out, f(i)) };
+    for(0..count) { i => Vec::push(&mut out, f(i)) };
     out
 }
 
@@ -467,7 +430,7 @@ where
     F: Fn<(usize,), Output = Option<T>, Effects = E>
 {
     let mut out = Vec::new();
-    for_n(count) { i => if(f(i)) { v => Vec::push(&mut out, v) }; };
+    for(0..count) { i => if(f(i)) { v => Vec::push(&mut out, v) }; };
     out
 }
 
@@ -478,6 +441,6 @@ where
     A: Use<[0, *]>
 {
     let mut acc = init;
-    for_n(count) { i => acc = f(acc, i) };
+    for(0..count) { i => acc = f(acc, i) };
     acc
 }

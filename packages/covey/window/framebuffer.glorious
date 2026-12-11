@@ -90,7 +90,7 @@ impl PixelRect {
 pub fn merge_rects(rects: &mut Vec<PixelRect>) {
     // Compact out empty rects first.
     let mut kept = Vec::with_capacity(Vec::len(&*rects));
-    for_n(Vec::len(&*rects)) { k =>
+    for(0..Vec::len(&*rects)) { k =>
         let r = rects[k];
         if(not(PixelRect::is_empty(r))) {
             Vec::push(&mut kept, r)
@@ -124,7 +124,7 @@ pub fn merge_rects(rects: &mut Vec<PixelRect>) {
 
 fn clone_rects(src: &Vec<PixelRect>) -> Vec<PixelRect> {
     let mut out = Vec::with_capacity(Vec::len(src));
-    for_n(Vec::len(src)) { i => Vec::push(&mut out, src[i]) };
+    for(0..Vec::len(src)) { i => Vec::push(&mut out, src[i]) };
     out
 }
 
@@ -273,7 +273,7 @@ impl FrameTicket {
     // Fill all damaged regions of this backbuffer with `argb`.
     pub fn fill_damaged(t: &mut FrameTicket, argb: u32) {
         let n = Vec::len(&t.regions);
-        for_n(n) { i =>
+        for(0..n) { i =>
             let r = t.regions[i];
             FrameTicket::fill_rect(t, r, argb)
         }
@@ -407,7 +407,7 @@ impl Framebuffer {
                         s.pending_b = Vec::new();
                         Vec::push(&mut s.pending_b, whole)
                     } else {
-                        for_n(Vec::len(&reqs)) { i =>
+                        for(0..Vec::len(&reqs)) { i =>
                             let clipped = PixelRect::clip(reqs[i], s.width, s.height);
                             if(not(PixelRect::is_empty(clipped))) {
                                 Vec::push(&mut s.pending_a, clipped);
@@ -508,10 +508,10 @@ impl Framebuffer {
                     Some(s) =>
                         if(s.generation == generation) {
                             if(buf_idx == 0usize) {
-                                for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_a, regions[i]) }
+                                for(0..Vec::len(&regions)) { i => Vec::push(&mut s.pending_a, regions[i]) }
                             } else {
                                 if(buf_idx == 1usize) {
-                                    for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_b, regions[i]) }
+                                    for(0..Vec::len(&regions)) { i => Vec::push(&mut s.pending_b, regions[i]) }
                                 };
                             }
                         };,

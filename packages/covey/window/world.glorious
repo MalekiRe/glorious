@@ -214,7 +214,7 @@ impl<E> Inbox<E> {
 
     pub fn count_for(box_: &Inbox<E>, entity: Entity) -> usize {
         let mut n = 0usize;
-        for_n(Vec::len(&box_.targets)) { i =>
+        for(0..Vec::len(&box_.targets)) { i =>
             if(box_.targets[i] == entity) { n = n + 1usize };
         };
         n
@@ -654,7 +654,7 @@ impl WindowLoop {
         let mut had_callback = false;
         let n = Vec::len(&events);
 
-        for_n(n) { k =>
+        for(0..n) { k =>
             match(&events[k]) {
                 CompositorEvent::Disconnected => disconnected = true,
 
@@ -968,7 +968,7 @@ impl WindowLoop {
         // 1. Destroy windows despawned or whose `Window` component was removed.
         let mut kept = Vec::with_capacity(Vec::len(&lp.bindings));
         let old = replace(&mut lp.bindings, Vec::new());
-        for_n(Vec::len(&old)) { i =>
+        for(0..Vec::len(&old)) { i =>
             let b = &old[i];
             if(Column::contains(&world.windows, b.entity)) {
                 Vec::push(&mut kept, WindowBinding {
@@ -997,7 +997,7 @@ impl WindowLoop {
 
         // 2. Create newly spawned `Window` entities.
         let nw = Column::len(&world.windows);
-        for_n(nw) { i =>
+        for(0..nw) { i =>
             let e = world.windows.owners[i];
             if(WindowLoop::find_by_entity(&*lp, e).is_none()) {
                 let win_copy = Window::clone_win(&world.windows.dense[i]);
@@ -1029,7 +1029,7 @@ impl WindowLoop {
 
         // 3. Push mutations (Window / WindowMode / Minimize / CursorIcon / PointerLock).
         let nb = Vec::len(&lp.bindings);
-        for_n(nb) { i =>
+        for(0..nb) { i =>
             let entity = lp.bindings[i].entity;
             let wid = lp.bindings[i].win_id;
             let mode = match(Column::get(&world.modes, entity)) { Some(m) => *m, None => WindowMode::Windowed };
@@ -1091,7 +1091,7 @@ impl WindowLoop {
         R: Fn<(&mut WindowWorld, Entity, FrameTicket), Output = FrameTicket, Effects = E>
     {
         let nb = Vec::len(&lp.bindings);
-        for_n(nb) { i =>
+        for(0..nb) { i =>
             let entity = lp.bindings[i].entity;
             let wid = lp.bindings[i].win_id;
             let configured = lp.bindings[i].configured;

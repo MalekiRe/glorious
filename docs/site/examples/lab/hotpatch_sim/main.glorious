@@ -33,7 +33,7 @@ fn wr(h: usize, slot: usize, v: i64) {
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -52,10 +52,10 @@ fn pack_string(s: &str) -> i64 {
 fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
     let mut h = 1469598103934665603i64;
     let tb = type_name.as_bytes();
-    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
+    for(0..tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
     h = int_wrapping_mul(int_xor(h, 46i64), 1099511628211i64);
     let fb = field_name.as_bytes();
-    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
+    for(0..fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
     if(h >= 0i64) { h as u64 } else { int_or(int_and(h, 9223372036854775807i64) as u64, 9223372036854775808u64) }
 }
 
@@ -82,7 +82,7 @@ fn push_history(h: usize) {
     let len = rd(h, S_HIST_LEN) as usize;
     let idx = if(len < 12) { len } else {
         // shift left
-        for_n(11) { i =>
+        for(0..11) { i =>
             let dst = S_HIST_BASE + i * 4;
             let src = S_HIST_BASE + (i + 1) * 4;
             wr(h, dst, rd(h, src));
@@ -106,7 +106,7 @@ fn push_spark(h: usize, val: i64) {
         wr(h, S_SPARK_BASE + len, val);
         wr(h, S_SPARK_LEN, (len + 1) as i64)
     } else {
-        for_n(47) { i =>
+        for(0..47) { i =>
             wr(h, S_SPARK_BASE + i, rd(h, S_SPARK_BASE + i + 1))
         };
         wr(h, S_SPARK_BASE + 47, val)
@@ -175,7 +175,7 @@ fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym
         out.push_str(",{\"name\":\"bonus\",\"type\":\"i64\",\"offset\":-1,\"size\":8,\"storage\":\"side-table (__glo_ext_get)\"}")
     };
     out.push_str("]},\"sparkline\":[");
-    for_n(spark_len) { i =>
+    for(0..spark_len) { i =>
         if(i > 0) { out.push(',') };
         let sv = rd(h, S_SPARK_BASE + i);
         out.push_str(format(&sv).as_str())
@@ -187,7 +187,7 @@ fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym
 #[export_name = "sim_init"]
 pub extern "C" fn sim_init() -> i32 {
     let h = unsafe { mem_alloc(TOTAL_SLOTS * 8, 8) };
-    for_n(TOTAL_SLOTS) { i => wr(h, i, 0i64) };
+    for(0..TOTAL_SLOTS) { i => wr(h, i, 0i64) };
     wr(h, S_FRAME, 1i64);
     wr(h, S_COUNT, 1i64);
     wr(h, S_MULT, 3i64);

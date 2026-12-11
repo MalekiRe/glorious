@@ -724,7 +724,7 @@ fn cmd_selftest() -> i32 / {Console, Clock} {
     match(run_selftest()) {
         Ok(lines) =>
             let dt = monotonic() - t0;
-            for_n(lines.len()) { i => println(lines[i].as_str()) };
+            for(0..lines.len()) { i => println(lines[i].as_str()) };
             println(str_cat((
                 "glorious-verify selftest: 10/10 PASSED (5 accept + 5 adversarial reject) + 10/10 v2 kernel checks in ",
                 fmt_ms(dt).as_str()
@@ -904,7 +904,7 @@ fn verify_one_cert(
     let empty: Vec<LocalEntry> = Vec::new();
     let t_ext0 = monotonic();
     let n_binds = env.bindings.len();
-    for_n(n_binds) {
+    for(0..n_binds) {
         bi =>
             let b_fn = clone(&env.bindings[bi].fn_name);
             let b_def = clone(&env.bindings[bi].def_name);
@@ -1124,7 +1124,7 @@ fn cmd_check(
             let mut total_k = 0i64;
             let mut total_e = 0i64;
             let mut checked_any = 0usize;
-            for_n(meta.fns.len()) {
+            for(0..meta.fns.len()) {
                 fi =>
                     let fsp = &meta.fns[fi];
                     let want_fn = match(fn_opt) {
@@ -1132,7 +1132,7 @@ fn cmd_check(
                         None => true
                     };
                     if(want_fn and { fsp.lean_attrs.len() > 0 }) {
-                        for_n(fsp.lean_attrs.len()) {
+                        for(0..fsp.lean_attrs.len()) {
                             ai =>
                                 let la = &fsp.lean_attrs[ai];
                                 match(&la.cert) {
@@ -1268,7 +1268,7 @@ fn find_export_gproof_script(argv0: &str) -> Option<String> / {FileList, Process
         str_cat((d2.as_str(), "/packages/tools/verify/lean/ExportGproof.lean")),
         str_cat((d3.as_str(), "/packages/tools/verify/lean/ExportGproof.lean"))
     ]);
-    for_n(cands.len()) {
+    for(0..cands.len()) {
         i =>
             match(file_kind(clone(&cands[i]))) {
                 Ok(_) => return(Some(clone(&cands[i])), @find_export_gproof_script),
@@ -1304,7 +1304,7 @@ fn export_batch_lean_certs(
         String::from("--search-dir"),
         String::from(proof_dir)
     ]);
-    for_n(jobs.len()) {
+    for(0..jobs.len()) {
         ji =>
             let jb = &jobs[ji];
             Vec::push(&mut lean_args, String::from("--export"));
@@ -1467,10 +1467,10 @@ fn cmd_update_certs(
     let mut batch_files: Vec<String> = Vec::new();
     let mut batch_jobs: Vec<Vec<ExportJobSpec>> = Vec::new();
     let mut checked_files: Vec<String> = Vec::new();
-    for_n(meta.fns.len()) {
+    for(0..meta.fns.len()) {
         fi =>
             let fsp = &meta.fns[fi];
-            for_n(fsp.lean_attrs.len()) {
+            for(0..fsp.lean_attrs.len()) {
                 ai =>
                     let la = &fsp.lean_attrs[ai];
                     match(&la.file) {
@@ -1493,7 +1493,7 @@ fn cmd_update_certs(
                                     cert_path: cpath
                                 };
                                 let mut found_idx: Option<usize> = None;
-                                for_n(batch_files.len()) {
+                                for(0..batch_files.len()) {
                                     bi =>
                                         if(found_idx.is_none()
                                             and { batch_files[bi].as_str() == fpath.as_str() }) {
@@ -1522,7 +1522,7 @@ fn cmd_update_certs(
                     }
             }
     };
-    for_n(batch_files.len()) {
+    for(0..batch_files.len()) {
         bi =>
             let exp_script = match(&exporter_opt) {
                 Some(p) => clone(p),

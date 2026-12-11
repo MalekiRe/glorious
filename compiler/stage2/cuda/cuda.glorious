@@ -110,7 +110,7 @@ fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Resu
         str_cat(("in kernel `", kname, "` (via helper `", hnm, "`)"))
     };
     let csp = p.fns[fi];
-    for_n(csp.len) { ci =>
+    for(0..csp.len) { ci =>
         let mut t = clause_at(p, csp, ci).body;
         while({ t != SNO and { t < p.tms.len() } }) {
             let mut msg_s = String::new();
@@ -154,7 +154,7 @@ fn validate_ptx_core(p: &Program) -> Result<(), String> {
     let has_gpu_exp = any_of(p.exports.len()) { i => p.exports[i].export_kind == EXP_GPU_KERNEL };
     let has_any_spv = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_SPIRV_COMPUTE and { p.exports[i].export_kind <= EXP_SPIRV_FRAGMENT } };
     let mut found_kernel = false;
-    for_n(p.exports.len()) { ei =>
+    for(0..p.exports.len()) { ei =>
         let e = &p.exports[ei];
         let is_k = e.export_kind == EXP_GPU_KERNEL or { not(has_gpu_exp) and { not(has_any_spv) } and { e.export_kind == EXP_C } };
         if(is_k) {
@@ -166,7 +166,7 @@ fn validate_ptx_core(p: &Program) -> Result<(), String> {
             match(check_core_fn_gpu(p, kname, e.fn_id, true)) { Err(er) => return(Err(er), @validate_ptx_core), Ok(_) => () };
             let mut reach = Vec::filled(p.fns.len(), false);
             reached_fns(p, e.fn_id, &mut reach);
-            for_n(p.fns.len()) { fi =>
+            for(0..p.fns.len()) { fi =>
                 if(fi != e.fn_id and { reach[fi] }) {
                     match(check_core_fn_gpu(p, kname, fi, false)) { Err(er) => return(Err(er), @validate_ptx_core), Ok(_) => () }
                 };
@@ -230,13 +230,13 @@ fn build_ro_vals(f: &SFn) -> Vec<Bool> {
     let nv = f.val_tys.len();
     let mut ro = Vec::filled(nv, false);
     if(f.ro_mask == 0) { return(ro, @build_ro_vals) };
-    for_n(f.params.len()) { i =>
+    for(0..f.params.len()) { i =>
         if(i < 60 and { int_and(f.ro_mask, int_shl(1usize, i)) != 0 } and { f.params[i] < nv }) { ro[f.params[i]] = true };
     };
     let mut changed = true;
     while({ changed }) {
         changed = false;
-        for_n(f.insts.len()) { i =>
+        for(0..f.insts.len()) { i =>
             let inst = f.insts[i];
             if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv } and { not(ro[inst.res]) }) {
                 let prop = match(inst.op) {
@@ -250,7 +250,7 @@ fn build_ro_vals(f: &SFn) -> Vec<Bool> {
         }
     };
     // Defensive guard: never mark a pointer read-only if the function writes through it.
-    for_n(f.insts.len()) { i =>
+    for(0..f.insts.len()) { i =>
         let inst = f.insts[i];
         if(not(inst.dead)) {
             match(inst.op) {
@@ -275,7 +275,7 @@ fn fn_ftz(f: &SFn) -> Bool { f.fast_math or { int_and(f.gpu_flags, GPU_FLAG_FTZ)
 
 fn build_def_i(f: &SFn) -> Vec<usize> {
     let mut def_i = Vec::filled(f.val_tys.len(), SNO);
-    for_n(f.insts.len()) { i =>
+    for(0..f.insts.len()) { i =>
         let inst = f.insts[i];
         if(not(inst.dead) and { inst.res != SNO } and { inst.res < def_i.len() }) { def_i[inst.res] = i };
     };
@@ -291,14 +291,14 @@ fn ptx_f32_lit(v: u32) -> String {
     let digits = "0123456789abcdef".as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(10);
     Vec::push(&mut out, 48u8); Vec::push(&mut out, 102u8); // "0f"
-    for_n(8) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (28 - i * 4) as u32), 15u32) as usize]) };
+    for(0..8) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (28 - i * 4) as u32), 15u32) as usize]) };
     match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0f00000000") }
 }
 fn ptx_f64_lit(v: u64) -> String {
     let digits = "0123456789abcdef".as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(18);
     Vec::push(&mut out, 48u8); Vec::push(&mut out, 100u8); // "0d"
-    for_n(16) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (60 - i * 4) as u64), 15u64) as usize]) };
+    for(0..16) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (60 - i * 4) as u64), 15u64) as usize]) };
     match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0d0000000000000000") }
 }
 
@@ -324,7 +324,7 @@ fn op_or_imm(f: &SFn, def_i: &Vec<usize>, v: usize, signed_ok: Bool) -> String {
 // Pre-collect the 4 SSA result value IDs for each `GpuMem` handle that has `GpuMemOut(h, 0..3)`.
 fn collect_v4_outs(f: &SFn) -> Vec<(usize, usize, usize, usize, usize)> {
     let mut out: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
-    for_n(f.insts.len()) { i =>
+    for(0..f.insts.len()) { i =>
         let inst = f.insts[i];
         if(not(inst.dead)) { match(inst.op) {
             SOp::GpuMemOut(h, lane) =>
@@ -399,7 +399,7 @@ fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<us
         params[i] != args[i] and { any_of(i) { j => params[j] != args[j] and { params[j] == args[i] } } }
     });
     if(fwd_ok) {
-        for_n(n) { i => emit_one(i) }
+        for(0..n) { i => emit_one(i) }
     } else {
         let rev_ok = not(any_of(n) { i =>
             params[i] != args[i] and { any_of(n - i - 1) { d => let j = i + 1 + d; params[j] != args[j] and { params[j] == args[i] } } }
@@ -409,14 +409,14 @@ fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<us
             while({ k > 0 }) { k = k - 1; emit_one(k) }
         } else {
             // True cycle (e.g. `swap`): stage through scratch/temp registers for conflict-free parallel copy.
-            for_n(n) { i =>
+            for(0..n) { i =>
                 let (dst, src) = (params[i], args[i]);
                 if(dst != src) {
                     let (tr, sr) = (scratch_of(f.val_tys[dst], 4 + i), reg_of(f, src));
                     ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", tr.as_str(), ", ", sr.as_str(), ";")))
                 };
             };
-            for_n(n) { i =>
+            for(0..n) { i =>
                 let (dst, src) = (params[i], args[i]);
                 if(dst != src) {
                     let (dr, tr) = (reg_of(f, dst), scratch_of(f.val_tys[dst], 4 + i));
@@ -429,7 +429,7 @@ fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<us
 
 fn emit_edge_moves(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, sp: Span) / {PtxOut} {
     let mut args: Vec<usize> = Vec::with_capacity(sp.len);
-    for_n(sp.len) { i => Vec::push(&mut args, f.args[sp.start + i]) };
+    for(0..sp.len) { i => Vec::push(&mut args, f.args[sp.start + i]) };
     emit_edge_moves_vec(f, def_i, dst_bb, &args)
 }
 
@@ -967,7 +967,7 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
             let mut call_s = String::from("    call ");
             if(inst.res != SNO) { push_parts(&mut call_s, ("(", r, "), ")) };
             push_parts(&mut call_s, (cname.as_str(), ", ("));
-            for_n(asp.len) { i => if(i > 0) { call_s.push_str(", ") }; call_s.push_str(reg_of(f, f.args[asp.start + i]).as_str()) };
+            for(0..asp.len) { i => if(i > 0) { call_s.push_str(", ") }; call_s.push_str(reg_of(f, f.args[asp.start + i]).as_str()) };
             call_s.push_str(");"); ln(call_s),
         SOp::CallExt(eid, _) =>
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "host" };
@@ -1032,7 +1032,7 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
 fn ptx_ident(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(b.len());
-    for_n(b.len()) { i =>
+    for(0..b.len()) { i =>
         let c = b[i];
         let ok = (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 95u8 };
         out.push(if(ok) { c as char } else { '_' })
@@ -1043,7 +1043,7 @@ fn ptx_ident(s: &str) -> String {
 fn emit_switch_bst(vr: &str, ty_s: &str, sty_s: &str, cases: &Vec<(i64, usize)>, lo: usize, hi: usize, def_lbl: &str) / {PtxOut} {
     let cnt = hi - lo;
     if(cnt <= 3) {
-        for_n(cnt) { j =>
+        for(0..cnt) { j =>
             let (cv, tb) = cases[lo + j];
             ln(str_cat(("    setp.eq", ty_s, " %pt0, ", vr, ", ", cv, ";")));
             ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
@@ -1084,7 +1084,7 @@ fn brx_switch_info(f: &SFn, def_i: &Vec<usize>, v: usize, cs: Span) -> (Bool, i6
     let vty = f.val_tys[v];
     // Deduplicate cases preserving first-match semantics.
     let mut uniq: Vec<(i64, usize)> = Vec::with_capacity(cs.len);
-    for_n(cs.len) { j =>
+    for(0..cs.len) { j =>
         let (cv, tb) = f.sw_cases[cs.start + j];
         if(not(any_of(uniq.len()) { u => uniq[u].0 == cv })) { Vec::push(&mut uniq, (cv, tb)) };
     };
@@ -1092,7 +1092,7 @@ fn brx_switch_info(f: &SFn, def_i: &Vec<usize>, v: usize, cs: Span) -> (Bool, i6
     let (mut min_v, mut max_v) = (0i64, 0i64);
     if(n > 0) {
         min_v = uniq[0].0; max_v = uniq[0].0;
-        for_n(n) { j =>
+        for(0..n) { j =>
             let cv = uniq[j].0;
             if(cv < min_v) { min_v = cv };
             if(cv > max_v) { max_v = cv };
@@ -1151,9 +1151,9 @@ fn emit_ptx_switch_core(
         let mut has_hole = false;
         if(emit_tbl) {
             let mut tbl = Vec::filled(span, SNO);
-            for_n(n) { j => tbl[(uniq[j].0 - min_v) as usize] = uniq[j].1 };
+            for(0..n) { j => tbl[(uniq[j].0 - min_v) as usize] = uniq[j].1 };
             let mut bt = str_cat(("L_sw_tbl_", lid, ": .branchtargets "));
-            for_n(span) { si =>
+            for(0..span) { si =>
                 if(si > 0) { bt.push_str(", ") };
                 if(tbl[si] != SNO) { push_parts(&mut bt, ("BB_", tbl[si])) } else { bt.push_str(def_lbl.as_str()); has_hole = true }
             };
@@ -1169,7 +1169,7 @@ fn emit_ptx_switch_core(
         };
     } else if(n >= 6) {
         // Insertion-sort cases ascending by signed value for balanced binary search tree.
-        for_n(n) { i =>
+        for(0..n) { i =>
             let mut j = i;
             while({ j > 0 and { uniq[j - 1].0 > uniq[j].0 } }) {
                 let tmp = uniq[j - 1]; uniq[j - 1] = uniq[j]; uniq[j] = tmp; j = j - 1
@@ -1183,7 +1183,7 @@ fn emit_ptx_switch_core(
             if(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) };
         };
     } else {
-        for_n(n) { j =>
+        for(0..n) { j =>
             let (cv, tb) = uniq[j];
             ln(str_cat(("    setp.eq", ptx_ty(vty), " %pt0, ", vr.as_str(), ", ", cv, ";")));
             ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
@@ -1199,7 +1199,7 @@ fn blk_is_empty(f: &SFn, bi: usize) -> Bool {
 
 fn resolve_br_target(f: &SFn, is_loop_hdr: &Vec<Bool>, mut tb: usize, asp: Span) -> (usize, Vec<usize>) {
     let mut cur_args: Vec<usize> = Vec::with_capacity(asp.len);
-    for_n(asp.len) { i => Vec::push(&mut cur_args, f.args[asp.start + i]) };
+    for(0..asp.len) { i => Vec::push(&mut cur_args, f.args[asp.start + i]) };
     let mut hops = 0usize;
     while({ hops < 64 and { tb < f.blocks.len() } and { not(is_loop_hdr[tb]) } and { blk_is_empty(f, tb) } }) {
         match(f.blocks[tb].term) {
@@ -1208,7 +1208,7 @@ fn resolve_br_target(f: &SFn, is_loop_hdr: &Vec<Bool>, mut tb: usize, asp: Span)
                 else {
                     let params = &f.blocks[tb].params;
                     let mut next_args: Vec<usize> = Vec::with_capacity(nsp.len);
-                    for_n(nsp.len) { k =>
+                    for(0..nsp.len) { k =>
                         let v = f.args[nsp.start + k];
                         let mapped = match(find_idx(params.len()) { p => p < cur_args.len() and { params[p] == v } }) {
                             Some(p) => cur_args[p],
@@ -1245,7 +1245,7 @@ fn emit_ptx_fn_decl(f: &SFn, is_entry: Bool) -> String {
         if(not(f.ret_ty is STy::Void)) { push_parts(&mut hdr, ("(.reg ", ptx_ty(f.ret_ty), " %fret) ")) };
         push_parts(&mut hdr, (sym.as_str(), "(\n"))
     };
-    for_n(f.params.len()) { i =>
+    for(0..f.params.len()) { i =>
         let pv = f.params[i];
         let comma = if(i + 1 < f.params.len()) { "," } else { "" };
         if(is_entry) {
@@ -1264,34 +1264,34 @@ fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
     let nv = f.val_tys.len();
     let mut ucnt = Vec::filled(nv, 0usize);
     let bump = fn(v: usize) { if(v < nv) { ucnt[v] = ucnt[v] + 1 }; };
-    for_n(f.blocks.len()) { bi =>
-        for_n(f.blocks[bi].insts.len()) { ki =>
+    for(0..f.blocks.len()) { bi =>
+        for(0..f.blocks[bi].insts.len()) { ki =>
             let inst = f.insts[f.blocks[bi].insts[ki]];
             if(not(inst.dead)) { match(inst.op) {
                 SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(a, _) => bump(a),
                 SOp::Bin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
                 SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
                 SOp::Select(a, b, c) => bump(a); bump(b); bump(c), SOp::Fma(a, b, c) => bump(a); bump(b); bump(c),
-                SOp::GpuPrim(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
-                SOp::GpuMem(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
-                SOp::Call(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
-                SOp::CallExt(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::GpuPrim(_, asp) => for(0..asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::GpuMem(_, asp) => for(0..asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::Call(_, asp) => for(0..asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::CallExt(_, asp) => for(0..asp.len) { j => bump(f.args[asp.start + j]) },
                 _ => ()
             } };
         };
         match(f.blocks[bi].term) {
             STerm::Ret(v) => if(v != SNO) { bump(v) };,
-            STerm::Br(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+            STerm::Br(_, asp) => for(0..asp.len) { j => bump(f.args[asp.start + j]) },
             STerm::CondBr(c, _, tsp, _, fsp) =>
                 bump(c);
-                for_n(tsp.len) { j => bump(f.args[tsp.start + j]) };
-                for_n(fsp.len) { j => bump(f.args[fsp.start + j]) },
-            STerm::Switch(v, _, dsp, _) => bump(v); for_n(dsp.len) { j => bump(f.args[dsp.start + j]) },
+                for(0..tsp.len) { j => bump(f.args[tsp.start + j]) };
+                for(0..fsp.len) { j => bump(f.args[fsp.start + j]) },
+            STerm::Switch(v, _, dsp, _) => bump(v); for(0..dsp.len) { j => bump(f.args[dsp.start + j]) },
             _ => ()
         }
     };
     let mut skip = Vec::filled(f.insts.len(), false);
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         let inst = f.insts[ii];
         if(not(inst.dead) and { inst.ty is STy::I32 }) { match(inst.op) {
             SOp::Cast(SCast::Trunc, a) =>
@@ -1370,7 +1370,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     };
 
     // Per-thread `.local` stack buffers (e.g. fixed arrays `[f32; N]` inside GPU kernels).
-    for_n(f.frame_bufs.len()) { i =>
+    for(0..f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
         let al = if(fb.align > 0) { fb.align } else { 8usize };
         ln(str_cat(("    .local .align ", al, " .b8 __glo_loc_", i, "[", fb.size, "];")))
@@ -1393,10 +1393,10 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
             }
         };
     };
-    for_n(f.params.len()) { i => bump_reg(f.params[i]) };
-    for_n(f.blocks.len()) { bi =>
-        for_n(f.blocks[bi].params.len()) { pi => bump_reg(f.blocks[bi].params[pi]) };
-        for_n(f.blocks[bi].insts.len()) { ki =>
+    for(0..f.params.len()) { i => bump_reg(f.params[i]) };
+    for(0..f.blocks.len()) { bi =>
+        for(0..f.blocks[bi].params.len()) { pi => bump_reg(f.blocks[bi].params[pi]) };
+        for(0..f.blocks[bi].insts.len()) { ki =>
             let ii = f.blocks[bi].insts[ki];
             let inst = f.insts[ii];
             if(not(inst.dead) and { not(skip_inst[ii]) }) {
@@ -1406,21 +1406,21 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                     SOp::Bin(_, a, b) => bump_reg(a); bump_reg(b), SOp::Cmp(_, a, b) => bump_reg(a); bump_reg(b),
                     SOp::PtrAdd(a, b) => bump_reg(a); bump_reg(b), SOp::Store(a, b, _) => bump_reg(a); bump_reg(b),
                     SOp::Select(a, b, c) => bump_reg(a); bump_reg(b); bump_reg(c), SOp::Fma(a, b, c) => bump_reg(a); bump_reg(b); bump_reg(c),
-                    SOp::GpuPrim(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
-                    SOp::GpuMem(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
-                    SOp::Call(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    SOp::GpuPrim(_, asp) => for(0..asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    SOp::GpuMem(_, asp) => for(0..asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    SOp::Call(_, asp) => for(0..asp.len) { j => bump_reg(f.args[asp.start + j]) },
                     _ => ()
                 }
             };
         };
         match(f.blocks[bi].term) {
             STerm::Ret(v) => bump_reg(v),
-            STerm::Br(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+            STerm::Br(_, asp) => for(0..asp.len) { j => bump_reg(f.args[asp.start + j]) },
             STerm::CondBr(c, _, tsp, _, fsp) =>
                 bump_reg(c);
-                for_n(tsp.len) { j => bump_reg(f.args[tsp.start + j]) };
-                for_n(fsp.len) { j => bump_reg(f.args[fsp.start + j]) },
-            STerm::Switch(v, _, dsp, _) => bump_reg(v); for_n(dsp.len) { j => bump_reg(f.args[dsp.start + j]) },
+                for(0..tsp.len) { j => bump_reg(f.args[tsp.start + j]) };
+                for(0..fsp.len) { j => bump_reg(f.args[fsp.start + j]) },
+            STerm::Switch(v, _, dsp, _) => bump_reg(v); for(0..dsp.len) { j => bump_reg(f.args[dsp.start + j]) },
             _ => ()
         }
     };
@@ -1435,12 +1435,12 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
 
     // Load `.entry` parameters from `.param` state space, or copy `.func` register args into SSA regs.
     if(is_entry) {
-        for_n(f.params.len()) { i =>
+        for(0..f.params.len()) { i =>
             let pv = f.params[i]; let pr = reg_of(f, pv);
             ln(str_cat(("    ld.param", ptx_param_ty(f.val_tys[pv]), " ", pr.as_str(), ", [__p", i, "];")))
         }
     } else {
-        for_n(f.params.len()) { i =>
+        for(0..f.params.len()) { i =>
             let pv = f.params[i]; let pr = reg_of(f, pv);
             ln(str_cat(("    mov", ptx_ty(f.val_tys[pv]), " ", pr.as_str(), ", %arg", i, ";")))
         }
@@ -1453,12 +1453,12 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     // Identify loop headers for optional `#[nounroll]` pragma emission.
     let mut is_loop_hdr = Vec::filled(nb, false);
     if(int_and(f.gpu_flags, GPU_FLAG_NOUNROLL) != 0) {
-        for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
+        for(0..nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
             STerm::Br(t, _) => if(t <= bi) { is_loop_hdr[t] = true };,
             STerm::CondBr(_, tb, _, fb, _) => if(tb <= bi) { is_loop_hdr[tb] = true }; if(fb <= bi) { is_loop_hdr[fb] = true };,
             STerm::Switch(_, db, _, cs) =>
                 if(db <= bi) { is_loop_hdr[db] = true };
-                for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t <= bi) { is_loop_hdr[t] = true }; },
+                for(0..cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t <= bi) { is_loop_hdr[t] = true }; },
             _ => ()
         } }; }
     };
@@ -1466,7 +1466,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     // Prune empty pass-through `Br` blocks that have no resolved incoming references (eliminates join cascades).
     let mut bb_ref = Vec::filled(nb, false);
     if(nb > 0) { bb_ref[0] = true };
-    for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
+    for(0..nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
         STerm::Br(tb, asp) =>
             let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
             if(ftb < nb) { bb_ref[ftb] = true };,
@@ -1474,10 +1474,10 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
             if(tb < nb) { bb_ref[tb] = true }; if(fb < nb) { bb_ref[fb] = true };,
         STerm::Switch(_, db, _, cs) =>
             if(db < nb) { bb_ref[db] = true };
-            for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t < nb) { bb_ref[t] = true }; },
+            for(0..cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t < nb) { bb_ref[t] = true }; },
         _ => ()
     } }; };
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         if(bi > 0 and { is_live_bb[bi] } and { not(bb_ref[bi]) } and { blk_is_empty(f, bi) } and { f.blocks[bi].term is STerm::Br(_, _) }) {
             is_live_bb[bi] = false
         };
@@ -1505,18 +1505,18 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     let mut can_thread_arm = Vec::filled(nb, false);
     if(not(no_thr)) {
         let mut back_cnt = Vec::filled(nb, 0usize);
-        for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
+        for(0..nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
             STerm::Br(tb, asp) =>
                 let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
                 if(ftb < nb and { bi >= ftb }) { back_cnt[ftb] = back_cnt[ftb] + 1 };,
             _ => ()
         } }; };
-        for_n(nb) { bi => if(is_live_bb[bi] and { back_cnt[bi] >= 2 }) { match(f.blocks[bi].term) {
+        for(0..nb) { bi => if(is_live_bb[bi] and { back_cnt[bi] >= 2 }) { match(f.blocks[bi].term) {
             STerm::Switch(sv, _, _, scs) =>
                 let (can_brx, _, _, _, uniq) = brx_switch_info(f, &def_i, sv, scs);
                 if(can_brx and { uniq.len() <= max_hdr_cases }) {
                     let (mut live_n, mut all_ok) = (0usize, true);
-                    for_n(f.blocks[bi].insts.len()) { k =>
+                    for(0..f.blocks[bi].insts.len()) { k =>
                         let inst = f.insts[f.blocks[bi].insts[k]];
                         if(not(inst.dead)) {
                             live_n = live_n + 1;
@@ -1539,7 +1539,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                                 }
                             };
                         };
-                        for_n(scs.len) { j =>
+                        for(0..scs.len) { j =>
                             let tb = f.sw_cases[scs.start + j].1;
                             if(tb < nb and { tb >= bi } and { is_live_bb[tb] }) {
                                 match(f.blocks[tb].term) {
@@ -1558,13 +1558,13 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     };
 
     let v4_outs = collect_v4_outs(f);
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         if(is_live_bb[bi]) {
             let blk = &f.blocks[bi];
             let nl = next_live[bi];
             ln(str_cat(("BB_", bi, ":")));
             if(is_loop_hdr[bi]) { ln(String::from("    .pragma \"nounroll\";")) };
-            for_n(blk.insts.len()) { k => let ii = blk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
+            for(0..blk.insts.len()) { k => let ii = blk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
             match(blk.term) {
                 STerm::Unreachable => ln(String::from("    trap;")),
                 STerm::Ret(v) =>
@@ -1578,7 +1578,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                     emit_edge_moves_vec(f, &def_i, ftb, &fargs);
                     if(is_threaded_hdr[ftb] and { can_thread_arm[bi] }) {
                         let hblk = &f.blocks[ftb];
-                        for_n(hblk.insts.len()) { k => let ii = hblk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
+                        for(0..hblk.insts.len()) { k => let ii = hblk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
                         match(hblk.term) {
                             STerm::Switch(sv, sdb, sdsp, scs) =>
                                 emit_ptx_switch_core(f, &def_i, sv, sdb, sdsp, scs, nl, hdr_lid[ftb], false, false),
@@ -1620,7 +1620,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
 fn fuse_ptx_guard_switches(f: &mut SFn) {
     let def_i = build_def_i(f);
     let nb = f.blocks.len();
-    for_n(nb) { h =>
+    for(0..nb) { h =>
         match(f.blocks[h].term) {
             STerm::CondBr(c, tb, tsp, fb, fsp) =>
                 if(c < def_i.len() and { def_i[c] != SNO }) {
@@ -1639,7 +1639,7 @@ fn fuse_ptx_guard_switches(f: &mut SFn) {
                                             if(sv == a and { not(has_zero) }) {
                                                 let ns = f.sw_cases.len();
                                                 Vec::push(&mut f.sw_cases, (0i64, exit_bb));
-                                                for_n(cs.len) { j => Vec::push(&mut f.sw_cases, f.sw_cases[cs.start + j]) };
+                                                for(0..cs.len) { j => Vec::push(&mut f.sw_cases, f.sw_cases[cs.start + j]) };
                                                 f.blocks[h].term = STerm::Switch(sv, db, dsp, Span { start: ns, len: cs.len + 1 });
                                                 // Mark `c` dead if not referenced by any other terminator or arg list.
                                                 let used_elsewhere = any_of(f.args.len()) { ai => f.args[ai] == c }
@@ -1673,7 +1673,7 @@ fn fuse_ptx_guard_switches(f: &mut SFn) {
 fn peephole_ptx_f32_cmp(f: &mut SFn) {
     let def_i = build_def_i(f);
     let mut changed = false;
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         if(not(f.insts[ii].dead)) {
             match(f.insts[ii].op) {
                 SOp::Cmp(cop, a, b) =>
@@ -1693,7 +1693,7 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
         };
     };
     // Fuse `Or(Cmp(FOLt, a, b), Cmp(FOEq, a, b))` -> `Cmp(FOLe, a, b)` (and FOGt -> FOGe).
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         if(not(f.insts[ii].dead) and { f.insts[ii].ty is STy::I1 }) {
             match(f.insts[ii].op) {
                 SOp::Bin(SBin::Or, x, y) =>
@@ -1718,18 +1718,18 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
     if(f.fast_math) {
         let mut ucnt = Vec::filled(f.val_tys.len(), 0usize);
         let inc = fn(v: usize) { if(v < ucnt.len()) { ucnt[v] = ucnt[v] + 1 }; };
-        for_n(f.args.len()) { i => inc(f.args[i]) };
-        for_n(f.blocks.len()) { bi => match(f.blocks[bi].term) {
+        for(0..f.args.len()) { i => inc(f.args[i]) };
+        for(0..f.blocks.len()) { bi => match(f.blocks[bi].term) {
             STerm::Ret(v) => inc(v), STerm::CondBr(c, _, _, _, _) => inc(c), STerm::Switch(v, _, _, _) => inc(v), _ => ()
         } };
-        for_n(f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
+        for(0..f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
             SOp::Copy(a) => inc(a), SOp::Cast(_, a) => inc(a), SOp::Load(a, _) => inc(a),
             SOp::Bin(_, a, b) => inc(a); inc(b), SOp::Cmp(_, a, b) => inc(a); inc(b),
             SOp::PtrAdd(a, b) => inc(a); inc(b), SOp::Store(a, b, _) => inc(a); inc(b),
             SOp::Select(a, b, c) => inc(a); inc(b); inc(c), SOp::Fma(a, b, c) => inc(a); inc(b); inc(c),
             _ => ()
         } }; };
-        for_n(f.insts.len()) { ii =>
+        for(0..f.insts.len()) { ii =>
             let inst = f.insts[ii];
             if(not(inst.dead) and { inst.ty is STy::F32 or { inst.ty is STy::F64 } }) {
                 match(inst.op) {
@@ -1762,18 +1762,18 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
     // Sweep newly dead pure `FPExt` and `Cmp` instructions so dead `%fd` regs are never materialized.
     let mut used = Vec::filled(f.val_tys.len(), false);
     let mark = fn(v: usize) { if(v < used.len()) { used[v] = true }; };
-    for_n(f.args.len()) { i => mark(f.args[i]) };
-    for_n(f.blocks.len()) { bi => match(f.blocks[bi].term) {
+    for(0..f.args.len()) { i => mark(f.args[i]) };
+    for(0..f.blocks.len()) { bi => match(f.blocks[bi].term) {
         STerm::Ret(v) => mark(v), STerm::CondBr(c, _, _, _, _) => mark(c), STerm::Switch(v, _, _, _) => mark(v), _ => ()
     } };
-    for_n(f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
+    for(0..f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
         SOp::Copy(a) => mark(a), SOp::Cast(_, a) => mark(a), SOp::Load(a, _) => mark(a),
         SOp::Bin(_, a, b) => mark(a); mark(b), SOp::Cmp(_, a, b) => mark(a); mark(b),
         SOp::PtrAdd(a, b) => mark(a); mark(b), SOp::Store(a, b, _) => mark(a); mark(b),
         SOp::Select(a, b, c) => mark(a); mark(b); mark(c), SOp::Fma(a, b, c) => mark(a); mark(b); mark(c),
         _ => ()
     } }; };
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         let inst = f.insts[ii];
         if(not(inst.dead) and { inst.res != SNO } and { not(used[inst.res]) }) {
             match(inst.op) {
@@ -1787,7 +1787,7 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
 
 fn fold_ptx_select_diamonds(f: &mut SFn) {
     let nb = f.blocks.len();
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         match(f.blocks[bi].term) {
             STerm::CondBr(c, tb, tsp, fb, fsp) =>
                 if(c < f.val_tys.len() and { f.val_tys[c] is STy::I1 }) {
@@ -1823,7 +1823,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     match(validate_ptx_core(p)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(_) => () };
     let mut sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(enrich_ssa_gpu_err("ptx", e)), @emit_ptx_module), Ok(s) => s };
     pass_fp_promote_gpu(&mut sp);
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         fold_if_chains_to_switch(&mut sp.fns[i]);
         fuse_ptx_guard_switches(&mut sp.fns[i]);
         fold_ptx_select_diamonds(&mut sp.fns[i]);
@@ -1834,7 +1834,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     let arch_sm = arch.sm.as_str();
     let arch_max_smem = arch.max_smem;
     let mut smem_warnings: Vec<String> = Vec::new();
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let kf = &sp.fns[i];
         let ek = kf.export_kind;
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
@@ -1862,14 +1862,14 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     };
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);
     push_parts(&mut out, ("// Generated directly by Glorious Stage 2 PTX backend (zero LLVM)\n"));
-    for_n(smem_warnings.len()) { wi => out.push_str(smem_warnings[wi].as_str()) };
+    for(0..smem_warnings.len()) { wi => out.push_str(smem_warnings[wi].as_str()) };
     push_parts(&mut out, (".version ", arch.ptx_ver, "\n.target ", arch.sm.as_str(), "\n.address_size 64\n\n"));
     // Determine which non-entry device helpers transitively use shared memory; only kernels that call
     // such a helper need the module-wide `__glo_smem`. Independent kernels get their own tight per-kernel
     // `.shared __glo_smem_k[smem_bytes]` (maximizing Ampere L1 data cache carveout!).
     let nf = sp.fns.len();
     let mut helper_smem = Vec::filled(nf, false);
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let ek = sp.fns[i].export_kind;
         let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
@@ -1878,7 +1878,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     let mut prop_chg = true;
     while({ prop_chg }) {
         prop_chg = false;
-        for_n(nf) { i =>
+        for(0..nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
             if(not(is_k) and { not(helper_smem[i]) }) {
@@ -1894,7 +1894,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     let mut k_uses_mod_smem = Vec::filled(nf, false);
     let mut mod_smem = false;
     let mut mod_smem_sz = 0usize;
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let ek = sp.fns[i].export_kind;
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
         if(not(is_k) and { helper_smem[i] }) { mod_smem = true };
@@ -1916,7 +1916,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     };
     handle {
         // Forward-declare non-entry device helpers so arbitrary helper call orders validate in ptxas.
-        for_n(nf) { i =>
+        for(0..nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
@@ -1924,13 +1924,13 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
         };
         // Emit non-entry device helper functions first, then `.visible .entry` kernels.
         // Skip SPIR-V-only shader entry points when co-located in a mixed host+GPU program.
-        for_n(nf) { i =>
+        for(0..nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
             if(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, true, &mut out, &mut lbl) };
         };
-        for_n(nf) { i =>
+        for(0..nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
             if(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, k_uses_mod_smem[i], &mut out, &mut lbl) };

@@ -148,7 +148,7 @@ fn main() / {Console} {
     let op_res = comptime { eval_op(Op::Mul(6, 7)) + eval_op(Op::Add(10, 5)) };
     let sum_sq = comptime {
         let mut s = 0;
-        for_n(6) { i => s = s + (i as i64) * (i as i64) };
+        for(0..6) { i => s = s + (i as i64) * (i as i64) };
         s
     };
     let greeting: String = comptime {

@@ -300,7 +300,7 @@ pub mod comptime_ops {
     where
         F: Fn<(usize,), Output = (), Effects = E>
     {
-        for_n(count, body)
+        for(0..count, body)
     }
 
     #[lang(comptime_clone)]

@@ -248,7 +248,7 @@ fn show_d(d: Described) -> String {
         TextValue(t) => t,
         StructValue(name, fields) =>
             let mut out = String::from(name) + "{";
-            for_n(fields.len()) { i =>
+            for(0..fields.len()) { i =>
                 let f = &fields[i];
                 let shown = show_d(clone_d(&f.1));
                 out = out + " " + f.0 + ": " + shown.as_str()
@@ -385,7 +385,7 @@ extern "C" {
 fn main() / {Console} {
     let mut max_id = 0i64;
     let mut sum = 0i64;
-    for_n(500) { i =>
+    for(0..500) { i =>
         let v: [i64; 1] = [(i as i64) + 100i64];
         let mut out: [i64; 1] = [0i64];
         unsafe {
@@ -402,7 +402,7 @@ fn main() / {Console} {
     };
     unsafe {
         glo3_callback_free(0u64);
-        for_n(64) { _ =>
+        for(0..64) { _ =>
             let cb = glo3_callback(ptr_at<u8>(0), ptr_at<u8>(0), ptr_at<u8>(0));
             glo3_callback_free(cb)
         }

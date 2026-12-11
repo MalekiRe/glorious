@@ -631,7 +631,7 @@ unsafe fn addr_at(at: usize) -> SocketAddr {
     } else {
         if(family == 6) {
             let mut bits = 0u128;
-            for_n(16usize) { i => bits = bits * 256u128 + to(read_byte(at + 4usize + i)) };
+            for(0..16usize) { i => bits = bits * 256u128 + to(read_byte(at + 4usize + i)) };
             SocketAddr::new(IpAddr::V6(Ipv6Addr { bits: bits }), port)
         } else { SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port) }
     }
@@ -786,7 +786,7 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
         Err(IoError { code: rc })
     } else {
         let mut out = Vec::new();
-        for_n(count) { i =>
+        for(0..count) { i =>
             Vec::push(&mut out, addr_at(buf + i * 20usize))
         };
         if(buf != 0usize) { free(buf) };

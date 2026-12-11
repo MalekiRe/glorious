@@ -111,11 +111,11 @@ pub fn toml_clone(v: &TomlValue) -> TomlValue {
         TomlValue::Bool(b) => TomlValue::Bool(*b),
         TomlValue::Array(xs) =>
             let mut out = Vec::with_capacity(xs.len());
-            for_n(xs.len()) { i => Vec::push(&mut out, toml_clone(&xs[i])) };
+            for(0..xs.len()) { i => Vec::push(&mut out, toml_clone(&xs[i])) };
             TomlValue::Array(out),
         TomlValue::Table(fs) =>
             let mut out = Vec::with_capacity(fs.len());
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 let entry = &fs[i];
                 let k = clone(&entry.0);
                 let val = toml_clone(&entry.1);
@@ -131,7 +131,7 @@ pub fn toml_clone(v: &TomlValue) -> TomlValue {
 
 fn bytes_slice_str(bs: &[u8], start: usize, end: usize) -> String {
     let mut out = Vec::with_capacity(end - start);
-    for_n(end - start) { k => Vec::push(&mut out, bs[start + k]) };
+    for(0..end - start) { k => Vec::push(&mut out, bs[start + k]) };
     match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }
 }
 
@@ -306,7 +306,7 @@ fn parse_dotted_key(bs: &[u8], pos: &mut usize, line: usize) -> Result<Vec<Strin
 fn strip_underscores(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => if(bs[i] != 95u8) { Vec::push(&mut out, bs[i]) }; };
+    for(0..bs.len()) { i => if(bs[i] != 95u8) { Vec::push(&mut out, bs[i]) }; };
     match(String::from_utf8(out)) { Ok(t) => t, Err(_) => String::new() }
 }
 
@@ -348,7 +348,7 @@ fn parse_toml_atom(bs: &[u8], pos: &mut usize, line: usize) -> Result<TomlValue,
         let clean = strip_underscores(ts);
         let cbs = clean.as_bytes();
         let mut has_float_char = false;
-        for_n(cbs.len()) { i =>
+        for(0..cbs.len()) { i =>
             if(cbs[i] == 46u8 or { cbs[i] == 101u8 } or { cbs[i] == 69u8 }) {
                 has_float_char = true
             };
@@ -484,7 +484,7 @@ fn parse_toml_value(bs: &[u8], pos: &mut usize, line: &mut usize) -> Result<Toml
 
 fn find_key_idx(entries: &Vec<(String, TomlValue)>, key: &str) -> Option<usize> {
     let mut found: Option<usize> = None;
-    for_n(entries.len()) { i =>
+    for(0..entries.len()) { i =>
         if(found.is_none()) {
             let e = &entries[i];
             if(e.0.as_str() == key) { found = Some(i) };
@@ -593,8 +593,8 @@ pub fn parse_toml(text: &str) -> Result<TomlValue, TomlError> {
                                     fail = Some(toml_err(line, "unexpected trailing tokens on line"))
                                 } else {
                                     let mut full_path: Vec<String> = Vec::with_capacity(current_section.len() + keys.len());
-                                    for_n(current_section.len()) { i => Vec::push(&mut full_path, clone(&current_section[i])) };
-                                    for_n(keys.len()) { i => Vec::push(&mut full_path, clone(&keys[i])) };
+                                    for(0..current_section.len()) { i => Vec::push(&mut full_path, clone(&current_section[i])) };
+                                    for(0..keys.len()) { i => Vec::push(&mut full_path, clone(&keys[i])) };
                                     match(insert_path(&mut root, &full_path, 0usize, val, line)) {
                                         Err(e) => fail = Some(e),
                                         Ok(_) => ()
@@ -616,7 +616,7 @@ fn is_simple_bare_key(s: &str) -> Bool {
     let bs = s.as_bytes();
     if(bs.len() == 0usize) { false } else {
         let mut ok = true;
-        for_n(bs.len()) { i => if(not(is_bare_key_byte(bs[i]))) { ok = false }; };
+        for(0..bs.len()) { i => if(not(is_bare_key_byte(bs[i]))) { ok = false }; };
         ok
     }
 }
@@ -624,7 +624,7 @@ fn is_simple_bare_key(s: &str) -> Bool {
 fn write_toml_escaped_str(s: &str, out: &mut String) {
     out.push_str("\"");
     let bs = s.as_bytes();
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -653,14 +653,14 @@ fn write_toml_inline_value(v: &TomlValue, out: &mut String) {
         TomlValue::Bool(b) => out.push_str(if(*b) { "true" } else { "false" }),
         TomlValue::Array(xs) =>
             out.push_str("[");
-            for_n(xs.len()) { i =>
+            for(0..xs.len()) { i =>
                 if(i > 0usize) { out.push_str(", ") };
                 write_toml_inline_value(&xs[i], out)
             };
             out.push_str("]"),
         TomlValue::Table(fs) =>
             out.push_str("{ ");
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 if(i > 0usize) { out.push_str(", ") };
                 let entry = &fs[i];
                 write_toml_key(entry.0.as_str(), out);
@@ -677,7 +677,7 @@ fn is_table_val(v: &TomlValue) -> Bool {
 
 fn write_toml_table_body(fs: &Vec<(String, TomlValue)>, prefix: &str, out: &mut String) {
     // Emit non-table fields first
-    for_n(fs.len()) { i =>
+    for(0..fs.len()) { i =>
         let entry = &fs[i];
         if(not(is_table_val(&entry.1))) {
             write_toml_key(entry.0.as_str(), out);
@@ -687,7 +687,7 @@ fn write_toml_table_body(fs: &Vec<(String, TomlValue)>, prefix: &str, out: &mut 
         };
     };
     // Emit sub-tables as `[section]` headers
-    for_n(fs.len()) { i =>
+    for(0..fs.len()) { i =>
         let entry = &fs[i];
         match(&entry.1) {
             TomlValue::Table(sub) =>
@@ -745,7 +745,7 @@ impl<T> TomlEncode for Result<T, ()> where T: TomlEncode {
 impl<T> TomlEncode for Vec<T> where T: TomlEncode {
     fn to_toml_val(v: &Vec<T>) -> Option<TomlValue> {
         let mut xs = Vec::with_capacity(v.len());
-        for_n(v.len()) { i => if(TomlEncode::to_toml_val(&v[i])) { tv => Vec::push(&mut xs, tv) }; };
+        for(0..v.len()) { i => if(TomlEncode::to_toml_val(&v[i])) { tv => Vec::push(&mut xs, tv) }; };
         Some(TomlValue::Array(xs))
     }
 }
@@ -783,11 +783,11 @@ fn described_to_toml(d: &Described) -> Option<TomlValue> {
         Described::TextValue(s) => Some(TomlValue::Str(clone(s))),
         Described::ListValue(xs) =>
             let mut out = Vec::with_capacity(xs.len());
-            for_n(xs.len()) { i => if(described_to_toml(&xs[i])) { tv => Vec::push(&mut out, tv) }; };
+            for(0..xs.len()) { i => if(described_to_toml(&xs[i])) { tv => Vec::push(&mut out, tv) }; };
             Some(TomlValue::Array(out)),
         Described::StructValue(_, fs) =>
             let mut out = Vec::with_capacity(fs.len());
-            for_n(fs.len()) { i =>
+            for(0..fs.len()) { i =>
                 let entry = &fs[i];
                 if(described_to_toml(&entry.1)) { tv => Vec::push(&mut out, (String::from(entry.0), tv)) };
             };
@@ -897,7 +897,7 @@ impl<T> TomlDecode for Vec<T> where T: Default, T: TomlDecode {
             TomlValue::Array(xs) =>
                 let mut out = Vec::with_capacity(xs.len());
                 let mut fail: Option<TomlError> = None;
-                for_n(xs.len()) { i =>
+                for(0..xs.len()) { i =>
                     if(fail.is_none()) {
                         let mut elem: T = Default::default();
                         match(TomlDecode::decode_toml(&mut elem, &xs[i])) {

@@ -116,7 +116,7 @@ fn compile_path(s: &Server, uri: &str) -> String {
         Some(path) =>
             let p = path.as_str();
             let mut slash = p.len();
-            for_n(p.len()) { i => if(int(p.byte(i)) == 47) { slash = i }; };
+            for(0..p.len()) { i => if(int(p.byte(i)) == 47) { slash = i }; };
             if(slash == p.len()) { s.scratch.clone() } else {
                 let base = p.slice(slash + 1, p.len());
                 let mut out = String::from(p.slice(0, slash + 1)) + ".glorious-lsp-" + base;
@@ -435,7 +435,7 @@ fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Pro
 fn hex_of(bytes: &Vec<u8>) -> String {
     let digits = "0123456789abcdef";
     let mut out = String::new();
-    for_n(Vec::len(bytes)) { i =>
+    for(0..Vec::len(bytes)) { i =>
         let b = int(*Vec::index(bytes, i));
         out.push_str(digits.slice((b / 16) as usize, (b / 16 + 1) as usize));
         out.push_str(digits.slice((b % 16) as usize, (b % 16 + 1) as usize))

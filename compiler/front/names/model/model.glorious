@@ -100,7 +100,7 @@ pub fn new_program() -> Program {
 
 pub fn key_of(path: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(path.len()) { k => if(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
+    for(0..path.len()) { k => if(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
 }
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
@@ -158,11 +158,11 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     let mut prev2 = Vec::filled(m + 1, 0usize);
     let mut prev1 = Vec::filled(m + 1, 0usize);
     let mut cur = Vec::filled(m + 1, 0usize);
-    for_n(m + 1) { j => prev1[j] = j };
-    for_range(1, n + 1) { i =>
+    for(0..m + 1) { j => prev1[j] = j };
+    for(1..n + 1) { i =>
         cur[0] = i;
         let ca = int(ba[i - 1]);
-        for_range(1, m + 1) { j =>
+        for(1..m + 1) { j =>
             let cb = int(bb[j - 1]);
             let cost = if(ca == cb) { 0usize } else { 1usize };
             let mut best = prev1[j] + 1;
@@ -176,7 +176,7 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
             };
             cur[j] = best
         };
-        for_n(m + 1) { j => prev2[j] = prev1[j]; prev1[j] = cur[j] }
+        for(0..m + 1) { j => prev2[j] = prev1[j]; prev1[j] = cur[j] }
     };
     prev1[m]
 }
@@ -191,7 +191,7 @@ pub fn best_suggestion_limit(needle: &str, candidates: &Vec<String>, limit: usiz
     let n_under = needle.starts_with("_");
     let n_upper = is_upper_byte(int(needle.as_bytes()[0]));
     let (mut best_idx, mut best_d, mut best_ld) = (NO, limit + 1, 1000000usize);
-    for_n(candidates.len()) { k =>
+    for(0..candidates.len()) { k =>
         let c = candidates[k].as_str();
         let clen = c.len();
         if(clen > 0 and { c != needle } and { not(c.contains("%")) } and { n_under or { not(c.starts_with("_")) } }) {

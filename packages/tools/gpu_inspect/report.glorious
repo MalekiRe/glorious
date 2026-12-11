@@ -86,7 +86,7 @@ pub fn inspect_spirv_bytes(bs: &Vec<u8>) -> (usize, String, usize) {
 pub fn inspect_wgsl_text(text: &str) -> (usize, usize) {
     let bs = text.as_bytes();
     let mut lines = if(bs.len() > 0) { 1usize } else { 0usize };
-    for_n(bs.len()) { i => if(int(bs[i]) == 10) { lines = lines + 1 }; };
+    for(0..bs.len()) { i => if(int(bs[i]) == 10) { lines = lines + 1 }; };
     // Count `@compute` entries.
     let needle = "@compute".as_bytes();
     let mut entries = 0usize;
@@ -196,7 +196,7 @@ pub fn render_text_report(
 
     // Per-kernel detailed profiling cards
     let mut all_diags: Vec<RichDiag> = Vec::new();
-    for_n(kernels.len()) { ki =>
+    for(0..kernels.len()) { ki =>
         let k = &kernels[ki];
         out.push('\n');
         push_c(&mut out, use_color, C_DIM, "----------------------------------------------------------------");
@@ -265,14 +265,14 @@ pub fn render_text_report(
         ));
 
         // Optimization hints
-        for_n(k.occ.hints.len()) { hi =>
+        for(0..k.occ.hints.len()) { hi =>
             out.push_str("  ");
             push_c(&mut out, use_color, C_GREEN, "hint: ");
             out.push_str(k.occ.hints[hi].as_str());
             out.push('\n')
         };
 
-        for_n(k.findings.len()) { fi =>
+        for(0..k.findings.len()) { fi =>
             Vec::push(&mut all_diags, finding_to_rich_diag(&k.findings[fi]))
         }
     };
@@ -293,7 +293,7 @@ fn json_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = int(bs[i]);
         if(c == 34) { out.push_str("\\\"") }
         else if(c == 92) { out.push_str("\\\\") }
@@ -351,7 +351,7 @@ pub fn render_json_report(
 
     // Kernels array
     out.push_str("  \"kernels\": [\n");
-    for_n(kernels.len()) { ki =>
+    for(0..kernels.len()) { ki =>
         let k = &kernels[ki];
         let m = &k.ptx.mix;
         out.push_str("    {\n");
@@ -429,7 +429,7 @@ pub fn render_json_report(
 
         // Hints
         out.push_str("      \"hints\": [");
-        for_n(k.occ.hints.len()) { hi =>
+        for(0..k.occ.hints.len()) { hi =>
             if(hi > 0) { out.push_str(", ") };
             push_jstr(&mut out, k.occ.hints[hi].as_str())
         };
@@ -437,7 +437,7 @@ pub fn render_json_report(
 
         // Diagnostics
         out.push_str("      \"diagnostics\": [\n");
-        for_n(k.findings.len()) { fi =>
+        for(0..k.findings.len()) { fi =>
             let f = &k.findings[fi];
             out.push_str("        {\"code\": "); push_jstr(&mut out, f.code.as_str());
             out.push_str(", \"severity\": "); push_jstr(&mut out, f.severity.as_str());

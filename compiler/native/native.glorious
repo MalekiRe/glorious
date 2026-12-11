@@ -263,7 +263,7 @@ fn parse_i64_tok(s: &str) -> Option<i64> {
 
 fn split_tab(line: &str) -> Vec<String> {
     let (bs, mut out, mut start) = (line.as_bytes(), Vec::new(), 0usize);
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         if(int(bs[i]) == 9) { Vec::push(&mut out, String::from(line.slice(start, i))); start = i + 1 };
     };
     Vec::push(&mut out, String::from(line.slice(start, bs.len())));
@@ -298,9 +298,9 @@ fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, sh
         (target_triple, "\n", if(shared) { "shared" } else { "exe" }, "\n", if(lib_mode) { "lib" } else { "bin" }, "\n", if(debug) { "dbg" } else { "nodbg" }, "\n", rt, "\n"),
         (backend_s.as_str(), "\n", opt_flag, "\n", cpu_s.as_str(), "\n", lto_s.as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
-    for_n(extra.link_search.len()) { i => push_parts(&mut desc, ("\nL:", extra.link_search[i].as_str())) };
-    for_n(extra.link_libs.len()) { i => push_parts(&mut desc, ("\nl:", extra.link_libs[i].as_str())) };
-    for_n(extra.link_args.len()) { i => push_parts(&mut desc, ("\na:", extra.link_args[i].as_str())) };
+    for(0..extra.link_search.len()) { i => push_parts(&mut desc, ("\nL:", extra.link_search[i].as_str())) };
+    for(0..extra.link_libs.len()) { i => push_parts(&mut desc, ("\nl:", extra.link_libs[i].as_str())) };
+    for(0..extra.link_args.len()) { i => push_parts(&mut desc, ("\na:", extra.link_args[i].as_str())) };
     hash_str_hex(desc.as_str())
 }
 
@@ -380,7 +380,7 @@ fn save_cached_build(root: &str, key: &str, rt: &str, target: &str, files: &Vec<
                 push_parts(&mut out, ("tgt\t", tl, "\t", tm, "\t", tc, "\t", target, "\n"))
             };
             let mut seen: HashMap<String, Bool> = HashMap::new();
-            for_n(files.len()) { i =>
+            for(0..files.len()) { i =>
                 let fp = &files[i].0;
                 let fh = &files[i].1;
                 if(not(HashMap::contains_key(&seen, fp))) {
@@ -400,7 +400,7 @@ fn hash_shard(opt: &str, ir: &Vec<u8>) -> String {
     let mut h1 = 1469598103934665603i64;
     let mut h2 = 3735928559i64;
     let ob = opt.as_bytes();
-    for_n(ob.len()) { i =>
+    for(0..ob.len()) { i =>
         let b = int(ob[i]);
         h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
         h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
@@ -430,7 +430,7 @@ fn hash_shards_par(opt: &str, shards: &Vec<Vec<u8>>, lo: usize, hi: usize) -> Ve
     if(hi <= lo) { Vec::new() }
     else if(hi - lo <= 2) {
         let mut v: Vec<String> = Vec::with_capacity(hi - lo);
-        for_range(lo, hi) { i => Vec::push(&mut v, hash_shard(opt, &shards[i])) };
+        for(lo..hi) { i => Vec::push(&mut v, hash_shard(opt, &shards[i])) };
         v
     } else {
         let mid = lo + (hi - lo) / 2;
@@ -439,7 +439,7 @@ fn hash_shards_par(opt: &str, shards: &Vec<Vec<u8>>, lo: usize, hi: usize) -> Ve
             fn() -> i64 { left = hash_shards_par(opt, shards, lo, mid); 0 },
             fn() -> i64 { right = hash_shards_par(opt, shards, mid, hi); 0 }
         ) };
-        for_n(right.len()) { i => Vec::push(&mut left, replace(&mut right[i], String::new())) };
+        for(0..right.len()) { i => Vec::push(&mut left, replace(&mut right[i], String::new())) };
         left
     }
 }
@@ -478,7 +478,7 @@ fn locate_mingw_gcc(arch: &str) -> Option<String> / {FileList, Process, ProcessE
 
 fn locate_objcopy() -> String / {FileList, Process} {
     let cands = ["/usr/bin/llvm-objcopy", "/usr/lib/llvm-22/bin/llvm-objcopy", "/usr/bin/llvm-objcopy-22", "/usr/bin/x86_64-w64-mingw32-objcopy", "/usr/bin/objcopy"];
-    for_n(cands.len()) { ci =>
+    for(0..cands.len()) { ci =>
         match(file_kind(String::from(cands[ci]))) { Ok(_) => return(String::from(cands[ci]), @locate_objcopy), Err(_) => () }
     };
     match(run_process(String::from("llvm-objcopy"), Vec::from_array([String::from("--version")]), Vec::new())) {
@@ -732,11 +732,11 @@ fn locate_android_ndk() -> Option<String> / {FileList, ProcessEnvironment} {
     if(not(home.is_empty())) { Vec::push(&mut sdks, home + "/Android/Sdk") };
     Vec::push(&mut sdks, String::from("/opt/android-sdk"));
     let mut best = String::new();
-    for_n(sdks.len()) { si =>
+    for(0..sdks.len()) { si =>
         let ndk_parent = clone(&sdks[si]) + "/ndk";
         match(list_dir(clone(&ndk_parent))) {
             Ok(entries) =>
-                for_n(entries.len()) { ei =>
+                for(0..entries.len()) { ei =>
                     let cand = clone(&ndk_parent) + "/" + entries[ei].as_str();
                     if(check_ndk_dir(cand.as_str())) {
                         if(best.is_empty() or { str_gt(cand.as_str(), best.as_str()) }) { best = cand };
@@ -814,7 +814,7 @@ fn locate_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
         let mut best = String::new();
         match(list_dir(clone(&home))) {
             Ok(entries) =>
-                for_n(entries.len()) { ei =>
+                for(0..entries.len()) { ei =>
                     let e = entries[ei].as_str();
                     if(e.starts_with("zig-")) {
                         let cand = str_cat((home.as_str(), "/", e, "/zig"));
@@ -827,12 +827,12 @@ fn locate_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
         };
         if(not(best.is_empty())) { return(Some(best), @locate_zig) };
         let h_cands = [clone(&home) + "/zig/zig", clone(&home) + "/.local/zig/zig", clone(&home) + "/.local/share/zig/zig"];
-        for_n(h_cands.len()) { ci =>
+        for(0..h_cands.len()) { ci =>
             if(zig_has_lib(h_cands[ci].as_str())) { return(Some(clone(&h_cands[ci])), @locate_zig) };
         }
     };
     let sys_cands = ["/usr/bin/zig", "/usr/local/bin/zig", "/opt/zig/zig", "/usr/local/zig/zig"];
-    for_n(sys_cands.len()) { ci =>
+    for(0..sys_cands.len()) { ci =>
         if(zig_has_lib(sys_cands[ci])) { return(Some(String::from(sys_cands[ci])), @locate_zig) };
     };
     // Last resort: check `zig` on PATH and verify `zig env` succeeds (rejects broken copies missing lib/)
@@ -867,7 +867,7 @@ fn locate_runtime() -> String / {FileList, ProcessEnvironment} {
             String::from("compiler/runtime/libglorious_rt.a"),
             String::from("runtime/libglorious_rt_win64.a")
         ];
-        for_n(win_cands.len()) { ci =>
+        for(0..win_cands.len()) { ci =>
             match(file_kind(clone(&win_cands[ci]))) { Ok(_) => return(clone(&win_cands[ci]), @locate_runtime), Err(_) => () }
         }
     };
@@ -1249,7 +1249,7 @@ fn compute_rt_key(rt_dir: &str, spec: &TargetSpec) -> String / {FileRead} {
         "/intrinsics.c",
         "/abi_shims.c"
     ];
-    for_n(rels.len()) { i =>
+    for(0..rels.len()) { i =>
         let p = str_cat((rt_dir, rels[i]));
         let h = hash_file_or_empty(p.as_str());
         push_parts(&mut acc, (rels[i], "=", h.as_str(), "|"))
@@ -1563,21 +1563,21 @@ fn push_unique_flag(cc: &mut Vec<String>, flag: &str) {
 }
 
 fn push_extra_link_inputs(cc: &mut Vec<String>, extra: &NativeExtraOpts) {
-    for_n(extra.link_search.len()) { si =>
+    for(0..extra.link_search.len()) { si =>
         let d = extra.link_search[si].as_str();
         if(not(d.is_empty())) {
             if(d.starts_with("-L")) { Vec::push(cc, String::from(d)) }
             else { Vec::push(cc, String::from("-L") + d) }
         };
     };
-    for_n(extra.link_args.len()) { ai =>
+    for(0..extra.link_args.len()) { ai =>
         let a = extra.link_args[ai].as_str();
         if(not(a.is_empty())) { Vec::push(cc, String::from(a)) };
     }
 }
 
 fn push_extra_link_libs(cc: &mut Vec<String>, extra: &NativeExtraOpts) {
-    for_n(extra.link_libs.len()) { li =>
+    for(0..extra.link_libs.len()) { li =>
         let l = extra.link_libs[li].as_str();
         if(not(l.is_empty())) {
             if(l.starts_with("-l")) { Vec::push(cc, String::from(l)) }
@@ -1597,7 +1597,7 @@ fn push_link_tail_spec(cc: &mut Vec<String>, rt: &str, target: &str, links: &Vec
     Vec::push(cc, String::from("-o"));
     Vec::push(cc, String::from(target));
     push_extra_link_libs(cc, extra);
-    for_n(links.len()) { li =>
+    for(0..links.len()) { li =>
         let lf = links[li].as_str();
         let skip = (spec.is_android and { lf == "-lpthread" })
             or { (spec.is_windows or { spec.is_macos }) and { lf == "-lpthread" or { lf == "-ldl" } or { lf == "-lm" } } };
@@ -1741,7 +1741,7 @@ fn link_compiled_with_rt(
             Vec::push(&mut obj_files, data_path);
             let mut shard_paths: Vec<String> = Vec::with_capacity(k);
             let mut miss_indices: Vec<usize> = Vec::new();
-            for_n(k) { si =>
+            for(0..k) { si =>
                 let sh = plan.shard_hashes[si];
                 let spath = str_cat((obj_cache_root.as_str(), "/x86-s3-", hex_i64(sh.0).as_str(), hex_i64(sh.1).as_str(), ".o"));
                 if(match(file_kind(clone(&spath))) { Ok(_) => true, Err(_) => false }) {
@@ -1764,7 +1764,7 @@ fn link_compiled_with_rt(
         let t_x86 = monotonic();
         let mut cc: Vec<String> = Vec::new();
         if(has_lld()) { Vec::push(&mut cc, String::from("-fuse-ld=lld")) };
-        for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
+        for(0..obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
         push_extra_link_inputs(&mut cc, extra);
         Vec::push(&mut cc, rt);
         Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
@@ -1772,7 +1772,7 @@ fn link_compiled_with_rt(
         Vec::push(&mut cc, String::from(target));
         push_extra_link_libs(&mut cc, extra);
         let links = &compiled.links;
-        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
+        for(0..links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
         push_unique_flag(&mut cc, "-lpthread");
         push_unique_flag(&mut cc, "-ldl");
         push_unique_flag(&mut cc, "-lm");
@@ -1791,7 +1791,7 @@ fn link_compiled_with_rt(
     };
     if(debug and { compiled.debug.enabled }) {
         if(current_dir()) { cwd =>
-            for_n(compiled.debug.files.len()) { fi =>
+            for(0..compiled.debug.files.len()) { fi =>
                 if(compiled.debug.files[fi].1.as_str() == ".") { compiled.debug.files[fi].1 = clone(&cwd) };
             }
         };
@@ -1851,7 +1851,7 @@ fn link_compiled_with_rt(
             let mut dirty_shards: Vec<usize> = Vec::new();
             pre_hashes = Vec::with_capacity(total_shards);
             shards = map_n(total_shards) { _ => Vec::new() };
-            for_n(total_shards) { si =>
+            for(0..total_shards) { si =>
                 let h = str_cat(("core-v1-", plan.shard_hashes[si].as_str()));
                 let obj_path = str_cat((obj_cache_root.as_str(), "/", h.as_str(), ".o"));
                 let hit = match(file_kind(obj_path)) { Ok(_) => true, Err(_) => false };
@@ -1968,7 +1968,7 @@ fn link_compiled_with_rt(
         let mut obj_files: Vec<String> = Vec::with_capacity(total_shards);
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_list: Vec<(usize, String)> = Vec::new();
-        for_n(total_shards) { si =>
+        for(0..total_shards) { si =>
             let bc = replace(&mut shards[si], Vec::new());
             let h = clone(&hashes[si]);
             let obj_path = str_cat((cache_dir.as_str(), "/", h.as_str(), ".o"));
@@ -1993,7 +1993,7 @@ fn link_compiled_with_rt(
             let lto_f = if(lto_mode == 2) { "-flto=full" } else if(lto_mode == 1) { "-flto=thin" } else { "" };
             if(miss_count == 1 or { win_host }) {
                 // Direct process invocation: zero shell, works identically on Windows and POSIX!
-                for_n(miss_count) { mi =>
+                for(0..miss_count) { mi =>
                     let h = miss_list[mi].1.as_str();
                     let bc_p = str_cat((cache_dir.as_str(), "/", h, ".", run_tag.as_str(), ".bc"));
                     let out_p = str_cat((cache_dir.as_str(), "/", h, ".o"));
@@ -2040,7 +2040,7 @@ fn link_compiled_with_rt(
                     clone(&cpu_flag),
                     String::from(lto_f)
                 ]);
-                for_n(miss_count) { mi => let h = clone(&miss_list[mi].1); Vec::push(&mut sh_args, h) };
+                for(0..miss_count) { mi => let h = clone(&miss_list[mi].1); Vec::push(&mut sh_args, h) };
                 match(run_process(String::from("sh"), sh_args, Vec::new())) {
                     Ok(r) => if(r.code != 0i32) {
                         let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
@@ -2050,7 +2050,7 @@ fn link_compiled_with_rt(
                 }
             } else {
                 let mut miss_input = String::with_capacity(miss_count * 36);
-                for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
+                for(0..miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
                 let sh_cmd = "cc=\"$1\"; d=\"$2\"; t=\"$3\"; nc=\"$4\"; f1=\"$5\"; f2=\"$6\"; f3=\"$7\"; f4=\"$8\"; f5=\"$9\"; shift 9; f6=\"$1\"; h=\"$2\"; if [ \"$nc\" = \"1\" ]; then \"$cc\" -c $f1 $f2 $f3 $f4 $f5 $f6 -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"; else \"$cc\" -c $f1 $f2 $f3 $f4 $f5 $f6 -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"; fi";
                 let x_args = Vec::from_array([
                     String::from("-P"), jobs.to_string(),
@@ -2104,11 +2104,11 @@ fn link_compiled_with_rt(
         } else { if(lld_ok) {
             Vec::push(&mut cc, String::from("-fuse-ld=lld"))
         }; };
-        for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
+        for(0..obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
         push_link_tail_spec(&mut cc, rt_path, target, links, spec, extra);
         let lres = run_process(clone(&link_bin), replace(&mut cc, Vec::new()), Vec::new());
         if(no_cache) {
-            for_n(obj_files.len()) { oi => let _ = remove_file(clone(&obj_files[oi])); () }
+            for(0..obj_files.len()) { oi => let _ = remove_file(clone(&obj_files[oi])); () }
         };
         match(lres) {
             Ok(r) => if(r.code != 0i32) {
@@ -2182,7 +2182,7 @@ pub fn build_native_target_ext(
         Ok(_) =>
             if(not(no_cache) and { not(spec.is_wasm) }) {
                 let mut all_files = clone(&compiled.source_files);
-                for_n(extra.link_args.len()) { ai =>
+                for(0..extra.link_args.len()) { ai =>
                     let fp = extra.link_args[ai].as_str();
                     if(not(fp.is_empty()) and { not(fp.starts_with("-")) }) {
                         if(file_stamp(fp).is_some()) {
@@ -2299,7 +2299,7 @@ fn save_cached_check(front_dir: &str, key: &str, user_files: usize, paths: &Vec<
         let mut out = String::with_capacity(paths.len() * 80 + 128);
         push_parts(&mut out, ("GCHK01\t", user_files, "\nself\t", sl, "\t", sm, "\t", sc, "\n"));
         let mut ok = true;
-        for_n(paths.len()) { i =>
+        for(0..paths.len()) { i =>
             if(ok) {
                 let fp = paths[i].as_str();
                 match(read_file(String::from(fp))) {

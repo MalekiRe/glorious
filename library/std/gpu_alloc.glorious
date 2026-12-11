@@ -224,7 +224,7 @@ impl GpuArenaDev {
         let mut sizes: Vec<u32> = Vec::with_capacity(n);
         let mut offs: Vec<u32> = Vec::with_capacity(n);
         let mut total = 0u32;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let req = lane_sizes[i];
             let sz = if(req == 0u32) { 0u32 } else { gpu_align_up_u32(req, eff_align) };
             Vec::push(&mut sizes, sz);
@@ -238,7 +238,7 @@ impl GpuArenaDev {
         } else { 0u32 };
         let aligned_base = gpu_align_up_u32(raw_base, eff_align);
         let mut out: Vec<(Bool, u32, u64)> = Vec::with_capacity(n);
-        for_n(n) { i =>
+        for(0..n) { i =>
             let sz = sizes[i];
             let byte_off = int_wrapping_add(aligned_base, offs[i]);
             let ok = if(sz == 0u32) { true } else {
@@ -619,7 +619,7 @@ impl GpuSlab {
         if(self.is_cuda) {
             let _ = unsafe { glo_abi_cu_memset_d32(self.meta_ptr, 0u32, self.meta_words) }; ()
         } else {
-            for_n(self.meta_words) { i =>
+            for(0..self.meta_words) { i =>
                 unsafe { atomic_store<u32>(ptr_mut_at<u32>((self.meta_ptr as usize) + i * 4usize), 0u32, 2) }
             }
         }
@@ -627,7 +627,7 @@ impl GpuSlab {
 
     pub fn allocated_blocks_cpu(self: &GpuSlab) -> u32 {
         let mut total = 0u32;
-        for_n(self.meta_words) { i =>
+        for(0..self.meta_words) { i =>
             let w = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.meta_ptr as usize) + i * 4usize)), 1) };
             total = total + popc_u32_cpu(w)
         };
@@ -841,7 +841,7 @@ impl GpuString {
 
     pub fn push_str_cpu(s: &mut GpuString, text: &str) {
         let bs = text.as_bytes();
-        for_n(bs.len()) { i => GpuString::push_byte_cpu(s, bs[i]) }
+        for(0..bs.len()) { i => GpuString::push_byte_cpu(s, bs[i]) }
     }
 
     pub fn push_u32_dec_cpu(s: &mut GpuString, mut val: u32) {
@@ -900,7 +900,7 @@ impl GpuString {
         let n = self.len as usize;
         if(self.data_ptr == 0u64 or { n == 0 }) { String::new() } else {
             let mut bs: Vec<u8> = Vec::with_capacity(n);
-            for_n(n) { i =>
+            for(0..n) { i =>
                 let b = unsafe { ptr_read<u8>((self.data_ptr as usize) + i, -8) };
                 Vec::push(&mut bs, b)
             };

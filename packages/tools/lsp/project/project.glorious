@@ -73,7 +73,7 @@ pub fn normalize_path(raw: &str) -> String {
     let abs = raw.starts_with("/");
     let segs = raw.split("/");
     let mut stack: Vec<&str> = Vec::new();
-    for_n(segs.len()) { i =>
+    for(0..segs.len()) { i =>
         let s = segs[i];
         if(s.len() == 0 or { s == "." }) { () }
         else if(s == "..") {
@@ -87,7 +87,7 @@ pub fn normalize_path(raw: &str) -> String {
         }
     };
     let mut out = if(abs) { String::from("/") } else { String::new() };
-    for_n(stack.len()) { i =>
+    for(0..stack.len()) { i =>
         if(i > 0) { out.push_str("/") };
         out.push_str(stack[i])
     };
@@ -116,7 +116,7 @@ fn url_slug(url: &str) -> String {
     let seg = s.slice(start, bs.len());
     let tb = seg.as_bytes();
     let mut out = String::new();
-    for_n(tb.len()) { i =>
+    for(0..tb.len()) { i =>
         let c = int(tb[i]);
         let ok = (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } }
             or { c >= 48 and { c <= 57 } } or { c == 95 } or { c == 45 };
@@ -275,7 +275,7 @@ fn parse_dep_value(name: &str, val: &str) -> DepSpec {
     if(v.starts_with("{") and { v.ends_with("}") }) {
         let inner = v.slice(1, v.len() - 1);
         let items = split_inline_items(inner);
-        for_n(items.len()) { i =>
+        for(0..items.len()) { i =>
             match(split_kv(items[i])) {
                 Some((fk, fv)) => apply_dep_field(&mut d, unquote(fk).as_str(), fv),
                 None => ()
@@ -298,7 +298,7 @@ fn parse_manifest(text: &str) -> ParsedManifest {
     let mut section = String::new();
     let mut cur_dep_idx: Option<usize> = None;
     let lines = text.split("\n");
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let raw = strip_comment(lines[i]).trim();
         if(raw.len() > 0) {
             if(raw.starts_with("[[") and { raw.ends_with("]]") }) {
@@ -347,7 +347,7 @@ fn parse_lock(text: &str) -> Vec<LockEntry> {
     let mut out: Vec<LockEntry> = Vec::new();
     let mut in_pkg = false;
     let lines = text.split("\n");
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let raw = strip_comment(lines[i]).trim();
         if(raw.len() > 0) {
             if(raw.starts_with("[[") and { raw.ends_with("]]") }) {
@@ -406,7 +406,7 @@ fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_l
             String::from("lib.glorious")
         ])
     };
-    for_n(cands.len()) { i =>
+    for(0..cands.len()) { i =>
         let p = join_norm(pkg_dir, cands[i].as_str());
         if(is_file(p.as_str())) { return(Some(p), @resolve_entry_file) };
     };
@@ -427,7 +427,7 @@ fn extract_git_commit(source: &str, url: &str) -> String {
     if(not(source.starts_with(pref.as_str()))) { return(String::new(), @extract_git_commit) };
     let bs = source.as_bytes();
     let mut hash = bs.len();
-    for_n(bs.len()) { i => if(int(bs[i]) == 35) { hash = i }; };
+    for(0..bs.len()) { i => if(int(bs[i]) == 35) { hash = i }; };
     if(hash + 1 < bs.len()) { String::from(source.slice(hash + 1, bs.len())) } else { String::new() }
 }
 
@@ -458,7 +458,7 @@ fn resolve_dep_dir(
             match(list_dir(clone(&checkouts))) {
                 Ok(mut entries) =>
                     Vec::sort(&mut entries);
-                    for_n(entries.len()) { ei =>
+                    for(0..entries.len()) { ei =>
                         if(commit.len() == 0) {
                             let cand = join_norm(checkouts.as_str(), entries[ei].as_str());
                             if(is_file(join_norm(cand.as_str(), ".glorious-checkout").as_str()) or { is_dir(cand.as_str()) }) {
@@ -569,7 +569,7 @@ pub fn discover(
             };
             if(rm.name.len() > 0 and { lib_entry.len() > 0 } and { lib_entry.as_str() != norm_doc.as_str() }) {
                 let mut is_extra_bin = false;
-                for_n(rm.bins.len()) { bi =>
+                for(0..rm.bins.len()) { bi =>
                     if(join_norm(found_dir.as_str(), rm.bins[bi].as_str()).as_str() == norm_doc.as_str()) {
                         is_extra_bin = true
                     };
@@ -587,7 +587,7 @@ pub fn discover(
             // BFS over direct + transitive dependencies.
             let mut queue_dir: Vec<String> = Vec::new();
             let mut queue_dep: Vec<DepSpec> = Vec::new();
-            for_n(rm.deps.len()) { i =>
+            for(0..rm.deps.len()) { i =>
                 Vec::push(&mut queue_dir, clone(&found_dir));
                 let d = &rm.deps[i];
                 Vec::push(&mut queue_dep, DepSpec {
@@ -632,7 +632,7 @@ pub fn discover(
                                     });
                                     match(&dman) {
                                         Some(dm) =>
-                                            for_n(dm.deps.len()) { ti =>
+                                            for(0..dm.deps.len()) { ti =>
                                                 let td = &dm.deps[ti];
                                                 if(not(seen.contains(&td.name))) {
                                                     Vec::push(&mut queue_dir, clone(&dep_dir));

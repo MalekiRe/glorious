@@ -338,7 +338,7 @@ unsafe fn kind_of(path: &str) -> Result<FileKind, IoError> {
 unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Result<Finished, IoError> {
     let n = Vec::len(args);
     let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
-    for_n(n) { i =>
+    for(0..n) { i =>
         ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
 };
     let in_len = Vec::len(&input);
@@ -378,7 +378,7 @@ unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Resul
     free(out_slots);
     free(prog_c);
     if(in_buf != 0usize) { free(in_buf) };
-    for_n(n) { j => free(ptr_read<usize>(argv + j * 8usize, -64)); };
+    for(0..n) { j => free(ptr_read<usize>(argv + j * 8usize, -64)); };
     free(argv);
     got
 }
@@ -511,7 +511,7 @@ unsafe fn variables() -> Result<Vec<(String, String)>, IoError> {
         let mut entries = Vec::new();
         between_zeros(&raw, 0, Vec::new(), &mut entries);
         let mut out = Vec::new();
-        for_n(Vec::len(&entries)) { i =>
+        for(0..Vec::len(&entries)) { i =>
             let text = String::as_str(Vec::index(&entries, i));
             match(text.find("=")) {
                 Some(eq) => Vec::push(&mut out, (String::from(text.slice(0, eq)), String::from(text.slice(eq + 1, text.len())))),
@@ -580,7 +580,7 @@ unsafe fn answered(r: i32) -> Result<(), IoError> { if(r < 0i32) { Err(refused()
 unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> {
     let n = Vec::len(args);
     let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
-    for_n(n) { i =>
+    for(0..n) { i =>
         ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
 };
     let prog_c = c_string(program);
@@ -596,7 +596,7 @@ unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(i32,
     };
     free(out4);
     free(prog_c);
-    for_n(n) { j => free(ptr_read<usize>(argv + j * 8usize, -64)); };
+    for(0..n) { j => free(ptr_read<usize>(argv + j * 8usize, -64)); };
     free(argv);
     got
 }
@@ -803,7 +803,7 @@ pub fn read_line() -> Option<String> / {Console} {
                 };
                 let end = if(pos > 0 and { int(*Vec::index(&buf, pos - 1usize)) == 13 }) { pos - 1usize } else { pos };
                 let mut line = Vec::with_capacity(end);
-                for_n(end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
+                for(0..end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
                 text_of(line),
             None =>
                 if(any) {
@@ -811,7 +811,7 @@ pub fn read_line() -> Option<String> / {Console} {
                     let end = if(total > 0 and { int(*Vec::index(&buf, total - 1usize)) == 13 }) { total - 1usize } else { total };
                     if(end < total) {
                         let mut line = Vec::with_capacity(end);
-                        for_n(end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
+                        for(0..end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
                         text_of(line)
                     } else { text_of(buf) }
                 } else { None }

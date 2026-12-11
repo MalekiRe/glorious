@@ -112,7 +112,7 @@ pub fn ct_val_key(v: &CtVal) -> String {
             let mut out = String::from("s");
             out.push_str(bs.len().to_string().as_str());
             out.push('_');
-            for_n(bs.len()) { i =>
+            for(0..bs.len()) { i =>
                 let c = int(bs[i]);
                 if((c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }) { out.push(char(c) else { '_' }) }
                 else { out.push('_'); out.push_str(c.to_string().as_str()) }
@@ -121,7 +121,7 @@ pub fn ct_val_key(v: &CtVal) -> String {
         CtVal::Bytes(bs) =>
             let mut h1 = 1469598103934665603i64;
             let mut h2 = 3735928559i64;
-            for_n(bs.len()) { i =>
+            for(0..bs.len()) { i =>
                 let b = int(bs[i]);
                 h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
                 h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
@@ -132,16 +132,16 @@ pub fn ct_val_key(v: &CtVal) -> String {
         CtVal::Tuple(xs) =>
             let mut out = String::from("t");
             out.push_str(xs.len().to_string().as_str());
-            for_n(xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
+            for(0..xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
             out,
         CtVal::Array(xs) =>
             let mut out = String::from("a");
             out.push_str(xs.len().to_string().as_str());
-            for_n(xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
+            for(0..xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
             out,
         CtVal::Record(cd, fs) =>
             let mut out = str_cat(("r", *cd, "_", fs.len()));
-            for_n(fs.len()) { i => out.push('_'); out.push_str(ct_val_key(&fs[i]).as_str()) };
+            for(0..fs.len()) { i => out.push('_'); out.push_str(ct_val_key(&fs[i]).as_str()) };
             out,
         CtVal::Ref(c) => str_cat(("ref", *c)),
         CtVal::Closure(c) => str_cat(("clo", *c)),
@@ -204,7 +204,7 @@ pub fn ct_type_name(cx: &Cx, st: usize) -> String {
         let n = cx.s.nodes[x];
         if(n.k == T_TUPLE) {
             let mut out = String::from("(");
-            for_n(n.n) { i => if(i > 0) { out.push_str(", ") }; out.push_str(ct_type_name(cx, cx.s.kids[n.a + i]).as_str()) };
+            for(0..n.n) { i => if(i > 0) { out.push_str(", ") }; out.push_str(ct_type_name(cx, cx.s.kids[n.a + i]).as_str()) };
             if(n.n == 1) { out.push(',') };
             out.push(')'); out
         } else if(n.k == T_REF and { n.n > 0 }) {
@@ -217,7 +217,7 @@ pub fn ct_type_name(cx: &Cx, st: usize) -> String {
             let base = if(cut + 1 < hn.len()) { hn.slice(cut + 1, hn.len()) } else { hn };
             let mut out = String::from(base);
             let mut first = true;
-            for_n(n.n) { i =>
+            for(0..n.n) { i =>
                 let ak = find(&cx.s, cx.s.kids[n.a + i]);
                 if(cx.s.nodes[ak].k != T_LIFE) {
                     if(first) { out.push('<'); first = false } else { out.push_str(", ") };
@@ -370,7 +370,7 @@ fn ct_variant_attrs_of(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>
         None => Vec::new(),
         Some((_, ctors, _)) =>
             let mut found = NAMES_NO;
-            for_n(ctors.len()) { i =>
+            for(0..ctors.len()) { i =>
                 if(found == NAMES_NO) {
                     let cd = ctors[i];
                     let own = p.decls[cd].own_name.as_str();
@@ -504,7 +504,7 @@ fn ct_lower_ty_local(
                         let tid = match(HashMap::get(tids, &decl)) { Some(id) => *id, None => let id = *next_tid; *next_tid = id + 1; HashMap::insert(tids, decl, id); id };
                         let ps0 = parts(&cx.s, x);
                         let mut arg_ts = Vec::new();
-                        for_n(ps0.len()) { i =>
+                        for(0..ps0.len()) { i =>
                             let rp = find(&cx.s, ps0[i]);
                             if(cx.s.nodes[rp].k != T_LIFE) { Vec::push(&mut arg_ts, ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, rp, depth + 1)) };
                         };
@@ -514,7 +514,7 @@ fn ct_lower_ty_local(
                             HashMap::insert(done, dt, true);
                             let cdecls = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
                             let mut cdata = Vec::with_capacity(cdecls.len());
-                            for_n(cdecls.len()) { ci_idx =>
+                            for(0..cdecls.len()) { ci_idx =>
                                 let cd = cdecls[ci_idx];
                                 let ci = ctor_info(p, cx, cd);
                                 let f_ty = if(ps0.len() > 0) { subst(&mut cx.s, ci.fields, &ps0) } else { ci.fields };
@@ -523,7 +523,7 @@ fn ct_lower_ty_local(
                                 Vec::push(&mut cdata, (ci_idx + 1, list_of(ts, &fts_c)))
                             };
                             let cs_start = ts.ctors.len();
-                            for_n(cdata.len()) { k => Vec::push(&mut ts.ctors, cdata[k]) };
+                            for(0..cdata.len()) { k => Vec::push(&mut ts.ctors, cdata[k]) };
                             add_data(ts, Data { name: tid, args: args_s, ctors: Span { start: cs_start, len: cdata.len() } })
                         };
                         dt
@@ -668,7 +668,7 @@ fn ct_parse_float(raw: &str, neg: Bool, is_f32: Bool) -> i64 {
     if(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
         i = i + 1; let mut exp_neg = false;
         if(i < end and { int(b[i]) == 45 }) { exp_neg = true; i = i + 1 } else { if(i < end and { int(b[i]) == 43 }) { i = i + 1 }; };
-        for_range(i, end) { k => let c = int(b[k]); if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) }; };
+        for(i..end) { k => let c = int(b[k]); if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) }; };
         if(exp_neg) { exp_val = 0 - exp_val };
     };
     let mut bits = if(digits == 0) { 0i64 } else { f64_of_decimal(digits, exp_val + extra_exp - frac_digits) };
@@ -701,7 +701,7 @@ fn ct_unescape_str(raw: &str) -> String {
         while({ i < b.len() and { int(b[i]) == 35 } }) { hashes = hashes + 1; i = i + 1 };
         if(i < b.len() and { int(b[i]) == 34 }) { i = i + 1 };
         let end = if(b.len() >= i + 1 + hashes) { b.len() - 1 - hashes } else { b.len() };
-        for_range(i, end) { k => Vec::push(&mut out, b[k]) }
+        for(i..end) { k => Vec::push(&mut out, b[k]) }
     } else {
         let (mut i, end) = (if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 }, if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() });
         while({ i < end }) {
@@ -969,7 +969,7 @@ fn ct_bind_pat_force(p: &Source, cx: &Cx, env: &mut CtEnv, q: usize, val: CtVal,
     let mut matched = Vec::new();
     let ok = ct_match_pat(p, cx, env, q, &val, &mut matched);
     if(not(ok)) { ct_fail(String::from("comptime: irrefutable pattern failed to match")) };
-    for_n(matched.len()) { i =>
+    for(0..matched.len()) { i =>
         let entry = &matched[i];
         let (lid, v, m) = (entry.0, clone_ct_val(&entry.1), force_mut or { entry.2 });
         ct_bind_val(env, lid, v, m)
@@ -1186,7 +1186,7 @@ fn ct_call_closure(
                 if(ok) {
                     matched_arm = true;
                     let saved = env.binds.len();
-                    for_n(mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
+                    for(0..mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
                     res = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
                     Vec::truncate(&mut env.binds, saved)
                 };
@@ -1255,7 +1255,7 @@ fn ct_eval_fn_call(
     let (pf, pb, pr, pp, ps) = (env.file, replace(&mut env.binds, Vec::new()), replace(&mut env.rigids, rigids), replace(&mut env.params, params), env.self_ty);
     env.file = file; env.self_ty = self_ty; env.depth = env.depth + 1;
     if(body.fn_lbl != HNONE) { ct_bind_val(env, body.fn_lbl, CtVal::Label(body.fn_lbl), false) };
-    for_n(if(root_cl.pats.len < args.len()) { root_cl.pats.len } else { args.len() }) { i =>
+    for(0..(if(root_cl.pats.len < args.len()) { root_cl.pats.len } else { args.len() })) { i =>
         ct_bind_pat_force(p, cx, env, cx.hir.ids[root_cl.pats.start + i], clone_ct_val(&args[i]), false)
     };
     let res = handle {
@@ -1511,7 +1511,7 @@ fn ct_eval_for_fields(
         } else { NONE }
     };
     let cid = match(val_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         ct_step(env);
         let fval = match(&env.cells[cid]) {
             CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { CtVal::Unit },
@@ -1554,7 +1554,7 @@ fn ct_eval_for_fields_of(
     let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_fields_of` expects a trailing block `{ name, size, align, type_name => ... }`")) };
     if(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_fields_of) };
     let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         ct_step(env);
         let fnm = clone(&fields[fi].0);
         let f_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, fields[fi].1, 0);
@@ -1595,7 +1595,7 @@ fn ct_eval_for_fields_pair(
     };
     let acid = match(a_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
     let bcid = match(b_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
-    for_n(fields.len()) { fi =>
+    for(0..fields.len()) { fi =>
         ct_step(env);
         let fva = match(&env.cells[acid]) {
             CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { CtVal::Unit },
@@ -1728,7 +1728,7 @@ fn ct_eval_for_variants_of(
     let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_variants_of` expects a trailing block `{ name, tag, field_count => ... }`")) };
     if(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_variants_of) };
     let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
-    for_n(ctors.len()) { ci =>
+    for(0..ctors.len()) { ci =>
         ct_step(env);
         let cd = ctors[ci];
         let vname = clone(&p.decls[cd].name);
@@ -1924,13 +1924,13 @@ fn ct_eval_call(
     if(cname == "match" and { args.len() == 2 }) {
         let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
         let clauses = match(cx.hir.ex[args[1]]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime: match expects arm block")) };
-        for_n(clauses.len) { i =>
+        for(0..clauses.len) { i =>
             let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
             let mut mbinds = Vec::new();
             let ok = if(cl.pats.len == 0) { true } else { ct_match_pat(p, cx, env, cx.hir.ids[cl.pats.start], &sv, &mut mbinds) };
             if(ok) {
                 let saved = env.binds.len();
-                for_n(mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
+                for(0..mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
                 let out = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
                 Vec::truncate(&mut env.binds, saved);
                 return(out, @ct_eval_call)
@@ -1993,7 +1993,7 @@ fn ct_eval_call(
             let res_targs = map_n(raw_targs.len()) { i => ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, raw_targs[i], 0) };
             let sig = fn_sig(p, cx, cdecl);
             let mut sub_rigids = Vec::new();
-            for_n(sig.glen) { gi => if(gi < res_targs.len() and { res_targs[gi] != NONE }) { Vec::push(&mut sub_rigids, (cx.gparams[sig.gstart + gi].name, res_targs[gi])) }; };
+            for(0..sig.glen) { gi => if(gi < res_targs.len() and { res_targs[gi] != NONE }) { Vec::push(&mut sub_rigids, (cx.gparams[sig.gstart + gi].name, res_targs[gi])) }; };
             return(ct_eval_fn_call(p, cx, ctors_of, call_targs, env, p.decls[cdecl].file, p.decls[cdecl].home, cdecl, p.decls[cdecl].node, arg_vs, sub_rigids, res_targs, NONE), @ct_eval_call)
         }; }
     };
@@ -2115,7 +2115,7 @@ fn ct_eval_dot_call(
                 }
             } else { eval_expr(p, cx, ctors_of, call_targs, env, recv_e) };
             let mut full = Vec::from_array([rval]);
-            for_n(args.len()) { i => Vec::push(&mut full, eval_expr(p, cx, ctors_of, call_targs, env, args[i])) };
+            for(0..args.len()) { i => Vec::push(&mut full, eval_expr(p, cx, ctors_of, call_targs, env, args[i])) };
             return(ct_eval_fn_call(p, cx, ctors_of, call_targs, env, p.decls[inh].file, p.decls[inh].home, inh, p.decls[inh].node, full, Vec::new(), Vec::new(), base), @ct_eval_dot_call)
         };
     };
@@ -2249,7 +2249,7 @@ fn eval_expr(
             let mut vals = if(spread != HNONE) {
                 match(eval_expr(p, cx, ctors_of, call_targs, env, spread)) { CtVal::Record(_, sfs) => sfs, _ => map_n(fnames.len()) { _ => CtVal::Unit } }
             } else { map_n(fnames.len()) { _ => CtVal::Unit } };
-            for_n(fsp.len) { k =>
+            for(0..fsp.len) { k =>
                 let rf = cx.hir.rf[fsp.start + k];
                 if(rf.name_tok != HNONE) {
                     let fnm = Tree::token_text(t, rf.name_tok);
@@ -2282,7 +2282,7 @@ fn eval_expr(
             let stars = borrow_stars(flags);
             if(stars > 0) {
                 let mut v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
-                for_n(stars - 1) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
+                for(0..stars - 1) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
                 v
             } else {
                 match(cx.hir.ex[inner]) {
@@ -2299,7 +2299,7 @@ fn eval_expr(
             },
         HExpr::Deref(inner, stars) =>
             let mut v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
-            for_n(stars) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
+            for(0..stars) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
             v,
         HExpr::Unary(op_tok, _, inner) =>
             let op = if(op_tok != HNONE) { Tree::token_text(t, op_tok) } else { "" };
@@ -2386,7 +2386,7 @@ fn embed_is_abs_path(path: &str) -> Bool {
 fn embed_dir_of_path(path: &str) -> String {
     let bs = path.as_bytes();
     let mut slash = NONE;
-    for_n(bs.len()) { i => if(int(bs[i]) == 47 or { int(bs[i]) == 92 }) { slash = i }; };
+    for(0..bs.len()) { i => if(int(bs[i]) == 47 or { int(bs[i]) == 92 }) { slash = i }; };
     if(slash == NONE) { String::from(".") }
     else if(slash == 0) { String::from("/") }
     else { String::from(path.slice(0, slash)) }
@@ -2457,7 +2457,7 @@ pub fn ct_val_to_bytes(v: &CtVal) -> Option<Vec<u8>> {
         CtVal::Str(s) => let sb = s.as_bytes(); Some(map_n(sb.len()) { i => sb[i] }),
         CtVal::Array(xs) =>
             let mut out: Vec<u8> = Vec::with_capacity(xs.len());
-            for_n(xs.len()) { i =>
+            for(0..xs.len()) { i =>
                 match(&xs[i]) {
                     CtVal::Int(n, _) => Vec::push(&mut out, int_and(*n, 255i128) as u8),
                     _ => return(None, @ct_val_to_bytes)
@@ -2475,10 +2475,10 @@ fn make_ct_env(
     rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize, ct_binds: &Vec<(usize, CtVal)>
 ) -> CtEnv {
     let (mut ok_d, mut err_d) = (NONE, NONE);
-    for_n(p.decls.len()) { d =>
+    for(0..p.decls.len()) { d =>
         if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "Result" }) {
             if(HashMap::get(ctors_of, &d)) { cs =>
-                for_n(cs.len()) { i =>
+                for(0..cs.len()) { i =>
                     let nm = p.decls[cs[i]].name.as_str();
                     if(nm == "Ok") { ok_d = cs[i] } else { if(nm == "Err") { err_d = cs[i] }; }
                 }
@@ -2486,7 +2486,7 @@ fn make_ct_env(
         };
     };
     let mut binds = Vec::with_capacity(ct_binds.len());
-    for_n(ct_binds.len()) { i => let cb = &ct_binds[i]; Vec::push(&mut binds, CtBind { lid: cb.0, val: clone_ct_val(&cb.1), cell: None }) };
+    for(0..ct_binds.len()) { i => let cb = &ct_binds[i]; Vec::push(&mut binds, CtBind { lid: cb.0, val: clone_ct_val(&cb.1), cell: None }) };
     CtEnv {
         file: file, binds: binds, cells: Vec::new(), closures: Vec::new(),
         rigids: rigids, params: params, self_ty: self_ty, steps: 0, depth: 0,

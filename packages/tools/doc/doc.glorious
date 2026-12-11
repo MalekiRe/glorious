@@ -99,7 +99,7 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
     std::host::FileChange, std::host::Console} {
     let ext = if(md) { ".md" } else { ".html" };
     let mut ok = true;
-    for_n(d.pages.len()) {
+    for(0..d.pages.len()) {
         i =>
             if(not(d.pages[i].external)) {
                 let name = clone(&d.pages[i].file) + ext;
@@ -115,10 +115,10 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
     if(not(put(out, "search.json", search.as_str()))) { ok = false };
     if(not(md)) {
         let mut any_src = false;
-        for_n(d.src_slugs.len()) { f => if(d.src_slugs[f].len() > 0) { any_src = true }; };
+        for(0..d.src_slugs.len()) { f => if(d.src_slugs[f].len() > 0) { any_src = true }; };
         if(any_src) {
             match(make_dir(String::from(out) + "/src")) { _ => () };
-            for_n(d.src_slugs.len()) {
+            for(0..d.src_slugs.len()) {
                 f =>
                     if(d.src_slugs[f].len() > 0) {
                         let sname = str_cat(("src/", d.src_slugs[f].as_str(), ".html"));
@@ -144,7 +144,7 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
 fn counts(d: &Docs) -> (usize, usize) {
     let mut pages = 0;
     let mut items = 0;
-    for_n(d.pages.len()) {
+    for(0..d.pages.len()) {
         i =>
             if(not(d.pages[i].external)) {
                 pages = pages + 1;

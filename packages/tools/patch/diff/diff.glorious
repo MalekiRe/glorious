@@ -50,10 +50,10 @@ pub struct PatchPlan {
 fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
     let mut h = 1469598103934665603i64;
     let tb = type_name.as_bytes();
-    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
+    for(0..tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
     h = int_wrapping_mul(int_xor(h, 46i64), 1099511628211i64);
     let fb = field_name.as_bytes();
-    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
+    for(0..fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
     if(h >= 0i64) { h as u64 } else { int_or(int_and(h, 9223372036854775807i64) as u64, 9223372036854775808u64) }
 }
 
@@ -69,7 +69,7 @@ fn parse_eff_set(row: &str) -> Vec<String> {
     if(end >= 2 and { bs[0] == 123u8 } and { bs[end - 1] == 125u8 }) { start = 1; end = end - 1 };
     if(start >= end) { return(out, @parse_eff_set) };
     let mut cur = start;
-    for_range(start, end) { i =>
+    for(start..end) { i =>
         if(bs[i] == 44u8) {
             let tok = row.slice(cur, i);
             if(not(tok.is_empty())) { push_unique_s(&mut out, String::from(tok)) };
@@ -132,7 +132,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     let mut needs_adapt = false;
 
     // 1. Struct layout evolution & zero-move compatibility check
-    for_n(old_meta.structs.len()) { si =>
+    for(0..old_meta.structs.len()) { si =>
         let os = &old_meta.structs[si];
         match(find_struct(new_meta, os.name.as_str())) {
             None => Vec::push(&mut rejections, str_cat(("REJECT [struct-removed]: live struct `", os.name.as_str(), "` was removed"))),
@@ -159,7 +159,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     let mut added: Vec<AddedField> = Vec::new();
                     let mut phys: Vec<(String, String)> = Vec::new();
                     let mut pad_idx = 0usize;
-                    for_n(os.fields.len()) { fi =>
+                    for(0..os.fields.len()) { fi =>
                         let of = &os.fields[fi];
                         match(find_idx(ns.fields.len()) { j => ns.fields[j].name.as_str() == of.name.as_str() }) {
                             None =>
@@ -180,7 +180,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                                 }
                         }
                     };
-                    for_n(ns.fields.len()) { j =>
+                    for(0..ns.fields.len()) { j =>
                         let nf = &ns.fields[j];
                         let in_old = any_of(os.fields.len()) { fi => os.fields[fi].name.as_str() == nf.name.as_str() };
                         if(not(in_old)) {
@@ -204,7 +204,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         push_unique_s(&mut evolved_types, clone(&os.name));
                         if(reordered) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` reordered fields -> preserving original physical offsets"))) };
                         if(removed.len() > 0) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` removed ", removed.len(), " field(s) -> keeping inert padding"))) };
-                        for_n(added.len()) { ai =>
+                        for(0..added.len()) { ai =>
                             Vec::push(&mut notes, str_cat(("LAYOUT [side-table]: struct `", os.name.as_str(), "` added field `", added[ai].field_name.as_str(), ": ", added[ai].field_type.as_str(), "` -> routed via __glo_ext_get/__glo_ext_set (0-move)")))
                         }
                     };
@@ -217,7 +217,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     };
 
     // 2. Enum schema evolution & in-place compatibility check
-    for_n(old_meta.enums.len()) { ei =>
+    for(0..old_meta.enums.len()) { ei =>
         let oe = &old_meta.enums[ei];
         match(find_enum(new_meta, oe.name.as_str())) {
             None => Vec::push(&mut rejections, str_cat(("REJECT [enum-removed]: live enum `", oe.name.as_str(), "` was removed"))),
@@ -239,7 +239,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     )))
                 } else {
                     let mut compat = true;
-                    for_n(oe.variants.len()) { vi =>
+                    for(0..oe.variants.len()) { vi =>
                         let ov = &oe.variants[vi];
                         if(vi >= ne.variants.len()) {
                             compat = false;
@@ -253,7 +253,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         }
                     };
                     let mut added_vs: Vec<String> = Vec::new();
-                    for_range(oe.variants.len(), ne.variants.len()) { vi =>
+                    for(oe.variants.len()..ne.variants.len()) { vi =>
                         let v = &ne.variants[vi];
                         Vec::push(&mut added_vs, clone(&v.name))
                     };
@@ -271,7 +271,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     let mut seed_modified: Vec<String> = Vec::new();
     let mut reasons: HashMap<String, String> = HashMap::new();
 
-    for_n(old_meta.src_fns.len()) { i =>
+    for(0..old_meta.src_fns.len()) { i =>
         let osf = &old_meta.src_fns[i];
         let nm = osf.glorious_name.as_str();
         if(nm != "main") {
@@ -318,7 +318,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     // 4. Patch Closure Expansion across INLINED callers (fixpoint!)
     let mut closure: Vec<String> = Vec::new();
     let mut work: Vec<String> = Vec::new();
-    for_n(seed_modified.len()) { i =>
+    for(0..seed_modified.len()) { i =>
         push_unique_s(&mut closure, clone(&seed_modified[i]));
         Vec::push(&mut work, clone(&seed_modified[i]))
     };
@@ -328,7 +328,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
         fuel = fuel - 1;
         if(Vec::pop(&mut work)) { target =>
             // Find every live function in `old_meta.fns` that INLINED `target`!
-            for_n(old_meta.fns.len()) { fi =>
+            for(0..old_meta.fns.len()) { fi =>
                 let ofn = &old_meta.fns[fi];
                 let inlined_it = any_of(ofn.inlined_callees.len()) { k => ofn.inlined_callees[k].as_str() == target.as_str() };
                 if(inlined_it) {
@@ -367,7 +367,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
         hfuel = hfuel - 1;
         if(Vec::pop(&mut helper_work)) { cur =>
             if(find_live_fn(new_meta, cur.as_str())) { nfn =>
-                for_n(nfn.direct_callees.len()) { ci =>
+                for(0..nfn.direct_callees.len()) { ci =>
                     let cal = &nfn.direct_callees[ci];
                     if(not(is_internal_or_entry(cal.as_str())) and { find_live_fn(old_meta, cal.as_str()).is_none() } and { find_live_fn(new_meta, cal.as_str()).is_some() }) {
                         if(not(any_of(closure.len()) { j => closure[j].as_str() == cal.as_str() })) {
@@ -384,7 +384,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     // 6. Verify SSA ABI compatibility for every redirected live function & build FnActions!
     let mut fn_actions: Vec<FnAction> = Vec::new();
     let mut final_closure: Vec<String> = Vec::new();
-    for_n(closure.len()) { i =>
+    for(0..closure.len()) { i =>
         let nm = closure[i].as_str();
         let rsn = match(HashMap::get(&reasons, &closure[i])) { Some(r) => clone(r), None => String::from("modified") };
         match((find_live_fn(old_meta, nm), find_live_fn(new_meta, nm))) {
@@ -463,7 +463,7 @@ fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
     while({ i + nb.len() < bs.len() }) {
         let mut m = true;
         if(i > 0 and { is_ident_byte(bs[i - 1]) }) { m = false };
-        if(m) { for_n(nb.len()) { k => if(bs[i + k] != nb[k]) { m = false }; } };
+        if(m) { for(0..nb.len()) { k => if(bs[i + k] != nb[k]) { m = false }; } };
         if(m) {
             let mut j = i + nb.len();
             while({ j < bs.len() and { is_ws_byte(bs[j]) } }) { j = j + 1 };
@@ -471,7 +471,7 @@ fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
                 if(find_matching_brace(bs, j)) { close_b =>
                     let mut repl = String::from("struct ");
                     push_parts(&mut repl, (sp.name.as_str(), " {\n"));
-                    for_n(sp.physical_fields.len()) { fi =>
+                    for(0..sp.physical_fields.len()) { fi =>
                         push_parts(&mut repl, ("    ", sp.physical_fields[fi].0.as_str(), ": ", sp.physical_fields[fi].1.as_str(), ",\n"))
                     };
                     repl.push('}');
@@ -494,7 +494,7 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
         let mut matched = false;
         if(i + nb.len() < bs.len() and { i == 0 or { not(is_ident_byte(bs[i - 1])) } }) {
             let mut eq = true;
-            for_n(nb.len()) { k => if(bs[i + k] != nb[k]) { eq = false }; };
+            for(0..nb.len()) { k => if(bs[i + k] != nb[k]) { eq = false }; };
             if(eq and { not(is_ident_byte(bs[i + nb.len()])) }) {
                 // Skip if preceded by `struct ` keyword!
                 let mut prev = i;
@@ -509,7 +509,7 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
                             // Split top-level comma-separated `field: expr` items
                             let ib = inner.as_bytes();
                             let (mut items, mut start, mut pd, mut bd): (Vec<String>, usize, usize, usize) = (Vec::new(), 0, 0, 0);
-                            for_n(ib.len()) { k =>
+                            for(0..ib.len()) { k =>
                                 let c = ib[k];
                                 if(c == 40u8) { pd = pd + 1 } else if(c == 41u8 and { pd > 0 }) { pd = pd - 1 }
                                 else if(c == 123u8) { bd = bd + 1 } else if(c == 125u8 and { bd > 0 }) { bd = bd - 1 }
@@ -521,7 +521,7 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
                             if(start < ib.len()) { Vec::push(&mut items, String::from(inner.slice(start, ib.len()))) };
                             push_parts(&mut out, (sp.name.as_str(), " { "));
                             let mut wrote = 0usize;
-                            for_n(items.len()) { k =>
+                            for(0..items.len()) { k =>
                                 let it = items[k].as_str();
                                 let itb = it.as_bytes();
                                 let mut s0 = 0usize;
@@ -536,7 +536,7 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
                                     wrote = wrote + 1
                                 };
                             };
-                            for_n(sp.removed_fields.len()) { ri =>
+                            for(0..sp.removed_fields.len()) { ri =>
                                 if(wrote > 0) { out.push_str(", ") };
                                 push_parts(&mut out, ("__hot_pad_", ri, ": ", default_zero_for_type(sp.removed_fields[ri].1.as_str())));
                                 wrote = wrote + 1
@@ -571,7 +571,7 @@ fn rewrite_added_field_accesses(src: &str, af: &AddedField) -> String {
             while({ id_end < bs.len() and { is_ident_byte(bs[id_end]) } }) { id_end = id_end + 1 };
             if(id_end + 1 + fb.len() <= bs.len() and { bs[id_end] == 46u8 }) {
                 let mut fmatch = true;
-                for_n(fb.len()) { k => if(bs[id_end + 1 + k] != fb[k]) { fmatch = false }; };
+                for(0..fb.len()) { k => if(bs[id_end + 1 + k] != fb[k]) { fmatch = false }; };
                 let after_f = id_end + 1 + fb.len();
                 if(fmatch and { after_f == bs.len() or { not(is_ident_byte(bs[after_f])) } }) {
                     let var_nm = src.slice(i, id_end);
@@ -624,12 +624,12 @@ fn rewrite_added_field_accesses(src: &str, af: &AddedField) -> String {
 pub fn adapt_source_for_live_layouts(raw_src: &str, plan: &PatchPlan) -> String {
     let mut cur = String::from(raw_src);
     let mut any_added = false;
-    for_n(plan.struct_plans.len()) { i =>
+    for(0..plan.struct_plans.len()) { i =>
         let sp = &plan.struct_plans[i];
         if(not(sp.unchanged)) {
             cur = rewrite_struct_decl(cur.as_str(), sp);
             cur = rewrite_struct_literals(cur.as_str(), sp);
-            for_n(sp.added_fields.len()) { ai =>
+            for(0..sp.added_fields.len()) { ai =>
                 any_added = true;
                 cur = rewrite_added_field_accesses(cur.as_str(), &sp.added_fields[ai])
             }

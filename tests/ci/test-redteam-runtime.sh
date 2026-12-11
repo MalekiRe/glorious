@@ -361,7 +361,7 @@ fn tick_work(base: i64) -> i64 / Tick {
 
 fn main() -> i64 / Console {
     let mut hs: Vec<OsThread<i64>> = Vec::new();
-    for_n(8) { i =>
+    for(0..8) { i =>
         let k = (i as i64) + 1i64;
         hs.push(spawn_os(fn() -> i64 / Console {
             let mut v: Vec<String> = Vec::new();

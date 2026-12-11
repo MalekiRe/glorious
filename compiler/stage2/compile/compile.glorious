@@ -41,7 +41,7 @@ pub struct FrontResult { pub source: Source, pub cx: Cx, pub t0: i64, pub load_m
 
 fn used_externs_of(prog: &Program) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for_n(prog.tms.len()) { ti =>
+    for(0..prog.tms.len()) { ti =>
         match(prog.tms[ti]) {
             Tm::Host(2, as_, _) =>
                 let mut sym = String::new();
@@ -66,11 +66,11 @@ fn used_externs_of(prog: &Program) -> Vec<String> {
 // Extract link library attributes declared in loaded sources whose externs are reachable.
 pub fn links_of(p: &Source, used_externs: &Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for_n(p.files.len()) { f =>
+    for(0..p.files.len()) { f =>
         let src = &p.files[f];
         let t = &src.tree;
         let (mut has_ext, mut any_used) = (false, false);
-        for_n(t.nodes.len()) { n => if(t.nodes[n].kind == Kind::ExternFn) {
+        for(0..t.nodes.len()) { n => if(t.nodes[n].kind == Kind::ExternFn) {
             has_ext = true;
             if(not(any_used)) {
                 let name = String::from(Tree::name_text(t, n));
@@ -78,7 +78,7 @@ pub fn links_of(p: &Source, used_externs: &Vec<String>) -> Vec<String> {
             };
         }; };
         if(any_used or { not(src.library) and { not(has_ext) } }) {
-            for_n(t.nodes.len()) { n => if(t.nodes[n].kind == Kind::Attr and { not(own_has_text(t, n, "::")) }) {
+            for(0..t.nodes.len()) { n => if(t.nodes[n].kind == Kind::Attr and { not(own_has_text(t, n, "::")) }) {
                 let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
                 each_own_tok(t, n) { i =>
                     let s = Tree::token_text(t, i);
@@ -97,7 +97,7 @@ pub fn links_of(p: &Source, used_externs: &Vec<String>) -> Vec<String> {
 
 fn format_errors(path: &str, errs: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(errs.len()) { i => if(i > 0) { out.push_str("\n") }; push_parts(&mut out, (path, ": ", errs[i].as_str())) };
+    for(0..errs.len()) { i => if(i > 0) { out.push_str("\n") }; push_parts(&mut out, (path, ": ", errs[i].as_str())) };
     out
 }
 
@@ -117,7 +117,7 @@ fn syntax_errors(p: &Source) -> Vec<String> {
         not(src.library) or { lazy_all } or { src.module.len() > 0 and { src.module[0].as_str() == "%prelude" } }
     };
     if(not(lazy_all)) {
-        for_n(p.refs.len()) { i =>
+        for(0..p.refs.len()) { i =>
             let r = p.refs[i];
             if(r.what == W_DECL and { r.index < p.decls.len() } and { r.file < nf } and { not(p.files[r.file].library) }) {
                 let d = &p.decls[r.index];
@@ -128,16 +128,16 @@ fn syntax_errors(p: &Source) -> Vec<String> {
         }
     };
     let mut out: Vec<String> = Vec::new();
-    for_n(nf) { f =>
+    for(0..nf) { f =>
         let src = &p.files[f];
         if(check_file[f] and { src.tree.diags.len() > 0 }) {
             let mut mp = String::new();
             if(src.module.len() > 0) {
                 mp.push_str("module `");
-                for_n(src.module.len()) { j => if(j > 0) { mp.push_str("::") }; mp.push_str(src.module[j].as_str()) };
+                for(0..src.module.len()) { j => if(j > 0) { mp.push_str("::") }; mp.push_str(src.module[j].as_str()) };
                 mp.push_str("`: ")
             };
-            for_n(src.tree.diags.len()) { k =>
+            for(0..src.tree.diags.len()) { k =>
                 let d = &src.tree.diags[k];
                 if(not(src.library and { is_lib_bare_self_diag(&src.tree, d.start, d.message.as_str()) })) {
                     let (l, c) = Tree::line_col_at(&src.tree, d.start);
@@ -167,7 +167,7 @@ fn str_lt_cmp(a: &str, b: &str) -> Bool {
 fn file_mod_key(p: &Source, f: usize) -> String {
     let src = &p.files[f];
     let mut out = String::from(if(src.library) { "L:" } else { "U:" });
-    for_n(src.module.len()) { i => if(i > 0) { out.push_str("::") }; out.push_str(src.module[i].as_str()) };
+    for(0..src.module.len()) { i => if(i > 0) { out.push_str("::") }; out.push_str(src.module[i].as_str()) };
     push_parts(&mut out, ("#", f));
     out
 }
@@ -180,7 +180,7 @@ fn compute_prog_iface_hash(p: &Source, file_hashes: &Vec<String>) -> String {
     let mut order: Vec<(String, usize)> = map_n(nf) { f => (file_mod_key(p, f), f) };
     let mut step = nf / 2;
     while({ step > 0 }) {
-        for_range(step, nf) { i =>
+        for(step..nf) { i =>
             let tmp = (clone(&order[i].0), order[i].1);
             let mut j = i;
             while({ j >= step and { str_lt_cmp(tmp.0.as_str(), order[j - step].0.as_str()) } }) {
@@ -195,21 +195,21 @@ fn compute_prog_iface_hash(p: &Source, file_hashes: &Vec<String>) -> String {
     let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
     fp_str(&mut h1, &mut h2, "front-iface-v2");
     fp_usize(&mut h1, &mut h2, nf);
-    for_n(nf) { oi =>
+    for(0..nf) { oi =>
         let f = order[oi].1;
         let src = &p.files[f];
         let t = &src.tree;
         fp_mix(&mut h1, &mut h2, if(src.library) { 1i64 } else { 0i64 });
         fp_mix(&mut h1, &mut h2, if(src.few) { 1i64 } else { 0i64 });
         fp_usize(&mut h1, &mut h2, src.module.len());
-        for_n(src.module.len()) { mi => fp_str(&mut h1, &mut h2, src.module[mi].as_str()) };
+        for(0..src.module.len()) { mi => fp_str(&mut h1, &mut h2, src.module[mi].as_str()) };
         if(src.library) {
             fp_str(&mut h1, &mut h2, file_hashes[f].as_str())
         } else {
             let nt = t.tokens.len();
             let mut skip_tok = Vec::filled(nt, false);
             let mut const_end = 0usize;
-            for_n(t.nodes.len()) { n =>
+            for(0..t.nodes.len()) { n =>
                 let nd = t.nodes[n];
                 if(nd.kind == Kind::ConstBlock or { nd.kind == Kind::Const } or { nd.kind == Kind::ImplConst }) {
                     if(nd.end > const_end) { const_end = nd.end };
@@ -221,12 +221,12 @@ fn compute_prog_iface_hash(p: &Source, file_hashes: &Vec<String>) -> String {
                             let bnd = t.nodes[blk];
                             let s = if(bnd.start < nt) { bnd.start } else { nt };
                             let e = if(bnd.end <= nt) { bnd.end } else { nt };
-                            for_range(s, e) { ti => skip_tok[ti] = true }
+                            for(s..e) { ti => skip_tok[ti] = true }
                         };
                     }; }
                 }; }
             };
-            for_n(nt) { ti =>
+            for(0..nt) { ti =>
                 if(not(skip_tok[ti]) and { not(is_trivia(t.tokens[ti].kind)) }) {
                     fp_mix(&mut h1, &mut h2, 31i64);
                     fp_str(&mut h1, &mut h2, Tree::token_text(t, ti))
@@ -269,7 +269,7 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
     };
     let mut trait_impl_files: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut type_impl_files: HashMap<usize, Vec<usize>> = HashMap::new();
-    for_n(cx.impls.len()) { ii =>
+    for(0..cx.impls.len()) { ii =>
         let im = cx.impls[ii];
         if(im.file < nf) {
             if(im.trait_decl != TY_NONE) {
@@ -282,7 +282,7 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
             };
         };
     };
-    for_n(p.refs.len()) { i =>
+    for(0..p.refs.len()) { i =>
         let r = p.refs[i];
         if(r.what == W_DECL and { r.file < nf } and { r.index < p.decls.len() }) {
             let d = &p.decls[r.index];
@@ -290,22 +290,22 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
                 if(d.file < nf) { add_edge(r.file, d.file, &mut adj, &mut edge_seen) };
                 if(d.kind == K_TRAIT) {
                     if(HashMap::get(&trait_impl_files, &r.index)) { fs =>
-                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                        for(0..fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
                     };
                 } else if(d.kind == K_METHOD and { d.owner != NAMES_NO }) {
                     if(HashMap::get(&trait_impl_files, &d.owner)) { fs =>
-                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                        for(0..fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
                     };
                 } else { if(d.kind == K_TYPE) {
                     if(HashMap::get(&type_impl_files, &r.index)) { fs =>
-                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                        for(0..fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
                     };
                 }; }
             };
         };
     };
     let mut keys: Vec<String> = Vec::with_capacity(nf);
-    for_n(nf) { f =>
+    for(0..nf) { f =>
         if(p.files[f].library) {
             Vec::push(&mut keys, String::new())
         } else {
@@ -316,13 +316,13 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
             while({ qi < q.len() }) {
                 let u = q[qi]; qi = qi + 1;
                 let es = &adj[u];
-                for_n(es.len()) { k =>
+                for(0..es.len()) { k =>
                     let v = es[k];
                     if(not(vis[v])) { vis[v] = true; Vec::push(&mut q, v) };
                 }
             };
             let mut dep_tags: Vec<String> = Vec::with_capacity(q.len());
-            for_n(q.len()) { i =>
+            for(0..q.len()) { i =>
                 let g = q[i];
                 if(g != f and { not(p.files[g].library) }) {
                     Vec::push(&mut dep_tags, str_cat((file_mod_key(p, g).as_str(), "=", file_hashes[g].as_str())))
@@ -331,7 +331,7 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
             let nd = dep_tags.len();
             let mut step = nd / 2;
             while({ step > 0 }) {
-                for_range(step, nd) { i =>
+                for(step..nd) { i =>
                     let tmp = clone(&dep_tags[i]);
                     let mut j = i;
                     while({ j >= step and { str_lt_cmp(tmp.as_str(), dep_tags[j - step].as_str()) } }) {
@@ -348,7 +348,7 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
             fp_str(&mut h1, &mut h2, iface_hash);
             fp_str(&mut h1, &mut h2, file_hashes[f].as_str());
             fp_usize(&mut h1, &mut h2, nd);
-            for_n(nd) { i => fp_str(&mut h1, &mut h2, dep_tags[i].as_str()) };
+            for(0..nd) { i => fp_str(&mut h1, &mut h2, dep_tags[i].as_str()) };
             Vec::push(&mut keys, ast_hex(h1, h2))
         }
     };
@@ -408,7 +408,7 @@ fn finish_front_cached_fmt(
     };
     let nf = p.files.len();
     let mut user_files = 0usize;
-    for_n(nf) { f => if(not(p.files[f].library)) { user_files = user_files + 1 }; };
+    for(0..nf) { f => if(not(p.files[f].library)) { user_files = user_files + 1 }; };
     let file_hashes = compute_file_hashes(&p);
     let iface_hash = compute_prog_iface_hash(&p, &file_hashes);
     let mut cx = prepare_cx_cached(&p, front_cache);
@@ -417,7 +417,7 @@ fn finish_front_cached_fmt(
     let mut type_hit = Vec::filled(nf, false);
     let mut uses_hit = Vec::filled(nf, false);
     let mut uses_hits = 0usize;
-    for_n(nf) { f =>
+    for(0..nf) { f =>
         if(not(p.files[f].library)) {
             if(not(type_keys[f].is_empty())) {
                 let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
@@ -435,7 +435,7 @@ fn finish_front_cached_fmt(
     let mut skip_types = Vec::filled(nf, false);
     let mut type_hits = 0usize;
     if(allow_skip_types) {
-        for_n(nf) { f =>
+        for(0..nf) { f =>
             if(type_hit[f] and { uses_hit[f] }) {
                 skip_types[f] = true;
                 type_hits = type_hits + 1
@@ -450,7 +450,7 @@ fn finish_front_cached_fmt(
         else { let a = render_front_types(path, &p, &cx, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ts) }), @finish_front_cached_fmt) }
     };
     // Persist verified-clean type stamps for every newly-checked file.
-    for_n(nf) { f =>
+    for(0..nf) { f =>
         if(not(p.files[f].library) and { not(type_hit[f]) } and { not(type_keys[f].is_empty()) }) {
             let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
             let _ = write_file_atomic(tp, Vec::from_array([49u8])); ()
@@ -463,7 +463,7 @@ fn finish_front_cached_fmt(
         if(plain) { Err(format_errors(path, &us)) }
         else { let a = render_front_uses(path, &p, &ux, false); Err(if(a.len() > 0) { a } else { format_errors(path, &us) }) }
     } else {
-        for_n(nf) { f =>
+        for(0..nf) { f =>
             if(not(p.files[f].library) and { not(uses_hit[f]) } and { not(uses_keys[f].is_empty()) }) {
                 let up = str_cat((front_cache, "/vuses-v1-", uses_keys[f].as_str(), ".ok"));
                 let _ = write_file_atomic(up, Vec::from_array([49u8])); ()
@@ -506,7 +506,7 @@ pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: B
             if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
             else {
                 let mut spaths: Vec<String> = Vec::new();
-                for_n(fr.source.files.len()) { f =>
+                for(0..fr.source.files.len()) { f =>
                     let fp = fr.source.files[f].path.as_str();
                     if(not(fp.is_empty()) and { not(fp.starts_with("<")) }) {
                         Vec::push(&mut spaths, String::from(fp))
@@ -580,7 +580,7 @@ fn json_push_attr(out: &mut String, a: &Attr) {
     out.push_str(",\"name\":"); json_push_str(out, a.name.as_str());
     out.push_str(",\"value\":"); json_push_opt_str(out, &a.value);
     out.push_str(",\"args\":[");
-    for_n(a.args.len()) { i =>
+    for(0..a.args.len()) { i =>
         if(i > 0) { out.push(',') };
         let arg = &a.args[i];
         out.push_str("{\"key\":"); json_push_opt_str(out, &arg.key);
@@ -593,7 +593,7 @@ fn json_push_attr(out: &mut String, a: &Attr) {
 
 fn json_push_attrs(out: &mut String, attrs: &Vec<Attr>) {
     out.push('[');
-    for_n(attrs.len()) { i => if(i > 0) { out.push(',') }; json_push_attr(out, &attrs[i]) };
+    for(0..attrs.len()) { i => if(i > 0) { out.push(',') }; json_push_attr(out, &attrs[i]) };
     out.push(']')
 }
 
@@ -700,10 +700,10 @@ pub fn emit_metadata_json(path: &str, library: &str, diag_plain: Bool) -> Result
             json_push_str(&mut out, path);
             out.push_str(",\"file_attrs\":[");
             let mut fa_emitted = 0usize;
-            for_n(p.files.len()) { f =>
+            for(0..p.files.len()) { f =>
                 if(not(p.files[f].library)) {
                     let fa = file_inner_attrs(&p.files[f].tree);
-                    for_n(fa.len()) { i =>
+                    for(0..fa.len()) { i =>
                         if(fa_emitted > 0) { out.push(',') };
                         json_push_attr(&mut out, &fa[i]);
                         fa_emitted = fa_emitted + 1
@@ -712,14 +712,14 @@ pub fn emit_metadata_json(path: &str, library: &str, diag_plain: Bool) -> Result
             };
             out.push_str("],\"items\":[");
             let mut emitted = 0usize;
-            for_n(p.modules.len()) { m =>
+            for(0..p.modules.len()) { m =>
                 let mut mname = String::new();
-                for_n(p.modules[m].path.len()) { j =>
+                for(0..p.modules[m].path.len()) { j =>
                     if(j > 0) { mname.push_str("::") };
                     mname.push_str(p.modules[m].path[j].as_str())
                 };
                 let items = &p.modules[m].items;
-                for_n(items.len()) { i =>
+                for(0..items.len()) { i =>
                     let it = items[i];
                     if(it.file < p.files.len() and { not(p.files[it.file].library) }) {
                         let t = &p.files[it.file].tree;
@@ -774,10 +774,10 @@ fn static_matches_marker(p: &Program, sid: usize, tag: &str) -> Bool {
 
 fn patch_embedded_static(p: &mut Program, sid: usize, bytes: &Vec<u8>) {
     let start = p.nums.len();
-    for_n(bytes.len()) { i => Vec::push(&mut p.nums, int(bytes[i]) as usize) };
+    for(0..bytes.len()) { i => Vec::push(&mut p.nums, int(bytes[i]) as usize) };
     p.statics[sid] = Span { start: start, len: bytes.len() };
     let target = sid as i128;
-    for_n(p.tms.len()) { ti =>
+    for(0..p.tms.len()) { ti =>
         match(p.tms[ti]) {
             Tm::Mem(MemOp::StaticAt, margs, next_tm) =>
                 if(margs.len == 1 and { match(p.atoms[margs.start]) { Atom::Int(k) => k == target, _ => false } } and { next_tm < p.tms.len() }) {
@@ -813,7 +813,7 @@ fn embed_gpu_artifacts(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
 fn split_path_file_dir(path: &str) -> (String, String) {
     let bs = path.as_bytes();
     let mut slash = SNO;
-    for_n(bs.len()) { i => if(bs[i] == 47u8) { slash = i }; };
+    for(0..bs.len()) { i => if(bs[i] == 47u8) { slash = i }; };
     if(slash == SNO) { (String::from(path), String::from(".")) }
     else {
         let dir = if(slash == 0) { String::from("/") } else { String::from(path.slice(0, slash)) };
@@ -884,7 +884,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
     let mut files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
     let mut file_map: Vec<usize> = Vec::filled(p.files.len(), SNO);
     let mut main_file_idx = 0usize;
-    for_n(p.files.len()) { fi =>
+    for(0..p.files.len()) { fi =>
         let fp = p.files[fi].path.as_str();
         if(not(fp.is_empty()) and { not(fp.starts_with("<")) }) {
             let idx = files.len();
@@ -895,7 +895,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
     };
     if(files.len() == 0) { return(empty_debug_info(), @collect_debug_info) };
     let mut decl_by_global: HashMap<String, usize> = HashMap::new();
-    for_n(p.decls.len()) { di =>
+    for(0..p.decls.len()) { di =>
         let d = &p.decls[di];
         if((d.kind == K_FN or { d.kind == K_METHOD } or { d.kind == K_CONST } or { d.kind == K_BLOCK_FN })
              and { d.file < p.files.len() } and { file_map[d.file] != SNO } and { not(d.global.is_empty()) }) {
@@ -904,7 +904,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
     };
     let nf = prog.fns.len();
     let mut core_fns: Vec<SFnDebug> = map_n(nf) { _ => empty_fn_debug() };
-    for_n(nf) { fi =>
+    for(0..nf) { fi =>
         if(fi < prog.names.len() and { not(prog.names[fi].is_empty()) }) {
             let nm = prog.names[fi].as_str();
             match(HashMap::get(&decl_by_global, &prog.names[fi])) {
@@ -943,11 +943,11 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
         };
     };
     // Propagate parent function file/line into synthetic closures (`%lam_`, `%while_`, `%match_`, etc.).
-    for_n(3) { _ =>
-        for_n(nf) { fi =>
+    for(0..3) { _ =>
+        for(0..nf) { fi =>
             if(core_fns[fi].file_idx != SNO) {
                 let cs = prog.fns[fi];
-                for_n(cs.len) { ci =>
+                for(0..cs.len) { ci =>
                     let mut tm = prog.clauses[prog.nums[cs.start + ci]].body;
                     while({ tm < prog.tms.len() }) {
                         match(prog.tms[tm]) {
@@ -973,7 +973,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
         }
     };
     let mut by_name: HashMap<String, usize> = HashMap::new();
-    for_n(nf) { fi =>
+    for(0..nf) { fi =>
         if(core_fns[fi].file_idx != SNO and { core_fns[fi].line > 0 } and { fi < prog.names.len() } and { not(prog.names[fi].is_empty()) }) {
             if(not(HashMap::contains_key(&by_name, &prog.names[fi]))) {
                 HashMap::insert(&mut by_name, clone(&prog.names[fi]), fi); ()
@@ -990,7 +990,7 @@ fn lower_front_result_opts(res: Result<FrontResult, String>, lib_mode: Bool, sm:
             let FrontResult { source, cx, t0, load_ms, types_ms, uses_ms, type_hits: _, uses_hits: _, user_files: _ } = fr;
             let (mut p, mut cx, t1) = (source, cx, monotonic());
             let mut source_files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
-            for_n(p.files.len()) { fi =>
+            for(0..p.files.len()) { fi =>
                 let fp = &p.files[fi].path;
                 if(not(fp.is_empty()) and { not(fp.as_str().starts_with("<")) }) {
                     let (h1, h2) = ast_hash_text(p.files[fi].tree.text.as_str());
@@ -1276,7 +1276,7 @@ fn fp_lay(h1: &mut i64, h2: &mut i64, lay: Lay) {
 fn fp_str(h1: &mut i64, h2: &mut i64, s: &str) {
     let bs = s.as_bytes();
     fp_mix(h1, h2, bs.len() as i64);
-    for_n(bs.len()) { i => fp_mix(h1, h2, int(bs[i])) }
+    for(0..bs.len()) { i => fp_mix(h1, h2, int(bs[i])) }
 }
 
 // Fast 128-bit content fingerprint of a Core `Compiled` unit (for x86-64 `.o` caching).
@@ -1287,9 +1287,9 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
     fp_mix(&mut h1, &mut h2, if(p.has_main) { 1i64 } else { 0i64 });
     fp_usize(&mut h1, &mut h2, p.main);
     fp_usize(&mut h1, &mut h2, p.fns.len());
-    for_n(p.fns.len()) { i => fp_span(&mut h1, &mut h2, p.fns[i]) };
+    for(0..p.fns.len()) { i => fp_span(&mut h1, &mut h2, p.fns[i]) };
     fp_usize(&mut h1, &mut h2, p.clauses.len());
-    for_n(p.clauses.len()) { i =>
+    for(0..p.clauses.len()) { i =>
         let cl = p.clauses[i];
         fp_usize(&mut h1, &mut h2, cl.body);
         fp_span(&mut h1, &mut h2, cl.pats);
@@ -1297,38 +1297,38 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
         fp_span(&mut h1, &mut h2, cl.plain)
     };
     fp_usize(&mut h1, &mut h2, p.pats.len());
-    for_n(p.pats.len()) { i => fp_pat(&mut h1, &mut h2, p.pats[i]) };
+    for(0..p.pats.len()) { i => fp_pat(&mut h1, &mut h2, p.pats[i]) };
     fp_usize(&mut h1, &mut h2, p.tms.len());
-    for_n(p.tms.len()) { i => fp_tm(&mut h1, &mut h2, p.tms[i]) };
+    for(0..p.tms.len()) { i => fp_tm(&mut h1, &mut h2, p.tms[i]) };
     fp_usize(&mut h1, &mut h2, p.atoms.len());
-    for_n(p.atoms.len()) { i => fp_atom(&mut h1, &mut h2, p.atoms[i]) };
+    for(0..p.atoms.len()) { i => fp_atom(&mut h1, &mut h2, p.atoms[i]) };
     fp_usize(&mut h1, &mut h2, p.nums.len());
-    for_n(p.nums.len()) { i => fp_usize(&mut h1, &mut h2, p.nums[i]) };
+    for(0..p.nums.len()) { i => fp_usize(&mut h1, &mut h2, p.nums[i]) };
     fp_usize(&mut h1, &mut h2, p.pairs.len());
-    for_n(p.pairs.len()) { i => fp_usize(&mut h1, &mut h2, p.pairs[i].0); fp_usize(&mut h1, &mut h2, p.pairs[i].1) };
+    for(0..p.pairs.len()) { i => fp_usize(&mut h1, &mut h2, p.pairs[i].0); fp_usize(&mut h1, &mut h2, p.pairs[i].1) };
     fp_usize(&mut h1, &mut h2, p.laids.len());
-    for_n(p.laids.len()) { i => fp_laid(&mut h1, &mut h2, p.laids[i]) };
+    for(0..p.laids.len()) { i => fp_laid(&mut h1, &mut h2, p.laids[i]) };
     fp_usize(&mut h1, &mut h2, p.flags.len());
-    for_n(p.flags.len()) { i => fp_mix(&mut h1, &mut h2, if(p.flags[i]) { 1i64 } else { 0i64 }) };
+    for(0..p.flags.len()) { i => fp_mix(&mut h1, &mut h2, if(p.flags[i]) { 1i64 } else { 0i64 }) };
     fp_usize(&mut h1, &mut h2, p.lays.len());
-    for_n(p.lays.len()) { i => fp_lay(&mut h1, &mut h2, p.lays[i]) };
+    for(0..p.lays.len()) { i => fp_lay(&mut h1, &mut h2, p.lays[i]) };
     fp_usize(&mut h1, &mut h2, p.lay_fields.len());
-    for_n(p.lay_fields.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_fields[i].0); fp_usize(&mut h1, &mut h2, p.lay_fields[i].1) };
+    for(0..p.lay_fields.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_fields[i].0); fp_usize(&mut h1, &mut h2, p.lay_fields[i].1) };
     fp_usize(&mut h1, &mut h2, p.lay_ctors.len());
-    for_n(p.lay_ctors.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_ctors[i].0); fp_span(&mut h1, &mut h2, p.lay_ctors[i].1) };
+    for(0..p.lay_ctors.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_ctors[i].0); fp_span(&mut h1, &mut h2, p.lay_ctors[i].1) };
     fp_usize(&mut h1, &mut h2, p.statics.len());
-    for_n(p.statics.len()) { i => fp_span(&mut h1, &mut h2, p.statics[i]) };
+    for(0..p.statics.len()) { i => fp_span(&mut h1, &mut h2, p.statics[i]) };
     fp_usize(&mut h1, &mut h2, p.texts.len());
-    for_n(p.texts.len()) { i => fp_str(&mut h1, &mut h2, p.texts[i].as_str()) };
+    for(0..p.texts.len()) { i => fp_str(&mut h1, &mut h2, p.texts[i].as_str()) };
     fp_usize(&mut h1, &mut h2, p.drops.len());
-    for_n(p.drops.len()) { i => fp_usize(&mut h1, &mut h2, p.drops[i].0); fp_usize(&mut h1, &mut h2, p.drops[i].1) };
+    for(0..p.drops.len()) { i => fp_usize(&mut h1, &mut h2, p.drops[i].0); fp_usize(&mut h1, &mut h2, p.drops[i].1) };
     fp_usize(&mut h1, &mut h2, p.names.len());
-    for_n(p.names.len()) { i => fp_str(&mut h1, &mut h2, p.names[i].as_str()) };
+    for(0..p.names.len()) { i => fp_str(&mut h1, &mut h2, p.names[i].as_str()) };
     fp_span(&mut h1, &mut h2, p.main_lays);
     fp_usize(&mut h1, &mut h2, p.boxes.len());
-    for_n(p.boxes.len()) { i => fp_usize(&mut h1, &mut h2, p.boxes[i].0); fp_laid(&mut h1, &mut h2, p.boxes[i].1) };
+    for(0..p.boxes.len()) { i => fp_usize(&mut h1, &mut h2, p.boxes[i].0); fp_laid(&mut h1, &mut h2, p.boxes[i].1) };
     fp_usize(&mut h1, &mut h2, p.sigs.len());
-    for_n(p.sigs.len()) { i =>
+    for(0..p.sigs.len()) { i =>
         let sg = p.sigs[i];
         fp_mix(&mut h1, &mut h2, if(sg.known) { 1i64 } else { 0i64 });
         fp_span(&mut h1, &mut h2, sg.params);
@@ -1339,18 +1339,18 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
         fp_usize(&mut h1, &mut h2, sg.inline_hint)
     };
     fp_usize(&mut h1, &mut h2, p.exports.len());
-    for_n(p.exports.len()) { i =>
+    for(0..p.exports.len()) { i =>
         let ex = &p.exports[i];
         fp_usize(&mut h1, &mut h2, ex.fn_id);
         fp_usize(&mut h1, &mut h2, ex.export_kind);
         fp_mix(&mut h1, &mut h2, if(ex.is_pub) { 1i64 } else { 0i64 });
         fp_i128(&mut h1, &mut h2, ex.ret_kind);
         fp_usize(&mut h1, &mut h2, ex.param_kinds.len());
-        for_n(ex.param_kinds.len()) { j => fp_i128(&mut h1, &mut h2, ex.param_kinds[j]) };
+        for(0..ex.param_kinds.len()) { j => fp_i128(&mut h1, &mut h2, ex.param_kinds[j]) };
         fp_str(&mut h1, &mut h2, ex.sym.as_str())
     };
     fp_usize(&mut h1, &mut h2, c.ctors.len());
-    for_n(c.ctors.len()) { i => fp_str(&mut h1, &mut h2, c.ctors[i].as_str()) };
+    for(0..c.ctors.len()) { i => fp_str(&mut h1, &mut h2, c.ctors[i].as_str()) };
     (h1, h2)
 }
 

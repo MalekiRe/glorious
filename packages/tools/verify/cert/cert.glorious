@@ -561,7 +561,7 @@ fn parse_u64(s: &str) -> Result<u64, String> {
     let bs = s.as_bytes();
     if(bs.len() == 0) { return(Err(String::from("empty integer")), @parse_u64) };
     let mut acc = 0u64;
-    for_n(bs.len()) {
+    for(0..bs.len()) {
         i =>
             let c = int(bs[i]);
             if(c < 48 or { c > 57 }) {
@@ -609,7 +609,7 @@ fn is_version_header(s: &str) -> Bool {
     let bs = s.as_bytes();
     if(bs.len() < 3) { return(false, @is_version_header) };
     let mut dots = 0usize;
-    for_n(bs.len()) {
+    for(0..bs.len()) {
         i =>
             let c = int(bs[i]);
             if(c == 46) { dots = dots + 1 }
@@ -674,7 +674,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
     let _ = HashMap::insert(&mut ut, 0, 0);
     let lines = text.split("\n");
     let mut decl_count = 0usize;
-    for_n(lines.len()) {
+    for(0..lines.len()) {
         li =>
             let toks = split_ws(lines[li]);
             if(toks.len() > 0) {
@@ -918,7 +918,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         );
                         let mut rules: Vec<RecRule> = Vec::new();
                         let mut k = 10usize;
-                        for_n(nr) {
+                        for(0..nr) {
                             _ =>
                                 let cnm = tok_id(&toks, k, &nt, "name", ln).?(@check_cert_text);
                                 let nf = tok_u(&toks, k + 1, ln).?(@check_cert_text);

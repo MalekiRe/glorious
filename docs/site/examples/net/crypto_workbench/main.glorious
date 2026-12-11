@@ -22,7 +22,7 @@ use crypto::{
 fn read_bytes(ptr: i32, len: i32) -> Vec<u8> {
     let n = if(len <= 0i32) { 0 } else { len as usize };
     let mut out = Vec::with_capacity(n);
-    for_n(n) { i => Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) }) };
+    for(0..n) { i => Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) }) };
     out
 }
 
@@ -41,7 +41,7 @@ fn read_input(ptr: i32, len: i32, is_hex: i32) -> Vec<u8> {
 }
 
 fn write_bytes(out_ptr: i32, bytes: &[u8]) -> i32 {
-    for_n(bytes.len()) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bytes[i])) } };
+    for(0..bytes.len()) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bytes[i])) } };
     bytes.len() as i32
 }
 
@@ -51,7 +51,7 @@ fn write_str(out_ptr: i32, s: &str) -> i32 {
 
 fn pad_or_trim(src: &Vec<u8>, target: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(target);
-    for_n(target) { i =>
+    for(0..target) { i =>
         if(i < src.len()) { Vec::push(&mut out, src[i]) } else { Vec::push(&mut out, 0u8) }
     };
     out
@@ -60,7 +60,7 @@ fn pad_or_trim(src: &Vec<u8>, target: usize) -> Vec<u8> {
 fn str_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 

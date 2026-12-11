@@ -104,7 +104,7 @@ fn vptr(b: &Vec<u8>) -> usize { ptr_address(ptr_const(Vec::as_mut_ptr(b))) }
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     Vec::push(&mut out, 0u8);
     out
 }
@@ -114,7 +114,7 @@ fn find_mem_type(pd: u64, type_bits: u32, want_flags: u32) -> Option<u32> {
     unsafe { vkGetPhysicalDeviceMemoryProperties(pd, vptr(&mp)) };
     let cnt = get_u32(&mp, 0);
     let mut res: Option<u32> = None;
-    for_n(cnt as usize) { i =>
+    for(0..cnt as usize) { i =>
         if(res.is_none()) {
             let bit_ok = int_and(type_bits, int_shl(1u32, i as u32)) != 0u32;
             let props = get_u32(&mp, 4 + i * 8);
@@ -163,7 +163,7 @@ impl VkCtx {
         let nqf2 = [nqf];
         unsafe { vkGetPhysicalDeviceQueueFamilyProperties(pd, ptr_address(ptr_const(fixed_ptr(&nqf2))), vptr(&qfps)) };
         let mut qf_opt: Option<u32> = None;
-        for_n(nqf as usize) { i =>
+        for(0..nqf as usize) { i =>
             if(qf_opt.is_none() and { int_and(get_u32(&qfps, i * 24), 2u32) != 0u32 }) { qf_opt = Some(i as u32) };
         };
         let qf = match(qf_opt) {
@@ -215,7 +215,7 @@ impl VkCtx {
         let mut n = 0usize;
         while({ n < 256 and { props[20 + n] != 0u8 } }) { n = n + 1 };
         let mut out = String::with_capacity(n);
-        for_n(n) { i => out.push(char(int(props[20 + i])) else { '?' }) };
+        for(0..n) { i => out.push(char(int(props[20 + i])) else { '?' }) };
         out
     }
 
@@ -271,7 +271,7 @@ impl VkCtx {
         // Copy SPIR-V bytes into a 4-byte-aligned `Vec<u32>`
         let nw = spv.len() / 4;
         let mut code = Vec::with_capacity(nw);
-        for_n(nw) { i =>
+        for(0..nw) { i =>
             let off = i * 4;
             let w = int_or(
                 int_or(spv[off] as u32, int_shl(spv[off + 1] as u32, 8u32)),
@@ -291,7 +291,7 @@ impl VkCtx {
 
         // VkDescriptorSetLayoutBinding (24 B each): binding@0, descriptorType@4 (STORAGE_BUFFER=7), descriptorCount@8 (1), stageFlags@12 (COMPUTE=0x20)
         let mut binds = Vec::filled(if(n_buffers > 0) { n_buffers * 24 } else { 24 }, 0u8);
-        for_n(n_buffers) { i =>
+        for(0..n_buffers) { i =>
             let o = i * 24;
             put_u32(&mut binds, o, i as u32);
             put_u32(&mut binds, o + 4, 7u32);
@@ -393,7 +393,7 @@ impl VkCtx {
             let mut dbis = Vec::filled(nb * 24, 0u8);
             let mut wds = Vec::filled(nb * 64, 0u8);
             let dbi_base = vptr(&dbis) as u64;
-            for_n(nb) { i =>
+            for(0..nb) { i =>
                 let bo = i * 24;
                 put_u64(&mut dbis, bo, bufs[i].buffer);
                 put_u64(&mut dbis, bo + 8, 0u64);

@@ -1146,7 +1146,7 @@ impl Mask32 {
     pub fn not(self) -> Mask32 { Mask32 { bits: int_xor(self.bits, 4294967295u32) } }
     pub fn count_ones(self) -> u32 {
         let mut c = 0u32;
-        for_n(32) { i => if(self.test(i)) { c = c + 1u32 }; };
+        for(0..32) { i => if(self.test(i)) { c = c + 1u32 }; };
         c
     }
 }
@@ -1158,52 +1158,52 @@ impl F32x32 {
     pub fn splat(v: f32) -> F32x32 { F32x32 { lanes: [v; 32] } }
     pub fn iota() -> F32x32 {
         let mut a = [0.0f32; 32];
-        for_n(32) { i => a[i] = i as f32 };
+        for(0..32) { i => a[i] = i as f32 };
         F32x32 { lanes: a }
     }
     pub fn get(self, i: usize) -> f32 { self.lanes[i] }
     pub fn add(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
         let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
-        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_add(dp + o, ap + o, bp + o) } };
+        for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_add(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn sub(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
         let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
-        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_sub(dp + o, ap + o, bp + o) } };
+        for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_sub(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn mul(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
         let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
-        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_mul(dp + o, ap + o, bp + o) } };
+        for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_mul(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn fma(self, b: F32x32, c: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
         let (dp, ap, bp, cp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
-        for_n(4) { k => let o = k * 32; unsafe { simd_f32x8_fma(dp + o, ap + o, bp + o, cp + o) } };
+        for(0..4) { k => let o = k * 32; unsafe { simd_f32x8_fma(dp + o, ap + o, bp + o, cp + o) } };
         F32x32 { lanes: r }
     }
     pub fn select(m: Mask32, a: F32x32, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => r[i] = if(m.test(i)) { a.lanes[i] } else { b.lanes[i] } };
+        for(0..32) { i => r[i] = if(m.test(i)) { a.lanes[i] } else { b.lanes[i] } };
         F32x32 { lanes: r }
     }
     pub fn lt(self, b: F32x32) -> Mask32 {
         let mut bits = 0u32;
-        for_n(32) { i => if(self.lanes[i] < b.lanes[i]) { bits = int_or(bits, int_shl(1u32, i as u32)) }; };
+        for(0..32) { i => if(self.lanes[i] < b.lanes[i]) { bits = int_or(bits, int_shl(1u32, i as u32)) }; };
         Mask32 { bits: bits }
     }
     pub fn shfl_down(self, delta: usize) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
+        for(0..32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
         F32x32 { lanes: r }
     }
     pub fn shfl_xor(self, mask: usize) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
+        for(0..32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
         F32x32 { lanes: r }
     }
     pub fn shfl_idx(self, lane: usize) -> F32x32 {
@@ -1222,7 +1222,7 @@ impl F32x32 {
     }
     pub fn reduce_max(self) -> f32 {
         let mut m = self.lanes[0];
-        for_n(32) { i => if(self.lanes[i] > m) { m = self.lanes[i] }; };
+        for(0..32) { i => if(self.lanes[i] > m) { m = self.lanes[i] }; };
         m
     }
 }
@@ -1234,22 +1234,22 @@ impl U32x32 {
     pub fn splat(v: u32) -> U32x32 { U32x32 { lanes: [v; 32] } }
     pub fn iota() -> U32x32 {
         let mut a = [0u32; 32];
-        for_n(32) { i => a[i] = i as u32 };
+        for(0..32) { i => a[i] = i as u32 };
         U32x32 { lanes: a }
     }
     pub fn add(self, b: U32x32) -> U32x32 {
         let mut r = [0u32; 32];
-        for_n(32) { i => r[i] = int_wrapping_add(self.lanes[i], b.lanes[i]) };
+        for(0..32) { i => r[i] = int_wrapping_add(self.lanes[i], b.lanes[i]) };
         U32x32 { lanes: r }
     }
     pub fn shfl_down(self, delta: usize) -> U32x32 {
         let mut r = [0u32; 32];
-        for_n(32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
+        for(0..32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
         U32x32 { lanes: r }
     }
     pub fn shfl_xor(self, mask: usize) -> U32x32 {
         let mut r = [0u32; 32];
-        for_n(32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
+        for(0..32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
         U32x32 { lanes: r }
     }
     pub fn reduce_sum(self) -> u32 {

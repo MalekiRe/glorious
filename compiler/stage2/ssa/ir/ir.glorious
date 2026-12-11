@@ -220,7 +220,7 @@ pub fn close_term(f: &mut SFn, b: OpenBlock, term: STerm) { let OpenBlock { id }
 pub fn sfn_set_term(f: &mut SFn, bb: usize, term: STerm) { f.blocks[bb].term = term }
 pub fn sfn_block_param(f: &mut SFn, bb: usize, ty: STy) -> usize { let v = sfn_val(f, ty); Vec::push(&mut f.blocks[bb].params, v); v }
 pub fn sfn_push_args(f: &mut SFn, xs: &Vec<usize>) -> Span {
-    let s = f.args.len(); for_n(xs.len()) { i => Vec::push(&mut f.args, xs[i]) }; Span { start: s, len: xs.len() }
+    let s = f.args.len(); for(0..xs.len()) { i => Vec::push(&mut f.args, xs[i]) }; Span { start: s, len: xs.len() }
 }
 pub fn sfn_emit(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
@@ -309,29 +309,29 @@ fn cast_name(c: SCast) -> &'static str {
 
 fn push_arg_list(out: &mut String, f: &SFn, sp: Span) {
     out.push('(');
-    for_n(sp.len) { i => if(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i])) };
+    for(0..sp.len) { i => if(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i])) };
     out.push(')')
 }
 
 pub fn format_ssa(sp: &SProg) -> String {
     let mut out = String::with_capacity(8192);
-    for_n(sp.fns.len()) { fi =>
+    for(0..sp.fns.len()) { fi =>
         let f = &sp.fns[fi];
         let kind_s = if(f.export_kind == 1) { "gpu_kernel " } else if(f.export_kind == 2) { "spirv_compute " }
             else if(f.export_kind == 3) { "spirv_vertex " } else if(f.export_kind == 4) { "spirv_fragment " }
             else if(f.export_kind == EXP_C) { "export " } else { "" };
         push_parts(&mut out, (kind_s, "fn @", f.name.as_str(), "("));
-        for_n(f.params.len()) { i =>
+        for(0..f.params.len()) { i =>
             if(i > 0) { out.push_str(", ") };
             let v = f.params[i]; push_parts(&mut out, ("v", v, ": ", sty_name(f.val_tys[v])))
         };
         push_parts(&mut out, (") -> ", sty_name(f.ret_ty), " {\n"));
-        for_n(f.blocks.len()) { bi =>
+        for(0..f.blocks.len()) { bi =>
             let blk = &f.blocks[bi];
             push_parts(&mut out, ("  bb", bi));
             if(blk.params.len() > 0) {
                 out.push('(');
-                for_n(blk.params.len()) { pi =>
+                for(0..blk.params.len()) { pi =>
                     if(pi > 0) { out.push_str(", ") };
                     let pv = blk.params[pi]; push_parts(&mut out, ("v", pv, ": ", sty_name(f.val_tys[pv])))
                 };
@@ -343,7 +343,7 @@ pub fn format_ssa(sp: &SProg) -> String {
                 StructHint::None => ()
             };
             out.push_str(":\n");
-            for_n(blk.insts.len()) { k =>
+            for(0..blk.insts.len()) { k =>
                 let inst = f.insts[blk.insts[k]];
                 if(not(inst.dead)) {
                     out.push_str("    ");
@@ -404,7 +404,7 @@ pub fn format_ssa(sp: &SProg) -> String {
                     push_parts(&mut out, (", bb", fb)); push_arg_list(&mut out, f, fa); out.push('\n'),
                 STerm::Switch(v, db, da, cs) =>
                     push_parts(&mut out, ("switch v", v, ", default bb", db)); push_arg_list(&mut out, f, da);
-                    for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; push_parts(&mut out, (" [", cv, " -> bb", tb, "]")) };
+                    for(0..cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; push_parts(&mut out, (" [", cv, " -> bb", tb, "]")) };
                     out.push('\n')
             }
         };

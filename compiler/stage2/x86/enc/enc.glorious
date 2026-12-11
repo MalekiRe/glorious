@@ -32,8 +32,8 @@ pub fn b1(c: &mut CodeBuf, x: u8) { Vec::push(&mut c.bytes, x) }
 pub fn b2(c: &mut CodeBuf, a: u8, b: u8) { b1(c, a); b1(c, b) }
 pub fn b3(c: &mut CodeBuf, a: u8, b: u8, d: u8) { b1(c, a); b1(c, b); b1(c, d) }
 pub fn b4(c: &mut CodeBuf, a: u8, b: u8, d: u8, e: u8) { b1(c, a); b1(c, b); b1(c, d); b1(c, e) }
-fn bs(c: &mut CodeBuf, xs: &[u8]) { for_n(xs.len()) { i => Vec::push(&mut c.bytes, xs[i]) } }
-fn le_n(c: &mut CodeBuf, v: i64, n: usize) { for_n(n) { i => b1(c, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
+fn bs(c: &mut CodeBuf, xs: &[u8]) { for(0..xs.len()) { i => Vec::push(&mut c.bytes, xs[i]) } }
+fn le_n(c: &mut CodeBuf, v: i64, n: usize) { for(0..n) { i => b1(c, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
 pub fn u32_le(c: &mut CodeBuf, v: u32) { le_n(c, v as i64, 4) }
 pub fn i32_le(c: &mut CodeBuf, v: i32) { le_n(c, v as i64, 4) }
 pub fn i64_le(c: &mut CodeBuf, v: i64) { le_n(c, v, 8) }
@@ -46,11 +46,11 @@ pub fn new_label(c: &mut CodeBuf) -> usize { let id = c.labels.len(); Vec::push(
 pub fn bind_label(c: &mut CodeBuf, lbl: usize) { c.labels[lbl] = Some(c.bytes.len()) }
 
 pub fn patch_labels(c: &mut CodeBuf) {
-    for_n(c.fixups.len()) { i =>
+    for(0..c.fixups.len()) { i =>
         let fx = c.fixups[i];
         let target = c.labels[fx.target_lbl].expect("x86::enc::patch_labels: unbound label");
         let rel = (target as i64) - ((fx.patch_off + 4) as i64);
-        for_n(4) { b => c.bytes[fx.patch_off + b] = int_and(int_shr(rel, (b * 8) as i64), 255i64) as u8 }
+        for(0..4) { b => c.bytes[fx.patch_off + b] = int_and(int_shr(rel, (b * 8) as i64), 255i64) as u8 }
     };
     c.fixups = Vec::new()
 }

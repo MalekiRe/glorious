@@ -262,7 +262,7 @@ fn whole_value(p: &P, k: usize) -> (Option<u128>, &str) {
     ret_if(t.kind == TokenKind::Byte, (Some(u128_of(byte_code(src, t.start + 2))), "u8"), @whole_value);
     let (start_d, base) = num_base(src, t.start, t.end);
     let (end, mut v, mut big, b128) = (scan_digits(src, start_d, t.end, base).0, 0u128, false, u128_of(base));
-    for_range(start_d, end) { i =>
+    for(start_d..end) { i =>
         let c = int(src[i]);
         if(c != 95 and { not(big) }) { let d = u128_of(digit_of(c)); if(v > (U128_MAX - d) / b128) { big = true } else { v = v * b128 + d } };
     };
@@ -278,7 +278,7 @@ fn byte_code(src: &[u8], i: usize) -> i64 {
 fn fits(v: Option<u128>, neg: Bool, bits: i64, signed: Bool) -> Bool {
     if(v) { v => if(signed) { let limit = shl_u128(bits - 1); if(neg) { v <= limit } else { v < limit } } else if(neg) { v == 0u128 } else { bits == 128 or { v < shl_u128(bits) } } } else { false }
 }
-fn shl_u128(n: i64) -> u128 { let mut v = 1u128; for_n(n as usize) { _ => v = v * 2u128 }; v }
+fn shl_u128(n: i64) -> u128 { let mut v = 1u128; for(0..n as usize) { _ => v = v * 2u128 }; v }
 fn whole_type(s: &str) -> Option<(i64, Bool)> {
     let ts = [("i8", 8, true), ("i16", 16, true), ("i32", 32, true), ("i64", 64, true), ("isize", 64, true), ("i128", 128, true),
         ("u8", 8, false), ("u16", 16, false), ("u32", 32, false), ("u64", 64, false), ("usize", 64, false), ("u128", 128, false)];
@@ -331,7 +331,7 @@ fn check_float(p: &mut P) {
 fn at_least(digits: &str, exp: i64, limit: &str) -> Bool {
     let (d, l) = (digits.as_bytes(), limit.as_bytes()); let (dl, ll) = (int(d.len()) + exp, int(l.len()));
     ret_if(dl != ll, dl > ll, @at_least);
-    for_n(l.len()) { k => let (a, b) = (if(k < d.len()) { int(d[k]) } else { 48 }, int(l[k])); ret_if(a != b, a > b, @at_least) }; true
+    for(0..l.len()) { k => let (a, b) = (if(k < d.len()) { int(d[k]) } else { 48 }, int(l[k])); ret_if(a != b, a > b, @at_least) }; true
 }
 fn check_scalar(p: &mut P, neg: Bool) {
     let c = cl(p, 0);
@@ -342,7 +342,7 @@ fn check_scalar(p: &mut P, neg: Bool) {
 // ---------------------------------------------------------------- before reading
 
 fn lex_checks(p: &mut P) {
-    for_n(p.toks.len()) { i =>
+    for(0..p.toks.len()) { i =>
         let t = p.toks[i];
         if(t.kind == TokenKind::Bad) { note(p, t.start, t.end, String::from(t.why)) }
         else { if(t.kind == TokenKind::Bytes or { t.kind == TokenKind::Byte } or { t.kind == TokenKind::Text } or { t.kind == TokenKind::Char }) {
@@ -448,7 +448,7 @@ fn scan_record_at(text: &str, toks: &Vec<Token>, sig: &Vec<usize>, i: usize, rec
 fn prepass(p: &mut P) {
     let (n, mut recs, mut reprs, mut written) = (p.sig.len(), Vec::new(), Vec::new(), Vec::new());
     let (mut fix_stop, mut pack_until, mut refused): (Bool, usize, Option<(usize, String)>) = (false, 0, None);
-    for_n(n) { i => if(p.cls[i] == IDENT) {
+    for(0..n) { i => if(p.cls[i] == IDENT) {
         let len = { let t = p.toks[p.sig[i]]; t.end - t.start };
         if(len >= 4 and { len <= 7 }) {
             let w = sig_text(p, i);
@@ -497,7 +497,7 @@ fn prepass(p: &mut P) {
     p.at = 0; p.records = recs; p.reprs = reprs;
     if(written.len() > 0) {
         let mut marks = Vec::filled(n, SpreadHow::None);
-        for_n(written.len()) { k => let (at, how, o) = written[k]; marks[at] = how; if(how is SpreadHow::Value) { marks[o] = SpreadHow::Paren }; };
+        for(0..written.len()) { k => let (at, how, o) = written[k]; marks[at] = how; if(how is SpreadHow::Value) { marks[o] = SpreadHow::Paren }; };
         p.written = marks
     };
     if(refused) { (at, name) =>
@@ -521,8 +521,8 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
     let f = pend + (find_idx(e - pend) { off => bident(p, e, pend + off) and { bt(p, e, pend + off) == "for" } } else { e - pend });
     let rewriting = not(bpunct(p, e, f + 1, "(") and { bpunct(p, e, f + 2, ".") } and { bpunct(p, e, f + 3, ".") } and { bpunct(p, e, f + 5, ")") });
     let (mut depth_at, mut braces) = (Vec::with_capacity(e - b), 0);
-    for_range(b, e) { x => Vec::push(&mut depth_at, braces); if(bpunct(p, e, x, "{")) { braces = braces + 1 } else { if(bpunct(p, e, x, "}")) { braces = braces - 1 }; } };
-    for_range(b, e) { k =>
+    for(b..e) { x => Vec::push(&mut depth_at, braces); if(bpunct(p, e, x, "{")) { braces = braces + 1 } else { if(bpunct(p, e, x, "}")) { braces = braces - 1 }; } };
+    for(b..e) { k =>
         if(bdots(p, b, e, k) and { not(k < pend and { k > b } and { bop(p, e, k - 1, "<") or { bpunct(p, e, k - 1, ",") } }) } and { not(bpunct(p, e, k + 2, ")") or { bpunct(p, e, k + 2, ",") }) }) {
             ret_if(bident(p, e, k + 2) and { bpunct(p, e, k + 3, ":") }, true, @cons_refused);
             let (mut j, mut d) = (k + 2, 0);
@@ -570,7 +570,7 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
     };
     if(start < c) { Vec::push(&mut starts, start) };
     let (count, mut spreads, mut at) = (starts.len(), 0, 0);
-    for_n(count) { q => if(bdots(p, b, e, starts[q])) { spreads = spreads + 1; at = q }; };
+    for(0..count) { q => if(bdots(p, b, e, starts[q])) { spreads = spreads + 1; at = q }; };
     let mine = spreads == 1 and { starts[at] == k };
     let yes = fn(ok: Bool, how: SpreadHow) { if(ok) { (how, o) } else { (SpreadHow::None, 0) } };
     if(o > b and { bident(p, e, o - 1) } and { bt(p, e, o - 1) == "let" or { bt(p, e, o - 1) == "mut" } }) {
@@ -1252,8 +1252,8 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
         };
         if(opt_ret_result(p)) { r => sig.result = r };
         let projected = where_clause(p);
-        for_n(projected.len()) { k =>
-            let mut n = 0; for_range(log0, p.blog.len()) { j => if(p.blog[j].subject.as_str() == projected[k].as_str()) { n = n + 1 }; };
+        for(0..projected.len()) { k =>
+            let mut n = 0; for(log0..p.blog.len()) { j => if(p.blog[j].subject.as_str() == projected[k].as_str()) { n = n + 1 }; };
             if(n != 1) { fail_string(p, str_cat(("`", projected[k].as_str(), "::..`: `", projected[k].as_str(), "` is asked one trait, which leaves it, to say this of"))) };
         };
         written = p.blog.len() - log0; if(want) { p.fn_sig = sig };
@@ -1560,7 +1560,7 @@ fn repr_c_fields(p: &mut P, at: usize) {
 }
 
 fn text_inside(p: &P) -> String { let t = tx(p, 0); String::from(t.slice(1, t.len() - 1)) }
-fn sig_span_text(p: &P, from: usize, to: usize) -> String { let mut out = String::new(); for_range(from, to) { k => out.push_str(sig_text(p, k)) }; out }
+fn sig_span_text(p: &P, from: usize, to: usize) -> String { let mut out = String::new(); for(from..to) { k => out.push_str(sig_text(p, k)) }; out }
 
 fn foreign_wrong(p: &P, text: &str) -> Option<String> {
     ret_if(c_kind(p, text), None, @foreign_wrong);
@@ -1585,7 +1585,7 @@ fn c_field(p: &P, text: &str) -> Bool {
     let t = unbracketed(text);
     if(t.starts_with("[") and { t.ends_with("]") }) {
         let inner = t.slice(1, t.len() - 1); let b = inner.as_bytes(); let mut depth = 0; let mut semi = b.len();
-        for_n(b.len()) { i =>
+        for(0..b.len()) { i =>
             let c = int(b[i]);
             if(c == 91 or { c == 40 } or { c == 60 }) { depth = depth + 1 }
             else if(c == 93 or { c == 41 } or { c == 62 }) { depth = depth - 1 }
@@ -1759,7 +1759,7 @@ fn impl_decl_body(p: &mut P) -> Group {
         if(any_of(log1 - log0) { off => let b = &p.blog[log0 + off]; match(b.which) { BoundKind::Use => true, BoundKind::Other => b.ranked, _ => false } }) { fail(p, "what is asked of a parameter of an implementation is written after `where`") };
         let log2 = p.blog.len(); impl_where(p, gen_from, gen_to);
         let (mut seen, mut wrong): (Vec<String>, Option<String>) = (Vec::new(), None);
-        for_range(log0, p.blog.len()) { j =>
+        for(log0..p.blog.len()) { j =>
             let b = &p.blog[j];
             if(wrong.is_none() and { b.which is BoundKind::Fn or { b.which is BoundKind::RunsIn } } and { j < log1 or { j >= log2 } }) {
                 if(Vec::contains(&seen, &b.subject)) { wrong = Some(str_cat(("`", b.subject.as_str(), "` is said twice to be a callable"))) }
@@ -1814,7 +1814,7 @@ pub fn parse_with(text: String, known: &Vec<String>) -> Tree { let toks = lex(te
 pub fn parse_lexed(text: String, toks: Vec<Token>, known: &Vec<String>) -> Tree {
     let mut p = reader_from(text, toks); lex_checks(&mut p); prepass(&mut p);
     Vec::reserve(&mut p.records, known.len());
-    for_n(known.len()) { k => Vec::push(&mut p.records, clone(&known[k])) };
+    for(0..known.len()) { k => Vec::push(&mut p.records, clone(&known[k])) };
     p.phase = ParsePhase::Parsing;
     while({ not(at_eof(&p)) }) { let before = p.at; item_group(&mut p); if(p.at == before) { skip_to_item(&mut p) }; };
     let whole = p.toks.len(); Vec::push(&mut p.raw, Raw { kind: Kind::File, start: 0, end: whole, first: 0 });
@@ -1824,13 +1824,13 @@ pub fn parse_lexed(text: String, toks: Vec<Token>, known: &Vec<String>) -> Tree 
     let (mut t, mut found) = (Tree { text: text, tokens: toks, nodes: nodes, parents: ps, diags: Vec::new(), lines: ls }, found);
     handle { check_statements(&t) }() { () => (), report_stmt_diag(start, end, order, msg) => Vec::push(&mut found, Found { start: start, end: end, order: order, message: msg }) };
     sort_found(&mut found);
-    for_n(found.len()) { k => let f = &found[k]; Vec::push(&mut t.diags, Diag { start: f.start, end: f.end, message: clone(&f.message) }) }; t
+    for(0..found.len()) { k => let f = &found[k]; Vec::push(&mut t.diags, Diag { start: f.start, end: f.end, message: clone(&f.message) }) }; t
 }
 
 pub fn records_of_toks(text: &str, toks: &Vec<Token>) -> Vec<String> {
     let (mut sig, mut recs, mut none) = (Vec::with_capacity(toks.len() / 2 + 8), Vec::new(), Vec::new());
-    for_n(toks.len()) { i => if(not(is_trivia(toks[i].kind))) { Vec::push(&mut sig, i) }; };
-    for_n(sig.len()) { i =>
+    for(0..toks.len()) { i => if(not(is_trivia(toks[i].kind))) { Vec::push(&mut sig, i) }; };
+    for(0..sig.len()) { i =>
         let t = toks[sig[i]];
         if(t.kind == TokenKind::Ident) {
             let len = t.end - t.start;
@@ -1844,7 +1844,7 @@ pub fn records_of_toks(text: &str, toks: &Vec<Token>) -> Vec<String> {
 
 fn reader_from(text: String, toks: Vec<Token>) -> P {
     let (mut sig, mut cls) = (Vec::with_capacity(toks.len() / 2 + 8), Vec::with_capacity(toks.len() / 2 + 8));
-    for_n(toks.len()) { i => let t = toks[i]; if(not(is_trivia(t.kind))) { Vec::push(&mut sig, i); Vec::push(&mut cls, class_of(text.as_bytes(), t)) }; };
+    for(0..toks.len()) { i => let t = toks[i]; if(not(is_trivia(t.kind))) { Vec::push(&mut sig, i); Vec::push(&mut cls, class_of(text.as_bytes(), t)) }; };
     let rcap = sig.len() / 2 + 8;
     P {
         text: text, toks: toks, sig: sig, cls: cls, at: 0, raw: Vec::with_capacity(rcap), found: Vec::new(), fixes: Vec::new(),
@@ -1861,14 +1861,14 @@ fn pre_order(raw: &Vec<Raw>) -> Vec<Node> {
         let mut j = r; while({ j > node.first }) { let c = j - 1; Vec::push(&mut stack, c); j = raw[c].first }
     }; out
 }
-fn sort_found(found: &mut Vec<Found>) { for_range(1, found.len()) { i => let mut j = i; while({ j > 0 and { found[j - 1].order > found[j].order } }) { Vec::swap(found, j - 1, j); j = j - 1 } } }
+fn sort_found(found: &mut Vec<Found>) { for(1..found.len()) { i => let mut j = i; while({ j > 0 and { found[j - 1].order > found[j].order } }) { Vec::swap(found, j - 1, j); j = j - 1 } } }
 
 // ---------------------------------------------------------------- borrows through what is computed
 
 fn two_kids(t: &Tree, n: usize) -> Option<(usize, usize)> { Tree::nth_child(t, n, 0) and { a => Tree::nth_child(t, n, 1) and { b => Some((a, b)) } } }
 
 fn check_statements(t: &Tree) / {StmtDiag} {
-    for_n(t.nodes.len()) { n =>
+    for(0..t.nodes.len()) { n =>
         let k = t.nodes[n].kind;
         let bad = match(k) {
             Kind::LetStmt => if(Tree::last_child(t, n)) { v => is_expr(Tree::kind(t, v)) and { hoist(t, v, false).1 } } else { false },

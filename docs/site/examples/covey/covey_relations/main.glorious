@@ -741,7 +741,7 @@ pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
     let world = world_mut(ctx_ptr);
     let mut best = NONE_ID;
     let mut best_d2 = 576.0f32; // 24 px click radius
-    for_n(world.node_count) { i =>
+    for(0..world.node_count) { i =>
         if(world.kind[i] != KIND_DEAD) {
             let dx = world.px[i] - x;
             let dy = world.py[i] - y;
@@ -833,7 +833,7 @@ pub extern "C" fn get_edge_counts(ctx_ptr: i32, which: i32) -> i32 {
 pub extern "C" fn get_live_count(ctx_ptr: i32) -> i32 {
     let world = world_mut(ctx_ptr);
     let mut c = 0i32;
-    for_n(world.node_count) { i =>
+    for(0..world.node_count) { i =>
         if(world.kind[i] != KIND_DEAD) { c = c + 1i32 };
     };
     c

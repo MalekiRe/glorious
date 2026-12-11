@@ -142,13 +142,13 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
         };
     };
     let nl = p.lays.len();
-    for_n(nl) { li =>
+    for(0..nl) { li =>
         match(p.lays[li]) {
             Lay::Fields(_, fs) =>
                 if(not(span_ok(fs, p.lay_fields.len()))) {
                     return(Err(str_cat(("check_ctx: Lay::Fields span out of bounds at lay ", li))), @check_ctx_stage2)
                 };
-                for_n(fs.len) { k =>
+                for(0..fs.len) { k =>
                     if(p.lay_fields[fs.start + k].1 >= nl) {
                         return(Err(str_cat(("check_ctx: Lay::Fields field layout out of bounds at lay ", li))), @check_ctx_stage2)
                     };
@@ -157,17 +157,17 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
                 if(not(span_ok(cs, p.lay_ctors.len()))) {
                     return(Err(str_cat(("check_ctx: Lay::Tagged span out of bounds at lay ", li))), @check_ctx_stage2)
                 };
-                for_n(cs.len) { ci =>
+                for(0..cs.len) { ci =>
                     let (tag, fs) = p.lay_ctors[cs.start + ci];
                     if(not(span_ok(fs, p.lay_fields.len()))) {
                         return(Err(str_cat(("check_ctx: Lay::Tagged ctor fields span out of bounds at lay ", li))), @check_ctx_stage2)
                     };
-                    for_n(fs.len) { k =>
+                    for(0..fs.len) { k =>
                         if(p.lay_fields[fs.start + k].1 >= nl) {
                             return(Err(str_cat(("check_ctx: Lay::Tagged field layout out of bounds at lay ", li))), @check_ctx_stage2)
                         };
                     };
-                    for_n(ci) { pj =>
+                    for(0..ci) { pj =>
                         if(p.lay_ctors[cs.start + pj].0 == tag) {
                             return(Err(str_cat(("check_ctx: duplicate constructor tag ", tag, " in Lay::Tagged at lay ", li))), @check_ctx_stage2)
                         };
@@ -180,18 +180,18 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
             _ => ()
         }
     };
-    for_n(p.laids.len()) { i =>
+    for(0..p.laids.len()) { i =>
         if(not(check_laid(p, p.laids[i]))) {
             return(Err(str_cat(("check_ctx: invalid Laid layout index at laids[", i, "]"))), @check_ctx_stage2)
         };
     };
-    for_n(p.boxes.len()) { i =>
+    for(0..p.boxes.len()) { i =>
         let (k, l) = p.boxes[i];
         if(k >= p.texts.len() or { not(check_laid(p, l)) }) {
             return(Err(str_cat(("check_ctx: invalid box entry at boxes[", i, "]"))), @check_ctx_stage2)
         };
     };
-    for_n(p.statics.len()) { i =>
+    for(0..p.statics.len()) { i =>
         if(not(span_ok(p.statics[i], p.nums.len()))) {
             return(Err(str_cat(("check_ctx: static span out of bounds at statics[", i, "]"))), @check_ctx_stage2)
         };
@@ -202,7 +202,7 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
 // Verify closure drop destructors (`checkDrops` in `Stage2Bridge.lean`).
 fn check_drops_stage2(p: &Program) -> Result<(), String> {
     let nf = p.fns.len();
-    for_n(p.drops.len()) { i =>
+    for(0..p.drops.len()) { i =>
         let (fn_idx, d_idx) = p.drops[i];
         if(fn_idx >= nf or { d_idx >= nf }) {
             return(Err(str_cat(("check_drops: out-of-range drop entry (", fn_idx, ", ", d_idx, ")"))), @check_drops_stage2)
@@ -221,7 +221,7 @@ fn check_drops_stage2(p: &Program) -> Result<(), String> {
 fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, expected_lays: usize, known_clo: &mut Vec<usize>) -> Result<(), String> {
     let (nt, nf) = (p.tms.len(), p.fns.len());
     Vec::truncate(known_clo, 0);
-    for_n(base_depth) { _ => Vec::push(known_clo, NO_FN) };
+    for(0..base_depth) { _ => Vec::push(known_clo, NO_FN) };
     let (mut cur, mut depth, mut steps) = (start_tm, base_depth, 0usize);
     let max_steps = nt + 1;
     while({ cur != NO_FN }) {
@@ -297,7 +297,7 @@ fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, 
                 if(p.sigs[rf].known and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
                     return(Err(str_cat((label, ": Handle return arm fn ", rf, " signature mismatch at tm ", cur))), @check_tm_chain)
                 };
-                for_n(ops.len) { oi =>
+                for(0..ops.len) { oi =>
                     let arm = p.pairs[ops.start + oi].1;
                     if(arm >= nf) { return(Err(str_cat((label, ": Handle op arm fn ", arm, " out of bounds at tm ", cur))), @check_tm_chain) };
                     if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
@@ -316,7 +316,7 @@ fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, 
                 if(p.sigs[rf].known and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
                     return(Err(str_cat((label, ": HandleTail return arm fn ", rf, " signature mismatch at tm ", cur))), @check_tm_chain)
                 };
-                for_n(ops.len) { oi =>
+                for(0..ops.len) { oi =>
                     let arm = p.pairs[ops.start + oi].1;
                     if(arm >= nf) { return(Err(str_cat((label, ": HandleTail op arm fn ", arm, " out of bounds at tm ", cur))), @check_tm_chain) };
                     if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
@@ -421,14 +421,14 @@ pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerify
         return(Err(str_cat(("check_program: sigs.len (", p.sigs.len(), ") != fns.len (", nf, ")"))), @verify_stage2_core)
     };
     match(check_drops_stage2(p)) { Err(e) => return(Err(e), @verify_stage2_core), Ok(_) => () };
-    for_n(p.exports.len()) { ei =>
+    for(0..p.exports.len()) { ei =>
         if(p.exports[ei].fn_id >= nf) {
             return(Err(str_cat(("check_exports: export ", ei, " references invalid fn ", p.exports[ei].fn_id))), @verify_stage2_core)
         };
     };
 
     let mut known_clo: Vec<usize> = Vec::with_capacity(64);
-    for_n(nf) { fi =>
+    for(0..nf) { fi =>
         let sg = p.sigs[fi];
         let cs = p.fns[fi];
         if(not(span_ok(cs, p.nums.len())) or { cs.len == 0 }) {
@@ -440,7 +440,7 @@ pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerify
                 return(Err(str_cat(("check_fn: fn ", fi, " has invalid signature layouts or attrs"))), @verify_stage2_core)
             };
         };
-        for_n(cs.len) { ci =>
+        for(0..cs.len) { ci =>
             let cid = p.nums[cs.start + ci];
             if(cid >= p.clauses.len()) {
                 return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " id ", cid, " out of bounds"))), @verify_stage2_core)
@@ -453,7 +453,7 @@ pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerify
                 return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " pat count ", cl.pats.len, " != param count ", sg.params.len))), @verify_stage2_core)
             };
             let mut pat_binds = 0usize;
-            for_n(cl.pats.len) { pi =>
+            for(0..cl.pats.len) { pi =>
                 if(not(check_pat_rec(p, p.nums[cl.pats.start + pi], &mut pat_binds, 64))) {
                     return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " invalid pattern ", pi))), @verify_stage2_core)
                 };

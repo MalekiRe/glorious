@@ -41,7 +41,7 @@ fn text_of(buf: &Vec<u8>, from: usize, to: usize) -> Option<String> {
 fn content_length(headers: &str) -> Result<i64, String> {
     let lines = headers.split("\r\n");
     let mut found: Result<i64, String> = Err(String::from("no Content-Length header"));
-    for_n(lines.len()) { i =>
+    for(0..lines.len()) { i =>
         let line = lines[i];
         match(line.find(":")) {
             Some(k) =>
@@ -121,11 +121,11 @@ pub fn copy(value: &Json) -> Json {
         Json::Text(t) => Json::Text(t.clone()),
         Json::Array(items) =>
             let mut out = Vec::with_capacity(Vec::len(items));
-            for_n(Vec::len(items)) { i => Vec::push(&mut out, copy(Vec::index(items, i))) };
+            for(0..Vec::len(items)) { i => Vec::push(&mut out, copy(Vec::index(items, i))) };
             Json::Array(out),
         Json::Object(members) =>
             let mut out = Vec::with_capacity(Vec::len(members));
-            for_n(Vec::len(members)) { i =>
+            for(0..Vec::len(members)) { i =>
                 let m = Vec::index(members, i);
                 Vec::push(&mut out, (m.0.clone(), copy(&m.1)))
             };

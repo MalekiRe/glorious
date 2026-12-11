@@ -74,7 +74,7 @@ pub fn monotonic_now_ns() -> u64 {
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1usize);
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     Vec::push(&mut out, 0u8);
     out
 }
@@ -88,7 +88,7 @@ fn read_cstr(ptr: usize) -> String {
             n = n + 1usize
         };
         let mut out = String::with_capacity(n);
-        for_n(n) { i =>
+        for(0..n) { i =>
             let b = unsafe { ptr_read<u8>(ptr + i, -8) };
             out.push(char(int(b)) else { '?' })
         };
@@ -227,11 +227,11 @@ impl WlWriter {
         let bs = s.as_bytes();
         let len_nul = (bs.len() + 1usize) as u32;
         push_u32_le(&mut w.payload, len_nul);
-        for_n(bs.len()) { i => Vec::push(&mut w.payload, bs[i]) };
+        for(0..bs.len()) { i => Vec::push(&mut w.payload, bs[i]) };
         Vec::push(&mut w.payload, 0u8);
         let rem = (bs.len() + 1usize) % 4usize;
         if(rem != 0usize) {
-            for_n(4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
+            for(0..4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
         };
     }
 
@@ -239,10 +239,10 @@ impl WlWriter {
     pub fn arg_array(w: &mut WlWriter, bytes: &Vec<u8>) {
         let n = Vec::len(bytes);
         push_u32_le(&mut w.payload, n as u32);
-        for_n(n) { i => Vec::push(&mut w.payload, bytes[i]) };
+        for(0..n) { i => Vec::push(&mut w.payload, bytes[i]) };
         let rem = n % 4usize;
         if(rem != 0usize) {
-            for_n(4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
+            for(0..4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
         };
     }
 
@@ -259,7 +259,7 @@ impl WlWriter {
         let mut out = Vec::with_capacity(8usize + plen);
         push_u32_le(&mut out, w.object_id);
         push_u32_le(&mut out, header2);
-        for_n(plen) { i => Vec::push(&mut out, w.payload[i]) };
+        for(0..plen) { i => Vec::push(&mut out, w.payload[i]) };
         out
     }
 
@@ -289,7 +289,7 @@ pub fn decode_wire_packet(buf: &Vec<u8>, off: usize) -> Option<(WlMsg, usize)> {
         } else {
             let plen = size - 8usize;
             let mut payload = Vec::with_capacity(plen);
-            for_n(plen) { i => Vec::push(&mut payload, buf[off + 8usize + i]) };
+            for(0..plen) { i => Vec::push(&mut payload, buf[off + 8usize + i]) };
             Some((WlMsg { object_id: obj, opcode: opcode, payload: payload, fds: Vec::new() }, off + size))
         }
     }
@@ -305,7 +305,7 @@ impl WlReader {
     pub fn from_payload(payload: &Vec<u8>) -> WlReader {
         let n = Vec::len(payload);
         let mut copy = Vec::with_capacity(n);
-        for_n(n) { i => Vec::push(&mut copy, payload[i]) };
+        for(0..n) { i => Vec::push(&mut copy, payload[i]) };
         WlReader { data: copy, pos: 0usize }
     }
 
@@ -344,7 +344,7 @@ impl WlReader {
                     len_nul
                 };
                 let mut out = String::with_capacity(text_len);
-                for_n(text_len) { i =>
+                for(0..text_len) { i =>
                     out.push(char(int(r.data[r.pos + i])) else { '?' })
                 };
                 r.pos = r.pos + padded;
@@ -362,7 +362,7 @@ impl WlReader {
             Vec::new()
         } else {
             let mut out = Vec::with_capacity(blen);
-            for_n(blen) { i => Vec::push(&mut out, r.data[r.pos + i]) };
+            for(0..blen) { i => Vec::push(&mut out, r.data[r.pos + i]) };
             r.pos = r.pos + padded;
             out
         }
@@ -396,7 +396,7 @@ fn send_wire_with_fds(sock: i32, bytes: &Vec<u8>, fds: &Vec<i32>) -> Bool {
             put_u64_le(&mut cmsg, 0usize, cmsg_len as u64);
             put_u32_le(&mut cmsg, 8usize, SOL_SOCKET as u32);
             put_u32_le(&mut cmsg, 12usize, SCM_RIGHTS as u32);
-            for_n(n_fds) { i =>
+            for(0..n_fds) { i =>
                 put_u32_le(&mut cmsg, 16usize + i * 4usize, fds[i] as u32)
             }
         };
@@ -452,7 +452,7 @@ fn recv_wire_nonblock(sock: i32, rx_buf: &mut Vec<u8>, rx_fds: &mut Vec<i32>) ->
     let n = unsafe { recvmsg(sock, vptr(&hdr), int_or(MSG_DONTWAIT, MSG_CMSG_CLOEXEC)) };
     if(n > 0isize) {
         let count = n as usize;
-        for_n(count) { i => Vec::push(rx_buf, chunk[i]) };
+        for(0..count) { i => Vec::push(rx_buf, chunk[i]) };
         // Parse any SCM_RIGHTS fds from cmsg buffer.
         let ctrl_len = (read_u32_le(&hdr, 40usize) as usize) + (int_shl(read_u32_le(&hdr, 44usize) as u64, 32u64) as usize);
         let mut off = 0usize;
@@ -595,7 +595,7 @@ impl Drop for WaylandConn {
             close_fd(c.sock_fd);
             c.sock_fd = 0i32 - 1i32
         };
-        for_n(Vec::len(&c.rx_fds)) { i => close_fd(c.rx_fds[i]) };
+        for(0..Vec::len(&c.rx_fds)) { i => close_fd(c.rx_fds[i]) };
         c.rx_fds = Vec::new()
     }
 }
@@ -648,7 +648,7 @@ impl WaylandConn {
         let mut addr = Vec::filled(110usize, 0u8);
         addr[0] = 1u8; // AF_UNIX low byte
         addr[1] = 0u8;
-        for_n(pbs.len()) { i => addr[2usize + i] = pbs[i] };
+        for(0..pbs.len()) { i => addr[2usize + i] = pbs[i] };
         addr[2usize + pbs.len()] = 0u8;
 
         let addrlen = (2usize + pbs.len() + 1usize) as u32;
@@ -765,7 +765,7 @@ impl WaylandConn {
 
     fn bind_known_globals(c: &mut WaylandConn) {
         let n = Vec::len(&c.globals);
-        for_n(n) { i =>
+        for(0..n) { i =>
             let name = c.globals[i].name;
             let ver = c.globals[i].version;
             let iface = String::from(c.globals[i].interface.as_str());
@@ -828,7 +828,7 @@ impl WaylandConn {
 
     pub fn has_global(c: &WaylandConn, iface: &str) -> Bool {
         let mut found = false;
-        for_n(Vec::len(&c.globals)) { i =>
+        for(0..Vec::len(&c.globals)) { i =>
             if(c.globals[i].interface.as_str() == iface) { found = true };
         };
         found
@@ -881,7 +881,7 @@ impl WaylandConn {
             if(off > 0usize) {
                 let rem = Vec::len(&c.rx_buf) - off;
                 let mut rest = Vec::with_capacity(rem);
-                for_n(rem) { i => Vec::push(&mut rest, c.rx_buf[off + i]) };
+                for(0..rem) { i => Vec::push(&mut rest, c.rx_buf[off + i]) };
                 c.rx_buf = rest
             };
         };
@@ -894,7 +894,7 @@ impl WaylandConn {
             let fd = c.rx_fds[0];
             let rem = Vec::len(&c.rx_fds) - 1usize;
             let mut rest = Vec::with_capacity(rem);
-            for_n(rem) { i => Vec::push(&mut rest, c.rx_fds[i + 1usize]) };
+            for(0..rem) { i => Vec::push(&mut rest, c.rx_fds[i + 1usize]) };
             c.rx_fds = rest;
             fd
         }
@@ -903,7 +903,7 @@ impl WaylandConn {
     fn find_win_by_surface(c: &WaylandConn, sid: u32) -> Option<usize> {
         let mut idx = 0usize;
         let mut found = false;
-        for_n(Vec::len(&c.windows)) { i =>
+        for(0..Vec::len(&c.windows)) { i =>
             if(c.windows[i].surface_id == sid) { idx = i; found = true };
         };
         if(found) { Some(idx) } else { None }
@@ -912,7 +912,7 @@ impl WaylandConn {
     fn find_win_by_id(c: &WaylandConn, wid: u32) -> Option<usize> {
         let mut idx = 0usize;
         let mut found = false;
-        for_n(Vec::len(&c.windows)) { i =>
+        for(0..Vec::len(&c.windows)) { i =>
             if(c.windows[i].win_id == wid) { idx = i; found = true };
         };
         if(found) { Some(idx) } else { None }
@@ -1005,7 +1005,7 @@ impl WaylandConn {
                                                             let bs = c.clipboard_owned_text.as_bytes();
                                                             if(bs.len() > 0usize) {
                                                                 let mut raw = Vec::with_capacity(bs.len());
-                                                                for_n(bs.len()) { i => Vec::push(&mut raw, bs[i]) };
+                                                                for(0..bs.len()) { i => Vec::push(&mut raw, bs[i]) };
                                                                 let _ = unsafe { write(out_fd, vptr(&raw), bs.len()) }; ()
                                                             };
                                                             close_fd(out_fd)
@@ -1205,7 +1205,7 @@ impl WaylandConn {
 
     fn dispatch_window_or_output(c: &mut WaylandConn, obj: u32, op: u16, rd: &mut WlReader) {
         // Check outputs
-        for_n(Vec::len(&c.outputs)) { oi =>
+        for(0..Vec::len(&c.outputs)) { oi =>
             if(c.outputs[oi].obj_id == obj) {
                 if(op == 1u16) {
                     let flags = WlReader::read_u32(rd);
@@ -1226,7 +1226,7 @@ impl WaylandConn {
         };
 
         // Check presentation feedbacks
-        for_n(Vec::len(&c.feedbacks)) { fi =>
+        for(0..Vec::len(&c.feedbacks)) { fi =>
             if(c.feedbacks[fi].fb_id == obj and { op == 1u16 }) {
                 let sec_hi = WlReader::read_u32(rd);
                 let sec_lo = WlReader::read_u32(rd);
@@ -1244,7 +1244,7 @@ impl WaylandConn {
         };
 
         // Check windows
-        for_n(Vec::len(&c.windows)) { wi =>
+        for(0..Vec::len(&c.windows)) { wi =>
             let wid = c.windows[wi].win_id;
             if(c.windows[wi].xdg_toplevel_id == obj) {
                 if(op == 0u16) {
@@ -1579,7 +1579,7 @@ impl WaylandConn {
                 };
 
                 // Send damage_buffer for each merged PixelRect
-                for_n(Vec::len(&commit.damage)) { di =>
+                for(0..Vec::len(&commit.damage)) { di =>
                     let r = commit.damage[di];
                     let mut wd = WlWriter::begin(surf_id, 9u16);
                     WlWriter::arg_i32(&mut wd, r.x as i32);
@@ -1727,7 +1727,7 @@ impl WaylandConn {
                     let _ = unsafe { close(rfd) };
                     let mut txt = String::new();
                     if(n > 0isize) {
-                        for_n(n as usize) { i => txt.push(char(int(tmp[i])) else { '?' }) }
+                        for(0..n as usize) { i => txt.push(char(int(tmp[i])) else { '?' }) }
                     };
                     Vec::push(&mut c.events, CompositorEvent::ClipboardReceived(txt))
                 }

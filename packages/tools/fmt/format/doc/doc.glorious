@@ -68,7 +68,7 @@ impl Docs {
     pub fn text(d: &mut Docs, s: &str) -> Doc {
         let bytes = s.as_bytes();
         let mut chars = 0;
-        for_n(bytes.len()) { i =>
+        for(0..bytes.len()) { i =>
             let b = int(bytes[i]);
             if(b == 10) { abort("a text of a document has no newline") };
             if(b < 128 or { b >= 192 }) { chars = chars + 1 };
@@ -117,7 +117,7 @@ impl Docs {
     // The parts with `sep` between each two.
     pub fn join(d: &mut Docs, parts: &Vec<Doc>, sep: Doc) -> Doc {
         let mut all = Vec::with_capacity(parts.len() * 2);
-        for_n(parts.len()) { i =>
+        for(0..parts.len()) { i =>
             if(i > 0) { Vec::push(&mut all, sep) };
             Vec::push(&mut all, parts[i])
         };

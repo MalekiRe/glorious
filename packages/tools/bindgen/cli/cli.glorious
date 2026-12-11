@@ -133,13 +133,13 @@ pub fn parse_args(argv: &Vec<String>) -> Result<Config, String> {
 
 pub fn name_allowed(cfg: &Config, name: &str) -> Bool {
     let mut blocked = false;
-    for_n(cfg.blocklist.len()) { i =>
+    for(0..cfg.blocklist.len()) { i =>
         if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
     };
     if(blocked) { return(false, @name_allowed) };
     if(cfg.allowlist.len() == 0) { return(true, @name_allowed) };
     let mut allowed = false;
-    for_n(cfg.allowlist.len()) { i =>
+    for(0..cfg.allowlist.len()) { i =>
         if(name.starts_with(cfg.allowlist[i].as_str())) { allowed = true };
     };
     allowed
@@ -147,7 +147,7 @@ pub fn name_allowed(cfg: &Config, name: &str) -> Bool {
 
 pub fn name_blocked(cfg: &Config, name: &str) -> Bool {
     let mut blocked = false;
-    for_n(cfg.blocklist.len()) { i =>
+    for(0..cfg.blocklist.len()) { i =>
         if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
     };
     blocked

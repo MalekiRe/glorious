@@ -22,7 +22,7 @@ use front::lex::{lex, Kind};
 fn significant(text: &str) -> Vec<String> {
     let toks = lex(text);
     let mut out = Vec::new();
-    for_n(toks.len()) { i =>
+    for(0..toks.len()) { i =>
         let t = toks[i];
         if(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) };
     };
@@ -38,13 +38,13 @@ fn same_tokens(a: &str, b: &str) -> Bool {
     // (The closing brace of each opening one of `x`.)
     let mut closing = Vec::new();
     let mut open = Vec::new();
-    for_n(x.len()) { i =>
+    for(0..x.len()) { i =>
         Vec::push(&mut closing, x.len());
         if(x[i].as_str() == "{") { Vec::push(&mut open, i) }
         else if(x[i].as_str() == "}") { match(Vec::pop(&mut open)) { Some(o) => closing[o] = i, None => () } } else { () }
     };
     let mut left_out = Vec::new();
-    for_n(x.len()) { k => Vec::push(&mut left_out, false) };
+    for(0..x.len()) { k => Vec::push(&mut left_out, false) };
     let mut same = true;
     let mut i = 0;
     let mut j = 0;
@@ -67,13 +67,13 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
     let mut quoted = 0;
     let mut other = 0;
     let lines = text.split("\n");
-    for_n(lines.len()) { k =>
+    for(0..lines.len()) { k =>
         let line = lines[k];
         let bytes = line.as_bytes();
         // (The byte of the 101st character.)
         let mut chars = 0;
         let mut at = bytes.len();
-        for_n(bytes.len()) { i =>
+        for(0..bytes.len()) { i =>
             let b = int(bytes[i]);
             if(b < 128 or { b >= 192 }) {
                 if(chars == 100 and { at == bytes.len() }) { at = i };
@@ -83,7 +83,7 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
         if(at < bytes.len()) {
             let toks = lex(line);
             let mut kind = Kind::Space;
-            for_n(toks.len()) { j =>
+            for(0..toks.len()) { j =>
                 if(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind };
             };
             if(kind == Kind::Comment) { comment = comment + 1 }
@@ -98,7 +98,7 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
 fn flat_name(path: &str) -> String {
     let mut out = String::new();
     let bytes = path.as_bytes();
-    for_n(bytes.len()) { i =>
+    for(0..bytes.len()) { i =>
         if(int(bytes[i]) == 47) { out.push('%') } else { out.push_str(path.slice(i, i + 1)) }
     };
     out

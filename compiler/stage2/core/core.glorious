@@ -230,7 +230,7 @@ pub fn new_program() -> Program {
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
 
 pub fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span {
-    let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
+    let s = dst.len(); for(0..src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
 }
 
 pub fn tm_next(p: &Program, t: usize) -> usize {
@@ -289,7 +289,7 @@ pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize,
 
 pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usize, usize, Bool)> {
     let mut best_null: Option<(usize, usize, Bool)> = None;
-    for_n(fs.len) { k =>
+    for(0..fs.len) { k =>
         let (foff, fl) = p.lay_fields[fs.start + k];
         if(find_lay_niche(p, fl, need_vals)) { (sub_off, btag, is_null) =>
             if(not(is_null)) { return(Some((foff + sub_off, btag, false)), @find_fields_niche) }
@@ -302,7 +302,7 @@ pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usi
 pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
     if(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
     let mut pay_ix = 1000000000000usize;
-    for_n(cs.len) { k =>
+    for(0..cs.len) { k =>
         let fs = p.lay_ctors[cs.start + k].1;
         if(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k };
     };

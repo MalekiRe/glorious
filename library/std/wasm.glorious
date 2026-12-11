@@ -163,7 +163,7 @@ pub fn wasm_try_random_u64() -> Result<u64, i32> {
         Err(rc)
     } else {
         let mut acc = 0u64;
-        for_n(8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
+        for(0..8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
         Ok(acc)
     }
 }
@@ -186,7 +186,7 @@ pub fn wasm_args() -> Vec<String> {
         let buf_p = unsafe { mem_alloc(bsz + 4, 8) };
         let rc = unsafe { raw::wasm_args_get(argv_p, buf_p) };
         if(rc == 0i32) {
-            for_n(ac) { i =>
+            for(0..ac) { i =>
                 let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
                 let mut bs: Vec<u8> = Vec::new();
                 let mut k = 0usize;
@@ -239,14 +239,14 @@ pub unsafe fn wasm_free_bytes(ptr: usize) {
 
 pub unsafe fn wasm_read_bytes(ptr: usize, len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
-    for_n(len) { i => Vec::push(&mut out, ptr_read<u8>(ptr + i, -8)) };
+    for(0..len) { i => Vec::push(&mut out, ptr_read<u8>(ptr + i, -8)) };
     out
 }
 
 pub unsafe fn wasm_write_bytes(bytes: &[u8]) -> usize {
     let n = bytes.len();
     let ptr = wasm_alloc_bytes(n);
-    for_n(n) { i => ptr_write(ptr + i, 8, int(bytes[i])) };
+    for(0..n) { i => ptr_write(ptr + i, 8, int(bytes[i])) };
     ptr
 }
 

@@ -1119,7 +1119,7 @@ fn emit_wasm_inst(
             },
         SOp::Call(cid, asp) =>
             let callee = &sp.fns[cid];
-            for_n(callee.params.len()) { i =>
+            for(0..callee.params.len()) { i =>
                 let want_vt = wasm_valtype(callee.val_tys[callee.params[i]]);
                 if(i < asp.len) { emit_get_as_vt(out, f, local_of, f.args[asp.start + i], want_vt, false) }
                 else { emit_zero_val(out, want_vt) }
@@ -1128,7 +1128,7 @@ fn emit_wasm_inst(
             emit_store_ret(out, dst, inst.res, inst.ty, wasm_valtype(callee.ret_ty), false),
         SOp::CallInd(fp, asp) =>
             let mut ptys: Vec<u8> = Vec::with_capacity(asp.len);
-            for_n(asp.len) { i =>
+            for(0..asp.len) { i =>
                 let av = f.args[asp.start + i];
                 let vt = wasm_valtype(f.val_tys[av]);
                 Vec::push(&mut ptys, vt);
@@ -1150,11 +1150,11 @@ fn emit_wasm_inst(
 fn emit_edge_copies(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, tb: usize, asp: Span) {
     let bps = &f.blocks[tb].params;
     let n = if(asp.len < bps.len()) { asp.len } else { bps.len() };
-    for_n(n) { i =>
+    for(0..n) { i =>
         let (sv, dv) = (f.args[asp.start + i], bps[i]);
         emit_get_as_vt(out, f, local_of, sv, wasm_valtype(f.val_tys[dv]), false)
     };
-    for_n(n) { i => local_set(out, local_of[bps[n - 1 - i]]) }
+    for(0..n) { i => local_set(out, local_of[bps[n - 1 - i]]) }
 }
 
 fn emit_epilogue_ret(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, frame_sz: u32, v: usize) {
@@ -1197,7 +1197,7 @@ fn emit_block_term(
             end_op(out),
         STerm::Switch(vv, db, dsp, cs) =>
             let v64 = f.val_tys[vv] is STy::I64;
-            for_n(cs.len) { j =>
+            for(0..cs.len) { j =>
                 let (cv, tb) = f.sw_cases[cs.start + j];
                 local_get(out, local_of[vv]);
                 if(v64) { i64_const(out, cv); push_u8(out, OP_I64_EQ) }
@@ -1216,8 +1216,8 @@ fn emit_block_term(
 fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &mut TypePool) -> Vec<u8> / {WasmErr} {
     let (nv, np) = (f.val_tys.len(), f.params.len());
     let (mut local_of, mut is_param, mut next_loc, mut extra_tys) = (Vec::filled(nv, 0u32), Vec::filled(nv, false), np as u32, Vec::new());
-    for_n(np) { i => local_of[f.params[i]] = i as u32; is_param[f.params[i]] = true };
-    for_n(nv) { v =>
+    for(0..np) { i => local_of[f.params[i]] = i as u32; is_param[f.params[i]] = true };
+    for(0..nv) { v =>
         if(not(is_param[v])) {
             let vt = wasm_valtype(f.val_tys[v]);
             local_of[v] = next_loc;
@@ -1226,7 +1226,7 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
         };
     };
     let mut slot_of: Vec<u32> = Vec::with_capacity(f.slots.len());
-    for_n(f.slots.len()) { si =>
+    for(0..f.slots.len()) { si =>
         let vt = wasm_valtype(f.slots[si].ty);
         Vec::push(&mut slot_of, next_loc);
         Vec::push(&mut extra_tys, if(vt == VAL_VOID) { VAL_I32 } else { vt });
@@ -1240,7 +1240,7 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
 
     // Frame buffer layout: preserve >= 16-byte alignment so stack closure envs have `(env & 8) == 0`!
     let (mut buf_off, mut frame_sz, mut max_al) = (Vec::with_capacity(f.frame_bufs.len()), 0u32, 16u32);
-    for_n(f.frame_bufs.len()) { i =>
+    for(0..f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
         let al = if(fb.align > 8) { fb.align as u32 } else { 8u32 };
         if(al > max_al) { max_al = al };
@@ -1262,19 +1262,19 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
         unreachable_op(&mut body)
     } else if(single_straight) {
         let blk = &f.blocks[0];
-        for_n(blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
+        for(0..blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
         match(blk.term) { STerm::Ret(v) => emit_epilogue_ret(&mut body, f, &local_of, frame_sz, v), _ => unreachable_op(&mut body) }
     } else if(nb <= 64) {
         i32_const(&mut body, 0i32); local_set(&mut body, bb_loc);
         loop_void(&mut body);
-        for_n(nb) { _ => block_void(&mut body) };
+        for(0..nb) { _ => block_void(&mut body) };
         local_get(&mut body, bb_loc); push_op_u32(&mut body, OP_BR_TABLE, nb as u32);
-        for_n(nb) { bi => push_u32_leb(&mut body, bi as u32) }; push_u32_leb(&mut body, 0u32);
-        for_n(nb) { bi =>
+        for(0..nb) { bi => push_u32_leb(&mut body, bi as u32) }; push_u32_leb(&mut body, 0u32);
+        for(0..nb) { bi =>
             end_op(&mut body);
             let blk = &f.blocks[bi];
             let loop_depth = (nb - 1 - bi) as u32;
-            for_n(blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
+            for(0..blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
             emit_block_term(&mut body, f, &local_of, frame_sz, bb_loc, bi, bi + 1 < nb, loop_depth)
         };
         end_op(&mut body); unreachable_op(&mut body)
@@ -1284,26 +1284,26 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
         let nc = (nb + chunk - 1) / chunk;
         i32_const(&mut body, 0i32); local_set(&mut body, bb_loc);
         loop_void(&mut body);
-        for_n(nc) { _ => block_void(&mut body) };
+        for(0..nc) { _ => block_void(&mut body) };
         local_get(&mut body, bb_loc); i32_const(&mut body, 6i32); push_u8(&mut body, 118u8); // i32.shr_u by 6 (div 64)
         push_op_u32(&mut body, OP_BR_TABLE, nc as u32);
-        for_n(nc) { ci => push_u32_leb(&mut body, ci as u32) }; push_u32_leb(&mut body, 0u32);
-        for_n(nc) { ci =>
+        for(0..nc) { ci => push_u32_leb(&mut body, ci as u32) }; push_u32_leb(&mut body, 0u32);
+        for(0..nc) { ci =>
             end_op(&mut body);
             let start = ci * chunk;
             let end_b = if(start + chunk < nb) { start + chunk } else { nb };
             let m = end_b - start;
             let outer_depth = (nc - 1 - ci) as u32;
-            for_n(m) { _ => block_void(&mut body) };
+            for(0..m) { _ => block_void(&mut body) };
             local_get(&mut body, bb_loc); i32_const(&mut body, 63i32); push_u8(&mut body, OP_I32_AND);
             push_op_u32(&mut body, OP_BR_TABLE, m as u32);
-            for_n(m) { j => push_u32_leb(&mut body, j as u32) }; push_u32_leb(&mut body, 0u32);
-            for_n(m) { j =>
+            for(0..m) { j => push_u32_leb(&mut body, j as u32) }; push_u32_leb(&mut body, 0u32);
+            for(0..m) { j =>
                 end_op(&mut body);
                 let bi = start + j;
                 let blk = &f.blocks[bi];
                 let loop_depth = outer_depth + ((m - 1 - j) as u32);
-                for_n(blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
+                for(0..blk.insts.len()) { k => emit_wasm_inst(&mut body, sp, f, ctx, rt, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k]) };
                 emit_block_term(&mut body, f, &local_of, frame_sz, bb_loc, bi, j + 1 < m, loop_depth)
             };
             br_op(&mut body, outer_depth)
@@ -1320,9 +1320,9 @@ fn collect_fn_table(sp: &SProg, num_imports: u32) -> (Vec<u32>, Vec<u32>) {
     let nf = sp.fns.len();
     let mut fn_table_idx = Vec::filled(nf, 0u32);
     let mut table_elems: Vec<u32> = Vec::new();
-    for_n(nf) { fi =>
+    for(0..nf) { fi =>
         let f = &sp.fns[fi];
-        for_n(f.insts.len()) { ii =>
+        for(0..f.insts.len()) { ii =>
             let inst = f.insts[ii];
             if(not(inst.dead)) {
                 match(inst.op) {
@@ -1342,16 +1342,16 @@ fn collect_fn_table(sp: &SProg, num_imports: u32) -> (Vec<u32>, Vec<u32>) {
 fn layout_memory(sp: &SProg) -> (Vec<u8>, Vec<u32>, Vec<u32>, u32, u32, u32) {
     let mut rodata: Vec<u8> = Vec::new();
     let mut static_addrs: Vec<u32> = Vec::with_capacity(sp.statics.len());
-    for_n(sp.statics.len()) { i =>
+    for(0..sp.statics.len()) { i =>
         while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
         Vec::push(&mut static_addrs, ADDR_DATA_BASE + (rodata.len() as u32));
         let st = &sp.statics[i];
-        for_n(st.len()) { j => Vec::push(&mut rodata, st[j]) };
+        for(0..st.len()) { j => Vec::push(&mut rodata, st[j]) };
         Vec::push(&mut rodata, 0u8)
     };
     let mut cur = align_up_u32(ADDR_DATA_BASE + (rodata.len() as u32), 16u32);
     let mut global_addrs: Vec<u32> = Vec::with_capacity(sp.globals.len());
-    for_n(sp.globals.len()) { i =>
+    for(0..sp.globals.len()) { i =>
         cur = align_up_u32(cur, 8u32);
         Vec::push(&mut global_addrs, cur);
         let sz = if(sp.globals[i].size > 8) { sp.globals[i].size as u32 } else { 8u32 };
@@ -1526,7 +1526,7 @@ fn emit_vm_block_term(
             end_op(out),
         STerm::Switch(vv, db, dsp, cs) =>
             let v64 = f.val_tys[vv] is STy::I64;
-            for_n(cs.len) { j =>
+            for(0..cs.len) { j =>
                 let (cv, tb) = f.sw_cases[cs.start + j];
                 local_get(out, local_of[vv]);
                 if(v64) { i64_const(out, cv); push_u8(out, OP_I64_EQ) }
@@ -1590,7 +1590,7 @@ fn emit_vm_susp_inst(
             let tbl_idx = (1 + cid) as i32;
             local_get(out, 0u32); i32_const(out, tbl_idx);
             call_fn(out, vm.fn_alloc_frame); local_set(out, tmp_i32);
-            for_n(callee.params.len()) { i =>
+            for(0..callee.params.len()) { i =>
                 let want_vt = wasm_valtype(callee.val_tys[callee.params[i]]);
                 local_get(out, tmp_i32);
                 if(i < asp.len) { emit_vm_push_val_as_i64(out, f, local_of, f.args[asp.start + i], want_vt) }
@@ -1605,7 +1605,7 @@ fn emit_vm_susp_inst(
             local_get(out, 0u32);
             emit_get_i32(out, f, local_of, fp);
             call_fn(out, vm.fn_alloc_frame); local_set(out, tmp_i32);
-            for_n(asp.len) { i =>
+            for(0..asp.len) { i =>
                 let av = f.args[asp.start + i];
                 let vt = wasm_valtype(f.val_tys[av]);
                 local_get(out, tmp_i32);
@@ -1757,7 +1757,7 @@ fn mark_use(u: usize, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
 }
 
 fn mark_span_uses(f: &SFn, sp: Span, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
-    for_n(sp.len) { j => mark_use(f.args[sp.start + j], si, def_seg, cross) }
+    for(0..sp.len) { j => mark_use(f.args[sp.start + j], si, def_seg, cross) }
 }
 
 fn mark_vm_op_uses(f: &SFn, op: SOp, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
@@ -1797,18 +1797,18 @@ fn mark_vm_op_uses(f: &SFn, op: SOp, si: usize, def_seg: &Vec<usize>, cross: &mu
 fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
     let (nv, np, ns, nb) = (f.val_tys.len(), f.params.len(), f.slots.len(), f.blocks.len());
     let (mut local_of, mut is_param, mut next_loc) = (Vec::filled(nv, 0u32), Vec::filled(nv, false), (1 + np) as u32);
-    for_n(np) { i => local_of[f.params[i]] = (1 + i) as u32; is_param[f.params[i]] = true };
-    for_n(nv) { v => if(not(is_param[v])) { local_of[v] = next_loc; next_loc = next_loc + 1u32 }; };
+    for(0..np) { i => local_of[f.params[i]] = (1 + i) as u32; is_param[f.params[i]] = true };
+    for(0..nv) { v => if(not(is_param[v])) { local_of[v] = next_loc; next_loc = next_loc + 1u32 }; };
     let mut slot_of: Vec<u32> = Vec::with_capacity(ns);
-    for_n(ns) { _ => Vec::push(&mut slot_of, next_loc); next_loc = next_loc + 1u32 };
+    for(0..ns) { _ => Vec::push(&mut slot_of, next_loc); next_loc = next_loc + 1u32 };
 
     // Split basic blocks at suspending instructions into flat state segments
     let mut segs: Vec<VmSeg> = map_n(nb) { bi => VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: true } };
     let mut has_susp = false;
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         let blk = &f.blocks[bi];
         let (mut cur_seg, mut seg_start) = (bi, 0usize);
-        for_n(blk.insts.len()) { k =>
+        for(0..blk.insts.len()) { k =>
             if(is_vm_suspending_inst(sp, f, blk.insts[k])) {
                 has_susp = true;
                 if(is_vm_retryable_wait(sp, f, blk.insts[k]) and { k > seg_start or { cur_seg == 0 } }) {
@@ -1828,20 +1828,20 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
 
     // Only spill params + values live across segment boundaries + suspending-call outputs + slots!
     let mut spill_off: Vec<u32> = Vec::filled(nv, 0u32);
-    for_n(np) { i => spill_off[f.params[i]] = 24u32 + (i as u32) * 8u32 };
+    for(0..np) { i => spill_off[f.params[i]] = 24u32 + (i as u32) * 8u32 };
     let mut next_off = 24u32 + (np as u32) * 8u32;
     let mut slot_spill_off: Vec<u32> = Vec::filled(ns, 0u32);
     if(has_susp) {
         let mut def_seg: Vec<usize> = Vec::filled(nv, SNO);
         let mut cross: Vec<Bool> = Vec::filled(nv, false);
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             let bps = &f.blocks[bi].params;
-            for_n(bps.len()) { j => def_seg[bps[j]] = bi; cross[bps[j]] = true }
+            for(0..bps.len()) { j => def_seg[bps[j]] = bi; cross[bps[j]] = true }
         };
-        for_n(segs.len()) { si =>
+        for(0..segs.len()) { si =>
             let seg = segs[si];
             let blk = &f.blocks[seg.bi];
-            for_range(seg.inst_start, seg.inst_end) { k =>
+            for(seg.inst_start..seg.inst_end) { k =>
                 let inst = f.insts[blk.insts[k]];
                 if(not(inst.dead) and { inst.res != SNO }) { def_seg[inst.res] = si };
             };
@@ -1852,10 +1852,10 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
                 };
             };
         };
-        for_n(segs.len()) { si =>
+        for(0..segs.len()) { si =>
             let seg = segs[si];
             let blk = &f.blocks[seg.bi];
-            for_range(seg.inst_start, seg.inst_end) { k =>
+            for(seg.inst_start..seg.inst_end) { k =>
                 let inst = f.insts[blk.insts[k]];
                 if(not(inst.dead)) { mark_vm_op_uses(f, inst.op, si, &def_seg, &mut cross) };
             };
@@ -1874,17 +1874,17 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
                 }
             };
         };
-        for_n(nv) { v =>
+        for(0..nv) { v =>
             if(cross[v] and { spill_off[v] == 0u32 } and { not(f.val_tys[v] is STy::Void) }) {
                 spill_off[v] = next_off; next_off = next_off + 8u32
             };
         };
-        for_n(ns) { si => slot_spill_off[si] = next_off; next_off = next_off + 8u32 }
+        for(0..ns) { si => slot_spill_off[si] = next_off; next_off = next_off + 8u32 }
     };
 
     let bufs_base = align_up_u32(next_off, 16u32);
     let (mut buf_off, mut frame_sz, mut max_al) = (Vec::with_capacity(f.frame_bufs.len()), 0u32, 16u32);
-    for_n(f.frame_bufs.len()) { i =>
+    for(0..f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
         let al = if(fb.align > 8) { fb.align as u32 } else { 8u32 };
         if(al > max_al) { max_al = al };
@@ -1912,12 +1912,12 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
     // Param 0 is `$frame: i32`; extra locals start at 1: `nv` value locals + `ns` slot locals + 4 scratch locals
     let mut extra_tys: Vec<u8> = Vec::with_capacity(nv + ns + 4);
     let mut val_at_loc: Vec<usize> = Vec::filled(nv, 0);
-    for_n(nv) { v => val_at_loc[(local_of[v] - 1u32) as usize] = v };
-    for_n(nv) { i =>
+    for(0..nv) { v => val_at_loc[(local_of[v] - 1u32) as usize] = v };
+    for(0..nv) { i =>
         let vt = wasm_valtype(f.val_tys[val_at_loc[i]]);
         Vec::push(&mut extra_tys, if(vt == VAL_VOID) { VAL_I32 } else { vt })
     };
-    for_n(ns) { si =>
+    for(0..ns) { si =>
         let vt = wasm_valtype(f.slots[si].ty);
         Vec::push(&mut extra_tys, if(vt == VAL_VOID) { VAL_I32 } else { vt })
     };
@@ -1937,23 +1937,23 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
         // If bb_loc == 0: load params only; else: restore spilled cross-segment locals & slots from frame
         push_u8(&mut body, OP_I32_EQZ);
         if_void(&mut body);
-            for_n(np) { i =>
+            for(0..np) { i =>
                 let pv = f.params[i];
                 emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[pv]), local_of[pv], 24u32 + (i as u32) * 8u32)
             };
         else_op(&mut body);
-            for_n(nv) { v =>
+            for(0..nv) { v =>
                 if(spill_off[v] != 0u32) {
                     emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
                 };
             };
-            for_n(ns) { si =>
+            for(0..ns) { si =>
                 emit_vm_load_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
             };
         end_op(&mut body)
     } else {
         i32_const(&mut body, 0i32); local_set(&mut body, bb_loc);
-        for_n(np) { i =>
+        for(0..np) { i =>
             let pv = f.params[i];
             emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[pv]), local_of[pv], 24u32 + (i as u32) * 8u32)
         }
@@ -1966,17 +1966,17 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
         unreachable_op(&mut body)
     } else if(nst <= 64) {
         loop_void(&mut body); // $dispatch
-        for_n(nst) { _ => block_void(&mut body) };
+        for(0..nst) { _ => block_void(&mut body) };
         local_get(&mut body, bb_loc); push_op_u32(&mut body, OP_BR_TABLE, nst as u32);
-        for_n(nst) { si => push_u32_leb(&mut body, si as u32) }; push_u32_leb(&mut body, 0u32);
-        for_n(nst) { si =>
+        for(0..nst) { si => push_u32_leb(&mut body, si as u32) }; push_u32_leb(&mut body, 0u32);
+        for(0..nst) { si =>
             end_op(&mut body);
             let seg = segs[si];
             let blk = &f.blocks[seg.bi];
             let loop_depth = (nst - 1 - si) as u32;
             let yield_depth = loop_depth + 1u32;
             let non_susp_end = if(seg.ends_with_susp) { seg.inst_end - 1 } else { seg.inst_end };
-            for_range(seg.inst_start, non_susp_end) { k =>
+            for(seg.inst_start..non_susp_end) { k =>
                 emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, local_of, slot_of, buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
             };
             if(seg.ends_with_susp) {
@@ -1992,21 +1992,21 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
         let chunk = 64usize;
         let nc = (nst + chunk - 1) / chunk;
         loop_void(&mut body); // $dispatch
-        for_n(nc) { _ => block_void(&mut body) };
+        for(0..nc) { _ => block_void(&mut body) };
         local_get(&mut body, bb_loc); i32_const(&mut body, 6i32); push_u8(&mut body, 118u8); // shr_u 6
         push_op_u32(&mut body, OP_BR_TABLE, nc as u32);
-        for_n(nc) { ci => push_u32_leb(&mut body, ci as u32) }; push_u32_leb(&mut body, 0u32);
-        for_n(nc) { ci =>
+        for(0..nc) { ci => push_u32_leb(&mut body, ci as u32) }; push_u32_leb(&mut body, 0u32);
+        for(0..nc) { ci =>
             end_op(&mut body);
             let start = ci * chunk;
             let end_s = if(start + chunk < nst) { start + chunk } else { nst };
             let m = end_s - start;
             let outer_depth = (nc - 1 - ci) as u32;
-            for_n(m) { _ => block_void(&mut body) };
+            for(0..m) { _ => block_void(&mut body) };
             local_get(&mut body, bb_loc); i32_const(&mut body, 63i32); push_u8(&mut body, OP_I32_AND);
             push_op_u32(&mut body, OP_BR_TABLE, m as u32);
-            for_n(m) { j => push_u32_leb(&mut body, j as u32) }; push_u32_leb(&mut body, 0u32);
-            for_n(m) { j =>
+            for(0..m) { j => push_u32_leb(&mut body, j as u32) }; push_u32_leb(&mut body, 0u32);
+            for(0..m) { j =>
                 end_op(&mut body);
                 let si = start + j;
                 let seg = segs[si];
@@ -2014,7 +2014,7 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
                 let loop_depth = outer_depth + ((m - 1 - j) as u32);
                 let yield_depth = loop_depth + 1u32;
                 let non_susp_end = if(seg.ends_with_susp) { seg.inst_end - 1 } else { seg.inst_end };
-                for_range(seg.inst_start, non_susp_end) { k =>
+                for(seg.inst_start..non_susp_end) { k =>
                     emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, local_of, slot_of, buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
                 };
                 if(seg.ends_with_susp) {
@@ -2033,12 +2033,12 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
 
     // Shared save-and-yield epilogue: persist ONLY cross-segment spilled locals & slots into $frame
     if(has_susp) {
-        for_n(nv) { v =>
+        for(0..nv) { v =>
             if(spill_off[v] != 0u32) {
                 emit_vm_store_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
             };
         };
-        for_n(ns) { si =>
+        for(0..ns) { si =>
             emit_vm_store_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
         }
     };
@@ -2293,7 +2293,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
 
     // Locate `glo3_run` and `glo3_suspend` in `sp.fns`
     let (mut run_fi, mut susp_fi) = (0usize, 0usize);
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let nm = sp.fns[i].name.as_str();
         if(nm == "glo3_run") { run_fi = i }
         else { if(nm == "glo3_suspend") { susp_fi = i }; }
@@ -2303,7 +2303,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     let mut plans: Vec<VmFnPlan> = Vec::with_capacity(nf);
     let mut vm_sizes: Vec<u32> = Vec::with_capacity(nf + 2);
     Vec::push(&mut vm_sizes, 0u32);
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let pl = plan_vm_fn(sp, &sp.fns[i]);
         Vec::push(&mut vm_sizes, pl.total_sz);
         Vec::push(&mut plans, pl)
@@ -2313,19 +2313,19 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     // Layout memory: statics + vm_sizes table + globals + stack + heap
     let mut rodata: Vec<u8> = Vec::new();
     let mut static_addrs: Vec<u32> = Vec::with_capacity(sp.statics.len());
-    for_n(sp.statics.len()) { i =>
+    for(0..sp.statics.len()) { i =>
         while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
         Vec::push(&mut static_addrs, ADDR_DATA_BASE + (rodata.len() as u32));
         let st = &sp.statics[i];
-        for_n(st.len()) { j => Vec::push(&mut rodata, st[j]) };
+        for(0..st.len()) { j => Vec::push(&mut rodata, st[j]) };
         Vec::push(&mut rodata, 0u8)
     };
     while({ rodata.len() % 4 != 0 }) { Vec::push(&mut rodata, 0u8) };
     let sizes_addr = ADDR_DATA_BASE + (rodata.len() as u32);
-    for_n(vm_sizes.len()) { i => push_le(&mut rodata, vm_sizes[i] as u64, 4) };
+    for(0..vm_sizes.len()) { i => push_le(&mut rodata, vm_sizes[i] as u64, 4) };
     let mut cur = align_up_u32(ADDR_DATA_BASE + (rodata.len() as u32), 16u32);
     let mut global_addrs: Vec<u32> = Vec::with_capacity(sp.globals.len());
-    for_n(sp.globals.len()) { i =>
+    for(0..sp.globals.len()) { i =>
         cur = align_up_u32(cur, 8u32);
         Vec::push(&mut global_addrs, cur);
         let sz = if(sp.globals[i].size > 8) { sp.globals[i].size as u32 } else { 8u32 };
@@ -2367,7 +2367,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     // Populate uniform function table: slot 1..nf = sp.fns, slot 1+nf = fn_cancel
     let fn_table_idx = map_n(nf) { i => (1 + i) as u32 };
     let mut table_elems: Vec<u32> = Vec::with_capacity(nf + 1);
-    for_n(nf) { i => Vec::push(&mut table_elems, rt.num_imports + (i as u32)) };
+    for(0..nf) { i => Vec::push(&mut table_elems, rt.num_imports + (i as u32)) };
     Vec::push(&mut table_elems, vm.fn_cancel);
 
     let ctx = WasmModCtx {
@@ -2384,7 +2384,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     // Emit all SProg VM function bodies
     let (mut err, mut bodies): (String, Vec<Vec<u8>>) = (String::new(), Vec::with_capacity(nf));
     handle {
-        for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_vm_fn_body(sp, &sp.fns[i], &plans[i], &ctx, &rt, &vm, &mut pool)) }
+        for(0..nf) { i => Vec::push(&mut bodies, emit_wasm_vm_fn_body(sp, &sp.fns[i], &plans[i], &ctx, &rt, &vm, &mut pool)) }
     }() { _ => (), fail_wasm(msg) => err = msg };
     if(not(err.is_empty())) { return(Err(err), @emit_wasm_vm_sprog) };
 
@@ -2412,9 +2412,9 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     let total_defined = nf + rt.rt_fns.len() + 7;
     let mut s_func: Vec<u8> = Vec::with_capacity(total_defined * 2 + 4);
     push_u32_leb(&mut s_func, total_defined as u32);
-    for_n(nf) { _ => push_u32_leb(&mut s_func, vm_step_sig) };
-    for_n(rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
-    for_n(7) { i => push_u32_leb(&mut s_func, vm_sigs[i]) };
+    for(0..nf) { _ => push_u32_leb(&mut s_func, vm_step_sig) };
+    for(0..rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
+    for(0..7) { i => push_u32_leb(&mut s_func, vm_sigs[i]) };
     push_section(&mut out, 3u8, &s_func);
 
     let mut s_tab: Vec<u8> = Vec::new();
@@ -2447,7 +2447,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     };
     let mut s_exp: Vec<u8> = Vec::new();
     push_u32_leb(&mut s_exp, exps.len() as u32);
-    for_n(exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
+    for(0..exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
     push_section(&mut out, 7u8, &s_exp);
 
     let mut s_elem: Vec<u8> = Vec::new();
@@ -2455,14 +2455,14 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     push_u32_leb(&mut s_elem, 0u32);
     i32_const(&mut s_elem, 1i32); end_op(&mut s_elem);
     push_u32_leb(&mut s_elem, table_elems.len() as u32);
-    for_n(table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
+    for(0..table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
     push_section(&mut out, 9u8, &s_elem);
 
     let mut s_code: Vec<u8> = Vec::new();
     push_u32_leb(&mut s_code, total_defined as u32);
-    for_n(nf) { i => let bd = &bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    for_n(rt.rt_fns.len()) { i => let bd = &rt.rt_fns[i].body; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    for_n(7) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
+    for(0..nf) { i => let bd = &bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
+    for(0..rt.rt_fns.len()) { i => let bd = &rt.rt_fns[i].body; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
+    for(0..7) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
     push_section(&mut out, 10u8, &s_code);
 
     if(rodata.len() > 0) {
@@ -2496,17 +2496,17 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
 
     // Intern all SProg function signatures
     let mut fn_type_idxs: Vec<u32> = Vec::with_capacity(nf);
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let f = &sp.fns[i];
         let mut ptys: Vec<u8> = Vec::with_capacity(f.params.len());
-        for_n(f.params.len()) { pi => Vec::push(&mut ptys, wasm_valtype(f.val_tys[f.params[pi]])) };
+        for(0..f.params.len()) { pi => Vec::push(&mut ptys, wasm_valtype(f.val_tys[f.params[pi]])) };
         Vec::push(&mut fn_type_idxs, intern_sig(&mut pool, &ptys, wasm_valtype(f.ret_ty)))
     };
 
     // Emit all SProg function bodies (may intern additional `CallInd` signatures in `pool`)
     let (mut err, mut bodies): (String, Vec<Vec<u8>>) = (String::new(), Vec::with_capacity(nf));
     handle {
-        for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_fn_body(sp, &sp.fns[i], &ctx, &rt, &mut pool)) }
+        for(0..nf) { i => Vec::push(&mut bodies, emit_wasm_fn_body(sp, &sp.fns[i], &ctx, &rt, &mut pool)) }
     }() { _ => (), fail_wasm(msg) => err = msg };
     if(not(err.is_empty())) { return(Err(err), @emit_wasm_sprog_ex) };
 
@@ -2527,8 +2527,8 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     let total_defined = nf + rt.rt_fns.len();
     let mut s_func: Vec<u8> = Vec::with_capacity(total_defined * 2 + 4);
     push_u32_leb(&mut s_func, total_defined as u32);
-    for_n(nf) { i => push_u32_leb(&mut s_func, fn_type_idxs[i]) };
-    for_n(rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
+    for(0..nf) { i => push_u32_leb(&mut s_func, fn_type_idxs[i]) };
+    for(0..rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
     push_section(&mut out, 3u8, &s_func);
 
     // Section 4: Table (1-based indirect call table, slot 0 = null)
@@ -2565,7 +2565,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
         HashMap::insert(&mut exp_seen, String::from("_start"), true); ()
     };
     let num_imp = rt.num_imports;
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let f = &sp.fns[i];
         if(f.export_kind == EXP_C or { f.is_pub }) {
             let nm = if(not(f.export_sym.is_empty())) { clone(&f.export_sym) } else { clone(&f.name) };
@@ -2581,7 +2581,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     };
     let mut s_exp: Vec<u8> = Vec::new();
     push_u32_leb(&mut s_exp, exps.len() as u32);
-    for_n(exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
+    for(0..exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
     push_section(&mut out, 7u8, &s_exp);
 
     // Section 9: Element (populates table slots 1..table_elems.len())
@@ -2591,19 +2591,19 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
         push_u32_leb(&mut s_elem, 0u32); // table 0
         i32_const(&mut s_elem, 1i32); end_op(&mut s_elem); // offset 1
         push_u32_leb(&mut s_elem, table_elems.len() as u32);
-        for_n(table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
+        for(0..table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
         push_section(&mut out, 9u8, &s_elem)
     };
 
     // Section 10: Code
     let mut s_code: Vec<u8> = Vec::new();
     push_u32_leb(&mut s_code, total_defined as u32);
-    for_n(nf) { i =>
+    for(0..nf) { i =>
         let bd = &bodies[i];
         push_u32_leb(&mut s_code, bd.len() as u32);
         push_bytes(&mut s_code, bd)
     };
-    for_n(rt.rt_fns.len()) { i =>
+    for(0..rt.rt_fns.len()) { i =>
         let bd = &rt.rt_fns[i].body;
         push_u32_leb(&mut s_code, bd.len() as u32);
         push_bytes(&mut s_code, bd)

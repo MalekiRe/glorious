@@ -76,7 +76,7 @@ fn main() {
         let mut hy = Vec::filled(n, 0.0f32);
         let _ = check_rc("download y", dy.download_f32(&mut hy));
         let mut ok = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let d = hy[i] - (alpha * hx[i] + hy0[i]);
             let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
             if(ad > 0.0001f32) { ok = false };

@@ -47,7 +47,7 @@ fn collect_ops(p: &Program, t0: usize, fi: usize, out: &mut Vec<(usize, Span, Sp
 fn all_handle_sites(p: &Program) -> Vec<(usize, Span, Span)> {
     let mut sites: Vec<(usize, Span, Span)> = Vec::new();
     if(p.has_main) { collect_ops(p, p.main, p.fns.len(), &mut sites) };
-    for_n(p.fns.len()) { fi => for_clauses(p, fi) { _, c => collect_ops(p, c.body, fi, &mut sites) } }; sites
+    for(0..p.fns.len()) { fi => for_clauses(p, fi) { _, c => collect_ops(p, c.body, fi, &mut sites) } }; sites
 }
 fn push_fn_meta(p: &mut Program, cls: Span, sig: Sig, src_name: usize) {
     Vec::push(&mut p.fns, cls); Vec::push(&mut p.sigs, sig);
@@ -63,9 +63,9 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
     while({ p.sigs.len() < n }) { Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty(), inline_hint: INLINE_DEFAULT }) };
     while({ p.names.len() < n }) { Vec::push(&mut p.names, String::new()) };
     let (mut direct, mut takes, mut order, mut ops) = (HashMap::new(), HashMap::new(), Vec::new(), Vec::new());
-    for_n(sites.len()) { si =>
+    for(0..sites.len()) { si =>
         let osp = sites[si].1;
-        for_n(osp.len) { j =>
+        for(0..osp.len) { j =>
             let (o, arm) = p.pairs[osp.start + j];
             if(not(HashMap::contains_key(&direct, &arm))) { if(HashMap::get(&eff.resumed_at, &o)) { vlr =>
                 let vl = *vlr;
@@ -77,7 +77,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
                     };
                     if(not(clash)) {
                         let (cs, mut bodies, mut ok) = (p.fns[arm], Vec::with_capacity(p.fns[arm].len), true);
-                        for_n(cs.len) { ci => if(ok) {
+                        for(0..cs.len) { ci => if(ok) {
                             let c = clause_at(p, cs, ci);
                             let b = resumed_last_at(p, s.params.len - 1, s.params.len + s.caps.len + binds_count(p, c), c.body);
                             if(b == NO) { ok = false } else { Vec::push(&mut bodies, b) }
@@ -86,7 +86,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
                             HashMap::insert(&mut direct, arm, p.fns.len()); Vec::push(&mut order, arm);
                             HashMap::insert(&mut takes, o, given); Vec::push(&mut ops, o);
                             let start = p.nums.len();
-                            for_n(cs.len) { ci =>
+                            for(0..cs.len) { ci =>
                                 let c = clause_at(p, cs, ci);
                                 Vec::push(&mut p.clauses, Clause { pats: c.pats, body: bodies[ci], lays: c.lays, plain: c.plain });
                                 Vec::push(&mut p.nums, p.clauses.len() - 1)
@@ -99,13 +99,13 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
         }
     };
     let (mut out, mut ops_list) = (HashMap::new(), Vec::new());
-    for_n(sites.len()) { k =>
+    for(0..sites.len()) { k =>
         let (f, osp, cs) = sites[k];
         if(is_run_main(p, f) and { cs.len == 0 }) {
-            for_n(osp.len) { j => let (o, arm) = p.pairs[osp.start + j]; if(HashMap::get(&direct, &arm)) { g => if(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) }; }; }
+            for(0..osp.len) { j => let (o, arm) = p.pairs[osp.start + j]; if(HashMap::get(&direct, &arm)) { g => if(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) }; }; }
         };
     };
-    for_n(sites.len()) { k => let (f, osp, _) = sites[k]; if(not(is_run_main(p, f))) { for_n(osp.len) { j => let op = p.pairs[osp.start + j].0; HashMap::remove(&mut out, &op); () } }; };
+    for(0..sites.len()) { k => let (f, osp, _) = sites[k]; if(not(is_run_main(p, f))) { for(0..osp.len) { j => let op = p.pairs[osp.start + j].0; HashMap::remove(&mut out, &op); () } }; };
     let kept = filter_map_n(ops_list.len()) { k => if(HashMap::contains_key(&out, &ops_list[k])) { Some(ops_list[k]) } else { None } };
     (Direct { direct: direct, takes: takes, order: order, ops: ops }, TopServed { map: out, ops: kept })
 }
@@ -152,7 +152,7 @@ struct OptState {
 fn opt_drop_of(st: &OptState, f: usize) -> usize { if(f < st.drops.len()) { st.drops[f] } else { NO } }
 fn fn_size_le(p: &Program, f: usize, lim: usize) -> Bool {
     let cs = p.fns[f]; let mut n = 0usize;
-    for_n(cs.len) { ci =>
+    for(0..cs.len) { ci =>
         let mut t = clause_at(p, cs, ci).body;
         while({ t != NO and { n <= lim } }) { n = n + 1; t = tm_next(p, t) }
     };
@@ -238,7 +238,7 @@ fn flag_or(p: &Program, sp: Span, i: usize) -> Bool { i < sp.len and { p.flags[s
 
 fn expand_spec_lays(p: &Program, sg: Sig, sp: Span, spec: &Vec<(usize, usize)>, pos_off: usize, out_off: usize, with_attrs: Bool) -> (Vec<Laid>, Vec<(usize, usize)>, Vec<String>) {
     let (mut out, mut omap, mut attrs): (Vec<Laid>, Vec<(usize, usize)>, Vec<String>) = (Vec::new(), Vec::with_capacity(sp.len), Vec::new());
-    for_n(sp.len) { j =>
+    for(0..sp.len) { j =>
         let kf = spec_lookup(spec, pos_off + j);
         if(kf == NO) {
             Vec::push(&mut omap, (out_off + out.len(), 1)); Vec::push(&mut out, p.laids[sp.start + j]);
@@ -246,7 +246,7 @@ fn expand_spec_lays(p: &Program, sg: Sig, sp: Span, spec: &Vec<(usize, usize)>, 
         } else {
             let ksg = match(sig_of(p, kf)) { Some(s) => s, None => sg };
             Vec::push(&mut omap, (out_off + out.len(), ksg.caps.len));
-            for_n(ksg.caps.len) { m => Vec::push(&mut out, p.laids[ksg.caps.start + m]); if(with_attrs) { Vec::push(&mut attrs, String::new()) }; }
+            for(0..ksg.caps.len) { m => Vec::push(&mut out, p.laids[ksg.caps.start + m]); if(with_attrs) { Vec::push(&mut attrs, String::new()) }; }
         }
     };
     (out, omap, attrs)
@@ -263,40 +263,40 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
         let (nparams, pmap, nattrs) = expand_spec_lays(p, sg, sg.params, spec, 0, 0, true);
         let (new_np, (ncaps, cmap, ncattrs)) = (nparams.len(), expand_spec_lays(p, sg, sg.caps, spec, np, nparams.len(), true));
         let (new_nc, attr_start) = (ncaps.len(), p.texts.len());
-        for_n(nattrs.len()) { i => Vec::push(&mut p.texts, clone(&nattrs[i])) };
-        for_n(ncattrs.len()) { i => Vec::push(&mut p.texts, clone(&ncattrs[i])) };
+        for(0..nattrs.len()) { i => Vec::push(&mut p.texts, clone(&nattrs[i])) };
+        for(0..ncattrs.len()) { i => Vec::push(&mut p.texts, clone(&ncattrs[i])) };
         let new_sig = Sig { known: true, params: push_span(&mut p.laids, &nparams), caps: push_span(&mut p.laids, &ncaps), ret: sg.ret, ret_plain: sg.ret_plain, attrs: Span { start: attr_start, len: nattrs.len() + ncattrs.len() }, inline_hint: sg.inline_hint };
         let (cs, mut new_cls, mut wild_pat) = (p.fns[fun], Vec::with_capacity(p.fns[fun].len), NO);
-        for_n(cs.len) { ci =>
+        for(0..cs.len) { ci =>
             let cl = clause_at(p, cs, ci);
             let bs = clause_binds(p, cl);
             let orig_base = np + nc + bs.len();
             let (mut npats, mut bmap, mut new_nb, mut ob): (Vec<usize>, Vec<(Bool, usize)>, usize, usize) = (Vec::with_capacity(new_np), Vec::with_capacity(bs.len()), 0, 0);
-            for_n(np) { j =>
+            for(0..np) { j =>
                 let kf = spec_lookup(spec, j);
                 if(wild_pat == NO and { kf != NO or { j >= cl.pats.len } }) { Vec::push(&mut p.pats, Pat::Wild); wild_pat = p.pats.len() - 1 };
                 if(kf == NO) {
                     Vec::push(&mut npats, if(j < cl.pats.len) { p.nums[cl.pats.start + j] } else { wild_pat });
                     while({ ob < bs.len() and { bs[ob].v == j } }) { Vec::push(&mut bmap, (false, new_nb)); new_nb = new_nb + 1; ob = ob + 1 }
                 } else {
-                    for_n(pmap[j].1) { _ => Vec::push(&mut npats, wild_pat) };
+                    for(0..pmap[j].1) { _ => Vec::push(&mut npats, wild_pat) };
                     while({ ob < bs.len() and { bs[ob].v == j } }) { Vec::push(&mut bmap, (true, j)); ob = ob + 1 }
                 }
             };
             let (mut nlays, mut nplain, mut sub) = (Vec::with_capacity(new_np + new_nc + new_nb + spec.len() + 16), Vec::with_capacity(new_np + new_nc + new_nb + spec.len() + 16), Vec::filled(orig_base, 0));
-            for_n(new_np) { i => Vec::push(&mut nlays, nparams[i]); Vec::push(&mut nplain, false) };
-            for_n(new_nc) { i => Vec::push(&mut nlays, ncaps[i]); Vec::push(&mut nplain, false) };
-            for_n(bs.len()) { b => if(not(bmap[b].0)) { Vec::push(&mut nlays, laid_or(p, cl.lays, np + nc + b)); Vec::push(&mut nplain, flag_or(p, cl.plain, np + nc + b)) }; };
-            for_n(np) { j => if(spec_lookup(spec, j) == NO) { sub[j] = pmap[j].0 }; };
-            for_n(nc) { k => if(spec_lookup(spec, np + k) == NO) { sub[np + k] = cmap[k].0 }; };
+            for(0..new_np) { i => Vec::push(&mut nlays, nparams[i]); Vec::push(&mut nplain, false) };
+            for(0..new_nc) { i => Vec::push(&mut nlays, ncaps[i]); Vec::push(&mut nplain, false) };
+            for(0..bs.len()) { b => if(not(bmap[b].0)) { Vec::push(&mut nlays, laid_or(p, cl.lays, np + nc + b)); Vec::push(&mut nplain, flag_or(p, cl.plain, np + nc + b)) }; };
+            for(0..np) { j => if(spec_lookup(spec, j) == NO) { sub[j] = pmap[j].0 }; };
+            for(0..nc) { k => if(spec_lookup(spec, np + k) == NO) { sub[np + k] = cmap[k].0 }; };
             let (mut steps, mut next_loc): (Vec<Tm>, usize) = (Vec::with_capacity(spec.len() + 16), new_np + new_nc + new_nb);
-            for_n(spec.len()) { si =>
+            for(0..spec.len()) { si =>
                 let ((pos, kf), (st_at, cnt)) = (spec[si], if(spec[si].0 < np) { pmap[spec[si].0] } else { cmap[spec[si].0 - np] });
                 let kc = map_n(cnt) { m => Atom::Var(st_at + m) };
                 Vec::push(&mut steps, Tm::Let(Rhs::Closure(kf, push_span(&mut p.atoms, &kc)), 0));
                 sub[pos] = next_loc; Vec::push(&mut nlays, laid_or(p, cl.lays, pos)); Vec::push(&mut nplain, false); next_loc = next_loc + 1
             };
-            for_n(bs.len()) { b => sub[np + nc + b] = if(bmap[b].0) { sub[bmap[b].1] } else { new_np + new_nc + bmap[b].1 } };
+            for(0..bs.len()) { b => sub[np + nc + b] = if(bmap[b].0) { sub[bmap[b].1] } else { new_np + new_nc + bmap[b].1 } };
             let (mut cur_t, mut cur_n, mut term_tm) = (cl.body, orig_base, Tm::Ret(Atom::Int(0i128)));
             while({ cur_t != NO }) {
                 let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, p.tms[cur_t], &sub));
@@ -322,13 +322,13 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
 
 fn emit_chain(p: &mut Program, steps: &Vec<Tm>, term: Tm) -> usize {
     let mut tid = push_tm(p, term);
-    for_n_rev(steps.len()) { k => tid = push_tm(p, set_tm_next(steps[k], tid)) }; tid
+    for((0..steps.len()).rev()) { k => tid = push_tm(p, set_tm_next(steps[k], tid)) }; tid
 }
 fn sub_v(sub: &Vec<usize>, v: usize) -> usize { if(v < sub.len()) { sub[v] } else { v } }
 fn sub_a(sub: &Vec<usize>, a: Atom) -> Atom { match(a) { Atom::Var(v) => Atom::Var(sub_v(sub, v)), Atom::Int(k) => Atom::Int(k) } }
 fn sub_sp(p: &mut Program, sub: &Vec<usize>, sp: Span) -> Span {
     let start = p.atoms.len();
-    for_n(sp.len) { i => let a = sub_a(sub, p.atoms[sp.start + i]); Vec::push(&mut p.atoms, a) };
+    for(0..sp.len) { i => let a = sub_a(sub, p.atoms[sp.start + i]); Vec::push(&mut p.atoms, a) };
     Span { start: start, len: sp.len }
 }
 
@@ -365,10 +365,10 @@ fn rw_bind(rw: &mut RewriteCtx, a: Atom, l: Laid) -> usize { match(a) { Atom::Va
 fn rw_copy_known(rw: &mut RewriteCtx, dst: usize, src: usize) { if(HashMap::get(&rw.known, &src)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, dst, cp); () }; }
 
 fn collect_spec_args(p: &Program, rw: &RewriteCtx, base_pos: usize, args: Span, spec: &mut Vec<(usize, usize)>, flat: &mut Vec<Atom>) {
-    for_n(args.len) { i =>
+    for(0..args.len) { i =>
         let (ai, mut hit) = (p.atoms[args.start + i], false);
         match(ai) {
-            Atom::Var(v) => if(HashMap::get(&rw.known, &v)) { kc => Vec::push(spec, (base_pos + i, kc.0)); for_n(kc.1.len) { m => Vec::push(flat, p.atoms[kc.1.start + m]) }; hit = true };,
+            Atom::Var(v) => if(HashMap::get(&rw.known, &v)) { kc => Vec::push(spec, (base_pos + i, kc.0)); for(0..kc.1.len) { m => Vec::push(flat, p.atoms[kc.1.start + m]) }; hit = true };,
             _ => ()
         };
         if(not(hit)) { Vec::push(flat, ai) };
@@ -382,9 +382,9 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
         let bs = clause_binds(p, cl);
         let orig_base = np + nc + bs.len();
         let mut sub = Vec::filled(orig_base, 0);
-        for_n(np) { j => sub[j] = rw_bind(rw, p.atoms[args.start + j], p.laids[sg.params.start + j]) };
-        for_n(nc) { k => sub[np + k] = rw_bind(rw, p.atoms[fcaps.start + k], p.laids[sg.caps.start + k]) };
-        for_n(bs.len()) { b => sub[np + nc + b] = sub[bs[b].v] };
+        for(0..np) { j => sub[j] = rw_bind(rw, p.atoms[args.start + j], p.laids[sg.params.start + j]) };
+        for(0..nc) { k => sub[np + k] = rw_bind(rw, p.atoms[fcaps.start + k], p.laids[sg.caps.start + k]) };
+        for(0..bs.len()) { b => sub[np + nc + b] = sub[bs[b].v] };
         let (mut cur_t, mut cur_n, mut out_t, mut out_v, mut done) = (cl.body, orig_base, None, 0, false);
         while({ not(done) and { cur_t != NO } and { rw.early_term.is_none() } }) {
             let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, p.tms[cur_t], &sub));
@@ -419,7 +419,7 @@ fn spec_handle_caps(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Re
             collect_spec_args(p, rw, hsg.params.len, caps, &mut hspec, &mut flat);
             if(hspec.len() == 0 or { not(can_spec_fn(p, st, hret, &hspec)) }) { None } else {
                 let (mut arm_specs, mut ok): (Vec<Vec<(usize, usize)>>, Bool) = (Vec::with_capacity(ops.len), true);
-                for_n(ops.len) { i => if(ok) {
+                for(0..ops.len) { i => if(ok) {
                     let arm = p.pairs[ops.start + i].1;
                     match(sig_of(p, arm)) {
                         None => ok = false,
@@ -507,15 +507,15 @@ fn rw_tail(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx,
 fn compact_and_emit(p: &mut Program, base: usize, steps: &Vec<Tm>, lays: &Vec<Laid>, plain: &Vec<Bool>, term: Tm) -> (usize, Span, Span) {
     let (n, mut used, mut keep, mut dropped) = (steps.len(), Vec::filled(base + steps.len(), false), Vec::filled(steps.len(), true), false);
     each_tm_var(p, term) { v => mark_bool(&mut used, v) };
-    for_n_rev(steps.len()) { i =>
+    for((0..steps.len()).rev()) { i =>
         let dead = not(get_bool(&used, base + i)) and { match(steps[i]) { Tm::Let(Rhs::Closure(_, _), _) => true, _ => false } };
         if(dead) { keep[i] = false; dropped = true } else { each_tm_var(p, steps[i]) { v => mark_bool(&mut used, v) } }
     };
     if(not(dropped)) { (emit_chain(p, steps, term), push_span(&mut p.laids, lays), push_span(&mut p.flags, plain)) }
     else {
         let (mut sub, mut nlays, mut nplain, mut ksteps) = (Vec::with_capacity(base + n), Vec::with_capacity(base + n), Vec::with_capacity(base + n), Vec::with_capacity(n));
-        for_n(base) { b => Vec::push(&mut sub, b); Vec::push(&mut nlays, lays[b]); Vec::push(&mut nplain, plain[b]) };
-        for_n(n) { k =>
+        for(0..base) { b => Vec::push(&mut sub, b); Vec::push(&mut nlays, lays[b]); Vec::push(&mut nplain, plain[b]) };
+        for(0..n) { k =>
             if(keep[k]) {
                 Vec::push(&mut sub, base + ksteps.len()); Vec::push(&mut nlays, lays[base + k]); Vec::push(&mut nplain, plain[base + k]);
                 Vec::push(&mut ksteps, remap_tm(p, steps[k], &sub))
@@ -532,7 +532,7 @@ fn optimize_clause(p: &mut Program, st: &mut OptState, dr: &Direct, fi: usize, c
     if(not(has_clos)) { return((), @optimize_clause) };
     let base = np + nc + binds_count(p, cl);
     let (mut lays, mut plain, mut sub) = (Vec::with_capacity(cl.lays.len + 8), Vec::with_capacity(cl.lays.len + 8), Vec::with_capacity(base + 16));
-    for_n(base) { i => Vec::push(&mut lays, laid_or(p, cl.lays, i)); Vec::push(&mut plain, flag_or(p, cl.plain, i)); Vec::push(&mut sub, i) };
+    for(0..base) { i => Vec::push(&mut lays, laid_or(p, cl.lays, i)); Vec::push(&mut plain, flag_or(p, cl.plain, i)); Vec::push(&mut sub, i) };
     let mut rw = RewriteCtx { steps: Vec::new(), lays: lays, plain: plain, known: HashMap::new(), base: base, changed: false, early_term: None };
     let (mut cur_t, mut cur_n, mut term, mut done) = (cl.body, base, Tm::Ret(Atom::Int(0i128)), false);
     while({ not(done) and { cur_t != NO } }) {
@@ -573,7 +573,7 @@ pub fn optimize_core_opts_debug(p: &mut Program, entry: usize, dr: &Direct, top:
     join2(nf >= 128 and { os_available_parallelism() > 1i64 }) { let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0 } { labels = label_thunks_of(pr) };
     let was_once = map_n(nf) { i => named[i] == 1 };
     let mut drops = Vec::filled(nf, NO);
-    for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; if(f0 < nf and { drops[f0] == NO }) { drops[f0] = d0 }; };
+    for(0..p.drops.len()) { k => let (f0, d0) = p.drops[k]; if(f0 < nf and { drops[f0] == NO }) { drops[f0] = d0 }; };
     let mut st = OptState {
         was_once: was_once, cyclic: cyclic, labels: labels, drops: drops,
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),
@@ -581,21 +581,21 @@ pub fn optimize_core_opts_debug(p: &mut Program, entry: usize, dr: &Direct, top:
         no_inline_user: no_inline_user
     };
     if(entry != NO) { seed_opt(p, &mut st, entry) };
-    for_n(p.exports.len()) { k => if(export_included(p, k, gpu_only, has_gpu_exp)) { seed_opt(p, &mut st, p.exports[k].fn_id) }; };
+    for(0..p.exports.len()) { k => if(export_included(p, k, gpu_only, has_gpu_exp)) { seed_opt(p, &mut st, p.exports[k].fn_id) }; };
     if(not(gpu_only)) {
-        for_n(top.ops.len()) { k => if(HashMap::get(&top.map, &top.ops[k])) { gg => seed_opt(p, &mut st, *gg) }; };
-        for_n(dr.order.len()) { k => if(HashMap::get(&dr.direct, &dr.order[k])) { gg => seed_opt(p, &mut st, *gg) }; }
+        for(0..top.ops.len()) { k => if(HashMap::get(&top.map, &top.ops[k])) { gg => seed_opt(p, &mut st, *gg) }; };
+        for(0..dr.order.len()) { k => if(HashMap::get(&dr.direct, &dr.order[k])) { gg => seed_opt(p, &mut st, *gg) }; }
     };
     let mut tmp: Vec<usize> = Vec::new();
     while({ st.todo.len() > 0 }) {
         let fi = Vec::pop(&mut st.todo) else { 0 };
         if(fi < p.fns.len()) {
-            if(sig_of(p, fi)) { sg => for_n(p.fns[fi].len) { ci => optimize_clause(p, &mut st, dr, fi, ci, sg.params.len, sg.caps.len) } };
+            if(sig_of(p, fi)) { sg => for(0..p.fns[fi].len) { ci => optimize_clause(p, &mut st, dr, fi, ci, sg.params.len, sg.caps.len) } };
             Vec::clear(&mut tmp);
             let df = opt_drop_of(&st, fi);
             if(df != NO) { Vec::push(&mut tmp, df) };
             for_clauses(p, fi) { _, c => refs(p, c.body, &mut tmp) };
-            for_n(tmp.len()) { k => seed_opt(p, &mut st, tmp[k]) }
+            for(0..tmp.len()) { k => seed_opt(p, &mut st, tmp[k]) }
         };
     };
     st.was_once
@@ -622,10 +622,10 @@ fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct, gpu
     let mut reach = Vec::filled(pr.fns.len(), false);
     let has_gpu_exp = any_of(pr.exports.len()) { k => pr.exports[k].export_kind >= EXP_GPU_KERNEL };
     if(entry != NO) { reached_fns(pr, entry, &mut reach) };
-    for_n(pr.exports.len()) { k => if(export_included(pr, k, gpu_only, has_gpu_exp)) { reached_fns(pr, pr.exports[k].fn_id, &mut reach) }; };
+    for(0..pr.exports.len()) { k => if(export_included(pr, k, gpu_only, has_gpu_exp)) { reached_fns(pr, pr.exports[k].fn_id, &mut reach) }; };
     if(not(gpu_only)) {
-        for_n(top_s.ops.len()) { k => if(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) }; };
-        for_n(dr.order.len()) { k => if(get_bool(&reach, dr.order[k])) { if(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) }; }; }
+        for(0..top_s.ops.len()) { k => if(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) }; };
+        for(0..dr.order.len()) { k => if(get_bool(&reach, dr.order[k])) { if(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) }; }; }
     };
     reach
 }
@@ -633,7 +633,7 @@ fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct, gpu
 pub fn prepare_module_base_debug(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool, no_inline_user: Bool) -> Result<PreparedBase, String> {
     let mut effects = effects_of(p);
     let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { not(gpu_only) } and { p.has_main });
-    for_n(dr.order.len()) { k =>
+    for(0..dr.order.len()) { k =>
         let arm = dr.order[k];
         if(HashMap::get(&dr.direct, &arm)) { darm =>
             if(sig_of(p, *darm)) { s => if(s.params.len > 0) { bm2_put(&mut effects.resumptions, *darm, s.params.len - 1) }; };
@@ -650,16 +650,16 @@ pub fn prepare_module_base_debug(p: &mut Program, ctor_names: &Vec<String>, lib_
     let was_once = optimize_core_opts_debug(p, entry, &dr, &top_s, gpu_only, no_inline_user);
     let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
     let pr: &Program = p; let mut bx: HashMap<String, usize> = HashMap::new();
-    for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
+    for(0..pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
     let (par, mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     join2(par) { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0 } {
         join2(par) { labels = label_thunks_of(pr) } { reach = compute_reach(pr, entry, &top_s, &dr, gpu_only) }
     };
     let (mut names, mut boxes) = (Vec::new(), Vec::new());
-    enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
+    enc_nat(&mut names, ctor_names.len() as u128); for(0..ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
     enc_nat(&mut boxes, pr.boxes.len() as u128);
-    for_n(pr.boxes.len()) { k => let (_, l) = pr.boxes[k]; enc_nat(&mut boxes, l.size as u128); enc_nat(&mut boxes, l.align as u128); enc_lay(pr, &box_by_text, l.lay, &mut boxes) };
+    for(0..pr.boxes.len()) { k => let (_, l) = pr.boxes[k]; enc_nat(&mut boxes, l.size as u128); enc_nat(&mut boxes, l.align as u128); enc_lay(pr, &box_by_text, l.lay, &mut boxes) };
     Ok(PreparedBase {
         has_main: has_main, entry: entry, effects: effects, dr: dr, top_s: top_s,
         was_once: was_once, box_by_text: box_by_text, callers: callers, cyclic: cyclic, named: named, loops: loops,

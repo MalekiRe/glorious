@@ -1584,7 +1584,7 @@ impl UiApp {
                     // Close any open dropdown when clicking outside its trigger and popup.
                     let mut to_close: Vec<Entity> = Vec::new();
                     let dn = Vec::len(&app.world.dropdowns.dense);
-                    for_n(dn) { di =>
+                    for(0..dn) { di =>
                         let dd = Vec::index(&app.world.dropdowns.dense, di);
                         if(dd.open) {
                             let inside = not(Entity::is_none(hit_e))
@@ -1596,7 +1596,7 @@ impl UiApp {
                             };
                         };
                     };
-                    for_n(Vec::len(&to_close)) { ci =>
+                    for(0..Vec::len(&to_close)) { ci =>
                         UiWorld::close_subtree(&mut app.world, *Vec::index(&to_close, ci))
                     };
                     if(Entity::is_none(hit_e)) {
@@ -3009,7 +3009,7 @@ pub fn spawn_dropdown_themed(
     UiWorld::set_floating(&mut app.world, popup, fl);
 
     let mut opts_copy: Vec<String> = Vec::with_capacity(Vec::len(options));
-    for_n(Vec::len(options)) { oi =>
+    for(0..Vec::len(options)) { oi =>
         Vec::push(&mut opts_copy, String::from(String::as_str(Vec::index(options, oi))))
     };
 
@@ -3017,14 +3017,14 @@ pub fn spawn_dropdown_themed(
     let mut order: Vec<usize> = Vec::with_capacity(Vec::len(options));
     if(Vec::len(options) > 0usize) {
         Vec::push(&mut order, sel_idx);
-        for_n(Vec::len(options)) { k =>
+        for(0..Vec::len(options)) { k =>
             if(k != sel_idx) { Vec::push(&mut order, k) };
         }
     };
 
     let mut items: Vec<Entity> = Vec::with_capacity(Vec::len(&order));
     let mut item_indices: Vec<usize> = Vec::with_capacity(Vec::len(&order));
-    for_n(Vec::len(&order)) { i =>
+    for(0..Vec::len(&order)) { i =>
         let orig = *Vec::index(&order, i);
         let opt_s = String::as_str(Vec::index(options, orig));
         let ist = UiStyle::with_align(
@@ -3098,14 +3098,14 @@ pub fn dropdown_change_count(app: &UiApp, dd: Entity) -> u32 {
 
 pub fn close_all_dropdowns(w: &mut UiWorld) {
     let mut to_close: Vec<Entity> = Vec::new();
-    for_n(Vec::len(&w.dropdowns.dense)) { i =>
+    for(0..Vec::len(&w.dropdowns.dense)) { i =>
         let dd = Vec::index(&w.dropdowns.dense, i);
         if(dd.open) {
             Vec::push(&mut to_close, dd.popup);
             Vec::index_mut(&mut w.dropdowns.dense, i).open = false
         };
     };
-    for_n(Vec::len(&to_close)) { ci =>
+    for(0..Vec::len(&to_close)) { ci =>
         UiWorld::close_subtree(w, *Vec::index(&to_close, ci))
     }
 }

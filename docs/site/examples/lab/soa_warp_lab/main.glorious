@@ -25,7 +25,7 @@ fn align_up(v: usize, a: usize) -> usize {
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for_n(bs.len()) { i =>
+    for(0..bs.len()) { i =>
         let c = bs[i];
         if(c == 34u8) { out.push_str("\\\"") }
         else if(c == 92u8) { out.push_str("\\\\") }
@@ -53,14 +53,14 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
     let mut fields: Vec<FieldSpec> = Vec::new();
     let mut start = 0usize;
     let n = bs.len();
-    for_n(n + 1) { i =>
+    for(0..n + 1) { i =>
         let is_sep = if(i == n) { true } else { bs[i] == 44u8 };
         if(is_sep) {
             if(i > start) {
                 let tok = schema.slice(start, i);
                 let tb = tok.as_bytes();
                 let mut colon = tb.len();
-                for_n(tb.len()) { k =>
+                for(0..tb.len()) { k =>
                     if(colon == tb.len() and { tb[k] == 58u8 }) { colon = k };
                 };
                 if(colon > 0 and { colon + 1 < tb.len() }) {
@@ -87,12 +87,12 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
 // Count distinct cache lines/sectors touched when a 32-lane warp reads `focus_field` at base + lane*stride + off
 fn count_distinct_lines(count: usize, stride: usize, field_off: usize, field_sz: usize, line_bytes: usize) -> usize {
     let mut lines: Vec<usize> = Vec::new();
-    for_n(count) { lane =>
+    for(0..count) { lane =>
         let addr0 = lane * stride + field_off;
         let addr1 = addr0 + field_sz - 1;
         let l0 = addr0 / line_bytes;
         let l1 = addr1 / line_bytes;
-        for_range(l0, l1 + 1) { cur =>
+        for(l0..l1 + 1) { cur =>
             let seen = any_of(lines.len()) { k => lines[k] == cur };
             if(not(seen)) { Vec::push(&mut lines, cur) };
         }
@@ -115,7 +115,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
     let mut aos_cur = 0usize;
     let mut max_align = 1usize;
     let mut payload_bytes = 0usize;
-    for_n(fields.len()) { i =>
+    for(0..fields.len()) { i =>
         let al = fields[i].align;
         if(al > max_align) { max_align = al };
         aos_cur = align_up(aos_cur, al);
@@ -129,7 +129,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
 
     // 2. CPU SoaVec<T> layout (64B AVX2 cache-line aligned columns)
     let mut cpu_cur = 0usize;
-    for_n(fields.len()) { i =>
+    for(0..fields.len()) { i =>
         fields[i].cpu_soa_offset = cpu_cur;
         cpu_cur = align_up(cpu_cur + cap * fields[i].size, SOA_CPU_ALIGN)
     };
@@ -137,7 +137,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
 
     // 3. GPU GpuSoa<T> layout (256B L2 sector aligned, warp-32 padded columns)
     let mut gpu_cur = 0usize;
-    for_n(fields.len()) { i =>
+    for(0..fields.len()) { i =>
         fields[i].gpu_soa_offset = gpu_cur;
         gpu_cur = align_up(gpu_cur + gpu_cap * fields[i].size, SOA_GPU_ALIGN)
     };
@@ -202,7 +202,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
     out.push_str(format(&gpu_soa_coal_x10).as_str());
     out.push_str("},\"fields\":[");
 
-    for_n(fields.len()) { i =>
+    for(0..fields.len()) { i =>
         if(i > 0) { out.push(',') };
         let f = &fields[i];
         out.push_str("{\"name\":");
@@ -234,7 +234,7 @@ fn lcg_next(state: u32) -> u32 {
 
 fn push_u32_arr(out: &mut String, xs: &Vec<u32>) {
     out.push('[');
-    for_n(xs.len()) { i =>
+    for(0..xs.len()) { i =>
         if(i > 0) { out.push(',') };
         let v = xs[i] as usize;
         out.push_str(format(&v).as_str())
@@ -252,7 +252,7 @@ pub extern "C" fn warp_alloc_sim_json(seed: i32, active_mode: i32, align_in: i32
 
     let mut reqs: Vec<u32> = Vec::filled(32, 0u32);
     let mut active_lanes = 0usize;
-    for_n(32) { lane =>
+    for(0..32) { lane =>
         rng = lcg_next(rng);
         let active = if(active_mode == 1i32) {
             (lane % 2) == 0 // even lanes only (16 active)
@@ -275,7 +275,7 @@ pub extern "C" fn warp_alloc_sim_json(seed: i32, active_mode: i32, align_in: i32
 
     // Execute all 5 warp-shuffle rounds: delta = 1, 2, 4, 8, 16
     let mut cur: Vec<u32> = Vec::filled(32, 0u32);
-    for_n(32) { l => cur[l] = reqs[l] };
+    for(0..32) { l => cur[l] = reqs[l] };
 
     let mut r1 = Vec::filled(32, 0u32);
     let mut r2 = Vec::filled(32, 0u32);
@@ -283,11 +283,11 @@ pub extern "C" fn warp_alloc_sim_json(seed: i32, active_mode: i32, align_in: i32
     let mut r4 = Vec::filled(32, 0u32);
     let mut r5 = Vec::filled(32, 0u32);
 
-    for_n(32) { l => r1[l] = if(l >= 1) { cur[l] + cur[l - 1] } else { cur[l] } };
-    for_n(32) { l => r2[l] = if(l >= 2) { r1[l] + r1[l - 2] } else { r1[l] } };
-    for_n(32) { l => r3[l] = if(l >= 4) { r2[l] + r2[l - 4] } else { r2[l] } };
-    for_n(32) { l => r4[l] = if(l >= 8) { r3[l] + r3[l - 8] } else { r3[l] } };
-    for_n(32) { l => r5[l] = if(l >= 16) { r4[l] + r4[l - 16] } else { r4[l] } };
+    for(0..32) { l => r1[l] = if(l >= 1) { cur[l] + cur[l - 1] } else { cur[l] } };
+    for(0..32) { l => r2[l] = if(l >= 2) { r1[l] + r1[l - 2] } else { r1[l] } };
+    for(0..32) { l => r3[l] = if(l >= 4) { r2[l] + r2[l - 4] } else { r2[l] } };
+    for(0..32) { l => r4[l] = if(l >= 8) { r3[l] + r3[l - 8] } else { r3[l] } };
+    for(0..32) { l => r5[l] = if(l >= 16) { r4[l] + r4[l - 16] } else { r4[l] } };
 
     let total_bytes = r5[31];
     let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
@@ -295,7 +295,7 @@ pub extern "C" fn warp_alloc_sim_json(seed: i32, active_mode: i32, align_in: i32
     let aligned_base = (((arena_head + eff_align - 1u32) / eff_align) * eff_align);
 
     let mut lane_offsets = Vec::filled(32, 0u32);
-    for_n(32) { l =>
+    for(0..32) { l =>
         lane_offsets[l] = if(reqs[l] == 0u32) { 0u32 } else { aligned_base + (r5[l] - reqs[l]) }
     };
 
@@ -364,7 +364,7 @@ pub extern "C" fn hostcall_ring_json(tick: i32, num_slots: i32) -> i64 {
     out.push_str(format(&comp).as_str());
     out.push_str(",\"slots\":[");
 
-    for_n(slots) { i =>
+    for(0..slots) { i =>
         if(i > 0) { out.push(',') };
         let state_str = if(i == producer_idx) {
             "READY"

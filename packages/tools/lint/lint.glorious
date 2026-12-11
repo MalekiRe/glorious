@@ -70,7 +70,7 @@ fn usage() -> String {
 }
 
 fn is_allowed(cfg: &Config, code: &str) -> Bool {
-    for_n(cfg.allowed.len()) {
+    for(0..cfg.allowed.len()) {
         i =>
             if(cfg.allowed[i].as_str() == code) { return(true, @is_allowed) };
     };
@@ -183,7 +183,7 @@ fn unwrap_parens(s: &str) -> &str {
 // ---------------------------------------------------------------- GLINT001
 
 fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::BinaryExpr
                 and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
@@ -209,7 +209,7 @@ fn arm_pattern_text<'a>(t: &'a Tree, arm: usize) -> &'a str {
     let arrow = Tree::own_token(t, arm, "=>") else { TREE_NONE };
     let kids = Tree::children(t, arm);
     let mut found = TREE_NONE;
-    for_n(kids.len()) {
+    for(0..kids.len()) {
         j =>
             let k = kids[j];
             if(found == TREE_NONE and { is_pattern(Tree::kind(t, k)) }
@@ -238,7 +238,7 @@ fn arm_body_is_unit(t: &Tree, arm: usize) -> Bool {
 }
 
 fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
@@ -296,7 +296,7 @@ fn mut_pat_ident<'a>(t: &'a Tree, pat: usize) -> Option<(&'a str, usize)> {
     if(Tree::kind(t, pat) != Kind::MutPat) { None } else {
         let own = Tree::own_tokens(t, pat);
         let mut found = TREE_NONE;
-        for_n(own.len()) {
+        for(0..own.len()) {
             j =>
                 let ti = own[j];
                 if(t.tokens[ti].kind == TokenKind::Ident
@@ -314,7 +314,7 @@ fn let_mut_zero_var<'a>(t: &'a Tree, stmt: usize) -> Option<&'a str> {
         let kids = Tree::children(t, stmt);
         let mut pat = TREE_NONE;
         let mut init = TREE_NONE;
-        for_n(kids.len()) {
+        for(0..kids.len()) {
             j =>
                 let kk = Tree::kind(t, kids[j]);
                 if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
@@ -380,7 +380,7 @@ fn let_rebinds_var(t: &Tree, stmt: usize, var: &str) -> Bool {
     if(Tree::kind(t, stmt) != Kind::LetStmt) { false } else {
         let kids = Tree::children(t, stmt);
         let mut pat = TREE_NONE;
-        for_n(kids.len()) {
+        for(0..kids.len()) {
             j =>
                 if(pat == TREE_NONE and { is_pattern(Tree::kind(t, kids[j])) }) { pat = kids[j] };
         };
@@ -391,7 +391,7 @@ fn let_rebinds_var(t: &Tree, stmt: usize, var: &str) -> Bool {
                 let qk = Tree::kind(t, q);
                 if(qk == Kind::NamePat or { qk == Kind::MutPat }) {
                     let own = Tree::own_tokens(t, q);
-                    for_n(own.len()) {
+                    for(0..own.len()) {
                         oi =>
                             let ti = own[oi];
                             if(t.tokens[ti].kind == TokenKind::Ident
@@ -476,7 +476,7 @@ fn check_while_counter<'a>(t: &'a Tree, stmt: usize, var: &str) -> Option<(usize
                             let bstmts = Tree::statements(t, kids[2]);
                             let mut inc_count = 0usize;
                             let mut other_assign = false;
-                            for_n(bstmts.len()) {
+                            for(0..bstmts.len()) {
                                 bi =>
                                     let bs = bstmts[bi];
                                     if(is_var_increment(t, bs, var)) { inc_count += 1 }
@@ -516,12 +516,12 @@ fn find_while_counter_after<'a>(
 }
 
 fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
             if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
-                for_n(stmts.len()) {
+                for(0..stmts.len()) {
                     idx =>
                         if(let_mut_zero_var(t, stmts[idx])) {
                             var =>
@@ -556,7 +556,7 @@ fn has_gpu_kernel_attr(t: &Tree, fn_node: usize) -> Bool {
             Some(p) =>
                 if(Tree::kind(t, p) == Kind::Attr) {
                     let own = Tree::own_tokens(t, p);
-                    for_n(own.len()) {
+                    for(0..own.len()) {
                         j =>
                             if(Tree::token_text(t, own[j]) == "gpu_kernel") {
                                 return(true, @has_gpu_kernel_attr)
@@ -575,7 +575,7 @@ fn is_raw_gpu_mem_fn(name: &str) -> Bool {
 }
 
 fn check_glint004(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         f =>
             if(Tree::kind(t, f) == Kind::Fn and { has_gpu_kernel_attr(t, f) }) {
                 let flast = f + t.nodes[f].size;
@@ -627,7 +627,7 @@ fn unsafe_block_needs_unsafe(t: &Tree, u: usize) -> Bool {
 }
 
 fn check_glint005(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         u =>
             if(Tree::kind(t, u) == Kind::UnsafeBlock) {
                 let (pos, _) = Tree::span(t, u);
@@ -727,18 +727,18 @@ fn mut_var_used_in_tail(t: &Tree, stmts: &Vec<usize>, start: usize, var: &str) -
 }
 
 fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
             if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
-                for_n(stmts.len()) {
+                for(0..stmts.len()) {
                     idx =>
                         let st = stmts[idx];
                         if(Tree::kind(t, st) == Kind::LetStmt) {
                             let kids = Tree::children(t, st);
                             let mut pat = TREE_NONE;
-                            for_n(kids.len()) {
+                            for(0..kids.len()) {
                                 j =>
                                     if(pat == TREE_NONE
                                         and { is_pattern(Tree::kind(t, kids[j])) }) {
@@ -748,7 +748,7 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                             if(pat != TREE_NONE) {
                                 let mut mvars: Vec<(String, usize)> = Vec::new();
                                 collect_mut_pats(t, pat, &mut mvars);
-                                for_n(mvars.len()) {
+                                for(0..mvars.len()) {
                                     mi =>
                                         let var = mvars[mi].0.as_str();
                                         let pos = mvars[mi].1;
@@ -778,7 +778,7 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 fn utf8_char_len(s: &str) -> usize {
     let b = s.as_bytes();
     let mut n = 0usize;
-    for_n(b.len()) {
+    for(0..b.len()) {
         i =>
             let c = int(b[i]);
             if(c != 13 and { c < 128 or { c >= 192 } }) { n = n + 1 };
@@ -788,7 +788,7 @@ fn utf8_char_len(s: &str) -> usize {
 
 fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding>) {
     let lines = text.split("\n");
-    for_n(lines.len()) {
+    for(0..lines.len()) {
         i =>
             let len = utf8_char_len(lines[i]);
             if(len > max_line) {
@@ -813,7 +813,7 @@ fn modern_row_from_parts(head: &str, rtail: &str, with_slash: Bool) -> String {
     let mut has_head = false;
     if(head.len() > 0) {
         let parts = head.split(",");
-        for_n(parts.len()) {
+        for(0..parts.len()) {
             pi =>
                 let p = parts[pi].trim();
                 if(p.len() > 0) {
@@ -840,7 +840,7 @@ fn is_block_open_tok(t: &Tree, tok_idx: usize) -> Bool {
 
 fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     let mut words: Vec<usize> = Vec::new();
-    for_n(t.tokens.len()) {
+    for(0..t.tokens.len()) {
         i =>
             if(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) };
     };
@@ -891,7 +891,7 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 // ---------------------------------------------------------------- GLINT009
 
 fn check_glint009(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
@@ -943,7 +943,7 @@ fn let_mut_flag_var<'a>(t: &'a Tree, stmt: usize) -> Option<(&'a str, Bool)> {
         let kids = Tree::children(t, stmt);
         let mut pat = TREE_NONE;
         let mut init = TREE_NONE;
-        for_n(kids.len()) {
+        for(0..kids.len()) {
             j =>
                 let kk = Tree::kind(t, kids[j]);
                 if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
@@ -1045,12 +1045,12 @@ fn find_flag_while_after(
 }
 
 fn check_glint010(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
             if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
-                for_n(stmts.len()) {
+                for(0..stmts.len()) {
                     idx =>
                         if(let_mut_flag_var(t, stmts[idx])) {
                             (var, is_bool_false) =>
@@ -1089,7 +1089,7 @@ fn is_simple_ident(s: &str) -> Bool {
         let start_ok = (c0 >= 65 and { c0 <= 90 }) or { c0 >= 97 and { c0 <= 122 } }
             or { c0 == 95 };
         if(not(start_ok)) { false } else {
-            for_n(b.len()) {
+            for(0..b.len()) {
                 i =>
                     let c = int(b[i]);
                     let ok = (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } }
@@ -1140,7 +1140,7 @@ fn is_identity_unwrap_pair(t: &Tree, id_arm: usize, fb_arm: usize) -> Bool {
 }
 
 fn check_glint011(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
@@ -1173,7 +1173,7 @@ fn is_in_library_std(file: &str) -> Bool {
 
 fn check_glint012(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     if(not(is_in_library_std(file))) {
-        for_n(t.nodes.len()) {
+        for(0..t.nodes.len()) {
             q =>
                 if(Tree::kind(t, q) == Kind::CallExpr) {
                     let kids = Tree::children(t, q);
@@ -1281,7 +1281,7 @@ fn pat_binds_simple_var(t: &Tree, pat: usize, var: &str) -> Bool {
 fn var_is_write_part_in_fn(t: &Tree, fn_node: usize, use_pos: usize, var: &str) -> Bool {
     if(fn_node == TREE_NONE) { false } else {
         let params = Tree::fn_params(t, fn_node);
-        for_n(params.len()) {
+        for(0..params.len()) {
             pi =>
                 let p = params[pi];
                 if(Tree::param_pattern(t, p)) {
@@ -1304,7 +1304,7 @@ fn var_is_write_part_in_fn(t: &Tree, fn_node: usize, use_pos: usize, var: &str) 
                 let mut pat = TREE_NONE;
                 let mut ty_n = TREE_NONE;
                 let mut init = TREE_NONE;
-                for_n(kids.len()) {
+                for(0..kids.len()) {
                     j =>
                         let kk = Tree::kind(t, kids[j]);
                         if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
@@ -1356,7 +1356,7 @@ fn is_string_from_call(t: &Tree, n: usize) -> Bool {
 }
 
 fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             let ck = Tree::kind(t, c);
             if(ck == Kind::CallExpr) {
@@ -1454,7 +1454,7 @@ fn has_safety_comment_for_line(lines: &Vec<&str>, safety_line: &Vec<Bool>, idx: 
 fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     let lines = t.text.as_str().split("\n");
     let mut safety_line = Vec::filled(lines.len(), false);
-    for_n(t.tokens.len()) {
+    for(0..t.tokens.len()) {
         ti =>
             if(t.tokens[ti].kind == TokenKind::Comment
                 and { Tree::token_text(t, ti).contains("SAFETY:") }) {
@@ -1467,7 +1467,7 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                 }
             };
     };
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         u =>
             if(Tree::kind(t, u) == Kind::UnsafeBlock) {
                 let (pos, _) = Tree::span(t, u);
@@ -1489,7 +1489,7 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 // ---------------------------------------------------------------- Autofix engine
 
 fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::BinaryExpr
                 and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
@@ -1538,18 +1538,18 @@ fn collect_mut_pat_spans(t: &Tree, pat: usize, out: &mut Vec<(String, usize, usi
 }
 
 fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
             if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
-                for_n(stmts.len()) {
+                for(0..stmts.len()) {
                     idx =>
                         let st = stmts[idx];
                         if(Tree::kind(t, st) == Kind::LetStmt) {
                             let kids = Tree::children(t, st);
                             let mut pat = TREE_NONE;
-                            for_n(kids.len()) {
+                            for(0..kids.len()) {
                                 j =>
                                     if(pat == TREE_NONE
                                         and { is_pattern(Tree::kind(t, kids[j])) }) {
@@ -1559,7 +1559,7 @@ fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
                             if(pat != TREE_NONE) {
                                 let mut mvars: Vec<(String, usize, usize)> = Vec::new();
                                 collect_mut_pat_spans(t, pat, &mut mvars);
-                                for_n(mvars.len()) {
+                                for(0..mvars.len()) {
                                     mi =>
                                         let var = mvars[mi].0.as_str();
                                         let s = mvars[mi].1;
@@ -1582,7 +1582,7 @@ fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
 
 fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
     let mut words: Vec<usize> = Vec::new();
-    for_n(t.tokens.len()) {
+    for(0..t.tokens.len()) {
         i =>
             if(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) };
     };
@@ -1638,7 +1638,7 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
 }
 
 fn collect_fix_glint009(t: &Tree, out: &mut Vec<FixEdit>) {
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         c =>
             if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
@@ -1667,7 +1667,7 @@ fn collect_fix_glint009(t: &Tree, out: &mut Vec<FixEdit>) {
 
 fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
     let mut order: Vec<usize> = Vec::with_capacity(edits.len());
-    for_n(edits.len()) { i => Vec::push(&mut order, i) };
+    for(0..edits.len()) { i => Vec::push(&mut order, i) };
     // Sort by descending byte offset so earlier offsets never shift.
     Vec::sort_by(&mut order, fn(a, b) {
         let ea = &edits[*a];
@@ -1677,7 +1677,7 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
     let mut cur = String::from(text);
     let mut min_start = text.len();
     let mut applied = 0usize;
-    for_n(order.len()) {
+    for(0..order.len()) {
         k =>
             let e = &edits[order[k]];
             if(e.start <= e.end and { e.end <= min_start }) {
@@ -1698,7 +1698,7 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
 fn fix_source(text: String, cfg: &Config) -> (String, usize) {
     let mut cur = text;
     let mut total = 0usize;
-    for_n(4usize) {
+    for(0..4usize) {
         _ =>
             let tree = parse(clone(&cur));
             let mut edits: Vec<FixEdit> = Vec::new();
@@ -1721,7 +1721,7 @@ fn print_diff(file: &str, before: &str, after: &str) / {Console} {
     let old_l = before.split("\n");
     let new_l = after.split("\n");
     if(old_l.len() == new_l.len()) {
-        for_n(old_l.len()) {
+        for(0..old_l.len()) {
             i =>
                 if(old_l[i] != new_l[i]) {
                     let ln = i + 1;
@@ -1778,7 +1778,7 @@ fn lint_source(file: &str, text: String, cfg: &Config, out: &mut Vec<Finding>) {
     check_glint014(&tree, file, &mut file_findings);
     // Filter out allowed codes and sort by (line, col, code) for deterministic output.
     let mut order: Vec<usize> = Vec::new();
-    for_n(file_findings.len()) {
+    for(0..file_findings.len()) {
         i =>
             if(not(is_allowed(cfg, file_findings[i].code.as_str()))) { Vec::push(&mut order, i) };
     };
@@ -1791,7 +1791,7 @@ fn lint_source(file: &str, text: String, cfg: &Config, out: &mut Vec<Finding>) {
                     and { fa.code.as_str() < fb.code.as_str() }
             }
     });
-    for_n(order.len()) {
+    for(0..order.len()) {
         i =>
             let f = &file_findings[order[i]];
             Vec::push(out, Finding {
@@ -1815,7 +1815,7 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
                 Ok(mut entries) =>
                     Vec::sort(&mut entries);
                     let mut err: Option<String> = None;
-                    for_n(entries.len()) {
+                    for(0..entries.len()) {
                         i =>
                             if(err.is_none()) {
                                 let name = entries[i].as_str();
@@ -1847,7 +1847,7 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
 
 fn format_json(findings: &Vec<Finding>) -> String {
     let mut items: Vec<Json> = Vec::with_capacity(findings.len());
-    for_n(findings.len()) {
+    for(0..findings.len()) {
         i =>
             let f = &findings[i];
             Vec::push(&mut items, Json::Object(Vec::from_array([
@@ -1864,7 +1864,7 @@ fn format_json(findings: &Vec<Finding>) -> String {
 }
 
 fn print_human(findings: &Vec<Finding>) / {Console} {
-    for_n(findings.len()) {
+    for(0..findings.len()) {
         i =>
             let f = &findings[i];
             let line1 = str_cat((
@@ -1887,7 +1887,7 @@ fn parse_positive_usize(s: &str) -> Option<usize> {
 fn push_allow_codes(out: &mut Vec<String>, spec: &str) -> Bool {
     let parts = spec.split(",");
     let mut added = false;
-    for_n(parts.len()) {
+    for(0..parts.len()) {
         i =>
             let p = parts[i].trim();
             if(p.len() > 0) {
@@ -1973,7 +1973,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                 } else {
                     let mut files: Vec<String> = Vec::new();
                     let mut io_err = false;
-                    for_n(inputs.len()) {
+                    for(0..inputs.len()) {
                         i =>
                             match(collect_glorious_files(inputs[i].as_str(), &mut files)) {
                                 Ok(_) => (),
@@ -1983,7 +1983,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                             }
                     };
                     let mut findings: Vec<Finding> = Vec::new();
-                    for_n(files.len()) {
+                    for(0..files.len()) {
                         i =>
                             let path = files[i].as_str();
                             match(read_text(path)) {

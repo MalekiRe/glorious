@@ -134,7 +134,7 @@ cat << 'EOF' > "$tmp/t2_slice_valid.glorious"
 fn read_sum(s: &[i64]) -> i64 { s[0] + s[1] + s[2] }
 fn double_all(s: &mut [i64]) {
     let mut s = s;
-    for_n(s.len()) { i => s[i] = s[i] * 2 }
+    for(0..s.len()) { i => s[i] = s[i] * 2 }
 }
 fn main() / Console {
     let mut a = [10i64, 20i64, 30i64];

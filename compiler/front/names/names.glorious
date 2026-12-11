@@ -29,12 +29,12 @@ pub fn resolve(files: Vec<File>) -> Program {
     let mut p = new_program(); p.files = files;
     if(p.files.len() > 0) { p.bare = bare(ftree(&p, 0)) };
     gather(&mut p); declare(&mut p);
-    for_n(p.decls.len()) { k =>
+    for(0..p.decls.len()) { k =>
         let key = str_cat((dglobal(&p, k), "#", space_of(p.decls[k].kind)));
         if(HashMap::get(&p.by_global, &key).is_none()) { HashMap::insert(&mut p.by_global, key, k); () };
     };
     let order = unit_order(&p);
-    for_n(order.len()) { k =>
+    for(0..order.len()) { k =>
         let m = order[k]; scope_of(&mut p, m); let file = p.modules[m].file;
         if(m != 0 and { file != NO } and { not(p.files[file].library) }) { module_items(&mut p, m) };
     };
@@ -44,7 +44,7 @@ pub fn resolve(files: Vec<File>) -> Program {
 
 pub fn resolve_library_file(p: &mut Program, file: usize) {
     let err_len = p.errors.len();
-    for_n(p.modules.len()) { m => if(m == 0 or { p.modules[m].file == file }) { file_items_in_module(p, m, file) }; };
+    for(0..p.modules.len()) { m => if(m == 0 or { p.modules[m].file == file }) { file_items_in_module(p, m, file) }; };
     Vec::truncate(&mut p.errors, err_len); sort_refs(p)
 }
 
@@ -55,7 +55,7 @@ fn bare(t: &Tree) -> Bool {
 
 fn declared_twice(p: &mut Program) {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    for_n(p.decls.len()) { k =>
+    for(0..p.decls.len()) { k =>
         let (kind, file) = (p.decls[k].kind, p.decls[k].file);
         let what: i64 = if(kind == K_FN) { 1 } else if(kind == K_TYPE) { if(file != NO and { Tree::kind(ftree(p, file), p.decls[k].node) == Kind::TypeAlias }) { 2 } else { 3 } } else if(kind == K_TRAIT) { 4 } else { 0 };
         if(what != 0 and { file != NO }) {
@@ -83,7 +83,7 @@ pub fn said(p: &Program) -> Vec<String> {
         };
         Vec::sort_by(&mut keys, fn(a, b) { a.0 < b.0 or { a.0 == b.0 and { a.1 < b.1 or { a.1 == b.1 and { a.2 < b.2 } } } } });
         let mut out: Vec<String> = Vec::new();
-        for_n(keys.len()) { k =>
+        for(0..keys.len()) { k =>
             let line = render(p, &p.errors[keys[k].3]);
             if(not(any_of(out.len()) { j => out[j].as_str() == line.as_str() })) { Vec::push(&mut out, line) };
         };
@@ -94,21 +94,21 @@ pub fn said(p: &Program) -> Vec<String> {
 fn checked_errors(p: &Program) -> Vec<usize> {
     let (n, mut out, mut any) = (p.decls.len(), Vec::new(), false);
     let mut first = Vec::filled(n, NO);
-    for_n(p.errors.len()) { k =>
+    for(0..p.errors.len()) { k =>
         let e = &p.errors[k];
         if(e.phase == P_CHECK) { any = true; if(e.body == NO) { Vec::push(&mut out, k) } else { if(first[e.body] == NO) { first[e.body] = k }; } };
     };
     if(any) {
         let mut callees = map_n(n) { _ => Vec::new() };
-        for_n(p.calls.len()) { k => let (a, b) = p.calls[k]; if(a != b) { Vec::push(&mut callees[a], b) }; };
+        for(0..p.calls.len()) { k => let (a, b) = p.calls[k]; if(a != b) { Vec::push(&mut callees[a], b) }; };
         let mut state = Vec::filled(n, 0);
-        for_n(n) { k => if(state[k] == 0) { visit(k, &callees, &first, &mut state, &mut out) }; }
+        for(0..n) { k => if(state[k] == 0) { visit(k, &callees, &first, &mut state, &mut out) }; }
     };
     out
 }
 
 fn visit(f: usize, callees: &Vec<Vec<usize>>, first: &Vec<usize>, state: &mut Vec<i64>, out: &mut Vec<usize>) {
     state[f] = 1; let (mut failed, cs) = (false, &callees[f]);
-    for_n(cs.len()) { k => let c = cs[k]; if(state[c] == 0) { visit(c, callees, first, state, out) }; if(state[c] == 3) { failed = true }; };
+    for(0..cs.len()) { k => let c = cs[k]; if(state[c] == 0) { visit(c, callees, first, state, out) }; if(state[c] == 3) { failed = true }; };
     state[f] = if(failed) { 3 } else if(first[f] != NO) { Vec::push(out, first[f]); 3 } else { 2 }
 }

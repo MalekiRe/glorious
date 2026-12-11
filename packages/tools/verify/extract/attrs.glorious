@@ -146,7 +146,7 @@ pub fn glorious_ty_to_lean(raw: &str) -> String {
             return(glorious_ty_to_lean(parts[0].as_str()), @glorious_ty_to_lean)
         };
         let mut out = String::from("(");
-        for_n(parts.len()) {
+        for(0..parts.len()) {
             i =>
                 if(i > 0) { out.push_str(" × ") };
                 out.push_str(glorious_ty_to_lean(parts[i].as_str()).as_str())
@@ -246,7 +246,7 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
     let (fn_start, fn_end) = Tree::span(t, n);
     let ps = Tree::fn_params(t, n);
     let mut params: Vec<FnParamSig> = Vec::with_capacity(ps.len());
-    for_n(ps.len()) {
+    for(0..ps.len()) {
         i =>
             let p = ps[i];
             let pnm = match(Tree::param_pattern(t, p)) {
@@ -286,7 +286,7 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
     let mut requires: Vec<String> = Vec::new();
     let mut ensures: Vec<String> = Vec::new();
     let mut has_mem = false;
-    for_n(attrs.len()) {
+    for(0..attrs.len()) {
         i =>
             let a = &attrs[i];
             let p = a.path.as_str();
@@ -294,7 +294,7 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
                 let mut f_opt: Option<String> = None;
                 let mut t_opt: Option<String> = None;
                 let mut c_opt: Option<String> = None;
-                for_n(a.args.len()) {
+                for(0..a.args.len()) {
                     j =>
                         let arg = &a.args[j];
                         match(&arg.key) {
@@ -340,7 +340,7 @@ pub fn parse_source_meta(src: &str) -> SourceMeta {
     let mut structs: Vec<StructDef> = Vec::new();
     let mut enums: Vec<EnumDef> = Vec::new();
     let mut fns: Vec<FnSpec> = Vec::new();
-    for_n(t.nodes.len()) {
+    for(0..t.nodes.len()) {
         n =>
             let k = t.nodes[n].kind;
             if(k == Kind::Struct) { Vec::push(&mut structs, collect_struct_def(&t, n)) }
@@ -352,7 +352,7 @@ pub fn parse_source_meta(src: &str) -> SourceMeta {
 
 pub fn find_fn_spec<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a FnSpec> {
     let mut found: Option<usize> = None;
-    for_n(meta.fns.len()) {
+    for(0..meta.fns.len()) {
         i =>
             if(found.is_none() and { meta.fns[i].name.as_str() == name }) { found = Some(i) };
     };
@@ -361,7 +361,7 @@ pub fn find_fn_spec<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a FnSpec> 
 
 pub fn find_struct_def<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a StructDef> {
     let mut found: Option<usize> = None;
-    for_n(meta.structs.len()) {
+    for(0..meta.structs.len()) {
         i =>
             if(found.is_none() and { meta.structs[i].name.as_str() == name }) { found = Some(i) };
     };
@@ -370,7 +370,7 @@ pub fn find_struct_def<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a Struc
 
 pub fn find_enum_def<'a>(meta: &'a SourceMeta, name: &str) -> Option<&'a EnumDef> {
     let mut found: Option<usize> = None;
-    for_n(meta.enums.len()) {
+    for(0..meta.enums.len()) {
         i =>
             if(found.is_none() and { meta.enums[i].name.as_str() == name }) { found = Some(i) };
     };
@@ -407,7 +407,7 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
     let filter_on = used_names.len() > 0;
     let mut out = String::new();
     // Emit enums first so structs referencing enum fields (e.g. `UseClass`) always type-check.
-    for_n(meta.enums.len()) {
+    for(0..meta.enums.len()) {
         i =>
             let en = &meta.enums[i];
             let keep = enum_lean_compatible(en)
@@ -416,14 +416,14 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
                 out.push_str("inductive ");
                 out.push_str(en.name.as_str());
                 out.push_str(" where\n");
-                for_n(en.variants.len()) {
+                for(0..en.variants.len()) {
                     vi =>
                         let vr = &en.variants[vi];
                         out.push_str("  | ");
                         out.push_str(vr.name.as_str());
                         if(vr.field_tys.len() > 0) {
                             out.push_str(" : ");
-                            for_n(vr.field_tys.len()) {
+                            for(0..vr.field_tys.len()) {
                                 fi =>
                                     out.push_str(
                                         glorious_ty_to_lean(vr.field_tys[fi].as_str()).as_str()
@@ -437,7 +437,7 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
                 out.push_str("  deriving DecidableEq, Repr\n\n")
             };
     };
-    for_n(meta.structs.len()) {
+    for(0..meta.structs.len()) {
         i =>
             let st = &meta.structs[i];
             let keep = struct_lean_compatible(st)
@@ -446,7 +446,7 @@ pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> 
                 out.push_str("structure ");
                 out.push_str(st.name.as_str());
                 out.push_str(" where\n");
-                for_n(st.fields.len()) {
+                for(0..st.fields.len()) {
                     fi =>
                         let fld = &st.fields[fi];
                         out.push_str("  ");
@@ -526,7 +526,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     let has_mut = fn_has_mut_params(spec);
     let mut call_expr = String::from("(");
     call_expr.push_str(spec.name.as_str());
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             call_expr.push(' ');
             call_expr.push_str(spec.params[i].name.as_str())
@@ -544,7 +544,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     out.push_str("def ");
     out.push_str(spec.name.as_str());
     out.push_str("_spec");
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             out.push_str(" (");
             out.push_str(spec.params[i].name.as_str());
@@ -554,7 +554,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     };
     if(is_mem) { out.push_str(" (m : Glorious.Mem)") };
     out.push_str(" : Prop :=\n  ");
-    for_n(spec.requires.len()) {
+    for(0..spec.requires.len()) {
         ri =>
             out.push('(');
             out.push_str(spec_expr_to_lean(
@@ -568,16 +568,16 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     } else if(is_mem) {
         out.push_str("∃ r m', ");
         out.push_str(spec.name.as_str());
-        for_n(spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
+        for(0..spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
         out.push_str(" m = some (r, m')");
-        for_n(spec.ensures.len()) {
+        for(0..spec.ensures.len()) {
             ei =>
                 out.push_str(" ∧ (");
                 out.push_str(spec_expr_to_lean(spec.ensures[ei].as_str(), "r").as_str());
                 out.push(')')
         }
     } else {
-        for_n(spec.ensures.len()) {
+        for(0..spec.ensures.len()) {
             ei =>
                 if(ei > 0) { out.push_str(" ∧ ") };
                 out.push('(');
@@ -593,7 +593,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     out.push_str("-- theorem ");
     out.push_str(spec.name.as_str());
     out.push_str("_correct");
-    for_n(spec.params.len()) {
+    for(0..spec.params.len()) {
         i =>
             out.push_str(" (");
             out.push_str(spec.params[i].name.as_str());
@@ -605,7 +605,7 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     out.push_str(" : ");
     out.push_str(spec.name.as_str());
     out.push_str("_spec");
-    for_n(spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
+    for(0..spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
     if(is_mem) { out.push_str(" m") };
     out.push_str(" := ...\n\n");
     out

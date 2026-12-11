@@ -118,7 +118,7 @@ pub fn new_hir() -> Hir {
 pub fn node_key(file: usize, node: usize) -> usize { file * 10000000 + node }
 
 pub fn sync_locals(p: &Program, h: &mut Hir) {
-    for_range(h.indexed_locals, p.locals.len()) { i =>
+    for(h.indexed_locals..p.locals.len()) { i =>
         let k = node_key(p.locals[i].file, p.locals[i].start);
         if(not(HashMap::contains_key(&h.local_map, &k))) { HashMap::insert(&mut h.local_map, k, i); () };
     };
@@ -132,7 +132,7 @@ pub fn local_name(p: &Program, h: &Hir, l: usize) -> String {
     else if(l < p.locals.len()) { clone(&p.locals[l].name) } else { String::from("_") }
 }
 
-fn for_ids<F, e: EffectRow>(h: &Hir, sp: HSpan, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> { for_n(sp.len) { i => f(h.ids[sp.start + i]) } }
+fn for_ids<F, e: EffectRow>(h: &Hir, sp: HSpan, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> { for(0..sp.len) { i => f(h.ids[sp.start + i]) } }
 
 pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
     match(h.pt_ext[q]) {
@@ -145,7 +145,7 @@ pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
             HPat::Ctor(_, _, subs, _) => for_ids(h, subs) { s => pat_binders(h, s, out) },
             HPat::Tuple(subs, _) => for_ids(h, subs) { s => pat_binders(h, s, out) },
             HPat::Array(subs, _) => for_ids(h, subs) { s => pat_binders(h, s, out) },
-            HPat::Record(_, _, fs, _) => for_n(fs.len) { i => pat_binders(h, h.rf[fs.start + i].val, out) },
+            HPat::Record(_, _, fs, _) => for(0..fs.len) { i => pat_binders(h, h.rf[fs.start + i].val, out) },
             HPat::Rest(inner, l, _) => if(inner != HNONE) { pat_binders(h, inner, out) } else { if(l != HNONE) { Vec::push(out, l) }; },
             _ => ()
         }
@@ -163,7 +163,7 @@ fn lit_tok(t: &Tree, n: usize) -> (usize, Bool) {
 }
 fn parse_uint(s: &str) -> usize {
     let (b, mut v) = (s.as_bytes(), 0); if(b.len() == 0) { return(HNONE, @parse_uint) };
-    for_n(b.len()) { i => let c = int(b[i]); if(c < 48 or { c > 57 }) { return(HNONE, @parse_uint) }; v = v * 10 + ((c - 48) as usize) }; v
+    for(0..b.len()) { i => let c = int(b[i]); if(c < 48 or { c > 57 }) { return(HNONE, @parse_uint) }; v = v * 10 + ((c - 48) as usize) }; v
 }
 
 // ---------------------------------------------------------------- builder state
@@ -175,8 +175,8 @@ fn push_st(h: &mut Hir, s: HStmt, cst: usize) -> usize { let i = h.st.len(); Vec
 fn push_pt(h: &mut Hir, q: HPat, cst: usize) -> usize { let i = h.pt.len(); Vec::push(&mut h.pt, q); Vec::push(&mut h.pt_cst, cst); Vec::push(&mut h.pt_ext, HPatExt::Plain); i }
 fn push_pt_ext(h: &mut Hir, ext: HPatExt, cst: usize) -> usize { let i = h.pt.len(); Vec::push(&mut h.pt, HPat::Const(HNONE, HNONE)); Vec::push(&mut h.pt_cst, cst); Vec::push(&mut h.pt_ext, ext); i }
 fn push_lit_none(h: &mut Hir, cst: usize) -> usize { push_ex(h, HExpr::Lit(HNONE, false), cst) }
-fn push_ids(h: &mut Hir, xs: &Vec<usize>) -> HSpan { let s = h.ids.len(); for_n(xs.len()) { i => Vec::push(&mut h.ids, xs[i]) }; HSpan { start: s, len: xs.len() } }
-fn push_fields(h: &mut Hir, xs: &Vec<HField>) -> HSpan { let s = h.rf.len(); for_n(xs.len()) { i => Vec::push(&mut h.rf, xs[i]) }; HSpan { start: s, len: xs.len() } }
+fn push_ids(h: &mut Hir, xs: &Vec<usize>) -> HSpan { let s = h.ids.len(); for(0..xs.len()) { i => Vec::push(&mut h.ids, xs[i]) }; HSpan { start: s, len: xs.len() } }
+fn push_fields(h: &mut Hir, xs: &Vec<HField>) -> HSpan { let s = h.rf.len(); for(0..xs.len()) { i => Vec::push(&mut h.rf, xs[i]) }; HSpan { start: s, len: xs.len() } }
 fn push_clause(h: &mut Hir, pats: &Vec<usize>, ptys: &Vec<usize>, stmts: &Vec<usize>, cst: usize) -> usize {
     push_clause_g(h, pats, ptys, HNONE, stmts, cst)
 }
@@ -420,7 +420,7 @@ fn lower_block_stmts(p: &Program, h: &mut Hir, b: &mut Build, blk: usize) -> Vec
 
 fn lower_stmt_list(p: &Program, h: &mut Hir, b: &mut Build, nodes: &Vec<usize>) -> Vec<usize> {
     let (t, mut out) = (ftree(p, b.file), Vec::with_capacity(nodes.len()));
-    for_n(nodes.len()) { i =>
+    for(0..nodes.len()) { i =>
         let s = nodes[i];
         match(t.nodes[s].kind) {
             Kind::LetStmt =>
@@ -601,7 +601,7 @@ pub fn for_hex_sub<F, e: EffectRow>(h: &Hir, e: usize, f: F) / e where F: Fn<(us
         HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r), HExpr::Repeat(v, c) => if(v != HNONE) { f(v) }; if(c != HNONE) { f(c) };,
         HExpr::Tuple(sp) => for_ids(h, sp) { x => f(x) }, HExpr::Array(sp) => for_ids(h, sp) { x => f(x) },
         HExpr::Call(c, sp, _) => f(c); for_ids(h, sp) { x => f(x) }, HExpr::DotCall(r, _, _, sp, _) => f(r); for_ids(h, sp) { x => f(x) },
-        HExpr::Record(_, _, fsp, sp) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) }; if(sp != HNONE) { f(sp) };,
+        HExpr::Record(_, _, fsp, sp) => for(0..fsp.len) { i => f(h.rf[fsp.start + i].val) }; if(sp != HNONE) { f(sp) };,
         HExpr::Qualified(_, _, _, sp, _) => for_ids(h, sp) { x => f(x) }, _ => ()
     }
 }

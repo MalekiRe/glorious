@@ -105,7 +105,7 @@ fn main() {
         let mut hout = Vec::filled(n, 0.0f32);
         let _ = check_rc("dl out", dout.download_f32(&mut hout));
         let mut ok_gpu = true;
-        for_n(n) { i =>
+        for(0..n) { i =>
             let (x, y, z) = (hin[i * 3], hin[i * 3 + 1], hin[i * 3 + 2]);
             let d = (x * 2.0f32 + 1.0f32) * 1.0f32 + (y * 2.0f32 + 2.0f32) * 2.0f32 + (z * 2.0f32 + 3.0f32) * 3.0f32;
             let exp = (0.25f32 * d + 1.5f32) * d - 2.0f32;
@@ -135,7 +135,7 @@ fn main() {
         let c8 = F32x8::splat(10.0f32);
         let f8 = a8.fma(b8, c8);
         let mut ok8 = true;
-        for_n(8) { i =>
+        for(0..8) { i =>
             let exp = a8.get(i) * b8.get(i) + 10.0f32;
             if(not(close(f8.get(i), exp))) { ok8 = false };
         };

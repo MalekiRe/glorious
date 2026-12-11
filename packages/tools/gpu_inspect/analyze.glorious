@@ -174,11 +174,11 @@ fn make_finding(
 
 pub fn discover_gpu_kernels(p: &Source) -> Vec<KernelSource> {
     let mut out: Vec<KernelSource> = Vec::new();
-    for_n(p.files.len()) { fi =>
+    for(0..p.files.len()) { fi =>
         let f = &p.files[fi];
         if(not(f.library)) {
             let t = &f.tree;
-            for_n(t.nodes.len()) { ni =>
+            for(0..t.nodes.len()) { ni =>
                 if(t.nodes[ni].kind == Kind::Fn and { Tree::fn_body(t, ni).is_some() }) {
                     let mut gkind = EXP_C;
                     let mut sym = String::new();
@@ -272,7 +272,7 @@ fn pdom_set(bits: &mut Vec<u64>, idx: usize) {
 pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     let mut out = empty_ssa_analysis();
     out.frame_buf_count = f.frame_bufs.len();
-    for_n(f.frame_bufs.len()) { i => out.frame_buf_bytes = out.frame_buf_bytes + f.frame_bufs[i].size };
+    for(0..f.frame_bufs.len()) { i => out.frame_buf_bytes = out.frame_buf_bytes + f.frame_bufs[i].size };
 
     let nv = f.val_tys.len();
     let nb = f.blocks.len();
@@ -291,7 +291,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     while({ chg and { pass < 8 } }) {
         chg = false;
         pass = pass + 1;
-        for_n(f.insts.len()) { ii =>
+        for(0..f.insts.len()) { ii =>
             let inst = f.insts[ii];
             if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
                 let r = inst.res;
@@ -386,12 +386,12 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
             };
         };
         // Propagate taint across block argument edges.
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             let prop_edge = fn(dst: usize, sp: crate::stage2::core::Span) {
                 if(dst < nb) {
                     let ps = &f.blocks[dst].params;
                     let n = if(sp.len < ps.len()) { sp.len } else { ps.len() };
-                    for_n(n) { j =>
+                    for(0..n) { j =>
                         let (av, pv) = (f.args[sp.start + j], ps[j]);
                         if(av < nv and { pv < nv } and { tid_taint[av] } and { not(tid_taint[pv]) }) {
                             tid_taint[pv] = true; chg = true
@@ -409,7 +409,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     };
 
     // 2. Scan global and shared memory ops for coalescing and SMEM bank conflicts.
-    for_n(f.insts.len()) { ii =>
+    for(0..f.insts.len()) { ii =>
         let inst = f.insts[ii];
         if(not(inst.dead)) {
             match(inst.op) {
@@ -465,8 +465,8 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
     // 3. Build CFG successors & compute post-dominators to detect barriers inside divergent branches!
     let mut succs: Vec<Vec<usize>> = map_n(nb) { _ => Vec::new() };
     let mut has_bar = Vec::filled(nb, false);
-    for_n(nb) { bi =>
-        for_n(f.blocks[bi].insts.len()) { ki =>
+    for(0..nb) { bi =>
+        for(0..f.blocks[bi].insts.len()) { ki =>
             let inst = f.insts[f.blocks[bi].insts[ki]];
             if(not(inst.dead)) {
                 match(inst.op) {
@@ -485,7 +485,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
             STerm::CondBr(_, tb, _, fb, _) => add_s(tb); add_s(fb),
             STerm::Switch(_, db, _, cs) =>
                 add_s(db);
-                for_n(cs.len) { j => add_s(f.sw_cases[cs.start + j].1) },
+                for(0..cs.len) { j => add_s(f.sw_cases[cs.start + j].1) },
             _ => ()
         }
     };
@@ -512,12 +512,12 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
             bi = bi - 1;
             if(succs[bi].len() > 0) {
                 let mut nxt = clone(&pdom[succs[bi][0]]);
-                for_range(1, succs[bi].len()) { si =>
+                for(1..succs[bi].len()) { si =>
                     let s = succs[bi][si];
-                    for_n(nwords) { w => nxt[w] = int_and(nxt[w], pdom[s][w]) }
+                    for(0..nwords) { w => nxt[w] = int_and(nxt[w], pdom[s][w]) }
                 };
                 pdom_set(&mut nxt, bi);
-                for_n(nwords) { w =>
+                for(0..nwords) { w =>
                     if(nxt[w] != pdom[bi][w]) { pdom[bi][w] = nxt[w]; p_chg = true };
                 }
             };
@@ -526,7 +526,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
 
     // Check every divergent branch: find blocks reachable from its arms before reaching any post-dominator.
     let mut flagged_bar_bb = Vec::filled(nb, false);
-    for_n(nb) { bi =>
+    for(0..nb) { bi =>
         let is_div_br = match(f.blocks[bi].term) {
             STerm::CondBr(c, tb, _, fb, _) => tb != fb and { c < nv } and { tid_taint[c] },
             STerm::Switch(v, _, _, cs) => cs.len > 0 and { v < nv } and { tid_taint[v] },
@@ -537,7 +537,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
             // BFS from successors of `bi`, stopping at any block that post-dominates `bi`.
             let mut vis = Vec::filled(nb, false);
             let mut q: Vec<usize> = Vec::new();
-            for_n(succs[bi].len()) { si =>
+            for(0..succs[bi].len()) { si =>
                 let s = succs[bi][si];
                 if(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
                     vis[s] = true; Vec::push(&mut q, s)
@@ -551,7 +551,7 @@ pub fn analyze_sfn(f: &SFn) -> SsaAnalysis {
                     flagged_bar_bb[u] = true;
                     out.divergent_barriers = out.divergent_barriers + 1
                 };
-                for_n(succs[u].len()) { si =>
+                for(0..succs[u].len()) { si =>
                     let s = succs[u][si];
                     if(not(pdom_get(&pdom[bi], s)) and { not(vis[s]) }) {
                         vis[s] = true; Vec::push(&mut q, s)
@@ -660,7 +660,7 @@ fn eval_expr_info(t: &Tree, n: usize, env: &AstEnv) -> (Bool, usize, Bool, usize
         else {
             let args = call_args_nodes(t, n);
             let mut any_t = false;
-            for_n(args.len()) { i =>
+            for(0..args.len()) { i =>
                 let (_, _, tnt, _) = eval_expr_info(t, args[i], env);
                 if(tnt) { any_t = true };
             };
@@ -774,7 +774,7 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                     let args = call_args_nodes(t, expr_n);
                     // Look for power-of-2 column count in arguments.
                     let mut cols = 0usize;
-                    for_n(args.len()) { ai =>
+                    for(0..args.len()) { ai =>
                         let (ic, iv, _, _) = eval_expr_info(t, args[ai], env);
                         if(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv };
                     };
@@ -816,7 +816,7 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                 if(env.div_conds.len() > env.max_div_depth) { env.max_div_depth = env.div_conds.len() };
             };
             // Walk branch body blocks (skipping child 0 callee and ArgList).
-            for_n(kids.len()) { ki =>
+            for(0..kids.len()) { ki =>
                 let c = kids[ki];
                 if(ki > 0 and { t.nodes[c].kind != Kind::ArgList }) {
                     walk_ast_node(t, file_idx, c, env)
@@ -893,7 +893,7 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
         if(call_txt.contains("SmemTile2D") and { call_txt.contains("unpadded") or { call_txt.contains("false") } }) {
             let args = call_args_nodes(t, n);
             let mut cols = 0usize;
-            for_n(args.len()) { ai =>
+            for(0..args.len()) { ai =>
                 let (ic, iv, _, _) = eval_expr_info(t, args[ai], env);
                 if(ic and { iv >= 8 } and { iv <= 256 } and { iv % 2 == 0 } and { cols == 0 }) { cols = iv };
             };

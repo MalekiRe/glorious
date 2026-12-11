@@ -182,14 +182,14 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                 if(is_ld) {
                     if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
-                        for_n(4) { lane => if(vs[lane] != SNO) {
+                        for(0..4) { lane => if(vs[lane] != SNO) {
                             let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
                         }; }
                     };
                 } else {
-                    for_n(4) { lane =>
+                    for(0..4) { lane =>
                         let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
                         let src = ga(2 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
@@ -209,14 +209,14 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                 if(is_ld) {
                     if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
-                        for_n(4) { lane => if(vs[lane] != SNO) {
+                        for(0..4) { lane => if(vs[lane] != SNO) {
                             let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
                         }; }
                     };
                 } else {
-                    for_n(4) { lane =>
+                    for(0..4) { lane =>
                         let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
                         let src = ga(1 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
@@ -231,14 +231,14 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
 
 fn emit_wgsl_edge(out: &mut String, f: &SFn, tb: usize, asp: Span) {
     let bps = &f.blocks[tb].params; let n = if(asp.len < bps.len()) { asp.len } else { bps.len() };
-    for_n(n) { i => push_parts(out, ("    let _t", i, " = v", f.args[asp.start + i], ";\n")) };
-    for_n(n) { i => push_parts(out, ("    v", bps[i], " = _t", i, ";\n")) }
+    for(0..n) { i => push_parts(out, ("    let _t", i, " = v", f.args[asp.start + i], ";\n")) };
+    for(0..n) { i => push_parts(out, ("    v", bps[i], " = _t", i, ";\n")) }
 }
 
 fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
     let (sym, nv) = (if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() }, f.val_tys.len());
     let (mut buf_binding, mut n_bufs, mut scalar_params) = (Vec::filled(nv, SNO), 0usize, Vec::new());
-    for_n(f.params.len()) { i =>
+    for(0..f.params.len()) { i =>
         let (pv, ty) = (f.params[i], f.val_tys[f.params[i]]);
         if(ty is STy::I64 or { ty is STy::Ptr }) {
             buf_binding[pv] = n_bufs;
@@ -247,14 +247,14 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
     };
     if(scalar_params.len() > 0) {
         push_parts(out, ("struct Params_", entry_idx, " {\n"));
-        for_n(scalar_params.len()) { k => push_parts(out, ("  p", k, ": ", wgsl_ty(f.val_tys[scalar_params[k].1]), ",\n")) };
+        for(0..scalar_params.len()) { k => push_parts(out, ("  p", k, ": ", wgsl_ty(f.val_tys[scalar_params[k].1]), ",\n")) };
         push_parts(out, ("};\n@group(", entry_idx, ") @binding(", n_bufs, ") var<uniform> params_", entry_idx, ": Params_", entry_idx, ";\n"))
     };
     if(any_of(f.insts.len()) { i => not(f.insts[i].dead) and { match(f.insts[i].op) { SOp::GpuMem(k, _) => (k >= 16 and { k <= 23 }) or { k == GM_LD_SHARED_U32X4 } or { k == GM_ST_SHARED_U32X4 }, _ => false } } }) {
         out.push_str("var<workgroup> glo_smem: array<u32, 4096>;\n")
     };
     let mut v4_outs: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
-    for_n(f.insts.len()) { i =>
+    for(0..f.insts.len()) { i =>
         let inst = f.insts[i];
         if(not(inst.dead)) { match(inst.op) {
             SOp::GpuMemOut(h, lane) =>
@@ -272,18 +272,18 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
     } else {
         push_parts(out, ("\n@compute @workgroup_size(64, 1, 1)\nfn ", sym, "(\n  @builtin(local_invocation_id) lid: vec3<u32>,\n  @builtin(workgroup_id) wid: vec3<u32>,\n  @builtin(num_workgroups) nwg: vec3<u32>\n) {\n"))
     };
-    for_n(nv) { v => if(not(f.val_tys[v] is STy::Void)) {
+    for(0..nv) { v => if(not(f.val_tys[v] is STy::Void)) {
         let init = if(f.val_tys[v] is STy::I1) { "false" } else if(f.val_tys[v] is STy::F16) { "0.0h" } else if(f.val_tys[v] is STy::F32 or { f.val_tys[v] is STy::F64 }) { "0.0" } else { "0u" };
         push_parts(out, ("  var v", v, ": ", wgsl_ty(f.val_tys[v]), " = ", init, ";\n"))
     }; };
-    for_n(scalar_params.len()) { k => push_parts(out, ("  v", scalar_params[k].1, " = params_", entry_idx, ".p", k, ";\n")) };
+    for(0..scalar_params.len()) { k => push_parts(out, ("  v", scalar_params[k].1, " = params_", entry_idx, ".p", k, ";\n")) };
     let nb = f.blocks.len();
-    if(nb <= 1) { if(nb == 1) { for_n(f.blocks[0].insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, f.blocks[0].insts[k]) } }; }
+    if(nb <= 1) { if(nb == 1) { for(0..f.blocks[0].insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, f.blocks[0].insts[k]) } }; }
     else {
         out.push_str("  var _bb: u32 = 0u;\n  loop {\n    switch (_bb) {\n");
-        for_n(nb) { bi =>
+        for(0..nb) { bi =>
             let blk = &f.blocks[bi]; push_parts(out, ("      case ", bi, "u: {\n"));
-            for_n(blk.insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, blk.insts[k]) };
+            for(0..blk.insts.len()) { k => emit_wgsl_inst(out, f, &buf_binding, &v4_outs, blk.insts[k]) };
             match(blk.term) {
                 STerm::Ret(_) => out.push_str("        return;\n"), STerm::Unreachable => out.push_str("        return;\n"),
                 STerm::Br(tb, asp) => emit_wgsl_edge(out, f, tb, asp); push_parts(out, ("        _bb = ", tb, "u;\n")),
@@ -293,7 +293,7 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
                     push_parts(out, ("          _bb = ", fb, "u;\n        }\n")),
                 STerm::Switch(vv, db, dsp, cs) =>
                     push_parts(out, ("        switch (v", vv, ") {\n"));
-                    for_n(cs.len) { j =>
+                    for(0..cs.len) { j =>
                         let (cv, tb) = f.sw_cases[cs.start + j];
                         push_parts(out, ("          case ", int_and(cv, 4294967295i64) as usize, "u: {\n"));
                         emit_wgsl_edge(out, f, tb, dsp);
@@ -311,7 +311,7 @@ fn emit_wgsl_entry(out: &mut String, f: &SFn, entry_idx: usize) / {WgslErr} {
 pub fn emit_wgsl_module(p: &mut Program, ctors: &Vec<String>) -> Result<String, String> {
     let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_wgsl_module), Ok(s) => s };
     let (mut need_f16, mut need_sub) = (false, false);
-    for_n(sp.fns.len()) { i =>
+    for(0..sp.fns.len()) { i =>
         let ek = sp.fns[i].export_kind;
         if(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) {
             if(fn_uses_f16(&sp.fns[i])) { need_f16 = true };
@@ -323,7 +323,7 @@ pub fn emit_wgsl_module(p: &mut Program, ctors: &Vec<String>) -> Result<String, 
     if(need_sub) { out.push_str("enable subgroups;\n") };
     if(need_f16 or { need_sub }) { out.push_str("\n") };
     handle {
-        for_n(sp.fns.len()) { i => let ek = sp.fns[i].export_kind; if(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) { emit_wgsl_entry(&mut out, &sp.fns[i], emitted); emitted = emitted + 1 }; };
+        for(0..sp.fns.len()) { i => let ek = sp.fns[i].export_kind; if(ek == EXP_SPIRV_COMPUTE or { ek == EXP_GPU_KERNEL } or { ek == EXP_C }) { emit_wgsl_entry(&mut out, &sp.fns[i], emitted); emitted = emitted + 1 }; };
         if(emitted == 0) { fail_wgsl(String::from("wgsl: no compute kernel functions found")) };
     }() { _ => (), fail_wgsl(msg) => err = msg };
     if(not(err.is_empty())) { Err(err) } else { Ok(out) }

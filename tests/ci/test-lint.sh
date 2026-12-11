@@ -368,7 +368,7 @@ fn clean_logic<E: EffectRow>(
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";
     // Idiomatic for_n and unified for(0..n) / for(&xs) / compound assign / one-armed if / bitwise ops.
-    for_n(4usize) { idx => total += idx as i64 };
+    for(0..4usize) { idx => total += idx as i64 };
     for(0usize..4usize) { idx => total += idx as i64 };
     for(&items) { x => total += *x };
     for(&mut items) { x => *x -= 1 };

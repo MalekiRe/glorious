@@ -44,7 +44,7 @@ use endpoint::{
 fn str_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
@@ -61,7 +61,7 @@ fn check_hex(name: &str, got: &Vec<u8>, exp: &str) / {std::host::Console, std::h
 
 fn make_payload(n: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(n);
-    for_n(n) { i => Vec::push(&mut out, ((i * 37 + 13) % 251) as u8) };
+    for(0..n) { i => Vec::push(&mut out, ((i * 37 + 13) % 251) as u8) };
     out
 }
 
@@ -120,10 +120,10 @@ fn test_wire_varint_and_packets() / {std::host::Console, std::host::Process} {
     // RFC 9000 §A.1 variable-length integer test vectors
     let vals = Vec::from_array([37u64, 15293u64, 494878333u64, 151288809941952652u64]);
     let mut buf: Vec<u8> = Vec::new();
-    for_n(vals.len()) { i => encode_varint(&mut buf, vals[i]) };
+    for(0..vals.len()) { i => encode_varint(&mut buf, vals[i]) };
     let mut pos = 0usize;
     let mut all_match = true;
-    for_n(vals.len()) { i =>
+    for(0..vals.len()) { i =>
         match(decode_varint(&buf, pos)) {
             Some((v, p2)) => if(v != vals[i]) { all_match = false }; pos = p2,
             None => all_match = false
@@ -192,17 +192,17 @@ fn test_live_udp_quic_v1_end_to_end() / {std::host::Console, std::host::Process,
             let mut srv_echoed = false;
             let mut got_dgram = false;
 
-            for_n(80) { _ =>
+            for(0..80) { _ =>
                 if(not(fin0 and { fin4 } and { fin2 } and { echo_fin0 } and { got_dgram } and { cli.path_validated })) {
                     pump_once(&mut cli, &mut srv);
                     let (d0, f0) = quic_stream_recv(&mut srv, s0);
-                    for_n(d0.len()) { i => Vec::push(&mut got0, d0[i]) };
+                    for(0..d0.len()) { i => Vec::push(&mut got0, d0[i]) };
                     if(f0) { fin0 = true };
                     let (d4, f4) = quic_stream_recv(&mut srv, s4);
-                    for_n(d4.len()) { i => Vec::push(&mut got4, d4[i]) };
+                    for(0..d4.len()) { i => Vec::push(&mut got4, d4[i]) };
                     if(f4) { fin4 = true };
                     let (d2, f2) = quic_stream_recv(&mut srv, s2);
-                    for_n(d2.len()) { i => Vec::push(&mut got2, d2[i]) };
+                    for(0..d2.len()) { i => Vec::push(&mut got2, d2[i]) };
                     if(f2) { fin2 = true };
                     if(quic_recv_datagram(&mut srv)) { dg =>
                         if(ct_eq(&dg, &str_bytes("rfc9221-unreliable-dgram"))) { got_dgram = true };
@@ -214,7 +214,7 @@ fn test_live_udp_quic_v1_end_to_end() / {std::host::Console, std::host::Process,
                         srv_echoed = true
                     };
                     let (ed, ef) = quic_stream_recv(&mut cli, s0);
-                    for_n(ed.len()) { i => Vec::push(&mut echoed0, ed[i]) };
+                    for(0..ed.len()) { i => Vec::push(&mut echoed0, ed[i]) };
                     if(ef) { echo_fin0 = true };
                     ()
                 };
@@ -251,11 +251,11 @@ fn test_lossy_20pct_drop_and_reordering() / {std::host::Console, std::host::Proc
             quic_stream_send(&mut cli, sid, &payload8k, true);
             let mut got: Vec<u8> = Vec::new();
             let mut fin = false;
-            for_n(200) { _ =>
+            for(0..200) { _ =>
                 if(not(fin)) {
                     pump_once(&mut cli, &mut srv);
                     let (d, f) = quic_stream_recv(&mut srv, sid);
-                    for_n(d.len()) { i => Vec::push(&mut got, d[i]) };
+                    for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
                     if(f) { fin = true };
                     ()
                 };
@@ -280,11 +280,11 @@ fn run_linear_relay_exchange(
             let sid = linear_stream_finish(cli_l, strm);
             let mut got: Vec<u8> = Vec::new();
             let mut fin = false;
-            for_n(40) { _ =>
+            for(0..40) { _ =>
                 if(not(fin)) {
                     pump_once(&mut cli_l.inner, srv);
                     let (d, f) = quic_stream_recv(srv, sid);
-                    for_n(d.len()) { i => Vec::push(&mut got, d[i]) };
+                    for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
                     if(f) { fin = true };
                     ()
                 };

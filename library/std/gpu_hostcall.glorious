@@ -466,12 +466,12 @@ impl HostcallRingDev {
 fn bytes_to_lossy_string(addr: usize, len: usize) -> String {
     if(len == 0) { String::new() } else {
         let mut bs: Vec<u8> = Vec::with_capacity(len);
-        for_n(len) { i => Vec::push(&mut bs, unsafe { ptr_read<u8>(addr + i, -8) }) };
+        for(0..len) { i => Vec::push(&mut bs, unsafe { ptr_read<u8>(addr + i, -8) }) };
         match(String::from_utf8(clone(&bs))) {
             Ok(s) => s,
             Err(_) =>
                 let mut out = String::with_capacity(len);
-                for_n(bs.len()) { i =>
+                for(0..bs.len()) { i =>
                     let b = bs[i];
                     if(b >= 32u8 and { b < 127u8 }) { out.push(b as char) } else { out.push('?') }
                 };
@@ -540,7 +540,7 @@ impl HostcallServer {
                 Err(rc2)
             } else {
                 // Zero-initialize header and all slot states to `HC_STATE_FREE`.
-                for_n(total / 8usize) { i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) } };
+                for(0..total / 8usize) { i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) } };
                 unsafe { ptr_write(host_addr + 8usize, 32, n as i64) };
                 Ok(HostcallServer {
                     host_ptr: host_addr as u64,
@@ -632,7 +632,7 @@ impl HostcallServer {
             let data_len = plen - path_len;
             let path = bytes_to_lossy_string(payload_addr, path_len as usize);
             let mut data: Vec<u8> = Vec::with_capacity(data_len as usize);
-            for_n(data_len as usize) { i =>
+            for(0..data_len as usize) { i =>
                 Vec::push(&mut data, unsafe { ptr_read<u8>(payload_addr + (path_len as usize) + i, -8) })
             };
             match(write_file(path, data)) {
@@ -648,7 +648,7 @@ impl HostcallServer {
                 Ok(bytes) =>
                     let total_file = bytes.len();
                     let n = if(total_file < (max_len as usize)) { total_file } else { max_len as usize };
-                    for_n(n) { i => unsafe { ptr_write(payload_addr + i, 8, bytes[i]) } };
+                    for(0..n) { i => unsafe { ptr_write(payload_addr + i, 8, bytes[i]) } };
                     unsafe { ptr_write(slot_addr + 8usize, 32, n as u32) };
                     ret0 = n as u64;
                     ret1 = total_file as u64,

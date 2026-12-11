@@ -315,7 +315,7 @@ fn sum_parsed(xs: &Vec<&'static str>) -> Result<i64, IntParseError> {
         acc = acc + v;
         i = i + 1
     };
-    for_n(3usize) { k =>
+    for(0..3usize) { k =>
         let r: Result<i64, IntParseError> = if(k == 0usize) { "1".parse::<i64>() } else { "2".parse::<i64>() };
         acc = acc + r.?(@sum_parsed)
     };

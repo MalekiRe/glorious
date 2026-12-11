@@ -361,7 +361,7 @@ fn render_parallel(width: usize, height: usize, threads: usize, spp_side: usize)
         let rem = height % nw;
         let mut handles: Vec<OsThread<Vec<u8>>> = Vec::with_capacity(nw);
         let mut y_cur = 0usize;
-        for_n(nw) { w =>
+        for(0..nw) { w =>
             let sz = base_rows + (if(w < rem) { 1usize } else { 0usize });
             let job = StripeJob { width: width, height: height, y_start: y_cur, y_end: y_cur + sz, spp_side: spp_side };
             y_cur = y_cur + sz;
@@ -495,7 +495,7 @@ fn main() {
         // Verify 64-byte SoA alignment of every Sphere column!
         let check_scene = build_scene();
         let mut all_aligned = soa_is_aligned(SoaVec::slab_addr(&check_scene), 64usize);
-        for_n(SoaVec::column_count<Sphere>()) { col =>
+        for(0..SoaVec::column_count<Sphere>()) { col =>
             if(not(soa_is_aligned(SoaVec::col_addr(&check_scene, col), 64usize))) {
                 all_aligned = false
             };
@@ -519,7 +519,7 @@ fn main() {
         let mut sum_g = 0u64;
         let mut sum_b = 0u64;
         let pixels = width * height;
-        for_n(pixels) { p =>
+        for(0..pixels) { p =>
             let r = rgb[p * 3usize] as usize;
             let g = rgb[p * 3usize + 1usize] as usize;
             let b = rgb[p * 3usize + 2usize] as usize;

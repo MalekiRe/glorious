@@ -142,7 +142,7 @@ pub fn parse_attr(t: &Tree, attr_node: usize) -> Attr {
         (String::new(), clone(&segs[0]))
     } else {
         let mut ns = String::new();
-        for_n(segs.len() - 1) { k =>
+        for(0..segs.len() - 1) { k =>
             if(k > 0) { ns.push_str("::") };
             ns.push_str(segs[k].as_str())
         };
@@ -217,7 +217,7 @@ pub fn has_attr(attrs: &Vec<Attr>, path: &str) -> Bool {
 
 pub fn attr_value(attrs: &Vec<Attr>, path: &str) -> Option<String> {
     let mut res: Option<String> = None;
-    for_n(attrs.len()) { i =>
+    for(0..attrs.len()) { i =>
         if(res.is_none() and { attrs[i].path.as_str() == path }) {
             let a = &attrs[i];
             match(&a.value) {
@@ -234,10 +234,10 @@ pub fn attr_value(attrs: &Vec<Attr>, path: &str) -> Option<String> {
 
 pub fn attr_kv(attrs: &Vec<Attr>, path: &str, key: &str) -> Option<String> {
     let mut res: Option<String> = None;
-    for_n(attrs.len()) { i =>
+    for(0..attrs.len()) { i =>
         if(res.is_none() and { attrs[i].path.as_str() == path }) {
             let args = &attrs[i].args;
-            for_n(args.len()) { j =>
+            for(0..args.len()) { j =>
                 if(res.is_none()) {
                     let arg = &args[j];
                     match(&arg.key) {

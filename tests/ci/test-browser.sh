@@ -400,7 +400,7 @@ fn main() {
         match(webgpu_dispatch_f32(wgsl_src.as_str(), "scale_add", 1u32, fixed_slice(&in_f32), 4)) {
             Ok(out_f32) =>
                 let mut sum: f64 = 0.0;
-                for_n(Vec::len(&out_f32)) { i => sum = sum + widen(out_f32[i]) };
+                for(0..Vec::len(&out_f32)) { i => sum = sum + widen(out_f32[i]) };
                 // Expected: [3.0, 5.0, 7.0, 9.0] -> sum = 24.0
                 print("webgpu_sum:");
                 let s = format(&sum);

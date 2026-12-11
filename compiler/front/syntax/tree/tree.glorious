@@ -106,7 +106,7 @@ pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>
 pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
     let mut out = Vec::filled(nodes.len(), TREE_NONE);
     let mut stk: Vec<(usize, usize)> = Vec::new();
-    for_n(nodes.len()) { i =>
+    for(0..nodes.len()) { i =>
         while({ stk.len() > 0 and { stk[stk.len() - 1].1 < i } }) { Vec::pop(&mut stk); () };
         if(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
         Vec::push(&mut stk, (i, i + nodes[i].size))
@@ -116,7 +116,7 @@ pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
 
 pub fn compute_lines(text: &str) -> Vec<usize> {
     let (src, mut out) = (text.as_bytes(), Vec::from_array([0]));
-    for_n(src.len()) { i => if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) }; }; out
+    for(0..src.len()) { i => if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) }; }; out
 }
 pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
     let (last, mut c) = (n + t.nodes[n].size, n + 1);
@@ -178,7 +178,7 @@ impl Tree {
         else if(node.start < t.tokens.len()) { let s = t.tokens[node.start].start; (s, s) } else { (t.text.len(), t.text.len()) }
     }
     pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str { let (a, b) = Tree::span(t, n); t.text.as_str().slice(a, b) }
-    pub fn reprint(t: &Tree) -> String { let mut o = String::with_capacity(t.text.len()); for_n(t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o }
+    pub fn reprint(t: &Tree) -> String { let mut o = String::with_capacity(t.text.len()); for(0..t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o }
     pub fn items(t: &Tree) -> Vec<usize> { Tree::children(t, 0) }
     pub fn items_of(t: &Tree, n: usize) -> Vec<usize> {
         if(n == 0) { Tree::children(t, 0) } else { let mut o = Vec::new(); each_child(t, n) { c => if(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) }; }; o }
@@ -238,7 +238,7 @@ impl Tree {
         let to = if(at > src.len()) { src.len() } else { at };
         while({ lo + 1 < hi }) { let mid = lo + (hi - lo) / 2; if(t.lines[mid] <= to) { lo = mid } else { hi = mid } };
         let mut col = 1;
-        for_range(if(lo < t.lines.len()) { t.lines[lo] } else { 0 }, to) { i => let b = int(src[i]); if(b < 128 or { b >= 192 }) { col = col + 1 }; };
+        for((if(lo < t.lines.len()) { t.lines[lo] } else { 0 })..to) { i => let b = int(src[i]); if(b < 128 or { b >= 192 }) { col = col + 1 }; };
         (lo + 1, col)
     }
 }
@@ -250,7 +250,7 @@ pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::
 // 1-based line and UTF-8 character column at byte offset `at`.
 pub fn line_col(text: &str, at: usize) -> (usize, usize) {
     let (src, mut line, mut col) = (text.as_bytes(), 1, 1);
-    for_n(if(at > src.len()) { src.len() } else { at }) { i => let b = int(src[i]); if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 }; } };
+    for(0..(if(at > src.len()) { src.len() } else { at })) { i => let b = int(src[i]); if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 }; } };
     (line, col)
 }
 
@@ -288,7 +288,7 @@ fn c_put_u32(o: &mut Vec<u8>, v: usize) {
 }
 
 fn c_put_i64(o: &mut Vec<u8>, v: i64) {
-    for_n(8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
+    for(0..8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
 }
 
 fn c_get_u32(b: &Vec<u8>, p: usize) -> usize {
@@ -319,9 +319,9 @@ pub fn ast_hash_recs(recs: &Vec<String>) -> (i64, i64) {
     let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
     h1 = int_wrapping_mul(int_xor(h1, recs.len() as i64), 1099511628211i64);
     h2 = int_wrapping_mul(int_xor(h2, recs.len() as i64), 6364136223846793005i64);
-    for_n(recs.len()) { i =>
+    for(0..recs.len()) { i =>
         let bs = recs[i].as_bytes();
-        for_n(bs.len()) { j =>
+        for(0..bs.len()) { j =>
             let b = int(bs[j]);
             h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
             h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)

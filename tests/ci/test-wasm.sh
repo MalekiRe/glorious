@@ -250,7 +250,7 @@ fn main() / {Console} {
     say(ack(3, 4));
     say(if(is_even(42) and { is_odd(41) }) { 1 } else { 0 });
     let mut s = 0i64;
-    for_n(6) { i => s = s + classify(i as i64) };
+    for(0..6) { i => s = s + classify(i as i64) };
     say(s)
 }
 EOF
@@ -299,12 +299,12 @@ use std::vec::{Vec};
 fn main() / {Console} {
     let arr: [i64; 5] = [10, 20, 30, 40, 50];
     let mut sum = 0i64;
-    for_n(5) { i => sum = sum + arr[i] };
+    for(0..5) { i => sum = sum + arr[i] };
     say(sum);
     let mut v: Vec<i64> = Vec::new();
-    for_n(100) { i => Vec::push(&mut v, (i as i64) + 1) };
+    for(0..100) { i => Vec::push(&mut v, (i as i64) + 1) };
     let mut vs = 0i64;
-    for_n(v.len()) { i => vs = vs + v[i] };
+    for(0..v.len()) { i => vs = vs + v[i] };
     say(vs);
     let mut s = String::from("Glorious");
     s.push_str(" + ");
@@ -324,7 +324,7 @@ cat > "$tmp/t07_closures.glorious" << 'EOF'
 use std::vec::{Vec};
 fn fold_vec<F>(xs: &Vec<i64>, init: i64, f: F) -> i64 where F: Fn<(i64, i64), Output = i64> {
     let mut acc = init;
-    for_n(xs.len()) { i => acc = f(acc, xs[i]) };
+    for(0..xs.len()) { i => acc = f(acc, xs[i]) };
     acc
 }
 fn make_adder(k: i64) -> fn(i64) -> i64 {
@@ -332,7 +332,7 @@ fn make_adder(k: i64) -> fn(i64) -> i64 {
 }
 fn main() / {Console} {
     let mut xs: Vec<i64> = Vec::new();
-    for_n(5) { i => Vec::push(&mut xs, (i as i64) + 1) };
+    for(0..5) { i => Vec::push(&mut xs, (i as i64) + 1) };
     let scale = 10i64;
     let sum = fold_vec(&xs, 0i64, fn(a: i64, b: i64) -> i64 { a + b * scale });
     let prod = fold_vec(&xs, 1i64, fn(a: i64, b: i64) -> i64 { a * b });
@@ -397,7 +397,7 @@ fn main() {
     wasm_println(if(r1 != r2 or { r1 != 0u64 }) { "rand:ok" } else { "rand:bad" });
     let args = wasm_args();
     wasm_print_i64(args.len() as i64);
-    for_n(args.len()) { i => if(i > 0) { wasm_println(args[i].as_str()) }; }
+    for(0..args.len()) { i => if(i > 0) { wasm_println(args[i].as_str()) }; }
 }
 EOF
 if compile_and_opt "t09_wasi_std" "$tmp/t09_wasi_std.glorious"; then
@@ -450,10 +450,10 @@ use std::wasm::{wasm_memory_pages};
 fn main() / {Console} {
     let p_before = wasm_memory_pages();
     let mut big: Vec<u8> = Vec::with_capacity(2000000);
-    for_n(2000000) { i => Vec::push(&mut big, (i % 251) as u8) };
+    for(0..2000000) { i => Vec::push(&mut big, (i % 251) as u8) };
     let p_after = wasm_memory_pages();
     let mut chk = 0i64;
-    for_n(1000) { i => chk = chk + (big[i * 1999] as i64) };
+    for(0..1000) { i => chk = chk + (big[i * 1999] as i64) };
     say(if(p_after > p_before) { 1 } else { 0 });
     say(chk)
 }
@@ -523,7 +523,7 @@ pub extern "C" fn sum_squares(n: i64) -> i64 {
     let mut i = 1i64;
     while({ i <= n }) { Vec::push(&mut xs, i * i); i = i + 1 };
     let mut s = 0i64;
-    for_n(xs.len()) { k => s = s + xs[k] };
+    for(0..xs.len()) { k => s = s + xs[k] };
     s
 }
 
@@ -727,7 +727,7 @@ fn count_primes(limit: usize) -> i64 {
         p = p + 1
     };
     let mut cnt = 0i64;
-    for_n(limit + 1) { i => if(is_prime[i]) { cnt = cnt + 1 }; };
+    for(0..limit + 1) { i => if(is_prime[i]) { cnt = cnt + 1 }; };
     cnt
 }
 
@@ -898,7 +898,7 @@ fn main() / {Console} {
     defer arena.free();
     let adev = arena.dev_view();
     let mut reqs: Vec<u32> = Vec::with_capacity(32usize);
-    for_n(32usize) { _ => Vec::push(&mut reqs, 16u32) };
+    for(0..32usize) { _ => Vec::push(&mut reqs, 16u32) };
     let _ = adev.warp_alloc_bytes_cpu(Vec::as_slice(&reqs), 16u32);
     let _ = GpuString::new_in_arena_cpu(adev, 64u32);
     say(arena.used_bytes())
