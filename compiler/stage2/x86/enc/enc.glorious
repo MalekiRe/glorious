@@ -1,8 +1,11 @@
 // Pure-Glorious x86-64 machine code encoder (`stage2::x86::enc`).
 // Emits raw x86-64 instruction bytes + local jump fixups + ELF64 relocations.
 
-use std::intrinsics::{int_and, int_or, int_shl, int_shr};
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::vec::{Vec};
+use crate::stage2::native::binwriter::{
+    BinWriter, Rel32Patch, emit_rel32_placeholder, patch_rel32_here, patch_i32_le
+};
 
 pub const RAX: u8 = 0u8; pub const RCX: u8 = 1u8; pub const RDX: u8 = 2u8; pub const RBX: u8 = 3u8;
 pub const RSP: u8 = 4u8; pub const RBP: u8 = 5u8; pub const RSI: u8 = 6u8; pub const RDI: u8 = 7u8;
@@ -23,34 +26,33 @@ pub const NO_FN_IDX: usize = 18446744073709551615usize;
 pub struct Reloc { pub off: usize, pub sym: String, pub fn_idx: usize, pub rtype: u32, pub addend: i64 }
 pub struct Fixup { pub patch_off: usize, pub target_lbl: usize }
 impl Use<[0, *]> for Fixup {}
-pub struct CodeBuf { pub bytes: Vec<u8>, pub relocs: Vec<Reloc>, pub labels: Vec<Option<usize>>, pub fixups: Vec<Fixup> }
+pub struct CodeBuf { pub w: BinWriter, pub relocs: Vec<Reloc>, pub labels: Vec<Option<usize>>, pub fixups: Vec<Fixup> }
 
-pub fn new_code_buf_cap(cap: usize) -> CodeBuf { CodeBuf { bytes: Vec::with_capacity(cap), relocs: Vec::new(), labels: Vec::new(), fixups: Vec::new() } }
+pub fn new_code_buf_cap(cap: usize) -> CodeBuf { CodeBuf { w: BinWriter::with_capacity(cap), relocs: Vec::new(), labels: Vec::new(), fixups: Vec::new() } }
 pub fn new_code_buf() -> CodeBuf { new_code_buf_cap(4096) }
 
-pub fn b1(c: &mut CodeBuf, x: u8) { Vec::push(&mut c.bytes, x) }
+pub fn b1(c: &mut CodeBuf, x: u8) { BinWriter::u8(&mut c.w, x) }
 pub fn b2(c: &mut CodeBuf, a: u8, b: u8) { b1(c, a); b1(c, b) }
 pub fn b3(c: &mut CodeBuf, a: u8, b: u8, d: u8) { b1(c, a); b1(c, b); b1(c, d) }
 pub fn b4(c: &mut CodeBuf, a: u8, b: u8, d: u8, e: u8) { b1(c, a); b1(c, b); b1(c, d); b1(c, e) }
-fn bs(c: &mut CodeBuf, xs: &[u8]) { for(0..xs.len()) { i => Vec::push(&mut c.bytes, xs[i]) } }
-fn le_n(c: &mut CodeBuf, v: i64, n: usize) { for(0..n) { i => b1(c, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
-pub fn u32_le(c: &mut CodeBuf, v: u32) { le_n(c, v as i64, 4) }
-pub fn i32_le(c: &mut CodeBuf, v: i32) { le_n(c, v as i64, 4) }
-pub fn i64_le(c: &mut CodeBuf, v: i64) { le_n(c, v, 8) }
+fn bs(c: &mut CodeBuf, xs: &[u8]) { BinWriter::bytes(&mut c.w, xs) }
+pub fn u32_le(c: &mut CodeBuf, v: u32) { BinWriter::u32_le(&mut c.w, v) }
+pub fn i32_le(c: &mut CodeBuf, v: i32) { BinWriter::i32_le(&mut c.w, v) }
+pub fn i64_le(c: &mut CodeBuf, v: i64) { BinWriter::i64_le(&mut c.w, v) }
 
 pub fn rex(w: Bool, r: u8, x: u8, b: u8) -> u8 {
     int_or(int_or(64u8, if(w) { 8u8 } else { 0u8 }), int_or(if(r >= 8u8) { 4u8 } else { 0u8 }, int_or(if(x >= 8u8) { 2u8 } else { 0u8 }, if(b >= 8u8) { 1u8 } else { 0u8 })))
 }
 pub fn modrm(md: u8, reg: u8, rm: u8) -> u8 { int_or(int_or(int_shl(md, 6u8), int_shl(int_and(reg, 7u8), 3u8)), int_and(rm, 7u8)) }
 pub fn new_label(c: &mut CodeBuf) -> usize { let id = c.labels.len(); Vec::push(&mut c.labels, None); id }
-pub fn bind_label(c: &mut CodeBuf, lbl: usize) { c.labels[lbl] = Some(c.bytes.len()) }
+pub fn bind_label(c: &mut CodeBuf, lbl: usize) { c.labels[lbl] = Some(BinWriter::len(&c.w)) }
 
 pub fn patch_labels(c: &mut CodeBuf) {
     for(0..c.fixups.len()) { i =>
         let fx = c.fixups[i];
         let target = c.labels[fx.target_lbl].expect("x86::enc::patch_labels: unbound label");
         let rel = (target as i64) - ((fx.patch_off + 4) as i64);
-        for(0..4) { b => c.bytes[fx.patch_off + b] = int_and(int_shr(rel, (b * 8) as i64), 255i64) as u8 }
+        patch_i32_le(&mut c.w.buf, fx.patch_off, rel as i32)
     };
     c.fixups = Vec::new()
 }
@@ -183,12 +185,15 @@ pub fn cvttfp2si(c: &mut CodeBuf, is_f64: Bool, dst_gpr: u8, src_xmm: u8) { b4(c
 pub fn cvtss2sd(c: &mut CodeBuf, dst: u8, src: u8) { sse_rr(c, 243u8, 90u8, dst, src) }
 pub fn cvtsd2ss(c: &mut CodeBuf, dst: u8, src: u8) { sse_rr(c, 242u8, 90u8, dst, src) }
 
-fn push_fixup(c: &mut CodeBuf, lbl: usize) { let po = c.bytes.len(); u32_le(c, 0u32); Vec::push(&mut c.fixups, Fixup { patch_off: po, target_lbl: lbl }) }
+fn push_fixup(c: &mut CodeBuf, lbl: usize) { let po = BinWriter::len(&c.w); u32_le(c, 0u32); Vec::push(&mut c.fixups, Fixup { patch_off: po, target_lbl: lbl }) }
 fn push_reloc(c: &mut CodeBuf, sym: String, fn_idx: usize, rtype: u32, addend: i64) {
-    let po = c.bytes.len(); u32_le(c, 0u32); Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, fn_idx: fn_idx, rtype: rtype, addend: addend })
+    let po = BinWriter::len(&c.w); u32_le(c, 0u32); Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, fn_idx: fn_idx, rtype: rtype, addend: addend })
 }
 pub fn jmp_lbl(c: &mut CodeBuf, lbl: usize) { b1(c, 233u8); push_fixup(c, lbl) }
 pub fn jcc_lbl(c: &mut CodeBuf, cc: u8, lbl: usize) { b2(c, 15u8, 128u8 + cc); push_fixup(c, lbl) }
+pub fn jmp_fwd(c: &mut CodeBuf) -> Rel32Patch { b1(c, 233u8); emit_rel32_placeholder(&mut c.w) }
+pub fn jcc_fwd(c: &mut CodeBuf, cc: u8) -> Rel32Patch { b2(c, 15u8, 128u8 + cc); emit_rel32_placeholder(&mut c.w) }
+pub fn patch_fwd_here(c: &mut CodeBuf, p: Rel32Patch) { patch_rel32_here(&mut c.w, p) }
 pub fn call_sym(c: &mut CodeBuf, sym: String) { b1(c, 232u8); push_reloc(c, sym, NO_FN_IDX, R_X86_64_PLT32, -4i64) }
 pub fn call_local(c: &mut CodeBuf, fn_idx: usize) { b1(c, 232u8); push_reloc(c, String::new(), fn_idx, R_X86_64_PLT32, -4i64) }
 pub fn call_r(c: &mut CodeBuf, r: u8) { if(r >= 8u8) { b1(c, 65u8) }; b2(c, 255u8, modrm(3u8, 2u8, r)) }

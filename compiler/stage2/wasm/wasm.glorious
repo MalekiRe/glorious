@@ -11,6 +11,9 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, EXP_C};
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_full};
+use crate::stage2::native::binwriter::{
+    BinWriter, with_leb_section, with_leb_section_cap, write_leb_section, write_custom_leb_section
+};
 use enc::{
     VAL_VOID, VAL_I32, VAL_I64, VAL_F32, VAL_F64, BLOCK_VOID,
     OP_UNREACHABLE, OP_BLOCK, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BR_TABLE, OP_RETURN,
@@ -33,7 +36,7 @@ use enc::{
     OP_I32_REINTERPRET_F32, OP_I64_REINTERPRET_F64, OP_F32_REINTERPRET_I32, OP_F64_REINTERPRET_I64,
     TypePool, new_type_pool, intern_sig, encode_type_section, finish_fn_body,
     wasm_valtype, emit_zero_val, emit_coerce_vt,
-    push_u8, push_bytes, push_u32_leb, push_i64_leb, push_le, push_str, push_section, push_custom_section,
+    push_u8, push_u32_leb,
     push_op_u32, push_mem, push_mem_off,
     local_get, local_set, local_tee, global_get, global_set,
     i32_const, i32_const_bits, i64_const, f32_const_bits, f64_const_bits, call_fn, call_indirect,
@@ -2308,18 +2311,18 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     Vec::push(&mut vm_sizes, 64u32); // vm_cancel frame size
 
     // Layout memory: statics + vm_sizes table + globals + stack + heap
-    let mut rodata: Vec<u8> = Vec::new();
+    let mut rodata_w = BinWriter::new();
     let mut static_addrs: Vec<u32> = Vec::with_capacity(sp.statics.len());
     for(0..sp.statics.len()) { i =>
-        while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
-        Vec::push(&mut static_addrs, ADDR_DATA_BASE + (rodata.len() as u32));
-        let st = &sp.statics[i];
-        for(0..st.len()) { j => Vec::push(&mut rodata, st[j]) };
-        Vec::push(&mut rodata, 0u8)
+        while({ BinWriter::len(&rodata_w) % 8 != 0 }) { BinWriter::u8(&mut rodata_w, 0u8) };
+        Vec::push(&mut static_addrs, ADDR_DATA_BASE + (BinWriter::len(&rodata_w) as u32));
+        BinWriter::bytes_vec(&mut rodata_w, &sp.statics[i]);
+        BinWriter::u8(&mut rodata_w, 0u8)
     };
-    while({ rodata.len() % 4 != 0 }) { Vec::push(&mut rodata, 0u8) };
-    let sizes_addr = ADDR_DATA_BASE + (rodata.len() as u32);
-    for(0..vm_sizes.len()) { i => push_le(&mut rodata, vm_sizes[i] as u64, 4) };
+    while({ BinWriter::len(&rodata_w) % 4 != 0 }) { BinWriter::u8(&mut rodata_w, 0u8) };
+    let sizes_addr = ADDR_DATA_BASE + (BinWriter::len(&rodata_w) as u32);
+    for(0..vm_sizes.len()) { i => BinWriter::u32_le(&mut rodata_w, vm_sizes[i]) };
+    let rodata = BinWriter::into_vec(rodata_w);
     let mut cur = align_up_u32(ADDR_DATA_BASE + (rodata.len() as u32), 16u32);
     let mut global_addrs: Vec<u32> = Vec::with_capacity(sp.globals.len());
     for(0..sp.globals.len()) { i =>
@@ -2397,44 +2400,45 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     ]);
     let vm_sigs = Vec::from_array([sig_alloc_fr, sig_fnew, sig_ffree, vm_step_sig, sig_tramp, sig_sched, sig_pcreate]);
 
-    // Assemble canonical WebAssembly 1.0 binary
-    let mut out = Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]);
+    // Assemble canonical WebAssembly 1.0 binary using linear `BinWriter` + `LenPatchLeb` sections
+    let mut w = BinWriter::from_vec(Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]));
     let s_type = encode_type_section(&pool);
-    push_section(&mut out, 1u8, &s_type);
+    write_leb_section(&mut w, 1u8, &s_type);
     if(rt.imports.len() > 0) {
         let s_imp = encode_import_section(&rt);
-        push_section(&mut out, 2u8, &s_imp)
+        write_leb_section(&mut w, 2u8, &s_imp)
     };
 
     let total_defined = nf + rt.rt_fns.len() + 7;
-    let mut s_func: Vec<u8> = Vec::with_capacity(total_defined * 2 + 4);
-    push_u32_leb(&mut s_func, total_defined as u32);
-    for(0..nf) { _ => push_u32_leb(&mut s_func, vm_step_sig) };
-    for(0..rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
-    for(0..7) { i => push_u32_leb(&mut s_func, vm_sigs[i]) };
-    push_section(&mut out, 3u8, &s_func);
+    with_leb_section_cap(&mut w, 3u8, total_defined * 2 + 4) { sub =>
+        BinWriter::uleb128(sub, total_defined as u32);
+        for(0..nf) { _ => BinWriter::uleb128(sub, vm_step_sig) };
+        for(0..rt.rt_fns.len()) { i => BinWriter::uleb128(sub, rt.rt_fns[i].type_idx) };
+        for(0..7) { i => BinWriter::uleb128(sub, vm_sigs[i]) }
+    };
 
-    let mut s_tab: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_tab, 1u32);
-    push_u8(&mut s_tab, 112u8); // funcref
-    push_u8(&mut s_tab, 1u8);
-    let tsz = (table_elems.len() + 1) as u32;
-    push_u32_leb(&mut s_tab, tsz);
-    push_u32_leb(&mut s_tab, tsz);
-    push_section(&mut out, 4u8, &s_tab);
+    with_leb_section(&mut w, 4u8) { sub =>
+        BinWriter::uleb128(sub, 1u32);
+        BinWriter::u8(sub, 112u8); // funcref
+        BinWriter::u8(sub, 1u8);
+        let tsz = (table_elems.len() + 1) as u32;
+        BinWriter::uleb128(sub, tsz);
+        BinWriter::uleb128(sub, tsz)
+    };
 
-    let mut s_mem = Vec::from_array([1u8, 0u8]);
-    push_u32_leb(&mut s_mem, init_pages);
-    push_section(&mut out, 5u8, &s_mem);
+    with_leb_section(&mut w, 5u8) { sub =>
+        BinWriter::u8(sub, 1u8); BinWriter::u8(sub, 0u8);
+        BinWriter::uleb128(sub, init_pages)
+    };
 
     // Section 6: Global ($__sp, $__heap_ptr, $__free_head, $__cur_frame)
-    let mut s_glob: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_glob, 4u32);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, stack_top as i32); end_op(&mut s_glob);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, heap_base as i32); end_op(&mut s_glob);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, 0i32); end_op(&mut s_glob);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, 0i32); end_op(&mut s_glob);
-    push_section(&mut out, 6u8, &s_glob);
+    with_leb_section(&mut w, 6u8) { sub =>
+        BinWriter::uleb128(sub, 4u32);
+        emit_wasm_mut_i32_global(sub, stack_top as i32);
+        emit_wasm_mut_i32_global(sub, heap_base as i32);
+        emit_wasm_mut_i32_global(sub, 0i32);
+        emit_wasm_mut_i32_global(sub, 0i32)
+    };
 
     let mut exps: Vec<(String, u8, u32)> = Vec::from_array([(String::from("memory"), 2u8, 0u32)]);
     if(rt.fn_start != NO_IDX) { Vec::push(&mut exps, (String::from("_start"), 0u8, rt.fn_start)) };
@@ -2442,40 +2446,45 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         Vec::push(&mut exps, (String::from("__wasm_alloc"), 0u8, rt.fn_alloc));
         Vec::push(&mut exps, (String::from("__wasm_free"), 0u8, rt.fn_free))
     };
-    let mut s_exp: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_exp, exps.len() as u32);
-    for(0..exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
-    push_section(&mut out, 7u8, &s_exp);
+    with_leb_section(&mut w, 7u8) { sub =>
+        BinWriter::uleb128(sub, exps.len() as u32);
+        for(0..exps.len()) { i => BinWriter::str_with_len(sub, exps[i].0.as_str()); BinWriter::u8(sub, exps[i].1); BinWriter::uleb128(sub, exps[i].2) }
+    };
 
-    let mut s_elem: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_elem, 1u32);
-    push_u32_leb(&mut s_elem, 0u32);
-    i32_const(&mut s_elem, 1i32); end_op(&mut s_elem);
-    push_u32_leb(&mut s_elem, table_elems.len() as u32);
-    for(0..table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
-    push_section(&mut out, 9u8, &s_elem);
+    with_leb_section(&mut w, 9u8) { sub =>
+        BinWriter::uleb128(sub, 1u32);
+        BinWriter::uleb128(sub, 0u32);
+        BinWriter::u8(sub, OP_I32_CONST); BinWriter::sleb128(sub, 1i64); BinWriter::u8(sub, OP_END);
+        BinWriter::uleb128(sub, table_elems.len() as u32);
+        for(0..table_elems.len()) { i => BinWriter::uleb128(sub, table_elems[i]) }
+    };
 
-    let mut s_code: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_code, total_defined as u32);
-    for(0..nf) { i => let bd = &bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    for(0..rt.rt_fns.len()) { i => let bd = &rt.rt_fns[i].body; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    for(0..7) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    push_section(&mut out, 10u8, &s_code);
+    with_leb_section(&mut w, 10u8) { sub =>
+        BinWriter::uleb128(sub, total_defined as u32);
+        for(0..nf) { i => let bd = &bodies[i]; BinWriter::uleb128(sub, bd.len() as u32); BinWriter::bytes_vec(sub, bd) };
+        for(0..rt.rt_fns.len()) { i => let bd = &rt.rt_fns[i].body; BinWriter::uleb128(sub, bd.len() as u32); BinWriter::bytes_vec(sub, bd) };
+        for(0..7) { i => let bd = &vm_bodies[i]; BinWriter::uleb128(sub, bd.len() as u32); BinWriter::bytes_vec(sub, bd) }
+    };
 
     if(rodata.len() > 0) {
-        let mut s_data: Vec<u8> = Vec::with_capacity(rodata.len() + 16);
-        push_u32_leb(&mut s_data, 1u32);
-        push_u32_leb(&mut s_data, 0u32);
-        i32_const(&mut s_data, ADDR_DATA_BASE as i32); end_op(&mut s_data);
-        push_u32_leb(&mut s_data, rodata.len() as u32);
-        push_bytes(&mut s_data, &rodata);
-        push_section(&mut out, 11u8, &s_data)
+        with_leb_section_cap(&mut w, 11u8, rodata.len() + 16) { sub =>
+            BinWriter::uleb128(sub, 1u32);
+            BinWriter::uleb128(sub, 0u32);
+            BinWriter::u8(sub, OP_I32_CONST); BinWriter::sleb128(sub, ADDR_DATA_BASE as i64); BinWriter::u8(sub, OP_END);
+            BinWriter::uleb128(sub, rodata.len() as u32);
+            BinWriter::bytes_vec(sub, &rodata)
+        }
     };
 
     let meta = encode_bindgen_metadata(sp, rt.imports.len() > 0, rt.fn_alloc != NO_IDX);
-    push_custom_section(&mut out, "glorious.bindgen", &meta);
+    write_custom_leb_section(&mut w, "glorious.bindgen", &meta);
 
-    Ok(out)
+    Ok(BinWriter::into_vec(w))
+}
+
+fn emit_wasm_mut_i32_global(sub: &mut BinWriter, init: i32) {
+    BinWriter::u8(sub, VAL_I32); BinWriter::u8(sub, 1u8);
+    BinWriter::u8(sub, OP_I32_CONST); BinWriter::sleb128(sub, init as i64); BinWriter::u8(sub, OP_END)
 }
 
 pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
@@ -2507,51 +2516,52 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     }() { _ => (), fail_wasm(msg) => err = msg };
     if(not(err.is_empty())) { return(Err(err), @emit_wasm_sprog_ex) };
 
-    // Assemble canonical WebAssembly 1.0 binary
-    let mut out = Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]);
+    // Assemble canonical WebAssembly 1.0 binary using linear `BinWriter` + `LenPatchLeb` sections
+    let mut w = BinWriter::from_vec(Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]));
 
     // Section 1: Type
     let s_type = encode_type_section(&pool);
-    push_section(&mut out, 1u8, &s_type);
+    write_leb_section(&mut w, 1u8, &s_type);
 
     // Section 2: Import (only when WASI imports are actually needed!)
     if(rt.imports.len() > 0) {
         let s_imp = encode_import_section(&rt);
-        push_section(&mut out, 2u8, &s_imp)
+        write_leb_section(&mut w, 2u8, &s_imp)
     };
 
     // Section 3: Function (sp.fns + rt.rt_fns)
     let total_defined = nf + rt.rt_fns.len();
-    let mut s_func: Vec<u8> = Vec::with_capacity(total_defined * 2 + 4);
-    push_u32_leb(&mut s_func, total_defined as u32);
-    for(0..nf) { i => push_u32_leb(&mut s_func, fn_type_idxs[i]) };
-    for(0..rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
-    push_section(&mut out, 3u8, &s_func);
+    with_leb_section_cap(&mut w, 3u8, total_defined * 2 + 4) { sub =>
+        BinWriter::uleb128(sub, total_defined as u32);
+        for(0..nf) { i => BinWriter::uleb128(sub, fn_type_idxs[i]) };
+        for(0..rt.rt_fns.len()) { i => BinWriter::uleb128(sub, rt.rt_fns[i].type_idx) }
+    };
 
     // Section 4: Table (1-based indirect call table, slot 0 = null)
     if(table_elems.len() > 0) {
-        let mut s_tab: Vec<u8> = Vec::new();
-        push_u32_leb(&mut s_tab, 1u32);
-        push_u8(&mut s_tab, 112u8); // funcref (0x70)
-        push_u8(&mut s_tab, 1u8);   // limits: min + max
-        let tsz = (table_elems.len() + 1) as u32;
-        push_u32_leb(&mut s_tab, tsz);
-        push_u32_leb(&mut s_tab, tsz);
-        push_section(&mut out, 4u8, &s_tab)
+        with_leb_section(&mut w, 4u8) { sub =>
+            BinWriter::uleb128(sub, 1u32);
+            BinWriter::u8(sub, 112u8); // funcref (0x70)
+            BinWriter::u8(sub, 1u8);   // limits: min + max
+            let tsz = (table_elems.len() + 1) as u32;
+            BinWriter::uleb128(sub, tsz);
+            BinWriter::uleb128(sub, tsz)
+        }
     };
 
     // Section 5: Memory (growable linear memory 0)
-    let mut s_mem = Vec::from_array([1u8, 0u8]);
-    push_u32_leb(&mut s_mem, init_pages);
-    push_section(&mut out, 5u8, &s_mem);
+    with_leb_section(&mut w, 5u8) { sub =>
+        BinWriter::u8(sub, 1u8); BinWriter::u8(sub, 0u8);
+        BinWriter::uleb128(sub, init_pages)
+    };
 
     // Section 6: Global ($__sp, $__heap_ptr, $__free_head)
-    let mut s_glob: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_glob, 3u32);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, stack_top as i32); end_op(&mut s_glob);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, heap_base as i32); end_op(&mut s_glob);
-    push_u8(&mut s_glob, VAL_I32); push_u8(&mut s_glob, 1u8); i32_const(&mut s_glob, 0i32); end_op(&mut s_glob);
-    push_section(&mut out, 6u8, &s_glob);
+    with_leb_section(&mut w, 6u8) { sub =>
+        BinWriter::uleb128(sub, 3u32);
+        emit_wasm_mut_i32_global(sub, stack_top as i32);
+        emit_wasm_mut_i32_global(sub, heap_base as i32);
+        emit_wasm_mut_i32_global(sub, 0i32)
+    };
 
     // Section 7: Export
     let mut exps: Vec<(String, u8, u32)> = Vec::from_array([(String::from("memory"), 2u8, 0u32)]);
@@ -2576,53 +2586,53 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
         Vec::push(&mut exps, (String::from("__wasm_alloc"), 0u8, rt.fn_alloc));
         Vec::push(&mut exps, (String::from("__wasm_free"), 0u8, rt.fn_free))
     };
-    let mut s_exp: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_exp, exps.len() as u32);
-    for(0..exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
-    push_section(&mut out, 7u8, &s_exp);
+    with_leb_section(&mut w, 7u8) { sub =>
+        BinWriter::uleb128(sub, exps.len() as u32);
+        for(0..exps.len()) { i => BinWriter::str_with_len(sub, exps[i].0.as_str()); BinWriter::u8(sub, exps[i].1); BinWriter::uleb128(sub, exps[i].2) }
+    };
 
     // Section 9: Element (populates table slots 1..table_elems.len())
     if(table_elems.len() > 0) {
-        let mut s_elem: Vec<u8> = Vec::new();
-        push_u32_leb(&mut s_elem, 1u32);
-        push_u32_leb(&mut s_elem, 0u32); // table 0
-        i32_const(&mut s_elem, 1i32); end_op(&mut s_elem); // offset 1
-        push_u32_leb(&mut s_elem, table_elems.len() as u32);
-        for(0..table_elems.len()) { i => push_u32_leb(&mut s_elem, table_elems[i]) };
-        push_section(&mut out, 9u8, &s_elem)
+        with_leb_section(&mut w, 9u8) { sub =>
+            BinWriter::uleb128(sub, 1u32);
+            BinWriter::uleb128(sub, 0u32); // table 0
+            BinWriter::u8(sub, OP_I32_CONST); BinWriter::sleb128(sub, 1i64); BinWriter::u8(sub, OP_END); // offset 1
+            BinWriter::uleb128(sub, table_elems.len() as u32);
+            for(0..table_elems.len()) { i => BinWriter::uleb128(sub, table_elems[i]) }
+        }
     };
 
     // Section 10: Code
-    let mut s_code: Vec<u8> = Vec::new();
-    push_u32_leb(&mut s_code, total_defined as u32);
-    for(0..nf) { i =>
-        let bd = &bodies[i];
-        push_u32_leb(&mut s_code, bd.len() as u32);
-        push_bytes(&mut s_code, bd)
+    with_leb_section(&mut w, 10u8) { sub =>
+        BinWriter::uleb128(sub, total_defined as u32);
+        for(0..nf) { i =>
+            let bd = &bodies[i];
+            BinWriter::uleb128(sub, bd.len() as u32);
+            BinWriter::bytes_vec(sub, bd)
+        };
+        for(0..rt.rt_fns.len()) { i =>
+            let bd = &rt.rt_fns[i].body;
+            BinWriter::uleb128(sub, bd.len() as u32);
+            BinWriter::bytes_vec(sub, bd)
+        }
     };
-    for(0..rt.rt_fns.len()) { i =>
-        let bd = &rt.rt_fns[i].body;
-        push_u32_leb(&mut s_code, bd.len() as u32);
-        push_bytes(&mut s_code, bd)
-    };
-    push_section(&mut out, 10u8, &s_code);
 
     // Section 11: Data (static `.rodata` active segment at `ADDR_DATA_BASE`)
     if(rodata.len() > 0) {
-        let mut s_data: Vec<u8> = Vec::with_capacity(rodata.len() + 16);
-        push_u32_leb(&mut s_data, 1u32);
-        push_u32_leb(&mut s_data, 0u32); // memory 0
-        i32_const(&mut s_data, ADDR_DATA_BASE as i32); end_op(&mut s_data);
-        push_u32_leb(&mut s_data, rodata.len() as u32);
-        push_bytes(&mut s_data, &rodata);
-        push_section(&mut out, 11u8, &s_data)
+        with_leb_section_cap(&mut w, 11u8, rodata.len() + 16) { sub =>
+            BinWriter::uleb128(sub, 1u32);
+            BinWriter::uleb128(sub, 0u32); // memory 0
+            BinWriter::u8(sub, OP_I32_CONST); BinWriter::sleb128(sub, ADDR_DATA_BASE as i64); BinWriter::u8(sub, OP_END);
+            BinWriter::uleb128(sub, rodata.len() as u32);
+            BinWriter::bytes_vec(sub, &rodata)
+        }
     };
 
     // Section 0: Custom section `"glorious.bindgen"` (typed ABI metadata for JS/TS loaders)
     let meta = encode_bindgen_metadata(sp, rt.imports.len() > 0, rt.fn_alloc != NO_IDX);
-    push_custom_section(&mut out, "glorious.bindgen", &meta);
+    write_custom_leb_section(&mut w, "glorious.bindgen", &meta);
 
-    Ok(out)
+    Ok(BinWriter::into_vec(w))
 }
 
 pub fn emit_wasm_sprog(sp: &SProg) -> Result<Vec<u8>, String> {

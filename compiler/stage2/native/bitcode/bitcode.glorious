@@ -3,6 +3,7 @@
 use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
+use crate::stage2::native::binwriter::{patch_u32_le};
 
 pub const BC_NONE: usize = 1000000000000;
 pub const LINK_EXTERNAL: usize = 0; pub const LINK_INTERNAL: usize = 3; pub const LINK_AVAIL_EXT: usize = 12; pub const LINK_LINKONCE_ODR: usize = 19;
@@ -79,8 +80,8 @@ fn w_enter(w: &mut BcWriter, block_id: usize, new_abw: usize) -> BcBlock {
 fn w_exit(w: &mut BcWriter, blk: BcBlock) {
     let BcBlock { old_abw, size_off } = blk;
     w_bits_raw(w, 0u64, w.abw); w_align32(w);
-    let words = ((w.bytes.len() - size_off - 4) / 4) as u64;
-    for(0..4) { k => w.bytes[size_off + k] = int_and(int_shr(words, (k * 8) as u64), 255u64) as u8 };
+    let words = ((w.bytes.len() - size_off - 4) / 4) as u32;
+    patch_u32_le(&mut w.bytes, size_off, words);
     w.abw = old_abw
 }
 fn w_rec_hdr(w: &mut BcWriter, code: usize, n: usize) { w_bits_raw(w, 3u64, w.abw); w_vbr6(w, code as u64); w_vbr6(w, n as u64) }

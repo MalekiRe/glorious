@@ -19,6 +19,7 @@ use crate::stage2::core::{Program, Span, EXP_C};
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, sty_tag, i64_bits, build_ssa, build_ssa_full};
 use crate::stage2::ssa::ir::{new_sfn};
 use crate::stage2::ssa::opt::{opt_sfn_ex};
+use crate::stage2::native::binwriter::{BinWriter, patch_i32_le};
 use enc::{
     RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15,
     CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
@@ -34,7 +35,7 @@ use enc::{
     movsxd_rax, zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax,
     mov_xx, load_rbp_xmm, store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm,
     sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
-    jmp_lbl, jcc_lbl, call_sym, call_local, call_r, lea_rip_sym, lea_rip_local, tls_addr_rax,
+    jmp_lbl, jcc_lbl, jmp_fwd, jcc_fwd, patch_fwd_here, call_sym, call_local, call_r, lea_rip_sym, lea_rip_local, tls_addr_rax,
     mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem,
     simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma
 };
@@ -53,7 +54,7 @@ fn close_x86_fn_code(c: CodeBuf, h: OpenX86Fn) -> FnCode {
     let OpenX86Fn { name, start_off: _, is_global } = h;
     let mut c = c;
     patch_labels(&mut c);
-    FnCode { name: name, is_global: is_global, bytes: c.bytes, relocs: c.relocs }
+    FnCode { name: name, is_global: is_global, bytes: BinWriter::into_vec(c.w), relocs: c.relocs }
 }
 fn abort_x86_fn(h: OpenX86Fn) { let OpenX86Fn { name: _, start_off: _, is_global: _ } = h; () }
 
@@ -222,6 +223,40 @@ fn emit_cas_rmw(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, p_loc: Lo
     if(op_k == 0) { and_rr(c, true, RDX, R11) } else if(op_k == 1) { or_rr(c, true, RDX, R11) } else { xor_rr(c, true, RDX, R11) };
     lock_cmpxchg_mem(c, sz, RCX, RDX); jcc_lbl(c, CC_NE, lp)
 }
+fn emit_checked_bin_trap(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, k: usize, loc_sid: usize) {
+    let ok_cc = if(k == 0 or { k == 2 } or { k == 4 }) { CC_AE } else { 1u8 };
+    let ok_p = jcc_fwd(c, ok_cc);
+    let pcode = if(k <= 1) { 4i64 } else if(k <= 3) { 5i64 } else { 6i64 };
+    mov_ri64(c, RDI, pcode);
+    if(loc_sid != SNO and { loc_sid < sp.statics.len() } and { loc_sid < static_offs.len() }) {
+        lea_rip_sym(c, RSI, String::from(".rodata"), static_offs[loc_sid] as i64);
+        mov_ri64(c, RDX, sp.statics[loc_sid].len() as i64)
+    } else {
+        xor_rr(c, false, RSI, RSI);
+        xor_rr(c, false, RDX, RDX)
+    };
+    call_sym(c, String::from("glo3_panic_code"));
+    patch_fwd_here(c, ok_p)
+}
+fn emit_atomic_rmw_dispatch(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, op_loc: Loc, p_loc: Loc, v_loc: Loc, sz: usize) {
+    let l_done = new_label(c);
+    emit_load_gpr(c, sp, static_offs, RAX, op_loc);
+    for(0..6) { opk =>
+        if(opk < 5) {
+            alu_ri(c, true, 7u8, RAX, opk as i32);
+            let p_skip = jcc_fwd(c, CC_NE);
+            if(opk == 0) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RAX, v_loc); xchg_mem(c, sz, RCX, RAX) }
+            else if(opk == 1) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RAX, v_loc); lock_xadd_mem(c, sz, RCX, RAX) }
+            else if(opk == 2) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RDX, v_loc); xor_rr(c, false, RAX, RAX); sub_rr(c, true, RAX, RDX); lock_xadd_mem(c, sz, RCX, RAX) }
+            else { emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3) };
+            jmp_lbl(c, l_done);
+            patch_fwd_here(c, p_skip)
+        } else {
+            emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3)
+        }
+    };
+    bind_label(c, l_done)
+}
 fn emit_c_call_gprs(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, gs: Vec<Loc>, sym: &str) {
     let regs = [RDI, RSI, RDX];
     let gd = map_n(gs.len()) { i => Loc::Reg(regs[i]) };
@@ -313,20 +348,7 @@ fn emit_x86_inst(
             else if(k == 2 or { k == 3 }) { sub_rr(c, w64, RAX, rb) }
             else if(k == 4) { umul_r(c, w64, rb) }
             else { imul_rr(c, w64, RAX, rb) };
-            let ok_l = new_label(c);
-            let ok_cc = if(k == 0 or { k == 2 } or { k == 4 }) { CC_AE } else { 1u8 };
-            jcc_lbl(c, ok_cc, ok_l);
-            let pcode = if(k <= 1) { 4i64 } else if(k <= 3) { 5i64 } else { 6i64 };
-            mov_ri64(c, RDI, pcode);
-            if(inst.loc_sid != SNO and { inst.loc_sid < sp.statics.len() } and { inst.loc_sid < static_offs.len() }) {
-                lea_rip_sym(c, RSI, String::from(".rodata"), static_offs[inst.loc_sid] as i64);
-                mov_ri64(c, RDX, sp.statics[inst.loc_sid].len() as i64)
-            } else {
-                xor_rr(c, false, RSI, RSI);
-                xor_rr(c, false, RDX, RDX)
-            };
-            call_sym(c, String::from("glo3_panic_code"));
-            bind_label(c, ok_l);
+            emit_checked_bin_trap(c, sp, static_offs, k, inst.loc_sid);
             emit_store_gpr(c, dloc, RAX),
         SOp::Fma(a, b, cv) =>
             let is_d = is_f64_ty(inst.ty);
@@ -383,16 +405,15 @@ fn emit_x86_inst(
                         mov_ri64(c, RAX, if(is_d) { 4890909195324358656i64 } else { 1593835520i64 });
                         movq_xmm_gpr(c, XMM1, RAX);
                         ucomi(c, is_d, XMM0, XMM1);
-                        let (l_big, l_done) = (new_label(c), new_label(c));
-                        jcc_lbl(c, CC_AE, l_big);
+                        let p_big = jcc_fwd(c, CC_AE);
                         cvttfp2si(c, is_d, RAX, XMM0);
-                        jmp_lbl(c, l_done);
-                        bind_label(c, l_big);
+                        let p_done = jmp_fwd(c);
+                        patch_fwd_here(c, p_big);
                         sse_bin(c, is_d, 92u8, XMM0, XMM1);
                         cvttfp2si(c, is_d, RAX, XMM0);
                         mov_ri64(c, RCX, -9223372036854775807i64 - 1i64);
                         or_rr(c, true, RAX, RCX);
-                        bind_label(c, l_done);
+                        patch_fwd_here(c, p_done);
                         emit_store_gpr(c, dloc, RAX)
                     } else {
                         let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) }
@@ -414,11 +435,10 @@ fn emit_x86_inst(
                 let rt = get_gpr(c, sp, static_offs, plan.locs[tv], RCX);
                 test_rr(c, rc, rc); cmovcc_rr(c, CC_NE, RDX, rt); emit_store_gpr(c, dloc, RDX)
             } else {
-                let (l_false, l_done) = (new_label(c), new_label(c));
-                test_rr(c, rc, rc); jcc_lbl(c, CC_E, l_false);
-                emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[tv]); jmp_lbl(c, l_done);
-                bind_label(c, l_false); emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[fv]);
-                bind_label(c, l_done); emit_store_xmm(c, dloc, XMM0)
+                test_rr(c, rc, rc); let p_false = jcc_fwd(c, CC_E);
+                emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[tv]); let p_done = jmp_fwd(c);
+                patch_fwd_here(c, p_false); emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[fv]);
+                patch_fwd_here(c, p_done); emit_store_xmm(c, dloc, XMM0)
             },
         SOp::StackAddr(bi) => with_gpr_dst(c, dloc) { c, r => lea_rbp(c, r, plan.buf_disps[bi]) },
         SOp::PtrAdd(p, o) =>
@@ -466,17 +486,17 @@ fn emit_x86_inst(
         SOp::F64Sqrt(a) => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_xmm_dst(c, dloc) { c, dx => sqrtsd_xx(c, dx, rx) },
         SOp::Ctpop(a) =>
             let is64 = not(inst.ty is STy::I32);
-            let (l_lp, l_dn) = (new_label(c), new_label(c));
+            let l_lp = new_label(c);
             emit_load_gpr(c, sp, static_offs, RCX, plan.locs[a]);
             if(not(is64)) { zext_rax_sz(c, 4); mov_rr(c, RAX, RCX); zext_rax_sz(c, 4); mov_rr(c, RCX, RAX) };
             xor_rr(c, false, RAX, RAX);
-            test_rr(c, RCX, RCX); jcc_lbl(c, CC_E, l_dn);
+            test_rr(c, RCX, RCX); let p_dn = jcc_fwd(c, CC_E);
             bind_label(c, l_lp);
             alu_ri(c, true, 0u8, RAX, 1i32);
             mov_rr(c, RDX, RCX); alu_ri(c, true, 5u8, RDX, 1i32);
             and_rr(c, true, RCX, RDX);
             jcc_lbl(c, CC_NE, l_lp);
-            bind_label(c, l_dn);
+            patch_fwd_here(c, p_dn);
             emit_store_gpr(c, dloc, RAX),
         SOp::StaticAddr(idx) =>
             let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
@@ -497,17 +517,8 @@ fn emit_x86_inst(
             emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, R11);
             lock_cmpxchg_mem(c, sz, RCX, RDX); zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
         SOp::AtomicRmw(op_v, p, v, sz) =>
-            let (ls, l_done) = (map_n(5) { _ => new_label(c) }, new_label(c));
-            emit_load_gpr(c, sp, static_offs, RAX, plan.locs[op_v]);
-            for(0..6) { opk =>
-                if(opk < 5) { alu_ri(c, true, 7u8, RAX, opk as i32); jcc_lbl(c, CC_NE, ls[opk]) };
-                if(opk == 0) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); xchg_mem(c, sz, RCX, RAX) }
-                else if(opk == 1) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); lock_xadd_mem(c, sz, RCX, RAX) }
-                else if(opk == 2) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RDX, plan.locs[v]); xor_rr(c, false, RAX, RAX); sub_rr(c, true, RAX, RDX); lock_xadd_mem(c, sz, RCX, RAX) }
-                else { emit_cas_rmw(c, sp, static_offs, plan.locs[p], plan.locs[v], sz, opk - 3) };
-                if(opk < 5) { jmp_lbl(c, l_done); bind_label(c, ls[opk]) };
-            };
-            bind_label(c, l_done); zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
+            emit_atomic_rmw_dispatch(c, sp, static_offs, plan.locs[op_v], plan.locs[p], plan.locs[v], sz);
+            zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
         SOp::Call(cid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, cid, None, false, SNO, inst.res, inst.ty),
         SOp::CallExt(eid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, Some(if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") }), true, SNO, inst.res, inst.ty),
         SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, None, false, fp, inst.res, inst.ty),
@@ -748,8 +759,6 @@ fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec
         else { Vec::append(&mut lout, rout); (lout, String::new()) }
     }
 }
-
-fn patch_i32_le(bytes: &mut Vec<u8>, off: usize, v: i32) { for(0..4) { b => bytes[off + b] = int_and(int_shr(v, (b * 8) as i32), 255i32) as u8 } }
 
 // ---------------------------------------------------------------- Top-level ELF64 `.o` emitter
 
