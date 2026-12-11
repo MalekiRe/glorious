@@ -326,12 +326,12 @@ fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / <I 
 // The values from the back first (`DoubleEndedIterator`'s).
 pub struct Rev<I> { inner: I }
 impl<I> Iterator for Rev<I> where I: DoubleEndedIterator {
-    type Item = I::Item;
+    type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
-    fn next(it: &mut Rev<I>) -> Option<I::Item> / <I as Iterator>::Effects { next_back(&mut it.inner) }
+    fn next(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects { next_back(&mut it.inner) }
 }
 impl<I> DoubleEndedIterator for Rev<I> where I: DoubleEndedIterator {
-    fn next_back(it: &mut Rev<I>) -> Option<I::Item> / <I as Iterator>::Effects { next(&mut it.inner) }
+    fn next_back(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects { next(&mut it.inner) }
 }
 pub fn rev<I: DoubleEndedIterator>(it: I) -> Rev<I> where I: Use<[1, 1]> { Rev { inner: it } }
 impl<I> Rev<I> { pub fn into_inner(it: Self) -> I { match(it) { Rev { inner } => inner } } }
@@ -721,7 +721,7 @@ impl<I, J, A> Chain<I, J, A> {
 impl<I> Rev<I> {
     #[inline(always)]
     pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: DoubleEndedIterator, G: Fn<(Acc, I::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    where I: DoubleEndedIterator, G: Fn<(Acc, <I as Iterator>::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
         fold(it, acc, g)
     }
 }
@@ -1041,16 +1041,16 @@ impl<I, J, A> EachAll for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterato
     fn each_all<E: EffectRow>(it: Chain<I, J, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> Each for Rev<I> where I: DoubleEndedIterator {
-    type Item = I::Item;
+    type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Rev<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: Rev<I>, body: fn(<I as Iterator>::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> EachAll for Rev<I> where I: DoubleEndedIterator {
-    type Item = I::Item;
+    type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Rev<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: Rev<I>, body: fn(<I as Iterator>::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> Each for Peekable<I, A> where I: Iterator<Item = A> {
     type Item = A;
