@@ -236,11 +236,11 @@ impl<T> Share for Arc<T> { fn share(a: &Arc<T>) -> Arc<T> { Arc::clone(a) } }
 // cancelled effects).
 pub fn mutex<T>(value: T) -> Mutex<T> { Mutex::new(value) }
 pub fn lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / e
-where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]>, R: Use<[1, 1]> {
+where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Use<[1, 1]>, R: Use<[1, 1]> {
     Mutex::with_lock(m, f)
 }
 pub fn try_lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> Option<R> / e
-where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[0, 1]>, R: Use<[1, 1]> {
+where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     Mutex::try_with_lock(m, f)
 }
 pub fn into_inner<T>(m: Mutex<T>) -> T { Mutex::into_inner(m) }
@@ -253,13 +253,13 @@ impl<T> Shared<T> {
 }
 impl<T> Share for Shared<T> { fn share(s: &Shared<T>) -> Shared<T> { Shared { cell: s.cell } } }
 // Run `f` with the value.
-pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T,), Output = R>, F: Returns {
+pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T,), Output = R> {
     let value = take_cell(s.cell);
     defer put_cell(s.cell, value);
     f(&value)
 }
 // Run `f` with mutable access to the shared cell's value.
-pub fn with_shared_mut<T, R, F, e: EffectRow>(s: &Shared<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]> {
+pub fn with_shared_mut<T, R, F, e: EffectRow>(s: &Shared<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Use<[1, 1]> {
     let mut value = take_cell(s.cell);
     defer put_cell(s.cell, value);
     f(&mut value)

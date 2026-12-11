@@ -4,7 +4,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Kind, Tree, each_kid, each_own_tok, own_has_text, is_builtin_type};
-use crate::front::names::model::{Program, Module, Decl, Bound, Item, NameError, Ref, File, each_f_kid};
+use crate::front::names::model::{Program, Module, Decl, Bound, Fixity, Item, NameError, Ref, File, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT, S_MODULE, space_of};
 use crate::front::names::model::{V_PRIV, V_PARENT, V_PUB, NO, P_LOAD, P_RESOLVE, P_CHECK, P_ELAB, H_USE, H_NAME, H_DECLARED, W_DECL};
@@ -43,7 +43,7 @@ fn mangle(path: &Vec<String>, name: &str, taken: &HashMap<String, Bool>) -> Stri
 fn path_plus(path: &Vec<String>, name: &str) -> Vec<String> { let mut out = copy_path(path); Vec::push(&mut out, String::from(name)); out }
 
 fn new_module(path: Vec<String>, file: usize, node: usize, parent: usize, hidden: Bool) -> Module {
-    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), state: 0, named: HashMap::new(), has_prelude: false, has_lib_prelude: false }
+    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), fixities: Vec::new(), state: 0, named: HashMap::new(), has_prelude: false, has_lib_prelude: false }
 }
 pub fn new_decl(name: String, global: String, kind: i64, home: usize, vis: i64, file: usize, start: usize, end: usize, node: usize) -> Decl {
     Decl { name: name, global: global, kind: kind, home: home, vis: vis, file: file, start: start, end: end, node: node,
@@ -284,12 +284,107 @@ fn push_bound(p: &mut Program, m: usize, name: String, decl: usize, shown: i64, 
 fn push_decl_bound(p: &mut Program, m: usize, d: usize, shown: i64, rank: i64) { let name = clone(dname(p, d)); push_bound(p, m, name, d, shown, rank) }
 pub fn scope_of(p: &mut Program, m: usize) -> Bool { let at = no_at(p.modules[m].file); scope_asked(p, m, &at) }
 
+fn parse_fixity_item(t: &Tree, n: usize, file: usize) -> Option<Fixity> {
+    let (mut t0, mut t1, mut t2, mut in_eq, mut target) = (NO, NO, NO, false, String::new());
+    each_own_tok(t, n) { i =>
+        let tx = Tree::token_text(t, i);
+        if(t0 == NO) { t0 = i }
+        else if(t1 == NO) { t1 = i }
+        else if(t2 == NO) { t2 = i }
+        else if(in_eq) {
+            if(tx == ";" or { tx == "ref" }) { in_eq = false }
+            else { target.push_str(tx) }
+        } else when(tx == "=") { in_eq = true }
+    };
+    if(t0 == NO or { t1 == NO } or { t2 == NO }) { None }
+    else {
+        let assoc = String::from(Tree::token_text(t, t0));
+        let prec = String::from(Tree::token_text(t, t1));
+        let op = String::from(Tree::token_text(t, t2));
+        let is_pref = assoc.as_str() == "prefix";
+        let tgt = if(target.len() > 0) { target } else { clone(&op) };
+        Some(Fixity { op: op, assoc: assoc, prec: prec, is_prefix: is_pref, target: tgt, decl: NO, file: file, start: t.tokens[t2].start, end: t.tokens[t2].end })
+    }
+}
+
+fn add_module_fixity(p: &mut Program, m: usize, fx: Fixity, shown: i64, rank: i64, at: &At) {
+    let mut dup = false;
+    let mut conflict = false;
+    let skip_conflict = is_prelude_path(mpath(p, m));
+    {
+        let fref = &fx;
+        for_n(p.modules[m].fixities.len()) { i =>
+            let cur = &p.modules[m].fixities[i];
+            when(cur.op.as_str() == fref.op.as_str() and { cur.is_prefix == fref.is_prefix }) {
+                let same_fix = cur.assoc.as_str() == fref.assoc.as_str() and { cur.prec.as_str() == fref.prec.as_str() };
+                let same_decl = cur.decl == fref.decl or { cur.decl == NO } or { fref.decl == NO };
+                if(same_fix and { same_decl }) { dup = true }
+                else when(not(skip_conflict)) { conflict = true }
+            }
+        }
+    };
+    if(conflict) {
+        error(p, at, fx.start, fx.end, str_cat(("the operator `", fx.op.as_str(), "` is brought in with one fixity where it already has another")), P_RESOLVE)
+    } else when(not(dup)) {
+        let fd = fx.decl;
+        let op_name = clone(&fx.op);
+        Vec::push(&mut p.modules[m].fixities, fx);
+        when(fd != NO and { op_name.as_str() != dname(p, fd).as_str() } and { not(has_own_bound(p, m, op_name.as_str(), fd)) }) {
+            push_bound(p, m, op_name, fd, shown, rank)
+        }
+    }
+}
+
+fn collect_module_fixities(p: &mut Program, m: usize) {
+    let n_items = p.modules[m].items.len();
+    for_n(n_items) { i =>
+        let it = item_at(p, m, i);
+        let n = Tree::inner_item(ftree(p, it.file), it.node);
+        when(Tree::kind(ftree(p, it.file), n) == Kind::Fixity) {
+            when(parse_fixity_item(ftree(p, it.file), n, it.file)) { mut fx =>
+                let mut found_d = NO;
+                for_n(p.modules[m].own.len()) { k =>
+                    let d = p.modules[m].own[k];
+                    when(found_d == NO and { space_of(p.decls[d].kind) == S_VALUE } and { dname(p, d).as_str() == fx.target.as_str() }) { found_d = d }
+                };
+                fx.decl = found_d;
+                let vis = if(found_d != NO) { p.decls[found_d].vis } else { V_PUB };
+                let at = no_at(it.file);
+                add_module_fixity(p, m, fx, vis, 0, &at)
+            }
+        }
+    }
+}
+
+fn import_fixities_for(p: &mut Program, dst: usize, src: usize, d: usize, shown: i64, rank: i64, at: &At, s: usize, e: usize) {
+    when(src == NO or { src >= p.modules.len() }) { return((), @import_fixities_for) };
+    let d_name = clone(dname(p, d));
+    let mut to_add: Vec<Fixity> = Vec::new();
+    let n_fx = p.modules[src].fixities.len();
+    for_n(n_fx) { i =>
+        let fx = &p.modules[src].fixities[i];
+        when(fx.decl == d or { fx.op.as_str() == d_name.as_str() }) {
+            Vec::push(&mut to_add, Fixity {
+                op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec), is_prefix: fx.is_prefix,
+                target: clone(&fx.target), decl: if(fx.decl != NO) { fx.decl } else { d },
+                file: at.file, start: s, end: e
+            })
+        }
+    };
+    for_n(to_add.len()) { i => add_module_fixity(p, dst, clone_fixity(&to_add[i]), shown, rank, at) }
+}
+
+fn clone_fixity(fx: &Fixity) -> Fixity {
+    Fixity { op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec), is_prefix: fx.is_prefix, target: clone(&fx.target), decl: fx.decl, file: fx.file, start: fx.start, end: fx.end }
+}
+
 pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
     when(p.modules[m].state == 2) { return(true, @scope_asked) };
     when(p.modules[m].state == 1) { let (at, msg) = (no_at(p.modules[m].file), cycle_msg(p, &p.busy, m)); error(p, &at, 0, 0, msg, P_RESOLVE); return(false, @scope_asked) };
     p.modules[m].state = 1; Vec::push(&mut p.busy, m);
     for_n(p.modules[m].own.len()) { k => let d = p.modules[m].own[k]; let v = p.decls[d].vis; push_decl_bound(p, m, d, v, 0) };
     for_range(1, p.modules.len()) { k => when(p.modules[k].parent == m and { p.modules[k].decl != NO }) { let d = p.modules[k].decl; push_decl_bound(p, m, d, V_PUB, 0) } };
+    collect_module_fixities(p, m);
     for_n(p.modules[m].items.len()) { i =>
         let it = item_at(p, m, i); let n = Tree::inner_item(ftree(p, it.file), it.node);
         when(Tree::kind(ftree(p, it.file), n) == Kind::Use) {
@@ -377,7 +472,12 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
                     let (qpath, mp) = (copy_path(mpath(p, q)), copy_path(mpath(p, m)));
                     for_n(p.modules[q].scope.len()) { k =>
                         let (rank, sh, d) = { let b = bound_at(p, q, k); (b.rank, b.shown, b.decl) };
-                        when(rank <= 1 and { visible(sh, &qpath, &mp) }) { let (name, home) = (clone(bound_name(p, q, k)), p.decls[d].home); note_edge(p, m, home); push_bound(p, m, name, d, shown, 1) }
+                        when(rank <= 1 and { visible(sh, &qpath, &mp) }) {
+                            let (name, home) = (clone(bound_name(p, q, k)), p.decls[d].home);
+                            note_edge(p, m, home); push_bound(p, m, name, d, shown, 1);
+                            import_fixities_for(p, m, q, d, shown, 1, &at, s0, e0);
+                            when(home != q) { import_fixities_for(p, m, home, d, shown, 1, &at, s0, e0) }
+                        }
                     }
                 }
             }
@@ -414,6 +514,9 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
         for_n(found.len()) { k =>
             let d = found[k]; let bname = if(im.rename.len() > 0) { clone(&im.rename[0].text) } else { clone(dname(p, d)) };
             push_bound(p, m, bname, d, shown, 0);
+            when(parent_mod) { q => import_fixities_for(p, m, q, d, shown, 0, &at, s0, e0) };
+            let dh = p.decls[d].home;
+            when(dh != m and { match(parent_mod) { Some(q) => dh != q, None => true } }) { import_fixities_for(p, m, dh, d, shown, 0, &at, s0, e0) };
             when(p.decls[d].kind == K_EFFECT) {
                 let ops = ops_of(p, d);
                 for_n(ops.len()) { j => let o = ops[j]; let oname = clone(dname(p, o)); when(not(has_own_bound(p, m, oname.as_str(), o))) { push_bound(p, m, oname, o, shown, 0) } }

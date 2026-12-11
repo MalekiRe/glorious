@@ -656,11 +656,21 @@ fn bitwise_op_alias(s: &str) -> &str {
     if(s == "&") { "bit_and" } else if(s == "|") { "bit_or" } else if(s == "^") { "bit_xor" }
     else if(s == "<<") { "bit_shl" } else if(s == ">>") { "bit_shr" } else { "" }
 }
+fn is_prelude_op(s: &str, is_prefix: Bool) -> Bool {
+    if(is_prefix) { s == "-" or { s == "~" } or { s == "not" } }
+    else {
+        s == "+" or { s == "-" } or { s == "*" } or { s == "/" } or { s == "%" }
+            or { s == "==" } or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }
+            or { s == "&" } or { s == "|" } or { s == "^" } or { s == "<<" } or { s == ">>" }
+            or { s == "and" } or { s == "or" } or { s == "else" }
+    }
+}
 fn operator(p: &mut Program, cx: &mut Cx, n: usize) {
+    let is_pref = Tree::kind(ftree(p, cx.file), n) == Kind::PrefixExpr;
     let seg_opt = {
         let (t, mut tok0) = (ftree(p, cx.file), TREE_NONE);
         each_own_tok(t, n) { i => when(tok0 == TREE_NONE) { tok0 = i } };
-        if(tok0 != TREE_NONE and { t.tokens[tok0].kind == TokenKind::Ident or { Tree::kind(t, n) != Kind::PrefixExpr } }) {
+        if(tok0 != TREE_NONE and { t.tokens[tok0].kind == TokenKind::Ident or { not(is_pref) } }) {
             let s = Tree::binary_op_text(t, tok0);
             let st = t.tokens[tok0].start;
             let en = if(s == "<<" or { s == ">>" }) { t.tokens[tok0 + 1].end } else { t.tokens[tok0].end };
@@ -669,6 +679,17 @@ fn operator(p: &mut Program, cx: &mut Cx, n: usize) {
     };
     when(seg_opt) { seg =>
         let (s, e) = (seg.start, seg.end);
+        when(not(is_prelude_op(seg.text.as_str(), is_pref))) {
+            let has_fx = any_of(p.modules[cx.module].fixities.len()) { i =>
+                let fx = &p.modules[cx.module].fixities[i];
+                fx.op.as_str() == seg.text.as_str() and { fx.is_prefix == is_pref }
+            };
+            when(not(has_fx)) {
+                let kind_w = if(is_pref) { "prefix" } else { "infix" };
+                error(p, &cx.at, s, e, str_cat(("operator `", seg.text.as_str(), "` has no ", kind_w, " fixity in this module (a fixity is its module's: `use` the function the operator stands for)")), P_RESOLVE);
+                return((), @operator)
+            }
+        };
         let fb = bitwise_op_alias(seg.text.as_str());
         let target_seg = if(fb.len() > 0 and { lookup_in(p, cx.module, S_VALUE, seg.text.as_str()) == NO }) {
             Seg { text: String::from(fb), start: s, end: e }

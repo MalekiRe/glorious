@@ -961,19 +961,22 @@ fn lower_clauses_go(
 ) / {SsaErr, SsaEnv} {
     let csp = p.fns[core_fn];
     if(ci + 1 < csp.len) {
-        let (cl, cid) = (clause_at(p, csp, ci), blk_id(&cur));
-        let (mut binds, mut cond) = (Vec::new(), k_int(f, cid, STy::I1, 1i64));
-        for_n(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len }) { pi =>
-            let c2 = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds);
-            cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
+        let f_blk = {
+            let (cl, cid) = (clause_at(p, csp, ci), blk_id(&cur));
+            let (mut binds, mut cond) = (Vec::new(), k_int(f, cid, STy::I1, 1i64));
+            for_n(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len }) { pi =>
+                let c2 = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds);
+                cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
+            };
+            let (t_blk, fb) = (open_block(f), open_block(f));
+            let is_loop_merge = match(loop_t) { Some(lt) => dest.merge_bb == lt.merge_bb, None => false };
+            when(not(dest.is_fn_ret) and { not(is_loop_merge) } and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
+            let (tid, fid) = (blk_id(&t_blk), blk_id(&fb));
+            close_term(f, cur, STerm::CondBr(cond, tid, empty(), fid, empty()));
+            let mut env = build_clause_env(preps, creps, &binds);
+            lower_tm(p, f, t_blk, cl, cl.body, &mut env, dest, loop_t, depth);
+            fb
         };
-        let (t_blk, f_blk) = (open_block(f), open_block(f));
-        let is_loop_merge = match(loop_t) { Some(lt) => dest.merge_bb == lt.merge_bb, None => false };
-        when(not(dest.is_fn_ret) and { not(is_loop_merge) } and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
-        let (tid, fid) = (blk_id(&t_blk), blk_id(&f_blk));
-        close_term(f, cur, STerm::CondBr(cond, tid, empty(), fid, empty()));
-        let mut env = build_clause_env(preps, creps, &binds);
-        lower_tm(p, f, t_blk, cl, cl.body, &mut env, dest, loop_t, depth);
         tail lower_clauses_go(p, f, f_blk, core_fn, sg, ci + 1, preps, creps, dest, loop_t, depth)
     } else {
         let (cl, cid) = (clause_at(p, csp, ci), blk_id(&cur));

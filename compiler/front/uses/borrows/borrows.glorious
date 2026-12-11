@@ -4,7 +4,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Tree, Kind, is_type};
-use crate::front::names::{Program, NO as NAMES_NO, K_OP, K_CTOR};
+use crate::front::names::{Program, NO as NAMES_NO, K_OP, K_CTOR, K_FN, K_METHOD};
 use crate::front::names::model::{ftree};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{Hir, HExpr, HStmt, HPat, HNONE, BLK_PLAIN, pat_binders, local_name, borrow_stars, borrow_mut, each_own_tok, each_kid};
@@ -853,6 +853,59 @@ fn eval_clo_loans(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
     }
 }
 
+fn has_returns_bound_node(t: &Tree, node: usize, name: &str) -> Bool {
+    let mut hit = false;
+    when(Tree::child(t, node, Kind::Generics)) { gs =>
+        each_kid(t, gs) { gp =>
+            when(Tree::kind(t, gp) == Kind::GenericParam and { Tree::name_text(t, gp) == name }) {
+                when(Tree::child(t, gp, Kind::Bounds)) { bs =>
+                    each_kid(t, bs) { bnd => when(Tree::kind(t, bnd) == Kind::Bound and { path_text(t, bnd).as_str() == "Returns" }) { hit = true } }
+                }
+            }
+        }
+    };
+    when(not(hit)) {
+        when(Tree::child(t, node, Kind::Where)) { w =>
+            each_kid(t, w) { pr =>
+                when(Tree::kind(t, pr) == Kind::WherePred) {
+                    let st = type_child(t, pr);
+                    let subj = path_text(t, if(st != NONE) { st } else { pr });
+                    when(subj.as_str() == name) {
+                        when(Tree::child(t, pr, Kind::Bounds)) { bs =>
+                            each_kid(t, bs) { bnd => when(Tree::kind(t, bnd) == Kind::Bound and { path_text(t, bnd).as_str() == "Returns" }) { hit = true } }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    hit
+}
+
+fn param_requires_returns(p: &Program, callee_decl: usize, arg_idx: usize) -> Bool {
+    when(callee_decl == NONE or { callee_decl == NAMES_NO } or { callee_decl >= p.decls.len() }) { return(false, @param_requires_returns) };
+    let dk = p.decls[callee_decl].kind;
+    when(dk != K_FN and { dk != K_METHOD }) { return(false, @param_requires_returns) };
+    let f = p.decls[callee_decl].file;
+    when(f == NAMES_NO or { f >= p.files.len() }) { return(false, @param_requires_returns) };
+    let t = ftree(p, f);
+    let node = p.decls[callee_decl].node;
+    when(node == NAMES_NO or { node >= t.nodes.len() }) { return(false, @param_requires_returns) };
+    let ps = Tree::fn_params(t, node);
+    when(arg_idx >= ps.len()) { return(false, @param_requires_returns) };
+    let ty = type_child(t, ps[arg_idx]);
+    when(ty == NONE) { return(false, @param_requires_returns) };
+    let pname = path_text(t, ty);
+    when(pname.len() == 0) { return(false, @param_requires_returns) };
+    if(has_returns_bound_node(t, node, pname.as_str())) { true }
+    else {
+        match(Tree::enclosing_parent(t, node)) {
+            Some(par) => (Tree::kind(t, par) == Kind::Impl or { Tree::kind(t, par) == Kind::Trait }) and { has_returns_bound_node(t, par, pname.as_str()) },
+            None => false
+        }
+    }
+}
+
 fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, callee_decl0: usize, callee: usize, call_e: usize, f_loans: Vec<usize>, args: &Vec<usize>, brs: &Vec<usize>) -> Vec<usize> {
     let h = &cx.hir;
     let callee_decl = if(callee_decl0 != NONE) { callee_decl0 } else { resolve_qualified_decl(p, cx, h, bx.file, callee, call_e, args) };
@@ -990,6 +1043,19 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                         when(bx.said.len() == 0 and { l.is_label }) {
                             refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: it is stored in a declaration's `fn` field; give that declaration a type parameter for the field")))
                         }
+                    }
+                }
+            }
+        }
+    };
+    when(callee_decl != NONE and { not(is_ctor_call) } and { bx.said.len() == 0 }) {
+        for_n(args.len()) { i =>
+            when(bx.said.len() == 0 and { param_requires_returns(p, callee_decl, i) }) {
+                let al = &arg_loans[i];
+                for_n(al.len()) { li =>
+                    let l = bx.loans[al[li]];
+                    when(bx.said.len() == 0 and { l.is_label }) {
+                        refuse(bx, str_cat(("`", p.decls[callee_decl].name.as_str(), "` requires `Returns` for argument ", i + 1, ", but what it is given here can jump to `", local_name(p, h, l.cell), "` and not come back")))
                     }
                 }
             }
