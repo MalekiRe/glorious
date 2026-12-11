@@ -91,27 +91,27 @@
         <div class="features-grid">
           <div class="feature-card">
             <h3>Impossible to Leak</h3>
-            <p>Open a file, start a database transaction, or allocate GPU memory — linear ownership guarantees cleanup on every branch, while scoped arenas (<code>with_arena</code>, <code>with_bump</code>) forbid escaping heap values at compile time.</p>
+            <p>Open a file, start a database transaction, or allocate GPU memory — true linear ownership (<code>Use&lt;[1, 1]&gt;</code>) guarantees cleanup on every branch at compile time, never silently dropped or forgotten.</p>
           </div>
           <div class="feature-card">
             <h3>One Language. Everywhere.</h3>
             <p>Write normal code once. Ship fast native binaries, NVIDIA PTX / Vulkan SPIR-V / WebGPU WGSL shaders, Android apps, or 100% parity WebAssembly — no C++ or CUDA glue.</p>
           </div>
-          <div class="feature-card" id="no-async-split">
-            <h3>No Async/Sync Split</h3>
-            <p>No function coloring and no duplicated sync/async libraries. Write one ordinary function and run it synchronously in tests, concurrently on lightweight fibers, or across OS threads — without rewriting call chains into <code>async fn</code>.</p>
+          <div class="feature-card" id="custom-control-flow">
+            <h3>Custom Control Flow</h3>
+            <p>Even <code>if</code>/<code>else</code>, <code>while</code>, and <code>for</code> are ordinary library functions. Build your own loops, scoped jumps with first-class <code>@label</code> &amp; <code>.?(@label)</code>, and zero-color <code>.await</code> concurrency without touching the compiler.</p>
           </div>
           <div class="feature-card" id="no-macros">
             <h3>No Macro Language</h3>
-            <p>Skip the second token-soup macro language. <code>comptime</code> generics, field reflection, <code>embed_bytes</code>/<code>embed_str</code>, and zero-macro empty <code>impl Debug/Eq/Clone/Hash for T {}</code> use ordinary, type-checked Glorious.</p>
+            <p>Skip the second token-soup macro language. Compile-time evaluation, variadic tuples, and type reflection let you generate code using ordinary, type-checked Glorious.</p>
           </div>
           <div class="feature-card">
             <h3>Fast to Build. Fast to Run.</h3>
-            <p>A ~65.8k-LOC self-hosted compiler with per-shard incremental caching, native LLVM/x86-64 codegen, live hotpatching, and a zero-syscall browser build running right inside this page.</p>
+            <p>A ~65.8k-LOC self-hosted compiler with incremental builds, native LLVM/x86-64 codegen, live hotpatching, and a zero-syscall browser build running right inside this page.</p>
           </div>
-          <div class="feature-card">
-            <h3>Complete Toolchain &amp; Proofs</h3>
-            <p>Ships with <code>glorious-build</code>, <code>glorious-lsp</code> + VS Code (<code>.vsix</code>), <code>glorious-fmt</code>, <code>glorious-lint</code>, <code>glorious-doc</code>, <code>glorious-verify</code>, <code>glorious-gdb</code> pretty-printers, and 631 machine-checked Lean 4 soundness proofs.</p>
+          <div class="feature-card" id="formal-proofs">
+            <h3>Machine-Checked Proofs</h3>
+            <p>Attach <code>#[verify::requires]</code>, <code>#[verify::ensures]</code>, and real Lean 4 proofs directly to your functions — backed by 631 core soundness theorems and re-checked in milliseconds by Glorious's own zero-<code>unsafe</code> kernel with no Lean install needed.</p>
           </div>
         </div>
       </div>
