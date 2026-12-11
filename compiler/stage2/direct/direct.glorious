@@ -2441,7 +2441,18 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 let dk = p.decls[cdecl].kind;
                 if(dk == K_CTOR) { Some(CallTarget::CCtor(ctor_tag_of(p, le, cdecl))) }
                 else if(p.decls[cdecl].name.as_str() == "Some" and { args.len() == 1 }) { Some(CallTarget::CCtor(le.true_tag)) }
-                else if(dk == K_OP) { let (oid, r0) = (op_id_of(le, cdecl), resolve_store_ty(cx, le, fn_ret(&cx.s, fn_sig(p, cx, cdecl).ty))); HashMap::insert(&mut le.performed_ops, oid, true); Some(if(is_never_ty(cx, r0)) { CallTarget::COpRaise(oid) } else { CallTarget::COp(oid) }) }
+                else if(dk == K_OP) {
+                    let osig = fn_sig(p, cx, cdecl);
+                    let r0 = resolve_store_ty(cx, le, fn_ret(&cx.s, osig.ty));
+                    let spec_ty = if(osig.glen > 0) {
+                        let ops_c = map_n(args.len()) { i => expr_ty(p, cx, le, args[i]) };
+                        let ret_c = expr_ty(p, cx, le, e);
+                        emit_ty(Ty::Fn(emit_ty_list(ops_c), ret_c))
+                    } else { 0usize };
+                    let oid = op_id_of(le, cdecl, spec_ty);
+                    HashMap::insert(&mut le.performed_ops, oid, true);
+                    Some(if(is_never_ty(cx, r0)) { CallTarget::COpRaise(oid) } else { CallTarget::COp(oid) })
+                }
                 else if(dk == K_METHOD) { let (fid, fty) = resolve_trait_method_call(p, cx, le, fc, cdecl, callee, &args, e, t.tokens[tok].start); Some(CallTarget::CFn(anf_closure(anf, fid, Vec::new(), fty), fty)) }
                 else { None }
             } }
@@ -4447,24 +4458,37 @@ fn is_direct_resume_arm(cx: &Cx, stmts: HSpan, k_lid: usize, k_is_mut: Bool) -> 
     }
 }
 
+fn resolve_op_inst_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, op_decl: usize, sub_ps: HSpan) -> usize {
+    let t = ftree(p, file);
+    let op_sig = fn_sig(p, cx, op_decl); let (ops_ps0, mut eff_targs) = (fn_params(&cx.s, op_sig.ty), Vec::new());
+    for(0..(if(ops_ps0.len() < sub_ps.len) { ops_ps0.len() } else { sub_ps.len })) { ej => match(cx.hir.pt[cx.hir.ids[sub_ps.start + ej]]) {
+        HPat::Bind(_, _, btok) => if(btok != HNONE) { let bst = bind_store_ty(le, file, t.tokens[btok].start); if(bst != NONE) { match_targs(cx, ops_ps0[ej], bst, &mut eff_targs, 0) }; };, _ => ()
+    } };
+    if(sub_ps.len > ops_ps0.len()) { match(cx.hir.pt[cx.hir.ids[sub_ps.start + ops_ps0.len()]]) {
+        HPat::Bind(_, _, ktok) => if(ktok != HNONE) {
+            let kst = bind_store_ty(le, file, t.tokens[ktok].start);
+            if(kst != NONE) { let kx = find(&cx.s, kst); if(cx.s.nodes[kx].k == T_FN) { let kps = fn_params(&cx.s, kx); if(kps.len() > 0) { match_targs(cx, fn_ret(&cx.s, op_sig.ty), kps[0], &mut eff_targs, 0) }; }; };
+        };, _ => ()
+    } };
+    let resolved_et = map_n(eff_targs.len()) { ej => resolve_store_ty(cx, le, eff_targs[ej]) };
+    if(resolved_et.len() > 0) { subst(&mut cx.s, op_sig.ty, &resolved_et) } else { op_sig.ty }
+}
+
+fn op_handle_spec_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, op_decl: usize, sub_ps: HSpan) -> usize / {CoreEmit, LowerErr} {
+    if(fn_sig(p, cx, op_decl).glen == 0) { return(0usize, @op_handle_spec_ty) };
+    let op_inst_ty = resolve_op_inst_ty(p, cx, le, file, op_decl, sub_ps);
+    let (ops_ps, op_res0) = (fn_params(&cx.s, op_inst_ty), resolve_store_ty(cx, le, fn_ret(&cx.s, op_inst_ty)));
+    let ops_c = map_n(ops_ps.len()) { j => lower_ty(p, cx, le, ops_ps[j]) };
+    let ret_c = lower_ty(p, cx, le, op_res0);
+    emit_ty(Ty::Fn(emit_ty_list(ops_c), ret_c))
+}
+
 fn lower_op_arm(
     p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
     op_decl: usize, sub_ps: HSpan, stmts: HSpan, rty: usize, nc: usize,
     cap_tys: &Vec<usize>, inner_binds: &Vec<Binding>
 ) -> usize / {CoreEmit, LowerErr} {
-    let t = ftree(p, fc.file);
-    let op_sig = fn_sig(p, cx, op_decl); let (ops_ps0, mut eff_targs) = (fn_params(&cx.s, op_sig.ty), Vec::new());
-    for(0..(if(ops_ps0.len() < sub_ps.len) { ops_ps0.len() } else { sub_ps.len })) { ej => match(cx.hir.pt[cx.hir.ids[sub_ps.start + ej]]) {
-        HPat::Bind(_, _, btok) => if(btok != HNONE) { let bst = bind_store_ty(le, fc.file, t.tokens[btok].start); if(bst != NONE) { match_targs(cx, ops_ps0[ej], bst, &mut eff_targs, 0) }; };, _ => ()
-    } };
-    if(sub_ps.len > ops_ps0.len()) { match(cx.hir.pt[cx.hir.ids[sub_ps.start + ops_ps0.len()]]) {
-        HPat::Bind(_, _, ktok) => if(ktok != HNONE) {
-            let kst = bind_store_ty(le, fc.file, t.tokens[ktok].start);
-            if(kst != NONE) { let kx = find(&cx.s, kst); if(cx.s.nodes[kx].k == T_FN) { let kps = fn_params(&cx.s, kx); if(kps.len() > 0) { match_targs(cx, fn_ret(&cx.s, op_sig.ty), kps[0], &mut eff_targs, 0) }; }; };
-        };, _ => ()
-    } };
-    let resolved_et = map_n(eff_targs.len()) { ej => resolve_store_ty(cx, le, eff_targs[ej]) };
-    let op_inst_ty = if(resolved_et.len() > 0) { subst(&mut cx.s, op_sig.ty, &resolved_et) } else { op_sig.ty };
+    let op_inst_ty = resolve_op_inst_ty(p, cx, le, fc.file, op_decl, sub_ps);
     let (ops_ps, op_res0) = (fn_params(&cx.s, op_inst_ty), resolve_store_ty(cx, le, fn_ret(&cx.s, op_inst_ty)));
     let op_res = if(is_never_ty(cx, op_res0)) { NO } else { lower_ty(p, cx, le, op_res0) };
     let arm_p = ops_ps.len() + (if(op_res != NO) { 1 } else { 0 });
@@ -4579,7 +4603,8 @@ fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         let op_arm = if(cl.pats.len > 0) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Ctor(op_decl, _, sub_ps, _) => if(op_decl != HNONE) { Some((op_decl, sub_ps)) } else { None }, _ => None } } else { None };
         match(op_arm) {
             Some((op_decl, sub_ps)) =>
-                let oid = op_id_of(le, op_decl);
+                let spec_ty = op_handle_spec_ty(p, cx, le, fc.file, op_decl, sub_ps);
+                let oid = op_id_of(le, op_decl, spec_ty);
                 if(not(le.prune_ops) or { HashMap::contains_key(&le.performed_ops, &oid) }) {
                     let op_fn_id = lower_op_arm(p, cx, le, fc, op_decl, sub_ps, cl.stmts, rty, nc, &pack.tys, &pack.binds);
                     Vec::push(&mut le.handle_ops[h_idx], (oid, op_fn_id))

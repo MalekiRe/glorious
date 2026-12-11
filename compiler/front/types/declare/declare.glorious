@@ -53,7 +53,7 @@ pub struct Cx {
     pub errors: Vec<TErr>, pub err_stmt: usize, pub err_within: String,
     pub coercions: Vec<usize>, pub expr_coerce: HashMap<usize, (usize, usize, usize)>, pub impls_of: HashMap<usize, Vec<usize>>,
     pub file: usize, pub module: usize, pub locals: HashMap<usize, usize>,
-    pub pends: TrailVec<Pend>, pub peqs: TrailVec<(usize, usize, usize)>, pub peq_pends: HashMap<usize, Bool>, pub peq_gat: HashMap<usize, Vec<usize>>, pub solved_pends: HashMap<(usize, (usize, usize)), Bool>, pub assumed: Vec<BoundI>,
+    pub pends: TrailVec<Pend>, pub peqs: TrailVec<(usize, usize, usize)>, pub peq_pends: HashMap<usize, Bool>, pub peq_gat: HashMap<usize, Vec<usize>>, pub solved_pends: HashMap<(usize, i64), Vec<(usize, usize)>>, pub assumed: Vec<BoundI>,
     pub litvars: Vec<usize>, pub open_lits: Vec<usize>,
     pub all_bind_tys: Vec<(usize, usize, usize)>, pub all_call_targs: Vec<(usize, usize, Vec<usize>)>, pub record_hover: Bool,
     pub fn_saved: HashMap<usize, usize>, pub saved_locals: Vec<HashMap<usize, usize>>, pub saved_lits: Vec<Vec<usize>>, pub saved_quiet: Vec<Bool>,
