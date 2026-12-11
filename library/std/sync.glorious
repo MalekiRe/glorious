@@ -13,11 +13,14 @@ use std::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::ptr::{addr_mut};
 use std::mem::{forget};
 use std::hint::{spin_loop};
+use std::collections::{VecDeque};
+use std::time::{Duration};
 
 extern "C" {
     fn glo_abi_futex_wait(addr: usize, expected: u32, timeout_ns: i64) -> i32;
     fn glo_abi_futex_wake_one(addr: usize);
     fn glo_abi_futex_wake_all(addr: usize);
+    fn glo_abi_clock_ns(which: i32) -> i64;
 }
 
 fn futex_wait(a: &AtomicU32, expected: u32) {
@@ -881,4 +884,443 @@ impl Barrier {
             }
         }
     }
+}
+
+// ============================================================================
+// Typed MPSC Channels (`channel`, `sync_channel`, `Sender<T>`, `Receiver<T>`)
+// ============================================================================
+// Backed by our futex `Mutex` + `Condvar` + `Arc` (zero busy-spinning, zero
+// leaks on drop even with unread items, `Iterator` + `Each` for `for(rx)`).
+
+fn channel_monotonic_ns() -> i64 {
+    // SAFETY: `glo_abi_clock_ns(1)` queries the OS monotonic clock with no pointers.
+    unsafe { glo_abi_clock_ns(1i32) }
+}
+
+pub struct RecvError
+impl Use<[0, *]> for RecvError {}
+impl Eq for RecvError {}
+impl Clone for RecvError { fn clone(e: &RecvError) -> RecvError { *e } }
+impl Debug for RecvError {
+    fn fmt(_e: &RecvError, out: &mut Formatter) { Formatter::write_str(out, "RecvError") }
+}
+impl Display for RecvError {
+    fn fmt(_e: &RecvError, out: &mut Formatter) {
+        Formatter::write_str(out, "receiving on a closed channel")
+    }
+}
+
+pub enum TryRecvError { Empty, Disconnected }
+impl Use<[0, *]> for TryRecvError {}
+impl Eq for TryRecvError {}
+impl Clone for TryRecvError { fn clone(e: &TryRecvError) -> TryRecvError { *e } }
+impl Debug for TryRecvError {}
+impl Display for TryRecvError {
+    fn fmt(e: &TryRecvError, out: &mut Formatter) {
+        match(*e) {
+            TryRecvError::Empty => Formatter::write_str(out, "receiving on an empty channel"),
+            TryRecvError::Disconnected => Formatter::write_str(out, "receiving on a closed channel")
+        }
+    }
+}
+
+pub enum RecvTimeoutError { Timeout, Disconnected }
+impl Use<[0, *]> for RecvTimeoutError {}
+impl Eq for RecvTimeoutError {}
+impl Clone for RecvTimeoutError { fn clone(e: &RecvTimeoutError) -> RecvTimeoutError { *e } }
+impl Debug for RecvTimeoutError {}
+impl Display for RecvTimeoutError {
+    fn fmt(e: &RecvTimeoutError, out: &mut Formatter) {
+        match(*e) {
+            RecvTimeoutError::Timeout => Formatter::write_str(out, "timed out waiting on channel"),
+            RecvTimeoutError::Disconnected => {
+                Formatter::write_str(out, "receiving on a closed channel")
+            }
+        }
+    }
+}
+
+pub enum TrySendError<T> { Full(T), Disconnected(T) }
+
+struct ChannelState<T> {
+    buf: VecDeque<T>,
+    bounded: Bool,
+    cap: usize,
+    senders: usize,
+    rx_alive: Bool,
+    waiting_rx: usize
+}
+
+// SAFETY: `ChannelState<T>` is only accessed under `ChannelInner::state`'s futex
+// `Mutex`; moving `T` across threads is sound whenever `T: ThreadSafe`.
+unsafe impl<T> ThreadSafe for ChannelState<T> where T: ThreadSafe {}
+
+struct ChannelInner<T> {
+    state: Mutex<ChannelState<T>>,
+    not_empty: Condvar,
+    not_full: Condvar
+}
+
+// Sending half of a typed MPSC channel. `Clone` + `ThreadSafe` when `T: ThreadSafe`.
+pub struct Sender<T> {
+    inner: Arc<ChannelInner<T>>
+}
+
+impl<T> Use<[0, 1]> for Sender<T> {}
+// SAFETY: `Sender<T>` shares `Arc<ChannelInner<T>>`, which synchronizes all queue
+// accesses through its futex `Mutex` and `Condvar`s.
+unsafe impl<T> ThreadSafe for Sender<T> where T: ThreadSafe {}
+
+// Receiving half of a typed MPSC channel. `ThreadSafe` when `T: ThreadSafe`.
+// Implements `Iterator`, `Each`, and `EachAll` so `for(rx) { msg => ... }` works directly.
+pub struct Receiver<T> {
+    inner: Arc<ChannelInner<T>>
+}
+
+impl<T> Use<[0, 1]> for Receiver<T> {}
+// SAFETY: `Receiver<T>` shares `Arc<ChannelInner<T>>`, synchronizing all queue
+// accesses through its futex `Mutex` and `Condvar`s.
+unsafe impl<T> ThreadSafe for Receiver<T> where T: ThreadSafe {}
+
+// Create an unbounded multi-producer, single-consumer channel.
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    let st = ChannelState {
+        buf: VecDeque::new(),
+        bounded: false,
+        cap: 0usize,
+        senders: 1usize,
+        rx_alive: true,
+        waiting_rx: 0usize
+    };
+    let inner = Arc::new(ChannelInner {
+        state: Mutex::new(st),
+        not_empty: Condvar::new(),
+        not_full: Condvar::new()
+    });
+    let rx_inner = Arc::clone(&inner);
+    (Sender { inner: inner }, Receiver { inner: rx_inner })
+}
+
+// Create a bounded multi-producer, single-consumer channel with backpressure.
+// `cap == 0` creates a synchronous rendezvous channel.
+pub fn sync_channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
+    let buf = if(cap > 0usize) { VecDeque::with_capacity(cap) } else { VecDeque::new() };
+    let st = ChannelState {
+        buf: buf,
+        bounded: true,
+        cap: cap,
+        senders: 1usize,
+        rx_alive: true,
+        waiting_rx: 0usize
+    };
+    let inner = Arc::new(ChannelInner {
+        state: Mutex::new(st),
+        not_empty: Condvar::new(),
+        not_full: Condvar::new()
+    });
+    let rx_inner = Arc::clone(&inner);
+    (Sender { inner: inner }, Receiver { inner: rx_inner })
+}
+
+impl<T> Sender<T> {
+    // Send a value on the channel, blocking with futex backpressure if bounded
+    // and full. Returns `Err(val)` without losing `val` if the receiver dropped.
+    pub fn send(self: &Sender<T>, val: T) -> Result<(), T> {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let can_send = loop {
+            let st = MutexGuard::get(&g);
+            if(not(st.rx_alive)) {
+                break(false)
+            } else if(st.bounded and { st.cap > 0usize } and { VecDeque::len(&st.buf) >= st.cap }) {
+                g = Condvar::wait(&inner.not_full, g)
+            } else if(
+                st.bounded
+                    and { st.cap == 0usize }
+                    and { VecDeque::len(&st.buf) > 0usize or { st.waiting_rx == 0usize } }
+            ) {
+                g = Condvar::wait(&inner.not_full, g)
+            } else {
+                break(true)
+            }
+        };
+        if(can_send) {
+            VecDeque::push_back(&mut MutexGuard::get_mut(&mut g).buf, val);
+            MutexGuard::unlock(g);
+            Condvar::notify_one(&inner.not_empty);
+            Ok(())
+        } else {
+            MutexGuard::unlock(g);
+            Err(val)
+        }
+    }
+
+    // Attempt to send without blocking.
+    pub fn try_send(self: &Sender<T>, val: T) -> Result<(), TrySendError<T>> {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let st = MutexGuard::get(&g);
+        let status = if(not(st.rx_alive)) {
+            2i32
+        } else if(st.bounded and { st.cap > 0usize } and { VecDeque::len(&st.buf) >= st.cap }) {
+            1i32
+        } else if(
+            st.bounded
+                and { st.cap == 0usize }
+                and { VecDeque::len(&st.buf) > 0usize or { st.waiting_rx == 0usize } }
+        ) {
+            1i32
+        } else {
+            0i32
+        };
+        if(status == 0i32) {
+            VecDeque::push_back(&mut MutexGuard::get_mut(&mut g).buf, val);
+            MutexGuard::unlock(g);
+            Condvar::notify_one(&inner.not_empty);
+            Ok(())
+        } else if(status == 1i32) {
+            MutexGuard::unlock(g);
+            Err(TrySendError::Full(val))
+        } else {
+            MutexGuard::unlock(g);
+            Err(TrySendError::Disconnected(val))
+        }
+    }
+
+    pub fn clone(self: &Sender<T>) -> Sender<T> {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let st = MutexGuard::get_mut(&mut g);
+        st.senders = st.senders + 1usize;
+        MutexGuard::unlock(g);
+        Sender { inner: Arc::clone(&self.inner) }
+    }
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(self: &Sender<T>) -> Sender<T> { Sender::clone(self) }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(self: &mut Sender<T>) {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let st = MutexGuard::get_mut(&mut g);
+        when(st.senders > 0usize) { st.senders = st.senders - 1usize };
+        let last = st.senders == 0usize;
+        MutexGuard::unlock(g);
+        when(last) { Condvar::notify_all(&inner.not_empty) }
+    }
+}
+
+impl<T> Receiver<T> {
+    // Receive the next value, sleeping in futex until a value arrives or all
+    // senders disconnect.
+    pub fn recv(self: &Receiver<T>) -> Result<T, RecvError> {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let (out, wake_sender) = loop {
+            match(VecDeque::pop_front(&mut MutexGuard::get_mut(&mut g).buf)) {
+                Some(v) => break((Ok(v), MutexGuard::get(&g).bounded)),
+                None =>
+                    if(MutexGuard::get(&g).senders == 0usize) {
+                        break((Err(RecvError), false))
+                    } else {
+                        let is_zero = MutexGuard::get(&g).bounded
+                            and { MutexGuard::get(&g).cap == 0usize };
+                        when(is_zero) {
+                            let st = MutexGuard::get_mut(&mut g);
+                            st.waiting_rx = st.waiting_rx + 1usize;
+                            Condvar::notify_one(&inner.not_full)
+                        };
+                        g = Condvar::wait(&inner.not_empty, g);
+                        when(is_zero) {
+                            let st = MutexGuard::get_mut(&mut g);
+                            when(st.waiting_rx > 0usize) { st.waiting_rx = st.waiting_rx - 1usize }
+                        }
+                    }
+            }
+        };
+        MutexGuard::unlock(g);
+        when(wake_sender) { Condvar::notify_one(&inner.not_full) };
+        out
+    }
+
+    // Attempt to receive a value without blocking.
+    pub fn try_recv(self: &Receiver<T>) -> Result<T, TryRecvError> {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let item = VecDeque::pop_front(&mut MutexGuard::get_mut(&mut g).buf);
+        let bounded = MutexGuard::get(&g).bounded;
+        let disconnected = MutexGuard::get(&g).senders == 0usize;
+        MutexGuard::unlock(g);
+        match(item) {
+            Some(v) =>
+                when(bounded) { Condvar::notify_one(&inner.not_full) };
+                Ok(v),
+            None =>
+                if(disconnected) { Err(TryRecvError::Disconnected) }
+                else { Err(TryRecvError::Empty) }
+        }
+    }
+
+    // Receive the next value, waiting at most `dur` via kernel futex timeout.
+    pub fn recv_timeout(self: &Receiver<T>, dur: Duration) -> Result<T, RecvTimeoutError> {
+        let total_u128 = Duration::as_nanos(dur);
+        let max_i64: u128 = 9223372036854775807u128;
+        let total_ns: i64 = if(total_u128 > max_i64) {
+            9223372036854775807i64
+        } else {
+            total_u128 as i64
+        };
+        let start_ns = channel_monotonic_ns();
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let (out, wake_sender) = loop {
+            match(VecDeque::pop_front(&mut MutexGuard::get_mut(&mut g).buf)) {
+                Some(v) => break((Ok(v), MutexGuard::get(&g).bounded)),
+                None =>
+                    if(MutexGuard::get(&g).senders == 0usize) {
+                        break((Err(RecvTimeoutError::Disconnected), false))
+                    } else {
+                        let elapsed = channel_monotonic_ns() - start_ns;
+                        if(elapsed >= total_ns) {
+                            break((Err(RecvTimeoutError::Timeout), false))
+                        } else {
+                            let rem = total_ns - elapsed;
+                            let is_zero = MutexGuard::get(&g).bounded
+                                and { MutexGuard::get(&g).cap == 0usize };
+                            when(is_zero) {
+                                let st = MutexGuard::get_mut(&mut g);
+                                st.waiting_rx = st.waiting_rx + 1usize;
+                                Condvar::notify_one(&inner.not_full)
+                            };
+                            let (g2, _) = Condvar::wait_timeout(&inner.not_empty, g, rem);
+                            g = g2;
+                            when(is_zero) {
+                                let st = MutexGuard::get_mut(&mut g);
+                                when(st.waiting_rx > 0usize) {
+                                    st.waiting_rx = st.waiting_rx - 1usize
+                                }
+                            }
+                        }
+                    }
+            }
+        };
+        MutexGuard::unlock(g);
+        when(wake_sender) { Condvar::notify_one(&inner.not_full) };
+        out
+    }
+
+    pub fn len(self: &Receiver<T>) -> usize {
+        let inner = Arc::as_ref(&self.inner);
+        let g = Mutex::lock(&inner.state);
+        let n = VecDeque::len(&MutexGuard::get(&g).buf);
+        MutexGuard::unlock(g);
+        n
+    }
+
+    pub fn is_empty(self: &Receiver<T>) -> Bool { Receiver::len(self) == 0usize }
+
+    pub fn iter<'a>(self: &'a Receiver<T>) -> ReceiverIter<'a, T> { ReceiverIter { rx: self } }
+
+    pub fn try_iter<'a>(self: &'a Receiver<T>) -> TryIter<'a, T> { TryIter { rx: self } }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(self: &mut Receiver<T>) {
+        let inner = Arc::as_ref(&self.inner);
+        let mut g = Mutex::lock(&inner.state);
+        let st = MutexGuard::get_mut(&mut g);
+        st.rx_alive = false;
+        VecDeque::clear(&mut st.buf);
+        MutexGuard::unlock(g);
+        Condvar::notify_all(&inner.not_full)
+    }
+}
+
+fn rx_each_go<T, E: EffectRow>(rx: &Receiver<T>, body: fn(T) -> () / E) -> () / E {
+    match(Receiver::recv(rx)) {
+        Ok(v) => body(v); tail rx_each_go(rx, body),
+        Err(_) => ()
+    }
+}
+
+impl<T> Iterator for Receiver<T> {
+    type Item = T;
+    fn next(rx: &mut Receiver<T>) -> Option<T> {
+        match(Receiver::recv(rx)) { Ok(v) => Some(v), Err(_) => None }
+    }
+}
+
+impl<T> Each for Receiver<T> {
+    type Item = T;
+    fn each_item<E: EffectRow>(rx: Receiver<T>, body: fn(T) -> () / E) -> () / E {
+        rx_each_go(&rx, body)
+    }
+}
+
+impl<'a, T> Each for &'a Receiver<T> {
+    type Item = T;
+    fn each_item<E: EffectRow>(rx: &'a Receiver<T>, body: fn(T) -> () / E) -> () / E {
+        rx_each_go(rx, body)
+    }
+}
+
+impl<T> EachAll for Receiver<T> {
+    type Item = T;
+    fn each_all<E: EffectRow>(rx: Receiver<T>, body: fn(T) -> () / E) -> () / E {
+        rx_each_go(&rx, body)
+    }
+}
+
+pub struct ReceiverIter<'a, T> {
+    rx: &'a Receiver<T>
+}
+
+impl<'a, T> Iterator for ReceiverIter<'a, T> {
+    type Item = T;
+    fn next(it: &mut ReceiverIter<'a, T>) -> Option<T> {
+        match(Receiver::recv(it.rx)) { Ok(v) => Some(v), Err(_) => None }
+    }
+}
+
+impl<'a, T> Each for ReceiverIter<'a, T> {
+    type Item = T;
+    fn each_item<E: EffectRow>(it: ReceiverIter<'a, T>, body: fn(T) -> () / E) -> () / E {
+        rx_each_go(it.rx, body)
+    }
+}
+
+pub struct TryIter<'a, T> {
+    rx: &'a Receiver<T>
+}
+
+impl<'a, T> Iterator for TryIter<'a, T> {
+    type Item = T;
+    fn next(it: &mut TryIter<'a, T>) -> Option<T> {
+        match(Receiver::try_recv(it.rx)) { Ok(v) => Some(v), Err(_) => None }
+    }
+}
+
+fn try_iter_each_go<T, E: EffectRow>(rx: &Receiver<T>, body: fn(T) -> () / E) -> () / E {
+    match(Receiver::try_recv(rx)) {
+        Ok(v) => body(v); tail try_iter_each_go(rx, body),
+        Err(_) => ()
+    }
+}
+
+impl<'a, T> Each for TryIter<'a, T> {
+    type Item = T;
+    fn each_item<E: EffectRow>(it: TryIter<'a, T>, body: fn(T) -> () / E) -> () / E {
+        try_iter_each_go(it.rx, body)
+    }
+}
+
+// Rust-style `std::sync::mpsc` namespace re-exporting all channel primitives.
+pub mod mpsc {
+    pub use super::{
+        channel, sync_channel, Sender, Receiver, ReceiverIter, TryIter,
+        RecvError, TryRecvError, RecvTimeoutError, TrySendError
+    };
 }

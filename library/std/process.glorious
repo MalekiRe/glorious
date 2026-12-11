@@ -1,8 +1,41 @@
 pub use std::host::{Process, Finished, IoError, run_process, exit};
-pub use std::host::{ChildProcess, child_spawn, child_wait, child_kill, child_terminate, child_collect};
+pub use std::host::{ChildProcess, child_spawn, child_wait, child_kill, child_terminate,
+    child_collect};
 use std::host::{FileHandle, file_read, file_write, file_close};
 use std::stream::{Read, Write};
 use std::vec::{Vec};
+
+// Captured result of running a `Command` to completion.
+pub struct Output {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>
+}
+impl Output {
+    pub fn from_finished(f: Finished) -> Output {
+        match(f) {
+            Finished { code, stdout, stderr } =>
+                Output { status: code, stdout: stdout, stderr: stderr }
+        }
+    }
+    pub fn success(o: &Self) -> Bool { o.status == 0i32 }
+    pub fn code(o: &Self) -> i32 { o.status }
+    pub fn stdout_str(o: &Self) -> Result<String, IoError> {
+        match(String::from_utf8(clone(&o.stdout))) {
+            Ok(s) => Ok(s),
+            Err(_) => Err(IoError { code: 84 })
+        }
+    }
+    pub fn stderr_str(o: &Self) -> Result<String, IoError> {
+        match(String::from_utf8(clone(&o.stderr))) {
+            Ok(s) => Ok(s),
+            Err(_) => Err(IoError { code: 84 })
+        }
+    }
+}
+impl Eq for Output {}
+impl Clone for Output {}
+impl Debug for Output {}
 
 // What a started program's standard input, output or error is: this
 // process's own (`inherit`, what `spawn` gives where nothing is said), a
@@ -14,40 +47,208 @@ impl Stdio {
     pub fn piped() -> Stdio { Stdio::Piped }
     pub fn null() -> Stdio { Stdio::Null }
 }
-fn stdio_mode(s: Stdio) -> i32 { match(s) { Stdio::Inherit => 0i32, Stdio::Piped => 1i32, Stdio::Null => 2i32 } }
+fn stdio_mode(s: Stdio) -> i32 {
+    match(s) { Stdio::Inherit => 0i32, Stdio::Piped => 1i32, Stdio::Null => 2i32 }
+}
+
+fn opt_str_ref<'a>(o: &'a Option<String>) -> Option<&'a str> {
+    match(o) { Some(s) => Some(String::as_str(s)), None => None }
+}
+
+fn find_env_idx(envs: &Vec<(String, Option<String>)>, key: &str) -> Option<usize> {
+    let n = Vec::len(envs);
+    for(0..n) {
+        i =>
+            when(String::as_str(&envs[i].0) == key) {
+                return(Some(i), @find_env_idx)
+            }
+    };
+    None
+}
+
+fn set_env_entry(envs: &mut Vec<(String, Option<String>)>, key: &str, val: Option<String>) {
+    match(find_env_idx(&*envs, key)) {
+        Some(idx) => envs[idx].1 = val,
+        None => Vec::push(envs, (String::from(key), val))
+    }
+}
+
+fn resolve_exec(
+    program: String,
+    args: Vec<String>,
+    envs: &Vec<(String, Option<String>)>,
+    env_cleared: Bool,
+    cwd: &Option<String>
+) -> (String, Vec<String>) {
+    let has_env = env_cleared or { Vec::len(envs) > 0 };
+    if(not(has_env)) {
+        match(cwd) {
+            None => (program, args),
+            Some(d) =>
+                let mut sh_args: Vec<String> = Vec::new();
+                Vec::push(&mut sh_args, String::from("-c"));
+                Vec::push(&mut sh_args, String::from("cd -- \"$1\" && shift && exec \"$@\""));
+                Vec::push(&mut sh_args, String::from("_"));
+                Vec::push(&mut sh_args, clone(d));
+                Vec::push(&mut sh_args, program);
+                for(args) { a => Vec::push(&mut sh_args, a) };
+                (String::from("sh"), sh_args)
+        }
+    } else {
+        let mut env_args: Vec<String> = Vec::new();
+        when(env_cleared) { Vec::push(&mut env_args, String::from("-i")) };
+        let n = Vec::len(envs);
+        // POSIX/GNU `env` requires options (`-u NAME`) before `NAME=VALUE` assignments.
+        when(not(env_cleared)) {
+            for(0..n) {
+                i =>
+                    let entry = &envs[i];
+                    match(&entry.1) {
+                        None =>
+                            Vec::push(&mut env_args, String::from("-u"));
+                            Vec::push(&mut env_args, clone(&entry.0)),
+                        Some(_) => ()
+                    }
+            }
+        };
+        for(0..n) {
+            i =>
+                let entry = &envs[i];
+                when(opt_str_ref(&entry.1)) {
+                    v =>
+                        let mut kv = clone(&entry.0);
+                        String::push_str(&mut kv, "=");
+                        String::push_str(&mut kv, v);
+                        Vec::push(&mut env_args, kv)
+                }
+        };
+        Vec::push(&mut env_args, program);
+        for(args) { a => Vec::push(&mut env_args, a) };
+        match(cwd) {
+            Some(d) =>
+                let mut sh_args: Vec<String> = Vec::new();
+                Vec::push(&mut sh_args, String::from("-c"));
+                Vec::push(
+                    &mut sh_args,
+                    String::from("cd -- \"$1\" && shift && exec env \"$@\"")
+                );
+                Vec::push(&mut sh_args, String::from("_"));
+                Vec::push(&mut sh_args, clone(d));
+                for(env_args) { a => Vec::push(&mut sh_args, a) };
+                (String::from("sh"), sh_args),
+            None => (String::from("env"), env_args)
+        }
+    }
+}
 
 // A program to run, built a piece at a time as Rust's `std::process::Command`
-// is (each step gives the command back): its arguments, what it reads on
-// its standard input, where its streams go. It is run to its end
-// (`output`, `status`): what it wrote is kept, through files in memory, so
-// nothing waits on a pipe; or started and left running (`spawn`), a
-// `Child`.
-pub struct Command { program: String, args: Vec<String>, input: Vec<u8>, streams: (Stdio, Stdio, Stdio) }
+// is (each step gives the command back): its arguments, environment overrides,
+// working directory, standard input, and stream modes. It is run to its end
+// (`output`, `status`) via the mockable `Process` effect, or started and left
+// running (`spawn`) as a strictly linear `Child` handle.
+pub struct Command {
+    program: String,
+    args: Vec<String>,
+    input: Vec<u8>,
+    streams: (Stdio, Stdio, Stdio),
+    envs: Vec<(String, Option<String>)>,
+    env_cleared: Bool,
+    cwd: Option<String>
+}
 impl Command {
-    pub fn new(program: &str) -> Self { Self { program: String::from(program), args: Vec::new(), input: Vec::new(), streams: (Stdio::Inherit, Stdio::Inherit, Stdio::Inherit) } }
-    pub fn arg(c: Self, a: &str) -> Self { let mut c = c; Vec::push(&mut c.args, String::from(a)); c }
+    pub fn new(program: &str) -> Self {
+        Self {
+            program: String::from(program),
+            args: Vec::new(),
+            input: Vec::new(),
+            streams: (Stdio::Inherit, Stdio::Inherit, Stdio::Inherit),
+            envs: Vec::new(),
+            env_cleared: false,
+            cwd: None
+        }
+    }
+    pub fn arg(c: Self, a: &str) -> Self {
+        let mut c = c;
+        Vec::push(&mut c.args, String::from(a));
+        c
+    }
     pub fn args<'a>(c: Self, more: &[&'a str]) -> Self {
         let mut c = c;
-        let mut i = 0;
-        while({ i < more.len() }) { Vec::push(&mut c.args, String::from(*element_at(&more, i))); i = i + 1 };
+        let n = more.len();
+        for(0..n) {
+            i =>
+                Vec::push(&mut c.args, String::from(*element_at(&more, i)))
+        };
+        c
+    }
+    // Set an environment variable for the child process.
+    pub fn env(c: Self, key: &str, val: &str) -> Self {
+        let mut c = c;
+        set_env_entry(&mut c.envs, key, Some(String::from(val)));
+        c
+    }
+    // Remove an inherited environment variable for the child process.
+    pub fn env_remove(c: Self, key: &str) -> Self {
+        let mut c = c;
+        set_env_entry(&mut c.envs, key, None);
+        c
+    }
+    // Clear the child process's inherited environment.
+    pub fn env_clear(c: Self) -> Self {
+        let mut c = c;
+        c.env_cleared = true;
+        c.envs = Vec::new();
+        c
+    }
+    // Set the working directory for the child process.
+    pub fn current_dir(c: Self, dir: &str) -> Self {
+        let mut c = c;
+        c.cwd = Some(String::from(dir));
         c
     }
     // What it reads on its standard input, run to its end.
-    pub fn stdin_bytes(c: Self, input: Vec<u8>) -> Self { let mut c = c; c.input = input; c }
+    pub fn stdin_bytes(c: Self, input: Vec<u8>) -> Self {
+        let mut c = c;
+        c.input = input;
+        c
+    }
     // Where its standard input, output and error are, started (`spawn`).
     pub fn stdin(c: Self, s: Stdio) -> Self { let mut c = c; c.streams.0 = s; c }
     pub fn stdout(c: Self, s: Stdio) -> Self { let mut c = c; c.streams.1 = s; c }
     pub fn stderr(c: Self, s: Stdio) -> Self { let mut c = c; c.streams.2 = s; c }
     pub fn get_program<'a>(c: &'a Self) -> &'a str { String::as_str(&c.program) }
     pub fn get_args<'a>(c: &'a Self) -> &'a [String] { Vec::as_slice(&c.args) }
+    pub fn get_current_dir<'a>(c: &'a Self) -> Option<&'a str> {
+        match(&c.cwd) { Some(d) => Some(String::as_str(d)), None => None }
+    }
+    pub fn is_env_cleared(c: &Self) -> Bool { c.env_cleared }
     // Run to its end: how it ended and what it wrote.
-    pub fn output(c: Self) -> Result<Finished, IoError> / {Process} { match(c) { Command { program, args, input, streams: _ } => run_process(program, args, input) } }
+    pub fn output(c: Self) -> Result<Output, IoError> / {Process} {
+        match(c) {
+            Command { program, args, input, streams: _, envs, env_cleared, cwd } =>
+                let (prog, argv) = resolve_exec(program, args, &envs, env_cleared, &cwd);
+                match(run_process(prog, argv, input)) {
+                    Ok(fin) => Ok(Output::from_finished(fin)),
+                    Err(e) => Err(e)
+                }
+        }
+    }
     // Run to its end: its exit code.
-    pub fn status(c: Self) -> Result<i32, IoError> / {Process} { match(Command::output(c)) { Ok(f) => Ok(f.code), Err(e) => Err(e) } }
+    pub fn status(c: Self) -> Result<i32, IoError> / {Process} {
+        match(Command::output(c)) { Ok(o) => Ok(o.status), Err(e) => Err(e) }
+    }
     // Started, left running: its pipes, where its streams are piped.
     pub fn spawn(c: &Self) -> Result<Child, IoError> / {ChildProcess} {
-        let modes = stdio_mode(c.streams.0) + 4i32 * stdio_mode(c.streams.1) + 16i32 * stdio_mode(c.streams.2);
-        match(child_spawn(clone(&c.program), clone(&c.args), modes)) {
+        let modes = stdio_mode(c.streams.0) + 4i32 * stdio_mode(c.streams.1)
+            + 16i32 * stdio_mode(c.streams.2);
+        let (prog, argv) = resolve_exec(
+            clone(&c.program),
+            clone(&c.args),
+            &c.envs,
+            c.env_cleared,
+            &c.cwd
+        );
+        match(child_spawn(prog, argv, modes)) {
             Ok((pid, i, o, e)) =>
                 let stdin = if(i >= 0i32) { Some(ChildStdin { fd: i }) } else { None };
                 let stdout = if(o >= 0i32) { Some(ChildStdout { fd: o }) } else { None };
@@ -60,21 +261,27 @@ impl Command {
 
 fn pipe_read_to_end(fd: i32, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
     let start = Vec::len(out);
-    let mut failed = None;
-    let mut going = true;
-    while({ going }) {
+    loop {
         match(file_read(fd, 65536)) {
-            Ok(got) => if(Vec::len(&got) == 0) { going = false } else { Vec::append(out, got) },
-            Err(e) => if(e.code == 4) { () } else { failed = Some(e); going = false }
+            Ok(got) =>
+                if(Vec::len(&got) == 0) {
+                    return(Ok(Vec::len(out) - start), @pipe_read_to_end)
+                } else {
+                    Vec::append(out, got)
+                },
+            Err(e) =>
+                when(e.code != 4) { return(Err(e), @pipe_read_to_end) }
         }
-    };
-    match(failed) { Some(e) => Err(e), None => Ok(Vec::len(out) - start) }
+    }
 }
 
 fn pipe_read_to_string(fd: i32, out: &mut String) -> Result<usize, IoError> / {FileHandle} {
     let mut bytes = Vec::new();
     match(pipe_read_to_end(fd, &mut bytes)) {
-        Ok(n) => match(String::from_utf8(bytes)) { Ok(text) => String::push_string(out, &text); Ok(n), Err(_) => Err(IoError { code: 84 }) },
+        Ok(n) => match(String::from_utf8(bytes)) {
+            Ok(text) => String::push_string(out, &text); Ok(n),
+            Err(_) => Err(IoError { code: 84 })
+        },
         Err(e) => Err(e)
     }
 }
@@ -82,11 +289,11 @@ fn pipe_read_to_string(fd: i32, out: &mut String) -> Result<usize, IoError> / {F
 // A program started and left running (Rust's `std::process::Child`), and
 // the ends kept here of the pipes to its standard input and from its
 // output and error. As a `File` is, a `Child` is used exactly once (spec
-// 29.2, an exact-linear owner): by `wait` or `wait_with_output`, which
-// close what pipes it still has and wait for it to end (a process ended and
-// never waited for stays in the system's table). So is each pipe's end,
-// by `close`. They wait across `ChildProcess`'s and `FileHandle`'s
-// operations, which are declared `[1, 1]`.
+// 29.2, an exact-linear owner): by `wait`, `kill_and_wait`, or
+// `wait_with_output`, which close what pipes it still has and wait for it
+// to end (a process ended and never waited for stays in the system's
+// table). So is each pipe's end, by `close`. They wait across
+// `ChildProcess`'s and `FileHandle`'s operations, which are declared `[1, 1]`.
 
 pub struct ChildStdin { fd: i32 }
 impl Use<[1, 1]> for ChildStdin {}
@@ -103,38 +310,56 @@ impl ChildStdin {
 }
 impl Write for ChildStdin {
     type Effects = {FileHandle};
-    fn write(w: &mut ChildStdin, bytes: Vec<u8>) -> Result<usize, IoError> / {FileHandle} { file_write(w.fd, bytes) }
-    fn flush(w: &mut ChildStdin) -> Result<(), IoError> / {FileHandle} { Ok(()) }
+    fn write(w: &mut ChildStdin, bytes: Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
+        file_write(w.fd, bytes)
+    }
+    fn flush(_w: &mut ChildStdin) -> Result<(), IoError> / {FileHandle} { Ok(()) }
 }
 
 pub struct ChildStdout { fd: i32 }
 impl Use<[1, 1]> for ChildStdout {}
 impl ChildStdout {
-    pub fn read_some(r: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(r.fd, most) }
-    pub fn read_to_end(r: &mut Self, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} { pipe_read_to_end(r.fd, out) }
-    pub fn read_to_string(r: &mut Self, out: &mut String) -> Result<usize, IoError> / {FileHandle} { pipe_read_to_string(r.fd, out) }
+    pub fn read_some(r: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(r.fd, most)
+    }
+    pub fn read_to_end(r: &mut Self, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
+        pipe_read_to_end(r.fd, out)
+    }
+    pub fn read_to_string(r: &mut Self, out: &mut String) -> Result<usize, IoError> / {FileHandle} {
+        pipe_read_to_string(r.fd, out)
+    }
     pub fn close(r: Self) -> Result<(), IoError> / {FileHandle} {
         match(r) { ChildStdout { fd } => file_close(fd) }
     }
 }
 impl Read for ChildStdout {
     type Effects = {FileHandle};
-    fn read(r: &mut ChildStdout, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(r.fd, most) }
+    fn read(r: &mut ChildStdout, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(r.fd, most)
+    }
 }
 
 pub struct ChildStderr { fd: i32 }
 impl Use<[1, 1]> for ChildStderr {}
 impl ChildStderr {
-    pub fn read_some(r: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(r.fd, most) }
-    pub fn read_to_end(r: &mut Self, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} { pipe_read_to_end(r.fd, out) }
-    pub fn read_to_string(r: &mut Self, out: &mut String) -> Result<usize, IoError> / {FileHandle} { pipe_read_to_string(r.fd, out) }
+    pub fn read_some(r: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(r.fd, most)
+    }
+    pub fn read_to_end(r: &mut Self, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
+        pipe_read_to_end(r.fd, out)
+    }
+    pub fn read_to_string(r: &mut Self, out: &mut String) -> Result<usize, IoError> / {FileHandle} {
+        pipe_read_to_string(r.fd, out)
+    }
     pub fn close(r: Self) -> Result<(), IoError> / {FileHandle} {
         match(r) { ChildStderr { fd } => file_close(fd) }
     }
 }
 impl Read for ChildStderr {
     type Effects = {FileHandle};
-    fn read(r: &mut ChildStderr, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(r.fd, most) }
+    fn read(r: &mut ChildStderr, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(r.fd, most)
+    }
 }
 
 pub struct Child {
@@ -164,6 +389,17 @@ impl Child {
     pub fn terminate(c: &mut Self) -> Result<(), IoError> / {ChildProcess} {
         match(c.ended) { Some(_) => Ok(()), None => child_terminate(c.pid) }
     }
+    // Force the child to end (`SIGKILL`), close any remaining pipes, and reap it.
+    // Consumes the linear `Child` handle in one step so it can never leak into a zombie.
+    pub fn kill_and_wait(mut c: Self) -> Result<i32, IoError> / {ChildProcess, FileHandle} {
+        discard(Child::kill(&mut c));
+        Child::wait(c)
+    }
+    // Ask the child to end (`SIGTERM`), close any remaining pipes, and reap it.
+    pub fn terminate_and_wait(mut c: Self) -> Result<i32, IoError> / {ChildProcess, FileHandle} {
+        discard(Child::terminate(&mut c));
+        Child::wait(c)
+    }
     // Whether the child has ended already, without waiting (`WNOHANG`).
     pub fn try_wait(c: &mut Self) -> Result<Option<i32>, IoError> / {ChildProcess} {
         match(c.ended) {
@@ -181,7 +417,7 @@ impl Child {
     pub fn wait(c: Self) -> Result<i32, IoError> / {ChildProcess, FileHandle} {
         match(c) {
             Child { pid, stdin, stdout, stderr, ended } =>
-                match(stdin) { Some(w) => discard(ChildStdin::close(w)), None => () };
+                when(stdin) { w => discard(ChildStdin::close(w)) };
                 let got = match(ended) {
                     Some(code) => Ok(code),
                     None => match(child_wait(pid, true)) {
@@ -190,8 +426,8 @@ impl Child {
                         Err(e) => Err(e)
                     }
                 };
-                match(stdout) { Some(r) => discard(ChildStdout::close(r)), None => () };
-                match(stderr) { Some(r) => discard(ChildStderr::close(r)), None => () };
+                when(stdout) { r => discard(ChildStdout::close(r)) };
+                when(stderr) { r => discard(ChildStderr::close(r)) };
                 got
         }
     }
@@ -201,7 +437,7 @@ impl Child {
     pub fn wait_with_output(c: Self) -> Result<Finished, IoError> / {ChildProcess, FileHandle} {
         match(c) {
             Child { pid, stdin, stdout, stderr, ended } =>
-                match(stdin) { Some(w) => discard(ChildStdin::close(w)), None => () };
+                when(stdin) { w => discard(ChildStdin::close(w)) };
                 let out_fd = match(stdout) { Some(ChildStdout { fd }) => fd, None => 0i32 - 1i32 };
                 let err_fd = match(stderr) { Some(ChildStderr { fd }) => fd, None => 0i32 - 1i32 };
                 let got = child_collect(out_fd, err_fd);
@@ -220,6 +456,14 @@ impl Child {
                         Ok(code) => Ok(Finished { code: code, stdout: out, stderr: err })
                     }
                 }
+        }
+    }
+    // Same as `wait_with_output`, returning `Output` with `.success()`,
+    // `.stdout_str()`, and `.stderr_str()`.
+    pub fn wait_output(c: Self) -> Result<Output, IoError> / {ChildProcess, FileHandle} {
+        match(Child::wait_with_output(c)) {
+            Ok(fin) => Ok(Output::from_finished(fin)),
+            Err(e) => Err(e)
         }
     }
 }
