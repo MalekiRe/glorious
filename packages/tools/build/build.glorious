@@ -47,7 +47,7 @@ fn tick(s: &str) -> String { text("`") + s + "`" }
 fn version_text() -> &'static str { "glorious-build 0.2.0" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --workspace            operate on all workspace members in topological dependency order\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TARGET] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               type-check and compile without linking\n  test [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--color MODE]\n                                               discover & run #[test] functions, tests/*.glorious and [[test]]\n  bench [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--iters N] [--warmup N]\n                                               discover & run #[bench] functions with ns/iter and throughput\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nTargets (--target):\n  linux-x64 | x86_64-linux-gnu                 ELF64 x86-64 Linux\n  win64 | x86_64-windows-gnu                   PE32+ x86-64 Windows (.exe)\n  wasm | wasm32-wasi                           WebAssembly 1.0 / WASI (.wasm)\n  android-arm64 | aarch64-linux-android        Android arm64-v8a (.so)\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
+    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --workspace            operate on all workspace members in topological dependency order\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TARGET] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               type-check and compile without linking\n  test [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--color MODE]\n                                               discover & run #[test] functions, tests/*.glorious and [[test]]\n  bench [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--iters N] [--warmup N]\n                                               discover & run #[bench] functions with ns/iter and throughput\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n  verify [-p PKG] [--extract] [--update-certs] [--mem] [--allow-standard-axioms]\n                                               verify formal proofs via glorious-verify (ZERO Lean required for check)\n\nTargets (--target):\n  linux-x64 | x86_64-linux-gnu                 ELF64 x86-64 Linux\n  win64 | x86_64-windows-gnu                   PE32+ x86-64 Windows (.exe)\n  wasm | wasm32-wasi                           WebAssembly 1.0 / WASI (.wasm)\n  android-arm64 | aarch64-linux-android        Android arm64-v8a (.so)\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  GLORIOUS_VERIFY    verifier path (default `glorious-verify`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -106,6 +106,11 @@ struct Options {
     fmt_check: Bool,
     // (`--markdown`: doc.)
     doc_markdown: Bool,
+    // (`verify` options.)
+    verify_extract: Bool,
+    verify_update: Bool,
+    verify_mem: Bool,
+    verify_std_axioms: Bool,
     // (`update NAME...`.)
     names: Vec<String>
 }
@@ -129,6 +134,10 @@ fn clone_options(o: &Options) -> Options {
         offline: o.offline,
         fmt_check: o.fmt_check,
         doc_markdown: o.doc_markdown,
+        verify_extract: o.verify_extract,
+        verify_update: o.verify_update,
+        verify_mem: o.verify_mem,
+        verify_std_axioms: o.verify_std_axioms,
         names: o.names.clone()
     }
 }
@@ -1347,6 +1356,58 @@ fn doc_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console,
     }
 }
 
+fn verify_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @verify_pkg(Err(e)) };
+    let r = root_of(&p);
+    let all_files = collect_pkg_files(r);
+    let verify_bin = match(variable("GLORIOUS_VERIFY")) { Some(b) => b, None => text("glorious-verify") };
+    let mut targets: Vec<String> = Vec::new();
+    if(o.names.len() > 0) {
+        for_n(o.names.len()) { i => targets.push(paths::join(cwd, o.names[i].as_str())) }
+    } else if(o.verify_extract) {
+        targets.push(paths::join(r.dir.as_str(), r.lib.entry.as_str()))
+    } else {
+        for_n(all_files.len()) { i =>
+            match(fsx::read(all_files[i].as_str())) {
+                Ok(src) => when(src.as_str().contains("verify::lean")) { targets.push(all_files[i].clone()) },
+                Err(_) => ()
+            }
+        };
+        when(targets.len() == 0) { targets.push(paths::join(r.dir.as_str(), r.lib.entry.as_str())) }
+    };
+    let sub = if(o.verify_extract) { "extract" } else if(o.verify_update) { "update-certs" } else { "check" };
+    for_n(targets.len()) { ti =>
+        let mut a: Vec<String> = Vec::new();
+        a.push(text(sub));
+        a.push(targets[ti].clone());
+        when(o.verify_mem and { o.verify_extract or { o.verify_update } }) { a.push(text("--mem")) };
+        when(o.verify_std_axioms and { not(o.verify_extract) } and { not(o.verify_update) }) { a.push(text("--allow-standard-axioms")) };
+        when(o.verify_extract or { o.verify_update }) {
+            match(&o.doc_out) {
+                Some(out_p) => a.push(text("-o")); a.push(paths::join(cwd, out_p.as_str())),
+                None => ()
+            }
+        };
+        let done = match(run_process(verify_bin.clone(), a, Vec::new())) {
+            Ok(d) => d,
+            Err(e) => @verify_pkg(Err(text("could not run ") + tick(verify_bin.as_str()).as_str() + " (" + fsx::why(e).as_str() + "): set GLORIOUS_VERIFY or build it with `sh packages/tools/build/tool.sh packages/tools/verify verify glorious-verify`"))
+        };
+        let code = done.code;
+        let out_s = bytes_text(done.stdout);
+        let err_s = bytes_text(done.stderr);
+        when(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
+            @verify_pkg(Err(text("could not find ") + tick(verify_bin.as_str()).as_str() + ": set GLORIOUS_VERIFY or build it with `sh packages/tools/build/tool.sh packages/tools/verify verify glorious-verify`"))
+        };
+        when(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () };
+        when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
+        when(code != 0i32) {
+            @verify_pkg(Err(text("verification failed for ") + tick(r.name.as_str()).as_str()))
+        }
+    };
+    status("Verified", (r.name.clone() + " (" + targets.len().to_string().as_str() + " file(s))").as_str());
+    Ok(())
+}
+
 fn edit_distance(a: &str, b: &str) -> usize {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
@@ -2057,7 +2118,7 @@ fn android_cmd(rest: &Vec<String>, cwd: &str, base_o: &Options) -> i32
 }
 
 fn suggest_command(bad: &str) -> Option<&'static str> {
-    let cmds = ["new", "build", "run", "check", "test", "bench", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
+    let cmds = ["new", "build", "run", "check", "test", "bench", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "verify", "help"];
     let mut best_d = 3usize;
     let mut best: Option<&'static str> = None;
     for_n(cmds.len()) { i =>
@@ -2209,6 +2270,7 @@ fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<S
     else if(c == "tree") { done(tree_pkg(root, here, o)) }
     else if(c == "fmt") { done(fmt_pkg(root, here, o)) }
     else if(c == "doc") { done(doc_pkg(root, here, o)) }
+    else if(c == "verify") { done(verify_pkg(root, here, o)) }
     else {
         let mut owned_args: Vec<String> = Vec::new();
         for_n(program_args.len()) { ai => owned_args.push(program_args[ai].clone()) };
@@ -2220,7 +2282,8 @@ fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, File
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options {
         manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, list: false, color: None, bench_iters: 0i64, bench_warmup: 10i64, doc_out: None,
-        release: false, workspace: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
+        release: false, workspace: false, locked: false, offline: false, fmt_check: false, doc_markdown: false,
+        verify_extract: false, verify_update: false, verify_mem: false, verify_std_axioms: false, names: Vec::new()
     };
     // (Before the command: global flags; after it, its own.)
     let mut command = String::new();
@@ -2267,7 +2330,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, File
         @main_with(android_cmd(&rest, cwd.as_str(), &o))
     };
     let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "bench" } or { c == "clean" }
-        or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" };
+        or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" } or { c == "verify" };
     when(not(valid_cmd)) {
         eprintln(usage());
         let hint = match(suggest_command(c)) { Some(s) => text(" (did you mean ") + tick(s).as_str() + "?)", None => String::new() };
@@ -2338,6 +2401,16 @@ fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, File
             o.doc_markdown = true
         } else if(own and { c == "doc" } and { w == "--out" }) {
             if(k + 1 < rest.len()) { o.doc_out = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--out needs a directory"))) }
+        } else if(own and { c == "verify" } and { w == "--extract" }) {
+            o.verify_extract = true
+        } else if(own and { c == "verify" } and { w == "--update-certs" }) {
+            o.verify_update = true
+        } else if(own and { c == "verify" } and { w == "--mem" }) {
+            o.verify_mem = true
+        } else if(own and { c == "verify" } and { w == "--allow-standard-axioms" }) {
+            o.verify_std_axioms = true
+        } else if(own and { c == "verify" } and { w == "-o" or { w == "--out" } }) {
+            if(k + 1 < rest.len()) { o.doc_out = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text(w) + " needs a path")) }
         } else if(own and { c != "run" } and { w == "--manifest-path" or { w == "--target-dir" } }) {
             if(k + 1 < rest.len()) {
                 if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
@@ -2348,7 +2421,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, File
             own = false
         } else if(is_tb and { not(w.starts_with("-")) } and { o.filter.is_none() }) {
             o.filter = Some(text(w))
-        } else if(c == "update" and { not(w.starts_with("-")) }) { o.names.push(text(w)) }
+        } else if((c == "update" or { c == "verify" }) and { not(w.starts_with("-")) }) { o.names.push(text(w)) }
         else { @main_with(fail(tick(c) + " takes no " + tick(w).as_str())) };
         k = k + 1
     };

@@ -1,0 +1,64 @@
+-- Pure-CIC Proof Certificate for `push_index` (ring-buffer index advance)
+-- Checked with ZERO Lean installation by `glorious-verify check`!
+#PRELUDE
+
+#NS 1 0 Nat
+#NS 2 1 add
+#NS 3 1 mod
+#NS 4 0 Eq
+#NS 5 4 refl
+#NS 6 0 push_index
+#NS 7 0 head
+#NS 8 0 cap
+#NS 9 0 push_index_wrap_at_last
+#NS 10 0 push_index_step
+
+#US 1 0
+
+#EC 1 1
+#EC 2 2
+#EC 3 3
+#EC 4 4 1
+#EC 5 5 1
+#EN 6 0
+#EN 7 1
+#EN 8 3
+#EN 9 4
+#EN 10 7
+#EN 11 8
+#EV 12 0
+#EV 13 1
+
+-- Type: Nat -> Nat -> Nat
+#EP 20 8 1 1
+#EP 21 7 1 20
+
+-- Body of push_index: fun (head cap : Nat) => Nat.mod (Nat.add head 1) cap
+#EA 22 2 13
+#EA 23 22 7
+#EA 24 3 23
+#EA 25 24 12
+#EL 26 8 1 25
+#EL 27 7 1 26
+
+#DEF 6 21 27
+#BIND 6 6
+
+-- Theorem 1: push_index 7 8 = 0  (ring-buffer wrap-around at capacity boundary)
+#EC 30 6
+#EA 31 4 1
+#EA 32 5 1
+#EA 33 30 10
+#EA 34 33 11
+#EA 35 31 34
+#EA 36 35 6
+#EA 37 32 6
+#THM 9 36 37
+
+-- Theorem 2: push_index 3 8 = 4  (interior increment)
+#EA 40 30 8
+#EA 41 40 11
+#EA 42 31 41
+#EA 43 42 9
+#EA 44 32 9
+#THM 10 43 44

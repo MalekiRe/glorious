@@ -1,121 +1,557 @@
-// Verified CIC Prelude (`Nat`, `Bool`, `Eq`, arithmetic & `ite_nat`) and
-// `lean4export`-style Proof Certificate Parser (`.gproof`).
+// Verified CIC Prelude (`Nat`, `Bool`, `Eq`, `Unit`, `Prod`, `Option`, `String`,
+// arithmetic & bitwise ops) and `lean4export` v2 + `.gproof` Proof Certificate Parser.
 //
 // Strictly outside the trusted CIC kernel: every declaration is validated
-// exclusively through `kernel::check_decl` (ZERO `unsafe`).
+// exclusively through `kernel::check_decl` (ZERO raw/unchecked blocks).
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::kernel::{
-    Env, Span, Decl, DeclKind, RecRule, Binding, empty_span, intern_name, name_str,
-    push_lvls, push_names, push_rules, arr, check_decl,
-    mk_succ, mk_max, mk_imax, mk_lparam, mk_sort, mk_bvar, mk_fvar, mk_const, mk_const0,
-    mk_app, mk_app2, mk_app3, mk_lam, mk_forall, mk_let, mk_nat_lit
-};
+use crate::kernel::{Env, Span, Decl, DeclKind, RecRule, Binding, empty_span, intern_name, name_str,
+    push_lvls, push_names, push_rules, arr, check_decl, add_quot_decls, mk_succ, mk_max, mk_imax,
+    mk_lparam, mk_sort, mk_bvar, mk_fvar, mk_const, mk_const0, mk_app, mk_app2, mk_app3, mk_lam,
+    mk_forall, mk_let, mk_nat_lit, mk_str_lit, mk_proj};
 
 fn def_add(env: &mut Env, name: &str, ty: usize, val: usize) -> Result<(), String> {
     let nm = intern_name(env, name);
     check_decl(env, Decl { name: nm, lparams: empty_span(), ty: ty, kind: DeclKind::Def(val, 0) })
 }
 
+fn def_add_poly(
+    env: &mut Env,
+    name: &str,
+    lparams: Span,
+    ty: usize,
+    val: usize
+) -> Result<(), String> {
+    let nm = intern_name(env, name);
+    check_decl(env, Decl { name: nm, lparams: lparams, ty: ty, kind: DeclKind::Def(val, 0) })
+}
+
+fn prelude_builtin_op(env: &mut Env, name: &str, ty: usize) -> Result<(), String> {
+    env.in_prelude = true;
+    let res = check_decl(
+        env,
+        Decl { name: intern_name(env, name), lparams: empty_span(), ty: ty, kind: DeclKind::Axiom }
+    );
+    env.in_prelude = false;
+    res
+}
+
 pub fn load_prelude(env: &mut Env) -> Result<(), String> {
     when(env.prelude_loaded) { return(Ok(()), @load_prelude) };
     let l1 = mk_succ(env, 0);
     let (prop, type0) = (mk_sort(env, 0), mk_sort(env, l1));
-    let (u_nm, u1_nm, u2_nm) = (intern_name(env, "u"), intern_name(env, "u1"), intern_name(env, "u2"));
-    let (u_l, u1_l, u2_l) = (mk_lparam(env, u_nm), mk_lparam(env, u1_nm), mk_lparam(env, u2_nm));
+    let (u_nm, v_nm, u1_nm, u2_nm) = (
+        intern_name(env, "u"), intern_name(env, "v"),
+        intern_name(env, "u1"), intern_name(env, "u2")
+    );
+    let (u_l, v_l, u1_l, u2_l) = (
+        mk_lparam(env, u_nm), mk_lparam(env, v_nm),
+        mk_lparam(env, u1_nm), mk_lparam(env, u2_nm)
+    );
+    let (su_l, sv_l) = (mk_succ(env, u_l), mk_succ(env, v_l));
+    let max_uv_l = mk_max(env, su_l, sv_l);
     let (sort_u, sort_u1, sort_u2) = (mk_sort(env, u_l), mk_sort(env, u1_l), mk_sort(env, u2_l));
-    let (lp_u, lp_u12) = (push_names(env, &Vec::from_array([u_nm])), push_names(env, &Vec::from_array([u1_nm, u2_nm])));
-    let (ls_u, ls_u2, ls1) = (push_lvls(env, &Vec::from_array([u_l])), push_lvls(env, &Vec::from_array([u2_l])), push_lvls(env, &Vec::from_array([l1])));
-    let (b0, b1, b2, b3, b4) = (mk_bvar(env, 0), mk_bvar(env, 1), mk_bvar(env, 2), mk_bvar(env, 3), mk_bvar(env, 4));
+    let (type_u, type_v, type_uv) = (
+        mk_sort(env, su_l),
+        mk_sort(env, sv_l),
+        mk_sort(env, max_uv_l)
+    );
+    let lp_u = push_names(env, &Vec::from_array([u_nm]));
+    let lp_uv = push_names(env, &Vec::from_array([u_nm, v_nm]));
+    let lp_u12 = push_names(env, &Vec::from_array([u1_nm, u2_nm]));
+    let ls_u = push_lvls(env, &Vec::from_array([u_l]));
+    let ls_uv = push_lvls(env, &Vec::from_array([u_l, v_l]));
+    let ls_u2 = push_lvls(env, &Vec::from_array([u2_l]));
+    let ls1 = push_lvls(env, &Vec::from_array([l1]));
+    let (b0, b1, b2, b3, b4) = (
+        mk_bvar(env, 0),
+        mk_bvar(env, 1),
+        mk_bvar(env, 2),
+        mk_bvar(env, 3),
+        mk_bvar(env, 4)
+    );
 
     // 1. Nat, Nat.zero, Nat.succ, Nat.rec.{u}
-    let (nat_nm, zero_nm, succ_nm, nrec_nm) = (intern_name(env, "Nat"), intern_name(env, "Nat.zero"), intern_name(env, "Nat.succ"), intern_name(env, "Nat.rec"));
-    let (nat_e, zero_e, succ_e) = (mk_const(env, nat_nm, empty_span()), mk_const(env, zero_nm, empty_span()), mk_const(env, succ_nm, empty_span()));
-    check_decl(env, Decl { name: nat_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }).?(@load_prelude);
-    check_decl(env, Decl { name: zero_nm, lparams: empty_span(), ty: nat_e, kind: DeclKind::Constructor(nat_nm, 0, 0, 0) }).?(@load_prelude);
+    let (nat_nm, zero_nm, succ_nm, nrec_nm) = (
+        intern_name(env, "Nat"), intern_name(env, "Nat.zero"),
+        intern_name(env, "Nat.succ"), intern_name(env, "Nat.rec")
+    );
+    let (nat_e, zero_e, succ_e) = (
+        mk_const(env, nat_nm, empty_span()),
+        mk_const(env, zero_nm, empty_span()),
+        mk_const(env, succ_nm, empty_span())
+    );
+    check_decl(
+        env,
+        Decl { name: nat_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: zero_nm,
+            lparams: empty_span(),
+            ty: nat_e,
+            kind: DeclKind::Constructor(nat_nm, 0, 0, 0)
+        }
+    ).?(@load_prelude);
     let succ_ty = arr(env, nat_e, nat_e);
-    check_decl(env, Decl { name: succ_nm, lparams: empty_span(), ty: succ_ty, kind: DeclKind::Constructor(nat_nm, 1, 0, 1) }).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: succ_nm,
+            lparams: empty_span(),
+            ty: succ_ty,
+            kind: DeclKind::Constructor(nat_nm, 1, 0, 1)
+        }
+    ).?(@load_prelude);
     let m_ty = arr(env, nat_e, sort_u);
     let z_ty = mk_app(env, b0, zero_e);
-    let s_ty = mk_forall(env, 0, nat_e, arr(env, mk_app(env, b2, b0), mk_app(env, b3, mk_app(env, succ_e, b1))));
-    let nrec_ty = mk_forall(env, 0, m_ty, arr(env, z_ty, arr(env, s_ty, mk_forall(env, 0, nat_e, mk_app(env, b3, b0)))));
+    let s_ty = mk_forall(
+        env,
+        0,
+        nat_e,
+        arr(env, mk_app(env, b2, b0), mk_app(env, b3, mk_app(env, succ_e, b1)))
+    );
+    let nrec_ty = mk_forall(
+        env,
+        0,
+        m_ty,
+        arr(env, z_ty, arr(env, s_ty, mk_forall(env, 0, nat_e, mk_app(env, b3, b0))))
+    );
     let r_z = mk_lam(env, 0, m_ty, mk_lam(env, 0, z_ty, mk_lam(env, 0, s_ty, b1)));
     let nrec_u = mk_const(env, nrec_nm, ls_u);
-    let r_s = mk_lam(env, 0, m_ty, mk_lam(env, 0, z_ty, mk_lam(env, 0, s_ty, mk_lam(env, 0, nat_e,
-        mk_app2(env, b1, b0, mk_app(env, mk_app3(env, nrec_u, b3, b2, b1), b0))))));
-    let nrules = push_rules(env, &Vec::from_array([RecRule { ctor_name: zero_nm, nfields: 0, rhs: r_z }, RecRule { ctor_name: succ_nm, nfields: 1, rhs: r_s }]));
-    check_decl(env, Decl { name: nrec_nm, lparams: lp_u, ty: nrec_ty, kind: DeclKind::Recursor(nat_nm, 0, 0, 1, 2, false, nrules) }).?(@load_prelude);
+    let r_s = mk_lam(env, 0, m_ty, mk_lam(env, 0, z_ty, mk_lam(env, 0, s_ty, mk_lam(
+        env, 0, nat_e,
+        mk_app2(env, b1, b0, mk_app(env, mk_app3(env, nrec_u, b3, b2, b1), b0))
+    ))));
+    let nrules = push_rules(
+        env,
+        &Vec::from_array([
+            RecRule { ctor_name: zero_nm, nfields: 0, rhs: r_z },
+            RecRule { ctor_name: succ_nm, nfields: 1, rhs: r_s }
+        ])
+    );
+    check_decl(
+        env,
+        Decl {
+            name: nrec_nm,
+            lparams: lp_u,
+            ty: nrec_ty,
+            kind: DeclKind::Recursor(nat_nm, 0, 0, 1, 2, false, nrules)
+        }
+    ).?(@load_prelude);
 
     // 2. Bool, Bool.false, Bool.true, Bool.rec.{u}
-    let (bool_nm, bf_nm, bt_nm, brec_nm) = (intern_name(env, "Bool"), intern_name(env, "Bool.false"), intern_name(env, "Bool.true"), intern_name(env, "Bool.rec"));
-    let (bool_e, bf_e, bt_e) = (mk_const(env, bool_nm, empty_span()), mk_const(env, bf_nm, empty_span()), mk_const(env, bt_nm, empty_span()));
-    check_decl(env, Decl { name: bool_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }).?(@load_prelude);
-    check_decl(env, Decl { name: bf_nm, lparams: empty_span(), ty: bool_e, kind: DeclKind::Constructor(bool_nm, 0, 0, 0) }).?(@load_prelude);
-    check_decl(env, Decl { name: bt_nm, lparams: empty_span(), ty: bool_e, kind: DeclKind::Constructor(bool_nm, 1, 0, 0) }).?(@load_prelude);
-    let (bm_ty, bf_c, bt_c) = (arr(env, bool_e, sort_u), mk_app(env, b0, bf_e), mk_app(env, b1, bt_e));
-    let brec_ty = mk_forall(env, 0, bm_ty, arr(env, bf_c, arr(env, bt_c, mk_forall(env, 0, bool_e, mk_app(env, b3, b0)))));
+    let (bool_nm, bf_nm, bt_nm, brec_nm) = (
+        intern_name(env, "Bool"), intern_name(env, "Bool.false"),
+        intern_name(env, "Bool.true"), intern_name(env, "Bool.rec")
+    );
+    let (bool_e, bf_e, bt_e) = (
+        mk_const(env, bool_nm, empty_span()),
+        mk_const(env, bf_nm, empty_span()),
+        mk_const(env, bt_nm, empty_span())
+    );
+    check_decl(
+        env,
+        Decl { name: bool_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: bf_nm,
+            lparams: empty_span(),
+            ty: bool_e,
+            kind: DeclKind::Constructor(bool_nm, 0, 0, 0)
+        }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: bt_nm,
+            lparams: empty_span(),
+            ty: bool_e,
+            kind: DeclKind::Constructor(bool_nm, 1, 0, 0)
+        }
+    ).?(@load_prelude);
+    let (bm_ty, bf_c, bt_c) = (
+        arr(env, bool_e, sort_u),
+        mk_app(env, b0, bf_e),
+        mk_app(env, b1, bt_e)
+    );
+    let brec_ty = mk_forall(
+        env,
+        0,
+        bm_ty,
+        arr(env, bf_c, arr(env, bt_c, mk_forall(env, 0, bool_e, mk_app(env, b3, b0))))
+    );
     let br_f = mk_lam(env, 0, bm_ty, mk_lam(env, 0, bf_c, mk_lam(env, 0, bt_c, b1)));
     let br_t = mk_lam(env, 0, bm_ty, mk_lam(env, 0, bf_c, mk_lam(env, 0, bt_c, b0)));
-    let brules = push_rules(env, &Vec::from_array([RecRule { ctor_name: bf_nm, nfields: 0, rhs: br_f }, RecRule { ctor_name: bt_nm, nfields: 0, rhs: br_t }]));
-    check_decl(env, Decl { name: brec_nm, lparams: lp_u, ty: brec_ty, kind: DeclKind::Recursor(bool_nm, 0, 0, 1, 2, false, brules) }).?(@load_prelude);
+    let brules = push_rules(
+        env,
+        &Vec::from_array([
+            RecRule { ctor_name: bf_nm, nfields: 0, rhs: br_f },
+            RecRule { ctor_name: bt_nm, nfields: 0, rhs: br_t }
+        ])
+    );
+    check_decl(
+        env,
+        Decl {
+            name: brec_nm,
+            lparams: lp_u,
+            ty: brec_ty,
+            kind: DeclKind::Recursor(bool_nm, 0, 0, 1, 2, false, brules)
+        }
+    ).?(@load_prelude);
 
     // 3. Eq.{u}, Eq.refl.{u}, Eq.rec.{u1, u2}
-    let (eq_nm, refl_nm, erec_nm) = (intern_name(env, "Eq"), intern_name(env, "Eq.refl"), intern_name(env, "Eq.rec"));
+    let (eq_nm, refl_nm, erec_nm) = (
+        intern_name(env, "Eq"),
+        intern_name(env, "Eq.refl"),
+        intern_name(env, "Eq.rec")
+    );
     let eq_ty = mk_forall(env, 0, sort_u, mk_forall(env, 0, b0, arr(env, b1, prop)));
-    check_decl(env, Decl { name: eq_nm, lparams: lp_u, ty: eq_ty, kind: DeclKind::Inductive(2, 1) }).?(@load_prelude);
-    let (eq_u, eq_u2, refl_u2) = (mk_const(env, eq_nm, ls_u), mk_const(env, eq_nm, ls_u2), mk_const(env, refl_nm, ls_u2));
+    check_decl(
+        env,
+        Decl { name: eq_nm, lparams: lp_u, ty: eq_ty, kind: DeclKind::Inductive(2, 1) }
+    ).?(@load_prelude);
+    let (eq_u, eq_u2, refl_u2) = (
+        mk_const(env, eq_nm, ls_u),
+        mk_const(env, eq_nm, ls_u2),
+        mk_const(env, refl_nm, ls_u2)
+    );
     let refl_ty = mk_forall(env, 0, sort_u, mk_forall(env, 0, b0, mk_app3(env, eq_u, b1, b0, b0)));
-    check_decl(env, Decl { name: refl_nm, lparams: lp_u, ty: refl_ty, kind: DeclKind::Constructor(eq_nm, 0, 2, 0) }).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: refl_nm,
+            lparams: lp_u,
+            ty: refl_ty,
+            kind: DeclKind::Constructor(eq_nm, 0, 2, 0)
+        }
+    ).?(@load_prelude);
     let em_ty = mk_forall(env, 0, b1, arr(env, mk_app3(env, eq_u2, b2, b1, b0), sort_u1));
     let eh_ty = mk_app2(env, b0, b1, mk_app2(env, refl_u2, b2, b1));
-    let et_ty = mk_forall(env, 0, b3, mk_forall(env, 0, mk_app3(env, eq_u2, b4, b3, b0), mk_app2(env, b3, b1, b0)));
-    let erec_ty = mk_forall(env, 0, sort_u2, mk_forall(env, 0, b0, mk_forall(env, 0, em_ty, arr(env, eh_ty, et_ty))));
-    let er_rhs = mk_lam(env, 0, sort_u2, mk_lam(env, 0, b0, mk_lam(env, 0, em_ty, mk_lam(env, 0, eh_ty, b0))));
-    let erules = push_rules(env, &Vec::from_array([RecRule { ctor_name: refl_nm, nfields: 0, rhs: er_rhs }]));
-    check_decl(env, Decl { name: erec_nm, lparams: lp_u12, ty: erec_ty, kind: DeclKind::Recursor(eq_nm, 2, 1, 1, 1, true, erules) }).?(@load_prelude);
+    let et_ty = mk_forall(
+        env,
+        0,
+        b3,
+        mk_forall(env, 0, mk_app3(env, eq_u2, b4, b3, b0), mk_app2(env, b3, b1, b0))
+    );
+    let erec_ty = mk_forall(
+        env,
+        0,
+        sort_u2,
+        mk_forall(env, 0, b0, mk_forall(env, 0, em_ty, arr(env, eh_ty, et_ty)))
+    );
+    let er_rhs = mk_lam(
+        env,
+        0,
+        sort_u2,
+        mk_lam(env, 0, b0, mk_lam(env, 0, em_ty, mk_lam(env, 0, eh_ty, b0)))
+    );
+    let erules = push_rules(
+        env,
+        &Vec::from_array([RecRule { ctor_name: refl_nm, nfields: 0, rhs: er_rhs }])
+    );
+    check_decl(
+        env,
+        Decl {
+            name: erec_nm,
+            lparams: lp_u12,
+            ty: erec_ty,
+            kind: DeclKind::Recursor(eq_nm, 2, 1, 1, 1, true, erules)
+        }
+    ).?(@load_prelude);
 
-    // 4. Checked Nat & Bool arithmetic definitions
+    // 4. Unit, Unit.unit, String
+    let (unit_nm, uunit_nm, str_nm) = (
+        intern_name(env, "Unit"),
+        intern_name(env, "Unit.unit"),
+        intern_name(env, "String")
+    );
+    let unit_e = mk_const(env, unit_nm, empty_span());
+    check_decl(
+        env,
+        Decl { name: unit_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: uunit_nm,
+            lparams: empty_span(),
+            ty: unit_e,
+            kind: DeclKind::Constructor(unit_nm, 0, 0, 0)
+        }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl { name: str_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@load_prelude);
+
+    // 5. Prod.{u, v}, Prod.mk.{u, v}, Prod.fst.{u, v}, Prod.snd.{u, v} (uses Expr::Proj!)
+    let (prod_nm, pmk_nm) = (intern_name(env, "Prod"), intern_name(env, "Prod.mk"));
+    let prod_uv = mk_const(env, prod_nm, ls_uv);
+    let prod_ty = arr(env, type_u, arr(env, type_v, type_uv));
+    check_decl(
+        env,
+        Decl { name: prod_nm, lparams: lp_uv, ty: prod_ty, kind: DeclKind::Inductive(2, 0) }
+    ).?(@load_prelude);
+    let pmk_ty = mk_forall(
+        env,
+        0,
+        type_u,
+        mk_forall(env, 0, type_v, arr(env, b1, arr(env, b1, mk_app2(env, prod_uv, b3, b2))))
+    );
+    check_decl(
+        env,
+        Decl {
+            name: pmk_nm,
+            lparams: lp_uv,
+            ty: pmk_ty,
+            kind: DeclKind::Constructor(prod_nm, 0, 2, 2)
+        }
+    ).?(@load_prelude);
+    let pfst_ty = mk_forall(
+        env,
+        0,
+        type_u,
+        mk_forall(env, 0, type_v, arr(env, mk_app2(env, prod_uv, b1, b0), b2))
+    );
+    let pfst_val = mk_lam(
+        env,
+        0,
+        type_u,
+        mk_lam(
+            env,
+            0,
+            type_v,
+            mk_lam(env, 0, mk_app2(env, prod_uv, b1, b0), mk_proj(env, prod_nm, 0, b0))
+        )
+    );
+    def_add_poly(env, "Prod.fst", lp_uv, pfst_ty, pfst_val).?(@load_prelude);
+    let psnd_ty = mk_forall(
+        env,
+        0,
+        type_u,
+        mk_forall(env, 0, type_v, arr(env, mk_app2(env, prod_uv, b1, b0), b1))
+    );
+    let psnd_val = mk_lam(
+        env,
+        0,
+        type_u,
+        mk_lam(
+            env,
+            0,
+            type_v,
+            mk_lam(env, 0, mk_app2(env, prod_uv, b1, b0), mk_proj(env, prod_nm, 1, b0))
+        )
+    );
+    def_add_poly(env, "Prod.snd", lp_uv, psnd_ty, psnd_val).?(@load_prelude);
+
+    // 6. Option.{u}, Option.none.{u}, Option.some.{u}
+    let (opt_nm, none_nm, some_nm) = (
+        intern_name(env, "Option"),
+        intern_name(env, "Option.none"),
+        intern_name(env, "Option.some")
+    );
+    let opt_u = mk_const(env, opt_nm, ls_u);
+    check_decl(
+        env,
+        Decl {
+            name: opt_nm,
+            lparams: lp_u,
+            ty: arr(env, type_u, type_u),
+            kind: DeclKind::Inductive(1, 0)
+        }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: none_nm,
+            lparams: lp_u,
+            ty: mk_forall(env, 0, type_u, mk_app(env, opt_u, b0)),
+            kind: DeclKind::Constructor(opt_nm, 0, 1, 0)
+        }
+    ).?(@load_prelude);
+    check_decl(
+        env,
+        Decl {
+            name: some_nm,
+            lparams: lp_u,
+            ty: mk_forall(env, 0, type_u, arr(env, b0, mk_app(env, opt_u, b1))),
+            kind: DeclKind::Constructor(opt_nm, 1, 1, 1)
+        }
+    ).?(@load_prelude);
+
+    // 7. Checked Nat & Bool arithmetic & bitwise definitions
     let (nrec1, brec1) = (mk_const(env, nrec_nm, ls1), mk_const(env, brec_nm, ls1));
-    let (m_nat, m_bool, bm_bool, bm_nat) = (mk_lam(env, 0, nat_e, nat_e), mk_lam(env, 0, nat_e, bool_e), mk_lam(env, 0, bool_e, bool_e), mk_lam(env, 0, bool_e, nat_e));
-    let (nat2, nat2b) = (arr(env, nat_e, arr(env, nat_e, nat_e)), arr(env, nat_e, arr(env, nat_e, bool_e)));
-    def_add(env, "Nat.add", nat2, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e,
-        mk_app(env, mk_app3(env, nrec1, m_nat, b0, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, succ_e, b0)))), b1)))).?(@load_prelude);
-    def_add(env, "Nat.pred", arr(env, nat_e, nat_e), mk_lam(env, 0, nat_e,
-        mk_app(env, mk_app3(env, nrec1, m_nat, zero_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, b1))), b0))).?(@load_prelude);
+    let (m_nat, m_bool, bm_bool, bm_nat) = (
+        mk_lam(env, 0, nat_e, nat_e), mk_lam(env, 0, nat_e, bool_e),
+        mk_lam(env, 0, bool_e, bool_e), mk_lam(env, 0, bool_e, nat_e)
+    );
+    let (nat2, nat2b) = (
+        arr(env, nat_e, arr(env, nat_e, nat_e)),
+        arr(env, nat_e, arr(env, nat_e, bool_e))
+    );
+    def_add(env, "Nat.add", nat2, mk_lam(env, 0, nat_e, mk_lam(
+        env, 0, nat_e,
+        mk_app(
+            env,
+            mk_app3(
+                env,
+                nrec1,
+                m_nat,
+                b0,
+                mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, succ_e, b0)))
+            ),
+            b1
+        )
+    ))).?(@load_prelude);
+    def_add(env, "Nat.pred", arr(env, nat_e, nat_e), mk_lam(
+        env, 0, nat_e,
+        mk_app(
+            env,
+            mk_app3(env, nrec1, m_nat, zero_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, b1))),
+            b0
+        )
+    )).?(@load_prelude);
     let pred_e = mk_const0(env, "Nat.pred");
-    def_add(env, "Nat.sub", nat2, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e,
-        mk_app(env, mk_app3(env, nrec1, m_nat, b1, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, pred_e, b0)))), b0)))).?(@load_prelude);
+    def_add(env, "Nat.sub", nat2, mk_lam(env, 0, nat_e, mk_lam(
+        env, 0, nat_e,
+        mk_app(
+            env,
+            mk_app3(
+                env,
+                nrec1,
+                m_nat,
+                b1,
+                mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, pred_e, b0)))
+            ),
+            b0
+        )
+    ))).?(@load_prelude);
     let add_e = mk_const0(env, "Nat.add");
-    def_add(env, "Nat.mul", nat2, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e,
-        mk_app(env, mk_app3(env, nrec1, m_nat, zero_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app2(env, add_e, b0, b2)))), b1)))).?(@load_prelude);
-    check_decl(env, Decl { name: intern_name(env, "Nat.div"), lparams: empty_span(), ty: nat2, kind: DeclKind::Axiom }).?(@load_prelude);
-    check_decl(env, Decl { name: intern_name(env, "Nat.mod"), lparams: empty_span(), ty: nat2, kind: DeclKind::Axiom }).?(@load_prelude);
-    def_add(env, "Nat.isZero", arr(env, nat_e, bool_e), mk_lam(env, 0, nat_e,
-        mk_app(env, mk_app3(env, nrec1, m_bool, bt_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, bool_e, bf_e))), b0))).?(@load_prelude);
-    def_add(env, "Bool.not", arr(env, bool_e, bool_e), mk_lam(env, 0, bool_e, mk_app(env, mk_app3(env, brec1, bm_bool, bt_e, bf_e), b0))).?(@load_prelude);
-    def_add(env, "Bool.and", arr(env, bool_e, arr(env, bool_e, bool_e)), mk_lam(env, 0, bool_e, mk_lam(env, 0, bool_e, mk_app(env, mk_app3(env, brec1, bm_bool, bf_e, b0), b1)))).?(@load_prelude);
+    def_add(env, "Nat.mul", nat2, mk_lam(env, 0, nat_e, mk_lam(
+        env, 0, nat_e,
+        mk_app(
+            env,
+            mk_app3(
+                env,
+                nrec1,
+                m_nat,
+                zero_e,
+                mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app2(env, add_e, b0, b2)))
+            ),
+            b1
+        )
+    ))).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.div", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.mod", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.land", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.lor", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.xor", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.shiftLeft", nat2).?(@load_prelude);
+    prelude_builtin_op(env, "Nat.shiftRight", nat2).?(@load_prelude);
+    def_add(env, "Nat.isZero", arr(env, nat_e, bool_e), mk_lam(
+        env, 0, nat_e,
+        mk_app(
+            env,
+            mk_app3(env, nrec1, m_bool, bt_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, bool_e, bf_e))),
+            b0
+        )
+    )).?(@load_prelude);
+    def_add(
+        env,
+        "Bool.not",
+        arr(env, bool_e, bool_e),
+        mk_lam(env, 0, bool_e, mk_app(env, mk_app3(env, brec1, bm_bool, bt_e, bf_e), b0))
+    ).?(@load_prelude);
+    def_add(
+        env, "Bool.and", arr(env, bool_e, arr(env, bool_e, bool_e)),
+        mk_lam(
+            env,
+            0,
+            bool_e,
+            mk_lam(env, 0, bool_e, mk_app(env, mk_app3(env, brec1, bm_bool, bf_e, b0), b1))
+        )
+    ).?(@load_prelude);
+    def_add(
+        env, "Bool.or", arr(env, bool_e, arr(env, bool_e, bool_e)),
+        mk_lam(
+            env,
+            0,
+            bool_e,
+            mk_lam(env, 0, bool_e, mk_app(env, mk_app3(env, brec1, bm_bool, b0, bt_e), b1))
+        )
+    ).?(@load_prelude);
     let (iz_e, sub_e) = (mk_const0(env, "Nat.isZero"), mk_const0(env, "Nat.sub"));
-    def_add(env, "Nat.ble", nat2b, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, iz_e, mk_app2(env, sub_e, b1, b0))))).?(@load_prelude);
+    def_add(
+        env,
+        "Nat.ble",
+        nat2b,
+        mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, iz_e, mk_app2(env, sub_e, b1, b0))))
+    ).?(@load_prelude);
     let (ble_e, band_e) = (mk_const0(env, "Nat.ble"), mk_const0(env, "Bool.and"));
-    def_add(env, "Nat.blt", nat2b, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app2(env, ble_e, mk_app(env, succ_e, b1), b0)))).?(@load_prelude);
-    def_add(env, "Nat.beq", nat2b, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app2(env, band_e, mk_app2(env, ble_e, b1, b0), mk_app2(env, ble_e, b0, b1))))).?(@load_prelude);
-    def_add(env, "ite_nat", arr(env, bool_e, arr(env, nat_e, arr(env, nat_e, nat_e))),
-        mk_lam(env, 0, bool_e, mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app(env, mk_app3(env, brec1, bm_nat, b0, b1), b2))))).?(@load_prelude);
+    def_add(
+        env,
+        "Nat.blt",
+        nat2b,
+        mk_lam(
+            env,
+            0,
+            nat_e,
+            mk_lam(env, 0, nat_e, mk_app2(env, ble_e, mk_app(env, succ_e, b1), b0))
+        )
+    ).?(@load_prelude);
+    def_add(
+        env,
+        "Nat.beq",
+        nat2b,
+        mk_lam(
+            env,
+            0,
+            nat_e,
+            mk_lam(
+                env,
+                0,
+                nat_e,
+                mk_app2(env, band_e, mk_app2(env, ble_e, b1, b0), mk_app2(env, ble_e, b0, b1))
+            )
+        )
+    ).?(@load_prelude);
+    def_add(
+        env, "ite_nat", arr(env, bool_e, arr(env, nat_e, arr(env, nat_e, nat_e))),
+        mk_lam(
+            env,
+            0,
+            bool_e,
+            mk_lam(
+                env,
+                0,
+                nat_e,
+                mk_lam(env, 0, nat_e, mk_app(env, mk_app3(env, brec1, bm_nat, b0, b1), b2))
+            )
+        )
+    ).?(@load_prelude);
     env.prelude_loaded = true;
     Ok(())
 }
 
-// --- `lean4export`-Style Certificate Parser & Checker ---
+// --- `lean4export` v2 & `.gproof` Certificate Parser & Checker ---
 
 fn split_ws(line: &str) -> Vec<String> {
     let bs = line.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut i = 0usize;
     while({ i < bs.len() }) {
-        while({ i < bs.len() and { bs[i] == 32u8 or { bs[i] == 9u8 } or { bs[i] == 13u8 } } }) { i = i + 1 };
+        while({ i < bs.len() and { bs[i] == 32u8 or { bs[i] == 9u8 } or { bs[i] == 13u8 } } }) {
+            i = i + 1
+        };
         let start = i;
-        while({ i < bs.len() and { bs[i] != 32u8 } and { bs[i] != 9u8 } and { bs[i] != 13u8 } }) { i = i + 1 };
+        while({ i < bs.len() and { bs[i] != 32u8 } and { bs[i] != 9u8 } and { bs[i] != 13u8 } }) {
+            i = i + 1
+        };
         when(i > start) { Vec::push(&mut out, String::from(line.slice(start, i))) }
     };
     out
@@ -125,143 +561,410 @@ fn parse_u64(s: &str) -> Result<u64, String> {
     let bs = s.as_bytes();
     when(bs.len() == 0) { return(Err(String::from("empty integer")), @parse_u64) };
     let mut acc = 0u64;
-    for_n(bs.len()) { i =>
-        let c = int(bs[i]);
-        when(c < 48 or { c > 57 }) { return(Err(str_cat(("invalid integer `", s, "`"))), @parse_u64) };
-        acc = acc * 10u64 + ((c - 48) as u64)
+    for_n(bs.len()) {
+        i =>
+            let c = int(bs[i]);
+            when(c < 48 or { c > 57 }) {
+                return(Err(str_cat(("invalid integer `", s, "`"))), @parse_u64)
+            };
+            acc = acc * 10u64 + ((c - 48) as u64)
     };
     Ok(acc)
 }
 
+fn hex_nibble(c: i64) -> Option<u8> {
+    if(c >= 48 and { c <= 57 }) { Some((c - 48) as u8) }
+    else if(c >= 97 and { c <= 102 }) { Some((c - 87) as u8) }
+    else if(c >= 65 and { c <= 70 }) { Some((c - 55) as u8) }
+    else { None }
+}
+
+fn decode_hex_bytes(toks: &Vec<String>, from: usize) -> Result<String, String> {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut k = from;
+    while({ k < toks.len() }) {
+        let s = toks[k].as_str();
+        let bs = s.as_bytes();
+        when(bs.len() != 2) {
+            return(Err(str_cat(("invalid hex byte `", s, "` in #ELS"))), @decode_hex_bytes)
+        };
+        let hi = match(hex_nibble(int(bs[0]))) {
+            Some(v) => v,
+            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+        };
+        let lo = match(hex_nibble(int(bs[1]))) {
+            Some(v) => v,
+            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+        };
+        Vec::push(&mut bytes, hi * 16u8 + lo);
+        k = k + 1
+    };
+    match(String::from_utf8(bytes)) {
+        Ok(s) => Ok(s),
+        Err(_) => Err(String::from("invalid UTF-8 in #ELS string literal"))
+    }
+}
+
+fn is_version_header(s: &str) -> Bool {
+    let bs = s.as_bytes();
+    when(bs.len() < 3) { return(false, @is_version_header) };
+    let mut dots = 0usize;
+    for_n(bs.len()) {
+        i =>
+            let c = int(bs[i]);
+            if(c == 46) { dots = dots + 1 }
+            else when(c < 48 or { c > 57 }) { return(false, @is_version_header) }
+    };
+    dots >= 1
+}
+
+fn is_binder_info_tok(s: &str) -> Bool {
+    s == "#BD" or { s == "#BI" } or { s == "#BS" } or { s == "#BC" }
+}
+
 fn tok_u(toks: &Vec<String>, idx: usize, ln: usize) -> Result<usize, String> {
-    when(idx >= toks.len()) { return(Err(str_cat(("line ", ln, ": missing argument ", idx))), @tok_u) };
-    match(parse_u64(toks[idx].as_str())) { Ok(v) => Ok(v as usize), Err(e) => Err(str_cat(("line ", ln, ": ", e.as_str()))) }
+    when(idx >= toks.len()) {
+        return(Err(str_cat(("line ", ln, ": missing argument ", idx))), @tok_u)
+    };
+    match(parse_u64(toks[idx].as_str())) {
+        Ok(v) => Ok(v as usize),
+        Err(e) => Err(str_cat(("line ", ln, ": ", e.as_str())))
+    }
 }
 
-fn tok_id(toks: &Vec<String>, idx: usize, m: &HashMap<usize, usize>, kind: &str, ln: usize) -> Result<usize, String> {
+fn tok_id(
+    toks: &Vec<String>,
+    idx: usize,
+    m: &HashMap<usize, usize>,
+    kind: &str,
+    ln: usize
+) -> Result<usize, String> {
     let k = tok_u(toks, idx, ln).?(@tok_id);
-    match(HashMap::get(m, &k)) { Some(v) => Ok(*v), None => Err(str_cat(("line ", ln, ": undefined ", kind, " id ", k))) }
+    match(HashMap::get(m, &k)) {
+        Some(v) => Ok(*v),
+        None => Err(str_cat(("line ", ln, ": undefined ", kind, " id ", k)))
+    }
 }
 
-fn parse_ids_span(env: &mut Env, toks: &Vec<String>, from: usize, m: &HashMap<usize, usize>, kind: &str, is_lvl: Bool, ln: usize) -> Result<Span, String> {
+fn parse_ids_span(
+    env: &mut Env,
+    toks: &Vec<String>,
+    from: usize,
+    m: &HashMap<usize, usize>,
+    kind: &str,
+    is_lvl: Bool,
+    ln: usize
+) -> Result<Span, String> {
     let mut xs: Vec<usize> = Vec::new();
     let mut k = from;
-    while({ k < toks.len() }) { Vec::push(&mut xs, tok_id(toks, k, m, kind, ln).?(@parse_ids_span)); k = k + 1 };
+    while({ k < toks.len() }) {
+        Vec::push(&mut xs, tok_id(toks, k, m, kind, ln).?(@parse_ids_span));
+        k = k + 1
+    };
     Ok(if(is_lvl) { push_lvls(env, &xs) } else { push_names(env, &xs) })
 }
 
 pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
-    let (mut nt, mut ut, mut et): (HashMap<usize, usize>, HashMap<usize, usize>, HashMap<usize, usize>) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut nt, mut ut, mut et): (
+        HashMap<usize, usize>,
+        HashMap<usize, usize>,
+        HashMap<usize, usize>
+    ) = (HashMap::new(), HashMap::new(), HashMap::new());
     let _ = HashMap::insert(&mut nt, 0, 0);
     let _ = HashMap::insert(&mut ut, 0, 0);
     let lines = text.split("\n");
     let mut decl_count = 0usize;
-    for_n(lines.len()) { li =>
-        let toks = split_ws(lines[li]);
-        when(toks.len() > 0) {
-            let (tag, ln) = (toks[0].as_str(), li + 1);
-            when(not(tag.starts_with("--")) and { not(tag.starts_with("//")) }) {
-                if(tag == "#PRELUDE") {
-                    match(load_prelude(env)) { Ok(_) => (), Err(e) => return(Err(str_cat(("line ", ln, ": ", e.as_str()))), @check_cert_text) }
-                } else if(tag == "#NS") {
-                    when(toks.len() != 4) { return(Err(str_cat(("line ", ln, ": #NS expects 3 args"))), @check_cert_text) };
-                    let (id, par) = (tok_u(&toks, 1, ln).?(@check_cert_text), tok_u(&toks, 2, ln).?(@check_cert_text));
-                    let pid = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
-                    let full = if(par == 0) { clone(&toks[3]) } else { str_cat((name_str(env, pid), ".", toks[3].as_str())) };
-                    let nid = intern_name(env, full.as_str());
-                    let _ = HashMap::insert(&mut nt, id, nid); ()
-                } else if(tag == "#US") {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let a = tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text);
-                    let _ = HashMap::insert(&mut ut, id, mk_succ(env, a)); ()
-                } else if(tag == "#UM" or { tag == "#UIM" }) {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let (a, b) = (tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text), tok_id(&toks, 3, &ut, "level", ln).?(@check_cert_text));
-                    let lv = if(tag == "#UM") { mk_max(env, a, b) } else { mk_imax(env, a, b) };
-                    let _ = HashMap::insert(&mut ut, id, lv); ()
-                } else if(tag == "#UP") {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
-                    let _ = HashMap::insert(&mut ut, id, mk_lparam(env, nm)); ()
-                } else if(tag == "#EV" or { tag == "#EF" } or { tag == "#EN" } or { tag == "#ES" }) {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let ex = if(tag == "#EV") { mk_bvar(env, tok_u(&toks, 2, ln).?(@check_cert_text)) }
-                        else if(tag == "#EF") { mk_fvar(env, tok_u(&toks, 2, ln).?(@check_cert_text)) }
-                        else if(tag == "#EN") { mk_nat_lit(env, parse_u64(toks[2].as_str()).?(@check_cert_text)) }
-                        else { mk_sort(env, tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text)) };
-                    let _ = HashMap::insert(&mut et, id, ex); ()
-                } else if(tag == "#EC") {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
-                    let sp = parse_ids_span(env, &toks, 3, &ut, "level", true, ln).?(@check_cert_text);
-                    let _ = HashMap::insert(&mut et, id, mk_const(env, nm, sp)); ()
-                } else if(tag == "#EA") {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let (f, a) = (tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text), tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text));
-                    let _ = HashMap::insert(&mut et, id, mk_app(env, f, a)); ()
-                } else if(tag == "#EL" or { tag == "#EP" }) {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
-                    let (ty, b) = (tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text), tok_id(&toks, 4, &et, "expr", ln).?(@check_cert_text));
-                    let _ = HashMap::insert(&mut et, id, if(tag == "#EL") { mk_lam(env, nm, ty, b) } else { mk_forall(env, nm, ty, b) }); ()
-                } else if(tag == "#EZ") {
-                    let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                    let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
-                    let (ty, v, b) = (tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text), tok_id(&toks, 4, &et, "expr", ln).?(@check_cert_text), tok_id(&toks, 5, &et, "expr", ln).?(@check_cert_text));
-                    let _ = HashMap::insert(&mut et, id, mk_let(env, nm, ty, v, b)); ()
-                } else if(tag == "#AX" or { tag == "#DEF" } or { tag == "#THM" }) {
-                    let nm = tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text);
-                    let ty = tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text);
-                    let (dk, lp_from) = if(tag == "#AX") { (DeclKind::Axiom, 3usize) }
-                        else {
-                            let val = tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text);
-                            (if(tag == "#DEF") { DeclKind::Def(val, 0) } else { DeclKind::Theorem(val) }, 4usize)
+    for_n(lines.len()) {
+        li =>
+            let toks = split_ws(lines[li]);
+            when(toks.len() > 0) {
+                let (tag, ln) = (toks[0].as_str(), li + 1);
+                when(not(tag.starts_with("--")) and { not(tag.starts_with("//")) }
+                    and { not(toks.len() == 1 and { is_version_header(tag) }) }) {
+                    if(tag == "#PRELUDE") {
+                        match(load_prelude(env)) {
+                            Ok(_) => (),
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#QUOT") {
+                        match(add_quot_decls(env)) {
+                            Ok(_) => decl_count = decl_count + 4,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#NS" or { tag == "#NI" }) {
+                        when(toks.len() != 4) {
+                            return(
+                                Err(str_cat(("line ", ln, ": ", tag, " expects 3 args"))),
+                                @check_cert_text
+                            )
                         };
-                    let lp = parse_ids_span(env, &toks, lp_from, &nt, "name", false, ln).?(@check_cert_text);
-                    match(check_decl(env, Decl { name: nm, lparams: lp, ty: ty, kind: dk })) {
-                        Ok(_) => decl_count = decl_count + 1,
-                        Err(e) => return(Err(str_cat(("line ", ln, ": ", e.as_str()))), @check_cert_text)
+                        let (id, par) = (
+                            tok_u(&toks, 1, ln).?(@check_cert_text),
+                            tok_u(&toks, 2, ln).?(@check_cert_text)
+                        );
+                        let pid = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
+                        let full = if(par == 0) { clone(&toks[3]) } else {
+                            str_cat((name_str(env, pid), ".", toks[3].as_str()))
+                        };
+                        let nid = intern_name(env, full.as_str());
+                        let _ = HashMap::insert(&mut nt, id, nid); ()
+                    } else if(tag == "#US") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let a = tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text);
+                        let _ = HashMap::insert(&mut ut, id, mk_succ(env, a)); ()
+                    } else if(tag == "#UM" or { tag == "#UIM" }) {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let (a, b) = (
+                            tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text),
+                            tok_id(&toks, 3, &ut, "level", ln).?(@check_cert_text)
+                        );
+                        let lv = if(tag == "#UM") { mk_max(env, a, b) } else { mk_imax(env, a, b) };
+                        let _ = HashMap::insert(&mut ut, id, lv); ()
+                    } else if(tag == "#UP") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
+                        let _ = HashMap::insert(&mut ut, id, mk_lparam(env, nm)); ()
+                    } else if(tag == "#EV" or { tag == "#EF" } or { tag == "#EN" }
+                        or { tag == "#ELN" } or { tag == "#ES" }) {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let ex = if(tag == "#EV") {
+                            mk_bvar(env, tok_u(&toks, 2, ln).?(@check_cert_text))
+                        }
+                        else if(tag == "#EF") {
+                            mk_fvar(env, tok_u(&toks, 2, ln).?(@check_cert_text))
+                        }
+                        else if(tag == "#EN" or { tag == "#ELN" }) {
+                            mk_nat_lit(env, parse_u64(toks[2].as_str()).?(@check_cert_text))
+                        }
+                        else {
+                            mk_sort(env, tok_id(&toks, 2, &ut, "level", ln).?(@check_cert_text))
+                        };
+                        let _ = HashMap::insert(&mut et, id, ex); ()
+                    } else if(tag == "#ELS") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let s = match(decode_hex_bytes(&toks, 2)) {
+                            Ok(v) => v,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        };
+                        let _ = HashMap::insert(&mut et, id, mk_str_lit(env, s.as_str())); ()
+                    } else if(tag == "#ESTR") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let raw = if(toks.len() >= 3) { toks[2].as_str() } else { "" };
+                        let _ = HashMap::insert(&mut et, id, mk_str_lit(env, raw)); ()
+                    } else if(tag == "#EJ" or { tag == "#EPJ" }) {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let snm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
+                        let fidx = tok_u(&toks, 3, ln).?(@check_cert_text);
+                        let se = tok_id(&toks, 4, &et, "expr", ln).?(@check_cert_text);
+                        let _ = HashMap::insert(&mut et, id, mk_proj(env, snm, fidx, se)); ()
+                    } else if(tag == "#EC") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
+                        let sp = parse_ids_span(env, &toks, 3, &ut, "level", true, ln).?(
+                            @check_cert_text
+                        );
+                        let _ = HashMap::insert(&mut et, id, mk_const(env, nm, sp)); ()
+                    } else if(tag == "#EA") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let (f, a) = (
+                            tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text),
+                            tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let _ = HashMap::insert(&mut et, id, mk_app(env, f, a)); ()
+                    } else if(tag == "#EL" or { tag == "#EP" }) {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let off = if(toks.len() >= 6 and { is_binder_info_tok(toks[2].as_str()) }) {
+                            1usize
+                        } else { 0usize };
+                        let nm = tok_id(&toks, 2 + off, &nt, "name", ln).?(@check_cert_text);
+                        let (ty, b) = (
+                            tok_id(&toks, 3 + off, &et, "expr", ln).?(@check_cert_text),
+                            tok_id(&toks, 4 + off, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let _ = HashMap::insert(
+                            &mut et,
+                            id,
+                            if(tag == "#EL") { mk_lam(env, nm, ty, b) } else {
+                                mk_forall(env, nm, ty, b)
+                            }
+                        );
+                        ()
+                    } else if(tag == "#EZ") {
+                        let id = tok_u(&toks, 1, ln).?(@check_cert_text);
+                        let nm = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
+                        let (ty, v, b) = (
+                            tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text),
+                            tok_id(&toks, 4, &et, "expr", ln).?(@check_cert_text),
+                            tok_id(&toks, 5, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let _ = HashMap::insert(&mut et, id, mk_let(env, nm, ty, v, b)); ()
+                    } else if(tag == "#AX" or { tag == "#DEF" } or { tag == "#THM" }) {
+                        let nm = tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text);
+                        let ty = tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text);
+                        let (dk, lp_from) = if(tag == "#AX") {
+                            (DeclKind::Axiom, 3usize)
+                        } else {
+                            let val = tok_id(&toks, 3, &et, "expr", ln).?(@check_cert_text);
+                            let mut lf = 4usize;
+                            // Optional lean4export v2 reducibility hint on #DEF (`#O`, `#A`, or `#R <h>`)
+                            when(tag == "#DEF" and { lf < toks.len() }) {
+                                let ht = toks[lf].as_str();
+                                if(ht == "#O" or { ht == "#A" }) { lf = lf + 1 }
+                                else when(ht == "#R" and { lf + 1 < toks.len() }) { lf = lf + 2 }
+                            };
+                            (
+                                if(tag == "#DEF") { DeclKind::Def(val, 0) } else {
+                                    DeclKind::Theorem(val)
+                                },
+                                lf
+                            )
+                        };
+                        let lp = parse_ids_span(env, &toks, lp_from, &nt, "name", false, ln).?(
+                            @check_cert_text
+                        );
+                        match(check_decl(env, Decl { name: nm, lparams: lp, ty: ty, kind: dk })) {
+                            Ok(_) => decl_count = decl_count + 1,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#IND") {
+                        let (nm, ty) = (
+                            tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text),
+                            tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let (np, ni) = (
+                            tok_u(&toks, 3, ln).?(@check_cert_text),
+                            tok_u(&toks, 4, ln).?(@check_cert_text)
+                        );
+                        let lp = parse_ids_span(env, &toks, 5, &nt, "name", false, ln).?(
+                            @check_cert_text
+                        );
+                        match(check_decl(
+                            env,
+                            Decl {
+                                name: nm,
+                                lparams: lp,
+                                ty: ty,
+                                kind: DeclKind::Inductive(np, ni)
+                            }
+                        )) {
+                            Ok(_) => decl_count = decl_count + 1,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#CTOR") {
+                        let (nm, ty) = (
+                            tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text),
+                            tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let ind = tok_id(&toks, 3, &nt, "name", ln).?(@check_cert_text);
+                        let (cidx, np, nf) = (
+                            tok_u(&toks, 4, ln).?(@check_cert_text),
+                            tok_u(&toks, 5, ln).?(@check_cert_text),
+                            tok_u(&toks, 6, ln).?(@check_cert_text)
+                        );
+                        let lp = parse_ids_span(env, &toks, 7, &nt, "name", false, ln).?(
+                            @check_cert_text
+                        );
+                        match(check_decl(
+                            env,
+                            Decl {
+                                name: nm,
+                                lparams: lp,
+                                ty: ty,
+                                kind: DeclKind::Constructor(ind, cidx, np, nf)
+                            }
+                        )) {
+                            Ok(_) => decl_count = decl_count + 1,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#REC") {
+                        let (nm, ty) = (
+                            tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text),
+                            tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text)
+                        );
+                        let ind = tok_id(&toks, 3, &nt, "name", ln).?(@check_cert_text);
+                        let (np, ni, nmo, nmi) = (
+                            tok_u(&toks, 4, ln).?(@check_cert_text),
+                            tok_u(&toks, 5, ln).?(@check_cert_text),
+                            tok_u(&toks, 6, ln).?(@check_cert_text),
+                            tok_u(&toks, 7, ln).?(@check_cert_text)
+                        );
+                        let (isk, nr) = (
+                            tok_u(&toks, 8, ln).?(@check_cert_text) != 0,
+                            tok_u(&toks, 9, ln).?(@check_cert_text)
+                        );
+                        let mut rules: Vec<RecRule> = Vec::new();
+                        let mut k = 10usize;
+                        for_n(nr) {
+                            _ =>
+                                let cnm = tok_id(&toks, k, &nt, "name", ln).?(@check_cert_text);
+                                let nf = tok_u(&toks, k + 1, ln).?(@check_cert_text);
+                                let rhs = tok_id(&toks, k + 2, &et, "expr", ln).?(@check_cert_text);
+                                Vec::push(
+                                    &mut rules,
+                                    RecRule { ctor_name: cnm, nfields: nf, rhs: rhs }
+                                );
+                                k = k + 3
+                        };
+                        let lp = parse_ids_span(env, &toks, k, &nt, "name", false, ln).?(
+                            @check_cert_text
+                        );
+                        let rsp = push_rules(env, &rules);
+                        match(check_decl(
+                            env,
+                            Decl {
+                                name: nm,
+                                lparams: lp,
+                                ty: ty,
+                                kind: DeclKind::Recursor(ind, np, ni, nmo, nmi, isk, rsp)
+                            }
+                        )) {
+                            Ok(_) => decl_count = decl_count + 1,
+                            Err(e) =>
+                                return(
+                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    @check_cert_text
+                                )
+                        }
+                    } else if(tag == "#BIND") {
+                        let (fn_nm, def_nm) = (
+                            tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text),
+                            tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text)
+                        );
+                        let fn_s = String::from(name_str(env, fn_nm));
+                        let def_s = String::from(name_str(env, def_nm));
+                        Vec::push(&mut env.bindings, Binding { fn_name: fn_s, def_name: def_s })
+                    } else {
+                        return(
+                            Err(str_cat(("line ", ln, ": unknown certificate tag `", tag, "`"))),
+                            @check_cert_text
+                        )
                     }
-                } else if(tag == "#IND") {
-                    let (nm, ty) = (tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text), tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text));
-                    let (np, ni) = (tok_u(&toks, 3, ln).?(@check_cert_text), tok_u(&toks, 4, ln).?(@check_cert_text));
-                    let lp = parse_ids_span(env, &toks, 5, &nt, "name", false, ln).?(@check_cert_text);
-                    check_decl(env, Decl { name: nm, lparams: lp, ty: ty, kind: DeclKind::Inductive(np, ni) }).?(@check_cert_text);
-                    decl_count = decl_count + 1
-                } else if(tag == "#CTOR") {
-                    let (nm, ty) = (tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text), tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text));
-                    let ind = tok_id(&toks, 3, &nt, "name", ln).?(@check_cert_text);
-                    let (cidx, np, nf) = (tok_u(&toks, 4, ln).?(@check_cert_text), tok_u(&toks, 5, ln).?(@check_cert_text), tok_u(&toks, 6, ln).?(@check_cert_text));
-                    let lp = parse_ids_span(env, &toks, 7, &nt, "name", false, ln).?(@check_cert_text);
-                    check_decl(env, Decl { name: nm, lparams: lp, ty: ty, kind: DeclKind::Constructor(ind, cidx, np, nf) }).?(@check_cert_text);
-                    decl_count = decl_count + 1
-                } else if(tag == "#REC") {
-                    let (nm, ty) = (tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text), tok_id(&toks, 2, &et, "expr", ln).?(@check_cert_text));
-                    let ind = tok_id(&toks, 3, &nt, "name", ln).?(@check_cert_text);
-                    let (np, ni, nmo, nmi) = (tok_u(&toks, 4, ln).?(@check_cert_text), tok_u(&toks, 5, ln).?(@check_cert_text), tok_u(&toks, 6, ln).?(@check_cert_text), tok_u(&toks, 7, ln).?(@check_cert_text));
-                    let (isk, nr) = (tok_u(&toks, 8, ln).?(@check_cert_text) != 0, tok_u(&toks, 9, ln).?(@check_cert_text));
-                    let mut rules: Vec<RecRule> = Vec::new();
-                    let mut k = 10usize;
-                    for_n(nr) { _ =>
-                        let cnm = tok_id(&toks, k, &nt, "name", ln).?(@check_cert_text);
-                        let nf = tok_u(&toks, k + 1, ln).?(@check_cert_text);
-                        let rhs = tok_id(&toks, k + 2, &et, "expr", ln).?(@check_cert_text);
-                        Vec::push(&mut rules, RecRule { ctor_name: cnm, nfields: nf, rhs: rhs }); k = k + 3
-                    };
-                    let lp = parse_ids_span(env, &toks, k, &nt, "name", false, ln).?(@check_cert_text);
-                    let rsp = push_rules(env, &rules);
-                    check_decl(env, Decl { name: nm, lparams: lp, ty: ty, kind: DeclKind::Recursor(ind, np, ni, nmo, nmi, isk, rsp) }).?(@check_cert_text);
-                    decl_count = decl_count + 1
-                } else if(tag == "#BIND") {
-                    let (fn_nm, def_nm) = (tok_id(&toks, 1, &nt, "name", ln).?(@check_cert_text), tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text));
-                    let fn_s = String::from(name_str(env, fn_nm));
-                    let def_s = String::from(name_str(env, def_nm));
-                    Vec::push(&mut env.bindings, Binding { fn_name: fn_s, def_name: def_s })
-                } else {
-                    return(Err(str_cat(("line ", ln, ": unknown certificate tag `", tag, "`"))), @check_cert_text)
                 }
             }
-        }
     };
     Ok(decl_count)
 }

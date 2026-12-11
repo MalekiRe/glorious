@@ -1,0 +1,89 @@
+// Reusable CompCert-style Block+Offset Memory Model (`Glorious.Mem`) for Lean 4
+// and Lean 4 -> `.gproof` certificate exporter script generator.
+//
+// Models raw-pointer Core IR operations inside `MemM α := Mem → Option (α × Mem)`:
+//   - `none` denotes Undefined Behavior (UB):
+//       * Out-of-bounds read/write (`offset + size > block.size`)
+//       * Use-after-free (`!block.live`)
+//       * Double-free (`!block.live` on free)
+//       * Interior-pointer free (`offset != 0` on free)
+//       * Misalignment (`align == 0 || offset % align != 0`)
+//   - `some (val, mem')` denotes a UB-free execution yielding `val` and updated heap `mem'`.
+
+pub fn glorious_mem_prelude() -> String {
+    let mut s = String::new();
+    s.push_str("namespace Glorious\n\n");
+    s.push_str("structure Ptr where\n");
+    s.push_str("  block : Nat\n");
+    s.push_str("  offset : Nat\n");
+    s.push_str("  deriving DecidableEq, Repr\n\n");
+    s.push_str("structure Block where\n");
+    s.push_str("  size : Nat\n");
+    s.push_str("  align : Nat\n");
+    s.push_str("  live : Bool\n");
+    s.push_str("  cells : Nat → Nat\n\n");
+    s.push_str("structure Mem where\n");
+    s.push_str("  nextBlock : Nat\n");
+    s.push_str("  blocks : Nat → Option Block\n\n");
+    s.push_str("def Mem.empty : Mem := { nextBlock := 1, blocks := fun _ => none }\n\n");
+    s.push_str("def Mem.alloc (m : Mem) (size align : Nat) : Option (Ptr × Mem) :=\n");
+    s.push_str("  if align == 0 then none\n");
+    s.push_str("  else\n");
+    s.push_str("    let b := m.nextBlock\n");
+    s.push_str(
+        "    let blk : Block := { size := size, align := align, live := true, cells := fun _ => 0 }\n"
+    );
+    s.push_str("    let blocks' := fun id => if id == b then some blk else m.blocks id\n");
+    s.push_str(
+        "    some ({ block := b, offset := 0 }, { nextBlock := b + 1, blocks := blocks' })\n\n"
+    );
+    s.push_str("def Mem.ptrOffset (p : Ptr) (delta : Nat) : Ptr :=\n");
+    s.push_str("  { block := p.block, offset := p.offset + delta }\n\n");
+    s.push_str("def Mem.load (m : Mem) (p : Ptr) (size align : Nat) : Option Nat :=\n");
+    s.push_str("  match m.blocks p.block with\n");
+    s.push_str("  | none => none\n");
+    s.push_str("  | some blk =>\n");
+    s.push_str("    if !blk.live then none\n");
+    s.push_str("    else if align == 0 || p.offset % align != 0 then none\n");
+    s.push_str("    else if p.offset + size > blk.size then none\n");
+    s.push_str("    else some (blk.cells p.offset)\n\n");
+    s.push_str("def Mem.store (m : Mem) (p : Ptr) (val size align : Nat) : Option Mem :=\n");
+    s.push_str("  match m.blocks p.block with\n");
+    s.push_str("  | none => none\n");
+    s.push_str("  | some blk =>\n");
+    s.push_str("    if !blk.live then none\n");
+    s.push_str("    else if align == 0 || p.offset % align != 0 then none\n");
+    s.push_str("    else if p.offset + size > blk.size then none\n");
+    s.push_str("    else\n");
+    s.push_str("      let cells' := fun off => if off == p.offset then val else blk.cells off\n");
+    s.push_str("      let blk' := { blk with cells := cells' }\n");
+    s.push_str("      let blocks' := fun id => if id == p.block then some blk' else m.blocks id\n");
+    s.push_str("      some { m with blocks := blocks' }\n\n");
+    s.push_str("def Mem.free (m : Mem) (p : Ptr) : Option Mem :=\n");
+    s.push_str("  match m.blocks p.block with\n");
+    s.push_str("  | none => none\n");
+    s.push_str("  | some blk =>\n");
+    s.push_str("    if !blk.live then none\n");
+    s.push_str("    else if p.offset != 0 then none\n");
+    s.push_str("    else\n");
+    s.push_str("      let blk' := { blk with live := false }\n");
+    s.push_str("      let blocks' := fun id => if id == p.block then some blk' else m.blocks id\n");
+    s.push_str("      some { m with blocks := blocks' }\n\n");
+    s.push_str("abbrev MemM (α : Type) := Mem → Option (α × Mem)\n\n");
+    s.push_str("def MemM.pure {α : Type} (a : α) : MemM α := fun m => some (a, m)\n");
+    s.push_str("def MemM.bind {α β : Type} (x : MemM α) (f : α → MemM β) : MemM β :=\n");
+    s.push_str("  fun m => match x m with | none => none | some (a, m') => f a m'\n");
+    s.push_str("def MemM.alloc (size align : Nat) : MemM Ptr := fun m => Mem.alloc m size align\n");
+    s.push_str("def MemM.load (p : Ptr) (size align : Nat) : MemM Nat :=\n");
+    s.push_str(
+        "  fun m => match Mem.load m p size align with | none => none | some v => some (v, m)\n"
+    );
+    s.push_str("def MemM.store (p : Ptr) (val size align : Nat) : MemM Unit :=\n");
+    s.push_str(
+        "  fun m => match Mem.store m p val size align with | none => none | some m' => some ((), m')\n"
+    );
+    s.push_str("def MemM.free (p : Ptr) : MemM Unit :=\n");
+    s.push_str("  fun m => match Mem.free m p with | none => none | some m' => some ((), m')\n\n");
+    s.push_str("end Glorious\n");
+    s
+}

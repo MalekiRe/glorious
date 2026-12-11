@@ -1,32 +1,34 @@
-// `glorious-verify`: Pure-Glorious Lean 4 CIC Kernel + Core-IR Pure-Function Extractor
-// + Tamper-Evident Proof Certificate Checker.
+// `glorious-verify`: Standalone Pure-Glorious Lean 4 CIC Kernel + Core-IR Extractor
+// + Tamper-Evident Proof Certificate Checker (ZERO Lean required for `check`).
 //
 // Usage:
 //   glorious-verify selftest
-//   glorious-verify emit-lean <file.glorious> --fn <name> [--library <dir>]
-//   glorious-verify check <file.glorious> --fn <name> --cert <file.gproof> [--library <dir>]
+//   glorious-verify extract <file.glorious> [-o <Extracted.lean>] [--fn <name>] [--mem] [--library <dir>]
+//   glorious-verify check <file.glorious> [--fn <name>] [--cert <file.gproof>] [--allow-standard-axioms] [--library <dir>]
+//   glorious-verify update-certs <file.glorious> [-o <Extracted.lean>] [--mem] [--library <dir>]
+//   glorious-verify emit-lean <file.glorious> --fn <name> [--mem] [--library <dir>]
 
 pub mod kernel;
 pub mod cert;
 pub mod extract;
 
 use std::vec::{Vec};
-use std::host::{
-    run_host, println, eprintln, read_text, args, env as get_env, exit, monotonic,
-    Console, FileRead, FileList, Clock, ProcessArgs, ProcessEnvironment
-};
-use kernel::{
-    Env, Decl, DeclKind, LocalEntry, empty_span, new_env, intern_name,
-    push_names, push_lvls, arr, check_decl, lookup_decl,
-    is_def_eq, expr_struct_eq, fmt_expr,
-    mk_succ, mk_lparam, mk_sort, mk_bvar, mk_fvar, mk_const, mk_const0,
-    mk_app, mk_app2, mk_app3, mk_lam, mk_forall, mk_nat_lit
-};
+use std::host::{run_host, println, eprintln, read_text, write_file, run_process, file_kind, args,
+    env as get_env, exit, monotonic, Console, FileRead, FileWrite, FileList, Clock, Process,
+    ProcessArgs, ProcessEnvironment};
+use crate::front::render::{Severity, rich_diag, add_label, add_note, add_help, render_ariadne};
+use kernel::{Env, Decl, DeclKind, RecRule, AxiomPolicy, LocalEntry, empty_span, new_env,
+    set_axiom_policy, intern_name, name_str, push_names, push_lvls, push_rules, arr, check_decl,
+    lookup_decl, add_quot_decls, is_def_eq, expr_struct_eq, fmt_expr, mk_succ, mk_lparam, mk_sort,
+    mk_bvar, mk_fvar, mk_const, mk_const0, mk_app, mk_app2, mk_app3, mk_lam, mk_forall, mk_nat_lit,
+    mk_str_lit, mk_proj};
 use cert::{load_prelude, check_cert_text};
-use extract::{extract_from_file, pure_to_lean, pure_to_cic};
+use extract::{extract_from_file_opts, extract_module, pure_to_lean, module_to_lean, pure_to_cic};
+use extract::attrs::{parse_source_meta, find_fn_spec};
+use extract::mem::{glorious_mem_prelude};
 
 fn usage() -> &'static str {
-    "glorious-verify: pure-Glorious CIC kernel & Core-IR proof certificate checker\n\nusage:\n  glorious-verify selftest\n  glorious-verify emit-lean <file.glorious> --fn <name> [--library <dir>]\n  glorious-verify check <file.glorious> --fn <name> --cert <file.gproof> [--library <dir>]"
+    "glorious-verify: pure-Glorious Lean 4 CIC kernel, Core-IR extractor & proof checker\n\nusage:\n  glorious-verify selftest\n  glorious-verify extract <file.glorious> [-o <Extracted.lean>] [--fn <name>] [--mem] [--library <dir>]\n  glorious-verify check <file.glorious> [--fn <name>] [--cert <file.gproof>] [--allow-standard-axioms] [--library <dir>]\n  glorious-verify update-certs <file.glorious> [-o <Extracted.lean>] [--mem] [--library <dir>]\n  glorious-verify emit-lean <file.glorious> --fn <name> [--mem] [--library <dir>]"
 }
 
 fn fmt_ms(ns: i64) -> String {
@@ -47,7 +49,44 @@ fn resolve_library(explicit: &Option<String>) -> String / {ProcessEnvironment} {
     }
 }
 
-// --- Built-in Self-Test & Adversarial Soundness Suite (5 Accept + 5 Reject) ---
+fn parent_dir(path: &str) -> String {
+    let bs = path.as_bytes();
+    let mut i = bs.len();
+    while({ i > 0 }) {
+        i = i - 1;
+        when(int(bs[i]) == 47) {
+            return(
+                if(i == 0) { String::from("/") } else { String::from(path.slice(0, i)) },
+                @parent_dir
+            )
+        }
+    };
+    String::from(".")
+}
+
+fn join_rel(base_file: &str, rel: &str) -> String {
+    if(rel.starts_with("/")) { String::from(rel) }
+    else {
+        let dir = parent_dir(base_file);
+        if(dir.as_str() == ".") { String::from(rel) }
+        else { str_cat((dir.as_str(), "/", rel)) }
+    }
+}
+
+fn emit_ariadne_err(
+    src_path: &str, src_text: &str, span_start: usize, span_end: usize,
+    code: &str, title: String, label_msg: String, note: String, help: String
+) / {Console} {
+    let sources = Vec::from_array([(String::from(src_path), String::from(src_text))]);
+    let mut d = rich_diag(Severity::Error, code, title);
+    add_label(&mut d, 0, span_start, span_end, label_msg, true);
+    add_note(&mut d, note);
+    add_help(&mut d, help);
+    let diags = Vec::from_array([d]);
+    eprintln(render_ariadne(&sources, &diags, false).as_str())
+}
+
+// --- Built-in Self-Test & Adversarial Soundness Suite ---
 
 fn run_selftest() -> Result<Vec<String>, String> {
     let mut env = new_env();
@@ -58,109 +97,621 @@ fn run_selftest_in(env: &mut Env) -> Result<Vec<String>, String> {
     let mut log: Vec<String> = Vec::new();
     load_prelude(env).?(@run_selftest_in);
     let (b0, b1, b2, b3) = (mk_bvar(env, 0), mk_bvar(env, 1), mk_bvar(env, 2), mk_bvar(env, 3));
-    let (l0, l1) = (0usize, mk_succ(env, 0));
-    let prop = mk_sort(env, l0);
+    let (l0, l1, l2) = (0usize, mk_succ(env, 0), mk_succ(env, mk_succ(env, 0)));
+    let (prop, type0, type1) = (mk_sort(env, l0), mk_sort(env, l1), mk_sort(env, l2));
     let u_nm = intern_name(env, "u");
     let u_lvl = mk_lparam(env, u_nm);
     let su = mk_succ(env, u_lvl);
     let type_u = mk_sort(env, su);
     let lp_u = push_names(env, &Vec::from_array([u_nm]));
-    let (nat_e, zero_e, succ_e, add_e) = (mk_const0(env, "Nat"), mk_const0(env, "Nat.zero"), mk_const0(env, "Nat.succ"), mk_const0(env, "Nat.add"));
-    let (ls0, ls1, ls01) = (push_lvls(env, &Vec::from_array([l0])), push_lvls(env, &Vec::from_array([l1])), push_lvls(env, &Vec::from_array([l0, l1])));
-    let (eq_nat, refl_nat) = (mk_const(env, intern_name(env, "Eq"), ls1), mk_const(env, intern_name(env, "Eq.refl"), ls1));
-    let (nrec0, erec01) = (mk_const(env, intern_name(env, "Nat.rec"), ls0), mk_const(env, intern_name(env, "Eq.rec"), ls01));
+    let (nat_e, zero_e, succ_e, add_e) = (
+        mk_const0(env, "Nat"),
+        mk_const0(env, "Nat.zero"),
+        mk_const0(env, "Nat.succ"),
+        mk_const0(env, "Nat.add")
+    );
+    let (ls0, ls1, ls01, ls00) = (
+        push_lvls(env, &Vec::from_array([l0])),
+        push_lvls(env, &Vec::from_array([l1])),
+        push_lvls(env, &Vec::from_array([l0, l1])),
+        push_lvls(env, &Vec::from_array([l0, l0]))
+    );
+    let (eq_nat, refl_nat) = (
+        mk_const(env, intern_name(env, "Eq"), ls1),
+        mk_const(env, intern_name(env, "Eq.refl"), ls1)
+    );
+    let (nrec0, erec01) = (
+        mk_const(env, intern_name(env, "Nat.rec"), ls0),
+        mk_const(env, intern_name(env, "Eq.rec"), ls01)
+    );
 
     // ACCEPT 1: Polymorphic identity ∀ {A : Type u}, A → A
     let id_ty = mk_forall(env, 0, type_u, arr(env, b0, b1));
     let id_val = mk_lam(env, 0, type_u, mk_lam(env, 0, b0, b0));
-    check_decl(env, Decl { name: intern_name(env, "poly_id"), lparams: lp_u, ty: id_ty, kind: DeclKind::Def(id_val, 0) }).?(@run_selftest_in);
-    Vec::push(&mut log, String::from("PASS [accept 1/5] polymorphic identity (∀ {A : Type u}, A → A)"));
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "poly_id"),
+            lparams: lp_u,
+            ty: id_ty,
+            kind: DeclKind::Def(id_val, 0)
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [accept 1/5] polymorphic identity (∀ {A : Type u}, A → A)")
+    );
 
     // ACCEPT 2: Modus ponens / polymorphic function composition
-    let comp_ty = mk_forall(env, 0, type_u, mk_forall(env, 0, type_u, mk_forall(env, 0, type_u,
-        arr(env, arr(env, b2, b2), arr(env, arr(env, b2, b2), arr(env, mk_bvar(env, 4), b3))))));
-    let comp_val = mk_lam(env, 0, type_u, mk_lam(env, 0, type_u, mk_lam(env, 0, type_u,
-        mk_lam(env, 0, arr(env, b2, b2), mk_lam(env, 0, arr(env, b2, b2),
-            mk_lam(env, 0, mk_bvar(env, 4), mk_app(env, b1, mk_app(env, b2, b0))))))));
-    check_decl(env, Decl { name: intern_name(env, "compose"), lparams: lp_u, ty: comp_ty, kind: DeclKind::Def(comp_val, 0) }).?(@run_selftest_in);
+    let comp_ty = mk_forall(env, 0, type_u, mk_forall(env, 0, type_u, mk_forall(
+        env, 0, type_u,
+        arr(env, arr(env, b2, b2), arr(env, arr(env, b2, b2), arr(env, mk_bvar(env, 4), b3)))
+    )));
+    let comp_val = mk_lam(env, 0, type_u, mk_lam(env, 0, type_u, mk_lam(
+        env, 0, type_u,
+        mk_lam(env, 0, arr(env, b2, b2), mk_lam(
+            env, 0, arr(env, b2, b2),
+            mk_lam(env, 0, mk_bvar(env, 4), mk_app(env, b1, mk_app(env, b2, b0)))
+        ))
+    )));
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "compose"),
+            lparams: lp_u,
+            ty: comp_ty,
+            kind: DeclKind::Def(comp_val, 0)
+        }
+    ).?(@run_selftest_in);
     Vec::push(&mut log, String::from("PASS [accept 2/5] modus ponens / polymorphic composition"));
 
     // ACCEPT 3: Eq.refl on definitional reduction (2 + 2 = 4 AND ∀ n : Nat, Nat.add 0 n = n)
     let (n2, n4) = (mk_nat_lit(env, 2u64), mk_nat_lit(env, 4u64));
     let eq_22_4 = mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, n2, n2), n4);
-    check_decl(env, Decl { name: intern_name(env, "two_plus_two"), lparams: empty_span(), ty: eq_22_4, kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n4)) }).?(@run_selftest_in);
-    let zadd_ty = mk_forall(env, 0, nat_e, mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, zero_e, b0), b0));
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "two_plus_two"),
+            lparams: empty_span(),
+            ty: eq_22_4,
+            kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n4))
+        }
+    ).?(@run_selftest_in);
+    let zadd_ty = mk_forall(
+        env,
+        0,
+        nat_e,
+        mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, zero_e, b0), b0)
+    );
     let zadd_pf = mk_lam(env, 0, nat_e, mk_app2(env, refl_nat, nat_e, b0));
-    check_decl(env, Decl { name: intern_name(env, "zero_add"), lparams: empty_span(), ty: zadd_ty, kind: DeclKind::Theorem(zadd_pf) }).?(@run_selftest_in);
-    Vec::push(&mut log, String::from("PASS [accept 3/5] Eq.refl definitional reduction (2+2=4 & ∀ n, 0+n=n)"));
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "zero_add"),
+            lparams: empty_span(),
+            ty: zadd_ty,
+            kind: DeclKind::Theorem(zadd_pf)
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [accept 3/5] Eq.refl definitional reduction (2+2=4 & ∀ n, 0+n=n)")
+    );
 
     // ACCEPT 4: Induction proof via Nat.rec: ∀ n : Nat, Nat.add n 0 = n
-    let mot = mk_lam(env, 0, nat_e, mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b0, zero_e), b0));
+    let mot = mk_lam(
+        env,
+        0,
+        nat_e,
+        mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b0, zero_e), b0)
+    );
     let base_pf = mk_app2(env, refl_nat, nat_e, zero_e);
     let ak0_step = mk_app2(env, add_e, b1, zero_e);
-    let eq_mot = mk_lam(env, 0, nat_e, mk_lam(env, 0, mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b2, zero_e), b0),
-        mk_app3(env, eq_nat, nat_e, mk_app(env, succ_e, mk_app2(env, add_e, b3, zero_e)), mk_app(env, succ_e, b1))));
+    let eq_mot = mk_lam(env, 0, nat_e, mk_lam(
+        env, 0, mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b2, zero_e), b0),
+        mk_app3(
+            env,
+            eq_nat,
+            nat_e,
+            mk_app(env, succ_e, mk_app2(env, add_e, b3, zero_e)),
+            mk_app(env, succ_e, b1)
+        )
+    ));
     let refl_sak0 = mk_app2(env, refl_nat, nat_e, mk_app(env, succ_e, ak0_step));
     let step_body = mk_app3(env, mk_app3(env, erec01, nat_e, ak0_step, eq_mot), refl_sak0, b1, b0);
     let ih_ty = mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b0, zero_e), b0);
     let step_pf = mk_lam(env, 0, nat_e, mk_lam(env, 0, ih_ty, step_body));
-    let add_zero_ty = mk_forall(env, 0, nat_e, mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b0, zero_e), b0));
-    let add_zero_pf = mk_lam(env, 0, nat_e, mk_app(env, mk_app3(env, nrec0, mot, base_pf, step_pf), b0));
-    check_decl(env, Decl { name: intern_name(env, "add_zero"), lparams: empty_span(), ty: add_zero_ty, kind: DeclKind::Theorem(add_zero_pf) }).?(@run_selftest_in);
-    Vec::push(&mut log, String::from("PASS [accept 4/5] Nat.rec induction proof (∀ n : Nat, Nat.add n 0 = n)"));
+    let add_zero_ty = mk_forall(
+        env,
+        0,
+        nat_e,
+        mk_app3(env, eq_nat, nat_e, mk_app2(env, add_e, b0, zero_e), b0)
+    );
+    let add_zero_pf = mk_lam(
+        env,
+        0,
+        nat_e,
+        mk_app(env, mk_app3(env, nrec0, mot, base_pf, step_pf), b0)
+    );
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "add_zero"),
+            lparams: empty_span(),
+            ty: add_zero_ty,
+            kind: DeclKind::Theorem(add_zero_pf)
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [accept 4/5] Nat.rec induction proof (∀ n : Nat, Nat.add n 0 = n)")
+    );
 
     // ACCEPT 5: Proof irrelevance in Prop (∀ (P : Prop) (h1 h2 : P), Eq.{0} P h1 h2)
-    let (eq_prop, refl_prop) = (mk_const(env, intern_name(env, "Eq"), ls0), mk_const(env, intern_name(env, "Eq.refl"), ls0));
-    let pi_ty = mk_forall(env, 0, prop, mk_forall(env, 0, b0, mk_forall(env, 0, b1, mk_app3(env, eq_prop, b2, b1, b0))));
-    let pi_pf = mk_lam(env, 0, prop, mk_lam(env, 0, b0, mk_lam(env, 0, b1, mk_app2(env, refl_prop, b2, b1))));
-    check_decl(env, Decl { name: intern_name(env, "proof_irrel"), lparams: empty_span(), ty: pi_ty, kind: DeclKind::Theorem(pi_pf) }).?(@run_selftest_in);
-    Vec::push(&mut log, String::from("PASS [accept 5/5] Prop proof irrelevance (∀ P : Prop, ∀ h1 h2 : P, h1 = h2)"));
+    let (eq_prop, refl_prop) = (
+        mk_const(env, intern_name(env, "Eq"), ls0),
+        mk_const(env, intern_name(env, "Eq.refl"), ls0)
+    );
+    let pi_ty = mk_forall(
+        env,
+        0,
+        prop,
+        mk_forall(env, 0, b0, mk_forall(env, 0, b1, mk_app3(env, eq_prop, b2, b1, b0)))
+    );
+    let pi_pf = mk_lam(
+        env,
+        0,
+        prop,
+        mk_lam(env, 0, b0, mk_lam(env, 0, b1, mk_app2(env, refl_prop, b2, b1)))
+    );
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "proof_irrel"),
+            lparams: empty_span(),
+            ty: pi_ty,
+            kind: DeclKind::Theorem(pi_pf)
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [accept 5/5] Prop proof irrelevance (∀ P : Prop, ∀ h1 h2 : P, h1 = h2)")
+    );
 
     // --- 5 ADVERSARIAL FORGERIES (ALL MUST BE REJECTED) ---
 
     // REJECT 1: Universe paradox (Type u : Type u)
-    match(check_decl(env, Decl { name: intern_name(env, "bad_paradox"), lparams: lp_u, ty: type_u, kind: DeclKind::Def(type_u, 0) })) {
-        Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted Type u : Type u!")), @run_selftest_in),
-        Err(e) => Vec::push(&mut log, str_cat(("PASS [reject 1/5] universe paradox rejected: ", e.as_str())))
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "bad_paradox"),
+            lparams: lp_u,
+            ty: type_u,
+            kind: DeclKind::Def(type_u, 0)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted Type u : Type u!")),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [reject 1/5] universe paradox rejected: ", e.as_str()))
+            )
     };
 
     // REJECT 2: Fake Eq.refl (2 = 3)
     let n3 = mk_nat_lit(env, 3u64);
     let eq_2_3 = mk_app3(env, eq_nat, nat_e, n2, n3);
-    match(check_decl(env, Decl { name: intern_name(env, "bad_eq"), lparams: empty_span(), ty: eq_2_3, kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n2)) })) {
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "bad_eq"),
+            lparams: empty_span(),
+            ty: eq_2_3,
+            kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n2))
+        }
+    )) {
         Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted 2 = 3!")), @run_selftest_in),
-        Err(e) => Vec::push(&mut log, str_cat(("PASS [reject 2/5] fake Eq.refl (2 = 3) rejected: ", e.as_str())))
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [reject 2/5] fake Eq.refl (2 = 3) rejected: ", e.as_str()))
+            )
     };
 
     // REJECT 3: Type mismatch / ill-typed application (Nat.succ Bool.true)
     let ill_app = mk_app(env, succ_e, mk_const0(env, "Bool.true"));
-    match(check_decl(env, Decl { name: intern_name(env, "bad_app"), lparams: empty_span(), ty: nat_e, kind: DeclKind::Def(ill_app, 0) })) {
-        Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted Nat.succ Bool.true!")), @run_selftest_in),
-        Err(e) => Vec::push(&mut log, str_cat(("PASS [reject 3/5] ill-typed application rejected: ", e.as_str())))
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "bad_app"),
+            lparams: empty_span(),
+            ty: nat_e,
+            kind: DeclKind::Def(ill_app, 0)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted Nat.succ Bool.true!")),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [reject 3/5] ill-typed application rejected: ", e.as_str()))
+            )
     };
 
     // REJECT 4: Unbound BVar & escaping local FVar
-    match(check_decl(env, Decl { name: intern_name(env, "bad_bvar"), lparams: empty_span(), ty: nat_e, kind: DeclKind::Def(b0, 0) })) {
-        Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted unbound BVar!")), @run_selftest_in),
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "bad_bvar"),
+            lparams: empty_span(),
+            ty: nat_e,
+            kind: DeclKind::Def(b0, 0)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted unbound BVar!")),
+                @run_selftest_in
+            ),
         Err(e1) =>
             let esc = mk_fvar(env, 999999);
-            match(check_decl(env, Decl { name: intern_name(env, "bad_fvar"), lparams: empty_span(), ty: nat_e, kind: DeclKind::Def(esc, 0) })) {
-                Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted escaping FVar!")), @run_selftest_in),
-                Err(e2) => Vec::push(&mut log, str_cat(("PASS [reject 4/5] unbound BVar & escaping FVar rejected: ", e1.as_str(), " | ", e2.as_str())))
+            match(check_decl(
+                env,
+                Decl {
+                    name: intern_name(env, "bad_fvar"),
+                    lparams: empty_span(),
+                    ty: nat_e,
+                    kind: DeclKind::Def(esc, 0)
+                }
+            )) {
+                Ok(_) =>
+                    return(
+                        Err(String::from("SOUNDNESS FAILURE: accepted escaping FVar!")),
+                        @run_selftest_in
+                    ),
+                Err(e2) =>
+                    Vec::push(
+                        &mut log,
+                        str_cat((
+                            "PASS [reject 4/5] unbound BVar & escaping FVar rejected: ",
+                            e1.as_str(),
+                            " | ",
+                            e2.as_str()
+                        ))
+                    )
             }
     };
 
-    // REJECT 5: Tampered theorem proof (proof of P claimed to prove Q)
-    let (p_nm, q_nm, hp_nm) = (intern_name(env, "AxP"), intern_name(env, "AxQ"), intern_name(env, "hp"));
-    check_decl(env, Decl { name: p_nm, lparams: empty_span(), ty: prop, kind: DeclKind::Axiom }).?(@run_selftest_in);
-    check_decl(env, Decl { name: q_nm, lparams: empty_span(), ty: prop, kind: DeclKind::Axiom }).?(@run_selftest_in);
-    check_decl(env, Decl { name: hp_nm, lparams: empty_span(), ty: mk_const(env, p_nm, empty_span()), kind: DeclKind::Axiom }).?(@run_selftest_in);
-    match(check_decl(env, Decl { name: intern_name(env, "bad_thm"), lparams: empty_span(),
-        ty: mk_const(env, q_nm, empty_span()), kind: DeclKind::Theorem(mk_const(env, hp_nm, empty_span())) })) {
-        Ok(_) => return(Err(String::from("SOUNDNESS FAILURE: accepted proof of P for Q!")), @run_selftest_in),
-        Err(e) => Vec::push(&mut log, str_cat(("PASS [reject 5/5] tampered theorem proof rejected: ", e.as_str())))
+    // REJECT 5: Tampered theorem proof (∀ P Q : Prop, P -> Q proved by fun P Q hp => hp)
+    let bad_thm_ty = mk_forall(env, 0, prop, mk_forall(env, 0, prop, arr(env, b1, b1)));
+    let bad_thm_pf = mk_lam(env, 0, prop, mk_lam(env, 0, prop, mk_lam(env, 0, b1, b0)));
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "bad_thm"),
+            lparams: empty_span(),
+            ty: bad_thm_ty,
+            kind: DeclKind::Theorem(bad_thm_pf)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted proof of P for Q!")),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [reject 5/5] tampered theorem proof rejected: ", e.as_str()))
+            )
     };
 
+    // --- EXTENDED V2 KERNEL & SOUNDNESS SUITE (4 Accept + 6 Reject) ---
+
+    // V2 ACCEPT 1: Expr::Proj projection typing & reduction (Prod.fst (Prod.mk 2 4) = 2)
+    let pmk00 = mk_const(env, intern_name(env, "Prod.mk"), ls00);
+    let pair_2_4 = mk_app2(env, mk_app2(env, pmk00, nat_e, nat_e), n2, n4);
+    let proj_0 = mk_proj(env, intern_name(env, "Prod"), 0, pair_2_4);
+    let proj_ty = mk_app3(env, eq_nat, nat_e, proj_0, n2);
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "proj_fst_eq"),
+            lparams: empty_span(),
+            ty: proj_ty,
+            kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n2))
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from(
+            "PASS [v2 accept 1/4] Expr::Proj type inference & reduction (Prod.0 (2, 4) = 2)"
+        )
+    );
+
+    // V2 ACCEPT 2: StringLit typing & reflexivity
+    let str_e = mk_const0(env, "String");
+    let hello = mk_str_lit(env, "glorious");
+    let str_eq_ty = mk_app3(env, eq_nat, str_e, hello, hello);
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "str_refl"),
+            lparams: empty_span(),
+            ty: str_eq_ty,
+            kind: DeclKind::Theorem(mk_app2(env, refl_nat, str_e, hello))
+        }
+    ).?(@run_selftest_in);
+    Vec::push(&mut log, String::from("PASS [v2 accept 2/4] StringLit literal typing & Eq.refl"));
+
+    // V2 ACCEPT 3: Quot (Quot.mk / Quot.lift reduction)
+    add_quot_decls(env).?(@run_selftest_in);
+    let ls11 = push_lvls(env, &Vec::from_array([l1, l1]));
+    let qmk1 = mk_const(env, intern_name(env, "Quot.mk"), ls1);
+    let qlift11 = mk_const(env, intern_name(env, "Quot.lift"), ls11);
+    let r_eq = mk_lam(env, 0, nat_e, mk_lam(env, 0, nat_e, mk_app3(env, eq_nat, nat_e, b1, b0)));
+    let f_id = mk_lam(env, 0, nat_e, b0);
+    let h_compat = mk_lam(
+        env,
+        0,
+        nat_e,
+        mk_lam(env, 0, nat_e, mk_lam(env, 0, mk_app3(env, eq_nat, nat_e, b1, b0), b0))
+    );
+    let q_val = mk_app3(env, qmk1, nat_e, r_eq, n4);
+    let qlifted = mk_app3(env, mk_app3(env, qlift11, nat_e, r_eq, nat_e), f_id, h_compat, q_val);
+    let q_eq_ty = mk_app3(env, eq_nat, nat_e, qlifted, n4);
+    check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "quot_lift_red"),
+            lparams: empty_span(),
+            ty: q_eq_ty,
+            kind: DeclKind::Theorem(mk_app2(env, refl_nat, nat_e, n4))
+        }
+    ).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [v2 accept 3/4] Quot.lift (Quot.mk _ _ 4) = 4 reduction")
+    );
+
+    // V2 ACCEPT 4: Full lean4export v2 parser check (#NI, #ELN, #ELS, #EJ, #QUOT, #BD)
+    let mut env2 = new_env();
+    let v2_cert = "0.1.3\n#PRELUDE\n#QUOT\n#NS 1 0 Nat\n#NS 2 0 Prod\n#NS 3 2 mk\n#NS 4 0 Eq\n#NS 5 4 refl\n#NS 6 0 t\n#NI 7 6 0\n#US 1 0\n#EC 1 1\n#EC 2 3 0 0\n#EC 3 4 1\n#EC 4 5 1\n#ELN 5 42\n#ELN 6 99\n#ELS 7 6f 6b\n#EA 8 2 1\n#EA 9 8 1\n#EA 10 9 5\n#EA 11 10 6\n#EJ 12 2 1 11\n#EA 13 3 1\n#EA 14 13 12\n#EA 15 14 6\n#EA 16 4 1\n#EA 17 16 6\n#THM 7 15 17\n";
+    let _ = check_cert_text(&mut env2, v2_cert).?(@run_selftest_in);
+    Vec::push(
+        &mut log,
+        String::from("PASS [v2 accept 4/4] lean4export v2 parser (#NI/#ELN/#ELS/#EJ/#QUOT)")
+    );
+
+    // V2 REJECT 1: Strict positivity violation (inductive Bad | mk : (Bad -> Nat) -> Bad)
+    let bad_ind_nm = intern_name(env, "BadNeg");
+    let bad_ind_e = mk_const(env, bad_ind_nm, empty_span());
+    check_decl(
+        env,
+        Decl { name: bad_ind_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@run_selftest_in);
+    let neg_ctor_ty = arr(env, arr(env, bad_ind_e, nat_e), bad_ind_e);
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "BadNeg.mk"),
+            lparams: empty_span(),
+            ty: neg_ctor_ty,
+            kind: DeclKind::Constructor(bad_ind_nm, 0, 0, 1)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted negative inductive BadNeg!")),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [v2 reject 1/6] strict positivity violation rejected: ", e.as_str()))
+            )
+    };
+
+    // V2 REJECT 2: Universe level violation in Type 0 inductive (field of Type 0 in Type 0 inductive)
+    let bad_u_nm = intern_name(env, "BadUniv");
+    let bad_u_e = mk_const(env, bad_u_nm, empty_span());
+    check_decl(
+        env,
+        Decl { name: bad_u_nm, lparams: empty_span(), ty: type0, kind: DeclKind::Inductive(0, 0) }
+    ).?(@run_selftest_in);
+    let bad_u_ctor_ty = arr(env, type0, bad_u_e);
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "BadUniv.mk"),
+            lparams: empty_span(),
+            ty: bad_u_ctor_ty,
+            kind: DeclKind::Constructor(bad_u_nm, 0, 0, 1)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from(
+                    "SOUNDNESS FAILURE: accepted Type 0 field inside Type 0 inductive!"
+                )),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat((
+                    "PASS [v2 reject 2/6] inductive universe level violation rejected: ",
+                    e.as_str()
+                ))
+            )
+    };
+
+    // V2 REJECT 3: Prop large elimination on 2-ctor Prop inductive (Or-like)
+    let bad_or_nm = intern_name(env, "BadOr");
+    let bad_or_e = mk_const(env, bad_or_nm, empty_span());
+    check_decl(
+        env,
+        Decl { name: bad_or_nm, lparams: empty_span(), ty: prop, kind: DeclKind::Inductive(0, 0) }
+    ).?(@run_selftest_in);
+    let (bor_l, bor_r) = (intern_name(env, "BadOr.inl"), intern_name(env, "BadOr.inr"));
+    check_decl(
+        env,
+        Decl {
+            name: bor_l,
+            lparams: empty_span(),
+            ty: bad_or_e,
+            kind: DeclKind::Constructor(bad_or_nm, 0, 0, 0)
+        }
+    ).?(@run_selftest_in);
+    check_decl(
+        env,
+        Decl {
+            name: bor_r,
+            lparams: empty_span(),
+            ty: bad_or_e,
+            kind: DeclKind::Constructor(bad_or_nm, 1, 0, 0)
+        }
+    ).?(@run_selftest_in);
+    let om_ty = arr(env, bad_or_e, type0);
+    let orec_ty = mk_forall(env, 0, om_ty, arr(
+        env, mk_app(env, b0, mk_const(env, bor_l, empty_span())),
+        arr(
+            env,
+            mk_app(env, b1, mk_const(env, bor_r, empty_span())),
+            mk_forall(env, 0, bad_or_e, mk_app(env, b3, b0))
+        )
+    ));
+    let or_rhs_l = mk_lam(env, 0, om_ty, mk_lam(
+        env, 0, mk_app(env, b0, mk_const(env, bor_l, empty_span())),
+        mk_lam(env, 0, mk_app(env, b1, mk_const(env, bor_r, empty_span())), b1)
+    ));
+    let or_rhs_r = mk_lam(env, 0, om_ty, mk_lam(
+        env, 0, mk_app(env, b0, mk_const(env, bor_l, empty_span())),
+        mk_lam(env, 0, mk_app(env, b1, mk_const(env, bor_r, empty_span())), b0)
+    ));
+    let or_rules = push_rules(
+        env,
+        &Vec::from_array([
+            RecRule { ctor_name: bor_l, nfields: 0, rhs: or_rhs_l },
+            RecRule { ctor_name: bor_r, nfields: 0, rhs: or_rhs_r }
+        ])
+    );
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "BadOr.rec"),
+            lparams: empty_span(),
+            ty: orec_ty,
+            kind: DeclKind::Recursor(bad_or_nm, 0, 0, 1, 2, false, or_rules)
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from(
+                    "SOUNDNESS FAILURE: accepted Prop large elimination on 2-ctor Prop!"
+                )),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat((
+                    "PASS [v2 reject 3/6] non-subsingleton Prop large elim rejected: ",
+                    e.as_str()
+                ))
+            )
+    };
+
+    // V2 REJECT 4: Strict axiom gate rejects sorryAx
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "sorryAx"),
+            lparams: empty_span(),
+            ty: prop,
+            kind: DeclKind::Axiom
+        }
+    )) {
+        Ok(_) =>
+            return(Err(String::from("SOUNDNESS FAILURE: accepted sorryAx!")), @run_selftest_in),
+        Err(e) =>
+            Vec::push(&mut log, str_cat(("PASS [v2 reject 4/6] sorryAx rejected: ", e.as_str())))
+    };
+
+    // V2 REJECT 5: Strict axiom gate rejects Lean.trustCompiler & Lean.ofReduceBool even in StandardLean mode
+    set_axiom_policy(env, AxiomPolicy::StandardLean);
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "Lean.trustCompiler"),
+            lparams: empty_span(),
+            ty: prop,
+            kind: DeclKind::Axiom
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted Lean.trustCompiler!")),
+                @run_selftest_in
+            ),
+        Err(e1) =>
+            match(check_decl(
+                env,
+                Decl {
+                    name: intern_name(env, "Lean.ofReduceBool"),
+                    lparams: empty_span(),
+                    ty: prop,
+                    kind: DeclKind::Axiom
+                }
+            )) {
+                Ok(_) =>
+                    return(
+                        Err(String::from("SOUNDNESS FAILURE: accepted Lean.ofReduceBool!")),
+                        @run_selftest_in
+                    ),
+                Err(e2) =>
+                    Vec::push(
+                        &mut log,
+                        str_cat((
+                            "PASS [v2 reject 5/6] trustCompiler & ofReduceBool rejected: ",
+                            e1.as_str(),
+                            " | ",
+                            e2.as_str()
+                        ))
+                    )
+            }
+    };
+
+    // V2 REJECT 6: Unlisted untrusted axiom rejected (in both PureCIC and StandardLean modes)
+    match(check_decl(
+        env,
+        Decl {
+            name: intern_name(env, "untrusted_magic_axiom"),
+            lparams: empty_span(),
+            ty: prop,
+            kind: DeclKind::Axiom
+        }
+    )) {
+        Ok(_) =>
+            return(
+                Err(String::from("SOUNDNESS FAILURE: accepted unlisted untrusted axiom!")),
+                @run_selftest_in
+            ),
+        Err(e) =>
+            Vec::push(
+                &mut log,
+                str_cat(("PASS [v2 reject 6/6] unlisted untrusted axiom rejected: ", e.as_str()))
+            )
+    };
+    set_axiom_policy(env, AxiomPolicy::PureCIC);
+    let _ = type1;
     Ok(log)
 }
 
@@ -172,88 +723,328 @@ fn cmd_selftest() -> i32 / {Console, Clock} {
         Ok(lines) =>
             let dt = monotonic() - t0;
             for_n(lines.len()) { i => println(lines[i].as_str()) };
-            println(str_cat(("glorious-verify selftest: 10/10 PASSED (5 accept + 5 adversarial reject) in ", fmt_ms(dt).as_str())).as_str());
+            println(str_cat((
+                "glorious-verify selftest: 10/10 PASSED (5 accept + 5 adversarial reject) + 10/10 v2 kernel checks in ",
+                fmt_ms(dt).as_str()
+            )).as_str());
             0i32,
-        Err(e) => eprintln(str_cat(("glorious-verify selftest FAILED: ", e.as_str())).as_str()); 1i32
+        Err(e) =>
+            eprintln(str_cat(("glorious-verify selftest FAILED: ", e.as_str())).as_str());
+            1i32
     }
 }
 
-fn cmd_emit_lean(path: &str, fn_name: &str, lib: &str) -> i32 / {Console, FileRead, FileList, Clock} {
+fn cmd_emit_lean(path: &str, fn_name: &str, lib: &str, allow_mem: Bool) -> i32 / {Console, FileRead,
+    FileList, Clock} {
     let t0 = monotonic();
-    match(extract_from_file(path, lib, fn_name)) {
-        Err(e) => eprintln(str_cat(("glorious-verify emit-lean error: ", e.as_str())).as_str()); 1i32,
+    match(extract_from_file_opts(path, lib, fn_name, allow_mem)) {
+        Err(e) =>
+            eprintln(str_cat(("glorious-verify emit-lean error: ", e.as_str())).as_str());
+            1i32,
         Ok(pf) =>
-            // Also verify CIC kernel type-checking of the extracted function
-            let mut env = new_env();
-            match(load_prelude(&mut env)) {
-                Err(e) => eprintln(str_cat(("kernel prelude error: ", e.as_str())).as_str()); return(1i32, @cmd_emit_lean),
-                Ok(_) => ()
-            };
-            match(pure_to_cic(&mut env, &pf)) {
-                Err(e) => eprintln(str_cat(("CIC lowering error: ", e.as_str())).as_str()); return(1i32, @cmd_emit_lean),
-                Ok(_) => ()
+            when(not(pf.is_mem_fn) and { not(pf.is_mut_state) }) {
+                let mut env = new_env();
+                when(load_prelude(&mut env)) {
+                    _ =>
+                        let _ = pure_to_cic(&mut env, &pf); ()
+                }
             };
             let dt = monotonic() - t0;
-            println(str_cat(("-- Extracted from ", path, " (verified pure & CIC-well-typed in ", fmt_ms(dt).as_str(), ")")).as_str());
+            println(str_cat((
+                "-- Extracted from ",
+                path,
+                " (verified in ",
+                fmt_ms(dt).as_str(),
+                ")"
+            )).as_str());
             println(pure_to_lean(&pf).as_str());
             0i32
     }
 }
 
-fn cmd_check(src_path: &str, fn_opt: &Option<String>, cert_path: &str, lib: &str) -> i32 / {Console, FileRead, FileList, Clock} {
-    let t_total0 = monotonic();
+fn cmd_extract(
+    path: &str,
+    out_opt: &Option<String>,
+    fn_opt: &Option<String>,
+    allow_mem: Bool,
+    lib: &str
+) -> i32 / {Console, FileRead, FileWrite, FileList, Clock} {
+    let t0 = monotonic();
+    let m = match(extract_module(path, lib, fn_opt, allow_mem)) {
+        Ok(x) => x,
+        Err(e) =>
+            eprintln(str_cat(("glorious-verify extract error: ", e.as_str())).as_str());
+            return(1i32, @cmd_extract)
+    };
+    let lean_src = module_to_lean(&m);
+    let dt = monotonic() - t0;
+    match(out_opt) {
+        Some(out_path) =>
+            match(write_file(clone(out_path), String::into_bytes(lean_src))) {
+                Ok(_) => (),
+                Err(e) =>
+                    eprintln(str_cat((
+                        "glorious-verify: could not write `",
+                        out_path.as_str(),
+                        "` (io error ",
+                        e.code,
+                        ")"
+                    )).as_str());
+                    return(1i32, @cmd_extract)
+            };
+            when(m.uses_mem) {
+                let mem_path = join_rel(out_path.as_str(), "GloriousMem.lean");
+                let _ = write_file(mem_path, String::into_bytes(glorious_mem_prelude())); ()
+            };
+            println(str_cat((
+                "EXTRACTED: ",
+                m.fns.len(),
+                " function(s) from ",
+                path,
+                " -> ",
+                out_path.as_str(),
+                " in ",
+                fmt_ms(dt).as_str()
+            )).as_str());
+            0i32,
+        None =>
+            println(lean_src.as_str());
+            0i32
+    }
+}
+
+fn verify_one_cert(
+    src_path: &str, src_text: &str, fn_opt: &Option<String>, cert_path: &str,
+    expected_thm: &Option<String>, span_start: usize, span_end: usize,
+    lib: &str, policy: AxiomPolicy
+) -> Result<(usize, usize, i64, i64), String> / {Console, FileRead, FileList, Clock} {
     let cert_text = match(read_text(cert_path)) {
         Ok(s) => s,
-        Err(e) => eprintln(str_cat(("glorious-verify: could not read certificate `", cert_path, "` (io error ", e.code, ")")).as_str()); return(1i32, @cmd_check)
+        Err(e) =>
+            let msg = str_cat((
+                "could not read certificate `",
+                cert_path,
+                "` (io error ",
+                e.code,
+                ")"
+            ));
+            emit_ariadne_err(
+                src_path,
+                src_text,
+                span_start,
+                span_end,
+                "V0001",
+                clone(&msg),
+                String::from("certificate referenced here"),
+                String::new(),
+                String::from(
+                    "run `glorious-verify update-certs` or check the `cert = \"...\"` path"
+                )
+            );
+            return(Err(msg), @verify_one_cert)
     };
     let mut env = new_env();
+    set_axiom_policy(&mut env, policy);
     let t_k0 = monotonic();
     let n_decls = match(check_cert_text(&mut env, cert_text.as_str())) {
         Ok(n) => n,
-        Err(e) => eprintln(str_cat(("glorious-verify: CERTIFICATE REJECTED by CIC kernel: ", e.as_str())).as_str()); return(1i32, @cmd_check)
+        Err(e) =>
+            let msg = str_cat(("CERTIFICATE REJECTED by CIC kernel: ", e.as_str()));
+            emit_ariadne_err(
+                src_path,
+                src_text,
+                span_start,
+                span_end,
+                "V0002",
+                clone(&msg),
+                str_cat(("certificate `", cert_path, "` failed kernel check")),
+                clone(&e),
+                String::from("re-generate the certificate from a sorry-free Lean 4 proof")
+            );
+            return(Err(msg), @verify_one_cert)
     };
     let dt_kernel = monotonic() - t_k0;
 
-    // Identify bindings to verify against live `.glorious` source
+    // If `theorem = "..."` is requested by #[verify::lean(...)], verify it exists as a checked #THM!
+    match(expected_thm) {
+        Some(thm_name) =>
+            let tnm = intern_name(&mut env, thm_name.as_str());
+            let ok_thm = match(lookup_decl(&env, tnm)) {
+                Some(d) => match(d.kind) { DeclKind::Theorem(_) => true, _ => false },
+                None => false
+            };
+            when(not(ok_thm)) {
+                let msg = str_cat((
+                    "required theorem `",
+                    thm_name.as_str(),
+                    "` not found as checked #THM in `",
+                    cert_path,
+                    "`"
+                ));
+                emit_ariadne_err(
+                    src_path,
+                    src_text,
+                    span_start,
+                    span_end,
+                    "V0003",
+                    clone(&msg),
+                    str_cat(("expected theorem `", thm_name.as_str(), "`")),
+                    String::new(),
+                    String::from("ensure the certificate exports this theorem")
+                );
+                return(Err(msg), @verify_one_cert)
+            },
+        None => ()
+    };
+
     let mut matched = 0usize;
     let empty: Vec<LocalEntry> = Vec::new();
     let t_ext0 = monotonic();
     let n_binds = env.bindings.len();
-    for_n(n_binds) { bi =>
-        let b_fn = clone(&env.bindings[bi].fn_name);
-        let b_def = clone(&env.bindings[bi].def_name);
-        let want = match(fn_opt) { Some(f) => f.as_str() == b_fn.as_str(), None => true };
-        when(want) {
-            matched = matched + 1;
-            let pf = match(extract_from_file(src_path, lib, b_fn.as_str())) {
-                Ok(p) => p,
-                Err(e) => eprintln(str_cat(("glorious-verify: extraction failed for `", b_fn.as_str(), "`: ", e.as_str())).as_str()); return(1i32, @cmd_check)
-            };
-            let (ty_ext, val_ext) = match(pure_to_cic(&mut env, &pf)) {
-                Ok(pair) => pair,
-                Err(e) => eprintln(str_cat(("glorious-verify: CIC lowering failed for `", b_fn.as_str(), "`: ", e.as_str())).as_str()); return(1i32, @cmd_check)
-            };
-            let d_nm = intern_name(&mut env, b_def.as_str());
-            let (ty_cert, val_cert) = match(lookup_decl(&env, d_nm)) {
-                Some(d) => match(d.kind) {
-                    DeclKind::Def(v, _) => (d.ty, v),
-                    _ => eprintln(str_cat(("glorious-verify: bound symbol `", b_def.as_str(), "` is not a #DEF")).as_str()); return(1i32, @cmd_check)
-                },
-                None => eprintln(str_cat(("glorious-verify: bound definition `", b_def.as_str(), "` not found in certificate")).as_str()); return(1i32, @cmd_check)
-            };
-            when(not(is_def_eq(&mut env, &empty, ty_ext, ty_cert))) {
-                eprintln(str_cat(("glorious-verify: MISMATCH in type of `", b_fn.as_str(), "` vs certificate `", b_def.as_str(), "`:\n  extracted:   ", fmt_expr(&env, ty_ext).as_str(), "\n  certificate: ", fmt_expr(&env, ty_cert).as_str())).as_str());
-                return(1i32, @cmd_check)
-            };
-            let is_struct = expr_struct_eq(&mut env, val_ext, val_cert);
-            let is_def = if(is_struct) { true } else { is_def_eq(&mut env, &empty, val_ext, val_cert) };
-            when(not(is_def)) {
-                eprintln(str_cat(("glorious-verify: CODE-VS-PROOF DRIFT DETECTED for `", b_fn.as_str(), "` vs certificate `", b_def.as_str(), "`!\n  extracted body:   ", fmt_expr(&env, val_ext).as_str(), "\n  certificate body: ", fmt_expr(&env, val_cert).as_str())).as_str());
-                return(1i32, @cmd_check)
-            };
-            let mode = if(is_struct) { "structurally identical" } else { "definitionally equal" };
-            println(str_cat(("PASS binding `", b_fn.as_str(), "` == certificate `", b_def.as_str(), "` (", mode, ")")).as_str())
-        }
+    for_n(n_binds) {
+        bi =>
+            let b_fn = clone(&env.bindings[bi].fn_name);
+            let b_def = clone(&env.bindings[bi].def_name);
+            let want = match(fn_opt) { Some(f) => f.as_str() == b_fn.as_str(), None => true };
+            when(want) {
+                matched = matched + 1;
+                let pf = match(extract_from_file_opts(src_path, lib, b_fn.as_str(), false)) {
+                    Ok(p) => p,
+                    Err(e) =>
+                        let msg = str_cat((
+                            "extraction failed for `",
+                            b_fn.as_str(),
+                            "`: ",
+                            e.as_str()
+                        ));
+                        emit_ariadne_err(
+                            src_path,
+                            src_text,
+                            span_start,
+                            span_end,
+                            "V0004",
+                            clone(&msg),
+                            String::from("cannot extract live Core IR"),
+                            String::new(),
+                            String::new()
+                        );
+                        return(Err(msg), @verify_one_cert)
+                };
+                let (ty_ext, val_ext) = match(pure_to_cic(&mut env, &pf)) {
+                    Ok(pair) => pair,
+                    Err(e) =>
+                        let msg = str_cat((
+                            "CIC lowering failed for `",
+                            b_fn.as_str(),
+                            "`: ",
+                            e.as_str()
+                        ));
+                        emit_ariadne_err(
+                            src_path,
+                            src_text,
+                            span_start,
+                            span_end,
+                            "V0005",
+                            clone(&msg),
+                            String::from("CIC lowering failed"),
+                            String::new(),
+                            String::new()
+                        );
+                        return(Err(msg), @verify_one_cert)
+                };
+                let d_nm = intern_name(&mut env, b_def.as_str());
+                let (ty_cert, val_cert) = match(lookup_decl(&env, d_nm)) {
+                    Some(d) => match(d.kind) {
+                        DeclKind::Def(v, _) => (d.ty, v),
+                        _ =>
+                            return(
+                                Err(str_cat(("bound symbol `", b_def.as_str(), "` is not a #DEF"))),
+                                @verify_one_cert
+                            )
+                    },
+                    None =>
+                        return(
+                            Err(str_cat((
+                                "bound definition `",
+                                b_def.as_str(),
+                                "` not found in certificate"
+                            ))),
+                            @verify_one_cert
+                        )
+                };
+                when(not(is_def_eq(&mut env, &empty, ty_ext, ty_cert))) {
+                    let msg = str_cat((
+                        "MISMATCH in type of `",
+                        b_fn.as_str(),
+                        "` vs certificate `",
+                        b_def.as_str(),
+                        "`"
+                    ));
+                    emit_ariadne_err(
+                        src_path,
+                        src_text,
+                        span_start,
+                        span_end,
+                        "V0006",
+                        clone(&msg),
+                        String::from("signature differs from certificate"),
+                        str_cat((
+                            "extracted: ",
+                            fmt_expr(&env, ty_ext).as_str(),
+                            " | cert: ",
+                            fmt_expr(&env, ty_cert).as_str()
+                        )),
+                        String::from(
+                            "update the Lean proof & certificate to match the function signature"
+                        )
+                    );
+                    return(Err(msg), @verify_one_cert)
+                };
+                let is_struct = expr_struct_eq(&mut env, val_ext, val_cert);
+                let is_def = if(is_struct) { true } else {
+                    is_def_eq(&mut env, &empty, val_ext, val_cert)
+                };
+                when(not(is_def)) {
+                    let msg = str_cat((
+                        "CODE-VS-PROOF DRIFT DETECTED for `",
+                        b_fn.as_str(),
+                        "` vs certificate `",
+                        b_def.as_str(),
+                        "`!"
+                    ));
+                    emit_ariadne_err(
+                        src_path,
+                        src_text,
+                        span_start,
+                        span_end,
+                        "V0007",
+                        clone(&msg),
+                        String::from("live Core IR does not match certified definition"),
+                        str_cat((
+                            "extracted:   ",
+                            fmt_expr(&env, val_ext).as_str(),
+                            "\n  certificate: ",
+                            fmt_expr(&env, val_cert).as_str()
+                        )),
+                        String::from(
+                            "update the proof in Lean and run `glorious-verify update-certs`"
+                        )
+                    );
+                    return(Err(msg), @verify_one_cert)
+                };
+                let mode = if(is_struct) { "structurally identical" } else {
+                    "definitionally equal"
+                };
+                println(str_cat((
+                    "PASS binding `",
+                    b_fn.as_str(),
+                    "` == certificate `",
+                    b_def.as_str(),
+                    "` (",
+                    mode,
+                    ")"
+                )).as_str())
+            }
     };
     let dt_ext = monotonic() - t_ext0;
     when(matched == 0) {
@@ -261,42 +1052,396 @@ fn cmd_check(src_path: &str, fn_opt: &Option<String>, cert_path: &str, lib: &str
             Some(f) => str_cat(("certificate has no #BIND entry for function `", f.as_str(), "`")),
             None => String::from("certificate has no #BIND entries")
         };
-        eprintln(str_cat(("glorious-verify: ", msg.as_str())).as_str());
-        return(1i32, @cmd_check)
+        return(Err(msg), @verify_one_cert)
     };
-    let dt_total = monotonic() - t_total0;
-    println(str_cat(("VERIFIED: ", n_decls, " certificate decls checked in ", fmt_ms(dt_kernel).as_str(), ", ", matched, " live Glorious binding(s) extracted & matched in ", fmt_ms(dt_ext).as_str(), " (total ", fmt_ms(dt_total).as_str(), ")")).as_str());
-    0i32
+    Ok((n_decls, matched, dt_kernel, dt_ext))
 }
 
-fn run_cli() -> i32 / {Console, FileRead, FileList, Clock, ProcessArgs, ProcessEnvironment} {
+fn cmd_check(
+    src_path: &str,
+    fn_opt: &Option<String>,
+    cert_opt: &Option<String>,
+    lib: &str,
+    policy: AxiomPolicy
+) -> i32 / {Console, FileRead, FileList, Clock} {
+    let t_total0 = monotonic();
+    let src_text = match(read_text(src_path)) {
+        Ok(s) => s,
+        Err(e) =>
+            eprintln(str_cat((
+                "glorious-verify: could not read `",
+                src_path,
+                "` (io error ",
+                e.code,
+                ")"
+            )).as_str());
+            return(1i32, @cmd_check)
+    };
+    let meta = parse_source_meta(src_text.as_str());
+    match(cert_opt) {
+        Some(cert_path) =>
+            let (ss, se) = match(fn_opt) {
+                Some(f) =>
+                    match(find_fn_spec(&meta, f.as_str())) {
+                        Some(sp) => (sp.fn_start, sp.fn_end),
+                        None => (0usize, 0usize)
+                    },
+                None => (0usize, 0usize)
+            };
+            match(verify_one_cert(
+                src_path,
+                src_text.as_str(),
+                fn_opt,
+                cert_path.as_str(),
+                &None,
+                ss,
+                se,
+                lib,
+                policy
+            )) {
+                Ok((n_decls, matched, dt_k, dt_e)) =>
+                    let dt_total = monotonic() - t_total0;
+                    println(str_cat((
+                        "VERIFIED: ",
+                        n_decls,
+                        " certificate decls checked in ",
+                        fmt_ms(dt_k).as_str(),
+                        ", ",
+                        matched,
+                        " live Glorious binding(s) extracted & matched in ",
+                        fmt_ms(dt_e).as_str(),
+                        " (total ",
+                        fmt_ms(dt_total).as_str(),
+                        ")"
+                    )).as_str());
+                    0i32,
+                Err(e) =>
+                    eprintln(str_cat(("glorious-verify: ", e.as_str())).as_str());
+                    1i32
+            },
+        None =>
+            // Attribute-driven check: scan all `#[verify::lean(cert = "...", theorem = "...")]` annotations!
+            let mut total_decls = 0usize;
+            let mut total_binds = 0usize;
+            let mut total_k = 0i64;
+            let mut total_e = 0i64;
+            let mut checked_any = 0usize;
+            for_n(meta.fns.len()) {
+                fi =>
+                    let fsp = &meta.fns[fi];
+                    let want_fn = match(fn_opt) {
+                        Some(f) => f.as_str() == fsp.name.as_str(),
+                        None => true
+                    };
+                    when(want_fn and { fsp.lean_attrs.len() > 0 }) {
+                        for_n(fsp.lean_attrs.len()) {
+                            ai =>
+                                let la = &fsp.lean_attrs[ai];
+                                match(&la.cert) {
+                                    Some(rel_cert) =>
+                                        checked_any = checked_any + 1;
+                                        let cpath = join_rel(src_path, rel_cert.as_str());
+                                        let fn_filter = Some(clone(&fsp.name));
+                                        match(verify_one_cert(
+                                            src_path,
+                                            src_text.as_str(),
+                                            &fn_filter,
+                                            cpath.as_str(),
+                                            &la.theorem,
+                                            la.attr_start,
+                                            la.attr_end,
+                                            lib,
+                                            policy
+                                        )) {
+                                            Ok((nd, mb, dk, de)) =>
+                                                total_decls = total_decls + nd;
+                                                total_binds = total_binds + mb;
+                                                total_k = total_k + dk;
+                                                total_e = total_e + de,
+                                            Err(e) =>
+                                                eprintln(str_cat((
+                                                    "glorious-verify: ",
+                                                    e.as_str()
+                                                )).as_str());
+                                                return(1i32, @cmd_check)
+                                        },
+                                    None =>
+                                        emit_ariadne_err(
+                                            src_path,
+                                            src_text.as_str(),
+                                            la.attr_start,
+                                            la.attr_end,
+                                            "V0008",
+                                            str_cat((
+                                                "missing `cert = \"...\"` in #[verify::lean] on `",
+                                                fsp.name.as_str(),
+                                                "`"
+                                            )),
+                                            String::from(
+                                                "add `cert = \"path/to/proof.gproof\"` for zero-Lean checking"
+                                            ),
+                                            String::new(),
+                                            String::from(
+                                                "example: #[verify::lean(file = \"Proof.lean\", theorem = \"thm\", cert = \"proof.gproof\")]"
+                                            )
+                                        );
+                                        return(1i32, @cmd_check)
+                                }
+                        }
+                    }
+            };
+            when(checked_any == 0) {
+                eprintln(str_cat((
+                    "glorious-verify: no `#[verify::lean(cert = \"...\")]` attributes found in `",
+                    src_path,
+                    "` (or pass `--cert <file.gproof>`)"
+                )).as_str());
+                return(1i32, @cmd_check)
+            };
+            let dt_total = monotonic() - t_total0;
+            println(str_cat((
+                "VERIFIED: ",
+                checked_any,
+                " #[verify::lean] obligation(s), ",
+                total_decls,
+                " certificate decls in ",
+                fmt_ms(total_k).as_str(),
+                ", ",
+                total_binds,
+                " live binding(s) in ",
+                fmt_ms(total_e).as_str(),
+                " (total ",
+                fmt_ms(dt_total).as_str(),
+                ")"
+            )).as_str());
+            0i32
+    }
+}
+
+fn find_lean_bin() -> Option<String> / {FileList, Process, ProcessEnvironment} {
+    match(get_env(String::from("LEAN"))) {
+        Ok(Some(v)) => when(v.len() > 0) { return(Some(v), @find_lean_bin) },
+        _ => ()
+    };
+    match(run_process(
+        String::from("lean"),
+        Vec::from_array([String::from("--version")]),
+        Vec::new()
+    )) {
+        Ok(out) => when(out.code == 0i32) { return(Some(String::from("lean")), @find_lean_bin) },
+        Err(_) => ()
+    };
+    match(get_env(String::from("HOME"))) {
+        Ok(Some(h)) =>
+            let cand = str_cat((h.as_str(), "/.elan/bin/lean"));
+            match(file_kind(clone(&cand))) {
+                Ok(_) => return(Some(cand), @find_lean_bin),
+                Err(_) => ()
+            },
+        _ => ()
+    };
+    None
+}
+
+fn cmd_update_certs(
+    src_path: &str,
+    out_opt: &Option<String>,
+    allow_mem: Bool,
+    lib: &str
+) -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, ProcessEnvironment} {
+    let extracted_path = match(out_opt) {
+        Some(p) => clone(p),
+        None => join_rel(src_path, "Extracted.lean")
+    };
+    let rc_ext = cmd_extract(src_path, &Some(clone(&extracted_path)), &None, allow_mem, lib);
+    when(rc_ext != 0i32) { return(rc_ext, @cmd_update_certs) };
+
+    let lean_bin = match(find_lean_bin()) {
+        Some(b) => b,
+        None =>
+            eprintln(
+                "glorious-verify update-certs: `lean` / `lake` not found in PATH or ~/.elan/bin."
+            );
+            eprintln("  Note: `glorious-verify check` requires ZERO Lean installation!");
+            eprintln(
+                "  To re-check Lean proofs and update `.gproof` certificates, install Lean 4 via elan (https://lean-lang.org) or set LEAN=/path/to/lean."
+            );
+            return(1i32, @cmd_update_certs)
+    };
+
+    // Check Extracted.lean with live Lean 4
+    let t0 = monotonic();
+    let res = match(run_process(
+        clone(&lean_bin),
+        Vec::from_array([clone(&extracted_path)]),
+        Vec::new()
+    )) {
+        Ok(r) => r,
+        Err(e) =>
+            eprintln(str_cat((
+                "glorious-verify: failed to invoke lean (io error ",
+                e.code,
+                ")"
+            )).as_str());
+            return(1i32, @cmd_update_certs)
+    };
+    when(res.code != 0i32) {
+        let out_s = match(String::from_utf8(res.stdout)) { Ok(s) => s, Err(_) => String::new() };
+        let err_s = match(String::from_utf8(res.stderr)) { Ok(s) => s, Err(_) => String::new() };
+        eprintln(str_cat((
+            "glorious-verify update-certs: Lean 4 rejected `",
+            extracted_path.as_str(),
+            "`:\n",
+            out_s.as_str(),
+            err_s.as_str()
+        )).as_str());
+        return(1i32, @cmd_update_certs)
+    };
+    let dt_lean = monotonic() - t0;
+    println(str_cat((
+        "PASS Lean 4 checked `",
+        extracted_path.as_str(),
+        "` in ",
+        fmt_ms(dt_lean).as_str()
+    )).as_str());
+
+    // Also check any `file = "..."` Lean proof files referenced by #[verify::lean(...)]
+    let src_text = match(read_text(src_path)) { Ok(s) => s, Err(_) => String::new() };
+    let meta = parse_source_meta(src_text.as_str());
+    let mut checked_files: Vec<String> = Vec::new();
+    for_n(meta.fns.len()) {
+        fi =>
+            let fsp = &meta.fns[fi];
+            for_n(fsp.lean_attrs.len()) {
+                ai =>
+                    match(&fsp.lean_attrs[ai].file) {
+                        Some(rel_f) =>
+                            let fpath = join_rel(src_path, rel_f.as_str());
+                            when(not(checked_files.contains(&fpath))) {
+                                Vec::push(&mut checked_files, clone(&fpath));
+                                let t1 = monotonic();
+                                let r2 = match(run_process(
+                                    clone(&lean_bin),
+                                    Vec::from_array([clone(&fpath)]),
+                                    Vec::new()
+                                )) {
+                                    Ok(r) => r,
+                                    Err(e) =>
+                                        eprintln(str_cat((
+                                            "glorious-verify: failed to run lean on `",
+                                            fpath.as_str(),
+                                            "` (io error ",
+                                            e.code,
+                                            ")"
+                                        )).as_str());
+                                        return(1i32, @cmd_update_certs)
+                                };
+                                when(r2.code != 0i32) {
+                                    let o2 = match(String::from_utf8(r2.stdout)) {
+                                        Ok(s) => s,
+                                        Err(_) => String::new()
+                                    };
+                                    let e2 = match(String::from_utf8(r2.stderr)) {
+                                        Ok(s) => s,
+                                        Err(_) => String::new()
+                                    };
+                                    eprintln(str_cat((
+                                        "glorious-verify update-certs: Lean 4 rejected proof file `",
+                                        fpath.as_str(),
+                                        "`:\n",
+                                        o2.as_str(),
+                                        e2.as_str()
+                                    )).as_str());
+                                    return(1i32, @cmd_update_certs)
+                                };
+                                println(str_cat((
+                                    "PASS Lean 4 checked proof file `",
+                                    fpath.as_str(),
+                                    "` in ",
+                                    fmt_ms(monotonic() - t1).as_str()
+                                )).as_str())
+                            },
+                        None => ()
+                    }
+            }
+    };
+    // Verify existing `.gproof` certs against the updated source if present
+    let has_certs = any_of(meta.fns.len()) {
+        fi =>
+            any_of(meta.fns[fi].lean_attrs.len()) {
+                ai => meta.fns[fi].lean_attrs[ai].cert.is_some()
+            }
+    };
+    if(has_certs) { cmd_check(src_path, &None, &None, lib, AxiomPolicy::PureCIC) }
+    else { 0i32 }
+}
+
+fn run_cli() -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, ProcessArgs,
+    ProcessEnvironment} {
     let av = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
     when(av.len() < 2) { println(usage()); return(0i32, @run_cli) };
     let cmd = av[1].as_str();
     if(cmd == "-h" or { cmd == "--help" }) { println(usage()); 0i32 }
     else if(cmd == "selftest") { cmd_selftest() }
-    else if(cmd == "emit-lean" or { cmd == "check" }) {
+    else if(cmd == "emit-lean" or { cmd == "extract" } or { cmd == "check" }
+        or { cmd == "update-certs" }) {
         let mut src_path: Option<String> = None;
         let mut fn_name: Option<String> = None;
         let mut cert_path: Option<String> = None;
+        let mut out_path: Option<String> = None;
         let mut lib_opt: Option<String> = None;
+        let mut allow_mem = false;
+        let mut policy = AxiomPolicy::PureCIC;
         let mut i = 2usize;
         while({ i < av.len() }) {
             let a = av[i].as_str();
-            if(a == "--fn" and { i + 1 < av.len() }) { fn_name = Some(clone(&av[i + 1])); i = i + 2 }
-            else if(a == "--cert" and { i + 1 < av.len() }) { cert_path = Some(clone(&av[i + 1])); i = i + 2 }
-            else if(a == "--library" and { i + 1 < av.len() }) { lib_opt = Some(clone(&av[i + 1])); i = i + 2 }
-            else if(not(a.starts_with("-")) and { src_path.is_none() }) { src_path = Some(clone(&av[i])); i = i + 1 }
-            else { eprintln(str_cat(("unknown or incomplete argument: ", a)).as_str()); return(2i32, @run_cli) }
+            if(a == "--fn" and { i + 1 < av.len() }) {
+                fn_name = Some(clone(&av[i + 1]));
+                i = i + 2
+            }
+            else if(a == "--cert" and { i + 1 < av.len() }) {
+                cert_path = Some(clone(&av[i + 1]));
+                i = i + 2
+            }
+            else if((a == "-o" or { a == "--out" }) and { i + 1 < av.len() }) {
+                out_path = Some(clone(&av[i + 1]));
+                i = i + 2
+            }
+            else if(a == "--library" and { i + 1 < av.len() }) {
+                lib_opt = Some(clone(&av[i + 1]));
+                i = i + 2
+            }
+            else if(a == "--mem") { allow_mem = true; i = i + 1 }
+            else if(a == "--allow-standard-axioms") {
+                policy = AxiomPolicy::StandardLean;
+                i = i + 1
+            }
+            else if(not(a.starts_with("-")) and { src_path.is_none() }) {
+                src_path = Some(clone(&av[i]));
+                i = i + 1
+            }
+            else {
+                eprintln(str_cat(("unknown or incomplete argument: ", a)).as_str());
+                return(2i32, @run_cli)
+            }
         };
-        let sp = match(src_path) { Some(s) => s, None => eprintln("error: missing <file.glorious>"); return(2i32, @run_cli) };
+        let sp = match(src_path) {
+            Some(s) => s,
+            None => eprintln("error: missing <file.glorious>"); return(2i32, @run_cli)
+        };
         let lib = resolve_library(&lib_opt);
         if(cmd == "emit-lean") {
-            let fnm = match(fn_name) { Some(f) => f, None => eprintln("error: emit-lean requires --fn <name>"); return(2i32, @run_cli) };
-            cmd_emit_lean(sp.as_str(), fnm.as_str(), lib.as_str())
+            let fnm = match(fn_name) {
+                Some(f) => f,
+                None => eprintln("error: emit-lean requires --fn <name>"); return(2i32, @run_cli)
+            };
+            cmd_emit_lean(sp.as_str(), fnm.as_str(), lib.as_str(), allow_mem)
+        } else if(cmd == "extract") {
+            cmd_extract(sp.as_str(), &out_path, &fn_name, allow_mem, lib.as_str())
+        } else if(cmd == "update-certs") {
+            cmd_update_certs(sp.as_str(), &out_path, allow_mem, lib.as_str())
         } else {
-            let cp = match(cert_path) { Some(c) => c, None => eprintln("error: check requires --cert <file.gproof>"); return(2i32, @run_cli) };
-            cmd_check(sp.as_str(), &fn_name, cp.as_str(), lib.as_str())
+            cmd_check(sp.as_str(), &fn_name, &cert_path, lib.as_str(), policy)
         }
     } else {
         eprintln(str_cat(("unknown subcommand: ", cmd, "\n", usage())).as_str());

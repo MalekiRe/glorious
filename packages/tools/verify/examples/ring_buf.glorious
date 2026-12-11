@@ -1,0 +1,96 @@
+// Real end-to-end verification showcase:
+//   - Ring-buffer indexing with `#[verify::requires]`, `#[verify::ensures]`, `#[verify::lean]`
+//   - Multi-function pure call graph (topological extraction)
+//   - `struct`, `enum`, `Option`, `Result`, tuples, `match`, bitwise ops
+//   - Alias-free `&mut` state-passing translation & ZERO-Lean `.gproof` verification
+
+pub struct Cursor {
+    pub head: usize,
+    pub cap: usize
+}
+
+pub enum Status {
+    Empty,
+    Full,
+    Active(usize)
+}
+
+#[verify::requires(cap > 0)]
+#[verify::ensures(result < cap)]
+#[verify::lean(theorem = "push_index_wrap_at_last", cert = "ring_buf.gproof")]
+pub fn push_index(head: usize, cap: usize) -> usize {
+    (head + 1) % cap
+}
+
+pub fn next_slot(head: usize, cap: usize) -> usize {
+    push_index(head, cap)
+}
+
+pub fn double_step(head: usize, cap: usize) -> usize {
+    next_slot(next_slot(head, cap), cap)
+}
+
+pub fn cursor_head(c: Cursor) -> usize {
+    c.head
+}
+
+pub fn mk_cursor(h: usize, c: usize) -> Cursor {
+    Cursor { head: h, cap: c }
+}
+
+pub fn status_count(s: Status) -> usize {
+    match(s) {
+        Status::Empty => 0,
+        Status::Full => 1,
+        Status::Active(n) => n
+    }
+}
+
+pub fn unwrap_opt(o: Option<usize>, fallback: usize) -> usize {
+    match(o) {
+        Some(v) => v,
+        None => fallback
+    }
+}
+
+pub fn unwrap_res(r: Result<usize, usize>) -> usize {
+    match(r) {
+        Ok(v) => v,
+        Err(e) => e
+    }
+}
+
+pub fn swap_pair(p: (usize, usize)) -> (usize, usize) {
+    (p.1, p.0)
+}
+
+pub fn mask_index(i: u64, mask: u64) -> u64 {
+    ((i & mask) | (i ^ mask)) & mask
+}
+
+#[verify::ensures(result == c + d)]
+#[verify::lean(theorem = "inc_counter_snd_eq_fst", cert = "inc_counter.gproof")]
+pub fn inc_counter(c: &mut usize, d: usize) -> usize {
+    *c = *c + d;
+    *c
+}
+
+pub fn advance_cursor(c: &mut Cursor, step: usize) -> usize {
+    c.head = (c.head + step) % c.cap;
+    c.head
+}
+
+pub fn main() -> () {
+    let _ = double_step(0, 8);
+    let mut cur = mk_cursor(0, 8);
+    let _ = cursor_head(mk_cursor(1, 8));
+    let _ = status_count(Status::Active(3));
+    let _ = unwrap_opt(Some(5), 0);
+    let _ = unwrap_res(Ok(7));
+    let _ = swap_pair((1, 2));
+    let _ = mask_index(13u64, 7u64);
+    let mut cnt = 10usize;
+    let _ = inc_counter(&mut cnt, 5);
+    let _ = advance_cursor(&mut cur, 3);
+    ()
+}
