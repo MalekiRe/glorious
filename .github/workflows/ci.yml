@@ -221,6 +221,7 @@ jobs:
           sh tests/ci/test-intrinsics.sh
           sh tests/ci/test-simd.sh
           sh tests/ci/test-codegen-perf.sh
+          bash tests/ci/test-ssa-bce-fastcheck.sh
           bash tests/ci/test-atomics-simd-perf.sh
           sh tests/ci/test-soa.sh
           sh tests/ci/test-prelude-polish.sh
