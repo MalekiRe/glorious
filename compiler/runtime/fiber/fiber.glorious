@@ -4,7 +4,8 @@
 use crate::mem::{
     OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
     TLS_STACKS_PTR, TLS_MADE_PTR, TLS_ALTSTACK,
-    ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_env_release,
+    ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_scoped_free, rt_env_release,
+    glo_alloc_detach_scoped,
     st_at, tls_get, tls_peek, xmalloc, xcalloc,
     r_u64, w_u64, r_usize, w_usize,
     a_load_usize, a_store_usize,
@@ -116,9 +117,12 @@ pub extern "C" fn glo3_save_exp() -> *mut u8 {
     unsafe {
         let w = running() + RUN_UNWIND;
         let k = xmalloc(32);
+        let pay0 = r_usize(w + 16);
+        let pay = if(pay0 != 0) { glo_alloc_detach_scoped(pay0) } else { 0usize };
+        when(pay != pay0) { w_usize(w + 16, pay) };
         w_u64(k, r_u64(w));
         w_u64(k + 8, r_u64(w + 8));
-        w_usize(k + 16, r_usize(w + 16));
+        w_usize(k + 16, pay);
         w_u64(k + 24, r_u64(w + 24));
         ptr_mut_at(k)
     }
@@ -142,7 +146,7 @@ pub extern "C" fn glo3_discard_exp(kept: *mut u8) {
     unsafe {
         let k = ptr_mut_address(kept);
         let pay = r_usize(k + 16);
-        when(pay != 0) { rt_free(pay) };
+        when(pay != 0) { rt_scoped_free(pay) };
         free(k)
     }
 }
@@ -328,7 +332,7 @@ pub extern "C" fn glo3_unwind_cancel_exp() {
 pub unsafe fn rt_fiber_free(f: usize) {
     let stack = r_usize(f + F_STACK);
     let data = r_usize(f + F_DATA);
-    rt_free(data);
+    rt_scoped_free(data);
     rt_free(f - 8);
     let tls = tls_get();
     raw_vec_push(tls + TLS_STACKS_PTR, stack)

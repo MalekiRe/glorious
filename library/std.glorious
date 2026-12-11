@@ -70,3 +70,4 @@ pub mod bits;
 pub mod hot;
 pub mod sync;
 pub mod cell;
+pub mod alloc;
