@@ -183,7 +183,7 @@ fn test_https_h2_loopback_tls() -> Bool / {Console, Process, Net} {
     );
     match(gen) {
         Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls),
-        Ok(f) => if(f.code != 0i32) { return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) } else { () }
+        Ok(f) => if(not(f.success())) { return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) } else { () }
     };
 
     let listener = match(TcpListener::bind("127.0.0.1:0")) { Ok(l) => l, Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) };
