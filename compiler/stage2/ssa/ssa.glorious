@@ -3,6 +3,7 @@ pub mod ir;
 pub mod lower;
 pub mod full;
 pub mod opt;
+pub mod legalize;
 
 use std::vec::{Vec};
 use crate::stage2::core::{Program};

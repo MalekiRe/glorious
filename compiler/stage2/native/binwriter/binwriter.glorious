@@ -1,0 +1,287 @@
+// Shared Linear Binary Encoder DSL (`stage2::native::binwriter`):
+//   - `BinWriter`: little-endian byte stream with LEB128 & length-prefixed strings
+//   - Linear `Use<[1, 1]>` patch handles (`LenPatchU32`, `LenPatchLeb`, `Rel32Patch`)
+//     making forgotten section lengths or unbound forward jumps a compile-time error
+//   - `WordWriter` + linear `WordPatch` for 32-bit word streams (SPIR-V)
+
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
+use std::vec::{Vec};
+
+// ---------------------------------------------------------------- Byte-stream BinWriter
+
+pub struct BinWriter { pub buf: Vec<u8> }
+
+impl BinWriter {
+    pub fn new() -> BinWriter { BinWriter { buf: Vec::new() } }
+    pub fn with_capacity(cap: usize) -> BinWriter { BinWriter { buf: Vec::with_capacity(cap) } }
+    pub fn from_vec(buf: Vec<u8>) -> BinWriter { BinWriter { buf: buf } }
+    pub fn len(w: &BinWriter) -> usize { w.buf.len() }
+    pub fn into_vec(w: BinWriter) -> Vec<u8> { let BinWriter { buf } = w; buf }
+
+    pub fn u8(w: &mut BinWriter, v: u8) { Vec::push(&mut w.buf, v) }
+
+    pub fn u16_le(w: &mut BinWriter, v: u16) {
+        let bits = v as u64;
+        Vec::push(&mut w.buf, int_and(bits, 255u64) as u8);
+        Vec::push(&mut w.buf, int_and(int_shr(bits, 8u64), 255u64) as u8)
+    }
+
+    pub fn u32_le(w: &mut BinWriter, v: u32) {
+        let bits = v as u64;
+        for(0..4) { i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as u64), 255u64) as u8) }
+    }
+
+    pub fn u64_le(w: &mut BinWriter, v: u64) {
+        for(0..8) { i => Vec::push(&mut w.buf, int_and(int_shr(v, (i * 8) as u64), 255u64) as u8) }
+    }
+
+    pub fn i32_le(w: &mut BinWriter, v: i32) {
+        let bits = v as i64;
+        for(0..4) { i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as i64), 255i64) as u8) }
+    }
+
+    pub fn i64_le(w: &mut BinWriter, v: i64) {
+        for(0..8) { i => Vec::push(&mut w.buf, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
+    }
+
+    pub fn uleb128(w: &mut BinWriter, mut v: u32) {
+        let mut more = true;
+        while({ more }) {
+            let mut byte = int_and(v, 127u32) as u8;
+            v = int_shr(v, 7u32);
+            if(v != 0u32) { byte = int_or(byte, 128u8) } else { more = false };
+            Vec::push(&mut w.buf, byte)
+        }
+    }
+
+    pub fn uleb128_u64(w: &mut BinWriter, mut v: u64) {
+        let mut more = true;
+        while({ more }) {
+            let mut byte = int_and(v, 127u64) as u8;
+            v = int_shr(v, 7u64);
+            if(v != 0u64) { byte = int_or(byte, 128u8) } else { more = false };
+            Vec::push(&mut w.buf, byte)
+        }
+    }
+
+    pub fn sleb128(w: &mut BinWriter, mut v: i64) {
+        let mut more = true;
+        while({ more }) {
+            let mut byte = int_and(v, 127i64) as u8;
+            v = int_shr(v, 7i64);
+            let sign = int_and(byte, 64u8) != 0u8;
+            if((v == 0i64 and { not(sign) }) or { v == -1i64 and { sign } }) { more = false }
+            else { byte = int_or(byte, 128u8) };
+            Vec::push(&mut w.buf, byte)
+        }
+    }
+
+    pub fn bytes(w: &mut BinWriter, xs: &[u8]) {
+        for(0..xs.len()) { i => Vec::push(&mut w.buf, xs[i]) }
+    }
+
+    pub fn bytes_vec(w: &mut BinWriter, xs: &Vec<u8>) {
+        for(0..xs.len()) { i => Vec::push(&mut w.buf, xs[i]) }
+    }
+
+    pub fn str_with_len(w: &mut BinWriter, s: &str) {
+        let bs = s.as_bytes();
+        BinWriter::uleb128(w, bs.len() as u32);
+        for(0..bs.len()) { i => Vec::push(&mut w.buf, bs[i]) }
+    }
+}
+
+pub fn patch_u32_le(buf: &mut Vec<u8>, off: usize, v: u32) {
+    let bits = v as u64;
+    for(0..4) { k => buf[off + k] = int_and(int_shr(bits, (k * 8) as u64), 255u64) as u8 }
+}
+
+pub fn patch_i32_le(buf: &mut Vec<u8>, off: usize, v: i32) {
+    for(0..4) { k => buf[off + k] = int_and(int_shr(v, (k * 8) as i32), 255i32) as u8 }
+}
+
+// ---------------------------------------------------------------- Linear `Use<[1, 1]>` patch handles
+
+// Patches a 32-bit little-endian byte length prefix at scope exit — impossible to forget!
+pub struct LenPatchU32 { off: usize }
+impl Use<[1, 1]> for LenPatchU32 {}
+
+pub fn begin_len_u32(w: &mut BinWriter) -> LenPatchU32 {
+    let off = w.buf.len();
+    BinWriter::u32_le(w, 0u32);
+    LenPatchU32 { off: off }
+}
+
+pub fn end_len_u32(w: &mut BinWriter, p: LenPatchU32) {
+    let LenPatchU32 { off } = p;
+    let len = (w.buf.len() - off - 4) as u32;
+    patch_u32_le(&mut w.buf, off, len)
+}
+
+// Linear WASM-style ULEB128 length-prefixed section handle!
+pub struct LenPatchLeb { id: u8, pub sub: BinWriter }
+impl Use<[1, 1]> for LenPatchLeb {}
+
+pub fn begin_leb_section(id: u8) -> LenPatchLeb {
+    LenPatchLeb { id: id, sub: BinWriter::new() }
+}
+
+pub fn begin_leb_section_cap(id: u8, cap: usize) -> LenPatchLeb {
+    LenPatchLeb { id: id, sub: BinWriter::with_capacity(cap) }
+}
+
+pub fn end_leb_section(w: &mut BinWriter, sec: LenPatchLeb) {
+    let LenPatchLeb { id, sub } = sec;
+    BinWriter::u8(w, id);
+    BinWriter::uleb128(w, sub.buf.len() as u32);
+    BinWriter::bytes_vec(w, &sub.buf)
+}
+
+pub fn with_leb_section<F>(w: &mut BinWriter, id: u8, f: F)
+where F: for<'a> Fn<(&'a mut BinWriter,), Output = ()>, F: Returns {
+    let mut sec = begin_leb_section(id);
+    f(&mut sec.sub);
+    end_leb_section(w, sec)
+}
+
+pub fn with_leb_section_cap<F>(w: &mut BinWriter, id: u8, cap: usize, f: F)
+where F: for<'a> Fn<(&'a mut BinWriter,), Output = ()>, F: Returns {
+    let mut sec = begin_leb_section_cap(id, cap);
+    f(&mut sec.sub);
+    end_leb_section(w, sec)
+}
+
+pub fn write_leb_section(w: &mut BinWriter, id: u8, payload: &Vec<u8>) {
+    BinWriter::u8(w, id);
+    BinWriter::uleb128(w, payload.len() as u32);
+    BinWriter::bytes_vec(w, payload)
+}
+
+pub fn write_custom_leb_section(w: &mut BinWriter, name: &str, data: &Vec<u8>) {
+    with_leb_section_cap(w, 0u8, name.len() + data.len() + 8) { sub =>
+        BinWriter::str_with_len(sub, name);
+        BinWriter::bytes_vec(sub, data)
+    }
+}
+
+// Linear forward-jump `rel32` patch handle — an unbound jump is a compile error!
+pub struct Rel32Patch { off: usize }
+impl Use<[1, 1]> for Rel32Patch {}
+
+pub fn emit_rel32_placeholder(w: &mut BinWriter) -> Rel32Patch {
+    let off = w.buf.len();
+    BinWriter::u32_le(w, 0u32);
+    Rel32Patch { off: off }
+}
+
+pub fn patch_rel32_to(w: &mut BinWriter, p: Rel32Patch, target_off: usize) {
+    let Rel32Patch { off } = p;
+    let rel = (target_off as i64) - ((off + 4) as i64);
+    patch_i32_le(&mut w.buf, off, rel as i32)
+}
+
+pub fn patch_rel32_here(w: &mut BinWriter, p: Rel32Patch) {
+    let target_off = w.buf.len();
+    patch_rel32_to(w, p, target_off)
+}
+
+// ---------------------------------------------------------------- Word-stream WordWriter (SPIR-V)
+
+pub fn op_hdr(opcode: u32, word_count: u32) -> u32 {
+    int_or(int_shl(word_count, 16u32), opcode)
+}
+
+pub fn str_words(s: &str) -> Vec<u32> {
+    let (bs, nw) = (s.as_bytes(), (s.len() + 4) / 4);
+    map_n(nw) { wi =>
+        fold_n(4, 0u32) { acc, bi =>
+            let idx = wi * 4 + bi;
+            let ch = if(idx < bs.len()) { bs[idx] as u32 } else { 0u32 };
+            int_or(acc, int_shl(ch, (bi * 8) as u32))
+        }
+    }
+}
+
+pub struct WordWriter { pub words: Vec<u32> }
+
+impl WordWriter {
+    pub fn new() -> WordWriter { WordWriter { words: Vec::new() } }
+    pub fn with_capacity(cap: usize) -> WordWriter { WordWriter { words: Vec::with_capacity(cap) } }
+    pub fn from_vec(words: Vec<u32>) -> WordWriter { WordWriter { words: words } }
+    pub fn len(w: &WordWriter) -> usize { w.words.len() }
+    pub fn into_words(w: WordWriter) -> Vec<u32> { let WordWriter { words } = w; words }
+
+    pub fn word(w: &mut WordWriter, x: u32) { Vec::push(&mut w.words, x) }
+
+    pub fn append_words(w: &mut WordWriter, xs: Vec<u32>) { Vec::append(&mut w.words, xs) }
+
+    pub fn append_words_ref(w: &mut WordWriter, xs: &Vec<u32>) {
+        for(0..xs.len()) { i => Vec::push(&mut w.words, xs[i]) }
+    }
+
+    pub fn emit_inst(w: &mut WordWriter, opcode: u32, operands: &[u32]) {
+        Vec::push(&mut w.words, op_hdr(opcode, (1 + operands.len()) as u32));
+        for(0..operands.len()) { i => Vec::push(&mut w.words, operands[i]) }
+    }
+
+    pub fn inst0(w: &mut WordWriter, opcode: u32) {
+        Vec::push(&mut w.words, op_hdr(opcode, 1u32))
+    }
+
+    pub fn inst1(w: &mut WordWriter, opcode: u32, a: u32) {
+        WordWriter::emit_inst(w, opcode, fixed_slice(&[a]))
+    }
+
+    pub fn inst2(w: &mut WordWriter, opcode: u32, a: u32, b: u32) {
+        WordWriter::emit_inst(w, opcode, fixed_slice(&[a, b]))
+    }
+
+    pub fn inst3(w: &mut WordWriter, opcode: u32, a: u32, b: u32, c: u32) {
+        WordWriter::emit_inst(w, opcode, fixed_slice(&[a, b, c]))
+    }
+
+    pub fn inst4(w: &mut WordWriter, opcode: u32, a: u32, b: u32, c: u32, d: u32) {
+        WordWriter::emit_inst(w, opcode, fixed_slice(&[a, b, c, d]))
+    }
+
+    pub fn inst5(w: &mut WordWriter, opcode: u32, a: u32, b: u32, c: u32, d: u32, e: u32) {
+        WordWriter::emit_inst(w, opcode, fixed_slice(&[a, b, c, d, e]))
+    }
+
+    pub fn to_le_bytes(w: &WordWriter) -> Vec<u8> {
+        let mut bw = BinWriter::with_capacity(w.words.len() * 4);
+        for(0..w.words.len()) { i => BinWriter::u32_le(&mut bw, w.words[i]) };
+        BinWriter::into_vec(bw)
+    }
+}
+
+// Linear SPIR-V instruction word-count patch handle: `begin_inst` MUST be paired with `end_inst`!
+pub struct WordPatch { off: usize, opcode: u32 }
+impl Use<[1, 1]> for WordPatch {}
+
+pub fn begin_inst(w: &mut WordWriter, opcode: u32) -> WordPatch {
+    let off = w.words.len();
+    Vec::push(&mut w.words, 0u32);
+    WordPatch { off: off, opcode: opcode }
+}
+
+pub fn end_inst(w: &mut WordWriter, p: WordPatch) {
+    let WordPatch { off, opcode } = p;
+    let count = (w.words.len() - off) as u32;
+    w.words[off] = op_hdr(opcode, count)
+}
+
+// Linear single-word header patch handle (e.g. SPIR-V ID bound field).
+pub struct RawWordPatch { off: usize }
+impl Use<[1, 1]> for RawWordPatch {}
+
+pub fn emit_word_placeholder(w: &mut WordWriter) -> RawWordPatch {
+    let off = w.words.len();
+    Vec::push(&mut w.words, 0u32);
+    RawWordPatch { off: off }
+}
+
+pub fn patch_word(w: &mut WordWriter, p: RawWordPatch, val: u32) {
+    let RawWordPatch { off } = p;
+    w.words[off] = val
+}

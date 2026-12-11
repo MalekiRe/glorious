@@ -1,10 +1,12 @@
 // Unified Shared-SSA LLVM 22 native backend (`stage2::native`):
 //   - `analysis`: Core IR escape, drop, layout, and effect-freedom analyses
 //   - `opt`: Core IR module preparation and pre-lowering optimizations
+//   - `binwriter`: Shared linear binary/word encoder DSL (`BinWriter`, `WordWriter`)
 //   - `bitcode`: Pure-Glorious LLVM 22 binary bitstream (`.bc`) writer
 //   - `ssa_bc`: Parallel Shared-SSA -> sharded LLVM 22 `.bc` emitter
 
 pub mod analysis;
 pub mod opt;
+pub mod binwriter;
 pub mod bitcode;
 pub mod ssa_bc;
