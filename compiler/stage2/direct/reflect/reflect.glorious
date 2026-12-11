@@ -1,0 +1,382 @@
+// Stage-2 `std::reflect` synthesis & full method dispatch (`stage2::direct::reflect`).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::names::{Program as Source, K_FN, K_TYPE, NO as NAMES_NO};
+use crate::front::names::model::{ftree, V_PUB};
+use crate::front::hir::{each_kid};
+use crate::front::types::{Cx};
+use crate::front::types::model::{find, parts, fn_ret, con, subst, show, T_CON, NONE};
+use crate::front::types::declare::{fn_sig, ctor_info, type_info};
+use crate::stage2::core::{Atom, MemOp, Pat};
+use crate::stage2::lower::{Ty};
+use super::anf::{
+    CoreEmit, LowerErr, OpenAnf, OpenFn,
+    emit_pat, emit_ty, emit_ty_list, reserve_fn,
+    open_anf, anf_closure, anf_call, anf_mem, anf_ret, open_clause, open_fn, open_fn_reserved, finish_clause,
+    vec1, vec2, vec3, copy_vec, emit_bool_pat, close_fn, close_fn_call1
+};
+use super::layout::{abort_lower};
+use super::env::{
+    LowerEnv, ctors_of_type, ctor_tag_of, lower_bool, lower_str_val, lower_ty,
+    resolve_deep, ensure_fn_at, resolve_method_call_core, resolve_free_ufcs
+};
+
+pub fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
+    let (res, base) = resolve_method_call_core(p, cx, le, recv_store_ty, mname, trait_hint, call_ty_store);
+    if(res.is_some()) { return(res, @resolve_method_call) };
+    if(base == NONE) { return(None, @resolve_method_call) };
+    if(le.reflect_trait != NONE and { trait_hint == le.reflect_trait } and { mname == "raw_info" or { mname == "describe_as" } or { mname == "set_from" } }) {
+        if(synthesize_reflect_method(p, cx, le, base, mname)) { r => return(Some(r), @resolve_method_call) };
+    };
+    if(trait_hint == NONE) { resolve_free_ufcs(p, cx, le, base, mname, call_ty_store) } else { None }
+}
+
+fn find_std_reflect_decl(p: &Source, kind: i64, name: &str) -> usize {
+    let want = "std::reflect::" + name;
+    find_idx(p.decls.len()) { d =>
+        p.decls[d].kind == kind and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == want.as_str() }
+    } else { NONE }
+}
+
+fn call_reflect_helper(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf, hname: &str, args: Vec<Atom>) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let d = find_std_reflect_decl(p, K_FN, hname);
+    if(d == NONE) { abort_lower("direct: missing std::reflect::" + hname) };
+    let sig = fn_sig(p, cx, d);
+    let rty = lower_ty(p, cx, le, fn_ret(&cx.s, sig.ty));
+    let (fid, fty) = ensure_fn_at(p, cx, le, d, sig.ty);
+    let fa = anf_closure(anf, fid, Vec::new(), fty);
+    (anf_call(anf, fa, args, fty, rty), rty)
+}
+
+fn reflect_helper_ret_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, hname: &str) -> usize / {CoreEmit, LowerErr} {
+    let d = find_std_reflect_decl(p, K_FN, hname);
+    if(d == NONE) { abort_lower("direct: missing std::reflect::" + hname) };
+    lower_ty(p, cx, le, fn_ret(&cx.s, fn_sig(p, cx, d).ty))
+}
+
+fn next_refl_fn(le: &mut LowerEnv, prefix: &str) -> OpenFn / {CoreEmit} {
+    let id = le.reflect_seq; le.reflect_seq = id + 1;
+    open_fn("" + prefix + id)
+}
+
+fn collect_reflect_ctor_fields(p: &Source, cx: &mut Cx, le: &LowerEnv, ctor_decl: usize, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool) -> Vec<(String, String, usize, Bool)> {
+    let ci = ctor_info(p, cx, ctor_decl);
+    let ftup = if(type_args.len() > 0) { subst(&mut cx.s, ci.fields, type_args) } else { ci.fields };
+    let ftys = parts(&cx.s, find(&cx.s, ftup));
+    let mut out: Vec<(String, String, usize, Bool)> = Vec::new();
+    let (file, node) = (p.decls[ctor_decl].file, p.decls[ctor_decl].node);
+    if(file != NAMES_NO) {
+        let t = ftree(p, file);
+        if(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
+            let named = t.nodes[h].kind == Kind::RecordFields;
+            let mut fi = 0usize;
+            each_kid(t, h) { raw_fn =>
+                let fn_n = Tree::inner_item(t, raw_fn);
+                if(t.nodes[fn_n].kind == Kind::Field) {
+                    let fname = if(named) { String::from(Tree::name_text(t, fn_n)) } else { fi.to_string() };
+                    let fpub = if(is_enum) { type_is_pub } else { Tree::is_pub(t, fn_n) };
+                    let fst = if(fi < ftys.len()) { resolve_deep(cx, le, ftys[fi], 0) } else { cx.s.unit };
+                    let ftname = show(&cx.s, fst, false);
+                    Vec::push(&mut out, (fname, ftname, fst, fpub));
+                    fi = fi + 1
+                };
+            }
+        };
+    };
+    out
+}
+
+fn emit_describe_field_step(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    cur_fields: Atom, v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    fi: usize, fname: &str, ftname: &str, fst: usize,
+    is_tagged_enum: Bool, ctag: usize, described_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let f_core_ty = lower_ty(p, cx, le, fst);
+    let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
+    let fp_a = if(is_tagged_enum) {
+        anf_mem(anf, MemOp::Focus, vec3(v_a, Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_self_ty, f_ref_ty)
+    } else {
+        anf_mem(anf, MemOp::Focus, vec2(v_a, Atom::Int(fi as i128)), ref_self_ty, f_ref_ty)
+    };
+    let dval = match(resolve_method_call(p, cx, le, fst, "describe_as", le.reflect_trait, NONE)) {
+        Some((dfid, dfty, _)) =>
+            let fa = anf_closure(anf, dfid, Vec::new(), dfty);
+            anf_call(anf, fa, vec3(fp_a, all_a, tok_a), dfty, described_ty),
+        None =>
+            let (ot_a, _) = lower_str_val(le, anf, ftname);
+            call_reflect_helper(p, cx, le, anf, "reflect_make_opaque_val", vec1(ot_a)).0
+    };
+    let (fn_a, _) = lower_str_val(le, anf, fname);
+    call_reflect_helper(p, cx, le, anf, "reflect_field_add", vec3(cur_fields, fn_a, dval)).0
+}
+
+fn emit_describe_ctor_body(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    ctor_decl: usize, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    is_tagged_enum: Bool, described_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let (mut fields_a, fields_ty) = call_reflect_helper(p, cx, le, anf, "reflect_fields_new", Vec::new());
+    let fields = collect_reflect_ctor_fields(p, cx, le, ctor_decl, type_args, is_enum, type_is_pub);
+    let ctag = ctor_tag_of(p, le, ctor_decl);
+    for(0..fields.len()) { fi =>
+        let f = &fields[fi];
+        let (fname, ftname, fst, fpub) = (f.0.as_str(), f.1.as_str(), f.2, f.3);
+        if(fpub) {
+            fields_a = emit_describe_field_step(p, cx, le, anf, fields_a, v_a, all_a, tok_a, ref_self_ty, fi, fname, ftname, fst, is_tagged_enum, ctag, described_ty)
+        } else {
+            let mut bfn = next_refl_fn(le, "%refl_df_");
+            let mut at = open_anf(5);
+            let added = emit_describe_field_step(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, fi, fname, ftname, fst, is_tagged_enum, ctag, described_ty);
+            finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.true_tag))), anf_ret(at, added));
+            let af = open_anf(5);
+            finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.false_tag))), anf_ret(af, Atom::Var(1)));
+            let caps = Vec::from_array([fields_a, v_a, all_a, tok_a]);
+            let ctys = Vec::from_array([fields_ty, ref_self_ty, le.bool_ty, unchecked_ty]);
+            fields_a = close_fn_call1(anf, bfn, caps, ctys, le.bool_ty, all_a, fields_ty).0
+        }
+    };
+    let (cn_a, _) = lower_str_val(le, anf, p.decls[ctor_decl].name.as_str());
+    call_reflect_helper(p, cx, le, anf, "reflect_make_struct_val", vec2(cn_a, fields_a)).0
+}
+
+fn emit_describe_all_ctors(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    type_name: &str, ctors: &Vec<usize>, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    described_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    if(ctors.len() == 0) {
+        let (tn_a, _) = lower_str_val(le, anf, type_name);
+        call_reflect_helper(p, cx, le, anf, "reflect_make_opaque_val", vec1(tn_a)).0
+    } else if(ctors.len() == 1) {
+        emit_describe_ctor_body(p, cx, le, anf, v_a, all_a, tok_a, ref_self_ty, ctors[0], type_args, is_enum, type_is_pub, false, described_ty, unchecked_ty)
+    } else {
+        let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
+        let mut sw = next_refl_fn(le, "%refl_dsw_");
+        for(0..ctors.len()) { ci =>
+            let ctag = ctor_tag_of(p, le, ctors[ci]);
+            let mut ai = open_anf(4);
+            let res = emit_describe_ctor_body(p, cx, le, &mut ai, Atom::Var(1), Atom::Var(2), Atom::Var(3), ref_self_ty, ctors[ci], type_args, is_enum, type_is_pub, true, described_ty, unchecked_ty);
+            finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Int(ctag as i128)))), anf_ret(ai, res))
+        };
+        let mut af = open_anf(4);
+        let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+        let opq = call_reflect_helper(p, cx, le, &mut af, "reflect_make_opaque_val", vec1(tn_a)).0;
+        finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Wild))), anf_ret(af, opq));
+        let caps = vec3(v_a, all_a, tok_a);
+        let ctys = vec3(ref_self_ty, le.bool_ty, unchecked_ty);
+        close_fn_call1(anf, sw, caps, ctys, le.int_ty, tag_a, described_ty).0
+    }
+}
+
+fn emit_set_one_field(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    fi: usize, fst: usize, is_tagged_enum: Bool, ctag: usize, setout_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let f_core_ty = lower_ty(p, cx, le, fst);
+    let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
+    let fp_a = if(is_tagged_enum) {
+        anf_mem(anf, MemOp::Focus, vec3(v_a, Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_self_ty, f_ref_ty)
+    } else {
+        anf_mem(anf, MemOp::Focus, vec2(v_a, Atom::Int(fi as i128)), ref_self_ty, f_ref_ty)
+    };
+    match(resolve_method_call(p, cx, le, fst, "set_from", le.reflect_trait, NONE)) {
+        Some((sfid, sfty, _)) =>
+            let (empty_a, _) = lower_str_val(le, anf, "");
+            let fa = anf_closure(anf, sfid, Vec::new(), sfty);
+            anf_call(anf, fa, Vec::from_array([fp_a, empty_a, text_a, all_a, tok_a]), sfty, setout_ty),
+        None =>
+            let (ms_a, _) = lower_str_val(le, anf, "field cannot be set from text");
+            call_reflect_helper(p, cx, le, anf, "reflect_refused", vec1(ms_a)).0
+    }
+}
+
+fn emit_set_ctor_fields(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, path_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    ctor_name: &str, fields: &Vec<(String, String, usize, Bool)>, fi: usize,
+    is_tagged_enum: Bool, ctag: usize, setout_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    if(fi >= fields.len()) {
+        let (cn_a, _) = lower_str_val(le, anf, ctor_name);
+        return(call_reflect_helper(p, cx, le, anf, "reflect_no_field", vec2(path_a, cn_a)).0, @emit_set_ctor_fields)
+    };
+    let f = &fields[fi];
+    let (fname, fst, fpub) = (f.0.as_str(), f.2, f.3);
+    let (fn_a, _) = lower_str_val(le, anf, fname);
+    let (eq_a, _) = call_reflect_helper(p, cx, le, anf, "reflect_is", vec2(path_a, fn_a));
+    let mut bfn = next_refl_fn(le, "%refl_sf_");
+    let mut at = open_anf(6);
+    let t_res = if(fpub) {
+        emit_set_one_field(p, cx, le, &mut at, Atom::Var(1), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, fi, fst, is_tagged_enum, ctag, setout_ty)
+    } else {
+        let mut pfn = next_refl_fn(le, "%refl_sp_");
+        let mut pa = open_anf(5);
+        let ok_set = emit_set_one_field(p, cx, le, &mut pa, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, fi, fst, is_tagged_enum, ctag, setout_ty);
+        finish_clause(&mut pfn, open_clause(vec1(emit_bool_pat(le.true_tag))), anf_ret(pa, ok_set));
+        let mut pb = open_anf(5);
+        let msg = "`" + fname + "` is private: set it with `set_field_unchecked`";
+        let (ms_a, _) = lower_str_val(le, &mut pb, msg.as_str());
+        let refused = call_reflect_helper(p, cx, le, &mut pb, "reflect_refused", vec1(ms_a)).0;
+        finish_clause(&mut pfn, open_clause(vec1(emit_bool_pat(le.false_tag))), anf_ret(pb, refused));
+        let pcaps = Vec::from_array([Atom::Var(1), Atom::Var(3), Atom::Var(4), Atom::Var(5)]);
+        let pctys = Vec::from_array([ref_self_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        close_fn_call1(&mut at, pfn, pcaps, pctys, le.bool_ty, Atom::Var(4), setout_ty).0
+    };
+    finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.true_tag))), anf_ret(at, t_res));
+    let mut af = open_anf(6);
+    let f_res = emit_set_ctor_fields(p, cx, le, &mut af, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, ctor_name, fields, fi + 1, is_tagged_enum, ctag, setout_ty, unchecked_ty);
+    finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.false_tag))), anf_ret(af, f_res));
+    let caps = Vec::from_array([v_a, path_a, text_a, all_a, tok_a]);
+    let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+    close_fn_call1(anf, bfn, caps, ctys, le.bool_ty, eq_a, setout_ty).0
+}
+
+fn emit_set_all_ctors(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, path_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    type_name: &str, ctors: &Vec<usize>, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    setout_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    if(ctors.len() == 0) {
+        let (tn_a, _) = lower_str_val(le, anf, type_name);
+        call_reflect_helper(p, cx, le, anf, "reflect_no_field", vec2(path_a, tn_a)).0
+    } else if(ctors.len() == 1) {
+        let fields = collect_reflect_ctor_fields(p, cx, le, ctors[0], type_args, is_enum, type_is_pub);
+        emit_set_ctor_fields(p, cx, le, anf, v_a, path_a, text_a, all_a, tok_a, ref_self_ty, p.decls[ctors[0]].name.as_str(), &fields, 0, false, ctor_tag_of(p, le, ctors[0]), setout_ty, unchecked_ty)
+    } else {
+        let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
+        let mut sw = next_refl_fn(le, "%refl_ssw_");
+        for(0..ctors.len()) { ci =>
+            let ctag = ctor_tag_of(p, le, ctors[ci]);
+            let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], type_args, is_enum, type_is_pub);
+            let mut ai = open_anf(6);
+            let res = emit_set_ctor_fields(p, cx, le, &mut ai, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, p.decls[ctors[ci]].name.as_str(), &fields, 0, true, ctag, setout_ty, unchecked_ty);
+            finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Int(ctag as i128)))), anf_ret(ai, res))
+        };
+        let mut af = open_anf(6);
+        let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+        let nf = call_reflect_helper(p, cx, le, &mut af, "reflect_no_field", vec2(Atom::Var(2), tn_a)).0;
+        finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Wild))), anf_ret(af, nf));
+        let caps = Vec::from_array([v_a, path_a, text_a, all_a, tok_a]);
+        let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        close_fn_call1(anf, sw, caps, ctys, le.int_ty, tag_a, setout_ty).0
+    }
+}
+
+pub fn synthesize_reflect_method(p: &Source, cx: &mut Cx, le: &mut LowerEnv, base: usize, mname: &str) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
+    let bx = find(&cx.s, base);
+    let bn = cx.s.nodes[bx];
+    if(bn.k != T_CON) { return(None, @synthesize_reflect_method) };
+    let decl = cx.s.heads[bn.h].decl;
+    if(decl == NONE or { p.decls[decl].kind != K_TYPE } or { p.decls[decl].file == NAMES_NO }) { return(None, @synthesize_reflect_method) };
+    let nk = Tree::kind(ftree(p, p.decls[decl].file), p.decls[decl].node);
+    if(nk != Kind::Struct and { nk != Kind::Enum }) { return(None, @synthesize_reflect_method) };
+    let self_core_ty = lower_ty(p, cx, le, bx);
+    let key = "" + mname + "#" + self_core_ty;
+    let rd = if(mname == "raw_info") { 0usize } else { 1usize };
+    if(HashMap::get(&le.reflect_specs, &key)) { pair => return(Some((pair.0, pair.1, rd)), @synthesize_reflect_method) };
+    let uc_decl = find_std_reflect_decl(p, K_TYPE, "Unchecked");
+    if(uc_decl == NONE) { return(None, @synthesize_reflect_method) };
+    let uc_head = type_info(p, cx, uc_decl).head;
+    let uc_st = con(&mut cx.s, uc_head, &Vec::new());
+    let unchecked_ty = lower_ty(p, cx, le, uc_st);
+    let ref_self_ty = emit_ty(Ty::Ref(self_core_ty));
+    let type_name = p.decls[decl].name.as_str();
+    let is_enum = nk == Kind::Enum;
+    let type_is_pub = p.decls[decl].vis == V_PUB;
+    let ctors = ctors_of_type(le, decl);
+    let type_args = parts(&cx.s, bx);
+    let (saved_r, saved_p, saved_s, saved_ct) = (
+        replace(&mut le.cur_rigids, Vec::new()), replace(&mut le.cur_params, Vec::new()),
+        le.cur_self_ty, replace(&mut le.cur_ct_binds, Vec::new())
+    );
+    le.cur_self_ty = NONE;
+    let fid = reserve_fn("%reflect_" + mname + "_" + type_name + "_" + self_core_ty);
+    let res_pair = if(mname == "raw_info") {
+        let ret_ty = reflect_helper_ret_ty(p, cx, le, "reflect_make_info");
+        let fty = emit_ty(Ty::Fn(emit_ty_list(vec1(unchecked_ty)), ret_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(1);
+        let (mut vs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_variants_new", Vec::new());
+        for(0..ctors.len()) { ci =>
+            let (mut fs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_finfo_new", Vec::new());
+            let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], &type_args, is_enum, type_is_pub);
+            for(0..fields.len()) { fi =>
+                let f = &fields[fi];
+                let (fn_a, _) = lower_str_val(le, &mut anf, f.0.as_str());
+                let (ft_a, _) = lower_str_val(le, &mut anf, f.1.as_str());
+                let (fp_a, _) = lower_bool(le, &mut anf, f.3);
+                fs_a = call_reflect_helper(p, cx, le, &mut anf, "reflect_finfo_add", Vec::from_array([fs_a, fn_a, ft_a, fp_a])).0
+            };
+            let (cn_a, _) = lower_str_val(le, &mut anf, p.decls[ctors[ci]].name.as_str());
+            vs_a = call_reflect_helper(p, cx, le, &mut anf, "reflect_variant_add", vec3(vs_a, cn_a, fs_a)).0
+        };
+        let (tn_a, _) = lower_str_val(le, &mut anf, type_name);
+        let (ie_a, _) = lower_bool(le, &mut anf, is_enum);
+        let (tp_a, _) = lower_bool(le, &mut anf, type_is_pub);
+        let res = call_reflect_helper(p, cx, le, &mut anf, "reflect_make_info", Vec::from_array([tn_a, ie_a, tp_a, vs_a])).0;
+        finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), anf_ret(anf, res));
+        let _ = close_fn(ofn, Vec::new(), vec1(unchecked_ty), ret_ty);
+        (fid, fty)
+    } else if(mname == "describe_as") {
+        let described_ty = reflect_helper_ret_ty(p, cx, le, "reflect_make_opaque_val");
+        let ptys = vec3(ref_self_ty, le.bool_ty, unchecked_ty);
+        let fty = emit_ty(Ty::Fn(emit_ty_list(copy_vec(&ptys)), described_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(3);
+        let res = if(type_is_pub) {
+            emit_describe_all_ctors(p, cx, le, &mut anf, Atom::Var(0), Atom::Var(1), Atom::Var(2), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, described_ty, unchecked_ty)
+        } else {
+            let mut vfn = next_refl_fn(le, "%refl_dv_");
+            let mut at = open_anf(4);
+            let shown = emit_describe_all_ctors(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, described_ty, unchecked_ty);
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.true_tag))), anf_ret(at, shown));
+            let mut af = open_anf(4);
+            let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+            let opq = call_reflect_helper(p, cx, le, &mut af, "reflect_make_opaque_val", vec1(tn_a)).0;
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.false_tag))), anf_ret(af, opq));
+            close_fn_call1(&mut anf, vfn, vec3(Atom::Var(0), Atom::Var(1), Atom::Var(2)), vec3(ref_self_ty, le.bool_ty, unchecked_ty), le.bool_ty, Atom::Var(1), described_ty).0
+        };
+        let pats = vec3(emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild));
+        finish_clause(&mut ofn, open_clause(pats), anf_ret(anf, res));
+        let _ = close_fn(ofn, Vec::new(), ptys, described_ty);
+        (fid, fty)
+    } else {
+        let setout_ty = reflect_helper_ret_ty(p, cx, le, "reflect_refused");
+        let ptys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        let fty = emit_ty(Ty::Fn(emit_ty_list(copy_vec(&ptys)), setout_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(5);
+        let res = if(type_is_pub) {
+            emit_set_all_ctors(p, cx, le, &mut anf, Atom::Var(0), Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, setout_ty, unchecked_ty)
+        } else {
+            let mut vfn = next_refl_fn(le, "%refl_sv_");
+            let mut at = open_anf(6);
+            let shown = emit_set_all_ctors(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, setout_ty, unchecked_ty);
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.true_tag))), anf_ret(at, shown));
+            let mut af = open_anf(6);
+            let msg = "`" + type_name + "` is private: set it with `set_field_unchecked`";
+            let (ms_a, _) = lower_str_val(le, &mut af, msg.as_str());
+            let refused = call_reflect_helper(p, cx, le, &mut af, "reflect_refused", vec1(ms_a)).0;
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.false_tag))), anf_ret(af, refused));
+            let caps = Vec::from_array([Atom::Var(0), Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4)]);
+            let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+            close_fn_call1(&mut anf, vfn, caps, ctys, le.bool_ty, Atom::Var(3), setout_ty).0
+        };
+        let pats = Vec::from_array([emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild)]);
+        finish_clause(&mut ofn, open_clause(pats), anf_ret(anf, res));
+        let _ = close_fn(ofn, Vec::new(), ptys, setout_ty);
+        (fid, fty)
+    };
+    le.cur_rigids = saved_r; le.cur_params = saved_p; le.cur_self_ty = saved_s; le.cur_ct_binds = saved_ct;
+    Some((res_pair.0, res_pair.1, rd))
+}

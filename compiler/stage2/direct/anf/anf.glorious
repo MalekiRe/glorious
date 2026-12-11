@@ -1,0 +1,517 @@
+// Compositional capture-aware Core/ANF builder DSL (`stage2::direct::anf`).
+//
+// Owns:
+//   - `[1, 1]` tail-resumptive `effect CoreEmit` and aborting `effect LowerErr`
+//   - Affine `OpenAnf` / `OpenFn` (`Use<[0, 1]>`) and strictly linear `OpenClause` (`Use<[1, 1]>`)
+//   - `CapPack` capture-environment builder and compositional `build_*` combinators
+//     (`build_fn`, `build_thunk`, `build_switch`, `build_switch_pack`, `build_cell_scope`,
+//     `build_label_scope`, `build_loop`).
+
+use std::vec::{Vec};
+use crate::front::hir::{HNONE};
+use crate::front::types::model::{NONE};
+use crate::stage2::core::{
+    Span, empty, Atom, Prim, Rhs, MemOp, Laid, Pat, Tm, CExport, set_tm_next, INLINE_DEFAULT
+};
+use crate::stage2::lower::{Ty, Data, NO};
+
+// ---------------------------------------------------------------- effects & linear typestate
+
+pub effect CoreEmit {
+    [1, 1] emit_tm(tm: Tm) -> usize
+    [1, 1] emit_tm_loc(tm: Tm, loc: usize) -> usize
+    [1, 1] emit_pat(pat: Pat) -> usize
+    [1, 1] emit_clause(pats: Span, body: usize) -> usize
+    [1, 1] emit_atoms(xs: Vec<Atom>) -> Span
+    [1, 1] emit_nums(xs: Vec<usize>) -> Span
+    [1, 1] reserve_fn(name: String) -> usize
+    [1, 1] finish_fn_typed(id: usize, clauses: Vec<(usize, Vec<usize>)>, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> ()
+    [1, 1] emit_ty(ty: Ty) -> usize
+    [1, 1] emit_ty_list(xs: Vec<usize>) -> Span
+    [1, 1] emit_data(d: Data) -> ()
+    [1, 1] emit_ctors(xs: Vec<(usize, Span)>) -> Span
+    [1, 1] emit_static(bytes: Vec<u8>) -> usize
+    [1, 1] set_special_tys(uc: usize, ptrs: Vec<usize>) -> ()
+    [1, 1] record_ctor_name(tag: usize, name: String) -> ()
+    [1, 1] record_export(exp: CExport) -> ()
+    [1, 1] lay_of_deref(ref_ty: usize) -> Laid
+    [1, 1] lay_of_ty(ty: usize) -> Laid
+    [1, 1] deref_ty(ref_ty: usize) -> usize
+    [1, 1] int_width_of(ty: usize) -> i128
+    [1, 1] call_ret_ty(fty: usize, fallback: usize) -> usize
+    [1, 1] call_param0_ty(fty: usize, fallback: usize) -> usize
+    [1, 1] lower_mem_step(op: MemOp, args: Vec<Atom>, arg0_ty: usize, fallback_rty: usize) -> (Tm, usize)
+    [1, 1] patch_handles(ops_by_handle: Vec<Vec<(usize, usize)>>) -> ()
+    [1, 1] record_drop(fn_id: usize, drop_id: usize) -> ()
+    [1, 1] patch_fn_drops(fn_drop_fids: Vec<(usize, usize)>, unit_ty: usize) -> ()
+}
+
+pub struct LowerDiag {
+    pub file: usize, pub start: usize, pub end: usize,
+    pub code: String, pub msg: String, pub help: String
+}
+
+pub effect LowerErr {
+    abort_lower_diag(diag: LowerDiag) -> !,
+    lower_read_file(path: String) -> Result<Vec<u8>, i64>
+}
+
+// `OpenAnf` and `OpenFn` remain affine (`Use<[0, 1]>`) because they are held live across
+// aborting `[0, 0]` `LowerErr` calls in recursive expression lowering; `OpenClause` is
+// strictly linear (`Use<[1, 1]>`), proving every clause is attached to its function.
+pub struct OpenAnf {
+    pub steps: Vec<Tm>, pub step_tys: Vec<usize>, pub step_locs: Vec<usize>,
+    pub cur_loc: usize, pub depth: usize, pub done: Option<usize>
+}
+impl Use<[0, 1]> for OpenAnf {}
+
+pub struct OpenClause { pub pats: Span }
+impl Use<[1, 1]> for OpenClause {}
+
+pub struct OpenFn { pub id: usize, pub clauses: Vec<(usize, Vec<usize>)> }
+impl Use<[0, 1]> for OpenFn {}
+
+// ---------------------------------------------------------------- bindings, drop flags & function context
+
+pub const TEMP_LOCAL_BASE: usize = 2000000000;
+pub const WILD_PARAM_BASE: usize = 2500000000;
+pub const MOVE_NONE: usize = 0;
+pub const MOVE_TRIVIAL: usize = 1;
+pub const MOVE_WHOLE: usize = 2;
+pub const MOVE_PARTIAL: usize = 3;
+pub const MOVE_CLO_NONE: usize = 0;
+pub const MOVE_CLO_ONCE: usize = 1;
+pub const MOVE_CLO_MULTI: usize = 2;
+
+pub enum DropFlag { Plain, Whole, AlignUnchecked, SkipDrop, Resump, CloDrop, Partial(usize) }
+impl Use<[0, *]> for DropFlag {}
+
+pub enum ExprDropMode { Default, NoDrop, Resumption, DropClosure }
+impl Use<[0, *]> for ExprDropMode {}
+
+pub struct Binding {
+    pub local_id: usize, pub slot: usize, pub ty: usize, pub is_cell: Bool,
+    pub st: usize, pub flag_slot: usize, pub flag_info: DropFlag
+}
+impl Use<[0, *]> for Binding {}
+
+pub struct FnCtx { pub file: usize, pub binds: Vec<Binding>, pub next_id: usize, pub cur_fn: usize }
+
+pub fn mk_bind(local_id: usize, slot: usize, ty: usize, is_cell: Bool) -> Binding {
+    Binding { local_id: local_id, slot: slot, ty: ty, is_cell: is_cell, st: NONE, flag_slot: NONE, flag_info: DropFlag::Plain }
+}
+pub fn mk_bind_st(local_id: usize, slot: usize, ty: usize, is_cell: Bool, st: usize) -> Binding {
+    Binding { local_id: local_id, slot: slot, ty: ty, is_cell: is_cell, st: st, flag_slot: NONE, flag_info: DropFlag::Plain }
+}
+pub fn bind_lookup(fc: &FnCtx, local_id: usize) -> Option<Binding> {
+    let n = fc.binds.len();
+    find_idx(n) { off => fc.binds[n - 1 - off].local_id == local_id } and { off => Some(fc.binds[n - 1 - off]) }
+}
+pub fn shift_binds(xs: &Vec<Binding>, offset: usize) -> Vec<Binding> {
+    map_n(xs.len()) { i =>
+        let b = xs[i];
+        Binding {
+            local_id: b.local_id, slot: b.slot + offset, ty: b.ty, is_cell: b.is_cell, st: b.st,
+            flag_slot: if(b.flag_slot != NONE) { b.flag_slot + offset } else { NONE }, flag_info: b.flag_info
+        }
+    }
+}
+pub fn clone_binds(bs: &Vec<Binding>) -> Vec<Binding> { map_n(bs.len()) { i => bs[i] } }
+
+// ---------------------------------------------------------------- small collection helpers
+
+pub fn vec1<T>(x: T) -> Vec<T> { Vec::from_array([x]) }
+pub fn vec2<T>(x: T, y: T) -> Vec<T> { Vec::from_array([x, y]) }
+pub fn vec3<T>(x: T, y: T, z: T) -> Vec<T> { Vec::from_array([x, y, z]) }
+pub fn append_vec<T: Use<[0, *]>>(dest: &mut Vec<T>, xs: &Vec<T>) { for(0..xs.len()) { i => Vec::push(dest, xs[i]) } }
+pub fn copy_vec<T: Use<[0, *]>>(xs: &Vec<T>) -> Vec<T> { let mut out = Vec::with_capacity(xs.len()); append_vec(&mut out, xs); out }
+pub fn grow_none(v: &mut Vec<usize>, idx: usize) { while({ v.len() <= idx }) { Vec::push(v, NONE) } }
+
+// ---------------------------------------------------------------- typestate & ANF emission primitives
+
+pub fn open_anf(depth: usize) -> OpenAnf {
+    OpenAnf { steps: Vec::new(), step_tys: Vec::new(), step_locs: Vec::new(), cur_loc: NO, depth: depth, done: None }
+}
+pub fn anf_push(anf: &mut OpenAnf, step: Tm, ty: usize) -> Atom {
+    let slot = anf.depth;
+    Vec::push(&mut anf.steps, step);
+    Vec::push(&mut anf.step_tys, ty);
+    Vec::push(&mut anf.step_locs, anf.cur_loc);
+    anf.depth = slot + 1;
+    Atom::Var(slot)
+}
+pub fn anf_let(anf: &mut OpenAnf, rhs: Rhs, ty: usize) -> Atom { anf_push(anf, Tm::Let(rhs, 0), ty) }
+pub fn anf_closure(anf: &mut OpenAnf, fn_id: usize, caps: Vec<Atom>, fn_ty: usize) -> Atom / {CoreEmit} {
+    anf_let(anf, Rhs::Closure(fn_id, emit_atoms(caps)), fn_ty)
+}
+pub fn anf_call(anf: &mut OpenAnf, callee: Atom, args: Vec<Atom>, callee_fty: usize, fallback_rty: usize) -> Atom / {CoreEmit} {
+    let as_ = emit_atoms(args);
+    anf_push(anf, Tm::Call(callee, as_, 0), if(callee_fty == NO) { fallback_rty } else { call_ret_ty(callee_fty, fallback_rty) })
+}
+pub fn anf_mem(anf: &mut OpenAnf, op: MemOp, args: Vec<Atom>, arg0_ty: usize, fallback_rty: usize) -> Atom / {CoreEmit} {
+    let (step, rty) = lower_mem_step(op, args, arg0_ty, fallback_rty);
+    anf_push(anf, step, rty)
+}
+pub fn anf_host(anf: &mut OpenAnf, id: usize, args: Vec<Atom>, ret_ty: usize) -> Atom / {CoreEmit} {
+    let as_ = emit_atoms(args);
+    let rty = if(id == 0) { emit_ty(Ty::Tuple(empty())) }
+        else if(id == 1) { let it = emit_ty(Ty::Int); emit_ty(Ty::Tuple(emit_ty_list(vec2(it, it)))) }
+        else { ret_ty };
+    anf_push(anf, Tm::Host(id, as_, 0), rty)
+}
+pub fn anf_tail(anf: OpenAnf, tail_tm: usize) -> (usize, Vec<usize>) / {CoreEmit} {
+    let OpenAnf { steps, step_tys, step_locs, cur_loc: _, depth: _, done } = anf;
+    let mut cur = match(done) { Some(d_tm) => d_tm, None => tail_tm };
+    for((0..steps.len()).rev()) { i => cur = emit_tm_loc(set_tm_next(steps[i], cur), step_locs[i]) };
+    (cur, step_tys)
+}
+pub fn anf_ret(anf: OpenAnf, a: Atom) -> (usize, Vec<usize>) / {CoreEmit} { anf_tail(anf, emit_tm(Tm::Ret(a))) }
+pub fn anf_tail_call(anf: OpenAnf, callee: Atom, args: Vec<Atom>) -> (usize, Vec<usize>) / {CoreEmit} {
+    anf_tail(anf, emit_tm(Tm::Tail(callee, emit_atoms(args))))
+}
+pub fn open_clause(pats: Vec<usize>) -> OpenClause / {CoreEmit} { OpenClause { pats: emit_nums(pats) } }
+pub fn open_fn(name: String) -> OpenFn / {CoreEmit} { OpenFn { id: reserve_fn(name), clauses: Vec::new() } }
+pub fn open_fn_reserved(id: usize) -> OpenFn { OpenFn { id: id, clauses: Vec::new() } }
+pub fn open_synth(fc: &mut FnCtx, prefix: &str) -> OpenFn / {CoreEmit} {
+    let fid = fc.next_id; fc.next_id = fid + 1; open_fn("" + prefix + fid)
+}
+pub fn finish_clause(ofn: &mut OpenFn, oc: OpenClause, body_tys: (usize, Vec<usize>)) / {CoreEmit} {
+    let OpenClause { pats } = oc;
+    let (body, step_tys) = body_tys;
+    Vec::push(&mut ofn.clauses, (emit_clause(pats, body), step_tys))
+}
+pub fn atom_int_width(a: Atom, ty: usize) -> i128 / {CoreEmit} {
+    match(a) { Atom::Int(_) => 64i128, Atom::Var(_) => int_width_of(ty) }
+}
+pub fn anf_ctor(anf: &mut OpenAnf, tag: usize, atoms: Vec<Atom>, ty: usize) -> Atom / {CoreEmit} {
+    anf_let(anf, Rhs::Construct(tag, emit_atoms(atoms)), ty)
+}
+pub fn anf_prim(anf: &mut OpenAnf, prim: Prim, atoms: Vec<Atom>, ty: usize) -> Atom / {CoreEmit} {
+    anf_let(anf, Rhs::Prim(prim, emit_atoms(atoms)), ty)
+}
+pub fn anf_cast(anf: &mut OpenAnf, a: Atom, bits: i128, ty: usize) -> Atom / {CoreEmit} {
+    anf_prim(anf, Prim::Cast(bits, true), vec1(a), ty)
+}
+pub fn anf_load(anf: &mut OpenAnf, ptr: Atom, elem_ty: usize) -> Atom / {CoreEmit} {
+    anf_mem(anf, MemOp::Load, vec1(ptr), emit_ty(Ty::Ref(elem_ty)), elem_ty)
+}
+pub fn anf_read_binding(anf: &mut OpenAnf, b: Binding) -> Atom / {CoreEmit} {
+    if(b.is_cell) { anf_load(anf, Atom::Var(b.slot), b.ty) } else { Atom::Var(b.slot) }
+}
+pub fn anf_deref_n(anf: &mut OpenAnf, mut a: Atom, mut ty: usize, n: usize) -> (Atom, usize) / {CoreEmit} {
+    for(0..n) { _ => ty = deref_ty(ty); a = anf_load(anf, a, ty) }; (a, ty)
+}
+pub fn ensure_var_atom(anf: &mut OpenAnf, a: Atom, ty: usize) -> Atom / {CoreEmit} {
+    match(a) { Atom::Var(_) => a, _ => anf_let(anf, Rhs::Atom(a), ty) }
+}
+pub fn atom_slot(a: Atom) -> usize { match(a) { Atom::Var(v) => v, _ => 0 } }
+pub fn never_val(anf: &mut OpenAnf, va: Atom, rty: usize) -> (Atom, usize) / {CoreEmit} {
+    if(anf.done.is_some()) { (Atom::Int(0i128), rty) } else { (anf_let(anf, Rhs::Atom(va), rty), rty) }
+}
+pub fn emit_bool_pat(tag: usize) -> usize / {CoreEmit} { emit_pat(Pat::Ctor(tag, emit_nums(vec1(emit_pat(Pat::Wild))))) }
+pub fn emit_bind_ctor_pat(tag: usize) -> usize / {CoreEmit} { emit_pat(Pat::Ctor(tag, emit_nums(vec1(emit_pat(Pat::Bind))))) }
+
+// ---------------------------------------------------------------- CapPack capture-environment builder
+
+pub struct CapPack {
+    pub atoms: Vec<Atom>,
+    pub tys: Vec<usize>,
+    pub binds: Vec<Binding>
+}
+
+impl CapPack {
+    pub fn new() -> CapPack { CapPack { atoms: Vec::new(), tys: Vec::new(), binds: Vec::new() } }
+    pub fn with_capacity(n: usize) -> CapPack {
+        CapPack { atoms: Vec::with_capacity(n), tys: Vec::with_capacity(n), binds: Vec::with_capacity(n) }
+    }
+    pub fn len(p: &CapPack) -> usize { p.atoms.len() }
+    pub fn push_atom(p: &mut CapPack, a: Atom, ty: usize) -> usize {
+        let idx = p.atoms.len();
+        Vec::push(&mut p.atoms, a);
+        Vec::push(&mut p.tys, ty);
+        idx
+    }
+    pub fn push_atom_at(p: &mut CapPack, a: Atom, ty: usize, param_count: usize) -> Atom {
+        Atom::Var(param_count + CapPack::push_atom(p, a, ty))
+    }
+    pub fn intern_atom(p: &mut CapPack, a: Atom, ty: usize, param_count: usize) -> Atom {
+        match(a) {
+            Atom::Int(_) => a,
+            Atom::Var(v) =>
+                match(find_idx(p.atoms.len()) { i => match(p.atoms[i]) { Atom::Var(u) => u == v, _ => false } }) {
+                    Some(idx) => Atom::Var(param_count + idx),
+                    None => Atom::Var(param_count + CapPack::push_atom(p, Atom::Var(v), ty))
+                }
+        }
+    }
+    pub fn capture_binding(p: &mut CapPack, b: Binding, ref_int_ty: usize) / {CoreEmit} {
+        let slot = CapPack::push_atom(p, Atom::Var(b.slot), if(b.is_cell) { emit_ty(Ty::Ref(b.ty)) } else { b.ty });
+        let fslot = if(b.flag_slot != NONE) {
+            CapPack::push_atom(p, Atom::Var(b.flag_slot), ref_int_ty)
+        } else { NONE };
+        Vec::push(&mut p.binds, Binding {
+            local_id: b.local_id, slot: slot, ty: b.ty, is_cell: b.is_cell,
+            st: b.st, flag_slot: fslot, flag_info: b.flag_info
+        })
+    }
+    pub fn capture_binding_val(p: &mut CapPack, b: Binding, val: Atom, flag_info: DropFlag) {
+        let slot = CapPack::push_atom(p, val, b.ty);
+        Vec::push(&mut p.binds, Binding {
+            local_id: b.local_id, slot: slot, ty: b.ty, is_cell: false,
+            st: b.st, flag_slot: NONE, flag_info: flag_info
+        })
+    }
+    pub fn shifted_binds(p: &CapPack, offset: usize) -> Vec<Binding> { shift_binds(&p.binds, offset) }
+    pub fn forward_atoms(p: &CapPack, offset: usize) -> Vec<Atom> { map_n(p.atoms.len()) { i => Atom::Var(offset + i) } }
+    pub fn clone_pack(p: &CapPack) -> CapPack {
+        CapPack { atoms: copy_vec(&p.atoms), tys: copy_vec(&p.tys), binds: clone_binds(&p.binds) }
+    }
+}
+
+pub fn capture_env(fc: &FnCtx) -> CapPack / {CoreEmit} {
+    let (n, ref_int_ty) = (fc.binds.len(), emit_ty(Ty::Ref(emit_ty(Ty::Int))));
+    let mut pack = CapPack::with_capacity(n);
+    for(0..n) { i => pack.capture_binding(fc.binds[i], ref_int_ty) };
+    pack
+}
+pub fn capture_env_skip(fc: &FnCtx, skip: &Vec<usize>) -> CapPack / {CoreEmit} {
+    let (n, ref_int_ty) = (fc.binds.len(), emit_ty(Ty::Ref(emit_ty(Ty::Int))));
+    let mut pack = CapPack::with_capacity(n);
+    for(0..n) { i =>
+        let b = fc.binds[i];
+        if(skip.contains(&i)) {
+            Vec::push(&mut pack.binds, Binding {
+                local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true,
+                st: b.st, flag_slot: NONE, flag_info: DropFlag::AlignUnchecked
+            })
+        } else {
+            pack.capture_binding(b, ref_int_ty)
+        }
+    };
+    pack
+}
+pub fn cell_env_for(fc: &FnCtx, pick: usize) -> (usize, CapPack) / {CoreEmit} {
+    let b = fc.binds[pick];
+    let mut pack = capture_env_skip(fc, &vec1(pick));
+    pack.binds = shift_binds(&pack.binds, 1);
+    pack.binds[pick] = Binding { local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: DropFlag::Plain };
+    (emit_ty(Ty::Ref(b.ty)), pack)
+}
+pub fn prep_cell_binds_st(fc: &FnCtx, vty: usize, lid: usize, is_cell: Bool, st: usize) -> (usize, usize, CapPack) / {CoreEmit} {
+    let (mut pack, ref_ty) = (capture_env(fc), emit_ty(Ty::Ref(vty)));
+    let nc = pack.len();
+    pack.binds = shift_binds(&pack.binds, 1);
+    Vec::push(&mut pack.binds, Binding {
+        local_id: lid, slot: 0, ty: if(is_cell) { vty } else { ref_ty }, is_cell: is_cell,
+        st: st, flag_slot: NONE, flag_info: DropFlag::Plain
+    });
+    (ref_ty, nc, pack)
+}
+
+// ---------------------------------------------------------------- closing & compositional higher-order builders
+
+pub fn close_fn_hint(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> usize / {CoreEmit} {
+    let OpenFn { id, clauses } = ofn;
+    finish_fn_typed(id, clauses, caps, params, ret, param_refs, inline_hint);
+    id
+}
+pub fn close_fn_refs(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span) -> usize / {CoreEmit} {
+    close_fn_hint(ofn, caps, params, ret, param_refs, INLINE_DEFAULT)
+}
+pub fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize) -> usize / {CoreEmit} {
+    close_fn_refs(ofn, caps, params, ret, empty())
+}
+pub fn close_fn_ty(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize) -> (usize, usize) / {CoreEmit} {
+    let ps_s = emit_ty_list(copy_vec(&params));
+    (close_fn(ofn, caps, params, ret), emit_ty(Ty::Fn(ps_s, ret)))
+}
+pub fn close_fn_clo(anf: &mut OpenAnf, ofn: OpenFn, cap_atoms: Vec<Atom>, cap_tys: Vec<usize>, params: Vec<usize>, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    let (fn_id, fty) = close_fn_ty(ofn, cap_tys, params, ret);
+    (anf_closure(anf, fn_id, cap_atoms, fty), fty)
+}
+pub fn close_fn_call1(anf: &mut OpenAnf, ofn: OpenFn, cap_atoms: Vec<Atom>, cap_tys: Vec<usize>, param_ty: usize, arg: Atom, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    let (clo, fty) = close_fn_clo(anf, ofn, cap_atoms, cap_tys, vec1(param_ty), ret);
+    (anf_call(anf, clo, vec1(arg), fty, ret), ret)
+}
+pub fn close_cell_fn(anf: &mut OpenAnf, ofn: OpenFn, cap_atoms: Vec<Atom>, cap_tys: Vec<usize>, ref_ty: usize, init: Atom, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    let (clo, _) = close_fn_clo(anf, ofn, cap_atoms, cap_tys, vec1(ref_ty), ret);
+    (anf_push(anf, Tm::CellL(lay_of_deref(ref_ty), init, clo, 0), ret), ret)
+}
+
+pub fn close_pack_clo(anf: &mut OpenAnf, ofn: OpenFn, pack: CapPack, params: Vec<usize>, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    close_fn_clo(anf, ofn, pack.atoms, pack.tys, params, ret)
+}
+pub fn close_pack_call1(anf: &mut OpenAnf, ofn: OpenFn, pack: CapPack, param_ty: usize, arg: Atom, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    close_fn_call1(anf, ofn, pack.atoms, pack.tys, param_ty, arg, ret)
+}
+pub fn close_pack_cell(anf: &mut OpenAnf, ofn: OpenFn, pack: CapPack, ref_ty: usize, init: Atom, ret: usize) -> (Atom, usize) / {CoreEmit} {
+    close_cell_fn(anf, ofn, pack.atoms, pack.tys, ref_ty, init, ret)
+}
+
+pub fn with_scope<R, F, e: EffectRow>(fc: &mut FnCtx, body: F) -> R / e
+where F: for<'a> Fn<(&'a mut FnCtx,), Output = R, Effects = e>, R: Use<[1, 1]>
+{ let saved = fc.binds.len(); let res = body(fc); Vec::truncate(&mut fc.binds, saved); res }
+
+pub fn with_sub_ctx<R, F, e: EffectRow>(fc: &mut FnCtx, binds: Vec<Binding>, body: F) -> R / e
+where F: for<'a> Fn<(&'a mut FnCtx,), Output = R, Effects = e>, R: Use<[1, 1]>
+{ let mut fci = FnCtx { file: fc.file, binds: binds, next_id: fc.next_id, cur_fn: NONE }; let res = body(&mut fci); fc.next_id = fci.next_id; res }
+
+pub fn with_clause<F, e: EffectRow>(ofn: &mut OpenFn, pats: Vec<usize>, depth: usize, body: F) / CoreEmit + e
+where F: for<'a> Fn<(&'a mut OpenAnf,), Output = Atom, Effects = CoreEmit + e>
+{ let mut a = open_anf(depth); let v = body(&mut a); finish_clause(ofn, open_clause(pats), anf_ret(a, v)) }
+
+pub fn with_ctx_clause<F, e: EffectRow>(ofn: &mut OpenFn, fc: &mut FnCtx, binds: Vec<Binding>, pats: Vec<usize>, depth: usize, body: F) / CoreEmit + e
+where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = Atom, Effects = CoreEmit + e>
+{
+    let oid = ofn.id;
+    let bi = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(depth); let v = body(fci, &mut a); anf_ret(a, v) };
+    finish_clause(ofn, open_clause(pats), bi)
+}
+
+pub fn build_fn<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, pack: CapPack, params: Vec<usize>, ret: usize, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b, 'c> Fn<(&'a mut OpenFn, &'b mut FnCtx, &'c Vec<Binding>, usize), Output = (), Effects = CoreEmit + e>
+{
+    let (nc, mut ofn) = (pack.len(), open_synth(fc, prefix));
+    body(&mut ofn, fc, &pack.binds, nc);
+    close_pack_clo(anf, ofn, pack, params, ret)
+}
+
+pub fn build_thunk<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, pack: CapPack, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize), Effects = CoreEmit + e>
+{
+    let (nc, mut ofn) = (pack.len(), open_synth(fc, prefix));
+    let oid = ofn.id;
+    let CapPack { atoms, tys, binds } = pack;
+    let (bi, rty) = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(nc); let (v, ty) = body(fci, &mut a); (anf_ret(a, v), ty) };
+    finish_clause(&mut ofn, open_clause(Vec::new()), bi);
+    (close_fn_clo(anf, ofn, atoms, tys, Vec::new(), rty).0, rty)
+}
+
+pub fn build_thunk_clo<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, pack: CapPack, rty: usize, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = Atom, Effects = CoreEmit + e>
+{
+    let (nc, mut ofn) = (pack.len(), open_synth(fc, prefix));
+    let oid = ofn.id;
+    let CapPack { atoms, tys, binds } = pack;
+    let bi = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(nc); let v = body(fci, &mut a); anf_ret(a, v) };
+    finish_clause(&mut ofn, open_clause(Vec::new()), bi);
+    close_fn_clo(anf, ofn, atoms, tys, Vec::new(), rty)
+}
+
+pub fn build_cell_scope<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, init: Atom, ref_ty: usize, pat: Pat, extra_depth: usize, pack: CapPack, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize), Effects = CoreEmit + e>
+{
+    let (nc, mut ofn) = (pack.len(), open_synth(fc, prefix));
+    let oid = ofn.id;
+    let CapPack { atoms, tys, binds } = pack;
+    let (bi, rty) = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(1 + extra_depth + nc); let (v, ty) = body(fci, &mut a); (anf_ret(a, v), ty) };
+    finish_clause(&mut ofn, open_clause(vec1(emit_pat(pat))), bi);
+    close_cell_fn(anf, ofn, atoms, tys, ref_ty, init, rty)
+}
+
+pub fn build_label_scope<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, lbl: usize, rty: usize, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a> Fn<(&'a mut FnCtx, usize), Output = (usize, Vec<usize>), Effects = CoreEmit + e>
+{
+    let pack = capture_env(fc);
+    let (nc, mut ofn, k_ty) = (pack.len(), open_synth(fc, prefix), emit_ty(Ty::Fn(emit_ty_list(vec1(rty)), emit_ty(Ty::Never))));
+    let oid = ofn.id;
+    let bi = with_sub_ctx(fc, pack.shifted_binds(1)) { fci =>
+        fci.cur_fn = oid;
+        if(lbl != HNONE) { Vec::push(&mut fci.binds, mk_bind(lbl, 0, k_ty, false)) };
+        body(fci, 1 + nc)
+    };
+    finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), bi);
+    let (clo, _) = close_pack_clo(anf, ofn, pack, vec1(k_ty), rty);
+    (anf_push(anf, Tm::Label(clo, 0), rty), rty)
+}
+
+pub fn build_switch_pack<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, scrut: Atom, scrut_ty: usize, rty: usize, pack: CapPack, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b, 'c> Fn<(&'a mut OpenFn, &'b mut FnCtx, &'c Vec<Binding>, usize), Output = (), Effects = CoreEmit + e>
+{
+    let (nc, mut ofn) = (pack.len(), open_synth(fc, prefix));
+    body(&mut ofn, fc, &pack.binds, nc);
+    close_pack_call1(anf, ofn, pack, scrut_ty, scrut, rty)
+}
+
+pub fn build_switch<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, scrut: Atom, scrut_ty: usize, rty: usize, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b, 'c> Fn<(&'a mut OpenFn, &'b mut FnCtx, &'c Vec<Binding>, usize), Output = (), Effects = CoreEmit + e>
+{
+    let pack = capture_env(fc);
+    build_switch_pack(fc, anf, prefix, scrut, scrut_ty, rty, pack, body)
+}
+
+pub fn build_loop<F, e: EffectRow>(
+    fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, pack: CapPack,
+    param_tys: Vec<usize>, init_args: Vec<Atom>, rty: usize, body: F
+) -> (Atom, usize) / CoreEmit + e
+where F: for<'a, 'b> Fn<(usize, usize, &'a mut FnCtx, &'b CapPack), Output = (usize, Vec<usize>), Effects = CoreEmit + e>
+{
+    let fid = fc.next_id; fc.next_id = fid + 1;
+    let loop_id = reserve_fn("" + prefix + fid);
+    let loop_fty = emit_ty(Ty::Fn(emit_ty_list(copy_vec(&param_tys)), rty));
+    let mut loop_ofn = open_fn_reserved(loop_id);
+    let np = param_tys.len();
+    let bl = body(loop_id, loop_fty, fc, &pack);
+    finish_clause(&mut loop_ofn, open_clause(map_n(np) { _ => emit_pat(Pat::Wild) }), bl);
+    let _ = close_fn(loop_ofn, pack.tys, param_tys, rty);
+    (anf_call(anf, anf_closure(anf, loop_id, pack.atoms, loop_fty), init_args, loop_fty, rty), rty)
+}
+
+// ---------------------------------------------------------------- align>8 boxing helper
+
+pub fn find_align16_binds(fc: &FnCtx) -> Vec<usize> / {CoreEmit} {
+    let mut out = Vec::new();
+    for(0..fc.binds.len()) { i =>
+        let b = fc.binds[i];
+        if(not(b.is_cell) and { lay_of_ty(b.ty).align > 8 }) { Vec::push(&mut out, i) };
+    };
+    out
+}
+
+pub fn with_boxed_align16<F>(fc: &mut FnCtx, anf: &mut OpenAnf, body: F) -> (Atom, usize) / {CoreEmit, LowerErr}
+where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize), Effects = {CoreEmit, LowerErr}>
+{
+    let a_idxs = find_align16_binds(fc);
+    if(a_idxs.len() == 0) { body(fc, anf) }
+    else if(a_idxs.len() == 1) {
+        let idx = a_idxs[0];
+        let b = fc.binds[idx];
+        let mut pack = capture_env_skip(fc, &a_idxs);
+        pack.binds = shift_binds(&pack.binds, 1);
+        pack.binds[idx] = Binding { local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: DropFlag::AlignUnchecked };
+        let ref_ty = emit_ty(Ty::Ref(b.ty));
+        build_cell_scope(fc, anf, "%acell_", Atom::Var(b.slot), ref_ty, Pat::Wild, 0, pack) { fci, ai => body(fci, ai) }
+    } else {
+        let (mut vals, mut vtys) = (Vec::with_capacity(a_idxs.len()), Vec::with_capacity(a_idxs.len()));
+        for(0..a_idxs.len()) { j => let b = fc.binds[a_idxs[j]]; Vec::push(&mut vals, Atom::Var(b.slot)); Vec::push(&mut vtys, b.ty) };
+        let tup_ty = emit_ty(Ty::Tuple(emit_ty_list(vtys)));
+        let tup_a = anf_ctor(anf, 0, vals, tup_ty);
+        let tup_ref_ty = emit_ty(Ty::Ref(tup_ty));
+        let mut pack = capture_env_skip(fc, &a_idxs);
+        pack.binds = shift_binds(&pack.binds, 1);
+        build_cell_scope(fc, anf, "%acell_", tup_a, tup_ref_ty, Pat::Wild, 0, pack) { fci, ai =>
+            for(0..a_idxs.len()) { j =>
+                let idx = a_idxs[j];
+                let b = fci.binds[idx];
+                let fp = anf_mem(ai, MemOp::Focus, vec2(Atom::Var(0), Atom::Int(j as i128)), tup_ref_ty, emit_ty(Ty::Ref(b.ty)));
+                let fslot = atom_slot(fp);
+                fci.binds[idx] = Binding { local_id: b.local_id, slot: fslot, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: DropFlag::AlignUnchecked }
+            };
+            body(fci, ai)
+        }
+    }
+}
