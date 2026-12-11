@@ -8,7 +8,24 @@ use std::vec::{Vec, IntoIter};
 // A whole number for what a reference is to: equal values have equal
 // numbers. (By reference, as Rust's: a key that holds memory, a `String`, is
 // hashed where it is, not copied.)
-pub trait Hash { fn hash(&Self) -> i64 }
+pub trait Hash {
+    fn hash(value: &Self) -> i64 {
+        let mut h = 1469598103934665603i64;
+        if(prelude::comptime_ops::is_enum_of(value)) {
+            h = combine(h, prelude::comptime_ops::variant_tag(value) as i64);
+            prelude::comptime_ops::for_variants(value) { _, payload =>
+                prelude::comptime_ops::for_fields(payload) { _, fval =>
+                    h = combine(h, Hash::hash(fval))
+                }
+            }
+        } else {
+            prelude::comptime_ops::for_fields(value) { _, fval =>
+                h = combine(h, Hash::hash(fval))
+            }
+        };
+        h
+    }
+}
 
 // Mixing: SplitMix64 / Murmur3 finalizer for full 64-bit avalanche into both
 // low bucket bits (`home`) and top 7 tag bits (`tag_of`), even on common-prefix keys.
@@ -127,6 +144,26 @@ impl<A, B> Hash for (A, B) where A: Hash, B: Hash {
 }
 impl<T, N> Hash for [T; N] where T: Hash, T: Use<[0, *]>, N: Known {
     fn hash(a: &[T; N]) -> i64 { fold(*a, 17, fn(h, x) { combine(h, hash(&x)) }) }
+}
+impl<T, E> Hash for Result<T, E> where T: Hash, E: Hash {
+    fn hash(r: &Result<T, E>) -> i64 {
+        match(r) {
+            &Ok(v) => combine(1, hash(v)),
+            &Err(e) => combine(2, hash(e))
+        }
+    }
+}
+impl<T> Hash for Vec<T> where T: Hash {
+    fn hash(xs: &Vec<T>) -> i64 {
+        let n = Vec::len(xs);
+        let mut h = mix(n as i64);
+        let mut i = 0usize;
+        while({ i < n }) {
+            h = combine(h, hash(Vec::index(xs, i)));
+            i = i + 1
+        };
+        h
+    }
 }
 
 // A map: a power of two of slots, each with a tag (0 where it is empty;

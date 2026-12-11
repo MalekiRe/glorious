@@ -1181,7 +1181,7 @@ fn ct_eval_intrinsic(
         let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
         return(Some(ct_cast(v, 64i128, false, false)), @ct_eval_intrinsic)
     };
-    if(name == "clone" and { args.len() == 1 }) {
+    if((name == "clone" or { name == "comptime_clone" }) and { args.len() == 1 }) {
         let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
         return(Some(clone_ct_val(ct_deref_val(env, &v))), @ct_eval_intrinsic)
     };

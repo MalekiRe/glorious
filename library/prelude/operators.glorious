@@ -49,11 +49,34 @@ infix 4 != ref ne
 // `eq` and `lt` compare what two references are to, nothing copied, as
 // Rust's `PartialEq::eq` and `PartialOrd::lt` do: of a value that is
 // copied, as `==` and `<` say; a type that is not says its own.
+#[lang(Eq)]
 trait Eq {
-    fn ==(Self, Self) -> Bool
+    fn ==(a: Self, b: Self) -> Bool { eq(&a, &b) }
     fn !=(a: Self, b: Self) -> Bool { not (a == b) }
     fn eq(a: &Self, b: &Self) -> Bool { *a == *b }
     fn ne(a: &Self, b: &Self) -> Bool { not eq(a, b) }
+}
+// Zero-macro comptime structural equality used when an empty `impl Eq for T {}`
+// provides neither `==` nor `eq`. Compares fields/variants by reference so it
+// works for both `Copy` and non-`Copy`/`Drop` (`String`, `Vec`, `Box`) types.
+#[lang(default_eq)]
+fn __default_eq<T>(a: &T, b: &T) -> Bool where T: Use<[1, 1]> {
+    if(comptime_ops::is_enum_of(a)) {
+        let mut same = false;
+        comptime_ops::for_variants_pair(a, b) { _, pa, pb =>
+            same = true;
+            comptime_ops::for_fields_pair(pa, pb) { _, fa, fb =>
+                when(same) { same = Eq::eq(fa, fb) }
+            }
+        };
+        same
+    } else {
+        let mut same = true;
+        comptime_ops::for_fields_pair(a, b) { _, fa, fb =>
+            when(same) { same = Eq::eq(fa, fb) }
+        };
+        same
+    }
 }
 trait Ord: Eq {
     fn <(Self, Self) -> Bool

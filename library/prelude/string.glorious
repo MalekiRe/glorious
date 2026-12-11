@@ -612,7 +612,59 @@ impl String {
 // What a value is written as for a reader, `{}`, as Rust's `Display`; and for
 // a programmer, `{:?}`, as Rust's `Debug`. Each writes into a `Formatter`.
 trait Display { fn fmt(&Self, &mut Formatter) }
-trait Debug { fn fmt(&Self, &mut Formatter) }
+trait Debug {
+    fn fmt(value: &Self, out: &mut Formatter) {
+        if(comptime_ops::is_enum_of(value)) {
+            comptime_ops::for_variants(value) { vname, payload =>
+                Formatter::write_str(out, vname);
+                when(comptime_ops::field_count_of(payload) > 0usize) {
+                    let mut is_tup = false;
+                    let mut first = true;
+                    comptime_ops::for_fields(payload) { fname, fval =>
+                        if(first) {
+                            is_tup = fname == "0";
+                            if(is_tup) { Formatter::write_str(out, "(") }
+                            else { Formatter::write_str(out, " { ") };
+                            first = false
+                        } else {
+                            Formatter::write_str(out, ", ")
+                        };
+                        when(not(is_tup)) {
+                            Formatter::write_str(out, fname);
+                            Formatter::write_str(out, ": ")
+                        };
+                        Debug::fmt(fval, out)
+                    };
+                    if(is_tup) { Formatter::write_str(out, ")") }
+                    else { Formatter::write_str(out, " }") }
+                }
+            }
+        } else {
+            Formatter::write_str(out, comptime_ops::type_name_of(value));
+            when(comptime_ops::field_count_of(value) > 0usize) {
+                let mut is_tup = false;
+                let mut first = true;
+                comptime_ops::for_fields(value) { fname, fval =>
+                    if(first) {
+                        is_tup = fname == "0";
+                        if(is_tup) { Formatter::write_str(out, "(") }
+                        else { Formatter::write_str(out, " { ") };
+                        first = false
+                    } else {
+                        Formatter::write_str(out, ", ")
+                    };
+                    when(not(is_tup)) {
+                        Formatter::write_str(out, fname);
+                        Formatter::write_str(out, ": ")
+                    };
+                    Debug::fmt(fval, out)
+                };
+                if(is_tup) { Formatter::write_str(out, ")") }
+                else { Formatter::write_str(out, " }") }
+            }
+        }
+    }
+}
 
 // Why writing failed.
 enum FormatError { OutputLimit, InvalidIndent }

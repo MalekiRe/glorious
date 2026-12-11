@@ -191,3 +191,164 @@ pub trait Await {
 // `Rc<T>`, resumptions, labels, and lock guards are NOT `ThreadSafe`.
 #[lang(ThreadSafe)]
 pub unsafe trait ThreadSafe {}
+
+// Compile-time assertions, type and layout queries, and zero-overhead
+// compile-time unrolling (`for_fields`, `for_variants`, `unroll`, `comptime_clone`).
+// Defined in a prelude submodule (re-exported by `std::comptime`) so prelude
+// default trait methods (`Eq`, `Debug`, `Clone`) and `std::hash::Hash` can use
+// them without importing `std::comptime` or polluting the top-level prelude.
+pub mod comptime_ops {
+    #[lang(comptime_assert)]
+    pub fn comptime_assert(cond: Bool, msg: &str) {
+        discard(cond);
+        discard(msg);
+        ()
+    }
+
+    #[lang(ct_size_of)]
+    pub fn size_of<T>() -> usize where T: Use<[1, 1]> { 0usize }
+
+    #[lang(ct_align_of)]
+    pub fn align_of<T>() -> usize where T: Use<[1, 1]> { 1usize }
+
+    #[lang(ct_type_name)]
+    pub fn type_name<T>() -> &'static str where T: Use<[1, 1]> { "" }
+
+    #[lang(ct_field_count)]
+    pub fn field_count<T>() -> usize where T: Use<[1, 1]> { 0usize }
+
+    #[lang(is_enum)]
+    pub fn is_enum<T>() -> Bool where T: Use<[1, 1]> { false }
+
+    #[lang(is_struct)]
+    pub fn is_struct<T>() -> Bool where T: Use<[1, 1]> { false }
+
+    #[lang(variant_count)]
+    pub fn variant_count<T>() -> usize where T: Use<[1, 1]> { 0usize }
+
+    #[lang(ct_size_of_val)]
+    pub fn size_of_val<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+    #[lang(ct_align_of_val)]
+    pub fn align_of_val<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 1usize }
+
+    #[lang(ct_type_name_of)]
+    pub fn type_name_of<T>(v: &T) -> &'static str where T: Use<[1, 1]> { discard(v); "" }
+
+    #[lang(ct_field_count_of)]
+    pub fn field_count_of<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+    #[lang(is_enum_of)]
+    pub fn is_enum_of<T>(v: &T) -> Bool where T: Use<[1, 1]> { discard(v); false }
+
+    #[lang(is_struct_of)]
+    pub fn is_struct_of<T>(v: &T) -> Bool where T: Use<[1, 1]> { discard(v); false }
+
+    #[lang(variant_count_of)]
+    pub fn variant_count_of<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+    #[lang(variant_tag)]
+    pub fn variant_tag<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+    #[lang(for_fields)]
+    pub fn for_fields<T, F, E: EffectRow>(val: &T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &T), Output = (), Effects = E>
+    {
+        discard(val);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_fields_mut)]
+    pub fn for_fields_mut<T, F, E: EffectRow>(val: &mut T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &mut T), Output = (), Effects = E>
+    {
+        discard(val);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_fields_of)]
+    pub fn for_fields_of<T, F, E: EffectRow>(body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, usize, usize, &'static str), Output = (), Effects = E>
+    {
+        discard(body);
+        ()
+    }
+
+    #[lang(for_fields_pair)]
+    pub fn for_fields_pair<T, F, E: EffectRow>(a: &T, b: &T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &T, &T), Output = (), Effects = E>
+    {
+        discard(a);
+        discard(b);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_variants)]
+    pub fn for_variants<T, F, E: EffectRow>(val: &T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &T), Output = (), Effects = E>
+    {
+        discard(val);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_variants_mut)]
+    pub fn for_variants_mut<T, F, E: EffectRow>(val: &mut T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &mut T), Output = (), Effects = E>
+    {
+        discard(val);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_variants_pair)]
+    pub fn for_variants_pair<T, F, E: EffectRow>(a: &T, b: &T, body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, &T, &T), Output = (), Effects = E>
+    {
+        discard(a);
+        discard(b);
+        discard(body);
+        ()
+    }
+
+    #[lang(for_variants_of)]
+    pub fn for_variants_of<T, F, E: EffectRow>(body: F) -> () / E
+    where
+        T: Use<[1, 1]>,
+        F: Fn<(&'static str, usize, usize), Output = (), Effects = E>
+    {
+        discard(body);
+        ()
+    }
+
+    #[lang(comptime_unroll)]
+    pub fn unroll<F, E: EffectRow>(count: usize, body: F) -> () / E
+    where
+        F: Fn<(usize,), Output = (), Effects = E>
+    {
+        for_n(count, body)
+    }
+
+    #[lang(comptime_clone)]
+    pub fn comptime_clone<T>(v: &T) -> T where T: Use<[1, 1]> {
+        discard(v);
+        abort("comptime_clone")
+    }
+}
