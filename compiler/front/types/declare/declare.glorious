@@ -510,7 +510,7 @@ pub fn ctor_info(p: &Program, cx: &mut Cx, c: usize) -> Ctor {
         let t = ftree(p, file);
         when(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
             named = t.nodes[h].kind == Kind::RecordFields;
-            each_kid(t, h) { fn_n => when(t.nodes[fn_n].kind == Kind::Field) { Vec::push(&mut fields, resolve_or_fresh(p, cx, &g, first_type_kid(t, fn_n))); Vec::push(&mut cx.fnames, name_id(&mut cx.s, Tree::name_text(t, fn_n))) } }
+            each_kid(t, h) { raw_fn => let fn_n = Tree::inner_item(t, raw_fn); when(t.nodes[fn_n].kind == Kind::Field) { Vec::push(&mut fields, resolve_or_fresh(p, cx, &g, first_type_kid(t, fn_n))); Vec::push(&mut cx.fnames, name_id(&mut cx.s, Tree::name_text(t, fn_n))) } }
         }
     };
     let ci = Ctor { ty_decl: td, fields: tuple(&mut cx.s, &fields), result: result, nstart: nstart, nlen: cx.fnames.len() - nstart, named: named };
@@ -523,7 +523,8 @@ pub fn trait_info(p: &Program, cx: &mut Cx, d: usize) -> TraitI {
     let mut tt_nodes: Vec<usize> = Vec::new();
     when(file != NO) {
         let t = ftree(p, file);
-        each_kid(t, node) { c =>
+        each_kid(t, node) { raw_c =>
+            let c = Tree::inner_item(t, raw_c);
             when(t.nodes[c].kind == Kind::TraitType) {
                 Vec::push(&mut cx.anames, name_id(&mut cx.s, Tree::name_text(t, c)));
                 Vec::push(&mut cx.adefaults, NONE);

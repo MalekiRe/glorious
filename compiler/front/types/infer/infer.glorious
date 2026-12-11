@@ -1837,8 +1837,10 @@ pub fn lang_trait(p: &Program, cx: &mut Cx, key: &str) -> usize {
                 while({ up and { not(hit) } }) {
                     match(Tree::parent(t, cur)) {
                         Some(par) => if(t.nodes[par].kind == Kind::Attr) {
-                            let mut st = 0;
-                            each_own_tok(t, par) { ti => let tx = Tree::token_text(t, ti); if(st == 2) { when(tx == key) { hit = true }; st = 0 } else if(st == 1) { st = 2 } else when(tx == "lang") { st = 1 } };
+                            when(not(own_has_text(t, par, "::"))) {
+                                let mut st = 0;
+                                each_own_tok(t, par) { ti => let tx = Tree::token_text(t, ti); if(st == 2) { when(tx == key) { hit = true }; st = 0 } else if(st == 1) { st = 2 } else when(tx == "lang") { st = 1 } }
+                            };
                             cur = par
                         } else { up = false },
                         None => up = false
@@ -1858,8 +1860,10 @@ pub fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
                 while({ up and { not(hit) } }) {
                     match(Tree::parent(t, cur)) {
                         Some(par) => if(t.nodes[par].kind == Kind::Attr) {
-                            let mut st = 0;
-                            each_own_tok(t, par) { ti => let tx = Tree::token_text(t, ti); if(st == 2) { when(tx == key) { hit = true }; st = 0 } else if(st == 1) { st = 2 } else when(tx == "lang") { st = 1 } };
+                            when(not(own_has_text(t, par, "::"))) {
+                                let mut st = 0;
+                                each_own_tok(t, par) { ti => let tx = Tree::token_text(t, ti); if(st == 2) { when(tx == key) { hit = true }; st = 0 } else if(st == 1) { st = 2 } else when(tx == "lang") { st = 1 } }
+                            };
                             cur = par
                         } else { up = false },
                         None => up = false

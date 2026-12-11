@@ -134,9 +134,9 @@ fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_on
     for_n(n_items) { i =>
         let it = item_at(p, m, i); let t = ftree(p, it.file); let n = Tree::inner_item(t, it.node);
         match(Tree::kind(t, n)) {
-            Kind::Enum => each_kid(t, n) { v => when(Tree::kind(t, v) == Kind::Variant) { inc_count(&mut ctors, Tree::name_text(t, v)) } },
+            Kind::Enum => each_kid(t, n) { raw_v => let v = Tree::inner_item(t, raw_v); when(Tree::kind(t, v) == Kind::Variant) { inc_count(&mut ctors, Tree::name_text(t, v)) } },
             Kind::Struct => inc_count(&mut ctors, Tree::name_text(t, n)),
-            Kind::Trait => each_kid(t, n) { f => let fk = Tree::kind(t, f); when(fk == Kind::TraitFn or { fk == Kind::TraitConst }) { inc_count(&mut methods, Tree::name_text(t, f)) } },
+            Kind::Trait => each_kid(t, n) { raw_f => let f = Tree::inner_item(t, raw_f); let fk = Tree::kind(t, f); when(fk == Kind::TraitFn or { fk == Kind::TraitConst }) { inc_count(&mut methods, Tree::name_text(t, f)) } },
             _ => ()
         }
     };
@@ -156,7 +156,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_on
                 when(c != NO) { fields_of(p, c, f, n, false); p.decls[c].owner = ty },
             Kind::Enum =>
                 let (ty, ename) = (add_named(p, m, f, n, K_TYPE, vis, &path, taken, names_only, out), String::from(Tree::name_text(ftree(p, f), n)));
-                each_f_kid(p, f, n) { p, v => when(Tree::kind(ftree(p, f), v) == Kind::Variant) {
+                each_f_kid(p, f, n) { p, raw_v => let v = Tree::inner_item(ftree(p, f), raw_v); when(Tree::kind(ftree(p, f), v) == Kind::Variant) {
                     let cname = String::from(Tree::name_text(ftree(p, f), v)); let shared = get_count(&ctors, cname.as_str()) > 1;
                     let c = add_decl(p, m, f, v, if(shared) { str_cat((&ename, "::", &cname)) } else { clone(&cname) }, K_CTOR, vis, &path, taken, names_only, out);
                     when(c != NO) { fields_of(p, c, f, v, true); p.decls[c].owner = ty; when(shared) { p.decls[c].own_type = clone(&ename); p.decls[c].own_name = cname } }
@@ -217,7 +217,7 @@ fn fields_of(p: &mut Program, c: usize, f: usize, n: usize, variant: Bool) {
     let (mut names, mut count, mut sealed, home) = (Vec::new(), 0, false, p.decls[c].home);
     when(match(Tree::child(ftree(p, f), n, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(ftree(p, f), n, Kind::TupleFields) }) { h =>
         let named = Tree::kind(ftree(p, f), h) == Kind::RecordFields;
-        each_f_kid(p, f, h) { p, fn_n => when(Tree::kind(ftree(p, f), fn_n) == Kind::Field) {
+        each_f_kid(p, f, h) { p, raw_fn => let fn_n = Tree::inner_item(ftree(p, f), raw_fn); when(Tree::kind(ftree(p, f), fn_n) == Kind::Field) {
             count = count + 1; when(not(variant) and { Tree::child(ftree(p, f), fn_n, Kind::Visibility).is_none() }) { sealed = true };
             when(named) {
                 let (fname, (s, e), di) = (String::from(Tree::name_text(ftree(p, f), fn_n)), name_span(ftree(p, f), fn_n), p.decls.len());

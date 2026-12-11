@@ -351,4 +351,67 @@ pub mod comptime_ops {
         discard(v);
         abort("comptime_clone")
     }
+
+    #[lang(ct_has_type_attr)]
+    pub fn has_type_attr<T>(path: &str) -> Bool where T: Use<[1, 1]> {
+        discard(path);
+        false
+    }
+
+    #[lang(ct_type_attr)]
+    pub fn type_attr<T>(path: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(path);
+        ""
+    }
+
+    #[lang(ct_type_attr_kv)]
+    pub fn type_attr_kv<T>(path: &str, key: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(path);
+        discard(key);
+        ""
+    }
+
+    #[lang(ct_has_field_attr)]
+    pub fn has_field_attr<T>(field_name: &str, path: &str) -> Bool where T: Use<[1, 1]> {
+        discard(field_name);
+        discard(path);
+        false
+    }
+
+    #[lang(ct_field_attr)]
+    pub fn field_attr<T>(field_name: &str, path: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(field_name);
+        discard(path);
+        ""
+    }
+
+    #[lang(ct_field_attr_kv)]
+    pub fn field_attr_kv<T>(field_name: &str, path: &str, key: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(field_name);
+        discard(path);
+        discard(key);
+        ""
+    }
+
+    #[lang(ct_has_variant_attr)]
+    pub fn has_variant_attr<T>(variant_name: &str, path: &str) -> Bool where T: Use<[1, 1]> {
+        discard(variant_name);
+        discard(path);
+        false
+    }
+
+    #[lang(ct_variant_attr)]
+    pub fn variant_attr<T>(variant_name: &str, path: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(variant_name);
+        discard(path);
+        ""
+    }
+
+    #[lang(ct_variant_attr_kv)]
+    pub fn variant_attr_kv<T>(variant_name: &str, path: &str, key: &str) -> &'static str where T: Use<[1, 1]> {
+        discard(variant_name);
+        discard(path);
+        discard(key);
+        ""
+    }
 }

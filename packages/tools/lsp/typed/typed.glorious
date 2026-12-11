@@ -1331,9 +1331,12 @@ fn decl_sig_info(p: &Program, cx: &mut Cx, d: usize, impl_fn: usize) -> Option<(
                     let ft = &p.files[x.file].tree;
                     match(Tree::child(ft, x.node, Kind::TupleFields)) {
                         Some(tf) =>
-                            let fs = Tree::children_of(ft, tf, Kind::Field);
+                            let raw_fs = Tree::children(ft, tf);
                             let mut params = Vec::new();
-                            for_n(fs.len()) { j => Vec::push(&mut params, String::from(Tree::text_of(ft, fs[j]))) };
+                            for_n(raw_fs.len()) { j =>
+                                let f = Tree::inner_item(ft, raw_fs[j]);
+                                when(Tree::kind(ft, f) == Kind::Field) { Vec::push(&mut params, String::from(Tree::text_of(ft, f))) }
+                            };
                             Some((header(p, d), params, decl_doc(p, d))),
                         None => None
                     }

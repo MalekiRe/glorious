@@ -14,7 +14,10 @@ pub use prelude::comptime_ops::{
     is_enum_of, is_struct_of, variant_count_of, variant_tag,
     for_fields, for_fields_mut, for_fields_of, for_fields_pair,
     for_variants, for_variants_mut, for_variants_pair, for_variants_of,
-    unroll, comptime_clone
+    unroll, comptime_clone,
+    has_type_attr, type_attr, type_attr_kv,
+    has_field_attr, field_attr, field_attr_kv,
+    has_variant_attr, variant_attr, variant_attr_kv
 };
 
 // Compile-time asset embedding (also available in the prelude).

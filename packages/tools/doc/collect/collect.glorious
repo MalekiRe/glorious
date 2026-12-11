@@ -604,19 +604,22 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
     if(k == Kind::Struct) {
         match(Tree::child(t, n, Kind::RecordFields)) {
             Some(r) =>
-                let fs = Tree::children_of(t, r, Kind::Field);
-                for_n(fs.len()) { j =>
-                    let f = fs[j];
-                    when(Tree::name_text(t, f).len() > 0 and { all or { Tree::is_pub(t, f) } }) {
+                let raw_fs = Tree::children(t, r);
+                for_n(raw_fs.len()) { j =>
+                    let f = Tree::inner_item(t, raw_fs[j]);
+                    when(Tree::kind(t, f) == Kind::Field and { Tree::name_text(t, f).len() > 0 } and { all or { Tree::is_pub(t, f) } }) {
                         Vec::push(&mut out, entry(t, reg, page, "field", owner, Tree::name_text(t, f), file, f, doc_of(t, f), NO))
                     }
                 },
             None => ()
         }
     } else if(k == Kind::Enum) {
-        let vs = Tree::children_of(t, n, Kind::Variant);
-        for_n(vs.len()) { j =>
-            Vec::push(&mut out, entry(t, reg, page, "variant", owner, Tree::name_text(t, vs[j]), file, vs[j], doc_of(t, vs[j]), NO))
+        let raw_vs = Tree::children(t, n);
+        for_n(raw_vs.len()) { j =>
+            let v = Tree::inner_item(t, raw_vs[j]);
+            when(Tree::kind(t, v) == Kind::Variant) {
+                Vec::push(&mut out, entry(t, reg, page, "variant", owner, Tree::name_text(t, v), file, v, doc_of(t, v), NO))
+            }
         }
     } else if(k == Kind::Effect) {
         let os = Tree::children_of(t, n, Kind::EffectOp);

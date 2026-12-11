@@ -42,6 +42,9 @@ use crate::stage2::lower::{
 use crate::stage2::comptime::{
     CtErr, CtVal, clone_ct_val, clone_ct_binds, ct_val_key, ct_type_name, ct_struct_fields, ct_field_count_of,
     ct_is_enum, ct_is_struct, ct_enum_variants, ct_variant_count_of, ct_variant_payload_ty,
+    ct_has_type_attr, ct_type_attr, ct_type_attr_kv,
+    ct_has_field_attr, ct_field_attr, ct_field_attr_kv,
+    ct_has_variant_attr, ct_variant_attr, ct_variant_attr_kv,
     ct_read_embed_file, ct_read_embed_str, ct_val_to_bytes,
     fn_comptime_mask, fn_has_comptime_params, eval_comptime_stmts, eval_comptime_expr, try_eval_ct_bool
 };
@@ -240,6 +243,9 @@ struct LowerEnv {
     ct_for_variants_d: usize, ct_for_variants_mut_d: usize, ct_for_variants_of_d: usize, ct_for_variants_pair_d: usize,
     ct_unroll_d: usize, ct_clone_d: usize, default_eq_d: usize, clone_trait_d: usize, eq_method_d: usize,
     ct_embed_bytes_d: usize, ct_embed_str_d: usize, ct_static_bytes_d: usize, ct_static_str_d: usize,
+    ct_has_type_attr_d: usize, ct_type_attr_d: usize, ct_type_attr_kv_d: usize,
+    ct_has_field_attr_d: usize, ct_field_attr_d: usize, ct_field_attr_kv_d: usize,
+    ct_has_variant_attr_d: usize, ct_variant_attr_d: usize, ct_variant_attr_kv_d: usize,
     vec_from_bytes_d: usize, string_decl: usize, break_d: usize, cont_d: usize,
     bind_tys: HashMap<usize, usize>, call_targs: HashMap<usize, Vec<usize>>, ctors_of: HashMap<usize, Vec<usize>>,
     unit_ty: usize, int_ty: usize, bool_ty: usize, bool_decl: usize, true_tag: usize, false_tag: usize,
@@ -417,7 +423,8 @@ fn dbg_ctor_field_names(p: &Source, ctor_decl: usize) -> Vec<String> {
         when(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
             let named = t.nodes[h].kind == Kind::RecordFields;
             let mut fi = 0usize;
-            each_kid(t, h) { fn_n =>
+            each_kid(t, h) { raw_fn =>
+                let fn_n = Tree::inner_item(t, raw_fn);
                 when(t.nodes[fn_n].kind == Kind::Field) {
                     Vec::push(&mut out, if(named) { String::from(Tree::name_text(t, fn_n)) } else { fi.to_string() });
                     fi = fi + 1
@@ -1359,7 +1366,8 @@ fn collect_reflect_ctor_fields(p: &Source, cx: &mut Cx, le: &LowerEnv, ctor_decl
         when(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
             let named = t.nodes[h].kind == Kind::RecordFields;
             let mut fi = 0usize;
-            each_kid(t, h) { fn_n =>
+            each_kid(t, h) { raw_fn =>
+                let fn_n = Tree::inner_item(t, raw_fn);
                 when(t.nodes[fn_n].kind == Kind::Field) {
                     let fname = if(named) { String::from(Tree::name_text(t, fn_n)) } else { fi.to_string() };
                     let fpub = if(is_enum) { type_is_pub } else { Tree::is_pub(t, fn_n) };
@@ -2012,6 +2020,17 @@ fn is_ct_query_decl(le: &LowerEnv, d: usize) -> Bool {
         or { d == le.ct_size_of_d } or { d == le.ct_align_of_d } or { d == le.ct_type_name_d } or { d == le.ct_field_count_d }
         or { d == le.ct_size_of_val_d } or { d == le.ct_align_of_val_d } or { d == le.ct_type_name_of_d } or { d == le.ct_field_count_of_d }
         or { d == le.ct_embed_bytes_d } or { d == le.ct_embed_str_d } or { d == le.ct_static_bytes_d } or { d == le.ct_static_str_d }
+        or { d == le.ct_has_type_attr_d } or { d == le.ct_type_attr_d } or { d == le.ct_type_attr_kv_d }
+        or { d == le.ct_has_field_attr_d } or { d == le.ct_field_attr_d } or { d == le.ct_field_attr_kv_d }
+        or { d == le.ct_has_variant_attr_d } or { d == le.ct_variant_attr_d } or { d == le.ct_variant_attr_kv_d }
+    }
+}
+
+fn is_ct_attr_decl(le: &LowerEnv, d: usize) -> Bool {
+    d != NONE and {
+        d == le.ct_has_type_attr_d or { d == le.ct_type_attr_d } or { d == le.ct_type_attr_kv_d }
+        or { d == le.ct_has_field_attr_d } or { d == le.ct_field_attr_d } or { d == le.ct_field_attr_kv_d }
+        or { d == le.ct_has_variant_attr_d } or { d == le.ct_variant_attr_d } or { d == le.ct_variant_attr_kv_d }
     }
 }
 
@@ -2263,7 +2282,6 @@ fn lower_for_fields_unrolled(
         let f_st = resolve_deep(cx, le, fields[fi].1, 0);
         let f_core_ty = lower_ty(p, cx, le, f_st);
         let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
-        let (name_a, _) = lower_static_bytes(le, anf, String::into_bytes(clone(&fname)));
         let field_ptr_a = if(vctag != NONE) {
             anf_mem(anf, MemOp::Focus, vec3(val_ptr_a, Atom::Int(fi as i128), Atom::Int(vctag as i128)), val_ptr_ty, f_ref_ty)
         } else {
@@ -2274,7 +2292,6 @@ fn lower_for_fields_unrolled(
         when(f_rigid_h != NONE) { Vec::push(&mut le.cur_rigids, (f_rigid_h, f_st)) };
         when(name_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (name_lid, CtVal::Str(fname))) };
         with_scope(fc) { fc =>
-            when(name_lid != HNONE) { match(name_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, mk_bind(name_lid, sl, le.strref_ty, false)), _ => () } };
             when(field_lid != HNONE) { match(field_ptr_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, mk_bind(field_lid, sl, f_ref_ty, false)), _ => () } };
             let _ = lower_stmts_val(p, cx, le, fc, anf, cl.stmts); ()
         };
@@ -2377,13 +2394,11 @@ fn lower_for_variants_dispatch(
         let vname = clone(&p.decls[cd].name);
         let payload_st = ct_variant_payload_ty(p, cx, cd, &targs);
         let payload_ref_st = reference(&mut cx.s, is_mut, payload_st);
-        let (name_a, _) = lower_static_bytes(le, anf, String::into_bytes(clone(&vname)));
         let saved_r = le.cur_rigids.len();
         let saved_ct = le.cur_ct_binds.len();
         when(v_rigid_h != NONE) { Vec::push(&mut le.cur_rigids, (v_rigid_h, payload_st)) };
         when(name_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (name_lid, CtVal::Str(vname))) };
         with_scope(fc) { fc =>
-            when(name_lid != HNONE) { match(name_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, mk_bind(name_lid, sl, le.strref_ty, false)), _ => () } };
             when(payload_lid != HNONE) { match(val_ptr_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, mk_bind_st(payload_lid, sl, val_ptr_ty, false, payload_ref_st)), _ => () } };
             let _ = lower_stmts_val(p, cx, le, fc, anf, cl.stmts); ()
         };
@@ -2407,9 +2422,6 @@ fn lower_for_variants_dispatch(
                 when(v_rigid_h != NONE) { Vec::push(&mut le.cur_rigids, (v_rigid_h, payload_st)) };
                 when(name_lid != HNONE) { let vn0 = clone(&p.decls[cd].name); Vec::push(&mut le.cur_ct_binds, (name_lid, CtVal::Str(vn0))) };
                 with_ctx_clause(ofn, fc, shift_binds(inner_binds, 1), vec1(emit_pat(Pat::Int(ctag as i128))), 1 + nc) { fci, ai =>
-                    let vn = clone(&p.decls[cd].name);
-                    let (name_a, _) = lower_static_bytes(le, ai, String::into_bytes(vn));
-                    when(name_lid != HNONE) { match(name_a) { Atom::Var(sl) => Vec::push(&mut fci.binds, mk_bind(name_lid, sl, le.strref_ty, false)), _ => () } };
                     when(payload_lid != HNONE) { Vec::push(&mut fci.binds, mk_bind_st(payload_lid, val_cap_slot, val_ptr_ty, false, payload_ref_st)) };
                     let _ = lower_stmts_val(p, cx, le, fci, ai, cl.stmts);
                     lower_unit(le, ai).0
@@ -3183,7 +3195,7 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     match(cx.hir.ex[target]) {
         HExpr::Local(lid) => match(bind_lookup(fc, lid)) {
             Some(b) => if(b.is_cell) { (Atom::Var(b.slot), emit_ty(Ty::Ref(b.ty))) } else { lower_borrow_temp(p, cx, fc, target) },
-            None => abort_lower(String::from("borrow unbound local"))
+            None => if(ct_bind_lookup(&le.cur_ct_binds, lid).is_some()) { lower_borrow_temp(p, cx, fc, target) } else { abort_lower(String::from("borrow unbound local")) }
         },
         HExpr::Field(base_e, ntok, tidx) =>
             let base_st = expr_store_ty(cx, base_e);
@@ -3960,6 +3972,60 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         else if(cdecl == le.ct_is_struct_d) { lower_bool(le, anf, ct_is_struct(p, cx, &le.ctors_of, st)) }
         else if(cdecl == le.ct_variant_count_d) { (anf_cast(anf, Atom::Int(ct_variant_count_of(p, cx, &le.ctors_of, st) as i128), -64i128, rty), rty) }
         else { let ld = lay_of_ty(lower_ty(p, cx, le, st)); (anf_cast(anf, Atom::Int((if(cdecl == le.ct_size_of_d) { ld.size } else { ld.align }) as i128), -64i128, rty), rty) }
+    } else if(cdecl != HNONE and { args.len() == 1 } and { cdecl == le.ct_has_type_attr_d or { cdecl == le.ct_type_attr_d } }) {
+        let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+        let st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
+        let path_s = match(eval_ct_expr_here(p, cx, le, fc, args[0], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute path must be a compile-time `&str` constant"))
+        };
+        if(cdecl == le.ct_has_type_attr_d) { lower_bool(le, anf, ct_has_type_attr(p, cx, st, path_s.as_str())) }
+        else { lower_static_bytes(le, anf, String::into_bytes(ct_type_attr(p, cx, st, path_s.as_str()))) }
+    } else if(cdecl != HNONE and { args.len() == 2 } and { cdecl == le.ct_type_attr_kv_d }) {
+        let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+        let st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
+        let path_s = match(eval_ct_expr_here(p, cx, le, fc, args[0], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute path must be a compile-time `&str` constant"))
+        };
+        let key_s = match(eval_ct_expr_here(p, cx, le, fc, args[1], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute key must be a compile-time `&str` constant"))
+        };
+        lower_static_bytes(le, anf, String::into_bytes(ct_type_attr_kv(p, cx, st, path_s.as_str(), key_s.as_str())))
+    } else if(cdecl != HNONE and { args.len() == 2 } and { cdecl == le.ct_has_field_attr_d or { cdecl == le.ct_field_attr_d } or { cdecl == le.ct_has_variant_attr_d } or { cdecl == le.ct_variant_attr_d } }) {
+        let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+        let st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
+        let mname = match(eval_ct_expr_here(p, cx, le, fc, args[0], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("field/variant name must be a compile-time `&str` constant"))
+        };
+        let path_s = match(eval_ct_expr_here(p, cx, le, fc, args[1], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute path must be a compile-time `&str` constant"))
+        };
+        if(cdecl == le.ct_has_field_attr_d) { lower_bool(le, anf, ct_has_field_attr(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str())) }
+        else if(cdecl == le.ct_field_attr_d) { lower_static_bytes(le, anf, String::into_bytes(ct_field_attr(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str()))) }
+        else if(cdecl == le.ct_has_variant_attr_d) { lower_bool(le, anf, ct_has_variant_attr(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str())) }
+        else { lower_static_bytes(le, anf, String::into_bytes(ct_variant_attr(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str()))) }
+    } else if(cdecl != HNONE and { args.len() == 3 } and { cdecl == le.ct_field_attr_kv_d or { cdecl == le.ct_variant_attr_kv_d } }) {
+        let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+        let st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
+        let mname = match(eval_ct_expr_here(p, cx, le, fc, args[0], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("field/variant name must be a compile-time `&str` constant"))
+        };
+        let path_s = match(eval_ct_expr_here(p, cx, le, fc, args[1], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute path must be a compile-time `&str` constant"))
+        };
+        let key_s = match(eval_ct_expr_here(p, cx, le, fc, args[2], call_pos)) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("attribute key must be a compile-time `&str` constant"))
+        };
+        let res = if(cdecl == le.ct_field_attr_kv_d) { ct_field_attr_kv(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str(), key_s.as_str()) }
+            else { ct_variant_attr_kv(p, cx, &le.ctors_of, st, mname.as_str(), path_s.as_str(), key_s.as_str()) };
+        lower_static_bytes(le, anf, String::into_bytes(res))
     } else if(cdecl != HNONE and { args.len() == 1 } and { cdecl == le.ct_size_of_val_d or { cdecl == le.ct_align_of_val_d } or { cdecl == le.ct_type_name_of_d } or { cdecl == le.ct_field_count_of_d } or { cdecl == le.ct_is_enum_of_d } or { cdecl == le.ct_is_struct_of_d } or { cdecl == le.ct_variant_count_of_d } }) {
         let st = peel_one_ref_store(cx, le, expr_store_ty(cx, args[0]));
         if(cdecl == le.ct_type_name_of_d) { lower_static_bytes(le, anf, String::into_bytes(ct_type_name(cx, st))) }
@@ -8394,6 +8460,10 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                         let ct_init_opt: Option<CtVal> = if(not(is_mut) and { simple_lid.is_some() }) {
                             match(cx.hir.ex[init_e]) {
                                 HExpr::Block(ct_ss, _, bk) => if(bk == BLK_CONST) { Some(eval_ct_stmts_here(p, cx, le, fc, ct_ss, Tree::span(t, cx.hir.ex_cst[init_e]).0)) } else { None },
+                                HExpr::Call(ce, _) => match(cx.hir.ex[ce]) {
+                                    HExpr::Decl(cd, _, _) => if(is_ct_attr_decl(le, cd)) { Some(eval_ct_expr_here(p, cx, le, fc, init_e, Tree::span(t, cx.hir.ex_cst[init_e]).0)) } else { None },
+                                    _ => None
+                                },
                                 _ => None
                             }
                         } else { None };
@@ -8684,6 +8754,7 @@ struct GpuHints {
     req_t: usize, max_r: usize, gflags: usize, ro_m: usize, ptr_m: usize
 }
 fn parse_export_attr(t: &Tree, n: usize, h: &mut GpuHints) {
+    when(own_has_text(t, n, "::")) { return((), @parse_export_attr) };
     let (mut mode, mut got_first, mut is_exp) = (0usize, false, false);
     each_own_tok(t, n) { i =>
         let s = Tree::token_text(t, i);
@@ -8713,14 +8784,17 @@ fn parse_export_attr(t: &Tree, n: usize, h: &mut GpuHints) {
 fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
     let (mut cur, mut mode, mut flags) = (fn_node, INLINE_DEFAULT, 0usize);
     while({ cur < t.parents.len() and { t.parents[cur] != NO } and { t.nodes[t.parents[cur]].kind == Kind::Attr } }) {
-        cur = t.parents[cur]; let mut saw_inline = false;
-        each_own_tok(t, cur) { ti =>
-            let s = Tree::token_text(t, ti);
-            if(s == "inline") { saw_inline = true }
-            else if(saw_inline and { s == "always" }) { mode = INLINE_ALWAYS } else if(saw_inline and { s == "never" }) { mode = INLINE_NEVER }
-            else if(s == "fast_math") { flags = int_or(flags, int_or(HINT_FAST_MATH, HINT_FTZ)) } else if(s == "ftz") { flags = int_or(flags, HINT_FTZ) }
-            else if(s == "uniform" or { s == "uniform_switch" }) { flags = int_or(flags, HINT_UNIFORM) } else if(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
-            else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) } else when(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }
+        cur = t.parents[cur];
+        when(not(own_has_text(t, cur, "::"))) {
+            let mut saw_inline = false;
+            each_own_tok(t, cur) { ti =>
+                let s = Tree::token_text(t, ti);
+                if(s == "inline") { saw_inline = true }
+                else if(saw_inline and { s == "always" }) { mode = INLINE_ALWAYS } else if(saw_inline and { s == "never" }) { mode = INLINE_NEVER }
+                else if(s == "fast_math") { flags = int_or(flags, int_or(HINT_FAST_MATH, HINT_FTZ)) } else if(s == "ftz") { flags = int_or(flags, HINT_FTZ) }
+                else if(s == "uniform" or { s == "uniform_switch" }) { flags = int_or(flags, HINT_UNIFORM) } else if(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
+                else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) } else when(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }
+            }
         }
     };
     int_or(mode, flags)
@@ -8785,6 +8859,9 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             eq_method_d: NONE,
             ct_embed_bytes_d: lang_fn(p, cx, "embed_bytes"), ct_embed_str_d: lang_fn(p, cx, "embed_str"),
             ct_static_bytes_d: lang_fn(p, cx, "ct_static_bytes"), ct_static_str_d: lang_fn(p, cx, "ct_static_str"),
+            ct_has_type_attr_d: lang_fn(p, cx, "ct_has_type_attr"), ct_type_attr_d: lang_fn(p, cx, "ct_type_attr"), ct_type_attr_kv_d: lang_fn(p, cx, "ct_type_attr_kv"),
+            ct_has_field_attr_d: lang_fn(p, cx, "ct_has_field_attr"), ct_field_attr_d: lang_fn(p, cx, "ct_field_attr"), ct_field_attr_kv_d: lang_fn(p, cx, "ct_field_attr_kv"),
+            ct_has_variant_attr_d: lang_fn(p, cx, "ct_has_variant_attr"), ct_variant_attr_d: lang_fn(p, cx, "ct_variant_attr"), ct_variant_attr_kv_d: lang_fn(p, cx, "ct_variant_attr_kv"),
             vec_from_bytes_d: lang_fn(p, cx, "vec_from_bytes"),
             string_decl: NONE, break_d: HNONE, cont_d: HNONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())), int_ty: emit_ty(Ty::Int), bool_ty: 0, bool_decl: NONE, true_tag: 1, false_tag: 0,

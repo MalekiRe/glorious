@@ -283,12 +283,14 @@ fn has_repr_c(t: &Tree, node: usize) -> Bool {
     let mut cur = node;
     while({ cur < t.parents.len() and { t.parents[cur] != NAMES_NO } and { t.nodes[t.parents[cur]].kind == Kind::Attr } }) {
         cur = t.parents[cur];
-        let (mut saw_repr, mut saw_c) = (false, false);
-        each_own_tok(t, cur) { ti =>
-            let s = Tree::token_text(t, ti);
-            if(s == "repr") { saw_repr = true } else when(saw_repr and { s == "C" }) { saw_c = true }
-        };
-        when(saw_c) { return(true, @has_repr_c) }
+        when(not(crate::front::syntax::own_has_text(t, cur, "::"))) {
+            let (mut saw_repr, mut saw_c) = (false, false);
+            each_own_tok(t, cur) { ti =>
+                let s = Tree::token_text(t, ti);
+                if(s == "repr") { saw_repr = true } else when(saw_repr and { s == "C" }) { saw_c = true }
+            };
+            when(saw_c) { return(true, @has_repr_c) }
+        }
     };
     false
 }
