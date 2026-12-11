@@ -5,7 +5,7 @@ use std::intrinsics::{int_or, int_shl};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Tree};
-use crate::front::names::{Program as Source, K_TYPE};
+use crate::front::names::{Program as Source, K_FN, K_BLOCK_FN, K_TYPE};
 use crate::front::names::model::{ftree};
 use crate::front::hir::{HExpr, HStmt, HSpan, HNONE, for_hex_sub, BLK_PLAIN, CLO_ARMS};
 use crate::front::types::{Cx};
@@ -15,7 +15,7 @@ use crate::stage2::core::{Atom, IntOp, Prim, MemOp, Pat, Tm};
 use crate::stage2::lower::{Ty};
 use super::anf::{
     CoreEmit, LowerErr, OpenAnf, OpenFn, DropFlag, ExprDropMode, Binding, FnCtx,
-    MOVE_NONE, MOVE_TRIVIAL, MOVE_WHOLE, MOVE_PARTIAL, MOVE_CLO_NONE, MOVE_CLO_MULTI,
+    MOVE_NONE, MOVE_TRIVIAL, MOVE_WHOLE, MOVE_PARTIAL, MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI,
     emit_pat, emit_ty, emit_ty_list, reserve_fn, record_drop,
     open_anf, anf_push, anf_closure, anf_call, anf_mem, anf_prim, anf_load, anf_ret, anf_tail_call,
     open_clause, open_fn, open_fn_reserved, open_synth, finish_clause,
@@ -28,7 +28,7 @@ use super::env::{
     LowerEnv, PartialLeaf, PartialDropInfo,
     ctors_of_type, ctor_tag_of, lower_unit, lower_ty, field_expr_index, binding_store_ty,
     resolve_store_ty, resolve_deep, type_nat_val, ensure_impl_fn_at, strip_refs_store,
-    self_matches, ref_depth, sig_param0_ref_depth, find_in_bucket, no_move_cap_has
+    self_matches, ref_depth, sig_param0_ref_depth, find_in_bucket, no_move_cap_has, is_int_store
 };
 
 // ---------------------------------------------------------------- drop-type predicates
@@ -497,6 +497,7 @@ pub fn emit_closure_drop_if_needed(
     p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
     oid: usize, cap_tys: &Vec<usize>, inner_binds: &mut Vec<Binding>, clo_mode: usize
 ) -> Bool / {CoreEmit, LowerErr} {
+    if(clo_mode == MOVE_CLO_NONE) { return(false, @emit_closure_drop_if_needed) };
     let mut drop_caps: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut is_drop_bind: Vec<Bool> = Vec::filled(inner_binds.len(), false);
     for(0..inner_binds.len()) { i =>
@@ -558,9 +559,14 @@ where F: for<'a, 'b, 'c, 'd> Fn<(&'a mut Cx, &'b mut LowerEnv, &'c mut FnCtx, &'
                 (anf_push(ai, Tm::Guard(cl_clo, bd_clo, 0), rrty), rrty)
             } else {
                 let partial_opt = if(mkind == MOVE_PARTIAL) { register_partial_info(p, cx, le, bst) } else { None };
+                let orig_flag = fci.binds[pick].flag_info;
                 let (init_flag, finfo) = match(partial_opt) {
                     Some((info_idx, init_mask)) => (init_mask as i128, DropFlag::Partial(info_idx)),
-                    None => (1i128, DropFlag::Whole)
+                    None => (1i128, match(orig_flag) {
+                        DropFlag::Resump => DropFlag::Resump,
+                        DropFlag::CloDrop => DropFlag::CloDrop,
+                        _ => DropFlag::Whole
+                    })
                 };
                 let (ref_int_ty, mut fpack) = (emit_ty(Ty::Ref(le.int_ty)), capture_env(fci));
                 fpack.binds = fpack.shifted_binds(1);
@@ -666,6 +672,15 @@ pub fn scan_moves_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, 
         HExpr::DotCall(recv, mtok, _, args_sp, _) =>
             scan_moves_expr(p, cx, le, file, recv, lid, dot_borrows_recv(p, cx, le, file, recv, mtok), in_clo, ms);
             for(0..args_sp.len) { k => scan_moves_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], lid, false, in_clo, ms) },
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) =>
+            let op = Tree::binary_op_text(ftree(p, file), op_tok);
+            let is_user_fn = op_decl != HNONE and { p.decls[op_decl].kind == K_FN or { p.decls[op_decl].kind == K_BLOCK_FN } };
+            let lhs_st = match(HashMap::get(&cx.expr_coerce, &lhs)) { Some(c) => c.2, None => expr_store_ty(cx, lhs) };
+            let is_cmp_borrow = not(is_user_fn)
+                and { op == "==" or { op == "!=" } or { op == "<" } or { op == ">" } or { op == "<=" } or { op == ">=" } }
+                and { not(is_int_store(cx, le, lhs_st)) };
+            scan_moves_expr(p, cx, le, file, lhs, lid, is_cmp_borrow, in_clo, ms);
+            scan_moves_expr(p, cx, le, file, rhs, lid, is_cmp_borrow, in_clo, ms),
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
             let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { is_prelude_fn(p, cdecl, "match") }
@@ -677,12 +692,14 @@ pub fn scan_moves_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, 
                 scan_moves_expr(p, cx, le, file, ae, lid, false, arg_in_clo, ms)
             },
         HExpr::Block(ss, _, _) =>
-            if(HashMap::get_or(&le.move_clo_exprs, &e, MOVE_CLO_NONE) != MOVE_CLO_NONE and { not(no_move_cap_has(le, e, lid)) } and { expr_mentions_lid(cx, e, lid) }) {
+            let m = HashMap::get_or(&le.move_clo_exprs, &e, MOVE_CLO_NONE);
+            if((m == MOVE_CLO_ONCE or { m == MOVE_CLO_MULTI }) and { not(no_move_cap_has(le, e, lid)) } and { expr_mentions_lid(cx, e, lid) }) {
                 ms.whole = true; ms.in_clo = true
             };
             scan_moves_stmts(p, cx, le, file, ss, 0, lid, in_clo, ms),
         HExpr::Closure(cs, _, flags) =>
-            if(HashMap::get_or(&le.move_clo_exprs, &e, MOVE_CLO_NONE) != MOVE_CLO_NONE and { not(no_move_cap_has(le, e, lid)) } and { expr_mentions_lid(cx, e, lid) }) {
+            let m = HashMap::get_or(&le.move_clo_exprs, &e, MOVE_CLO_NONE);
+            if((m == MOVE_CLO_ONCE or { m == MOVE_CLO_MULTI }) and { not(no_move_cap_has(le, e, lid)) } and { expr_mentions_lid(cx, e, lid) }) {
                 ms.whole = true; ms.in_clo = true
             };
             let child_clo = in_clo or { flags != CLO_ARMS };
@@ -723,12 +740,26 @@ pub fn expr_is_direct_move_of(p: &Source, cx: &Cx, file: usize, e: usize, lid: u
     }
 }
 
+pub fn clo_body_moves_lid(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, clo_e: usize, lid: usize) -> Bool / {CoreEmit, LowerErr} {
+    let mut ms = MoveScan { whole: false, partial: false, in_clo: false, reassigned: false };
+    match(cx.hir.ex[clo_e]) {
+        HExpr::Block(ss, _, _) => scan_moves_stmts(p, cx, le, file, ss, 0, lid, false, &mut ms),
+        HExpr::Closure(cs, _, _) =>
+            for(0..cs.len) { i =>
+                let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
+                if(cl.guard != HNONE) { scan_moves_expr(p, cx, le, file, cl.guard, lid, false, false, &mut ms) };
+                scan_moves_stmts(p, cx, le, file, cl.stmts, 0, lid, false, &mut ms)
+            },
+        _ => ()
+    };
+    ms.whole or { ms.partial }
+}
+
 pub fn analyze_local_moves(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, stmts: HSpan, start: usize, lid: usize, is_mut: Bool, is_borrowed: Bool) -> usize / {CoreEmit, LowerErr} {
     let mut ms = MoveScan { whole: false, partial: false, in_clo: false, reassigned: false };
     scan_moves_stmts(p, cx, le, file, stmts, start, lid, false, &mut ms);
     if(not(ms.whole) and { not(ms.partial) }) { MOVE_NONE }
     else if(ms.partial) { MOVE_PARTIAL }
-    else if(ms.in_clo and { not(is_mut) } and { not(is_borrowed) } and { not(ms.reassigned) }) { MOVE_TRIVIAL }
     else {
         let trivial_first = not(is_mut) and { not(is_borrowed) } and { not(ms.reassigned) } and { start < stmts.len } and {
             match(cx.hir.st[cx.hir.ids[stmts.start + start]]) {

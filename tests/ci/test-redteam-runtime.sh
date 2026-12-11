@@ -464,6 +464,98 @@ cat > "$work/07_same_tu_export_and_callback_ubsan.expect" << 'EOF'
 EOF
 run_case 07_same_tu_export_and_callback_ubsan
 
+# ------------------------------------------------------------------ 8. Borrowed heap String/Drop compared in closure + later move / multi-iter -> 0 double-free, 0 leak
+cat > "$work/08_closure_cmp_borrow_string_no_double_free.glorious" << 'EOF'
+use std::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::vec::Vec;
+
+struct Tracker { created: AtomicI64, dropped: AtomicI64 }
+struct Spy { tr: Arc<Tracker>, label: String }
+impl Drop for Spy {
+    fn drop(self: &mut Spy) {
+        let _ = AtomicI64::fetch_add(&Arc::as_ref(&self.tr).dropped, 1i64, Ordering::SeqCst);
+    }
+}
+impl Eq for Spy {
+    fn eq(self: &Spy, other: &Spy) -> Bool { self.label == other.label }
+}
+fn mk(tr: &Arc<Tracker>, s: &str) -> Spy {
+    let _ = AtomicI64::fetch_add(&Arc::as_ref(tr).created, 1i64, Ordering::SeqCst);
+    Spy { tr: Arc::clone(tr), label: String::from(s) }
+}
+
+fn repro_param(txt: String) -> usize {
+    let mut vs: Vec<String> = Vec::new();
+    Vec::push(&mut vs, String::from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    let _ = find_idx(vs.len()) { i => vs[i] == txt };
+    Vec::push(&mut vs, txt);
+    vs.len()
+}
+
+fn call_once<F>(f: F) where F: Use<[0, 1]>, F: Fn<(), Output = ()> { f() }
+fn ignore_once<F>(_f: F) where F: Use<[0, 1]>, F: Fn<(), Output = ()> {}
+
+fn main() -> i64 / Console {
+    let tr = Arc::new(Tracker { created: AtomicI64::new(0i64), dropped: AtomicI64::new(0i64) });
+    {
+        // 1. Exact String repro: cmp inside find_idx closure, then Vec::push(txt)
+        let mut vs: Vec<String> = Vec::new();
+        Vec::push(&mut vs, String::from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        let txt = String::from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let _ = find_idx(vs.len()) { i => vs[i] == txt };
+        Vec::push(&mut vs, txt);
+
+        // 2. Multi-iteration cmp without later move
+        let mut vs2: Vec<String> = Vec::new();
+        Vec::push(&mut vs2, String::from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        Vec::push(&mut vs2, String::from("cccccccccccccccccccccccccccccc"));
+        Vec::push(&mut vs2, String::from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        let txt2 = String::from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let hit = find_idx(vs2.len()) { i => vs2[i] == txt2 };
+        let pred = fn(i: usize) -> Bool { vs2[i] == txt2 };
+        let hit2 = find_idx(vs2.len(), pred);
+
+        // 3. Function parameter variant
+        let plen = repro_param(String::from("dddddddddddddddddddddddddddddd"));
+
+        // 4. Spy drop-count verification: cmp + push, multi-iter, called/uncalled/conditional Use<[0, 1]> closures
+        let mut sv: Vec<Spy> = Vec::new();
+        Vec::push(&mut sv, mk(&tr, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        let sp = mk(&tr, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let _ = find_idx(sv.len()) { i => sv[i] == sp };
+        Vec::push(&mut sv, sp);
+
+        let sp2 = mk(&tr, "cccccccccccccccccccccccccccccc");
+        call_once { let _x = sp2; () };
+        let sp3 = mk(&tr, "dddddddddddddddddddddddddddddd");
+        ignore_once { let _x = sp3; () };
+        let sp4 = mk(&tr, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+        if(false) { call_once { let _x = sp4; () } };
+
+        println(vs.len() as i64);
+        println(match(hit) { Some(v) => v as i64, None => -1 });
+        println(match(hit2) { Some(v) => v as i64, None => -1 });
+        println(plen as i64);
+    };
+    let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
+    let d = AtomicI64::load(&Arc::as_ref(&tr).dropped, Ordering::SeqCst);
+    println(c);
+    println(d);
+    if(c == d and { c == 5i64 }) { 0 } else { 1 }
+}
+EOF
+cat > "$work/08_closure_cmp_borrow_string_no_double_free.expect" << 'EOF'
+2
+2
+2
+2
+5
+5
+0
+EOF
+run_case 08_closure_cmp_borrow_string_no_double_free
+
 echo "=== Summary: LLVM ${llvm_pass}/${total} PASS, C99-ASan+UBSan+LSan ${san_pass}/${total} PASS ==="
 if [ "$llvm_fail" -ne 0 ] || [ "$san_fail" -ne 0 ]; then
     exit 1

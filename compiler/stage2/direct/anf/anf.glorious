@@ -82,6 +82,7 @@ pub const MOVE_PARTIAL: usize = 3;
 pub const MOVE_CLO_NONE: usize = 0;
 pub const MOVE_CLO_ONCE: usize = 1;
 pub const MOVE_CLO_MULTI: usize = 2;
+pub const MOVE_CLO_SCOPED_ONCE: usize = 3;
 
 pub enum DropFlag { Plain, Whole, AlignUnchecked, SkipDrop, Resump, CloDrop, Partial(usize) }
 impl Use<[0, *]> for DropFlag {}
@@ -294,7 +295,12 @@ pub fn cell_env_for(fc: &FnCtx, pick: usize) -> (usize, CapPack) / {CoreEmit} {
     let b = fc.binds[pick];
     let mut pack = capture_env_skip(fc, &vec1(pick));
     pack.binds = shift_binds(&pack.binds, 1);
-    pack.binds[pick] = Binding { local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: DropFlag::Plain };
+    let kept_flag = match(b.flag_info) {
+        DropFlag::Resump => DropFlag::Resump,
+        DropFlag::CloDrop => DropFlag::CloDrop,
+        _ => DropFlag::Plain
+    };
+    pack.binds[pick] = Binding { local_id: b.local_id, slot: 0, ty: b.ty, is_cell: true, st: b.st, flag_slot: NONE, flag_info: kept_flag };
     (emit_ty(Ty::Ref(b.ty)), pack)
 }
 pub fn prep_cell_binds_st(fc: &FnCtx, vty: usize, lid: usize, is_cell: Bool, st: usize) -> (usize, usize, CapPack) / {CoreEmit} {

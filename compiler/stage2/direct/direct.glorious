@@ -58,7 +58,7 @@ use crate::stage2::comptime::{
 };
 use anf::{
     CoreEmit, LowerErr, OpenAnf, OpenClause, OpenFn, DropFlag, ExprDropMode, Binding, FnCtx, CapPack,
-    TEMP_LOCAL_BASE, WILD_PARAM_BASE, MOVE_NONE, MOVE_TRIVIAL, MOVE_PARTIAL, MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI,
+    TEMP_LOCAL_BASE, WILD_PARAM_BASE, MOVE_NONE, MOVE_TRIVIAL, MOVE_PARTIAL, MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI, MOVE_CLO_SCOPED_ONCE,
     emit_tm, emit_tm_loc, emit_pat, emit_clause, emit_atoms, emit_nums, reserve_fn, finish_fn_typed,
     emit_ty, emit_ty_list, emit_data, emit_ctors, emit_static, set_special_tys, record_ctor_name, record_export,
     lay_of_deref, lay_of_ty, deref_ty, int_width_of, call_ret_ty, call_param0_ty, lower_mem_step,
@@ -109,7 +109,7 @@ use drop::{
     emit_drop_val, emit_drop_val_opt, emit_wild_drops, emit_drop_val_cond,
     make_drop_guard_clo, partial_bits_for_prefix, emit_partial_drop_val,
     emit_closure_drop_if_needed, wrap_cell_drop_cont,
-    type_may_borrow, dot_borrows_recv, root_local_field_path, MoveScan, scan_moves_stmts, analyze_local_moves
+    type_may_borrow, dot_borrows_recv, root_local_field_path, MoveScan, scan_moves_stmts, clo_body_moves_lid, analyze_local_moves
 };
 
 
@@ -2546,13 +2546,13 @@ fn capture_env_for_closure(
                 let is_ref = bst != NONE and { ref_depth(cx, le, bst) > 0 };
                 let is_drop = not(is_ref) and { match(b.flag_info) {
                     DropFlag::SkipDrop => false, DropFlag::Resump => true, DropFlag::CloDrop => true,
-                    _ => bst != NONE and { type_has_real_drop(p, cx, le, bst) }
+                    _ => b.flag_slot != NONE or { bst != NONE and { type_needs_drop(p, cx, le, bst) } }
                 } };
                 if(not(is_drop)) {
                     let va = anf_load(anf, Atom::Var(b.slot), b.ty);
                     pack.capture_binding_val(b, va, DropFlag::SkipDrop);
                     moved_val = true; moved_any_cell = true
-                } else { if(b.flag_slot != NONE and { not(no_move_cap_has(le, clo_e, b.local_id)) }) {
+                } else { if(b.flag_slot != NONE and { not(no_move_cap_has(le, clo_e, b.local_id)) } and { mode != MOVE_CLO_SCOPED_ONCE or { clo_body_moves_lid(p, cx, le, fc.file, clo_e, b.local_id) } }) {
                     let va = anf_load(anf, Atom::Var(b.slot), b.ty);
                     let _ = anf_mem(anf, MemOp::Store, vec2(Atom::Var(b.flag_slot), Atom::Int(0i128)), ref_int_ty, le.unit_ty);
                     let ninfo = match(b.flag_info) { DropFlag::Resump => DropFlag::Resump, DropFlag::CloDrop => DropFlag::CloDrop, _ => DropFlag::Plain };
@@ -3115,7 +3115,7 @@ fn lower_pat_worklist(
             call_ext_body(le, fc, anf, wds, mt)
         } else {
             let mut g_borrows: HashMap<usize, usize> = HashMap::new();
-            scan_borrowed_expr(cx, mt.guard_e, &mut g_borrows);
+            scan_borrowed_expr(p, cx, fc.file, mt.guard_e, &mut g_borrows);
             let (ga, gty) = lower_guard_with_cells(p, cx, le, fc, anf, mt.guard_e, &g_borrows, bind_start);
             let (pack, _, iwds, imt) = capture_ext_state(fc, tasks, 0, wds, mt, 1);
             build_ext_pat_switch(fc, anf, "%grd_", pack, ga, gty, emit_bool_pat(le.true_tag), 0, imt.arm_fail_clo, imt.arm_fail_fty, imt.rty) { fc0, a0 =>
@@ -4581,7 +4581,12 @@ fn flush_performed_arms(p: &Source, cx: &mut Cx, le: &mut LowerEnv) -> Bool / {C
             let params = replace(&mut le.pending_arms[i].params, Vec::new());
             let (prev_rigids, prev_params, prev_self, prev_drop) = (replace(&mut le.cur_rigids, rigids), replace(&mut le.cur_params, params), le.cur_self_ty, le.in_drop_fn);
             le.cur_self_ty = self_ty; le.in_drop_fn = false;
-            HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, stmts, &mut le.borrowed_lids);
+            HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(p, cx, file, stmts, &mut le.borrowed_lids);
+            HashMap::clear(&mut le.move_clo_exprs); HashMap::clear(&mut le.no_move_cap); HashMap::clear(&mut le.fn_mut_lids);
+            for(0..sub_ps.len) { pi => let mut ml = Vec::new(); collect_mut_pat_lids(cx, cx.hir.ids[sub_ps.start + pi], &mut ml); for(0..ml.len()) { k => HashMap::insert(&mut le.fn_mut_lids, ml[k], true); () } };
+            scan_mut_lids_stmts(cx, stmts, &mut le.fn_mut_lids);
+            let mut arm_lp_spans: Vec<(usize, usize)> = Vec::new();
+            scan_move_closures_stmts(p, cx, le, file, stmts, MOVE_CLO_ONCE, &mut arm_lp_spans);
             let mut fc = FnCtx { file: file, binds: Vec::new(), next_id: le.next_hop_id, cur_fn: NONE };
             let op_fn_id = lower_op_arm(p, cx, le, &mut fc, op_decl, sub_ps, stmts, rty, nc, &cap_tys, &inner_binds);
             le.next_hop_id = fc.next_id;
@@ -4740,9 +4745,9 @@ fn record_move_clo(
         };
     }
 }
-fn sibs_with_span(cx: &Cx, after_exprs: &Vec<usize>, sp: HSpan, from: usize) -> Vec<usize> {
+fn sibs_except_span(cx: &Cx, after_exprs: &Vec<usize>, sp: HSpan, skip: usize) -> Vec<usize> {
     let mut out = copy_vec(after_exprs);
-    for(from..sp.len) { kj => Vec::push(&mut out, cx.hir.ids[sp.start + kj]) };
+    for(0..sp.len) { kj => if(kj != skip) { Vec::push(&mut out, cx.hir.ids[sp.start + kj]) }; };
     out
 }
 fn scan_move_closures_expr(
@@ -4779,7 +4784,7 @@ fn scan_move_closures_expr(
             let lp_mark = loop_spans.len();
             if(is_while) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
             for(0..args_sp.len) { k =>
-                let sibs = if(is_branch) { copy_vec(after_exprs) } else { sibs_with_span(cx, after_exprs, args_sp, k + 1) };
+                let sibs = if(is_branch) { copy_vec(after_exprs) } else { sibs_except_span(cx, after_exprs, args_sp, k) };
                 if(is_for and { k == 1 }) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
                 let amode = if(is_while) { MOVE_CLO_NONE }
                     else if(is_for) { if(k == 0) { call_arg_move_mode(p, cx, file, callee, k) } else { MOVE_CLO_NONE } }
@@ -4790,18 +4795,19 @@ fn scan_move_closures_expr(
             };
             Vec::truncate(loop_spans, lp_mark),
         HExpr::DotCall(recv, mtok, _, args_sp, _) =>
-            let rsibs = sibs_with_span(cx, after_exprs, args_sp, 0);
+            let rsibs = sibs_except_span(cx, after_exprs, args_sp, NONE);
             scan_move_closures_expr(p, cx, le, file, recv, MOVE_CLO_NONE, stmts, next_stmt, loop_spans, &rsibs);
             for(0..args_sp.len) { k =>
-                let sibs = sibs_with_span(cx, after_exprs, args_sp, k + 1);
+                let mut sibs = sibs_except_span(cx, after_exprs, args_sp, k);
+                Vec::push(&mut sibs, recv);
                 scan_move_closures_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], dot_arg_move_mode(p, cx, le, file, recv, mtok, k), stmts, next_stmt, loop_spans, &sibs)
             },
-        HExpr::Tuple(sp) => for(0..sp.len) { k => let sibs = sibs_with_span(cx, after_exprs, sp, k + 1); scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs) },
-        HExpr::Array(sp) => for(0..sp.len) { k => let sibs = sibs_with_span(cx, after_exprs, sp, k + 1); scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs) },
+        HExpr::Tuple(sp) => for(0..sp.len) { k => let sibs = sibs_except_span(cx, after_exprs, sp, k); scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs) },
+        HExpr::Array(sp) => for(0..sp.len) { k => let sibs = sibs_except_span(cx, after_exprs, sp, k); scan_move_closures_expr(p, cx, le, file, cx.hir.ids[sp.start + k], MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs) },
         HExpr::Record(_, _, fsp, _) =>
             for(0..fsp.len) { k =>
                 let mut sibs = copy_vec(after_exprs);
-                for(k + 1..fsp.len) { kj => Vec::push(&mut sibs, cx.hir.rf[fsp.start + kj].val) };
+                for(0..fsp.len) { kj => if(kj != k) { Vec::push(&mut sibs, cx.hir.rf[fsp.start + kj].val) }; };
                 scan_move_closures_expr(p, cx, le, file, cx.hir.rf[fsp.start + k].val, MOVE_CLO_ONCE, stmts, next_stmt, loop_spans, &sibs)
             },
         HExpr::Handle(subj, cs) =>
@@ -5138,8 +5144,16 @@ fn lower_let_after_init(
     let need_align_cell = simple_lid.is_some() and { not(vty_is_ref) } and { lay_of_ty(vty).align > 8 };
     if(is_mut or { need_drop } or { is_bor } or { need_align_cell }) {
         let lid = simple_lid else { abort_lower(String::from("let cell without local")) };
-        let (ref_ty, _, pack) = prep_cell_binds_st(fc, vty, lid, true, vst);
+        let (ref_ty, _, mut pack) = prep_cell_binds_st(fc, vty, lid, true, vst);
         let pick = pack.binds.len() - 1;
+        let bflag = match(init_mode) {
+            ExprDropMode::Resumption => DropFlag::Resump,
+            ExprDropMode::DropClosure => DropFlag::CloDrop,
+            ExprDropMode::NoDrop => DropFlag::SkipDrop,
+            ExprDropMode::Default => DropFlag::Plain
+        };
+        let pb = pack.binds[pick];
+        pack.binds[pick] = Binding { local_id: pb.local_id, slot: pb.slot, ty: pb.ty, is_cell: pb.is_cell, st: pb.st, flag_slot: pb.flag_slot, flag_info: bflag };
         Some(build_cell_scope(fc, anf, "%cell_", va, ref_ty, Pat::Wild, 0, pack) { fci, ai =>
             record_dbg_var(p, cx, le, fci.cur_fn, lid, 0, 0, vty, vst, true);
             wrap_cell_drop_cont(p, cx, le, fci, ai, pick, ref_ty, vst, if(need_drop) { drop_opt } else { None }, mkind) { cx, le, fci_bd, bd_anf =>
@@ -5365,7 +5379,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let rty = lower_ty(p, cx, le, fn_ty_store);
         let val_e = check_const_val(p, cx, im.file, im.module, decl, const_node, fn_ty_store);
         let is_ct_blk = val_e != HNONE and { match(cx.hir.ex[val_e]) { HExpr::Block(_, _, bk) => bk == BLK_CONST, _ => false } };
-        HashMap::clear(&mut le.borrowed_lids); if(val_e != HNONE) { scan_borrowed_expr(cx, val_e, &mut le.borrowed_lids) };
+        HashMap::clear(&mut le.borrowed_lids); if(val_e != HNONE) { scan_borrowed_expr(p, cx, im.file, val_e, &mut le.borrowed_lids) };
         HashMap::clear(&mut le.move_clo_exprs); HashMap::clear(&mut le.no_move_cap); HashMap::clear(&mut le.fn_mut_lids);
         if(val_e != HNONE) { scan_mut_lids_expr(cx, val_e, &mut le.fn_mut_lids) };
         let (mut fc, mut ofn) = (FnCtx { file: im.file, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, open_fn_reserved(spec_id));
@@ -5378,7 +5392,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let (f, rty) = (p.decls[decl].file, lower_ty(p, cx, le, fn_ty_store));
         let val_e = check_const_val(p, cx, f, p.decls[decl].home, decl, p.decls[decl].node, fn_ty_store);
         let is_ct_blk = val_e != HNONE and { match(cx.hir.ex[val_e]) { HExpr::Block(_, _, bk) => bk == BLK_CONST, _ => false } };
-        HashMap::clear(&mut le.borrowed_lids); if(val_e != HNONE) { scan_borrowed_expr(cx, val_e, &mut le.borrowed_lids) };
+        HashMap::clear(&mut le.borrowed_lids); if(val_e != HNONE) { scan_borrowed_expr(p, cx, f, val_e, &mut le.borrowed_lids) };
         HashMap::clear(&mut le.move_clo_exprs); HashMap::clear(&mut le.no_move_cap); HashMap::clear(&mut le.fn_mut_lids);
         if(val_e != HNONE) { scan_mut_lids_expr(cx, val_e, &mut le.fn_mut_lids) };
         let (mut fc, mut ofn) = (FnCtx { file: f, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, open_fn_reserved(spec_id));
@@ -5400,7 +5414,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
         let rty = lower_ty(p, cx, le, r0); let body = cx.hir.bodies[ensure_body(p, &mut cx.hir, file, module, decl, node, false)];
         let (root_cl, mut fc, mut mut_lids, mut wds) = (cx.hir.cl[body.root], FnCtx { file: file, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, Vec::new(), Vec::new());
-        HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, root_cl.stmts, &mut le.borrowed_lids);
+        HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(p, cx, file, root_cl.stmts, &mut le.borrowed_lids);
         HashMap::clear(&mut le.move_clo_exprs); HashMap::clear(&mut le.no_move_cap); HashMap::clear(&mut le.fn_mut_lids);
         for(0..root_cl.pats.len) { pi => let mut ml = Vec::new(); collect_mut_pat_lids(cx, cx.hir.ids[root_cl.pats.start + pi], &mut ml); for(0..ml.len()) { k => HashMap::insert(&mut le.fn_mut_lids, ml[k], true); () } };
         scan_mut_lids_stmts(cx, root_cl.stmts, &mut le.fn_mut_lids);

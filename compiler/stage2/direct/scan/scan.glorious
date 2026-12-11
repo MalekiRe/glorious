@@ -13,10 +13,10 @@ use crate::front::hir::{
     borrow_stars as hir_borrow_stars, BLK_PLAIN
 };
 use crate::front::types::{Cx};
-use crate::front::types::model::{find, T_FN, T_LIFE, T_PARAM, NONE};
+use crate::front::types::model::{find, T_CON, T_FN, T_LIFE, T_PARAM, NONE};
 use crate::front::types::declare::{fn_sig, method_sig};
-use super::anf::{MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI};
-use super::layout::{tok_text};
+use super::anf::{MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI, MOVE_CLO_SCOPED_ONCE};
+use super::layout::{tok_text, expr_store_ty, scalar_bits};
 
 // ---------------------------------------------------------------- callee / prelude / pattern predicates
 
@@ -171,7 +171,16 @@ pub fn mark_borrowed(m: &mut HashMap<usize, usize>, lid: usize, bit: usize) {
     let nxt = if(cur == 0) { bit } else if(cur == bit) { cur } else { 3 };
     if(nxt != cur) { HashMap::insert(m, lid, nxt); () };
 }
-pub fn scan_borrowed_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, usize>) {
+fn expr_is_builtin_scalar(cx: &Cx, e: usize) -> Bool {
+    let st = expr_store_ty(cx, e);
+    if(st == NONE) { return(false, @expr_is_builtin_scalar) };
+    let x = find(&cx.s, st);
+    cx.s.nodes[x].k == T_CON and {
+        let nm = cx.s.heads[cx.s.nodes[x].h].name.as_str();
+        nm == "i64" or { nm == "Bool" } or { scalar_bits(nm).is_some() }
+    }
+}
+pub fn scan_borrowed_expr(p: &Source, cx: &Cx, file: usize, e: usize, m: &mut HashMap<usize, usize>) {
     match(cx.hir.ex[e]) {
         HExpr::Borrow(inner, flags) =>
             if(hir_borrow_stars(flags) == 0) {
@@ -182,23 +191,31 @@ pub fn scan_borrowed_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, usize>) {
         HExpr::Deref(inner, _) => if(root_place_local(cx, inner)) { (l, _) => mark_borrowed(m, l, 2) };,
         HExpr::Index(base, _) => if(root_place_local(cx, base)) { (l, _) => mark_borrowed(m, l, 2) };,
         HExpr::DotCall(recv, _, _, _, _) => if(root_place_local(cx, recv)) { (l, _) => mark_borrowed(m, l, 2) };,
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) =>
+            let op = Tree::binary_op_text(ftree(p, file), op_tok);
+            let is_cmp = op == "==" or { op == "!=" } or { op == "<" } or { op == ">" } or { op == "<=" } or { op == ">=" };
+            let is_user_fn = op_decl != HNONE and { p.decls[op_decl].kind == K_FN or { p.decls[op_decl].kind == K_BLOCK_FN } };
+            if(is_cmp and { not(is_user_fn) } and { not(expr_is_builtin_scalar(cx, lhs)) }) {
+                if(root_place_local(cx, lhs)) { (l, _) => mark_borrowed(m, l, 2) };
+                if(root_place_local(cx, rhs)) { (l, _) => mark_borrowed(m, l, 2) };
+            };,
         _ => ()
     };
     match(cx.hir.ex[e]) {
-        HExpr::Block(stmts, _, _) => scan_borrowed_stmts(cx, stmts, m),
-        HExpr::Closure(cs, _, _) => for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
-        HExpr::Handle(subj, cs) => scan_borrowed_expr(cx, subj, m); for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(cx, cl.guard, m) }; scan_borrowed_stmts(cx, cl.stmts, m) },
-        _ => for_hex_sub(&cx.hir, e) { sub => scan_borrowed_expr(cx, sub, m) }
+        HExpr::Block(stmts, _, _) => scan_borrowed_stmts(p, cx, file, stmts, m),
+        HExpr::Closure(cs, _, _) => for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(p, cx, file, cl.guard, m) }; scan_borrowed_stmts(p, cx, file, cl.stmts, m) },
+        HExpr::Handle(subj, cs) => scan_borrowed_expr(p, cx, file, subj, m); for(0..cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; if(cl.guard != HNONE) { scan_borrowed_expr(p, cx, file, cl.guard, m) }; scan_borrowed_stmts(p, cx, file, cl.stmts, m) },
+        _ => for_hex_sub(&cx.hir, e) { sub => scan_borrowed_expr(p, cx, file, sub, m) }
     }
 }
-pub fn scan_borrowed_stmts(cx: &Cx, stmts: HSpan, m: &mut HashMap<usize, usize>) {
+pub fn scan_borrowed_stmts(p: &Source, cx: &Cx, file: usize, stmts: HSpan, m: &mut HashMap<usize, usize>) {
     for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
-        HStmt::Let(_, _, init_e, _) => if(init_e != HNONE) { scan_borrowed_expr(cx, init_e, m) };,
-        HStmt::Expr(e, _) => scan_borrowed_expr(cx, e, m),
-        HStmt::Defer(e) => scan_borrowed_expr(cx, e, m),
+        HStmt::Let(_, _, init_e, _) => if(init_e != HNONE) { scan_borrowed_expr(p, cx, file, init_e, m) };,
+        HStmt::Expr(e, _) => scan_borrowed_expr(p, cx, file, e, m),
+        HStmt::Defer(e) => scan_borrowed_expr(p, cx, file, e, m),
         HStmt::Assign(lhs, rhs, _, _) =>
             if(root_place_local(cx, lhs)) { (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 }) };
-            scan_borrowed_expr(cx, lhs, m); scan_borrowed_expr(cx, rhs, m),
+            scan_borrowed_expr(p, cx, file, lhs, m); scan_borrowed_expr(p, cx, file, rhs, m),
         HStmt::ItemFn(_) => ()
     } }
 }
@@ -277,7 +294,7 @@ pub fn stmts_mention_lid(cx: &Cx, stmts: HSpan, start: usize, lid: usize) -> Boo
     } } }
 }
 
-pub fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usize, in_loop: Bool) -> usize {
+pub fn count_lid_uses_expr(p: &Source, cx: &mut Cx, file: usize, e: usize, lid: usize, in_loop: Bool) -> usize {
     if(e == HNONE) { return(0, @count_lid_uses_expr) };
     match(cx.hir.ex[e]) {
         HExpr::Local(l) => if(l == lid) { if(in_loop) { 2 } else { 1 } } else { 0 },
@@ -285,8 +302,13 @@ pub fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usiz
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
             let is_lp = is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { cname == "while" } or { cname == "for_n" } or { cname == "for_range" };
             let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
+            let is_branch = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { is_prelude_fn(p, cdecl, "match") } or { cname == "if" } or { cname == "when" } or { cname == "match" };
+            let is_ret = cname == "return" or { cname == "break_at" };
             let mut c = count_lid_uses_expr(p, cx, file, callee, lid, in_loop);
-            for(0..args_sp.len) { k => c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp } or { is_for and { k >= 1 } }) };
+            for(0..args_sp.len) { k =>
+                let arg_multi = not(is_branch) and { not(is_ret) } and { call_arg_move_mode(p, cx, file, callee, k) == MOVE_CLO_NONE };
+                c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp } or { is_for and { k >= 1 } } or { arg_multi })
+            };
             c,
         HExpr::Block(stmts, _, _) => count_lid_uses_stmts(p, cx, file, stmts, 0, lid, in_loop),
         HExpr::Closure(cs, _, _) =>
@@ -311,7 +333,7 @@ pub fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usiz
             c
     }
 }
-pub fn count_lid_uses_stmts(p: &Source, cx: &Cx, file: usize, stmts: HSpan, start: usize, lid: usize, in_loop: Bool) -> usize {
+pub fn count_lid_uses_stmts(p: &Source, cx: &mut Cx, file: usize, stmts: HSpan, start: usize, lid: usize, in_loop: Bool) -> usize {
     let mut c = 0usize;
     for(start..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(_, _, init_e, _) => c = c + count_lid_uses_expr(p, cx, file, init_e, lid, in_loop),
@@ -417,6 +439,7 @@ pub fn param_move_mode_raw(p: &Source, cx: &Cx, sig_ty: usize, gstart: usize, gl
             if(is_gp) {
                 return(if(not(has_callable)) { MOVE_CLO_ONCE }
                     else if(has_static) { if(has_once_use) { MOVE_CLO_ONCE } else { MOVE_CLO_MULTI } }
+                    else if(has_once_use) { MOVE_CLO_SCOPED_ONCE }
                     else { MOVE_CLO_NONE }, @param_move_mode_raw)
             };
         };
