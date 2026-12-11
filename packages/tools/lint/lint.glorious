@@ -417,7 +417,8 @@ fn is_len_mut_op(name: &str) -> Bool {
 fn body_mutates_bound_len(t: &Tree, body: usize, bound_txt: &str) -> Bool {
     // Detect dynamic worklist/BFS loops like `while({ bi < Vec::len(&q) }) { ... Vec::push(&mut q, ...); }`
     // or `while({ bi < q.len() }) { ... q.push(...); }`.
-    let target: Option<&str> = if(bound_txt.starts_with("Vec::len(&") and { bound_txt.ends_with(")") }) {
+    let target: Option<&str> = if(bound_txt.starts_with("Vec::len(&")
+        and { bound_txt.ends_with(")") }) {
         Some(bound_txt.slice(10, bound_txt.len() - 1).trim())
     } else if(bound_txt.ends_with(".len()") and { bound_txt.len() > 6 }) {
         Some(bound_txt.slice(0, bound_txt.len() - 6).trim())
