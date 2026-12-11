@@ -7208,7 +7208,7 @@ fn param_move_mode_raw(p: &Source, cx: &Cx, sig_ty: usize, gstart: usize, glen: 
 }
 fn call_arg_move_mode(p: &Source, cx: &mut Cx, file: usize, callee: usize, arg_idx: usize) -> usize {
     let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
-    if(cname == "c_callback") { return(if(arg_idx == 0) { MOVE_CLO_ONCE } else { MOVE_CLO_NONE }, @call_arg_move_mode) };
+    if(cname == "c_callback" or { cname == "os_thread_spawn" }) { return(if(arg_idx == 0) { MOVE_CLO_ONCE } else { MOVE_CLO_NONE }, @call_arg_move_mode) };
     if(cdecl == HNONE or { cdecl >= p.decls.len() }) { return(MOVE_CLO_NONE, @call_arg_move_mode) };
     let dk = p.decls[cdecl].kind;
     if(dk == K_CTOR) { MOVE_CLO_ONCE }

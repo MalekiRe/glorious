@@ -264,6 +264,7 @@ use std::gpu_alloc::{
     GpuString, GpuVecU32, GpuVecF32
 };
 use std::gpu_hostcall::{HostcallServer, HostcallRingDev};
+use std::intrinsics::{os_thread_spawn, os_thread_join, mem_alloc, mem_free, ptr_at, ptr_mut_at, ptr_read, ptr_write, atomic_rmw};
 
 fn fail(msg: &str) / {Console, std::host::Process} {
     eprintln(("FAIL: " + msg).as_str());

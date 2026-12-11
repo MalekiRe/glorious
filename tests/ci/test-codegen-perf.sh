@@ -144,6 +144,7 @@ fi
 cat > "$tmp/rot_atomic.glorious" << 'EOF'
 use std::bits::{rotl_u32, rotr_u32, rotl_u64, rotr_u64};
 use std::atomic::{AtomicU64, Ordering, fence};
+use std::intrinsics::{int_wrapping_add};
 
 #[inline(never)]
 fn do_rots(x: u32, y: u64, r: u32) -> u64 {
@@ -244,6 +245,7 @@ fi
 # 4. Vec::sort (n/2 scratch): correctness, stability, and effect unwind
 # ------------------------------------------------------------------
 cat > "$tmp/sort_check.glorious" << 'EOF'
+use std::intrinsics::{int_wrapping_add, int_wrapping_mul, int_and, int_shr};
 effect Abort { abort_sort() -> ! }
 
 struct Pair { key: i64, idx: i64 }

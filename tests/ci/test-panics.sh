@@ -290,6 +290,7 @@ else
 fi
 
 cat > "$work/wrong_msg.glorious" << 'EOF'
+use std::intrinsics::{ptr_at};
 extern "C" {
     fn glo3_wrong_msg(msg: *const u8, len: usize);
 }
