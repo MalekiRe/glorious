@@ -312,11 +312,11 @@ fn main() {
         let _ = check_rc("up b", db.upload_f32(&hb));
 
         let kf16 = check_rc("mma_f16_tile", m.get_func("mma_f16_tile"));
-        let mut pf16 = Vec::from_array([da.dptr, db.dptr, dc1.dptr, dc2.dptr]);
-        let _ = check_rc("launch f16", kf16.launch_1d(1u32, 32u32, 0u32, &mut pf16));
+        let mut pf16 = Vec::from_array([da.dptr(), db.dptr(), dc1.dptr(), dc2.dptr()]);
+        let _ = check_rc("launch f16", unsafe { kf16.launch_1d(1u32, 32u32, 0u32, &mut pf16) });
         let kbf16 = check_rc("mma_bf16_tile", m.get_func("mma_bf16_tile"));
-        let mut pbf16 = Vec::from_array([da.dptr, db.dptr, dcb.dptr]);
-        let _ = check_rc("launch bf16", kbf16.launch_1d(1u32, 32u32, 0u32, &mut pbf16));
+        let mut pbf16 = Vec::from_array([da.dptr(), db.dptr(), dcb.dptr()]);
+        let _ = check_rc("launch bf16", unsafe { kbf16.launch_1d(1u32, 32u32, 0u32, &mut pbf16) });
         let _ = check_rc("sync mma", ctx.sync());
 
         let mut hc1 = Vec::filled(128, 0.0f32);
@@ -361,8 +361,8 @@ fn main() {
         let _ = check_rc("up a8", da8.upload_u32(&ha8));
         let _ = check_rc("up b8", db8.upload_u32(&hb8));
         let ks8 = check_rc("mma_s8_tile", m.get_func("mma_s8_tile"));
-        let mut ps8 = Vec::from_array([da8.dptr, db8.dptr, dc8.dptr]);
-        let _ = check_rc("launch s8", ks8.launch_1d(1u32, 32u32, 0u32, &mut ps8));
+        let mut ps8 = Vec::from_array([da8.dptr(), db8.dptr(), dc8.dptr()]);
+        let _ = check_rc("launch s8", unsafe { ks8.launch_1d(1u32, 32u32, 0u32, &mut ps8) });
         let _ = check_rc("sync s8", ctx.sync());
         let mut hc8 = Vec::filled(128, 0i32);
         let _ = check_rc("dl c8", dc8.download_i32(&mut hc8));
@@ -386,8 +386,8 @@ fn main() {
         let hat_init = Vec::from_array([9999u32, 0u32, 77u32, 123u32]);
         let _ = check_rc("up at", dat.upload_u32(&hat_init));
         let kp = check_rc("prims_3dgs_llm", m.get_func("prims_3dgs_llm"));
-        let mut pp = Vec::from_array([du32.dptr, df32.dptr, du16.dptr, dat.dptr]);
-        let _ = check_rc("launch prims", kp.launch_1d(1u32, 32u32, 0u32, &mut pp));
+        let mut pp = Vec::from_array([du32.dptr(), df32.dptr(), du16.dptr(), dat.dptr()]);
+        let _ = check_rc("launch prims", unsafe { kp.launch_1d(1u32, 32u32, 0u32, &mut pp) });
         let _ = check_rc("sync prims", ctx.sync());
 
         let mut hu32 = Vec::filled(96, 0u32);

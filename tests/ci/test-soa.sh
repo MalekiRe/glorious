@@ -518,63 +518,65 @@ fn main() / {Console} {
 
     let mut stats = SimVramStats::new();
     let mut err: &'static str = "";
-    with_cpu_sim_vram(&mut stats) {
-        // 1. Allocate linear GpuSoa<Particle> for 50 items -> warp-padded capacity 64, 256B aligned!
-        let gpu: GpuSoa<Particle> = GpuSoa::alloc(n);
-        if(gpu.capacity() != 64usize or { (gpu.capacity() % SOA_GPU_WARP) != 0usize }) {
-            err = "GpuSoa capacity was not warp-32 padded to 64!"
-        };
-        if(not(soa_is_aligned(gpu.device_ptr() as usize, SOA_GPU_ALIGN))) {
-            err = "GpuSoa base device_ptr is not 256-byte aligned!"
-        };
-        let mut c = 0usize;
-        while({ c < 5usize }) {
-            let off = gpu.col_offset(c);
-            let ptr = gpu.col_device_ptr(c);
-            if(not(soa_is_aligned(off, SOA_GPU_ALIGN)) or { not(soa_is_aligned(ptr as usize, SOA_GPU_ALIGN)) }) {
-                err = "GpuSoa column pointer/offset is not 256-byte aligned!"
+    unsafe {
+        with_cpu_sim_vram(&mut stats) {
+            // 1. Allocate linear GpuSoa<Particle> for 50 items -> warp-padded capacity 64, 256B aligned!
+            let gpu: GpuSoa<Particle> = GpuSoa::alloc(n);
+            if(gpu.capacity() != 64usize or { (gpu.capacity() % SOA_GPU_WARP) != 0usize }) {
+                err = "GpuSoa capacity was not warp-32 padded to 64!"
             };
-            c = c + 1usize
-        };
+            if(not(soa_is_aligned(gpu.device_ptr() as usize, SOA_GPU_ALIGN))) {
+                err = "GpuSoa base device_ptr is not 256-byte aligned!"
+            };
+            let mut c = 0usize;
+            while({ c < 5usize }) {
+                let off = gpu.col_offset(c);
+                let ptr = gpu.col_device_ptr(c);
+                if(not(soa_is_aligned(off, SOA_GPU_ALIGN)) or { not(soa_is_aligned(ptr as usize, SOA_GPU_ALIGN)) }) {
+                    err = "GpuSoa column pointer/offset is not 256-byte aligned!"
+                };
+                c = c + 1usize
+            };
 
-        // 2. Zero-transpose full upload_all + download_all round-trip
-        let gpu = gpu.upload_all(&cpu).download_all(&mut roundtrip);
-        if(gpu.len() != n) { err = "gpu.len() != n after upload_all" };
+            // 2. Zero-transpose full upload_all + download_all round-trip
+            let gpu = gpu.upload_all(&cpu).download_all(&mut roundtrip);
+            if(gpu.len() != n) { err = "gpu.len() != n after upload_all" };
 
-        // 3. Per-column upload_col(0): modify BOTH col 0 (px) and col 1 (py) on CPU,
-        //    upload ONLY col 0 -> verify VRAM via with_mut_view has new col 0 & OLD untouched col 1,
-        //    simulate device kernel mutating col 0 (px += 1.0) & col 2 (vx = -1.0),
-        //    then download_col(0) into sentinel-filled col0_dst & sub-range download_col_range(2, 10, 8)!
-        let mut k = 0usize;
-        while({ k < n }) {
-            cpu.col_set(0usize, k, 700.0f32 + (k as f32));
-            cpu.col_set(1usize, k, 9999.0f32); // MUST NOT be uploaded!
-            k = k + 1usize
-        };
-        let gpu = gpu
-            .upload_col(0usize, &cpu)
-            .with_mut_view({ view =>
-                let vram_px = ptr_mut_at<f32>(view.col_ptr(0u32) as usize);
-                let vram_py = ptr_mut_at<f32>(view.col_ptr(1u32) as usize);
-                let vram_vx = ptr_mut_at<f32>(view.col_ptr(2u32) as usize);
-                let mut m = 0usize;
-                while({ m < n }) {
-                    let got_px = unsafe { *ptr_ref(ptr_elem(vram_px, m)) };
-                    let got_py = unsafe { *ptr_ref(ptr_elem(vram_py, m)) };
-                    let want_px = 700.0f32 + (m as f32);
-                    let want_old_py = (m as f32) * -2.0f32;
-                    if(got_px != want_px) { err = "upload_col(0) failed to update col 0 in VRAM" };
-                    if(got_py != want_old_py) { err = "upload_col(0) unexpectedly modified col 1 in VRAM!" };
-                    unsafe { *ptr_mut_ref(ptr_elem(vram_px, m)) = got_px + 1.0f32 };
-                    unsafe { *ptr_mut_ref(ptr_elem(vram_vx, m)) = -1.0f32 };
-                    m = m + 1usize
-                }
-            })
-            .download_col(0usize, &mut col0_dst)
-            .download_col_range(2usize, &mut range_dst, 10usize, 8usize);
+            // 3. Per-column upload_col(0): modify BOTH col 0 (px) and col 1 (py) on CPU,
+            //    upload ONLY col 0 -> verify VRAM via with_mut_view has new col 0 & OLD untouched col 1,
+            //    simulate device kernel mutating col 0 (px += 1.0) & col 2 (vx = -1.0),
+            //    then download_col(0) into sentinel-filled col0_dst & sub-range download_col_range(2, 10, 8)!
+            let mut k = 0usize;
+            while({ k < n }) {
+                cpu.col_set(0usize, k, 700.0f32 + (k as f32));
+                cpu.col_set(1usize, k, 9999.0f32); // MUST NOT be uploaded!
+                k = k + 1usize
+            };
+            let gpu = gpu
+                .upload_col(0usize, &cpu)
+                .with_mut_view({ view =>
+                    let vram_px = ptr_mut_at<f32>(view.col_ptr(0u32) as usize);
+                    let vram_py = ptr_mut_at<f32>(view.col_ptr(1u32) as usize);
+                    let vram_vx = ptr_mut_at<f32>(view.col_ptr(2u32) as usize);
+                    let mut m = 0usize;
+                    while({ m < n }) {
+                        let got_px = *ptr_ref(ptr_elem(vram_px, m));
+                        let got_py = *ptr_ref(ptr_elem(vram_py, m));
+                        let want_px = 700.0f32 + (m as f32);
+                        let want_old_py = (m as f32) * -2.0f32;
+                        if(got_px != want_px) { err = "upload_col(0) failed to update col 0 in VRAM" };
+                        if(got_py != want_old_py) { err = "upload_col(0) unexpectedly modified col 1 in VRAM!" };
+                        *ptr_mut_ref(ptr_elem(vram_px, m)) = got_px + 1.0f32;
+                        *ptr_mut_ref(ptr_elem(vram_vx, m)) = -1.0f32;
+                        m = m + 1usize
+                    }
+                })
+                .download_col(0usize, &mut col0_dst)
+                .download_col_range(2usize, &mut range_dst, 10usize, 8usize);
 
-        // 4. Linear teardown: consume GpuSoa<Particle> via gpu_soa_free on every path!
-        gpu_soa_free(gpu)
+            // 4. Linear teardown: consume GpuSoa<Particle> via gpu_soa_free on every path!
+            gpu_soa_free(gpu)
+        }
     };
     if(not(err.is_empty())) { die(err) };
 

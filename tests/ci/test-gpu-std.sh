@@ -81,8 +81,8 @@ use std::gpu::{
 // 1a. Safe SAXPY with bounds-checked GpuSlice / GpuMutSlice
 #[gpu_kernel]
 pub fn safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
-    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
-    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
+    let x: GpuSlice<f32> = unsafe { GpuSlice::new(x_ptr, n) };
+    let y: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(y_ptr, n) };
     let i = global_id_x();
     if(i < n) {
         y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
@@ -93,8 +93,8 @@ pub fn safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
 #[gpu_kernel]
 pub fn safe_smem_exchange(inp_ptr: u64, out_ptr: u64, n: u32) {
     let blk: BlockToken<Phase0> = enter_block();
-    let inp: GpuSlice<f32> = GpuSlice::new(inp_ptr, n);
-    let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, n);
+    let inp: GpuSlice<f32> = unsafe { GpuSlice::new(inp_ptr, n) };
+    let out: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(out_ptr, n) };
 
     let mut arena = SmemArena::new(4096u32);
     let smem_d: SmemWrite<f32> = SmemArena::alloc_view(&mut arena, 256u32);
@@ -116,9 +116,9 @@ pub fn safe_smem_exchange(inp_ptr: u64, out_ptr: u64, n: u32) {
 #[gpu_kernel]
 pub fn safe_tiled_sgemm(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
     let blk = enter_block();
-    let a: GpuSlice<f32> = GpuSlice::new(a_ptr, n * n);
-    let b: GpuSlice<f32> = GpuSlice::new(b_ptr, n * n);
-    let c: GpuMutSlice<f32> = GpuMutSlice::new(c_ptr, n * n);
+    let a: GpuSlice<f32> = unsafe { GpuSlice::new(a_ptr, n * n) };
+    let b: GpuSlice<f32> = unsafe { GpuSlice::new(b_ptr, n * n) };
+    let c: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(c_ptr, n * n) };
 
     let mut arena = SmemArena::new(4096u32);
     let a_tile: SmemTile<f32> = SmemArena::alloc_tile(&mut arena, 16u32, 16u32);
@@ -157,8 +157,8 @@ pub fn safe_tiled_sgemm(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
 pub fn safe_block_reduce(inp_ptr: u64, out_ptr: u64, n: u32) {
     let blk = enter_block();
     let w = enter_warp();
-    let inp: GpuSlice<f32> = GpuSlice::new(inp_ptr, n);
-    let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, 1u32);
+    let inp: GpuSlice<f32> = unsafe { GpuSlice::new(inp_ptr, n) };
+    let out: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(out_ptr, 1u32) };
 
     let gid = global_id_x();
     let lane = gpu_lane_id();
@@ -191,10 +191,10 @@ pub fn safe_block_reduce(inp_ptr: u64, out_ptr: u64, n: u32) {
 #[gpu_kernel]
 pub fn safe_multi_types(in16: u64, out16: u64, in64: u64, out64: u64, n: u32) {
     let blk = enter_block();
-    let s16: GpuSlice<u16> = GpuSlice::new(in16, n);
-    let d16: GpuMutSlice<u16> = GpuMutSlice::new(out16, n);
-    let s64: GpuSlice<u64> = GpuSlice::new(in64, n);
-    let d64: GpuMutSlice<u64> = GpuMutSlice::new(out64, n);
+    let s16: GpuSlice<u16> = unsafe { GpuSlice::new(in16, n) };
+    let d16: GpuMutSlice<u16> = unsafe { GpuMutSlice::new(out16, n) };
+    let s64: GpuSlice<u64> = unsafe { GpuSlice::new(in64, n) };
+    let d64: GpuMutSlice<u64> = unsafe { GpuMutSlice::new(out64, n) };
     let tid = gpu_tid_x();
     let mut arena = SmemArena::new(4096u32);
     let v16: SmemView<u16, Dirty> = SmemArena::alloc_view(&mut arena, 64u32);
@@ -210,9 +210,9 @@ pub fn safe_multi_types(in16: u64, out16: u64, in64: u64, out64: u64, n: u32) {
 }
 EOF
 
-# Confirm zero `unsafe` in user kernel code
-if grep -qw "unsafe" "$TMP/safe_ptx_kernels.glorious"; then
-    echo "  FAIL: safe_ptx_kernels.glorious must contain zero 'unsafe'!" >&2
+# Confirm zero raw load/store/barrier `unsafe` in user kernel bodies (only `GpuSlice::new` FFI boundary)
+if grep -v "GpuSlice::new\|GpuMutSlice::new" "$TMP/safe_ptx_kernels.glorious" | grep -qw "unsafe"; then
+    echo "  FAIL: safe_ptx_kernels.glorious must contain zero 'unsafe' outside GpuSlice/GpuMutSlice FFI boundary!" >&2
     exit 1
 fi
 
@@ -239,8 +239,8 @@ use std::gpu::{
 
 #[spirv_compute]
 pub fn spv_safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
-    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
-    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
+    let x: GpuSlice<f32> = unsafe { GpuSlice::new(x_ptr, n) };
+    let y: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(y_ptr, n) };
     let i = global_id_x();
     if(i < n) {
         y.set(i, gpu_f32_add(gpu_f32_mul(a, x.get(i)), y.get(i)))
@@ -250,8 +250,8 @@ pub fn spv_safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
 #[spirv_compute]
 pub fn spv_safe_tile_transpose(inp_ptr: u64, out_ptr: u64, n: u32) {
     let blk = enter_block();
-    let inp: GpuSlice<f32> = GpuSlice::new(inp_ptr, n);
-    let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, n);
+    let inp: GpuSlice<f32> = unsafe { GpuSlice::new(inp_ptr, n) };
+    let out: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(out_ptr, n) };
 
     let mut arena = SmemArena::new(512u32);
     let tile_d: SmemTile2D<f32, Dirty> = SmemArena::alloc_tile_2d(&mut arena, 8u32, 8u32);
@@ -269,8 +269,8 @@ pub fn spv_safe_tile_transpose(inp_ptr: u64, out_ptr: u64, n: u32) {
 }
 EOF
 
-if grep -qw "unsafe" "$TMP/safe_spv_kernels.glorious"; then
-    echo "  FAIL: safe_spv_kernels.glorious must contain zero 'unsafe'!" >&2
+if grep -v "GpuSlice::new\|GpuMutSlice::new" "$TMP/safe_spv_kernels.glorious" | grep -qw "unsafe"; then
+    echo "  FAIL: safe_spv_kernels.glorious must contain zero 'unsafe' outside GpuSlice/GpuMutSlice FFI boundary!" >&2
     exit 1
 fi
 
@@ -341,16 +341,16 @@ fn main() {
         // SmemArena bump allocation, alignment & capacity clamping
         let mut arena = SmemArena::new(256u32);
         let s1: SmemSlice<u16> = SmemArena::alloc_slice(&mut arena, 3u32); // 6 bytes at 0..6
-        assert_eq_u32("s1.off", s1.base_off, 0u32);
-        assert_eq_u32("s1.len", s1.len, 3u32);
+        assert_eq_u32("s1.off", s1.base_off(), 0u32);
+        assert_eq_u32("s1.len", s1.len(), 3u32);
         let s2: SmemSlice<f32> = SmemArena::alloc_slice(&mut arena, 10u32); // aligned to 8..48
-        assert_eq_u32("s2.off", s2.base_off, 8u32);
-        assert_eq_u32("s2.len", s2.len, 10u32);
+        assert_eq_u32("s2.off", s2.base_off(), 8u32);
+        assert_eq_u32("s2.len", s2.len(), 10u32);
         assert_eq_u32("arena.used", arena.used_bytes(), 48u32);
         assert_eq_u32("arena.rem", arena.remaining_bytes(), 208u32);
         // Oversized slice clamps safely to remaining capacity (208 / 4 = 52)
         let s3: SmemSlice<f32> = SmemArena::alloc_slice(&mut arena, 1000u32);
-        assert_eq_u32("s3.clamped", s3.len, 52u32);
+        assert_eq_u32("s3.clamped", s3.len(), 52u32);
         assert_eq_u32("arena.full", arena.remaining_bytes(), 0u32);
 
         // SmemArena padded 2D tile
@@ -420,7 +420,7 @@ use std::gpu::{gpu_tid_x, smem_view, SmemView, Dirty, finish_smem};
 #[gpu_kernel]
 pub fn bad_read_dirty() {
     let tid = gpu_tid_x();
-    let smem: SmemView<f32, Dirty> = smem_view(0u32, 64u32);
+    let smem: SmemView<f32, Dirty> = unsafe { smem_view(0u32, 64u32) };
     smem.store(tid, 1.0f32);
     let _v = smem.load(tid);
     finish_smem(smem)
@@ -434,7 +434,7 @@ use std::gpu::{gpu_tid_x, enter_block, finish_block, smem_view, publish_block, f
 #[gpu_kernel]
 pub fn bad_write_ready() {
     let blk = enter_block();
-    let smem: SmemView<f32, Dirty> = smem_view(0u32, 64u32);
+    let smem: SmemView<f32, Dirty> = unsafe { smem_view(0u32, 64u32) };
     let (blk, smem_r) = publish_block(blk, smem);
     smem_r.store(gpu_tid_x(), 2.0f32);
     finish_smem(smem_r);
@@ -482,7 +482,7 @@ cat > "$TMP/neg_drop_smem.glorious" << 'EOF'
 use std::gpu::{smem_view, SmemView, Dirty};
 #[gpu_kernel]
 pub fn bad_drop_smem() {
-    let _s: SmemView<f32, Dirty> = smem_view(0u32, 32u32);
+    let _s: SmemView<f32, Dirty> = unsafe { smem_view(0u32, 32u32) };
 }
 EOF
 must_fail_check "drop linear SmemView unconsumed" "$TMP/neg_drop_smem.glorious" "SmemView"

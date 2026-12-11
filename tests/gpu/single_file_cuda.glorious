@@ -69,8 +69,8 @@ fn main() {
         let _ = check_rc("upload y", dy.upload_f32(&hy0));
 
         let k = check_rc("get sf_saxpy", m.get_func("sf_saxpy"));
-        let mut ps = Vec::from_array([f32_bits(alpha) as u64, dx.dptr, dy.dptr, n as u64]);
-        let _ = check_rc("launch sf_saxpy", k.launch_1d(16u32, 256u32, 0u32, &mut ps));
+        let mut ps = Vec::from_array([f32_bits(alpha) as u64, dx.dptr(), dy.dptr(), n as u64]);
+        let _ = check_rc("launch sf_saxpy", unsafe { k.launch_1d(16u32, 256u32, 0u32, &mut ps) });
         let _ = check_rc("sync", ctx.sync());
 
         let mut hy = Vec::filled(n, 0.0f32);

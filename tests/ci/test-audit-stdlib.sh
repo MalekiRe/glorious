@@ -279,9 +279,9 @@ use std::vec::{Vec};
 
 pub fn check_cuda_generic(b: &DeviceBuf, src: &[f32], dst: &mut [f32]) -> Result<(), i32> {
     let _ = b.upload(src);
-    b.download(dst)
+    unsafe { b.download(dst) }
 }
-pub fn check_vulkan_api(b: VkBuf, src: &Vec<f32>, dst: &mut Vec<f32>) {
+pub fn check_vulkan_api(b: &VkBuf, src: &Vec<f32>, dst: &mut Vec<f32>) {
     b.upload_f32(src);
     b.download_f32(dst)
 }

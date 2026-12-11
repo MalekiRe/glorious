@@ -46,8 +46,8 @@ pub fn trace_spheres_gpu(
     let scene_floats = num_spheres * 8u32;
     let total_pixels = width * height;
 
-    let scene: GpuSlice<f32> = GpuSlice::new(scene_ptr, scene_floats);
-    let fb: GpuMutSlice<f32> = GpuMutSlice::new(fb_ptr, total_pixels * 3u32);
+    let scene: GpuSlice<f32> = unsafe { GpuSlice::new(scene_ptr, scene_floats) };
+    let fb: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(fb_ptr, total_pixels * 3u32) };
 
     // Stage up to 16 spheres (128 floats = 512 bytes) into fast shared memory
     let mut arena = SmemArena::new(1024u32);

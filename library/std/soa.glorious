@@ -232,6 +232,17 @@ fn soa_check_row(idx: usize, len: usize) {
     if(idx >= len) { soa_oob_row() };
 }
 
+#[inline(never)]
+fn soa_bad_pod_type() { abort("std::soa: SoaVec<T> requires a flat POD struct (no bare scalars/enums or reference fields)") }
+
+#[inline(always)]
+fn soa_check_pod_type<T>() {
+    if(size_of<T>() > 0usize and { field_count<T>() == 0usize }) { soa_bad_pod_type() };
+    for_fields_of<T>() { _name, _sz, _al, tname =>
+        if(tname.starts_with("&") or { tname.starts_with("fn") }) { soa_bad_pod_type() };
+    }
+}
+
 #[inline(always)]
 fn soa_check_col<T, F>(col_idx: usize) {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
@@ -498,10 +509,12 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
 
     #[inline(always)]
     pub fn new() -> SoaVec<T> {
+        soa_check_pod_type<T>();
         SoaVec { slab: 0usize, len: 0usize, cap: 0usize, slab_bytes: 0usize }
     }
 
     pub fn with_capacity(cap: usize) -> SoaVec<T> {
+        soa_check_pod_type<T>();
         if(cap == 0usize) {
             SoaVec::new()
         } else {
@@ -989,7 +1002,10 @@ impl SimVramStats {
 // Pure-CPU simulated VRAM handler for `GpuMemoryBackend` (zero GPU hardware touched!).
 // Allocates 256-byte aligned host RAM slabs, copies exact DMA byte ranges, and records
 // every allocation, deallocation, alignment check, and transfer in `stats`.
-pub fn with_cpu_sim_vram<R, F, e: EffectRow>(stats: &mut SimVramStats, body: F) -> R / e
+//
+// Safety: `body` must not perform raw `gpu_mem_free` / `gpu_mem_htod` / `gpu_mem_dtoh`
+// operations with forged or out-of-bounds addresses (use `GpuSoa<T>` wrappers).
+pub unsafe fn with_cpu_sim_vram<R, F, e: EffectRow>(stats: &mut SimVramStats, body: F) -> R / e
 where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     handle body() {
@@ -997,7 +1013,7 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
         gpu_mem_alloc(bytes, align) =>
             let eff_align = if(align < SOA_GPU_ALIGN) { SOA_GPU_ALIGN } else { align };
             let eff_bytes = if(bytes == 0usize) { eff_align } else { bytes };
-            let p = unsafe { mem_alloc(eff_bytes, eff_align) };
+            let p = mem_alloc(eff_bytes, eff_align);
             stats.alloc_count = stats.alloc_count + 1usize;
             stats.live_allocs = stats.live_allocs + 1usize;
             stats.total_alloc_bytes = stats.total_alloc_bytes + eff_bytes;
@@ -1005,13 +1021,13 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
             p as u64,
         gpu_mem_free(dptr) =>
             if(dptr != 0u64) {
-                unsafe { mem_free(dptr as usize) };
+                mem_free(dptr as usize);
                 stats.free_count = stats.free_count + 1usize;
                 if(stats.live_allocs > 0usize) { stats.live_allocs = stats.live_allocs - 1usize };
             };,
         gpu_mem_htod(dst_dev, src_host, bytes) =>
             if(bytes > 0usize) {
-                unsafe { mem_copy(dst_dev as usize, src_host, bytes) }
+                mem_copy(dst_dev as usize, src_host, bytes)
             };
             stats.htod_count = stats.htod_count + 1usize;
             stats.htod_bytes = stats.htod_bytes + bytes;
@@ -1019,7 +1035,7 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
             stats.last_htod_bytes = bytes,
         gpu_mem_dtoh(dst_host, src_dev, bytes) =>
             if(bytes > 0usize) {
-                unsafe { mem_copy(dst_host, src_dev as usize, bytes) }
+                mem_copy(dst_host, src_dev as usize, bytes)
             };
             stats.dtoh_count = stats.dtoh_count + 1usize;
             stats.dtoh_bytes = stats.dtoh_bytes + bytes;
@@ -1029,7 +1045,7 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
 }
 
 // Convenience wrapper when detailed transfer stats are not needed.
-pub fn with_cpu_sim_vram_simple<R, F, e: EffectRow>(body: F) -> R / e
+pub unsafe fn with_cpu_sim_vram_simple<R, F, e: EffectRow>(body: F) -> R / e
 where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     let mut stats = SimVramStats::new();
@@ -1051,15 +1067,15 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
 //     - Valid single-StorageBuffer indexed loads/stores in SPIR-V 1.5 & WebGPU WGSL!
 
 pub struct GpuSoaView<T> {
-    pub base: u64,
-    pub cap: u32,
-    pub len: u32
+    base: u64,
+    cap: u32,
+    len: u32
 }
 impl<T> Use<[0, *]> for GpuSoaView<T> {}
 
 impl<T> GpuSoaView<T> {
     #[inline(always)]
-    pub fn new(base: u64, cap: u32, len: u32) -> GpuSoaView<T> {
+    pub unsafe fn new(base: u64, cap: u32, len: u32) -> GpuSoaView<T> {
         GpuSoaView { base: base, cap: cap, len: len }
     }
 
@@ -1079,12 +1095,16 @@ impl<T> GpuSoaView<T> {
 
     #[inline(always)]
     pub fn col_slice<F>(self: Self, col_idx: u32) -> GpuSlice<F> where F: GpuElem, F: Use<[0, *]> {
-        GpuSlice::new(self.col_ptr(col_idx), self.len)
+        if((col_idx as usize) < soa_column_count<T>()) {
+            unsafe { GpuSlice::new(self.col_ptr(col_idx), self.len) }
+        } else {
+            unsafe { GpuSlice::new(self.base, 0u32) }
+        }
     }
 
     #[inline(always)]
     pub fn get_col<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
-        if(idx < self.len) {
+        if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
             unsafe { <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64) }
         } else {
@@ -1101,28 +1121,36 @@ impl<T> GpuSoaView<T> {
     // 128-bit coalesced vector load (`ld.global.v4.f32`) of 4 consecutive `f32` lanes.
     #[inline(always)]
     pub fn load_col_f32x4(self: Self, col_idx: u32, idx4: u32) -> F32x4 {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        F32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            F32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        } else {
+            F32x4::splat(0.0f32)
+        }
     }
 
     // 128-bit coalesced vector load (`ld.global.v4.u32`) of 4 consecutive `u32` lanes.
     #[inline(always)]
     pub fn load_col_u32x4(self: Self, col_idx: u32, idx4: u32) -> U32x4 {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        U32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            U32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        } else {
+            U32x4::splat(0u32)
+        }
     }
 }
 
 pub struct GpuSoaMutView<T> {
-    pub base: u64,
-    pub cap: u32,
-    pub len: u32
+    base: u64,
+    cap: u32,
+    len: u32
 }
 impl<T> Use<[0, *]> for GpuSoaMutView<T> {}
 
 impl<T> GpuSoaMutView<T> {
     #[inline(always)]
-    pub fn new(base: u64, cap: u32, len: u32) -> GpuSoaMutView<T> {
+    pub unsafe fn new(base: u64, cap: u32, len: u32) -> GpuSoaMutView<T> {
         GpuSoaMutView { base: base, cap: cap, len: len }
     }
 
@@ -1143,17 +1171,25 @@ impl<T> GpuSoaMutView<T> {
 
     #[inline(always)]
     pub fn col_slice<F>(self: Self, col_idx: u32) -> GpuSlice<F> where F: GpuElem, F: Use<[0, *]> {
-        GpuSlice::new(self.col_ptr(col_idx), self.len)
+        if((col_idx as usize) < soa_column_count<T>()) {
+            unsafe { GpuSlice::new(self.col_ptr(col_idx), self.len) }
+        } else {
+            unsafe { GpuSlice::new(self.base, 0u32) }
+        }
     }
 
     #[inline(always)]
     pub fn col_mut_slice<F>(self: Self, col_idx: u32) -> GpuMutSlice<F> where F: GpuElem, F: Use<[0, *]> {
-        GpuMutSlice::new(self.col_ptr(col_idx), self.len)
+        if((col_idx as usize) < soa_column_count<T>()) {
+            unsafe { GpuMutSlice::new(self.col_ptr(col_idx), self.len) }
+        } else {
+            unsafe { GpuMutSlice::new(self.base, 0u32) }
+        }
     }
 
     #[inline(always)]
     pub fn get_col<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
-        if(idx < self.len) {
+        if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
             unsafe { <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64) }
         } else {
@@ -1163,7 +1199,7 @@ impl<T> GpuSoaMutView<T> {
 
     #[inline(always)]
     pub fn set_col<F>(self: Self, col_idx: u32, idx: u32, val: F) where F: GpuElem, F: Use<[0, *]> {
-        if(idx < self.len) {
+        if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
             unsafe { <F as GpuElem>::st_global(self.base, (elem_off + idx) as u64, val) }
         };
@@ -1184,32 +1220,44 @@ impl<T> GpuSoaMutView<T> {
     // 128-bit coalesced vector load/store (`ld.global.v4.f32` / `st.global.v4.f32`).
     #[inline(always)]
     pub fn load_col_f32x4(self: Self, col_idx: u32, idx4: u32) -> F32x4 {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        F32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            F32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        } else {
+            F32x4::splat(0.0f32)
+        }
     }
 
     #[inline(always)]
     pub fn store_col_f32x4(self: Self, col_idx: u32, idx4: u32, v: F32x4) {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        F32x4::gpu_store_global(self.base, (vec_off + idx4) as u64, v)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            F32x4::gpu_store_global(self.base, (vec_off + idx4) as u64, v)
+        };
     }
 
     // 128-bit coalesced vector load/store (`ld.global.v4.u32` / `st.global.v4.u32`).
     #[inline(always)]
     pub fn load_col_u32x4(self: Self, col_idx: u32, idx4: u32) -> U32x4 {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        U32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            U32x4::gpu_load_global(self.base, (vec_off + idx4) as u64)
+        } else {
+            U32x4::splat(0u32)
+        }
     }
 
     #[inline(always)]
     pub fn store_col_u32x4(self: Self, col_idx: u32, idx4: u32, v: U32x4) {
-        let vec_off = self.col_byte_offset(col_idx) / 16u32;
-        U32x4::gpu_store_global(self.base, (vec_off + idx4) as u64, v)
+        if((col_idx as usize) < soa_column_count<T>() and { idx4 < self.len / 4u32 }) {
+            let vec_off = self.col_byte_offset(col_idx) / 16u32;
+            U32x4::gpu_store_global(self.base, (vec_off + idx4) as u64, v)
+        };
     }
 
     #[inline(always)]
     pub fn atomic_add_col_f32(self: Self, col_idx: u32, idx: u32, val: f32) -> f32 {
-        if(idx < self.len) {
+        if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / 4u32;
             unsafe { gpu_atomic_add_f32(self.base, (elem_off + idx) as u64, val) }
         } else { 0.0f32 }
@@ -1217,7 +1265,7 @@ impl<T> GpuSoaMutView<T> {
 
     #[inline(always)]
     pub fn atomic_add_col_u32(self: Self, col_idx: u32, idx: u32, val: u32) -> u32 {
-        if(idx < self.len) {
+        if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / 4u32;
             unsafe { gpu_atomic_add_u32(self.base, (elem_off + idx) as u64, val) }
         } else { 0u32 }
@@ -1309,13 +1357,11 @@ pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>)
 }
 
 // Download ONLY column `col_idx` from VRAM into `cpu` — untouched columns in `cpu` stay intact!
+// Requires `cpu.len() >= g.len()` so untouched columns are never exposed uninitialized.
 pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     let n = g.len;
-    if(n > cpu.capacity()) {
-        let need = n - cpu.len();
-        cpu.reserve(need)
-    };
+    if(n > cpu.len()) { abort("std::soa: gpu_soa_download_col requires cpu.len() >= g.len() so untouched columns remain initialized") };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = n * sz;
     if(nbytes > 0usize) {
@@ -1323,13 +1369,12 @@ pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T
         let src_dev = g.col_device_ptr(col_idx);
         gpu_mem_dtoh(dst_host, src_dev, nbytes)
     };
-    if(cpu.len < n) { cpu.len = n };
 }
 
 // Upload a contiguous element sub-range `[start, start + count)` of column `col_idx`.
 pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
-    if(start + count > cpu.len() or { start + count > g.cap }) { gpu_soa_cap_exceeded() };
+    if(start > cpu.len() or { count > cpu.len() - start } or { start > g.cap } or { count > g.cap - start }) { gpu_soa_cap_exceeded() };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = count * sz;
     if(nbytes > 0usize) {
@@ -1340,12 +1385,12 @@ pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaV
 }
 
 // Download a contiguous element sub-range `[start, start + count)` of column `col_idx`.
+// Requires `cpu.len() >= start + count` so untouched columns/rows are never exposed uninitialized.
 pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
-    if(start + count > g.len) { gpu_soa_cap_exceeded() };
-    if(start + count > cpu.capacity()) {
-        let need = (start + count) - cpu.len();
-        cpu.reserve(need)
+    if(start > g.len or { count > g.len - start }) { gpu_soa_cap_exceeded() };
+    if(start > cpu.len() or { count > cpu.len() - start }) {
+        abort("std::soa: gpu_soa_download_col_range requires cpu.len() >= start + count so untouched columns remain initialized")
     };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = count * sz;
@@ -1353,7 +1398,6 @@ pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut So
         let byte_off = start * sz;
         gpu_mem_dtoh(cpu.col_addr(col_idx) + byte_off, g.col_device_ptr(col_idx) + (byte_off as u64), nbytes)
     };
-    if(cpu.len < start + count) { cpu.len = start + count };
 }
 
 impl<T> GpuSoa<T> where T: Use<[0, *]> {

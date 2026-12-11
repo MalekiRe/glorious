@@ -1690,9 +1690,9 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     main_src.push_str("#[export_name = \"ANativeActivity_onCreate\"]\n");
     main_src.push_str("pub extern \"C\" fn on_create(act_raw: usize, _saved: usize, _size: usize) {\n");
     main_src.push_str("    with_android_log(APP_TAG) {\n");
-    main_src.push_str("        let act = NativeActivity::from_raw(act_raw);\n");
+    main_src.push_str("        let act = unsafe { NativeActivity::from_raw(act_raw) };\n");
     main_src.push_str("        log_info(String::from(\"Starting Glorious Android app on SDK \") + (act.sdk_version() as i64));\n");
-    main_src.push_str("        act.set_on_window_created(resolve_sym(APP_LIB, \"app_on_window_created\"))\n");
+    main_src.push_str("        unsafe { act.set_on_window_created(resolve_sym(APP_LIB, \"app_on_window_created\")) }\n");
     main_src.push_str("    }\n}\n");
     match(fsx::write_if_changed(paths::join(dir.as_str(), "Glorious.toml").as_str(), manifest_text.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(e)) };
     match(fsx::write_if_changed(paths::join(dir.as_str(), "src/main.glorious").as_str(), main_src.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(e)) };

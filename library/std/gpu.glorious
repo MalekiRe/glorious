@@ -536,7 +536,7 @@ pub type SmemWrite<T> = SmemView<T, Dirty>;
 pub type SmemRead<T> = SmemView<T, Ready>;
 
 #[inline(always)]
-pub fn smem_view<T>(base_off: u32, len: u32) -> SmemView<T, Dirty> {
+pub unsafe fn smem_view<T>(base_off: u32, len: u32) -> SmemView<T, Dirty> {
     SmemView { base_off: base_off, len: len }
 }
 
@@ -642,15 +642,17 @@ pub fn reclaim_warp<P, T>(w: WarpToken<P>, ready: SmemView<T, Ready>) -> (WarpTo
 // ================================================================
 
 // Copyable typed bounds-checked 1D SMEM slice (`SmemBuf<T>` alias).
-pub struct SmemSlice<T> { pub base_off: u32, pub len: u32 }
+pub struct SmemSlice<T> { base_off: u32, len: u32 }
 impl<T> Use<[0, *]> for SmemSlice<T> {}
 pub type SmemBuf<T> = SmemSlice<T>;
 
 impl<T> SmemSlice<T> where T: GpuElem, T: Use<[0, *]> {
     #[inline(always)]
-    pub fn new(base_off: u32, len: u32) -> SmemSlice<T> {
+    pub unsafe fn new(base_off: u32, len: u32) -> SmemSlice<T> {
         SmemSlice { base_off: base_off, len: len }
     }
+    #[inline(always)]
+    pub fn base_off(self: Self) -> u32 { self.base_off }
     #[inline(always)]
     pub fn len(self: Self) -> u32 { self.len }
     #[inline(always)]
@@ -676,21 +678,25 @@ impl<T> SmemSlice<T> where T: GpuElem, T: Use<[0, *]> {
 }
 
 // Copyable bank-conflict-aware 2D SMEM tile.
-pub struct SmemTile<T> { pub base_off: u32, pub rows: u32, pub cols: u32, pub stride: u32 }
+pub struct SmemTile<T> { base_off: u32, rows: u32, cols: u32, stride: u32 }
 impl<T> Use<[0, *]> for SmemTile<T> {}
 
 impl<T> SmemTile<T> where T: GpuElem, T: Use<[0, *]> {
     // Bank-conflict-free padded 2D tile (`stride = smem_padded_stride(cols, elem_bytes)`).
     #[inline(always)]
-    pub fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
+    pub unsafe fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
         let stride = smem_padded_stride(cols, gpu_elem_bytes<T>());
         SmemTile { base_off: base_off, rows: rows, cols: cols, stride: stride }
     }
     // Tightly packed (unpadded) 2D tile (`stride = cols`).
     #[inline(always)]
-    pub fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
+    pub unsafe fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
         SmemTile { base_off: base_off, rows: rows, cols: cols, stride: cols }
     }
+    #[inline(always)] pub fn base_off(self: Self) -> u32 { self.base_off }
+    #[inline(always)] pub fn rows(self: Self) -> u32 { self.rows }
+    #[inline(always)] pub fn cols(self: Self) -> u32 { self.cols }
+    #[inline(always)] pub fn stride(self: Self) -> u32 { self.stride }
     #[inline(always)]
     pub fn byte_len(self: Self) -> u32 {
         self.rows * self.stride * gpu_elem_bytes<T>()
@@ -736,12 +742,12 @@ impl<T, S> SmemTile2D<T, S> {
 
 impl<T> SmemTile2D<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
     #[inline(always)]
-    pub fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
+    pub unsafe fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
         let stride = smem_padded_stride(cols, gpu_elem_bytes<T>());
         SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride }
     }
     #[inline(always)]
-    pub fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
+    pub unsafe fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
         SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: cols }
     }
     #[inline(always)]
@@ -844,8 +850,10 @@ pub fn reclaim_tile_warp<P, T>(
 }
 
 // Bump-allocated shared memory arena with alignment and budget clamping.
-pub struct SmemArena { pub cursor: u32, pub capacity: u32 }
-impl Use<[0, *]> for SmemArena {}
+// Affine (`Use<[0, 1]>`) with private cursor so two copies can never hand out
+// overlapping SMEM slices.
+pub struct SmemArena { cursor: u32, capacity: u32 }
+impl Use<[0, 1]> for SmemArena {}
 
 impl SmemArena {
     #[inline(always)]
@@ -853,13 +861,15 @@ impl SmemArena {
         SmemArena { cursor: 0u32, capacity: capacity_bytes }
     }
     #[inline(always)]
-    pub fn from_offset(base_off: u32, capacity_bytes: u32) -> SmemArena {
+    pub unsafe fn from_offset(base_off: u32, capacity_bytes: u32) -> SmemArena {
         SmemArena { cursor: base_off, capacity: capacity_bytes }
     }
     #[inline(always)]
-    pub fn used_bytes(self) -> u32 { self.cursor }
+    pub fn used_bytes(self: &Self) -> u32 { self.cursor }
     #[inline(always)]
-    pub fn remaining_bytes(self) -> u32 {
+    pub fn capacity_bytes(self: &Self) -> u32 { self.capacity }
+    #[inline(always)]
+    pub fn remaining_bytes(self: &Self) -> u32 {
         if(self.cursor < self.capacity) { self.capacity - self.cursor } else { 0u32 }
     }
     #[inline(always)]
@@ -934,14 +944,16 @@ impl SmemArena {
 // 9. TYPED BOUNDS-CHECKED GLOBAL BUFFER VIEWS (`GpuSlice<T>`, `GpuMutSlice<T>`)
 // ================================================================
 
-pub struct GpuSlice<T> { pub ptr: u64, pub len: u32 }
+pub struct GpuSlice<T> { ptr: u64, len: u32 }
 impl<T> Use<[0, *]> for GpuSlice<T> {}
 
 impl<T> GpuSlice<T> where T: GpuElem, T: Use<[0, *]> {
     #[inline(always)]
-    pub fn new(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
+    pub unsafe fn new(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
     #[inline(always)]
-    pub fn from_raw(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
+    pub unsafe fn from_raw(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn ptr(self: Self) -> u64 { self.ptr }
     #[inline(always)]
     pub fn len(self: Self) -> u32 { self.len }
     #[inline(always)]
@@ -966,14 +978,16 @@ impl<T> GpuSlice<T> where T: GpuElem, T: Use<[0, *]> {
     }
 }
 
-pub struct GpuMutSlice<T> { pub ptr: u64, pub len: u32 }
+pub struct GpuMutSlice<T> { ptr: u64, len: u32 }
 impl<T> Use<[0, *]> for GpuMutSlice<T> {}
 
 impl<T> GpuMutSlice<T> where T: GpuElem, T: Use<[0, *]> {
     #[inline(always)]
-    pub fn new(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
+    pub unsafe fn new(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
     #[inline(always)]
-    pub fn from_raw(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
+    pub unsafe fn from_raw(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn ptr(self: Self) -> u64 { self.ptr }
     #[inline(always)]
     pub fn len(self: Self) -> u32 { self.len }
     #[inline(always)]
@@ -1039,37 +1053,37 @@ pub fn gpu_slice_atomic_max_u32(s: GpuMutSlice<u32>, idx: u32, val: u32) -> u32 
 // `release_consume` (signaling `empty_mbar`). Glorious's `Use<[1, 1]>` linear
 // type checker statically rejects forgetting to arrive on an `mbarrier`!
 
-pub struct ProducerSlot { pub data_off: u32, pub full_mbar: u32 }
+pub struct ProducerSlot { pub data_off: u32, full_mbar: u32 }
 impl Use<[1, 1]> for ProducerSlot {}
 
-pub struct ConsumerSlot { pub data_off: u32, pub empty_mbar: u32 }
+pub struct ConsumerSlot { pub data_off: u32, empty_mbar: u32 }
 impl Use<[1, 1]> for ConsumerSlot {}
 
 // Fixed-stride K-stage ringbuffer in `__glo_smem`:
 //   Layout: `[full_mbars: K * 8 B] [empty_mbars: K * 8 B] [data: K * slot_bytes B]`
 pub struct SmemChannel {
-    pub base_off: u32,
-    pub stages: u32,
-    pub slot_bytes: u32,
-    pub stage: u32,
-    pub parity: u32
+    base_off: u32,
+    stages: u32,
+    slot_bytes: u32,
+    stage: u32,
+    parity: u32
 }
-impl Use<[0, *]> for SmemChannel {}
+impl Use<[0, 1]> for SmemChannel {}
 
 impl SmemChannel {
-    pub fn new(base_off: u32, stages: u32, slot_bytes: u32) -> SmemChannel {
+    pub unsafe fn new(base_off: u32, stages: u32, slot_bytes: u32) -> SmemChannel {
         SmemChannel { base_off: base_off, stages: stages, slot_bytes: slot_bytes, stage: 0u32, parity: 0u32 }
     }
-    pub fn full_mbar_off(self, s: u32) -> u32 { self.base_off + s * 8u32 }
-    pub fn empty_mbar_off(self, s: u32) -> u32 { self.base_off + self.stages * 8u32 + s * 8u32 }
-    pub fn data_off(self, s: u32) -> u32 {
+    pub fn full_mbar_off(self: &Self, s: u32) -> u32 { self.base_off + s * 8u32 }
+    pub fn empty_mbar_off(self: &Self, s: u32) -> u32 { self.base_off + self.stages * 8u32 + s * 8u32 }
+    pub fn data_off(self: &Self, s: u32) -> u32 {
         let hdr = self.stages * 16u32;
         // 16-byte align data region
         let aligned = smem_align_up(hdr, 16u32);
         self.base_off + aligned + s * self.slot_bytes
     }
     // Initialize barriers from a single elected thread before warps diverge!
-    pub fn init(self, producer_arrivals: u32, consumer_arrivals: u32) {
+    pub fn init(self: &Self, producer_arrivals: u32, consumer_arrivals: u32) {
         for(0u32..self.stages) { s =>
             unsafe {
                 gpu_mbar_init(self.full_mbar_off(s), producer_arrivals);

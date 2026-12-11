@@ -99,8 +99,8 @@ fn main() {
         let dout = check_rc("alloc out", DeviceBuf::alloc(n * 4));
         let _ = check_rc("up in", din.upload_f32(&hin));
         let k = check_rc("get rich_vec3_poly", m.get_func("rich_vec3_poly"));
-        let mut ps = Vec::from_array([din.dptr, dout.dptr, n as u64]);
-        let _ = check_rc("launch rich_vec3_poly", k.launch_1d(2u32, 256u32, 0u32, &mut ps));
+        let mut ps = Vec::from_array([din.dptr(), dout.dptr(), n as u64]);
+        let _ = check_rc("launch rich_vec3_poly", unsafe { k.launch_1d(2u32, 256u32, 0u32, &mut ps) });
         let _ = check_rc("sync", ctx.sync());
         let mut hout = Vec::filled(n, 0.0f32);
         let _ = check_rc("dl out", dout.download_f32(&mut hout));

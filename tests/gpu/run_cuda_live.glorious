@@ -50,8 +50,8 @@ fn main() {
         let _ = check_rc("upload x", dx.upload_f32(&hx));
         let _ = check_rc("upload y", dy.upload_f32(&hy0));
         let fn_saxpy = check_rc("get saxpy", m.get_func("saxpy"));
-        let mut ps1 = Vec::from_array([f32_bits(alpha) as u64, dx.dptr, dy.dptr, n as u64]);
-        let _ = check_rc("launch saxpy", fn_saxpy.launch_1d(4u32, 256u32, 0u32, &mut ps1));
+        let mut ps1 = Vec::from_array([f32_bits(alpha) as u64, dx.dptr(), dy.dptr(), n as u64]);
+        let _ = check_rc("launch saxpy", unsafe { fn_saxpy.launch_1d(4u32, 256u32, 0u32, &mut ps1) });
         let _ = check_rc("sync saxpy", ctx.sync());
         let mut hy = Vec::filled(n, 0.0f32);
         let _ = check_rc("download y", dy.download_f32(&mut hy));
@@ -66,8 +66,8 @@ fn main() {
         // ---- Test 2: saxpy_v4 (128-bit .v4 vectorized, N = 1024 = 256 x f32x4)
         let _ = check_rc("re-upload y", dy.upload_f32(&hy0));
         let fn_v4 = check_rc("get saxpy_v4", m.get_func("saxpy_v4"));
-        let mut ps2 = Vec::from_array([f32_bits(alpha) as u64, dx.dptr, dy.dptr, (n / 4) as u64]);
-        let _ = check_rc("launch saxpy_v4", fn_v4.launch_1d(1u32, 256u32, 0u32, &mut ps2));
+        let mut ps2 = Vec::from_array([f32_bits(alpha) as u64, dx.dptr(), dy.dptr(), (n / 4) as u64]);
+        let _ = check_rc("launch saxpy_v4", unsafe { fn_v4.launch_1d(1u32, 256u32, 0u32, &mut ps2) });
         let _ = check_rc("sync saxpy_v4", ctx.sync());
         let _ = check_rc("download y v4", dy.download_f32(&mut hy));
         let mut ok2 = true;
@@ -85,8 +85,8 @@ fn main() {
         let dw_out = check_rc("alloc dw_out", DeviceBuf::alloc(8 * 4));
         let _ = check_rc("upload dw_in", dw_in.upload_f32(&hw_in));
         let fn_ws = check_rc("get warp_sum", m.get_func("warp_sum"));
-        let mut ps3 = Vec::from_array([dw_in.dptr, dw_out.dptr]);
-        let _ = check_rc("launch warp_sum", fn_ws.launch_1d(1u32, 256u32, 0u32, &mut ps3));
+        let mut ps3 = Vec::from_array([dw_in.dptr(), dw_out.dptr()]);
+        let _ = check_rc("launch warp_sum", unsafe { fn_ws.launch_1d(1u32, 256u32, 0u32, &mut ps3) });
         let _ = check_rc("sync warp_sum", ctx.sync());
         let mut hw_out = Vec::filled(8, 0.0f32);
         let _ = check_rc("download dw_out", dw_out.download_f32(&mut hw_out));
@@ -104,8 +104,8 @@ fn main() {
         let dap_out = check_rc("alloc dap_out", DeviceBuf::alloc(n_ap * 4));
         let _ = check_rc("upload dap_in", dap_in.upload_f32(&hap_in));
         let fn_ap = check_rc("get async_pipeline", m.get_func("async_pipeline"));
-        let mut ps4 = Vec::from_array([dap_in.dptr, dap_out.dptr, ntiles as u64]);
-        let _ = check_rc("launch async_pipeline", fn_ap.launch_1d(1u32, 64u32, 0u32, &mut ps4));
+        let mut ps4 = Vec::from_array([dap_in.dptr(), dap_out.dptr(), ntiles as u64]);
+        let _ = check_rc("launch async_pipeline", unsafe { fn_ap.launch_1d(1u32, 64u32, 0u32, &mut ps4) });
         let _ = check_rc("sync async_pipeline", ctx.sync());
         let mut hap_out = Vec::filled(n_ap, 0.0f32);
         let _ = check_rc("download dap_out", dap_out.download_f32(&mut hap_out));

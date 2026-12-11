@@ -124,11 +124,66 @@ fn next_pow2_u32(v: u32) -> u32 {
 
 // Copyable device descriptor (20 bytes -> 3 scalar PTX params, ZERO `.local`).
 pub struct GpuArenaDev {
-    pub base_ptr: u64,
-    pub head_ptr: u64,
-    pub cap_bytes: u32
+    base_ptr: u64,
+    head_ptr: u64,
+    cap_bytes: u32
 }
 impl Use<[0, *]> for GpuArenaDev {}
+
+// Saturating GPU CAS bump: advances `head_ptr` by `bump` ONLY when
+// `cur <= cap_bytes && bump <= cap_bytes - cur`, preventing u32 wrap-around aliasing.
+#[inline(always)]
+unsafe fn arena_cas_bump_gpu(head_ptr: u64, cap_bytes: u32, bump: u32) -> (Bool, u32) {
+    let mut cur = gpu_ld_global_u32(head_ptr, 0u64);
+    let mut done = false;
+    let mut ok = false;
+    let mut out = cap_bytes;
+    while({ not(done) }) {
+        if(cur > cap_bytes or { bump > cap_bytes - cur }) {
+            done = true;
+            ok = false;
+            out = cap_bytes
+        } else {
+            let next = cur + bump;
+            let prev = gpu_atomic_cas_u32(head_ptr, 0u64, cur, next);
+            if(prev == cur) {
+                done = true;
+                ok = true;
+                out = cur
+            } else {
+                cur = prev
+            }
+        }
+    };
+    (ok, out)
+}
+
+// Saturating CPU CAS bump: prevents u32 wrap-around aliasing on repeated OOM.
+unsafe fn arena_cas_bump_cpu(head_ptr: u64, cap_bytes: u32, bump: u32) -> (Bool, u32) {
+    let hp = ptr_mut_at<u32>(head_ptr as usize);
+    let mut cur = atomic_load<u32>(ptr_const(hp), 1);
+    let mut done = false;
+    let mut ok = false;
+    let mut out = cap_bytes;
+    while({ not(done) }) {
+        if(cur > cap_bytes or { bump > cap_bytes - cur }) {
+            done = true;
+            ok = false;
+            out = cap_bytes
+        } else {
+            let next = cur + bump;
+            let prev = atomic_cmpxchg<u32>(hp, cur, next, 3, 1);
+            if(prev == cur) {
+                done = true;
+                ok = true;
+                out = cur
+            } else {
+                cur = prev
+            }
+        }
+    };
+    (ok, out)
+}
 
 impl GpuArenaDev {
     #[inline(always)]
@@ -136,9 +191,13 @@ impl GpuArenaDev {
         GpuArenaDev { base_ptr: base_ptr, head_ptr: head_ptr, cap_bytes: cap_bytes }
     }
 
+    #[inline(always)] pub fn base_ptr(self: Self) -> u64 { self.base_ptr }
+    #[inline(always)] pub fn head_ptr(self: Self) -> u64 { self.head_ptr }
+    #[inline(always)] pub fn cap_bytes(self: Self) -> u32 { self.cap_bytes }
+
     // Warp-aggregated bump allocation:
     //   1. 5-shuffle `gpu_shfl_up_u32` inclusive prefix sum across all 32 lanes.
-    //   2. ONLY `lane == 0` performs ONE `gpu_atomic_add_u32(head_ptr, 0, total)` (32x fewer L2 atomics!).
+    //   2. ONLY `lane == 0` performs ONE saturating CAS on `head_ptr` (32x fewer L2 atomics, zero wrap-around!).
     //   3. Broadcast warp base offset via `gpu_shfl_idx_u32` and bounds-check each lane.
     // Returns `(ok, byte_off, device_ptr)`.
     #[inline(always)]
@@ -160,15 +219,20 @@ impl GpuArenaDev {
         let bump = if(total == 0u32) { 0u32 } else { gpu_align_up_u32(total + pad, 16u32) };
 
         let mut warp_base = 0u32;
+        let mut warp_ok_u32 = 1u32;
         if(lane == 0u32 and { bump > 0u32 }) {
-            warp_base = unsafe { gpu_atomic_add_u32(self.head_ptr, 0u64, bump) }
+            let (bok, bbase) = unsafe { arena_cas_bump_gpu(self.head_ptr, self.cap_bytes, bump) };
+            warp_ok_u32 = if(bok) { 1u32 } else { 0u32 };
+            warp_base = bbase
         };
         let raw_base = gpu_shfl_idx_u32(warp_base, 0u32);
+        let warp_ok = gpu_shfl_idx_u32(warp_ok_u32, 0u32) != 0u32;
         let aligned_base = gpu_align_up_u32(raw_base, eff_align);
         let byte_off = int_wrapping_add(aligned_base, lane_off);
 
         let ok = if(my_sz == 0u32) { true } else {
-            raw_base <= self.cap_bytes
+            warp_ok
+                and { raw_base <= self.cap_bytes }
                 and { aligned_base >= raw_base }
                 and { aligned_base <= self.cap_bytes }
                 and { byte_off >= aligned_base }
@@ -179,7 +243,7 @@ impl GpuArenaDev {
         (ok, byte_off, ptr)
     }
 
-    // Single-thread / divergent bump allocation using one `gpu_atomic_add_u32`.
+    // Single-thread / divergent bump allocation using saturating CAS (zero wrap-around).
     #[inline(always)]
     pub fn alloc_bytes_scalar(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
         if(n_bytes == 0u32) { (true, 0u32, 0u64) } else {
@@ -187,9 +251,10 @@ impl GpuArenaDev {
             let sz = gpu_align_up_u32(n_bytes, eff_align);
             let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
             let bump = gpu_align_up_u32(sz + pad, 16u32);
-            let raw_off = unsafe { gpu_atomic_add_u32(self.head_ptr, 0u64, bump) };
+            let (bok, raw_off) = unsafe { arena_cas_bump_gpu(self.head_ptr, self.cap_bytes, bump) };
             let aligned_off = gpu_align_up_u32(raw_off, eff_align);
-            let ok = raw_off <= self.cap_bytes
+            let ok = bok
+                and { raw_off <= self.cap_bytes }
                 and { aligned_off >= raw_off }
                 and { aligned_off <= self.cap_bytes }
                 and { sz <= self.cap_bytes - aligned_off };
@@ -199,15 +264,17 @@ impl GpuArenaDev {
     }
 
     // CPU lock-free scalar bump allocation over the exact same layout (multi-thread safe).
-    pub fn alloc_bytes_cpu(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
+    // Safety: `self` must reference a live CPU-backed `GpuArena` that outlives this call.
+    pub unsafe fn alloc_bytes_cpu(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
         if(n_bytes == 0u32) { (true, 0u32, 0u64) } else {
             let eff_align = if(align < 4u32) { 4u32 } else { align };
             let sz = gpu_align_up_u32(n_bytes, eff_align);
             let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
             let bump = gpu_align_up_u32(sz + pad, 16u32);
-            let raw_off = unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(self.head_ptr as usize), bump, 3) };
+            let (bok, raw_off) = arena_cas_bump_cpu(self.head_ptr, self.cap_bytes, bump);
             let aligned_off = gpu_align_up_u32(raw_off, eff_align);
-            let ok = raw_off <= self.cap_bytes
+            let ok = bok
+                and { raw_off <= self.cap_bytes }
                 and { aligned_off >= raw_off }
                 and { aligned_off <= self.cap_bytes }
                 and { sz <= self.cap_bytes - aligned_off };
@@ -217,8 +284,9 @@ impl GpuArenaDev {
     }
 
     // CPU simulated 32-lane warp-aggregated allocation: performs prefix sum over `lane_sizes`
-    // and executes ONLY ONE atomic RMW on `head_ptr` for the entire warp!
-    pub fn warp_alloc_bytes_cpu(self: Self, lane_sizes: &[u32], align: u32) -> Vec<(Bool, u32, u64)> {
+    // and executes ONLY ONE saturating CAS on `head_ptr` for the entire warp!
+    // Safety: `self` must reference a live CPU-backed `GpuArena` that outlives this call.
+    pub unsafe fn warp_alloc_bytes_cpu(self: Self, lane_sizes: &[u32], align: u32) -> Vec<(Bool, u32, u64)> {
         let n = lane_sizes.len();
         let eff_align = if(align < 4u32) { 4u32 } else { align };
         let mut sizes: Vec<u32> = Vec::with_capacity(n);
@@ -233,16 +301,17 @@ impl GpuArenaDev {
         };
         let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
         let bump = if(total == 0u32) { 0u32 } else { gpu_align_up_u32(total + pad, 16u32) };
-        let raw_base = if(bump > 0u32) {
-            unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(self.head_ptr as usize), bump, 3) }
-        } else { 0u32 };
+        let (warp_ok, raw_base) = if(bump > 0u32) {
+            arena_cas_bump_cpu(self.head_ptr, self.cap_bytes, bump)
+        } else { (true, 0u32) };
         let aligned_base = gpu_align_up_u32(raw_base, eff_align);
         let mut out: Vec<(Bool, u32, u64)> = Vec::with_capacity(n);
         for(0..n) { i =>
             let sz = sizes[i];
             let byte_off = int_wrapping_add(aligned_base, offs[i]);
             let ok = if(sz == 0u32) { true } else {
-                raw_base <= self.cap_bytes
+                warp_ok
+                    and { raw_base <= self.cap_bytes }
                     and { aligned_base >= raw_base }
                     and { aligned_base <= self.cap_bytes }
                     and { byte_off >= aligned_base }
@@ -297,8 +366,10 @@ impl GpuArena {
     }
 
     // Wrap caller-managed host memory (`owns_backing = false`, `free` will not deallocate it).
-    pub fn from_host_backing(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArena {
-        unsafe { atomic_store<u32>(ptr_mut_at<u32>(head_ptr as usize), 0u32, 2) };
+    // Safety: `base_ptr` must point to at least `cap_bytes` valid writable bytes, and `head_ptr`
+    // must point to a valid 4-byte-aligned `u32` that both outlive this `GpuArena`.
+    pub unsafe fn from_host_backing(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArena {
+        atomic_store<u32>(ptr_mut_at<u32>(head_ptr as usize), 0u32, 2);
         GpuArena { base_ptr: base_ptr, head_ptr: head_ptr, cap_bytes: cap_bytes, is_cuda: false, owns_backing: false }
     }
 
@@ -350,10 +421,10 @@ impl GpuArena {
 
 // Copyable device descriptor (24 bytes -> 4 scalar PTX params, ZERO `.local`).
 pub struct GpuSlabDev {
-    pub meta_ptr: u64,
-    pub data_ptr: u64,
-    pub n_shards: u32,
-    pub words_per_bucket: u32
+    meta_ptr: u64,
+    data_ptr: u64,
+    n_shards: u32,
+    words_per_bucket: u32
 }
 impl Use<[0, *]> for GpuSlabDev {}
 
@@ -367,6 +438,11 @@ impl GpuSlabDev {
             words_per_bucket: words_per_bucket
         }
     }
+
+    #[inline(always)] pub fn meta_ptr(self: Self) -> u64 { self.meta_ptr }
+    #[inline(always)] pub fn data_ptr(self: Self) -> u64 { self.data_ptr }
+    #[inline(always)] pub fn n_shards(self: Self) -> u32 { self.n_shards }
+    #[inline(always)] pub fn words_per_bucket(self: Self) -> u32 { self.words_per_bucket }
 
     #[inline(always)]
     pub fn blocks_per_bucket(self: Self) -> u32 { self.words_per_bucket * 32u32 }
@@ -475,7 +551,8 @@ impl GpuSlabDev {
     }
 
     // CPU lock-free slab allocation over the exact same layout (multi-thread safe).
-    pub fn alloc_cpu(self: Self, size_bytes: u32, shard_hint: u32) -> u64 {
+    // Safety: `self` must reference a live CPU-backed `GpuSlab` that outlives this call.
+    pub unsafe fn alloc_cpu(self: Self, size_bytes: u32, shard_hint: u32) -> u64 {
         let cls = slab_class_for_size(size_bytes);
         if(cls >= SLAB_NUM_CLASSES or { self.n_shards == 0u32 } or { self.words_per_bucket == 0u32 }) {
             0u64
@@ -511,7 +588,8 @@ impl GpuSlabDev {
     }
 
     // CPU lock-free O(1) slab free over the exact same layout (multi-thread safe).
-    pub fn free_cpu(self: Self, ptr: u64) {
+    // Safety: `self` must reference a live CPU-backed `GpuSlab` and `ptr` must be a live allocation from it.
+    pub unsafe fn free_cpu(self: Self, ptr: u64) {
         if(ptr >= self.data_ptr and { self.n_shards > 0u32 } and { self.words_per_bucket > 0u32 }) {
             let stride = self.shard_stride_bytes();
             let total = stride * (self.n_shards as u64);
@@ -662,15 +740,15 @@ impl GpuSlab {
 // Device-side mutable ASCII/UTF-8 string backed by `GpuArenaDev` or `GpuSlabDev`.
 // 16 bytes (3 scalar fields) -> 100% register-resident, ZERO `.local` spills in PTX!
 pub struct GpuString {
-    pub data_ptr: u64,
-    pub len: u32,
-    pub cap: u32
+    data_ptr: u64,
+    len: u32,
+    cap: u32
 }
 impl Use<[0, *]> for GpuString {}
 
 impl GpuString {
     #[inline(always)]
-    pub fn from_raw(data_ptr: u64, cap: u32) -> GpuString {
+    pub unsafe fn from_raw(data_ptr: u64, cap: u32) -> GpuString {
         GpuString { data_ptr: data_ptr, len: 0u32, cap: cap }
     }
 
@@ -711,6 +789,9 @@ impl GpuString {
     #[inline(always)] pub fn data_ptr(self: &GpuString) -> u64 { self.data_ptr }
     #[inline(always)] pub fn is_valid(self: &GpuString) -> Bool { self.data_ptr != 0u64 and { self.cap > 0u32 } }
     #[inline(always)] pub fn clear(s: &mut GpuString) { s.len = 0u32 }
+    #[inline(always)] pub unsafe fn set_len(s: &mut GpuString, new_len: u32) {
+        s.len = if(new_len <= s.cap) { new_len } else { s.cap }
+    }
 
     // Append one byte using 4-byte-word global stores (zero `.local` spills!).
     #[inline(always)]
@@ -806,14 +887,14 @@ impl GpuString {
 
     // ---- CPU-side counterparts operating on the exact same `GpuString` memory layout ----
 
-    pub fn new_in_arena_cpu(arena: GpuArenaDev, cap: u32) -> GpuString {
+    pub unsafe fn new_in_arena_cpu(arena: GpuArenaDev, cap: u32) -> GpuString {
         let aligned_cap = gpu_align_up_u32(cap, 4u32);
         let (ok, _, ptr) = arena.alloc_bytes_cpu(aligned_cap, 4u32);
         if(ok and { ptr != 0u64 }) { GpuString { data_ptr: ptr, len: 0u32, cap: aligned_cap } }
         else { GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
     }
 
-    pub fn new_in_slab_cpu(slab: GpuSlabDev, cap: u32, shard_hint: u32) -> GpuString {
+    pub unsafe fn new_in_slab_cpu(slab: GpuSlabDev, cap: u32, shard_hint: u32) -> GpuString {
         let cls = slab_class_for_size(cap);
         let ptr = slab.alloc_cpu(cap, shard_hint);
         if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
@@ -823,14 +904,14 @@ impl GpuString {
         }
     }
 
-    pub fn push_byte_cpu(s: &mut GpuString, b: u8) {
+    pub unsafe fn push_byte_cpu(s: &mut GpuString, b: u8) {
         if(s.data_ptr != 0u64 and { s.len < s.cap }) {
-            unsafe { ptr_write((s.data_ptr as usize) + (s.len as usize), 8, b as i64) };
+            ptr_write((s.data_ptr as usize) + (s.len as usize), 8, b as i64);
             s.len = s.len + 1u32
         };
     }
 
-    pub fn push_ascii_u32_cpu(s: &mut GpuString, mut packed: u32, count: u32) {
+    pub unsafe fn push_ascii_u32_cpu(s: &mut GpuString, mut packed: u32, count: u32) {
         let mut i = 0u32;
         while({ i < count and { i < 4u32 } }) {
             GpuString::push_byte_cpu(s, int_and(packed, 255u32) as u8);
@@ -839,12 +920,12 @@ impl GpuString {
         }
     }
 
-    pub fn push_str_cpu(s: &mut GpuString, text: &str) {
+    pub unsafe fn push_str_cpu(s: &mut GpuString, text: &str) {
         let bs = text.as_bytes();
         for(0..bs.len()) { i => GpuString::push_byte_cpu(s, bs[i]) }
     }
 
-    pub fn push_u32_dec_cpu(s: &mut GpuString, mut val: u32) {
+    pub unsafe fn push_u32_dec_cpu(s: &mut GpuString, mut val: u32) {
         if(val == 0u32) {
             GpuString::push_byte_cpu(s, 48u8)
         } else {
@@ -859,7 +940,7 @@ impl GpuString {
         }
     }
 
-    pub fn push_i32_dec_cpu(s: &mut GpuString, val: i32) {
+    pub unsafe fn push_i32_dec_cpu(s: &mut GpuString, val: i32) {
         if(val < 0i32) {
             GpuString::push_byte_cpu(s, 45u8);
             let mag = if(val == 0i32 - 2147483647i32 - 1i32) { 2147483648u32 } else { (0i32 - val) as u32 };
@@ -869,7 +950,7 @@ impl GpuString {
         }
     }
 
-    pub fn push_f32_fixed_cpu(s: &mut GpuString, mut val: f32, decimals: u32) {
+    pub unsafe fn push_f32_fixed_cpu(s: &mut GpuString, mut val: f32, decimals: u32) {
         let bits = int_and(f32_bits(val), 4294967295i64) as u32;
         if(int_and(bits, 2147483648u32) != 0u32) {
             GpuString::push_byte_cpu(s, 45u8);
@@ -896,28 +977,28 @@ impl GpuString {
         };
     }
 
-    pub fn to_string_cpu(self: &GpuString) -> String {
+    pub unsafe fn to_string_cpu(self: &GpuString) -> String {
         let n = self.len as usize;
         if(self.data_ptr == 0u64 or { n == 0 }) { String::new() } else {
             let mut bs: Vec<u8> = Vec::with_capacity(n);
             for(0..n) { i =>
-                let b = unsafe { ptr_read<u8>((self.data_ptr as usize) + i, -8) };
+                let b = ptr_read<u8>((self.data_ptr as usize) + i, -8);
                 Vec::push(&mut bs, b)
             };
             match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() }
         }
     }
 
-    pub fn free_in_slab_cpu(self: Self, slab: GpuSlabDev) {
+    pub unsafe fn free_in_slab_cpu(self: Self, slab: GpuSlabDev) {
         if(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) };
     }
 }
 
 // Generic device-side growable vector backed by `GpuSlabDev`.
 pub struct GpuVec<T> {
-    pub data_ptr: u64,
-    pub len: u32,
-    pub cap: u32
+    data_ptr: u64,
+    len: u32,
+    cap: u32
 }
 impl<T> Use<[0, *]> for GpuVec<T> {}
 
@@ -996,9 +1077,9 @@ impl<T> GpuVec<T> where T: GpuElem, T: Use<[0, *]> {
 
 // Concrete VRAM dynamic `u32` vector with both GPU PTX and CPU-simulated methods.
 pub struct GpuVecU32 {
-    pub data_ptr: u64,
-    pub len: u32,
-    pub cap: u32
+    data_ptr: u64,
+    len: u32,
+    cap: u32
 }
 impl Use<[0, *]> for GpuVecU32 {}
 pub type GpuBufU32 = GpuVecU32;
@@ -1067,7 +1148,7 @@ impl GpuVecU32 {
 
     // ---- CPU-simulated counterparts ----
 
-    pub fn with_capacity_cpu(slab: GpuSlabDev, min_cap: u32, shard_hint: u32) -> GpuVecU32 {
+    pub unsafe fn with_capacity_cpu(slab: GpuSlabDev, min_cap: u32, shard_hint: u32) -> GpuVecU32 {
         let need = min_cap * 4u32;
         let cls = slab_class_for_size(need);
         let ptr = slab.alloc_cpu(need, shard_hint);
@@ -1078,19 +1159,19 @@ impl GpuVecU32 {
         }
     }
 
-    pub fn get_cpu(self: &GpuVecU32, idx: u32) -> u32 {
+    pub unsafe fn get_cpu(self: &GpuVecU32, idx: u32) -> u32 {
         if(self.data_ptr != 0u64 and { idx < self.len }) {
-            unsafe { ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32) }
+            ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32)
         } else { 0u32 }
     }
 
-    pub fn set_cpu(v: &mut GpuVecU32, idx: u32, val: u32) {
+    pub unsafe fn set_cpu(v: &mut GpuVecU32, idx: u32, val: u32) {
         if(v.data_ptr != 0u64 and { idx < v.len }) {
-            unsafe { ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, val as i64) }
+            ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, val as i64)
         };
     }
 
-    pub fn push_cpu(v: &mut GpuVecU32, slab: GpuSlabDev, val: u32, shard_hint: u32) -> Bool {
+    pub unsafe fn push_cpu(v: &mut GpuVecU32, slab: GpuSlabDev, val: u32, shard_hint: u32) -> Bool {
         let mut ok = true;
         if(v.len >= v.cap) {
             let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
@@ -1099,8 +1180,8 @@ impl GpuVecU32 {
                 let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
                 if(new_ptr == 0u64) { ok = false } else {
                     for(0u32..v.len) { i =>
-                        let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
-                        unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
+                        let x = ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32);
+                        ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64);
 };
                     if(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
                     v.data_ptr = new_ptr;
@@ -1109,22 +1190,22 @@ impl GpuVecU32 {
             }
         };
         if(ok) {
-            unsafe { ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, val as i64) };
+            ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, val as i64);
             v.len = v.len + 1u32;
             true
         } else { false }
     }
 
-    pub fn free_cpu(self: Self, slab: GpuSlabDev) {
+    pub unsafe fn free_cpu(self: Self, slab: GpuSlabDev) {
         if(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) };
     }
 }
 
 // Concrete VRAM dynamic `f32` vector with both GPU PTX and CPU-simulated methods.
 pub struct GpuVecF32 {
-    pub data_ptr: u64,
-    pub len: u32,
-    pub cap: u32
+    data_ptr: u64,
+    len: u32,
+    cap: u32
 }
 impl Use<[0, *]> for GpuVecF32 {}
 pub type GpuBufF32 = GpuVecF32;
@@ -1193,21 +1274,21 @@ impl GpuVecF32 {
 
     // ---- CPU-simulated counterparts ----
 
-    pub fn get_cpu(self: &GpuVecF32, idx: u32) -> f32 {
+    pub unsafe fn get_cpu(self: &GpuVecF32, idx: u32) -> f32 {
         if(self.data_ptr != 0u64 and { idx < self.len }) {
-            let bits = unsafe { ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32) };
-            unsafe { transmute(bits) }
+            let bits = ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32);
+            transmute(bits)
         } else { 0.0f32 }
     }
 
-    pub fn set_cpu(v: &mut GpuVecF32, idx: u32, val: f32) {
+    pub unsafe fn set_cpu(v: &mut GpuVecF32, idx: u32, val: f32) {
         if(v.data_ptr != 0u64 and { idx < v.len }) {
             let bits = int_and(f32_bits(val), 4294967295i64) as u32;
-            unsafe { ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, bits) }
+            ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, bits)
         };
     }
 
-    pub fn push_cpu(v: &mut GpuVecF32, slab: GpuSlabDev, val: f32, shard_hint: u32) -> Bool {
+    pub unsafe fn push_cpu(v: &mut GpuVecF32, slab: GpuSlabDev, val: f32, shard_hint: u32) -> Bool {
         let mut ok = true;
         if(v.len >= v.cap) {
             let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
@@ -1216,8 +1297,8 @@ impl GpuVecF32 {
                 let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
                 if(new_ptr == 0u64) { ok = false } else {
                     for(0u32..v.len) { i =>
-                        let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
-                        unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
+                        let x = ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32);
+                        ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64);
 };
                     if(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
                     v.data_ptr = new_ptr;
@@ -1227,13 +1308,13 @@ impl GpuVecF32 {
         };
         if(ok) {
             let bits = int_and(f32_bits(val), 4294967295i64) as u32;
-            unsafe { ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, bits) };
+            ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, bits);
             v.len = v.len + 1u32;
             true
         } else { false }
     }
 
-    pub fn free_cpu(self: Self, slab: GpuSlabDev) {
+    pub unsafe fn free_cpu(self: Self, slab: GpuSlabDev) {
         if(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) };
     }
 }

@@ -43,20 +43,21 @@ fn main() {
         bx.upload_f32(&hx);
         by.upload_f32(&hy0);
 
-        let bufs = Vec::from_array([bx, by]);
+        let mut bufs = Vec::from_array([bx, by]);
         let push = Vec::from_array([f32_bits(alpha) as u32, n as u32]);
-        let _ = check_vk("dispatch", ctx.dispatch(pipe, &bufs, &push, (n / 64) as u32, 1u32, 1u32));
+        let _ = check_vk("dispatch", ctx.dispatch(&pipe, &bufs, &push, (n / 64) as u32, 1u32, 1u32));
 
         let mut hy = Vec::filled(n, 0.0f32);
-        by.download_f32(&mut hy);
+        bufs[1].download_f32(&mut hy);
         let mut ok = true;
         for(0..n) { i =>
             let d = hy[i] - (alpha * hx[i] + hy0[i]);
             let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
             if(ad > 0.0001f32) { ok = false };
         };
-        ctx.destroy_buffer(bx);
-        ctx.destroy_buffer(by);
+        while({ Vec::len(&bufs) > 0 }) {
+            if(Vec::pop(&mut bufs)) { b => ctx.destroy_buffer(b) };
+        };
         ctx.destroy_pipeline(pipe);
         ctx.destroy();
 

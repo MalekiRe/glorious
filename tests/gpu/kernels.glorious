@@ -59,7 +59,7 @@ pub fn warp_sum(inp: u64, out: u64) {
 //    Linear `Use<[1, 1]>` `ProducerSlot` / `ConsumerSlot` statically prevents deadlocks.
 #[gpu_kernel]
 pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
-    let mut ch = SmemChannel::new(0u32, 2u32, 128u32);
+    let mut ch = unsafe { SmemChannel::new(0u32, 2u32, 128u32) };
     if(gpu_tid_x() == 0u32) { ch.init(32u32, 32u32) };
     unsafe { gpu_syncthreads() };
     let wid = gpu_warp_id();

@@ -172,7 +172,7 @@ fn read_cstr(ptr: usize) -> String {
         let mut out: Vec<u8> = Vec::new();
         let mut i = 0usize;
         loop {
-            let b = unsafe { ptr_read<u8>(ptr + i, 8) };
+            let b = unsafe { ptr_read<u8>(ptr + i, -8) };
             if(b == 0u8) { return(match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }, @read_cstr) };
             Vec::push(&mut out, b);
             i = i + 1
@@ -224,11 +224,12 @@ where
 
 // ---------------------------------------------------------------- NativeActivity wrapper
 
-pub struct NativeActivity { pub raw: usize }
+pub struct NativeActivity { raw: usize }
 impl Use<[0, *]> for NativeActivity {}
 
 impl NativeActivity {
-    pub fn from_raw(raw: usize) -> NativeActivity { NativeActivity { raw: raw } }
+    pub unsafe fn from_raw(raw: usize) -> NativeActivity { NativeActivity { raw: raw } }
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
 
     pub fn callbacks_ptr(self: Self) -> usize {
@@ -259,31 +260,31 @@ impl NativeActivity {
         unsafe { ptr_read<usize>(self.raw + ACT_OFF_INSTANCE, -64) }
     }
 
-    pub fn set_instance(self: Self, ptr: usize) {
-        if(self.raw != 0) { unsafe { ptr_write(self.raw + ACT_OFF_INSTANCE, 64, ptr) } };
+    pub unsafe fn set_instance(self: Self, ptr: usize) {
+        if(self.raw != 0) { ptr_write(self.raw + ACT_OFF_INSTANCE, 64, ptr) };
     }
 
-    pub fn set_callback(self: Self, offset: usize, fn_ptr: usize) {
+    pub unsafe fn set_callback(self: Self, offset: usize, fn_ptr: usize) {
         let cbs = self.callbacks_ptr();
-        if(cbs != 0) { unsafe { ptr_write(cbs + offset, 64, fn_ptr) } };
+        if(cbs != 0) { ptr_write(cbs + offset, 64, fn_ptr) };
     }
 
-    pub fn set_on_start(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_START, fn_ptr) }
-    pub fn set_on_resume(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_RESUME, fn_ptr) }
-    pub fn set_on_save_instance_state(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_SAVE_INSTANCE_STATE, fn_ptr) }
-    pub fn set_on_pause(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_PAUSE, fn_ptr) }
-    pub fn set_on_stop(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_STOP, fn_ptr) }
-    pub fn set_on_destroy(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_DESTROY, fn_ptr) }
-    pub fn set_on_window_focus_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_WINDOW_FOCUS_CHANGED, fn_ptr) }
-    pub fn set_on_window_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_CREATED, fn_ptr) }
-    pub fn set_on_window_resized(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_RESIZED, fn_ptr) }
-    pub fn set_on_window_redraw_needed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED, fn_ptr) }
-    pub fn set_on_window_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_DESTROYED, fn_ptr) }
-    pub fn set_on_input_queue_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_CREATED, fn_ptr) }
-    pub fn set_on_input_queue_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_DESTROYED, fn_ptr) }
-    pub fn set_on_content_rect_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONTENT_RECT_CHANGED, fn_ptr) }
-    pub fn set_on_configuration_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONFIGURATION_CHANGED, fn_ptr) }
-    pub fn set_on_low_memory(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_LOW_MEMORY, fn_ptr) }
+    pub unsafe fn set_on_start(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_START, fn_ptr) }
+    pub unsafe fn set_on_resume(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_RESUME, fn_ptr) }
+    pub unsafe fn set_on_save_instance_state(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_SAVE_INSTANCE_STATE, fn_ptr) }
+    pub unsafe fn set_on_pause(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_PAUSE, fn_ptr) }
+    pub unsafe fn set_on_stop(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_STOP, fn_ptr) }
+    pub unsafe fn set_on_destroy(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_DESTROY, fn_ptr) }
+    pub unsafe fn set_on_window_focus_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_WINDOW_FOCUS_CHANGED, fn_ptr) }
+    pub unsafe fn set_on_window_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_CREATED, fn_ptr) }
+    pub unsafe fn set_on_window_resized(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_RESIZED, fn_ptr) }
+    pub unsafe fn set_on_window_redraw_needed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED, fn_ptr) }
+    pub unsafe fn set_on_window_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_DESTROYED, fn_ptr) }
+    pub unsafe fn set_on_input_queue_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_CREATED, fn_ptr) }
+    pub unsafe fn set_on_input_queue_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_DESTROYED, fn_ptr) }
+    pub unsafe fn set_on_content_rect_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONTENT_RECT_CHANGED, fn_ptr) }
+    pub unsafe fn set_on_configuration_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONFIGURATION_CHANGED, fn_ptr) }
+    pub unsafe fn set_on_low_memory(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_LOW_MEMORY, fn_ptr) }
 }
 
 // Resolve an exported symbol address from an already-loaded shared library (SELinux/W^X safe,
@@ -299,7 +300,7 @@ pub fn resolve_sym(lib_name: &str, sym: &str) -> usize {
 
 // ---------------------------------------------------------------- Assets & High-DPI Display Metrics
 
-pub struct AssetManager { pub raw: usize }
+pub struct AssetManager { raw: usize }
 impl Use<[0, *]> for AssetManager {}
 
 // Linear (`Use<[1, 1]>`) Android APK asset handle: MUST be consumed by `asset_close`.
@@ -307,7 +308,8 @@ pub struct Asset { raw: usize }
 impl Use<[1, 1]> for Asset {}
 
 impl AssetManager {
-    pub fn from_raw(raw: usize) -> AssetManager { AssetManager { raw: raw } }
+    pub unsafe fn from_raw(raw: usize) -> AssetManager { AssetManager { raw: raw } }
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
 
     pub fn open(self: Self, filename: &str, mode: i32) -> Option<Asset> {
@@ -396,12 +398,13 @@ pub struct ANativeWindowBuffer {
     pub reserved: [u32; 6]
 }
 
-pub struct NativeWindow { pub raw: usize }
+pub struct NativeWindow { raw: usize }
 impl Use<[0, *]> for NativeWindow {}
 
 impl NativeWindow {
     #[inline(always)]
     pub unsafe fn from_raw(raw: usize) -> NativeWindow { NativeWindow { raw: raw } }
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
     pub fn width(self: Self) -> i32 { unsafe { ANativeWindow_getWidth(self.raw) } }
     pub fn height(self: Self) -> i32 { unsafe { ANativeWindow_getHeight(self.raw) } }
@@ -531,21 +534,23 @@ pub fn fill_rect(buf: &mut LockedBuffer, x0: i32, y0: i32, w: i32, h: i32, rgba:
 
 // ---------------------------------------------------------------- Looper & Input helpers
 
-pub struct Looper { pub raw: usize }
+pub struct Looper { raw: usize }
 impl Use<[0, *]> for Looper {}
 
 impl Looper {
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn prepare(opts: i32) -> Looper { Looper { raw: unsafe { ALooper_prepare(opts) } } }
     pub fn poll_once(timeout_ms: i32) -> i32 { unsafe { ALooper_pollOnce(timeout_ms, 0usize, 0usize, 0usize) } }
     pub fn wake(self: Self) { if(self.raw != 0) { unsafe { ALooper_wake(self.raw) } }; }
 }
 
-pub struct InputQueue { pub raw: usize }
+pub struct InputQueue { raw: usize }
 impl Use<[0, *]> for InputQueue {}
 
 impl InputQueue {
     #[inline(always)]
     pub unsafe fn from_raw(raw: usize) -> InputQueue { InputQueue { raw: raw } }
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
     pub fn attach_looper(self: Self, looper: Looper, ident: i32) {
         unsafe { AInputQueue_attachLooper(self.raw, looper.raw, ident, 0usize, 0usize) }
@@ -565,10 +570,11 @@ impl InputQueue {
     }
 }
 
-pub struct InputEvent { pub raw: usize }
+pub struct InputEvent { raw: usize }
 impl Use<[0, *]> for InputEvent {}
 
 impl InputEvent {
+    pub fn raw(self: Self) -> usize { self.raw }
     pub fn event_type(self: Self) -> i32 { unsafe { AInputEvent_getType(self.raw) } }
     pub fn is_motion(self: Self) -> Bool { self.event_type() == AINPUT_EVENT_TYPE_MOTION }
     pub fn is_key(self: Self) -> Bool { self.event_type() == AINPUT_EVENT_TYPE_KEY }

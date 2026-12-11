@@ -272,9 +272,9 @@ use std::gpu::{gpu_f32_add, GpuSlice, GpuMutSlice};
 
 #[gpu_kernel]
 pub fn gpu_vec_add_loop(a_ptr: u64, b_ptr: u64, out_ptr: u64, na: u32, nb: u32, nout: u32) {
-    let a: GpuSlice<f32> = GpuSlice::new(a_ptr, na);
-    let b: GpuSlice<f32> = GpuSlice::new(b_ptr, nb);
-    let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, nout);
+    let a: GpuSlice<f32> = unsafe { GpuSlice::new(a_ptr, na) };
+    let b: GpuSlice<f32> = unsafe { GpuSlice::new(b_ptr, nb) };
+    let out: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(out_ptr, nout) };
     if(nb >= na and { nout >= na }) {
         let mut i: u32 = 0u32;
         while({ i < na }) {

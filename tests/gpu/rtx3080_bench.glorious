@@ -327,14 +327,14 @@ fn main() {
         let _ = check_rc("upload B", db.upload_f32(&hb));
 
         let k_sgemm = check_rc("get sgemm_tiled", m.get_func("sgemm_tiled"));
-        let mut p_gemm = Vec::from_array([da.dptr, db.dptr, dc.dptr, n_gemm as u64]);
+        let mut p_gemm = Vec::from_array([da.dptr(), db.dptr(), dc.dptr(), n_gemm as u64]);
         let grid_g = (n_gemm / 16) as u32;
         // Warmup
-        let _ = check_rc("warmup sgemm", k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm));
+        let _ = check_rc("warmup sgemm", unsafe { k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm) });
         let _ = check_rc("sync warmup", ctx.sync());
         let iters_g = 20usize;
         let t0 = monotonic();
-        for(0..iters_g) { _ => let _ = check_rc("launch sgemm", k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm)); () };
+        for(0..iters_g) { _ => let _ = check_rc("launch sgemm", unsafe { k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm) }); () };
         let _ = check_rc("sync sgemm", ctx.sync());
         let dt_sgemm_us = (monotonic() - t0) / 1000;
 
@@ -357,7 +357,7 @@ fn main() {
 
         // ---- 2. Ampere Hardware Tensor Core TF32 GEMM (512^3 verification + 1024^3 throughput!)
         let k_tc = check_rc("get gemm_tc_tf32", m.get_func("gemm_tc_tf32"));
-        let _ = check_rc("verify tc", k_tc.launch_2d((n_gemm / 16) as u32, (n_gemm / 32) as u32, 128u32, 1u32, 0u32, &mut p_gemm));
+        let _ = check_rc("verify tc", unsafe { k_tc.launch_2d((n_gemm / 16) as u32, (n_gemm / 32) as u32, 128u32, 1u32, 0u32, &mut p_gemm) });
         let _ = check_rc("sync tc verify", ctx.sync());
         let _ = check_rc("download C tc", dc.download_f32(&mut hc));
         let mut max_err_tc = 0.0f32;
@@ -376,12 +376,12 @@ fn main() {
         let da2 = check_rc("alloc A2", DeviceBuf::alloc(nb2 * 4));
         let db2 = check_rc("alloc B2", DeviceBuf::alloc(nb2 * 4));
         let dc2 = check_rc("alloc C2", DeviceBuf::alloc(nb2 * 4));
-        let mut p_tc2 = Vec::from_array([da2.dptr, db2.dptr, dc2.dptr, n_big as u64]);
-        let _ = check_rc("warmup tc 1024", k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2));
+        let mut p_tc2 = Vec::from_array([da2.dptr(), db2.dptr(), dc2.dptr(), n_big as u64]);
+        let _ = check_rc("warmup tc 1024", unsafe { k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2) });
         let _ = check_rc("sync tc warmup", ctx.sync());
         let iters_tc = 20usize;
         let t1 = monotonic();
-        for(0..iters_tc) { _ => let _ = check_rc("launch tc 1024", k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2)); () };
+        for(0..iters_tc) { _ => let _ = check_rc("launch tc 1024", unsafe { k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2) }); () };
         let _ = check_rc("sync tc 1024", ctx.sync());
         let dt_tc_us = (monotonic() - t1) / 1000;
         let flops_tc = 2 * n_big * n_big * n_big * iters_tc;
@@ -407,11 +407,11 @@ fn main() {
         // scale * log2(e) = (1 / sqrt(32)) * 1.44269504 = 0.25503486
         let scale_l2 = 0.25503486f32;
         let k_fa = check_rc("get flash_attn_d32", m.get_func("flash_attn_d32"));
-        let mut p_fa = Vec::from_array([dq.dptr, dk.dptr, dv.dptr, do_.dptr, seq as u64, f32_bits(scale_l2) as u64]);
-        let _ = check_rc("warmup fa", k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa));
+        let mut p_fa = Vec::from_array([dq.dptr(), dk.dptr(), dv.dptr(), do_.dptr(), seq as u64, f32_bits(scale_l2) as u64]);
+        let _ = check_rc("warmup fa", unsafe { k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa) });
         let _ = check_rc("sync fa w", ctx.sync());
         let t2 = monotonic();
-        for(0..100) { _ => let _ = check_rc("launch fa", k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa)); () };
+        for(0..100) { _ => let _ = check_rc("launch fa", unsafe { k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa) }); () };
         let _ = check_rc("sync fa", ctx.sync());
         let dt_fa_us = (monotonic() - t2) / 1000;
         let mut ho = Vec::filled(sd, 0.0f32);
@@ -462,10 +462,10 @@ fn main() {
         let dout = check_rc("alloc red_out", DeviceBuf::alloc(4));
         let _ = check_rc("up red", dr.upload_f32(&hr));
         let k_red = check_rc("get reduce_sum_v4", m.get_func("reduce_sum_v4"));
-        let mut p_red = Vec::from_array([dr.dptr, dout.dptr, (n_red / 4) as u64]);
+        let mut p_red = Vec::from_array([dr.dptr(), dout.dptr(), (n_red / 4) as u64]);
         let zero1 = Vec::from_array([0.0f32]);
         let _ = check_rc("zero out", dout.upload_f32(&zero1));
-        let _ = check_rc("run red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red));
+        let _ = check_rc("run red", unsafe { k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red) });
         let _ = check_rc("sync red", ctx.sync());
         let mut hred = Vec::filled(1, 0.0f32);
         let _ = check_rc("dl red", dout.download_f32(&mut hred));
@@ -476,7 +476,7 @@ fn main() {
         if(rel_err > 0.001f32) { eprintln(("FAIL: reduce_sum got=" + hred[0] as i64 + " ref=" + ref_sum as i64).as_str()); exit(13i32) };
         let iters_r = 100usize;
         let t3 = monotonic();
-        for(0..iters_r) { _ => let _ = check_rc("bench red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red)); () };
+        for(0..iters_r) { _ => let _ = check_rc("bench red", unsafe { k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red) }); () };
         let _ = check_rc("sync red bench", ctx.sync());
         let dt_red_us = (monotonic() - t3) / 1000;
         let bytes_r = (n_red * 4 * iters_r) as i64;
@@ -489,12 +489,12 @@ fn main() {
         let rh = 512usize;
         let dimg = check_rc("alloc img", DeviceBuf::alloc(rw * rh * 4));
         let k_rt = check_rc("get raytrace_spheres", m.get_func("raytrace_spheres"));
-        let mut p_rt = Vec::from_array([dimg.dptr, rw as u64, rh as u64]);
-        let _ = check_rc("warmup rt", k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt));
+        let mut p_rt = Vec::from_array([dimg.dptr(), rw as u64, rh as u64]);
+        let _ = check_rc("warmup rt", unsafe { k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt) });
         let _ = check_rc("sync rt w", ctx.sync());
         let iters_rt = 200usize;
         let t4 = monotonic();
-        for(0..iters_rt) { _ => let _ = check_rc("launch rt", k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt)); () };
+        for(0..iters_rt) { _ => let _ = check_rc("launch rt", unsafe { k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt) }); () };
         let _ = check_rc("sync rt", ctx.sync());
         let dt_rt_us = (monotonic() - t4) / 1000;
         let mut himg = Vec::filled(rw * rh, 0.0f32);

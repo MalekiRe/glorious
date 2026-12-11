@@ -53,32 +53,32 @@ extern "C" {
 }
 
 pub struct VkCtx {
-    pub instance: u64,
-    pub phys_dev: u64,
-    pub device: u64,
-    pub queue: u64,
-    pub cmd_pool: u64,
-    pub queue_family: u32
+    instance: u64,
+    phys_dev: u64,
+    device: u64,
+    queue: u64,
+    cmd_pool: u64,
+    queue_family: u32
 }
-impl Use<[0, *]> for VkCtx {}
+impl Use<[0, 1]> for VkCtx {}
 
 pub struct VkBuf {
-    pub buffer: u64,
-    pub memory: u64,
-    pub mapped: usize,
-    pub bytes: usize
+    buffer: u64,
+    memory: u64,
+    mapped: usize,
+    bytes: usize
 }
-impl Use<[0, *]> for VkBuf {}
+impl Use<[0, 1]> for VkBuf {}
 
 pub struct VkComputePipeline {
-    pub shader: u64,
-    pub desc_layout: u64,
-    pub pipe_layout: u64,
-    pub pipeline: u64,
-    pub n_buffers: usize,
-    pub push_bytes: usize
+    shader: u64,
+    desc_layout: u64,
+    pipe_layout: u64,
+    pipeline: u64,
+    n_buffers: usize,
+    push_bytes: usize
 }
-impl Use<[0, *]> for VkComputePipeline {}
+impl Use<[0, 1]> for VkComputePipeline {}
 
 // ---------------------------------------------------------------- Byte-buffer ABI helpers
 fn put_u32(b: &mut Vec<u8>, off: usize, v: u32) {
@@ -209,7 +209,7 @@ impl VkCtx {
         Ok(VkCtx { instance: inst, phys_dev: pd, device: dev, queue: q_out[0], cmd_pool: cp_out[0], queue_family: qf })
     }
 
-    pub fn device_name(self) -> String {
+    pub fn device_name(self: &Self) -> String {
         let props = Vec::filled(824, 0u8);
         unsafe { vkGetPhysicalDeviceProperties(self.phys_dev, vptr(&props)) };
         let mut n = 0usize;
@@ -219,7 +219,7 @@ impl VkCtx {
         out
     }
 
-    pub fn create_buffer(self, bytes: usize) -> Result<VkBuf, i32> {
+    pub fn create_buffer(self: &Self, bytes: usize) -> Result<VkBuf, i32> {
         // VkBufferCreateInfo (56 B): sType=12, size@24, usage@32 (STORAGE=0x80), sharingMode@36 (0)
         let mut bci = Vec::filled(56, 0u8);
         put_u32(&mut bci, 0, 12u32);
@@ -259,7 +259,7 @@ impl VkCtx {
         Ok(VkBuf { buffer: buf, memory: mem, mapped: mapped_out[0], bytes: bytes })
     }
 
-    pub fn destroy_buffer(self, b: VkBuf) {
+    pub fn destroy_buffer(self: &Self, b: VkBuf) {
         unsafe {
             vkUnmapMemory(self.device, b.memory);
             vkFreeMemory(self.device, b.memory, 0usize);
@@ -267,7 +267,7 @@ impl VkCtx {
         }
     }
 
-    pub fn create_compute_pipeline(self, spv: &[u8], entry: &str, n_buffers: usize, push_bytes: usize) -> Result<VkComputePipeline, i32> {
+    pub fn create_compute_pipeline(self: &Self, spv: &[u8], entry: &str, n_buffers: usize, push_bytes: usize) -> Result<VkComputePipeline, i32> {
         // Copy SPIR-V bytes into a 4-byte-aligned `Vec<u32>`
         let nw = spv.len() / 4;
         let mut code = Vec::with_capacity(nw);
@@ -346,11 +346,11 @@ impl VkCtx {
         Ok(VkComputePipeline { shader: sm, desc_layout: dsl, pipe_layout: pl, pipeline: pipe_out[0], n_buffers: n_buffers, push_bytes: push_bytes })
     }
 
-    pub fn create_embedded_pipeline(self, entry: &str, n_buffers: usize, push_bytes: usize) -> Result<VkComputePipeline, i32> {
+    pub fn create_embedded_pipeline(self: &Self, entry: &str, n_buffers: usize, push_bytes: usize) -> Result<VkComputePipeline, i32> {
         self.create_compute_pipeline(gpu_embedded_spirv(), entry, n_buffers, push_bytes)
     }
 
-    pub fn destroy_pipeline(self, p: VkComputePipeline) {
+    pub fn destroy_pipeline(self: &Self, p: VkComputePipeline) {
         unsafe {
             vkDestroyPipeline(self.device, p.pipeline, 0usize);
             vkDestroyPipelineLayout(self.device, p.pipe_layout, 0usize);
@@ -359,7 +359,7 @@ impl VkCtx {
         }
     }
 
-    pub fn dispatch(self, pipe: VkComputePipeline, bufs: &Vec<VkBuf>, push_u32s: &Vec<u32>, gx: u32, gy: u32, gz: u32) -> Result<(), i32> {
+    pub fn dispatch(self: &Self, pipe: &VkComputePipeline, bufs: &Vec<VkBuf>, push_u32s: &Vec<u32>, gx: u32, gy: u32, gz: u32) -> Result<(), i32> {
         if(pipe.push_bytes > 0) {
             assert_message(push_u32s.len() * 4 >= pipe.push_bytes, "std::vulkan: push_u32s buffer smaller than pipe.push_bytes")
         };
@@ -459,28 +459,29 @@ impl VkCtx {
 }
 
 impl VkBuf {
-    pub fn upload_f32(self, src: &Vec<f32>) {
+    pub fn bytes(self: &Self) -> usize { self.bytes }
+    pub fn upload_f32(self: &Self, src: &Vec<f32>) {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_f32 exceeds buffer size");
         if(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
         };
     }
-    pub fn download_f32(self, dst: &mut Vec<f32>) {
+    pub fn download_f32(self: &Self, dst: &mut Vec<f32>) {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_f32 exceeds buffer size");
         if(nbytes > 0) {
             unsafe { mem_copy(ptr_mut_address(Vec::as_mut_ptr(dst)), self.mapped, nbytes) }
         };
     }
-    pub fn upload_u32(self, src: &Vec<u32>) {
+    pub fn upload_u32(self: &Self, src: &Vec<u32>) {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_u32 exceeds buffer size");
         if(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
         };
     }
-    pub fn download_u32(self, dst: &mut Vec<u32>) {
+    pub fn download_u32(self: &Self, dst: &mut Vec<u32>) {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_u32 exceeds buffer size");
         if(nbytes > 0) {

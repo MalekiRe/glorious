@@ -34,17 +34,17 @@ extern "C" {
     ) -> i32;
 }
 
-pub struct CudaCtx { pub dev: i32, pub ctx: u64 }
-impl Use<[0, *]> for CudaCtx {}
+pub struct CudaCtx { dev: i32, ctx: u64 }
+impl Use<[0, 1]> for CudaCtx {}
 
-pub struct CudaModule { pub handle: u64 }
-impl Use<[0, *]> for CudaModule {}
+pub struct CudaModule { handle: u64 }
+impl Use<[0, 1]> for CudaModule {}
 
-pub struct CudaFunc { pub handle: u64 }
+pub struct CudaFunc { handle: u64 }
 impl Use<[0, *]> for CudaFunc {}
 
-pub struct DeviceBuf { pub dptr: u64, pub bytes: usize }
-impl Use<[0, *]> for DeviceBuf {}
+pub struct DeviceBuf { dptr: u64, bytes: usize }
+impl Use<[0, 1]> for DeviceBuf {}
 
 fn cstr_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
@@ -75,11 +75,11 @@ impl CudaCtx {
             }
         }
     }
-    pub fn set_current(self) -> Result<(), i32> {
+    pub fn set_current(self: &Self) -> Result<(), i32> {
         let rc = unsafe { cuCtxSetCurrent(self.ctx) };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
-    pub fn device_name(self) -> String {
+    pub fn device_name(self: &Self) -> String {
         let buf = [0u8; 128];
         let rc = unsafe { cuDeviceGetName(ptr_address(ptr_const(fixed_ptr(&buf))), 128i32, self.dev) };
         if(rc != 0i32) { String::from("unknown") } else {
@@ -90,7 +90,7 @@ impl CudaCtx {
             out
         }
     }
-    pub fn load_ptx(self, ptx: &str) -> Result<CudaModule, (i32, String)> {
+    pub fn load_ptx(self: &Self, ptx: &str) -> Result<CudaModule, (i32, String)> {
         let img = cstr_bytes(ptx);
         // CU_JIT_ERROR_LOG_BUFFER = 5, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6
         let log_buf = [0u8; 4096];
@@ -113,10 +113,10 @@ impl CudaCtx {
             Err((rc, msg))
         }
     }
-    pub fn load_embedded(self) -> Result<CudaModule, (i32, String)> {
+    pub fn load_embedded(self: &Self) -> Result<CudaModule, (i32, String)> {
         self.load_ptx(gpu_embedded_ptx())
     }
-    pub fn sync(self) -> Result<(), i32> {
+    pub fn sync(self: &Self) -> Result<(), i32> {
         let rc = unsafe { cuCtxSynchronize() };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
@@ -124,7 +124,7 @@ impl CudaCtx {
 }
 
 impl CudaModule {
-    pub fn get_func(self, name: &str) -> Result<CudaFunc, i32> {
+    pub fn get_func(self: &Self, name: &str) -> Result<CudaFunc, i32> {
         let nm = cstr_bytes(name);
         let hf = [0u64; 1];
         let rc = unsafe { cuModuleGetFunction(
@@ -143,6 +143,8 @@ impl DeviceBuf {
         let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), bytes) };
         if(rc == 0i32) { Ok(DeviceBuf { dptr: dptr[0], bytes: bytes }) } else { Err(rc) }
     }
+    pub fn dptr(self: &Self) -> u64 { self.dptr }
+    pub fn bytes(self: &Self) -> usize { self.bytes }
     pub fn upload<T>(self: &Self, src: &[T]) -> Result<(), i32> where T: Use<[0, *]> {
         let nbytes = src.len() * size_of<T>();
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload exceeds buffer size");
@@ -152,16 +154,18 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn download<T>(self: &Self, dst: &mut [T]) -> Result<(), i32> where T: Use<[0, *]> {
+    // Safety: arbitrary device bytes are copied directly into `dst`; `T` must be a
+    // plain-old-data type where any bit pattern is a valid value (no `&U`, `Bool`, or enums).
+    pub unsafe fn download<T>(self: &Self, dst: &mut [T]) -> Result<(), i32> where T: Use<[0, *]> {
         let nbytes = dst.len() * size_of<T>();
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_mut_address(dst.as_ptr());
-            let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
+            let rc = cuMemcpyDtoH_v2(p, self.dptr, nbytes);
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn upload_f32(self, src: &Vec<f32>) -> Result<(), i32> {
+    pub fn upload_f32(self: &Self, src: &Vec<f32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -170,7 +174,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn download_f32(self, dst: &mut Vec<f32>) -> Result<(), i32> {
+    pub fn download_f32(self: &Self, dst: &mut Vec<f32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -179,7 +183,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn upload_u32(self, src: &Vec<u32>) -> Result<(), i32> {
+    pub fn upload_u32(self: &Self, src: &Vec<u32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -188,7 +192,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn download_u32(self, dst: &mut Vec<u32>) -> Result<(), i32> {
+    pub fn download_u32(self: &Self, dst: &mut Vec<u32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -197,7 +201,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn upload_i32(self, src: &Vec<i32>) -> Result<(), i32> {
+    pub fn upload_i32(self: &Self, src: &Vec<i32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -206,7 +210,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn download_i32(self, dst: &mut Vec<i32>) -> Result<(), i32> {
+    pub fn download_i32(self: &Self, dst: &mut Vec<i32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -215,7 +219,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn upload_u64(self, src: &Vec<u64>) -> Result<(), i32> {
+    pub fn upload_u64(self: &Self, src: &Vec<u64>) -> Result<(), i32> {
         let nbytes = src.len() * 8;
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u64 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
@@ -225,7 +229,7 @@ impl DeviceBuf {
         }
     }
     #[inline(always)]
-    pub unsafe fn upload_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+    pub unsafe fn upload_raw(self: &Self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_raw exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let rc = cuMemcpyHtoD_v2(self.dptr, host_ptr, nbytes);
@@ -233,7 +237,7 @@ impl DeviceBuf {
         }
     }
     #[inline(always)]
-    pub unsafe fn download_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+    pub unsafe fn download_raw(self: &Self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_raw exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let rc = cuMemcpyDtoH_v2(host_ptr, self.dptr, nbytes);
@@ -264,10 +268,10 @@ impl CudaFunc {
         );
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
-    pub fn launch_2d(self, gx: u32, gy: u32, bx: u32, by: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
-        unsafe { self.launch_3d(gx, gy, 1u32, bx, by, 1u32, shared_bytes, params) }
+    pub unsafe fn launch_2d(self, gx: u32, gy: u32, bx: u32, by: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+        self.launch_3d(gx, gy, 1u32, bx, by, 1u32, shared_bytes, params)
     }
-    pub fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
-        unsafe { self.launch_3d(grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, params) }
+    pub unsafe fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+        self.launch_3d(grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, params)
     }
 }

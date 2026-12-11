@@ -326,8 +326,10 @@ cat > "$tmp/clean.glorious" <<'EOF'
 // Comments mentioning legacy {| E}, {A | E}, gpu_ld_global_f32, os_thread_spawn, while({ true }) are ignored.
 #[gpu_kernel]
 pub fn clean_kernel(x_ptr: u64, y_ptr: u64, n: u32) {
-    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
-    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
+    // SAFETY: kernel arguments point to valid device buffers of length `n`.
+    let x: GpuSlice<f32> = unsafe { GpuSlice::new(x_ptr, n) };
+    // SAFETY: kernel arguments point to valid device buffers of length `n`.
+    let y: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(y_ptr, n) };
     let i = global_id_x();
     if(i < n) { y.set(i, x.get(i)) };
 }

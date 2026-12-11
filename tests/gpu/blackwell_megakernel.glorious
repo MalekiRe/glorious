@@ -18,7 +18,7 @@ use std::gpu::{
 
 #[gpu_kernel]
 pub fn blackwell_warp_spec_gemm(a_gmem: u64, b_desc: u64, out_tmem_dbg: u64, k_tiles: u32) {
-    let mut ch = SmemChannel::new(0u32, 3u32, 4096u32);
+    let mut ch = unsafe { SmemChannel::new(0u32, 3u32, 4096u32) };
     let mma_mbar = 128u32;
     let tmem_slot = 136u32;
     if(gpu_tid_x() == 0u32) {

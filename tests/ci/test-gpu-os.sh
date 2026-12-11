@@ -83,9 +83,8 @@ use std::gpu_hostcall::{
 #[gpu_kernel]
 pub fn kernel_warp_arena_string(arena: GpuArenaDev, ring: HostcallRingDev, out_ptrs: u64) {
     let tid = global_id_x();
-    let (ok, _off, ptr) = arena.warp_alloc_bytes(64u32, 16u32);
-    if(ok and { ptr != 0u64 }) {
-        let mut s = GpuString::from_raw(ptr, 64u32);
+    let mut s = GpuString::new_in_arena_warp(arena, 64u32);
+    if(s.is_valid()) {
         // "TID=" packed little-endian: 'T'=84, 'I'=73, 'D'=68, '='=61
         GpuString::push_ascii_u32(&mut s, 1027885396u32, 4u32);
         GpuString::push_u32_dec(&mut s, tid);
@@ -185,7 +184,7 @@ for sm in sm_80 sm_86 sm_90 sm_120a; do
         ".visible .entry kernel_hostcall_std" \
         "shfl.sync.up.b32" \
         "shfl.sync.idx.b32" \
-        "atom.global.add.u32" \
+        "atom.global.cas.b32" \
         "clz.b32" \
         "atom.global.cas.b32" \
         "membar.sys;" \
@@ -298,14 +297,14 @@ fn test_gpu_arena() / {Console, std::host::Process} {
     // 1. Simulated 32-lane warp-aggregated allocation (1 single atomic RMW for all 32 lanes!)
     let mut lane_reqs: Vec<u32> = Vec::with_capacity(32);
     for(0..32) { i => Vec::push(&mut lane_reqs, ((i as u32) % 4u32 + 1u32) * 16u32) };
-    let res = dev.warp_alloc_bytes_cpu(lane_reqs.as_slice(), 16u32);
+    let res = unsafe { dev.warp_alloc_bytes_cpu(lane_reqs.as_slice(), 16u32) };
     check_eq_u32("warp.len", res.len() as u32, 32u32);
     let mut expected_off = 0u32;
     for(0..32) { i =>
         let (ok, off, ptr) = res[i];
         check(ok, "warp lane alloc ok");
         check_eq_u32("warp.off", off, expected_off);
-        check(ptr == dev.base_ptr + (off as u64), "warp lane ptr");
+        check(ptr == dev.base_ptr() + (off as u64), "warp lane ptr");
         check(off % 16u32 == 0u32, "warp lane align");
         expected_off = expected_off + lane_reqs[i]
     };
@@ -325,16 +324,18 @@ fn test_gpu_arena() / {Console, std::host::Process} {
             let mut ok_cnt = 0i64;
             let mut k = 0u32;
             while({ k < 32u32 }) {
-                let mut s = GpuString::new_in_arena_cpu(d, 48u32);
+                let mut s = unsafe { GpuString::new_in_arena_cpu(d, 48u32) };
                 if(s.is_valid()) {
                     // "T=" -> 'T'=84, '='=61 => 84 + 61*256 = 15700
-                    GpuString::push_ascii_u32_cpu(&mut s, 15700u32, 2u32);
-                    GpuString::push_u32_dec_cpu(&mut s, tid);
-                    GpuString::push_byte_cpu(&mut s, 44u8); // ','
-                    GpuString::push_i32_dec_cpu(&mut s, 0i32 - ((tid * 100u32 + k) as i32));
-                    GpuString::push_byte_cpu(&mut s, 44u8);
-                    GpuString::push_f32_fixed_cpu(&mut s, 3.25f32, 2u32);
-                    let got = s.to_string_cpu();
+                    unsafe {
+                        GpuString::push_ascii_u32_cpu(&mut s, 15700u32, 2u32);
+                        GpuString::push_u32_dec_cpu(&mut s, tid);
+                        GpuString::push_byte_cpu(&mut s, 44u8); // ','
+                        GpuString::push_i32_dec_cpu(&mut s, 0i32 - ((tid * 100u32 + k) as i32));
+                        GpuString::push_byte_cpu(&mut s, 44u8);
+                        GpuString::push_f32_fixed_cpu(&mut s, 3.25f32, 2u32)
+                    };
+                    let got = unsafe { s.to_string_cpu() };
                     let want = "T=" + tid as i64 + "," + (0i64 - ((tid * 100u32 + k) as i64)) + ",3.25";
                     if(got.as_str() == want.as_str()) { ok_cnt = ok_cnt + 1i64 };
                 };
@@ -350,13 +351,13 @@ fn test_gpu_arena() / {Console, std::host::Process} {
     check(total_ok == 256i64, "all 8x32 concurrent GpuString arena allocations & formats match");
 
     // 4. OOM bounds check
-    let (oom_ok, _, oom_ptr) = dev.alloc_bytes_cpu(100000u32, 16u32);
+    let (oom_ok, _, oom_ptr) = unsafe { dev.alloc_bytes_cpu(100000u32, 16u32) };
     check(not(oom_ok) and { oom_ptr == 0u64 }, "arena OOM returns (false, _, 0)");
 
     // 5. from_host_backing check (explicit linear `.free()` without defer)
     let raw_mem = unsafe { mem_alloc(512usize, 64usize) } as u64;
-    let mut backed = GpuArena::from_host_backing(raw_mem, raw_mem + 256u64, 256u32);
-    let (b_ok, b_off, b_ptr) = backed.dev_view().alloc_bytes_cpu(32u32, 16u32);
+    let mut backed = unsafe { GpuArena::from_host_backing(raw_mem, raw_mem + 256u64, 256u32) };
+    let (b_ok, b_off, b_ptr) = unsafe { backed.dev_view().alloc_bytes_cpu(32u32, 16u32) };
     backed.reset();
     let backed_after_reset = backed.used_bytes();
     backed.free();
@@ -387,7 +388,7 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
                 let mut ptrs: Vec<u64> = Vec::with_capacity(7);
                 let mut ci = 0usize;
                 while({ ci < 7usize }) {
-                    let p = d.alloc_cpu(sizes[ci], tid);
+                    let p = unsafe { d.alloc_cpu(sizes[ci], tid) };
                     if(p != 0u64) {
                         let tag = (tid * 1000u32 + round * 10u32 + (ci as u32)) as i64;
                         unsafe { ptr_write(p as usize, 32, tag) };
@@ -404,7 +405,7 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
                         let v0 = unsafe { ptr_read<u32>(p as usize, -32) };
                         let v1 = unsafe { ptr_read<u32>((p as usize) + (sizes[ci] as usize) - 4usize, -32) };
                         if(v0 == tag and { v1 == tag }) { ok_ops = ok_ops + 1i64 };
-                        d.free_cpu(p)
+                        unsafe { d.free_cpu(p) }
                     };
                     ci = ci + 1usize
                 };
@@ -421,33 +422,33 @@ fn test_gpu_slab_and_vecs() / {Console, std::host::Process} {
     check_eq_u32("slab.zero_leaks_after_threads", slab.allocated_blocks_cpu(), 0u32);
 
     // 2. Oversized allocation (>4096B) returns 0
-    check(dev.alloc_cpu(8192u32, 0u32) == 0u64, "slab >4096B returns 0");
+    check(unsafe { dev.alloc_cpu(8192u32, 0u32) } == 0u64, "slab >4096B returns 0");
 
     // 3. GpuVecU32 dynamic growth across ALL size classes (0 -> 8 -> 16 -> 32 -> 64 -> 128 -> 256 -> 1024!)
     let mut vu = GpuVecU32::new();
     let mut i = 0u32;
     while({ i < 600u32 }) {
-        check(GpuVecU32::push_cpu(&mut vu, dev, i * 7u32 + 3u32, 0u32), "GpuVecU32 push");
+        check(unsafe { GpuVecU32::push_cpu(&mut vu, dev, i * 7u32 + 3u32, 0u32) }, "GpuVecU32 push");
         i = i + 1u32
     };
     check_eq_u32("vu.len", vu.len(), 600u32);
     check_eq_u32("vu.cap", vu.cap(), 1024u32);
-    check_eq_u32("vu.get(0)", vu.get_cpu(0u32), 3u32);
-    check_eq_u32("vu.get(599)", vu.get_cpu(599u32), 599u32 * 7u32 + 3u32);
-    GpuVecU32::set_cpu(&mut vu, 123u32, 999999u32);
-    check_eq_u32("vu.set(123)", vu.get_cpu(123u32), 999999u32);
-    vu.free_cpu(dev);
+    check_eq_u32("vu.get(0)", unsafe { vu.get_cpu(0u32) }, 3u32);
+    check_eq_u32("vu.get(599)", unsafe { vu.get_cpu(599u32) }, 599u32 * 7u32 + 3u32);
+    unsafe { GpuVecU32::set_cpu(&mut vu, 123u32, 999999u32) };
+    check_eq_u32("vu.set(123)", unsafe { vu.get_cpu(123u32) }, 999999u32);
+    unsafe { vu.free_cpu(dev) };
 
     // 4. GpuVecF32 dynamic growth + free
     let mut vf = GpuVecF32::new();
     let mut j = 0u32;
     while({ j < 100u32 }) {
-        check(GpuVecF32::push_cpu(&mut vf, dev, (j as f32) * 0.5f32, 1u32), "GpuVecF32 push");
+        check(unsafe { GpuVecF32::push_cpu(&mut vf, dev, (j as f32) * 0.5f32, 1u32) }, "GpuVecF32 push");
         j = j + 1u32
     };
     check_eq_u32("vf.len", vf.len(), 100u32);
-    check(vf.get_cpu(50u32) == 25.0f32, "vf.get(50) == 25.0");
-    vf.free_cpu(dev);
+    check(unsafe { vf.get_cpu(50u32) } == 25.0f32, "vf.get(50) == 25.0");
+    unsafe { vf.free_cpu(dev) };
 
     check_eq_u32("slab.zero_leaks_after_vecs", slab.allocated_blocks_cpu(), 0u32);
     println("  [live] GpuSlab lock-free concurrent stress + GpuVecU32/GpuVecF32 growth OK")
@@ -466,9 +467,9 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
     let mut path_ptrs: Vec<u64> = Vec::with_capacity(4);
     let mut path_lens: Vec<u32> = Vec::with_capacity(4);
     for(0..4) { i =>
-        let mut ps = GpuString::new_in_arena_cpu(adev, 128u32);
+        let mut ps = unsafe { GpuString::new_in_arena_cpu(adev, 128u32) };
         let ptxt = "" + tmp_dir + "/gpu_hc_" + i as i64 + ".txt";
-        GpuString::push_str_cpu(&mut ps, ptxt.as_str());
+        unsafe { GpuString::push_str_cpu(&mut ps, ptxt.as_str()) };
         Vec::push(&mut path_ptrs, ps.data_ptr());
         Vec::push(&mut path_lens, ps.len())
     };
@@ -484,40 +485,42 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
         let pl = path_lens[wi];
         let dc = done_cnt;
         let h = unsafe { os_thread_spawn(fn() -> i64 {
-            // 1. Clock & Random & NOP
-            let t0 = r.monotonic_ns_cpu();
-            let rnd0 = r.random_u64_cpu();
-            let rnd1 = r.random_u64_cpu();
-            let echo = r.nop_cpu(1000u64 + (wid as u64));
+            unsafe {
+                // 1. Clock & Random & NOP
+                let t0 = r.monotonic_ns_cpu();
+                let rnd0 = r.random_u64_cpu();
+                let rnd1 = r.random_u64_cpu();
+                let echo = r.nop_cpu(1000u64 + (wid as u64));
 
-            // 2. Println (str, u32, f32)
-            let mut msg = GpuString::new_in_arena_cpu(ad, 64u32);
-            GpuString::push_str_cpu(&mut msg, "real-hostcall worker ");
-            GpuString::push_u32_dec_cpu(&mut msg, wid);
-            r.println_str_cpu(&msg);
-            r.println_u32_cpu(wid, 42u32 + wid);
-            r.println_f32_cpu(wid, 1.5f32 + (wid as f32));
+                // 2. Println (str, u32, f32)
+                let mut msg = GpuString::new_in_arena_cpu(ad, 64u32);
+                GpuString::push_str_cpu(&mut msg, "real-hostcall worker ");
+                GpuString::push_u32_dec_cpu(&mut msg, wid);
+                r.println_str_cpu(&msg);
+                r.println_u32_cpu(wid, 42u32 + wid);
+                r.println_f32_cpu(wid, 1.5f32 + (wid as f32));
 
-            // 3. File write + File read round-trip through real OS filesystem!
-            let mut content = GpuString::new_in_arena_cpu(ad, 64u32);
-            GpuString::push_str_cpu(&mut content, "hello-from-gpu-warp-");
-            GpuString::push_u32_dec_cpu(&mut content, wid);
-            let nw = r.write_file_cpu(pp, pl, content.data_ptr(), content.len());
-            let (ok_rb, _, rbuf) = ad.alloc_bytes_cpu(64u32, 4u32);
-            let nr = if(ok_rb) { r.read_file_cpu(pp, pl, rbuf, 64u32) } else { 0i64 - 1i64 };
+                // 3. File write + File read round-trip through real OS filesystem!
+                let mut content = GpuString::new_in_arena_cpu(ad, 64u32);
+                GpuString::push_str_cpu(&mut content, "hello-from-gpu-warp-");
+                GpuString::push_u32_dec_cpu(&mut content, wid);
+                let nw = r.write_file_cpu(pp, pl, content.data_ptr(), content.len());
+                let (ok_rb, _, rbuf) = ad.alloc_bytes_cpu(64u32, 4u32);
+                let nr = if(ok_rb) { r.read_file_cpu(pp, pl, rbuf, 64u32) } else { 0i64 - 1i64 };
 
-            let mut read_back = GpuString::from_raw(rbuf, 64u32);
-            if(nr > 0i64) { read_back.len = nr as u32 };
-            let match_file = (nw == (content.len() as i64)) and { nr == nw }
-                and { read_back.to_string_cpu().as_str() == content.to_string_cpu().as_str() };
+                let mut read_back = GpuString::from_raw(rbuf, 64u32);
+                if(nr > 0i64) { GpuString::set_len(&mut read_back, nr as u32) };
+                let match_file = (nw == (content.len() as i64)) and { nr == nw }
+                    and { read_back.to_string_cpu().as_str() == content.to_string_cpu().as_str() };
 
-            let t1 = r.monotonic_ns_cpu();
-            let all_good = (t0 > 0u64) and { t1 >= t0 } and { rnd0 != rnd1 }
-                and { echo == 1000u64 + (wid as u64) } and { match_file };
+                let t1 = r.monotonic_ns_cpu();
+                let all_good = (t0 > 0u64) and { t1 >= t0 } and { rnd0 != rnd1 }
+                    and { echo == 1000u64 + (wid as u64) } and { match_file };
 
-            let finished = unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(dc), 1u32, 3) } + 1u32;
-            if(finished == 4u32) { r.exit_cpu(0u32) };
-            if(all_good) { 1i64 } else { 0i64 }
+                let finished = atomic_rmw<u32>(1, ptr_mut_at<u32>(dc), 1u32, 3) + 1u32;
+                if(finished == 4u32) { r.exit_cpu(0u32) };
+                if(all_good) { 1i64 } else { 0i64 }
+            }
         }, 0usize) };
         Vec::push(&mut workers, h)
     };
@@ -574,31 +577,33 @@ fn test_hostcall_custom_handler() / {Console, std::host::Process} {
     let adev = arena.dev_view();
 
     let worker = unsafe { os_thread_spawn(fn() -> i64 {
-        let mut s1 = GpuString::new_in_arena_cpu(adev, 64u32);
-        GpuString::push_str_cpu(&mut s1, "GPU_EFFECT_HELLO");
-        ring.println_str_cpu(&s1);
-        ring.println_u32_cpu(7u32, 1337u32);
+        unsafe {
+            let mut s1 = GpuString::new_in_arena_cpu(adev, 64u32);
+            GpuString::push_str_cpu(&mut s1, "GPU_EFFECT_HELLO");
+            ring.println_str_cpu(&s1);
+            ring.println_u32_cpu(7u32, 1337u32);
 
-        let t0 = ring.monotonic_ns_cpu();
-        let t1 = ring.monotonic_ns_cpu();
+            let t0 = ring.monotonic_ns_cpu();
+            let t1 = ring.monotonic_ns_cpu();
 
-        let mut path = GpuString::new_in_arena_cpu(adev, 32u32);
-        GpuString::push_str_cpu(&mut path, "virtual://tensor.bin");
-        let mut data = GpuString::new_in_arena_cpu(adev, 32u32);
-        GpuString::push_str_cpu(&mut data, "PURE_EFFECT_PAYLOAD");
-        let nw = ring.write_file_cpu(path.data_ptr(), path.len(), data.data_ptr(), data.len());
+            let mut path = GpuString::new_in_arena_cpu(adev, 32u32);
+            GpuString::push_str_cpu(&mut path, "virtual://tensor.bin");
+            let mut data = GpuString::new_in_arena_cpu(adev, 32u32);
+            GpuString::push_str_cpu(&mut data, "PURE_EFFECT_PAYLOAD");
+            let nw = ring.write_file_cpu(path.data_ptr(), path.len(), data.data_ptr(), data.len());
 
-        let (ok_rb, _, rbuf) = adev.alloc_bytes_cpu(64u32, 4u32);
-        let nr = if(ok_rb) { ring.read_file_cpu(path.data_ptr(), path.len(), rbuf, 64u32) } else { 0i64 - 1i64 };
-        let mut got = GpuString::from_raw(rbuf, 64u32);
-        if(nr > 0i64) { got.len = nr as u32 };
+            let (ok_rb, _, rbuf) = adev.alloc_bytes_cpu(64u32, 4u32);
+            let nr = if(ok_rb) { ring.read_file_cpu(path.data_ptr(), path.len(), rbuf, 64u32) } else { 0i64 - 1i64 };
+            let mut got = GpuString::from_raw(rbuf, 64u32);
+            if(nr > 0i64) { GpuString::set_len(&mut got, nr as u32) };
 
-        ring.exit_cpu(0u32);
+            ring.exit_cpu(0u32);
 
-        let ok = (t0 == 1000000000u64) and { t1 == 1000001000u64 }
-            and { nw == 19i64 } and { nr == 19i64 }
-            and { got.to_string_cpu().as_str() == "PURE_EFFECT_PAYLOAD" };
-        if(ok) { 1i64 } else { 0i64 }
+            let ok = (t0 == 1000000000u64) and { t1 == 1000001000u64 }
+                and { nw == 19i64 } and { nr == 19i64 }
+                and { got.to_string_cpu().as_str() == "PURE_EFFECT_PAYLOAD" };
+            if(ok) { 1i64 } else { 0i64 }
+        }
     }, 0usize) };
 
     // Pure in-memory Glorious algebraic effect handler capturing Console, Clock, FileWrite & FileRead!

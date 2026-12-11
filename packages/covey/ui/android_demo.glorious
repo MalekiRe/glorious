@@ -153,14 +153,16 @@ pub extern "C" fn glorious_on_destroy(_activity: usize) {
 #[export_name = "ANativeActivity_onCreate"]
 pub extern "C" fn ANativeActivity_onCreate(activity_raw: usize, _saved_state: usize, _saved_state_size: usize) {
     with_android_log(APP_TAG) {
-        let act = NativeActivity::from_raw(activity_raw);
+        let act = unsafe { NativeActivity::from_raw(activity_raw) };
         log_info("Covey UI NativeActivity started (Android SDK " + act.sdk_version() as i64 + ")");
-        act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
-        act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
-        act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));
-        act.set_on_window_redraw_needed(resolve_sym(APP_LIB, "glorious_on_window_redraw"));
-        act.set_on_window_destroyed(resolve_sym(APP_LIB, "glorious_on_window_destroyed"));
-        act.set_on_destroy(resolve_sym(APP_LIB, "glorious_on_destroy"));
+        unsafe {
+            act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
+            act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
+            act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));
+            act.set_on_window_redraw_needed(resolve_sym(APP_LIB, "glorious_on_window_redraw"));
+            act.set_on_window_destroyed(resolve_sym(APP_LIB, "glorious_on_window_destroyed"));
+            act.set_on_destroy(resolve_sym(APP_LIB, "glorious_on_destroy"))
+        };
         log_info(String::from("Covey UI callbacks registered cleanly"))
     }
 }

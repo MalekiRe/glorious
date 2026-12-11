@@ -97,9 +97,9 @@ fn next_pow2_slots(n: u32) -> u32 {
 
 // Copyable device descriptor (16 bytes -> 3 scalar PTX params, ZERO `.local`).
 pub struct HostcallRingDev {
-    pub ring_ptr: u64,
-    pub slot_mask: u32,
-    pub num_slots: u32
+    ring_ptr: u64,
+    slot_mask: u32,
+    num_slots: u32
 }
 impl Use<[0, *]> for HostcallRingDev {}
 
@@ -108,6 +108,9 @@ impl HostcallRingDev {
     pub unsafe fn new(ring_ptr: u64, num_slots: u32) -> HostcallRingDev {
         HostcallRingDev { ring_ptr: ring_ptr, slot_mask: num_slots - 1u32, num_slots: num_slots }
     }
+    #[inline(always)] pub fn ring_ptr(self: Self) -> u64 { self.ring_ptr }
+    #[inline(always)] pub fn slot_mask(self: Self) -> u32 { self.slot_mask }
+    #[inline(always)] pub fn num_slots(self: Self) -> u32 { self.num_slots }
 }
 
 #[inline(always)]
@@ -271,7 +274,7 @@ pub fn gpu_println_bytes(ring: HostcallRingDev, ptr: u64, len: u32) {
 
 #[inline(always)]
 pub fn gpu_println_str(ring: HostcallRingDev, s: &GpuString) {
-    gpu_println_bytes(ring, s.data_ptr, s.len)
+    gpu_println_bytes(ring, s.data_ptr(), s.len())
 }
 
 #[inline(always)]
@@ -330,7 +333,9 @@ pub fn gpu_host_nop(ring: HostcallRingDev, val: u64) -> u64 {
 // `atomic_load`, `atomic_store`, `atomic_fence`) with zero GPU execution.
 
 impl HostcallRingDev {
-    pub fn call_ex_cpu(
+    // Safety: `self` must reference a live CPU-backed `HostcallServer`, and any non-zero
+    // `src0`/`src1`/`dst` addresses must point to valid buffers of at least `len0`/`len1`/`dst_cap` bytes.
+    pub unsafe fn call_ex_cpu(
         self: Self,
         opcode: u32,
         flags: u32,
@@ -345,15 +350,15 @@ impl HostcallRingDev {
         dst: u64,
         dst_cap: u32
     ) -> (u64, u64) {
-        let ticket = unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(self.ring_ptr as usize), 1u32, 3) };
+        let ticket = atomic_rmw<u32>(1, ptr_mut_at<u32>(self.ring_ptr as usize), 1u32, 3);
         let slot = hc_slot_ptr(self.ring_ptr, int_and(ticket, self.slot_mask));
         let state_p = ptr_mut_at<u32>(slot as usize);
 
         let mut claimed = false;
         while({ not(claimed) }) {
-            let st = unsafe { atomic_load<u32>(ptr_const(state_p), 1) };
+            let st = atomic_load<u32>(ptr_const(state_p), 1);
             if(st == HC_STATE_FREE) {
-                let prev = unsafe { atomic_cmpxchg<u32>(state_p, HC_STATE_FREE, HC_STATE_CLAIMED, 3, 1) };
+                let prev = atomic_cmpxchg<u32>(state_p, HC_STATE_FREE, HC_STATE_CLAIMED, 3, 1);
                 if(prev == HC_STATE_FREE) { claimed = true };
             } else {
                 os_yield_now()
@@ -367,93 +372,91 @@ impl HostcallRingDev {
         let total_len = c0 + c1;
 
         if(c0 > 0u32) {
-            unsafe { mem_copy(payload_addr, src0 as usize, c0 as usize) }
+            mem_copy(payload_addr, src0 as usize, c0 as usize)
         };
         if(c1 > 0u32) {
-            unsafe { mem_copy(payload_addr + (c0 as usize), src1 as usize, c1 as usize) }
+            mem_copy(payload_addr + (c0 as usize), src1 as usize, c1 as usize)
         };
 
         let sa = slot as usize;
-        unsafe {
-            ptr_write(sa + 4usize, 32, opcode);
-            ptr_write(sa + 8usize, 32, total_len);
-            ptr_write(sa + 12usize, 32, flags);
-            ptr_write(sa + 16usize, 64, arg0);
-            ptr_write(sa + 24usize, 64, arg1);
-            ptr_write(sa + 32usize, 64, arg2);
-            ptr_write(sa + 40usize, 64, arg3);
-            atomic_fence(3);
-            atomic_store<u32>(state_p, HC_STATE_READY, 2)
-        };
+        ptr_write(sa + 4usize, 32, opcode);
+        ptr_write(sa + 8usize, 32, total_len);
+        ptr_write(sa + 12usize, 32, flags);
+        ptr_write(sa + 16usize, 64, arg0);
+        ptr_write(sa + 24usize, 64, arg1);
+        ptr_write(sa + 32usize, 64, arg2);
+        ptr_write(sa + 40usize, 64, arg3);
+        atomic_fence(3);
+        atomic_store<u32>(state_p, HC_STATE_READY, 2);
 
-        while({ unsafe { atomic_load<u32>(ptr_const(state_p), 1) } != HC_STATE_DONE }) {
+        while({ atomic_load<u32>(ptr_const(state_p), 1) != HC_STATE_DONE }) {
             os_yield_now()
         };
 
-        let ret0 = unsafe { ptr_read<u64>(sa + 48usize, -64) };
-        let ret1 = unsafe { ptr_read<u64>(sa + 56usize, -64) };
+        let ret0 = ptr_read<u64>(sa + 48usize, -64);
+        let ret1 = ptr_read<u64>(sa + 56usize, -64);
         if(dst != 0u64 and { dst_cap > 0u32 }) {
-            let out_len = unsafe { ptr_read<u32>(sa + 8usize, -32) };
+            let out_len = ptr_read<u32>(sa + 8usize, -32);
             let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
             let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
             if(lim > 0u32) {
-                unsafe { mem_copy(dst as usize, payload_addr, lim as usize) }
+                mem_copy(dst as usize, payload_addr, lim as usize)
             };
         };
 
-        unsafe { atomic_store<u32>(state_p, HC_STATE_FREE, 2) };
+        atomic_store<u32>(state_p, HC_STATE_FREE, 2);
         (ret0, ret1)
     }
 
-    pub fn println_bytes_cpu(self: Self, ptr: u64, len: u32) {
+    pub unsafe fn println_bytes_cpu(self: Self, ptr: u64, len: u32) {
         let _ = self.call_ex_cpu(HC_PRINTLN, 0u32, 0u64, 0u64, 0u64, 0u64, ptr, len, 0u64, 0u32, 0u64, 0u32); ()
     }
 
-    pub fn println_str_cpu(self: Self, s: &GpuString) {
-        self.println_bytes_cpu(s.data_ptr, s.len)
+    pub unsafe fn println_str_cpu(self: Self, s: &GpuString) {
+        self.println_bytes_cpu(s.data_ptr(), s.len())
     }
 
-    pub fn println_u32_cpu(self: Self, tag: u32, val: u32) {
+    pub unsafe fn println_u32_cpu(self: Self, tag: u32, val: u32) {
         let _ = self.call_ex_cpu(HC_PRINTLN, 1u32, tag as u64, val as u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
     }
 
-    pub fn println_f32_cpu(self: Self, tag: u32, val: f32) {
+    pub unsafe fn println_f32_cpu(self: Self, tag: u32, val: f32) {
         let bits = int_and(f32_bits(val), 4294967295i64) as u32;
         let _ = self.call_ex_cpu(HC_PRINTLN, 2u32, tag as u64, bits as u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
     }
 
-    pub fn monotonic_ns_cpu(self: Self) -> u64 {
+    pub unsafe fn monotonic_ns_cpu(self: Self) -> u64 {
         let (r0, _) = self.call_ex_cpu(HC_CLOCK_NS, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
         r0
     }
 
-    pub fn random_u64_cpu(self: Self) -> u64 {
+    pub unsafe fn random_u64_cpu(self: Self) -> u64 {
         let (r0, _) = self.call_ex_cpu(HC_RANDOM_U64, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
         r0
     }
 
-    pub fn write_file_cpu(self: Self, path_ptr: u64, path_len: u32, data_ptr: u64, data_len: u32) -> i64 {
+    pub unsafe fn write_file_cpu(self: Self, path_ptr: u64, path_len: u32, data_ptr: u64, data_len: u32) -> i64 {
         let (r0, _) = self.call_ex_cpu(
             HC_FILE_WRITE, path_len, 0u64, 0u64, 0u64, 0u64,
             path_ptr, path_len, data_ptr, data_len, 0u64, 0u32
         );
-        unsafe { transmute(r0) }
+        transmute(r0)
     }
 
-    pub fn read_file_cpu(self: Self, path_ptr: u64, path_len: u32, dst_ptr: u64, max_len: u32) -> i64 {
+    pub unsafe fn read_file_cpu(self: Self, path_ptr: u64, path_len: u32, dst_ptr: u64, max_len: u32) -> i64 {
         let (r0, _) = self.call_ex_cpu(
             HC_FILE_READ, path_len, max_len as u64, 0u64, 0u64, 0u64,
             path_ptr, path_len, 0u64, 0u32, dst_ptr, max_len
         );
-        unsafe { transmute(r0) }
+        transmute(r0)
     }
 
-    pub fn exit_cpu(self: Self, code: u32) {
+    pub unsafe fn exit_cpu(self: Self, code: u32) {
         let _ = self.call_ex_cpu(HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
-        let _ = unsafe { atomic_rmw<u32>(0, ptr_mut_at<u32>((self.ring_ptr as usize) + 4usize), 1u32, 3) }; ()
+        let _ = atomic_rmw<u32>(0, ptr_mut_at<u32>((self.ring_ptr as usize) + 4usize), 1u32, 3); ()
     }
 
-    pub fn nop_cpu(self: Self, val: u64) -> u64 {
+    pub unsafe fn nop_cpu(self: Self, val: u64) -> u64 {
         let (r0, _) = self.call_ex_cpu(HC_NOP, 0u32, val, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
         r0
     }
