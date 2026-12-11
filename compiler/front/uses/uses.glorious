@@ -910,10 +910,29 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
                     use_late(s0, str_cat((&who, " lets go of what it holds (`replace` takes it out instead), but a `", &must, "` has to be used")))
                 } },
             HStmt::Expr(ex, has_semi) => when(has_semi) {
-                let et = hir_ty(&cx.hir, ex); let must = first_of(cx, ls, ux, et, TyProp::Must);
+                let et = hir_ty(&cx.hir, ex); let mut must = first_of(cx, ls, ux, et, TyProp::Must);
+                when(must.len() == 0) {
+                    match(cx.hir.ex[ex]) {
+                        HExpr::Call(callee, asp, _) => when(asp.len == 2 and { decl_runs_in_arg1(ux, &cx.hir, callee) }) {
+                            let body_e = cx.hir.ids[asp.start + 1];
+                            for_n(binds.len()) { bi =>
+                                when(must.len() == 0) {
+                                    let bx = binds[bi].x;
+                                    let bm = first_of(cx, ls, ux, local_ty(locals, bx), TyProp::Must);
+                                    when(bm.len() > 0) {
+                                        let mut fl = new_flow();
+                                        flow_expr_in(p, ux, &cx.hir, ui, file, bx, body_e, false, false, false, &mut fl);
+                                        when(int_and(int_or(fl.early, fl.late), 24) != 0) { must = bm }
+                                    }
+                                }
+                            }
+                        },
+                        _ => ()
+                    }
+                };
                 when(must.len() > 0 and { not(match(cx.hir.ex[ex]) { HExpr::Local(_) => is_fn(cx, ls, et), _ => false }) }) {
                     let (es, ee) = Tree::span(t, cx.hir.ex_cst[ex]);
-                    let help = str_cat(("bind this `", &must, "` with `let` and consume it, or return it"));
+                    let help = String::from("this expression produces a linear value that cannot be discarded with `;`; bind or use it instead (e.g. `... else { ... }`)");
                     use_err_rich(s0, es, ee, str_cat(("the value of a statement is let go, but a `", &must, "` has to be used")), String::from("E0302"), help, 0, 0, String::new())
                 }
             }, _ => ()

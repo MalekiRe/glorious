@@ -104,7 +104,10 @@ impl<'a, T> Eq for &'a T where T: Eq { fn ==(a: &'a T, b: &'a T) -> Bool { eq(a,
 impl<'a, T> Ord for &'a T where T: Ord { fn <(a: &'a T, b: &'a T) -> Bool { lt(a, b) } }
 
 // The next whole number: what a range counts by.
-trait Step { fn step_up(Self) -> Self }
+trait Step {
+    fn step_up(Self) -> Self;
+    fn step_down(Self) -> Self;
+}
 
 // A tuple, by its length: the first of it and the rest, or none. What an
 // implementation for every length spreads of a list of values, `let (h,

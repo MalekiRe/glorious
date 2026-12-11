@@ -588,6 +588,11 @@ fn expr(p: &mut Program, cx: &mut Cx, n: usize) {
             };
             arguments(p, cx, &args),
         Kind::BinaryExpr => expr_op(p, cx, n), Kind::PrefixExpr => expr_op(p, cx, n),
+        Kind::RangeExpr =>
+            each_f_kid(p, cx.file, n) { p, c => when(is_expr(kind_of(p, cx, c))) { expr(p, cx, c) } };
+            let incl = own_has_text(ftree(p, cx.file), n, "=") or { own_has_text(ftree(p, cx.file), n, "=-") };
+            let d = own_value(p, 0, if(incl) { "range_inclusive" } else { "range" });
+            when(d != NO) { kept(p, cx, d) },
         Kind::FieldExpr => when(Tree::nth_child(ftree(p, cx.file), n, 0)) { c => expr(p, cx, c) }; when(own_dot_member(p, cx, n)) { s => member(p, cx, s.start, s.end) },
         Kind::IsExpr =>
             let mut binds = Vec::new();

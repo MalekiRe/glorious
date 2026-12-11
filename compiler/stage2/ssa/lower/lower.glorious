@@ -968,7 +968,8 @@ fn lower_clauses_go(
             cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
         };
         let (t_blk, f_blk) = (open_block(f), open_block(f));
-        when(not(dest.is_fn_ret) and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
+        let is_loop_merge = match(loop_t) { Some(lt) => dest.merge_bb == lt.merge_bb, None => false };
+        when(not(dest.is_fn_ret) and { not(is_loop_merge) } and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
         let (tid, fid) = (blk_id(&t_blk), blk_id(&f_blk));
         close_term(f, cur, STerm::CondBr(cond, tid, empty(), fid, empty()));
         let mut env = build_clause_env(preps, creps, &binds);

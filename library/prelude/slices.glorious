@@ -198,3 +198,34 @@ pub fn embed_str(path: &str) -> &'static str {
     discard(path);
     ""
 }
+
+impl<'a, T> Each for Chunks<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> EachAll for Chunks<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> Each for ChunksExact<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> EachAll for ChunksExact<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> Each for Windows<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> EachAll for Windows<'a, T> {
+    type Item = &'a [T];
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+}

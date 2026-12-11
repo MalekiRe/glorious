@@ -637,7 +637,6 @@ where A: Indexed<Element = T>, T: Use<[0, *]>, U: Use<[1, 1]> {
         _ => tail fold_from(a, n, int_add(i, 1), f(acc, *element_at(a, i)), f)
     }
 }
-fn each<A, T, e: EffectRow>(a: A, f: fn(T) -> () / e) -> () / e where A: Indexed<Element = T>, T: Use<[0, *]> { fold(a, (), fn(done, x) { f(x) }) }
 
 // A value owned anew, from one read through a reference (the library
 // specification's §3.1): of what is copied as it is read, the copy; of a

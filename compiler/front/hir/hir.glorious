@@ -212,18 +212,25 @@ fn resolve_bind_tok(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, tok: usiz
     } else if(bind_lib) { bind_lib_local(h, b, Tree::token_text(t, tok)) } else { lookup_lib_local(b, Tree::token_text(t, tok)) }
 }
 
+fn upgrade_while_decl(p: &Program, d: usize) -> usize {
+    let wd = lookup_val_decl(p, 0, "while");
+    if(d != HNONE and { d == wd }) {
+        let wl = lookup_val_decl(p, 0, "while_loop");
+        if(wl != HNONE) { wl } else { d }
+    } else { d }
+}
 fn resolve_name_expr(p: &Program, b: &Build, t: &Tree, n: usize, tok: usize, ta: usize) -> HExpr {
     when(tok == HNONE) { return(HExpr::Unresolved(HNONE, ta), @resolve_name_expr) };
     when(not(b.lib)) {
         return(match(refers_at(p, b.file, t.tokens[tok].start)) {
-            Some(Target::Binding(l)) => HExpr::Local(l), Some(Target::Declared(d)) => HExpr::Decl(d, tok, ta), None => HExpr::Unresolved(tok, ta)
+            Some(Target::Binding(l)) => HExpr::Local(l), Some(Target::Declared(d)) => HExpr::Decl(upgrade_while_decl(p, d), tok, ta), None => HExpr::Unresolved(tok, ta)
         }, @resolve_name_expr)
     };
     let mut idents = 0; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { idents = idents + 1 } };
     let txt = Tree::token_text(t, tok);
     let l = if(idents == 1) { lookup_lib_local(b, txt) } else { HNONE };
     if(l != HNONE) { HExpr::Local(l) }
-    else { let d = lookup_val_decl(p, b.module, txt); if(d != HNONE) { HExpr::Decl(d, tok, ta) } else { HExpr::Unresolved(tok, ta) } }
+    else { let d = lookup_val_decl(p, b.module, txt); if(d != HNONE) { HExpr::Decl(upgrade_while_decl(p, d), tok, ta) } else { HExpr::Unresolved(tok, ta) } }
 }
 
 fn binary_op_fallback(s: &str) -> &str {
@@ -273,6 +280,23 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
             let ((lhs, rhs), op_tok) = (two_expr_kids(p, h, b, t, n), own_op_tok(t, n));
             if(op_tok == HNONE or { lhs == HNONE } or { rhs == HNONE }) { push_lit_none(h, n) }
             else { push_ex(h, HExpr::Binary(op_tok, resolve_decl_at(p, b, t, op_tok, binary_op_fallback(Tree::binary_op_text(t, op_tok))), lhs, rhs), n) },
+        Kind::RangeExpr =>
+            let (lhs, rhs0) = two_expr_kids(p, h, b, t, n);
+            if(lhs == HNONE or { rhs0 == HNONE }) { push_lit_none(h, n) }
+            else {
+                let neg_rhs = own_has_text(t, n, "=-");
+                let incl = neg_rhs or { own_has_text(t, n, "=") };
+                let rhs = if(neg_rhs) {
+                    match(h.ex[rhs0]) {
+                        HExpr::Lit(ltok, false) => push_ex(h, HExpr::Lit(ltok, true), h.ex_cst[rhs0]),
+                        _ => push_ex(h, HExpr::Unary(own_op_tok(t, n), lookup_val_decl(p, 0, "negate"), rhs0), h.ex_cst[rhs0])
+                    }
+                } else { rhs0 };
+                let d = lookup_val_decl(p, 0, if(incl) { "range_inclusive" } else { "range" });
+                let callee = if(d != HNONE) { push_ex(h, HExpr::Decl(d, HNONE, HNONE), n) } else { push_lit_none(h, n) };
+                let sp = push_ids(h, &Vec::from_array([lhs, rhs]));
+                push_ex(h, HExpr::Call(callee, sp, HNONE), n)
+            },
         Kind::PrefixExpr =>
             let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let op_tok = own_op_tok(t, n);

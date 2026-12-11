@@ -52,9 +52,293 @@ fn repeat_n<T, E: EffectRow>(count: i64, body: fn() -> T / E) -> () / E {
     }
 }
 
+// Result of a `for` / `while` loop: `()` when no non-unit value is broken out of
+// it, or `Option<B>` when `break(val)` / `else { ... }` produces a value.
+#[lang(LoopResult)]
+pub trait LoopResult<B = Self> {
+    fn loop_break(value: B) -> Self;
+    fn loop_done() -> Self;
+}
+impl LoopResult<()> for () {
+    fn loop_break(_: ()) -> () { () }
+    fn loop_done() -> () { () }
+}
+impl<B> LoopResult<B> for Option<B> where B: Use<[1, 1]> {
+    fn loop_break(value: B) -> Option<B> { Some(value) }
+    fn loop_done() -> Option<B> { None }
+}
+
+// Unified iteration protocol for `for(source) { item => ... }` and `source.each { item => ... }`.
+// Supports early exit (`break` / `continue`); sources that own non-droppable linear
+// elements implement `EachAll` instead (used by `for_all`).
+pub trait Each {
+    type Item;
+    type Effects: EffectRow = {};
+    fn each_item<E: EffectRow>(Self, fn(Self::Item) -> () / E) -> () / E + Self::Effects;
+}
+
+// Exhaustive iteration protocol for `for_all(source) { item => ... }`: `body` is
+// guaranteed to return on every element (`F: Returns`), so strictly linear
+// `Use<[1, 1]>` collections can be drained safely without requiring `Drop`.
+pub trait EachAll {
+    type Item;
+    type Effects: EffectRow = {};
+    fn each_all<E: EffectRow>(Self, fn(Self::Item) -> () / E) -> () / E + Self::Effects where Self: Use<[1, 1]>;
+}
+
+// Effect-based generator protocol: `effect Yield<T>` + `gen { ... }`.
+pub effect Yield<T> {
+    [0, 1] yield(item: T) -> ()
+}
+pub struct Gen<F> { pub run: F }
+pub fn gen<F>(run: F) -> Gen<F> where F: Use<[0, 1]> { Gen { run: run } }
+
+impl<T, F, PE: EffectRow> Each for Gen<F>
+where
+    F: Fn<(), Output = (), Effects = Yield<T> + PE> + Use<[0, 1]>,
+    T: Use<[1, 1]>
+{
+    type Item = T;
+    type Effects = PE;
+    fn each_item<E: EffectRow>(g: Gen<F>, body: fn(T) -> () / E) -> () / E + PE {
+        handle ((g.run)()) {
+            yield(item, k) => body(item); k(()),
+            x => x
+        }
+    }
+}
+
+impl<T, F, PE: EffectRow> EachAll for Gen<F>
+where
+    F: Fn<(), Output = (), Effects = Yield<T> + PE> + Use<[0, 1]>,
+    T: Use<[1, 1]>
+{
+    type Item = T;
+    type Effects = PE;
+    fn each_all<E: EffectRow>(g: Gen<F>, body: fn(T) -> () / E) -> () / E + PE {
+        handle ((g.run)()) {
+            yield(item, k) => body(item); k(()),
+            x => x
+        }
+    }
+}
+
+// Unified `for` loop over any `Each` source, with `break` / `continue` and optional `else`.
+pub fn for<S: Each, B, R, F, E: EffectRow>(source: S, body: F) -> R / E + <S as Each>::Effects
+where
+    R: LoopResult<B>,
+    B: Use<[1, 1]>,
+    R: Use<[1, 1]>,
+    F: Fn<(S::Item,), Output = (), Effects = LoopControl<B> + E>
+{
+    handle ({
+        Each::each_item(source, fn(item) {
+            handle (body(item)) {
+                continue() => (),
+                x => x
+            }
+        });
+        LoopResult::loop_done()
+    }()) {
+        break(value) => LoopResult::loop_break(value),
+        continue() => LoopResult::loop_done(),
+        x => x
+    }
+}
+
+// Postfix `.each { x => ... }` alias for `for(source) { x => ... }` on every `Each` type.
+pub fn each<S: Each, B, R, F, E: EffectRow>(source: S, body: F) -> R / E + <S as Each>::Effects
+where
+    R: LoopResult<B>,
+    B: Use<[1, 1]>,
+    R: Use<[1, 1]>,
+    F: Fn<(S::Item,), Output = (), Effects = LoopControl<B> + E>
+{
+    for(source, body)
+}
+
+// Exhaustive `for_all` loop (no `LoopControl`): safe for strictly linear `Use<[1, 1]>` elements.
+pub fn for_all<S: EachAll, F, E: EffectRow>(source: S, body: F) -> () / E + <S as EachAll>::Effects
+where
+    S: Use<[1, 1]>,
+    F: Fn<(S::Item,), Output = (), Effects = E>,
+    F: Returns
+{
+    EachAll::each_all(source, fn(item) { body(item) })
+}
+
+// Half-open range `start..end`, inclusive range `start..=end`, and reverse/stepped views.
+pub struct Range<T> { pub start: T, pub end: T }
+pub struct RangeInclusive<T> { pub start: T, pub end: T, pub exhausted: Bool }
+pub struct RevRange<T> { pub start: T, pub end: T }
+pub struct RevRangeInclusive<T> { pub start: T, pub end: T, pub exhausted: Bool }
+pub struct StepRange<T> { pub start: T, pub end: T, pub step: T }
+pub struct StepRangeInclusive<T> { pub start: T, pub end: T, pub step: T, pub exhausted: Bool }
+
+#[inline(always)]
+pub fn range<T>(start: T, end: T) -> Range<T> { Range { start: start, end: end } }
+#[inline(always)]
+pub fn range_inclusive<T>(start: T, end: T) -> RangeInclusive<T> { RangeInclusive { start: start, end: end, exhausted: false } }
+
+impl<T> Range<T> {
+    #[inline(always)]
+    pub fn rev(r: Range<T>) -> RevRange<T> where T: Use<[0, *]> { RevRange { start: r.start, end: r.end } }
+    #[inline(always)]
+    pub fn step(r: Range<T>, by: T) -> StepRange<T> where T: Use<[0, *]> { StepRange { start: r.start, end: r.end, step: by } }
+}
+impl<T> RangeInclusive<T> {
+    #[inline(always)]
+    pub fn rev(r: RangeInclusive<T>) -> RevRangeInclusive<T> where T: Use<[0, *]> { RevRangeInclusive { start: r.start, end: r.end, exhausted: r.exhausted } }
+    #[inline(always)]
+    pub fn step(r: RangeInclusive<T>, by: T) -> StepRangeInclusive<T> where T: Use<[0, *]> { StepRangeInclusive { start: r.start, end: r.end, step: by, exhausted: r.exhausted } }
+}
+
+impl<T> Iterator for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut Range<T>) -> Option<T> { if(r.start < r.end) { let v = r.start; r.start = step_up(v); Some(v) } else { None } }
+}
+impl<T> DoubleEndedIterator for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    fn next_back(r: &mut Range<T>) -> Option<T> { if(r.start < r.end) { r.end = step_down(r.end); Some(r.end) } else { None } }
+}
+fn range_each_go<T, E: EffectRow>(i: T, end: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Step, T: Use<[0, *]> {
+    if(i < end) { body(i); tail range_each_go(step_up(i), end, body) } else { () }
+}
+impl<T> Each for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: Range<T>, body: fn(T) -> () / E) -> () / E { range_each_go(r.start, r.end, body) }
+}
+impl<T> EachAll for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: Range<T>, body: fn(T) -> () / E) -> () / E { range_each_go(r.start, r.end, body) }
+}
+
+impl<T> Iterator for RangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut RangeInclusive<T>) -> Option<T> {
+        if(r.exhausted or { r.end < r.start }) { None }
+        else { let v = r.start; if(r.start < r.end) { r.start = step_up(v) } else { r.exhausted = true }; Some(v) }
+    }
+}
+impl<T> DoubleEndedIterator for RangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    fn next_back(r: &mut RangeInclusive<T>) -> Option<T> {
+        if(r.exhausted or { r.end < r.start }) { None }
+        else { let v = r.end; if(r.start < r.end) { r.end = step_down(v) } else { r.exhausted = true }; Some(v) }
+    }
+}
+fn range_incl_each_go<T, E: EffectRow>(i: T, end: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Step, T: Use<[0, *]> {
+    body(i);
+    if(i < end) { tail range_incl_each_go(step_up(i), end, body) } else { () }
+}
+impl<T> Each for RangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: RangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { range_incl_each_go(r.start, r.end, body) } else { () }
+    }
+}
+impl<T> EachAll for RangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: RangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { range_incl_each_go(r.start, r.end, body) } else { () }
+    }
+}
+
+impl<T> Iterator for RevRange<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut RevRange<T>) -> Option<T> { if(r.start < r.end) { r.end = step_down(r.end); Some(r.end) } else { None } }
+}
+fn rev_range_each_go<T, E: EffectRow>(start: T, cur: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Step, T: Use<[0, *]> {
+    if(start < cur) { let next_c = step_down(cur); body(next_c); tail rev_range_each_go(start, next_c, body) } else { () }
+}
+impl<T> Each for RevRange<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: RevRange<T>, body: fn(T) -> () / E) -> () / E { rev_range_each_go(r.start, r.end, body) }
+}
+impl<T> EachAll for RevRange<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: RevRange<T>, body: fn(T) -> () / E) -> () / E { rev_range_each_go(r.start, r.end, body) }
+}
+
+impl<T> Iterator for RevRangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut RevRangeInclusive<T>) -> Option<T> {
+        if(r.exhausted or { r.end < r.start }) { None }
+        else { let v = r.end; if(r.start < r.end) { r.end = step_down(v) } else { r.exhausted = true }; Some(v) }
+    }
+}
+fn rev_range_incl_each_go<T, E: EffectRow>(start: T, cur: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Step, T: Use<[0, *]> {
+    body(cur);
+    if(start < cur) { tail rev_range_incl_each_go(start, step_down(cur), body) } else { () }
+}
+impl<T> Each for RevRangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: RevRangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { rev_range_incl_each_go(r.start, r.end, body) } else { () }
+    }
+}
+impl<T> EachAll for RevRangeInclusive<T> where T: Ord, T: Step, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: RevRangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { rev_range_incl_each_go(r.start, r.end, body) } else { () }
+    }
+}
+
+fn step_range_each_go<T, E: EffectRow>(i: T, end: T, step: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    if(i < end) { body(i); tail step_range_each_go(i + step, end, step, body) } else { () }
+}
+impl<T> Iterator for StepRange<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut StepRange<T>) -> Option<T> { if(r.start < r.end) { let v = r.start; r.start = v + r.step; Some(v) } else { None } }
+}
+impl<T> Each for StepRange<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: StepRange<T>, body: fn(T) -> () / E) -> () / E { step_range_each_go(r.start, r.end, r.step, body) }
+}
+impl<T> EachAll for StepRange<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: StepRange<T>, body: fn(T) -> () / E) -> () / E { step_range_each_go(r.start, r.end, r.step, body) }
+}
+
+fn step_range_incl_each_go<T, E: EffectRow>(i: T, end: T, step: T, body: fn(T) -> () / E) -> () / E where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    body(i);
+    let nxt = i + step;
+    if(i < nxt and { nxt <= end }) { tail step_range_incl_each_go(nxt, end, step, body) } else { () }
+}
+impl<T> Iterator for StepRangeInclusive<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    fn next(r: &mut StepRangeInclusive<T>) -> Option<T> {
+        if(r.exhausted or { r.end < r.start }) { None }
+        else { let v = r.start; let nxt = v + r.step; if(v < nxt and { nxt <= r.end }) { r.start = nxt } else { r.exhausted = true }; Some(v) }
+    }
+}
+impl<T> Each for StepRangeInclusive<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(r: StepRangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { step_range_incl_each_go(r.start, r.end, r.step, body) } else { () }
+    }
+}
+impl<T> EachAll for StepRangeInclusive<T> where T: Ord, T: Add<T, Output = T>, T: Use<[0, *]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(r: StepRangeInclusive<T>, body: fn(T) -> () / E) -> () / E {
+        if(not(r.exhausted) and { r.start <= r.end }) { step_range_incl_each_go(r.start, r.end, r.step, body) } else { () }
+    }
+}
+
 // The body for as long as the condition holds, given what the condition
 // found; both may leave the loop (`LoopControl`), and perform what `while`
-// does.
+// does. Returns `()` (kept for Stage-0 bootstrap compatibility; Gen1+ redirects
+// `while` to `while_loop` below which is polymorphic over `LoopResult<B>`).
 fn while<Found, Miss, Cond, Body, E: EffectRow>(condition: Cond, body: Body) -> () / E
 where
     Cond: Fn<(), Output = Result<Found, Miss>, Effects = LoopControl<()> + E>,
@@ -66,6 +350,30 @@ where
             Ok(found) => body(found),
             Err(_) => break(())
         }
+    }
+}
+
+// `LoopResult<B>`-polymorphic `while`: supports both `while({ cond }) { ... }` (`()`)
+// and `while({ cond }) { ... } else { fallback }` / `break(val)` (`Option<B>`).
+fn while_loop<Found, Miss, B, R, Cond, Body, E: EffectRow>(condition: Cond, body: Body) -> R / E
+where
+    R: LoopResult<B>,
+    B: Use<[1, 1]>,
+    R: Use<[1, 1]>,
+    Cond: Fn<(), Output = Result<Found, Miss>, Effects = LoopControl<B> + E>,
+    Body: Fn<(Found,), Output = (), Effects = LoopControl<B> + E>,
+    Found: Use<[1, 1]>
+{
+    handle (match(condition()) {
+        Ok(found) => body(found); true,
+        Err(_) => false
+    }) {
+        done => match(done) {
+            Ok(_) => tail while_loop(condition, body),
+            Err(_) => LoopResult::loop_done()
+        },
+        break(value) => LoopResult::loop_break(value),
+        continue() => tail while_loop(condition, body)
     }
 }
 

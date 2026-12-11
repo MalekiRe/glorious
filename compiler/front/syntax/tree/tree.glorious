@@ -31,7 +31,9 @@ pub enum Kind {
     QualifiedExpr, TypePathExpr, RecordExpr, RecordField, SpreadExpr,
     // Patterns (`WildPat..=AtPat`).
     WildPat, NamePat, CtorPat, RecordPat, TuplePat, ArrayPat, RestPat, LitPat, RefPat, LetPat, MutPat,
-    OrPat, RangePat, AtPat
+    OrPat, RangePat, AtPat,
+    // Binary range expression (`a..b` / `a..=b`).
+    RangeExpr
 }
 impl Use<[0, *]> for Kind {}
 impl Eq for Kind { fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) } }
@@ -56,7 +58,8 @@ pub fn kind_code(k: Kind) -> i64 {
         FnExpr => 86, UnsafeBlock => 87, LabelExpr => 88, LabelScope => 89, QualifiedExpr => 90,
         TypePathExpr => 91, RecordExpr => 92, RecordField => 93, SpreadExpr => 94, WildPat => 95,
         NamePat => 96, CtorPat => 97, RecordPat => 98, TuplePat => 99, ArrayPat => 100, RestPat => 101,
-        LitPat => 102, RefPat => 103, LetPat => 104, MutPat => 105, OrPat => 106, RangePat => 107, AtPat => 108
+        LitPat => 102, RefPat => 103, LetPat => 104, MutPat => 105, OrPat => 106, RangePat => 107, AtPat => 108,
+        RangeExpr => 109
     }
 }
 
@@ -90,7 +93,7 @@ pub fn kind_name(k: Kind) -> &'static str {
         RecordField => "RecordField", SpreadExpr => "SpreadExpr", WildPat => "WildPat", NamePat => "NamePat",
         CtorPat => "CtorPat", RecordPat => "RecordPat", TuplePat => "TuplePat", ArrayPat => "ArrayPat",
         RestPat => "RestPat", LitPat => "LitPat", RefPat => "RefPat", LetPat => "LetPat", MutPat => "MutPat",
-        OrPat => "OrPat", RangePat => "RangePat", AtPat => "AtPat"
+        OrPat => "OrPat", RangePat => "RangePat", AtPat => "AtPat", RangeExpr => "RangeExpr"
     }
 }
 
@@ -239,7 +242,7 @@ impl Tree {
     }
 }
 
-pub fn is_expr(k: Kind) -> Bool { let c = kind_code(k); (c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) }) or { k == Kind::Block } or { k == Kind::ArmBlock } }
+pub fn is_expr(k: Kind) -> Bool { let c = kind_code(k); (c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) }) or { k == Kind::RangeExpr } or { k == Kind::Block } or { k == Kind::ArmBlock } }
 pub fn is_type(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::PathType) and { c <= kind_code(Kind::SpreadType) } }
 pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::WildPat) and { c <= kind_code(Kind::AtPat) } }
 
@@ -270,10 +273,10 @@ pub fn kind_from_code(c: u8) -> Kind {
         Kind::FnExpr, Kind::UnsafeBlock, Kind::LabelExpr, Kind::LabelScope, Kind::QualifiedExpr, Kind::TypePathExpr,
         Kind::RecordExpr, Kind::RecordField, Kind::SpreadExpr, Kind::WildPat, Kind::NamePat, Kind::CtorPat,
         Kind::RecordPat, Kind::TuplePat, Kind::ArrayPat, Kind::RestPat, Kind::LitPat, Kind::RefPat, Kind::LetPat,
-        Kind::MutPat, Kind::OrPat, Kind::RangePat, Kind::AtPat
+        Kind::MutPat, Kind::OrPat, Kind::RangePat, Kind::AtPat, Kind::RangeExpr
     ];
     let idx = c as usize;
-    if(idx < 109) { tbl[idx] } else { Kind::Error }
+    if(idx < 110) { tbl[idx] } else { Kind::Error }
 }
 
 fn c_put_u32(o: &mut Vec<u8>, v: usize) {
