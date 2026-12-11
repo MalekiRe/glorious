@@ -8748,7 +8748,7 @@ fn lower_mem_op(p: &mut Program, t: &mut Types, c: &mut Cache, op: MemOp, args: 
         MemOp::Free => (op, unit_ty), MemOp::WriteBits => (op, unit_ty), MemOp::Copy => (op, unit_ty),
         MemOp::Alloc => (op, u64_ty), MemOp::Realloc => (op, u64_ty), MemOp::StaticAt => (op, u64_ty),
         MemOp::AllocUnset => (op, u64_ty), MemOp::ReallocUnset => (op, u64_ty), MemOp::Differ => (op, u64_ty),
-        MemOp::ReadBits => (op, intern(t, Ty::Int)), MemOp::Offset => (op, if(arg0_ty != NO) { arg0_ty } else { fallback_rty }),
+        MemOp::ReadBits => (op, if(fallback_rty != NO) { fallback_rty } else { intern(t, Ty::Int) }), MemOp::Offset => (op, if(arg0_ty != NO) { arg0_ty } else { fallback_rty }),
         MemOp::Atomic(k) =>
             let el_ty = if(k == 1) { first_type_arg(t, arg0_ty) } else if(k == 0 or { k == 2 } or { k == 3 }) { fallback_rty } else { NO };
             (MemOp::AtomicL(k, if(el_ty != NO and { el_ty < t.tys.len() }) { lay_of(p, t, c, el_ty).lay } else { 0 }), if(k == 1 or { k == 4 }) { unit_ty } else { fallback_rty }),

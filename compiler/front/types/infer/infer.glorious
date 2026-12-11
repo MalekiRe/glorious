@@ -3960,14 +3960,13 @@ fn check_life_sub(p: &Program, cx: &mut Cx, expected: usize, found: usize, varia
     when(expected == NONE or { found == NONE } or { depth > 12 }) { return((), @check_life_sub) };
     when(expected != found and { cx.assoc_of_var.len() > 0 }) {
         let (ea, fa) = (find_assoc_var(cx, expected), find_assoc_var(cx, found));
-        if(ea != NONE and { fa != NONE }) {
-            when(ea != fa) { check_life_sub(p, cx, ea, fa, 0, at, what, depth + 1) };
-            return((), @check_life_sub)
-        } else when(ea != NONE or { fa != NONE }) {
+        when(ea != NONE or { fa != NONE }) {
             let (ev, fv) = (find_assoc_var_node(cx, expected), find_assoc_var_node(cx, found));
             let is_gat = (ev != NONE and { HashMap::get(&cx.assoc_is_gat, &ev).is_some() })
                 or { fv != NONE and { HashMap::get(&cx.assoc_is_gat, &fv).is_some() } };
-            if(is_gat) {
+            if(ea != NONE and { fa != NONE } and { is_gat }) {
+                when(ea != fa) { check_life_sub(p, cx, ea, fa, 0, at, what, depth + 1) }
+            } else if(is_gat) {
                 let (mut elives, mut flives) = (Vec::new(), Vec::new());
                 collect_all_lives(cx, if(ea != NONE) { ea } else { expected }, &mut elives, 0);
                 collect_all_lives(cx, if(fa != NONE) { fa } else { found }, &mut flives, 0);
@@ -3981,7 +3980,9 @@ fn check_life_sub(p: &Program, cx: &mut Cx, expected: usize, found: usize, varia
             } else {
                 let er = if(ev != NONE) { match(HashMap::get(&cx.assoc_resolved, &ev)) { Some(r) => *r, None => NONE } } else { NONE };
                 let fr = if(fv != NONE) { match(HashMap::get(&cx.assoc_resolved, &fv)) { Some(r) => *r, None => NONE } } else { NONE };
-                if(ev != NONE and { er != NONE }) {
+                if(ev != NONE and { er != NONE } and { fv != NONE } and { fr != NONE }) {
+                    check_life_sub(p, cx, er, fr, variance, at, what, depth + 1)
+                } else if(ev != NONE and { er != NONE }) {
                     check_life_sub(p, cx, er, found, variance, at, what, depth + 1)
                 } else if(fv != NONE and { fr != NONE }) {
                     check_life_sub(p, cx, expected, fr, variance, at, what, depth + 1)

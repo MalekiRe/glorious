@@ -26,7 +26,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 #if defined(__APPLE__)
-#  include <malloc/malloc.h>
+/* Avoid <malloc/malloc.h> which requires Darwin-only malloc_type_id_t under Zig 0.14 + _POSIX_C_SOURCE */
+extern size_t malloc_size(const void *ptr);
 #elif defined(_WIN32)
 #  include <malloc.h>
 #else

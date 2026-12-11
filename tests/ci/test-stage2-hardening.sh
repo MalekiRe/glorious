@@ -198,8 +198,11 @@ for f in \
     "$root/docs/book/examples/ch03_linear_tx.glorious" \
     "$root/docs/book/examples/ch04_spread_variadics.glorious" \
     "$root/docs/book/examples/ch05_effects.glorious" \
+    "$root/docs/book/examples/ch06_async_pool.glorious" \
     "$root/docs/book/examples/ch07_comptime_reflect.glorious" \
+    "$root/docs/book/examples/ch08_intrinsics.glorious" \
     "$root/docs/book/examples/ch10_simd_soa.glorious" \
+    "$root/docs/book/examples/ch12_gpu_os_sim.glorious" \
     "$root/docs/site/micro/10_multishot_choose.glorious"; do
     name=$(basename "$f" .glorious)
     if ! nice -n 19 ionice -c 3 "$G" wasm "$f" -o "$work/$name.wasm" 2>"$work/$name.werr"; then
@@ -283,22 +286,25 @@ else
     bad "wasm_fiber_defer_cancel" "compile/opt failed"
 fi
 
-# 3c. Truly impossible host-OS-only examples are cleanly refused at compile time (0 runtime traps)
-for f in \
-    "$root/docs/book/examples/ch06_async_pool.glorious" \
-    "$root/docs/book/examples/ch08_intrinsics.glorious" \
-    "$root/docs/book/examples/ch12_gpu_os_sim.glorious"; do
-    name=$(basename "$f" .glorious)
-    if nice -n 19 ionice -c 3 "$G" wasm "$f" -o "$work/$name.wasm" >"$work/$name.out" 2>"$work/$name.err"; then
-        bad "wasm_refuse_$name" "expected compile-time refusal for host-only externs"
+# 3c. Truly host-OS-only C FFI externals are cleanly refused at compile time (0 runtime traps)
+cat > "$work/w_host_ffi.glorious" <<'EOF'
+extern "C" {
+    fn host_only_ioctl(fd: i32, req: i64) -> i32;
+}
+fn main() -> i64 {
+    let r = unsafe { host_only_ioctl(0i32, 0i64) };
+    r as i64
+}
+EOF
+if nice -n 19 ionice -c 3 "$G" wasm "$work/w_host_ffi.glorious" -o "$work/w_host_ffi.wasm" >"$work/w_host_ffi.out" 2>"$work/w_host_ffi.err"; then
+    bad "wasm_refuse_host_ffi" "expected compile-time refusal for host-only externs"
+else
+    if grep -q "unsupported host/OS external" "$work/w_host_ffi.err"; then
+        ok "wasm_refuse_host_ffi (clean compile-time refusal for host-only externs)"
     else
-        if grep -q "unsupported host/OS external" "$work/$name.err"; then
-            ok "wasm_refuse_$name (clean compile-time refusal for host-only externs)"
-        else
-            bad "wasm_refuse_$name" "unexpected error: $(cat "$work/$name.err")"
-        fi
+        bad "wasm_refuse_host_ffi" "unexpected error: $(cat "$work/w_host_ffi.err")"
     fi
-done
+fi
 
 echo ""
 echo "=== [4/4] Type-Level for_fields_of<T> & Zero Null-Ref Sites in std::soa ==="
