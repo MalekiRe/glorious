@@ -20,13 +20,14 @@
 // what it needs (`Glorious.toml`): it is built by glorious-build.
 
 pub mod collect;
+pub mod assets;
 pub mod render;
 
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, read_text, write_text, make_dir, args, env, exit};
 use front::names::{load};
 use collect::{Docs, collect, load_library};
-use render::{module_page, index_page, all_page, search_index, style, search_script};
+use render::{module_page, index_page, all_page, source_page, search_index, style, search_script};
 
 fn usage() -> &'static str { "usage: glorious-doc [--markdown] [--library LIB] [--library-docs URL] DIR|FILE OUT_DIR" }
 
@@ -76,7 +77,7 @@ fn put(out: &str, name: &str, text: &str) -> Bool / {std::host::FileWrite, std::
 }
 
 // Every file of the documentation into `out`; whether all were written.
-fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::FileWrite, std::host::Console} {
+fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::FileWrite, std::host::FileChange, std::host::Console} {
     let ext = if(md) { ".md" } else { ".html" };
     let mut ok = true;
     for_n(d.pages.len()) { i =>
@@ -93,6 +94,18 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
     let search = search_index(d, md);
     when(not(put(out, "search.json", search.as_str()))) { ok = false };
     when(not(md)) {
+        let mut any_src = false;
+        for_n(d.src_slugs.len()) { f => when(d.src_slugs[f].len() > 0) { any_src = true } };
+        when(any_src) {
+            match(make_dir(String::from(out) + "/src")) { _ => () };
+            for_n(d.src_slugs.len()) { f =>
+                when(d.src_slugs[f].len() > 0) {
+                    let sname = String::from("src/") + d.src_slugs[f].as_str() + ".html";
+                    let spage = source_page(d, f);
+                    when(not(put(out, sname.as_str(), spage.as_str()))) { ok = false }
+                }
+            }
+        };
         when(not(put(out, "search-index.js", (String::from("var SEARCH_INDEX = ") + search.as_str().trim_end() + ";\n").as_str()))) { ok = false };
         when(not(put(out, "search.js", search_script().as_str()))) { ok = false };
         when(not(put(out, "style.css", style().as_str()))) { ok = false }

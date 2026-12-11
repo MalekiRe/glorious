@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source shapes.glorious — Glorious Docs</title>
+<link rel="stylesheet" href="../style.css">
+<script>(function(){try{var t=localStorage.getItem('glorious-doc-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+</head>
+<body data-root="../">
+<header class="topbar">
+<button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="Toggle sidebar">&#9776;</button>
+<a class="brand" href="../index.html"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="3.5" fill="#212226" stroke="#e8b04b" stroke-width="1.8"/><path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="13" r="1.4" fill="#e8b04b"/></svg><span>glorious-doc</span></a>
+<nav class="nav-links"><a href="../index.html">Modules</a><a href="../all.html">All Items</a></nav>
+<div class="search-wrap"><input id="search" type="search" placeholder="Search symbols, /Effect, linear, fn:name..." aria-label="Search documentation" autocomplete="off"><kbd class="search-kbd">/</kbd></div>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">&#9728;</button>
+</header>
+<div class="layout">
+<aside class="sidebar">
+<div class="sb-title">Navigation</div>
+<details class="sb-group" open><summary>Modules</summary><ul class="sb-list">
+<li><a href="../crate.html" title="shapes">shapes</a></li>
+<li><a href="../crate.geometry.html" title="geometry">geometry</a></li>
+<li><a href="../crate.report.html" title="report">report</a></li>
+</ul></details>
+</aside>
+<main class="content">
+<section id="search-panel" aria-label="Search results">
+<div class="search-meta"><strong>Search Results</strong><span id="search-count"></span></div>
+<div class="search-hints">Try: <code>/Console</code> <code>/pure</code> <code>linear</code> <code>affine</code> <code>copy</code> <code>fn:</code> <code>effect:</code> (Esc to close)</div>
+<ul id="results"></ul>
+</section>
+<div id="page-content">
+<div class="page-head"><h1>Source <code>shapes.glorious</code></h1><a class="src-link" href="../crate.html">[docs]</a></div>
+<div class="src-wrap">
+<div class="src-line" id="L1"><a class="ln" href="#L1">1</a><span class="lc"><span class="tok-comment">// Shapes, and what can be said of them: the program `glorious-doc`&#39;s</span></span></div>
+<div class="src-line" id="L2"><a class="ln" href="#L2">2</a><span class="lc"><span class="tok-comment">// tests document.</span></span></div>
+<div class="src-line" id="L3"><a class="ln" href="#L3">3</a><span class="lc"><span class="tok-comment">//</span></span></div>
+<div class="src-line" id="L4"><a class="ln" href="#L4">4</a><span class="lc"><span class="tok-comment">// Its parts:</span></span></div>
+<div class="src-line" id="L5"><a class="ln" href="#L5">5</a><span class="lc"><span class="tok-comment">//</span></span></div>
+<div class="src-line" id="L6"><a class="ln" href="#L6">6</a><span class="lc"><span class="tok-comment">// - `geometry`, the shapes and their areas;</span></span></div>
+<div class="src-line" id="L7"><a class="ln" href="#L7">7</a><span class="lc"><span class="tok-comment">// - `report`, how they are shown.</span></span></div>
+<div class="src-line" id="L8"><a class="ln" href="#L8">8</a><span class="lc"><span class="tok-comment">//</span></span></div>
+<div class="src-line" id="L9"><a class="ln" href="#L9">9</a><span class="lc"><span class="tok-comment">// Made so:</span></span></div>
+<div class="src-line" id="L10"><a class="ln" href="#L10">10</a><span class="lc"><span class="tok-comment">//</span></span></div>
+<div class="src-line" id="L11"><a class="ln" href="#L11">11</a><span class="lc"><span class="tok-comment">//     glorious-doc tools/doc/test/files/shapes.glorious OUT</span></span></div>
+<div class="src-line" id="L12"><a class="ln" href="#L12">12</a><span class="lc"><span class="tok-comment">//</span></span></div>
+<div class="src-line" id="L13"><a class="ln" href="#L13">13</a><span class="lc"><span class="tok-comment">// expect:</span></span></div>
+<div class="src-line" id="L14"><a class="ln" href="#L14">14</a><span class="lc"><span class="tok-comment">// 12</span></span></div>
+<div class="src-line" id="L15"><a class="ln" href="#L15">15</a><span class="lc"><span class="tok-kw">mod</span> geometry;</span></div>
+<div class="src-line" id="L16"><a class="ln" href="#L16">16</a><span class="lc"></span></div>
+<div class="src-line" id="L17"><a class="ln" href="#L17">17</a><span class="lc"><span class="tok-comment">// How shapes are shown.</span></span></div>
+<div class="src-line" id="L18"><a class="ln" href="#L18">18</a><span class="lc"><span class="tok-kw">mod</span> report {</span></div>
+<div class="src-line" id="L19"><a class="ln" href="#L19">19</a><span class="lc">    <span class="tok-kw">use</span> crate::<a href="../crate.geometry.html">geometry</a>::{<a href="../crate.geometry.html#enum.Shape">Shape</a>, <a href="../crate.geometry.html#trait.Area">Area</a>};</span></div>
+<div class="src-line" id="L20"><a class="ln" href="#L20">20</a><span class="lc"></span></div>
+<div class="src-line" id="L21"><a class="ln" href="#L21">21</a><span class="lc">    <span class="tok-comment">// A line about a shape: its name, then its area.</span></span></div>
+<div class="src-line" id="L22"><a class="ln" href="#L22">22</a><span class="lc">    <span class="tok-kw">pub</span> <span class="tok-kw">fn</span> line(s: &amp;<a href="../crate.geometry.html#enum.Shape">Shape</a>) -&gt; <span class="tok-type">String</span> {</span></div>
+<div class="src-line" id="L23"><a class="ln" href="#L23">23</a><span class="lc">        <span class="tok-type">String</span>::from(<a href="../crate.geometry.html#enum.Shape">Shape</a>::<a href="../crate.geometry.html#fn.Shape.name">name</a>(s)) + <span class="tok-str">&quot; &quot;</span> + <a href="../crate.geometry.html#trait.Area">Area</a>::<a href="../crate.geometry.html#method.Area.area">area</a>(s).to_string().as_str()</span></div>
+<div class="src-line" id="L24"><a class="ln" href="#L24">24</a><span class="lc">    }</span></div>
+<div class="src-line" id="L25"><a class="ln" href="#L25">25</a><span class="lc"></span></div>
+<div class="src-line" id="L26"><a class="ln" href="#L26">26</a><span class="lc">    <span class="tok-comment">// Not shown: it is not `pub`.</span></span></div>
+<div class="src-line" id="L27"><a class="ln" href="#L27">27</a><span class="lc">    <span class="tok-kw">fn</span> hidden() -&gt; <span class="tok-type">i64</span> { <span class="tok-num">0</span> }</span></div>
+<div class="src-line" id="L28"><a class="ln" href="#L28">28</a><span class="lc">}</span></div>
+<div class="src-line" id="L29"><a class="ln" href="#L29">29</a><span class="lc"></span></div>
+<div class="src-line" id="L30"><a class="ln" href="#L30">30</a><span class="lc"><span class="tok-kw">pub</span> <span class="tok-kw">use</span> <a href="../crate.geometry.html">geometry</a>::{<a href="../crate.geometry.html#enum.Shape">Shape</a>, <a href="../crate.geometry.html#trait.Area">Area</a>, <a href="../crate.geometry.html#fn.unit_square">unit_square</a>};</span></div>
+<div class="src-line" id="L31"><a class="ln" href="#L31">31</a><span class="lc"></span></div>
+<div class="src-line" id="L32"><a class="ln" href="#L32">32</a><span class="lc"><span class="tok-comment">// The largest area of some shapes.</span></span></div>
+<div class="src-line" id="L33"><a class="ln" href="#L33">33</a><span class="lc"><span class="tok-kw">fn</span> largest(shapes: &amp;<span class="tok-type">Vec</span>&lt;<a href="../crate.geometry.html#enum.Shape">Shape</a>&gt;) -&gt; <span class="tok-type">i64</span> {</span></div>
+<div class="src-line" id="L34"><a class="ln" href="#L34">34</a><span class="lc">    <span class="tok-kw">let</span> <span class="tok-kw">mut</span> most = <span class="tok-num">0</span>;</span></div>
+<div class="src-line" id="L35"><a class="ln" href="#L35">35</a><span class="lc">    <span class="tok-kw">let</span> <span class="tok-kw">mut</span> k = <span class="tok-num">0</span>;</span></div>
+<div class="src-line" id="L36"><a class="ln" href="#L36">36</a><span class="lc">    <span class="tok-ctrl">while</span>({ k &lt; shapes.len() }) {</span></div>
+<div class="src-line" id="L37"><a class="ln" href="#L37">37</a><span class="lc">        <span class="tok-kw">let</span> a = <a href="../crate.geometry.html#trait.Area">Area</a>::<a href="../crate.geometry.html#method.Area.area">area</a>(&amp;shapes[k]);</span></div>
+<div class="src-line" id="L38"><a class="ln" href="#L38">38</a><span class="lc">        <span class="tok-ctrl">if</span>(a &gt; most) { most = a } <span class="tok-ctrl">else</span> { () };</span></div>
+<div class="src-line" id="L39"><a class="ln" href="#L39">39</a><span class="lc">        k = k + <span class="tok-num">1</span></span></div>
+<div class="src-line" id="L40"><a class="ln" href="#L40">40</a><span class="lc">    };</span></div>
+<div class="src-line" id="L41"><a class="ln" href="#L41">41</a><span class="lc">    most</span></div>
+<div class="src-line" id="L42"><a class="ln" href="#L42">42</a><span class="lc">}</span></div>
+<div class="src-line" id="L43"><a class="ln" href="#L43">43</a><span class="lc"></span></div>
+<div class="src-line" id="L44"><a class="ln" href="#L44">44</a><span class="lc"><span class="tok-kw">fn</span> main() -&gt; <span class="tok-type">i64</span> {</span></div>
+<div class="src-line" id="L45"><a class="ln" href="#L45">45</a><span class="lc">    <span class="tok-kw">let</span> shapes = <span class="tok-type">Vec</span>::from_array([<a href="../crate.geometry.html#fn.unit_square">unit_square</a>(), <a href="../crate.geometry.html#enum.Shape">Shape</a>::<a href="../crate.geometry.html#variant.Shape.Rect">Rect</a>(<a href="../crate.geometry.html">geometry</a>::<a href="../crate.geometry.html#struct.Point">Point</a> { <a href="../crate.geometry.html#field.Point.x">x</a>: <span class="tok-num">0</span>, <a href="../crate.geometry.html#field.Point.y">y</a>: <span class="tok-num">0</span> }, <a href="../crate.geometry.html">geometry</a>::<a href="../crate.geometry.html#struct.Point">Point</a> { <a href="../crate.geometry.html#field.Point.x">x</a>: <span class="tok-num">3</span>, <a href="../crate.geometry.html#field.Point.y">y</a>: <span class="tok-num">4</span> })]);</span></div>
+<div class="src-line" id="L46"><a class="ln" href="#L46">46</a><span class="lc">    <a href="../crate.html#fn.largest">largest</a>(&amp;shapes)</span></div>
+<div class="src-line" id="L47"><a class="ln" href="#L47">47</a><span class="lc">}</span></div>
+<div class="src-line" id="L48"><a class="ln" href="#L48">48</a><span class="lc"></span></div>
+</div>
+</div>
+</main>
+</div>
+<script src="../search-index.js"></script>
+<script src="../search.js"></script>
+</body>
+</html>

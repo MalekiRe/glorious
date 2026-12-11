@@ -1,24 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Program shapes</title>
+<title>Program shapes — Glorious Docs</title>
 <link rel="stylesheet" href="style.css">
+<script>(function(){try{var t=localStorage.getItem('glorious-doc-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 </head>
-<body>
-<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
-<main>
-<h1>Program shapes</h1>
-<p class="search"><input id="search" type="search" placeholder="Search" aria-label="Search" autocomplete="off"></p>
+<body data-root="">
+<header class="topbar">
+<button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="Toggle sidebar">&#9776;</button>
+<a class="brand" href="index.html"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="3.5" fill="#212226" stroke="#e8b04b" stroke-width="1.8"/><path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="13" r="1.4" fill="#e8b04b"/></svg><span>glorious-doc</span></a>
+<nav class="nav-links"><a href="index.html">Modules</a><a href="all.html">All Items</a></nav>
+<div class="search-wrap"><input id="search" type="search" placeholder="Search symbols, /Effect, linear, fn:name..." aria-label="Search documentation" autocomplete="off"><kbd class="search-kbd">/</kbd></div>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">&#9728;</button>
+</header>
+<div class="layout">
+<aside class="sidebar">
+<div class="sb-title">Navigation</div>
+<details class="sb-group" open><summary>Modules</summary><ul class="sb-list">
+<li><a href="crate.html" title="shapes">shapes</a></li>
+<li><a href="crate.geometry.html" title="geometry">geometry</a></li>
+<li><a href="crate.report.html" title="report">report</a></li>
+</ul></details>
+</aside>
+<main class="content">
+<section id="search-panel" aria-label="Search results">
+<div class="search-meta"><strong>Search Results</strong><span id="search-count"></span></div>
+<div class="search-hints">Try: <code>/Console</code> <code>/pure</code> <code>linear</code> <code>affine</code> <code>copy</code> <code>fn:</code> <code>effect:</code> (Esc to close)</div>
 <ul id="results"></ul>
+</section>
+<div id="page-content">
+<h1>Program shapes</h1>
+<div class="stats-bar"><span class="stat-chip">3 modules</span><span class="stat-chip">13 items</span><span class="stat-chip">1 effects</span><span class="stat-chip">Press <kbd>/</kbd> to search</span></div>
 <h2 id="modules">Modules</h2>
 <ul class="modules">
-<li><a href="crate.html"><code>shapes</code></a> — Shapes, and what can be said of them: the program <code>glorious-doc</code>'s tests document.</li>
-<li><a href="crate.geometry.html"><code>geometry</code></a> — The shapes, and their areas.</li>
-<li><a href="crate.report.html"><code>report</code></a> — How shapes are shown.</li>
+<li><a href="crate.html"><code>shapes</code></a><span class="mod-desc">Shapes, and what can be said of them: the program <code>glorious-doc</code>&#39;s tests document.</span></li>
+<li><a href="crate.geometry.html"><code>geometry</code></a><span class="mod-desc">The shapes, and their areas.</span></li>
+<li><a href="crate.report.html"><code>report</code></a><span class="mod-desc">How shapes are shown.</span></li>
 </ul>
+</div>
 </main>
+</div>
 <script src="search-index.js"></script>
 <script src="search.js"></script>
 </body>

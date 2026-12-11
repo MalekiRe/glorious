@@ -66,7 +66,7 @@ A rectangle, by two opposite corners.
 
 <a id="fn.Shape.name"></a>
 
-<pre class="sig"><code>pub fn name(s: &amp;<a href="crate.geometry.md#enum.Shape">Shape</a>) -&gt; &amp;'static str</code></pre>
+<pre class="sig"><code>pub fn name(s: &amp;<a href="crate.geometry.md#enum.Shape">Shape</a>) -&gt; &amp;&#39;static str</code></pre>
 
 What the shape is called.
 

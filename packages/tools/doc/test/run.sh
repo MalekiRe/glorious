@@ -63,6 +63,18 @@ if ! $update; then
         if sh "$here/check.sh" "$out" "$root/library" > "$work/check"; then pass "library ($(( (end - start) / 1000000 )) ms): $(tr '\n' ';' < "$work/check")"
         else fail "library"; head -20 "$work/check"
         fi
+        # Verify v2 stdlib metadata: linearity badges, effect pills, [src] pages, valid JS.
+        if [ -f "$out/src/std.sync.html" ] \
+            && [ -f "$out/src/std.host.html" ] \
+            && grep -q 'Linear Use&lt;\[1, 1\]&gt;' "$out/std.sync.html" \
+            && grep -q 'Affine / Drop' "$out/std.sync.html" \
+            && grep -q 'badge-copy' "$out/std.time.html" \
+            && grep -q 'pill-eff.*/ FileRead' "$out/std.host.html" \
+            && grep -q 'src/std.sync.html#L' "$out/std.sync.html" \
+            && { ! command -v node >/dev/null 2>&1 || (node --check "$out/search.js" && node --check "$out/search-index.js"); }; then
+            pass "library v2 (pills, linearity badges, src views, valid JS)"
+        else fail "library v2 (pills, linearity badges, src views, valid JS)"
+        fi
     else fail "library: glorious-doc failed"
     fi
     # The program's names of the library linked to the library's pages, and
@@ -110,6 +122,100 @@ EOF
         else fail "modern syntax (///, attrs, effects)"; cat "$work/check"
         fi
     else fail "modern syntax: glorious-doc failed"
+    fi
+    # v2 features: effect pills, linearity badges, [src] views, rich Markdown,
+    # HTML XSS escaping, and search.json / search-index.js metadata.
+    cat > "$work/v2.glorious" << 'EOF'
+//! # V2 Doc Demo
+//!
+//! Rich **Markdown** with *emphasis*, `inline_code`, [Glorious](https://glorious-lang.org),
+//! blocked [xss](javascript:alert(1)), and escaped `<T>` & `'a` & "quotes" & <script>alert(1)</script>.
+//!
+//! ## Example
+//!
+//! ```glorious
+//! let x = pure_add(1, 2);
+//! ```
+//!
+//! > Note: effects are tracked statically.
+//!
+//! 1. First step
+//! 2. Second step
+
+/// A strictly linear file token.
+pub struct LinearToken { pub id: i64 }
+impl Use<[1, 1]> for LinearToken {}
+
+/// An affine resource with a destructor.
+pub struct ManagedBuf { pub cap: usize }
+impl Use<[0, 1]> for ManagedBuf {}
+impl Drop for ManagedBuf {
+    fn drop(self: ManagedBuf) { () }
+}
+
+/// A copyable 2D vector.
+pub struct Vec2 { pub x: f64, pub y: f64 }
+impl Use<[0, *]> for Vec2 {}
+
+/// Logging effect with one-shot op.
+pub effect Log {
+    [1, 1] write(msg: &str) -> ()
+}
+
+/// Metrics effect.
+pub effect Metrics {
+    bump(n: i64) -> ()
+}
+
+/// Pure arithmetic function.
+pub fn pure_add(a: i64, b: i64) -> i64 { a + b }
+
+/// Multi-effect function using `Log` and `Metrics`.
+pub fn logged_step(x: i64) -> i64 / {Log, Metrics} {
+    write("step");
+    bump(1);
+    x + 1
+}
+
+/// Effect-polymorphic higher-order helper over `<T>` and `'a`.
+pub fn with_ref<'a, T, E: EffectRow>(x: &'a T, f: fn(&'a T) -> i64 / E) -> i64 / E {
+    f(x)
+}
+EOF
+    out=$work/v2
+    if "$bin" --library "$root/library" "$work/v2.glorious" "$out" > /dev/null; then
+        if sh "$here/check.sh" "$out" > "$work/check" \
+            && [ -f "$out/src/crate.html" ] \
+            && grep -q 'badge-linear.*Linear Use&lt;\[1, 1\]&gt;' "$out/crate.html" \
+            && grep -q 'badge-affine.*Affine / Drop' "$out/crate.html" \
+            && grep -q 'badge-copy.*Copy' "$out/crate.html" \
+            && grep -q 'pill-pure.*pure' "$out/crate.html" \
+            && grep -q 'pill-eff.*/ Log' "$out/crate.html" \
+            && grep -q 'pill-eff.*/ Metrics' "$out/crate.html" \
+            && grep -q 'pill-eff-poly.*/ E' "$out/crate.html" \
+            && grep -q 'pill-qty.*\[1, 1\]' "$out/crate.html" \
+            && grep -q 'href="src/crate.html#L' "$out/crate.html" \
+            && grep -q 'id="L1"' "$out/src/crate.html" \
+            && grep -q '<h4>Example</h4>' "$out/crate.html" \
+            && grep -q '<pre class="code-block"><code class="lang-glorious"><span class="tok-kw">let</span>' "$out/crate.html" \
+            && grep -q '<strong>Markdown</strong>' "$out/crate.html" \
+            && grep -q '<em>emphasis</em>' "$out/crate.html" \
+            && grep -q '<a href="https://glorious-lang.org">Glorious</a>' "$out/crate.html" \
+            && ! grep -q 'href="javascript:' "$out/crate.html" \
+            && grep -q '&lt;script&gt;alert(1)&lt;/script&gt;' "$out/crate.html" \
+            && ! grep -q '<script>alert(1)</script>' "$out/crate.html" \
+            && grep -q '<blockquote>' "$out/crate.html" \
+            && grep -q '<ol>' "$out/crate.html" \
+            && grep -q '"effects":\["Log","Metrics"\]' "$out/search.json" \
+            && grep -q '"linearity":"linear"' "$out/search.json" \
+            && grep -q '"linearity":"affine","drop":true' "$out/search.json" \
+            && grep -q '"linearity":"copy"' "$out/search.json" \
+            && grep -q '"pure":true' "$out/search.json" \
+            && { ! command -v node >/dev/null 2>&1 || (node --check "$out/search.js" && node --check "$out/search-index.js"); }; then
+            pass "v2 features (pills, linearity, src, markdown, XSS escaping, search index): $(tail -1 "$work/check")"
+        else fail "v2 features"; cat "$work/check"
+        fi
+    else fail "v2 features: glorious-doc failed"
     fi
     echo "$ok passed, $bad failed"
 fi

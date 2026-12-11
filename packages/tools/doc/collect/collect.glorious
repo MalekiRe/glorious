@@ -2,16 +2,17 @@
 // resolved (`front::names`): a page for each module, with the items others
 // can name (in the prelude and in a program's first module, every item:
 // nothing there is written `pub`), each with the comment written right
-// before it; the implementations, each under the type it is for; and where
-// each declaration shown is (`Target`), for the links from the names in
-// signatures, found by what the names refer to.
+// before it; the implementations, each under the type it is for; Glorious
+// effect rows and linearity/ownership metadata; source line numbers and
+// source file slugs for `[src]` views; and where each declaration shown is
+// (`Target`), for the links from the names in signatures.
 //
 // A comment is an item's when it is a run of `//` lines right before the
 // item (or its attributes), each on a line of its own, no blank line
-// between them and the item: the library's way (it has no `///`). The
-// comment that starts a module's file is the module's, not its first
-// item's; in an example, the lines from `expect:` on (its expected output)
-// are left out.
+// between them and the item: the library's way (it also supports `///` and
+// `//!`). The comment that starts a module's file is the module's, not its
+// first item's; in an example, the lines from `expect:` on (its expected
+// output) are left out.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -26,14 +27,22 @@ use crate::front::names::body::{module_items};
 // word shown for it (`fn`, `struct`, `enum`, `type`, `trait`, `effect`,
 // `const`, `let`, `mod`, `use`, `field`, `variant`, `method`, `op`, and
 // `infixl`, `infixr`, `infix`, `prefix`, `coerce`); `node` the node that
-// declares it in `file`; `anchor` its place in its page.
+// declares it in `file`; `anchor` its place in its page; `line` its 1-based
+// source line number; `effects` its effect row elements; `use_class` and
+// `has_drop` its ownership/linearity classification.
 pub struct Entry {
     pub kind: String,
     pub name: String,
     pub anchor: String,
     pub file: usize,
     pub node: usize,
+    pub line: usize,
     pub doc: String,
+    pub effects: Vec<String>,
+    pub has_effect_row: Bool,
+    pub quantity: String,
+    pub use_class: String,
+    pub has_drop: Bool,
     pub members: Vec<Entry>,
     // Of a type: the implementations for it; of a trait: those of it
     // (numbers in `Docs::impls`).
@@ -43,33 +52,36 @@ pub struct Entry {
     pub sub: usize
 }
 
-// An implementation: where it is written (`file`, `node`, the page of its
-// module `home`), its comment, the type's own functions and values it
+// An implementation: where it is written (`file`, `node`, `line`, the page
+// of its module `home`), its comment, the type's own functions and values it
 // gives that are shown, and where it is shown (`page`, `anchor`; `page`
 // `NO` where it is not: an implementation for a type that is not shown).
 pub struct Impl {
     pub file: usize,
     pub node: usize,
+    pub line: usize,
     pub home: usize,
     pub doc: String,
     pub members: Vec<Entry>,
     pub page: usize,
     pub anchor: String,
     // Of a type's own: the type's name (as the owner of its functions).
-    pub owner: String
+    pub owner: String,
+    // Of a trait impl: the trait's short name (empty for inherent impls).
+    pub trait_name: String
 }
 
 // A module's page: the module, its name as shown (`std::option`; the
 // prelude `prelude`; a program's first module by its file's name), the
-// name of its file (without `.html`/`.md`), its comment, its items, and
-// the implementations shown on it that are not under one of its types.
-// `external`: a module of the library, for a program whose documentation
-// links to the library's made apart (`Docs::base`): not written, its items
-// only where they are there.
+// name of its file (without `.html`/`.md`), its primary source file and
+// starting line, its comment, its items, and the implementations shown on
+// it that are not under one of its types.
 pub struct Page {
     pub module: usize,
     pub name: String,
     pub file: String,
+    pub src_file: usize,
+    pub line: usize,
     pub doc: String,
     pub entries: Vec<Entry>,
     pub loose: Vec<usize>,
@@ -90,7 +102,9 @@ pub struct Docs {
     // The page of each module, `NO` for none.
     pub page_of: Vec<usize>,
     // Where the library's documentation is, for the external pages.
-    pub base: String
+    pub base: String,
+    // Output filename slug under `src/` for each file in `p.files` (empty if no source page).
+    pub src_slugs: Vec<String>
 }
 
 pub fn node_key(file: usize, node: usize) -> String { file.to_string() + ":" + node.to_string().as_str() }
@@ -99,6 +113,21 @@ fn joined(parts: &Vec<String>, sep: &str) -> String {
     let mut out = String::new();
     for_n(parts.len()) { k => when(k > 0) { out.push_str(sep) }; out.push_str(parts[k].as_str()) };
     out
+}
+
+fn stem_of_path(path: &str) -> String {
+    let mut end = path.len();
+    while({ end > 1 and { int(path.byte(end - 1)) == 47 } }) { end = end - 1 };
+    let t = path.slice(0, end);
+    let mut k = t.len();
+    let mut from = 0;
+    let mut going = true;
+    while({ going and { k > 0 } }) {
+        k = k - 1;
+        when(int(t.byte(k)) == 47) { from = k + 1; going = false }
+    };
+    let base = t.slice(from, t.len());
+    if(base.ends_with(".glorious")) { String::from(base.slice(0, base.len() - 9)) } else { String::from(base) }
 }
 
 // ---------------------------------------------------------------- loading
@@ -192,6 +221,143 @@ pub fn target_of(d: &Docs, decl: usize) -> Option<(usize, String)> {
     }
 }
 
+// ---------------------------------------------------------------- metadata
+
+// 1-based line number where node `n` begins.
+pub fn line_of(t: &Tree, n: usize) -> usize {
+    let (start_byte, _) = Tree::span(t, n);
+    Tree::line_col_at(t, start_byte).0
+}
+
+// Clean single-line representation of an AST subtree (e.g. an effect term
+// or quantity), stripping comments and normalizing whitespace.
+fn compact_node_text(t: &Tree, n: usize) -> String {
+    let node = t.nodes[n];
+    let mut out = String::new();
+    let mut space = false;
+    let mut k = node.start;
+    while({ k < node.end }) {
+        let kind = t.tokens[k].kind;
+        if(kind == TokenKind::Space or { kind == TokenKind::Comment }) { space = true }
+        else {
+            let txt = Tree::token_text(t, k);
+            let no_space_before = txt == "," or { txt == ">" } or { txt == ")" } or { txt == "]" } or { txt == "::" } or { txt == ";" };
+            let no_space_after = out.as_str().ends_with("<") or { out.as_str().ends_with("(") } or { out.as_str().ends_with("[") } or { out.as_str().ends_with("::") };
+            when(space and { out.len() > 0 } and { not(no_space_before) } and { not(no_space_after) }) {
+                out.push_str(" ")
+            };
+            space = false;
+            out.push_str(txt)
+        };
+        k = k + 1
+    };
+    out
+}
+
+// Extract the effect row terms of a callable (`Fn`, `TraitFn`, `ExternFn`),
+// plus whether an explicit `/ ...` effect row was written.
+fn extract_effects(t: &Tree, n: usize) -> (Vec<String>, Bool) {
+    let row = match(Tree::fn_result(t, n)) {
+        Some(r) => match(Tree::result_effects(t, r)) {
+            Some(er) => Some(er),
+            None => Tree::child(t, n, Kind::EffectRow)
+        },
+        None => Tree::child(t, n, Kind::EffectRow)
+    };
+    match(row) {
+        None => (Vec::new(), false),
+        Some(er) =>
+            let kids = Tree::children(t, er);
+            let mut out: Vec<String> = Vec::new();
+            for_n(kids.len()) { i =>
+                let txt = compact_node_text(t, kids[i]);
+                when(txt.len() > 0) { Vec::push(&mut out, txt) }
+            };
+            (out, true)
+    }
+}
+
+// Extract `[lo, hi]` quantity annotation on an `EffectOp` (if written).
+fn extract_quantity(t: &Tree, n: usize) -> String {
+    match(Tree::child(t, n, Kind::Quantity)) {
+        Some(q) => compact_node_text(t, q),
+        None => String::new()
+    }
+}
+
+// Classify `Use<[lo, hi]>` from an `impl` node `impl_node` (whose direct
+// `Kind::Quantity` child holds `[lo, hi]`, with fallback to scanning `tr_node`).
+fn extract_use_class(t: &Tree, impl_node: usize, tr_node: usize) -> String {
+    let mut raw = String::new();
+    match(Tree::child(t, impl_node, Kind::Quantity)) {
+        Some(q) =>
+            let qn = t.nodes[q];
+            let mut k = qn.start;
+            while({ k < qn.end }) {
+                let kind = t.tokens[k].kind;
+                when(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
+                    raw.push_str(Tree::token_text(t, k))
+                };
+                k = k + 1
+            },
+        None =>
+            let node = t.nodes[tr_node];
+            let mut inside = false;
+            let mut k = node.start;
+            while({ k < node.end }) {
+                let kind = t.tokens[k].kind;
+                when(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
+                    let txt = Tree::token_text(t, k);
+                    if(not(inside)) {
+                        when(txt == "<") { inside = true }
+                    } else if(txt == ">") {
+                        inside = false
+                    } else {
+                        raw.push_str(txt)
+                    }
+                };
+                k = k + 1
+            }
+    };
+    let r = raw.as_str();
+    if(r == "[1,1]") { String::from("linear") }
+    else if(r == "[0,1]") { String::from("affine") }
+    else if(r == "[0,*]" or { r == "[0,infinity]" }) { String::from("copy") }
+    else if(r == "[1,*]" or { r == "[1,infinity]" }) { String::from("relevant") }
+    else { raw }
+}
+
+// Check if attributes wrapping `n` mention `Copy` (e.g. `#[derive(Copy)]`).
+fn has_copy_attr(t: &Tree, n: usize) -> Bool {
+    let mut cur = n;
+    let mut found = false;
+    let mut going = true;
+    while({ going and { not(found) } }) {
+        match(Tree::parent(t, cur)) {
+            Some(q) =>
+                if(Tree::kind(t, q) == Kind::Attr) {
+                    let start = t.nodes[q].start;
+                    let end = t.nodes[cur].start;
+                    let mut k = start;
+                    while({ k < end and { not(found) } }) {
+                        when(t.tokens[k].kind == TokenKind::Ident) {
+                            let w = Tree::token_text(t, k);
+                            when(w == "Copy" or { w == "copy" }) { found = true }
+                        };
+                        k = k + 1
+                    };
+                    cur = q
+                } else { going = false },
+            None => going = false
+        }
+    };
+    found
+}
+
+fn use_class_priority(c: &str) -> i64 {
+    if(c == "linear") { 4 } else if(c == "affine") { 3 } else if(c == "relevant") { 2 } else if(c == "copy") { 1 } else if(c.len() > 0) { 1 } else { 0 }
+}
+
 // ---------------------------------------------------------------- comments
 
 fn newlines(s: &str) -> usize {
@@ -265,7 +431,11 @@ pub fn summary(doc: &str) -> String {
     let mut going = true;
     while({ going and { k < lines.len() } }) {
         let line = lines[k].trim();
-        if(line.len() == 0 or { lines[k].starts_with("    ") }) { going = false } else {
+        if(line.len() == 0 or { lines[k].starts_with("    ") } or { line.starts_with("```") }) { going = false }
+        else if(line.starts_with("#")) {
+            // Skip heading line if nothing collected yet, or stop.
+            if(out.len() > 0) { going = false } else { k = k + 1 }
+        } else {
             when(out.len() > 0) { out.push_str(" ") };
             out.push_str(line);
             k = k + 1
@@ -403,14 +573,22 @@ fn fresh(reg: &mut Reg, page: usize, base: String) -> String {
     a
 }
 
-fn entry(reg: &mut Reg, page: usize, kind: &str, owner: &str, name: &str, file: usize, node: usize, doc: String, top: usize) -> Entry {
+fn entry(t: &Tree, reg: &mut Reg, page: usize, kind: &str, owner: &str, name: &str, file: usize, node: usize, doc: String, top: usize) -> Entry {
     let base = if(owner.len() > 0) { String::from(kind) + "." + anchor_part(owner).as_str() + "." + anchor_part(name).as_str() }
         else { String::from(kind) + "." + anchor_part(name).as_str() };
     let anchor = fresh(reg, page, base);
     Vec::push(&mut reg.targets, Target { page: page, anchor: clone(&anchor), entry: top });
     let index = reg.targets.len() - 1;
     HashMap::insert(&mut reg.by_node, node_key(file, node), index);
-    Entry { kind: String::from(kind), name: String::from(name), anchor: anchor, file: file, node: node, doc: doc,
+    let ln = line_of(t, node);
+    let k = Tree::kind(t, node);
+    let (effs, has_row) = if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }) {
+        extract_effects(t, node)
+    } else { (Vec::new(), false) };
+    let qty = if(k == Kind::EffectOp) { extract_quantity(t, node) } else { String::new() };
+    let uc = if((k == Kind::Struct or { k == Kind::Enum }) and { has_copy_attr(t, node) }) { String::from("copy") } else { String::new() };
+    Entry { kind: String::from(kind), name: String::from(name), anchor: anchor, file: file, node: node, line: ln, doc: doc,
+            effects: effs, has_effect_row: has_row, quantity: qty, use_class: uc, has_drop: false,
             members: Vec::new(), impls: Vec::new(), implementors: Vec::new(), sub: NO }
 }
 
@@ -430,7 +608,7 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
                 for_n(fs.len()) { j =>
                     let f = fs[j];
                     when(Tree::name_text(t, f).len() > 0 and { all or { Tree::is_pub(t, f) } }) {
-                        Vec::push(&mut out, entry(reg, page, "field", owner, Tree::name_text(t, f), file, f, doc_of(t, f), NO))
+                        Vec::push(&mut out, entry(t, reg, page, "field", owner, Tree::name_text(t, f), file, f, doc_of(t, f), NO))
                     }
                 },
             None => ()
@@ -438,12 +616,12 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
     } else if(k == Kind::Enum) {
         let vs = Tree::children_of(t, n, Kind::Variant);
         for_n(vs.len()) { j =>
-            Vec::push(&mut out, entry(reg, page, "variant", owner, Tree::name_text(t, vs[j]), file, vs[j], doc_of(t, vs[j]), NO))
+            Vec::push(&mut out, entry(t, reg, page, "variant", owner, Tree::name_text(t, vs[j]), file, vs[j], doc_of(t, vs[j]), NO))
         }
     } else if(k == Kind::Effect) {
         let os = Tree::children_of(t, n, Kind::EffectOp);
         for_n(os.len()) { j =>
-            Vec::push(&mut out, entry(reg, page, "op", owner, Tree::name_text(t, os[j]), file, os[j], doc_of(t, os[j]), NO))
+            Vec::push(&mut out, entry(t, reg, page, "op", owner, Tree::name_text(t, os[j]), file, os[j], doc_of(t, os[j]), NO))
         }
     } else if(k == Kind::Trait) {
         let cs = Tree::children(t, n);
@@ -452,7 +630,7 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
             let ck = Tree::kind(t, c);
             let word = if(ck == Kind::TraitFn) { "method" } else if(ck == Kind::TraitType) { "type" } else if(ck == Kind::TraitConst) { "const" } else { "" };
             when(word.len() > 0 and { Tree::name_text(t, c).len() > 0 }) {
-                Vec::push(&mut out, entry(reg, page, word, owner, Tree::name_text(t, c), file, c, doc_of(t, c), NO))
+                Vec::push(&mut out, entry(t, reg, page, word, owner, Tree::name_text(t, c), file, c, doc_of(t, c), NO))
             }
         }
     } else { () };
@@ -484,13 +662,13 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
             let doc_start = t.nodes[it.node].start;
             let top = out.len();
             if(k == Kind::Impl) {
-                Vec::push(impls, Impl { file: file, node: n, home: page, doc: doc_before(t, doc_start), members: Vec::new(), page: NO, anchor: String::new(), owner: String::new() })
+                Vec::push(impls, Impl { file: file, node: n, line: line_of(t, n), home: page, doc: doc_before(t, doc_start), members: Vec::new(), page: NO, anchor: String::new(), owner: String::new(), trait_name: String::new() })
             } else if(k == Kind::Extern) {
                 let fs = Tree::children_of(t, n, Kind::ExternFn);
                 for_n(fs.len()) { j =>
                     when(shown and { Tree::name_text(t, fs[j]).len() > 0 }) {
                         let top = out.len();
-                        let e = entry(reg, page, "fn", "", Tree::name_text(t, fs[j]), file, fs[j], doc_of(t, fs[j]), top);
+                        let e = entry(t, reg, page, "fn", "", Tree::name_text(t, fs[j]), file, fs[j], doc_of(t, fs[j]), top);
                         Vec::push(&mut out, e)
                     }
                 }
@@ -502,19 +680,19 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
                     when(p.modules[c].parent == m and { c != m } and { mp.len() > 0 } and { mp[mp.len() - 1].as_str() == name }) { sub = c }
                 };
                 when(sub != NO and { page_of[sub] != NO }) {
-                    let mut e = entry(reg, page, "mod", "", name, file, n, doc_before(t, doc_start), top);
+                    let mut e = entry(t, reg, page, "mod", "", name, file, n, doc_before(t, doc_start), top);
                     e.sub = page_of[sub];
                     Vec::push(&mut out, e)
                 }
             } else if(k == Kind::Use) {
-                when(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(reg, page, "use", "", i.to_string().as_str(), file, n, doc_before(t, doc_start), top)) }
+                when(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(t, reg, page, "use", "", i.to_string().as_str(), file, n, doc_before(t, doc_start), top)) }
             } else if(shown) {
                 let word = if(k == Kind::Fn) { "fn" } else if(k == Kind::Struct) { "struct" } else if(k == Kind::Enum) { "enum" }
                     else if(k == Kind::TypeAlias) { "type" } else if(k == Kind::Trait) { "trait" } else if(k == Kind::Effect) { "effect" }
                     else if(k == Kind::Const) { "const" } else if(k == Kind::Let) { "let" } else if(k == Kind::Coerce) { "coerce" }
                     else if(k == Kind::Fixity) { word_of_fixity(t, n) } else { "" };
                 when(word.len() > 0 and { name.len() > 0 }) {
-                    let mut e = entry(reg, page, word, "", name, file, n, doc_before(t, doc_start), top);
+                    let mut e = entry(t, reg, page, word, "", name, file, n, doc_before(t, doc_start), top);
                     e.members = members_of(reg, page, t, file, n, all);
                     Vec::push(&mut out, e)
                 }
@@ -562,6 +740,65 @@ fn path_decl(p: &Program, file: usize, node: Option<usize>) -> usize {
     }
 }
 
+// Compute unique `src/<slug>.html` slugs for all files used by non-external pages.
+fn compute_src_slugs(p: &Program, pages: &Vec<Page>, impls: &Vec<Impl>, library: Bool) -> Vec<String> {
+    let mut needed: Vec<Bool> = Vec::new();
+    for_n(p.files.len()) { _ => Vec::push(&mut needed, false) };
+    for_n(pages.len()) { i =>
+        let pg = &pages[i];
+        when(not(pg.external)) {
+            let mf = p.modules[pg.module].file;
+            when(mf != NO and { mf < needed.len() }) { needed[mf] = true };
+            for_n(pg.entries.len()) { k =>
+                let f = pg.entries[k].file;
+                when(f < needed.len()) { needed[f] = true };
+                for_n(pg.entries[k].members.len()) { j =>
+                    let mf2 = pg.entries[k].members[j].file;
+                    when(mf2 < needed.len()) { needed[mf2] = true }
+                }
+            };
+            for_n(pg.loose.len()) { k =>
+                let im = &impls[pg.loose[k]];
+                when(im.file < needed.len()) { needed[im.file] = true }
+            }
+        }
+    };
+    for_n(impls.len()) { i =>
+        let im = &impls[i];
+        when(im.page != NO and { not(pages[im.page].external) } and { im.file < needed.len() }) {
+            needed[im.file] = true
+        }
+    };
+    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut slugs: Vec<String> = Vec::new();
+    for_n(p.files.len()) { f =>
+        let path = p.files[f].path.as_str();
+        if(not(needed[f]) or { path.starts_with("<") } or { not(library) and { p.files[f].library } }) {
+            Vec::push(&mut slugs, String::new())
+        } else {
+            let base = if(is_prelude_file(p, f)) {
+                String::from("prelude.") + anchor_part(stem_of_path(path).as_str()).as_str()
+            } else if(p.files[f].library) {
+                joined(&p.files[f].module, ".")
+            } else if(p.files[f].module.len() == 0) {
+                String::from("crate")
+            } else {
+                let mpath = joined(&p.files[f].module, ".");
+                String::from("crate.") + mpath.as_str()
+            };
+            let mut slug = clone(&base);
+            let mut n = 1;
+            while({ HashMap::contains_key(&used, &slug) }) {
+                n = n + 1;
+                slug = clone(&base) + "-" + n.to_string().as_str()
+            };
+            HashMap::insert(&mut used, clone(&slug), 1);
+            Vec::push(&mut slugs, slug)
+        }
+    };
+    slugs
+}
+
 // ---------------------------------------------------------------- all
 
 // The documentation of a program (`library`: of the library, every module
@@ -577,7 +814,12 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
         if(shown_module(&p, m, library, external)) {
             Vec::push(&mut page_of, pages.len());
             let outside = not(library) and { of_library(&p, m) };
-            Vec::push(&mut pages, Page { module: m, name: module_name(&p, m, stem), file: page_file(&p, m), doc: module_doc(&p, m), entries: Vec::new(), loose: Vec::new(), external: outside })
+            let md = &p.modules[m];
+            let sf = md.file;
+            let sl = if(sf != NO and { not(p.files[sf].path.as_str().starts_with("<")) }) {
+                if(md.node == 0) { 1 } else { line_of(&p.files[sf].tree, md.node) }
+            } else { 1 };
+            Vec::push(&mut pages, Page { module: m, name: module_name(&p, m, stem), file: page_file(&p, m), src_file: sf, line: sl, doc: module_doc(&p, m), entries: Vec::new(), loose: Vec::new(), external: outside })
         } else { Vec::push(&mut page_of, NO) }
     };
     let mut reg = Reg { used: HashMap::new(), targets: Vec::new(), by_node: HashMap::new() };
@@ -598,6 +840,8 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
         let file = impls[i].file;
         let n = impls[i].node;
         let (ty, tr) = impl_parts(&p.files[file].tree, n);
+        let tname = match(tr) { Some(tr_node) => last_name(&p.files[file].tree, tr_node), None => String::new() };
+        impls[i].trait_name = clone(&tname);
         let td = path_decl(&p, file, ty);
         let host = if(td == NO) { (impls[i].home, NO) } else {
             match(HashMap::get(&reg.by_node, &node_key(p.decls[td].file, p.decls[td].node))) {
@@ -615,7 +859,27 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
             placed[pg] = placed[pg] + 1;
             impls[i].page = pg;
             impls[i].anchor = fresh(&mut reg, pg, String::from("impl-") + placed[pg].to_string().as_str());
-            if(e != NO) { let es = &mut pages[pg].entries; let en = &mut es[e]; Vec::push(&mut en.impls, i) } else { Vec::push(&mut pages[pg].loose, i) };
+            if(e != NO) {
+                let es = &mut pages[pg].entries;
+                let en = &mut es[e];
+                Vec::push(&mut en.impls, i);
+                // Detect linearity / ownership traits implemented for this type.
+                match(tr) {
+                    Some(tr_node) =>
+                        let t = &p.files[file].tree;
+                        if(tname.as_str() == "Drop") {
+                            en.has_drop = true
+                        } else if(tname.as_str() == "Copy") {
+                            when(use_class_priority(en.use_class.as_str()) < 1) { en.use_class = String::from("copy") }
+                        } else if(tname.as_str() == "Use") {
+                            let uc = extract_use_class(t, n, tr_node);
+                            when(use_class_priority(uc.as_str()) > use_class_priority(en.use_class.as_str())) {
+                                en.use_class = uc
+                            }
+                        } else { () },
+                    None => ()
+                }
+            } else { Vec::push(&mut pages[pg].loose, i) };
             // A type's own functions and values shown.
             when(tr.is_none()) {
                 let t = &p.files[file].tree;
@@ -629,7 +893,7 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
                     let ck = Tree::kind(t, c);
                     when((ck == Kind::Fn or { ck == Kind::ImplConst }) and { all or { Tree::is_pub(t, c) } } and { Tree::name_text(t, c).len() > 0 }) {
                         let word = if(ck == Kind::Fn) { "fn" } else { "const" };
-                        Vec::push(&mut ms, entry(&mut reg, pg, word, owner.as_str(), Tree::name_text(t, c), file, c, doc_of(t, c), NO))
+                        Vec::push(&mut ms, entry(t, &mut reg, pg, word, owner.as_str(), Tree::name_text(t, c), file, c, doc_of(t, c), NO))
                     }
                 };
                 impls[i].members = ms;
@@ -647,10 +911,11 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
             }
         }
     };
+    let src_slugs = compute_src_slugs(&p, &pages, &impls, library);
     match(reg) {
         Reg { used, targets, by_node } =>
             discard(used);
-            Docs { p: p, pages: pages, impls: impls, targets: targets, by_node: by_node, page_of: page_of, base: String::from(base) }
+            Docs { p: p, pages: pages, impls: impls, targets: targets, by_node: by_node, page_of: page_of, base: String::from(base), src_slugs: src_slugs }
     }
 }
 
