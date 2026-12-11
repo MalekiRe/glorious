@@ -19,10 +19,10 @@ fn build_primes() -> [i64; 8] {
         let mut is_p = true;
         let mut d = 2;
         while({ d * d <= cand }) {
-            when(cand % d == 0) { is_p = false };
+            if(cand % d == 0) { is_p = false };
             d += 1
         };
-        when(is_p) { out[found] = cand; found += 1usize };
+        if(is_p) { out[found] = cand; found += 1usize };
         cand += 1
     };
     out
@@ -35,9 +35,9 @@ fn main() / {Console} {
     let primes = comptime { build_primes() };
     let mut line = String::from("comptime primes: ");
     for(0usize..8usize) { i =>
-        when(i > 0usize) { line += ", " };
+        if(i > 0usize) { line += ", " };
         push_parts(&mut line, (primes[i],))
     };
-    say(str_cat(("WireHeader: size=", size_of::<WireHeader>(), "B align=", align_of::<WireHeader>(), "B")));
-    say(line.as_str())
+    println(str_cat(("WireHeader: size=", size_of::<WireHeader>(), "B align=", align_of::<WireHeader>(), "B")));
+    println(line.as_str())
 }

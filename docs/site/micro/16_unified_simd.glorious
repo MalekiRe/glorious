@@ -16,9 +16,9 @@ pub fn gpu_simd_relu(a: f32, x_ptr: u64, y_ptr: u64, n4: u32) {
     let x: GpuSlice<F32x4> = GpuSlice::new(x_ptr, n4);
     let y: GpuMutSlice<F32x4> = GpuMutSlice::new(y_ptr, n4);
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         y.set(i, saxpy_relu4(F32x4::splat(a), x.get(i), y.get(i)))
-    }
+    };
 }
 
 fn main() / {Console} {
@@ -26,6 +26,6 @@ fn main() / {Console} {
     let x = F32x4::new(-5.0f32, 3.0f32, -1.0f32, 4.0f32);
     let y = F32x4::new(4.0f32, 10.0f32, 5.0f32, -2.0f32);
     let out = saxpy_relu4(a, x, y); // [0, 16, 3, 6]
-    say(str_cat(("F32x4 ReLU(2*x+y) = [", out.x as i64, ", ", out.y as i64, ", ", out.z as i64, ", ", out.w as i64, "]")));
-    say(str_cat(("reduce_add = ", out.reduce_add() as i64, ", dot(x, y) = ", x.dot(y) as i64)))
+    println(str_cat(("F32x4 ReLU(2*x+y) = [", out.x as i64, ", ", out.y as i64, ", ", out.z as i64, ", ", out.w as i64, "]")));
+    println(str_cat(("reduce_add = ", out.reduce_add() as i64, ", dot(x, y) = ", x.dot(y) as i64)))
 }

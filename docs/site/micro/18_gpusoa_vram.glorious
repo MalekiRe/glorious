@@ -27,6 +27,6 @@ fn main() / {Console} {
     };
     cpu.free();
 
-    say(str_cat(("len=50 -> warp-32 capacity=", padded_cap, ", 256B-aligned=", format(&stats.all_aligned_256))));
-    say(str_cat(("HtoD=", stats.htod_bytes, "B, DtoH(col0)=", stats.dtoh_bytes, "B, live_vram_leaks=", stats.live_allocs)))
+    println(str_cat(("len=50 -> warp-32 capacity=", padded_cap, ", 256B-aligned=", format(&stats.all_aligned_256))));
+    println(str_cat(("HtoD=", stats.htod_bytes, "B, DtoH(col0)=", stats.dtoh_bytes, "B, live_vram_leaks=", stats.live_allocs)))
 }

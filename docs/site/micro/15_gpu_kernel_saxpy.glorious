@@ -9,9 +9,9 @@ pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
-    }
+    };
 }
 
 fn saxpy_host_check(a: f32, x: &[f32; 4], y: &mut [f32; 4]) {
@@ -22,6 +22,6 @@ fn main() / {Console} {
     let x: [f32; 4] = [1.0f32, 2.0f32, 3.0f32, 4.0f32];
     let mut y: [f32; 4] = [10.0f32, 20.0f32, 30.0f32, 40.0f32];
     saxpy_host_check(2.5f32, &x, &mut y);
-    say("kernel saxpy(a=2.5, x=[1..4], y=[10..40]) -> PTX + WGSL emitted");
-    say(str_cat(("y = [", y[0] as i64, ".5, ", y[1] as i64, ", ", y[2] as i64, ".5, ", y[3] as i64, "]")))
+    println("kernel saxpy(a=2.5, x=[1..4], y=[10..40]) -> PTX + WGSL emitted");
+    println(str_cat(("y = [", y[0] as i64, ".5, ", y[1] as i64, ", ", y[2] as i64, ".5, ", y[3] as i64, "]")))
 }

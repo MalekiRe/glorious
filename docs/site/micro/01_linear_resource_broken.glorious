@@ -14,7 +14,7 @@ fn debit(tx: Tx, amount: i64) -> Tx {
 
 fn commit(tx: Tx) -> i64 / {Console} {
     let Tx { id, balance } = tx;
-    say(str_cat(("tx#", id, " committed (balance=", balance, ")")));
+    println(str_cat(("tx#", id, " committed (balance=", balance, ")")));
     balance
 }
 

@@ -4,27 +4,27 @@
 
 fn unless<F, E: EffectRow>(cond: Bool, body: F) / E
 where F: Fn<(), Output = (), Effects = E> {
-    when(not(cond)) { body() }
+    if(not(cond)) { body() };
 }
 
 fn retry<T, Err, F, E: EffectRow>(attempts: usize, body: F) -> Result<T, Err> / E
 where F: Fn<(usize,), Output = Result<T, Err>, Effects = E> {
-    for_range(1, attempts) { i =>
-        when(body(i)) { v => return(Ok(v), @retry) }
+    for(1usize..attempts) { i =>
+        if(body(i)) { v => return(Ok(v), @retry) };
     };
     body(attempts)
 }
 
 fn main() / {Console} {
     unless(10 < 3) {
-        say("unless: condition was false, ran body")
+        println("unless: condition was false, ran body")
     };
 
     let outcome = retry(3) { attempt =>
-        say(str_cat(("attempt #", attempt, "...")));
+        println(str_cat(("attempt #", attempt, "...")));
         if(attempt == 3) { Ok("connected") }
         else { Err("timeout") }
     };
     let status = outcome else { err => err };
-    say(str_cat(("result: ", status)))
+    println(str_cat(("result: ", status)))
 }

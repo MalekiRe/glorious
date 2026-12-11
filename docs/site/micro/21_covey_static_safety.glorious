@@ -33,7 +33,7 @@ fn main() / {Console} {
     let rv: Read<Vel> = Read { _m: () };
     // Statically proven disjoint: (Write<Pos>, Read<Vel>)
     schedule_query((wp, rv), &mut pos, &vel) { p, v =>
-        p.x = p.x + v.dx
+        p.x += v.dx
     };
-    say(str_cat(("Covey static query passed! pos.x = ", pos.x)))
+    println(str_cat(("Covey static query passed! pos.x = ", pos.x)))
 }

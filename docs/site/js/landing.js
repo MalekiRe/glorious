@@ -37,7 +37,7 @@ const FALLBACK_MANIFEST = [
   {
     sectionId: 'ownership',
     sectionTitle: 'Ownership & Library Control Flow',
-    sectionBlurb: 'True linear types (Use<[1, 1]>) combine with library if/else/when so leaking a transaction is a compile error.',
+    sectionBlurb: 'True linear types (Use<[1, 1]>) combine with library if/else so leaking a transaction is a compile error.',
     examples: [
       {
         id: 'preview-linear-tx',
@@ -118,7 +118,7 @@ fn commit(tx: TxToken) -> String {
 
 fn transfer(id: usize, amount: u64) -> String {
     let tx = TxToken { id: id };
-    when(amount > 10_000) {
+    if(amount > 10_000) {
         // Forgot to rollback(tx) before early return!
         return(String::from("rejected"), @transfer)
     };
@@ -129,7 +129,7 @@ fn transfer(id: usize, amount: u64) -> String {
    │
 10 │     let tx = TxToken { id: id };
    │         ── \`tx\` has linear multiplicity Use<[1, 1]>, introduced here
-11 │     when(amount > 10_000) {
+11 │     if(amount > 10_000) {
 12 │         // Forgot to rollback(tx) before early return!
 13 │         return(String::from("rejected"), @transfer)
    │         ─────────────────────┬─────────────────────
@@ -195,9 +195,9 @@ bb0:
 #[fast_math]
 pub fn saxpy(n: u32, a: f32, x: &[f32], y: &mut [f32]) {
     let i = gpu_global_id_x();
-    when(i < n) {
+    if(i < n) {
         y[i] = a * x[i] + y[i]
-    }
+    };
 }`,
     wgsl: `struct Params { n: u32, a: f32 }
 @group(0) @binding(0) var<uniform> params: Params;

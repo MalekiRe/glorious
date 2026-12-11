@@ -4,14 +4,14 @@
 
 fn guard_if<T, L>(cond: Bool, val: T, out: L)
 where L: Label<T> {
-    when(cond) { return(val, out) }
+    if(cond) { return(val, out) };
 }
 
 fn find_pair(limit: usize, target: usize) -> String / {Console} {
     @search {
-        defer say("cleanup: released search cursor");
-        for_range(1, limit + 1) { a =>
-            for_range(a + 1, limit + 1) { b =>
+        defer println("cleanup: released search cursor");
+        for(1usize..=limit) { a =>
+            for((a + 1)..=limit) { b =>
                 guard_if(
                     a * b == target,
                     str_cat(("hit: ", a, " * ", b, " = ", target)),
@@ -24,6 +24,6 @@ fn find_pair(limit: usize, target: usize) -> String / {Console} {
 }
 
 fn main() / {Console} {
-    say(find_pair(10, 42));
-    say(find_pair(5, 99))
+    println(find_pair(10, 42));
+    println(find_pair(5, 99))
 }

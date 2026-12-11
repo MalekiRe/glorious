@@ -30,7 +30,7 @@ fn main() / {Console} {
     let rp: Read<Pos> = Read { _m: () };
     // BUG: (Write<Pos>, Read<Pos>) aliases the same component column!
     schedule_query((wp, rp), &mut pos, &vel) { p, v =>
-        p.x = p.x + v.dx
+        p.x += v.dx
     };
-    say(pos.x)
+    println(pos.x)
 }

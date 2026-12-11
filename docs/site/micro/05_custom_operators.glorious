@@ -28,7 +28,7 @@ fn main() / {Console} {
     let rev = (~~a) <*> b;
     let piped = 5i64 |> { n => n * 3 } |> { n => n + 7 };
 
-    say(str_cat(("a <*> b       = ", dot)));
-    say(str_cat(("~~a <*> b     = ", rev)));
-    say(str_cat(("5 |> *3 |> +7 = ", piped)))
+    println(str_cat(("a <*> b       = ", dot)));
+    println(str_cat(("~~a <*> b     = ", rev)));
+    println(str_cat(("5 |> *3 |> +7 = ", piped)))
 }

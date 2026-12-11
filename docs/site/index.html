@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fira+Mono:wght@400;500;700&family=Fira+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/site.css?v=5">
+  <link rel="stylesheet" href="./css/site.css?v=6">
 </head>
 <body>
   <!-- Clean 56px Bevy-Style Header -->
@@ -84,7 +84,7 @@
       </div>
     </section>
 
-    <!-- 4 Big, Punchy Bevy-Style Highlights -->
+    <!-- 5 Punchy Bevy-Style Highlights (3 + 2 Balanced Grid) -->
     <section class="features-section" aria-label="Key features">
       <div class="container">
         <div class="features-grid">
@@ -97,12 +97,16 @@
             <p>Write normal code once. Ship fast native binaries, NVIDIA PTX / Vulkan SPIR-V / WebGPU WGSL shaders, Android apps, or 100% parity WebAssembly — no C++ or CUDA glue.</p>
           </div>
           <div class="feature-card">
-            <h3>No Async Splits. No Macros.</h3>
-            <p><code>if</code>, <code>for(0..n)</code>, <code>while</code>, <code>.?(@lbl)</code>, and <code>.await</code> are plain library code — backed by pure <code>comptime</code>, zero-macro <code>impl Debug/Eq/Clone/Hash</code>, open <code>#[ns::attr]</code> field reflection, and <code>embed_bytes</code>.</p>
-          </div>
-          <div class="feature-card">
             <h3>Fast to Build. Fast to Run.</h3>
             <p>A ~65.8k-LOC self-hosted compiler with live x86 hotpatching, <code>glorious-gdb</code> pretty-printers, <code>glorious-lsp</code> + VS Code, 631 formal proofs — and running live right inside this webpage.</p>
+          </div>
+          <div class="feature-card feature-card-half" id="no-async-split">
+            <h3>No Async/Sync Split</h3>
+            <p>No function coloring and no duplicated sync/async libraries. Write one ordinary function and run it synchronously in unit tests, concurrently on lightweight fibers, or across OS threads — without rewriting entire call chains into <code>async fn</code>.</p>
+          </div>
+          <div class="feature-card feature-card-half" id="no-macros">
+            <h3>No Macro Language</h3>
+            <p>Skip the second token-soup macro language. <code>comptime</code> generics, field reflection, <code>embed_bytes</code>/<code>embed_str</code>, and zero-macro empty <code>impl Debug/Eq/Clone/Hash for T {}</code> let you generate code with ordinary, type-checked Glorious.</p>
           </div>
         </div>
       </div>

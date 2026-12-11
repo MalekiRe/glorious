@@ -8,5 +8,5 @@ fn main() / {Console} {
     let addr = unsafe { ptr_mut_address(fixed_ptr(&bytes)) };
     // BUG: `read_unaligned_u32` is `unsafe fn` — cannot be called in safe code!
     let val = read_unaligned_u32(from_addr<u32>(addr + 1usize));
-    say(format(&val))
+    println(format(&val))
 }

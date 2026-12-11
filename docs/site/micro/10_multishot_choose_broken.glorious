@@ -7,7 +7,7 @@ effect Choose {
 }
 
 fn pick_branch() / {Choose, Console} {
-    if(flip()) { say("branch A") } else { say("branch B") }
+    if(flip()) { println("branch A") } else { println("branch B") }
 }
 
 fn main() / {Console} {

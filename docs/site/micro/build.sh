@@ -337,7 +337,7 @@ SECTIONS = [
             {
                 "id": "11_zero_color_async",
                 "title": "Zero-Color Spawn & AsyncSleep",
-                "subtitle": "Linux epoll/timerfd fibers + work-stealing linear Task<T> pool with zero async/await.",
+                "subtitle": "Linux epoll/timerfd fibers + work-stealing linear Task<T> pool with zero async fn coloring.",
                 "badges": ["std::reactor", "std::task", "Zero Coloring"],
                 "defaultTab": "output",
             },

@@ -16,7 +16,7 @@ fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Cons
     handle (handle body() {
         now_ms() => 1700000000
     }) {
-        record(msg) => say(str_cat(("[PROD AUDIT] ", msg.as_str())))
+        record(msg) => println(str_cat(("[PROD AUDIT] ", msg.as_str())))
     }
 }
 
@@ -24,7 +24,7 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
     let mut clock = 1000i64;
     let mut logs: Vec<String> = Vec::new();
     let res = handle (handle body() {
-        now_ms() => { let t = clock; clock = clock + 50; t }
+        now_ms() => { let t = clock; clock += 50; t }
     }) {
         record(msg) => { Vec::push(&mut logs, msg); () }
     };
@@ -33,13 +33,13 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
 
 fn main() / {Console} {
     let prod_id = run_prod(fn() { place_order("gpu-node", 4) });
-    say(str_cat(("prod receipt: ", prod_id)));
+    println(str_cat(("prod receipt: ", prod_id)));
 
     let (test_id, logs) = run_test(fn() {
         let a = place_order("widget", 2);
         let b = place_order("gadget", 5);
         a + b
     });
-    say(str_cat(("test receipt: ", test_id, ", captured=", logs.len(), " logs")));
-    for(0usize..logs.len()) { i => say(str_cat(("  captured[", i, "]: ", logs[i].as_str()))) }
+    println(str_cat(("test receipt: ", test_id, ", captured=", logs.len(), " logs")));
+    for(0usize..logs.len()) { i => println(str_cat(("  captured[", i, "]: ", logs[i].as_str()))) }
 }

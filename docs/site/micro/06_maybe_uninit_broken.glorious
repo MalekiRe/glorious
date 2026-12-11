@@ -13,5 +13,5 @@ fn leaked_slot() -> i64 {
 }
 
 fn main() / {Console} {
-    say(leaked_slot())
+    println(leaked_slot())
 }
