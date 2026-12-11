@@ -227,6 +227,7 @@ jobs:
           bash tests/ci/test-string-print.sh
           bash tests/ci/test-stdlib-rust-parity.sh
           bash tests/ci/test-stdlib-v2.sh
+          bash tests/ci/test-std-daily-driver.sh
           sh tests/ci/test-debug.sh
           sh tests/ci/test-gdb-pretty.sh
           sh tests/ci/test-panics.sh
