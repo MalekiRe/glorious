@@ -544,7 +544,17 @@ pub fn trait_info(p: &Program, cx: &mut Cx, d: usize) -> TraitI {
             when(t.nodes[c].kind == Kind::PathType) {
                 let st = path_decl(p, file, p.decls[d].home, c, S_TRAIT);
                 when(st != NONE and { st != d }) {
-                    let sargs = type_args(p, cx, &g, c);
+                    let mut sargs = type_args(p, cx, &g, c);
+                    let sti = trait_info(p, cx, st);
+                    while({ sargs.len() < sti.glen }) {
+                        let gp = cx.gparams[sti.gstart + sargs.len()];
+                        if(gp.default != NONE) {
+                            let ws = map_n(1 + sargs.len()) { j => if(j == 0) { g.self_ty } else { sargs[j - 1] } };
+                            Vec::push(&mut sargs, subst(&mut cx.s, gp.default, &ws))
+                        } else {
+                            Vec::push(&mut sargs, fresh(&mut cx.s))
+                        }
+                    };
                     Vec::push(&mut supers, (st, tuple(&mut cx.s, &sargs)))
                 }
             }
@@ -748,6 +758,15 @@ fn read_bound(p: &Program, cx: &mut Cx, g0: &Gx, subject: usize, b: usize) {
                         fail(cx, g.file, s0, str_cat(("`", &tn_s, "` leaves no type `", &an_s, "` to its implementations")))
                     }
                 }
+            };
+            let ti_bd = trait_info(p, cx, tr);
+            let mut filling = true;
+            while({ filling and { args.len() < ti_bd.glen } }) {
+                let gp = cx.gparams[ti_bd.gstart + args.len()];
+                if(gp.default != NONE) {
+                    let ws = map_n(1 + args.len()) { j => if(j == 0) { subject } else { args[j - 1] } };
+                    Vec::push(&mut args, subst(&mut cx.s, gp.default, &ws))
+                } else { filling = false }
             };
             let a = tuple(&mut cx.s, &args);
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: eq_start, eq_len: cx.eqs.len() - eq_start, callable: false })

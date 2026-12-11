@@ -1560,6 +1560,47 @@ impl<K, V> Debug for BTreeMap<K, V> where K: Debug, V: Debug {
     }
 }
 
+impl<'q, K, V, Q> IndexGet<&'q Q> for BTreeMap<K, V> where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get<'a>(m: &'a BTreeMap<K, V>, key: &'q Q) -> &'a V {
+        match(BTreeMap::get(m, key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in BTreeMap")
+        }
+    }
+}
+impl<'q, K, V, Q> IndexGetMut<&'q Q> for BTreeMap<K, V> where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get_mut<'a>(m: &'a mut BTreeMap<K, V>, key: &'q Q) -> &'a mut V {
+        match(BTreeMap::get_mut(m, key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in BTreeMap")
+        }
+    }
+}
+impl<'q, V> IndexGet<&'q str> for BTreeMap<String, V> where V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get<'a>(m: &'a BTreeMap<String, V>, key: &'q str) -> &'a V {
+        match(BTreeMap::get(m, &key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in BTreeMap")
+        }
+    }
+}
+impl<'q, V> IndexGetMut<&'q str> for BTreeMap<String, V> where V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get_mut<'a>(m: &'a mut BTreeMap<String, V>, key: &'q str) -> &'a mut V {
+        match(BTreeMap::get_mut(m, &key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in BTreeMap")
+        }
+    }
+}
+
 // A set of values kept in order (Rust's `BTreeSet`): a map from each to
 // nothing.
 pub struct BTreeSet<T> { map: BTreeMap<T, ()> }
