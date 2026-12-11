@@ -206,11 +206,57 @@ impl String {
 coerce string_as_str
 fn string_as_str<'a>(s: &'a String) -> &'a str { String::as_str(s) }
 
-// `owned + "more"`: the text put after, in the same memory where there is
-// room.
-impl<'a> Add<&'a str> for String {
+// Text that can be appended to a `String`: `&str`, `String`, and `&String`.
+trait StrAppend {
+    fn str_append_len(&Self) -> usize
+    fn str_append_to(Self, &mut String)
+}
+impl<'a> StrAppend for StrRef<'a> {
+    #[inline(always)]
+    fn str_append_len(s: &StrRef<'a>) -> usize { (*s).len }
+    #[inline(always)]
+    fn str_append_to(s: StrRef<'a>, out: &mut String) { String::push_str(out, s) }
+}
+impl StrAppend for String {
+    #[inline(always)]
+    fn str_append_len(s: &String) -> usize { String::len(s) }
+    #[inline(always)]
+    fn str_append_to(s: String, out: &mut String) { String::push_string(out, &s) }
+}
+impl<'a> StrAppend for &'a String {
+    #[inline(always)]
+    fn str_append_len(s: &&'a String) -> usize { String::len(*s) }
+    #[inline(always)]
+    fn str_append_to(s: &'a String, out: &mut String) { String::push_string(out, s) }
+}
+
+// `owned + rhs` and `"lit" + rhs` across all 6 `String`/`&str`/`&String`
+// combinations: returning an owned `String`, reusing `a`'s buffer when `a` is
+// owned and pre-sizing once when `a` is borrowed.
+impl<R> Add<R> for String where R: StrAppend {
     type Output = String;
-    fn +(a: String, b: &'a str) -> String { let mut a = a; String::push_str(&mut a, b); a }
+    #[inline(always)]
+    fn +(a: String, b: R) -> String { let mut a = a; StrAppend::str_append_to(b, &mut a); a }
+}
+impl<'a, R> Add<R> for &'a str where R: StrAppend {
+    type Output = String;
+    #[inline(always)]
+    fn +(a: &'a str, b: R) -> String {
+        let mut out = String::with_capacity(a.len() + StrAppend::str_append_len(&b));
+        String::push_str(&mut out, a);
+        StrAppend::str_append_to(b, &mut out);
+        out
+    }
+}
+impl<'a, R> Add<R> for &'a String where R: StrAppend {
+    type Output = String;
+    #[inline(always)]
+    fn +(a: &'a String, b: R) -> String {
+        let mut out = String::with_capacity(String::len(a) + StrAppend::str_append_len(&b));
+        String::push_string(&mut out, a);
+        StrAppend::str_append_to(b, &mut out);
+        out
+    }
 }
 impl Drop for String {
     fn drop(s: &mut String) {
@@ -725,10 +771,10 @@ fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
 // `x.to_string()`: what `Display` writes it as, as Rust's.
 fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
 
-impl<'a, T> Display for &'a T where T: Display { fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) } }
-impl<'a, T> Display for &'a mut T where T: Display { fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) } }
-impl<'a, T> Debug for &'a T where T: Debug { fn fmt(r: &&'a T, out: &mut Formatter) { Debug::fmt(*r, out) } }
-impl<'a, T> Debug for &'a mut T where T: Debug { fn fmt(r: &&'a mut T, out: &mut Formatter) { Debug::fmt(&**r, out) } }
+impl<'a, T> Display for &'a T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) } }
+impl<'a, T> Display for &'a mut T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) } }
+impl<'a, T> Debug for &'a T where T: Debug, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Debug::fmt(*r, out) } }
+impl<'a, T> Debug for &'a mut T where T: Debug, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Debug::fmt(&**r, out) } }
 
 // A whole number of any width, and one of 128 bits read without a sign, as
 // its digits, written after these (never none) as Rust's: not made apart
@@ -834,22 +880,22 @@ impl<'a, T> Debug for SliceRef<'a, T> where T: Debug {
 }
 
 // The fewest digits that give the number back.
-fn write_f64(out: &mut Formatter, x: f64) {
+fn push_f64(out: &mut String, x: f64) {
     let bits = f64_bits(x);
-    Formatter::begin(out);
     match(int_lt(bits, 0)) {
-        0 => push_float(&mut out.text, 0, bits, bits, 0, 9218868437227405312),
-        _ => let rest = int_sub(bits, -9223372036854775808); push_float(&mut out.text, 1, rest, rest, 0, 9218868437227405312)
+        0 => push_float(out, 0, bits, bits, 0, 9218868437227405312),
+        _ => let rest = int_sub(bits, -9223372036854775808); push_float(out, 1, rest, rest, 0, 9218868437227405312)
     }
 }
-fn write_f32(out: &mut Formatter, x: f32) {
+fn push_f32(out: &mut String, x: f32) {
     let bits = f32_bits(x);
-    Formatter::begin(out);
     match(int_lt(bits, 2147483648)) {
-        0 => let rest = int_sub(bits, 2147483648); push_float(&mut out.text, 1, f64_widen(rest, 0), rest, 1, 2139095040),
-        _ => push_float(&mut out.text, 0, f64_widen(bits, 0), bits, 1, 2139095040)
+        0 => let rest = int_sub(bits, 2147483648); push_float(out, 1, f64_widen(rest, 0), rest, 1, 2139095040),
+        _ => push_float(out, 0, f64_widen(bits, 0), bits, 1, 2139095040)
     }
 }
+fn write_f64(out: &mut Formatter, x: f64) { Formatter::begin(out); push_f64(&mut out.text, x) }
+fn write_f32(out: &mut Formatter, x: f32) { Formatter::begin(out); push_f32(&mut out.text, x) }
 impl Display for f64 { fn fmt(x: &f64, out: &mut Formatter) { write_f64(out, *x) } }
 impl Debug for f64 { fn fmt(x: &f64, out: &mut Formatter) { write_f64(out, *x) } }
 impl Display for f32 { fn fmt(x: &f32, out: &mut Formatter) { write_f32(out, *x) } }
@@ -2019,6 +2065,11 @@ impl<'a> WritePart for &'a str { fn write_part(v: &'a str, out: &mut String) { S
 impl<'a> WritePart for &'a String { fn write_part(v: &'a String, out: &mut String) { String::push_str(out, String::as_str(v)) } }
 impl WritePart for String { fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) } }
 impl WritePart for char { fn write_part(v: char, out: &mut String) { String::push(out, v) } }
+impl WritePart for Result<(), ()> { fn write_part(v: Result<(), ()>, out: &mut String) { String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" }) } }
+impl WritePart for i8 { fn write_part(v: i8, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for u8 { fn write_part(v: u8, out: &mut String) { push_unsigned(out, v as u128) } }
+impl WritePart for i16 { fn write_part(v: i16, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for u16 { fn write_part(v: u16, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for usize { fn write_part(v: usize, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for isize { fn write_part(v: isize, out: &mut String) { push_whole(out, v as i128) } }
 impl WritePart for i32 { fn write_part(v: i32, out: &mut String) { push_whole(out, v as i128) } }
@@ -2027,6 +2078,8 @@ impl WritePart for i64 { fn write_part(v: i64, out: &mut String) { push_whole(ou
 impl WritePart for u64 { fn write_part(v: u64, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for i128 { fn write_part(v: i128, out: &mut String) { push_whole(out, v) } }
 impl WritePart for u128 { fn write_part(v: u128, out: &mut String) { push_unsigned(out, v) } }
+impl WritePart for f64 { fn write_part(v: f64, out: &mut String) { push_f64(out, v) } }
+impl WritePart for f32 { fn write_part(v: f32, out: &mut String) { push_f32(out, v) } }
 impl WritePart for () { fn write_part(_: (), _: &mut String) { () } }
 impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
     fn write_part(t: (H, ..R), o: &mut String) {

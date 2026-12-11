@@ -31,7 +31,7 @@ use std::host::{
 pub use std::host::{
     Console, Clock, Sleep, Entropy, Diagnostic,
     FileRead, FileWrite, FileList, FileChange, FileAppend, FileRename,
-    FileKind, IoError, print, println, eprintln, read_line, read_text, write_text,
+    FileKind, IoError, print, println, eprint, eprintln, read_line, read_text, write_text,
     read_file, write_file, write_file_atomic, list_dir, file_kind,
     make_dir, remove_file, remove_dir, append_file, rename_path
 };
