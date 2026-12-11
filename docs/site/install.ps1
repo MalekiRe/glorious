@@ -63,6 +63,7 @@ try {
     Write-Host "Glorious is installed! Restart your terminal and run:"
     Write-Host "  glorious2 --help"
     Write-Host "  glorious-build --help"
+    Write-Host "  glorious-lsp (for VS Code / Neovim / Zed)"
 } finally {
     if (Test-Path $TmpDir) { Remove-Item -Recurse -Force $TmpDir }
 }

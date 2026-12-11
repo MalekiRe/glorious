@@ -1,0 +1,94 @@
+{
+  "name": "glorious-lang",
+  "displayName": "Glorious",
+  "description": "Language support for the Glorious programming language (syntax highlighting, diagnostics, hover with effects & ownership, go-to-definition, completion, inlay hints, formatting, and code actions via glorious-lsp).",
+  "version": "0.1.0",
+  "publisher": "glorious-lang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MalekiRe/glorious.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "glorious",
+    "algebraic effects",
+    "linear types",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:glorious"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "glorious",
+        "aliases": [
+          "Glorious",
+          "glorious"
+        ],
+        "extensions": [
+          ".glorious"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "glorious",
+        "scopeName": "source.glorious",
+        "path": "./syntaxes/glorious.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "glorious.restartServer",
+        "title": "Glorious: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Glorious",
+      "properties": {
+        "glorious.lsp.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Path to the `glorious-lsp` executable. When empty, auto-discovers from `PATH`, `$GLORIOUS_HOME/bin`, or `~/.glorious/bin`."
+        },
+        "glorious.libraryPath": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Optional path to the Glorious standard library directory (`GLORIOUS_LIBRARY`)."
+        },
+        "glorious.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Enable inferred type and effect row inlay hints from `glorious-lsp`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.24.0",
+    "typescript": "^5.4.0"
+  }
+}

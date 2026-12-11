@@ -163,13 +163,17 @@ jobs:
           GLORIOUS_LIBRARY="$PWD/library" \
           GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
             bash tests/ci/test-build-native.sh
-      - name: Language server tests (packages/tools/lsp/test/run.sh)
+      - name: Language server tests (packages/tools/lsp/test/run.sh + tests/ci/test-lsp-v2.sh)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \
           LSP="$PWD/build/bootstrap/glorious-lsp" \
           GLORIOUS_LIBRARY="$PWD/library" \
           GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
             sh packages/tools/lsp/test/run.sh
+          GLORIOUS="$PWD/build/bootstrap/glorious2" \
+          LSP="$PWD/build/bootstrap/glorious-lsp" \
+          GLORIOUS_LIBRARY="$PWD/library" \
+            sh tests/ci/test-lsp-v2.sh
       - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, prelude-polish, debug, audits, bindgen, hotpatch, doc)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
@@ -250,7 +254,7 @@ jobs:
           sh tests/ci/test-gpu-diag.sh
           sh tests/ci/test-gpu-os.sh
           sh tests/ci/test-gpu-inspect.sh
-      - name: Cross-compile Windows x86-64 toolchain (glorious2.exe + libglorious_rt_win64.a)
+      - name: Cross-compile Windows x86-64 toolchain (glorious2.exe + glorious-build.exe + glorious-lsp.exe + libglorious_rt_win64.a)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
@@ -259,10 +263,11 @@ jobs:
           mkdir -p "$GLORIOUS_CACHE_DIR"
           "$GLORIOUS" native --target x86_64-windows-gnu compiler/glorious2.glorious -o build/bootstrap/glorious2.exe --library library --stats
           "$GLORIOUS" native --target x86_64-windows-gnu packages/tools/build/build.glorious -o build/bootstrap/glorious-build.exe --library library --stats
+          "$GLORIOUS" native --target x86_64-windows-gnu build/lsp/src/lsp/main.glorious -o build/bootstrap/glorious-lsp.exe --library library --stats
           win_rt=$(ls "$GLORIOUS_CACHE_DIR"/rt/libglorious_rt_x86_64-windows-gnu_*.a | head -n 1)
           cp "$win_rt" build/bootstrap/libglorious_rt_win64.a
-          file build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe
-          ls -lh build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/libglorious_rt_win64.a
+          file build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe
+          ls -lh build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe build/bootstrap/libglorious_rt_win64.a
       - name: Upload Stage 2 toolchain artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -283,6 +288,7 @@ jobs:
           path: |
             build/bootstrap/glorious2.exe
             build/bootstrap/glorious-build.exe
+            build/bootstrap/glorious-lsp.exe
             build/bootstrap/libglorious_rt_win64.a
           retention-days: 14
 
@@ -350,7 +356,7 @@ jobs:
           # Windows x86-64 self-contained toolchain zip
           WDIR="dist/stage-win/glorious-windows-x86_64"
           mkdir -p "$WDIR/bin" "$WDIR/compiler/runtime"
-          cp build/win64/glorious2.exe build/win64/glorious-build.exe "$WDIR/bin/"
+          cp build/win64/glorious2.exe build/win64/glorious-build.exe build/win64/glorious-lsp.exe "$WDIR/bin/"
           cp build/win64/libglorious_rt_win64.a "$WDIR/compiler/runtime/"
           cp -R library "$WDIR/library"
           cp README.md "$WDIR/"
