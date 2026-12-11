@@ -1,0 +1,37 @@
+// Pure scalar arithmetic & branching Glorious functions for live Core-IR extraction
+// and tamper-evident CIC proof certificate verification.
+
+pub fn double_add(a: usize, b: usize) -> usize {
+    (a + b) + (a + b)
+}
+
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if(a < b) { b } else { a }
+}
+
+pub fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 {
+    if(x < lo) { lo } else if(hi < x) { hi } else { x }
+}
+
+pub fn abs_diff(a: usize, b: usize) -> usize {
+    if(a < b) { b - a } else { a - b }
+}
+
+pub fn align_up(n: usize, align: usize) -> usize {
+    let rem = n % align;
+    if(rem == 0) { n } else { n + (align - rem) }
+}
+
+pub fn sum_to(n: usize) -> usize {
+    if(n == 0) { 0 } else { n + sum_to(n - 1) }
+}
+
+pub fn main() -> () {
+    let _ = double_add(3, 4);
+    let _ = max_u64(3u64, 7u64);
+    let _ = clamp_u64(5u64, 1u64, 10u64);
+    let _ = abs_diff(3, 9);
+    let _ = align_up(13, 8);
+    let _ = sum_to(5);
+    ()
+}

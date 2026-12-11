@@ -1,0 +1,9 @@
+[package]
+name = "verify"
+version = "0.1.0"
+entry = "verify.glorious"
+description = "glorious-verify: Pure-Glorious Lean 4 CIC kernel, Core-IR extractor, and proof certificate checker"
+
+[dependencies]
+front = { path = "../../../compiler/front" }
+stage2 = { path = "../../../compiler/stage2" }

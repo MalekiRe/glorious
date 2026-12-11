@@ -1,0 +1,79 @@
+-- Lean 4 CIC Proof Certificate (lean4export-style) for `max_u64`
+-- Proves properties about the live Glorious function `max_u64`:
+--   1. `max_u64_zero_right`: ∀ a : Nat, max_u64 a 0 = a
+--   2. `max_u64_lt_sample` : max_u64 3 7 = 7
+--   3. `max_u64_gt_sample` : max_u64 9 2 = 9
+#PRELUDE
+
+#NS 1 0 Nat
+#NS 2 1 blt
+#NS 3 0 ite_nat
+#NS 4 0 Eq
+#NS 5 4 refl
+#NS 6 0 max_u64
+#NS 7 0 a
+#NS 8 0 b
+#NS 9 0 max_u64_zero_right
+#NS 10 0 max_u64_lt_sample
+#NS 11 0 max_u64_gt_sample
+
+#US 1 0
+
+#EC 1 1
+#EC 2 2
+#EC 3 3
+#EC 4 4 1
+#EC 5 5 1
+#EN 6 0
+#EN 7 3
+#EN 8 7
+#EN 9 9
+#EN 10 2
+#EV 11 0
+#EV 12 1
+
+-- max_u64 : Nat -> Nat -> Nat := fun a b => ite_nat (Nat.blt a b) b a
+#EP 20 8 1 1
+#EP 21 7 1 20
+#EA 22 2 12
+#EA 23 22 11
+#EA 24 3 23
+#EA 25 24 11
+#EA 26 25 12
+#EL 27 8 1 26
+#EL 28 7 1 27
+
+#DEF 6 21 28
+#BIND 6 6
+
+-- Theorem 1: ∀ a : Nat, Eq.{1} Nat (max_u64 a 0) a
+#EC 30 6
+#EA 31 4 1
+#EA 32 5 1
+#EA 33 30 11
+#EA 34 33 6
+#EA 35 31 34
+#EA 36 35 11
+#EP 37 7 1 36
+#EA 38 32 11
+#EL 39 7 1 38
+
+#THM 9 37 39
+
+-- Theorem 2: Eq.{1} Nat (max_u64 3 7) 7
+#EA 40 30 7
+#EA 41 40 8
+#EA 42 31 41
+#EA 43 42 8
+#EA 44 32 8
+
+#THM 10 43 44
+
+-- Theorem 3: Eq.{1} Nat (max_u64 9 2) 9
+#EA 50 30 9
+#EA 51 50 10
+#EA 52 31 51
+#EA 53 52 9
+#EA 54 32 9
+
+#THM 11 53 54

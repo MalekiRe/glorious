@@ -1,0 +1,20 @@
+# Written by glorious-build: each package of the build, where it came from,
+# and the hash of what was fetched. Not to be edited by hand.
+version = 2
+
+[[package]]
+name = "front"
+version = "0.1.0"
+source = "path+../../../compiler/front"
+
+[[package]]
+name = "stage2"
+version = "0.1.0"
+source = "path+../../../compiler/stage2"
+dependencies = ["front"]
+
+[[package]]
+name = "verify"
+version = "0.1.0"
+source = "path+."
+dependencies = ["front", "stage2"]
