@@ -1,0 +1,5 @@
+[package]
+name = "covey_ecs"
+version = "0.1.0"
+entry = "ecs.glorious"
+description = "Covey: compile-time entity component system in pure Glorious"

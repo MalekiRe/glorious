@@ -16,7 +16,11 @@ they need found: by path, from git, or from a registry. Written in Glorious
 | `build [-p PKG] [--release] [--bin NAME]` | the package's programs (or the one named), `target/bin/NAME` |
 | `run [-p PKG] [--release] [--bin NAME] [--] [ARGS...]` | built, and run with these arguments; its exit code is glorious-build's |
 | `check [-p PKG] [--release] [--bin NAME]` | compiled, nothing made (incrementally cached via `.stamp`) |
-| `test [-p PKG] [--release] [--filter PAT]` | builds and runs `tests/*.glorious` and `[[test]]` suites |
+| `test [-p PKG] [--release] [--filter PAT]` | builds and runs `#[test]`, `tests/*.glorious` and `[[test]]` suites |
+| `bench [-p PKG] [--release] [--filter PAT]` | builds and runs `#[bench]` and `benches/*.glorious` suites |
+| `targets` | lists supported cross-compilation targets and detected toolchains |
+| `android <init\|check\|build\|install\|run>` | builds and deploys pure-Glorious Android NativeActivity APKs |
+| `verify [-p PKG]` | verifies formal proofs via `GLORIOUS_VERIFY` / `glorious-verify` |
 | `clean` | `target` taken away |
 | `update [-p PKG] [NAME...]` | the packages fetched (git, registry) chosen again, not as locked; all of them, or those named |
 | `publish [-p PKG]` | the package put in the registry |
@@ -65,8 +69,24 @@ description = "..."           # and `authors`, `license`: kept, not used
 [dependencies]
 util = { path = "../util" }                    # a package on this machine
 json = { path = "../json", version = "1.2" }   # and the versions it may be
-http = { git = "https://host/http.git", tag = "v1" }   # or `branch`, or `rev`; none: the default branch
+http = { git = "https://host/repo.git", tag = "v1", subdir = "packages/http" } # or `branch`, or `rev`; `subdir` optional (auto-discovered if omitted)
 log = "0.3"                                    # from the registry; also `{ version = "0.3" }`
+
+[native]                                       # C/C++ sources compiled & cached into `.o` and linked automatically
+sources = ["native/shim.c", "native/codec.cpp"]
+include_dirs = ["native/include"]
+defines = ["USE_FAST_PATH=1"]
+cflags = ["-std=c11"]
+cxxflags = ["-std=c++20"]
+links = ["m"]
+link_dirs = ["native/lib"]
+link_args = []
+
+[target.linux.native]                          # per-target native config (matches OS alias `linux`, `windows`, `macos`, `android`, or full triple)
+links = ["pq", "ssl", "crypto"]
+
+[target.windows.native]
+links = ["d3d11", "mfplat", "secur32"]
 
 [[bin]]                       # another program of the package
 name = "check"                # target/bin/check; lower-case letters, digits, `_`, `-`
@@ -114,13 +134,38 @@ used as it is: its sources are not locked.
 
 **From git.** The repository is cloned once, bare, to
 `GLORIOUS_HOME/git/db/NAME-KEY` (KEY a hash of its URL), and the commit used
-checked out to `GLORIOUS_HOME/git/checkouts/NAME-KEY/COMMIT`; the package is
-the repository's top directory. The commit is the lock file's while the
-manifest asks for the same URL and `tag`/`branch`/`rev`; else (and for
-`update`) the repository is fetched again and the commit found from what
-is asked. A build whose locked commit is checked out runs no `git` at all,
+checked out to `GLORIOUS_HOME/git/checkouts/NAME-KEY/COMMIT`. For monorepos,
+specify `subdir = "path/to/pkg"` (or omit it to auto-discover a nested
+`Glorious.toml` matching the dependency name); multiple packages from the same
+git URL share a single bare repo and commit checkout. The commit is the lock
+file's while the manifest asks for the same URL and `tag`/`branch`/`rev`; else
+(and for `update`) the repository is fetched again and the commit found from
+what is asked. A build whose locked commit is checked out runs no `git` at all,
 so it builds with the network (or the repository) gone. The URL is given to
 `git` as it is written: a URL, or an absolute path.
+
+## Native C/C++ builds & pre-build scripts (`build.glorious`)
+
+Any package (root or dependency) can declare `[native]` and/or
+`[target.<os-or-triple>.native]` tables in `Glorious.toml`. C (`.c`) and C++
+(`.cpp`, `.cc`, `.cxx`) sources are compiled with `clang`/`clang++` (or
+`GLORIOUS_CC`/`GLORIOUS_CXX`, Android NDK `clang`, or `zig cc`/`zig c++` when
+cross-compiling), cached by source + header + flag fingerprint under
+`target/.glorious-cache/native/`, and linked automatically (including `-lstdc++`
+or `-lc++` when any C++ source is compiled).
+
+If a package has a `build.glorious` file (or sets `build = "path/to/script.glorious"`
+in `[package]`; set `build = false` to disable), `glorious-build` compiles and
+runs it before native compilation with `GLORIOUS_OUT_DIR`,
+`GLORIOUS_MANIFEST_DIR`, `GLORIOUS_TARGET`, `GLORIOUS_PROFILE`,
+`GLORIOUS_PKG_NAME`, and `GLORIOUS_PKG_VERSION` set in its environment.
+Stdout lines starting with `glorious:` emit build directives:
+
+- `glorious:native-src=PATH` (relative to package dir or absolute inside `GLORIOUS_OUT_DIR`)
+- `glorious:include-dir=DIR`
+- `glorious:cflags=FLAG`, `glorious:cxxflags=FLAG`, `glorious:define=DEF`
+- `glorious:link-lib=LIB`, `glorious:link-search=DIR`, `glorious:link-arg=ARG`
+- `glorious:rerun-if-changed=PATH`, `glorious:rerun-if-env-changed=VAR`
 
 **From the registry.** A registry is a directory with each version of each
 package in `NAME/VERSION/` (its `Glorious.toml` and sources), as `publish`

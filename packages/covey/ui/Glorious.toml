@@ -1,0 +1,5 @@
+[package]
+name = "covey_ui"
+version = "0.1.0"
+entry = "lib.glorious"
+description = "Covey UI: Clay flexbox layout, retained ECS widgets with algebraic-effect behaviors, and ARGB8888 SDF + TTF rasterizer"

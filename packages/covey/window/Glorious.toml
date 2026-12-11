@@ -1,0 +1,5 @@
+[package]
+name = "covey_window"
+version = "0.1.0"
+entry = "window.glorious"
+description = "Covey Windowing: linear typestate framebuffers, algebraic-effect window backend, and zero-dep Wayland client"
