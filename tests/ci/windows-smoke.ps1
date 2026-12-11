@@ -162,13 +162,13 @@ use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_add};
 #[gpu_kernel]
 pub fn vadd(a: u64, b: u64, out: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let av = gpu_ld_global_f32(a, i as u64);
             let bv = gpu_ld_global_f32(b, i as u64);
             gpu_st_global_f32(out, i as u64, gpu_f32_add(av, bv))
         }
-    }
+    };
 }
 fn main() {}
 "@ | Set-Content -Encoding UTF8 $gpuSrc
@@ -205,7 +205,7 @@ fn main() {
         let mut sum = 0;
         let mut j = 0usize;
         while({ j < xs.len() }) { sum = sum + xs[j]; j = j + 1usize };
-        println(str_cat(("win-hello fib10=", fib(10), " sum=", sum)).as_str())
+        println((String::from("win-hello fib10=") + fib(10) + " sum=" + sum).as_str())
     })
 }
 "@ | Set-Content -Encoding UTF8 $src
@@ -270,7 +270,7 @@ fn main() {
         });
         assert(t_res == 42);
 
-        println(str_cat(("win-fx-ok cur=", cur, " gen=", r_final, " task=", t_res)).as_str())
+        println((String::from("win-fx-ok cur=") + cur + " gen=" + r_final + " task=" + t_res).as_str())
     })
 }
 "@ | Set-Content -Encoding UTF8 $src
@@ -431,7 +431,7 @@ fn main() {
         let nv = call_add_native(12, 20);
         let ls = compute_loop();
         let sum = Summary { native_val: nv, loop_sum: ls, byte_len: HELLO_BYTES.len() };
-        println(str_cat(("win-pkg-ok ", HELLO_STR, " ", format_debug(&sum).as_str())).as_str())
+        println((String::from("win-pkg-ok ") + HELLO_STR + " " + format_debug(&sum).as_str()).as_str())
     })
 }
 "@
