@@ -186,17 +186,25 @@ fn parse_uint_dec(s: &str) -> Option<usize> {
 }
 
 fn parse_uint_hex(s: &str) -> Option<usize> {
-    let t = trim_ascii_ows(s);
-    let bs = t.as_bytes();
-    if(bs.len() == 0) { None } else {
+    let bs = s.as_bytes();
+    // RFC 9112 §7.1: chunk-size = 1*HEXDIG (no leading whitespace; trailing BWS allowed before `;`).
+    let mut end = bs.len();
+    while({ end > 0usize and { bs[end - 1usize] == 32u8 or { bs[end - 1usize] == 9u8 } } }) {
+        end = end - 1usize
+    };
+    if(end == 0usize) { None } else {
         let mut acc = 0usize;
         let mut i = 0usize;
         let mut ok = true;
-        while({ ok and { i < bs.len() } }) {
+        while({ ok and { i < end } }) {
             let d = hex_val_u8(bs[i]);
             if(d >= 0) {
-                acc = acc * 16usize + (d as usize);
-                i = i + 1usize
+                if(acc > 0x07ffffffffffffffusize) {
+                    ok = false
+                } else {
+                    acc = acc * 16usize + (d as usize);
+                    i += 1usize
+                }
             } else { ok = false }
         };
         if(ok) { Some(acc) } else { None }
@@ -557,17 +565,16 @@ pub fn decode_chunked(data: &[u8]) -> Result<(Vec<u8>, usize), HttpError> {
                                     };
                                     done = true
                                 } else {
-                                    if(pos + chunk_len + 2usize > data.len()) {
+                                    let avail = data.len() - pos;
+                                    if(chunk_len > avail or { avail - chunk_len < 2usize }) {
                                         err = Some(HttpError::Incomplete)
                                     } else if(data[pos + chunk_len] != 13u8 or { data[pos + chunk_len + 1usize] != 10u8 }) {
                                         err = Some(HttpError::MalformedChunk)
                                     } else {
-                                        let mut j = 0usize;
-                                        while({ j < chunk_len }) {
-                                            Vec::push(&mut out, data[pos + j]);
-                                            j = j + 1usize
+                                        for(0usize..chunk_len) { j =>
+                                            Vec::push(&mut out, data[pos + j])
                                         };
-                                        pos = pos + chunk_len + 2usize
+                                        pos += chunk_len + 2usize
                                     }
                                 }
                         }
@@ -578,6 +585,136 @@ pub fn decode_chunked(data: &[u8]) -> Result<(Vec<u8>, usize), HttpError> {
     match(err) {
         Some(e) => Err(e),
         None => Ok((out, pos))
+    }
+}
+
+// Incremental / streaming RFC 9112 §7.1 chunked decoder.
+// Can be fed arbitrarily small slices (even 1 byte at a time) over a live stream.
+pub struct ChunkedDecoder {
+    state: i64, // 0=size_line, 1=chunk_data, 2=data_crlf, 3=trailers, 4=done
+    rem: usize,
+    line_buf: Vec<u8>,
+    trailers: Headers
+}
+
+impl ChunkedDecoder {
+    pub fn new() -> Self {
+        ChunkedDecoder {
+            state: 0,
+            rem: 0usize,
+            line_buf: Vec::new(),
+            trailers: Headers::new()
+        }
+    }
+
+    pub fn is_done(dec: &Self) -> Bool {
+        dec.state == 4
+    }
+
+    pub fn trailers<'a>(dec: &'a Self) -> &'a Headers {
+        &dec.trailers
+    }
+
+    // Feed bytes from the wire; appends decoded body bytes into `out` and returns
+    // how many bytes of `input` were consumed.
+    pub fn feed(dec: &mut Self, input: &[u8], out: &mut Vec<u8>) -> Result<usize, HttpError> {
+        let mut pos = 0usize;
+        let n = input.len();
+        while({ pos < n and { dec.state != 4 } }) {
+            if(dec.state == 0) {
+                // Accumulate chunk-size line up to CRLF
+                let b = input[pos];
+                pos += 1usize;
+                Vec::push(&mut dec.line_buf, b);
+                let lb_len = Vec::len(&dec.line_buf);
+                if(lb_len > 8192usize) {
+                    return(Err(HttpError::MalformedChunk), @feed)
+                };
+                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 } and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
+                    let line_s = match(slice_to_string(Vec::as_slice(&dec.line_buf), 0usize, lb_len - 2usize)) {
+                        Ok(s) => s,
+                        Err(_) => return(Err(HttpError::MalformedChunk), @feed)
+                    };
+                    dec.line_buf = Vec::new();
+                    let sl = String::as_str(&line_s);
+                    let sbs = sl.as_bytes();
+                    let mut semi = sbs.len();
+                    for(0usize..sbs.len()) { k =>
+                        if(semi == sbs.len() and { sbs[k] == 59u8 }) { semi = k };
+                    };
+                    let hex_part = sl.slice(0usize, semi);
+                    match(parse_uint_hex(hex_part)) {
+                        None => return(Err(HttpError::MalformedChunk), @feed),
+                        Some(chunk_len) =>
+                            if(chunk_len == 0usize) {
+                                dec.state = 3
+                            } else {
+                                dec.rem = chunk_len;
+                                dec.state = 1
+                            }
+                    }
+                };
+            } else if(dec.state == 1) {
+                let avail = n - pos;
+                let take = if(avail < dec.rem) { avail } else { dec.rem };
+                for(0usize..take) { j =>
+                    Vec::push(out, input[pos + j])
+                };
+                pos += take;
+                dec.rem = dec.rem - take;
+                if(dec.rem == 0usize) {
+                    dec.state = 2
+                };
+            } else if(dec.state == 2) {
+                let b = input[pos];
+                pos += 1usize;
+                Vec::push(&mut dec.line_buf, b);
+                let lb_len = Vec::len(&dec.line_buf);
+                if(lb_len == 1usize and { dec.line_buf[0] != 13u8 }) {
+                    return(Err(HttpError::MalformedChunk), @feed)
+                };
+                if(lb_len == 2usize) {
+                    if(dec.line_buf[0] != 13u8 or { dec.line_buf[1] != 10u8 }) {
+                        return(Err(HttpError::MalformedChunk), @feed)
+                    };
+                    dec.line_buf = Vec::new();
+                    dec.state = 0
+                };
+            } else if(dec.state == 3) {
+                let b = input[pos];
+                pos += 1usize;
+                Vec::push(&mut dec.line_buf, b);
+                let lb_len = Vec::len(&dec.line_buf);
+                if(lb_len > 8192usize) {
+                    return(Err(HttpError::MalformedHeader), @feed)
+                };
+                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 } and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
+                    if(lb_len == 2usize) {
+                        dec.line_buf = Vec::new();
+                        dec.state = 4
+                    } else {
+                        let line_s = match(slice_to_string(Vec::as_slice(&dec.line_buf), 0usize, lb_len - 2usize)) {
+                            Ok(s) => s,
+                            Err(_) => return(Err(HttpError::MalformedHeader), @feed)
+                        };
+                        dec.line_buf = Vec::new();
+                        let ls = String::as_str(&line_s);
+                        let lbs = ls.as_bytes();
+                        let mut colon = lbs.len();
+                        for(0usize..lbs.len()) { k =>
+                            if(colon == lbs.len() and { lbs[k] == 58u8 }) { colon = k };
+                        };
+                        if(colon == 0usize or { colon >= lbs.len() }) {
+                            return(Err(HttpError::MalformedHeader), @feed)
+                        };
+                        let name = ls.slice(0usize, colon);
+                        let val = trim_ascii_ows(ls.slice(colon + 1usize, lbs.len()));
+                        Headers::append(&mut dec.trailers, name, val)
+                    }
+                };
+            } else { () }
+        };
+        Ok(pos)
     }
 }
 
@@ -1167,12 +1304,17 @@ pub fn http_read_exact(conn: i64, n: usize) -> Result<Vec<u8>, HttpError> / {Htt
 
 const MAX_HTTP_HEADER_BYTES: usize = 65536usize;
 
-pub fn http_read_request(conn: i64) -> Result<Request, HttpError> / {HttpNet} {
+pub fn http_read_request_with_leftover(conn: i64) -> Result<(Request, Vec<u8>), HttpError> / {HttpNet} {
     let mut buf: Vec<u8> = Vec::new();
-    let mut result: Option<Result<Request, HttpError>> = None;
+    let mut result: Option<Result<(Request, Vec<u8>), HttpError>> = None;
     while({ result.is_none() }) {
-        match(Request::parse(Vec::as_slice(&buf))) {
-            Ok(req) => result = Some(Ok(req)),
+        match(Request::parse_with_len(Vec::as_slice(&buf))) {
+            Ok((req, used)) =>
+                let mut left = Vec::new();
+                if(used < Vec::len(&buf)) {
+                    for(used..Vec::len(&buf)) { i => Vec::push(&mut left, buf[i]) }
+                };
+                result = Some(Ok((req, left))),
             Err(HttpError::Incomplete) =>
                 if(find_header_end(Vec::as_slice(&buf)).is_none() and { Vec::len(&buf) > MAX_HTTP_HEADER_BYTES }) {
                     result = Some(Err(HttpError::HeaderTooLarge))
@@ -1193,9 +1335,16 @@ pub fn http_read_request(conn: i64) -> Result<Request, HttpError> / {HttpNet} {
     match(result) { Some(r) => r, None => Err(HttpError::Incomplete) }
 }
 
-pub fn http_read_response(conn: i64) -> Result<Response, HttpError> / {HttpNet} {
+pub fn http_read_request(conn: i64) -> Result<Request, HttpError> / {HttpNet} {
+    match(http_read_request_with_leftover(conn)) {
+        Ok((req, _)) => Ok(req),
+        Err(e) => Err(e)
+    }
+}
+
+pub fn http_read_response_with_leftover(conn: i64) -> Result<(Response, Vec<u8>), HttpError> / {HttpNet} {
     let mut buf: Vec<u8> = Vec::new();
-    let mut result: Option<Result<Response, HttpError>> = None;
+    let mut result: Option<Result<(Response, Vec<u8>), HttpError>> = None;
     let mut eof = false;
     while({ result.is_none() }) {
         // Only finalize EOF-delimited bodies once EOF is observed or explicit framing completes.
@@ -1217,8 +1366,13 @@ pub fn http_read_response(conn: i64) -> Result<Response, HttpError> / {HttpNet} 
                 }
         };
         if(try_parse) {
-            match(Response::parse(Vec::as_slice(&buf))) {
-                Ok(resp) => result = Some(Ok(resp)),
+            match(Response::parse_with_len(Vec::as_slice(&buf))) {
+                Ok((resp, used)) =>
+                    let mut left = Vec::new();
+                    if(used < Vec::len(&buf)) {
+                        for(used..Vec::len(&buf)) { i => Vec::push(&mut left, buf[i]) }
+                    };
+                    result = Some(Ok((resp, left))),
                 Err(HttpError::Incomplete) =>
                     if(eof) { result = Some(Err(HttpError::Incomplete)) } else {
                         match(http_read(conn, 4096usize)) {
@@ -1247,6 +1401,142 @@ pub fn http_read_response(conn: i64) -> Result<Response, HttpError> / {HttpNet} 
         }
     };
     match(result) { Some(r) => r, None => Err(HttpError::Incomplete) }
+}
+
+pub fn http_read_response(conn: i64) -> Result<Response, HttpError> / {HttpNet} {
+    match(http_read_response_with_leftover(conn)) {
+        Ok((resp, _)) => Ok(resp),
+        Err(e) => Err(e)
+    }
+}
+
+// ---- Streaming Chunked Transfer-Encoding Wire Helpers over `HttpNet` ----
+
+pub fn http_send_request_head_chunked(
+    conn: i64,
+    method: &Method,
+    target: &str,
+    headers: &Headers
+) -> Result<(), HttpError> / {HttpNet} {
+    let mut hdrs = clone(headers);
+    Headers::remove(&mut hdrs, "Content-Length");
+    Headers::set(&mut hdrs, "Transfer-Encoding", "chunked");
+    let mut out: Vec<u8> = Vec::with_capacity(128usize);
+    push_str_bytes(&mut out, Method::as_str(method));
+    push_str_bytes(&mut out, " ");
+    push_str_bytes(&mut out, target);
+    push_str_bytes(&mut out, " HTTP/1.1\r\n");
+    let items = Headers::items(&hdrs);
+    for(0usize..Vec::len(items)) { i =>
+        let h = Vec::index(items, i);
+        push_str_bytes(&mut out, String::as_str(&h.name));
+        push_str_bytes(&mut out, ": ");
+        push_str_bytes(&mut out, String::as_str(&h.value));
+        push_str_bytes(&mut out, "\r\n")
+    };
+    push_str_bytes(&mut out, "\r\n");
+    http_write_all(conn, Vec::as_slice(&out))
+}
+
+pub fn http_send_response_head_chunked(
+    conn: i64,
+    status: u16,
+    headers: &Headers
+) -> Result<(), HttpError> / {HttpNet} {
+    let mut hdrs = clone(headers);
+    Headers::remove(&mut hdrs, "Content-Length");
+    Headers::set(&mut hdrs, "Transfer-Encoding", "chunked");
+    let mut out: Vec<u8> = Vec::with_capacity(128usize);
+    push_str_bytes(&mut out, "HTTP/1.1 ");
+    let sc = to_string(&int(status));
+    push_str_bytes(&mut out, String::as_str(&sc));
+    push_str_bytes(&mut out, " ");
+    push_str_bytes(&mut out, status_reason(status));
+    push_str_bytes(&mut out, "\r\n");
+    let items = Headers::items(&hdrs);
+    for(0usize..Vec::len(items)) { i =>
+        let h = Vec::index(items, i);
+        push_str_bytes(&mut out, String::as_str(&h.name));
+        push_str_bytes(&mut out, ": ");
+        push_str_bytes(&mut out, String::as_str(&h.value));
+        push_str_bytes(&mut out, "\r\n")
+    };
+    push_str_bytes(&mut out, "\r\n");
+    http_write_all(conn, Vec::as_slice(&out))
+}
+
+pub fn http_write_chunk_ext(conn: i64, data: &[u8], ext: &str) -> Result<(), HttpError> / {HttpNet} {
+    if(data.len() == 0usize) {
+        return(Ok(()), @http_write_chunk_ext)
+    };
+    let mut out = Vec::with_capacity(data.len() + ext.len() + 16usize);
+    push_hex_usize(&mut out, data.len());
+    if(ext.len() > 0usize) {
+        push_str_bytes(&mut out, ";");
+        push_str_bytes(&mut out, ext)
+    };
+    push_str_bytes(&mut out, "\r\n");
+    push_slice_bytes(&mut out, data);
+    push_str_bytes(&mut out, "\r\n");
+    http_write_all(conn, Vec::as_slice(&out))
+}
+
+pub fn http_write_chunk(conn: i64, data: &[u8]) -> Result<(), HttpError> / {HttpNet} {
+    http_write_chunk_ext(conn, data, "")
+}
+
+pub fn http_finish_chunked(conn: i64, trailers: &Headers) -> Result<(), HttpError> / {HttpNet} {
+    let mut out = Vec::with_capacity(32usize);
+    push_str_bytes(&mut out, "0\r\n");
+    let items = Headers::items(trailers);
+    for(0usize..Vec::len(items)) { i =>
+        let h = Vec::index(items, i);
+        push_str_bytes(&mut out, String::as_str(&h.name));
+        push_str_bytes(&mut out, ": ");
+        push_str_bytes(&mut out, String::as_str(&h.value));
+        push_str_bytes(&mut out, "\r\n")
+    };
+    push_str_bytes(&mut out, "\r\n");
+    http_write_all(conn, Vec::as_slice(&out))
+}
+
+// Stream-read an HTTP/1.1 chunked body from `conn` (starting with any already-read bytes).
+// Calls `on_chunk` as each chunk's bytes are decoded and returns any trailer headers.
+pub fn http_read_chunked_stream(
+    conn: i64,
+    initial: &[u8],
+    on_chunk: fn(&[u8])
+) -> Result<Headers, HttpError> / {HttpNet} {
+    let mut dec = ChunkedDecoder::new();
+    let mut chunk_out: Vec<u8> = Vec::new();
+    if(initial.len() > 0usize) {
+        match(ChunkedDecoder::feed(&mut dec, initial, &mut chunk_out)) {
+            Err(e) => return(Err(e), @http_read_chunked_stream),
+            Ok(_) =>
+                if(Vec::len(&chunk_out) > 0usize) {
+                    on_chunk(Vec::as_slice(&chunk_out));
+                    chunk_out = Vec::new()
+                }
+        }
+    };
+    while({ not(ChunkedDecoder::is_done(&dec)) }) {
+        match(http_read(conn, 4096usize)) {
+            Err(e) => return(Err(e), @http_read_chunked_stream),
+            Ok(raw) =>
+                if(Vec::len(&raw) == 0usize) {
+                    return(Err(HttpError::Incomplete), @http_read_chunked_stream)
+                };
+                match(ChunkedDecoder::feed(&mut dec, Vec::as_slice(&raw), &mut chunk_out)) {
+                    Err(e) => return(Err(e), @http_read_chunked_stream),
+                    Ok(_) =>
+                        if(Vec::len(&chunk_out) > 0usize) {
+                            on_chunk(Vec::as_slice(&chunk_out));
+                            chunk_out = Vec::new()
+                        };
+                }
+        }
+    };
+    Ok(clone(ChunkedDecoder::trailers(&dec)))
 }
 
 pub fn http_send_response(conn: i64, resp: &Response) -> Result<(), HttpError> / {HttpNet} {

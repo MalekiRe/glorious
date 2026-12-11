@@ -10,7 +10,8 @@ use std::bytes::{base64_encode, Base64Options, Base64Alphabet, Padding};
 use super::http::{
     Method, Request, Response, Headers, HttpError, HttpNet,
     ascii_eq_ignore_case, ascii_contains_ignore_case, trim_ascii_ows,
-    http_write_all, http_read_exact
+    http_read, http_write_all, http_read_exact,
+    http_read_request_with_leftover, http_read_response_with_leftover, http_send_response
 };
 
 // ---- Pure-Glorious FIPS 180-4 SHA-1 ----
@@ -135,6 +136,15 @@ pub enum WsError {
     InvalidOpcode(u8),
     Incomplete,
     FrameTooLarge,
+    UnmaskedClientFrame,
+    MaskedServerFrame,
+    ControlFrameTooLarge,
+    FragmentedControlFrame,
+    NonZeroRsv,
+    UnexpectedContinuation,
+    ExpectedContinuation,
+    InvalidUtf8,
+    Protocol(String),
     Io(HttpError)
 }
 
@@ -202,15 +212,28 @@ pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
 
 pub fn ws_verify_server_response(resp: &Response, client_key: &str) -> Result<(), WsError> {
     if(resp.status != 101u16) {
-        Err(WsError::InvalidHandshake(str_cat(("expected status 101, got ", int(resp.status)))))
-    } else {
-        let expected = ws_accept_key(client_key);
-        match(Response::header(resp, "Sec-WebSocket-Accept")) {
-            None => Err(WsError::InvalidHandshake(String::from("missing Sec-WebSocket-Accept"))),
-            Some(got) =>
-                if(trim_ascii_ows(got) == String::as_str(&expected)) { Ok(()) }
-                else { Err(WsError::InvalidHandshake(String::from("Sec-WebSocket-Accept mismatch"))) }
-        }
+        return(Err(WsError::InvalidHandshake(str_cat(("expected status 101, got ", int(resp.status))))), @ws_verify_server_response)
+    };
+    let upg_ok = match(Response::header(resp, "Upgrade")) {
+        Some(v) => ascii_eq_ignore_case(trim_ascii_ows(v), "websocket"),
+        None => false
+    };
+    if(not(upg_ok)) {
+        return(Err(WsError::InvalidHandshake(String::from("missing or invalid Upgrade: websocket"))), @ws_verify_server_response)
+    };
+    let conn_ok = match(Response::header(resp, "Connection")) {
+        Some(v) => ascii_contains_ignore_case(v, "upgrade"),
+        None => false
+    };
+    if(not(conn_ok)) {
+        return(Err(WsError::InvalidHandshake(String::from("missing or invalid Connection: Upgrade"))), @ws_verify_server_response)
+    };
+    let expected = ws_accept_key(client_key);
+    match(Response::header(resp, "Sec-WebSocket-Accept")) {
+        None => Err(WsError::InvalidHandshake(String::from("missing Sec-WebSocket-Accept"))),
+        Some(got) =>
+            if(trim_ascii_ows(got) == String::as_str(&expected)) { Ok(()) }
+            else { Err(WsError::InvalidHandshake(String::from("Sec-WebSocket-Accept mismatch"))) }
     }
 }
 
@@ -252,6 +275,10 @@ impl WsOpcode {
     pub fn equals(a: WsOpcode, b: WsOpcode) -> Bool {
         WsOpcode::to_u8(a) == WsOpcode::to_u8(b)
     }
+
+    pub fn is_control(op: WsOpcode) -> Bool {
+        WsOpcode::to_u8(op) >= 8u8
+    }
 }
 
 pub struct WsFrame {
@@ -280,6 +307,28 @@ impl WsFrame {
             fin: true,
             rsv: 0u8,
             opcode: WsOpcode::Binary,
+            masked: masked,
+            mask_key: mask_key,
+            payload: data
+        }
+    }
+
+    pub fn fragment(opcode: WsOpcode, fin: Bool, data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: fin,
+            rsv: 0u8,
+            opcode: opcode,
+            masked: masked,
+            mask_key: mask_key,
+            payload: data
+        }
+    }
+
+    pub fn continuation(fin: Bool, data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: fin,
+            rsv: 0u8,
+            opcode: WsOpcode::Continuation,
             masked: masked,
             mask_key: mask_key,
             payload: data
@@ -471,6 +520,43 @@ impl WsFrame {
             }
         }
     }
+
+    // Validate RFC 6455 §5.1 / §5.2 / §5.5 frame invariants.
+    pub fn validate(f: &Self, require_masked: Bool, forbid_masked: Bool) -> Result<(), WsError> {
+        if(f.rsv != 0u8) {
+            return(Err(WsError::NonZeroRsv), @validate)
+        };
+        if(require_masked and { not(f.masked) }) {
+            return(Err(WsError::UnmaskedClientFrame), @validate)
+        };
+        if(forbid_masked and { f.masked }) {
+            return(Err(WsError::MaskedServerFrame), @validate)
+        };
+        if(WsOpcode::is_control(f.opcode)) {
+            if(not(f.fin)) {
+                return(Err(WsError::FragmentedControlFrame), @validate)
+            };
+            if(Vec::len(&f.payload) > 125usize) {
+                return(Err(WsError::ControlFrameTooLarge), @validate)
+            }
+        };
+        Ok(())
+    }
+
+    pub fn decode_checked(
+        bytes: &[u8],
+        require_masked: Bool,
+        forbid_masked: Bool
+    ) -> Result<(WsFrame, usize), WsError> {
+        match(WsFrame::decode(bytes)) {
+            Err(e) => Err(e),
+            Ok((frame, used)) =>
+                match(WsFrame::validate(&frame, require_masked, forbid_masked)) {
+                    Err(e) => Err(e),
+                    Ok(_) => Ok((frame, used))
+                }
+        }
+    }
 }
 
 // ---- Wire Helpers Over `HttpNet` ----
@@ -489,8 +575,8 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
         Ok(hdr2) =>
             let mut raw = hdr2;
             let b1 = raw[1];
-            let masked = int_and(b1, 128u8) != 0u8;
-            let len7 = int_and(b1, 127u8) as usize;
+            let masked = (b1 & 128u8) != 0u8;
+            let len7 = (b1 & 127u8) as usize;
             let ext_len_res: Result<usize, WsError> =
                 if(len7 <= 125usize) {
                     Ok(len7)
@@ -499,7 +585,7 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
                         Err(e) => Err(WsError::Io(e)),
                         Ok(ext2) =>
                             Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
-                            Ok(((ext2[0] as usize) * 256usize) + (ext2[1] as usize))
+                            Ok(((ext2[0] as usize) << 8usize) + (ext2[1] as usize))
                     }
                 } else {
                     match(http_read_exact(conn, 8usize)) {
@@ -507,10 +593,8 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
                         Ok(ext8) =>
                             Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
                             let mut acc: u64 = 0u64;
-                            let mut k = 0usize;
-                            while({ k < 8usize }) {
-                                acc = acc * 256u64 + (ext8[k] as u64);
-                                k = k + 1usize
+                            for(0usize..8usize) { k =>
+                                acc = (acc << 8u64) + (ext8[k] as u64)
                             };
                             if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
                             else { Ok(acc as usize) }
@@ -534,5 +618,436 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
                         }
                     }
             }
+    }
+}
+
+pub fn ws_recv_frame_checked(
+    conn: i64,
+    require_masked: Bool,
+    forbid_masked: Bool
+) -> Result<WsFrame, WsError> / {HttpNet} {
+    match(ws_recv_frame(conn)) {
+        Err(e) => Err(e),
+        Ok(frame) =>
+            match(WsFrame::validate(&frame, require_masked, forbid_masked)) {
+                Err(e) => Err(e),
+                Ok(_) => Ok(frame)
+            }
+    }
+}
+
+// ---- RFC 6455 Full Client & Server Connection (`WsConn`) ----
+
+pub enum WsRole {
+    Client,
+    Server
+}
+impl Use<[0, *]> for WsRole {}
+
+pub enum WsMessage {
+    Text(String),
+    Binary(Vec<u8>),
+    Pong(Vec<u8>),
+    Close(Option<u16>, String)
+}
+
+pub struct WsConn {
+    pub conn: i64,
+    pub role: WsRole,
+    pub close_sent: Bool,
+    pub close_received: Bool,
+    pub pings_received: usize,
+    pub pongs_sent: usize,
+    mask_state: u32,
+    rx_buf: Vec<u8>,
+    rx_pos: usize
+}
+
+fn ws_conn_read_exact(ws: &mut WsConn, n: usize) -> Result<Vec<u8>, WsError> / {HttpNet} {
+    let mut out = Vec::with_capacity(n);
+    while({ Vec::len(&out) < n }) {
+        let avail = Vec::len(&ws.rx_buf) - ws.rx_pos;
+        if(avail > 0usize) {
+            let need = n - Vec::len(&out);
+            let take = if(avail < need) { avail } else { need };
+            for(0usize..take) { i =>
+                Vec::push(&mut out, ws.rx_buf[ws.rx_pos + i])
+            };
+            ws.rx_pos += take;
+            if(ws.rx_pos == Vec::len(&ws.rx_buf)) {
+                ws.rx_buf = Vec::new();
+                ws.rx_pos = 0usize
+            };
+        } else {
+            let want = n - Vec::len(&out);
+            let read_sz = if(want > 4096usize) { want } else { 4096usize };
+            match(http_read(ws.conn, read_sz)) {
+                Err(e) => return(Err(WsError::Io(e)), @ws_conn_read_exact),
+                Ok(chunk) =>
+                    if(Vec::len(&chunk) == 0usize) {
+                        return(Err(WsError::Io(HttpError::Incomplete)), @ws_conn_read_exact)
+                    };
+                    ws.rx_buf = chunk;
+                    ws.rx_pos = 0usize
+            }
+        }
+    };
+    Ok(out)
+}
+
+impl WsConn {
+    pub fn new(conn: i64, role: WsRole) -> Self {
+        WsConn {
+            conn: conn,
+            role: role,
+            close_sent: false,
+            close_received: false,
+            pings_received: 0usize,
+            pongs_sent: 0usize,
+            mask_state: 0x9e3779b9u32,
+            rx_buf: Vec::new(),
+            rx_pos: 0usize
+        }
+    }
+
+    pub fn with_leftover(conn: i64, role: WsRole, leftover: Vec<u8>) -> Self {
+        WsConn {
+            conn: conn,
+            role: role,
+            close_sent: false,
+            close_received: false,
+            pings_received: 0usize,
+            pongs_sent: 0usize,
+            mask_state: 0x9e3779b9u32,
+            rx_buf: leftover,
+            rx_pos: 0usize
+        }
+    }
+
+    pub fn is_client(ws: &Self) -> Bool {
+        match(ws.role) {
+            WsRole::Client => true,
+            WsRole::Server => false
+        }
+    }
+
+    fn next_mask(ws: &mut Self) -> [u8; 4] {
+        if(not(WsConn::is_client(ws))) {
+            [0u8, 0u8, 0u8, 0u8]
+        } else {
+            let mut x = ws.mask_state;
+            x = int_xor(x, shl32(x, 13u32));
+            x = int_xor(x, shr32(x, 17u32));
+            x = int_xor(x, shl32(x, 5u32));
+            if(x == 0u32) { x = 0x37fa213du32 };
+            ws.mask_state = x;
+            [
+                (shr32(x, 24u32) & 255u32) as u8,
+                (shr32(x, 16u32) & 255u32) as u8,
+                (shr32(x, 8u32) & 255u32) as u8,
+                (x & 255u32) as u8
+            ]
+        }
+    }
+
+    pub fn send_frame(ws: &mut Self, frame: &WsFrame) -> Result<(), WsError> / {HttpNet} {
+        ws_send_frame(ws.conn, frame)
+    }
+
+    pub fn send_text(ws: &mut Self, text: &str) -> Result<(), WsError> / {HttpNet} {
+        let masked = WsConn::is_client(ws);
+        let mk = WsConn::next_mask(ws);
+        let f = WsFrame::text(text, masked, mk);
+        ws_send_frame(ws.conn, &f)
+    }
+
+    pub fn send_binary(ws: &mut Self, data: Vec<u8>) -> Result<(), WsError> / {HttpNet} {
+        let masked = WsConn::is_client(ws);
+        let mk = WsConn::next_mask(ws);
+        let f = WsFrame::binary(data, masked, mk);
+        ws_send_frame(ws.conn, &f)
+    }
+
+    // Send a payload split into RFC 6455 fragmented frames (FIN=0 initial + Continuation frames).
+    pub fn send_fragmented(
+        ws: &mut Self,
+        opcode: WsOpcode,
+        data: &[u8],
+        chunk_size: usize
+    ) -> Result<(), WsError> / {HttpNet} {
+        let step = if(chunk_size == 0usize) { 1024usize } else { chunk_size };
+        let masked = WsConn::is_client(ws);
+        let n = data.len();
+        if(n == 0usize) {
+            let mk = WsConn::next_mask(ws);
+            let f = WsFrame::fragment(opcode, true, Vec::new(), masked, mk);
+            return(ws_send_frame(ws.conn, &f), @send_fragmented)
+        };
+        let mut off = 0usize;
+        let mut first = true;
+        while({ off < n }) {
+            let rem = n - off;
+            let take = if(rem < step) { rem } else { step };
+            let is_last = off + take == n;
+            let mut chunk = Vec::with_capacity(take);
+            for(0usize..take) { i => Vec::push(&mut chunk, data[off + i]) };
+            let mk = WsConn::next_mask(ws);
+            let f = if(first) {
+                WsFrame::fragment(opcode, is_last, chunk, masked, mk)
+            } else {
+                WsFrame::continuation(is_last, chunk, masked, mk)
+            };
+            match(ws_send_frame(ws.conn, &f)) {
+                Err(e) => return(Err(e), @send_fragmented),
+                Ok(_) => ()
+            };
+            first = false;
+            off += take
+        };
+        Ok(())
+    }
+
+    pub fn send_ping(ws: &mut Self, payload: Vec<u8>) -> Result<(), WsError> / {HttpNet} {
+        if(Vec::len(&payload) > 125usize) {
+            return(Err(WsError::ControlFrameTooLarge), @send_ping)
+        };
+        let masked = WsConn::is_client(ws);
+        let mk = WsConn::next_mask(ws);
+        let f = WsFrame::ping(payload, masked, mk);
+        ws_send_frame(ws.conn, &f)
+    }
+
+    pub fn send_pong(ws: &mut Self, payload: Vec<u8>) -> Result<(), WsError> / {HttpNet} {
+        if(Vec::len(&payload) > 125usize) {
+            return(Err(WsError::ControlFrameTooLarge), @send_pong)
+        };
+        let masked = WsConn::is_client(ws);
+        let mk = WsConn::next_mask(ws);
+        let f = WsFrame::pong(payload, masked, mk);
+        ws_send_frame(ws.conn, &f)
+    }
+
+    pub fn send_close(ws: &mut Self, code: u16, reason: &str) -> Result<(), WsError> / {HttpNet} {
+        let masked = WsConn::is_client(ws);
+        let mk = WsConn::next_mask(ws);
+        let f = WsFrame::close(code, reason, masked, mk);
+        ws.close_sent = true;
+        ws_send_frame(ws.conn, &f)
+    }
+
+    // Receive and validate a single RFC 6455 frame according to this endpoint's role.
+    // Servers reject unmasked client frames per RFC 6455 §5.1 (and send Close 1002).
+    // Clients reject masked server frames per RFC 6455 §5.1 (and send Close 1002).
+    pub fn recv_frame(ws: &mut Self) -> Result<WsFrame, WsError> / {HttpNet} {
+        let hdr2 = match(ws_conn_read_exact(ws, 2usize)) {
+            Ok(h) => h,
+            Err(e) => return(Err(e), @recv_frame)
+        };
+        let mut raw = hdr2;
+        let b1 = raw[1];
+        let masked = (b1 & 128u8) != 0u8;
+        let len7 = (b1 & 127u8) as usize;
+        let plen = if(len7 <= 125usize) {
+            len7
+        } else if(len7 == 126usize) {
+            let ext2 = match(ws_conn_read_exact(ws, 2usize)) {
+                Ok(b) => b,
+                Err(e) => return(Err(e), @recv_frame)
+            };
+            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
+            ((ext2[0] as usize) << 8usize) + (ext2[1] as usize)
+        } else {
+            let ext8 = match(ws_conn_read_exact(ws, 8usize)) {
+                Ok(b) => b,
+                Err(e) => return(Err(e), @recv_frame)
+            };
+            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
+            let mut acc: u64 = 0u64;
+            for(0usize..8usize) { k =>
+                acc = (acc << 8u64) + (ext8[k] as u64)
+            };
+            if(acc >= 9223372036854775808u64) {
+                return(Err(WsError::FrameTooLarge), @recv_frame)
+            };
+            acc as usize
+        };
+        let need = (if(masked) { 4usize } else { 0usize }) + plen;
+        if(need > 0usize) {
+            let rest = match(ws_conn_read_exact(ws, need)) {
+                Ok(b) => b,
+                Err(e) => return(Err(e), @recv_frame)
+            };
+            Vec::extend_from_slice(&mut raw, Vec::as_slice(&rest))
+        };
+        let frame = match(WsFrame::decode(Vec::as_slice(&raw))) {
+            Ok((f, _)) => f,
+            Err(e) => return(Err(e), @recv_frame)
+        };
+        let is_cli = WsConn::is_client(ws);
+        match(WsFrame::validate(&frame, not(is_cli), is_cli)) {
+            Ok(_) => Ok(frame),
+            Err(e) =>
+                if(not(ws.close_sent)) {
+                    discard(WsConn::send_close(ws, 1002u16, "protocol error"))
+                };
+                Err(e)
+        }
+    }
+
+    // Receive a complete WebSocket message:
+    // - Reassembles fragmented Text/Binary + Continuation messages (RFC 6455 §5.4).
+    // - Automatically replies to Ping frames with Pong (even mid-fragmentation!).
+    // - Automatically completes the Close handshake if peer initiates Close.
+    pub fn recv_message(ws: &mut Self) -> Result<WsMessage, WsError> / {HttpNet} {
+        let mut frag_active = false;
+        let mut frag_is_text = false;
+        let mut frag_buf: Vec<u8> = Vec::new();
+        let mut out: Option<Result<WsMessage, WsError>> = None;
+
+        while({ out.is_none() }) {
+            match(WsConn::recv_frame(ws)) {
+                Err(e) => out = Some(Err(e)),
+                Ok(frame) =>
+                    let op = frame.opcode;
+                    let fin = frame.fin;
+                    match(op) {
+                        WsOpcode::Ping =>
+                            ws.pings_received += 1usize;
+                            match(WsConn::send_pong(ws, clone(&frame.payload))) {
+                                Ok(_) => ws.pongs_sent += 1usize,
+                                Err(e) => out = Some(Err(e))
+                            },
+                        WsOpcode::Pong =>
+                            if(not(frag_active)) {
+                                out = Some(Ok(WsMessage::Pong(clone(&frame.payload))))
+                            };,
+                        WsOpcode::Close =>
+                            ws.close_received = true;
+                            let code = WsFrame::close_code(&frame);
+                            let reason = match(WsFrame::close_reason(&frame)) {
+                                Some(r) => r,
+                                None => String::new()
+                            };
+                            if(not(ws.close_sent)) {
+                                let reply_code = match(code) { Some(c) => c, None => 1000u16 };
+                                discard(WsConn::send_close(ws, reply_code, String::as_str(&reason)))
+                            };
+                            out = Some(Ok(WsMessage::Close(code, reason))),
+                        WsOpcode::Text =>
+                            if(frag_active) {
+                                if(not(ws.close_sent)) {
+                                    discard(WsConn::send_close(ws, 1002u16, "expected continuation frame"))
+                                };
+                                out = Some(Err(WsError::ExpectedContinuation))
+                            } else if(fin) {
+                                match(String::from_utf8(clone(&frame.payload))) {
+                                    Ok(s) => out = Some(Ok(WsMessage::Text(s))),
+                                    Err(_) => out = Some(Err(WsError::InvalidUtf8))
+                                }
+                            } else {
+                                frag_active = true;
+                                frag_is_text = true;
+                                frag_buf = clone(&frame.payload)
+                            },
+                        WsOpcode::Binary =>
+                            if(frag_active) {
+                                if(not(ws.close_sent)) {
+                                    discard(WsConn::send_close(ws, 1002u16, "expected continuation frame"))
+                                };
+                                out = Some(Err(WsError::ExpectedContinuation))
+                            } else if(fin) {
+                                out = Some(Ok(WsMessage::Binary(clone(&frame.payload))))
+                            } else {
+                                frag_active = true;
+                                frag_is_text = false;
+                                frag_buf = clone(&frame.payload)
+                            },
+                        WsOpcode::Continuation =>
+                            if(not(frag_active)) {
+                                if(not(ws.close_sent)) {
+                                    discard(WsConn::send_close(ws, 1002u16, "unexpected continuation frame"))
+                                };
+                                out = Some(Err(WsError::UnexpectedContinuation))
+                            } else {
+                                Vec::extend_from_slice(&mut frag_buf, Vec::as_slice(&frame.payload));
+                                if(fin) {
+                                    let assembled = clone(&frag_buf);
+                                    frag_buf = Vec::new();
+                                    frag_active = false;
+                                    if(frag_is_text) {
+                                        match(String::from_utf8(assembled)) {
+                                            Ok(s) => out = Some(Ok(WsMessage::Text(s))),
+                                            Err(_) => out = Some(Err(WsError::InvalidUtf8))
+                                        }
+                                    } else {
+                                        out = Some(Ok(WsMessage::Binary(assembled)))
+                                    }
+                                };
+                            }
+                    }
+            }
+        };
+        match(out) { Some(r) => r, None => Err(WsError::Incomplete) }
+    }
+
+    // Initiate Close handshake and wait for the peer's Close acknowledgement.
+    pub fn close_handshake(
+        ws: &mut Self,
+        code: u16,
+        reason: &str
+    ) -> Result<(Option<u16>, String), WsError> / {HttpNet} {
+        if(not(ws.close_sent)) {
+            match(WsConn::send_close(ws, code, reason)) {
+                Err(e) => return(Err(e), @close_handshake),
+                Ok(_) => ()
+            }
+        };
+        while({ not(ws.close_received) }) {
+            match(WsConn::recv_message(ws)) {
+                Ok(WsMessage::Close(c, r)) => return(Ok((c, r)), @close_handshake),
+                Ok(_) => (),
+                Err(e) => return(Err(e), @close_handshake)
+            }
+        };
+        Ok((Some(code), String::from(reason)))
+    }
+}
+
+// Perform full RFC 6455 HTTP/1.1 101 client upgrade over `HttpNet`.
+pub fn ws_connect(
+    conn: i64,
+    path: &str,
+    host: &str,
+    client_key: &str
+) -> Result<WsConn, WsError> / {HttpNet} {
+    let req = ws_client_upgrade_request(path, host, client_key);
+    let wire = Request::serialize(&req);
+    match(http_write_all(conn, Vec::as_slice(&wire))) {
+        Err(e) => return(Err(WsError::Io(e)), @ws_connect),
+        Ok(_) => ()
+    };
+    let (resp, leftover) = match(http_read_response_with_leftover(conn)) {
+        Ok(pair) => pair,
+        Err(e) => return(Err(WsError::Io(e)), @ws_connect)
+    };
+    match(ws_verify_server_response(&resp, client_key)) {
+        Err(e) => Err(e),
+        Ok(_) => Ok(WsConn::with_leftover(conn, WsRole::Client, leftover))
+    }
+}
+
+// Perform full RFC 6455 HTTP/1.1 101 server upgrade over `HttpNet`.
+pub fn ws_accept(conn: i64) -> Result<WsConn, WsError> / {HttpNet} {
+    let (req, leftover) = match(http_read_request_with_leftover(conn)) {
+        Ok(pair) => pair,
+        Err(e) => return(Err(WsError::Io(e)), @ws_accept)
+    };
+    let resp = match(ws_server_handshake(&req)) {
+        Ok(r) => r,
+        Err(e) => return(Err(e), @ws_accept)
+    };
+    match(http_send_response(conn, &resp)) {
+        Err(e) => Err(WsError::Io(e)),
+        Ok(_) => Ok(WsConn::with_leftover(conn, WsRole::Server, leftover))
     }
 }

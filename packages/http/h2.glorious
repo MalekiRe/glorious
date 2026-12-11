@@ -35,6 +35,29 @@ pub fn h2_flag_end_headers() -> u8 { 4u8 }
 pub fn h2_flag_padded() -> u8 { 8u8 }
 pub fn h2_flag_priority() -> u8 { 32u8 }
 
+// RFC 7540 §7 Error Codes
+pub const H2_ERR_NO_ERROR: u32 = 0u32;
+pub const H2_ERR_PROTOCOL_ERROR: u32 = 1u32;
+pub const H2_ERR_INTERNAL_ERROR: u32 = 2u32;
+pub const H2_ERR_FLOW_CONTROL_ERROR: u32 = 3u32;
+pub const H2_ERR_SETTINGS_TIMEOUT: u32 = 4u32;
+pub const H2_ERR_STREAM_CLOSED: u32 = 5u32;
+pub const H2_ERR_FRAME_SIZE_ERROR: u32 = 6u32;
+pub const H2_ERR_REFUSED_STREAM: u32 = 7u32;
+pub const H2_ERR_CANCEL: u32 = 8u32;
+pub const H2_ERR_COMPRESSION_ERROR: u32 = 9u32;
+
+// RFC 7540 §6.5.2 Settings Identifiers
+pub const H2_SETTINGS_HEADER_TABLE_SIZE: u16 = 1u16;
+pub const H2_SETTINGS_ENABLE_PUSH: u16 = 2u16;
+pub const H2_SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 3u16;
+pub const H2_SETTINGS_INITIAL_WINDOW_SIZE: u16 = 4u16;
+pub const H2_SETTINGS_MAX_FRAME_SIZE: u16 = 5u16;
+pub const H2_SETTINGS_MAX_HEADER_LIST_SIZE: u16 = 6u16;
+
+pub const H2_DEFAULT_WINDOW_SIZE: i64 = 65535;
+pub const H2_MAX_WINDOW_SIZE: i64 = 2147483647;
+
 // ---- HTTP/2 Frame ----
 
 pub struct H2Frame {
@@ -98,6 +121,35 @@ pub fn h2_read_frame(conn: i64) -> Result<H2Frame, HttpError> / {HttpNet} {
     }
 }
 
+pub fn h2_decode_frame(bytes: &[u8]) -> Result<(H2Frame, usize), HttpError> {
+    if(bytes.len() < 9usize) {
+        return(Err(HttpError::Incomplete), @h2_decode_frame)
+    };
+    let len = (((bytes[0] as usize) << 16usize)
+        + ((bytes[1] as usize) << 8usize)
+        + (bytes[2] as usize));
+    if(len > 16777216usize) {
+        return(Err(HttpError::BodyTooLarge), @h2_decode_frame)
+    };
+    if(bytes.len() < 9usize + len) {
+        return(Err(HttpError::Incomplete), @h2_decode_frame)
+    };
+    let ftype = bytes[3];
+    let flags = bytes[4];
+    let sid_u32: u32 = (((bytes[5] & 127u8) as u32) << 24u32)
+        + ((bytes[6] as u32) << 16u32)
+        + ((bytes[7] as u32) << 8u32)
+        + (bytes[8] as u32);
+    let mut payload = Vec::with_capacity(len);
+    for(0usize..len) { i => Vec::push(&mut payload, bytes[9usize + i]) };
+    Ok((H2Frame {
+        frame_type: ftype,
+        flags: flags,
+        stream_id: sid_u32,
+        payload: payload
+    }, 9usize + len))
+}
+
 pub fn h2_settings_frame() -> H2Frame {
     // Advertise ENABLE_PUSH=0 (id 2 -> 0) and MAX_FRAME_SIZE=16384 (id 5 -> 16384).
     let mut p = Vec::with_capacity(12usize);
@@ -108,41 +160,139 @@ pub fn h2_settings_frame() -> H2Frame {
     H2Frame { frame_type: h2_frame_settings(), flags: 0u8, stream_id: 0u32, payload: p }
 }
 
+pub fn h2_settings_with_pairs(pairs: &Vec<(u16, u32)>) -> H2Frame {
+    let n = Vec::len(pairs);
+    let mut p = Vec::with_capacity(n * 6usize);
+    for(0usize..n) { i =>
+        let kv = Vec::index(pairs, i);
+        let id = kv.0;
+        let val = kv.1;
+        Vec::push(&mut p, ((id >> 8u16) & 255u16) as u8);
+        Vec::push(&mut p, (id & 255u16) as u8);
+        Vec::push(&mut p, ((val >> 24u32) & 255u32) as u8);
+        Vec::push(&mut p, ((val >> 16u32) & 255u32) as u8);
+        Vec::push(&mut p, ((val >> 8u32) & 255u32) as u8);
+        Vec::push(&mut p, (val & 255u32) as u8)
+    };
+    H2Frame { frame_type: h2_frame_settings(), flags: 0u8, stream_id: 0u32, payload: p }
+}
+
+pub fn h2_parse_settings(payload: &[u8]) -> Result<Vec<(u16, u32)>, HttpError> {
+    if(payload.len() % 6usize != 0usize) {
+        return(Err(HttpError::Protocol(String::from("H2 SETTINGS payload not multiple of 6"))), @h2_parse_settings)
+    };
+    let count = payload.len() / 6usize;
+    let mut out = Vec::with_capacity(count);
+    for(0usize..count) { i =>
+        let o = i * 6usize;
+        let id: u16 = ((payload[o] as u16) << 8u16) + (payload[o + 1usize] as u16);
+        let val: u32 = ((payload[o + 2usize] as u32) << 24u32)
+            + ((payload[o + 3usize] as u32) << 16u32)
+            + ((payload[o + 4usize] as u32) << 8u32)
+            + (payload[o + 5usize] as u32);
+        Vec::push(&mut out, (id, val))
+    };
+    Ok(out)
+}
+
 pub fn h2_settings_ack() -> H2Frame {
     H2Frame { frame_type: h2_frame_settings(), flags: h2_flag_ack(), stream_id: 0u32, payload: Vec::new() }
 }
 
+pub fn h2_ping(opaque: &[u8]) -> H2Frame {
+    let mut p = Vec::with_capacity(8usize);
+    for(0usize..8usize) { i =>
+        Vec::push(&mut p, if(i < opaque.len()) { opaque[i] } else { 0u8 })
+    };
+    H2Frame { frame_type: h2_frame_ping(), flags: 0u8, stream_id: 0u32, payload: p }
+}
+
 pub fn h2_ping_ack(opaque: &[u8]) -> H2Frame {
     let mut p = Vec::with_capacity(8usize);
-    for_n(8usize) { i =>
+    for(0usize..8usize) { i =>
         Vec::push(&mut p, if(i < opaque.len()) { opaque[i] } else { 0u8 })
     };
     H2Frame { frame_type: h2_frame_ping(), flags: h2_flag_ack(), stream_id: 0u32, payload: p }
 }
 
-pub fn h2_window_update(stream_id: u32, inc: u32) -> H2Frame {
-    let v = int_and(int(inc), 2147483647);
+pub fn h2_rst_stream(stream_id: u32, err_code: u32) -> H2Frame {
     let mut p = Vec::with_capacity(4usize);
-    Vec::push(&mut p, to(int_and(int_shr(v, 24), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(v, 16), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(v, 8), 255)));
-    Vec::push(&mut p, to(int_and(v, 255)));
+    Vec::push(&mut p, ((err_code >> 24u32) & 255u32) as u8);
+    Vec::push(&mut p, ((err_code >> 16u32) & 255u32) as u8);
+    Vec::push(&mut p, ((err_code >> 8u32) & 255u32) as u8);
+    Vec::push(&mut p, (err_code & 255u32) as u8);
+    H2Frame { frame_type: h2_frame_rst_stream(), flags: 0u8, stream_id: stream_id, payload: p }
+}
+
+pub fn h2_parse_rst_stream(payload: &[u8]) -> Result<u32, HttpError> {
+    if(payload.len() != 4usize) {
+        return(Err(HttpError::Protocol(String::from("H2 RST_STREAM payload must be 4 bytes"))), @h2_parse_rst_stream)
+    };
+    let code: u32 = ((payload[0] as u32) << 24u32)
+        + ((payload[1] as u32) << 16u32)
+        + ((payload[2] as u32) << 8u32)
+        + (payload[3] as u32);
+    Ok(code)
+}
+
+pub fn h2_window_update(stream_id: u32, inc: u32) -> H2Frame {
+    let v = inc & 2147483647u32;
+    let mut p = Vec::with_capacity(4usize);
+    Vec::push(&mut p, ((v >> 24u32) & 255u32) as u8);
+    Vec::push(&mut p, ((v >> 16u32) & 255u32) as u8);
+    Vec::push(&mut p, ((v >> 8u32) & 255u32) as u8);
+    Vec::push(&mut p, (v & 255u32) as u8);
     H2Frame { frame_type: h2_frame_window_update(), flags: 0u8, stream_id: stream_id, payload: p }
 }
 
+pub fn h2_parse_window_update(payload: &[u8]) -> Result<u32, HttpError> {
+    if(payload.len() != 4usize) {
+        return(Err(HttpError::Protocol(String::from("H2 WINDOW_UPDATE payload must be 4 bytes"))), @h2_parse_window_update)
+    };
+    let inc: u32 = (((payload[0] & 127u8) as u32) << 24u32)
+        + ((payload[1] as u32) << 16u32)
+        + ((payload[2] as u32) << 8u32)
+        + (payload[3] as u32);
+    if(inc == 0u32) {
+        return(Err(HttpError::Protocol(String::from("H2 WINDOW_UPDATE increment must be > 0"))), @h2_parse_window_update)
+    };
+    Ok(inc)
+}
+
 pub fn h2_goaway(last_stream_id: u32, err_code: u32) -> H2Frame {
-    let sid = int_and(int(last_stream_id), 2147483647);
-    let ec = int(err_code);
-    let mut p = Vec::with_capacity(8usize);
-    Vec::push(&mut p, to(int_and(int_shr(sid, 24), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(sid, 16), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(sid, 8), 255)));
-    Vec::push(&mut p, to(int_and(sid, 255)));
-    Vec::push(&mut p, to(int_and(int_shr(ec, 24), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(ec, 16), 255)));
-    Vec::push(&mut p, to(int_and(int_shr(ec, 8), 255)));
-    Vec::push(&mut p, to(int_and(ec, 255)));
+    h2_goaway_with_debug(last_stream_id, err_code, "".as_bytes())
+}
+
+pub fn h2_goaway_with_debug(last_stream_id: u32, err_code: u32, debug: &[u8]) -> H2Frame {
+    let sid = last_stream_id & 2147483647u32;
+    let mut p = Vec::with_capacity(8usize + debug.len());
+    Vec::push(&mut p, ((sid >> 24u32) & 255u32) as u8);
+    Vec::push(&mut p, ((sid >> 16u32) & 255u32) as u8);
+    Vec::push(&mut p, ((sid >> 8u32) & 255u32) as u8);
+    Vec::push(&mut p, (sid & 255u32) as u8);
+    Vec::push(&mut p, ((err_code >> 24u32) & 255u32) as u8);
+    Vec::push(&mut p, ((err_code >> 16u32) & 255u32) as u8);
+    Vec::push(&mut p, ((err_code >> 8u32) & 255u32) as u8);
+    Vec::push(&mut p, (err_code & 255u32) as u8);
+    Vec::extend_from_slice(&mut p, debug);
     H2Frame { frame_type: h2_frame_goaway(), flags: 0u8, stream_id: 0u32, payload: p }
+}
+
+pub fn h2_parse_goaway(payload: &[u8]) -> Result<(u32, u32, Vec<u8>), HttpError> {
+    if(payload.len() < 8usize) {
+        return(Err(HttpError::Protocol(String::from("H2 GOAWAY payload must be >= 8 bytes"))), @h2_parse_goaway)
+    };
+    let last_sid: u32 = (((payload[0] & 127u8) as u32) << 24u32)
+        + ((payload[1] as u32) << 16u32)
+        + ((payload[2] as u32) << 8u32)
+        + (payload[3] as u32);
+    let err_code: u32 = ((payload[4] as u32) << 24u32)
+        + ((payload[5] as u32) << 16u32)
+        + ((payload[6] as u32) << 8u32)
+        + (payload[7] as u32);
+    let mut dbg = Vec::with_capacity(payload.len() - 8usize);
+    for(8usize..payload.len()) { i => Vec::push(&mut dbg, payload[i]) };
+    Ok((last_sid, err_code, dbg))
 }
 
 // ---- RFC 7541 Appendix A: Static Table (1..=61) ----
@@ -343,17 +493,88 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
     Ok(out)
 }
 
+// RFC 7541 Appendix B Canonical Huffman Encoder (MSB-first, padded with 1-bits / EOS prefix).
+pub fn hpack_huffman_encode(data: &[u8]) -> Vec<u8> {
+    let lens = huff_bit_lens();
+    let mut counts: Vec<i64> = Vec::with_capacity(31usize);
+    for(0usize..31usize) { _ => Vec::push(&mut counts, 0) };
+    for(0usize..257usize) { s =>
+        let l = (*Vec::index(&lens, s)) as usize;
+        let slot = Vec::index_mut(&mut counts, l);
+        *slot = *slot + 1
+    };
+    let mut next_code: Vec<i64> = Vec::with_capacity(31usize);
+    for(0usize..31usize) { _ => Vec::push(&mut next_code, 0) };
+    let mut code = 0i64;
+    for(1usize..=30usize) { l =>
+        code = code << 1;
+        *Vec::index_mut(&mut next_code, l) = code;
+        code += *Vec::index(&counts, l)
+    };
+    let mut sym_codes: Vec<i64> = Vec::with_capacity(256usize);
+    for(0usize..256usize) { sym =>
+        let l = (*Vec::index(&lens, sym)) as usize;
+        let slot = Vec::index_mut(&mut next_code, l);
+        let c = *slot;
+        *slot = c + 1;
+        Vec::push(&mut sym_codes, c)
+    };
+
+    let mut out: Vec<u8> = Vec::with_capacity(data.len());
+    let mut acc: u64 = 0u64;
+    let mut nbits: u64 = 0u64;
+    for(0usize..data.len()) { i =>
+        let sym = data[i] as usize;
+        let clen = (*Vec::index(&lens, sym)) as u64;
+        let cval = (*Vec::index(&sym_codes, sym)) as u64;
+        acc = (acc << clen) | cval;
+        nbits += clen;
+        while({ nbits >= 8u64 }) {
+            nbits = nbits - 8u64;
+            let bv = ((acc >> nbits) & 255u64) as u8;
+            Vec::push(&mut out, bv);
+            acc = if(nbits == 0u64) { 0u64 } else { acc & ((1u64 << nbits) - 1u64) }
+        }
+    };
+    if(nbits > 0u64) {
+        let pad_bits = 8u64 - nbits;
+        let pad_mask = (1u64 << pad_bits) - 1u64;
+        let last_b = (((acc << pad_bits) | pad_mask) & 255u64) as u8;
+        Vec::push(&mut out, last_b)
+    };
+    out
+}
+
 // ---- RFC 7541 HPACK Dynamic Table + Integer/String Codecs ----
 
 pub struct HpackTable {
     entries: Vec<(String, String)>,
     size: usize,
-    max_size: usize
+    max_size: usize,
+    protocol_max_size: usize
 }
 
 impl HpackTable {
     pub fn new(max_size: usize) -> Self {
-        HpackTable { entries: Vec::new(), size: 0usize, max_size: max_size }
+        HpackTable {
+            entries: Vec::new(),
+            size: 0usize,
+            max_size: max_size,
+            protocol_max_size: max_size
+        }
+    }
+
+    pub fn len(t: &Self) -> usize { Vec::len(&t.entries) }
+
+    pub fn size(t: &Self) -> usize { t.size }
+
+    pub fn max_size(t: &Self) -> usize { t.max_size }
+
+    pub fn set_protocol_max_size(t: &mut Self, limit: usize) {
+        t.protocol_max_size = limit;
+        if(t.max_size > limit) {
+            HpackTable::set_max_size(t, limit)
+        };
     }
 
     pub fn insert(t: &mut Self, name: String, value: String) {
@@ -372,12 +593,12 @@ impl HpackTable {
             // Prepend at index 0 (newest entry is HPACK index 62).
             let mut next = Vec::with_capacity(Vec::len(&t.entries) + 1usize);
             Vec::push(&mut next, (name, value));
-            for_n(Vec::len(&t.entries)) { i =>
+            for(0usize..Vec::len(&t.entries)) { i =>
                 let e = Vec::index(&t.entries, i);
                 Vec::push(&mut next, (clone(&e.0), clone(&e.1)))
             };
             t.entries = next;
-            t.size = t.size + entry_size
+            t.size += entry_size
         }
     }
 
@@ -407,9 +628,43 @@ impl HpackTable {
             } else { None }
         }
     }
+
+    pub fn find_exact(t: &Self, name: &str, value: &str) -> usize {
+        let s = find_static_exact(name, value);
+        if(s > 0usize) {
+            return(s, @find_exact)
+        };
+        let mut found = 0usize;
+        for(0usize..Vec::len(&t.entries)) { i =>
+            if(found == 0usize) {
+                let e = Vec::index(&t.entries, i);
+                if(String::as_str(&e.0) == name and { String::as_str(&e.1) == value }) {
+                    found = 62usize + i
+                };
+            };
+        };
+        found
+    }
+
+    pub fn find_name(t: &Self, name: &str) -> usize {
+        let s = find_static_name(name);
+        if(s > 0usize) {
+            return(s, @find_name)
+        };
+        let mut found = 0usize;
+        for(0usize..Vec::len(&t.entries)) { i =>
+            if(found == 0usize) {
+                let e = Vec::index(&t.entries, i);
+                if(String::as_str(&e.0) == name) {
+                    found = 62usize + i
+                };
+            };
+        };
+        found
+    }
 }
 
-fn hpack_encode_int(out: &mut Vec<u8>, prefix_bits: i64, prefix_mask: i64, value: usize) {
+pub fn hpack_encode_int(out: &mut Vec<u8>, prefix_bits: i64, prefix_mask: i64, value: usize) {
     let max_prefix = (int_shl(1, prefix_bits) - 1) as usize;
     if(value < max_prefix) {
         Vec::push(out, to(int_or(prefix_mask, int(value))))
@@ -424,7 +679,7 @@ fn hpack_encode_int(out: &mut Vec<u8>, prefix_bits: i64, prefix_mask: i64, value
     }
 }
 
-fn hpack_decode_int(data: &[u8], pos: &mut usize, prefix_bits: i64) -> Result<usize, HttpError> {
+pub fn hpack_decode_int(data: &[u8], pos: &mut usize, prefix_bits: i64) -> Result<usize, HttpError> {
     when(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_int) };
     let max_prefix = (int_shl(1, prefix_bits) - 1) as usize;
     let first = int_and(int(data[*pos]), int(max_prefix)) as usize;
@@ -448,10 +703,94 @@ fn hpack_decode_int(data: &[u8], pos: &mut usize, prefix_bits: i64) -> Result<us
     }
 }
 
-fn hpack_encode_str(out: &mut Vec<u8>, s: &str) {
+pub fn hpack_encode_str_mode(out: &mut Vec<u8>, s: &str, use_huffman: Bool) {
     let bytes = s.as_bytes();
-    hpack_encode_int(out, 7, 0, bytes.len());
-    Vec::extend_from_slice(out, bytes)
+    if(use_huffman) {
+        let h = hpack_huffman_encode(bytes);
+        hpack_encode_int(out, 7, 128, Vec::len(&h));
+        Vec::extend_from_slice(out, Vec::as_slice(&h))
+    } else {
+        hpack_encode_int(out, 7, 0, bytes.len());
+        Vec::extend_from_slice(out, bytes)
+    }
+}
+
+fn hpack_encode_str(out: &mut Vec<u8>, s: &str) {
+    hpack_encode_str_mode(out, s, false)
+}
+
+pub fn hpack_encode_table_size_update(out: &mut Vec<u8>, table: &mut HpackTable, new_max: usize) {
+    HpackTable::set_max_size(table, new_max);
+    hpack_encode_int(out, 5, 32, new_max)
+}
+
+pub fn hpack_encode_literal_without_indexing(
+    out: &mut Vec<u8>,
+    table: &HpackTable,
+    name: &str,
+    value: &str,
+    use_huffman: Bool
+) {
+    let name_idx = HpackTable::find_name(table, name);
+    if(name_idx > 0usize) {
+        hpack_encode_int(out, 4, 0, name_idx);
+        hpack_encode_str_mode(out, value, use_huffman)
+    } else {
+        Vec::push(out, 0u8);
+        hpack_encode_str_mode(out, name, use_huffman);
+        hpack_encode_str_mode(out, value, use_huffman)
+    }
+}
+
+pub fn hpack_encode_literal_never_indexed(
+    out: &mut Vec<u8>,
+    table: &HpackTable,
+    name: &str,
+    value: &str,
+    use_huffman: Bool
+) {
+    let name_idx = HpackTable::find_name(table, name);
+    if(name_idx > 0usize) {
+        hpack_encode_int(out, 4, 16, name_idx);
+        hpack_encode_str_mode(out, value, use_huffman)
+    } else {
+        Vec::push(out, 16u8);
+        hpack_encode_str_mode(out, name, use_huffman);
+        hpack_encode_str_mode(out, value, use_huffman)
+    }
+}
+
+// Stateful RFC 7541 HPACK encoder using static + dynamic table and optional Huffman coding.
+pub fn hpack_encode_block(
+    table: &mut HpackTable,
+    headers: &Vec<(String, String)>,
+    use_huffman: Bool
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for(0usize..Vec::len(headers)) { i =>
+        let pair = Vec::index(headers, i);
+        let k = String::as_str(&pair.0);
+        let v = String::as_str(&pair.1);
+        let exact = HpackTable::find_exact(table, k, v);
+        if(exact > 0usize) {
+            // 1xxxxxxx: Indexed Header Field
+            hpack_encode_int(&mut out, 7, 128, exact)
+        } else {
+            let name_idx = HpackTable::find_name(table, k);
+            if(name_idx > 0usize) {
+                // 01xxxxxx: Literal Header Field with Incremental Indexing - Indexed Name
+                hpack_encode_int(&mut out, 6, 64, name_idx);
+                hpack_encode_str_mode(&mut out, v, use_huffman)
+            } else {
+                // 0x40: Literal Header Field with Incremental Indexing - New Name
+                Vec::push(&mut out, 64u8);
+                hpack_encode_str_mode(&mut out, k, use_huffman);
+                hpack_encode_str_mode(&mut out, v, use_huffman)
+            };
+            HpackTable::insert(table, String::from(k), String::from(v))
+        }
+    };
+    out
 }
 
 fn hpack_decode_str(data: &[u8], pos: &mut usize) -> Result<String, HttpError> {
@@ -501,10 +840,12 @@ pub fn hpack_encode_headers(headers: &Vec<(String, String)>) -> Vec<u8> {
 pub fn hpack_decode_block(table: &mut HpackTable, block: &[u8]) -> Result<Vec<(String, String)>, HttpError> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut pos = 0usize;
+    let mut seen_header = false;
     while({ pos < block.len() }) {
         let b = int(block[pos]);
         if(int_and(b, 128) != 0) {
             // 1xxxxxxx: Indexed Header Field
+            seen_header = true;
             let idx = match(hpack_decode_int(block, &mut pos, 7)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_block) };
             match(HpackTable::get(table, idx)) {
                 Some(pair) => Vec::push(&mut out, pair),
@@ -512,6 +853,7 @@ pub fn hpack_decode_block(table: &mut HpackTable, block: &[u8]) -> Result<Vec<(S
             }
         } else if(int_and(b, 64) != 0) {
             // 01xxxxxx: Literal Header Field with Incremental Indexing
+            seen_header = true;
             let idx = match(hpack_decode_int(block, &mut pos, 6)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_block) };
             let name = if(idx > 0usize) {
                 match(HpackTable::get(table, idx)) {
@@ -525,11 +867,18 @@ pub fn hpack_decode_block(table: &mut HpackTable, block: &[u8]) -> Result<Vec<(S
             HpackTable::insert(table, clone(&name), clone(&val));
             Vec::push(&mut out, (name, val))
         } else if(int_and(b, 32) != 0) {
-            // 001xxxxx: Dynamic Table Size Update
+            // 001xxxxx: Dynamic Table Size Update (RFC 7541 §4.2: must precede header fields & <= protocol limit)
+            if(seen_header) {
+                return(Err(HttpError::Protocol(String::from("HPACK table size update after header field"))), @hpack_decode_block)
+            };
             let new_max = match(hpack_decode_int(block, &mut pos, 5)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_block) };
+            if(new_max > table.protocol_max_size) {
+                return(Err(HttpError::Protocol(String::from("HPACK table size exceeds protocol limit"))), @hpack_decode_block)
+            };
             HpackTable::set_max_size(table, new_max)
         } else {
             // 0000xxxx / 0001xxxx: Literal Without Indexing / Never Indexed
+            seen_header = true;
             let idx = match(hpack_decode_int(block, &mut pos, 4)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_block) };
             let name = if(idx > 0usize) {
                 match(HpackTable::get(table, idx)) {
@@ -850,28 +1199,785 @@ pub fn h2_server_send_response(conn: i64, stream_id: u32, resp: &Response) -> Re
     } else { Ok(()) }
 }
 
+// ---- RFC 7540 Multiplexed, Flow-Controlled HTTP/2 Connection Engine (`H2Conn`) ----
+
+pub struct H2StreamState {
+    pub stream_id: u32,
+    pub send_window: i64,
+    pub recv_window: i64,
+    pub header_buf: Vec<u8>,
+    pub headers_complete: Bool,
+    pub end_stream_recv: Bool,
+    pub end_stream_sent: Bool,
+    pub decoded_headers: Vec<(String, String)>,
+    pub recv_body: Vec<u8>,
+    pub send_buf: Vec<u8>,
+    pub send_pos: usize,
+    pub send_fin: Bool,
+    pub reset_code: Option<u32>,
+    pub dispatched: Bool
+}
+
+pub struct H2Conn {
+    pub conn: i64,
+    pub is_server: Bool,
+    pub use_dynamic_table: Bool,
+    pub use_huffman: Bool,
+    pub enc: HpackTable,
+    pub dec: HpackTable,
+    pub peer_max_frame_size: usize,
+    pub peer_initial_window_size: i64,
+    pub local_initial_window_size: i64,
+    pub conn_send_window: i64,
+    pub conn_recv_window: i64,
+    pub next_stream_id: u32,
+    pub last_peer_stream_id: u32,
+    pub expecting_cont_sid: u32,
+    pub goaway_received: Option<(u32, u32)>,
+    pub goaway_sent: Bool,
+    pub settings_received: usize,
+    pub settings_acks_received: usize,
+    pub pings_received: usize,
+    pub ping_acks_received: Vec<Vec<u8>>,
+    pub window_updates_received: usize,
+    pub window_updates_sent: usize,
+    pub streams: Vec<H2StreamState>
+}
+
+fn build_h2_request_from_stream(st: &H2StreamState) -> Request {
+    let mut method = Method::Get;
+    let mut target = String::from("/");
+    let mut headers = Headers::new();
+    for(0usize..Vec::len(&st.decoded_headers)) { i =>
+        let pair = Vec::index(&st.decoded_headers, i);
+        let k = String::as_str(&pair.0);
+        let v = String::as_str(&pair.1);
+        if(k == ":method") { method = Method::parse(v) }
+        else if(k == ":path") { target = String::from(v) }
+        else if(k == ":authority") { Headers::set(&mut headers, "host", v) }
+        else if(k.len() > 0usize and { int(k.byte(0usize)) != 58 }) {
+            Headers::append(&mut headers, k, v)
+        } else { () }
+    };
+    let (path, qs) = split_target(String::as_str(&target));
+    let query = parse_query_string(String::as_str(&qs));
+    Request {
+        method: method,
+        target: target,
+        path: path,
+        query: query,
+        version: String::from("HTTP/2"),
+        headers: headers,
+        body: clone(&st.recv_body)
+    }
+}
+
+fn build_h2_response_from_stream(st: &H2StreamState) -> Response {
+    let mut status = 200u16;
+    let mut headers = Headers::new();
+    for(0usize..Vec::len(&st.decoded_headers)) { i =>
+        let pair = Vec::index(&st.decoded_headers, i);
+        let k = String::as_str(&pair.0);
+        let v = String::as_str(&pair.1);
+        if(k == ":status") {
+            match(v.parse_int()) {
+                Some(code) =>
+                    if(code >= 100 and { code <= 999 }) { status = to(code) };,
+                None => ()
+            }
+        } else if(k.len() > 0usize and { int(k.byte(0usize)) != 58 }) {
+            Headers::append(&mut headers, k, v)
+        } else { () }
+    };
+    Response {
+        version: String::from("HTTP/2"),
+        status: status,
+        reason: String::from(status_reason(status)),
+        headers: headers,
+        body: clone(&st.recv_body)
+    }
+}
+
+fn build_req_header_list(scheme: &str, authority: &str, req: &Request) -> Vec<(String, String)> {
+    let mut hlist: Vec<(String, String)> = Vec::new();
+    Vec::push(&mut hlist, (String::from(":method"), String::from(Method::as_str(&req.method))));
+    Vec::push(&mut hlist, (String::from(":scheme"), String::from(scheme)));
+    Vec::push(&mut hlist, (String::from(":authority"), String::from(authority)));
+    let path_v = if(req.target.len() > 0usize) { clone(&req.target) } else { String::from("/") };
+    Vec::push(&mut hlist, (String::from(":path"), path_v));
+    let items = Headers::items(&req.headers);
+    for(0usize..Vec::len(items)) { hi =>
+        let h = Vec::index(items, hi);
+        let lk = to_lower_str(String::as_str(&h.name));
+        let lks = String::as_str(&lk);
+        if(lks != "host" and { lks != "connection" } and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
+            Vec::push(&mut hlist, (lk, clone(&h.value)))
+        };
+    };
+    hlist
+}
+
+fn build_resp_header_list(resp: &Response) -> Vec<(String, String)> {
+    let mut hlist: Vec<(String, String)> = Vec::new();
+    Vec::push(&mut hlist, (String::from(":status"), format(&int(resp.status))));
+    let items = Headers::items(&resp.headers);
+    for(0usize..Vec::len(items)) { hi =>
+        let h = Vec::index(items, hi);
+        let lk = to_lower_str(String::as_str(&h.name));
+        let lks = String::as_str(&lk);
+        if(lks != "connection" and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
+            Vec::push(&mut hlist, (lk, clone(&h.value)))
+        };
+    };
+    hlist
+}
+
+impl H2Conn {
+    pub fn new(conn: i64, is_server: Bool) -> Self {
+        H2Conn {
+            conn: conn,
+            is_server: is_server,
+            use_dynamic_table: true,
+            use_huffman: true,
+            enc: HpackTable::new(4096usize),
+            dec: HpackTable::new(4096usize),
+            peer_max_frame_size: 16384usize,
+            peer_initial_window_size: H2_DEFAULT_WINDOW_SIZE,
+            local_initial_window_size: H2_DEFAULT_WINDOW_SIZE,
+            conn_send_window: H2_DEFAULT_WINDOW_SIZE,
+            conn_recv_window: H2_DEFAULT_WINDOW_SIZE,
+            next_stream_id: if(is_server) { 2u32 } else { 1u32 },
+            last_peer_stream_id: 0u32,
+            expecting_cont_sid: 0u32,
+            goaway_received: None,
+            goaway_sent: false,
+            settings_received: 0usize,
+            settings_acks_received: 0usize,
+            pings_received: 0usize,
+            ping_acks_received: Vec::new(),
+            window_updates_received: 0usize,
+            window_updates_sent: 0usize,
+            streams: Vec::new()
+        }
+    }
+
+    pub fn client_handshake(conn: i64) -> Result<H2Conn, HttpError> / {HttpNet} {
+        match(h2_client_handshake(conn)) {
+            Err(e) => Err(e),
+            Ok(_) => Ok(H2Conn::new(conn, false))
+        }
+    }
+
+    pub fn server_handshake(conn: i64) -> Result<H2Conn, HttpError> / {HttpNet} {
+        match(h2_server_handshake(conn)) {
+            Err(e) => Err(e),
+            Ok(_) => Ok(H2Conn::new(conn, true))
+        }
+    }
+
+    pub fn find_stream_idx(h2: &Self, sid: u32) -> Option<usize> {
+        let mut found: Option<usize> = None;
+        for(0usize..Vec::len(&h2.streams)) { i =>
+            if(found.is_none() and { Vec::index(&h2.streams, i).stream_id == sid }) {
+                found = Some(i)
+            };
+        };
+        found
+    }
+
+    fn ensure_stream(h2: &mut Self, sid: u32) -> usize {
+        match(H2Conn::find_stream_idx(h2, sid)) {
+            Some(i) => i,
+            None =>
+                let idx = Vec::len(&h2.streams);
+                Vec::push(&mut h2.streams, H2StreamState {
+                    stream_id: sid,
+                    send_window: h2.peer_initial_window_size,
+                    recv_window: h2.local_initial_window_size,
+                    header_buf: Vec::new(),
+                    headers_complete: false,
+                    end_stream_recv: false,
+                    end_stream_sent: false,
+                    decoded_headers: Vec::new(),
+                    recv_body: Vec::new(),
+                    send_buf: Vec::new(),
+                    send_pos: 0usize,
+                    send_fin: false,
+                    reset_code: None,
+                    dispatched: false
+                });
+                idx
+        }
+    }
+
+    fn encode_headers_for_conn(h2: &mut Self, hlist: &Vec<(String, String)>) -> Vec<u8> {
+        if(h2.use_dynamic_table) {
+            hpack_encode_block(&mut h2.enc, hlist, h2.use_huffman)
+        } else {
+            hpack_encode_headers(hlist)
+        }
+    }
+
+    pub fn has_pending_writes(h2: &Self) -> Bool {
+        let mut pending = false;
+        for(0usize..Vec::len(&h2.streams)) { i =>
+            let st = Vec::index(&h2.streams, i);
+            if(st.reset_code.is_none() and { not(st.end_stream_sent) }) {
+                let rem = Vec::len(&st.send_buf) - st.send_pos;
+                if(rem > 0usize or { st.send_fin }) {
+                    pending = true
+                };
+            };
+        };
+        pending
+    }
+
+    // Flush queued outbound DATA across all open streams within connection & stream flow-control windows.
+    pub fn flush_all(h2: &mut Self) -> Result<(), HttpError> / {HttpNet} {
+        let nstreams = Vec::len(&h2.streams);
+        for(0usize..nstreams) { i =>
+            let mut keep_sending = true;
+            while({ keep_sending }) {
+                keep_sending = false;
+                let st_ro = Vec::index(&h2.streams, i);
+                if(st_ro.reset_code.is_none() and { not(st_ro.end_stream_sent) }) {
+                    let total = Vec::len(&st_ro.send_buf);
+                    let rem = total - st_ro.send_pos;
+                    let sid = st_ro.stream_id;
+                    let st_win = st_ro.send_window;
+                    let fin = st_ro.send_fin;
+                    if(rem > 0usize and { h2.conn_send_window > 0 } and { st_win > 0 }) {
+                        let avail = if(h2.conn_send_window < st_win) { h2.conn_send_window } else { st_win };
+                        let avail_u = avail as usize;
+                        let cap1 = if(rem < avail_u) { rem } else { avail_u };
+                        let take = if(cap1 < h2.peer_max_frame_size) { cap1 } else { h2.peer_max_frame_size };
+                        let is_last = fin and { st_ro.send_pos + take == total };
+                        let mut chunk = Vec::with_capacity(take);
+                        let start = st_ro.send_pos;
+                        for(0usize..take) { j =>
+                            Vec::push(&mut chunk, *Vec::index(&st_ro.send_buf, start + j))
+                        };
+                        let f = H2Frame {
+                            frame_type: h2_frame_data(),
+                            flags: if(is_last) { h2_flag_end_stream() } else { 0u8 },
+                            stream_id: sid,
+                            payload: chunk
+                        };
+                        match(h2_write_frame(h2.conn, &f)) {
+                            Err(e) => return(Err(e), @flush_all),
+                            Ok(_) => ()
+                        };
+                        h2.conn_send_window = h2.conn_send_window - int(take);
+                        let st_mut = Vec::index_mut(&mut h2.streams, i);
+                        st_mut.send_window = st_mut.send_window - int(take);
+                        st_mut.send_pos += take;
+                        if(is_last) {
+                            st_mut.end_stream_sent = true;
+                            st_mut.send_buf = Vec::new();
+                            st_mut.send_pos = 0usize
+                        } else if(st_mut.send_pos == Vec::len(&st_mut.send_buf)) {
+                            st_mut.send_buf = Vec::new();
+                            st_mut.send_pos = 0usize
+                        } else {
+                            keep_sending = true
+                        }
+                    } else if(rem == 0usize and { fin }) {
+                        let f = H2Frame {
+                            frame_type: h2_frame_data(),
+                            flags: h2_flag_end_stream(),
+                            stream_id: sid,
+                            payload: Vec::new()
+                        };
+                        match(h2_write_frame(h2.conn, &f)) {
+                            Err(e) => return(Err(e), @flush_all),
+                            Ok(_) => ()
+                        };
+                        let st_mut = Vec::index_mut(&mut h2.streams, i);
+                        st_mut.end_stream_sent = true;
+                        st_mut.send_buf = Vec::new();
+                        st_mut.send_pos = 0usize
+                    } else { () }
+                };
+            }
+        };
+        Ok(())
+    }
+
+    // Open a new client stream by sending HEADERS; returns allocated stream_id (1, 3, 5, ...).
+    pub fn start_request(
+        h2: &mut Self,
+        scheme: &str,
+        authority: &str,
+        req: &Request,
+        end_stream: Bool
+    ) -> Result<u32, HttpError> / {HttpNet} {
+        let sid = h2.next_stream_id;
+        h2.next_stream_id += 2u32;
+        let idx = H2Conn::ensure_stream(h2, sid);
+        let hlist = build_req_header_list(scheme, authority, req);
+        let hblock = H2Conn::encode_headers_for_conn(h2, &hlist);
+        let hflags: u8 = if(end_stream) {
+            to(int_or(int(h2_flag_end_headers()), int(h2_flag_end_stream())))
+        } else {
+            h2_flag_end_headers()
+        };
+        let hf = H2Frame {
+            frame_type: h2_frame_headers(),
+            flags: hflags,
+            stream_id: sid,
+            payload: hblock
+        };
+        match(h2_write_frame(h2.conn, &hf)) {
+            Err(e) => return(Err(e), @start_request),
+            Ok(_) => ()
+        };
+        if(end_stream) {
+            Vec::index_mut(&mut h2.streams, idx).end_stream_sent = true
+        };
+        Ok(sid)
+    }
+
+    // Queue DATA bytes on `stream_id` (respecting RFC 7540 flow control) and flush what the window permits.
+    pub fn send_data(
+        h2: &mut Self,
+        stream_id: u32,
+        data: &[u8],
+        end_stream: Bool
+    ) -> Result<(), HttpError> / {HttpNet} {
+        let idx = H2Conn::ensure_stream(h2, stream_id);
+        let st = Vec::index_mut(&mut h2.streams, idx);
+        if(st.reset_code.is_some()) {
+            return(Err(HttpError::Protocol(String::from("H2 cannot send DATA on reset stream"))), @send_data)
+        };
+        Vec::extend_from_slice(&mut st.send_buf, data);
+        if(end_stream) {
+            st.send_fin = true
+        };
+        H2Conn::flush_all(h2)
+    }
+
+    // Send a complete request (HEADERS + flow-controlled DATA) without blocking for its response,
+    // allowing concurrent multi-stream multiplexing.
+    pub fn send_request(
+        h2: &mut Self,
+        scheme: &str,
+        authority: &str,
+        req: &Request
+    ) -> Result<u32, HttpError> / {HttpNet} {
+        let has_body = Vec::len(&req.body) > 0usize;
+        let sid = match(H2Conn::start_request(h2, scheme, authority, req, not(has_body))) {
+            Ok(s) => s,
+            Err(e) => return(Err(e), @send_request)
+        };
+        if(has_body) {
+            match(H2Conn::send_data(h2, sid, Vec::as_slice(&req.body), true)) {
+                Ok(_) => Ok(sid),
+                Err(e) => Err(e)
+            }
+        } else {
+            Ok(sid)
+        }
+    }
+
+    // Send an HTTP/2 response (HEADERS + flow-controlled DATA) on `stream_id`.
+    pub fn send_response(
+        h2: &mut Self,
+        stream_id: u32,
+        resp: &Response
+    ) -> Result<(), HttpError> / {HttpNet} {
+        let idx = H2Conn::ensure_stream(h2, stream_id);
+        let hlist = build_resp_header_list(resp);
+        let hblock = H2Conn::encode_headers_for_conn(h2, &hlist);
+        let has_body = Vec::len(&resp.body) > 0usize;
+        let hflags: u8 = if(has_body) {
+            h2_flag_end_headers()
+        } else {
+            to(int_or(int(h2_flag_end_headers()), int(h2_flag_end_stream())))
+        };
+        let hf = H2Frame {
+            frame_type: h2_frame_headers(),
+            flags: hflags,
+            stream_id: stream_id,
+            payload: hblock
+        };
+        match(h2_write_frame(h2.conn, &hf)) {
+            Err(e) => return(Err(e), @send_response),
+            Ok(_) => ()
+        };
+        if(has_body) {
+            H2Conn::send_data(h2, stream_id, Vec::as_slice(&resp.body), true)
+        } else {
+            Vec::index_mut(&mut h2.streams, idx).end_stream_sent = true;
+            Ok(())
+        }
+    }
+
+    pub fn send_settings(h2: &mut Self, pairs: &Vec<(u16, u32)>) -> Result<(), HttpError> / {HttpNet} {
+        for(0usize..Vec::len(pairs)) { i =>
+            let kv = Vec::index(pairs, i);
+            if(kv.0 == H2_SETTINGS_INITIAL_WINDOW_SIZE) {
+                h2.local_initial_window_size = int(kv.1)
+            };
+        };
+        let f = h2_settings_with_pairs(pairs);
+        h2_write_frame(h2.conn, &f)
+    }
+
+    pub fn send_ping(h2: &mut Self, opaque: &[u8]) -> Result<(), HttpError> / {HttpNet} {
+        let f = h2_ping(opaque);
+        h2_write_frame(h2.conn, &f)
+    }
+
+    pub fn send_rst_stream(h2: &mut Self, stream_id: u32, err_code: u32) -> Result<(), HttpError> / {HttpNet} {
+        let idx = H2Conn::ensure_stream(h2, stream_id);
+        let st = Vec::index_mut(&mut h2.streams, idx);
+        st.reset_code = Some(err_code);
+        st.send_buf = Vec::new();
+        st.send_pos = 0usize;
+        st.send_fin = false;
+        let f = h2_rst_stream(stream_id, err_code);
+        h2_write_frame(h2.conn, &f)
+    }
+
+    pub fn send_goaway(h2: &mut Self, last_stream_id: u32, err_code: u32) -> Result<(), HttpError> / {HttpNet} {
+        h2.goaway_sent = true;
+        let f = h2_goaway(last_stream_id, err_code);
+        h2_write_frame(h2.conn, &f)
+    }
+
+    // Read and process a single incoming HTTP/2 frame; returns `Ok(false)` on clean EOF.
+    pub fn step(h2: &mut Self) -> Result<Bool, HttpError> / {HttpNet} {
+        let frame = match(h2_read_frame(h2.conn)) {
+            Ok(f) => f,
+            Err(HttpError::Incomplete) => return(Ok(false), @step),
+            Err(e) => return(Err(e), @step)
+        };
+        let H2Frame { frame_type, flags, stream_id: fsid, payload } = frame;
+
+        // RFC 7540 §6.10: CONTINUATION frames must be contiguous with their HEADERS block.
+        if(h2.expecting_cont_sid != 0u32) {
+            if(frame_type != h2_frame_continuation() or { fsid != h2.expecting_cont_sid }) {
+                return(Err(HttpError::Protocol(String::from("H2 expected CONTINUATION frame"))), @step)
+            };
+        };
+
+        if(frame_type == h2_frame_settings()) {
+            if(fsid != 0u32) {
+                return(Err(HttpError::Protocol(String::from("H2 SETTINGS on non-zero stream"))), @step)
+            };
+            if(int_and(int(flags), int(h2_flag_ack())) != 0) {
+                if(Vec::len(&payload) != 0usize) {
+                    return(Err(HttpError::Protocol(String::from("H2 SETTINGS ACK with non-empty payload"))), @step)
+                };
+                h2.settings_acks_received += 1usize
+            } else {
+                let pairs = match(h2_parse_settings(Vec::as_slice(&payload))) {
+                    Ok(p) => p,
+                    Err(e) => return(Err(e), @step)
+                };
+                for(0usize..Vec::len(&pairs)) { pi =>
+                    let kv = Vec::index(&pairs, pi);
+                    let id = kv.0;
+                    let val = kv.1;
+                    if(id == H2_SETTINGS_HEADER_TABLE_SIZE) {
+                        HpackTable::set_protocol_max_size(&mut h2.enc, val as usize)
+                    } else if(id == H2_SETTINGS_INITIAL_WINDOW_SIZE) {
+                        if(int(val) > H2_MAX_WINDOW_SIZE) {
+                            return(Err(HttpError::Protocol(String::from("H2 INITIAL_WINDOW_SIZE > 2^31-1"))), @step)
+                        };
+                        let delta = int(val) - h2.peer_initial_window_size;
+                        h2.peer_initial_window_size = int(val);
+                        for(0usize..Vec::len(&h2.streams)) { si =>
+                            let st = Vec::index_mut(&mut h2.streams, si);
+                            if(st.send_window + delta > H2_MAX_WINDOW_SIZE) {
+                                return(Err(HttpError::Protocol(String::from("H2 stream window overflow on SETTINGS"))), @step)
+                            };
+                            st.send_window += delta
+                        }
+                    } else if(id == H2_SETTINGS_MAX_FRAME_SIZE) {
+                        if(val < 16384u32 or { val > 16777215u32 }) {
+                            return(Err(HttpError::Protocol(String::from("H2 invalid MAX_FRAME_SIZE"))), @step)
+                        };
+                        h2.peer_max_frame_size = val as usize
+                    } else { () }
+                };
+                h2.settings_received += 1usize;
+                match(h2_write_frame(h2.conn, &h2_settings_ack())) {
+                    Err(e) => return(Err(e), @step),
+                    Ok(_) => ()
+                };
+                match(H2Conn::flush_all(h2)) {
+                    Err(e) => return(Err(e), @step),
+                    Ok(_) => ()
+                }
+            }
+        } else if(frame_type == h2_frame_ping()) {
+            if(fsid != 0u32 or { Vec::len(&payload) != 8usize }) {
+                return(Err(HttpError::Protocol(String::from("H2 invalid PING frame"))), @step)
+            };
+            if(int_and(int(flags), int(h2_flag_ack())) != 0) {
+                Vec::push(&mut h2.ping_acks_received, payload)
+            } else {
+                h2.pings_received += 1usize;
+                match(h2_write_frame(h2.conn, &h2_ping_ack(Vec::as_slice(&payload)))) {
+                    Err(e) => return(Err(e), @step),
+                    Ok(_) => ()
+                }
+            }
+        } else if(frame_type == h2_frame_window_update()) {
+            let inc = match(h2_parse_window_update(Vec::as_slice(&payload))) {
+                Ok(n) => n,
+                Err(e) => return(Err(e), @step)
+            };
+            h2.window_updates_received += 1usize;
+            if(fsid == 0u32) {
+                if(h2.conn_send_window + int(inc) > H2_MAX_WINDOW_SIZE) {
+                    return(Err(HttpError::Protocol(String::from("H2 connection window overflow"))), @step)
+                };
+                h2.conn_send_window += int(inc)
+            } else {
+                let idx = H2Conn::ensure_stream(h2, fsid);
+                let st = Vec::index_mut(&mut h2.streams, idx);
+                if(st.send_window + int(inc) > H2_MAX_WINDOW_SIZE) {
+                    return(Err(HttpError::Protocol(String::from("H2 stream window overflow"))), @step)
+                };
+                st.send_window += int(inc)
+            };
+            match(H2Conn::flush_all(h2)) {
+                Err(e) => return(Err(e), @step),
+                Ok(_) => ()
+            }
+        } else if(frame_type == h2_frame_rst_stream()) {
+            if(fsid == 0u32) {
+                return(Err(HttpError::Protocol(String::from("H2 RST_STREAM on stream 0"))), @step)
+            };
+            let err_code = match(h2_parse_rst_stream(Vec::as_slice(&payload))) {
+                Ok(c) => c,
+                Err(e) => return(Err(e), @step)
+            };
+            let idx = H2Conn::ensure_stream(h2, fsid);
+            let st = Vec::index_mut(&mut h2.streams, idx);
+            st.reset_code = Some(err_code);
+            st.send_buf = Vec::new();
+            st.send_pos = 0usize;
+            st.send_fin = false
+        } else if(frame_type == h2_frame_goaway()) {
+            if(fsid != 0u32) {
+                return(Err(HttpError::Protocol(String::from("H2 GOAWAY on non-zero stream"))), @step)
+            };
+            match(h2_parse_goaway(Vec::as_slice(&payload))) {
+                Err(e) => return(Err(e), @step),
+                Ok((last_sid, err_code, _dbg)) =>
+                    h2.goaway_received = Some((last_sid, err_code))
+            }
+        } else if(frame_type == h2_frame_headers() or { frame_type == h2_frame_continuation() }) {
+            if(fsid == 0u32) {
+                return(Err(HttpError::Protocol(String::from("H2 HEADERS on stream 0"))), @step)
+            };
+            if(fsid > h2.last_peer_stream_id) {
+                h2.last_peer_stream_id = fsid
+            };
+            let frag = if(frame_type == h2_frame_headers()) {
+                match(strip_h2_payload_padding(flags, &payload, true)) {
+                    Ok(b) => b,
+                    Err(e) => return(Err(e), @step)
+                }
+            } else { payload };
+            let idx = H2Conn::ensure_stream(h2, fsid);
+            let st = Vec::index_mut(&mut h2.streams, idx);
+            Vec::extend_from_slice(&mut st.header_buf, Vec::as_slice(&frag));
+            if(frame_type == h2_frame_headers() and { int_and(int(flags), int(h2_flag_end_stream())) != 0 }) {
+                st.end_stream_recv = true
+            };
+            if(int_and(int(flags), int(h2_flag_end_headers())) != 0) {
+                h2.expecting_cont_sid = 0u32;
+                let hblock = clone(&st.header_buf);
+                st.header_buf = Vec::new();
+                let pairs = match(hpack_decode_block(&mut h2.dec, Vec::as_slice(&hblock))) {
+                    Ok(p) => p,
+                    Err(e) => return(Err(e), @step)
+                };
+                let st2 = Vec::index_mut(&mut h2.streams, idx);
+                for(0usize..Vec::len(&pairs)) { pi =>
+                    let p = Vec::index(&pairs, pi);
+                    Vec::push(&mut st2.decoded_headers, (clone(&p.0), clone(&p.1)))
+                };
+                st2.headers_complete = true
+            } else {
+                h2.expecting_cont_sid = fsid
+            }
+        } else if(frame_type == h2_frame_data()) {
+            if(fsid == 0u32) {
+                return(Err(HttpError::Protocol(String::from("H2 DATA on stream 0"))), @step)
+            };
+            let wire_len = Vec::len(&payload);
+            let chunk = match(strip_h2_payload_padding(flags, &payload, false)) {
+                Ok(b) => b,
+                Err(e) => return(Err(e), @step)
+            };
+            let idx = H2Conn::ensure_stream(h2, fsid);
+            let end_s = int_and(int(flags), int(h2_flag_end_stream())) != 0;
+            h2.conn_recv_window = h2.conn_recv_window - int(wire_len);
+            let st = Vec::index_mut(&mut h2.streams, idx);
+            if(st.reset_code.is_none()) {
+                st.recv_window = st.recv_window - int(wire_len);
+                Vec::extend_from_slice(&mut st.recv_body, Vec::as_slice(&chunk));
+                if(end_s) { st.end_stream_recv = true };
+            };
+            // Replenish connection + stream flow-control windows per RFC 7540 §6.9.
+            if(wire_len > 0usize) {
+                let inc_u32: u32 = to(int(wire_len));
+                match(h2_write_frame(h2.conn, &h2_window_update(0u32, inc_u32))) {
+                    Err(e) => return(Err(e), @step),
+                    Ok(_) => ()
+                };
+                h2.conn_recv_window += int(wire_len);
+                h2.window_updates_sent += 1usize;
+                let st2 = Vec::index_mut(&mut h2.streams, idx);
+                if(not(end_s) and { st2.reset_code.is_none() }) {
+                    match(h2_write_frame(h2.conn, &h2_window_update(fsid, inc_u32))) {
+                        Err(e) => return(Err(e), @step),
+                        Ok(_) => ()
+                    };
+                    Vec::index_mut(&mut h2.streams, idx).recv_window += int(wire_len);
+                    h2.window_updates_sent += 1usize
+                };
+            };
+        } else { () };
+        Ok(true)
+    }
+
+    pub fn stream_response(h2: &Self, stream_id: u32) -> Option<Result<Response, HttpError>> {
+        match(H2Conn::find_stream_idx(h2, stream_id)) {
+            None => None,
+            Some(idx) =>
+                let st = Vec::index(&h2.streams, idx);
+                match(st.reset_code) {
+                    Some(code) => Some(Err(HttpError::Protocol(str_cat(("H2 stream reset: ", int(code)))))),
+                    None =>
+                        if(st.headers_complete and { st.end_stream_recv }) {
+                            Some(Ok(build_h2_response_from_stream(st)))
+                        } else {
+                            None
+                        }
+                }
+        }
+    }
+
+    // Drive connection (flushing outbound DATA & handling WINDOW_UPDATE/PING/SETTINGS) until `stream_id` finishes.
+    pub fn wait_stream(h2: &mut Self, stream_id: u32) -> Result<Response, HttpError> / {HttpNet} {
+        let mut res: Option<Result<Response, HttpError>> = None;
+        while({ res.is_none() }) {
+            match(H2Conn::flush_all(h2)) {
+                Err(e) => res = Some(Err(e)),
+                Ok(_) =>
+                    match(H2Conn::stream_response(h2, stream_id)) {
+                        Some(r) => res = Some(r),
+                        None =>
+                            match(H2Conn::step(h2)) {
+                                Ok(true) => (),
+                                Ok(false) => res = Some(Err(HttpError::Incomplete)),
+                                Err(e) => res = Some(Err(e))
+                            }
+                    }
+            }
+        };
+        match(res) { Some(r) => r, None => Err(HttpError::Incomplete) }
+    }
+
+    // Drive connection until ALL listed concurrent streams complete (or receive RST_STREAM).
+    pub fn wait_all_streams(
+        h2: &mut Self,
+        sids: &[u32]
+    ) -> Result<Vec<Result<Response, HttpError>>, HttpError> / {HttpNet} {
+        let mut all_done = false;
+        while({ not(all_done) }) {
+            match(H2Conn::flush_all(h2)) {
+                Err(e) => return(Err(e), @wait_all_streams),
+                Ok(_) => ()
+            };
+            let mut ready = true;
+            for(0usize..sids.len()) { i =>
+                if(H2Conn::stream_response(h2, sids[i]).is_none()) {
+                    ready = false
+                };
+            };
+            if(ready) {
+                all_done = true
+            } else {
+                match(H2Conn::step(h2)) {
+                    Ok(true) => (),
+                    Ok(false) => return(Err(HttpError::Incomplete), @wait_all_streams),
+                    Err(e) => return(Err(e), @wait_all_streams)
+                }
+            }
+        };
+        let mut out: Vec<Result<Response, HttpError>> = Vec::with_capacity(sids.len());
+        for(0usize..sids.len()) { i =>
+            match(H2Conn::stream_response(h2, sids[i])) {
+                Some(r) => Vec::push(&mut out, r),
+                None => Vec::push(&mut out, Err(HttpError::Incomplete))
+            }
+        };
+        Ok(out)
+    }
+
+    // Serve an HTTP/2 connection with full concurrent multi-stream multiplexing & flow control.
+    pub fn serve<e: EffectRow>(
+        h2: &mut Self,
+        handler: fn(&Request) -> Response / e
+    ) -> Result<(), HttpError> / HttpNet + e {
+        let mut going = true;
+        let mut failed: Option<HttpError> = None;
+        while({ going }) {
+            // Dispatch any streams that have received complete headers + END_STREAM.
+            let nstreams = Vec::len(&h2.streams);
+            for(0usize..nstreams) { i =>
+                let ready = {
+                    let st = Vec::index(&h2.streams, i);
+                    st.headers_complete and { st.end_stream_recv } and { not(st.dispatched) } and { st.reset_code.is_none() }
+                };
+                if(ready and { failed.is_none() }) {
+                    let sid = Vec::index(&h2.streams, i).stream_id;
+                    let req = build_h2_request_from_stream(Vec::index(&h2.streams, i));
+                    Vec::index_mut(&mut h2.streams, i).dispatched = true;
+                    let resp = handler(&req);
+                    match(H2Conn::send_response(h2, sid, &resp)) {
+                        Ok(_) => (),
+                        Err(err) => failed = Some(err); going = false
+                    }
+                };
+            };
+            if(going) {
+                match(H2Conn::flush_all(h2)) {
+                    Err(err) => failed = Some(err); going = false,
+                    Ok(_) => ()
+                }
+            };
+            if(going and { h2.goaway_received.is_some() } and { not(H2Conn::has_pending_writes(h2)) }) {
+                going = false
+            };
+            if(going) {
+                match(H2Conn::step(h2)) {
+                    Ok(true) => (),
+                    Ok(false) => going = false,
+                    Err(err) => failed = Some(err); going = false
+                }
+            };
+        };
+        match(failed) { Some(err) => Err(err), None => Ok(()) }
+    }
+}
+
 pub fn h2_serve_connection<e: EffectRow>(
     conn: i64,
     handler: fn(&Request) -> Response / e
 ) -> Result<(), HttpError> / HttpNet + e {
-    match(h2_server_handshake(conn)) {
+    match(H2Conn::server_handshake(conn)) {
         Err(err) => Err(err),
-        Ok(_) =>
-            let mut dec = HpackTable::new(4096usize);
-            let mut going = true;
-            let mut failed: Option<HttpError> = None;
-            while({ going }) {
-                match(h2_server_read_request(conn, &mut dec)) {
-                    Err(err) => failed = Some(err); going = false,
-                    Ok(None) => going = false,
-                    Ok(Some((sid, req))) =>
-                        let resp = handler(&req);
-                        match(h2_server_send_response(conn, sid, &resp)) {
-                            Ok(_) => (),
-                            Err(err) => failed = Some(err); going = false
-                        }
-                }
-            };
-            match(failed) { Some(err) => Err(err), None => Ok(()) }
+        Ok(mut h2) =>
+            // Keep static-only encoding in legacy wrapper for stateless `h2_client_request` callers.
+            h2.use_dynamic_table = false;
+            H2Conn::serve(&mut h2, handler)
     }
 }
