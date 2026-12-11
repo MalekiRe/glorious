@@ -70,7 +70,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let r_dot = must_compile("a.c");
     check("regex_dot_wildcard_no_newline", is_match(&r_dot, "abc") and { is_match(&r_dot, "a9c") } and { not(is_match(&r_dot, "a\nc")) }, passed);
 
-    // 1b. UTF-8 scalar value matching for `.` (2-byte, 3-byte, 4-byte codepoints)
+    // 1b. UTF-8 scalar value matching for `.`, literals, classes, and negated classes
     let r_cafe = must_compile("caf. au");
     let m_cafe = find(&r_cafe, "café au");
     let utf8_2b_ok = match(m_cafe) { Some(m) => m.start == 0usize and { m.end == 8usize }, None => false };
@@ -81,6 +81,31 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let r_uplus = must_compile("^café+$");
     let utf8_plus_ok = is_match(&r_uplus, "cafééé") and { not(is_match(&r_uplus, "caf")) };
     check("regex_utf8_dot_scalar_value", utf8_2b_ok and { utf8_3b_ok } and { utf8_4b_ok } and { utf8_exact_ok } and { utf8_plus_ok }, passed);
+
+    // 1c. UTF-8 character classes & negated classes never split multi-byte codepoints
+    let r_neg_u = must_compile("^caf[^a-z] au$");
+    let neg_u_ok = is_match(&r_neg_u, "café au") and { is_match(&r_neg_u, "caf€ au") } and { is_match(&r_neg_u, "caf🦀 au") } and { not(is_match(&r_neg_u, "cafe au")) };
+    let r_neg_single = must_compile("[^a-z]");
+    let m_neg_e = find(&r_neg_single, "café");
+    let neg_span_ok = match(m_neg_e) { Some(m) => m.start == 3usize and { m.end == 5usize }, None => false };
+    let r_greek = must_compile("[α-ω]+");
+    let m_greek = find(&r_greek, "hi αβγδ!");
+    let greek_ok = match(m_greek) { Some(m) => m.start == 3usize and { m.end == 11usize }, None => false };
+    let r_nonword = must_compile("\\W");
+    let m_nw = find(&r_nonword, "abc🦀def");
+    let nw_ok = match(m_nw) { Some(m) => m.start == 3usize and { m.end == 7usize }, None => false };
+    let r_empty_u = must_compile("z*");
+    let ms_empty_u = find_all(&r_empty_u, "aé");
+    let empty_u_ok = ms_empty_u.len() == 3usize and { ms_empty_u[0].start == 0usize } and { ms_empty_u[1].start == 1usize } and { ms_empty_u[2].start == 3usize };
+    check("regex_utf8_classes_no_codepoint_split", neg_u_ok and { neg_span_ok } and { greek_ok } and { nw_ok } and { empty_u_ok }, passed);
+
+    // 1d. Lazy quantifiers & case-insensitive compile
+    let r_lazy = must_compile("a+?");
+    let m_lazy = find(&r_lazy, "aaaa");
+    let lazy_ok = match(m_lazy) { Some(m) => m.start == 0usize and { m.end == 1usize }, None => false };
+    let r_ic = match(Regex::compile_case_insensitive("caf. au")) { Ok(r) => r, Err(e) => abort(e.msg.as_str()) };
+    let ic_ok = is_match(&r_ic, "CAFé AU") and { is_match(&r_ic, "Caf🦀 Au") };
+    check("regex_lazy_and_case_insensitive", lazy_ok and { ic_ok }, passed);
 
     let r_alt = must_compile("(cat|dog|bird)+");
     let m_alt = find(&r_alt, "xxcatdogbirdyy");
@@ -140,7 +165,17 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     println(str_cat(("  INFO  pathological a?^25 a^25 completed in ", elapsed_ms, " ms (states=", Regex::state_count(&r_patho), ")")).as_str());
     check("regex_pathological_a25_linear_time", patho_ok, passed);
 
-    // 4b. Linear-time O(n*m) proof on 3 MB of 'x' with `x+y` (catastrophic O(n^2) for naive restart loops)
+    // 4b. ReDoS proof: `(a+)+b` on 100 'a's finishes in < 5 ms!
+    let mut a100 = String::new();
+    for_n(100usize) { _ => a100.push_str("a") };
+    let r_redos = must_compile("(a+)+b");
+    let t_redos = monotonic();
+    let m_redos = find(&r_redos, a100.as_str());
+    let redos_ms = (monotonic() - t_redos) / 1000000;
+    println(str_cat(("  INFO  ReDoS (a+)+b on 100 'a's completed in ", redos_ms, " ms")).as_str());
+    check("regex_redos_nested_plus_100a", m_redos.is_none() and { redos_ms < 5 }, passed);
+
+    // 4c. Linear-time O(n*m) proof on 3 MB of 'x' with `x+y` (mismatch & end-match)
     let big_n = 3000000usize;
     let mut big_bytes: Vec<u8> = Vec::with_capacity(big_n);
     for_n(big_n) { _ => Vec::push(&mut big_bytes, 120u8) }; // 'x'
@@ -150,7 +185,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let m_xy = find(&r_xy, big_str.as_str());
     let xy_ms = (monotonic() - t1) / 1000000;
     println(str_cat(("  INFO  3MB x+y mismatch completed in ", xy_ms, " ms")).as_str());
-    check("regex_3mb_x_plus_y_linear_time", m_xy.is_none() and { xy_ms < 1000 }, passed);
+    check("regex_3mb_x_plus_y_linear_time", m_xy.is_none() and { xy_ms < 500 }, passed);
 
     // 5. Compile errors
     check("regex_err_unclosed_group", Regex::compile("(abc").is_err(), passed);
