@@ -290,7 +290,7 @@ fn main() / Console {
     let pair = @outer {
         for(1i64..10i64) { i =>
             for(1i64..10i64) { j =>
-                if(i * j == 24i64 and { i == 4i64 }) { break_at((i, j), @outer) };
+                if(i * j == 24i64 and { i == 4i64 }) { return((i, j), @outer) };
             };
         };
         (0i64, 0i64)
