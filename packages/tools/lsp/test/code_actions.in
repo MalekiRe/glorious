@@ -2,9 +2,9 @@ Content-Length: 107
 
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
 
-{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 418
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 430
 
-{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/code_actions.glorious","languageId":"glorious","version":1,"text":"effect Log { log(n: i64) -> () }\n\nfn greet() {\n    say(\"hi\")\n}\n\nfn greet_logged() / {Log} {\n    log(1);\n    say(\"hi\")\n}\n\nfn main() / {Console} {\n    let answer = 42;\n    if(answer > 0) { say(\"pos\") } else { () }\n}\n"}}}Content-Length: 253
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/code_actions.glorious","languageId":"glorious","version":1,"text":"effect Log { log(n: i64) -> () }\n\nfn greet() {\n    println(\"hi\")\n}\n\nfn greet_logged() / {Log} {\n    log(1);\n    println(\"hi\")\n}\n\nfn main() / {Console} {\n    let answer = 42;\n    if(answer > 0) { println(\"pos\") } else { () }\n}\n"}}}Content-Length: 253
 
 {"jsonrpc":"2.0","id":2,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/code_actions.glorious"},"range":{"start":{"line":13,"character":4},"end":{"line":13,"character":45}},"context":{"diagnostics":[]}}}Content-Length: 253
 

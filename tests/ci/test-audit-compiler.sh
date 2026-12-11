@@ -350,6 +350,7 @@ fi
 
 echo "=== [5/7] comptime ct_val_key handles u64::MAX / i64::MIN / i128 without trapping ==="
 cat > "$tmp/ct_wide.glorious" <<'EOF'
+use std::intrinsics::{int_and};
 fn wide_u64(comptime K: u64, x: u64) -> u64 { int_and(K, x) }
 fn wide_i128(comptime K: i128, x: i128) -> i128 { K + x }
 fn main() / {Console} {
@@ -374,6 +375,7 @@ fi
 
 echo "=== [6/7] Runtime glo3_heap_free freelist recycling & glo3_callback_free ==="
 cat > "$tmp/rt_cells.glorious" <<'EOF'
+use std::intrinsics::{ptr_at, ptr_mut_at, ptr_mut_address, fixed_ptr};
 extern "C" {
     fn glo3_heap_new(at: *const u8, size: i64) -> i64;
     fn glo3_heap_take(at: i64, out: *mut u8, size: i64);

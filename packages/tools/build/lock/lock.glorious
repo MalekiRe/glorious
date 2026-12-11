@@ -17,7 +17,7 @@ fn text(s: &str) -> String { String::from(s) }
 
 fn sorted_names(pkgs: &Vec<Package>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for_n(pkgs.len()) { i => names.push(pkgs[i].name.clone()) };
+    for(0..pkgs.len()) { i => names.push(pkgs[i].name.clone()) };
     names.sort();
     names
 }
@@ -32,23 +32,23 @@ fn source_of(p: &Package, root: &str) -> String {
 pub fn lock_text(pkgs: &Vec<Package>, root: &str) -> String {
     let mut out = text("# Written by glorious-build: each package of the build, where it came from,\n# and the hash of what was fetched. Not to be edited by hand.\nversion = 2\n");
     let names = sorted_names(pkgs);
-    for_n(names.len()) { i =>
+    for(0..names.len()) { i =>
         match(find(pkgs, names[i].as_str())) {
             Some(p) =>
                 out.push_str("\n[[package]]\nname = "); out.push_str(quote(p.name.as_str()).as_str());
                 out.push_str("\nversion = "); out.push_str(quote(p.version.as_str()).as_str());
                 out.push_str("\nsource = "); out.push_str(quote(source_of(p, root).as_str()).as_str());
-                when(p.subdir.len() > 0) { out.push_str("\nsubdir = "); out.push_str(quote(p.subdir.as_str()).as_str()) };
-                when(p.source.len() > 0) { out.push_str("\nchecksum = "); out.push_str(quote(p.hash.as_str()).as_str()) };
+                if(p.subdir.len() > 0) { out.push_str("\nsubdir = "); out.push_str(quote(p.subdir.as_str()).as_str()) };
+                if(p.source.len() > 0) { out.push_str("\nchecksum = "); out.push_str(quote(p.hash.as_str()).as_str()) };
                 out.push_str("\n");
                 let deps = &p.deps;
-                when(deps.len() > 0) {
+                if(deps.len() > 0) {
                     let mut sorted = deps.clone();
                     sorted.sort();
                     out.push_str("dependencies = [");
-                    for_n(sorted.len()) { k => when(k > 0) { out.push_str(", ") }; out.push_str(quote(sorted[k].as_str()).as_str()) };
+                    for(0..sorted.len()) { k => if(k > 0) { out.push_str(", ") }; out.push_str(quote(sorted[k].as_str()).as_str()) };
                     out.push_str("]\n")
-                },
+                };,
             None => ()
         }
     };
@@ -63,11 +63,11 @@ pub fn read_lock(old: &str) -> Vec<Locked> {
     let mut out: Vec<Locked> = Vec::new();
     let doc = match(toml::parse(old)) { Ok(d) => d, Err(_) => @read_lock(Vec::new()) };
     let version = match(doc.get("version")) { Some(v) => match(v.as_int()) { Some(n) => n, None => 0 }, None => 0 };
-    when(version != 2) { @read_lock(Vec::new()) };
+    if(version != 2) { @read_lock(Vec::new()) };
     match(doc.get("package")) {
         Some(v) => match(v.as_array()) {
             Some(entries) =>
-                for_n(entries.len()) { i =>
+                for(0..entries.len()) { i =>
                     let e = &entries[i];
                     out.push(Locked { name: field(e, "name"), version: field(e, "version"), source: field(e, "source"), subdir: field(e, "subdir"), checksum: field(e, "checksum") })
                 },
@@ -79,7 +79,7 @@ pub fn read_lock(old: &str) -> Vec<Locked> {
 }
 
 fn old_entry<'a>(entries: &'a Vec<Locked>, name: &str) -> Option<&'a Locked> {
-    for_n(entries.len()) { i => when(entries[i].name.as_str() == name) { @old_entry(Some(&entries[i])) } };
+    for(0..entries.len()) { i => if(entries[i].name.as_str() == name) { @old_entry(Some(&entries[i])) }; };
     None
 }
 
@@ -88,7 +88,7 @@ fn old_entry<'a>(entries: &'a Vec<Locked>, name: &str) -> Option<&'a Locked> {
 pub fn changes(old: &Vec<Locked>, pkgs: &Vec<Package>, root: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let names = sorted_names(pkgs);
-    for_n(names.len()) { i =>
+    for(0..names.len()) { i =>
         match(find(pkgs, names[i].as_str())) {
             Some(p) =>
                 let v = text(" v") + p.version.as_str();
@@ -103,7 +103,7 @@ pub fn changes(old: &Vec<Locked>, pkgs: &Vec<Package>, root: &str) -> Vec<String
             None => ()
         }
     };
-    for_n(old.len()) { j =>
+    for(0..old.len()) { j =>
         let e = &old[j];
         match(find(pkgs, e.name.as_str())) { Some(_) => (), None => out.push(text("Removing ") + e.name.as_str() + " v" + e.version.as_str()) }
     };

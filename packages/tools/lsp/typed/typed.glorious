@@ -92,6 +92,7 @@ fn push_rich_diag(
     related: Vec<Related>,
     out: &mut Vec<Said>
 ) {
+    let mut related = related;
     let p = &r.program;
     let doc_text = crate::source::text(src);
     let doc_len = doc_text.len();
@@ -111,7 +112,7 @@ fn push_rich_diag(
                 from: from, to: to, severity: 1,
                 code: String::from(code),
                 message: full_msg,
-                related: related,
+                related: replace(&mut related, Vec::new()),
                 placed: placed
             })
         };
@@ -148,7 +149,7 @@ fn push_rich_diag(
                         from: from, to: to, severity: 1,
                         code: String::from(code),
                         message: said,
-                        related: related,
+                        related: replace(&mut related, Vec::new()),
                         placed: false
                     })
                 };

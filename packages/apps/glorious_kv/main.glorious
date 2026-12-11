@@ -1081,7 +1081,15 @@ fn run_tx_loop(
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Stats => {
-                    Vec::push(out, "+STATS keys=" + kv_len(db) + " committed_txs=" + db.stats.committed_txs + " rolled_back_txs=" + db.stats.rolled_back_txs + " compactions=" + db.stats.compactions + " wal_bytes=" + db.stats.wal_bytes + " recovered_txs=" + db.stats.recovered_txs + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes + " active_tx=yes");
+                    let stats_line = "+STATS keys=" + kv_len(db)
+                        + " committed_txs=" + db.stats.committed_txs
+                        + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions
+                        + " wal_bytes=" + db.stats.wal_bytes
+                        + " recovered_txs=" + db.stats.recovered_txs
+                        + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
+                        + " active_tx=yes";
+                    Vec::push(out, stats_line);
                     flush_out();
                     tail run_tx_loop(db, tx, out)
                 },
@@ -1135,7 +1143,10 @@ fn run_idle_loop(
                     flush_out();
                     let tx = kv_begin(db);
                     let quit = run_tx_loop(db, tx, out);
-                    if(not(quit)) { tail run_idle_loop(db, out) };
+                    match(quit) {
+                        false => tail run_idle_loop(db, out),
+                        true => ()
+                    }
                 },
                 CmdKind::Commit => {
                     Vec::push(out, String::from("-ERR no active transaction"));
@@ -1192,7 +1203,15 @@ fn run_idle_loop(
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Stats => {
-                    Vec::push(out, "+STATS keys=" + kv_len(db) + " committed_txs=" + db.stats.committed_txs + " rolled_back_txs=" + db.stats.rolled_back_txs + " compactions=" + db.stats.compactions + " wal_bytes=" + db.stats.wal_bytes + " recovered_txs=" + db.stats.recovered_txs + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes + " active_tx=no");
+                    let stats_line = "+STATS keys=" + kv_len(db)
+                        + " committed_txs=" + db.stats.committed_txs
+                        + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions
+                        + " wal_bytes=" + db.stats.wal_bytes
+                        + " recovered_txs=" + db.stats.recovered_txs
+                        + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
+                        + " active_tx=no";
+                    Vec::push(out, stats_line);
                     flush_out();
                     tail run_idle_loop(db, out)
                 },

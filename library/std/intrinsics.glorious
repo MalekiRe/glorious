@@ -118,8 +118,8 @@ pub fn ptr_const<T>(p: *mut T) -> *const T { PtrMut::as_const(p) }
 pub fn ptr_mut_beside<T>(base: *mut T, address: usize) -> *mut T { PtrMut::beside(base, address) }
 pub fn ptr_elem<T>(at: *mut T, i: usize) -> *mut T { PtrMut::elem(at, i) }
 pub fn ptr_offset<T>(p: *mut T, n: usize) -> *mut T { PtrMut::offset(p, n) }
-pub unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, PtrMut::addr(p)) }
-pub unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, PtrMut::addr(p)) }
+pub unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, transmute(p)) }
+pub unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, transmute(p)) }
 pub unsafe fn ptr_load<T>(p: *const T) -> T { repr_load(Ptr::addr(p)) }
 pub unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> { repr_store(PtrMut::addr(p), value) }
 pub unsafe fn alloc_of<T>(count: usize) -> *mut T { PtrMut::from_addr(mem_alloc(int_mul(count, size_of<T>()), align_of<T>())) }

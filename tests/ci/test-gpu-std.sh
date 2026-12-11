@@ -84,9 +84,9 @@ pub fn safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
-    }
+    };
 }
 
 // 1b. Safe SMEM neighbor exchange with BlockToken + SmemArena + SmemView<Dirty -> Ready -> Dirty>
@@ -170,17 +170,17 @@ pub fn safe_block_reduce(inp_ptr: u64, out_ptr: u64, n: u32) {
     lane_scratch.store(lane, ws);
     let (w, lane_ready) = publish_warp(w, lane_scratch);
     let partials: SmemView<f32, Dirty> = SmemArena::alloc_view(&mut arena, 32u32);
-    when(lane == 0u32) { partials.store(wid, lane_ready.load(0u32)) };
+    if(lane == 0u32) { partials.store(wid, lane_ready.load(0u32)) };
     lane_ready.finish();
 
     let (blk, partials_r) = publish_block(blk, partials);
-    when(wid == 0u32) {
+    if(wid == 0u32) {
         let nwarps = gpu_bdim_x() / 32u32;
         let v = if(lane < nwarps) { partials_r.load(lane) } else { 0.0f32 };
         let bs = warp_reduce_sum_f32(v);
-        when(lane == 0u32) {
+        if(lane == 0u32) {
             let _ = gpu_slice_atomic_add_f32(out, 0u32, bs); ()
-        }
+        };
     };
     finish_smem(partials_r);
     finish_warp(w);
@@ -242,9 +242,9 @@ pub fn spv_safe_saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         y.set(i, gpu_f32_add(gpu_f32_mul(a, x.get(i)), y.get(i)))
-    }
+    };
 }
 
 #[spirv_compute]
@@ -299,10 +299,10 @@ use std::gpu::{
 };
 
 fn assert_eq_u32(tag: &str, got: u32, want: u32) / {std::host::Console, std::host::Process} {
-    when(got != want) {
-        eprintln(str_cat(("FAIL ", tag, ": got ", got as i64, ", want ", want as i64)).as_str());
+    if(got != want) {
+        eprintln(("FAIL " + tag + ": got " + got as i64 + ", want " + want as i64).as_str());
         exit(1i32)
-    }
+    };
 }
 
 fn main() {
@@ -335,8 +335,8 @@ fn main() {
         assert_eq_u32("slice_bytes", smem_slice_bytes(64u32, 4u32), 256u32);
         assert_eq_u32("tile_packed", smem_tile_bytes(16u32, 16u32, 4u32, false), 1024u32);
         assert_eq_u32("tile_padded", smem_tile_bytes(16u32, 16u32, 4u32, true), 1088u32);
-        when(not(smem_fits_budget(2176u32, 16384u32))) { eprintln("FAIL budget fits"); exit(2i32) };
-        when(smem_fits_budget(20000u32, 16384u32)) { eprintln("FAIL budget overflow"); exit(3i32) };
+        if(not(smem_fits_budget(2176u32, 16384u32))) { eprintln("FAIL budget fits"); exit(2i32) };
+        if(smem_fits_budget(20000u32, 16384u32)) { eprintln("FAIL budget overflow"); exit(3i32) };
 
         // SmemArena bump allocation, alignment & capacity clamping
         let mut arena = SmemArena::new(256u32);
@@ -395,12 +395,12 @@ use std::gpu::{gpu_tid_x, enter_block, sync_block, finish_block};
 #[gpu_kernel]
 pub fn bad_div_when() {
     let blk = enter_block();
-    when(gpu_tid_x() < 16u32) {
+    if(gpu_tid_x() < 16u32) {
         finish_block(sync_block(blk))
     };
 }
 EOF
-must_fail_check "divergent block barrier (when)" "$TMP/neg_div_block_when.glorious" "not used on every path"
+must_fail_check "divergent block barrier (when)" "$TMP/neg_div_block_when.glorious" "not used on every path|has to be used"
 
 # 3c. Divergent warp barrier in if/else
 cat > "$TMP/neg_div_warp_if.glorious" << 'EOF'

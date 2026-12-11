@@ -149,6 +149,7 @@ echo "=== [1/5] WASI Executables (wasm-opt + wasmer) ==="
 
 # Test 1: Full scalar & numeric coverage (i32, i64, u32, u64, i8, u8, i16, u16, Bool, char)
 cat > "$tmp/t01_scalars.glorious" << 'EOF'
+use std::intrinsics::{int_and, int_shl, int_shr};
 fn main() / {Console} {
     let a: i32 = -100i32;
     let b: i32 = 37i32;
@@ -511,6 +512,7 @@ fi
 cat > "$tmp/t13_bindgen_lib.glorious" << 'EOF'
 use std::vec::{Vec};
 use std::wasm::{wasm_read_str, wasm_write_str, f64_sqrt};
+use std::intrinsics::{int_or, int_shl};
 
 #[export_name = "norm3"]
 pub extern "C" fn norm3(x: f64, y: f64, z: f64) -> f64 {
@@ -786,6 +788,7 @@ use std::bits::{
     borrowing_sub_u64, saturating_add_u64, saturating_sub_u64, next_power_of_two_u64
 };
 use std::ptr::{read_unaligned_u32, from_addr};
+use std::intrinsics::{ptr_mut_address, fixed_ptr};
 use std::hint::{black_box, likely, unlikely};
 use std::random::{SeededRng, random_u64};
 

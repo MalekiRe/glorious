@@ -17,7 +17,7 @@ fn validate_port(p: i64) -> Result<i64, &str> {
 
 fn resolve_port(primary: &str, fallback: &str) -> i64 {
     lookup_port(primary)
-        and { p => validate_port(p) }
+        and { p => match(validate_port(p)) { Ok(v) => Some(v), Err(_) => None } }
         or { lookup_port(fallback) }
         else { 8080 }
 }
@@ -27,7 +27,7 @@ fn find_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
         for(0usize..limit) { a =>
             for(0usize..limit) { b =>
                 if(a < b and { a + b == target }) {
-                    break_at(Some((a, b)), @search)
+                    return(Some((a, b)), @search)
                 };
             }
         };

@@ -1375,7 +1375,7 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                     String::push_str(&mut line, ":")
                 }
             };
-            String::push_string(&mut line, &"" + r.count);
+            String::push_string(&mut line, &("" + r.count));
             println(line.as_str())
         } else if(r.is_binary) {
             if(not(r.skipped_binary) and { r.count > 0usize }) {
@@ -1401,10 +1401,10 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                 if(cfg.line_numbers) {
                     if(cfg.color) {
                         String::push_str(&mut out, "\u{1b}[32m");
-                        String::push_string(&mut out, &"" + m.line_no);
+                        String::push_string(&mut out, &("" + m.line_no));
                         String::push_str(&mut out, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
                     } else {
-                        String::push_string(&mut out, &"" + m.line_no);
+                        String::push_string(&mut out, &("" + m.line_no));
                         String::push_str(&mut out, ":")
                     }
                 };

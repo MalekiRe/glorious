@@ -39,9 +39,9 @@ fn tick(s: &str) -> String { text("`") + s + "`" }
 
 // What the lock file has of a package, unless it is to be found again.
 pub fn locked_of<'a>(f: &'a Fetch, name: &str) -> Option<&'a Locked> {
-    when(f.update_all or { f.update.contains(&text(name)) }) { @locked_of(None) };
+    if(f.update_all or { f.update.contains(&text(name)) }) { @locked_of(None) };
     let ls = &f.locked;
-    for_n(ls.len()) { i => when(ls[i].name.as_str() == name) { @locked_of(Some(&ls[i])) } };
+    for(0..ls.len()) { i => if(ls[i].name.as_str() == name) { @locked_of(Some(&ls[i])) }; };
     None
 }
 
@@ -70,7 +70,7 @@ fn git(args: Vec<String>) -> Result<String, String> / {Process} {
 fn args(template: &str, a: &str, b: &str, c: &str) -> Vec<String> {
     let words = template.split(" ");
     let mut out: Vec<String> = Vec::new();
-    for_n(words.len()) { i =>
+    for(0..words.len()) { i =>
         let w = words[i];
         out.push(text(if(w == "@a") { a } else if(w == "@b") { b } else if(w == "@c") { c } else { w }))
     };
@@ -82,7 +82,7 @@ fn args(template: &str, a: &str, b: &str, c: &str) -> Vec<String> {
 pub fn git_source(url: &str, which: &str) -> String {
     let mut s = text("git+") + url;
     match(which.find(":")) {
-        Some(k) => when(k + 1 < which.len()) { s.push_str("?"); s.push_str(which.slice(0, k)); s.push_str("="); s.push_str(which.slice(k + 1, which.len())) },
+        Some(k) => if(k + 1 < which.len()) { s.push_str("?"); s.push_str(which.slice(0, k)); s.push_str("="); s.push_str(which.slice(k + 1, which.len())) };,
         None => ()
     };
     s
@@ -114,7 +114,7 @@ fn has_commit(db: &str, commit: &str) -> Bool / {Process} {
 fn url_slug(url: &str) -> String {
     let mut s = url;
     while({ s.len() > 1 and { s.ends_with("/") or { s.ends_with("\\") } } }) { s = s.slice(0, s.len() - 1) };
-    when(s.ends_with(".git") and { s.len() > 4 }) { s = s.slice(0, s.len() - 4) };
+    if(s.ends_with(".git") and { s.len() > 4 }) { s = s.slice(0, s.len() - 4) };
     let bs = s.as_bytes();
     let mut start = bs.len();
     while({ start > 0 and { bs[start - 1] != 47u8 } and { bs[start - 1] != 92u8 } and { bs[start - 1] != 58u8 } }) {
@@ -123,7 +123,7 @@ fn url_slug(url: &str) -> String {
     let seg = s.slice(start, bs.len());
     let tb = seg.as_bytes();
     let mut out = String::new();
-    for_n(tb.len()) { i =>
+    for(0..tb.len()) { i =>
         let c = int(tb[i]);
         let ok = (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } } or { c >= 48 and { c <= 57 } } or { c == 95 } or { c == 45 };
         if(ok) { out.push_str(seg.slice(i, i + 1)) } else { out.push_str("_") }
@@ -133,7 +133,7 @@ fn url_slug(url: &str) -> String {
 
 fn manifest_matches_name(dir: &str, want: &str) -> Bool / {FileRead, FileList} {
     let mf = paths::join(dir, "Glorious.toml");
-    when(not(fsx::is_file(mf.as_str()))) { @manifest_matches_name(false) };
+    if(not(fsx::is_file(mf.as_str()))) { @manifest_matches_name(false) };
     match(fsx::read(mf.as_str())) {
         Ok(src) => match(read_manifest(src.as_str())) {
             Ok(m) => m.name.as_str() == want,
@@ -144,25 +144,25 @@ fn manifest_matches_name(dir: &str, want: &str) -> Bool / {FileRead, FileList} {
 }
 
 fn scan_repo_for_pkg(co: &str, rel: &str, want: &str, depth: usize, found: &mut Vec<(String, String)>) / {FileRead, FileList} {
-    when(depth > 6usize) { @scan_repo_for_pkg(()) };
+    if(depth > 6usize) { @scan_repo_for_pkg(()) };
     let cur = if(rel.len() == 0) { text(co) } else { paths::join(co, rel) };
-    when(rel.len() > 0 and { manifest_matches_name(cur.as_str(), want) }) {
+    if(rel.len() > 0 and { manifest_matches_name(cur.as_str(), want) }) {
         found.push((cur.clone(), text(rel)))
     };
     match(list_dir(cur.clone())) {
         Err(_) => (),
         Ok(mut entries) =>
             entries.sort();
-            for_n(entries.len()) { i =>
+            for(0..entries.len()) { i =>
                 let e = entries[i].as_str();
                 let skip = e == ".git" or { e == "target" } or { e == "node_modules" } or { e == ".glorious-cache" } or { e.starts_with(".") };
-                when(not(skip)) {
+                if(not(skip)) {
                     let child_full = paths::join(cur.as_str(), e);
-                    when(fsx::is_dir(child_full.as_str())) {
+                    if(fsx::is_dir(child_full.as_str())) {
                         let child_rel = if(rel.len() == 0) { text(e) } else { text(rel) + "/" + e };
                         scan_repo_for_pkg(co, child_rel.as_str(), want, depth + 1usize, found)
-                    }
-                }
+                    };
+                };
             }
     }
 }
@@ -177,33 +177,33 @@ fn resolve_git_pkg_dir(co: &str, name: &str, url: &str, subdir: &Option<String>,
             else { Err(text("the repository of ") + tick(name).as_str() + " (" + url + ") has no Glorious.toml in subdir " + tick(clean.as_str()).as_str()) },
         None =>
             // 1. Fast path: if lockfile recorded a subdir and it still matches, reuse it.
-            when(locked_subdir.len() > 0) {
+            if(locked_subdir.len() > 0) {
                 match(check_subdir(locked_subdir)) {
                     Ok(clean) =>
                         let pdir = paths::join(co, clean.as_str());
-                        when(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) },
+                        if(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) };,
                     Err(_) => ()
                 }
             };
             // 2. Check repository root Glorious.toml.
             let root_mf = paths::join(co, "Glorious.toml");
             let mut root_has_pkg = false;
-            when(fsx::is_file(root_mf.as_str())) {
+            if(fsx::is_file(root_mf.as_str())) {
                 match(fsx::read(root_mf.as_str())) {
                     Ok(src) =>
                         root_has_pkg = has_package(src.as_str());
                         match(read_manifest(src.as_str())) {
-                            Ok(m) => when(m.name.as_str() == name) { @resolve_git_pkg_dir(Ok((text(co), String::new()))) },
+                            Ok(m) => if(m.name.as_str() == name) { @resolve_git_pkg_dir(Ok((text(co), String::new()))) };,
                             Err(_) => ()
                         };
                         // 3. Auto-discover via [workspace].members first.
                         match(read_workspace(src.as_str())) {
                             Ok(Some(ws)) =>
-                                for_n(ws.members.len()) { mi =>
+                                for(0..ws.members.len()) { mi =>
                                     match(check_subdir(ws.members[mi].as_str())) {
                                         Ok(clean) =>
                                             let pdir = paths::join(co, clean.as_str());
-                                            when(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) },
+                                            if(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) };,
                                         Err(_) => ()
                                     }
                                 },
@@ -219,8 +219,8 @@ fn resolve_git_pkg_dir(co: &str, name: &str, url: &str, subdir: &Option<String>,
                 Ok((matches[0].0.clone(), matches[0].1.clone()))
             } else if(matches.len() > 1) {
                 let mut list = String::new();
-                for_n(matches.len()) { i =>
-                    when(i > 0) { list.push_str(", ") };
+                for(0..matches.len()) { i =>
+                    if(i > 0) { list.push_str(", ") };
                     list.push_str(matches[i].1.as_str())
                 };
                 Err(text("multiple packages named ") + tick(name).as_str() + " found in " + url + " (" + list.as_str() + "): specify `subdir = \"...\"`")
@@ -248,32 +248,32 @@ pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str, subdir: &Option<S
     match(locked_of(f, name)) {
         Some(l) =>
             let prefix = asked.clone() + "#";
-            when(l.source.as_str().starts_with(prefix.as_str())) {
+            if(l.source.as_str().starts_with(prefix.as_str())) {
                 commit = text(l.source.as_str().slice(prefix.len(), l.source.len()));
                 locked_subdir = l.subdir.clone()
-            },
+            };,
         None => ()
     };
     let done_mark = ".glorious-checkout";
-    when(commit.len() > 0) {
+    if(commit.len() > 0) {
         let co = paths::join(checkouts.as_str(), commit.as_str());
-        when(fsx::is_file(paths::join(co.as_str(), done_mark).as_str())) {
+        if(fsx::is_file(paths::join(co.as_str(), done_mark).as_str())) {
             match(resolve_git_pkg_dir(co.as_str(), name, url, subdir, locked_subdir.as_str())) {
                 Ok((pdir, rsub)) => @from_git(Ok((pdir, asked.clone() + "#" + commit.as_str(), rsub))),
                 Err(e) => @from_git(Err(e))
             }
-        }
+        };
     };
     let failed = fn(e: String) -> String { text("could not fetch ") + tick(name).as_str() + " from " + url + ": " + e.as_str() };
     if(not(fsx::is_dir(db.as_str()))) {
-        when(f.offline) {
+        if(f.offline) {
             @from_git(Err(text("cannot fetch ") + tick(name).as_str() + " from " + url + " in `--offline` mode (not cached in " + f.home.as_str() + "): re-run without `--offline`"))
         };
         say::status("Fetching", url);
         match(fsx::make_dirs(paths::parent(db.as_str()).as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
         match(git(args("clone --bare --quiet @a @b", url, db.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) }
     } else if(commit.len() == 0 or { not(has_commit(db.as_str(), commit.as_str())) }) {
-        when(f.offline) {
+        if(f.offline) {
             @from_git(Err(text("cannot fetch ") + tick(name).as_str() + " from " + url + " in `--offline` mode (commit not cached in " + f.home.as_str() + "): re-run without `--offline`"))
         };
         say::status("Fetching", url);
@@ -291,7 +291,7 @@ pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str, subdir: &Option<S
     } else { () };
     let co = paths::join(checkouts.as_str(), commit.as_str());
     // Share an existing completed checkout for (url, commit) across monorepo subdirectories!
-    when(not(fsx::is_file(paths::join(co.as_str(), done_mark).as_str()))) {
+    if(not(fsx::is_file(paths::join(co.as_str(), done_mark).as_str()))) {
         match(fsx::remove_tree(co.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
         match(fsx::make_dirs(checkouts.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
         match(git(args("clone --quiet --shared --no-checkout @a @b", db.as_str(), co.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
@@ -312,22 +312,22 @@ pub fn registry_dir(f: &Fetch, name: &str, version: &str) -> String {
 
 // The versions of `name` in the registry, oldest first.
 pub fn versions(f: &Fetch, name: &str) -> Result<Vec<String>, String> / {FileList} {
-    when(not(fsx::is_dir(f.registry.as_str()))) {
+    if(not(fsx::is_dir(f.registry.as_str()))) {
         @versions(Err(text("there is no registry at ") + f.registry.as_str() + " (GLORIOUS_REGISTRY names it)"))
     };
     let dir = paths::join(f.registry.as_str(), name);
     let names = match(list_dir(dir.clone())) { Ok(n) => n, Err(_) => @versions(Err(text("the registry (") + f.registry.as_str() + ") has no package " + tick(name).as_str())) };
     let mut out: Vec<String> = Vec::new();
-    for_n(names.len()) { i =>
+    for(0..names.len()) { i =>
         let v = names[i].as_str();
-        when(is_version(v) and { fsx::is_file(paths::join(paths::join(dir.as_str(), v).as_str(), "Glorious.toml").as_str()) }) { out.push(text(v)) }
+        if(is_version(v) and { fsx::is_file(paths::join(paths::join(dir.as_str(), v).as_str(), "Glorious.toml").as_str()) }) { out.push(text(v)) };
     };
     out.sort_by(fn(a, b) { compare_versions(a.as_str(), b.as_str()) < 0 });
     Ok(out)
 }
 
 fn allows_all(reqs: &Vec<String>, version: &str) -> Bool {
-    for_n(reqs.len()) { i => when(not(allows(reqs[i].as_str(), version))) { @allows_all(false) } };
+    for(0..reqs.len()) { i => if(not(allows(reqs[i].as_str(), version))) { @allows_all(false) }; };
     true
 }
 
@@ -336,18 +336,18 @@ fn allows_all(reqs: &Vec<String>, version: &str) -> Bool {
 pub fn choose_all(f: &Fetch, name: &str, reqs: &Vec<String>) -> Result<String, String> / {FileList} {
     let all = match(versions(f, name)) { Ok(v) => v, Err(e) => @choose_all(Err(e)) };
     let mut best: Option<String> = None;
-    for_n(all.len()) { i => when(allows_all(reqs, all[i].as_str())) { best = Some(all[i].clone()) } };
+    for(0..all.len()) { i => if(allows_all(reqs, all[i].as_str())) { best = Some(all[i].clone()) }; };
     match(locked_of(f, name)) {
-        Some(l) => when(l.source.as_str() == registry_source() and { allows_all(reqs, l.version.as_str()) } and { all.contains(&l.version) }) { @choose_all(Ok(l.version.clone())) },
+        Some(l) => if(l.source.as_str() == registry_source() and { allows_all(reqs, l.version.as_str()) } and { all.contains(&l.version) }) { @choose_all(Ok(l.version.clone())) };,
         None => ()
     };
     match(best) {
         Some(v) => Ok(v),
         None =>
             let mut joined_reqs = String::new();
-            for_n(reqs.len()) { r => when(r > 0) { joined_reqs.push_str(", ") }; joined_reqs.push_str(reqs[r].as_str()) };
+            for(0..reqs.len()) { r => if(r > 0) { joined_reqs.push_str(", ") }; joined_reqs.push_str(reqs[r].as_str()) };
             let mut there = String::new();
-            for_n(all.len()) { k => when(k > 0) { there.push_str(", ") }; there.push_str(all[k].as_str()) };
+            for(0..all.len()) { k => if(k > 0) { there.push_str(", ") }; there.push_str(all[k].as_str()) };
             Err(text("no version of ") + tick(name).as_str() + " in the registry is allowed by " + tick(joined_reqs.as_str()).as_str()
                 + (if(all.len() == 0) { text(": it has none") } else { text(": it has ") + there.as_str() }).as_str())
     }

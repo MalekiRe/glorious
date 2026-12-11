@@ -6,9 +6,9 @@
 # - explicit `/ {Console}` and pure functions do NOT get redundant effect hints
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
-{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious","languageId":"glorious","version":1,"text":"fn pure_add(a: i64, b: i64) -> i64 { a + b }\n\nfn explicit_say(s: &str) / {Console} { say(s) }\n\nfn main() {\n    let x = 42;\n    let f = fn(n) { say(\"hi\"); pure_add(n, 1) };\n    let y = f(x);\n    explicit_say(y.to_string().as_str())\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious","languageId":"glorious","version":1,"text":"fn pure_add(a: i64, b: i64) -> i64 { a + b }\n\nfn explicit_say(s: &str) / {Console} { println(s) }\n\nfn main() {\n    let x = 42;\n    let f = fn(n) { println(\"hi\"); pure_add(n, 1) };\n    let y = f(x);\n    explicit_say(y.to_string().as_str())\n}\n"}}}
 {"jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}}
-{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious","version":2},"contentChanges":[{"text":"fn forgot_console() { say(\"oops\") }\n\nfn main() { forgot_console() }\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious","version":2},"contentChanges":[{"text":"fn forgot_console() { println(\"oops\") }\n\nfn main() { forgot_console() }\n"}]}}
 {"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/inlay_effects.glorious"},"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}}}}
 {"jsonrpc":"2.0","id":99,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

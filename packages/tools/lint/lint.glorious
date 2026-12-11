@@ -63,7 +63,8 @@ struct Config {
 }
 
 fn usage() -> String {
-    "usage: glorious-lint [--fix] [--dry-run] [--diff] [--json] [--deny-warnings]\n" + "                     [--max-line N] [--allow CODE] FILE_OR_DIR..."
+    "usage: glorious-lint [--fix] [--dry-run] [--diff] [--json] [--deny-warnings]\n"
+        + "                     [--max-line N] [--allow CODE] FILE_OR_DIR..."
 }
 
 fn is_allowed(cfg: &Config, code: &str) -> Bool {
@@ -182,8 +183,8 @@ fn unwrap_parens(s: &str) -> &str {
 fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for(0..t.nodes.len()) {
         c =>
-            if(Tree::kind(t, c) == Kind::BinaryExpr
-                and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
+            if(Tree::kind(t, c) == Kind::BinaryExpr and { Tree::own_token(t, c, "else").is_some() }
+                and { not(parent_is_else(t, c)) }) {
                 let kids = Tree::children(t, c);
                 if(kids.len() == 2 and { is_if_call(t, kids[0]) }
                     and { is_unit_block(t, kids[1]) }) {
@@ -191,7 +192,8 @@ fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     let ikids = Tree::children(t, kids[0]);
                     let cond = unwrap_parens(Tree::text_of(t, ikids[1]));
                     let msg = String::from("redundant `else { () }` on `if` expression");
-                    let sug = "use `if(" + cond + ") { ... };` or `when(" + cond + ") { ... }` instead";
+                    let sug = "use `if(" + cond + ") { ... };` or `when(" + cond
+                        + ") { ... }` instead";
                     push_finding_at(t, out, "GLINT001", file, pos, msg, sug)
                 };
             };
@@ -258,7 +260,8 @@ fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                 let msg = String::from(
                                     "single-branch `match` on `Option` with `None => ()`"
                                 );
-                                let sug = "use `when(" + scrut + ") { " + inner + " => ... }` instead";
+                                let sug = "use `when(" + scrut + ") { " + inner
+                                    + " => ... }` instead";
                                 push_finding_at(t, out, "GLINT002", file, pos, msg, sug)
                         };
                     };
@@ -288,8 +291,7 @@ fn mut_pat_ident<'a>(t: &'a Tree, pat: usize) -> Option<(&'a str, usize)> {
         for(0..own.len()) {
             j =>
                 let ti = own[j];
-                if(t.tokens[ti].kind == TokenKind::Ident
-                    and { Tree::token_text(t, ti) != "mut" }) {
+                if(t.tokens[ti].kind == TokenKind::Ident and { Tree::token_text(t, ti) != "mut" }) {
                     found = ti
                 };
         };
@@ -469,7 +471,9 @@ fn check_while_counter<'a>(t: &'a Tree, stmt: usize, var: &str) -> Option<(usize
                                 bi =>
                                     let bs = bstmts[bi];
                                     if(is_var_increment(t, bs, var)) { inc_count += 1 }
-                                    else { if(stmt_assigns_var(t, bs, var)) { other_assign = true }; }
+                                    else {
+                                        if(stmt_assigns_var(t, bs, var)) { other_assign = true };
+                                    }
                             };
                             if(inc_count == 1 and { not(other_assign) }) {
                                 let (pos, _) = Tree::span(t, call);
@@ -517,7 +521,8 @@ fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                 if(find_while_counter_after(t, &stmts, idx + 1, var)) {
                                     (pos, bound) =>
                                         let msg = "hand-rolled counter loop over `" + var + "`";
-                                        let sug = "use `for(0.." + bound + ") { " + var + " => ... }` instead";
+                                        let sug = "use `for(0.." + bound + ") { " + var
+                                            + " => ... }` instead";
                                         push_finding_at(t, out, "GLINT003", file, pos, msg, sug)
                                 };
                         };
@@ -570,7 +575,8 @@ fn check_glint004(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                     let callee = Tree::text_of(t, kids[0]).trim();
                                     if(is_raw_gpu_mem_fn(callee)) {
                                         let (pos, _) = Tree::span(t, q);
-                                        let msg = "raw `" + last_segment(callee) + "` inside `#[gpu_kernel]`";
+                                        let msg = "raw `" + last_segment(callee)
+                                            + "` inside `#[gpu_kernel]`";
                                         let sug = String::from(
                                             "use safe `GpuSlice<T>` / `GpuMutSlice<T>` (`get`/`set`) instead"
                                         );
@@ -729,7 +735,8 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                         let var = mvars[mi].0.as_str();
                                         let pos = mvars[mi].1;
                                         if(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
-                                            let msg = "variable `" + var + "` is declared `mut` but never mutated";
+                                            let msg = "variable `" + var
+                                                + "` is declared `mut` but never mutated";
                                             let sug = "remove `mut`: write `let " + var + " = ...`";
                                             push_finding_at(t, out, "GLINT006", file, pos, msg, sug)
                                         };
@@ -760,7 +767,8 @@ fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding
         i =>
             let len = utf8_char_len(lines[i]);
             if(len > max_line) {
-                let msg = "line length is " + len + " characters (exceeds maximum of " + max_line + ")";
+                let msg = "line length is " + len + " characters (exceeds maximum of " + max_line
+                    + ")";
                 let sug = "wrap or split this line to at most " + max_line + " characters";
                 push_finding(out, "GLINT007", file, i + 1, max_line + 1, msg, sug)
             };
@@ -1026,7 +1034,8 @@ fn check_glint010(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                     pos =>
                                         let fname = enclosing_fn_name(t, blk);
                                         let msg = "flag-guarded search loop using `" + var + "`";
-                                        let sug = "use `find_idx` / `any_of` or labeled early return `@" + fname + "` instead";
+                                        let sug = "use `find_idx` / `any_of` or labeled early return `@"
+                                            + fname + "` instead";
                                         push_finding_at(t, out, "GLINT010", file, pos, msg, sug)
                                 };
                         };
@@ -1263,15 +1272,13 @@ fn var_is_write_part_in_fn(t: &Tree, fn_node: usize, use_pos: usize, var: &str) 
                     j =>
                         let kk = Tree::kind(t, kids[j]);
                         if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
-                        if(ty_n == TREE_NONE and { not(is_pattern(kk)) }
-                            and { not(is_expr(kk)) }) {
+                        if(ty_n == TREE_NONE and { not(is_pattern(kk)) } and { not(is_expr(kk)) }) {
                             ty_n = kids[j]
                         };
                         if(is_expr(kk)) { init = kids[j] };
                 };
                 if(pat != TREE_NONE and { pat_binds_simple_var(t, pat, var) }) {
-                    if(ty_n != TREE_NONE
-                        and { is_write_part_type_name(Tree::text_of(t, ty_n)) }) {
+                    if(ty_n != TREE_NONE and { is_write_part_type_name(Tree::text_of(t, ty_n)) }) {
                         return(true, @var_is_write_part_in_fn)
                     };
                     if(init != TREE_NONE and { is_write_part_expr_shallow(t, init) }) {
@@ -1446,8 +1453,8 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
     for(0..t.nodes.len()) {
         c =>
-            if(Tree::kind(t, c) == Kind::BinaryExpr
-                and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
+            if(Tree::kind(t, c) == Kind::BinaryExpr and { Tree::own_token(t, c, "else").is_some() }
+                and { not(parent_is_else(t, c)) }) {
                 let kids = Tree::children(t, c);
                 if(kids.len() == 2 and { is_if_call(t, kids[0]) }
                     and { is_unit_block(t, kids[1]) }) {
@@ -1637,7 +1644,8 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
             let e = &edits[order[k]];
             if(e.start <= e.end and { e.end <= min_start }) {
                 let s = cur.as_str();
-                let next = "" + s.slice(0, e.start) + e.replacement.as_str() + s.slice(e.end, s.len());
+                let next = "" + s.slice(0, e.start) + e.replacement.as_str()
+                    + s.slice(e.end, s.len());
                 cur = next;
                 min_start = e.start;
                 applied = applied + 1
@@ -1676,7 +1684,8 @@ fn print_diff(file: &str, before: &str, after: &str) / {Console} {
             i =>
                 if(old_l[i] != new_l[i]) {
                     let ln = i + 1;
-                    print(("@@ -" + ln + ",1 +" + ln + ",1 @@\n-" + old_l[i] + "\n+" + new_l[i] + "\n").as_str())
+                    print(("@@ -" + ln + ",1 +" + ln + ",1 @@\n-" + old_l[i] + "\n+" + new_l[i]
+                        + "\n").as_str())
                 };
         }
     } else {
@@ -1690,7 +1699,8 @@ fn print_diff(file: &str, before: &str, after: &str) / {Console} {
             oe = oe - 1;
             ne = ne - 1
         };
-        print(("@@ -" + (p + 1) + "," + (oe - p) + " +" + (p + 1) + "," + (ne - p) + " @@\n").as_str());
+        print(("@@ -" + (p + 1) + "," + (oe - p) + " +" + (p + 1) + "," + (ne - p)
+            + " @@\n").as_str());
         let mut oi = p;
         while({ oi < oe }) {
             print(("-" + old_l[oi] + "\n").as_str());
@@ -1814,7 +1824,8 @@ fn print_human(findings: &Vec<Finding>) / {Console} {
     for(0..findings.len()) {
         i =>
             let f = &findings[i];
-            let line1 = f.file.as_str() + ":" + f.line + ":" + f.col + ": warning[" + f.code.as_str() + "]: " + f.message.as_str() + "\n";
+            let line1 = f.file.as_str() + ":" + f.line + ":" + f.col + ": warning["
+                + f.code.as_str() + "]: " + f.message.as_str() + "\n";
             let line2 = "  suggestion: " + f.suggestion.as_str() + "\n";
             print(line1.as_str());
             print(line2.as_str())
@@ -1932,7 +1943,9 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                             let path = files[i].as_str();
                             match(read_text(path)) {
                                 Err(e) =>
-                                    eprintln(("glorious-lint: " + path + ": could not be read (error " + e.code + ")").as_str());
+                                    let em = "glorious-lint: " + path
+                                        + ": could not be read (error " + e.code + ")";
+                                    eprintln(em.as_str());
                                     io_err = true,
                                 Ok(text) =>
                                     if(cfg.fix or { cfg.diff }) {
@@ -1946,16 +1959,22 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                                             if(cfg.fix and { not(cfg.dry_run) }) {
                                                 match(write_text(path, fixed.as_str())) {
                                                     Err(e) =>
-                                                        eprintln(("glorious-lint: " + path + ": could not write (error " + e.code + ")").as_str());
+                                                        let em = "glorious-lint: " + path
+                                                            + ": could not write (error " + e.code
+                                                            + ")";
+                                                        eprintln(em.as_str());
                                                         io_err = true,
                                                     Ok(_) =>
                                                         if(not(cfg.json)) {
-                                                            eprintln(("fixed " + count + " issue(s) in " + path).as_str())
+                                                            let fm = "fixed " + count
+                                                                + " issue(s) in " + path;
+                                                            eprintln(fm.as_str())
                                                         };
                                                 }
                                             } else { if(cfg.fix and { cfg.dry_run }
                                                 and { not(cfg.json) }) {
-                                                eprintln(("would fix " + count + " issue(s) in " + path).as_str())
+                                                eprintln(("would fix " + count + " issue(s) in "
+                                                    + path).as_str())
                                             }; }
                                         };
                                         lint_source(path, fixed, &cfg, &mut findings)

@@ -3,6 +3,7 @@
 use std::atomic::{AtomicU64, Ordering};
 use std::mem::{MaybeUninit, assume_init, discard_uninit};
 use std::ptr::{read_unaligned_u32, from_addr};
+use std::intrinsics::{ptr_mut_address, fixed_ptr};
 use std::hint::{black_box, spin_loop};
 use std::bits::{widening_mul_u64, carrying_add_u64, ctz_u64, popcnt_u64};
 

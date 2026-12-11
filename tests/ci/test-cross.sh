@@ -226,7 +226,7 @@ EOF
 cat >"$WS/cli/src/main.glorious" <<'EOF'
 use std::host::{run_host, println};
 fn main() {
-    run_host({ println(str_cat(("ws-cross=", math::answer())).as_str()) })
+    run_host({ println(("ws-cross=" + math::answer()).as_str()) })
 }
 EOF
 

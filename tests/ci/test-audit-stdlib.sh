@@ -349,6 +349,7 @@ fi
 echo "--- [5] Live CPU runtime verification ---"
 
 cat > "$work/live_audit.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::vec::{Vec};
 use std::collections::{VecDeque};
 use std::iterator::{ArrayIntoIter, next, into_iter};

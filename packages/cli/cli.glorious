@@ -1203,7 +1203,8 @@ fn apply_positionals_reflective<T>(
                                         true,
                                         has_field_attr::<T>(fname, "cli::required")
                                     );
-                                    fail = Some("invalid value for argument '" + ph.as_str() + "': " + e.as_str())
+                                    fail = Some("invalid value for argument '" + ph.as_str() + "': "
+                                        + e.as_str())
                             }
                         }
                     } else {
@@ -1219,7 +1220,8 @@ fn apply_positionals_reflective<T>(
                                         false,
                                         has_field_attr::<T>(fname, "cli::required")
                                     );
-                                    fail = Some("invalid value for argument '" + ph.as_str() + "': " + e.as_str())
+                                    fail = Some("invalid value for argument '" + ph.as_str() + "': "
+                                        + e.as_str())
                             }
                         };
                     }
@@ -1260,7 +1262,8 @@ fn apply_env_and_defaults_reflective<T>(
                                             fname,
                                             field_attr::<T>(fname, "cli::long")
                                         );
-                                        fail = Some("invalid value for env '" + env_var + "' (--" + lg.as_str() + "): " + e.as_str())
+                                        fail = Some("invalid value for env '" + env_var + "' (--"
+                                            + lg.as_str() + "): " + e.as_str())
                                 }
                         };
                     };
@@ -1271,7 +1274,8 @@ fn apply_env_and_defaults_reflective<T>(
                             Ok(_) => (),
                             Err(e) =>
                                 let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
-                                fail = Some("invalid default value for '--" + lg.as_str() + "': " + e.as_str())
+                                fail = Some("invalid default value for '--" + lg.as_str() + "': "
+                                    + e.as_str())
                         }
                     };
                 };
@@ -1484,7 +1488,8 @@ fn parse_struct_core<T>(
                                     Err(e) => fail = Some(e)
                                 }
                             } else {
-                                fail = Some("option '-" + ch.as_str() + "' requires a value and cannot be combined")
+                                fail = Some("option '-" + ch.as_str()
+                                    + "' requires a value and cannot be combined")
                             }
                     }
                 };
@@ -2611,7 +2616,8 @@ fn assign_field<T>(
                 match(CliValue::parse_cli_val(field, val_str)) {
                     Ok(_) => Vec::push(seen, String::from(name)),
                     Err(e) =>
-                        fail = Some("invalid value for '--" + to_kebab_case(name).as_str() + "': " + e.as_str())
+                        fail = Some("invalid value for '--" + to_kebab_case(name).as_str() + "': "
+                            + e.as_str())
                 }
             };
     };
@@ -2800,7 +2806,11 @@ pub fn parse_args<T>(
                                     Err(e) => fail = Some(cli_fail(spec, e))
                                 }
                             } else {
-                                fail = Some(cli_fail(spec, "option '-" + ch.as_str() + "' requires a value and cannot be combined"))
+                                fail = Some(cli_fail(
+                                    spec,
+                                    "option '-" + ch.as_str()
+                                        + "' requires a value and cannot be combined"
+                                ))
                             }
                     }
                 };
@@ -2831,7 +2841,8 @@ pub fn parse_args<T>(
         k =>
             let m = &spec.fields[k];
             if(m.required and { not(vec_contains_str(&seen, m.field.as_str())) }) {
-                let msg = "missing required option '--" + to_kebab_case(m.field.as_str()).as_str() + "'";
+                let msg = "missing required option '--" + to_kebab_case(m.field.as_str()).as_str()
+                    + "'";
                 return(Err(cli_fail(spec, msg)), @parse_args)
             };
     };

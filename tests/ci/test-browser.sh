@@ -546,6 +546,7 @@ echo "=== [4/5] Test 3: Browser --lib Export + Linear-Memory String Marshaling +
 cat > "$tmp/t2/browser_lib.glorious" << 'EOF'
 use std::browser::{run_browser_host, dom_set_text, storage_set, storage_get};
 use std::wasm::{wasm_read_str, wasm_write_str};
+use std::intrinsics::{int_or, int_shl};
 
 #[export_name = "greet_and_store"]
 pub extern "C" fn greet_and_store(ptr: i32, len: i32) -> i64 {

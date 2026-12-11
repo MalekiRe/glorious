@@ -105,7 +105,7 @@ for sub in ["compiler", "library", "packages", "docs/site"]:
     if not os.path.isdir(d):
         continue
     for dp, dirs, files in os.walk(d):
-        dirs[:] = [x for x in dirs if x not in (".git", "build", "target", "node_modules")]
+        dirs[:] = [x for x in dirs if x not in (".git", "node_modules")]
         for fn in sorted(files):
             if not fn.endswith((".glorious", ".js", ".mjs", ".html")):
                 continue
