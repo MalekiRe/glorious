@@ -1,67 +1,128 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Module geometry</title>
+<title>Module geometry — Glorious Docs</title>
 <link rel="stylesheet" href="style.css">
+<script>(function(){try{var t=localStorage.getItem('glorious-doc-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 </head>
-<body>
-<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
-<main>
-<h1>Module <code>geometry</code></h1>
+<body data-root="">
+<header class="topbar">
+<button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="Toggle sidebar">&#9776;</button>
+<a class="brand" href="index.html"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="3.5" fill="#212226" stroke="#e8b04b" stroke-width="1.8"/><path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="13" r="1.4" fill="#e8b04b"/></svg><span>glorious-doc</span></a>
+<nav class="nav-links"><a href="index.html">Modules</a><a href="all.html">All Items</a></nav>
+<div class="search-wrap"><input id="search" type="search" placeholder="Search symbols, /Effect, linear, fn:name..." aria-label="Search documentation" autocomplete="off"><kbd class="search-kbd">/</kbd></div>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">&#9728;</button>
+</header>
+<div class="layout">
+<aside class="sidebar">
+<div class="sb-title">geometry</div>
+<details class="sb-group" open><summary>Effects</summary><ul class="sb-list">
+<li><a class="k-effect" href="#effect.Canvas">Canvas</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Structs</summary><ul class="sb-list">
+<li><a class="k-struct" href="#struct.Point">Point</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Enums</summary><ul class="sb-list">
+<li><a class="k-enum" href="#enum.Shape">Shape</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Type Aliases</summary><ul class="sb-list">
+<li><a class="k-type" href="#type.Shapes">Shapes</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Traits</summary><ul class="sb-list">
+<li><a class="k-trait" href="#trait.Area">Area</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Functions</summary><ul class="sb-list">
+<li><a class="k-fn" href="#fn.unit_square">unit_square</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Constants</summary><ul class="sb-list">
+<li><a class="k-const" href="#const.UNIT">UNIT</a></li>
+</ul></details>
+<details class="sb-group"><summary>All Modules</summary><ul class="sb-list">
+<li><a href="crate.html" title="shapes">shapes</a></li>
+<li><a class="active" href="crate.geometry.html" title="geometry">geometry</a></li>
+<li><a href="crate.report.html" title="report">report</a></li>
+</ul></details>
+</aside>
+<main class="content">
+<section id="search-panel" aria-label="Search results">
+<div class="search-meta"><strong>Search Results</strong><span id="search-count"></span></div>
+<div class="search-hints">Try: <code>/Console</code> <code>/pure</code> <code>linear</code> <code>affine</code> <code>copy</code> <code>fn:</code> <code>effect:</code> (Esc to close)</div>
+<ul id="results"></ul>
+</section>
+<div id="page-content">
+<div class="page-head"><h1 class="crumbs">Module <code>geometry</code></h1><a class="src-link" href="src/crate.geometry.html#L1" title="Jump to source (line 1)">[src]</a></div>
 <div class="doc">
 <p>The shapes, and their areas.</p>
 </div>
 <nav class="toc"><ul>
-<li><a href="#types">Types</a>: <a href="#struct.Point"><code>Point</code></a>, <a href="#enum.Shape"><code>Shape</code></a>, <a href="#type.Shapes"><code>Shapes</code></a></li>
-<li><a href="#traits">Traits</a>: <a href="#trait.Area"><code>Area</code></a></li>
-<li><a href="#effects">Effects</a>: <a href="#effect.Canvas"><code>Canvas</code></a></li>
-<li><a href="#functions">Functions</a>: <a href="#fn.unit_square"><code>unit_square</code></a></li>
-<li><a href="#values">Constants and values</a>: <a href="#const.UNIT"><code>UNIT</code></a></li>
+<li><strong><a href="#types">Types</a></strong>: <a href="#struct.Point"><code>Point</code></a>, <a href="#enum.Shape"><code>Shape</code></a>, <a href="#type.Shapes"><code>Shapes</code></a></li>
+<li><strong><a href="#traits">Traits</a></strong>: <a href="#trait.Area"><code>Area</code></a></li>
+<li><strong><a href="#effects">Effects</a></strong>: <a href="#effect.Canvas"><code>Canvas</code></a></li>
+<li><strong><a href="#functions">Functions</a></strong>: <a href="#fn.unit_square"><code>unit_square</code></a></li>
+<li><strong><a href="#values">Constants and values</a></strong>: <a href="#const.UNIT"><code>UNIT</code></a></li>
 </ul></nav>
 <h2 id="types">Types</h2>
 <div class="item">
-<h3 id="struct.Point">struct <a href="#struct.Point"><code>Point</code></a></h3>
-<pre class="sig"><code>pub struct Point { pub x: i64, pub y: i64 }</code></pre>
+<div class="item-head"><h3 id="struct.Point"><span class="kind-tag kind-struct">struct</span> <a href="#struct.Point"><code>Point</code></a></h3>
+<span class="meta-pills"><span class="badge badge-copy" title="Copyable / unrestricted type (Use&lt;[0, *]&gt;)">Copy</span></span><a class="src-link" href="src/crate.geometry.html#L4" title="Jump to source (line 4)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> <span class="tok-type">Point</span> { <span class="tok-kw">pub</span> x: <span class="tok-type">i64</span>, <span class="tok-kw">pub</span> y: <span class="tok-type">i64</span> }</code></pre>
 <div class="doc">
 <p>A point of the plane.</p>
 </div>
+<h4>Fields</h4>
+<div class="member" id="field.Point.x">
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L4" title="Jump to source (line 4)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> x: <span class="tok-type">i64</span></code></pre>
+</div>
+<div class="member" id="field.Point.y">
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L4" title="Jump to source (line 4)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> y: <span class="tok-type">i64</span></code></pre>
+</div>
 <h4>Implementations</h4>
 <div class="impl" id="impl-1">
-<pre class="sig"><code>impl Use&lt;[0, *]&gt; for <a href="crate.geometry.html#struct.Point">Point</a></code></pre>
+<div class="impl-head"><span></span><a class="src-link" href="src/crate.geometry.html#L5" title="Jump to source (line 5)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">impl</span> <span class="tok-type">Use</span>&lt;[<span class="tok-num">0</span>, *]&gt; <span class="tok-kw">for</span> <a href="crate.geometry.html#struct.Point">Point</a></code></pre>
 </div>
 </div>
 <div class="item">
-<h3 id="enum.Shape">enum <a href="#enum.Shape"><code>Shape</code></a></h3>
-<pre class="sig"><code>pub enum Shape</code></pre>
+<div class="item-head"><h3 id="enum.Shape"><span class="kind-tag kind-enum">enum</span> <a href="#enum.Shape"><code>Shape</code></a></h3>
+<a class="src-link" href="src/crate.geometry.html#L8" title="Jump to source (line 8)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> <span class="tok-type">Shape</span></code></pre>
 <div class="doc">
 <p>A shape.</p>
 </div>
 <h4>Constructors</h4>
 <div class="member" id="variant.Shape.Circle">
-<pre class="sig"><code>Circle(<a href="crate.geometry.html#struct.Point">Point</a>, i64)</code></pre>
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L10" title="Jump to source (line 10)">[src]</a></div>
+<pre class="sig"><code><span class="tok-type">Circle</span>(<a href="crate.geometry.html#struct.Point">Point</a>, <span class="tok-type">i64</span>)</code></pre>
 <div class="doc">
 <p>A circle: its centre and radius.</p>
 </div>
 </div>
 <div class="member" id="variant.Shape.Rect">
-<pre class="sig"><code>Rect(<a href="crate.geometry.html#struct.Point">Point</a>, <a href="crate.geometry.html#struct.Point">Point</a>)</code></pre>
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L12" title="Jump to source (line 12)">[src]</a></div>
+<pre class="sig"><code><span class="tok-type">Rect</span>(<a href="crate.geometry.html#struct.Point">Point</a>, <a href="crate.geometry.html#struct.Point">Point</a>)</code></pre>
 <div class="doc">
 <p>A rectangle, by two opposite corners.</p>
 </div>
 </div>
 <div class="member" id="variant.Shape.Empty">
-<pre class="sig"><code>Empty</code></pre>
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L13" title="Jump to source (line 13)">[src]</a></div>
+<pre class="sig"><code><span class="tok-type">Empty</span></code></pre>
 </div>
 <h4>Implementations</h4>
 <div class="impl" id="impl-2">
-<pre class="sig"><code>impl <a href="crate.geometry.html#trait.Area">Area</a> for <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+<div class="impl-head"><span></span><a class="src-link" href="src/crate.geometry.html#L28" title="Jump to source (line 28)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">impl</span> <a href="crate.geometry.html#trait.Area">Area</a> <span class="tok-kw">for</span> <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
 </div>
 <div class="impl" id="impl-3">
-<pre class="sig"><code>impl <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+<div class="impl-head"><span></span><a class="src-link" href="src/crate.geometry.html#L38" title="Jump to source (line 38)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">impl</span> <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
 <div class="member" id="fn.Shape.name">
-<pre class="sig"><code>pub fn name(s: &amp;<a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; &amp;'static str</code></pre>
+<div class="member-head"><span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span><a class="src-link" href="src/crate.geometry.html#L40" title="Jump to source (line 40)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> name(s: &amp;<a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; &amp;<span class="tok-lifetime">&#39;static</span> <span class="tok-type">str</span></code></pre>
 <div class="doc">
 <p>What the shape is called.</p>
 </div>
@@ -69,22 +130,25 @@
 </div>
 </div>
 <div class="item">
-<h3 id="type.Shapes">type <a href="#type.Shapes"><code>Shapes</code></a></h3>
-<pre class="sig"><code>pub type Shapes = Vec&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;;</code></pre>
+<div class="item-head"><h3 id="type.Shapes"><span class="kind-tag kind-type">type</span> <a href="#type.Shapes"><code>Shapes</code></a></h3>
+<a class="src-link" href="src/crate.geometry.html#L20" title="Jump to source (line 20)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">type</span> <span class="tok-type">Shapes</span> = <span class="tok-type">Vec</span>&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;;</code></pre>
 <div class="doc">
 <p>Some shapes.</p>
 </div>
 </div>
 <h2 id="traits">Traits</h2>
 <div class="item">
-<h3 id="trait.Area">trait <a href="#trait.Area"><code>Area</code></a></h3>
-<pre class="sig"><code>pub trait Area</code></pre>
+<div class="item-head"><h3 id="trait.Area"><span class="kind-tag kind-trait">trait</span> <a href="#trait.Area"><code>Area</code></a></h3>
+<a class="src-link" href="src/crate.geometry.html#L23" title="Jump to source (line 23)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">trait</span> <span class="tok-type">Area</span></code></pre>
 <div class="doc">
 <p>What has an area.</p>
 </div>
 <h4>Members</h4>
 <div class="member" id="method.Area.area">
-<pre class="sig"><code>fn area(&amp;Self) -&gt; i64</code></pre>
+<div class="member-head"><span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span><a class="src-link" href="src/crate.geometry.html#L25" title="Jump to source (line 25)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">fn</span> area(&amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i64</span></code></pre>
 <div class="doc">
 <p>The area, rounded down.</p>
 </div>
@@ -96,14 +160,16 @@
 </div>
 <h2 id="effects">Effects</h2>
 <div class="item">
-<h3 id="effect.Canvas">effect <a href="#effect.Canvas"><code>Canvas</code></a></h3>
-<pre class="sig"><code>pub effect Canvas</code></pre>
+<div class="item-head"><h3 id="effect.Canvas"><span class="kind-tag kind-effect">effect</span> <a href="#effect.Canvas"><code>Canvas</code></a></h3>
+<span class="meta-pills"><span class="pill pill-eff-decl" title="Algebraic effect declaration">effect</span></span><a class="src-link" href="src/crate.geometry.html#L48" title="Jump to source (line 48)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">effect</span> <span class="tok-type">Canvas</span></code></pre>
 <div class="doc">
 <p>Where shapes are drawn.</p>
 </div>
 <h4>Operations</h4>
 <div class="member" id="op.Canvas.draw">
-<pre class="sig"><code>draw(s: <a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; Bool</code></pre>
+<div class="member-head"><a class="src-link" href="src/crate.geometry.html#L50" title="Jump to source (line 50)">[src]</a></div>
+<pre class="sig"><code>draw(s: <a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; <span class="tok-type">Bool</span></code></pre>
 <div class="doc">
 <p>A shape drawn, and whether it fits.</p>
 </div>
@@ -111,8 +177,9 @@
 </div>
 <h2 id="functions">Functions</h2>
 <div class="item">
-<h3 id="fn.unit_square">fn <a href="#fn.unit_square"><code>unit_square</code></a></h3>
-<pre class="sig"><code>pub fn unit_square() -&gt; <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+<div class="item-head"><h3 id="fn.unit_square"><span class="kind-tag kind-fn">fn</span> <a href="#fn.unit_square"><code>unit_square</code></a></h3>
+<span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span><a class="src-link" href="src/crate.geometry.html#L55" title="Jump to source (line 55)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> unit_square() -&gt; <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
 <div class="doc">
 <p>The square of side <code>UNIT</code> at the origin, with
 <code>Point</code>s for corners.</p>
@@ -120,12 +187,17 @@
 </div>
 <h2 id="values">Constants and values</h2>
 <div class="item">
-<h3 id="const.UNIT">const <a href="#const.UNIT"><code>UNIT</code></a></h3>
-<pre class="sig"><code>pub const UNIT: i64 = 1;</code></pre>
+<div class="item-head"><h3 id="const.UNIT"><span class="kind-tag kind-const">const</span> <a href="#const.UNIT"><code>UNIT</code></a></h3>
+<a class="src-link" href="src/crate.geometry.html#L17" title="Jump to source (line 17)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">const</span> <span class="tok-type">UNIT</span>: <span class="tok-type">i64</span> = <span class="tok-num">1</span>;</code></pre>
 <div class="doc">
 <p>The side of the unit square.</p>
 </div>
 </div>
+</div>
 </main>
+</div>
+<script src="search-index.js"></script>
+<script src="search.js"></script>
 </body>
 </html>

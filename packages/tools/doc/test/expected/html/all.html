@@ -1,34 +1,60 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>All items</title>
+<title>All items — Glorious Docs</title>
 <link rel="stylesheet" href="style.css">
+<script>(function(){try{var t=localStorage.getItem('glorious-doc-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 </head>
-<body>
-<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
-<main>
+<body data-root="">
+<header class="topbar">
+<button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="Toggle sidebar">&#9776;</button>
+<a class="brand" href="index.html"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="3.5" fill="#212226" stroke="#e8b04b" stroke-width="1.8"/><path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="13" r="1.4" fill="#e8b04b"/></svg><span>glorious-doc</span></a>
+<nav class="nav-links"><a href="index.html">Modules</a><a href="all.html">All Items</a></nav>
+<div class="search-wrap"><input id="search" type="search" placeholder="Search symbols, /Effect, linear, fn:name..." aria-label="Search documentation" autocomplete="off"><kbd class="search-kbd">/</kbd></div>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">&#9728;</button>
+</header>
+<div class="layout">
+<aside class="sidebar">
+<div class="sb-title">Navigation</div>
+<details class="sb-group" open><summary>Modules</summary><ul class="sb-list">
+<li><a href="crate.html" title="shapes">shapes</a></li>
+<li><a href="crate.geometry.html" title="geometry">geometry</a></li>
+<li><a href="crate.report.html" title="report">report</a></li>
+</ul></details>
+</aside>
+<main class="content">
+<section id="search-panel" aria-label="Search results">
+<div class="search-meta"><strong>Search Results</strong><span id="search-count"></span></div>
+<div class="search-hints">Try: <code>/Console</code> <code>/pure</code> <code>linear</code> <code>affine</code> <code>copy</code> <code>fn:</code> <code>effect:</code> (Esc to close)</div>
+<ul id="results"></ul>
+</section>
+<div id="page-content">
 <h1>All items</h1>
 <h2><a href="crate.html"><code>shapes</code></a></h2>
 <ul class="all">
-<li><span class="kind">fn</span> <a href="crate.html#fn.largest"><code>largest</code></a></li>
-<li><span class="kind">fn</span> <a href="crate.html#fn.main"><code>main</code></a></li>
+<li><span class="kind-tag kind-fn">fn</span> <a href="crate.html#fn.largest"><code>largest</code></a> <span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span></li>
+<li><span class="kind-tag kind-fn">fn</span> <a href="crate.html#fn.main"><code>main</code></a> <span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span></li>
 </ul>
 <h2><a href="crate.geometry.html"><code>geometry</code></a></h2>
 <ul class="all">
-<li><span class="kind">struct</span> <a href="crate.geometry.html#struct.Point"><code>Point</code></a></li>
-<li><span class="kind">enum</span> <a href="crate.geometry.html#enum.Shape"><code>Shape</code></a></li>
-<li><span class="kind">const</span> <a href="crate.geometry.html#const.UNIT"><code>UNIT</code></a></li>
-<li><span class="kind">type</span> <a href="crate.geometry.html#type.Shapes"><code>Shapes</code></a></li>
-<li><span class="kind">trait</span> <a href="crate.geometry.html#trait.Area"><code>Area</code></a></li>
-<li><span class="kind">effect</span> <a href="crate.geometry.html#effect.Canvas"><code>Canvas</code></a></li>
-<li><span class="kind">fn</span> <a href="crate.geometry.html#fn.unit_square"><code>unit_square</code></a></li>
+<li><span class="kind-tag kind-struct">struct</span> <a href="crate.geometry.html#struct.Point"><code>Point</code></a> <span class="meta-pills"><span class="badge badge-copy" title="Copyable / unrestricted type (Use&lt;[0, *]&gt;)">Copy</span></span></li>
+<li><span class="kind-tag kind-enum">enum</span> <a href="crate.geometry.html#enum.Shape"><code>Shape</code></a></li>
+<li><span class="kind-tag kind-const">const</span> <a href="crate.geometry.html#const.UNIT"><code>UNIT</code></a></li>
+<li><span class="kind-tag kind-type">type</span> <a href="crate.geometry.html#type.Shapes"><code>Shapes</code></a></li>
+<li><span class="kind-tag kind-trait">trait</span> <a href="crate.geometry.html#trait.Area"><code>Area</code></a></li>
+<li><span class="kind-tag kind-effect">effect</span> <a href="crate.geometry.html#effect.Canvas"><code>Canvas</code></a> <span class="meta-pills"><span class="pill pill-eff-decl" title="Algebraic effect declaration">effect</span></span></li>
+<li><span class="kind-tag kind-fn">fn</span> <a href="crate.geometry.html#fn.unit_square"><code>unit_square</code></a> <span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span></li>
 </ul>
 <h2><a href="crate.report.html"><code>report</code></a></h2>
 <ul class="all">
-<li><span class="kind">fn</span> <a href="crate.report.html#fn.line"><code>line</code></a></li>
+<li><span class="kind-tag kind-fn">fn</span> <a href="crate.report.html#fn.line"><code>line</code></a> <span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span></li>
 </ul>
+</div>
 </main>
+</div>
+<script src="search-index.js"></script>
+<script src="search.js"></script>
 </body>
 </html>

@@ -1,17 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Module shapes</title>
+<title>Module shapes — Glorious Docs</title>
 <link rel="stylesheet" href="style.css">
+<script>(function(){try{var t=localStorage.getItem('glorious-doc-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 </head>
-<body>
-<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
-<main>
-<h1>Module <code>shapes</code></h1>
+<body data-root="">
+<header class="topbar">
+<button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="Toggle sidebar">&#9776;</button>
+<a class="brand" href="index.html"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="3.5" fill="#212226" stroke="#e8b04b" stroke-width="1.8"/><path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="13" r="1.4" fill="#e8b04b"/></svg><span>glorious-doc</span></a>
+<nav class="nav-links"><a href="index.html">Modules</a><a href="all.html">All Items</a></nav>
+<div class="search-wrap"><input id="search" type="search" placeholder="Search symbols, /Effect, linear, fn:name..." aria-label="Search documentation" autocomplete="off"><kbd class="search-kbd">/</kbd></div>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">&#9728;</button>
+</header>
+<div class="layout">
+<aside class="sidebar">
+<div class="sb-title">shapes</div>
+<details class="sb-group" open><summary>Modules</summary><ul class="sb-list">
+<li><a class="k-mod" href="crate.geometry.html">geometry</a></li>
+<li><a class="k-mod" href="crate.report.html">report</a></li>
+</ul></details>
+<details class="sb-group" open><summary>Functions</summary><ul class="sb-list">
+<li><a class="k-fn" href="#fn.largest">largest</a></li>
+<li><a class="k-fn" href="#fn.main">main</a></li>
+</ul></details>
+<details class="sb-group"><summary>All Modules</summary><ul class="sb-list">
+<li><a class="active" href="crate.html" title="shapes">shapes</a></li>
+<li><a href="crate.geometry.html" title="geometry">geometry</a></li>
+<li><a href="crate.report.html" title="report">report</a></li>
+</ul></details>
+</aside>
+<main class="content">
+<section id="search-panel" aria-label="Search results">
+<div class="search-meta"><strong>Search Results</strong><span id="search-count"></span></div>
+<div class="search-hints">Try: <code>/Console</code> <code>/pure</code> <code>linear</code> <code>affine</code> <code>copy</code> <code>fn:</code> <code>effect:</code> (Esc to close)</div>
+<ul id="results"></ul>
+</section>
+<div id="page-content">
+<div class="page-head"><h1 class="crumbs">Module <code>shapes</code></h1><a class="src-link" href="src/crate.html#L1" title="Jump to source (line 1)">[src]</a></div>
 <div class="doc">
-<p>Shapes, and what can be said of them: the program <code>glorious-doc</code>'s
+<p>Shapes, and what can be said of them: the program <code>glorious-doc</code>&#39;s
 tests document.</p>
 <p>Its parts:</p>
 <ul>
@@ -22,36 +52,44 @@ tests document.</p>
 <pre><code>glorious-doc tools/doc/test/files/shapes.glorious OUT</code></pre>
 </div>
 <nav class="toc"><ul>
-<li><a href="#modules">Modules</a>: <a href="#mod.geometry"><code>geometry</code></a>, <a href="#mod.report"><code>report</code></a></li>
-<li><a href="#functions">Functions</a>: <a href="#fn.largest"><code>largest</code></a>, <a href="#fn.main"><code>main</code></a></li>
+<li><strong><a href="#modules">Modules</a></strong>: <a href="#mod.geometry"><code>geometry</code></a>, <a href="#mod.report"><code>report</code></a></li>
+<li><strong><a href="#functions">Functions</a></strong>: <a href="#fn.largest"><code>largest</code></a>, <a href="#fn.main"><code>main</code></a></li>
 </ul></nav>
 <h2 id="modules">Modules</h2>
 <div class="item">
-<h3 id="mod.geometry">mod <a href="crate.geometry.html"><code>geometry</code></a></h3>
-<p>The shapes, and their areas.</p>
+<div class="item-head"><h3 id="mod.geometry"><span class="kind-tag kind-mod">mod</span> <a href="crate.geometry.html"><code>geometry</code></a></h3>
+<a class="src-link" href="src/crate.html#L15" title="Jump to source (line 15)">[src]</a></div>
+<p class="doc">The shapes, and their areas.</p>
 </div>
 <div class="item">
-<h3 id="mod.report">mod <a href="crate.report.html"><code>report</code></a></h3>
-<p>How shapes are shown.</p>
+<div class="item-head"><h3 id="mod.report"><span class="kind-tag kind-mod">mod</span> <a href="crate.report.html"><code>report</code></a></h3>
+<a class="src-link" href="src/crate.html#L18" title="Jump to source (line 18)">[src]</a></div>
+<p class="doc">How shapes are shown.</p>
 </div>
 <h2 id="reexports">Re-exports</h2>
 <div class="item">
 <div id="use.2">
-<pre class="sig"><code>pub use <a href="crate.geometry.html">geometry</a>::{<a href="crate.geometry.html#enum.Shape">Shape</a>, <a href="crate.geometry.html#trait.Area">Area</a>, <a href="crate.geometry.html#fn.unit_square">unit_square</a>};</code></pre>
+<pre class="sig"><code><span class="tok-kw">pub</span> <span class="tok-kw">use</span> <a href="crate.geometry.html">geometry</a>::{<a href="crate.geometry.html#enum.Shape">Shape</a>, <a href="crate.geometry.html#trait.Area">Area</a>, <a href="crate.geometry.html#fn.unit_square">unit_square</a>};</code></pre>
 </div>
 </div>
 <h2 id="functions">Functions</h2>
 <div class="item">
-<h3 id="fn.largest">fn <a href="#fn.largest"><code>largest</code></a></h3>
-<pre class="sig"><code>fn largest(shapes: &amp;Vec&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;) -&gt; i64</code></pre>
+<div class="item-head"><h3 id="fn.largest"><span class="kind-tag kind-fn">fn</span> <a href="#fn.largest"><code>largest</code></a></h3>
+<span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span><a class="src-link" href="src/crate.html#L33" title="Jump to source (line 33)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">fn</span> largest(shapes: &amp;<span class="tok-type">Vec</span>&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;) -&gt; <span class="tok-type">i64</span></code></pre>
 <div class="doc">
 <p>The largest area of some shapes.</p>
 </div>
 </div>
 <div class="item">
-<h3 id="fn.main">fn <a href="#fn.main"><code>main</code></a></h3>
-<pre class="sig"><code>fn main() -&gt; i64</code></pre>
+<div class="item-head"><h3 id="fn.main"><span class="kind-tag kind-fn">fn</span> <a href="#fn.main"><code>main</code></a></h3>
+<span class="meta-pills"><span class="pill pill-pure" title="Pure function (no effects)">pure</span></span><a class="src-link" href="src/crate.html#L44" title="Jump to source (line 44)">[src]</a></div>
+<pre class="sig"><code><span class="tok-kw">fn</span> main() -&gt; <span class="tok-type">i64</span></code></pre>
+</div>
 </div>
 </main>
+</div>
+<script src="search-index.js"></script>
+<script src="search.js"></script>
 </body>
 </html>
