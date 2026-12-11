@@ -38,108 +38,36 @@ use core::value::{Default, default, discard};
 use core::iter::{into_iter, next};
 use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
 
-// An entity: a place in the columns, and which of the entities that have had
-// that place this one is.
-// (And which world it is of: one world's entity is none of another's.)
-pub struct Entity { pub index: usize, pub generation: i64, pub world: i64 }
-impl Eq for Entity {}
-impl Clone for Entity {}
-impl Entity {
-    // An entity no world has, to start with where one is needed.
-    pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
-}
+pub mod entity;
+pub mod markers;
+pub mod query;
+pub mod conflict;
 
-// One component's values: packed, each with the entity it belongs to, and
-// for each entity's place where its value is among them. With each value,
-// when it was put in and when it was last changed (`now`: the time a write
-// through the column is now).
-pub struct Column<T> { pub dense: Vec<T>, pub owners: Vec<Entity>, pub slots: Vec<Option<usize>>, added: Vec<i64>, changed: Vec<i64>, now: i64, sparse: Bool, summary: Bool }
-
-pub fn empty_column<T>() -> Column<T> { Column { dense: Vec::new(), owners: Vec::new(), slots: Vec::new(), added: Vec::new(), changed: Vec::new(), now: 0, sparse: false, summary: false } }
-
-// Where an entity's value is in a column, if it has one there.
-pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> Option<usize> {
-    match(element(&column.slots, entity.index)) {
-        Some(slot) => match(*slot) {
-            Some(at) => if(column.owners[at].generation == entity.generation) { Some(at) } else { None },
-            None => None
-        },
-        None => None
-    }
-}
-
-// An entity's value in a column, kept: a system that has the column gives it.
-pub fn give<T>(column: &mut Column<T>, entity: Entity, value: T) { column_insert(column, entity, value) }
-
-fn column_insert<T>(column: &mut Column<T>, entity: Entity, value: T) {
-    while({ len_at(&column.slots) <= entity.index }) { Vec::push(&mut column.slots, None) };
-    match(column.slots[entity.index]) {
-      Some(at) =>
-        column.dense[at] = value;
-        column.owners[at] = entity;
-        column.changed[at] = column.now,
-      None =>
-        column.slots[entity.index] = Some(len_at(&column.dense));
-        Vec::push(&mut column.dense, value);
-        Vec::push(&mut column.owners, entity);
-        Vec::push(&mut column.added, column.now);
-        Vec::push(&mut column.changed, column.now)
-    }
-}
-
-// Take an entity's value out: the last value moves into its place.
-fn column_remove<T>(column: &mut Column<T>, entity: Entity) -> Option<T> {
-    match(slot_of(&*column, entity)) { None => None, Some(at) =>
-        let last = len_at(&column.dense) - 1;
-        let moved = column.owners[last];
-        let _ = Vec::pop(&mut column.owners);
-        match(Vec::pop(&mut column.added)) { Some(t) => if(at < last) { column.added[at] = t };, None => () };
-        match(Vec::pop(&mut column.changed)) { Some(t) => if(at < last) { column.changed[at] = t };, None => () };
-        match(Vec::pop(&mut column.dense)) {
-            None => None,
-            Some(final) =>
-                column.slots[entity.index] = None;
-                if(at == last) { Some(final) } else {
-                    column.owners[at] = moved;
-                    column.slots[moved.index] = Some(at);
-                    Some(replace(&mut column.dense[at], final))
-                }
-        }
-    }
-}
-
-// The column of `T` among a world's columns. Of the two implementations the
-// first is for a tuple whose first column is `T`'s; the second looks further.
-// A world that has no column of `T` has no implementation: a system that
-// asks for one does not compile.
-pub trait Get<T> {
-    fn take(&mut Self) -> Column<T>
-    fn put(&mut Self, Column<T>)
-    fn has(&Self, Entity) -> Bool
-    fn column(&Self) -> &Column<T>
-    fn column_mut(&mut Self) -> &mut Column<T>
-}
-impl<T, R> Get<T> for (Column<T>, R) {
-    fn take(columns: &mut (Column<T>, R)) -> Column<T> { replace(&mut columns.0, empty_column()) }
-    fn put(columns: &mut (Column<T>, R), column: Column<T>) { columns.0 = column; }
-    fn has(columns: &(Column<T>, R), entity: Entity) -> Bool { slot_of(&columns.0, entity).is_some() }
-    fn column(columns: &(Column<T>, R)) -> &Column<T> { &columns.0 }
-    fn column_mut(columns: &mut (Column<T>, R)) -> &mut Column<T> { &mut columns.0 }
-}
-impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> {
-    fn take(columns: &mut (Column<H>, R)) -> Column<T> { <R as Get<T>>::take(&mut columns.1) }
-    fn put(columns: &mut (Column<H>, R), column: Column<T>) { <R as Get<T>>::put(&mut columns.1, column) }
-    fn has(columns: &(Column<H>, R), entity: Entity) -> Bool { <R as Get<T>>::has(&columns.1, entity) }
-    fn column(columns: &(Column<H>, R)) -> &Column<T> { <R as Get<T>>::column(&columns.1) }
-    fn column_mut(columns: &mut (Column<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut columns.1) }
-}
-impl<T, H, R> Get<T> for (Resource<H>, R) where R: Get<T> {
-    fn take(columns: &mut (Resource<H>, R)) -> Column<T> { <R as Get<T>>::take(&mut columns.1) }
-    fn put(columns: &mut (Resource<H>, R), column: Column<T>) { <R as Get<T>>::put(&mut columns.1, column) }
-    fn has(columns: &(Resource<H>, R), entity: Entity) -> Bool { <R as Get<T>>::has(&columns.1, entity) }
-    fn column(columns: &(Resource<H>, R)) -> &Column<T> { <R as Get<T>>::column(&columns.1) }
-    fn column_mut(columns: &mut (Resource<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut columns.1) }
-}
+pub use entity::{
+    Entity, Column, ColumnLease, Resource, Res, ResMut,
+    empty_column, slot_of, give, column_insert, column_remove,
+    Get, Holds, TakesResource, lift, lower,
+    Mutable, Immutable, Mutability, InPlace, Writable,
+    Sparse, Summarized, Dense, Keeping, StorageChoice,
+    HiddenBy, Cloner, same_entity, copied, not_b
+};
+pub use markers::{
+    Linked, Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, ChildOf,
+    ARelationIsInstalledWithAppRelation, NotALinkColumn,
+    Fragmenting, FragmentIs, Visible, PairKey, SameLink, Acyclic, AcyclicIs,
+    OneOf, Same, HasGroup, Shares, Disabled, Disabling, Schedule,
+    Touch, Stepper, StepReport, SystemInfo, ExecutionMode, WorkerPool, BridgeError, TaskStatus,
+    WorldDiff, History
+};
+pub use query::{
+    Item, Mut, mut_at, Has, To, ToKind, From, item_through,
+    lend_now, lend_read, lent_mut, lent, Fill, ToFill,
+    Query, With, Without, Only, Added, Changed, Or, AnyOnly, Related, Relinked, MayHave,
+    Mentions, Hidden, Cascading, has_entity, Single
+};
+pub use conflict::{
+    Local, Localing, Enveloped, PointKind, SyncPointOf, Writes, Read, Asking, Querying, Singling, Shared, Owned, Maybe, MaybeOwned, AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart, Apart, Filtered, Yes, No, SameIs, Either, KeptApart, Concluded, WithOf, WithoutOf, ExcludesIs, AllExcluded, Both, Under, UnderOne, ApartFrom, AllApart, Concat, ItemTouches, Joined, Joining, Fan, Fanning, JoinWrap, LinkColumn, AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity, ListJoin, OneEach, EachJoin, EachFrom, ItemReadsOnly, Touches, Group, Ticks, FilterTicks, RowApart, RowFrom, SameRow, CrossApart, CrossFrom, Bare, AllTouches, Everything, AnExclusiveSystemRunsAloneNotBesideAnother, PointGroups, EnvGroups, ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds, CoversIs, ItemsCoverIs, GroupsCoverIs, Enveloped_, ItemsWithin, WithinEnvelope, ApartAcross, AloneIfExclusive, ItemFrom, ItemsAcross, GroupsAcross, GroupFrom, BranchApart, AConditionOnlyReads, OnlyReads, ReadsOnly, AComponentIsGivenOnceInABundle, ABundleHoldsOneMemberOfEachOneOfGroup, HasGroupIs, SharesIs, GivenOnce, OneOfEachGroup, MemberPair, MembersApartFrom, MembersApart
+};
 
 // A column taken out of the world, its writes of the world's time now.
 fn take_at<T, S>(world: &mut World<S>) -> Column<T> where S: Get<T> {
@@ -148,43 +76,6 @@ fn take_at<T, S>(world: &mut World<S>) -> Column<T> where S: Get<T> {
     column
 }
 
-// One value the whole world has, kept among its columns: a score, a clock.
-// While a system has it, it is out of its place.
-// (`fresh`: given while the app was built, its hooks not yet run.)
-pub struct Resource<T> { value: Option<T>, fresh: Bool }
-
-// What a system names a resource by: `score: Res<Score>`, `speed: ResMut<Speed>`.
-// A system that takes one runs only while the world has it; one that takes
-// `Option<Res<T>>` runs either way.
-pub type Res<'a, T> = &'a T;
-pub type ResMut<'a, T> = &'a mut T;
-
-// The resource of type `T` among a world's columns, found as a column is.
-pub trait Holds<T> {
-    fn slot(&Self) -> &Option<T>
-    fn slot_mut(&mut Self) -> &mut Option<T>
-}
-impl<T, R> Holds<T> for (Resource<T>, R) {
-    fn slot(columns: &(Resource<T>, R)) -> &Option<T> { &columns.0.value }
-    fn slot_mut(columns: &mut (Resource<T>, R)) -> &mut Option<T> { &mut columns.0.value }
-}
-impl<T, H, R> Holds<T> for (Resource<H>, R) where R: Holds<T> {
-    fn slot(columns: &(Resource<H>, R)) -> &Option<T> { <R as Holds<T>>::slot(&columns.1) }
-    fn slot_mut(columns: &mut (Resource<H>, R)) -> &mut Option<T> { <R as Holds<T>>::slot_mut(&mut columns.1) }
-}
-// The value of a resource the world has, taken from its place (which keeps
-// none), and whether its hooks are yet to run; none if it has none.
-pub trait TakesResource<T> { fn take_resource(&mut Self) -> Option<(T, Bool)> }
-impl<T> TakesResource<T> for () { fn take_resource(columns: &mut ()) -> Option<(T, Bool)> { None } }
-impl<T, R> TakesResource<T> for (Resource<T>, R) {
-    fn take_resource(columns: &mut (Resource<T>, R)) -> Option<(T, Bool)> {
-        let fresh = columns.0.fresh;
-        columns.0.fresh = false;
-        match(replace(&mut columns.0.value, None)) { Some(v) => Some((v, fresh)), None => None }
-    }
-}
-impl<T, H, R> TakesResource<T> for (Resource<H>, R) where R: TakesResource<T> { fn take_resource(columns: &mut (Resource<H>, R)) -> Option<(T, Bool)> { <R as TakesResource<T>>::take_resource(&mut columns.1) } }
-impl<T, H, R> TakesResource<T> for (Column<H>, R) where R: TakesResource<T> { fn take_resource(columns: &mut (Column<H>, R)) -> Option<(T, Bool)> { <R as TakesResource<T>>::take_resource(&mut columns.1) } }
 // The names of the resources given while the app was built, in the order
 // given (the innermost first), each then no longer fresh.
 pub trait FreshResources { fn fresh_names(&mut Self, Vec<&'static str>) -> Vec<&'static str> }
@@ -196,13 +87,6 @@ impl<H, R> FreshResources for (Resource<H>, R) where R: FreshResources, H: Sched
     }
 }
 impl<H, R> FreshResources for (Column<H>, R) where R: FreshResources { fn fresh_names(columns: &mut (Column<H>, R), names: Vec<&'static str>) -> Vec<&'static str> { <R as FreshResources>::fresh_names(&mut columns.1, names) } }
-impl<T, H, R> Holds<T> for (Column<H>, R) where R: Holds<T> {
-    fn slot(columns: &(Column<H>, R)) -> &Option<T> { <R as Holds<T>>::slot(&columns.1) }
-    fn slot_mut(columns: &mut (Column<H>, R)) -> &mut Option<T> { <R as Holds<T>>::slot_mut(&mut columns.1) }
-}
-// The resource taken out of its place, and put back.
-fn lift<T, S>(columns: &mut S) -> Option<T> where S: Holds<T> { replace(<S as Holds<T>>::slot_mut(columns), None) }
-fn lower<T, S>(columns: &mut S, value: T) where S: Holds<T> { *<S as Holds<T>>::slot_mut(columns) = Some(value); }
 
 // What is done to every column of a world when an entity ends.
 pub trait Columns {
@@ -271,59 +155,7 @@ impl<H, R> Columns for (Resource<H>, R) where R: Columns {
     fn copy_all(columns: &(Resource<H>, R), into: &mut (Resource<H>, R)) { <R as Columns>::copy_all(&columns.1, &mut into.1) }
 }
 
-// Components that are never written in place, upstream's `Immutable`:
-// `impl Mutability for Level { type Writes = Immutable; }`. A query's `&mut
-// Level`, `get_mut<Level>`, a `ResMut<Level>` and a system's `&mut
-// Column<Level>` are then refused; a new value is inserted instead, so its
-// hooks see every change. Any other component is `Mutable`.
-pub struct Mutable
-pub struct Immutable
-pub trait Mutability { type Writes; }
-impl<T> Mutability for T { type Writes = Mutable; }
-pub trait InPlace {}
-impl InPlace for Mutable {}
-pub trait Writable {}
-impl<T> Writable for T where <T as Mutability>::Writes: InPlace {}
-// (A relation's columns come with the relation, `app.relation<R>()`, which
-// installs what keeps both sides: not registered as components.)
-pub trait ARelationIsInstalledWithAppRelation {}
-pub trait NotALinkColumn {}
-impl<T> NotALinkColumn for T {}
-impl<R> NotALinkColumn for Relates<R> where R: ARelationIsInstalledWithAppRelation {}
-impl<R> NotALinkColumn for Links<R> where R: ARelationIsInstalledWithAppRelation {}
-impl<R> NotALinkColumn for Sources<R> where R: ARelationIsInstalledWithAppRelation {}
-// (A relation's links are changed through the world, `relate` and
-// `unrelate`, which keep both sides: never written in place.)
-impl<R> Mutability for Relates<R> { type Writes = Immutable; }
-impl<R> Mutability for Links<R> { type Writes = Immutable; }
-impl<R> Mutability for Sources<R> { type Writes = Immutable; }
-
-// How a component's column is kept, upstream's `Components<T, SUMMARY>` and
-// `Sparse<T>`: `app.storage<Sparse<Marker>>()`, or a plugin's `type Storage`.
-// Every column here is a sparse set with its values packed, so the choice
-// changes how it is said to be kept (`world.stores<T>()`), not what it does.
-pub struct Sparse<T> { none: [T; 0] }
-pub struct Summarized<T> { none: [T; 0] }
-pub struct Dense<T> { none: [T; 0] }
-pub struct Keeping { pub sparse: Bool, pub summary: Bool }
-pub trait StorageChoice<S> { fn choose(&mut S) }
-impl<T, S> StorageChoice<S> for Sparse<T> where S: Get<T> { fn choose(columns: &mut S) { <S as Get<T>>::column_mut(columns).sparse = true } }
-impl<T, S> StorageChoice<S> for Summarized<T> where S: Get<T> { fn choose(columns: &mut S) { <S as Get<T>>::column_mut(columns).summary = true } }
-impl<T, S> StorageChoice<S> for Dense<T> where S: Get<T> { fn choose(columns: &mut S) { () } }
-impl<S> StorageChoice<S> for () { fn choose(columns: &mut S) { () } }
-impl<A, B, S> StorageChoice<S> for (A, B) where A: StorageChoice<S>, B: StorageChoice<S> {
-    fn choose(columns: &mut S) { <A as StorageChoice<S>>::choose(columns); <B as StorageChoice<S>>::choose(columns) }
-}
-
-// (Says that `Disabled` was put on by a subtree toggle.)
-pub struct HiddenBy
-
-// How a component is copied when its entity is: one that is `Clone`, by its
-// `clone`, as upstream's `Clone` components are. Any other is not copied
-// (relations' links are not: a copy is linked anew).
-pub trait Cloner { const CLONER: Option<fn(&Self) -> Self>; }
-impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(clone); }
-impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }
+// (`Mutability`, `NotALinkColumn`, `StorageChoice`, `HiddenBy`, `Cloner` live in `entity` and `markers`.)
 
 pub struct Bringer<S> { run: ThreadShared<fn(&mut World<S>, Entity) -> ()> }
 impl<S> Use<[0, *]> for Bringer<S> {}
@@ -382,61 +214,7 @@ fn despawn_one<S>(world: &mut World<S>, entity: Entity) where S: Columns, S: Unl
         <S as Columns>::forget(&mut world.columns, entity)
     };
 }
-// A relation whose sources end with their target (upstream's `LINKED`):
-// `impl Linked for ChildOf { const LINKED: Bool = true; }`.
-pub trait Linked { const LINKED: Bool; }
-impl<T> Linked for T { const LINKED: Bool = false; }
-
-// Relations. A relation is a kind of link from one entity to another, a
-// type of its own (`ChildOf`), whose value is what the link carries (a
-// berth). An entity that relates to another has a `Relates<R>`: the value,
-// and the entity it relates to, one at a time. That one has a `Sources<R>`:
-// the entities that relate to it, in the order they came to.
-pub struct Relates<R> { pub relation: R, pub target: Entity }
-
-// A relation says how many entities each side relates to: `impl Relation
-// for Piloting { type Kind = OneToOne; }`. One target for each entity that
-// relates (`OneToMany`: a ship docks at one station, a station has many), or
-// one each way (`OneToOne`: relating to a target another relates to undoes
-// that one's link).
-pub trait Relation { type Kind; }
-// A relation kept as pairs, upstream's `FRAGMENTING`: what relates is kept
-// with the entity it relates to, as part of what it is (a table of its own,
-// upstream), not as a component, so `world.get<Relates<R>>` is none of it
-// while `targets`, `sources` and joins go on as before. It carries nothing
-// (`NilRepresented`, upstream's `size_of::<R>() == 0`):
-// `impl Fragmenting for InSquad {}`.
-pub trait Fragmenting: NilRepresented {}
-pub trait FragmentIs { const FRAGMENTS: Bool; }
-impl<R> FragmentIs for R where R: Fragmenting { const FRAGMENTS: Bool = true; }
-impl<R> FragmentIs for R { const FRAGMENTS: Bool = false; }
-// Whether a component is seen as one: a fragmenting relation's link is not.
-pub trait Visible { fn visible() -> Bool }
-impl<T> Visible for T { fn visible() -> Bool { true } }
-impl<R> Visible for Relates<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
-impl<R> Visible for Links<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
-// What part of what an entity is a component says, beside that it has it:
-// a fragmenting relation's target (as upstream's table is the pair's).
-pub trait PairKey { fn pair_key(&Self) -> String }
-impl<T> PairKey for T { fn pair_key(value: &T) -> String { String::new() } }
-impl<R> PairKey for Relates<R> where R: FragmentIs {
-    fn pair_key(link: &Relates<R>) -> String { if(<R as FragmentIs>::FRAGMENTS) { String::from("->") + link.target.index.to_string().as_str() } else { String::new() } }
-}
-impl<R> PairKey for Links<R> where R: FragmentIs {
-    fn pair_key(links: &Links<R>) -> String {
-        let mut out = String::new();
-        if(<R as FragmentIs>::FRAGMENTS) {
-            for(0..len_at(&links.list)) { i => let link = &links.list[i]; out.push_str("->"); out.push_str(link.target.index.to_string().as_str()); }
-        };
-        out
-    }
-}
-pub struct OneToMany
-pub struct OneToOne
-// Any number each way (`Allied`): an entity that relates has `Links<R>`, a
-// link for each target, in the order made.
-pub struct ManyToMany
-pub struct Links<R> { pub list: Vec<Relates<R>> }
+// (Relation marker types & traits live in `markers.glorious`.)
 
 // The columns a relation is stored in, by its kind.
 pub trait KindColumns<R, S> { type Out; fn columns(S) -> Self::Out; }
@@ -475,7 +253,7 @@ fn take_link<R>(links: &mut Links<R>, target: Entity) -> Option<R> {
 
 // Relate `source` to `target` too, by a relation of any number each way: what
 // a link of the two carried before, if there was one.
-fn same_entity(a: Entity, b: Entity) -> Bool { if(a.index == b.index) { a.generation == b.generation } else { false } }
+// (`same_entity` lives in `entity.glorious`.)
 // (A source's links with `value` in the place of the one to its target, or
 // after them all; and what that one carried.)
 fn replace_link<R>(list: Vec<Relates<R>>, target: Entity, value: Relates<R>) -> (Vec<Relates<R>>, Option<R>) {
@@ -590,17 +368,7 @@ impl<R, S> RelateBy<S> for R where R: Relation, <R as Relation>::Kind: Relating<
     fn relate_as(world: &mut World<S>, source: Entity, relation: R, target: Entity) -> Option<R> { <<R as Relation>::Kind as Relating<R, S>>::relate_by(world, source, relation, target) }
 }
 
-// The relation of a child to its parent.
-pub struct ChildOf
-impl Relation for ChildOf { type Kind = OneToMany; }
-impl Clone for ChildOf {}
-pub struct Sources<R> { pub list: Vec<Entity> }
-
-fn copied(list: &Vec<Entity>) -> Vec<Entity> {
-    let mut out = Vec::new();
-    for(0..len_at(list)) { i => Vec::push(&mut out, list[i]); };
-    out
-}
+// (`ChildOf`, `Sources`, `copied` live in `entity`/`markers`.)
 
 fn without(list: &Vec<Entity>, entity: Entity) -> Vec<Entity> {
     let mut out = Vec::new();
@@ -631,17 +399,7 @@ fn drop_source<R, S>(columns: &mut S, target: Entity, source: Entity) where S: G
 // (`Eq`, and `Clone` to compare them), by `==`; of any other, never, so that
 // relating again changes the link (`Changed<Relates<R>>`, upstream's
 // `Relinked`).
-pub trait SameLink { fn same_link(&Self, &Self) -> Bool }
-impl<R> SameLink for R where R: Eq, R: Clone { fn same_link(a: &R, b: &R) -> Bool { clone(a) == clone(b) } }
-impl<R> SameLink for R { fn same_link(a: &R, b: &R) -> Bool { false } }
-
-// A relation no chain of links may close into a cycle (upstream's
-// `ACYCLIC`): `impl Acyclic for Precedes {}`. Relating what would close one
-// aborts; a query cascades only through one (a cycle has no first).
-pub trait Acyclic {}
-pub trait AcyclicIs { const ACYCLIC: Bool; }
-impl<T> AcyclicIs for T where T: Acyclic { const ACYCLIC: Bool = true; }
-impl<T> AcyclicIs for T { const ACYCLIC: Bool = false; }
+// (`SameLink`, `Acyclic`, `AcyclicIs` live in `markers.glorious`.)
 // Whether following one-target links from `from` comes to `to`.
 fn reaches_one<R, S>(columns: &S, from: Entity, to: Entity) -> Bool where S: Get<Relates<R>> {
     let column = <S as Get<Relates<R>>>::column(columns);
@@ -930,25 +688,7 @@ impl<H, ..R, S> BringsFor<S> for (H, ..R) where H: Schedule, (..R): BringsFor<S>
 // for Walking { type Groups = (Locomotion, Life); }`. Putting one on an
 // entity takes from it each other that shares a group with it. Any other
 // component is of none.
-pub trait OneOf { type Groups; }
-impl<T> OneOf for T { type Groups = (); }
-
-// Whether two types are one.
-pub trait Same<T> { fn same() -> Bool }
-impl<T> Same<T> for T { fn same() -> Bool { true } }
-impl<T, U> Same<T> for U { fn same() -> Bool { false } }
-
-// Whether a list of groups has `G`; whether two lists share one.
-pub trait HasGroup<G> { fn has_group() -> Bool }
-impl<G> HasGroup<G> for () { fn has_group() -> Bool { false } }
-impl<G, H, ..R> HasGroup<G> for (H, ..R) where H: Same<G>, (..R): HasGroup<G> {
-    fn has_group() -> Bool { if(<H as Same<G>>::same()) { true } else { <(..R) as HasGroup<G>>::has_group() } }
-}
-pub trait Shares<L> { fn shares() -> Bool }
-impl<L> Shares<L> for () { fn shares() -> Bool { false } }
-impl<H, ..R, L> Shares<L> for (H, ..R) where L: HasGroup<H>, (..R): Shares<L> {
-    fn shares() -> Bool { if(<L as HasGroup<H>>::has_group()) { true } else { <(..R) as Shares<L>>::shares() } }
-}
+// (`OneOf`, `Same`, `HasGroup`, `Shares` live in `markers.glorious`.)
 
 // Of a world's columns, each other component that shares a group with `T`,
 // taken from the entity.
@@ -993,29 +733,7 @@ impl<N, ..R, All> RequiresClash<All> for (N, ..R) where N: Requires, All: AnyCla
 
 // A bundle's members: each component once, and no two of one `OneOf` group
 // (which could not both be kept); both facts of their types.
-pub trait AComponentIsGivenOnceInABundle {}
-pub trait ABundleHoldsOneMemberOfEachOneOfGroup {}
-pub trait HasGroupIs<G> { type Is; }
-impl<G> HasGroupIs<G> for () { type Is = No; }
-impl<G, H, ..R> HasGroupIs<G> for (H, ..R) where H: SameIs<G>, (..R): HasGroupIs<G>, (<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is): Either { type Is = <(<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is) as Either>::Out; }
-pub trait SharesIs<L> { type Is; }
-impl<L> SharesIs<L> for () { type Is = No; }
-impl<H, ..R, L> SharesIs<L> for (H, ..R) where L: HasGroupIs<H>, (..R): SharesIs<L>, (<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is): Either { type Is = <(<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is) as Either>::Out; }
-pub trait GivenOnce {}
-impl<M> GivenOnce for (M, No) {}
-impl<M> GivenOnce for (M, Yes) where M: AComponentIsGivenOnceInABundle {}
-pub trait OneOfEachGroup {}
-impl<M> OneOfEachGroup for (M, No) {}
-impl<M> OneOfEachGroup for (M, Yes) where M: ABundleHoldsOneMemberOfEachOneOfGroup {}
-pub trait MemberPair {}
-impl<M, H> MemberPair for (M, H) where H: SameIs<M>, (M, <H as SameIs<M>>::Is): GivenOnce, M: OneOf, H: OneOf,
-    <M as OneOf>::Groups: SharesIs<<H as OneOf>::Groups>, (M, <<M as OneOf>::Groups as SharesIs<<H as OneOf>::Groups>>::Is): OneOfEachGroup {}
-pub trait MembersApartFrom<M> {}
-impl<M> MembersApartFrom<M> for () {}
-impl<M, H, ..R> MembersApartFrom<M> for (H, ..R) where (M, H): MemberPair, (..R): MembersApartFrom<M> {}
-pub trait MembersApart {}
-impl MembersApart for () {}
-impl<H, ..R> MembersApart for (H, ..R) where (..R): MembersApartFrom<H>, (..R): MembersApart {}
+// (Bundle uniqueness & OneOf checks live in `conflict.glorious`.)
 
 // Components given together: a tuple of them, each put in its column, and
 // then what they require. A bundle one of whose members shares a `OneOf`
@@ -1497,525 +1215,7 @@ pub fn each2<A, B>(first: &mut Column<A>, second: &Column<B>, f: for<'a, 'b> fn(
 // A query: several columns, an entity at a time. `Query<(&mut Position,
 // &Velocity)>` changes positions and reads velocities, of each entity that
 // has both: as many columns as are written, each `&mut` or `&`.
-pub trait Item {
-    type Store;
-    type Got<'a>;
-    fn item_at<'a>(&'a mut Store, Entity) -> Option<Got<'a>>
-}
-// A component that may be changed: what is read of it through `get` is not
-// a change; what is had of it through `get_mut` is, at the time it is had.
-pub struct Mut<'a, T> { value: &'a mut T, tick: &'a mut i64, now: i64 }
-impl<'a, T> Mut<'a, T> {
-    pub fn get(m: &Self) -> &T { &*m.value }
-    pub fn get_mut(m: &mut Self) -> &mut T { *m.tick = m.now; &mut *m.value }
-}
-// A field of the component is read and written as one of a `Mut` (`hull.0`);
-// written or borrowed `&mut`, the component is marked changed.
-impl<'a, T> Deref for Mut<'a, T> { type Target = T; fn deref(m: &Mut<'a, T>) -> &T { &*m.value } }
-impl<'a, T> DerefMut for Mut<'a, T> { type Target = T; fn deref_mut(m: &mut Mut<'a, T>) -> &mut T { *m.tick = m.now; &mut *m.value } }
-fn mut_at<'a, A>(column: &'a mut Column<A>, at: usize) -> Mut<'a, A> {
-    Mut { value: &mut column.dense[at], tick: &mut column.changed[at], now: column.now }
-}
-
-impl<A> Item for &mut A {
-    type Store = PtrMut<Column<A>>;
-    type Got<'a> = Mut<'a, A>;
-    fn item_at<'a>(store: &'a mut PtrMut<Column<A>>, entity: Entity) -> Option<Mut<'a, A>> {
-        let column: &'a mut Column<A> = unsafe { lent_mut(*store) };
-        let at = slot_of(&*column, entity);
-        if(at is Some(at)) { Some(mut_at(column, at)) } else { None }
-    }
-}
-impl<A> Item for &A {
-    type Store = Ptr<Column<A>>;
-    type Got<'a> = &'a A;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<&'a A> {
-        let column: &'a Column<A> = unsafe { lent(*store) };
-        let at = slot_of(column, entity);
-        if(at is Some(at)) { Some(&column.dense[at]) } else { None }
-    }
-}
-impl Item for () {
-    type Store = ();
-    type Got<'a> = ();
-    fn item_at<'a>(store: &'a mut (), entity: Entity) -> Option<()> { Some(()) }
-}
-// The entity itself.
-impl Item for Entity {
-    type Store = ();
-    type Got<'a> = Entity;
-    fn item_at<'a>(store: &'a mut (), entity: Entity) -> Option<Entity> { Some(entity) }
-}
-// Whether the entity has an `A`: every entity is found, with it or not.
-pub struct Has<A>(A)
-impl<A> Item for Has<A> {
-    type Store = Ptr<Column<A>>;
-    type Got<'a> = Bool;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Bool> { let column: &Column<A> = unsafe { lent(*store) }; Some(slot_of(column, entity).is_some()) }
-}
-// Its `A` if it has one: every entity is found, with it or not.
-impl<A> Item for Option<&mut A> {
-    type Store = PtrMut<Column<A>>;
-    type Got<'a> = Option<Mut<'a, A>>;
-    fn item_at<'a>(store: &'a mut PtrMut<Column<A>>, entity: Entity) -> Option<Option<Mut<'a, A>>> { Some(<&mut A as Item>::item_at(store, entity)) }
-}
-impl<A> Item for Option<&A> {
-    type Store = Ptr<Column<A>>;
-    type Got<'a> = Option<&'a A>;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Option<&'a A>> { Some(<&A as Item>::item_at(store, entity)) }
-}
-// Of what the entity relates to by `R`: `To<ChildOf, &Name>`, its parent's
-// name. None where it relates to nothing by `R`, or that has not what `Q`
-// asks.
-pub struct To<R, Q>(R, Q)
-// (A target disabled is not one, unless the inner query mentions what
-// disables it: `To<ChildOf, (&Hp, Has<Disabled>)>` sees it. Which are, found
-// when the query is made.)
-// (By the relation's kind: of one target, what `Q` has of it, if anything;
-// of any number, what it has of each, in the order linked.)
-impl<R, Q, K> Item for To<R, Q> where R: Relation<Kind = K>, K: ToKind<R, Q>, Q: Item {
-    type Store = K::Store;
-    type Got<'a> = K::Got<'a>;
-    fn item_at<'a>(store: &'a mut K::Store, entity: Entity) -> Option<K::Got<'a>> { <K as ToKind<R, Q>>::to_item(store, entity) }
-}
-pub trait ToKind<R, Q> {
-    type Store;
-    type Got<'a>;
-    fn to_item<'a>(&'a mut Store, Entity) -> Option<Got<'a>>
-}
-fn one_target<'a, R, Q>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> where Q: Item {
-    let links: &Column<Relates<R>> = unsafe { lent(store.0) };
-    let at = slot_of(links, entity);
-    if(at is Some(at)) {
-        let target = links.dense[at].target;
-        if(has_entity(&store.1.1, target)) { Some(None) }
-        else { Some(<Q as Item>::item_at(&mut store.1.0, target)) }
-    } else { Some(None) }
-}
-impl<R, Q> ToKind<R, Q> for OneToMany where Q: Item {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Option<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(store, entity) }
-}
-impl<R, Q> ToKind<R, Q> for OneToOne where Q: Item {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Option<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(store, entity) }
-}
-impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
-    type Store = (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Vec<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
-        let links: &Column<Links<R>> = unsafe { lent(store.0) };
-        let hidden = copied(&store.1.1);
-        let inner = ptr_mut(&mut store.1.0);
-        let mut out = Vec::new();
-        let at = slot_of(links, entity);
-        if(at is Some(at)) {
-            let targets = targets_at<R>(links, at);
-            for(0..len_at(&targets)) { i =>
-                // (Each target is another entity: what is had of each is
-                // apart from the others'.)
-                if(not_b(has_entity(&hidden, targets[i]))) {
-                    match(unsafe { item_through<Q>(inner, targets[i]) }) { Some(got) => Vec::push(&mut out, got), None => () }
-                };
-}
-        };
-        Some(out)
-    }
-}
-fn targets_at<R>(links: &Column<Links<R>>, at: usize) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
-fn clone_targets<R>(list: &Vec<Relates<R>>) -> Vec<Entity> {
-    let mut out = Vec::new();
-    for(0..len_at(list)) { i => Vec::push(&mut out, list[i].target); };
-    out
-}
-// Of each entity that relates to it by `R`, in the order they came to:
-// `From<DockedAt, &Hull>`, the hulls of the ships docked at a station. (Of
-// a component to read, or the entities themselves.)
-pub struct From<R, Q>(R, Q)
-// (A source disabled is not one, as a target is not to `To`.)
-impl<R, Q> Item for From<R, Q> where Q: Item {
-    type Store = (Ptr<Column<Sources<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Vec<Q::Got<'a>>;
-    fn item_at<'a>(store: &'a mut (Ptr<Column<Sources<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
-        let sources: &Column<Sources<R>> = unsafe { lent(store.0) };
-        let hidden = copied(&store.1.1);
-        let inner = ptr_mut(&mut store.1.0);
-        let mut out = Vec::new();
-        let at = slot_of(sources, entity);
-        if(at is Some(at)) {
-            let list = copied(&sources.dense[at].list);
-            for(0..len_at(&list)) { i =>
-                // (Each source is another entity, so what is had of each is
-                // apart from what is had of the others: the inner store is
-                // lent to each, one at a time.)
-                if(not_b(has_entity(&hidden, list[i]))) {
-                    match(unsafe { item_through<Q>(inner, list[i]) }) { Some(got) => Vec::push(&mut out, got), None => () }
-                };
-}
-        };
-        Some(out)
-    }
-}
-// What a query has of an entity, through a pointer to its store: borrowed
-// for as long as whoever says so says.
-unsafe fn item_through<'a, Q>(store: PtrMut<Q::Store>, entity: Entity) -> Option<Q::Got<'a>> where Q: Item {
-    <Q as Item>::item_at(std::ptr::as_mut(store), entity)
-}
-// (The columns as a pair of the first and the rest's, so that each is a
-// field of its own to borrow.)
-// A tuple of what a query asks for, of arbitrary length via `Spread`: each is
-// the first and the rest's, as a pair of stores, yielding a flat tuple via `Prepend`.
-impl<H, ..R> Item for (H, ..R) where H: Item, (..R): Item {
-    type Store = (H::Store, <(..R) as Item>::Store);
-    type Got<'a> = <<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::Out;
-    fn item_at<'a>(store: &'a mut (H::Store, <(..R) as Item>::Store), entity: Entity) -> Option<<<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::Out> {
-        match(<H as Item>::item_at(&mut store.0, entity)) {
-            Some(h) => match(<(..R) as Item>::item_at(&mut store.1, entity)) {
-                Some(rest) => Some(<<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::prepend(h, rest)),
-                None => None
-            },
-            None => None
-        }
-    }
-}
-
-// The columns a query asks for, lent to it while it is used: a pointer to
-// each, which its items go through. Whether two of them may be of one
-// column, or two queries of one system be, is said of their types
-// (`AllApart`): a column read by two, or written by two that two filters
-// keep apart. (Nothing is taken out, so nothing is put back.)
-fn lend_now<A, S>(columns: &mut S, now: i64) -> PtrMut<Column<A>> where S: Get<A> {
-    let column = <S as Get<A>>::column_mut(columns);
-    column.now = now;
-    ptr_mut(column)
-}
-fn lend_read<A, S>(columns: &mut S, now: i64) -> Ptr<Column<A>> where S: Get<A> { as_const(lend_now<A, S>(columns, now)) }
-unsafe fn lent_mut<'a, A>(p: PtrMut<Column<A>>) -> &'a mut Column<A> { std::ptr::as_mut(p) }
-unsafe fn lent<'a, A>(p: Ptr<Column<A>>) -> &'a Column<A> { std::ptr::as_ref(p) }
-
-pub trait Fill<S>: Item {
-    fn fill(&mut S, i64) -> Self::Store
-    fn unfill(&mut S, Self::Store)
-    // What stands in the query's place once its columns are back.
-    fn hollow() -> Self::Store
-}
-impl<A, S> Fill<S> for &mut A where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <&mut A as Item>::Store { lend_now<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <&mut A as Item>::Store) { () }
-    fn hollow() -> <&mut A as Item>::Store { dangling_mut() }
-}
-impl<A, S> Fill<S> for &A where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <&A as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <&A as Item>::Store) { () }
-    fn hollow() -> <&A as Item>::Store { dangling() }
-}
-impl<S> Fill<S> for () {
-    fn fill(columns: &mut S, now: i64) -> <() as Item>::Store { () }
-    fn unfill(columns: &mut S, store: <() as Item>::Store) { () }
-    fn hollow() -> <() as Item>::Store { () }
-}
-impl<S> Fill<S> for Entity {
-    fn fill(columns: &mut S, now: i64) -> <Entity as Item>::Store { () }
-    fn unfill(columns: &mut S, store: <Entity as Item>::Store) { () }
-    fn hollow() -> <Entity as Item>::Store { () }
-}
-impl<A, S> Fill<S> for Has<A> where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <Has<A> as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <Has<A> as Item>::Store) { () }
-    fn hollow() -> <Has<A> as Item>::Store { dangling() }
-}
-impl<A, S> Fill<S> for Option<&mut A> where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store { lend_now<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <Option<&mut A> as Item>::Store) { () }
-    fn hollow() -> <Option<&mut A> as Item>::Store { dangling_mut() }
-}
-impl<A, S> Fill<S> for Option<&A> where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <Option<&A> as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <Option<&A> as Item>::Store) { () }
-    fn hollow() -> <Option<&A> as Item>::Store { dangling() }
-}
-impl<R, Q, S, K> Fill<S> for To<R, Q> where R: Relation<Kind = K>, K: ToKind<R, Q>, K: ToFill<R, Q, S>, Q: Item {
-    fn fill(columns: &mut S, now: i64) -> K::Store { <K as ToFill<R, Q, S>>::to_fill(columns, now) }
-    fn unfill(columns: &mut S, store: K::Store) { <K as ToFill<R, Q, S>>::to_unfill(columns, store) }
-    fn hollow() -> K::Store { <K as ToFill<R, Q, S>>::to_hollow() }
-}
-pub trait ToFill<R, Q, S> {
-    type Store;
-    fn to_fill(&mut S, i64) -> Store
-    fn to_unfill(&mut S, Store)
-    fn to_hollow() -> Store
-}
-// The targets of each link, hidden where the inner query does not mention
-// what disables them.
-fn hidden_targets<Q, S>(columns: &S, targets: Vec<Entity>) -> Vec<Entity> where S: Hidden<Q, ()> {
-    let mut hidden = Vec::new();
-    for(0..len_at(&targets)) { i =>
-        if(<S as Hidden<Q, ()>>::hidden(columns, targets[i])) { Vec::push(&mut hidden, targets[i]) };
-};
-    hidden
-}
-fn fill_one<R, Q, S>(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    let lent_links = lend_read<Relates<R>, S>(columns, now);
-    let links: &Column<Relates<R>> = unsafe { lent(lent_links) };
-    let targets = clone_targets(&links.dense);
-    let hidden = hidden_targets<Q, S>(&*columns, targets);
-    (lent_links, (<Q as Fill<S>>::fill(columns, now), hidden))
-}
-impl<R, Q, S> ToFill<R, Q, S> for OneToMany where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
-}
-impl<R, Q, S> ToFill<R, Q, S> for OneToOne where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
-}
-impl<R, Q, S> ToFill<R, Q, S> for ManyToMany where S: Get<Links<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) {
-        let lent_links = lend_read<Links<R>, S>(columns, now);
-        let links: &Column<Links<R>> = unsafe { lent(lent_links) };
-        let mut targets = Vec::new();
-        for(0..len_at(&links.dense)) { i => Vec::append(&mut targets, targets_at<R>(links, i)); };
-        let hidden = hidden_targets<Q, S>(&*columns, targets);
-        (lent_links, (<Q as Fill<S>>::fill(columns, now), hidden))
-    }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
-}
-impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    fn fill(columns: &mut S, now: i64) -> <From<R, Q> as Item>::Store {
-        let lent_sources = lend_read<Sources<R>, S>(columns, now);
-        let sources: &Column<Sources<R>> = unsafe { lent(lent_sources) };
-        let mut hidden = Vec::new();
-        for(0..len_at(&sources.dense)) { i =>
-            let list = &sources.dense[i].list;
-            for(0..len_at(list)) { k =>
-                if(<S as Hidden<Q, ()>>::hidden(&*columns, list[k])) { Vec::push(&mut hidden, list[k]) };
-};
-};
-        (lent_sources, (<Q as Fill<S>>::fill(columns, now), hidden))
-    }
-    fn unfill(columns: &mut S, store: <From<R, Q> as Item>::Store) {
-        let (_, rest) = store;
-        let (inner, _) = rest;
-        <Q as Fill<S>>::unfill(columns, inner)
-    }
-    fn hollow() -> <From<R, Q> as Item>::Store { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
-}
-// Arbitrary-length tuple `Fill` via `Spread`, matching `Item`.
-impl<H, ..R, S> Fill<S> for (H, ..R) where H: Fill<S>, (..R): Fill<S>, H: Item, (..R): Item {
-    fn fill(columns: &mut S, now: i64) -> <(H, ..R) as Item>::Store {
-        (<H as Fill<S>>::fill(columns, now), <(..R) as Fill<S>>::fill(columns, now))
-    }
-    fn unfill(columns: &mut S, store: <(H, ..R) as Item>::Store) {
-        let (h, rest) = store;
-        <H as Fill<S>>::unfill(columns, h);
-        <(..R) as Fill<S>>::unfill(columns, rest)
-    }
-    fn hollow() -> <(H, ..R) as Item>::Store {
-        (<H as Fill<S>>::hollow(), <(..R) as Fill<S>>::hollow())
-    }
-}
-
-pub struct Query<Q, Only = (), St = <Q as Item>::Store> { store: St, entities: Vec<Entity> }
-
-// Which entities a query is of, beyond having its columns: `With<T>` those
-// that have a `T`, `Without<T>` those that do not, a tuple those all of it
-// lets through.
-pub struct With<T>(T)
-pub struct Without<T>(T)
-pub trait Only<S> { fn lets(&S, Entity, i64) -> Bool }
-impl<S> Only<S> for () { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { true } }
-impl<T, S> Only<S> for With<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <S as Get<T>>::has(columns, entity) } }
-impl<T, S> Only<S> for Without<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { not(<S as Get<T>>::has(columns, entity)) } }
-// Those whose `T` was put in, or changed, since the system last ran (since
-// the world began, outside a system).
-pub struct Added<T>(T)
-pub struct Changed<T>(T)
-impl<T, S> Only<S> for Added<T> where S: Get<T> {
-    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
-        let column = <S as Get<T>>::column(columns);
-        let at = slot_of(column, entity);
-        if(at is Some(at)) { column.added[at] > since } else { false }
-    }
-}
-impl<T, S> Only<S> for Changed<T> where S: Get<T> {
-    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
-        let column = <S as Get<T>>::column(columns);
-        let at = slot_of(column, entity);
-        if(at is Some(at)) { column.changed[at] > since } else { false }
-    }
-}
-impl<H, ..R, S> Only<S> for (H, ..R) where H: Only<S>, (..R): Only<S> {
-    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
-        if(<H as Only<S>>::lets(columns, entity, since)) { <(..R) as Only<S>>::lets(columns, entity, since) } else { false }
-    }
-}
-
-// Entities that are disabled: those with a component whose type says it
-// disables, `Disabled` or one of the program's (`impl Disabling for Prefab`).
-// A query is not of them unless it mentions that component: asks for it,
-// optionally or not, tests for it (`Has`), or filters by it (`With`,
-// `Without`, `MayHave`). Asking a world for a component directly sees them.
-// (Every type says whether it disables: none does, but those that say so,
-// as `Disabled` does.)
-pub struct Disabled
-pub trait Disabling { const DISABLES: Bool; }
-impl<T> Disabling for T { const DISABLES: Bool = false; }
-impl Disabling for Disabled { const DISABLES: Bool = true; }
-// Those any of the filters lets through: `Or<(With<A>, With<B>)>`.
-pub struct Or<T>(T)
-pub trait AnyOnly<S> { fn any_lets(&S, Entity, i64) -> Bool }
-impl<S> AnyOnly<S> for () { fn any_lets(columns: &S, entity: Entity, since: i64) -> Bool { false } }
-impl<H, ..R, S> AnyOnly<S> for (H, ..R) where H: Only<S>, (..R): AnyOnly<S> {
-    fn any_lets(columns: &S, entity: Entity, since: i64) -> Bool {
-        if(<H as Only<S>>::lets(columns, entity, since)) { true } else { <(..R) as AnyOnly<S>>::any_lets(columns, entity, since) }
-    }
-}
-impl<T, S> Only<S> for Or<T> where T: AnyOnly<S> {
-    fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <T as AnyOnly<S>>::any_lets(columns, entity, since) }
-}
-// Those that relate to something by `R` (one target each, `Relates<R>`).
-pub type Related<R> = With<Relates<R>>;
-// Those whose link by `R` was made or changed since the system last ran:
-// upstream's `Relinked<R>`, `Changed<Relates<R>>` (the same link again,
-// the same value to the same target, is no change: `SameLink`).
-pub struct Relinked<R>(R)
-impl<R, S> Only<S> for Relinked<R> where S: Get<Relates<R>> {
-    fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <Changed<Relates<R>> as Only<S>>::lets(columns, entity, since) }
-}
-// Every entity, with it or not: a filter that mentions `T` and lets all through.
-pub struct MayHave<T>(T)
-impl<T, S> Only<S> for MayHave<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { true } }
-// Does what a query asks for, or its filter, mention `D`?
-pub trait Mentions<D> { fn mentions() -> Bool }
-impl<D> Mentions<D> for () { fn mentions() -> Bool { false } }
-impl<D> Mentions<D> for Entity { fn mentions() -> Bool { false } }
-impl<A, D> Mentions<D> for &mut A where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for &A where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Option<&mut A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Option<&A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Has<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for With<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Without<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for MayHave<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Added<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<A, D> Mentions<D> for Changed<A> where A: Same<D> { fn mentions() -> Bool { <A as Same<D>>::same() } }
-impl<R, D> Mentions<D> for Relinked<R> where Relates<R>: Same<D> { fn mentions() -> Bool { <Relates<R> as Same<D>>::same() } }
-impl<T, D> Mentions<D> for Or<T> where T: Mentions<D> { fn mentions() -> Bool { <T as Mentions<D>>::mentions() } }
-impl<R, Q, D> Mentions<D> for To<R, Q> { fn mentions() -> Bool { false } }
-impl<R, Q, D> Mentions<D> for From<R, Q> { fn mentions() -> Bool { false } }
-impl<H, ..R, D> Mentions<D> for (H, ..R) where H: Mentions<D>, (..R): Mentions<D> {
-    fn mentions() -> Bool { if(<H as Mentions<D>>::mentions()) { true } else { <(..R) as Mentions<D>>::mentions() } }
-}
-// Is an entity hidden from a query of `Q` with `N` by a component it has?
-pub trait Hidden<Q, N> { fn hidden(&Self, Entity) -> Bool }
-impl<Q, N> Hidden<Q, N> for () { fn hidden(columns: &(), entity: Entity) -> Bool { false } }
-impl<T, R, Q, N> Hidden<Q, N> for (Column<T>, R) where T: Disabling, Q: Mentions<T>, N: Mentions<T>, R: Hidden<Q, N> {
-    fn hidden(columns: &(Column<T>, R), entity: Entity) -> Bool {
-        let here = if(<T as Disabling>::DISABLES) {
-            if(<Q as Mentions<T>>::mentions()) { false }
-            else if(<N as Mentions<T>>::mentions()) { false }
-            else { slot_of(&columns.0, entity).is_some() }
-        } else { false };
-        if(here) { true } else { <R as Hidden<Q, N>>::hidden(&columns.1, entity) }
-    }
-}
-impl<T, R, Q, N> Hidden<Q, N> for (Resource<T>, R) where R: Hidden<Q, N> {
-    fn hidden(columns: &(Resource<T>, R), entity: Entity) -> Bool { <R as Hidden<Q, N>>::hidden(&columns.1, entity) }
-}
-
-impl<Q, N, St> Query<Q, N, St> {
-    // What the query asks for, of each entity that has it.
-    pub fn for_each<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / e) / e where Q: Item<Store = St> {
-        for(0..len_at(&query.entities)) { i =>
-            match(<Q as Item>::item_at(&mut query.store, query.entities[i])) { Some(got) => f(got), None => () };
-}
-    }
-
-    // Each row, one at a time, each after its parent: the query leads with
-    // `To<R, P>`, so `P` reads the parent as already updated (transforms).
-    // Rows whose parent is not a row of the query come first; the order is
-    // fixed before `f` runs, so writes cannot reorder or repeat rows.
-    // (Upstream's `cascade`: through an `Acyclic` relation, whose rows each
-    // have a first.)
-    pub fn cascade<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / e) / e where Q: Item<Store = St>, St: Cascading {
-        let rows = copied(&query.entities);
-        let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: usize) -> Bool { false });
-        let mut order = Vec::new();
-        let mut grew = true;
-        while({ grew }) {
-            grew = false;
-            for(0..len_at(&rows)) { i =>
-                if(placed[i]) { () } else {
-                    let ready = match(<St as Cascading>::parent_in(&query.store, rows[i])) {
-                        Some(parent) => row_placed(&rows, &placed, parent),
-                        None => true
-                    };
-                    if(ready) { placed[i] = true; Vec::push(&mut order, rows[i]); grew = true };
-                };
-}
-        };
-        for(0..len_at(&rows)) { k => if(placed[k]) { () } else { Vec::push(&mut order, rows[k]) }; };
-        for(0..len_at(&order)) { j =>
-            match(<Q as Item>::item_at(&mut query.store, order[j])) { Some(got) => f(got), None => () };
-}
-    }
-
-    // What it asks for of one entity, if the query is of it.
-    pub fn get_mut(query: &mut Self, entity: Entity) -> Option<Q::Got<'_>> where Q: Item<Store = St> {
-        if(has_entity(&query.entities, entity)) { <Q as Item>::item_at(&mut query.store, entity) } else { None }
-    }
-
-    // How many entities it is of.
-    pub fn count(query: &mut Self) -> i64 where Q: Item<Store = St> {
-        let mut n = 0;
-        for(0..len_at(&query.entities)) { i =>
-            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1 };
-};
-        n
-    }
-    // The one entity it is of, if it is of exactly one.
-    pub fn only_entity(query: &mut Self) -> Option<Entity> where Q: Item<Store = St> {
-        let mut found = None;
-        let mut n = 0;
-        for(0..len_at(&query.entities)) { i =>
-            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) };
-};
-        if(n == 1) { found } else { None }
-    }
-}
-
-// Whether a parent is placed: not a row, or a row placed already.
-fn row_placed(rows: &Vec<Entity>, placed: &Vec<Bool>, parent: Entity) -> Bool {
-    let mut out = true;
-    for(0..len_at(rows)) { i => if(same_entity(rows[i], parent)) { out = placed[i] }; };
-    out
-}
-// What a query led by a join, `(To<R, P>, ..)`, keeps: the entity a row's
-// join leads to.
-pub trait Cascading { fn parent_in(&Self, Entity) -> Option<Entity> }
-impl<R, Inner, Rest> Cascading for ((Ptr<Column<Relates<R>>>, Inner), Rest) where R: Acyclic {
-    fn parent_in(store: &((Ptr<Column<Relates<R>>>, Inner), Rest), entity: Entity) -> Option<Entity> {
-        let links: &Column<Relates<R>> = unsafe { lent(store.0.0) };
-        let at = slot_of(links, entity);
-        if(at is Some(at)) { Some(links.dense[at].target) } else { None }
-    }
-}
-fn has_entity(entities: &Vec<Entity>, entity: Entity) -> Bool {
-    let mut found = false;
-    for(0..len_at(entities)) { i =>
-        // (An entity of another world is not one of these, whatever its place.)
-        if(entities[i].index == entity.index) { if(entities[i].generation == entity.generation) { if(entities[i].world == entity.world) { found = true } }; };
-};
-    found
-}
+// (Query, Item, Mut, Has, To, From, Fill, Filters, Cascading, Single live in `query.glorious`.)
 
 // A query of a world, that has the world borrowed while it is had. Its
 // columns go back when it is let go, by what it was made with: a `Drop`
@@ -2044,16 +1244,19 @@ impl<'w, Q, N, S, St> WorldQuery<'w, Q, N, S, St> {
     }
 }
 
-// A query of exactly one entity: a system that takes one runs only while
-// there is exactly one.
-pub struct Single<Q, Only = (), St = <Q as Item>::Store> { query: Query<Q, Only, St> }
-impl<Q, N, St> Single<Q, N, St> {
-    // What it asks for of the one entity.
-    pub fn get_mut(single: &mut Self) -> Option<Q::Got<'_>> where Q: Item<Store = St> {
-        let entity = single.query.entities[0];
-        <Q as Item>::item_at(&mut single.query.store, entity)
+
+// Unified `for` loop (`Each`) directly on `&mut WorldQuery`:
+impl<'q, 'w, Q, N, S, St> Each for &'q mut WorldQuery<'w, Q, N, S, St> where Q: Item<Store = St> {
+    type Item = Q::Got<'q>;
+    fn each_item<E: EffectRow>(q: &'q mut WorldQuery<'w, Q, N, S, St>, body: fn(Q::Got<'q>) -> () / E) -> () / E {
+        let store_ptr = ptr_mut(&mut q.query.store);
+        for(0..q.query.entities.len()) { i =>
+            match(unsafe { item_through<Q>(store_ptr, q.query.entities[i]) }) {
+                Some(got) => body(got),
+                None => ()
+            };
+        }
     }
-    pub fn entity(single: &Self) -> Entity { single.query.entities[0] }
 }
 
 // The entities a world has, oldest place first.
@@ -2160,17 +1363,8 @@ fn apply<S>(commands: Commands<S>, world: &mut World<S>) / Console {
 // What a parameter of a system asks for, without the reference: a column
 // to change, a column to read, the value emitted, or the commands. Found
 // from the parameter's type, so a system is written as any function is.
-pub struct Writes<A>(A)
-pub struct Read<A>(A)
-pub struct Asking
-pub struct Querying<Q, Only, St>(Q, Only, St)
-pub struct Singling<Q, Only, St>(Q, Only, St)
-pub struct Shared<X>(X)
-pub struct Owned<X>(X)
-pub struct Maybe<X>(X)
-pub struct MaybeOwned<X>(X)
+// (Parameter, aliasing, disjointness, envelope & read-only traits live in `conflict.glorious`.)
 pub trait Parameter { type Asks; }
-// What a function's parameters ask, as pairs: each one's, then the rest's.
 pub trait Parameters { type Nested; }
 impl Parameters for () { type Nested = (); }
 impl<H, ..R, HA, RN> Parameters for (H, ..R) where H: Parameter<Asks = HA>, (..R): Parameters<Nested = RN> { type Nested = (HA, RN); }
@@ -2179,293 +1373,12 @@ impl<A> Parameter for &Column<A> { type Asks = Read<A>; }
 impl<S> Parameter for &mut Commands<S> { type Asks = Asking; }
 impl<Q, Only, St> Parameter for &mut Query<Q, Only, St> { type Asks = Querying<Q, Only, St>; }
 impl<Q, Only, St> Parameter for &mut Single<Q, Only, St> { type Asks = Singling<Q, Only, St>; }
-// (Any other reference is to a resource, or for reading to the value
-// emitted, which is told apart where the label is known: the narrower ones
-// above are chosen first.)
+impl<T> Parameter for &mut Local<T> { type Asks = Localing<T>; }
 impl<X> Parameter for &mut X { type Asks = Owned<X>; }
 impl<X> Parameter for &X { type Asks = Shared<X>; }
 impl<X> Parameter for Option<&mut X> { type Asks = MaybeOwned<X>; }
 impl<X> Parameter for Option<&X> { type Asks = Maybe<X>; }
 
-// Two of what a system asks for are apart unless one writes a column the
-// other reads or writes, and their filters do not keep them apart; a column
-// read by both is lent to both. Those that are not apart are of a trait
-// nothing has, so such a system does not compile, and the message names the
-// component. (A query's items are seen apart as two parameters are, with
-// no filter between them; a resource is taken out whole, so one is asked
-// for once.)
-pub trait AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-pub trait Apart {}
-impl<X, Y> Apart for (X, Y) {}
-impl<A> Apart for (Writes<A>, Writes<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Writes<A>, Read<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Read<A>, Writes<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Writes<A>>, Joined<Writes<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Writes<A>>, Joined<Read<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Read<A>>, Joined<Writes<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> Apart for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<X> Apart for (Owned<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Owned<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Shared<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Shared<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-// What a query's parameter touches, under its filter.
-pub struct Filtered<K, N>(K, N)
-// Two filters keep apart what they are of where one lets through only
-// those with a `T`, and the other only those without (upstream's
-// `Disjoint`): `With<T>` (or `Added<T>`, `Changed<T>`, which are of those
-// with one) against `Without<T>`, either way. Found as a type, `Yes` or
-// `No`, so that it is one implementation that is chosen.
-pub struct Yes
-pub struct No
-pub trait SameIs<T> { type Is; }
-impl<T> SameIs<T> for T { type Is = Yes; }
-impl<T, U> SameIs<T> for U { type Is = No; }
-pub trait Either { type Out; }
-impl<X> Either for (Yes, X) { type Out = Yes; }
-impl<X> Either for (No, X) { type Out = X; }
-pub trait KeptApart {}
-impl<A, N1, N2> KeptApart for (A, N1, N2)
-    where N1: ExcludesIs<N2>, N2: ExcludesIs<N1>, (<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is): Either,
-    (A, <(<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is) as Either>::Out): Concluded {}
-pub trait Concluded {}
-impl<A> Concluded for (A, Yes) {}
-impl<A> Concluded for (A, No) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-// Whether a filter lets through only those with a `T`; only those without.
-pub trait WithOf<T> { type Is; }
-pub trait WithoutOf<T> { type Is; }
-// Whether one filter lets through only what another does not.
-pub trait ExcludesIs<N> { type Is; }
-impl<T, U> WithOf<T> for With<U> where U: SameIs<T> { type Is = <U as SameIs<T>>::Is; }
-impl<T, U> WithoutOf<T> for With<U> { type Is = No; }
-impl<U, N> ExcludesIs<N> for With<U> where N: WithoutOf<U> { type Is = <N as WithoutOf<U>>::Is; }
-impl<T, U> WithOf<T> for Added<U> where U: SameIs<T> { type Is = <U as SameIs<T>>::Is; }
-impl<T, U> WithoutOf<T> for Added<U> { type Is = No; }
-impl<U, N> ExcludesIs<N> for Added<U> where N: WithoutOf<U> { type Is = <N as WithoutOf<U>>::Is; }
-impl<T, U> WithOf<T> for Changed<U> where U: SameIs<T> { type Is = <U as SameIs<T>>::Is; }
-impl<T, U> WithoutOf<T> for Changed<U> { type Is = No; }
-impl<U, N> ExcludesIs<N> for Changed<U> where N: WithoutOf<U> { type Is = <N as WithoutOf<U>>::Is; }
-impl<T, U> WithOf<T> for Without<U> { type Is = No; }
-impl<T, U> WithoutOf<T> for Without<U> where U: SameIs<T> { type Is = <U as SameIs<T>>::Is; }
-impl<U, N> ExcludesIs<N> for Without<U> where N: WithOf<U> { type Is = <N as WithOf<U>>::Is; }
-impl<T, U> WithOf<T> for MayHave<U> { type Is = No; }
-impl<T, U> WithoutOf<T> for MayHave<U> { type Is = No; }
-impl<U, N> ExcludesIs<N> for MayHave<U> { type Is = No; }
-impl<T, U> WithOf<T> for Relinked<U> { type Is = No; }
-impl<T, U> WithoutOf<T> for Relinked<U> { type Is = No; }
-impl<U, N> ExcludesIs<N> for Relinked<U> { type Is = No; }
-impl<T, U> WithOf<T> for Or<U> { type Is = No; }
-impl<T, U> WithoutOf<T> for Or<U> { type Is = No; }
-// (Of alternatives, each excluded.)
-impl<U, N> ExcludesIs<N> for Or<U> where U: AllExcluded<N> { type Is = <U as AllExcluded<N>>::Is; }
-pub trait AllExcluded<N> { type Is; }
-impl<N> AllExcluded<N> for () { type Is = Yes; }
-impl<N, H, ..R> AllExcluded<N> for (H, ..R) where H: ExcludesIs<N>, (..R): AllExcluded<N>, (<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is): Both { type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is) as Both>::Out; }
-pub trait Both { type Out; }
-impl<X> Both for (Yes, X) { type Out = X; }
-impl<X> Both for (No, X) { type Out = No; }
-impl<T> WithOf<T> for () { type Is = No; }
-impl<T> WithoutOf<T> for () { type Is = No; }
-impl<N> ExcludesIs<N> for () { type Is = No; }
-impl<T, H, ..R> WithOf<T> for (H, ..R) where H: WithOf<T>, (..R): WithOf<T>, (<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is): Either { type Is = <(<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is) as Either>::Out; }
-impl<T, H, ..R> WithoutOf<T> for (H, ..R) where H: WithoutOf<T>, (..R): WithoutOf<T>, (<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is): Either { type Is = <(<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is) as Either>::Out; }
-impl<N, H, ..R> ExcludesIs<N> for (H, ..R) where H: ExcludesIs<N>, (..R): ExcludesIs<N>, (<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is): Either { type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is) as Either>::Out; }
-// A list of what is touched, each under a filter.
-pub trait Under<N> { type Out; }
-// (A join's, under no filter: the filter is of the row's entity, not the
-// one it relates to.)
-impl<N> Under<N> for () { type Out = (); }
-impl<H, T, N> Under<N> for (H, T) where H: UnderOne<N>, T: Under<N> { type Out = (<H as UnderOne<N>>::Out, <T as Under<N>>::Out); }
-pub trait UnderOne<N> { type Out; }
-impl<K, N> UnderOne<N> for K { type Out = Filtered<K, N>; }
-impl<K, N> UnderOne<N> for Joined<K> { type Out = Joined<Filtered<K, ()>>; }
-impl<K, N> UnderOne<N> for Fan<K> { type Out = Fan<Filtered<K, ()>>; }
-// One thing asked for, apart from each of a list; and a list each of whose
-// members is apart from those after it.
-pub trait ApartFrom<X> {}
-impl<X> ApartFrom<X> for () {}
-impl<X, First, Rest> ApartFrom<X> for (First, Rest) where (X, First): Apart, Rest: ApartFrom<X> {}
-pub trait AllApart {}
-impl AllApart for () {}
-impl<First, Rest> AllApart for (First, Rest) where Rest: ApartFrom<First>, Rest: AllApart {}
-
-// What a system's parameters touch, each a list: a query touches each
-// component its items read or write, so two of them, or one and a column,
-// are seen apart as any two parameters are.
-pub trait Concat<B> { type Out; }
-impl<B> Concat<B> for () { type Out = B; }
-impl<H, T, B> Concat<B> for (H, T) where T: Concat<B> { type Out = (H, <T as Concat<B>>::Out); }
-pub trait ItemTouches { type List; }
-impl<A> ItemTouches for &mut A { type List = (Writes<A>, ()); }
-impl<A> ItemTouches for &A { type List = (Read<A>, ()); }
-impl<A> ItemTouches for Option<&mut A> { type List = (Writes<A>, ()); }
-impl<A> ItemTouches for Option<&A> { type List = (Read<A>, ()); }
-// (Whether an entity has a component is not its value: apart from a writer
-// of it, as upstream's `Has`.)
-impl<A> ItemTouches for Has<A> { type List = (); }
-impl ItemTouches for Entity { type List = (); }
-// (What a join touches is of the entity it relates to, not of the one the
-// row is of: an entity relates to itself by no relation with a one-side,
-// and a query lends one row at a time, so a join's `&mut A` is apart from
-// the row's own `&A`. Two joins are not apart, nor a join and another
-// parameter: two rows may relate to one target.)
-pub struct Joined<K>(K)
-pub trait Joining { type Out; }
-impl Joining for () { type Out = (); }
-impl<H, T> Joining for (H, T) where T: Joining { type Out = (Joined<H>, <T as Joining>::Out); }
-impl<R, Q, K, C> ItemTouches for To<R, Q> where R: Relation<Kind = K>, K: LinkColumn<R, Col = C>, K: ListJoin<Q>, Q: ItemTouches, K: JoinWrap<<Q as ItemTouches>::List> { type List = (Read<C>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out); }
-// (A many-to-many's targets may be the row's own entity, which relates to
-// itself: what is written through it is not apart from the row's own.)
-pub struct Fan<K>(K)
-pub trait Fanning { type Out; }
-impl Fanning for () { type Out = (); }
-impl<H, T> Fanning for (H, T) where T: Fanning { type Out = (Fan<H>, <T as Fanning>::Out); }
-pub trait JoinWrap<L> { type Out; }
-impl<L> JoinWrap<L> for OneToOne where L: Joining { type Out = <L as Joining>::Out; }
-impl<L> JoinWrap<L> for OneToMany where L: Joining { type Out = <L as Joining>::Out; }
-impl<L> JoinWrap<L> for ManyToMany where L: Fanning { type Out = <L as Fanning>::Out; }
-// The column a relation's kind keeps an entity's links in.
-pub trait LinkColumn<R> { type Col; }
-impl<R> LinkColumn<R> for OneToMany { type Col = Relates<R>; }
-impl<R> LinkColumn<R> for OneToOne { type Col = Relates<R>; }
-impl<R> LinkColumn<R> for ManyToMany { type Col = Links<R>; }
-impl<R, Q> ItemTouches for From<R, Q> where Q: ItemTouches, Q: OneEach, <Q as ItemTouches>::List: Joining { type List = (Read<Sources<R>>, <<Q as ItemTouches>::List as Joining>::Out); }
-// What a list a join gives lends each of (a many-to-many's targets, a
-// `From`'s sources): distinct entities, so a write through a join of each
-// is apart from the others' only where it leads each to its own entity, a
-// one-to-one's, or a `From` of a relation each source has one target of.
-// (A one-target join of a row is one entity: nothing to compare.)
-pub trait AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
-pub trait ListJoin<Q> {}
-impl<Q> ListJoin<Q> for OneToOne {}
-impl<Q> ListJoin<Q> for OneToMany {}
-impl<Q> ListJoin<Q> for ManyToMany where Q: OneEach {}
-pub trait OneEach {}
-impl<A> OneEach for &A {}
-impl<A> OneEach for &mut A {}
-impl<A> OneEach for Option<&A> {}
-impl<A> OneEach for Option<&mut A> {}
-impl<A> OneEach for Has<A> {}
-impl OneEach for Entity {}
-impl OneEach for () {}
-impl<H, ..R> OneEach for (H, ..R) where H: OneEach, (..R): OneEach {}
-impl<R, Q, K> OneEach for To<R, Q> where R: Relation<Kind = K>, K: EachJoin<Q> {}
-impl<R, Q, K> OneEach for From<R, Q> where R: Relation<Kind = K>, K: EachFrom<Q> {}
-pub trait EachJoin<Q> {}
-impl<Q> EachJoin<Q> for OneToOne where Q: OneEach {}
-impl<Q> EachJoin<Q> for OneToMany where Q: ItemReadsOnly {}
-impl<Q> EachJoin<Q> for ManyToMany where Q: ItemReadsOnly {}
-pub trait EachFrom<Q> {}
-impl<Q> EachFrom<Q> for OneToOne where Q: OneEach {}
-impl<Q> EachFrom<Q> for OneToMany where Q: OneEach {}
-impl<Q> EachFrom<Q> for ManyToMany where Q: ItemReadsOnly {}
-pub trait ItemReadsOnly {}
-impl<A> ItemReadsOnly for &A {}
-impl<A> ItemReadsOnly for &mut A where A: AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
-impl<A> ItemReadsOnly for Option<&A> {}
-impl<A> ItemReadsOnly for Option<&mut A> where A: AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
-impl<A> ItemReadsOnly for Has<A> {}
-impl ItemReadsOnly for Entity {}
-impl ItemReadsOnly for () {}
-impl<H, ..R> ItemReadsOnly for (H, ..R) where H: ItemReadsOnly, (..R): ItemReadsOnly {}
-impl<R, Q> ItemReadsOnly for To<R, Q> where Q: ItemReadsOnly {}
-impl<R, Q> ItemReadsOnly for From<R, Q> where Q: ItemReadsOnly {}
-impl ItemTouches for () { type List = (); }
-impl<H, ..R> ItemTouches for (H, ..R) where H: ItemTouches, (..R): ItemTouches,
-    <H as ItemTouches>::List: Concat<<(..R) as ItemTouches>::List> {
-    type List = <<H as ItemTouches>::List as Concat<<(..R) as ItemTouches>::List>>::Out;
-}
-pub trait Touches { type List; }
-// (Each parameter's touches are a group: two groups are apart where each of
-// one's is apart from each of the other's, a join's as any other's; a
-// group's own, as a query's items are.)
-pub struct Group<L>(L)
-impl<A> Touches for Writes<A> { type List = (Group<(Filtered<Writes<A>, ()>, ())>, ()); }
-impl<A> Touches for Read<A> { type List = (Group<(Filtered<Read<A>, ()>, ())>, ()); }
-impl<X> Touches for Owned<X> { type List = (Group<(Owned<X>, ())>, ()); }
-impl<X> Touches for Shared<X> { type List = (Group<(Shared<X>, ())>, ()); }
-impl<X> Touches for Maybe<X> { type List = (Group<(Shared<X>, ())>, ()); }
-impl<X> Touches for MaybeOwned<X> { type List = (Group<(Owned<X>, ())>, ()); }
-impl Touches for Asking { type List = (); }
-impl<T> Touches for Localing<T> { type List = (); }
-impl<Q, N, St> Touches for Querying<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N>, N: FilterTicks, <<Q as ItemTouches>::List as Under<N>>::Out: Concat<<N as FilterTicks>::List> { type List = (Group<<<<Q as ItemTouches>::List as Under<N>>::Out as Concat<<N as FilterTicks>::List>>::Out>, ()); }
-// What a query's filters read of a component: when it was added or changed
-// (`Ticks`), which a system writing it beside the query changes. (Within a
-// system it is apart from all: the system runs one thing at a time.)
-pub struct Ticks<A>(A)
-pub trait FilterTicks { type List; }
-impl<K> FilterTicks for K { type List = (); }
-impl<U> FilterTicks for Changed<U> { type List = (Filtered<Ticks<U>, ()>, ()); }
-impl<U> FilterTicks for Added<U> { type List = (Filtered<Ticks<U>, ()>, ()); }
-impl<T> FilterTicks for Or<T> where T: FilterTicks { type List = <T as FilterTicks>::List; }
-impl FilterTicks for () { type List = (); }
-impl<H, ..R> FilterTicks for (H, ..R) where H: FilterTicks, (..R): FilterTicks, <H as FilterTicks>::List: Concat<<(..R) as FilterTicks>::List> {
-    type List = <<H as FilterTicks>::List as Concat<<(..R) as FilterTicks>::List>>::Out;
-}
-impl<Q, N, St> Touches for Singling<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> { type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ()); }
-impl<L1, L2> Apart for (Group<L1>, Group<L2>) where L1: CrossApart<L2> {}
-impl<L, Rest> AllApart for (Group<L>, Rest) where L: RowApart, Rest: ApartFrom<Group<L>>, Rest: AllApart {}
-// (A query's own items are of one row: two of one component are not kept
-// apart by its filters, which are the row's, even ones nothing passes.)
-pub trait RowApart {}
-impl RowApart for () {}
-impl<First, Rest> RowApart for (First, Rest) where Rest: RowFrom<First>, Rest: RowApart {}
-pub trait RowFrom<X> {}
-impl<X> RowFrom<X> for () {}
-impl<X, F, R> RowFrom<X> for (F, R) where (X, F): SameRow, R: RowFrom<X> {}
-pub trait SameRow {}
-impl<X, Y> SameRow for (X, Y) {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Read<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-// Each of one list apart from each of another, a join's as what it joins.
-pub trait CrossApart<L> {}
-impl<L> CrossApart<L> for () {}
-impl<H, T, L> CrossApart<L> for (H, T) where H: Bare, L: CrossFrom<<H as Bare>::Out>, T: CrossApart<L> {}
-pub trait CrossFrom<X> {}
-impl<X> CrossFrom<X> for () {}
-impl<X, F, R> CrossFrom<X> for (F, R) where F: Bare, (X, <F as Bare>::Out): Apart, R: CrossFrom<X> {}
-pub trait Bare { type Out; }
-impl<K> Bare for K { type Out = K; }
-impl<K> Bare for Joined<K> { type Out = K; }
-impl<K> Bare for Fan<K> { type Out = K; }
-pub trait AllTouches { type List; }
-impl AllTouches for () { type List = (); }
-impl<H, R> AllTouches for (H, R) where H: Touches, R: AllTouches,
-    <H as Touches>::List: Concat<<R as AllTouches>::List> {
-    type List = <<H as Touches>::List as Concat<<R as AllTouches>::List>>::Out;
-}
-
-// What a system touches, all of it: each of its parameters' groups, of each
-// function in it (upstream's access sets). The branches of a parallel group
-// run at once, so each is apart from each other (`BranchesApart`): what one
-// writes the others neither read nor write, unless filters keep them apart;
-// an exclusive system or a sync point touches everything. A branch's own
-// systems run in turn, and are not compared.
-pub struct Everything
-pub trait AnExclusiveSystemRunsAloneNotBesideAnother {}
 pub trait SystemTouches { type List; }
 impl<..P, L, Ts, F> SystemTouches for F where F: Fn<(..P), Output = (), Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
 impl<..P, L, Ts, F> SystemTouches for Waits<F> where F: Fn<(..P), Output = (), Effects = {Console, std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
@@ -2478,101 +1391,20 @@ impl<P, C> SystemTouches for RunIf<P, C> where P: SystemTouches, C: ConditionTou
 }
 impl<F> SystemTouches for Exclusive<F> { type List = (Group<(Everything, ())>, ()); }
 impl<F> SystemTouches for ExclusiveWith<F> { type List = (Group<(Everything, ())>, ()); }
-// (A sync point with an envelope, what its envelope touches; any other,
-// everything.)
 impl<P> SystemTouches for SyncPointOf<P> where P: PointGroups { type List = <P as PointGroups>::List; }
-pub trait PointGroups { type List; }
-impl<P> PointGroups for P where P: Enveloped, <P as Enveloped>::Env: EnvGroups { type List = <<P as Enveloped>::Env as EnvGroups>::List; }
-impl<P> PointGroups for P { type List = (Group<(Everything, ())>, ()); }
-pub trait EnvGroups { type List; }
-// What a bridge run at a sync point touches is within the point's envelope:
-// each column it reads or writes one the envelope holds as much of (a point
-// without one holds everything).
-pub trait ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds {}
-pub trait CoversIs<X> { type Is; }
-impl<X> CoversIs<X> for Everything { type Is = Yes; }
-impl<A, B, N1, N2> CoversIs<Filtered<Writes<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Writes<B>, N2>> for Filtered<Read<A>, N1> { type Is = No; }
-impl<A, N1, X> CoversIs<Owned<X>> for Filtered<Writes<A>, N1> { type Is = No; }
-impl<A, N1, X> CoversIs<Shared<X>> for Filtered<Writes<A>, N1> { type Is = No; }
-impl<A, N1, X> CoversIs<Owned<X>> for Filtered<Read<A>, N1> { type Is = No; }
-impl<A, N1, X> CoversIs<Shared<X>> for Filtered<Read<A>, N1> { type Is = No; }
-pub trait ItemsCoverIs<X> { type Is; }
-impl<X> ItemsCoverIs<X> for () { type Is = No; }
-impl<X, H, T> ItemsCoverIs<X> for (H, T) where H: Bare, <H as Bare>::Out: CoversIs<X>, T: ItemsCoverIs<X>, (<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is): Either { type Is = <(<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is) as Either>::Out; }
-pub trait GroupsCoverIs<X> { type Is; }
-impl<X> GroupsCoverIs<X> for () { type Is = No; }
-impl<X, L, T> GroupsCoverIs<X> for (Group<L>, T) where L: ItemsCoverIs<X>, T: GroupsCoverIs<X>, (<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is): Either { type Is = <(<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is) as Either>::Out; }
-pub trait Enveloped_ {}
-impl<X> Enveloped_ for (X, Yes) {}
-impl<X> Enveloped_ for (X, No) where X: ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds {}
-pub trait ItemsWithin<Env> {}
-impl<Env> ItemsWithin<Env> for () {}
-impl<Env, H, T> ItemsWithin<Env> for (H, T) where H: Bare, Env: GroupsCoverIs<<H as Bare>::Out>, (<H as Bare>::Out, <Env as GroupsCoverIs<<H as Bare>::Out>>::Is): Enveloped_, T: ItemsWithin<Env> {}
-pub trait WithinEnvelope<Env> {}
-impl<Env> WithinEnvelope<Env> for () {}
-impl<Env, L, T> WithinEnvelope<Env> for (Group<L>, T) where L: ItemsWithin<Env>, T: WithinEnvelope<Env> {}
-impl<Q, N, St> EnvGroups for Query<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> { type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ()); }
 impl<P> SystemTouches for Parallel<P> where P: SystemTouches { type List = <P as SystemTouches>::List; }
 impl<Ns> SystemTouches for Graph<Ns> where Ns: SystemTouches { type List = <Ns as SystemTouches>::List; }
 impl<N, P, D> SystemTouches for Node<N, P, D> where P: SystemTouches { type List = <P as SystemTouches>::List; }
+
 pub trait ConditionTouches { type List; }
 impl<..P, L, Ts> ConditionTouches for fn(..P) -> Bool / {Console} where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
-// (Two at once: what is apart within a system, but a join is as what it
-// joins, and two that read one resource are apart.)
-pub trait ApartAcross {}
-impl<X, Y> ApartAcross for (X, Y) {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Ticks<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Ticks<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<X> ApartAcross for (Owned<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> ApartAcross for (Owned<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> ApartAcross for (Shared<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<Y> ApartAcross for (Everything, Y) where Y: AnExclusiveSystemRunsAloneNotBesideAnother {}
-// (And the other way round.)
-pub trait AloneIfExclusive {}
-impl<X, Y> AloneIfExclusive for (X, Y) {}
-impl<Y> AloneIfExclusive for (Everything, Y) where Y: AnExclusiveSystemRunsAloneNotBesideAnother {}
-pub trait ItemFrom<X> {}
-impl<X> ItemFrom<X> for () {}
-impl<X, F, R> ItemFrom<X> for (F, R) where F: Bare, (X, <F as Bare>::Out): ApartAcross, (<F as Bare>::Out, X): AloneIfExclusive, R: ItemFrom<X> {}
-pub trait ItemsAcross<L2> {}
-impl<L2> ItemsAcross<L2> for () {}
-impl<H, T, L2> ItemsAcross<L2> for (H, T) where H: Bare, L2: ItemFrom<<H as Bare>::Out>, T: ItemsAcross<L2> {}
-pub trait GroupsAcross {}
-impl<L1, L2> GroupsAcross for (Group<L1>, Group<L2>) where L1: ItemsAcross<L2> {}
-pub trait GroupFrom<G> {}
-impl<G> GroupFrom<G> for () {}
-impl<G, H, T> GroupFrom<G> for (H, T) where (G, H): GroupsAcross, T: GroupFrom<G> {}
-pub trait BranchApart<L2> {}
-impl<L2> BranchApart<L2> for () {}
-impl<G, T, L2> BranchApart<L2> for (G, T) where L2: GroupFrom<G>, T: BranchApart<L2> {}
+
 pub trait BranchesFrom<L> {}
 impl<L> BranchesFrom<L> for () {}
 impl<L, Y, R> BranchesFrom<L> for (Y, R) where Y: SystemTouches, L: BranchApart<<Y as SystemTouches>::List>, R: BranchesFrom<L> {}
 pub trait BranchesApart {}
 impl BranchesApart for () {}
 impl<X, R> BranchesApart for (X, R) where X: SystemTouches, R: BranchesFrom<<X as SystemTouches>::List>, R: BranchesApart {}
-// A condition only reads (upstream's: a condition may not write).
-pub trait AConditionOnlyReads {}
-pub trait OnlyReads {}
-impl OnlyReads for () {}
-impl<H, T> OnlyReads for (H, T) where H: ReadsOnly, T: OnlyReads {}
-pub trait ReadsOnly {}
-impl<L> ReadsOnly for Group<L> where L: OnlyReads {}
-impl<A, N> ReadsOnly for Filtered<Read<A>, N> {}
-impl<A, N> ReadsOnly for Filtered<Ticks<A>, N> {}
-impl<A, N> ReadsOnly for Filtered<Writes<A>, N> where A: AConditionOnlyReads {}
-impl<K> ReadsOnly for Joined<K> where K: ReadsOnly {}
-impl<K> ReadsOnly for Fan<K> where K: ReadsOnly {}
-impl<X> ReadsOnly for Shared<X> {}
-impl<X> ReadsOnly for Owned<X> where X: AConditionOnlyReads {}
 
 // What a list of things asked for is met with, one at a time: a column is
 // taken out of the world, lent, and put back when the function has run. What
@@ -2712,9 +1544,7 @@ impl<E, S, ..G, F, O, Lc, Rest> Fetch<E, S, (..G), F, O, Lc> for (Asking, Rest) 
 
 // A system's own state, kept from one run to the next of the registration
 // it is of: `count: &mut Local<i64>`, at its type's start the first time.
-pub struct Local<T>(pub T)
-pub struct Localing<T>(T)
-impl<T> Parameter for &mut Local<T> { type Asks = Localing<T>; }
+// (`Local`, `Localing` live in `conflict.glorious`.)
 impl<E, S, ..G, F, O, T, Lc, Rest> Fetch<E, S, (..G), F, O, (Local<T>, Lc)> for (Localing<T>, Rest)
     where Rest: Fetch<E, S, (..G, &mut Local<T>), F, O, Lc>, (..G): Push<&mut Local<T>, Out = (..G, &mut Local<T>)> {
     fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> {
@@ -2935,9 +1765,7 @@ impl<E, S, ..G, F, O, Tl, Lc, Rest> CallTaken<E, S, (..G), F, O, (Local<Tl>, Lc)
 // What a system touches: a component or resource by its name, written or
 // read. Two systems that touch one thing, one of them writing it, do not
 // run at once.
-pub struct Touch { pub write: Bool, pub name: &'static str }
-impl Use<[0, *]> for Touch {}
-impl Clone for Touch {}
+// (`Touch` lives in `markers.glorious`.)
 fn writing(name: &'static str) -> Touch { Touch { write: true, name: name } }
 fn reading(name: &'static str) -> Touch { Touch { write: false, name: name } }
 // What a list of things asked for touches.
@@ -2993,8 +1821,7 @@ impl<X, R> Locals for (X, R) where R: Locals {
 // Where a step of a pass is: the units gone past (`at`), the one to run
 // (`target`), and what ran there: `kind` 1 a system (`flag`: whether it
 // ran), 2 a condition (`flag`: what it said), 0 none yet.
-pub struct Stepper { at: i64, target: i64, kind: i64, flag: Bool }
-pub struct StepReport { pub index: i64, pub kind: i64, pub flag: Bool, pub finished: Bool }
+// (`Stepper`, `StepReport` live in `markers.glorious`.)
 
 pub trait System<E, S> {
     // (Each of its functions with where it is among the app's systems,
@@ -3025,19 +1852,7 @@ pub trait System<E, S> {
 }
 // A system as the app lists it (`app.system_infos()`): its function's name,
 // where it is (`parallel[0] > chain[1]`), and what it reads and writes.
-pub struct SystemInfo { pub id: usize, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
-impl SystemInfo {
-    // The names of what it writes; of what it reads.
-    pub fn writes(info: &Self) -> Vec<&'static str> { touched(&info.touches, true) }
-    pub fn reads(info: &Self) -> Vec<&'static str> { touched(&info.touches, false) }
-}
-fn touched(touches: &Vec<Touch>, write: Bool) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for(0..len_at(touches)) { i =>
-        if(touches[i].write == write) { Vec::push(&mut out, touches[i].name) };
-};
-    out
-}
+// (`SystemInfo` lives in `markers.glorious`.)
 fn explain_leaf(names: Vec<String>, places: Vec<String>, touches: Vec<Touch>, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
     let mut out = out;
     let mut each = names.into_iter();
@@ -3801,13 +2616,7 @@ impl<E, S, Ns> IntoSystem<E, S> for Graph<Ns> where Ns: IntoNodes<E, S>, Ns: Nod
 // threads, or all on the thread that emits. And the threads it may use
 // (upstream's `WorkerPool`), with how much work a group needs before it is
 // worth giving to them.
-pub enum ExecutionMode { Parallel, Serial }
-pub struct WorkerPool { threads: i64, least: i64 }
-impl WorkerPool {
-    pub fn new(threads: i64) -> WorkerPool { WorkerPool { threads: threads, least: 2 } }
-    pub fn with_min_parallel_work(pool: Self, least: i64) -> WorkerPool { WorkerPool { threads: pool.threads, least: least } }
-    pub fn install<R, e: EffectRow>(pool: &Self, f: fn() -> R / e) -> R / e { f() }
-}
+// (`ExecutionMode`, `WorkerPool` live in `markers.glorious`.)
 
 // Systems in the order written, however many: `(a, b, c).chain()`. A tuple
 // is the pairs it is made of, and a pair of systems is a system.
@@ -4446,10 +3255,7 @@ pub fn in_state<T>() -> fn(Option<&T>) -> Bool / {Console} { fn(state: Option<&T
 // A label a task waits for says its name: `impl Schedule for Update { const
 // NAME: &'static str = "Update"; }`. A task is added once the world's columns are all
 // registered (`add_task(f)`), as it is a function of that world.
-pub trait Schedule { const NAME: &'static str; }
-impl<T> Schedule for T { const NAME: &'static str = self_name(); }
-
-pub enum BridgeError { Invalid, Closed }
+// (`Schedule`, `BridgeError` live in `markers.glorious`.)
 
 // What a task holds of the world while it runs: the world itself, and
 // commands, given to it at its place and given back when it waits.
@@ -4712,7 +3518,7 @@ impl<S> World<S> {
         }
     }
 }
-fn not_b(b: Bool) -> Bool { if(b) { false } else { true } }
+// (`not_b` lives in `entity.glorious`.)
 // The entities of a column from a place on.
 fn owners_from<T>(column: &Column<T>, from: usize) -> Vec<Entity> {
     let mut out = Vec::new();
@@ -5022,13 +3828,7 @@ fn until_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<O>)
 // bridges ask through commands is done when the emit ends, with what the
 // systems asked. Any other point is exclusive: each wave's commands are done
 // at once. (What `Env` says is not yet held to: a bridge may reach past it.)
-pub trait Enveloped { type Env; }
-pub trait PointKind { const EXCLUSIVE: Bool; }
-impl<P> PointKind for P where P: Enveloped { const EXCLUSIVE: Bool = false; }
-impl<P> PointKind for P { const EXCLUSIVE: Bool = true; }
-
-// The system that runs what was asked of the sync point named `P`.
-pub struct SyncPointOf<P> { none: [P; 0] }
+// (`Enveloped`, `PointKind`, `SyncPointOf` live in `conflict.glorious`.)
 pub fn sync_point<P>(point: P) -> SyncPointOf<P> { discard(point); SyncPointOf { none: no_elements() } }
 // What a point's bridges may touch: of an envelope, what its `Env` query
 // does; of any other, everything.
@@ -5261,51 +4061,7 @@ impl<S> World<S> {
         WorldDiff { spawned: spawned, changed: changed }
     }
 }
-fn place_in(es: &Vec<Entity>, entity: Entity) -> Option<usize> {
-    let mut at = None;
-    for(0..len_at(es)) { i => if(es[i] == entity) { at = Some(i) }; };
-    at
-}
-pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
-
-// Each frame's values of `T`, by entity.
-pub struct History<T> { pub entities: Vec<Vec<Entity>>, pub values: Vec<Vec<T>> }
-impl<T> History<T> {
-    pub fn new() -> History<T> { History { entities: Vec::new(), values: Vec::new() } }
-    pub fn frames(h: &Self) -> usize { len_at(&h.entities) }
-    // The value an entity had at a frame.
-    pub fn value_at(h: &Self, entity: Entity, frame: usize) -> Option<&T> {
-        if(frame < len_at(&h.entities)) {
-            match(place_in(&h.entities[frame], entity)) { Some(at) => Some(&h.values[frame][at]), None => None }
-        } else { None }
-    }
-    // The first frame at which `holds` held of an entity's value.
-    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<usize> { h.first_from(entity, holds, 0) }
-    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize) -> Option<usize> {
-        if(f >= len_at(&h.entities)) { None } else {
-            let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
-            if(now) { Some(f) } else { h.first_from(entity, holds, f + 1) }
-        }
-    }
-    // The runs of frames, first and last, over which `holds` held.
-    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(usize, usize)> {
-        let held = h.held_at(entity, holds, 0, Vec::new());
-        let mut out = Vec::new();
-        // (Where the run being gone through started, if one is.)
-        let mut start = None;
-        for(0..len_at(&held)) { f =>
-            if(held[f]) { if(start.is_none()) { start = Some(f) }; } else { if(start is Some(s)) { Vec::push(&mut out, (s, f - 1)); start = None }; };
-};
-        if(start is Some(s)) { Vec::push(&mut out, (s, len_at(&held) - 1)) };
-        out
-    }
-    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize, acc: Vec<Bool>) -> Vec<Bool> {
-        if(f >= len_at(&h.entities)) { acc } else {
-            let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
-            h.held_at(entity, holds, f + 1, pushed(acc, now))
-        }
-    }
-}
+// (`WorldDiff`, `History` live in `markers.glorious`.)
 // The system that keeps this frame's values of `T`.
 pub fn record<T>(q: &mut Query<(Entity, &T), ()>, history: &mut History<T>) where T: Clone {
     let mut es = Vec::new();
@@ -5316,7 +4072,7 @@ pub fn record<T>(q: &mut Query<(Entity, &T), ()>, history: &mut History<T>) wher
 }
 
 // What a task waits for.
-pub enum TaskStatus { NotStarted, WaitingFor(&'static str), WaitingOnItsOwn, Finished }
+// (`TaskStatus` lives in `markers.glorious`.)
 pub trait TaskStatuses { fn statuses(&Self) -> Vec<TaskStatus> }
 impl TaskStatuses for () { fn statuses(none: &()) -> Vec<TaskStatus> { Vec::new() } }
 impl<S, T> TaskStatuses for (TaskOf<S>, T) where T: TaskStatuses {
@@ -5669,4 +4425,385 @@ impl<S, L> App<S, L> {
         <L as Dispatch<E, S>>::dispatch(&mut app.systems, event, &mut app.world, &mut commands);
         flush(app, commands)
     }
+
+    // Register effect-polymorphic systems under label `E` performing arbitrary algebraic effects
+    // (pure `{}`, `/ WindowBackend`, `/ TextMeasure`, etc. — no forced `/ Console`!).
+    pub fn add_effect_systems<E, P, Q>(app: Self, label: E, systems: P) -> App<S, (EffectOn<E, Q>, L)>
+        where P: IntoEffectSystem<E, S, Out = Q> {
+        let App { world, systems: before, guard } = app;
+        App {
+            world: world,
+            systems: (EffectOn { label: fn(event: E) { () }, systems: <P as IntoEffectSystem<E, S>>::into_effect_system(systems) }, before),
+            guard: guard
+        }
+    }
+
+    // Run every effect-polymorphic system registered under `E`, performing ONLY their exact union of effects!
+    pub fn emit_effect<E, Ef: EffectRow>(app: &mut Self, event: &E) / Ef
+        where L: EffectDispatch<E, S, Effects = Ef> {
+        <L as EffectDispatch<E, S>>::dispatch_effect(&mut app.systems, event, &mut app.world)
+    }
+
+    // Wrap this `App` in a linear `Use<[1, 1]>` `ScopedApp` that MUST be shut down cleanly.
+    pub fn into_scoped(app: Self) -> ScopedApp<S, L> { ScopedApp { app: app } }
+}
+
+// ============================================================================
+// Linear Column Leases (`ColumnLease<T>`), Linear `ScopedApp<S, L>`,
+// Structured `par_join`, and Effect-Polymorphic Systems (`Ef: EffectRow`)
+// ============================================================================
+
+impl<S> World<S> {
+    // Lend a column out of the world as a linear `Use<[1, 1]>` `ColumnLease<T>`:
+    // the compiler enforces it MUST be returned via `World::return_column`.
+    pub fn lend_column<T>(world: &mut Self) -> ColumnLease<T> where S: Get<T> {
+        let mut col = <S as Get<T>>::take(&mut world.columns);
+        col.now = world.tick;
+        ColumnLease { column: col }
+    }
+
+    // Return a linear `ColumnLease<T>` back into the world and advance the world tick.
+    pub fn return_column<T>(world: &mut Self, lease: ColumnLease<T>) where S: Get<T> {
+        let ColumnLease { column } = lease;
+        <S as Get<T>>::put(&mut world.columns, column);
+        world.tick = world.tick + 1
+    }
+
+    // Effect-polymorphic scoped column access backed by linear `ColumnLease<T>` + `defer`:
+    // guaranteed to return the column to `world` even on early `@label` exit or effect abort!
+    pub fn with_column<T, R, e: EffectRow, F>(world: &mut Self, f: F) -> R / e
+        where S: Get<T>, R: Use<[1, 1]>, F: for<'a> Fn<(&'a mut Column<T>,), Output = R, Effects = e>, F: Use<[1, 1]> {
+        let mut lease = world.lend_column<T>();
+        defer { world.return_column(lease) };
+        f(&mut lease.column)
+    }
+
+    // Run a single effect-polymorphic system directly against this world (exact effects only).
+    pub fn run_effect<E, P, Q, Ef: EffectRow>(world: &mut Self, event: &E, system: P) / Ef
+        where P: IntoEffectSystem<E, S, Out = Q>, Q: EffectSystem<E, S, Effects = Ef> {
+        let mut sys = <P as IntoEffectSystem<E, S>>::into_effect_system(system);
+        <Q as EffectSystem<E, S>>::run_effect(&mut sys, event, world)
+    }
+}
+
+// Linear `Use<[1, 1]>` application handle (matching `UiApp`): guarantees at compile
+// time that remote bridges & systems are deterministically torn down via `shutdown`.
+pub struct ScopedApp<S, L> { app: App<S, L> }
+impl<S, L> Use<[1, 1]> for ScopedApp<S, L> {}
+
+impl<S, L> ScopedApp<S, L> {
+    pub fn from_app(app: App<S, L>) -> ScopedApp<S, L> { ScopedApp { app: app } }
+    pub fn app(s: &Self) -> &App<S, L> { &s.app }
+    pub fn app_mut(s: &mut Self) -> &mut App<S, L> { &mut s.app }
+    pub fn world(s: &Self) -> &World<S> { &s.app.world }
+    pub fn world_mut(s: &mut Self) -> &mut World<S> { &mut s.app.world }
+
+    pub fn emit<E>(s: &mut Self, event: &E) / Console where L: Dispatch<E, S>, S: Fires<S, L>, S: Requests<S, L> {
+        s.app.emit(event)
+    }
+
+    pub fn emit_effect<E, Ef: EffectRow>(s: &mut Self, event: &E) / Ef
+        where L: EffectDispatch<E, S, Effects = Ef> {
+        s.app.emit_effect(event)
+    }
+
+    // Deterministically tear down systems & remote bridge, returning the final `World<S>`.
+    pub fn shutdown(s: Self) -> World<S> {
+        let ScopedApp { app } = s;
+        app.into_world()
+    }
+
+    // Scoped linear runner (matching `UiApp::scope`): runs `body(&mut scoped)` and
+    // guarantees deterministic `shutdown` on normal return, early `@label`, or effect abort!
+    pub fn scope<R, F, Ef: EffectRow>(app: App<S, L>, body: F) -> R / Ef
+        where F: for<'a> Fn<(&'a mut ScopedApp<S, L>,), Output = R, Effects = Ef>, F: Use<[1, 1]>, R: Use<[1, 1]> {
+        let mut scoped = ScopedApp { app: app };
+        defer { discard(ScopedApp::shutdown(scoped)) };
+        body(&mut scoped)
+    }
+}
+
+// Structured 2-way fork-join helper (no busy-wait spin loop): spawns `b` on a
+// scoped worker thread while running `a` inline, then joins both results.
+pub fn par_join<A, B, FA, FB>(a: FA, b: FB) -> (A, B)
+    where FA: Fn<(), Output = A, Effects = {Threads, Console}>, FA: Use<[0, 1]>,
+          FB: Fn<(), Output = B, Effects = {Threads, Console}>, FB: 'static, FB: Use<[0, 1]> {
+    std::thread::scope(fn(s: &std::thread::Scope) -> (A, B) / {Threads, Console} {
+        let hb = s.spawn(b);
+        let ra = a();
+        let rb = std::thread::join(hb);
+        (ra, rb)
+    })
+}
+
+// Effect-polymorphic parameter fetching via associated `type Effects: EffectRow`
+// (matching `std::tuple::Apply` & `prelude::Each` — zero forced `/ Console`!).
+pub trait EffectFetch<E, S, Gathered, F, O, Lc> {
+    type Effects: EffectRow = {};
+    fn fetch_eff(&E, &mut World<S>, &mut Lc, Gathered, &F) -> Option<O> / Self::Effects
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow> EffectFetch<E, S, (..G), F, O, Lc> for ()
+    where (..G): Apply<F, O, Effects = Ef> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        Some(<(..G) as Apply<F, O>>::apply_parts(f, gathered))
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, A, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Writes<A>, Rest)
+    where S: Get<A>, Rest: EffectFetch<E, S, (..G, &mut Column<A>), F, O, Lc, Effects = Ef>, A: Writable,
+          (..G): Push<&mut Column<A>, Out = (..G, &mut Column<A>)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        let a = lend_now<A, S>(&mut world.columns, world.tick);
+        <Rest as EffectFetch<E, S, (..G, &mut Column<A>), F, O, Lc>>::fetch_eff(
+            event, world, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f
+        )
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, A, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Read<A>, Rest)
+    where S: Get<A>, Rest: EffectFetch<E, S, (..G, &Column<A>), F, O, Lc, Effects = Ef>,
+          (..G): Push<&Column<A>, Out = (..G, &Column<A>)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        let a = lend_read<A, S>(&mut world.columns, world.tick);
+        <Rest as EffectFetch<E, S, (..G, &Column<A>), F, O, Lc>>::fetch_eff(
+            event, world, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f
+        )
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Shared<E>, Rest)
+    where Rest: EffectFetch<E, S, (..G, &E), F, O, Lc, Effects = Ef>, (..G): Push<&E, Out = (..G, &E)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        <Rest as EffectFetch<E, S, (..G, &E), F, O, Lc>>::fetch_eff(
+            event, world, state, <(..G) as Push<&E>>::push(gathered, event), f
+        )
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, X, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Shared<X>, Rest)
+    where S: Holds<X>, Rest: EffectFetch<E, S, (..G, &X), F, O, Lc, Effects = Ef>, (..G): Push<&X, Out = (..G, &X)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        match(lift<X, S>(&mut world.columns)) {
+            Some(value) =>
+                let made = <Rest as EffectFetch<E, S, (..G, &X), F, O, Lc>>::fetch_eff(
+                    event, world, state, <(..G) as Push<&X>>::push(gathered, &value), f
+                );
+                lower<X, S>(&mut world.columns, value);
+                made,
+            None => discard(gathered); None
+        }
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, X, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Owned<X>, Rest)
+    where S: Holds<X>, Rest: EffectFetch<E, S, (..G, &mut X), F, O, Lc, Effects = Ef>, X: Writable,
+          (..G): Push<&mut X, Out = (..G, &mut X)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        match(lift<X, S>(&mut world.columns)) {
+            Some(value) =>
+                let mut value = value;
+                let made = <Rest as EffectFetch<E, S, (..G, &mut X), F, O, Lc>>::fetch_eff(
+                    event, world, state, <(..G) as Push<&mut X>>::push(gathered, &mut value), f
+                );
+                lower<X, S>(&mut world.columns, value);
+                made,
+            None => discard(gathered); None
+        }
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Q, N, St, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Querying<Q, N, St>, Rest)
+    where Q: Fill<S>, Q: Item<Store = St>, N: Only<S>, S: Hidden<Q, N>,
+          Rest: EffectFetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc, Effects = Ef>,
+          (..G): Push<&mut Query<Q, N, St>, Out = (..G, &mut Query<Q, N, St>)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        let mut q = query_of<Q, N, S>(world);
+        let made = <Rest as EffectFetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::fetch_eff(
+            event, world, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut q), f
+        );
+        let Query { store, entities: _ } = q;
+        <Q as Fill<S>>::unfill(&mut world.columns, store);
+        made
+    }
+}
+impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Q, N, St, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Singling<Q, N, St>, Rest)
+    where Q: Fill<S>, Q: Item<Store = St>, N: Only<S>, S: Hidden<Q, N>,
+          Rest: EffectFetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc, Effects = Ef>,
+          (..G): Push<&mut Single<Q, N, St>, Out = (..G, &mut Single<Q, N, St>)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+        let mut q = query_of<Q, N, S>(world);
+        match(q.only_entity()) {
+            Some(only) =>
+                q.entities = Vec::from_array([only]);
+                let mut s = Single { query: q };
+                let made = <Rest as EffectFetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::fetch_eff(
+                    event, world, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut s), f
+                );
+                let Single { query: q2 } = s;
+                let Query { store, entities: _ } = q2;
+                <Q as Fill<S>>::unfill(&mut world.columns, store);
+                made,
+            None =>
+                let Query { store, entities: _ } = q;
+                <Q as Fill<S>>::unfill(&mut world.columns, store);
+                discard(gathered);
+                None
+        }
+    }
+}
+impl<E, S, ..G, F, O, T, Lc, Ef: EffectRow, Rest> EffectFetch<E, S, (..G), F, O, (Local<T>, Lc)> for (Localing<T>, Rest)
+    where Rest: EffectFetch<E, S, (..G, &mut Local<T>), F, O, Lc, Effects = Ef>,
+          (..G): Push<&mut Local<T>, Out = (..G, &mut Local<T>)> {
+    type Effects = Ef;
+    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> / Ef {
+        <Rest as EffectFetch<E, S, (..G, &mut Local<T>), F, O, Lc>>::fetch_eff(
+            event, world, &mut state.1, <(..G) as Push<&mut Local<T>>>::push(gathered, &mut state.0), f
+        )
+    }
+}
+
+// Effect-polymorphic system, exclusive wrapper, and dispatch schedule with automatic
+// effect-row union across systems!
+pub trait EffectSystem<E, S> {
+    type Effects: EffectRow = {};
+    fn run_effect(&mut Self, &E, &mut World<S>) / Self::Effects
+}
+pub trait IntoEffectSystem<E, S> {
+    type Out;
+    fn into_effect_system(Self) -> Self::Out
+}
+pub struct EffectSys<F, Lc> { f: F, locals: Lc, last: i64 }
+pub struct EffectExclusive<F> { f: F }
+pub fn effect_exclusive<F>(f: F) -> EffectExclusive<F> { EffectExclusive { f: f } }
+
+impl<E, S> EffectSystem<E, S> for () {
+    type Effects = {};
+    fn run_effect(none: &mut (), event: &E, world: &mut World<S>) { () }
+}
+impl<E, S> IntoEffectSystem<E, S> for () {
+    type Out = ();
+    fn into_effect_system(none: ()) -> () { () }
+}
+impl<E, S, Ef: EffectRow, ..P, L, Ts, F, Lc> EffectSystem<E, S> for EffectSys<F, Lc>
+    where F: Fn<(..P), Output = (), Effects = Ef>, (..P): Parameters<Nested = L>,
+          L: AllTouches<List = Ts>, Ts: AllApart,
+          L: EffectFetch<E, S, (), F, (), Lc, Effects = Ef> {
+    type Effects = Ef;
+    fn run_effect(sys: &mut EffectSys<F, Lc>, event: &E, world: &mut World<S>) / Ef {
+        world.since = if(sys.last > world.tick) { 0 } else { sys.last };
+        let ran = <L as EffectFetch<E, S, (), F, (), Lc>>::fetch_eff(event, world, &mut sys.locals, (), &sys.f).is_some();
+        world.since = 0;
+        if(ran) { sys.last = world.tick; world.tick = world.tick + 1 };
+    }
+}
+impl<E, S, Ef: EffectRow, ..P, L, Ts, F, Lc> IntoEffectSystem<E, S> for F
+    where F: Fn<(..P), Output = (), Effects = Ef>, (..P): Parameters<Nested = L>,
+          L: AllTouches<List = Ts>, Ts: AllApart, L: Locals<State = Lc> {
+    type Out = EffectSys<F, Lc>;
+    fn into_effect_system(f: F) -> EffectSys<F, Lc> { EffectSys { f: f, locals: <L as Locals>::start(), last: 0 } }
+}
+impl<E, S, Ef: EffectRow, F> EffectSystem<E, S> for EffectExclusive<F>
+    where F: Fn<(&mut World<S>,), Output = (), Effects = Ef> {
+    type Effects = Ef;
+    fn run_effect(sys: &mut EffectExclusive<F>, event: &E, world: &mut World<S>) / Ef {
+        (sys.f)(world);
+        world.tick = world.tick + 1
+    }
+}
+impl<E, S, Ef: EffectRow, F> IntoEffectSystem<E, S> for EffectExclusive<F>
+    where F: Fn<(&mut World<S>,), Output = (), Effects = Ef> {
+    type Out = EffectExclusive<F>;
+    fn into_effect_system(sys: EffectExclusive<F>) -> EffectExclusive<F> { sys }
+}
+impl<E, S, X, Y, EX: EffectRow, EY: EffectRow> EffectSystem<E, S> for (X, Y)
+    where X: EffectSystem<E, S, Effects = EX>, Y: EffectSystem<E, S, Effects = EY> {
+    type Effects = EX + EY;
+    fn run_effect(pair: &mut (X, Y), event: &E, world: &mut World<S>) / EX + EY {
+        <X as EffectSystem<E, S>>::run_effect(&mut pair.0, event, world);
+        <Y as EffectSystem<E, S>>::run_effect(&mut pair.1, event, world)
+    }
+}
+impl<E, S, X, Y> IntoEffectSystem<E, S> for (X, Y)
+    where X: IntoEffectSystem<E, S>, Y: IntoEffectSystem<E, S> {
+    type Out = (<X as IntoEffectSystem<E, S>>::Out, <Y as IntoEffectSystem<E, S>>::Out);
+    fn into_effect_system(pair: (X, Y)) -> (<X as IntoEffectSystem<E, S>>::Out, <Y as IntoEffectSystem<E, S>>::Out) {
+        (<X as IntoEffectSystem<E, S>>::into_effect_system(pair.0), <Y as IntoEffectSystem<E, S>>::into_effect_system(pair.1))
+    }
+}
+
+pub struct EffectOn<E, P> { label: fn(E) -> (), systems: P }
+pub trait EffectDispatch<E, S> {
+    type Effects: EffectRow = {};
+    fn dispatch_effect(&mut Self, &E, &mut World<S>) / Self::Effects
+}
+impl<E, S> EffectDispatch<E, S> for () {
+    type Effects = {};
+    fn dispatch_effect(none: &mut (), event: &E, world: &mut World<S>) { () }
+}
+impl<E, S, P, T, EP: EffectRow, ET: EffectRow> EffectDispatch<E, S> for (EffectOn<E, P>, T)
+    where T: EffectDispatch<E, S, Effects = ET>, P: EffectSystem<E, S, Effects = EP> {
+    type Effects = ET + EP;
+    fn dispatch_effect(list: &mut (EffectOn<E, P>, T), event: &E, world: &mut World<S>) / ET + EP {
+        <T as EffectDispatch<E, S>>::dispatch_effect(&mut list.1, event, world);
+        <P as EffectSystem<E, S>>::run_effect(&mut list.0.systems, event, world)
+    }
+}
+impl<E, Other, S, P, T, ET: EffectRow> EffectDispatch<E, S> for (EffectOn<Other, P>, T)
+    where T: EffectDispatch<E, S, Effects = ET> {
+    type Effects = ET;
+    fn dispatch_effect(list: &mut (EffectOn<Other, P>, T), event: &E, world: &mut World<S>) / ET {
+        <T as EffectDispatch<E, S>>::dispatch_effect(&mut list.1, event, world)
+    }
+}
+impl<E, Other, S, P, T, ET: EffectRow> EffectDispatch<E, S> for (On<Other, P>, T)
+    where T: EffectDispatch<E, S, Effects = ET> {
+    type Effects = ET;
+    fn dispatch_effect(list: &mut (On<Other, P>, T), event: &E, world: &mut World<S>) / ET {
+        <T as EffectDispatch<E, S>>::dispatch_effect(&mut list.1, event, world)
+    }
+}
+impl<E, S, T, ET: EffectRow> EffectDispatch<E, S> for (TaskOf<S>, T)
+    where T: EffectDispatch<E, S, Effects = ET> {
+    type Effects = ET;
+    fn dispatch_effect(list: &mut (TaskOf<S>, T), event: &E, world: &mut World<S>) / ET {
+        <T as EffectDispatch<E, S>>::dispatch_effect(&mut list.1, event, world)
+    }
+}
+impl<E, B, S, T, ET: EffectRow> EffectDispatch<E, S> for (BehaviorsOf<B, S>, T)
+    where T: EffectDispatch<E, S, Effects = ET> {
+    type Effects = ET;
+    fn dispatch_effect(list: &mut (BehaviorsOf<B, S>, T), event: &E, world: &mut World<S>) / ET {
+        <T as EffectDispatch<E, S>>::dispatch_effect(&mut list.1, event, world)
+    }
+}
+impl<S, E, P, T> WorldHooks<S> for (EffectOn<E, P>, T) where T: WorldHooks<S> {
+    fn world_hooks(list: &(EffectOn<E, P>, T), out: Vec<WorldHook<S>>) -> Vec<WorldHook<S>> {
+        <T as WorldHooks<S>>::world_hooks(&list.1, out)
+    }
+}
+impl<E, S, P, T> Dispatch<E, S> for (EffectOn<E, P>, T) where T: Dispatch<E, S> {
+    fn dispatch(list: &mut (EffectOn<E, P>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
+        <T as Dispatch<E, S>>::dispatch(&mut list.1, event, world, commands)
+    }
+    fn dispatch_step(list: &mut (EffectOn<E, P>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
+        <T as Dispatch<E, S>>::dispatch_step(&mut list.1, event, world, commands, at)
+    }
+}
+impl<E, Other, S, P, T> Dispatch<E, S> for (EffectOn<Other, P>, T) where T: Dispatch<E, S> {
+    fn dispatch(list: &mut (EffectOn<Other, P>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
+        <T as Dispatch<E, S>>::dispatch(&mut list.1, event, world, commands)
+    }
+    fn dispatch_step(list: &mut (EffectOn<Other, P>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
+        <T as Dispatch<E, S>>::dispatch_step(&mut list.1, event, world, commands, at)
+    }
+}
+impl<E, P, T, S> Listed<S> for (EffectOn<E, P>, T) where T: Listed<S> {
+    fn listed(list: &(EffectOn<E, P>, T), names: Vec<String>) -> Vec<String> { <T as Listed<S>>::listed(&list.1, names) }
+    fn explained(list: &(EffectOn<E, P>, T), out: Vec<SystemInfo>) -> Vec<SystemInfo> { <T as Listed<S>>::explained(&list.1, out) }
+    fn why_listed(list: &(EffectOn<E, P>, T), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <T as Listed<S>>::why_listed(&list.1, name, world, entity) }
+}
+impl<E, P, T> TaskStatuses for (EffectOn<E, P>, T) where T: TaskStatuses {
+    fn statuses(list: &(EffectOn<E, P>, T)) -> Vec<TaskStatus> { <T as TaskStatuses>::statuses(&list.1) }
 }

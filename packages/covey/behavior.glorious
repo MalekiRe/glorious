@@ -103,8 +103,8 @@ fn main() -> i64 {
     let mut second = App::new().register<i64>().build().into_world();
     let a = first.spawn_bundle(());
     let b = second.spawn_bundle(());
-    discard(first.insert(a, 10));
-    discard(second.insert(b, 20));
+    discard(first.insert(a, 10i64));
+    discard(second.insert(b, 20i64));
     flag(a != b);
     flag(second.contains(a));
     flag(second.get<i64>(a).is_none());
@@ -115,7 +115,7 @@ fn main() -> i64 {
     flag(first.get<i64>(a).is_some());
     let fresh = first.spawn_bundle(());
     flag(if(fresh.index == a.index) { fresh.generation != a.generation } else { true });
-    discard(first.insert(fresh, 50));
+    discard(first.insert(fresh, 50i64));
     println(match(first.get<i64>(fresh)) { Some(n) => *n, None => 0 });
     println(match(second.get<i64>(b)) { Some(n) => *n, None => 0 });
     println("--");

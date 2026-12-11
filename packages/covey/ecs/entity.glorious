@@ -1,0 +1,237 @@
+// Entity handles, packed sparse-set `Column<T>` storage, linear `ColumnLease<T>`,
+// world `Resource<T>` slots, mutability markers, and storage layout choices.
+
+use std::vec::{Vec};
+
+// An entity: a place in the columns, and which of the entities that have had
+// that place this one is.
+// (And which world it is of: one world's entity is none of another's.)
+pub struct Entity { pub index: usize, pub generation: i64, pub world: i64 }
+impl Eq for Entity {}
+impl Clone for Entity {}
+impl Entity {
+    // An entity no world has, to start with where one is needed.
+    pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
+}
+
+pub(crate) fn same_entity(a: Entity, b: Entity) -> Bool {
+    a.index == b.index and { a.generation == b.generation } and { a.world == b.world }
+}
+
+pub(crate) fn copied(list: &Vec<Entity>) -> Vec<Entity> {
+    let mut out = Vec::with_capacity(list.len());
+    for(0..list.len()) { i => out.push(list[i]); };
+    out
+}
+
+pub(crate) fn not_b(b: Bool) -> Bool { not(b) }
+
+// One component's values: packed, each with the entity it belongs to, and
+// for each entity's place where its value is among them. With each value,
+// when it was put in and when it was last changed (`now`: the time a write
+// through the column is now).
+pub struct Column<T> {
+    pub dense: Vec<T>,
+    pub owners: Vec<Entity>,
+    pub slots: Vec<Option<usize>>,
+    pub(crate) added: Vec<i64>,
+    pub(crate) changed: Vec<i64>,
+    pub(crate) now: i64,
+    pub(crate) sparse: Bool,
+    pub(crate) summary: Bool
+}
+
+// Linear `Use<[1, 1]>` column lease: guarantees at compile time that a column
+// lent out of a `World` is returned via `World::return_column` exactly once!
+pub struct ColumnLease<T> {
+    pub column: Column<T>
+}
+impl<T> Use<[1, 1]> for ColumnLease<T> {}
+
+pub fn empty_column<T>() -> Column<T> {
+    Column {
+        dense: Vec::new(),
+        owners: Vec::new(),
+        slots: Vec::new(),
+        added: Vec::new(),
+        changed: Vec::new(),
+        now: 0,
+        sparse: false,
+        summary: false
+    }
+}
+
+// Where an entity's value is in a column, if it has one there.
+pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> Option<usize> {
+    match(element(&column.slots, entity.index)) {
+        Some(slot) => match(*slot) {
+            Some(at) => if(column.owners[at].generation == entity.generation) { Some(at) } else { None },
+            None => None
+        },
+        None => None
+    }
+}
+
+// An entity's value in a column, kept: a system that has the column gives it.
+pub fn give<T>(column: &mut Column<T>, entity: Entity, value: T) { column_insert(column, entity, value) }
+
+pub(crate) fn column_insert<T>(column: &mut Column<T>, entity: Entity, value: T) {
+    while({ column.slots.len() <= entity.index }) { column.slots.push(None) };
+    match(column.slots[entity.index]) {
+        Some(at) =>
+            column.dense[at] = value;
+            column.owners[at] = entity;
+            column.changed[at] = column.now,
+        None =>
+            column.slots[entity.index] = Some(column.dense.len());
+            column.dense.push(value);
+            column.owners.push(entity);
+            column.added.push(column.now);
+            column.changed.push(column.now)
+    }
+}
+
+// Take an entity's value out: the last value moves into its place.
+pub(crate) fn column_remove<T>(column: &mut Column<T>, entity: Entity) -> Option<T> {
+    match(slot_of(&*column, entity)) {
+        None => None,
+        Some(at) =>
+            let last = column.dense.len() - 1;
+            let moved = column.owners[last];
+            let _ = column.owners.pop();
+            match(column.added.pop()) { Some(t) => if(at < last) { column.added[at] = t };, None => () };
+            match(column.changed.pop()) { Some(t) => if(at < last) { column.changed[at] = t };, None => () };
+            match(column.dense.pop()) {
+                None => None,
+                Some(final) =>
+                    column.slots[entity.index] = None;
+                    if(at == last) { Some(final) } else {
+                        column.owners[at] = moved;
+                        column.slots[moved.index] = Some(at);
+                        Some(replace(&mut column.dense[at], final))
+                    }
+            }
+    }
+}
+
+// The column of `T` among a world's columns. Of the two implementations the
+// first is for a tuple whose first column is `T`'s; the second looks further.
+// A world that has no column of `T` has no implementation: a system that
+// asks for one does not compile.
+pub trait Get<T> {
+    fn take(&mut Self) -> Column<T>
+    fn put(&mut Self, Column<T>)
+    fn has(&Self, Entity) -> Bool
+    fn column(&Self) -> &Column<T>
+    fn column_mut(&mut Self) -> &mut Column<T>
+}
+impl<T, R> Get<T> for (Column<T>, R) {
+    fn take(columns: &mut (Column<T>, R)) -> Column<T> { replace(&mut columns.0, empty_column()) }
+    fn put(columns: &mut (Column<T>, R), column: Column<T>) { columns.0 = column; }
+    fn has(columns: &(Column<T>, R), entity: Entity) -> Bool { slot_of(&columns.0, entity).is_some() }
+    fn column(columns: &(Column<T>, R)) -> &Column<T> { &columns.0 }
+    fn column_mut(columns: &mut (Column<T>, R)) -> &mut Column<T> { &mut columns.0 }
+}
+impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> {
+    fn take(columns: &mut (Column<H>, R)) -> Column<T> { <R as Get<T>>::take(&mut columns.1) }
+    fn put(columns: &mut (Column<H>, R), column: Column<T>) { <R as Get<T>>::put(&mut columns.1, column) }
+    fn has(columns: &(Column<H>, R), entity: Entity) -> Bool { <R as Get<T>>::has(&columns.1, entity) }
+    fn column(columns: &(Column<H>, R)) -> &Column<T> { <R as Get<T>>::column(&columns.1) }
+    fn column_mut(columns: &mut (Column<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut columns.1) }
+}
+impl<T, H, R> Get<T> for (Resource<H>, R) where R: Get<T> {
+    fn take(columns: &mut (Resource<H>, R)) -> Column<T> { <R as Get<T>>::take(&mut columns.1) }
+    fn put(columns: &mut (Resource<H>, R), column: Column<T>) { <R as Get<T>>::put(&mut columns.1, column) }
+    fn has(columns: &(Resource<H>, R), entity: Entity) -> Bool { <R as Get<T>>::has(&columns.1, entity) }
+    fn column(columns: &(Resource<H>, R)) -> &Column<T> { <R as Get<T>>::column(&columns.1) }
+    fn column_mut(columns: &mut (Resource<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut columns.1) }
+}
+
+// One value the whole world has, kept among its columns: a score, a clock.
+// While a system has it, it is out of its place.
+// (`fresh`: given while the app was built, its hooks not yet run.)
+pub struct Resource<T> { pub(crate) value: Option<T>, pub(crate) fresh: Bool }
+
+// What a system names a resource by: `score: Res<Score>`, `speed: ResMut<Speed>`.
+// A system that takes one runs only while the world has it; one that takes
+// `Option<Res<T>>` runs either way.
+pub type Res<'a, T> = &'a T;
+pub type ResMut<'a, T> = &'a mut T;
+
+// The resource of type `T` among a world's columns, found as a column is.
+pub trait Holds<T> {
+    fn slot(&Self) -> &Option<T>
+    fn slot_mut(&mut Self) -> &mut Option<T>
+}
+impl<T, R> Holds<T> for (Resource<T>, R) {
+    fn slot(columns: &(Resource<T>, R)) -> &Option<T> { &columns.0.value }
+    fn slot_mut(columns: &mut (Resource<T>, R)) -> &mut Option<T> { &mut columns.0.value }
+}
+impl<T, H, R> Holds<T> for (Resource<H>, R) where R: Holds<T> {
+    fn slot(columns: &(Resource<H>, R)) -> &Option<T> { <R as Holds<T>>::slot(&columns.1) }
+    fn slot_mut(columns: &mut (Resource<H>, R)) -> &mut Option<T> { <R as Holds<T>>::slot_mut(&mut columns.1) }
+}
+impl<T, H, R> Holds<T> for (Column<H>, R) where R: Holds<T> {
+    fn slot(columns: &(Column<H>, R)) -> &Option<T> { <R as Holds<T>>::slot(&columns.1) }
+    fn slot_mut(columns: &mut (Column<H>, R)) -> &mut Option<T> { <R as Holds<T>>::slot_mut(&mut columns.1) }
+}
+
+// The value of a resource the world has, taken from its place (which keeps
+// none), and whether its hooks are yet to run; none if it has none.
+pub trait TakesResource<T> { fn take_resource(&mut Self) -> Option<(T, Bool)> }
+impl<T> TakesResource<T> for () { fn take_resource(columns: &mut ()) -> Option<(T, Bool)> { None } }
+impl<T, R> TakesResource<T> for (Resource<T>, R) {
+    fn take_resource(columns: &mut (Resource<T>, R)) -> Option<(T, Bool)> {
+        let fresh = columns.0.fresh;
+        columns.0.fresh = false;
+        match(replace(&mut columns.0.value, None)) { Some(v) => Some((v, fresh)), None => None }
+    }
+}
+impl<T, H, R> TakesResource<T> for (Resource<H>, R) where R: TakesResource<T> {
+    fn take_resource(columns: &mut (Resource<H>, R)) -> Option<(T, Bool)> { <R as TakesResource<T>>::take_resource(&mut columns.1) }
+}
+impl<T, H, R> TakesResource<T> for (Column<H>, R) where R: TakesResource<T> {
+    fn take_resource(columns: &mut (Column<H>, R)) -> Option<(T, Bool)> { <R as TakesResource<T>>::take_resource(&mut columns.1) }
+}
+
+// The resource taken out of its place, and put back.
+pub(crate) fn lift<T, S>(columns: &mut S) -> Option<T> where S: Holds<T> { replace(<S as Holds<T>>::slot_mut(columns), None) }
+pub(crate) fn lower<T, S>(columns: &mut S, value: T) where S: Holds<T> { *<S as Holds<T>>::slot_mut(columns) = Some(value); }
+
+// Components that are never written in place, upstream's `Immutable`:
+// `impl Mutability for Level { type Writes = Immutable; }`. A query's `&mut
+// Level`, `get_mut<Level>`, a `ResMut<Level>` and a system's `&mut
+// Column<Level>` are then refused; a new value is inserted instead, so its
+// hooks see every change. Any other component is `Mutable`.
+pub struct Mutable
+pub struct Immutable
+pub trait Mutability { type Writes; }
+impl<T> Mutability for T { type Writes = Mutable; }
+pub trait InPlace {}
+impl InPlace for Mutable {}
+pub trait Writable {}
+impl<T> Writable for T where <T as Mutability>::Writes: InPlace {}
+
+// How a component's column is kept, upstream's `Components<T, SUMMARY>` and
+// `Sparse<T>`: `app.storage<Sparse<Marker>>()`, or a plugin's `type Storage`.
+pub struct Sparse<T> { none: [T; 0] }
+pub struct Summarized<T> { none: [T; 0] }
+pub struct Dense<T> { none: [T; 0] }
+pub struct Keeping { pub sparse: Bool, pub summary: Bool }
+pub trait StorageChoice<S> { fn choose(&mut S) }
+impl<T, S> StorageChoice<S> for Sparse<T> where S: Get<T> { fn choose(columns: &mut S) { <S as Get<T>>::column_mut(columns).sparse = true } }
+impl<T, S> StorageChoice<S> for Summarized<T> where S: Get<T> { fn choose(columns: &mut S) { <S as Get<T>>::column_mut(columns).summary = true } }
+impl<T, S> StorageChoice<S> for Dense<T> where S: Get<T> { fn choose(columns: &mut S) { () } }
+impl<S> StorageChoice<S> for () { fn choose(columns: &mut S) { () } }
+impl<A, B, S> StorageChoice<S> for (A, B) where A: StorageChoice<S>, B: StorageChoice<S> {
+    fn choose(columns: &mut S) { <A as StorageChoice<S>>::choose(columns); <B as StorageChoice<S>>::choose(columns) }
+}
+
+// (Says that `Disabled` was put on by a subtree toggle.)
+pub struct HiddenBy
+
+// How a component is copied when its entity is: one that is `Clone`, by its
+// `clone`, as upstream's `Clone` components are. Any other is not copied.
+pub trait Cloner { const CLONER: Option<fn(&Self) -> Self>; }
+impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(clone); }
+impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }

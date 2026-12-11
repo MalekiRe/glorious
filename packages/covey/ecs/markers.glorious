@@ -1,0 +1,182 @@
+// Relation kinds & marker traits, `OneOf` groups, `Disabled`/`Disabling`,
+// lifecycle & state marker types, and diagnostic data types.
+
+use std::vec::{Vec};
+use super::entity::{Entity, Column, Mutability, Immutable};
+
+// A relation whose sources end with their target (upstream's `LINKED`):
+// `impl Linked for ChildOf { const LINKED: Bool = true; }`.
+pub trait Linked { const LINKED: Bool; }
+impl<T> Linked for T { const LINKED: Bool = false; }
+
+// Relations: an entity that relates to another has a `Relates<R>` (one target)
+// or `Links<R>` (many targets); the target has `Sources<R>`.
+pub struct Relates<R> { pub relation: R, pub target: Entity }
+pub struct Links<R> { pub list: Vec<Relates<R>> }
+pub struct Sources<R> { pub list: Vec<Entity> }
+
+pub trait Relation { type Kind; }
+pub struct OneToMany
+pub struct OneToOne
+pub struct ManyToMany
+
+// The relation of a child to its parent.
+pub struct ChildOf
+impl Relation for ChildOf { type Kind = OneToMany; }
+impl Clone for ChildOf {}
+
+// (A relation's columns come with the relation, `app.relation<R>()`, which
+// installs what keeps both sides: not registered as components.)
+pub trait ARelationIsInstalledWithAppRelation {}
+pub trait NotALinkColumn {}
+impl<T> NotALinkColumn for T {}
+impl<R> NotALinkColumn for Relates<R> where R: ARelationIsInstalledWithAppRelation {}
+impl<R> NotALinkColumn for Links<R> where R: ARelationIsInstalledWithAppRelation {}
+impl<R> NotALinkColumn for Sources<R> where R: ARelationIsInstalledWithAppRelation {}
+
+// (A relation's links are changed through the world, `relate` and `unrelate`.)
+impl<R> Mutability for Relates<R> { type Writes = Immutable; }
+impl<R> Mutability for Links<R> { type Writes = Immutable; }
+impl<R> Mutability for Sources<R> { type Writes = Immutable; }
+
+// A relation kept as pairs (upstream's `FRAGMENTING`, zero-sized payload).
+pub trait Fragmenting: NilRepresented {}
+pub trait FragmentIs { const FRAGMENTS: Bool; }
+impl<R> FragmentIs for R where R: Fragmenting { const FRAGMENTS: Bool = true; }
+impl<R> FragmentIs for R { const FRAGMENTS: Bool = false; }
+
+// Whether a component is seen as one: a fragmenting relation's link is not.
+pub trait Visible { fn visible() -> Bool }
+impl<T> Visible for T { fn visible() -> Bool { true } }
+impl<R> Visible for Relates<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
+impl<R> Visible for Links<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
+
+// What part of what an entity is a component says, beside that it has it:
+// a fragmenting relation's target.
+pub trait PairKey { fn pair_key(&Self) -> String }
+impl<T> PairKey for T { fn pair_key(value: &T) -> String { String::new() } }
+impl<R> PairKey for Relates<R> where R: FragmentIs {
+    fn pair_key(link: &Relates<R>) -> String { if(<R as FragmentIs>::FRAGMENTS) { String::from("->") + link.target.index.to_string().as_str() } else { String::new() } }
+}
+impl<R> PairKey for Links<R> where R: FragmentIs {
+    fn pair_key(links: &Links<R>) -> String {
+        let mut out = String::new();
+        if(<R as FragmentIs>::FRAGMENTS) {
+            for(0..links.list.len()) { i => let link = &links.list[i]; out.push_str("->"); out.push_str(link.target.index.to_string().as_str()); }
+        };
+        out
+    }
+}
+
+// Whether two values of a relation are the same link.
+pub trait SameLink { fn same_link(&Self, &Self) -> Bool }
+impl<R> SameLink for R where R: Eq, R: Clone { fn same_link(a: &R, b: &R) -> Bool { clone(a) == clone(b) } }
+impl<R> SameLink for R { fn same_link(a: &R, b: &R) -> Bool { false } }
+
+// A relation no chain of links may close into a cycle (upstream's `ACYCLIC`).
+pub trait Acyclic {}
+pub trait AcyclicIs { const ACYCLIC: Bool; }
+impl<T> AcyclicIs for T where T: Acyclic { const ACYCLIC: Bool = true; }
+impl<T> AcyclicIs for T { const ACYCLIC: Bool = false; }
+
+// Mutually exclusive `OneOf` groups.
+pub trait OneOf { type Groups; }
+impl<T> OneOf for T { type Groups = (); }
+
+// Whether two types are one.
+pub trait Same<T> { fn same() -> Bool }
+impl<T> Same<T> for T { fn same() -> Bool { true } }
+impl<T, U> Same<T> for U { fn same() -> Bool { false } }
+
+// Whether a list of groups has `G`; whether two lists share one.
+pub trait HasGroup<G> { fn has_group() -> Bool }
+impl<G> HasGroup<G> for () { fn has_group() -> Bool { false } }
+impl<G, H, ..R> HasGroup<G> for (H, ..R) where H: Same<G>, (..R): HasGroup<G> {
+    fn has_group() -> Bool { if(<H as Same<G>>::same()) { true } else { <(..R) as HasGroup<G>>::has_group() } }
+}
+pub trait Shares<L> { fn shares() -> Bool }
+impl<L> Shares<L> for () { fn shares() -> Bool { false } }
+impl<H, ..R, L> Shares<L> for (H, ..R) where L: HasGroup<H>, (..R): Shares<L> {
+    fn shares() -> Bool { if(<L as HasGroup<H>>::has_group()) { true } else { <(..R) as Shares<L>>::shares() } }
+}
+
+// Entities that are disabled: hidden from queries that do not mention the
+// disabling component.
+pub struct Disabled
+pub trait Disabling { const DISABLES: Bool; }
+impl<T> Disabling for T { const DISABLES: Bool = false; }
+impl Disabling for Disabled { const DISABLES: Bool = true; }
+
+// Named schedule/type marker (backed by `self_name()`).
+pub trait Schedule { const NAME: &'static str; }
+impl<T> Schedule for T { const NAME: &'static str = self_name(); }
+
+// Runtime touch & execution diagnostics.
+pub struct Touch { pub write: Bool, pub name: &'static str }
+impl Use<[0, *]> for Touch {}
+impl Clone for Touch { fn clone(t: &Touch) -> Touch { *t } }
+pub struct Stepper { pub(crate) at: i64, pub(crate) target: i64, pub(crate) kind: i64, pub(crate) flag: Bool }
+pub struct StepReport { pub index: i64, pub kind: i64, pub flag: Bool, pub finished: Bool }
+pub struct SystemInfo { pub id: usize, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
+impl SystemInfo {
+    pub fn writes(info: &Self) -> Vec<&'static str> { touched(&info.touches, true) }
+    pub fn reads(info: &Self) -> Vec<&'static str> { touched(&info.touches, false) }
+}
+fn touched(touches: &Vec<Touch>, write: Bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for(0..touches.len()) { i => if(touches[i].write == write) { out.push(touches[i].name) }; };
+    out
+}
+
+pub enum ExecutionMode { Parallel, Serial }
+pub struct WorkerPool { pub(crate) threads: i64, pub(crate) least: i64 }
+impl WorkerPool {
+    pub fn new(threads: i64) -> WorkerPool { WorkerPool { threads: threads, least: 2 } }
+    pub fn with_min_parallel_work(pool: Self, least: i64) -> WorkerPool { WorkerPool { threads: pool.threads, least: least } }
+    pub fn install<R, e: EffectRow>(pool: &Self, f: fn() -> R / e) -> R / e { f() }
+}
+pub enum BridgeError { Invalid, Closed }
+pub enum TaskStatus { NotStarted, WaitingFor(&'static str), WaitingOnItsOwn, Finished }
+
+// World diff & component history snapshots.
+pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
+pub struct History<T> { pub entities: Vec<Vec<Entity>>, pub values: Vec<Vec<T>> }
+fn place_in(es: &Vec<Entity>, entity: Entity) -> Option<usize> {
+    let mut at = None;
+    for(0..es.len()) { i => if(es[i] == entity) { at = Some(i) }; };
+    at
+}
+impl<T> History<T> {
+    pub fn new() -> History<T> { History { entities: Vec::new(), values: Vec::new() } }
+    pub fn frames(h: &Self) -> usize { h.entities.len() }
+    pub fn value_at(h: &Self, entity: Entity, frame: usize) -> Option<&T> {
+        if(frame < h.entities.len()) {
+            match(place_in(&h.entities[frame], entity)) { Some(at) => Some(&h.values[frame][at]), None => None }
+        } else { None }
+    }
+    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<usize> { h.first_from(entity, holds, 0) }
+    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize) -> Option<usize> {
+        if(f >= h.entities.len()) { None } else {
+            let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
+            if(now) { Some(f) } else { h.first_from(entity, holds, f + 1) }
+        }
+    }
+    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(usize, usize)> {
+        let held = h.held_at(entity, holds, 0, Vec::new());
+        let mut out = Vec::new();
+        let mut start = None;
+        for(0..held.len()) { f =>
+            if(held[f]) { if(start.is_none()) { start = Some(f) }; } else { if(start is Some(s)) { out.push((s, f - 1)); start = None }; };
+        };
+        if(start is Some(s)) { out.push((s, held.len() - 1)) };
+        out
+    }
+    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize, acc: Vec<Bool>) -> Vec<Bool> {
+        if(f >= h.entities.len()) { acc } else {
+            let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
+            let mut next_acc = acc;
+            next_acc.push(now);
+            h.held_at(entity, holds, f + 1, next_acc)
+        }
+    }
+}

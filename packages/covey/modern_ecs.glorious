@@ -1,0 +1,106 @@
+// Modern Glorious Covey ECS verification:
+// 1. Unified `for` loop (`Each`) on `&mut Query` and `&mut WorldQuery` with `break`/`continue`
+// 2. Linear `Use<[1, 1]>` `ColumnLease<T>` (`lend_column` / `return_column` / `with_column`)
+// 3. Full effect-polymorphic ECS (`add_effect_systems` / `emit_effect` / `run_effect`)
+//    with a custom algebraic `effect Telemetry` and ZERO `/ Console`!
+// 4. Structured `par_join` parallel computation
+// 5. Linear `Use<[1, 1]>` `ScopedApp<S, L>` (`into_scoped` / `emit_effect` / `shutdown`)
+// expect:
+// for_query_sum: 25
+// for_world_query_break: 15
+// lease_count: 3
+// effect_sum: 25
+// par_join: 300
+// scoped_done: 3
+// 0
+mod ecs;
+
+use ecs::{App, World, Entity, Query, Column, ColumnLease, ScopedApp, par_join, effect_exclusive};
+
+struct Tick
+struct Pos(i64)
+struct Vel(i64)
+struct Total(i64)
+
+effect Telemetry {
+    [1, 1] record(i64) -> ()
+}
+
+// Pure + custom-effect system using unified `for(&mut q)` — ZERO `/ Console`!
+fn integrate_and_report(q: &mut Query<(&mut Pos, &Vel), ()>) / Telemetry {
+    for(&mut *q) { (mut p, v) =>
+        p.0 = p.0 + v.0;
+        record(p.0)
+    }
+}
+
+fn run_telemetry<R>(body: fn() -> R / Telemetry) -> (R, i64) {
+    let mut sum = 0;
+    let out = handle body() {
+        record(v, k) => sum = sum + v; k(()),
+        x => x
+    };
+    (out, sum)
+}
+
+fn main() -> i64 {
+    let mut app = App::new()
+        .register<Pos>()
+        .register<Vel>()
+        .insert_resource(Total(0))
+        .add_effect_systems(Tick, integrate_and_report)
+        .build();
+
+    let e1 = app.world.spawn_bundle((Pos(1), Vel(4)));
+    let e2 = app.world.spawn_bundle((Pos(2), Vel(8)));
+    let e3 = app.world.spawn_bundle((Pos(3), Vel(7)));
+
+    // 1..6. Scoped linear `ScopedApp::scope` (matching `UiApp::scope` — guaranteed
+    // shutdown via `defer` on normal return, early `@label`, or effect abort!):
+    let alive_n = ScopedApp::scope(app) { scoped =>
+        // 1. Effect-polymorphic `emit_effect` + unified `for(&mut *q)` (ZERO `/ Console`!):
+        let (_, telemetry_sum) = run_telemetry(fn() / Telemetry {
+            scoped.emit_effect(&Tick)
+        });
+        println(String::from("for_query_sum: ") + telemetry_sum.to_string().as_str());
+
+        // 2. Unified `for(&mut wq)` with `break` on `WorldQuery`:
+        // After integrate: Pos are 5, 10, 10 -> summing until >= 15 stops at 5 + 10 = 15!
+        let mut partial = 0;
+        {
+            let mut wq = scoped.world_mut().query<(&Pos,)>();
+            for(&mut wq) { (p,) =>
+                partial = partial + p.0;
+                if(partial >= 15) { break(()) };
+            }
+        };
+        println(String::from("for_world_query_break: ") + partial.to_string().as_str());
+
+        // 3. Linear `ColumnLease<T>` via `lend_column` / `return_column`:
+        let lease = scoped.world_mut().lend_column<Pos>();
+        let n_pos = lease.column.dense.len();
+        scoped.world_mut().return_column(lease);
+        println(String::from("lease_count: ") + n_pos.to_string().as_str());
+
+        // 4. `with_column` effect-polymorphic access with custom `Telemetry` + linear `defer`:
+        let (_, col_sum) = run_telemetry(fn() / Telemetry {
+            scoped.world_mut().with_column<Pos, _, _, _>(fn(col: &mut Column<Pos>) / Telemetry {
+                for(0..col.dense.len()) { i => record(col.dense[i].0) }
+            })
+        });
+        println(String::from("effect_sum: ") + col_sum.to_string().as_str());
+
+        // 5. Structured `par_join`:
+        let (a, b) = par_join(
+            fn() -> i64 / {std::thread::Threads, Console} { 100 },
+            fn() -> i64 / {std::thread::Threads, Console} { 200 }
+        );
+        println(String::from("par_join: ") + (a + b).to_string().as_str());
+
+        (if(scoped.world().contains(e1)) { 1 } else { 0 })
+            + (if(scoped.world().contains(e2)) { 1 } else { 0 })
+            + (if(scoped.world().contains(e3)) { 1 } else { 0 })
+    };
+    println(String::from("scoped_done: ") + alive_n.to_string().as_str());
+    0
+}
