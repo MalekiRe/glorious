@@ -17,7 +17,7 @@ use std::vec::{Vec};
 use std::text::{String};
 use std::fs;
 use std::host::{run_host, FileRead, FileWrite};
-use std::thread::{Mutex, share, lock};
+use std::thread::{Shared, share, with_shared_mut};
 
 use layout::{
     LayoutArena, OpenElem, ElemConfig, SizingAxis, Padding, Direction,
@@ -783,8 +783,8 @@ fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
 }
 
 fn test_issue20_defer_runs_on_cancel() / Console {
-    let cleanups = Mutex::new(0i64);
-    let read_cleanups = fn(m: &Mutex<i64>) -> i64 { lock(m, fn(v: &mut i64) -> i64 { *v }) };
+    let cleanups = Shared::new(0i64);
+    let read_cleanups = fn(m: &Shared<i64>) -> i64 { with_shared_mut(m, fn(v: &mut i64) -> i64 { *v }) };
 
     let mut slot: Option<UiApp> = Some(UiApp::new(640.0f32, 400.0f32));
     defer {
@@ -806,31 +806,31 @@ fn test_issue20_defer_runs_on_cancel() / Console {
 
             let c1 = share(&cleanups);
             UiApp::attach_behavior(app, sub_panel, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, EV_CLICK));
                 cx
             });
             let c2 = share(&cleanups);
             UiApp::attach_behavior(app, sub_child, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, int_or(EV_CLICK, EV_KEY)));
                 cx
             });
             let c3 = share(&cleanups);
             UiApp::attach_behavior(app, sibling, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c3, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c3, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, EV_CLICK));
                 cx
             });
             let c4 = share(&cleanups);
             UiApp::attach_behavior(app, survivor, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c4, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c4, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, EV_CLICK));
                 cx
             });
             let c5 = share(&cleanups);
             UiApp::attach_behavior(app, lazy_dead, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c5, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c5, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, EV_CLICK));
                 cx
             });
@@ -872,7 +872,7 @@ fn test_issue20_defer_runs_on_cancel() / Console {
     let fresh_ent = UiWorld::spawn_node(&mut fresh_app.world, Entity::none(), UiStyle::row());
     let c6 = share(&cleanups);
     UiApp::attach_behavior(&mut fresh_app, fresh_ent, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-        defer { lock(&c6, fn(v: &mut i64) { *v = *v + 1 }) };
+        defer { with_shared_mut(&c6, fn(v: &mut i64) { *v = *v + 1 }) };
         discard(on_any(&mut cx, EV_CLICK));
         cx
     });
@@ -890,8 +890,8 @@ fn test_issue20_defer_runs_on_cancel() / Console {
 }
 
 fn test_issue20_scoped_uiapp() / Console {
-    let cleanups = Mutex::new(0i64);
-    let read_cleanups = fn(m: &Mutex<i64>) -> i64 { lock(m, fn(v: &mut i64) -> i64 { *v }) };
+    let cleanups = Shared::new(0i64);
+    let read_cleanups = fn(m: &Shared<i64>) -> i64 { with_shared_mut(m, fn(v: &mut i64) -> i64 { *v }) };
 
     // 1. Normal return from UiApp::scope returns computed value & runs fiber defers
     let c1 = share(&cleanups);
@@ -900,7 +900,7 @@ fn test_issue20_scoped_uiapp() / Console {
         let btn = spawn_button(app, root, "Scoped");
         let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
         UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-            defer { lock(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
+            defer { with_shared_mut(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
             discard(on_any(&mut cx, EV_CLICK));
             cx
         });
@@ -920,7 +920,7 @@ fn test_issue20_scoped_uiapp() / Console {
             discard(spawn_button(app, root, "EarlyBtn"));
             let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
             UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { lock(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
+                defer { with_shared_mut(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
                 discard(on_any(&mut cx, EV_CLICK));
                 cx
             });

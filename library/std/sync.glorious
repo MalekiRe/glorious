@@ -345,6 +345,20 @@ impl<T> Mutex<T> {
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
     }
 
+    pub fn try_with_lock<R, F, E: EffectRow>(self: &Mutex<T>, f: F) -> Option<R> / E
+    where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Returns, F: Use<[0, 1]>, R: Use<[1, 1]> {
+        let acquired = match(AtomicU32::compare_exchange(&self.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
+            Ok(_) => true,
+            Err(_) => false
+        };
+        if(acquired) {
+            defer mutex_unlock_raw(self);
+            Some(f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }))
+        } else {
+            None
+        }
+    }
+
     pub fn get_mut<'a>(self: &'a mut Mutex<T>) -> &'a mut T {
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }
     }
@@ -525,11 +539,46 @@ impl<T> RwLock<T> {
         f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) })
     }
 
+    pub fn try_with_read<R, F, E: EffectRow>(self: &RwLock<T>, f: F) -> Option<R> / E
+    where F: for<'a> Fn<(&'a T,), Output = R, Effects = E>, F: Returns, F: Use<[0, 1]>, R: Use<[1, 1]> {
+        let mut s = AtomicU32::load(&self.state, Ordering::Relaxed);
+        let mut acquired = false;
+        while({ not(acquired) and { s % 2u32 == 0u32 } }) {
+            match(AtomicU32::compare_exchange_weak(&self.state, s, s + 2u32, Ordering::Acquire, Ordering::Relaxed)) {
+                Ok(_) => acquired = true,
+                Err(cur) => s = cur
+            }
+        };
+        if(acquired) {
+            defer rwlock_read_unlock_raw(self);
+            Some(f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) }))
+        } else {
+            None
+        }
+    }
+
     pub fn with_write<R, F, E: EffectRow>(self: &RwLock<T>, f: F) -> R / E
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Returns, F: Use<[1, 1]>, R: Use<[1, 1]> {
         rwlock_write_raw(self);
         defer rwlock_write_unlock_raw(self);
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
+    }
+
+    pub fn try_with_write<R, F, E: EffectRow>(self: &RwLock<T>, f: F) -> Option<R> / E
+    where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Returns, F: Use<[0, 1]>, R: Use<[1, 1]> {
+        let s = AtomicU32::load(&self.state, Ordering::Relaxed);
+        let acquired = if(s <= 1u32) {
+            match(AtomicU32::compare_exchange(&self.state, s, RW_WRITER, Ordering::Acquire, Ordering::Relaxed)) {
+                Ok(_) => true,
+                Err(_) => false
+            }
+        } else { false };
+        if(acquired) {
+            defer rwlock_write_unlock_raw(self);
+            Some(f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }))
+        } else {
+            None
+        }
     }
 
     pub fn get_mut<'a>(self: &'a mut RwLock<T>) -> &'a mut T {

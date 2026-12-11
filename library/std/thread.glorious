@@ -225,20 +225,25 @@ pub fn join_os<T>(t: OsThread<T>) -> T {
 // Another holder of something threads share.
 pub trait Share { fn share(&Self) -> Self }
 
-// A value threads share, changed only by one at a time.
-pub struct Mutex<T> { cell: Held<T> }
-impl<T> Use<[0, *]> for Mutex<T> {}
-impl<T> Mutex<T> {
-    pub fn new(value: T) -> Mutex<T> { Mutex { cell: new_cell(value) } }
+// Canonical lock primitives unified with `std::sync` (3-state futex `Mutex`
+// and writer-preferring futex `RwLock` with linear `Use<[1, 1]>` guards and
+// `defer`-protected scoped callbacks).
+pub use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+impl<T> Share for Arc<T> { fn share(a: &Arc<T>) -> Arc<T> { Arc::clone(a) } }
+
+// Backwards-compatible free-function wrappers delegating directly to
+// `std::sync::Mutex<T>` (preserving `defer` unlock on early `@label` exit or
+// cancelled effects).
+pub fn mutex<T>(value: T) -> Mutex<T> { Mutex::new(value) }
+pub fn lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / e
+where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]>, R: Use<[1, 1]> {
+    Mutex::with_lock(m, f)
 }
-impl<T> Share for Mutex<T> { fn share(m: &Mutex<T>) -> Mutex<T> { Mutex { cell: m.cell } } }
-// Run `f` with the value: no other thread has it meanwhile.
-// (`f` is called once, as Rust's `FnOnce`: it may give away what it holds.)
-pub fn lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]> {
-    let mut value = take_cell(m.cell);
-    defer put_cell(m.cell, value);
-    f(&mut value)
+pub fn try_lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> Option<R> / e
+where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[0, 1]>, R: Use<[1, 1]> {
+    Mutex::try_with_lock(m, f)
 }
+pub fn into_inner<T>(m: Mutex<T>) -> T { Mutex::into_inner(m) }
 
 // A value many threads hold and read.
 pub struct Shared<T> { cell: Held<T> }
@@ -252,6 +257,12 @@ pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T
     let value = take_cell(s.cell);
     defer put_cell(s.cell, value);
     f(&value)
+}
+// Run `f` with mutable access to the shared cell's value.
+pub fn with_shared_mut<T, R, F, e: EffectRow>(s: &Shared<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]> {
+    let mut value = take_cell(s.cell);
+    defer put_cell(s.cell, value);
+    f(&mut value)
 }
 pub fn share<T>(s: &T) -> T where T: Share { <T as Share>::share(s) }
 

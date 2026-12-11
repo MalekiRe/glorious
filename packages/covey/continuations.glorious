@@ -19,7 +19,7 @@
 mod ecs;
 
 use ecs::{App, World, Single, Local, ready, node, parallel, run_if, waits};
-use std::thread::{AtomicInt, fetch_add, load, store, yield_now, Threads, Mutex, lock};
+use std::thread::{AtomicInt, fetch_add, load, store, yield_now, Threads, Shared, with_shared_mut};
 
 use std::vec::{Vec};
 
@@ -65,14 +65,14 @@ fn main() -> i64 {
     say("--");
 
     let total = AtomicInt::new(0);
-    let visits: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+    let visits: Shared<Vec<i64>> = Shared::new(Vec::new());
     let mut app = App::new().register<Gate>()
         .add_systems(Update, ready((
             node(Fork, parallel((
                 fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) },
                 fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) }
             )).run_if(gate_open)),
-            node(Join, fn() { let t = total; let v = visits; let n = load(&t); lock(&v, fn(list: &mut Vec<i64>) { Vec::push(list, n) }) }).after(Fork)
+            node(Join, fn() { let t = total; let v = visits; let n = load(&t); with_shared_mut(&v, fn(list: &mut Vec<i64>) { Vec::push(list, n) }) }).after(Fork)
         )))
         .build();
     let gate = app.world.spawn_bundle((Gate(true),));
@@ -83,7 +83,7 @@ fn main() -> i64 {
         app.emit(&Update);
         k = k + 1
     };
-    say(lock(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
+    say(with_shared_mut(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
     say("--");
 
     let active = AtomicInt::new(0);

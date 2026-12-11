@@ -46,7 +46,7 @@ mod ecs;
 use std::vec::range;
 
 use ecs::{App, World, Entity, Query};
-use std::thread::{Shared, Mutex, lock};
+use std::thread::{Shared, with_shared_mut};
 
 use std::vec::{Vec};
 // A `Vec` with one more at its end.
@@ -56,15 +56,15 @@ struct Position(i64)
 struct Velocity(i64)
 struct Tag
 
-struct Owned { id: i64, drops: Mutex<Vec<i64>> }
+struct Owned { id: i64, drops: Shared<Vec<i64>> }
 impl Drop for Owned {
-    fn drop(o: &mut Owned) { lock(&o.drops, fn(d: &mut Vec<i64>) { d[o.id as usize] = d[o.id as usize] + 1 }) }
+    fn drop(o: &mut Owned) { with_shared_mut(&o.drops, fn(d: &mut Vec<i64>) { d[o.id as usize] = d[o.id as usize] + 1 }) }
 }
 
 fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 fn owned_id(r: &Owned) -> i64 { r.id }
 fn id_of(o: &Option<Owned>) -> i64 { match(o) { Some(r) => owned_id(r), None => 0 - 1 } }
-fn counted(drops: &Mutex<Vec<i64>>, at: usize) -> i64 { lock(&*drops, fn(d: &mut Vec<i64>) -> i64 { d[at] }) }
+fn counted(drops: &Shared<Vec<i64>>, at: usize) -> i64 { with_shared_mut(&*drops, fn(d: &mut Vec<i64>) -> i64 { d[at] }) }
 
 fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Velocity>().register<Tag>().build().into_world();
@@ -127,7 +127,7 @@ fn main() -> i64 {
     say(match(second.get<i64>(b)) { Some(n) => *n, None => 0 });
     say("--");
 
-    let drops = (Mutex::new(fold(range(0, 65), Vec::new(), fn(out: Vec<i64>, i: i64) -> Vec<i64> { pushed(out, 0) })));
+    let drops = (Shared::new(fold(range(0, 65), Vec::new(), fn(out: Vec<i64>, i: i64) -> Vec<i64> { pushed(out, 0) })));
     let mut world = App::new().register<Owned>().register<Tag>().build().into_world();
     let mut owned = Vec::new();
     let mut id = 0;

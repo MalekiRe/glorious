@@ -327,12 +327,12 @@ pub trait Cloner { const CLONER: Option<fn(&Self) -> Self>; }
 impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(clone); }
 impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }
 
-pub struct Bringer<S> { run: Mutex<fn(&mut World<S>, Entity) -> ()> }
+pub struct Bringer<S> { run: ThreadShared<fn(&mut World<S>, Entity) -> ()> }
 impl<S> Use<[0, *]> for Bringer<S> {}
 impl<S> Clone for Bringer<S> { fn clone(b: &Bringer<S>) -> Bringer<S> { *b } }
 
 // The columns, and which entities there are.
-pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
+pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, tick: i64, since: i64, remotes: std::thread::Shared<Vec<Request<S>>>, id: i64,
     bring_names: Vec<&'static str>, bring_fns: Vec<Bringer<S>>,
     // (What was brought since the app last looked: the entity and the component's name.)
     brought_entities: Vec<Entity>, brought_names: Vec<String>,
@@ -341,12 +341,12 @@ pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, t
     hooks: Vec<WorldHook<S>>, direct: Bool,
     // (Where `app.step` is in the pass it is stepping through.)
     stepping: i64 }
-use std::thread::{Mutex, Threads, lock, channel, send, recv};
+use std::thread::{Shared as ThreadShared, Threads, with_shared_mut, channel, send, recv};
 use std::vec::{Vec};
 
 // A `Vec` with one more at its end.
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> where T: Use<[1, 1]> { let mut v = v; Vec::push(&mut v, x); v }
-fn no_remotes<S>() -> Mutex<Vec<Request<S>>> { Mutex::new(Vec::new()) }
+fn no_remotes<S>() -> ThreadShared<Vec<Request<S>>> { std::thread::Shared::new(Vec::new()) }
 
 pub fn spawn<S>(world: &mut World<S>) -> Entity {
     match(Vec::pop(&mut world.free)) {
@@ -914,7 +914,7 @@ impl<S> Bringers<S> for () { fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>
 impl<H, R, S> Bringers<S> for (Column<H>, R) where H: Requires, <H as Requires>::Required: BringsDirect<S>, H: Schedule, R: Bringers<S> {
     fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>>) {
         let (names, fns) = <R as Bringers<S>>::bringers();
-        (pushed(names, <H as Schedule>::NAME), pushed(fns, Bringer { run: Mutex::new(fn(world: &mut World<S>, entity: Entity) { <<H as Requires>::Required as BringsDirect<S>>::bring_direct(world, entity) }) }))
+        (pushed(names, <H as Schedule>::NAME), pushed(fns, Bringer { run: std::thread::Shared::new(fn(world: &mut World<S>, entity: Entity) { <<H as Requires>::Required as BringsDirect<S>>::bring_direct(world, entity) }) }))
     }
 }
 impl<H, R, S> Bringers<S> for (Resource<H>, R) where R: Bringers<S> {
@@ -924,7 +924,7 @@ impl<H, R, S> Bringers<S> for (Resource<H>, R) where R: Bringers<S> {
 fn bring_named<S>(world: &mut World<S>, name: &'static str, entity: Entity) {
     let mut i = 0;
     while({ i < len_at(&world.bring_names) }) {
-        if(world.bring_names[i] == name) { let b: Bringer<S> = world.bring_fns[i]; lock(&b.run, fn(f: &mut fn(&mut World<S>, Entity) -> ()) { (*f)(world, entity) }) } else { () };
+        if(world.bring_names[i] == name) { let b: Bringer<S> = world.bring_fns[i]; with_shared_mut(&b.run, fn(f: &mut fn(&mut World<S>, Entity) -> ()) { (*f)(world, entity) }) } else { () };
         i = i + 1
     }
 }
@@ -3909,7 +3909,7 @@ pub struct On<E, P> { label: fn(E) -> (), systems: P }
 // itself everywhere else, as it did. (A hook's commands are done before the
 // operation that ran it returns, and fire hooks in turn; one whose own
 // commands would run it again stops the program, its handle being taken.)
-pub struct WorldHook<S> { kind: i64, name: &'static str, run: Mutex<fn(&Vec<Entity>, &mut World<S>) -> () / {Console}> }
+pub struct WorldHook<S> { kind: i64, name: &'static str, run: ThreadShared<fn(&Vec<Entity>, &mut World<S>) -> () / {Console}> }
 // (A handle: the table is gone through as a copy, so what a hook's commands
 // do runs the world's hooks too.)
 impl<S> Use<[0, *]> for WorldHook<S> {}
@@ -3922,36 +3922,36 @@ impl<T> LifecycleEvent for OnReplace<T> where T: Schedule { const KIND: i64 = 2;
 impl<T> LifecycleEvent for OnRemove<T> where T: Schedule { const KIND: i64 = 3; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnRemove<T> { OnRemove { entities: entities, none: no_elements() } } }
 
 // A hook's system, where both the app and the world's table reach it.
-pub struct SharedSystem<Q> { shared: Mutex<Q> }
+pub struct SharedSystem<Q> { shared: ThreadShared<Q> }
 impl<Q> Use<[0, *]> for SharedSystem<Q> {}
 impl<E, S, Q> System<E, S> for SharedSystem<Q> where Q: System<E, S> {
-    fn explain(system: &SharedSystem<Q>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), places, writes_all(), out) }
-    fn explain_chain(system: &SharedSystem<Q>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
-    fn system_names(system: &SharedSystem<Q>, names: Vec<String>) -> Vec<String> { lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }) }
+    fn explain(system: &SharedSystem<Q>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(with_shared_mut(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), places, writes_all(), out) }
+    fn explain_chain(system: &SharedSystem<Q>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(with_shared_mut(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
+    fn system_names(system: &SharedSystem<Q>, names: Vec<String>) -> Vec<String> { with_shared_mut(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }) }
     type Prepared = ();
     fn touches(system: &SharedSystem<Q>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>) -> Option<()> { None }
     fn run_prepared(system: &mut SharedSystem<Q>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut SharedSystem<Q>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &SharedSystem<Q>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> {
-        lock(&system.shared, fn(q: &mut Q) -> Option<Vec<String>> { <Q as System<E, S>>::why_not(&*q, name, world, entity) })
+        with_shared_mut(&system.shared, fn(q: &mut Q) -> Option<Vec<String>> { <Q as System<E, S>>::why_not(&*q, name, world, entity) })
     }
     fn step(system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
-        lock(&system.shared, fn(q: &mut Q) -> Stepper { <Q as System<E, S>>::step(q, event, world, commands, at) })
+        with_shared_mut(&system.shared, fn(q: &mut Q) -> Stepper { <Q as System<E, S>>::step(q, event, world, commands, at) })
     }
     fn run(system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
-        lock(&system.shared, fn(q: &mut Q) { <Q as System<E, S>>::run(q, event, world, commands) })
+        with_shared_mut(&system.shared, fn(q: &mut Q) { <Q as System<E, S>>::run(q, event, world, commands) })
     }
 }
 pub trait LendsHook<E, S> { fn world_hook(&Self) -> WorldHook<S> }
 impl<E, S, Q> LendsHook<E, S> for SharedSystem<Q> where Q: System<E, S>, E: LifecycleEvent {
     fn world_hook(system: &SharedSystem<Q>) -> WorldHook<S> {
         let shared = std::thread::share(&system.shared);
-        WorldHook { kind: <E as LifecycleEvent>::KIND, name: <E as LifecycleEvent>::component(), run: Mutex::new(fn(entities: &Vec<Entity>, world: &mut World<S>) {
+        WorldHook { kind: <E as LifecycleEvent>::KIND, name: <E as LifecycleEvent>::component(), run: std::thread::Shared::new(fn(entities: &Vec<Entity>, world: &mut World<S>) {
             let mine = shared;
             let event = <E as LifecycleEvent>::of(clone(entities));
             let mut commands = no_commands(&*world);
-            lock(&mine, fn(q: &mut Q) { <Q as System<E, S>>::run(q, &event, world, &mut commands) });
+            with_shared_mut(&mine, fn(q: &mut Q) { <Q as System<E, S>>::run(q, &event, world, &mut commands) });
             apply(commands, world)
         }) }
     }
@@ -4009,7 +4009,7 @@ fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>)
     let mut i = 0;
     while({ i < len_at(&hooks) }) {
         let hook: WorldHook<S> = hooks[i];
-        if(if(hook.kind == kind) { hook.name == name } else { false }) { lock(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(none, world) }) } else { () };
+        if(if(hook.kind == kind) { hook.name == name } else { false }) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(none, world) }) } else { () };
         i = i + 1
     }
 }
@@ -4022,7 +4022,7 @@ fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, ent
         while({ i < len_at(&hooks) }) {
             let hook: WorldHook<S> = hooks[i];
             if(hook.kind == kind) {
-                if(named_in(names, hook.name)) { lock(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(entities, world) }) } else { () }
+                if(named_in(names, hook.name)) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(entities, world) }) } else { () }
             } else { () };
             i = i + 1
         }
@@ -5068,7 +5068,7 @@ impl<S, O, ..P, L, Ts, Lc, F> RunsRemote<S, O> for Waits<F>
     }
     fn remote_touches() -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
 }
-pub struct Remote<S> { queue: Mutex<Vec<Request<S>>> }
+pub struct Remote<S> { queue: ThreadShared<Vec<Request<S>>> }
 // (A handle to the world's queue: as many as like, each the same queue.)
 impl<S> Use<[0, *]> for Remote<S> {}
 impl<S> World<S> {
@@ -5085,7 +5085,7 @@ impl<S> Remote<S> {
         let asked = bridge_request<S, F, O>(<P as Schedule>::NAME, f, tx);
         // (Not queued where the app has ended: let go, which tells the
         // asker so.)
-        let refused = lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> Option<Request<S>> { if(is_closed(&*queue)) { Some(asked) } else { Vec::push(queue, asked); None } });
+        let refused = with_shared_mut(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> Option<Request<S>> { if(is_closed(&*queue)) { Some(asked) } else { Vec::push(queue, asked); None } });
         match(refused) { Some(r) => fail_request(r), None => () };
         match(recv(&rx)) { Some(answer) => answer, None => Err(BridgeError::Closed) }
     }
@@ -5094,11 +5094,11 @@ impl<S> Remote<S> {
         discard(point);
         let (tx, rx) = channel();
         let asked = until_request<S, F, O>(<P as Schedule>::NAME, f, tx);
-        lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) { Vec::push(queue, asked) });
+        with_shared_mut(&remote.queue, fn(queue: &mut Vec<Request<S>>) { Vec::push(queue, asked) });
         match(recv(&rx)) { Some(out) => out, None => abort("the app ended before the sync point ran") }
     }
     // How many requests wait.
-    pub fn waiting(remote: &Self) -> usize { lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> usize { len_at(&*queue) }) }
+    pub fn waiting(remote: &Self) -> usize { with_shared_mut(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> usize { len_at(&*queue) }) }
 }
 // What is asked of a sync point: run `f` there, and send back what it gave.
 fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Result<O, BridgeError>>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
@@ -5176,7 +5176,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
         if(<P as PointKind>::EXCLUSIVE) { None } else {
             let name = <P as Schedule>::NAME;
             let allowed = <P as PointTouches>::point_touches();
-            let asked = lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::new()) });
+            let asked = with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::new()) });
             let mut kept = Vec::new();
             let mut mine = Vec::new();
             let mut each = into_iter(asked);
@@ -5187,7 +5187,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
                     true,
                 None => false
             } }) { () };
-            lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) });
+            with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) });
             Some((ptr_mut(world), mine, Vec::new()))
         }
     }
@@ -5209,7 +5209,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
     fn finish(system: &mut SyncPointOf<P>, world: &mut World<S>, prepared: (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>)) {
         let (_, left, again) = prepared;
         let back = join_onto(left, again);
-        lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(back, later) })
+        with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(back, later) })
     }
     fn why_not(system: &SyncPointOf<P>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut SyncPointOf<P>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
@@ -5220,7 +5220,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
     }
     fn run(system: &mut SyncPointOf<P>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
         let name = <P as Schedule>::NAME;
-        let asked = lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::new()) });
+        let asked = with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::new()) });
         let mut kept = Vec::new();
         let mut mine = Vec::new();
         let mut each = into_iter(asked);
@@ -5244,7 +5244,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
                 match(std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(world, commands) })) { Some(later) => Vec::push(&mut kept, later), None => () }
             }
         };
-        lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) })
+        with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) })
     }
 }
 fn first_of<S>(all: Vec<Request<S>>) -> (Request<S>, Vec<Request<S>>) {
@@ -5456,11 +5456,11 @@ pub struct App<S, L> { pub world: World<S>, systems: L, guard: AppGuard<S> }
 // What ends with an app: what other threads ask of its world. When it does,
 // what is queued is let go, each asker told the world is closed, and a mark
 // is left that any asking after finds (`BridgeError::Closed`).
-pub struct AppGuard<S> { queue: Mutex<Vec<Request<S>>> }
+pub struct AppGuard<S> { queue: ThreadShared<Vec<Request<S>>> }
 fn guard_of<S>(world: &World<S>) -> AppGuard<S> { AppGuard { queue: std::thread::share(&world.remotes) } }
 impl<S> Drop for AppGuard<S> {
     fn drop(g: &mut AppGuard<S>) {
-        let left = lock(&g.queue, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::from_array([closed_mark()])) });
+        let left = with_shared_mut(&g.queue, fn(queue: &mut Vec<Request<S>>) -> Vec<Request<S>> { replace(queue, Vec::from_array([closed_mark()])) });
         let mut each = into_iter(left);
         while({ match(next(&mut each)) { Some(r) => fail_request_now(r); true, None => false } }) { () }
     }
@@ -5552,7 +5552,7 @@ impl<S, L> App<S, L> {
     // type: `.on<Hit>(..)`. A system under it may take `&Hit` first.
     pub fn on<E, P, Q>(app: Self, systems: P) -> App<S, (On<E, SharedSystem<Q>>, L)> where P: IntoSystem<E, S, Out = Q> {
         let App { world, systems: before, guard } = app;
-        App { world: world, systems: (On { label: fn(event: E) { () }, systems: SharedSystem { shared: Mutex::new(<P as IntoSystem<E, S>>::into_system(systems)) } }, before), guard: guard }
+        App { world: world, systems: (On { label: fn(event: E) { () }, systems: SharedSystem { shared: std::thread::Shared::new(<P as IntoSystem<E, S>>::into_system(systems)) } }, before), guard: guard }
     }
 
     // Add what a plugin has: its components, then what it builds.
