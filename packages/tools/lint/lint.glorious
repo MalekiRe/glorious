@@ -14,8 +14,8 @@
 //   -h, --help        Show usage and lint rule summary
 //
 // Rules:
-//   GLINT001  `if(cond) { ... } else { () }` -> `if(cond) { ... };` or `when(cond) { ... }`
-//   GLINT002  `match(x) { Some(v) => ..., None => () }` -> `when(x) { v => ... }`
+//   GLINT001  `if(cond) { ... } else { () }` -> `if(cond) { ... };`
+//   GLINT002  `match(x) { Some(v) => ..., None => () }` -> `if(x) { v => ... };`
 //   GLINT003  Hand-rolled counter loop `let mut i = 0; while({ i < n }) { ...; i += 1 }` -> `for(0..n)`
 //   GLINT004  Raw `unsafe { gpu_ld_global_* / gpu_st_global_* }` in `#[gpu_kernel]`
 //   GLINT005  Empty `unsafe { }` block or redundant `unsafe` wrapping pure expressions
@@ -26,7 +26,7 @@
 //   GLINT010  Flag-guarded search loop -> `find_idx` / `any_of` / labeled `@fn` return
 //   GLINT011  Verbose unwrap `match` with identity arm -> `expr else { ... }`
 //   GLINT012  Raw `os_thread_spawn` / `os_thread_join` outside `library/std/`
-//   GLINT013  Redundant `format(&...)` in `str_cat` or chained `String::from(...) + ... + ...`
+//   GLINT013  Legacy `str_cat`, redundant `format(&...)` in `+`, or `String::from("") + ...`
 //   GLINT014  `unsafe { ... }` block missing a `// SAFETY:` comment
 
 use std::vec::{Vec};
@@ -192,8 +192,7 @@ fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     let ikids = Tree::children(t, kids[0]);
                     let cond = unwrap_parens(Tree::text_of(t, ikids[1]));
                     let msg = String::from("redundant `else { () }` on `if` expression");
-                    let sug = "use `if(" + cond + ") { ... };` or `when(" + cond
-                        + ") { ... }` instead";
+                    let sug = "use `if(" + cond + ") { ... };` instead";
                     push_finding_at(t, out, "GLINT001", file, pos, msg, sug)
                 };
             };
@@ -260,8 +259,8 @@ fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                 let msg = String::from(
                                     "single-branch `match` on `Option` with `None => ()`"
                                 );
-                                let sug = "use `when(" + scrut + ") { " + inner
-                                    + " => ... }` instead";
+                                let sug = "use `if(" + scrut + ") { " + inner
+                                    + " => ... };` instead";
                                 push_finding_at(t, out, "GLINT002", file, pos, msg, sug)
                         };
                     };
@@ -1218,7 +1217,7 @@ fn is_write_part_expr_shallow(t: &Tree, node: usize) -> Bool {
         if(kids.len() < 1) { false } else {
             let callee = Tree::text_of(t, kids[0]).trim();
             let base = last_segment(callee);
-            if(base == "str_cat" or { base == "format" } or { callee == "String::from" }
+            if(base == "format" or { callee == "String::from" }
                 or { callee.ends_with("::String::from") } or { callee == "String::new" }) {
                 true
             } else if(Tree::kind(t, kids[0]) == Kind::FieldExpr) {
@@ -1306,15 +1305,53 @@ fn is_plus_binary(t: &Tree, n: usize) -> Bool {
     Tree::kind(t, n) == Kind::BinaryExpr and { Tree::own_token(t, n, "+").is_some() }
 }
 
-fn is_string_from_call(t: &Tree, n: usize) -> Bool {
+fn is_empty_string_ctor(t: &Tree, n: usize) -> Bool {
     let u = unwrap_single_expr(t, n);
     if(Tree::kind(t, u) != Kind::CallExpr) { false } else {
         let kids = Tree::children(t, u);
         if(kids.len() < 2) { false } else {
             let callee = Tree::text_of(t, kids[0]).trim();
-            callee == "String::from" or { callee.ends_with("::String::from") }
+            if(callee == "String::new" or { callee.ends_with("::String::new") }) {
+                true
+            } else if(callee == "String::from" or { callee.ends_with("::String::from") }) {
+                Tree::text_of(t, kids[1]).trim() == "(\"\")"
+            } else { false }
         }
     }
+}
+
+fn check_redundant_format_operand(
+    t: &Tree,
+    file: &str,
+    node: usize,
+    encl_fn: usize,
+    out: &mut Vec<Finding>
+) {
+    let q = unwrap_single_expr(t, node);
+    if(Tree::kind(t, q) == Kind::CallExpr) {
+        let qkids = Tree::children(t, q);
+        if(qkids.len() >= 2 and { last_segment(Tree::text_of(t, qkids[0]).trim()) == "format" }
+            and { Tree::kind(t, qkids[1]) == Kind::ArgList }) {
+            let fakids = Tree::children(t, qkids[1]);
+            if(fakids.len() == 1) {
+                let arg = unwrap_single_expr(t, fakids[0]);
+                let inner = if(Tree::kind(t, arg) == Kind::BorrowExpr) {
+                    let bk = Tree::children(t, arg);
+                    if(bk.len() >= 1) { bk[0] } else { arg }
+                } else { arg };
+                if(is_write_part_expr(t, inner, encl_fn)) {
+                    let (pos, _) = Tree::span(t, q);
+                    push_finding_at(
+                        t, out, "GLINT013", file, pos,
+                        String::from("redundant `format(...)` in `+` string concatenation"),
+                        String::from(
+                            "append directly with `+` instead of intermediate `format(...)`"
+                        )
+                    )
+                };
+            };
+        };
+    };
 }
 
 fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
@@ -1326,61 +1363,43 @@ fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                 if(kids.len() >= 2
                     and { last_segment(Tree::text_of(t, kids[0]).trim()) == "str_cat" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }) {
-                    let encl_fn = enclosing_fn_node(t, c);
-                    let alast = kids[1] + t.nodes[kids[1]].size;
-                    let mut q = kids[1] + 1;
-                    while({ q <= alast }) {
-                        if(Tree::kind(t, q) == Kind::CallExpr) {
-                            let qkids = Tree::children(t, q);
-                            if(qkids.len() >= 2
-                                and { last_segment(Tree::text_of(t, qkids[0]).trim()) == "format" }
-                                and { Tree::kind(t, qkids[1]) == Kind::ArgList }) {
-                                let fakids = Tree::children(t, qkids[1]);
-                                if(fakids.len() == 1) {
-                                    let arg = unwrap_single_expr(t, fakids[0]);
-                                    let inner = if(Tree::kind(t, arg) == Kind::BorrowExpr) {
-                                        let bk = Tree::children(t, arg);
-                                        if(bk.len() >= 1) { bk[0] } else { arg }
-                                    } else { arg };
-                                    if(is_write_part_expr(t, inner, encl_fn)) {
-                                        let (pos, _) = Tree::span(t, q);
-                                        let msg = String::from(
-                                            "redundant `format(...)` inside `str_cat((...))`"
-                                        );
-                                        let sug = String::from(
-                                            "use a single `str_cat((...))` without intermediate `format(...)`"
-                                        );
-                                        push_finding_at(t, out, "GLINT013", file, pos, msg, sug)
-                                    };
-                                };
-                            };
-                        };
-                        q = q + 1
-                    }
+                    let (pos, _) = Tree::span(t, c);
+                    push_finding_at(
+                        t, out, "GLINT013", file, pos,
+                        String::from("legacy `str_cat(...)` call"),
+                        String::from(
+                            "use `+` string concatenation instead (e.g. `\"\" + a + b`)"
+                        )
+                    )
                 };
             } else if(is_plus_binary(t, c)) {
+                let kids = Tree::children(t, c);
+                if(kids.len() == 2) {
+                    let encl_fn = enclosing_fn_node(t, c);
+                    if(not(is_plus_binary(t, unwrap_single_expr(t, kids[0])))) {
+                        check_redundant_format_operand(t, file, kids[0], encl_fn, out)
+                    };
+                    check_redundant_format_operand(t, file, kids[1], encl_fn, out)
+                };
                 let parent_plus = match(Tree::parent(t, c)) {
                     Some(p) => is_plus_binary(t, p),
                     None => false
                 };
                 if(not(parent_plus)) {
                     let mut cur = c;
-                    let mut plus_count = 0usize;
                     while({ is_plus_binary(t, cur) }) {
-                        plus_count = plus_count + 1;
                         let pkids = Tree::children(t, cur);
                         if(pkids.len() >= 1) { cur = unwrap_single_expr(t, pkids[0]) }
                         else { cur = TREE_NONE }
                     };
-                    if(plus_count >= 2 and { cur != TREE_NONE }
-                        and { is_string_from_call(t, cur) }) {
+                    if(cur != TREE_NONE and { is_empty_string_ctor(t, cur) }) {
                         let (pos, _) = Tree::span(t, c);
                         push_finding_at(
                             t, out, "GLINT013", file, pos,
                             String::from(
-                                "chained `String::from(...) + ... + ...` allocates intermediate heap `String`s"
+                                "redundant `String::from(\"\")` / `String::new()` in `+` chain"
                             ),
-                            String::from("use a single `str_cat((...))` instead")
+                            String::from("start with `\"\" + ...` instead")
                         )
                     };
                 };
@@ -1450,6 +1469,18 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 
 // ---------------------------------------------------------------- Autofix engine
 
+fn has_following_semi(t: &Tree, pos: usize) -> Bool {
+    let bs = t.text.as_bytes();
+    let mut i = pos;
+    while({
+        i < bs.len() and {
+            let ch = int(bs[i]);
+            ch == 32 or { ch == 9 } or { ch == 10 } or { ch == 13 }
+        }
+    }) { i = i + 1 };
+    i < bs.len() and { int(bs[i]) == 59 }
+}
+
 fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
     for(0..t.nodes.len()) {
         c =>
@@ -1461,7 +1492,11 @@ fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
                     let (a, b) = Tree::span(t, c);
                     let lhs_text = Tree::text_of(t, kids[0]);
                     if(lhs_text.starts_with("if")) {
-                        let repl = "when" + lhs_text.slice(2, lhs_text.len());
+                        let repl = if(has_following_semi(t, b)) {
+                            String::from(lhs_text)
+                        } else {
+                            lhs_text + ";"
+                        };
                         Vec::push(out, FixEdit {
                             code: String::from("GLINT001"),
                             start: a,

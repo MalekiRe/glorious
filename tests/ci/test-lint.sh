@@ -83,7 +83,7 @@ fn demo(flag: Bool) / {Console} {
 EOF
 out=$(run_lint "$tmp/pos001.glorious")
 assert_contains "GLINT001 code & pos" "$out" "$tmp/pos001.glorious:2:5: warning[GLINT001]:"
-assert_contains "GLINT001 suggestion" "$out" "use \`if(flag) { ... };\` or \`when(flag) { ... }\` instead"
+assert_contains "GLINT001 suggestion" "$out" "use \`if(flag) { ... };\` instead"
 
 # GLINT002: match(...) { Some(x) => ..., None => () }
 cat > "$tmp/pos002.glorious" <<'EOF'
@@ -96,7 +96,7 @@ fn demo(opt: Option<i64>) / {Console} {
 EOF
 out=$(run_lint "$tmp/pos002.glorious")
 assert_contains "GLINT002 code & pos" "$out" "$tmp/pos002.glorious:2:5: warning[GLINT002]:"
-assert_contains "GLINT002 suggestion" "$out" "use \`when(opt) { v => ... }\` instead"
+assert_contains "GLINT002 suggestion" "$out" "use \`if(opt) { v => ... };\` instead"
 
 # GLINT003: Hand-rolled counter loop
 cat > "$tmp/pos003.glorious" <<'EOF'
@@ -275,19 +275,21 @@ cp "$tmp/pos012.glorious" "$tmp/library/std/thread.glorious"
 out_std=$(run_lint "$tmp/library/std/thread.glorious")
 assert_not_contains "GLINT012 allows library/std/" "$out_std" "GLINT012"
 
-# GLINT013: Redundant format(&...) in str_cat and chained String::from(...) + ... + ...
+# GLINT013: Legacy str_cat, redundant format(&...) in +, and String::from("") / String::new() + ...
 cat > "$tmp/pos013.glorious" <<'EOF'
 fn fmt_bad(n: i64, path: &str) -> String {
-    let a = str_cat(("n=", format(&n), " sum=", format(&(2 + 2))));
-    let b = String::from(path) + ": error " + "details";
-    "" + a + " / " + b
+    let a = "n=" + format(&n) + " sum=" + format(&(2 + 2));
+    let b = str_cat((path, ": error"));
+    let c = String::from("") + path + ": details";
+    "" + a + " / " + b + " / " + c
 }
 EOF
 out=$(run_lint "$tmp/pos013.glorious")
-assert_contains "GLINT013 format(&n) trigger" "$out" "$tmp/pos013.glorious:2:28: warning[GLINT013]:"
-assert_contains "GLINT013 format(&(2 + 2)) trigger" "$out" "$tmp/pos013.glorious:2:49: warning[GLINT013]:"
-assert_contains "GLINT013 chained String::from + + trigger" "$out" "$tmp/pos013.glorious:3:13: warning[GLINT013]:"
-assert_contains "GLINT013 suggestion" "$out" "str_cat((...))"
+assert_contains "GLINT013 format(&n) trigger" "$out" "$tmp/pos013.glorious:2:20: warning[GLINT013]:"
+assert_contains "GLINT013 format(&(2 + 2)) trigger" "$out" "$tmp/pos013.glorious:2:43: warning[GLINT013]:"
+assert_contains "GLINT013 legacy str_cat trigger" "$out" "$tmp/pos013.glorious:3:13: warning[GLINT013]:"
+assert_contains "GLINT013 redundant String::from(\"\") trigger" "$out" "$tmp/pos013.glorious:4:13: warning[GLINT013]:"
+assert_contains "GLINT013 suggests + concatenation" "$out" "use \`+\` string concatenation instead"
 
 # GLINT014: unsafe { ... } missing // SAFETY: comment (skips unsafe fn)
 cat > "$tmp/pos014.glorious" <<'EOF'
@@ -362,9 +364,9 @@ fn clean_logic<E: EffectRow>(
     // SAFETY: pointer is aligned and valid for the read.
     let _raw = unsafe { read_unaligned_u32(ptr) };
     let _d = unsafe { *raw_ptr }; // SAFETY: non-null pointer owned by caller
-    // Bool formatting in str_cat and single String::from + are not flagged by GLINT013.
+    // Bool formatting and idiomatic String::from + ... chains are not flagged by GLINT013.
     let _bmsg = "flag=" + format(&a) + " eq=" + format(&(step == 0));
-    let _single = String::from("a") + "b";
+    let _single = String::from("a") + "b" + "c";
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";
     // Idiomatic for_n and unified for(0..n) / for(&xs) / compound assign / one-armed if / bitwise ops.
@@ -512,7 +514,7 @@ assert_contains "--fix --dry-run shows unified diff header" "$dry_out" "--- a/"
 assert_contains "--fix --dry-run rewrites legacy effect row" "$dry_out" "+fn poly<E: EffectRow>(f: fn() -> () / E) -> () / Console + E {"
 assert_contains "--fix --dry-run removes unused mut" "$dry_out" "+    let untouched = 42;"
 assert_contains "--fix --dry-run rewrites while({ true })" "$dry_out" "+    loop {"
-assert_contains "--fix --dry-run rewrites if..else { () }" "$dry_out" "+        when(mutated > 0) {"
+assert_contains "--fix --dry-run rewrites if..else { () }" "$dry_out" "+        };"
 if cmp -s "$tmp/fix_all.glorious" "$tmp/fix_orig.glorious"; then
     ok "--fix --dry-run leaves file unmodified on disk"
 else
@@ -547,7 +549,7 @@ assert_contains "--fix applied GLINT008" "$fixed_text" "fn poly<E: EffectRow>(f:
 assert_contains "--fix applied GLINT006" "$fixed_text" "let untouched = 42;"
 assert_contains "--fix preserved used mut" "$fixed_text" "let mut mutated = 1;"
 assert_contains "--fix applied GLINT009" "$fixed_text" "loop {"
-assert_contains "--fix applied nested GLINT001" "$fixed_text" "when(mutated > 2) { f() }"
+assert_contains "--fix applied nested GLINT001" "$fixed_text" "if(mutated > 2) { f() };"
 
 set +e
 recheck_out=$(run_lint --deny-warnings "$tmp/fix_all.glorious")
