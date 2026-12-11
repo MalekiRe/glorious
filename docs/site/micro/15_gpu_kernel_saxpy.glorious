@@ -15,7 +15,7 @@ pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
 }
 
 fn saxpy_host_check(a: f32, x: &[f32; 4], y: &mut [f32; 4]) {
-    for_n(4usize) { i => y[i] = a * x[i] + y[i] }
+    for(0usize..4usize) { i => y[i] = a * x[i] + y[i] }
 }
 
 fn main() / {Console} {

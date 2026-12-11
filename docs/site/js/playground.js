@@ -100,8 +100,8 @@ fn main() / {Console} {
         let b = place_order("gadget", 5);
         a + b
     });
-    say(str_cat(("test receipt: ", test_id, ", captured ", Vec::len(&logs), " logs")));
-    for_n(Vec::len(&logs)) { i => say(str_cat(("  [", i, "] ", logs[i].as_str()))) }
+    say(str_cat(("test receipt: ", test_id, ", captured ", logs.len(), " logs")));
+    for(0usize..logs.len()) { i => say(str_cat(("  [", i, "] ", logs[i].as_str()))) }
 }`,
   },
   {
@@ -196,6 +196,88 @@ fn main() / {Console} {
     say(buf.as_str())
 }`,
   },
+  {
+    id: 'tool-attrs-defaults',
+    label: 'Zero-Macro #[serde::rename] & impl Debug/Eq',
+    defaultTarget: 'wasm',
+    code: `// Open namespaced tool attributes (#[serde::rename], #[serde::skip]) +
+// zero-macro comptime default traits (impl Debug / Eq / Clone for T {})!
+use std::comptime::{for_fields, has_field_attr, field_attr};
+
+struct User {
+    #[serde::rename = "user_id"]
+    pub id: i64,
+    #[serde::skip]
+    pub secret: String,
+    pub name: String
+}
+impl Debug for User {}
+impl Eq for User {}
+impl Clone for User {}
+
+trait JsonVal { fn write_json(&Self, out: &mut String) }
+impl JsonVal for i64 { fn write_json(n: &i64, out: &mut String) { push_parts(out, (*n,)) } }
+impl JsonVal for String {
+    fn write_json(s: &String, out: &mut String) { push_parts(out, ("\\"", s.as_str(), "\\"")) }
+}
+
+fn to_json<T>(val: &T) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    for_fields(val) { fname, fval =>
+        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+            if(not(first)) { out += ", " };
+            first = false;
+            let renamed = field_attr::<T>(fname, "serde::rename");
+            let key = if(renamed.len() > 0) { renamed } else { fname };
+            push_parts(&mut out, ("\\"", key, "\\": "));
+            JsonVal::write_json(fval, &mut out)
+        };
+    };
+    out += "}";
+    out
+}
+
+fn main() / {Console} {
+    let u1 = User { id: 42, secret: String::from("never-emitted"), name: String::from("Ada") };
+    let u2 = clone(&u1);
+    println(str_cat(("json: ", to_json(&u1).as_str())));
+    println(str_cat(("eq: ", format(&(u1 == u2)))))
+}`,
+  },
+  {
+    id: 'for-slicing-try',
+    label: 'Unified for(0..n), Slicing & .?(@label)',
+    defaultTarget: 'wasm',
+    code: `// Unified loops, range slicing (xs[1..4], s[0..5]), HashMap indexing, and postfix .?(@label).
+use std::hash::{HashMap};
+
+fn parse_double(raw: &str) -> Result<i64, IntParseError> {
+    let n = raw.parse::<i64>().?(@parse_double);
+    Ok(n << 1i64)
+}
+
+fn main() / {Console} {
+    let mut xs = Vec::from_array([10i64, 20, 30, 40, 50]);
+    for(&mut xs[1..4]) { x => *x += 5i64 };
+    let mut mid_sum = 0i64;
+    for(xs[1..=3]) { x => mid_sum += *x };
+
+    let title = String::from("Glorious!");
+    let mut scores: HashMap<String, i64> = HashMap::new();
+    let k = String::from("ada");
+    HashMap::insert(&mut scores, String::from("ada"), 10i64);
+    scores[&k] += 32i64;
+
+    let doubled = parse_double("21") else { _ => -1i64 };
+    println(str_cat((
+        "slice_sum=", mid_sum,
+        " prefix=", title[0..8],
+        " map[ada]=", scores[&k],
+        " try=", doubled
+    )))
+}`,
+  },
 ];
 
 const COMPARISONS = [
@@ -205,14 +287,14 @@ const COMPARISONS = [
     otherLang: 'rust',
     otherLabel: 'Rust (Affine Only — Silent Leak)',
     takeaway: 'Rust is affine ([0, 1]), so early returns silently invoke Drop (which cannot fail, take args, or do async I/O). Glorious enforces Use<[1, 1]> linearity across library if/else/when via mutually exclusive linear capture sharing.',
-    glorious: `// Glorious — True Linear Ownership + Library if/else
+    glorious: `// Glorious — True Linear Ownership + Library if/else + .?(@label)
 struct TxToken { id: usize }
 impl Use<[1, 1]> for TxToken {}
 
 fn transfer(amount: u64) -> Result<(), DbErr> / {Db} {
-    let tx = begin() else { e => return(Err(e), @transfer) };
+    let tx = begin().?(@transfer);
 
-    when(amount > 10_000) {
+    if(amount > 10_000) {
         // Omit rollback(tx) => compile error:
         // "linear value \`tx\` is not consumed on all paths"
         rollback(tx);
@@ -289,22 +371,25 @@ async fn fetch_with_retry<H: HttpClient, S: Sleeper>(
     title: 'Comptime for_fields',
     otherLang: 'zig',
     otherLabel: 'Zig (@typeInfo) / Rust (Proc Macros)',
-    takeaway: 'Glorious combines effect-checked pure `comptime`, zero-cost trailing-block `for_fields`, and built-in privacy-respecting `std::reflect` — zero derives, zero proc-macro compile tax, and zero runtime reflection overhead in SSA.',
-    glorious: `// Glorious — Zero derives, privacy-checked, monomorphized at comptime
-struct Particle {
-    pub x: f32,
-    pub y: f32,
-    pub mass: f32
+    takeaway: 'Glorious combines effect-checked pure `comptime`, zero-macro `impl Debug / Eq / Clone / Hash`, open namespaced `#[ns::attr]` field reflection, and privacy-respecting `std::reflect` — zero derives, zero proc-macro compile tax, and zero runtime reflection overhead in SSA.',
+    glorious: `// Glorious — Zero proc macros: #[serde::rename], impl Debug/Eq, for_fields!
+struct User {
+    #[serde::rename = "user_id"] pub id: i64,
+    #[serde::skip]               pub secret: String,
+    pub name: String
 }
+impl Debug for User {}
+impl Eq for User {}
 
 fn dump_fields<T>(v: &T) / {Console} {
     for_fields(v) { name, val =>
-        println(format("{} = {}", name, val))
+        if(not(has_field_attr::<T>(name, "serde::skip"))) {
+            let renamed = field_attr::<T>(name, "serde::rename");
+            let key = if(renamed.len() > 0) { renamed } else { name };
+            println(str_cat((key, " = ", format(val).as_str())))
+        };
     }
-}
-
-// Same comptime engine powers 64B-aligned SoaVec<Particle>
-// and 256B-coalesced GpuSoa<Particle> with zero derives!`,
+}`,
     other: `// Zig — Comptime reflection (no privacy enforcement or ownership)
 fn dumpFields(v: anytype) void {
     const info = @typeInfo(@TypeOf(v)).@"struct";

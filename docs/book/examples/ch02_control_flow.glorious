@@ -24,11 +24,11 @@ fn resolve_port(primary: &str, fallback: &str) -> i64 {
 
 fn find_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
     @search {
-        for_n(limit) { a =>
-            for_n(limit) { b =>
-                when(a < b and { a + b == target }) {
+        for(0usize..limit) { a =>
+            for(0usize..limit) { b =>
+                if(a < b and { a + b == target }) {
                     break_at(Some((a, b)), @search)
-                }
+                };
             }
         };
         None

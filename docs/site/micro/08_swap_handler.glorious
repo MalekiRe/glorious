@@ -40,6 +40,6 @@ fn main() / {Console} {
         let b = place_order("gadget", 5);
         a + b
     });
-    say(str_cat(("test receipt: ", test_id, ", captured=", Vec::len(&logs), " logs")));
-    for_n(Vec::len(&logs)) { i => say(str_cat(("  captured[", i, "]: ", logs[i].as_str()))) }
+    say(str_cat(("test receipt: ", test_id, ", captured=", logs.len(), " logs")));
+    for(0usize..logs.len()) { i => say(str_cat(("  captured[", i, "]: ", logs[i].as_str()))) }
 }

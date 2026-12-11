@@ -93,7 +93,7 @@ impl Use<[0, *]> for Particle {}
 
 fn step_particles(dt: f32) / {Console} {
     let mut ps: SoaVec<Particle> = SoaVec::with_capacity(64usize);
-    for_n(16usize) { i =>
+    for(0usize..16usize) { i =>
         let f = (i as i64) as f32;
         ps.push(Particle { x: f, y: f * 2.0f32, vx: 1.0f32, vy: -0.5f32 })
     };

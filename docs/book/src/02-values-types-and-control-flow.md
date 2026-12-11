@@ -1,6 +1,6 @@
 # Chapter 2: Values, Types, and Control Flow
 
-Glorious looks familiar on the surface — `struct`, `enum`, `let`, `let mut`, `fn`, `match` — until you notice something startling: **there is no built-in `bool` type, and `if`, `else`, `and`, `or`, `not`, `when`, `while`, `loop`, `for_n`, and `return` are all ordinary functions in the standard prelude.**
+Glorious looks familiar on the surface — `struct`, `enum`, `let`, `let mut`, `fn`, `match` — until you notice something startling: **there is no built-in `bool` type, and `if`, `else`, `and`, `or`, `not`, `when`, `while`, `loop`, `for`, `return`, and `.?` are all ordinary functions in the standard prelude.**
 
 Understanding this single design choice unlocks the rest of the language.
 
@@ -24,10 +24,12 @@ Bindings are immutable by default; opt into mutability with `let mut`:
 ```glorious
 let limit: usize = 64;
 let mut total: i64 = 0;
-total = total + 10;
+total += 10;
 ```
 
-> **Pitfall — narrowing casts trap on overflow:** In Glorious, `as` performs checked narrowing. If you intentionally want C-style bit truncation (for example, taking the low 8 bits of an integer), mask first with `int_and(x, 0xff)` before casting.
+Glorious supports full bitwise operators (`&`, `|`, `^`, `<<`, `>>`, unary `~`), compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, including `s += "..."` on `String`), 9-way `String`/`&str`/`&String` `+` concatenation, and unified prelude printing (`println`, `print`, `eprint`, `eprintln`, `dbg`).
+
+> **Pitfall — narrowing casts trap on overflow:** In Glorious, `as` performs checked narrowing. If you intentionally want C-style bit truncation (for example, taking the low 8 bits of an integer), mask first with `x & 0xff` before casting.
 
 ---
 
@@ -125,7 +127,7 @@ fn parse_port(raw: Option<&str>, fallback: Option<u16>) -> u16 {
 Compare that with Rust's `.and_then(|s| parse_u16(s).ok()).or_else(|| fallback).unwrap_or(8080)`:
 
 - There is no `.ok()` needed because `coerce option` automatically forgets the `Err` payload when converting a `Result<T, E>` to an `Option<T>` (`Result<T, ()>`).
-- There is no `if let Some(u) = lookup(id)` special syntax — `when(lookup(id)) { u => greet(u) }` passes the unwrapped payload directly into the trailing block!
+- There is no `if let Some(u) = lookup(id)` special syntax — `when(lookup(id)) { u => greet(u) }` (or statement-position `if(cond) { ... };` with no `else { () }` needed) passes the unwrapped payload directly into the trailing block!
 - There is no `let Some(x) = opt else { ... }` special syntax — `let x = opt else { return(default, @my_fn) };` uses the exact same `else` operator!
 
 ### Pattern Testing with `is`
@@ -169,7 +171,7 @@ That's not a compiler hardcoding `if`/`else` — it is a completely general prop
 
 ---
 
-## Loops as Library Functions
+## Unified Loops, Ranges, `for_all`, and Generators
 
 Loops in Glorious are ordinary prelude functions built on a single algebraic effect, `LoopControl<B>` (from `library/prelude/world.glorious`):
 
@@ -191,38 +193,78 @@ where U: Use<[1, 1]> {
 
 Notice `tail loop(body)` — Glorious has an explicit **`tail` keyword** guaranteeing tail-call elimination so `loop` compiles to a zero-overhead machine jump.
 
-Built on top of `loop`, the prelude provides ergonomic, zero-allocation loop combinators:
+Built on top of the `Each` trait and `LoopControl<B>`, **`for(...)` works uniformly over ranges, collections, slices, iterators, and effect generators** — and compiles directly to zero-overhead CPU and GPU loops (zero effect-handler calls in LLVM IR, zero `.local` spills on PTX, and `spirv-val vulkan1.2` clean!):
 
 ```glorious
-// `while` takes a lazy condition block `{ ... }`
-let mut i: usize = 0;
+// Half-open (`0..n`) and inclusive (`0..=n`) ranges, plus `.rev()` and `.step(k)`:
+let mut sum = 0i64;
+for(0..10) { i => sum += i };
+for(0..=10) { i => sum += i };
+for((0..10).step(2)) { i => println(i) };
+
+// Borrowed (`&xs`), mutable (`&mut xs`), sliced, or by-value collections:
+let mut xs = Vec::from_array([10i64, 20, 30, 40, 50]);
+for(&mut xs) { x => *x *= 2 };
+for(&xs) { x => println(*x) };
+
+// `for(...) else { ... }` — `break(val)` yields a value, or `else` runs if the loop finishes:
+let found = for(&xs) { x =>
+    if(*x > 50) { break(*x) };
+} else { -1 };
+
+// `while({ cond }) { ... }` (optionally with `else { ... }`):
+let mut i = 0;
 while({ i < 5 }) {
-    say(format(&i));
-    i = i + 1
+    println(i);
+    i += 1
 };
-
-// Counted loops with trailing blocks
-for_n(5) { idx =>
-    say(format(&idx))
-};
-
-for_range(2, 6) { idx =>
-    say(format(&idx))
-};
-
-// Counted loop with early exit via `break(())` / `continue()`
-for_n_break(100) { idx =>
-    when(idx * idx > 50) { break(()) };
-    say(format(&idx))
-};
-
-// Functional index combinators (zero iterator boilerplate)
-let sum = fold_n(10, 0i64) { acc, idx => acc + (idx as i64) };
-let squares = map_n(5) { idx => idx * idx };
-let first_big = find_idx(100) { idx => idx * idx > 40 };
 ```
 
-Also available in the prelude: `for_n_rev`, `repeat_n`, `loop_state`, `any_of`, `all_of`, `find_map_n`, `find_map_rev`, and `filter_map_n`.
+### Linear-Safe `for_all(...)`
+
+Why does `for(tickets)` statically reject a `Vec<Ticket>` when `Ticket` is strictly linear (`Use<[1, 1]>`)? Because `for` allows `break(...)` early — which would have to drop the remaining unvisited linear elements! Use **`for_all(tickets) { t => redeem(t) }`** instead: `for_all` omits `LoopControl`, statically guaranteeing every element is visited and consumed exactly once.
+
+### Generators: `Yield<T>` and `gen { ... }`
+
+Any recursive or stateful function performing `effect Yield<T>` becomes a composable `for(...)` source via `gen { ... }` — with deterministic `defer`/`Drop` cleanup even on early `break`:
+
+```glorious
+fn evens_up_to(limit: i64) -> () / {Yield<i64>} {
+    for(0i64..=limit) { i =>
+        if((i & 1i64) == 0i64) { yield(i) };
+    }
+}
+
+let first_big = for(gen { evens_up_to(100i64) }) { v =>
+    if(v > 10i64) { break(v) };
+} else { -1i64 };
+```
+
+---
+
+## Generic Indexing and Slicing
+
+Glorious supports uniform range slicing and map indexing across sequences, UTF-8 strings, and maps:
+
+```glorious
+use std::hash::{HashMap};
+
+let mut xs = Vec::from_array([10i64, 20, 30, 40, 50]);
+let mid: &[i64] = xs[1..4];           // [20, 30, 40]
+let incl: &[i64] = xs[1..=3];         // [20, 30, 40]
+for(&mut xs[1..4]) { x => *x += 5 };  // in-place mutable slice!
+
+// UTF-8 char-boundary checked string slicing:
+let s = String::from("Glorious!");
+let word: &str = s[0..8];             // "Glorious" (panics cleanly if mid-UTF-8 char)
+
+// Direct HashMap & BTreeMap indexing + mutation:
+let mut scores: HashMap<String, i64> = HashMap::new();
+let k = String::from("ada");
+HashMap::insert(&mut scores, String::from("ada"), 10i64);
+scores[&k] += 32i64;
+let ada = scores[&k];                 // 42
+```
 
 ---
 
@@ -256,11 +298,11 @@ Every function `fn foo(...) -> R` implicitly binds a first-class label `@foo` of
 ```glorious
 fn find_first_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
     @search {
-        for_n(limit) { a =>
-            for_n(limit) { b =>
-                when(a + b == target and { a < b }) {
+        for(0usize..limit) { a =>
+            for(0usize..limit) { b =>
+                if(a + b == target and { a < b }) {
                     break_at(Some((a, b)), @search)
-                }
+                };
             }
         };
         None
@@ -268,13 +310,13 @@ fn find_first_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
 }
 ```
 
-And because labels are values implementing `Label<T>`, you can pass `@fn_name` into **ordinary generic helper functions**! That is how the prelude implements `try`, `ensure`, and `some_or_leave` — with zero special `?` syntax in the compiler:
+And because labels are values implementing `Label<T>`, you can pass `@fn_name` into **ordinary generic helper functions**! That is how the prelude implements **postfix `.?(@label)`** (with automatic `From<E1> for E2` error conversion), `try`, `ensure`, and `some_or_leave` — with zero special `?` control-flow hardcoding in the compiler:
 
 ```glorious
-fn parse_config(a: Result<i64, &str>, b: Result<i64, &str>) -> Result<i64, &str> {
-    let x = try(a, @parse_config);
-    let y = try(b, @parse_config);
-    ensure(x + y > 0, @parse_config, fn() { "sum must be positive" });
+fn parse_config(a: Result<i64, AppErr>, b: Result<i64, IntParseError>) -> Result<i64, AppErr> {
+    let x = a.?(@parse_config);
+    let y = b.?(@parse_config); // converts IntParseError -> AppErr via `From`
+    ensure(x + y > 0, @parse_config, fn() { AppErr::Invalid });
     Ok(x + y)
 }
 ```
@@ -313,14 +355,15 @@ if(a == b) { say(a) } else { say(b) };
 
 ## Putting It Together
 
-See the runnable, CI-verified example in `book/examples/ch02_control_flow.glorious` demonstrating unified `Bool`/`Option`/`Result` chains, `and`/`or`/`else`/`when`, labeled `break_at`, custom `ret_if`, and `for_n`/`fold_n`.
+See the runnable, CI-verified examples in `docs/book/examples/ch02_control_flow.glorious` and `docs/book/examples/ch02_loops_slicing_gen.glorious` demonstrating unified `Bool`/`Option`/`Result` chains, `for(0..n)` / `for(&mut xs[1..4])` / `for_all`, `gen { ... }` generators, UTF-8 string & `HashMap` indexing, labeled `break_at`, and postfix `.?(@label)`.
 
 > **Coming from Rust?**
-> - Replace `if cond { ... }` with `if(cond) { ... }`.
+> - Replace `if cond { ... }` with `if(cond) { ... }` (and statement-position `if(cond) { ... };` needs no `else { () }`).
+> - Replace `for i in 0..n { ... }` with `for(0..n) { i => ... }` (and `for_all(vec)` for linear elements).
 > - Replace `a && b` / `a || b` with `a and { b }` / `a or { b }`.
 > - Replace `if let Some(x) = opt { ... }` with `when(opt) { x => ... }`.
 > - Replace `opt.unwrap_or_else(|| d)` with `opt else { d }`.
-> - Replace `res?` with `try(res, @current_fn)` or `res else { e => return(Err(e), @current_fn) }`.
+> - Replace `res?` with `res.?(@current_fn)` (works cleanly with linear ownership and `From` error conversion!).
 > - Replace `while cond { ... }` with `while({ cond }) { ... }`.
 
 In Chapter 3, we go deeper into Glorious's signature superpower: quantitative ownership and linear types (`Use<[1, 1]>`).

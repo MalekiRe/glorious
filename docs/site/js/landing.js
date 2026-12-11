@@ -177,7 +177,7 @@ fn collect<T, E: EffectRow>(body: fn() -> T / Emit + E) -> Vec<String> / E {
 
 fn main() {
     let lines = collect(fn() { emit_greeting("Glorious") });
-    for_n(lines.len()) { i => println(lines[i].as_str()) }
+    for(&lines) { line => println(line.as_str()) }
 }`,
     output: `hello, Glorious!\nzero-color effects compile to direct calls\n`,
     ssa: `; Direct-resuming handler inlined & devirtualized (0 heap allocations)

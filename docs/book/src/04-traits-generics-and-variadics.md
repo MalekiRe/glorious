@@ -104,6 +104,44 @@ The prelude defines the foundational traits you'll implement and constrain again
 
 ---
 
+## Zero-Macro Comptime Default Traits
+
+In Rust, getting structural `Debug`, `Eq`, `Clone`, or `Hash` means writing `#[derive(Debug, PartialEq, Eq, Clone, Hash)]` and invoking compiler-magic proc macros.
+
+In Glorious, **`Debug`, `Eq`, `Clone`, and `Hash` ship with built-in zero-macro `comptime` defaults** — just write an empty `impl` block with **zero imports**:
+
+```glorious
+use std::hash::{Hash};
+
+struct User {
+    id: i64,
+    name: String,
+    scores: Vec<i64>,
+}
+impl Debug for User {}
+impl Eq for User {}
+impl Clone for User {}
+impl Hash for User {}
+
+enum Shape {
+    Empty,
+    Circle(i64),
+    Rect { w: i64, h: i64, label: String },
+}
+impl Debug for Shape {}
+impl Eq for Shape {}
+impl Clone for Shape {}
+impl Hash for Shape {}
+```
+
+How it works:
+- Works on plain structs, `Drop` structs (`String`/`Vec` fields), tuple/unit structs, rich enums, nested aggregates, and generic types (`impl<T: Debug> Debug for Wrapper<T> {}`).
+- Compiles down via Stage-2 `comptime` unrolling with **zero runtime reflection overhead in LLVM IR** (identical code to writing every field comparison/hash/clone by hand).
+- You can override any method in the `impl` block whenever you want custom behavior.
+- If a field is missing a required trait bound (e.g., trying to `impl Clone` on a struct containing a non-`Clone` handle), the compiler reports a crisp compile error naming the field.
+
+---
+
 ## First-Class Variadic Generics: `Spread`
 
 In Rust, implementing a trait for tuples of arbitrary arity (say, logging parts, query columns in an ECS, or SQL parameters) forces a `macro_rules!` hack that hardcodes arities 1 through 12 and breaks on the 13th element.

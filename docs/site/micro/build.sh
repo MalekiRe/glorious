@@ -285,7 +285,7 @@ SECTIONS = [
             {
                 "id": "05_custom_operators",
                 "title": "First-Class infixl & prefix Operators",
-                "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~ with explicit precedence.",
+                "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~~ with explicit precedence.",
                 "badges": ["infixl", "prefix", "Zero Overhead"],
                 "defaultTab": "output",
             },
@@ -365,9 +365,9 @@ SECTIONS = [
             },
             {
                 "id": "14_reflect_for_fields",
-                "title": "Zero-Derive for_fields Auto-JSON",
-                "subtitle": "Serialize any struct to JSON with zero #[derive] and zero runtime reflection in SSA.",
-                "badges": ["for_fields", "Zero Derives", "Zero Reflection Overhead"],
+                "title": "Zero-Macro #[serde::rename] & impl Debug/Eq",
+                "subtitle": "Open namespaced attributes, comptime field reflection, and zero-macro defaults with zero runtime overhead.",
+                "badges": ["#[ns::attr]", "for_fields", "Zero Macros"],
                 "defaultTab": "output",
             },
         ],

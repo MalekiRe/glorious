@@ -15,7 +15,7 @@ fn main() / {Console} {
 
     // 32 lanes each request 16 bytes -> coalesced into a single 512B warp bump!
     let mut reqs: Vec<u32> = Vec::with_capacity(32usize);
-    for_n(32usize) { _ => Vec::push(&mut reqs, 16u32) };
+    for(0usize..32usize) { _ => Vec::push(&mut reqs, 16u32) };
     let allocs = adev.warp_alloc_bytes_cpu(Vec::as_slice(&reqs), 16u32);
 
     // 2. Bidirectional `HostcallServer`: simulated GPU thread calls `println!`

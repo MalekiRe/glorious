@@ -9,6 +9,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
+use std::host::{FileRead, read_file, run_host};
 use crate::front::lex::{Kind as TokenKind, digit_of};
 use crate::front::syntax::{Kind, Tree, own_has_text, each_own_tok, is_type};
 use crate::front::names::{
@@ -81,7 +82,10 @@ effect CoreEmit {
     [1, 1] patch_fn_drops(fn_drop_fids: Vec<(usize, usize)>, unit_ty: usize) -> ()
 }
 pub struct LowerDiag { pub file: usize, pub start: usize, pub end: usize, pub code: String, pub msg: String, pub help: String }
-effect LowerErr { abort_lower_diag(diag: LowerDiag) -> ! }
+effect LowerErr {
+    abort_lower_diag(diag: LowerDiag) -> !,
+    lower_read_file(path: String) -> Result<Vec<u8>, i64>
+}
 
 struct OpenAnf { steps: Vec<Tm>, step_tys: Vec<usize>, step_locs: Vec<usize>, cur_loc: usize, depth: usize, done: Option<usize> }
 impl Use<[0, 1]> for OpenAnf {}
@@ -2050,7 +2054,8 @@ fn eval_ct_stmts_here(p: &Source, cx: &mut Cx, le: &LowerEnv, fc: &FnCtx, stmts:
     handle {
         out = Some(eval_comptime_stmts(p, cx, &le.ctors_of, &le.call_targs, fc.file, stmts, clone(&le.cur_rigids), clone(&le.cur_params), le.cur_self_ty, &le.cur_ct_binds))
     } {
-        CtErr::ct_fail(msg) => err_msg = msg
+        CtErr::ct_fail(msg) => err_msg = msg,
+        CtErr::ct_read_file(path, k) => k(lower_read_file(path))
     };
     match(out) { Some(v) => v, None => abort_at(p, fc.file, pos, err_msg) }
 }
@@ -2060,7 +2065,8 @@ fn eval_ct_expr_here(p: &Source, cx: &mut Cx, le: &LowerEnv, fc: &FnCtx, e: usiz
     handle {
         out = Some(eval_comptime_expr(p, cx, &le.ctors_of, &le.call_targs, fc.file, e, clone(&le.cur_rigids), clone(&le.cur_params), le.cur_self_ty, &le.cur_ct_binds))
     } {
-        CtErr::ct_fail(msg) => err_msg = msg
+        CtErr::ct_fail(msg) => err_msg = msg,
+        CtErr::ct_read_file(path, k) => k(lower_read_file(path))
     };
     match(out) { Some(v) => v, None => abort_at(p, fc.file, pos, err_msg) }
 }
@@ -3937,7 +3943,13 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             CtVal::Str(s) => s,
             _ => abort_span(fc.file, call_pos, call_end, String::from("`embed_bytes` path must be a compile-time `&str` constant"))
         };
-        match(ct_read_embed_file(p, fc.file, raw_path.as_str(), "embed_bytes")) {
+        let eb_res = handle {
+            ct_read_embed_file(p, fc.file, raw_path.as_str(), "embed_bytes")
+        } {
+            CtErr::ct_fail(msg) => Err(msg),
+            CtErr::ct_read_file(path, k) => k(lower_read_file(path))
+        };
+        match(eb_res) {
             Ok((_, bs)) => lower_static_u8_slice(le, anf, bs),
             Err(msg) => abort_span(fc.file, call_pos, call_end, msg)
         }
@@ -3947,7 +3959,13 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             CtVal::Str(s) => s,
             _ => abort_span(fc.file, call_pos, call_end, String::from("`embed_str` path must be a compile-time `&str` constant"))
         };
-        match(ct_read_embed_str(p, fc.file, raw_path.as_str())) {
+        let es_res = handle {
+            ct_read_embed_str(p, fc.file, raw_path.as_str())
+        } {
+            CtErr::ct_fail(msg) => Err(msg),
+            CtErr::ct_read_file(path, k) => k(lower_read_file(path))
+        };
+        match(es_res) {
             Ok(s) => lower_static_bytes(le, anf, String::into_bytes(s)),
             Err(msg) => abort_span(fc.file, call_pos, call_end, msg)
         }
@@ -8834,6 +8852,10 @@ fn c_kind_of_store(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> i12
 
 // Single explicit handler owning the `Core::Program`, `Types`, and `layout::Cache` arenas.
 pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectOut {
+    run_host(fn() { lower_direct_with_fs(p, cx, lib_mode) })
+}
+
+pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectOut / {FileRead} {
     let (mut prog, mut types, mut cache, mut ctors): (Program, Types, Cache, Vec<String>) = (new_program(), new_types(), new_cache(), Vec::new());
     let (mut static_buckets, mut static_next, mut err, export_names): (HashMap<i64, usize>, Vec<usize>, String, HashMap<usize, GpuHints>) = (HashMap::new(), Vec::new(), String::new(), collect_c_export_names(p));
     let (mut err_file, mut err_start, mut err_end, mut err_code, mut err_help) = (NAMES_NO, 0usize, 0usize, String::new(), String::new());
@@ -9106,6 +9128,7 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
         abort_lower_diag(diag) =>
             err = diag.msg; err_file = diag.file; err_start = diag.start; err_end = diag.end;
             err_code = diag.code; err_help = diag.help,
+        lower_read_file(path, k) => k(match(read_file(path)) { Ok(bs) => Ok(bs), Err(e) => Err(e.code) }),
         emit_tm(tm) => Vec::push(&mut prog.tms, tm); Vec::push(&mut prog.tm_locs, NO); prog.tms.len() - 1,
         emit_tm_loc(tm, loc) => Vec::push(&mut prog.tms, tm); Vec::push(&mut prog.tm_locs, loc); prog.tms.len() - 1,
         emit_pat(pat) => Vec::push(&mut prog.pats, pat); prog.pats.len() - 1,

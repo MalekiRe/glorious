@@ -1,10 +1,20 @@
-// Zero-derive reflection & compile-time `for_fields` auto-JSON serializer!
-// Works on ANY struct with ZERO `#[derive(Serialize)]`, ZERO proc macros,
-// and ZERO runtime reflection overhead in emitted SSA.
+// Zero-macro `#[serde::rename]` / `#[serde::skip]` comptime field reflection +
+// zero-macro `impl Debug / Eq for T {}` + `for_fields` auto-JSON!
+// Zero proc macros and zero runtime reflection overhead in emitted SSA.
 
-use std::comptime::{for_fields, type_name, field_count};
+use std::comptime::{for_fields, has_field_attr, field_attr, type_name, field_count};
 
-pub struct User   { pub id: i64, pub name: &'static str, pub active: Bool }
+pub struct User {
+    #[serde::rename = "user_id"]
+    pub id: i64,
+    #[serde::skip]
+    pub secret: &'static str,
+    pub name: &'static str,
+    pub active: Bool
+}
+impl Debug for User {}
+impl Eq for User {}
+
 pub struct Metric { pub tag: &'static str, pub fps: i64, pub ok: Bool }
 
 trait ToJson { fn write_json(&Self, out: &mut String) }
@@ -18,18 +28,23 @@ fn to_json<T>(val: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
     for_fields(val) { name, field =>
-        when(not(first)) { out.push_str(", ") };
-        first = false;
-        push_parts(&mut out, ("\"", name, "\": "));
-        ToJson::write_json(field, &mut out)
+        if(not(has_field_attr::<T>(name, "serde::skip"))) {
+            if(not(first)) { out += ", " };
+            first = false;
+            let renamed = field_attr::<T>(name, "serde::rename");
+            let key = if(renamed.len() > 0) { renamed } else { name };
+            push_parts(&mut out, ("\"", key, "\": "));
+            ToJson::write_json(field, &mut out)
+        };
     };
-    out.push_str("}");
+    out += "}";
     out
 }
 
 fn main() / {Console} {
-    let ada = User { id: 1, name: "Ada Lovelace", active: true };
+    let ada = User { id: 1, secret: "never-serialized", name: "Ada Lovelace", active: true };
+    let ada2 = User { id: 1, secret: "never-serialized", name: "Ada Lovelace", active: true };
     let gpu = Metric { tag: "render_pass", fps: 240, ok: true };
-    say(str_cat((type_name::<User>(), " (", field_count::<User>(), " fields): ", to_json(&ada).as_str())));
+    say(str_cat((type_name::<User>(), " (eq=", format(&(ada == ada2)), "): ", to_json(&ada).as_str())));
     say(str_cat((type_name::<Metric>(), " (", field_count::<Metric>(), " fields): ", to_json(&gpu).as_str())))
 }

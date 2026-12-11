@@ -119,7 +119,9 @@ run_cpu_example() {
 echo "=== 2. Compiling & executing CPU examples (wrapped in timeout 30s) ==="
 run_cpu_example ch01_hello "$(printf 'Hello, Glorious!\n2 + 2 = 4')"
 run_cpu_example ch02_control_flow "ports=443,80,8080 sum=15 pair=9"
+run_cpu_example ch02_loops_slicing_gen "mid=105 str=Glorious map=42 gen=6 lin=10 try=42 mask=15"
 run_cpu_example ch03_linear_tx "commit#1 rollback#2:limit rollback#3:nonpos swapped=20,10"
+run_cpu_example ch03_scoped_allocators "arena_len=200 arena_live=0 bump_last=225 bump_heap_allocs=0 clean=14"
 run_cpu_example ch04_spread_variadics "%3 = add i64 %1, %2 | vec=(7,10)"
 if "$g2" check "$root/docs/book/examples/ch04_variadic_typecheck.glorious" --library "$root/library" > "$tmp/ch04_var.log" 2>&1; then
     ok "ch04_variadic_typecheck (glorious2 check)"
@@ -129,6 +131,7 @@ fi
 run_cpu_example ch05_effects "lines=2 first=15 ts=1000 log=boot@1000"
 run_cpu_example ch06_async_pool "seq=9349 par=9349 match=true cancel_ok=1"
 run_cpu_example ch07_comptime_reflect "fact6=720 pow=81 unroll=100 type=Settings sum=8091"
+run_cpu_example ch07_tool_attrs_embed 'json={"user_id":7,"name":"Ada"} eq=true flag=-u tag=msg cont=user_v1 asset=[glorious-embedded-v1] bytes=20 raw=glorious-embedded-v1'
 run_cpu_example ch08_intrinsics "atomic=10->11 mu=77,-1 unal=305419896 mul_hi=1 lo_even=true carry=true,0 ctz0=64 pop=8"
 run_cpu_example ch10_simd_soa "simd=84 dp4a=170 p3x=4 aligned256=true live_vram=0"
 run_cpu_example ch12_gpu_os_sim "$(printf 'hello-from-gpu-hostcall\nwarp_lanes=32 msg=gpu-tid=7 gvec_sum=66 slab_live=0 hc_handled=3 echo=4242')"

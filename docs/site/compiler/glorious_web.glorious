@@ -30,7 +30,7 @@ use front::render::{
 };
 use stage2::core::{Program, EXP_GPU_KERNEL, new_program};
 use stage2::core::exchange::{write as write_core};
-use stage2::direct::{lower_direct_opts};
+use stage2::direct::{lower_direct_with_fs};
 use stage2::ssa::{build_ssa, build_ssa_full, build_ssa_gpu, format_ssa};
 use stage2::wasm::{emit_wasm_module};
 use stage2::wgsl::{emit_wgsl_module};
@@ -363,7 +363,9 @@ fn run_front_web() -> Result<(Source, Cx), (String, String)> {
 }
 
 fn lower_to_core(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Result<(Program, Vec<String>), String> {
-    let mut d = lower_direct_opts(p, cx, lib_mode);
+    let mut d = run_vfs(fn() -> _ / {FileRead, FileList, Clock} {
+        lower_direct_with_fs(p, cx, lib_mode)
+    });
     if(not(d.error.is_empty())) { Err(String::from("gloriousc: ") + d.error.as_str()) }
     else {
         let prog = replace(&mut d.program, new_program());
@@ -717,7 +719,9 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                     set_json_str("");
                     return(1i32, @web_gpu_inspect)
                 };
-                let mut d = lower_direct_opts(&mut src, &mut cx, true);
+                let mut d = run_vfs(fn() -> _ / {FileRead, FileList, Clock} {
+                    lower_direct_with_fs(&mut src, &mut cx, true)
+                });
                 when(not(d.error.is_empty())) {
                     let msg = str_cat(("glorious-gpu-inspect: lowering failed: ", d.error.as_str()));
                     set_result_str(1i32, msg.as_str());

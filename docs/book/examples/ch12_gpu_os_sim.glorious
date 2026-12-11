@@ -13,7 +13,7 @@ fn main() / {Console} {
     defer arena.free();
     let adev = arena.dev_view();
     let mut sizes: Vec<u32> = Vec::new();
-    for_n(32usize) { _ => Vec::push(&mut sizes, 16u32) };
+    for(0usize..32usize) { _ => Vec::push(&mut sizes, 16u32) };
     let warp_allocs = adev.warp_alloc_bytes_cpu(Vec::as_slice(&sizes), 16u32);
     let warp_ok = Vec::len(&warp_allocs);
 

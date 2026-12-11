@@ -83,7 +83,7 @@
       {
         "id": "05_custom_operators",
         "title": "First-Class infixl & prefix Operators",
-        "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~ with explicit precedence.",
+        "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~~ with explicit precedence.",
         "badges": [
           "infixl",
           "prefix",
@@ -213,6 +213,7 @@
         "file": "11_zero_color_async.glorious",
         "defaultTab": "output",
         "targets": [
+          "wasm",
           "native",
           "ssa",
           "core"
@@ -265,12 +266,12 @@
       },
       {
         "id": "14_reflect_for_fields",
-        "title": "Zero-Derive for_fields Auto-JSON",
-        "subtitle": "Serialize any struct to JSON with zero #[derive] and zero runtime reflection in SSA.",
+        "title": "Zero-Macro #[serde::rename] & impl Debug/Eq",
+        "subtitle": "Open namespaced attributes, comptime field reflection, and zero-macro defaults with zero runtime overhead.",
         "badges": [
+          "#[ns::attr]",
           "for_fields",
-          "Zero Derives",
-          "Zero Reflection Overhead"
+          "Zero Macros"
         ],
         "file": "14_reflect_for_fields.glorious",
         "defaultTab": "output",
@@ -378,6 +379,7 @@
         "file": "19_gpu_arena_warp.glorious",
         "defaultTab": "output",
         "targets": [
+          "wasm",
           "native",
           "ssa",
           "core"
@@ -433,6 +435,7 @@
         "file": "22_unsafe_intrinsics.glorious",
         "defaultTab": "output",
         "targets": [
+          "wasm",
           "native",
           "ssa",
           "core"

@@ -90,7 +90,7 @@ fn count(i: i64, to: i64) -> () / {Yield} {
     if(i < to) {
         yield(i);
         tail count(i + 1, to)
-    } else { () }
+    };
 }
 
 fn find_first<T, F, e: EffectRow>(
@@ -187,6 +187,8 @@ fn test_place_order() -> (i64, Vec<String>) {
 This exact handler-swapping pattern scales all the way up the stack:
 - `std::net` swaps between blocking OS sockets (`run_net`) and non-blocking `epoll` fibers (`run_reactor`).
 - `std::task` swaps between synchronous execution (`run_inline`) and a multi-threaded work-stealing thread pool (`run_pool`).
+- `std::alloc` swaps the active thread's allocator scope (`with_arena`, `with_bump`, `with_tracking_alloc`, `assert_no_leaks`) without adding allocator parameters to any function.
+- `Yield<T>` + `gen { ... }` turns any effectful traversal directly into a `for(...)` loop source (Chapter 2).
 - `std::soa` swaps between CUDA VRAM and a CPU simulator (`with_cpu_sim_vram`).
 - `std::gpu_hostcall` forwards live GPU kernel `println`/`Clock`/`FS` straight into Glorious host effect handlers.
 

@@ -26,7 +26,7 @@ fn main() / {Console} {
 
     // 2. CPU 64B-aligned SoaVec<Particle> + F32x8 column AXPY
     let mut ps: SoaVec<Particle> = SoaVec::with_capacity(16usize);
-    for_n(8usize) { i =>
+    for(0usize..8usize) { i =>
         let fi = (i as i64) as f32;
         ps.push(Particle { x: fi, y: fi * 2.0f32, vx: 2.0f32, vy: 1.0f32 })
     };

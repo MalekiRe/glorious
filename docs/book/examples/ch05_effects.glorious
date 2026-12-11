@@ -30,7 +30,7 @@ where T: Use<[1, 1]> {
 }
 
 fn count_up(from: usize, to: usize) / {Yield} {
-    for_range(from, to) { i => yield(i as i64) }
+    for(from..to) { i => yield(i as i64) }
 }
 
 fn find_first<T, F, e: EffectRow>(generator: fn() -> T / Yield + e, wanted: F) -> Option<i64> / e

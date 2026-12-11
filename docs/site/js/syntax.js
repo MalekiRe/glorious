@@ -12,19 +12,21 @@ export function escapeHtml(str) {
 const GLORIOUS_KW = new Set([
   'fn', 'let', 'mut', 'pub', 'struct', 'enum', 'trait', 'impl', 'type',
   'effect', 'handle', 'match', 'where', 'use', 'mod', 'const', 'static',
-  'unsafe', 'extern', 'comptime', 'as', 'is', 'in', 'for', 'infixl',
-  'infixr', 'prefix', 'coerce', 'crate', 'self', 'Self', 'super', 'true', 'false'
+  'unsafe', 'extern', 'comptime', 'as', 'is', 'in', 'defer', 'tail', 'await',
+  'infixl', 'infixr', 'prefix', 'coerce', 'crate', 'self', 'Self', 'super', 'true', 'false'
 ]);
 
 // Prelude library control-flow & algebraic combinators (highlighted distinctly in gold)
 const GLORIOUS_CTRL = new Set([
-  'if', 'else', 'when', 'while', 'loop', 'for_n', 'for_fields', 'for_fields_mut',
-  'unroll', 'break', 'continue', 'return', 'break_at', 'and', 'or', 'not'
+  'if', 'else', 'when', 'while', 'loop', 'for', 'for_all', 'for_n', 'gen', 'yield',
+  'for_fields', 'for_fields_mut', 'for_variants', 'unroll',
+  'embed_bytes', 'embed_str', 'with_arena', 'with_bump', 'with_tracking_alloc', 'assert_no_leaks',
+  'break', 'continue', 'return', 'break_at', 'and', 'or', 'not'
 ]);
 
 const GLORIOUS_TYPES = new Set([
-  'Use', 'Bool', 'Option', 'Result', 'Ok', 'Err', 'Some', 'None',
-  'String', 'Vec', 'HashMap', 'Label', 'Spread', 'EffectRow', 'Task',
+  'Use', 'Bool', 'Option', 'Result', 'Ok', 'Err', 'Some', 'None', 'Debug', 'Eq', 'Clone', 'Hash',
+  'String', 'Vec', 'HashMap', 'BTreeMap', 'Label', 'Spread', 'EffectRow', 'Task', 'Yield',
   'GpuSoa', 'SoaVec', 'BlockToken', 'WarpToken', 'SmemView', 'GpuArena', 'GpuSlab',
   'FastF32', 'FastF64', 'F32x4', 'F32x8', 'F64x4', 'I32x4', 'F16x2', 'Bf16x2', 'I8x4',
   'i8', 'i16', 'i32', 'i64', 'isize', 'u8', 'u16', 'u32', 'u64', 'usize', 'f32', 'f64', 'char', 'str'

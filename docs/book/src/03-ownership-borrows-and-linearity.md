@@ -217,6 +217,48 @@ Because `Console::write_line` is marked `[1, 1]`, the compiler statically guaran
 
 ---
 
+## Effect-Scoped Custom Allocators (`std::alloc`)
+
+In Zig, custom allocators force you to thread an `allocator: std.mem.Allocator` parameter through every function signature. In Rust, `Allocator` is still nightly and splits `Vec<T>` from `Vec<T, A>`.
+
+Glorious solves custom allocation with **scoped allocators (`std::alloc`) + quantitative anti-escape safety**:
+
+- **Zero extra function parameters:** Existing functions that allocate `Vec`, `String`, `Box`, or `HashMap` automatically route through whichever allocator scope is active on the current thread.
+- **Compile-time anti-escape safety (`where R: Use<[0, *]>`):** `with_arena(bytes) { ... }` and `with_bump(buf) { ... }` constrain their return type `R` to `Use<[0, *]>` (Copy scalar/POD values). Attempting to return a heap-owning `String`, `Vec<T>`, `Box<T>`, or struct containing one out of an arena or stack bump is rejected at compile time (`Error[E0300]`) — making dangling arena pointers statically impossible!
+
+```glorious
+use std::alloc::{with_arena, with_bump, with_tracking_alloc, assert_no_leaks};
+
+// 1. Scoped arena: fast bulk bump allocation, freed in one shot at scope exit
+let (total, stats) = with_tracking_alloc {
+    with_arena(65536usize) {
+        let mut s = String::new();
+        for(0..100) { _ => s += "item," };
+        s.len() as i64 // Copy `i64` is safe; returning `s: String` is a compile error!
+    }
+};
+
+// 2. Stack bump allocator: ZERO heap syscalls inside `with_bump`
+let mut scratch: [u8; 4096] = [0u8; 4096];
+let sum = with_bump(scratch.as_mut_slice()) {
+    let mut v: Vec<i64> = Vec::new();
+    for(0i64..16i64) { i => Vec::push(&mut v, i * i) };
+    v[15]
+};
+
+// 3. Leak detection gate for tests & invariants (aborts with exact leak report if live_bytes > 0)
+let n = assert_no_leaks {
+    let mut s = String::from("zero leaks");
+    s.len() as i64
+};
+```
+
+`with_tracking_alloc` (which *does* permit returning heap-allocated `String`/`Vec` since it wraps the system allocator) returns `(result, AllocStats { alloc_count, free_count, bytes_allocated, bytes_freed, live_bytes, live_allocs, peak_bytes })`.
+
+Check out `docs/book/examples/ch03_linear_tx.glorious` for linear transactions and `docs/book/examples/ch03_scoped_allocators.glorious` for runnable `with_arena`, `with_bump`, `with_tracking_alloc`, and `assert_no_leaks` examples.
+
+---
+
 ## Where Linear Types Shine Across Glorious
 
 Throughout this book, you will see `Use<[1, 1]>` eliminate entire classes of bugs that other languages only catch at runtime (or never):

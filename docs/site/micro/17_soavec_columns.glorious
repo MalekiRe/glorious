@@ -14,7 +14,7 @@ impl Use<[0, *]> for Particle {}
 
 fn main() / {Console} {
     let mut ps: SoaVec<Particle> = SoaVec::with_capacity(16usize);
-    for_n(8usize) { i =>
+    for(0usize..8usize) { i =>
         let fi = (i as i64) as f32;
         ps.push(Particle { px: fi * 10.0f32, py: fi, vx: 4.0f32, vy: -2.0f32 })
     };

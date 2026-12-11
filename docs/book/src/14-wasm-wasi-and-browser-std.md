@@ -55,7 +55,7 @@ pub extern "C" fn greet_packed(ptr: usize, len: usize) -> i64 {
     let name = unsafe { wasm_read_str(ptr, len) };
     let msg = str_cat(("Hello from Glorious WASM, ", name.as_str(), "!"));
     let (out_ptr, out_len) = unsafe { wasm_write_str(msg.as_str()) };
-    int_or(int_shl(out_ptr as i64, 32i64), out_len as i64)
+    ((out_ptr as i64) << 32i64) | (out_len as i64)
 }
 ```
 
@@ -115,7 +115,7 @@ When a module *does* use WASI console/clock/random calls, the generated `.mjs` g
 
 Because Glorious cleanly separates **what effects an application performs** from **what host handles them**, targeting the browser follows the exact same architecture as targeting native Linux or GPU hostcalls:
 
-1. **Core logic stays pure or effect-parameterized** (`/ {Console, Clock, ...}`), compiling identically to native x86-64 (for instant local unit testing and differential verification against `wasmer` — `tests/ci/test-wasm.sh` checks byte-for-byte identical stdout between native x86-64, unoptimized `.wasm`, and `wasm-opt -O2`!) and to `wasm32`.
+1. **Core logic stays pure or effect-parameterized** (`/ {Console, Clock, ...}`), compiling identically to native x86-64 and to `wasm32` — **100% WASI parity (86/86 tests byte-for-byte identical with native LLVM)**, verified continuously by `tests/ci/test-wasm.sh` across native x86-64, unoptimized `.wasm`, and `wasm-opt -O2`!
 2. **Browser host bindings** live at the thin WASM↔JS boundary: JavaScript imports wire `Console`, `Clock`, `Random`, `Fetch`, OPFS/`Storage`, and DOM events over linear memory using `readBytes`/`writeBytes`/`readString`/`writeString`, while `std::wasm` handles WASI console/clock/entropy out of the box.
 3. **Browser GPU compute uses the exact same language:** Compile your `#[gpu_kernel]` / `#[spirv_compute]` shaders directly to WebGPU WGSL with `glorious2 wgsl shaders.glorious -o shaders.wgsl`, load the resulting `.wgsl` source into `device.createShaderModule({ code })` from your `.mjs` host glue, and dispatch buffers computed in your Glorious WASM module!
 

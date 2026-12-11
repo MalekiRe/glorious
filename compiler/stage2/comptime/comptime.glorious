@@ -10,7 +10,6 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use std::host::{run_host, read_file};
 use crate::front::lex::{Kind as TokenKind, digit_of};
 use crate::front::syntax::{Kind, Tree, own_has_text, each_child};
 use crate::front::attrs::{Attr, attrs_of, has_attr, attr_value, attr_kv};
@@ -41,7 +40,8 @@ pub const MAX_CT_DEPTH: usize = 256;
 // ---------------------------------------------------------------- effect & value domain
 
 pub effect CtErr {
-    ct_fail(msg: String) -> !
+    ct_fail(msg: String) -> !,
+    ct_read_file(path: String) -> Result<Vec<u8>, i64>
 }
 
 pub enum CtVal {
@@ -2424,7 +2424,7 @@ fn embed_io_err_desc(code: i64) -> &'static str {
     else { "I/O error" }
 }
 
-pub fn ct_read_embed_file(p: &Source, file: usize, raw_path: &str, fn_name: &str) -> Result<(String, Vec<u8>), String> {
+pub fn ct_read_embed_file(p: &Source, file: usize, raw_path: &str, fn_name: &str) -> Result<(String, Vec<u8>), String> / {CtErr} {
     when(raw_path.is_empty()) {
         return(Err(str_cat(("`", fn_name, "`: file path cannot be empty"))), @ct_read_embed_file)
     };
@@ -2436,15 +2436,15 @@ pub fn ct_read_embed_file(p: &Source, file: usize, raw_path: &str, fn_name: &str
         else if(dir.as_str().ends_with("/") or { dir.as_str().ends_with("\\") }) { str_cat((dir.as_str(), raw_path)) }
         else { str_cat((dir.as_str(), "/", raw_path)) }
     };
-    let read_res = run_host({ read_file(clone(&resolved)) });
+    let read_res = ct_read_file(clone(&resolved));
     match(read_res) {
         Ok(bytes) => Ok((resolved, bytes)),
-        Err(e) =>
-            Err(str_cat(("`", fn_name, "`: failed to read `", raw_path, "` (resolved to `", resolved.as_str(), "`): ", embed_io_err_desc(e.code), " (errno ", e.code, ")")))
+        Err(code) =>
+            Err(str_cat(("`", fn_name, "`: failed to read `", raw_path, "` (resolved to `", resolved.as_str(), "`): ", embed_io_err_desc(code), " (errno ", code, ")")))
     }
 }
 
-pub fn ct_read_embed_str(p: &Source, file: usize, raw_path: &str) -> Result<String, String> {
+pub fn ct_read_embed_str(p: &Source, file: usize, raw_path: &str) -> Result<String, String> / {CtErr} {
     match(ct_read_embed_file(p, file, raw_path, "embed_str")) {
         Err(msg) => Err(msg),
         Ok((resolved, bytes)) =>
@@ -2530,7 +2530,8 @@ pub fn try_eval_ct_bool(
             _ => ()
         }
     } {
-        CtErr::ct_fail(_) => ()
+        CtErr::ct_fail(_) => (),
+        CtErr::ct_read_file(_, k) => k(Err(2i64))
     };
     res
 }

@@ -1,0 +1,69 @@
+// Chapter 2: Unified `for(0..n)` / `0..=n` / `&xs` / `&mut xs` / `for_all`,
+// `Yield<T>` + `gen { ... }`, generic slicing (`xs[1..4]`, `s[0..5]`, `map[&k] = v`),
+// postfix `.?(@label)`, bitwise operators, and compound assignment.
+
+use std::hash::{HashMap};
+
+struct Ticket { id: i64 }
+impl Use<[1, 1]> for Ticket {}
+
+fn redeem(t: Ticket) -> i64 {
+    match(t) { Ticket { id } => id }
+}
+
+fn evens_up_to(limit: i64) -> () / {Yield<i64>} {
+    for(0i64..=limit) { i =>
+        if((i & 1i64) == 0i64) { yield(i) };
+    }
+}
+
+fn parse_and_double(raw: &str) -> Result<i64, IntParseError> {
+    let n = raw.parse::<i64>().?(@parse_and_double);
+    Ok(n << 1i64)
+}
+
+fn main() / {Console} {
+    // 1. Unified ranges, slicing, & in-place mutable slice loops
+    let mut xs = Vec::from_array([10i64, 20, 30, 40, 50]);
+    for(&mut xs[1..4]) { x => *x += 5i64 };
+    let mid_sum = {
+        let mut s = 0i64;
+        for(xs[1..=3]) { x => s += *x };
+        s
+    };
+
+    // 2. UTF-8 boundary-checked string slice & HashMap indexing
+    let greeting = String::from("Glorious!");
+    let prefix = greeting[0..8];
+    let mut scores: HashMap<String, i64> = HashMap::new();
+    let k = String::from("ada");
+    HashMap::insert(&mut scores, String::from("ada"), 10i64);
+    scores[&k] += 32i64;
+    let ada_score = scores[&k];
+
+    // 3. `for(...) else { ... }` over a `gen { ... }` generator with early `break`
+    let first_gt5 = for(gen { evens_up_to(20i64) }) { v =>
+        if(v > 5i64) { break(v) };
+    } else { -1i64 };
+
+    // 4. Linear-safe `for_all` over `Vec<Ticket>` (`Use<[1, 1]>`)
+    let mut tickets: Vec<Ticket> = Vec::new();
+    Vec::push(&mut tickets, Ticket { id: 3i64 });
+    Vec::push(&mut tickets, Ticket { id: 7i64 });
+    let mut ticket_sum = 0i64;
+    for_all(tickets) { t => ticket_sum += redeem(t) };
+
+    // 5. Postfix `.?(@label)` + bitwise operators
+    let doubled = parse_and_double("21") else { _ => -1i64 };
+    let mask = (~0u8) & 0x0fu8;
+
+    println(str_cat((
+        "mid=", mid_sum,
+        " str=", prefix,
+        " map=", ada_score,
+        " gen=", first_gt5,
+        " lin=", ticket_sum,
+        " try=", doubled,
+        " mask=", mask
+    )))
+}

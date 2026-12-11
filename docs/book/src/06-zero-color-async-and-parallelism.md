@@ -87,6 +87,31 @@ fn demo_fibers() / {Console} {
 
 Here, worker B wakes on `timerfd` after 10 ms, worker A wakes after 20 ms, and `run_reactor` exits cleanly only after both children finish — with zero thread-spawning overhead for thousands of concurrent connections.
 
+### Ergonomic Postfix `.await` on Linear `Task<T>` (Zero `async fn` Coloring)
+
+You don't need `async fn` or `Pin` to write ergonomic concurrent code — `std::task` provides `spawn_task { ... }`, `join2`, `select_first`, and **postfix `.await`** on linear `Task<T>` handles:
+
+```glorious
+use std::task::{Task, spawn_task, join2, select_first};
+use std::reactor::{Reactor, AsyncSleep, AsyncIo, sleep_ms, run_reactor};
+
+fn fetch(n: i64) -> Task<i64> / {Reactor} {
+    spawn_task { sleep_ms(10u64); n * 10 }
+}
+
+// Run two 80ms tasks concurrently in ~80ms, then await both:
+let (va, vb) = run_reactor(fn() -> (i64, i64) / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+    let a = spawn_task { sleep_ms(80u64); 11 };
+    let b = spawn_task { sleep_ms(80u64); 22 };
+    (a.await, b.await)
+});
+
+// Or race two tasks (loser is cancelled cleanly):
+let winner = select_first(fetch(1), fetch(2));
+```
+
+Because `Task<T>` is `Use<[1, 1]>`, every spawned task must be consumed by `.await`, `join2`, `select_first`, `join`, or `cancel_task` — orphaned background tasks are statically impossible.
+
 ### Scaling Across Cores: `run_async_tasks` and `run_reactor_pool`
 
 When you have a batch of independent async tasks:

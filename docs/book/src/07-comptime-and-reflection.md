@@ -19,7 +19,7 @@ const FACT_10: i64 = comptime { fact(10) };
 
 fn build_squares() -> [i64; 8] {
     let mut out = [0; 8];
-    for_n(8) { i =>
+    for(0..8) { i =>
         out[i] = (i as i64) * (i as i64)
     };
     out
@@ -145,7 +145,89 @@ fn double_all_i64(m: &mut Metrics) {
 }
 ```
 
-This exact `for_fields` mechanism is what powers `std::soa::SoaVec<T>` and `GpuSoa<T>` (Chapter 10): pass any plain struct, and `std::soa` computes every column's element size, alignment, and byte offset completely at compile time.
+This exact `for_fields` mechanism is what powers `std::soa::SoaVec<T>` and `GpuSoa<T>` (Chapter 10) as well as Glorious's zero-macro comptime default traits (`impl Debug / Eq / Clone / Hash for Point {}` — Chapter 4): pass any plain struct or enum, and Stage 2 unrolls every field or variant completely at compile time with zero runtime reflection overhead.
+
+### Open Namespaced Tool Attributes (`#[ns::attr]`) & Comptime Attribute Reflection
+
+In Rust, customizing serialization or CLI parsing with `#[serde(rename = "user_id")]`, `#[serde(skip)]`, or `#[clap(short = 'u')]` requires a proc-macro crate (`serde_derive`, `clap_derive`) that parses token streams in a separate compiler binary.
+
+Glorious gives you that exact declarative expressiveness **with zero proc macros**:
+
+1. **Unqualified attributes stay typo-checked by the compiler:** Built-in attributes like `#[inline(always)]`, `#[repr(C)]`, `#[gpu_kernel]`, `#[fast_math]`, and `#[test]` remain closed and typo-checked (`#[inlien(always)]` or `#[bogus]` is a compile error).
+2. **Namespaced attributes (`#[ns::attr(...)]` and `#![ns::attr(...)]`) are open everywhere:** Attach arbitrary balanced-token metadata to modules, functions, structs, struct fields (record & tuple), enums, enum variants, traits, trait methods, effects, and consts:
+   - `#[serde::rename = "user_id"]`, `#[serde::skip]`, `#[serde::tag = "ping"]`
+   - `#[cli::flag(short = "u", help = "numeric id")]`
+   - `#[lint::allow(GLINT001, GLINT003)]`
+   - `#[verify::ensures(res => res >= a && res >= b)]`
+   - `#[doc::hidden]`, `#![mytool::strict = true]`
+3. **External tools & `glorious2 metadata <file> --json`:** In-tree tools (`glorious-doc`, `glorious-lint`, `glorious-verify`, `glorious-lsp`) inspect namespaced attributes through the shared `front::attrs` API, and external tools in any language can query structured JSON directly from the compiler:
+
+```bash
+glorious2 metadata src/models.glorious --json
+```
+
+This emits valid JSON containing `file_attrs`, every item's kind/name/line/col/visibility/signature/effects, struct fields, enum variants, parsed key-value args, and raw token payloads.
+
+4. **Zero-overhead comptime reflection (`has_field_attr`, `field_attr`, `field_attr_kv`, `has_type_attr`, `variant_attr`):** Inside ordinary Glorious code, `std::comptime` exposes the full attribute set on types, fields, and enum variants — folded completely at compile time so skipped field names and attribute strings **never appear in emitted LLVM IR**:
+
+```glorious
+use std::comptime::{
+    for_fields, for_variants,
+    has_type_attr, type_attr, type_attr_kv,
+    has_field_attr, field_attr, field_attr_kv,
+    has_variant_attr, variant_attr, variant_attr_kv
+};
+
+#[serde::container = "user_v1"]
+struct User {
+    #[serde::rename = "user_id"]
+    #[cli::flag(short = "u")]
+    pub id: i64,
+    #[serde::skip]
+    pub secret: String,
+    pub name: String
+}
+
+fn to_json<T>(val: &T) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    for_fields(val) { fname, fval =>
+        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+            if(not(first)) { out += "," };
+            first = false;
+            let renamed = field_attr::<T>(fname, "serde::rename");
+            let key = if(renamed.len() > 0) { renamed } else { fname };
+            push_parts(&mut out, ("\"", key, "\":"));
+            JsonField::write_json(fval, &mut out)
+        };
+    };
+    out += "}";
+    out
+}
+```
+
+When `to_json::<User>` is monomorphized, the compiler evaluates `has_field_attr::<User>("secret", "serde::skip") == true` and dead-code-eliminates the entire `secret` branch — `"secret"`, `"serde::skip"`, and `"serde::rename"` never enter the final binary!
+
+### Compile-Time Asset Embedding (`embed_bytes`, `embed_str`, `static_bytes`, `static_str`)
+
+Embed arbitrary binary files or UTF-8 text files directly into `.rodata` relative to the current `.glorious` source file:
+
+```glorious
+use std::comptime::{embed_bytes, embed_str, static_bytes, static_str};
+
+const SCHEMA: &'static str = embed_str("sql/schema.sql");
+const LOGO: &'static [u8]  = embed_bytes("assets/logo.png");
+
+// Comptime-transformed asset: transform at compile time and bake ONLY the result into `.rodata`!
+const OBFUSCATED: &'static [u8] = comptime {
+    let raw = embed_bytes("assets/secret.bin");
+    let mut buf: Vec<u8> = Vec::new();
+    for(0usize..raw.len()) { i => Vec::push(&mut buf, raw[i] ^ 0x5au8) };
+    static_bytes(buf)
+};
+```
+
+Because `embed_bytes` / `embed_str` work inside `comptime { ... }` alongside `static_bytes` / `static_str`, any compile-time preprocessing (compression, checksum tables, XOR obfuscation, template parsing) happens at build time — the un-transformed plaintext never enters Core IR or the final binary, across LLVM native, x86-64, C99, and WebAssembly!
 
 ### Compile-Time Loop Unrolling: `unroll`
 
@@ -211,7 +293,7 @@ fn inspect_and_update(cfg: &mut Config) / {Console} {
 
 | Need | Use | Runtime Cost |
 |---|---|---|
-| Serialization, Struct-of-Arrays layouts, ABI layout checks, generic field transforms | `std::comptime` (`for_fields`, `size_of`, `comptime_assert`) | **Zero** (fully unrolled & folded before SSA) |
+| Serialization, `#[ns::attr]` metadata reflection, default traits, asset embedding, SoA layouts, ABI checks | `std::comptime` (`for_fields`, `for_variants`, `field_attr*`, `embed_bytes`/`embed_str`, `size_of`, `comptime_assert`) | **Zero** (fully unrolled & folded before SSA) |
 | Dynamic property editors, live debuggers, runtime CLI overrides (`--set key=val`) | `std::reflect` (`type_info`, `describe`, `set_field`) | Small runtime tree/dispatch, zero `#[derive]` required |
 
 ---
@@ -224,8 +306,8 @@ fn inspect_and_update(cfg: &mut Config) / {Console} {
 
 > **Coming from Zig or Rust?**
 > - **From Zig:** Glorious's `comptime { ... }`, `comptime` parameters, and `for_fields` give you Zig's clean compile-time specialization while adding effect purity enforcement and full static borrow/linearity checking.
-> - **From Rust:** You can delete your `serde_derive` / `proc-macro` build time for structural code — `for_fields` + traits cover generic serialization, hashing, and AoS↔SoA transforms directly in ordinary Glorious.
+> - **From Rust:** You can delete your `serde_derive` / `clap_derive` / proc-macro build time for structural code — `for_fields` + `#[ns::attr]` comptime reflection + zero-macro `impl Debug / Eq / Clone / Hash for T {}` + `embed_bytes`/`embed_str` cover serialization, CLI flags, hashing, asset embedding, and AoS↔SoA transforms directly in ordinary Glorious.
 
-Run `book/examples/ch07_comptime_reflect.glorious` to test pure `comptime` tables, `comptime` specialization, `comptime_assert`, `for_fields` / `for_fields_mut`, `unroll`, and privacy-respecting `std::reflect`.
+Run `docs/book/examples/ch07_comptime_reflect.glorious` and `docs/book/examples/ch07_tool_attrs_embed.glorious` to test pure `comptime` tables, `comptime` specialization, `comptime_assert`, `for_fields` / `for_fields_mut`, `unroll`, open `#[ns::attr]` comptime attribute reflection, zero-macro default traits, and `embed_bytes`/`embed_str`/`static_str`.
 
 Next, Chapter 8 covers Glorious's `unsafe` boundary and hardware systems intrinsics (`std::atomic`, `ptr`, `mem`, `hint`, `bits`).

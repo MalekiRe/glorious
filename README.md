@@ -12,10 +12,10 @@ The reason is simple: **two closures can't both own the same linear value, even 
 
 | Capability | **Glorious** | Rust | Zig | Koka | Austral |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| User-defined `if`, `while`, `break`, `return` under linear ownership | **Yes** | No | No | No | No |
+| User-defined `if`, `while`, `for`, `break`, `return` under linear ownership | **Yes** | No | No | No | No |
 | True linear types (`Use<[1, 1]>`) alongside affine & copy | **Yes** | Affine only | No | No | Yes |
-| Algebraic effects & zero-color async (`epoll` + work-stealing pool) | **Yes** | No | No | Yes | No |
-| Pure effect-checked `comptime` + built-in reflection (`std::reflect`) | **Yes** | Proc macros | `comptime` | No | No |
+| Algebraic effects, `.await`, & effect-scoped allocators (`with_arena`) | **Yes** | No | No | Partial | No |
+| Pure `comptime`, zero-macro defaults, `#[ns::attr]` reflection & `embed_bytes` | **Yes** | Proc macros | `comptime` | No | No |
 | Variadic `Spread` tuples `(H, ..R)` & unified `Bool`/`Option`/`Result` | **Yes** | No | Partial | No | No |
 | Direct GPU (`PTX`/`SPIR-V`/`WGSL`), linear barriers, GPU `alloc` & `std` | **Yes** | External | Partial | No | No |
 | Unified CPU+GPU SIMD (`F32x8`/`F16x2`), `FastF32`, & `SoaVec`/`GpuSoa` | **Yes** | CPU only | CPU only | No | No |
@@ -23,29 +23,29 @@ The reason is simple: **two closures can't both own the same linear value, even 
 | Same effectful `std` on Linux, Android, GPU (`Hostcall`), & Browser (`wasm32`) | **Yes** | No | No | No | No |
 | Machine-checked Core soundness proofs (Lean 4: 631 theorems, 0 `sorry`) | **~Yes** | No | No | ~Yes | No |
 | Self-hosted multi-backend compiler | **Yes** | Yes | Yes | No | No |
-| Compiler size (LOC, core only, excl. stdlib & LLVM) | **~48.3k (self-hosted, 7 backends)** | ~900k–1M | ~650k | ~65k | ~14k |
+| Compiler size (LOC, core only, excl. stdlib & LLVM) | **~65.8k (self-hosted, 7 backends)** | ~900k–1M | ~650k | ~65k | ~14k |
 
 ---
 
 ## Tier 1 — New to the World
 
-- **User-Defined Control Flow (`if`, `while`, `for_n`, `break`, `continue`, `return`) Under True Linear Ownership:** Glorious has a tiny 5-trait compiler kernel (`Use`, `Label`, `EffectRow`, `Environment`, `RunsIn` — analogous to Rust's `Sized`/`Copy`/`Fn`). On top of those 5 primitives, `if`, `else`, `match`, `when`, `and`, `or`, `not`, `while`, `for_n`, `loop`, `break`, `continue`, `return`, and `break_at` are all ordinary library functions in [`library/prelude/`](library/prelude/) — not compiler keywords. Powered by zero-cost trailing blocks, mutually exclusive linear capture sharing, first-class labels (`@fn`, `@lbl`, `L: Label<T>`), and `LoopControl` effects, you can write custom early-exit guards, scoped builders, and `?`-style helpers that are statically leak-proof — with zero proc macros.
-- **One Algebra for `Bool`, `Option`, and `Result` That Shares Linear Values:** `Bool` is `Result<(), ()>` and `Option<T>` is `Result<T, ()>`, collapsing Rust's 40-method combinator zoo (`if let`, `let else`, `and_then`, `or_else`, `unwrap_or_else`, `.ok()`) into five prelude operators (`if`, `else`, `and`, `or`, `not`) where mutually exclusive branches safely share linear values (`tx`).
-- **One Effect-Swappable `std` Across CPU, GPU, and Browser:** Effectful Glorious code runs natively on Linux/Android (`Console`, `Clock`, `Random`, `FS`, `Net`, `Spawn` via `std::host`, Linux `epoll` `std::reactor`, and work-stealing `run_pool`), **live inside running GPU kernels** (bidirectional pinned-memory `HostcallServer` over PTX `.sys` coherence + warp-aggregated `GpuArena` / SM-sharded `GpuSlab`), and **in the browser** (`std::browser::run_browser_host` + JS `createBrowserHost` over `wasm32`, supporting `Console`, `Clock`, `Random`, `DOM`/`Canvas`, in-memory `FS`/`Storage`, `Fetch`, `Timer`, and WebGPU WGSL dispatch directly on WASM, with a bytecode/VM emulation fallback for delimited/multi-shot fiber effects such as `generators` and `tasks` so they run on WASM without `unreachable` traps, at slower speed than native direct fibers) — just by swapping the handler at the edge.
+- **User-Defined Control Flow (`if`, `while`, `for`, `break`, `continue`, `return`, `.?`) Under True Linear Ownership:** Glorious has a tiny 5-trait compiler kernel (`Use`, `Label`, `EffectRow`, `Environment`, `RunsIn` — analogous to Rust's `Sized`/`Copy`/`Fn`). On top of those 5 primitives, `if`, `else`, `match`, `when`, `and`, `or`, `not`, `while`, `for(0..n)` / `for(0..=n)` / `for(&xs)` / `for(&mut xs)` / `for(...) else { ... }`, linear-safe `for_all`, `Yield<T>` / `gen { ... }`, `loop`, `break`, `continue`, `return`, `break_at`, and postfix `.?(@label)` are all ordinary library functions in [`library/prelude/`](library/prelude/) — not hardcoded compiler keywords, yet compiling straight to zero-overhead direct CPU and GPU loops (zero `.local` spills on PTX, `spirv-val vulkan1.2` clean). Powered by zero-cost trailing blocks, mutually exclusive linear capture sharing, first-class labels (`@fn`, `@lbl`, `L: Label<T>`), and `LoopControl` effects, you can write custom early-exit guards, scoped builders, and `?`-style helpers that are statically leak-proof — with zero proc macros.
+- **One Algebra for `Bool`, `Option`, and `Result` That Shares Linear Values:** `Bool` is `Result<(), ()>` and `Option<T>` is `Result<T, ()>`, collapsing Rust's 40-method combinator zoo (`if let`, `let else`, `and_then`, `or_else`, `unwrap_or_else`, `.ok()`) into five prelude operators (`if`, `else`, `and`, `or`, `not`, plus statement-position `if(cond) { ... };` and postfix `.?(@label)`) where mutually exclusive branches safely share linear values (`tx`).
+- **One Effect-Swappable `std` Across CPU, GPU, and Browser + Effect-Scoped Custom Allocators:** Effectful Glorious code runs natively on Linux/Android (`Console`, `Clock`, `Random`, `FS`, `Net`, `Spawn` via `std::host`, Linux `epoll` `std::reactor`, work-stealing `run_pool`, and postfix `.await` on linear `Task<T>`), **live inside running GPU kernels** (bidirectional pinned-memory `HostcallServer` over PTX `.sys` coherence + warp-aggregated `GpuArena` / SM-sharded `GpuSlab`), and **in the browser** (`std::browser::run_browser_host` + JS `createBrowserHost` over `wasm32`, supporting `Console`, `Clock`, `Random`, `DOM`/`Canvas`, in-memory `FS`/`Storage`, `Fetch`, `Timer`, and WebGPU WGSL dispatch directly on WASM, with a bytecode/VM emulation fallback for delimited/multi-shot fiber effects such as `generators` and `tasks` so they run on WASM without `unreachable` traps, at slower speed than native direct fibers) — just by swapping the handler at the edge. The same effect model powers **`std::alloc` effect-scoped custom allocators** (`with_arena(65536) { ... }`, `with_bump(&mut buf) { ... }`, `with_tracking_alloc { ... }`, `assert_no_leaks { ... }`) with zero extra function parameters and compile-time anti-escape safety via `where R: Use<[0, *]>`.
 - **Zero-Overhead Live Binary Hotpatching (`GLORIOUS_BACKEND=x86`) + Sandboxed Reference VM:** Binaries compiled with the direct x86-64 backend (`GLORIOUS_BACKEND=x86`) carry 0-cycle 5-byte NOP prologues and 0-RAM `SHT_NOTE` (`.note.glorious.meta`) semantic metadata so `glorious-patch` hot-patches live processes (`v1 → v2 → v3`, inlined-callee expansion, rollback, live struct reorder/field addition, in-place enum growth, static effect/ABI safety gates) with **no `--hot` dev mode** — alongside `glorious-vm` ([`compiler/vm/`](compiler/vm/)), a sandboxed Rust bytecode VM and reference interpreter with capability-sandboxed algebraic effects.
 
 ## Tier 2 — Built Together for the First Time
 
-- **True Linear Ownership (`Use<[1, 1]>`) Everywhere:** Leak-proof DB transactions, async `Task<T>` handles, linear `MaybeUninit<T>` (with strictly `unsafe` `std::mem::forget`), linear GPU barriers (`BlockToken<P>`/`WarpToken<P>`), typestate shared memory (`SmemView<T, Dirty/Ready>`), and linear VRAM owners (`GpuArena`, `GpuSlab`, `GpuSoa<T>`).
+- **True Linear Ownership (`Use<[1, 1]>`) Everywhere:** Leak-proof DB transactions, async `Task<T>` handles (with postfix `.await`), linear `MaybeUninit<T>` (with strictly `unsafe` `std::mem::forget`), linear GPU barriers (`BlockToken<P>`/`WarpToken<P>`), typestate shared memory (`SmemView<T, Dirty/Ready>`), and linear VRAM owners (`GpuArena`, `GpuSlab`, `GpuSoa<T>`).
+- **Zero-Macro Comptime Defaults, Open Namespaced Tool Attributes (`#[ns::attr]`), & Asset Embedding:** One-line `impl Debug / Eq / Clone / Hash for Point {}` with zero imports and zero runtime reflection; **open namespaced tool attributes** (`#[serde::rename = "user_id"]`, `#[serde::skip]`, `#[lint::allow(GLINT001)]`, `#[verify::ensures(...)]`, `#[doc::hidden]`, `#![mytool::config(...)]`) on items, struct fields, and enum variants — keeping unqualified attributes typo-checked while exposing both external tool metadata (`front::attrs` + `glorious2 metadata <file> --json`) and **zero-overhead `comptime` attribute reflection** (`has_field_attr`, `field_attr`, `field_attr_kv`, `has_type_attr`, `variant_attr`); compile-time asset embedding (`embed_bytes` / `embed_str` + `std::comptime::{static_bytes, static_str}` for comptime-transformed `.rodata` blobs); built-in privacy-respecting `std::reflect`; and first-class `(H, ..R)` variadic `Spread` tuples.
 - **Direct Multi-Target GPU + Type-Level Fast Math + Unified SIMD/SoA:** Direct SSA → NVIDIA PTX (`sm_80..sm_120a` Blackwell incl. `tcgen05`/TMA), Vulkan SPIR-V 1.5, and WebGPU WGSL; zero-cost type-level `FastF32`/`FastF64` (`std::num`) plus `#[fast_math]`, `#[ftz]`, `.maxntid`/`.minnctapersm`, and `#[inline(always|never)]` without global `-ffast-math`; flat register-value CPU+GPU SIMD (`F32x4`/`F32x8`/`F64x4`/`I32x4`/`F16x2`/`Bf16x2`/`I8x4`); and `comptime`-generated `SoaVec<T>` (64B AVX2) & `GpuSoa<T>` (256B coalesced VRAM with per-column zero-transpose DMA).
-- **Effect-Checked `comptime`, Privacy-Respecting Reflection, & Variadic `Spread` Tuples:** Pure `comptime { ... }` specialization & `for_fields`/`unroll`, built-in `std::reflect` with zero derives, and first-class `(H, ..R)` variadic generics.
-- **Lean 4 Machine-Checked Core Proofs in a ~48.3k-LOC Self-Hosted Compiler:** 631 theorems (0 `sorry`) proving Core IR soundness offline in [`compiler/proofs/`](compiler/proofs/) (paired with an in-compiler pure-Glorious Core validator in [`compiler/stage2/formal/core_check.glorious`](compiler/stage2/formal/core_check.glorious)), while Stage 2 LLVM 22 codegen runs **3.73% faster geomean than `rustc -O`** (**8.79% faster** with overflow checks) across our 31-benchmark suite ([`tests/bench/RESULTS.md`](tests/bench/RESULTS.md)).
+- **Lean 4 Machine-Checked Core Proofs + `glorious-verify` in a ~65.8k-LOC Self-Hosted Compiler:** 631 theorems (0 `sorry`) proving Core IR soundness offline in [`compiler/proofs/`](compiler/proofs/) (paired with an in-compiler pure-Glorious Core validator in [`compiler/stage2/formal/core_check.glorious`](compiler/stage2/formal/core_check.glorious), **0/583 genuine error-case soundness holes**, and the zero-unsafe [`glorious-verify`](packages/tools/verify/) prototype CIC kernel & certificate checker), while Stage 2 LLVM 22 codegen runs **3.91% faster geomean than `rustc -O`** (**7.89% faster** with overflow checks, **11.01% fewer instructions**) across our 31-benchmark suite ([`tests/bench/RESULTS.md`](tests/bench/RESULTS.md)).
 
 ## Tier 3 — The Production Toolchain You'd Expect
 
-- **Targets & Backends:** LLVM 22 bitcode with `gdb`-verified DWARF `-g` debug info, millisecond native x86-64 ELF, direct WebAssembly 1.0 + on-demand `wasi_snapshot_preview1` (zero-import `{}` `--lib` + `"glorious.bindgen"` `.mjs`/`.d.ts`), zero-config cross-compilation (`aarch64`, static `musl`, Windows PE32+, macOS Mach-O), signed multi-ABI fat Android APKs (`glorious-build android`), C99 seed, and 3-way differential fuzzer (`LLVM` vs `x86` vs `C99`).
-- **Diagnostics, Profiling & Interop:** Ariadne Unicode/ANSI diagnostics with multi-error parser recovery & Damerau-Levenshtein suggestions; **`glorious-gpu-inspect`** (static PTX/SSA `.local` spill, 32-bank SMEM conflict, uncoalesced load, and divergent barrier Ariadne diagnostics + multi-arch occupancy `sm_80..sm_120a` + optional `ptxas -v` + CI gates); and **`glorious-bindgen`** (pure-Glorious Clang AST C header importer emitting `comptime_assert`-verified `extern "C"` bindings).
-- **Everyday DevTools & Libraries:** `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp`, `glorious-fmt`, `glorious-doc`; **[Interactive Website & In-Browser Playground](https://malekire.github.io/glorious/)** (`gloriousc.wasm` client-side compiler + multi-target explorer); 67 pure-Glorious stdlib modules ([`library/std/`](library/std/): `reactor`, `task`, `net`, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](packages/covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](packages/iroh/)** (~4.3k-LOC zero-dependency RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay, tested against RFC test vectors and self-to-self UDP/loopback roundtrips; external peer interop and formal cryptographic audit are not yet done); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
+- **Targets & Backends:** LLVM 22 bitcode with full composite DWARF `-g` debug info, millisecond native x86-64 ELF, direct WebAssembly 1.0 + on-demand `wasi_snapshot_preview1` (**100% WASI parity: 86/86 byte-for-byte with native LLVM**, zero-import `{}` `--lib` + `"glorious.bindgen"` `.mjs`/`.d.ts`), zero-config cross-compilation (`aarch64`, static `musl`, Windows PE32+, macOS Mach-O), signed multi-ABI fat Android APKs (`glorious-build android`), C99 seed, and 3-way differential fuzzer (`LLVM` vs `x86` vs `C99`).
+- **Diagnostics, Debugging, Profiling & Interop:** Ariadne Unicode/ANSI diagnostics with multi-error parser recovery & Damerau-Levenshtein suggestions; exact `file:line:col` runtime panics (OOB `len`/`idx`, div-by-zero, overflow) with symbolized native stack backtraces; **`glorious-gdb` / `glorious-lldb`** pretty-printers for `String`, `Vec`, `Option`, `Result`, `HashMap`, and `BTreeMap`; **`glorious-gpu-inspect`** (static PTX/SSA `.local` spill, 32-bank SMEM conflict, uncoalesced load, and divergent barrier Ariadne diagnostics + multi-arch occupancy `sm_80..sm_120a` + optional `ptxas -v` + CI gates); and **`glorious-bindgen`** (pure-Glorious Clang AST C header importer emitting `comptime_assert`-verified `extern "C"` bindings).
+- **Everyday DevTools & Libraries:** **`glorious-build`** (workspaces, declarative `[native]` / `[target.<os>.native]` C/C++ sources & linker flags, portable `build.glorious` pre-build scripts, git monorepo `subdir = "..."` + auto-discovery, `#[test]`/`#[bench]` runner, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`); fast in-process **`glorious-lsp`** with `Glorious.toml` cross-package resolution + official VS Code extension ([`editors/vscode/`](editors/vscode/)) & Neovim/Zed configs ([`editors/README.md`](editors/README.md)); **`glorious-doc` v2** (`rustdoc`-quality interactive HTML with effect pills, `Use<[1, 1]>` badges, `[src]` anchors, and fuzzy `/Effect` + `linear` search); **`glorious-lint`** (`--fix` / `--diff`); **`glorious-fmt`**; **[Interactive Website & In-Browser Playground](https://malekire.github.io/glorious/)** (`gloriousc.wasm` client-side compiler + multi-target explorer); **70 pure-Glorious stdlib modules** ([`library/std/`](library/std/): `alloc`, `reactor`, `task`, `net`, `http` incl. full RFC 7540/7541 HTTP/2 & RFC 6455 WebSocket, `regex` O(n) UTF-8 PikeVM, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](packages/covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](packages/iroh/)** (~4.3k-LOC zero-dependency RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay, tested against RFC test vectors and self-to-self UDP/loopback roundtrips; external peer interop and formal cryptographic audit are not yet done); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
 
 ---
 
@@ -89,9 +89,9 @@ fn commit(tx: TxToken) -> Result<(), DbErr> / {Db} { ... }
 fn rollback(tx: TxToken) / {Db} { ... }
 
 fn transfer(amount: u64) -> Result<(), DbErr> / {Db} {
-    let tx = begin() else { e => return(Err(e), @transfer) };
+    let tx = begin().?(@transfer);
 
-    when(amount > 10_000) {
+    if(amount > 10_000) {
         // Omit `rollback(tx)` and the compiler rejects the function:
         // "`tx` is linear [1, 1] and was not used."
         rollback(tx);
@@ -113,31 +113,29 @@ Once resources have real finishing operations (`commit`, `close`, `flush`), clea
 Glorious solves all four with **one mechanism: algebraic effects**.
 
 - Pure functions declare `/ {}`.
-- Effect-polymorphic helpers carry `/ E` — write `for_n`, `when`, or `with_scope` *once*, and it works identically for pure code, I/O code, Linux `epoll` async concurrency, GPU hostcalls, and Browser WASM. Zero function coloring. Zero `Pin`.
-- `Console`, `FileRead`/`FileWrite`, `Net`, `Clock`, `Spawn`, and even **`LoopControl` (`break` / `continue`)** are ordinary effects.
+- Effect-polymorphic helpers carry `/ E` — write `for`, `when`, or `with_scope` *once*, and it works identically for pure code, I/O code, Linux `epoll` async concurrency (with ergonomic postfix `.await` on linear `Task<T>`), GPU hostcalls, and Browser WASM. Zero function coloring. Zero `Pin`.
+- `Console`, `FileRead`/`FileWrite`, `Net`, `Clock`, `Spawn`, **`std::alloc`** (`with_arena`, `with_bump`, `with_tracking_alloc`, `assert_no_leaks`), **`Yield<T>` / `gen { ... }`**, and **`LoopControl` (`break` / `continue`)** are ordinary effects.
 - Common handlers that resume directly compile straight to normal function calls with **zero heap allocation**.
 
 ```rust
-// Glorious
-effect Emit {
-    line(String) -> ()
+// Glorious — Zero-color concurrency (.await) + effect-scoped custom allocators
+use std::alloc::{with_arena, assert_no_leaks};
+use std::task::{spawn_task};
+
+fn fetch_and_sum(xs: &[i64]) -> i64 / {Reactor} {
+    let left  = spawn_task { sum_slice(xs[0..xs.len() / 2]) };
+    let right = spawn_task { sum_slice(xs[xs.len() / 2..xs.len()]) };
+    left.await + right.await
 }
 
-fn emit_stub(name: &str) / {Emit} {
-    line(format("define void @{}() {", name));
-    line(String::from("  ret void\n}"))
-}
-
-fn collect<T, E: EffectRow>(body: fn() -> T / Emit + E) -> (T, Vec<String>) / E {
-    let mut out = Vec::new();
-    let result = handle(body()) {
-        line(text, k) => {
-            out.push(text);
-            k(())
-        }
-    };
-    (result, out)
-}
+// Scoped arena with ZERO allocator parameters & compile-time anti-escape safety (`R: Use<[0, *]>`):
+let total = assert_no_leaks {
+    with_arena(65536) {
+        let mut buf = String::from("batch:");
+        for(0..100) { i => buf += "x" };
+        buf.len() as i64 // returning `String` or `Vec` here is a static compile error (E0300)!
+    }
+};
 ```
 
 Want deterministic unit tests for filesystem, network, or clock code? Wrap `main()` in a 10-line in-memory `handle` (or `std::browser::run_browser_mock`). Want portable effectful code running concurrently on `epoll` + a work-stealing thread pool, inside a GPU kernel via `HostcallServer`, or in a web browser via `run_browser_host` & `createBrowserHost` (`Console`, `Clock`, `Random`, `DOM`/`Canvas`, in-memory `FS`/`Storage`, `Fetch`, `Timer`, and WebGPU WGSL dispatch directly on `wasm32`, with VM emulation fallback for delimited/multi-shot fiber effects such as `generators` and `tasks`)? **Swap the handler at the edge.**
@@ -148,24 +146,19 @@ Want deterministic unit tests for filesystem, network, or clock code? Wrap `main
 
 In Rust, control flow is welded into the compiler. Want a custom scoping construct, a clean early-exit guard, or a small DSL? Enjoy writing `macro_rules!` or 500 lines of `syn`/`quote` proc macros — and paying the compile-time tax on every build.
 
-Glorious has a tiny **5-trait compiler kernel** (`Use`, `Label`, `EffectRow`, `Environment`, `RunsIn` — analogous to Rust's `Sized`, `Copy`, and `Fn`). On top of those 5 primitives, **`if`, `else`, `match`, `and`, `or`, `not`, `when`, `while`, `for_n`, `loop`, `break`, `continue`, `return`, and `break_at` are all ordinary library functions in [`library/prelude/`](library/prelude/)**. Combined with **effect-checked `comptime`**, three small features make library code look and run like built-in syntax:
+Glorious has a tiny **5-trait compiler kernel** (`Use`, `Label`, `EffectRow`, `Environment`, `RunsIn` — analogous to Rust's `Sized`, `Copy`, and `Fn`). On top of those 5 primitives, **`if`, `else`, `match`, `and`, `or`, `not`, `when`, `while`, `for(0..n)` / `for(&xs)` / `for(&mut xs)` / `for_all`, `gen`, `loop`, `break`, `continue`, `return`, `break_at`, and `.?(@label)` are all ordinary library functions in [`library/prelude/`](library/prelude/)**. Combined with **effect-checked `comptime`**, three small features make library code look and run like built-in syntax:
 
-- **Trailing blocks** (`when(c) { ... }`, `branch(c) { then } { else }`, `for_fields(&x) { name, val => ... }`) — zero-cost closures with no heap allocation.
-- **First-class custom operators** (`infixl`, `infixr`, `prefix`, `coerce`).
-- **First-class zero-cost labels (`@fn`, `@lbl`, `L: Label<T>`)** — every function has an implicit label `@fn_name`, `@lbl { ... }` creates a scoped label, and generic helpers taking `L: Label<T>` compile straight to a direct jump while still running every cleanup in scope.
+- **Trailing blocks & unified loops/slicing** (`for(0..n) { i => ... }`, `for(0..=n)`, `for(&mut xs)`, `for(...) else { ... }`, `xs[1..4]`, `s[0..5]`, `map[&key] = val`, `for_fields(&x) { name, val => ... }`) — zero-cost closures with direct CPU/GPU lowering and zero heap allocation.
+- **First-class custom operators** (`infixl`, `infixr`, `prefix`, `coerce`), plus full bitwise (`&`, `|`, `^`, `<<`, `>>`, `~`), compound assignment (`+=`..`>>=`), and 9-way `String`/`&str` `+`.
+- **First-class zero-cost labels (`@fn`, `@lbl`, `L: Label<T>`)** — every function has an implicit label `@fn_name`, `@lbl { ... }` creates a scoped label, and generic helpers taking `L: Label<T>` — including the prelude's own `.?(@fn)` — compile straight to a direct jump while still running every cleanup in scope.
 
-Here's your own `?` operator, your own early-return guard, and a leak-proof syntax-tree node builder — zero macros:
+Here's your own early-return guard, a leak-proof syntax-tree node builder, and postfix `.?(@parse_fn)` — zero macros:
 
 ```rust
 // Glorious
 fn ret_if<T, L>(cond: Bool, val: T, out: L)
 where L: Label<T>, T: Use<[1, 1]> {
-    when(cond) { return(val, out) }
-}
-
-fn try_or<T, E, R, L>(res: Result<T, E>, out: L) -> T
-where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]> {
-    res else { e => return(Err(e), out) }
+    if(cond) { return(val, out) };
 }
 
 fn node<R, F, E: EffectRow>(p: &mut Parser, kind: Kind, body: F) -> R / E
@@ -180,8 +173,8 @@ fn parse_fn(p: &mut Parser) -> Result<FnAst, ParseErr> {
     ret_if(not(at_kw(p, "fn")), Ok(empty_fn()), @parse_fn);
 
     node(p, Kind::Fn) { p =>
-        let sig = try_or(parse_sig(p), @parse_fn);
-        let body = try_or(parse_block(p), @parse_fn);
+        let sig = parse_sig(p).?(@parse_fn);
+        let body = parse_block(p).?(@parse_fn);
         Ok(FnAst { sig, body })
     }
 }
@@ -279,13 +272,48 @@ One recursive `Spread` impl in [`library/prelude/string.glorious`](library/prelu
 
 ---
 
-## 6. Built-In, Privacy-Respecting Reflection & `comptime`
+## 6. Zero-Macro Comptime Defaults, Open Namespaced Attributes, Reflection & Asset Embedding
 
-In Rust, compile-time reflection (`type_info`) is still an incomplete nightly experiment — so in practice you're stuck pulling in proc-macro crates, sprinkling `#[derive(Debug, Reflect, Serialize)]` across every type, and losing reflection the moment a third-party type forgot the attribute.
+In Rust, getting `#[derive(Debug, Eq, Clone, Hash)]` plus `#[serde(rename = "user_id")]` or `#[clap(short)]` pulls in heavy proc-macro crates (`syn`/`quote`) on every build, while compile-time reflection (`type_info`) remains an incomplete nightly experiment.
 
-Glorious combines built-in reflection (`std::reflect`) with effect-checked **`comptime`** (`std::comptime`):
-- Safe `type_info<T>()`, `describe(&v)`, and range-checked `set_field(&mut v, "value", "200")` work out of the box on **every struct and enum** with **zero derives** and **strict privacy enforcement** — private types and private fields stay opaque to safe code, while devtools can opt into `unsafe { describe_unchecked(&v) }`.
-- Pure `comptime { ... }` blocks, `comptime` value specialization, and trailing-block `for_fields` / `for_fields_mut` / `unroll` power zero-overhead generic code — including `SoaVec<T>` / `GpuSoa<T>` Struct-of-Arrays layouts and `glorious-bindgen --verify-layout` C ABI assertions — with **zero runtime reflection overhead in SSA**.
+Glorious replaces proc macros with **effect-checked `comptime`** (`std::comptime`), **open namespaced tool attributes**, and **built-in privacy-respecting reflection** (`std::reflect`):
+- **Zero-macro comptime default traits:** Write `impl Debug for Point {}`, `impl Eq for Point {}`, `impl Clone for Point {}`, and `impl Hash for Point {}` on any struct, enum, or generic — zero imports, zero derives, zero runtime reflection in LLVM IR.
+- **Open namespaced tool attributes (`#[ns::attr(...)]`) + comptime field/type/variant reflection:** Unqualified attributes (`#[inline(always)]`, `#[repr(C)]`, `#[gpu_kernel]`) stay typo-checked by the compiler, while namespaced attributes (`#[serde::rename = "user_id"]`, `#[serde::skip]`, `#[lint::allow(GLINT001)]`, `#[verify::ensures(...)]`, `#[doc::hidden]`, `#![mytool::strict = true]`) are open on items, struct fields, and enum variants — queryable externally via `front::attrs` & `glorious2 metadata <file> --json`, and **inside pure `comptime` code** via `has_field_attr`, `field_attr`, `field_attr_kv`, `has_type_attr`, and `variant_attr`:
+
+```rust
+// Glorious — Rust's `#[serde(rename, skip)]` & `#[derive(Debug, Eq, Clone)]` with ZERO proc macros!
+use std::comptime::{for_fields, has_field_attr, field_attr};
+
+struct User {
+    #[serde::rename = "user_id"]
+    pub id: i64,
+    #[serde::skip]
+    pub secret: String,
+    pub name: String
+}
+impl Debug for User {}
+impl Eq for User {}
+impl Clone for User {}
+
+fn to_json<T>(val: &T) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    for_fields(val) { fname, fval =>
+        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+            if(not(first)) { out += "," };
+            first = false;
+            let renamed = field_attr::<T>(fname, "serde::rename");
+            let key = if(renamed.len() > 0) { renamed } else { fname };
+            push_parts(&mut out, ("\"", key, "\":", format(fval).as_str()))
+        };
+    };
+    out += "}";
+    out
+}
+```
+
+- **Compile-time asset embedding:** `embed_bytes("assets/logo.png") -> &'static [u8]` and `embed_str("schema.sql") -> &'static str` bake files straight into `.rodata` — and pair with `std::comptime::{static_bytes, static_str}` for comptime-transformed assets (such as comptime XOR obfuscation where plaintext never appears in the binary).
+- **Privacy-respecting runtime reflection & SoA:** Safe `type_info<T>()`, `describe(&v)`, and range-checked `set_field(&mut v, "value", "200")` work out of the box on every struct and enum while keeping private fields opaque (with `unsafe { describe_unchecked(&v) }` for devtools). The same `for_fields` / `for_fields_mut` / `unroll` engine powers `SoaVec<T>` / `GpuSoa<T>` and `glorious-bindgen --verify-layout` with **zero runtime reflection overhead in SSA**.
 
 ---
 
@@ -338,11 +366,11 @@ At compile time, a pure-Glorious Core IR validator ([`compiler/stage2/formal/cor
         └──► stage2/cgen/   (deterministic C99 bootstrap seed)
 ```
 
-- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~48.3k LOC** (48,297 lines; 48,360 incl. CLI entrypoints) — covering 7 backends (LLVM, C99, x86-64, WebAssembly, PTX, SPIR-V, WGSL), `comptime`, DWARF `-g`, Ariadne diagnostics, WASI/browser runtime glue, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
-- **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~20k LOC** in pure Glorious.
+- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~65.8k LOC** (65,796 lines across 55 files; 65,878 incl. CLI entrypoints) — covering 7 backends (LLVM, C99, x86-64, WebAssembly, PTX, SPIR-V, WGSL), `comptime` & attribute reflection, composite DWARF `-g`, Ariadne diagnostics, exact `file:line:col` panics & backtraces, WASI/browser runtime glue, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
+- **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`, `lint`, `android`, `verify`):** **~30.2k LOC** (30,155 lines) in pure Glorious, including the zero-unsafe `glorious-verify` Lean 4 CIC kernel & certificate checker prototype.
 - **Sandboxed reference VM ([`compiler/vm/`](compiler/vm/)):** standalone Rust bytecode VM & reference interpreter with capability-sandboxed algebraic effects.
 - **Zero-Lean C99 bootstrap (`compiler/bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile Stage 0 with any `-std=c99` compiler (we recommend `CC=clang` with `-O0` on machines with ≤8 GB RAM, since `gcc -O1` on the ~86 MB C99 seed can exceed 7 GB RAM), then Stages 1–2 require **LLVM/clang 22** (or the C99 backend path) to build native `compiler/runtime/libglorious_rt.a` & self-hosted `gloriousc`/`glorious2` and verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).
-- **Performance:** Stage 2 LLVM 22 codegen (scalarized `fastcc` struct ABI, FMA, speculative checked-arith if-conversion, tagless 2-variant boxes, loop BCE) runs **3.73% faster geomean than `rustc -O`** (**8.79% faster** than `rustc -O -C overflow-checks=on`, **10.15% fewer instructions**) across our 31-benchmark suite — see [`tests/bench/RESULTS.md`](tests/bench/RESULTS.md) and reproduce with `sh tests/bench/run.sh`.
+- **Performance:** Stage 2 LLVM 22 codegen (scalarized `fastcc` struct ABI, FMA, speculative checked-arith if-conversion, tagless 2-variant boxes, loop BCE) runs **3.91% faster geomean than `rustc -O`** (**7.89% faster** than `rustc -O -C overflow-checks=on`, **11.01% fewer instructions**) across our 31-benchmark suite — see [`tests/bench/RESULTS.md`](tests/bench/RESULTS.md) and reproduce with `sh tests/bench/run.sh`.
 
 ---
 
@@ -361,28 +389,31 @@ See [packages/covey/README.md](packages/covey/README.md) for a factual compariso
 > **Prerequisites:** Stage 0 builds from the pinned ~86 MB C99 seed using any `-std=c99` compiler (on machines with ≤8 GB RAM, use `CC=clang` / `-O0` because `gcc -O1` on the seed can exceed 7 GB RAM). Stages 1–2 require **LLVM/clang 22** (`clang`, `lld`) for the native LLVM backend, or you can target the portable C99 backend (`glorious2 c`).
 
 ```bash
-# 1. Bootstrap the self-hosted compiler from pure C99 (no Lean or prebuilt binaries needed):
+# 0. One-line prebuilt toolchain install (glorious2 + gloriousup + glorious-build + glorious-lsp):
+curl -sSf https://malekire.github.io/glorious/install.sh | sh
+
+# 1. Or bootstrap the self-hosted compiler from pure C99 (no Lean or prebuilt binaries needed):
 sh compiler/bootstrap/bootstrap.sh
 
-# 2. Compile and run a native executable (with optional -g DWARF debug info):
+# 2. Compile and run a native executable (with composite DWARF -g & pretty-printer support):
 build/bootstrap/glorious2 native -g path/to/program.glorious -o /tmp/program --stats
 /tmp/program
+glorious-gdb /tmp/program
 
 # 3. Compile to WebAssembly / WASI or cross-compile / build an Android APK:
 build/bootstrap/glorious2 wasm path/to/program.glorious -o /tmp/program.wasm
 glorious-build build --target aarch64-linux-musl
 glorious-build android build
 
-# 4. Inspect @gpu kernels for spills, bank conflicts, and occupancy (CPU-only):
+# 4. Inspect #[gpu_kernel] spills/bank-conflicts, export #[ns::attr] JSON metadata, or bind C headers:
 glorious-gpu-inspect path/to/kernels.glorious --arch sm_86 --check-no-spills
-
-# 5. Generate layout-verified Glorious bindings from any C header:
+build/bootstrap/glorious2 metadata path/to/file.glorious --json
 glorious-bindgen /usr/include/zlib.h --link z --verify-layout -o zlib.glorious
 
-# 6. Hot-patch a live running x86-64 binary (no --hot build flag needed):
+# 5. Hot-patch a live running x86-64 binary (no --hot build flag needed):
 GLORIOUS_BACKEND=x86 glorious2 native v1.glorious -o /tmp/app && glorious-patch <PID> v2.glorious
 
-# 7. (Optional) Verify the Lean 4 Core soundness proofs:
+# 6. (Optional) Verify the Lean 4 Core soundness proofs:
 cd compiler/proofs && lake build
 ```
 

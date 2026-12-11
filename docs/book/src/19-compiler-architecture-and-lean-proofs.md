@@ -6,34 +6,35 @@ Most modern production compilers grow beyond half a million lines of code (`rust
 
 ## Inside the Self-Hosted Compiler Pipeline
 
-The entire self-hosted compiler — front end, type/effect/linearity checker, Ariadne renderer, `comptime` evaluator, Core IR, SSA optimizer, and **7 codegen backends** — is **~41,000 lines of pure Glorious** across 52 source files (`compiler/front/` + `compiler/stage2/`):
+The entire self-hosted compiler — front end, type/effect/linearity checker, Ariadne renderer, `comptime` evaluator & attribute reflection, Core IR, SSA optimizer, and **7 codegen backends** — is **~65.8k lines of pure Glorious** (65,796 lines across 55 source files in `compiler/front/` + `compiler/stage2/` + `compiler/native/`; 65,878 incl. CLI entrypoints):
 
 ```text
   .glorious source
         │
-        ▼  compiler/front/ (20 files, ~11.3k LOC)
+        ▼  compiler/front/ (21 files, ~20.2k LOC)
         │    1. lex/         Lossless lexer with trivia
         │    2. syntax/      Flat-arena CST + multi-error parser recovery
-        │    3. names/       Module loader & lexical/module name resolution
-        │    4. hir/         High-level IR
-        │    5. types/       Type, trait, and effect-row inference
-        │    6. uses/        Quantitative linearity Use<[l, u]> & borrow checking
-        │    7. render/      Ariadne Unicode diagnostic renderer
+        │    3. attrs/       Shared open namespaced `#[ns::attr]` API & `metadata --json`
+        │    4. names/       Module loader & lexical/module name resolution
+        │    5. hir/         High-level IR
+        │    6. types/       Type, trait, and effect-row inference
+        │    7. uses/        Quantitative linearity Use<[l, u]> & borrow checking
+        │    8. render/      Ariadne Unicode diagnostic renderer
         │
-        ▼  compiler/stage2/ (~29.7k LOC, 32 files)
-        │    • comptime/     Pure effect-checked compile-time evaluator
+        ▼  compiler/stage2/ (33 files, ~43.4k LOC) + compiler/native/ (1 file, ~2.2k LOC)
+        │    • comptime/     Pure effect-checked compile-time evaluator & attr reflection
         │    • direct/       Monomorphizing lowering & memory layout computation
         │
   Glorious Core IR   ◄══════ Formally proved sound in Lean 4 (Glorious/Formal/)
         │                    + Stage-2 explicit validator (stage2/formal/core_check.glorious)
         ▼
   Stage-2 SSA IR (stage2/ssa/: lowering, SROA, inlining, BCE, FMA, scalarization)
-        ├──► stage2/native/  Direct LLVM 22 binary bitcode (.bc) + DWARF v4 -g
+        ├──► stage2/native/  Direct LLVM 22 binary bitcode (.bc) + composite DWARF v4 -g
         ├──► stage2/x86/     Direct x86-64 machine code + ELF64 .o + .note.glorious.meta
         ├──► stage2/cuda/    NVIDIA PTX (sm_80..sm_120a, .sys coherence, Tensor Core MMA)
         ├──► stage2/spirv/   Vulkan SPIR-V 1.5 binary
         ├──► stage2/wgsl/    WebGPU WGSL text
-        ├──► stage2/wasm/    WebAssembly 1.0 + on-demand WASI + "glorious.bindgen" JS/TS
+        ├──► stage2/wasm/    WebAssembly 1.0 + 100% WASI parity + "glorious.bindgen" JS/TS
         └──► stage2/cgen/    Deterministic C99 bootstrap seed & ASan/UBSan backend
 ```
 
@@ -57,7 +58,7 @@ How do you build a self-hosted compiler cleanly on a fresh machine with no prebu
 
 ### Native Codegen Performance
 
-Stage 2's LLVM 22 bitcode emitter (`stage2/native/`) writes binary `.bc` directly (skipping textual `.ll` parsing overhead) with scalarized `fastcc` struct ABIs, FMA fusion, speculative checked-arithmetic if-conversion, tagless 2-variant boxes, and loop bounds-check elimination (BCE) — outperforming `rustc -O` by **4.25%** (**8.08%** with overflow checks enabled) on Glorious's systems benchmark suite. When you want sub-second edit-compile loops or zero-overhead live hotpatching (Chapter 16), set `GLORIOUS_BACKEND=x86` to bypass LLVM entirely and emit ELF64 `.o` machine code straight from pure Glorious.
+Stage 2's LLVM 22 bitcode emitter (`stage2/native/`) writes binary `.bc` directly (skipping textual `.ll` parsing overhead) with scalarized `fastcc` struct ABIs, FMA fusion, speculative checked-arithmetic if-conversion, tagless 2-variant boxes, and loop bounds-check elimination (BCE) — outperforming `rustc -O` by **3.91% geomean** (**7.89% faster** with overflow checks enabled, **11.01% fewer instructions**) across our 31-benchmark suite (`tests/bench/RESULTS.md`). When you want sub-second edit-compile loops or zero-overhead live hotpatching (Chapter 16), set `GLORIOUS_BACKEND=x86` to bypass LLVM entirely and emit ELF64 `.o` machine code straight from pure Glorious.
 
 ---
 
@@ -65,7 +66,8 @@ Stage 2's LLVM 22 bitcode emitter (`stage2/native/`) writes binary `.bc` directl
 
 Many languages promise formal verification "someday." Glorious ships a machine-checked **Lean 4 (`v4.35.0`)** formalization directly in the repository (`lake build`, compiled with `-DwarningAsError=true -DautoImplicit=false`):
 
-- **Total formalization size:** **14 files in `Glorious/Formal/` (`24,924 LOC`)**, **629 proved theorems**, **`0` `sorry`**, and **`0` custom axioms**!
+- **Total formalization size:** **631 proved theorems, `0` `sorry`, `0` custom axioms** across `compiler/proofs/` (including **629 theorems across 13 files / 24,866 LOC in `Glorious/Formal/`**), plus **0/583 genuine error-case soundness holes** in the red-team & negative-test suite (`tests/ci/test-errcases.sh`).
+- **Zero-unsafe `glorious-verify` prototype (`packages/tools/verify/`):** A pure-Glorious, zero-`unsafe` Lean 4 Calculus of Inductive Constructions (CIC) proof kernel, Core-IR pure-function extractor, and proof-certificate checker integrated with `#[verify::ensures(...)]` / `#[verify::spec(...)]` namespaced attributes.
 - **Mechanical axiom & non-vacuity audit (`Glorious/Formal/Audit.lean`):** Every public theorem is checked with `#guard_msgs in #print axioms` (confirming only standard Lean axioms `[propext, Classical.choice, Quot.sound]` — and `noalias_readonly_sound` depends on **zero axioms at all**!), accompanied by 10 explicit **non-vacuity witnesses** proving the theorem hypotheses are actually satisfiable on concrete executing programs.
 
 ### Map of `Glorious/Formal/`
@@ -95,7 +97,7 @@ Rigorous engineering means stating clearly what *is* proved and what remains in 
 
 ## Verifying the Proofs Yourself
 
-If you have Lean 4 (`elan`) installed, verifying all 629 theorems takes one command:
+If you have Lean 4 (`elan`) installed, verifying all 631 theorems takes one command:
 
 ```bash
 cd compiler/proofs && lake build

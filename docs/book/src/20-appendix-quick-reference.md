@@ -7,14 +7,19 @@ Bookmark this chapter as a desk reference while writing Glorious day to day.
 ## 1. Syntax Cheatsheet
 
 ```glorious
-// Bindings & constants
+// Bindings, constants, & compile-time asset embedding
 let x: i64 = 42;
 let mut count: usize = 0;
+count += 1;
 const TABLE: [i64; 4] = comptime { [1, 4, 9, 16] };
+const SCHEMA: &'static str = embed_str("schema.sql");
+const LOGO: &'static [u8]  = embed_bytes("logo.png");
 
-// Structs, enums, multiplicities
+// Structs, enums, multiplicities, & zero-macro comptime default traits
 struct Vec2 { x: f32, y: f32 }
 impl Use<[0, *]> for Vec2 {}          // Copyable POD
+impl Debug for Vec2 {}                // Zero-macro comptime default (also Eq, Clone, Hash)
+impl Eq for Vec2 {}
 
 struct TxToken { id: usize }
 impl Use<[1, 1]> for TxToken {}       // Strictly linear (must consume once!)
@@ -23,25 +28,32 @@ enum Status { Ready, Busy(u32), Failed(String) }
 
 // Unified Bool / Option / Result control flow (parens required!)
 if(a > 0) { "pos" } else { "non-pos" }
+if(not(ready)) { wait() };            // Statement-position `if`: no `else { () }` needed!
 if(is_vip) { commit_fast(tx) } or { if(ok) { commit(tx) } } else { rollback(tx) }
-when(opt) { v => say(format(&v)) }
+when(opt) { v => println(v) }
 let port = env_port() and { s => parse_u16(s) } or { fallback } else { 8080u16 };
-if(not(ready)) { wait() } else { () }
+let val = fallible().?(@my_fn);       // Postfix `.?(@label)` with automatic `From` conversion
 match(status) {
     Status::Ready => 0,
     Status::Busy(n) => n as i64,
     Status::Failed(_) => -1,
 }
 
-// Loops & first-class labels
-while({ i < n }) { work(i); i = i + 1 }
-for_n(n) { i => work(i) }
-for_range(lo, hi) { i => work(i) }
-for_n_break(n) { i => when(done(i)) { break(()) } }
-let total = fold_n(n, 0i64) { acc, i => acc + (i as i64) };
-@outer { when(stop) { break_at(42, @outer) }; 0 }
+// Unified loops, ranges, slicing, & generators
+while({ i < n }) { work(i); i += 1 }
+for(0..n) { i => work(i) }            // Half-open range (zero-overhead CPU & GPU!)
+for(0..=n) { i => work(i) }           // Inclusive range (also `.rev()`, `.step(k)`)
+for(&xs) { x => println(*x) }         // Borrowed / mutable (`&mut xs`) / sliced (`&mut xs[1..4]`)
+let hit = for(&xs) { x => if(*x > 5) { break(*x) }; } else { -1 };
+for_all(linear_tickets) { t => redeem(t) }          // Linear-safe (no `break`)
+for(gen { walk(&tree) }) { v => println(v) }        // `Yield<T>` generator
+let mid = xs[1..4]; let sub = s[0..5]; map[&k] = v; // Generic slicing & map indexing
+@outer { if(stop) { break_at(42, @outer) }; 0 }
 return(Err("bad"), @my_fn)
-let v = try(res, @my_fn);             // Label-based `?` equivalent
+
+// Postfix `.await` on linear `Task<T>` & effect-scoped custom allocators
+let ans = spawn_task { compute() }.await;
+let n = assert_no_leaks { with_arena(65536) { work_returning_copy() } };
 
 // Explicit tail call & scoped cleanup
 tail recurse(next_state)
@@ -49,7 +61,7 @@ defer arena.free();
 
 // Algebraic effects & handlers
 effect Log { [1, 1] write_log(msg: String) -> () }
-effect Yield { yield(i64) }
+effect Yield<T> { yield(T) -> () }
 
 fn run_logged<T, e: EffectRow>(body: fn() -> T / Log + e) -> T / e
 where T: Use<[1, 1]> {
@@ -67,9 +79,14 @@ impl<H, ..R> MyTrait for (H, ..R) where H: MyTrait, (..R): MyTrait {
     }
 }
 
-// Comptime & structural metaprogramming
+// Comptime, open namespaced tool attributes (`#[ns::attr]`), & attribute reflection
+#[serde::container = "user_v1"]
+struct User {
+    #[serde::rename = "user_id"] #[cli::flag(short = "u")] pub id: i64,
+    #[serde::skip] pub secret: String,
+}
 fn pow(comptime N: usize, x: i64) -> i64 { if(N == 0) { 1 } else { x * pow(N - 1, x) } }
-for_fields(&v) { name, field => ... }
+for_fields(&v) { name, field => ... } // Pair with `has_field_attr`/`field_attr`/`field_attr_kv`
 for_fields_mut(&mut v) { name, field => ... }
 unroll(4usize) { i => ... }
 comptime_assert(size_of<Header>() == 16usize, "bad ABI");
@@ -106,12 +123,13 @@ Rule of thumb for generic signatures:
 
 | Module | Key Exports |
 |---|---|
-| **Prelude** (auto-imported) | `Result`, `Option`, `Bool`, `if`/`else`/`and`/`or`/`not`/`when`/`match`, `loop`/`while`/`for_n`/`for_range`/`fold_n`/`map_n`, `return`/`break_at`/`try`/`ensure`, `Console`/`say`/`say_debug`/`print`, `String`/`Vec`/`str_cat`, `Spread`/`spread_split`/`spread_call`, `Use` |
+| **Prelude** (auto-imported) | `Result`, `Option`, `Bool`, `if`/`else`/`and`/`or`/`not`/`when`/`match`, `for`/`for_all`/`gen`/`Yield<T>`/`Each`/`while`/`loop`, `return`/`break_at`/`.?(@lbl)`/`try`/`ensure`, `println`/`print`/`eprint`/`eprintln`/`dbg`/`say`, `String`/`Vec`/`str_cat`, `Debug`/`Eq`/`Clone`, `Spread`, `Use` |
+| `std::alloc` | Effect-scoped custom allocators: `with_arena`, `with_bump`, `with_bump_array`, `with_tracking_alloc`, `assert_no_leaks`, `Arena`, `Bump`, `AllocStats` |
 | `std::host` | `run_host`, `println`/`eprintln`, `read_text`/`write_text`, `FileRead`/`FileWrite`/`Process`/`Clock`/`Sleep`/`Entropy` |
 | `std::reactor` | `run_reactor`, `run_async_tasks`, `run_reactor_pool`, `spawn_fiber`, `sleep_ms`, `Epoll`, `EventFd`, `TimerFd`, `AsyncIo` |
-| `std::net` | `TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`, `IpAddr`, `Net`, `run_net`, `run_net_nonblocking` |
-| `std::task` | Linear `Task<T>`, `Spawn<T>`, `TaskControl<T>`, `spawn`/`join`/`cancel_task`, `run_inline`, `run_pool`, `run_async`, `round_robin` |
-| `std::comptime` | `comptime_assert`, `size_of`/`align_of`/`type_name`/`field_count` (+ `_val`/`_of`), `for_fields`, `for_fields_mut`, `unroll` |
+| `std::net` / `http` / `regex` | `TcpListener`, `TcpStream`, `UdpSocket`, `Net`, `run_net`, full RFC 7540/7541 HTTP/2 & RFC 6455 WebSocket, O(n) UTF-8 PikeVM `regex` |
+| `std::task` | Linear `Task<T>` with postfix `.await`, `spawn_task`, `join2`, `select_first`, `Spawn<T>`, `TaskControl<T>`, `run_inline`, `run_pool` |
+| `std::comptime` | `comptime_assert`, `size_of`/`align_of`/`type_name`/`field_count`, `for_fields`/`for_fields_mut`/`for_variants`, `has_{type,field,variant}_attr`/`*_attr`/`*_attr_kv`, `embed_bytes`/`embed_str`/`static_bytes`/`static_str`, `unroll` |
 | `std::reflect` | `type_info`, `describe`, `set_field` (privacy-respecting), `unsafe *_unchecked` |
 | `std::atomic` | `Ordering`, `Atomic{I32,I64,U32,U64,Usize,Bool}`, `fence`, `compiler_fence` |
 | `std::ptr` | `Ptr<T>`, `PtrMut<T>`, `volatile_read`/`write`, `read_unaligned`/`write_unaligned`, `copy_nonoverlapping`, `copy`, `write_bytes` |
@@ -137,25 +155,28 @@ Rule of thumb for generic signatures:
 ```bash
 # Compiler driver (`glorious2`):
 glorious2 check FILE.glorious                         # Type/effect/linearity check only
-glorious2 native [-g] FILE.glorious -o OUT [--stats]  # Native LLVM binary (default)
+glorious2 metadata FILE.glorious --json               # Export items & `#[ns::attr]` JSON metadata
+glorious2 native [-g] FILE.glorious -o OUT [--stats]  # Native LLVM binary (default, composite DWARF)
 GLORIOUS_BACKEND=x86 glorious2 native FILE -o OUT     # Fast direct x86-64 ELF + hotpatch meta
 glorious2 native FILE --target x86_64-linux-musl -o OUT
 glorious2 ptx FILE.glorious --sm sm_86 -o OUT.ptx     # NVIDIA PTX (sm_80..sm_120a)
 glorious2 spirv FILE.glorious -o OUT.spv              # Vulkan SPIR-V 1.5
 glorious2 wgsl FILE.glorious -o OUT.wgsl              # WebGPU WGSL
-glorious2 wasm FILE.glorious -o OUT.wasm              # WASI executable
+glorious2 wasm FILE.glorious -o OUT.wasm              # WASI executable (100% parity)
 glorious2 wasm --lib FILE.glorious -o OUT.wasm        # Zero-import JS/Browser library
 
 # Build manager (`glorious-build`):
-glorious-build new NAME | build [--release] [--target T] | run | check | test [--filter P]
+glorious-build new NAME | build [--release] [--target T] | run | check | test [--filter P] | bench [--filter P]
 glorious-build targets | tree | fmt [--check] | doc [--markdown] | update | clean
 glorious-build android init | check | build [--release] | install | run
 
 # Specialized production tools:
+glorious-gdb ./app    |    glorious-lldb ./app        # Composite DWARF pretty-printers
 glorious-gpu-inspect FILE.glorious --arch sm_86 --check-no-spills --min-occupancy 50 [--json]
 glorious-bindgen /usr/include/zlib.h --link z --verify-layout -o zlib.glorious
 glorious-patch [--dry-run|--inspect|--rollback] <pid_or_bin> [v2.glorious]
 glorious-vm [--dump|--bundle FILE.gbc OUT] FILE.gbc [INPUT...]
+glorious-lint [--fix|--diff|--deny-warnings] FILE...  |  glorious-verify FILE.glorious
 glorious-fmt [--check] FILE...    |    glorious-doc [--markdown] DIR OUT_DIR    |    glorious-lsp
 ```
 
@@ -164,14 +185,17 @@ glorious-fmt [--check] FILE...    |    glorious-doc [--markdown] DIR OUT_DIR    
 ## 5. Migration Quick Notes: Coming from Rust, Zig, or CUDA
 
 ### Coming from Rust
-- `#[derive(Copy, Clone)]` → `impl Use<[0, *]> for T {}` (add `Clone` only if needed for non-Copy types).
+- `#[derive(Copy, Clone)]` → `impl Use<[0, *]> for T {}`.
+- `#[derive(Debug, PartialEq, Eq, Clone, Hash)]` → `impl Debug for T {}` / `impl Eq for T {}` / `impl Clone for T {}` / `impl Hash for T {}` (zero imports, zero proc macros!).
+- `#[serde(rename = "user_id")]` / `#[serde(skip)]` → `#[serde::rename = "user_id"]` / `#[serde::skip]` + `std::comptime::{for_fields, has_field_attr, field_attr}` (zero proc macros!).
+- `include_bytes!("...")` / `include_str!("...")` → `embed_bytes("...")` / `embed_str("...")` (composable inside `comptime { ... }` with `static_bytes`/`static_str`!).
 - `#[must_use]` / RAII guard hoping nobody leaks → `impl Use<[1, 1]> for T {}` (compile-time guarantee).
-- `if c { a } else { b }` → `if(c) { a } else { b }`.
+- `if c { a } else { b }` → `if(c) { a } else { b }` (and `if(c) { work() };` needs no `else { () }`).
+- `for i in 0..n { ... }` → `for(0..n) { i => ... }` (`for_all(vec)` for linear elements).
 - `if let Some(x) = o { ... }` → `when(o) { x => ... }`.
 - `o.and_then(...).or_else(...).unwrap_or_else(...)` → `o and { ... } or { ... } else { ... }`.
-- `x?` → `try(x, @current_fn)` or `x else { e => return(Err(e), @current_fn) }`.
-- `async fn` + `.await` + `Pin` → ordinary functions with `/ {Net}` or `/ {Spawn<T>, TaskControl<T>}` handled by `run_reactor` / `run_pool`.
-- `#[derive(Serialize, Debug, Reflect)]` → `std::comptime::for_fields` (compile time) or `std::reflect` (runtime, zero derives).
+- `x?` → `x.?(@current_fn)` (works cleanly with linear ownership and `From` conversion!).
+- `async fn` + `.await` + `Pin` → ordinary functions with `/ {Net}` or `/ {Reactor}` + postfix `.await` on linear `Task<T>` handled by `run_reactor` / `run_pool` — zero coloring, zero `Pin`!
 - `macro_rules!` 1..12-tuple impls → `impl<H, ..R> Trait for (H, ..R) where H: Trait, (..R): Trait`.
 
 ### Coming from Zig

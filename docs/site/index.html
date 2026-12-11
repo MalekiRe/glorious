@@ -66,7 +66,7 @@
               <button class="install-tab active" type="button" role="tab" aria-selected="true" data-install-os="unix">Linux / macOS</button>
               <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-os="win">Windows (PowerShell)</button>
             </div>
-            <span class="install-hint">Installs <code>glorious2</code> + <code>gloriousup</code> toolchain manager</span>
+            <span class="install-hint">Installs <code>glorious2</code>, <code>glorious-build</code>, <code>glorious-lsp</code> &amp; <code>gloriousup</code></span>
           </div>
           <div class="install-cmd-row">
             <code id="install-cmd-code" class="install-cmd">curl -sSf https://malekire.github.io/glorious/install.sh | sh</code>
@@ -90,19 +90,19 @@
         <div class="features-grid">
           <div class="feature-card">
             <h3>Impossible to Leak</h3>
-            <p>Open a file, start a database transaction, or allocate GPU memory — Glorious guarantees cleanup on every branch, even across early returns.</p>
+            <p>Open a file, start a database transaction, or allocate GPU memory — linear ownership guarantees cleanup on every branch, while scoped arenas (<code>with_arena</code>, <code>with_bump</code>) forbid escaping heap values at compile time.</p>
           </div>
           <div class="feature-card">
             <h3>One Language. Everywhere.</h3>
-            <p>Write normal code once. Ship fast native binaries, NVIDIA/Vulkan/WebGPU shaders, Android apps, or WebAssembly — no C++ or CUDA glue.</p>
+            <p>Write normal code once. Ship fast native binaries, NVIDIA PTX / Vulkan SPIR-V / WebGPU WGSL shaders, Android apps, or 100% parity WebAssembly — no C++ or CUDA glue.</p>
           </div>
           <div class="feature-card">
             <h3>No Async Splits. No Macros.</h3>
-            <p><code>if</code>, <code>while</code>, <code>retry</code>, and concurrency are plain functions, backed by Zig-style <code>comptime</code> and reflection. Swap real I/O for instant tests or the browser in one line.</p>
+            <p><code>if</code>, <code>for(0..n)</code>, <code>while</code>, <code>.?(@lbl)</code>, and <code>.await</code> are plain library code — backed by pure <code>comptime</code>, zero-macro <code>impl Debug/Eq/Clone/Hash</code>, open <code>#[ns::attr]</code> field reflection, and <code>embed_bytes</code>.</p>
           </div>
           <div class="feature-card">
             <h3>Fast to Build. Fast to Run.</h3>
-            <p>A compact self-hosted compiler with zero-cost abstractions, live binary hotpatching, 631 formal proofs — and running right inside this webpage.</p>
+            <p>A ~65.8k-LOC self-hosted compiler with live x86 hotpatching, <code>glorious-gdb</code> pretty-printers, <code>glorious-lsp</code> + VS Code, 631 formal proofs — and running live right inside this webpage.</p>
           </div>
         </div>
       </div>
@@ -157,7 +157,7 @@
             </thead>
             <tbody>
               <tr>
-                <td>User-defined <code>if</code>, <code>while</code>, <code>break</code>, <code>return</code> under linear ownership</td>
+                <td>User-defined <code>if</code>, <code>for</code>, <code>while</code>, <code>break</code>, <code>return</code> under linear ownership</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
@@ -173,15 +173,15 @@
                 <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Algebraic effects &amp; zero-color async</td>
+                <td>Algebraic effects, <code>.await</code>, &amp; scoped allocators (<code>with_arena</code>)</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
-                <td class="cell-yes">Yes</td>
+                <td class="cell-partial">Partial</td>
                 <td class="cell-no">—</td>
                 <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Effect-checked <code>comptime</code> &amp; built-in reflection</td>
+                <td>Pure <code>comptime</code>, zero-macro defaults, <code>#[ns::attr]</code> reflection &amp; <code>embed_bytes</code></td>
                 <td class="cell-partial">Proc macros</td>
                 <td class="cell-partial">comptime</td>
                 <td class="cell-no">—</td>
@@ -213,7 +213,7 @@
                 <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Same effectful <code>std</code> on Linux, Android, GPU &amp; Browser WASM</td>
+                <td>Same effectful <code>std</code> on Linux, Android, GPU &amp; Browser WASM (100% WASI)</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
@@ -234,7 +234,7 @@
                 <td class="cell-no">~650k</td>
                 <td class="cell-partial">~65k</td>
                 <td class="cell-yes">~14k</td>
-                <td class="col-glorious cell-yes">~48.3k</td>
+                <td class="col-glorious cell-yes">~65.8k</td>
               </tr>
             </tbody>
           </table>
@@ -262,14 +262,14 @@
           </div>
           <div class="quickstart-row">
             <div class="quickstart-cmd">
-              <span class="quickstart-comment"># 2. Compile native binary with DWARF debug info</span>
-              <code class="quickstart-code">build/bootstrap/glorious2 native -g app.glorious -o /tmp/app</code>
+              <span class="quickstart-comment"># 2. Compile native binary with composite DWARF debug info &amp; inspect in glorious-gdb</span>
+              <code class="quickstart-code">build/bootstrap/glorious2 native -g app.glorious -o /tmp/app &amp;&amp; glorious-gdb /tmp/app</code>
             </div>
-            <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 native -g app.glorious -o /tmp/app">Copy</button>
+            <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 native -g app.glorious -o /tmp/app &amp;&amp; glorious-gdb /tmp/app">Copy</button>
           </div>
           <div class="quickstart-row">
             <div class="quickstart-cmd">
-              <span class="quickstart-comment"># 3. Compile to WebAssembly / WASI</span>
+              <span class="quickstart-comment"># 3. Compile to WebAssembly / WASI (100% parity) or export #[ns::attr] JSON metadata</span>
               <code class="quickstart-code">build/bootstrap/glorious2 wasm app.glorious -o app.wasm</code>
             </div>
             <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 wasm app.glorious -o app.wasm">Copy</button>

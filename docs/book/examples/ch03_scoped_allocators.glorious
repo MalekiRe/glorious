@@ -1,0 +1,45 @@
+// Chapter 3: Effect-scoped custom allocators (`std::alloc`):
+// `with_arena`, `with_bump`, `with_tracking_alloc`, and `assert_no_leaks` —
+// zero extra allocator parameters, static anti-escape safety via `where R: Use<[0, *]>`.
+
+use std::alloc::{with_arena, with_bump, with_tracking_alloc, assert_no_leaks};
+
+fn build_batch_len(n: i64) -> i64 {
+    let mut acc = String::new();
+    for(0i64..n) { _ => acc += "item," };
+    acc.len() as i64
+}
+
+fn main() / {Console} {
+    // 1. Arena-scoped batch work: returning Copy `i64` is allowed; returning `String` is a compile error (E0300)!
+    let (arena_len, outer_stats) = with_tracking_alloc {
+        with_arena(65536usize) {
+            build_batch_len(40i64)
+        }
+    };
+
+    // 2. Stack bump allocator: zero heap syscalls inside `with_bump`!
+    let mut scratch: [u8; 4096] = [0u8; 4096];
+    let (bump_len, bump_outer) = with_tracking_alloc {
+        with_bump(scratch.as_mut_slice()) {
+            let mut v: Vec<i64> = Vec::new();
+            for(0i64..16i64) { i => Vec::push(&mut v, i * i) };
+            v[15]
+        }
+    };
+
+    // 3. `assert_no_leaks` verifies every allocation inside its scope is freed on exit
+    let clean = assert_no_leaks {
+        let mut s = String::from("glorious");
+        s += " alloc";
+        s.len() as i64
+    };
+
+    println(str_cat((
+        "arena_len=", arena_len,
+        " arena_live=", outer_stats.live_bytes,
+        " bump_last=", bump_len,
+        " bump_heap_allocs=", bump_outer.alloc_count,
+        " clean=", clean
+    )))
+}
