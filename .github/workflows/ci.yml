@@ -241,6 +241,7 @@ jobs:
           sh packages/tools/doc/test/run.sh
           bash tests/ci/test-lint.sh
           bash tests/ci/test-verify-tool.sh
+          bash tests/ci/test-certify-core-check.sh
           bash tests/ci/test-pkg-v2.sh
           bash tests/ci/test-tooling-v3.sh
           bash tests/ci/test-compile-speed.sh
