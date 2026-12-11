@@ -220,7 +220,7 @@ class RuntimeEnv:
                 "use std::vec::{Vec};\n"
                 "use std::comptime::{field_count, size_of};\n"
                 "use std::host::{run_host, exit};\n"
-                "fn main() { run_host({ say(0); exit(0i32) }) }\n"
+                "fn main() { run_host({ println(0); exit(0i32) }) }\n"
             )
         _run_cmd(
             [self.compiler, "check", warm_src, "--library", self.library],
@@ -491,8 +491,8 @@ class StructureAwareGen:
             lim = r.randint(2, 6)
             return (
                 f"({{ let mut {j} = 0; let mut {s} = 0; loop {{ {j} = {j} + 1; "
-                f"when({j} > {lim}) {{ break({s}) }}; "
-                f"when({j} % 2 == 0) {{ continue() }}; "
+                f"if({j} > {lim}) {{ break({s}) }}; "
+                f"if({j} % 2 == 0) {{ continue() }}; "
                 f"{s} = {s} + {j} * 3 }} }}())"
             )
         if c == "ask" and performs:
@@ -558,13 +558,13 @@ class StructureAwareGen:
                 lim = r.randint(1, 5)
                 out.append(
                     f"let mut {acc} = 0; "
-                    f"for_n({lim}) {{ {fi} => {acc} = {acc} + ({fi} as i64) * {r.randint(2, 7)} }};"
+                    f"for(0..{lim}) {{ {fi} => {acc} = {acc} + ({fi} as i64) * {r.randint(2, 7)} }};"
                 )
                 env["int"] = env["int"] + [acc]
             elif c == "when_mut":
                 x = self.name("wm")
                 out.append(f"let mut {x} = {self.gen_int_expr(env, depth - 1, performs)};")
-                out.append(f"when({self.gen_bool_expr(env, depth - 1, performs)}) {{ {x} = ({x} % 500) + {r.randint(1, 17)} }};")
+                out.append(f"if({self.gen_bool_expr(env, depth - 1, performs)}) {{ {x} = ({x} % 500) + {r.randint(1, 17)} }};")
                 env["int"] = env["int"] + [x]
         return out, env
 
@@ -578,7 +578,7 @@ class StructureAwareGen:
         early = ""
         if self.r.random() < 0.45:
             thresh = self.r.randint(30, 90)
-            early = f"when(iabs({params[0]}) > {thresh}) {{ return(({params[0]} % 100) + 7, @{fname}) }}; "
+            early = f"if(iabs({params[0]}) > {thresh}) {{ return(({params[0]} % 100) + 7, @{fname}) }}; "
         ret = self.gen_int_expr(env, 2, performs)
         eff = " / Ask" if performs else ""
         sig = ", ".join(f"{p}: i64" for p in params)
@@ -603,9 +603,10 @@ class StructureAwareGen:
 
         lines = [
             f"// Structure-aware differential fuzz program (seed={self.seed}, idx={self.idx})",
+            "use std::intrinsics::*;",
             "use std::vec::{Vec};",
             "use std::comptime::{field_count, size_of};",
-            "use std::host::{run_host, exit};",
+            "use std::host::{run_host, println, exit};",
             "",
             "fn iabs(x: i64) -> i64 { if(x < 0) { 0 - x } else { x } }",
             "fn bump_ref(p: &mut i64, k: i64) { *p = (*p % 10000) + k }",
@@ -655,7 +656,7 @@ class StructureAwareGen:
             "fn multi_eff(lim: i64, stop_at: i64) -> i64 / Ask + Stop {",
             "    let mut i = 0; let mut acc = 0;",
             "    while({ i < lim }) {",
-            f"        when(i == stop_at) {{ bail(acc + i * {k1}) }};",
+            f"        if(i == stop_at) {{ bail(acc + i * {k1}) }};",
             f"        acc = (acc + ask(i * {k2} + 1)) % 10000;",
             "        i = i + 1",
             "    };",
@@ -667,9 +668,9 @@ class StructureAwareGen:
             "fn find_sq(target: i64) -> i64 {",
             "    let mut i = 1;",
             "    loop {",
-            "        when(i * i >= target) { return(i, @find_sq) };",
+            "        if(i * i >= target) { return(i, @find_sq) };",
             "        i = i + 1;",
-            "        when(i > 50) { break(50) }",
+            "        if(i > 50) { break(50) };",
             "    }",
             "}",
             "fn is_even_r(n: i64) -> Bool { if(n <= 0) { true } else { is_odd_r(n - 1) } }",
@@ -697,8 +698,8 @@ class StructureAwareGen:
 
         if use_slices:
             lines += [
-                "fn slice_sum(s: &[i64]) -> i64 { let mut acc = 0; for_n(s.len()) { i => acc = acc + s[i] }; acc }",
-                "fn slice_bump(s: &mut [i64], k: i64) { let mut s = s; for_n(s.len()) { i => s[i] = (s[i] % 500) + k } }",
+                "fn slice_sum(s: &[i64]) -> i64 { let mut acc = 0; for(0..s.len()) { i => acc = acc + s[i] }; acc }",
+                "fn slice_bump(s: &mut [i64], k: i64) { let mut s = s; for(0..s.len()) { i => s[i] = (s[i] % 500) + k } }",
                 "",
             ]
 
@@ -744,7 +745,7 @@ class StructureAwareGen:
                 "fn ct_fact(n: i64) -> i64 { if(n <= 1) { 1 } else { n * ct_fact(n - 1) } }",
                 "const CT_SUM: i64 = comptime {",
                 "    let mut s = 0;",
-                f"    for_n({ct_n}) {{ i => s = s + ((i as i64) + 1) * {k1} }};",
+                f"    for(0..{ct_n}) {{ i => s = s + ((i as i64) + 1) * {k1} }};",
                 f"    s + ct_fact({r.randint(4, 7)})",
                 "};",
                 f"const CT_ARR: [i64; 4] = comptime {{ [{k1}, {k2}, {k3}, {k1 + k2}] }};",
@@ -893,10 +894,10 @@ class StructureAwareGen:
         final_expr = self.gen_int_expr(env, 2, performs=False)
         body.append(f"let fin_val = {final_expr};")
         body.append(
-            'say(str_cat(("a=", os_val, "|", g_val, "|", ctl_val, "|", hof_val, "|", eff_v1, "|", eff_v2)).as_str());'
+            'println((String::from("a=") + os_val + "|" + g_val + "|" + ctl_val + "|" + hof_val + "|" + eff_v1 + "|" + eff_v2).as_str());'
         )
         body.append(
-            'say(str_cat(("b=", sv_val, "|", sp_val, "|", fl_val, "|", lin_val, "|", aff_val, "|", ct_val, "|", fin_val)).as_str());'
+            'println((String::from("b=") + sv_val + "|" + sp_val + "|" + fl_val + "|" + lin_val + "|" + aff_val + "|" + ct_val + "|" + fin_val).as_str());'
         )
         body.append(f"exit({exit_code}i32)")
 

@@ -116,6 +116,7 @@ def gen_program(idx):
     # Rotate feature emphasis while combining multiple subsystems in every single case
     lines = []
     lines.append(f"// Differential fuzz case #{idx} (seed={base_seed})")
+    lines.append("use std::intrinsics::*;")
     lines.append("use std::vec::{Vec};")
     lines.append("use std::host::{run_host, println, exit};")
     lines.append("")
