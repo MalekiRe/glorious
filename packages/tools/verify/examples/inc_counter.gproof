@@ -1,0 +1,85 @@
+-- Pure-CIC Proof Certificate for `&mut` state-passing function `inc_counter`
+-- Verifies `fn inc_counter(c: &mut usize, d: usize) -> usize { *c = *c + d; *c }`
+-- translated to `Nat -> Nat -> Prod Nat Nat` using `Prod.mk`, `Prod.fst`, `Prod.snd` (`Expr::Proj`)!
+#PRELUDE
+
+#NS 1 0 Nat
+#NS 2 1 add
+#NS 3 0 Prod
+#NS 4 3 mk
+#NS 5 3 fst
+#NS 6 3 snd
+#NS 7 0 Eq
+#NS 8 7 refl
+#NS 9 0 inc_counter
+#NS 10 0 c
+#NS 11 0 d
+#NS 12 0 inc_counter_snd_eq_fst
+#NS 13 0 inc_counter_sample
+
+#US 1 0
+
+#EC 1 1
+#EC 2 2
+#EC 3 3 0 0
+#EC 4 4 0 0
+#EC 5 5 0 0
+#EC 6 6 0 0
+#EC 7 7 1
+#EC 8 8 1
+#EN 9 10
+#EN 10 5
+#EN 11 15
+#EV 12 0
+#EV 13 1
+
+-- Prod Nat Nat
+#EA 20 3 1
+#EA 21 20 1
+-- Type: Nat -> Nat -> Prod Nat Nat
+#EP 22 11 1 21
+#EP 23 10 1 22
+
+-- Body: fun (c d : Nat) => Prod.mk.{0,0} Nat Nat (Nat.add c d) (Nat.add c d)
+#EA 24 2 13
+#EA 25 24 12
+#EA 26 4 1
+#EA 27 26 1
+#EA 28 27 25
+#EA 29 28 25
+#EL 30 11 1 29
+#EL 31 10 1 30
+
+#DEF 9 23 31
+#BIND 9 9
+
+-- Theorem 1: ∀ c d : Nat, Eq.{1} Nat (Prod.fst (inc_counter c d)) (Prod.snd (inc_counter c d))
+--   Proved universally via Expr::Proj reduction inside Prod.fst & Prod.snd + Eq.refl!
+#EC 40 9
+#EA 41 40 13
+#EA 42 41 12
+#EA 43 5 1
+#EA 44 43 1
+#EA 45 44 42
+#EA 46 6 1
+#EA 47 46 1
+#EA 48 47 42
+#EA 49 7 1
+#EA 50 49 45
+#EA 51 50 48
+#EP 52 11 1 51
+#EP 53 10 1 52
+#EA 54 8 1
+#EA 55 54 25
+#EL 56 11 1 55
+#EL 57 10 1 56
+#THM 12 53 57
+
+-- Theorem 2: Eq.{1} Nat (Prod.fst (inc_counter 10 5)) 15
+#EA 60 40 9
+#EA 61 60 10
+#EA 62 44 61
+#EA 63 49 62
+#EA 64 63 11
+#EA 65 54 11
+#THM 13 64 65
