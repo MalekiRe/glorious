@@ -191,11 +191,15 @@ impl Arena {
 
     // Temporarily installs this arena as the active scoped allocator for `body`.
     // Enforces `R: Use<[0, *]>` so arena-allocated heap values cannot escape!
-    pub fn scope<R, F, E: EffectRow>(self: &mut Arena, body: F) -> R / E
+    //
+    // Safety: `body` must not leak arena-allocated pointers out via outer `&mut`
+    // containers (wrap outer mutations in `with_system_alloc`) and must not
+    // suspend/switch fibers while this thread-local allocator hook is installed.
+    pub unsafe fn scope<R, F, E: EffectRow>(self: &mut Arena, body: F) -> R / E
     where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
         let h = self.handle;
-        unsafe { glo_alloc_arena_enter(h) };
-        defer { unsafe { glo_alloc_arena_leave(h) } };
+        glo_alloc_arena_enter(h);
+        defer { glo_alloc_arena_leave(h) };
         body()
     }
 }
@@ -274,39 +278,42 @@ impl<'a> Bump<'a> {
         let al = norm_bump_align(align);
         let base = unsafe { ptr_mut_address(self.buf.as_ptr()) };
         let cap = self.buf.len();
-        let end = base + cap;
+        let avail = if(cap > self.cur) { cap - self.cur } else { 0usize };
         let cur_addr = base + self.cur;
         let rem = cur_addr & (al - 1usize);
-        let aligned = if(rem == 0usize) { cur_addr } else { cur_addr + (al - rem) };
-        let next_addr = aligned + sz;
-        if(aligned < cur_addr or { next_addr < aligned } or { next_addr > end }) {
+        let pad = if(rem == 0usize) { 0usize } else { al - rem };
+        if(pad > avail or { sz > avail - pad }) {
             None
         } else {
-            self.cur = next_addr - base;
+            let aligned = cur_addr + pad;
+            self.cur = self.cur + pad + sz;
             Some(aligned)
         }
     }
 
     // Temporarily installs the remaining region of this bump buffer as the active
     // scoped allocator for `body`. Enforces `R: Use<[0, *]>`.
-    pub fn scope<R, F, E: EffectRow>(self: &mut Bump<'a>, body: F) -> R / E
+    //
+    // Safety: `body` must not leak bump-allocated pointers out via outer `&mut`
+    // containers and must not suspend/switch fibers while this hook is active.
+    pub unsafe fn scope<R, F, E: EffectRow>(self: &mut Bump<'a>, body: F) -> R / E
     where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
-        let base = unsafe { ptr_mut_address(self.buf.as_ptr()) };
+        let base = ptr_mut_address(self.buf.as_ptr());
         let cap = self.buf.len();
         let rem = if(cap > self.cur) { cap - self.cur } else { 0usize };
         let mut state: [u64; 24] = [0u64; 24];
-        let st_ptr = unsafe { ptr_mut_address(fixed_ptr(&state)) };
-        unsafe { glo_alloc_bump_push(st_ptr, base + self.cur, rem) };
+        let st_ptr = ptr_mut_address(fixed_ptr(&state));
+        glo_alloc_bump_push(st_ptr, base + self.cur, rem);
         let mut popped = false;
         defer {
             if(not(popped)) {
-                let used = unsafe { glo_alloc_bump_pop(st_ptr) };
+                let used = glo_alloc_bump_pop(st_ptr);
                 self.cur = self.cur + used
             };
         };
         let res = body();
         popped = true;
-        let used = unsafe { glo_alloc_bump_pop(st_ptr) };
+        let used = glo_alloc_bump_pop(st_ptr);
         self.cur = self.cur + used;
         res
     }
@@ -359,30 +366,36 @@ impl<'a> Allocator for Bump<'a> {
 // arena destruction. Note: mutating an outer empty `Vec::new()` or SSO `String`
 // (which has no prior heap buffer) inside `with_arena` would allocate its initial
 // buffer in the arena; wrap such outer mutations in `with_system_alloc { ... }`.
-pub fn with_arena<R, F, E: EffectRow>(capacity: usize, body: F) -> R / E
+// Safety: `body` must not leak arena-allocated pointers out via outer `&mut`
+// containers (wrap outer mutations in `with_system_alloc`) and must not
+// suspend/switch fibers while this thread-local allocator hook is active.
+pub unsafe fn with_arena<R, F, E: EffectRow>(capacity: usize, body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
     let mut state: [u64; 24] = [0u64; 24];
-    let st_ptr = unsafe { ptr_mut_address(fixed_ptr(&state)) };
-    unsafe { glo_alloc_arena_push(st_ptr, capacity) };
-    defer { unsafe { glo_alloc_arena_pop(st_ptr) } };
+    let st_ptr = ptr_mut_address(fixed_ptr(&state));
+    glo_alloc_arena_push(st_ptr, capacity);
+    defer { glo_alloc_arena_pop(st_ptr) };
     body()
 }
 
 // Executes `body` with a stack-backed zero-syscall bump allocator over `buf`.
 // Enforces `R: Use<[0, *]>` at compile time so pointers into `buf` cannot escape.
-pub fn with_bump<R, F, E: EffectRow>(buf: &mut [u8], body: F) -> R / E
+//
+// Safety: `body` must not leak bump-allocated pointers out via outer `&mut`
+// containers and must not suspend/switch fibers while this hook is active.
+pub unsafe fn with_bump<R, F, E: EffectRow>(buf: &mut [u8], body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
-    let ptr = unsafe { ptr_mut_address(buf.as_ptr()) };
+    let ptr = ptr_mut_address(buf.as_ptr());
     let len = buf.len();
     let mut state: [u64; 24] = [0u64; 24];
-    let st_ptr = unsafe { ptr_mut_address(fixed_ptr(&state)) };
-    unsafe { glo_alloc_bump_push(st_ptr, ptr, len) };
-    defer { let _ = unsafe { glo_alloc_bump_pop(st_ptr) }; () };
+    let st_ptr = ptr_mut_address(fixed_ptr(&state));
+    glo_alloc_bump_push(st_ptr, ptr, len);
+    defer { let _ = glo_alloc_bump_pop(st_ptr); () };
     body()
 }
 
 // Convenience overload of `with_bump` accepting a fixed stack array `&mut [u8; N]` directly.
-pub fn with_bump_array<N, R, F, E: EffectRow>(buf: &mut [u8; N], body: F) -> R / E
+pub unsafe fn with_bump_array<N, R, F, E: EffectRow>(buf: &mut [u8; N], body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
     with_bump(buf.as_mut_slice(), body)
 }
@@ -474,37 +487,43 @@ pub unsafe fn pop_hook(frame_handle: usize) {
 pub effect Alloc {
     [1, 1] alloc_raw(size: usize, align: usize) -> usize
     [1, 1] alloc_zeroed_raw(size: usize, align: usize) -> usize
-    [1, 1] realloc_raw(ptr: usize, size: usize, align: usize) -> usize
+    [1, 1] realloc_raw(ptr: usize, old_size: usize, new_size: usize, align: usize) -> usize
     [1, 1] dealloc_raw(ptr: usize) -> ()
 }
 
 // Handles explicit `Alloc` effects by routing them to the active allocator
 // (or system allocator when no scoped allocator is active).
-pub fn handle_system_alloc<R, F, E: EffectRow>(body: F) -> R / E
+//
+// Safety: raw `ptr` arguments passed to `realloc_raw` / `dealloc_raw` inside
+// `body` must be valid live pointers (or 0) allocated under the same allocator.
+pub unsafe fn handle_system_alloc<R, F, E: EffectRow>(body: F) -> R / E
 where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     handle body() {
         done => done,
-        alloc_raw(size, align) => unsafe { mem_alloc_unset(size, align) },
-        alloc_zeroed_raw(size, align) => unsafe { mem_alloc(size, align) },
-        realloc_raw(ptr, size, align) => unsafe { mem_realloc_unset(ptr, size, align) },
-        dealloc_raw(ptr) => unsafe { if(ptr != 0usize) { mem_free(ptr) }; }
+        alloc_raw(size, align) => mem_alloc_unset(size, align),
+        alloc_zeroed_raw(size, align) => mem_alloc(size, align),
+        realloc_raw(ptr, _old_size, new_size, align) => mem_realloc_unset(ptr, new_size, align),
+        dealloc_raw(ptr) => if(ptr != 0usize) { mem_free(ptr) };
     }
 }
 
 // Handles explicit `Alloc` effects using any concrete `Allocator` implementation.
-pub fn handle_allocator<A, R, F, E: EffectRow>(alloc: &mut A, body: F) -> R / E
+//
+// Safety: raw `ptr` / `old_size` arguments passed to `realloc_raw` / `dealloc_raw`
+// inside `body` must match valid live allocations from `alloc`.
+pub unsafe fn handle_allocator<A, R, F, E: EffectRow>(alloc: &mut A, body: F) -> R / E
 where A: Allocator, F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     handle body() {
         done => done,
-        alloc_raw(size, align) => unsafe { Allocator::alloc(alloc, Layout::from_size_align(size, align)) },
-        alloc_zeroed_raw(size, align) => unsafe { Allocator::alloc_zeroed(alloc, Layout::from_size_align(size, align)) },
-        realloc_raw(ptr, size, align) => unsafe { Allocator::realloc(alloc, ptr, Layout::from_size_align(size, align), size) },
-        dealloc_raw(ptr) => unsafe { Allocator::dealloc(alloc, ptr, Layout::from_size_align(0usize, 1usize)) }
+        alloc_raw(size, align) => Allocator::alloc(alloc, Layout::from_size_align(size, align)),
+        alloc_zeroed_raw(size, align) => Allocator::alloc_zeroed(alloc, Layout::from_size_align(size, align)),
+        realloc_raw(ptr, old_size, new_size, align) => Allocator::realloc(alloc, ptr, Layout::from_size_align(old_size, align), new_size),
+        dealloc_raw(ptr) => Allocator::dealloc(alloc, ptr, Layout::from_size_align(0usize, 1usize))
     }
 }
 
 // Handles explicit `Alloc` effects AND implicit heap allocations in a scoped arena.
-pub fn handle_arena_alloc<R, F, E: EffectRow>(capacity: usize, body: F) -> R / E
+pub unsafe fn handle_arena_alloc<R, F, E: EffectRow>(capacity: usize, body: F) -> R / E
 where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[0, *]> {
     with_arena(capacity) {
         handle_system_alloc(body)
@@ -512,7 +531,7 @@ where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[0, *]>
 }
 
 // Handles explicit `Alloc` effects AND implicit heap allocations in a stack bump buffer.
-pub fn handle_bump_alloc<R, F, E: EffectRow>(buf: &mut [u8], body: F) -> R / E
+pub unsafe fn handle_bump_alloc<R, F, E: EffectRow>(buf: &mut [u8], body: F) -> R / E
 where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[0, *]> {
     with_bump(buf) {
         handle_system_alloc(body)
@@ -520,7 +539,7 @@ where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[0, *]>
 }
 
 // Handles explicit `Alloc` effects AND tracks both explicit and implicit allocations.
-pub fn handle_tracking_alloc<R, F, E: EffectRow>(body: F) -> (R, AllocStats) / E
+pub unsafe fn handle_tracking_alloc<R, F, E: EffectRow>(body: F) -> (R, AllocStats) / E
 where F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     with_tracking_alloc {
         handle_system_alloc(body)

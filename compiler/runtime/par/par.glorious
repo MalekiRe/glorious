@@ -338,8 +338,8 @@ unsafe fn join_on(pool: usize, adapt: usize, ca: usize, ea: usize, cb: usize, eb
     }
 }
 
-// ColdJoin (144 bytes): 0: runs, 8: adapt, 16: ca, 24: ea, 32: cb, 40: eb,
-//   48: done (u64), 56: mutex (40B), 96: cond (48B)
+// ColdJoin (152 bytes): 0: runs, 8: adapt, 16: ca, 24: ea, 32: cb, 40: eb,
+//   48: done (u64), 56: mutex (48B, covers x86-64 40B and AArch64 48B), 104: cond (48B)
 #[export_name = "glo3_run_cold"]
 pub extern "C" fn glo3_run_cold_exp(data: usize) {
     unsafe {
@@ -347,7 +347,7 @@ pub extern "C" fn glo3_run_cold_exp(data: usize) {
         tsan_sync(true, data);
         let _ = pthread_mutex_lock(data + 56);
         w_u64(data + 48, 1u64);
-        let _ = pthread_cond_broadcast(data + 96);
+        let _ = pthread_cond_broadcast(data + 104);
         let _ = pthread_mutex_unlock(data + 56);
         ()
     }
@@ -361,7 +361,7 @@ pub extern "C" fn glo3_par_join_exp(adapt: *const u8, ca: *const u8, ea: *const 
         if(r_usize(tls + TLS_WORKER_IDX) != 0) {
             join_on(pool, ptr_address(adapt), ptr_address(ca), ptr_address(ea), ptr_address(cb), ptr_address(eb))
         } else {
-            let mut cold: [u64; 18] = [0u64; 18];
+            let mut cold: [u64; 19] = [0u64; 19];
             let cp = ptr_mut_address(fixed_ptr(&cold));
             w_usize(cp, glo3_addr_run_cold());
             w_usize(cp + 8, ptr_address(adapt));
@@ -372,7 +372,7 @@ pub extern "C" fn glo3_par_join_exp(adapt: *const u8, ca: *const u8, ea: *const 
             pool_push(pool, cp);
             let _ = pthread_mutex_lock(cp + 56);
             while({ r_u64(cp + 48) == 0u64 }) {
-                let _ = pthread_cond_wait(cp + 96, cp + 56); ()
+                let _ = pthread_cond_wait(cp + 104, cp + 56); ()
             };
             let _ = pthread_mutex_unlock(cp + 56);
             tsan_sync(false, cp)

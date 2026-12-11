@@ -223,8 +223,8 @@ pub fn https_request_on_fd(
         Ok(c) => c,
         Err(e) => unsafe { discard(glo_abi_close(fd)) }; return(Err(e), @https_request_on_fd)
     };
+    defer { tls_context_free(ctx) };
     let stream_res = tls_connect_fd(&ctx, fd, host, verify_peer);
-    tls_context_free(ctx);
     let stream = match(stream_res) {
         Ok(s) => s,
         Err(e) => return(Err(e), @https_request_on_fd)

@@ -4331,46 +4331,48 @@ fn build_full_prog_and_shifts(p: &Program, pm: &mut PreparedBase, lib_mode: Bool
     for(0..pm.dr.order.len()) { k => if(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => if(*x < direct_set.len()) { direct_set[*x] = true }; }; };
     let (mut esc_opt, mut rel_opt, mut written, mut outlives, mut has_drop, mut cold, mut no_eff, mut no_unwind, mut reg_args, mut direct_abi): (Option<Escapes>, Option<Release>, BitMap2, Vec<Vec<Bool>>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>) = (None, None, bm2_new(0), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut unique_direct, mut bshifts): (HashMap<usize, usize>, Vec<usize>) = (HashMap::new(), Vec::new());
-    join2(par,
-        fn() {
-            let e0 = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
-            let (r0, o0) = release_of(p, &e0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
-            esc_opt = Some(e0); rel_opt = Some(r0); outlives = o0
-        },
-        fn() {
-            join2(par,
-                fn() { written = written_params_with(p, &pm.callers, &pm.reach) },
-                fn() {
-                    join2(par,
-                        fn() {
-                            has_drop = make_has_drop(p); cold = diverging_fns_with(p, &pm.callers, &pm.reach);
-                            let ((ef0, nu0), all_nu) = (effect_free_pair(p, &pm.callers, &pm.reach, &direct_set), Vec::filled(p.fns.len(), true));
-                            let ra0 = direct_abi_fns(p, &pm.reach, &all_nu, &direct_set, pm.entry);
-                            direct_abi = map_n(p.fns.len()) { i => get_bool(&ra0, i) and { get_bool(&nu0, i) } };
-                            reg_args = ra0; no_eff = ef0; no_unwind = nu0
-                        },
-                        fn() {
-                            if(not(lib_mode)) {
-                                let scan_h = fn(ud: &mut HashMap<usize, usize>, t0: usize) {
-                                    walk_anf(p, 0, t0) { _, t =>
-                                        let osp = match(p.tms[t]) { Tm::Handle(_, ops, _, _, _) => ops, Tm::HandleTail(_, ops, _, _) => ops, _ => empty() };
-                                        for(0..osp.len) { k => let (o, arm) = p.pairs[osp.start + k]; if(HashMap::get(&pm.dr.direct, &arm)) { dr =>
-                                            let d = *dr; match(HashMap::get(ud, &o)) { None => HashMap::insert(ud, o, d); (), Some(prev) => if(*prev != d) { HashMap::insert(ud, o, NO); () }; }
-                                        }; }
-                                    }
+    unsafe {
+        join2(par,
+            fn() {
+                let e0 = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+                let (r0, o0) = release_of(p, &e0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+                esc_opt = Some(e0); rel_opt = Some(r0); outlives = o0
+            },
+            fn() {
+                join2(par,
+                    fn() { written = written_params_with(p, &pm.callers, &pm.reach) },
+                    fn() {
+                        join2(par,
+                            fn() {
+                                has_drop = make_has_drop(p); cold = diverging_fns_with(p, &pm.callers, &pm.reach);
+                                let ((ef0, nu0), all_nu) = (effect_free_pair(p, &pm.callers, &pm.reach, &direct_set), Vec::filled(p.fns.len(), true));
+                                let ra0 = direct_abi_fns(p, &pm.reach, &all_nu, &direct_set, pm.entry);
+                                direct_abi = map_n(p.fns.len()) { i => get_bool(&ra0, i) and { get_bool(&nu0, i) } };
+                                reg_args = ra0; no_eff = ef0; no_unwind = nu0
+                            },
+                            fn() {
+                                if(not(lib_mode)) {
+                                    let scan_h = fn(ud: &mut HashMap<usize, usize>, t0: usize) {
+                                        walk_anf(p, 0, t0) { _, t =>
+                                            let osp = match(p.tms[t]) { Tm::Handle(_, ops, _, _, _) => ops, Tm::HandleTail(_, ops, _, _) => ops, _ => empty() };
+                                            for(0..osp.len) { k => let (o, arm) = p.pairs[osp.start + k]; if(HashMap::get(&pm.dr.direct, &arm)) { dr =>
+                                                let d = *dr; match(HashMap::get(ud, &o)) { None => HashMap::insert(ud, o, d); (), Some(prev) => if(*prev != d) { HashMap::insert(ud, o, NO); () }; }
+                                            }; }
+                                        }
+                                    };
+                                    if(pm.has_main) { scan_h(&mut unique_direct, p.main) };
+                                    for(0..p.fns.len()) { fi => if(get_bool(&pm.reach, fi) or { get_bool(&direct_set, fi) }) {
+                                        let cs = p.fns[fi]; for(0..cs.len) { ci => scan_h(&mut unique_direct, clause_at(p, cs, ci).body) }
+                                    }; }
                                 };
-                                if(pm.has_main) { scan_h(&mut unique_direct, p.main) };
-                                for(0..p.fns.len()) { fi => if(get_bool(&pm.reach, fi) or { get_bool(&direct_set, fi) }) {
-                                    let cs = p.fns[fi]; for(0..cs.len) { ci => scan_h(&mut unique_direct, clause_at(p, cs, ci).body) }
-                                }; }
-                            };
-                            bshifts = compute_box_shifts(p, &pm.box_by_text, lib_mode, pm.has_main, pm.entry)
-                        }
-                    )
-                }
-            )
-        }
-    );
+                                bshifts = compute_box_shifts(p, &pm.box_by_text, lib_mode, pm.has_main, pm.entry)
+                            }
+                        )
+                    }
+                )
+            }
+        )
+    };
     let esc = match(esc_opt) { Some(v) => v, None => escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach) };
     let rel = match(rel_opt) { Some(v) => v, None => let (r0, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic); r0 };
     let g = FullProg {

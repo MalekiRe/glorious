@@ -10,8 +10,8 @@ use std::iterator::{Iterator, next};
 use std::c::{malloc, free};
 use std::thread::{spawn_os, join_os, OsThread, Detached, Handle, join as thread_join, Threads, AtomicInt, fetch_add};
 use std::reactor::{
-    Reactor, AsyncSleep, AsyncIo, EPOLLIN,
-    wait_fd, sleep_until_ns, reactor_yield, spawn_fiber,
+    Reactor, AsyncSleep, AsyncIo, EPOLLIN, FiberWork,
+    wait_fd, sleep_until_ns, reactor_yield, spawn_fiber, spawn_fiber_work,
     sleep_ms
 };
 use std::time::{Clock, Sleep, Duration, now, monotonic, sleep};
@@ -76,11 +76,31 @@ impl Use<[1, 1]> for Task {}
 pub enum TaskError { Cancelled, Failed, ProviderClosed }
 pub enum CancelOutcome<T> { Cancelled, Completed(T) }
 
+// Opaque `'static + ThreadSafe` workload for `Spawn<T>`, ensuring tasks sent to
+// multi-threaded pools can never reference caller stack frames or `!ThreadSafe` data.
+pub struct SendWork<T> { work: fn() -> T / {} }
+impl<T> Use<[0, 1]> for SendWork<T> {}
+
+impl<T> SendWork<T> {
+    pub fn run(w: SendWork<T>) -> T where T: Use<[1, 1]> { (w.work)() }
+}
+
+pub fn send_work<T, F>(work: F) -> SendWork<T>
+where F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>, T: Use<[1, 1]> + ThreadSafe {
+    SendWork { work: fn() -> T { work() } }
+}
+
 // Starting work that makes a `T`: whoever handles this says when it runs.
 // Whoever asks is always answered, with the handle.
 // (The work performs nothing, which is what lets a provider run it and be
 // sure to answer.)
-pub effect Spawn<T> { [1, 1] spawn(work: fn() -> T / {}) -> Task<T> }
+pub effect Spawn<T> { [1, 1] spawn_work(work: SendWork<T>) -> Task<T> }
+
+// Ergonomic helper that statically enforces `F: 'static + ThreadSafe` and `T: ThreadSafe`.
+pub fn spawn<T, F>(work: F) -> Task<T> / {Spawn<T>}
+where F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>, T: Use<[1, 1]> + ThreadSafe {
+    spawn_work(send_work(work))
+}
 
 // Waiting for work, and asking it to stop: what it made is never lost, and
 // whoever asks is always answered.
@@ -208,7 +228,7 @@ fn finish_cancel<T>(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
 // waiting for it finds it done and asking it to stop finds it finished.
 pub fn run_inline<T, R, e: EffectRow>(body: fn() -> R / Spawn<T> + TaskControl<T> + e) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
     handle body() {
-        spawn(work, k) => k(Task { inner: TaskInner::Inline(work()) }),
+        spawn_work(work, k) => k(Task { inner: TaskInner::Inline(SendWork::run(work)) }),
         join(task, k) => k(finish_join(task)),
         cancel_task(task, k) => k(finish_cancel(task)),
         x => x
@@ -349,7 +369,7 @@ fn spawn_pool_worker<T>(
     my_id: usize,
     deques_cell: LinearCell<Vec<LinearCell<VecDeque<PoolJob<T>>>>>,
     sync_ptr: usize
-) -> OsThread<i64> where T: Use<[1, 1]> {
+) -> OsThread<i64> where T: Use<[1, 1]> + ThreadSafe {
     spawn_os(fn() -> i64 / {Console} {
         let id = my_id;
         let dc = deques_cell;
@@ -362,7 +382,7 @@ fn submit_pooled<T>(
     deques: &Vec<LinearCell<VecDeque<PoolJob<T>>>>,
     rr: &AtomicInt,
     sync_ptr: usize,
-    work: fn() -> T / {}
+    work: SendWork<T>
 ) -> Task<T> where T: Use<[1, 1]> {
     let n = Vec::len(deques);
     let done_ev = unsafe { task_ev_create() };
@@ -370,7 +390,7 @@ fn submit_pooled<T>(
     let idx = (fetch_add(rr, 1) as usize) % n;
     let dq_cell = *Vec::index(deques, idx);
     let mut dq = take_lcell(dq_cell);
-    VecDeque::push_back(&mut dq, PoolJob { work: work, slot: slot });
+    VecDeque::push_back(&mut dq, PoolJob { work: work.work, slot: slot });
     put_lcell(dq_cell, dq);
     unsafe { sync_notify_one(sync_ptr) };
     Task { inner: TaskInner::Pooled { slot: slot, done_ev: done_ev } }
@@ -380,7 +400,8 @@ fn submit_pooled<T>(
 // pool of `n_workers` threads handling `Spawn<T>` and `TaskControl<T>`.
 // Every spawned `Task<T>` is linear (`Use<[1, 1]>`) and statically forced to
 // be consumed via `join` or `cancel_task` before `body` returns; all worker
-// threads are cleanly shut down and joined before `run_pool` returns.
+// threads are cleanly shut down and joined via `defer` even if `body` unwinds
+// through an outer effect `e`.
 pub fn run_pool<T, R, e: EffectRow>(
     n_workers: usize,
     body: fn() -> R / Spawn<T> + TaskControl<T> + e
@@ -397,22 +418,23 @@ pub fn run_pool<T, R, e: EffectRow>(
         for(0usize..workers_n) { k => Vec::push(&mut copy, *Vec::index(&deques, k)); };
         Vec::push(&mut threads, spawn_pool_worker(w, new_lcell(copy), sync_ptr));
 };
+    defer {
+        unsafe { sync_shutdown_all(sync_ptr) };
+        while({ Vec::len(&threads) > 0 }) {
+            match(Vec::pop(&mut threads)) {
+                Some(t) => discard(join_os(t)),
+                None => ()
+            }
+        };
+        unsafe { sync_destroy(sync_ptr) }
+    };
     let rr = AtomicInt::new(0);
-    let result = handle body() {
-        spawn(work, k) => k(submit_pooled(&deques, &rr, sync_ptr, work)),
+    handle body() {
+        spawn_work(work, k) => k(submit_pooled(&deques, &rr, sync_ptr, work)),
         join(task, k) => k(finish_join(task)),
         cancel_task(task, k) => k(finish_cancel(task)),
         x => x
-    };
-    unsafe { sync_shutdown_all(sync_ptr) };
-    while({ Vec::len(&threads) > 0 }) {
-        match(Vec::pop(&mut threads)) {
-            Some(t) => discard(join_os(t)),
-            None => ()
-        }
-    };
-    unsafe { sync_destroy(sync_ptr) };
-    result
+    }
 }
 
 // Convenience multi-threaded executor with a sensible default worker count (4).
@@ -505,7 +527,8 @@ fn await_pooled_loop<T>(slot: LinearCell<TaskSlot<T>>) -> T where T: Use<[1, 1]>
         TaskSlot { state, result, done_ev } =>
             match(result) {
                 Some(v) =>
-                    put_lcell(slot, TaskSlot { state: state, result: None, done_ev: done_ev });
+                    put_lcell(slot, TaskSlot { state: state, result: None, done_ev: 0usize });
+                    unsafe { task_ev_destroy(done_ev) };
                     v,
                 None =>
                     put_lcell(slot, TaskSlot { state: state, result: None, done_ev: done_ev });
@@ -709,7 +732,7 @@ enum InlineStep {
     Done,
     YieldUnit(InlineUnit),
     YieldFd(InlineFd),
-    Spawned { child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}, cont: InlineUnit }
+    Spawned { child: FiberWork, cont: InlineUnit }
 }
 impl Use<[0, 1]> for InlineStep {}
 
@@ -747,7 +770,7 @@ fn start_inline_fiber(
         wait_fd(_fd, _events, k) => InlineStep::YieldFd(InlineFd(k)),
         sleep_until_ns(_deadline, k) => InlineStep::YieldUnit(InlineUnit(k)),
         reactor_yield(k) => InlineStep::YieldUnit(InlineUnit(k)),
-        spawn_fiber(child, k) => InlineStep::Spawned { child: child, cont: InlineUnit(k) }
+        spawn_fiber_work(child, k) => InlineStep::Spawned { child: child, cont: InlineUnit(k) }
     }
 }
 
@@ -759,10 +782,12 @@ fn inline_fd_ready(cont: InlineFd) -> InlineReady {
     match(cont) { InlineFd(kf) => InlineReady({ kf(EPOLLIN) }) }
 }
 
-fn inline_child_ready(
-    child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
-) -> InlineReady {
-    InlineReady({ start_inline_fiber(child) })
+fn inline_child_ready(child: FiberWork) -> InlineReady {
+    InlineReady({
+        start_inline_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+            FiberWork::run(child)
+        })
+    })
 }
 
 // Deterministic in-memory runner for `Reactor` + `spawn_task` + `.await`:

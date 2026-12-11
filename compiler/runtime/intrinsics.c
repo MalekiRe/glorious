@@ -727,6 +727,9 @@ static GloArenaChunk *glo_arena_add_chunk(GloArenaState *st, size_t min_bytes) {
     if (cap < 64) cap = 64;
     if (cap < min_bytes) cap = min_bytes;
     size_t hdr = (sizeof(GloArenaChunk) + 15u) & ~(size_t)15u;
+    if (cap > SIZE_MAX - hdr) {
+        abort();
+    }
     size_t total = hdr + cap;
     uint8_t *mem = NULL;
     if ((st->frame.flags & GLO_ARENA_FLAG_SYS_CHUNKS) != 0) {
@@ -764,6 +767,9 @@ static void *glo_arena_alloc_impl(GloArenaState *st, size_t size, size_t align, 
             if (zeroed) memset((void *)aligned, 0, sz);
             return (void *)aligned;
         }
+    }
+    if (al > SIZE_MAX - sizeof(size_t) || sz > SIZE_MAX - (al + sizeof(size_t))) {
+        abort();
     }
     size_t need = sz + al + sizeof(size_t);
     c = glo_arena_add_chunk(st, need);
@@ -1258,6 +1264,18 @@ void glo_alloc_sys_free(uintptr_t ptr) {
     glo_sys_free_impl((void *)ptr);
 }
 
+static void glo_alloc_unlink(GloAllocFrame *target) {
+    GloAllocFrame **pp = &g_glo_alloc_hook;
+    while (*pp != NULL) {
+        if (*pp == target) {
+            *pp = target->prev;
+            target->prev = NULL;
+            return;
+        }
+        pp = &(*pp)->prev;
+    }
+}
+
 void glo_alloc_arena_push(uintptr_t state_buf, size_t capacity) {
     GloArenaState *st = (GloArenaState *)state_buf;
     memset(st, 0, sizeof(*st));
@@ -1271,11 +1289,8 @@ void glo_alloc_arena_push(uintptr_t state_buf, size_t capacity) {
 
 void glo_alloc_arena_pop(uintptr_t state_buf) {
     GloArenaState *st = (GloArenaState *)state_buf;
-    GloAllocFrame *parent = st->frame.prev;
-    if (g_glo_alloc_hook == &st->frame) {
-        g_glo_alloc_hook = parent;
-    }
-    glo_arena_release_chunks(st, parent, 0);
+    glo_alloc_unlink(&st->frame);
+    glo_arena_release_chunks(st, g_glo_alloc_hook, 0);
 }
 
 void glo_alloc_bump_push(uintptr_t state_buf, uintptr_t buf_ptr, size_t buf_len) {
@@ -1291,9 +1306,7 @@ void glo_alloc_bump_push(uintptr_t state_buf, uintptr_t buf_ptr, size_t buf_len)
 
 size_t glo_alloc_bump_pop(uintptr_t state_buf) {
     GloBumpState *st = (GloBumpState *)state_buf;
-    if (g_glo_alloc_hook == &st->frame) {
-        g_glo_alloc_hook = st->frame.prev;
-    }
+    glo_alloc_unlink(&st->frame);
     return (st->cur >= st->base) ? (size_t)(st->cur - st->base) : 0;
 }
 
@@ -1307,9 +1320,7 @@ void glo_alloc_tracking_push(uintptr_t state_buf) {
 
 void glo_alloc_tracking_pop(uintptr_t state_buf, uintptr_t stats_out_ptr) {
     GloTrackingState *st = (GloTrackingState *)state_buf;
-    if (g_glo_alloc_hook == &st->frame) {
-        g_glo_alloc_hook = st->frame.prev;
-    }
+    glo_alloc_unlink(&st->frame);
     if (stats_out_ptr != 0) {
         size_t *out = (size_t *)stats_out_ptr;
         out[0] = st->stats.alloc_count;
@@ -1340,9 +1351,7 @@ void glo_alloc_system_push(uintptr_t state_buf) {
 
 void glo_alloc_system_pop(uintptr_t state_buf) {
     GloAllocFrame *f = (GloAllocFrame *)state_buf;
-    if (g_glo_alloc_hook == f) {
-        g_glo_alloc_hook = f->prev;
-    }
+    glo_alloc_unlink(f);
 }
 
 void *glo_alloc_push_hook(void *alloc_fn, void *realloc_fn, void *free_fn, void *ctx) {
@@ -1361,9 +1370,7 @@ void *glo_alloc_push_hook(void *alloc_fn, void *realloc_fn, void *free_fn, void 
 void glo_alloc_pop_hook(void *frame_handle) {
     if (!frame_handle) return;
     GloAllocFrame *f = (GloAllocFrame *)frame_handle;
-    if (g_glo_alloc_hook == f) {
-        g_glo_alloc_hook = f->prev;
-    }
+    glo_alloc_unlink(f);
     free(f);
 }
 
@@ -1427,8 +1434,5 @@ void glo_alloc_arena_enter(uintptr_t handle) {
 void glo_alloc_arena_leave(uintptr_t handle) {
     if (handle == 0) return;
     GloArenaState *st = (GloArenaState *)handle;
-    if (g_glo_alloc_hook == &st->frame) {
-        g_glo_alloc_hook = st->frame.prev;
-    }
-    st->frame.prev = NULL;
+    glo_alloc_unlink(&st->frame);
 }

@@ -1003,7 +1003,8 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
         uint32_t rtype = (uint32_t)ELF64_R_TYPE(p_relas[i].r_info);
         uint32_t si = (uint32_t)ELF64_R_SYM(p_relas[i].r_info);
         int64_t addend = p_relas[i].r_addend;
-        if (roff + 4 > text_sz || si >= n_psyms) {
+        size_t rel_sz = (rtype == R_X86_64_64) ? 8 : 4;
+        if (roff > text_sz || text_sz - roff < rel_sz || si >= n_psyms) {
             set_err(err_buf, err_cap, "hotpatch: invalid relocation #%zu", i);
             reloc_ok = false; break;
         }

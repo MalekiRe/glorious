@@ -433,14 +433,14 @@ pub extern "C" fn glo3_overflowed_exp(sig: i32, info: *const u8, _ctx: *mut u8) 
         let mut ex = false;
         if(tls != 0) {
             let low = r_usize(tls + TLS_THREAD_LOW);
-            if(low != 0 and { at + 1048576 >= low } and { at < low + 65536 }) { ex = true };
+            if(low != 0 and { low < 1048576 or { at >= low - 1048576 } } and { at < low or { at - low < 65536 } }) { ex = true };
             if(not(ex)) {
                 let mptr = r_usize(tls + TLS_MADE_PTR);
                 let mlen = r_usize(tls + TLS_MADE_PTR + 8);
                 let mut i = 0;
                 while({ not(ex) and { i < mlen } }) {
                     let base = r_usize(mptr + i * 8);
-                    if(at >= base and { at < base + 65536 }) { ex = true };
+                    if(at >= base and { at - base < 65536 }) { ex = true };
                     i = i + 1
                 }
             };

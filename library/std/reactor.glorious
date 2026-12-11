@@ -319,13 +319,55 @@ pub effect AsyncIo {
     [1, 1] tcp_local_addr(fd: i32) -> Result<SocketAddr, IoError>
 }
 
+// Opaque `'static` fiber workload. Constructing a `FiberWork` statically
+// enforces `F: 'static` so spawned fibers can never dangle past caller frames.
+pub struct FiberWork {
+    work: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+}
+impl Use<[0, 1]> for FiberWork {}
+
+impl FiberWork {
+    pub fn run(w: FiberWork) / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        (w.work)()
+    }
+}
+
+pub fn fiber_work<F>(work: F) -> FiberWork
+where F: Fn<(), Output = (), Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> + 'static + Use<[0, 1]> {
+    FiberWork {
+        work: fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { work() }
+    }
+}
+
+// Opaque `'static + ThreadSafe` async task for multi-threaded reactor pools.
+pub struct SendAsyncTask<T> {
+    work: fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+}
+impl<T> Use<[0, 1]> for SendAsyncTask<T> {}
+
+pub fn send_async_task<T, F>(work: F) -> SendAsyncTask<T>
+where
+    F: Fn<(), Output = T, Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> + 'static + ThreadSafe + Use<[0, 1]>,
+    T: Use<[1, 1]> + ThreadSafe
+{
+    SendAsyncTask {
+        work: fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { work() }
+    }
+}
+
 // Core reactor scheduling effect: FD readiness, monotonic deadlines, cooperative
 // yielding, and spawning concurrent fibers on the same `epoll` event loop.
 pub effect Reactor {
     [1, 1] wait_fd(fd: i32, events: u32) -> u32
     [1, 1] sleep_until_ns(deadline_ns: i64) -> ()
     [1, 1] reactor_yield() -> ()
-    [1, 1] spawn_fiber(work: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}) -> ()
+    [1, 1] spawn_fiber_work(work: FiberWork) -> ()
+}
+
+// Spawn a `'static` concurrent fiber on the active `Reactor`.
+pub fn spawn_fiber<F>(work: F) / {Reactor}
+where F: Fn<(), Output = (), Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> + 'static + Use<[0, 1]> {
+    spawn_fiber_work(fiber_work(work))
 }
 
 // ---- Internal linear cell for returning arbitrary `Use<[1, 1]>` values ----
@@ -470,7 +512,7 @@ fn start_fiber(
         wait_fd(fd, events, k) => ReactorStep::WaitFd { fd: fd, events: events, cont: FdCont(k) },
         sleep_until_ns(deadline_ns, k) => ReactorStep::WaitTimer { deadline_ns: deadline_ns, cont: UnitCont(k) },
         reactor_yield(k) => ReactorStep::Yielded { cont: UnitCont(k) },
-        spawn_fiber(child, k) => ReactorStep::Spawned { child: child, cont: UnitCont(k) }
+        spawn_fiber_work(child, k) => ReactorStep::Spawned { child: child.work, cont: UnitCont(k) }
     }
 }
 
@@ -834,11 +876,13 @@ fn spawn_slot_task<T>(
     work: fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console},
     slot: LinearCell<Option<T>>
 ) / {Reactor} where T: Use<[1, 1]> {
-    spawn_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
-        let r = work();
-        match(take_lcell(slot)) {
-            Some(_) => abort("async task slot filled twice"),
-            None => put_lcell(slot, Some(r))
+    spawn_fiber_work(FiberWork {
+        work: fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+            let r = work();
+            match(take_lcell(slot)) {
+                Some(_) => abort("async task slot filled twice"),
+                None => put_lcell(slot, Some(r))
+            }
         }
     })
 }
@@ -911,12 +955,12 @@ pub fn run_async_tasks<T>(
 // OS reactor threads (thread-per-core `epoll` + `timerfd`), returning results
 // in exact submission order.
 fn run_shard_thread<T>(
-    shard_cell: LinearCell<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>>,
+    shard_cell: LinearCell<Vec<(usize, SendAsyncTask<T>)>>,
     out_slots: LinearCell<Vec<LinearCell<Option<T>>>>
-) -> i64 / {Console} where T: Use<[1, 1]> {
+) -> i64 / {Console} where T: Use<[1, 1]> + ThreadSafe {
     let pairs = take_lcell(shard_cell);
     let slots = take_lcell(out_slots);
-    let mut rev: Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})> = Vec::new();
+    let mut rev: Vec<(usize, SendAsyncTask<T>)> = Vec::new();
     let mut ps = pairs;
     while({ Vec::len(&ps) > 0 }) {
         match(Vec::pop(&mut ps)) { Some(p) => Vec::push(&mut rev, p), None => () }
@@ -928,9 +972,9 @@ fn run_shard_thread<T>(
         let ss = take_lcell(slots_ref);
         while({ Vec::len(&items) > 0 }) {
             match(Vec::pop(&mut items)) {
-                Some((idx, work)) =>
+                Some((idx, task)) =>
                     let slot = *Vec::index(&ss, idx);
-                    spawn_slot_task(work, slot),
+                    spawn_slot_task(task.work, slot),
                 None => ()
             }
         };
@@ -946,9 +990,9 @@ fn run_shard_thread<T>(
 }
 
 fn spawn_shard_os<T>(
-    sc: LinearCell<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>>,
+    sc: LinearCell<Vec<(usize, SendAsyncTask<T>)>>,
     slc: LinearCell<Vec<LinearCell<Option<T>>>>
-) -> OsThread<i64> where T: Use<[1, 1]> {
+) -> OsThread<i64> where T: Use<[1, 1]> + ThreadSafe {
     spawn_os(fn() -> i64 / {Console} {
         let a = sc;
         let b = slc;
@@ -958,21 +1002,32 @@ fn spawn_shard_os<T>(
 
 pub fn try_run_reactor_pool<T>(
     n_workers: usize,
-    tasks: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}>
-) -> Result<Vec<T>, IoError> / {Console} where T: Use<[1, 1]> {
+    tasks: Vec<SendAsyncTask<T>>
+) -> Result<Vec<T>, IoError> / {Console} where T: Use<[1, 1]> + ThreadSafe {
     let total = Vec::len(&tasks);
     if(total == 0) { Ok(Vec::new()) } else {
         let wcount = if(n_workers < 1) { 1 } else if(n_workers > total) { total } else { n_workers };
-        if(wcount == 1) { try_run_async_tasks(tasks) } else {
+        if(wcount == 1) {
+            let mut raw_rev: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::with_capacity(total);
+            let mut ts0 = tasks;
+            while({ Vec::len(&ts0) > 0 }) {
+                match(Vec::pop(&mut ts0)) { Some(t) => Vec::push(&mut raw_rev, t.work), None => () }
+            };
+            let mut raw: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::with_capacity(total);
+            while({ Vec::len(&raw_rev) > 0 }) {
+                match(Vec::pop(&mut raw_rev)) { Some(w) => Vec::push(&mut raw, w), None => () }
+            };
+            try_run_async_tasks(raw)
+        } else {
             let mut all_slots: Vec<LinearCell<Option<T>>> = Vec::with_capacity(total);
             for(0usize..total) { _ =>
                 Vec::push(&mut all_slots, new_lcell<Option<T>>(None));
 };
-            let mut shards: Vec<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>> = Vec::with_capacity(wcount);
+            let mut shards: Vec<Vec<(usize, SendAsyncTask<T>)>> = Vec::with_capacity(wcount);
             for(0usize..wcount) { _ => Vec::push(&mut shards, Vec::new()); };
 
             // Preserve original indices while popping from `tasks` into `rev`.
-            let mut rev: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::new();
+            let mut rev: Vec<SendAsyncTask<T>> = Vec::new();
             let mut ts = tasks;
             while({ Vec::len(&ts) > 0 }) {
                 match(Vec::pop(&mut ts)) { Some(f) => Vec::push(&mut rev, f), None => () }
@@ -1028,8 +1083,8 @@ pub fn try_run_reactor_pool<T>(
 
 pub fn run_reactor_pool<T>(
     n_workers: usize,
-    tasks: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}>
-) -> Vec<T> / {Console} where T: Use<[1, 1]> {
+    tasks: Vec<SendAsyncTask<T>>
+) -> Vec<T> / {Console} where T: Use<[1, 1]> + ThreadSafe {
     match(try_run_reactor_pool(n_workers, tasks)) {
         Ok(v) => v,
         Err(_) => abort("reactor pool failed")

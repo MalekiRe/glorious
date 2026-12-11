@@ -274,6 +274,7 @@ cat << 'EOF' > "$work/t3_asyncio_and_pool.glorious"
 use std::reactor::{
     Epoll, EventFd, TimerFd, EPOLLIN, set_nonblocking,
     Reactor, AsyncSleep, AsyncIo, sleep_ms, spawn_fiber, run_reactor, run_reactor_pool,
+    SendAsyncTask, send_async_task,
     tcp_listen, tcp_local_addr, tcp_accept, tcp_connect, tcp_read, tcp_write_all, tcp_close,
     monotonic_now_ns
 };
@@ -294,11 +295,11 @@ fn spawn_raw_echo_client(port: u16) / {Reactor} {
     })
 }
 
-fn make_pool_sleeper(id: i64) -> fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
-    fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+fn make_pool_sleeper(id: i64) -> SendAsyncTask<i64> {
+    send_async_task(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
         sleep_ms(60u64);
         id * id
-    }
+    })
 }
 
 fn main() -> i64 {
@@ -368,13 +369,10 @@ fn cpu_work(seed: i64) -> i64 {
     acc
 }
 
-fn make_cpu_task(seed: i64) -> fn() -> i64 / {} {
-    fn() -> i64 { cpu_work(seed) }
-}
-
 fn spawn_and_join_16(i: i64, n: i64) -> i64 / {Spawn<i64>, TaskControl<i64>} {
     if(i >= n) { 0 } else {
-        let h = spawn(make_cpu_task(i + 1));
+        let seed = i + 1;
+        let h = spawn(fn() -> i64 { cpu_work(seed) });
         let rest = spawn_and_join_16(i + 1, n);
         let v = match(join(h)) { Ok(x) => x, Err(_) => abort("join failed") };
         (rest + v) % 2147483647
@@ -396,9 +394,9 @@ fn main() -> i64 {
 
     // Test cancel_task: cancel queued tasks on a saturated 1-worker pool.
     let cancelled = run_pool(1usize, fn() -> i64 / {Spawn<i64>, TaskControl<i64>} {
-        let blocker = spawn(make_cpu_task(77));
-        let q1 = spawn(make_cpu_task(88));
-        let q2 = spawn(make_cpu_task(99));
+        let blocker = spawn(fn() -> i64 { cpu_work(77) });
+        let q1 = spawn(fn() -> i64 { cpu_work(88) });
+        let q2 = spawn(fn() -> i64 { cpu_work(99) });
         let c1 = match(cancel_task(q1)) { CancelOutcome::Cancelled => 1, CancelOutcome::Completed(_) => 0 };
         let c2 = match(cancel_task(q2)) { CancelOutcome::Cancelled => 1, CancelOutcome::Completed(_) => 0 };
         let _ = match(join(blocker)) { Ok(v) => v, Err(_) => 0 };
@@ -417,18 +415,18 @@ run_test "t4a_work_stealing_pool" "$work/t4a_work_stealing_pool.glorious"
 # Test 4b: Owned Heap Values (String) Across Multi-Threaded run_async Pool
 # -----------------------------------------------------------------------------
 cat << 'EOF' > "$work/t4b_string_pool.glorious"
-use std::task::{Spawn, TaskControl, spawn, join, run_async};
+use std::task::{Spawn, TaskControl, SendWork, send_work, spawn_work, spawn, join, run_async};
 
-fn make_str_task(id: i64) -> fn() -> String / {} {
-    fn() -> String { String::from("owned-worker-payload-string-") + id.to_string().as_str() }
+fn make_str_task(id: i64) -> SendWork<String> {
+    send_work(fn() -> String { String::from("owned-worker-payload-string-") + id.to_string().as_str() })
 }
 
 fn main() -> i64 {
     let ok = run_async(fn() -> Bool / {Spawn<String>, TaskControl<String>} {
-        let a = spawn(make_str_task(1));
-        let b = spawn(make_str_task(2));
-        let c = spawn(make_str_task(3));
-        let d = spawn(make_str_task(4));
+        let a = spawn_work(make_str_task(1));
+        let b = spawn_work(make_str_task(2));
+        let c = spawn(fn() -> String { String::from("owned-worker-payload-string-3") });
+        let d = spawn_work(make_str_task(4));
         let sa = match(join(a)) { Ok(s) => s, Err(_) => String::new() };
         let sb = match(join(b)) { Ok(s) => s, Err(_) => String::new() };
         let sc = match(join(c)) { Ok(s) => s, Err(_) => String::new() };
@@ -457,10 +455,10 @@ use std::thread::{spawn_os, join_os, AtomicInt, fetch_add, load, share};
 use std::vec::{Vec};
 
 // 1) Zero-color Spawn/TaskControl function (NO async/await!)
-fn make_sq(x: i64) -> fn() -> i64 / {} { fn() -> i64 { x * x } }
 fn compute_squares_rec(i: i64, n: i64) -> i64 / {Spawn<i64>, TaskControl<i64>} {
     if(i > n) { 0 } else {
-        let h = spawn(make_sq(i));
+        let x = i;
+        let h = spawn(fn() -> i64 { x * x });
         let rest = compute_squares_rec(i + 1, n);
         let v = match(join(h)) { Ok(x) => x, Err(_) => 0 };
         rest + v
@@ -498,13 +496,14 @@ fn spawn_poly_client(port: u16, ok: AtomicInt) / {Reactor} {
     })
 }
 
-fn spawn_echo_once(mut stream: TcpStream) / {Reactor} {
+fn spawn_echo_once(stream: TcpStream) / {Reactor} {
     spawn_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
-        match(TcpStream::read(&mut stream, 256usize)) {
-            Ok(b) => discard(TcpStream::write_all(&mut stream, &b)),
+        let mut s = stream;
+        match(TcpStream::read(&mut s, 256usize)) {
+            Ok(b) => discard(TcpStream::write_all(&mut s, &b)),
             Err(_) => ()
         };
-        discard(TcpStream::shutdown(&stream, Shutdown::Both))
+        discard(TcpStream::shutdown(&s, Shutdown::Both))
     })
 }
 
@@ -632,7 +631,7 @@ cat << 'EOF' > "$work/t8_reactor_error_handling.glorious"
 use std::reactor::{
     ReactorDriver, Epoll, EventFd, EPOLLIN, EPOLLERR, EBADF,
     Reactor, AsyncSleep, AsyncIo, wait_fd, sleep_ms,
-    try_run_reactor, try_run_async_tasks, try_run_reactor_pool
+    try_run_reactor, try_run_async_tasks, try_run_reactor_pool, send_async_task
 };
 use std::time::{Sleep, Clock};
 use std::net::{Net};
@@ -706,8 +705,8 @@ fn main() -> i64 {
     };
 
     let mut ptasks = Vec::new();
-    Vec::push(&mut ptasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 3 });
-    Vec::push(&mut ptasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 4 });
+    Vec::push(&mut ptasks, send_async_task(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 3 }));
+    Vec::push(&mut ptasks, send_async_task(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 4 }));
     let pool_ok = match(try_run_reactor_pool(2usize, ptasks)) {
         Ok(vs) => Vec::len(&vs) == 2usize and { *Vec::index(&vs, 0usize) + *Vec::index(&vs, 1usize) == 7 },
         Err(_) => false

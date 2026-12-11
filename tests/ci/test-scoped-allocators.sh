@@ -134,7 +134,7 @@ echo "=== [1] Compile-fail soundness checks: arena/bump cannot return heap value
 cat > "$work/cf_arena_string.glorious" <<'EOF'
 use std::alloc::{with_arena};
 fn main() {
-    let s: String = with_arena(4096) { String::from("dangling") };
+    let s: String = unsafe { with_arena(4096) { String::from("dangling") } };
     let _ = s;
     ()
 }
@@ -144,7 +144,7 @@ expect_reject "with_arena returning String rejected (E0300)" "$work/cf_arena_str
 cat > "$work/cf_arena_vec.glorious" <<'EOF'
 use std::alloc::{with_arena};
 fn main() {
-    let v: Vec<i64> = with_arena(4096) { Vec::from_array([1i64, 2i64]) };
+    let v: Vec<i64> = unsafe { with_arena(4096) { Vec::from_array([1i64, 2i64]) } };
     let _ = v;
     ()
 }
@@ -155,7 +155,7 @@ cat > "$work/cf_arena_box.glorious" <<'EOF'
 use std::alloc::{with_arena};
 use std::boxed::{Box};
 fn main() {
-    let b: Box<i64> = with_arena(4096) { Box::new(42i64) };
+    let b: Box<i64> = unsafe { with_arena(4096) { Box::new(42i64) } };
     let _ = b;
     ()
 }
@@ -166,7 +166,7 @@ cat > "$work/cf_arena_struct_heap.glorious" <<'EOF'
 use std::alloc::{with_arena};
 struct Wrapper { name: String, val: i64 }
 fn main() {
-    let w: Wrapper = with_arena(4096) { Wrapper { name: String::from("nope"), val: 1i64 } };
+    let w: Wrapper = unsafe { with_arena(4096) { Wrapper { name: String::from("nope"), val: 1i64 } } };
     let _ = w;
     ()
 }
@@ -177,7 +177,7 @@ cat > "$work/cf_bump_string.glorious" <<'EOF'
 use std::alloc::{with_bump};
 fn main() {
     let mut buf: [u8; 4096] = [0u8; 4096];
-    let s: String = with_bump(buf.as_mut_slice()) { String::from("dangling") };
+    let s: String = unsafe { with_bump(buf.as_mut_slice()) { String::from("dangling") } };
     let _ = s;
     ()
 }
@@ -188,7 +188,7 @@ cat > "$work/cf_bump_vec.glorious" <<'EOF'
 use std::alloc::{with_bump_array};
 fn main() {
     let mut buf: [u8; 4096] = [0u8; 4096];
-    let v: Vec<i64> = with_bump_array(&mut buf) { Vec::from_array([10i64, 20i64]) };
+    let v: Vec<i64> = unsafe { with_bump_array(&mut buf) { Vec::from_array([10i64, 20i64]) } };
     let _ = v;
     ()
 }
@@ -199,7 +199,7 @@ cat > "$work/cf_arena_scope_vec.glorious" <<'EOF'
 use std::alloc::{Arena};
 fn main() {
     let mut a = Arena::new(4096);
-    let v: Vec<i64> = Arena::scope(&mut a) { Vec::from_array([1i64]) };
+    let v: Vec<i64> = unsafe { Arena::scope(&mut a) { Vec::from_array([1i64]) } };
     let _ = v;
     ()
 }
@@ -211,7 +211,7 @@ use std::alloc::{Bump};
 fn main() {
     let mut buf: [u8; 4096] = [0u8; 4096];
     let mut b = Bump::new(buf.as_mut_slice());
-    let s: String = Bump::scope(&mut b) { String::from("dangling") };
+    let s: String = unsafe { Bump::scope(&mut b) { String::from("dangling") } };
     let _ = s;
     ()
 }
@@ -221,7 +221,7 @@ expect_reject "Bump::scope returning String rejected (E0300)" "$work/cf_bump_sco
 cat > "$work/cf_handle_arena_str.glorious" <<'EOF'
 use std::alloc::{handle_arena_alloc};
 fn main() {
-    let s: String = handle_arena_alloc(4096) { String::from("dangling") };
+    let s: String = unsafe { handle_arena_alloc(4096) { String::from("dangling") } };
     let _ = s;
     ()
 }
@@ -234,14 +234,16 @@ struct Point { x: i64, y: f64, ok: Bool }
 impl Use<[0, *]> for Point {}
 
 fn main() {
-    let p: Point = with_arena(4096) {
-        let mut v: Vec<i64> = Vec::from_array([1i64, 2i64, 3i64]);
-        Vec::push(&mut v, 4i64);
-        Point { x: v[3], y: 3.5, ok: true }
+    let p: Point = unsafe {
+        with_arena(4096) {
+            let mut v: Vec<i64> = Vec::from_array([1i64, 2i64, 3i64]);
+            Vec::push(&mut v, 4i64);
+            Point { x: v[3], y: 3.5, ok: true }
+        }
     };
     let mut buf: [u8; 4096] = [0u8; 4096];
-    let q: (i64, Bool) = with_bump(buf.as_mut_slice()) { (p.x, p.ok) };
-    let r: i64 = with_bump_array(&mut buf) { q.0 };
+    let q: (i64, Bool) = unsafe { with_bump(buf.as_mut_slice()) { (p.x, p.ok) } };
+    let r: i64 = unsafe { with_bump_array(&mut buf) { q.0 } };
     let (s, _stats): (String, _) = with_tracking_alloc { String::from("safe return") };
     let _ = (r, s);
     ()
@@ -379,29 +381,31 @@ fn test_assert_no_leaks_clean() {
 
 fn test_arena_heavy_and_nested() {
     let (res, outer_stats) = with_tracking_alloc {
-        with_arena(65536usize) {
-            let mut acc = 0i64;
-            let mut i = 0i64;
-            while({ i < 500i64 }) {
-                let mut s = String::from("arena_str_");
-                s.push_str("payload_data");
-                let mut v: Vec<i64> = Vec::new();
-                Vec::push(&mut v, i);
-                Vec::push(&mut v, i * 2i64);
-                Vec::push(&mut v, i * 3i64);
-                acc = acc + v[2] + (s.len() as i64);
-                i = i + 1i64
-            };
-            let mut hm: HashMap<i64, i64> = HashMap::new();
-            let mut k = 0i64;
-            while({ k < 64i64 }) { HashMap::insert(&mut hm, k, k * k); k = k + 1i64 };
-            // Over-aligned allocation check inside arena (64-byte alignment)
-            let p64 = unsafe { mem_alloc(256usize, 64usize) };
-            if((p64 & 63usize) != 0usize) { abort("arena: 64-byte align broken") };
-            unsafe { ptr_write(p64, 64, 777i64) };
-            let read_back = unsafe { ptr_read<i64>(p64, 64) };
-            unsafe { mem_free(p64) };
-            acc + read_back + (HashMap::len(&hm) as i64)
+        unsafe {
+            with_arena(65536usize) {
+                let mut acc = 0i64;
+                let mut i = 0i64;
+                while({ i < 500i64 }) {
+                    let mut s = String::from("arena_str_");
+                    s.push_str("payload_data");
+                    let mut v: Vec<i64> = Vec::new();
+                    Vec::push(&mut v, i);
+                    Vec::push(&mut v, i * 2i64);
+                    Vec::push(&mut v, i * 3i64);
+                    acc = acc + v[2] + (s.len() as i64);
+                    i = i + 1i64
+                };
+                let mut hm: HashMap<i64, i64> = HashMap::new();
+                let mut k = 0i64;
+                while({ k < 64i64 }) { HashMap::insert(&mut hm, k, k * k); k = k + 1i64 };
+                // Over-aligned allocation check inside arena (64-byte alignment)
+                let p64 = mem_alloc(256usize, 64usize);
+                if((p64 & 63usize) != 0usize) { abort("arena: 64-byte align broken") };
+                ptr_write(p64, 64, 777i64);
+                let read_back = ptr_read<i64>(p64, 64);
+                mem_free(p64);
+                acc + read_back + (HashMap::len(&hm) as i64)
+            }
         }
     };
     // 500 * 22 + 3 * (499*500/2) + 777 + 64 = 11000 + 374250 + 841 = 386091
@@ -415,17 +419,19 @@ fn test_arena_heavy_and_nested() {
 
     // Multi-chunk growth (tiny initial capacity 256) + nested with_arena
     let (nested_sum, nstats) = with_tracking_alloc {
-        with_arena(256usize) {
-            let mut big: Vec<i64> = Vec::new();
-            let mut i = 0i64;
-            while({ i < 500i64 }) { Vec::push(&mut big, i); i = i + 1i64 };
-            let inner = with_arena(512usize) {
-                let mut s = String::from("nested ");
-                let mut j = 0i64;
-                while({ j < 40i64 }) { s.push_str("chunk!"); j = j + 1i64 };
-                s.len() as i64
-            };
-            big[499] + inner
+        unsafe {
+            with_arena(256usize) {
+                let mut big: Vec<i64> = Vec::new();
+                let mut i = 0i64;
+                while({ i < 500i64 }) { Vec::push(&mut big, i); i = i + 1i64 };
+                let inner = with_arena(512usize) {
+                    let mut s = String::from("nested ");
+                    let mut j = 0i64;
+                    while({ j < 40i64 }) { s.push_str("chunk!"); j = j + 1i64 };
+                    s.len() as i64
+                };
+                big[499] + inner
+            }
         }
     };
     if(nested_sum != 499i64 + 247i64) { abort("arena_nested: wrong sum") };
@@ -435,17 +441,19 @@ fn test_arena_heavy_and_nested() {
 fn test_bump_zero_heap() {
     let mut stack_buf: [u8; 32768] = [0u8; 32768];
     let (res, outer_stats) = with_tracking_alloc {
-        with_bump(stack_buf.as_mut_slice()) {
-            let mut v: Vec<i64> = Vec::new();
-            let mut i = 0i64;
-            while({ i < 120i64 }) { Vec::push(&mut v, i * 3i64); i = i + 1i64 };
-            let mut s = String::from("zero-syscall-bump:");
-            s.push_str("hello-glorious");
-            let b = Box::new(42i64);
-            let p64 = unsafe { mem_alloc(128usize, 64usize) };
-            if((p64 & 63usize) != 0usize) { abort("bump: 64-byte align broken") };
-            unsafe { mem_free(p64) };
-            v[119] + *Box::as_ref(&b) + (s.len() as i64)
+        unsafe {
+            with_bump(stack_buf.as_mut_slice()) {
+                let mut v: Vec<i64> = Vec::new();
+                let mut i = 0i64;
+                while({ i < 120i64 }) { Vec::push(&mut v, i * 3i64); i = i + 1i64 };
+                let mut s = String::from("zero-syscall-bump:");
+                s.push_str("hello-glorious");
+                let b = Box::new(42i64);
+                let p64 = mem_alloc(128usize, 64usize);
+                if((p64 & 63usize) != 0usize) { abort("bump: 64-byte align broken") };
+                mem_free(p64);
+                v[119] + *Box::as_ref(&b) + (s.len() as i64)
+            }
         }
     };
     if(res != 357i64 + 42i64 + 32i64) { abort("bump_zero_heap: wrong res") };
@@ -455,10 +463,12 @@ fn test_bump_zero_heap() {
 
     // Also test with_bump_array convenience helper
     let (res2, stats2) = with_tracking_alloc {
-        with_bump_array(&mut stack_buf) {
-            let mut s = String::from("array-bump");
-            s.push_str("-ok");
-            s.len() as i64
+        unsafe {
+            with_bump_array(&mut stack_buf) {
+                let mut s = String::from("array-bump");
+                s.push_str("-ok");
+                s.len() as i64
+            }
         }
     };
     if(res2 != 13i64 or { stats2.alloc_count != 0usize }) { abort("bump_array: failed") };
@@ -469,21 +479,23 @@ fn test_cross_scope_safety() {
         // 1. Create Vec outside arena, drop it INSIDE arena
         let pre_drop_arena: Vec<i64> = Vec::from_array([1i64, 2i64, 3i64, 4i64]);
         let mut pre_grow_arena: Vec<i64> = Vec::from_array([10i64, 20i64]);
-        let r1 = with_arena(8192usize) {
-            let local_v = Vec::from_array([99i64, 100i64]);
-            let s0 = pre_drop_arena[3];
-            discard(pre_drop_arena); // cross-scope drop!
-            // Grow pre-existing Vec inside arena (must stay on parent allocator!)
-            let mut i = 0i64;
-            while({ i < 100i64 }) { Vec::push(&mut pre_grow_arena, i); i = i + 1i64 };
-            // Also test with_system_alloc dropping an arena Vec inside system scope!
-            let sys_len = with_system_alloc {
-                let sys_s = String::from("allocated on system heap");
-                let n = sys_s.len() as i64;
-                discard(local_v); // arena-owned Vec dropped while system alloc active!
-                n
-            };
-            s0 + sys_len
+        let r1 = unsafe {
+            with_arena(8192usize) {
+                let local_v = Vec::from_array([99i64, 100i64]);
+                let s0 = pre_drop_arena[3];
+                discard(pre_drop_arena); // cross-scope drop!
+                // Grow pre-existing Vec inside arena (must stay on parent allocator!)
+                let mut i = 0i64;
+                while({ i < 100i64 }) { Vec::push(&mut pre_grow_arena, i); i = i + 1i64 };
+                // Also test with_system_alloc dropping an arena Vec inside system scope!
+                let sys_len = with_system_alloc {
+                    let sys_s = String::from("allocated on system heap");
+                    let n = sys_s.len() as i64;
+                    discard(local_v); // arena-owned Vec dropped while system alloc active!
+                    n
+                };
+                s0 + sys_len
+            }
         };
         // pre_grow_arena MUST still be valid after arena teardown!
         if(pre_grow_arena.len() != 102usize or { pre_grow_arena[0] != 10i64 } or { pre_grow_arena[101] != 99i64 }) {
@@ -495,11 +507,13 @@ fn test_cross_scope_safety() {
         let pre_drop_bump = String::from("drop me inside bump (heap allocated string > 23 bytes)");
         let mut pre_grow_bump = String::from("existing_heap_string_before_bump:");
         let mut sbuf: [u8; 8192] = [0u8; 8192];
-        let r2 = with_bump_array(&mut sbuf) {
-            let n = pre_drop_bump.len() as i64;
-            discard(pre_drop_bump);
-            pre_grow_bump.push_str(" safely grown outside bump buffer!");
-            n
+        let r2 = unsafe {
+            with_bump_array(&mut sbuf) {
+                let n = pre_drop_bump.len() as i64;
+                discard(pre_drop_bump);
+                pre_grow_bump.push_str(" safely grown outside bump buffer!");
+                n
+            }
         };
         if(r2 != 54i64 or { pre_grow_bump.as_str() != "existing_heap_string_before_bump: safely grown outside bump buffer!" }) {
             abort("cross_scope: bump pre_grow corrupted")
@@ -510,14 +524,16 @@ fn test_cross_scope_safety() {
 
 fn helper_early_label_arena() -> i64 {
     @outer {
-        let x = with_arena(8192usize) {
-            let mut v: Vec<i64> = Vec::new();
-            let mut i = 0i64;
-            while({ i < 50i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
-            if(v[10] == 10i64) {
-                return(4242i64, @outer)
-            };
-            0i64
+        let x = unsafe {
+            with_arena(8192usize) {
+                let mut v: Vec<i64> = Vec::new();
+                let mut i = 0i64;
+                while({ i < 50i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
+                if(v[10] == 10i64) {
+                    return(4242i64, @outer)
+                };
+                0i64
+            }
         };
         x
     }
@@ -555,12 +571,14 @@ fn test_early_exit_and_effects() {
     // 2. Cancelled (non-resuming) effect unwinding out of with_arena & with_tracking_alloc
     assert_no_leaks {
         let caught = handle {
-            with_arena(8192usize) {
-                let mut v: Vec<i64> = Vec::new();
-                let mut i = 0i64;
-                while({ i < 40i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
-                let _ = bail(9001i64);
-                0i64
+            unsafe {
+                with_arena(8192usize) {
+                    let mut v: Vec<i64> = Vec::new();
+                    let mut i = 0i64;
+                    while({ i < 40i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
+                    let _ = bail(9001i64);
+                    0i64
+                }
             }
         } {
             done => done,
@@ -583,13 +601,15 @@ fn test_early_exit_and_effects() {
 
         // 3. Resumptive effect inside with_arena
         let resumed_sum = handle {
-            with_arena(8192usize) {
-                let mut v: Vec<i64> = Vec::new();
-                let a = yield_v(10i64);
-                Vec::push(&mut v, a);
-                let b = yield_v(20i64);
-                Vec::push(&mut v, b);
-                v[0] + v[1]
+            unsafe {
+                with_arena(8192usize) {
+                    let mut v: Vec<i64> = Vec::new();
+                    let a = yield_v(10i64);
+                    Vec::push(&mut v, a);
+                    let b = yield_v(20i64);
+                    Vec::push(&mut v, b);
+                    v[0] + v[1]
+                }
             }
         } {
             done => done,
@@ -608,11 +628,13 @@ fn test_multithreaded_isolation() {
         let mine = c1;
         let mut iter = 0i64;
         while({ iter < 20i64 }) {
-            let s = with_arena(4096usize) {
-                let mut v: Vec<i64> = Vec::new();
-                let mut i = 0i64;
-                while({ i < 80i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
-                v[79]
+            let s = unsafe {
+                with_arena(4096usize) {
+                    let mut v: Vec<i64> = Vec::new();
+                    let mut i = 0i64;
+                    while({ i < 80i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
+                    v[79]
+                }
             };
             if(s != 79i64) { abort("mt_t1: bad sum") };
             iter = iter + 1i64
@@ -648,11 +670,13 @@ fn test_multithreaded_isolation() {
         let mut iter = 0i64;
         while({ iter < 20i64 }) {
             let (n, st) = with_tracking_alloc {
-                with_bump_array(&mut buf) {
-                    let mut v: Vec<i64> = Vec::new();
-                    let mut i = 0i64;
-                    while({ i < 60i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
-                    v[59]
+                unsafe {
+                    with_bump_array(&mut buf) {
+                        let mut v: Vec<i64> = Vec::new();
+                        let mut i = 0i64;
+                        while({ i < 60i64 }) { Vec::push(&mut v, i); i = i + 1i64 };
+                        v[59]
+                    }
                 }
             };
             if(n != 59i64 or { st.alloc_count != 0usize }) { abort("mt_t3: bump interference") };
@@ -668,11 +692,13 @@ fn test_multithreaded_isolation() {
         let mut iter = 0i64;
         while({ iter < 20i64 }) {
             let (n, st) = with_tracking_alloc {
-                with_arena(8192usize) {
-                    let mut m: HashMap<i64, i64> = HashMap::new();
-                    let mut i = 0i64;
-                    while({ i < 30i64 }) { HashMap::insert(&mut m, i, i + 1i64); i = i + 1i64 };
-                    HashMap::len(&m) as i64
+                unsafe {
+                    with_arena(8192usize) {
+                        let mut m: HashMap<i64, i64> = HashMap::new();
+                        let mut i = 0i64;
+                        while({ i < 30i64 }) { HashMap::insert(&mut m, i, i + 1i64); i = i + 1i64 };
+                        HashMap::len(&m) as i64
+                    }
                 }
             };
             if(n != 30i64 or { st.alloc_count > 2usize } or { st.live_bytes != 0usize }) {
@@ -705,11 +731,13 @@ fn test_standalone_and_effects_and_custom() {
     let mut arena = Arena::new(8192usize);
     let mut frame = 0i64;
     while({ frame < 5i64 }) {
-        let r = Arena::scope(&mut arena) {
-            let mut v: Vec<i64> = Vec::new();
-            let mut i = 0i64;
-            while({ i < 100i64 }) { Vec::push(&mut v, i + frame); i = i + 1i64 };
-            v[99]
+        let r = unsafe {
+            Arena::scope(&mut arena) {
+                let mut v: Vec<i64> = Vec::new();
+                let mut i = 0i64;
+                while({ i < 100i64 }) { Vec::push(&mut v, i + frame); i = i + 1i64 };
+                v[99]
+            }
         };
         if(r != 99i64 + frame) { abort("standalone_arena: wrong value") };
         if(Arena::bytes_used(&arena) == 0usize) { abort("standalone_arena: expected bytes_used > 0") };
@@ -727,9 +755,11 @@ fn test_standalone_and_effects_and_custom() {
         Some(p) => if((p & 15usize) != 0usize) { abort("standalone_bump: unaligned") };,
         None => abort("standalone_bump: try_alloc failed")
     };
-    let bres = Bump::scope(&mut bump) {
-        let s = String::from("inside Bump::scope");
-        s.len() as i64
+    let bres = unsafe {
+        Bump::scope(&mut bump) {
+            let s = String::from("inside Bump::scope");
+            s.len() as i64
+        }
     };
     if(bres != 18i64) { abort("standalone_bump: bad scope res") };
     if(Bump::bytes_used(&bump) == 0usize) { abort("standalone_bump: expected used > 0") };
@@ -738,15 +768,15 @@ fn test_standalone_and_effects_and_custom() {
 
     // 3. Explicit `effect Alloc` handlers
     assert_no_leaks {
-        let v1 = handle_system_alloc { alloc_effect_helper() };
-        let v2 = handle_arena_alloc(4096usize) { alloc_effect_helper() };
+        let v1 = unsafe { handle_system_alloc { alloc_effect_helper() } };
+        let v2 = unsafe { handle_arena_alloc(4096usize) { alloc_effect_helper() } };
         let mut ebuf: [u8; 4096] = [0u8; 4096];
-        let v3 = handle_bump_alloc(ebuf.as_mut_slice()) { alloc_effect_helper() };
-        let (v4, estats) = handle_tracking_alloc { alloc_effect_helper() };
+        let v3 = unsafe { handle_bump_alloc(ebuf.as_mut_slice()) { alloc_effect_helper() } };
+        let (v4, estats) = unsafe { handle_tracking_alloc { alloc_effect_helper() } };
         let mut sys = SystemAllocator::new();
-        let v5 = handle_allocator(&mut sys) { alloc_effect_helper() };
-        let v6 = handle_allocator(&mut arena) { alloc_effect_helper() };
-        let v7 = handle_allocator(&mut bump) { alloc_effect_helper() };
+        let v5 = unsafe { handle_allocator(&mut sys) { alloc_effect_helper() } };
+        let v6 = unsafe { handle_allocator(&mut arena) { alloc_effect_helper() } };
+        let v7 = unsafe { handle_allocator(&mut bump) { alloc_effect_helper() } };
         if(v1 != 555i64 or { v2 != 555i64 } or { v3 != 555i64 } or { v4 != 555i64 } or { v5 != 555i64 } or { v6 != 555i64 } or { v7 != 555i64 }) {
             abort("effect_alloc: wrong value")
         };

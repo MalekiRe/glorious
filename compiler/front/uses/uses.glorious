@@ -2448,7 +2448,7 @@ fn new_ax_const(p: &Program, ux: &Ux) -> AxConst {
     for(0..nd) { d =>
         let (k, f) = (p.decls[d].kind, p.decls[d].file);
         if(k == K_CTOR) { ac.ctors_all[d] = true } else { if(k == K_OP) { ac.ops_all[d] = true }; };
-        if(k == K_FN and { has_fn_body(p, d, false) } and { p.files[f].library }) { ac.quiet[d] = true };
+        if(k == K_FN and { f != NO } and { (has_fn_body(p, d, false) and { p.files[f].library }) or { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::ExternFn } }) { ac.quiet[d] = true };
         if(k == K_METHOD and { f != NO } and { let t = ftree(p, f); match(Tree::child(t, p.decls[d].node, Kind::RetType)) { Some(r) => Tree::result_effects(t, r).is_none(), None => true } }) { ac.quiet[d] = true };
     }; ac
 }

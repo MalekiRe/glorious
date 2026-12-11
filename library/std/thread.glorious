@@ -122,11 +122,26 @@ impl Scope {
     }
     // A thread in this scope, waited for before this gives back what it
     // gave: it may borrow what the caller has, since it is done before the
-    // call is (a parallel group's branches).
+    // call is (a parallel group's branches). A `defer` cancellation flag ensures
+    // that if an outer handler intercepts and aborts `Threads::block_until`, the
+    // queued closure never dereferences unwound caller stack frames.
     pub fn spawn_joined<T>(s: &Self, f: fn() -> T / {Threads, Console}) -> T / {Threads} {
         let cell = new_cell<Option<T>>(None);
+        let active = new_cell<Bool>(true);
         let queue = s.queue;
-        unsafe { push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(f); put_cell(cell, Some(r)) }) }) };
+        defer {
+            let _ = take_cell(active);
+            put_cell(active, false)
+        };
+        unsafe {
+            push_waiting(queue, always, {
+                let alive = take_cell(active);
+                put_cell(active, alive);
+                if(alive) {
+                    run_thread(queue, fn() / {Threads} { let r = run_main(f); put_cell(cell, Some(r)) })
+                };
+            })
+        };
         join(Handle { cell: cell, held: None })
     }
 }
@@ -211,7 +226,7 @@ pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects =
         let place = malloc(8usize);
         heap_machine_coming();
         if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") };
-        let id = usize(ptr_read(place, 64));
+        let id = ptr_read<usize>(place, -64);
         free(place);
         OsThread { id: id, cell: cell }
     }

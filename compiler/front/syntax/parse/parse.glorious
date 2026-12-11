@@ -1761,8 +1761,10 @@ fn impl_decl_body(p: &mut P) -> Group {
                 Some(Kind::Attr)
             } else {
                 let public = visibility(p);
+                let is_unsafe = accept_tag(p, T_KW_UNSAFE);
                 if(at_tag(p, T_KW_CONST) or { at_tag(p, T_KW_FN) }) {
                     let is_fn = at_tag(p, T_KW_FN);
+                    if(is_unsafe and { not(is_fn) }) { fail(p, "`unsafe` in an implementation is written before `fn`") };
                     let kd = if(is_fn) { parse_fn_body(p); Kind::Fn } else { parse_const_body(p, false, true); Kind::ImplConst };
                     subject = true; if(first is GroupKind::None) { first = if(public) { GroupKind::Pub } else if(is_fn) { GroupKind::Fn } else { GroupKind::Other } };
                     Some(kd)
