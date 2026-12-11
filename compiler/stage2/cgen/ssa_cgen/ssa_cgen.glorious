@@ -86,7 +86,8 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, usize>) -> ExtInfo {
             SOp::AtomicCas(_, _, _, _) => uses_atomics = true, SOp::AtomicRmw(_, _, _, _) => uses_atomics = true, SOp::AtomicFence => uses_atomics = true,
             SOp::Alloc(_, _) => uses_alloc = true, SOp::Realloc(_, _, _) => uses_realloc = true, SOp::Free(_) => uses_free = true,
             SOp::F64Sqrt(_) => uses_sqrt = true, SOp::Fma(_, _, _) => uses_fma = true, SOp::TlsAddr(_) => uses_tls = true,
-            SOp::CheckedBin(_, _, _) => uses_checked = true, SOp::StaticAddr(sid) => when(sid < used_static.len()) { used_static[sid] = true }, _ => ()
+            SOp::CheckedBin(_, _, _) => uses_checked = true; when(inst.loc_sid != SNO and { inst.loc_sid < used_static.len() }) { used_static[inst.loc_sid] = true },
+            SOp::StaticAddr(sid) => when(sid < used_static.len()) { used_static[sid] = true }, _ => ()
         } }
     } } };
     ExtInfo { used: used, fp_cast: fp_cast, def_fn: def_fn, ret_ty: ret_ty, arg_tys: arg_tys, uses_atomics: uses_atomics, uses_alloc: uses_alloc, uses_realloc: uses_realloc, uses_free: uses_free, uses_sqrt: uses_sqrt, uses_fma: uses_fma, uses_tls: uses_tls, uses_checked: uses_checked, used_static: used_static }
@@ -208,10 +209,15 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
             },
         SOp::CheckedBin(k, a, b) =>
             let (bfn, u) = (if(k <= 1) { "__builtin_add_overflow" } else if(k <= 3) { "__builtin_sub_overflow" } else { "__builtin_mul_overflow" }, k == 0 or { k == 2 } or { k == 4 });
+            let pcode = if(k <= 1) { 4usize } else if(k <= 3) { 5usize } else { 6usize };
             let ct = if(u) { dt } else { c_sty(inst.ty) };
             if(u) { push_parts(out, (" if(", bfn, "((", ct, ")")) } else { push_parts(out, (" {", ct, " _r;if(", bfn, "((", ct, ")")) };
             ve(out, a); push_parts(out, (",(", ct, ")")); ve(out, b);
-            if(u) { push_parts(out, (",&v", d, ")) g_chk_fail();\n")) } else { push_parts(out, (",&_r)) g_chk_fail();v", d, "=(", dt, ")_r;}\n")) },
+            if(u) { push_parts(out, (",&v", d, ")) g_chk_fail_at(", pcode, ",")) } else { push_parts(out, (",&_r)) g_chk_fail_at(", pcode, ",")) };
+            if(inst.loc_sid != SNO and { inst.loc_sid < sp.statics.len() }) {
+                push_parts(out, ("(void*)g_stat_", inst.loc_sid, ",", sp.statics[inst.loc_sid].len(), "ULL);"))
+            } else { out.push_str("NULL,0ULL);") };
+            if(u) { out.push('\n') } else { push_parts(out, ("v", d, "=(", dt, ")_r;}\n")) },
         SOp::Fma(a, b, c) => push_parts(out, (" v", d, "=", if(inst.ty is STy::F64) { "fma" } else { "fmaf" }, "(")); ve(out, a); out.push(','); ve(out, b); out.push(','); ve(out, c); out.push_str(");\n"),
         SOp::F64Sqrt(a) => push_parts(out, (" v", d, "=sqrt(")); ve(out, a); out.push_str(");\n"),
         SOp::Ctpop(a) =>
@@ -454,7 +460,7 @@ pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
         when(ext.uses_free) { decl_std(&mut out, &defined_syms, &mut decld, "free", std_c_proto("free")) };
         when(ext.uses_sqrt) { decl_std(&mut out, &defined_syms, &mut decld, "sqrt", std_c_proto("sqrt")) };
         when(ext.uses_fma) { decl_std(&mut out, &defined_syms, &mut decld, "fma", std_c_proto("fma")); decl_std(&mut out, &defined_syms, &mut decld, "fmaf", std_c_proto("fmaf")) };
-        when(ext.uses_checked) { decl_std(&mut out, &defined_syms, &mut decld, "glo3_wrong", "extern void glo3_wrong(void);") };
+        when(ext.uses_checked) { decl_std(&mut out, &defined_syms, &mut decld, "glo3_panic_code", "extern void glo3_panic_code(uint64_t, void *, uint64_t);") };
         for_n(sp.ext_names.len()) { eid => when(ext.used[eid] and { not(HashMap::contains_key(&defined_syms, &sp.ext_names[eid])) } and { not(HashMap::contains_key(&decld, &sp.ext_names[eid])) }) {
             let nm = sp.ext_names[eid].as_str(); HashMap::insert(&mut decld, clone(&sp.ext_names[eid]), true);
             if(ext.fp_cast[eid]) {
@@ -486,7 +492,7 @@ pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
         out.push_str("0 };\n")
     } };
     for_n(sp.fns.len()) { i => let f = &sp.fns[i]; when(f.export_kind == EXP_C or { f.export_kind == SNO }) { push_proto(&mut out, f, f.export_kind == EXP_C); out.push_str(";\n") } };
-    when(ext.uses_checked) { out.push_str(if(is_lean) { "static inline void g_chk_fail(void) { abort(); }\n" } else { "static inline void g_chk_fail(void) { glo3_wrong(); }\n" }) };
+    when(ext.uses_checked) { out.push_str(if(is_lean) { "static inline void g_chk_fail_at(uint64_t c, void *p, uint64_t n) { (void)c; (void)p; (void)n; abort(); }\n" } else { "static inline void g_chk_fail_at(uint64_t c, void *p, uint64_t n) { glo3_panic_code(c, p, n); }\n" }) };
     out.push('\n');
 
     handle {

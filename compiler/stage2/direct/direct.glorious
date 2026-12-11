@@ -51,6 +51,7 @@ use crate::stage2::comptime::{
 // Tail-resumptive `[1, 1]` arena emitter + aborting diagnostic effect + affine typestate.
 effect CoreEmit {
     [1, 1] emit_tm(tm: Tm) -> usize
+    [1, 1] emit_tm_loc(tm: Tm, loc: usize) -> usize
     [1, 1] emit_pat(pat: Pat) -> usize
     [1, 1] emit_clause(pats: Span, body: usize) -> usize
     [1, 1] emit_atoms(xs: Vec<Atom>) -> Span
@@ -79,7 +80,7 @@ effect CoreEmit {
 pub struct LowerDiag { pub file: usize, pub start: usize, pub end: usize, pub code: String, pub msg: String, pub help: String }
 effect LowerErr { abort_lower_diag(diag: LowerDiag) -> ! }
 
-struct OpenAnf { steps: Vec<Tm>, step_tys: Vec<usize>, depth: usize, done: Option<usize> }
+struct OpenAnf { steps: Vec<Tm>, step_tys: Vec<usize>, step_locs: Vec<usize>, cur_loc: usize, depth: usize, done: Option<usize> }
 impl Use<[0, 1]> for OpenAnf {}
 struct OpenClause { pats: Span }
 impl Use<[0, 1]> for OpenClause {}
@@ -88,8 +89,8 @@ impl Use<[0, 1]> for OpenFn {}
 
 // ---------------------------------------------------------------- typestate transitions
 
-fn open_anf(depth: usize) -> OpenAnf { OpenAnf { steps: Vec::new(), step_tys: Vec::new(), depth: depth, done: None } }
-fn anf_push(anf: &mut OpenAnf, step: Tm, ty: usize) -> Atom { let slot = anf.depth; Vec::push(&mut anf.steps, step); Vec::push(&mut anf.step_tys, ty); anf.depth = slot + 1; Atom::Var(slot) }
+fn open_anf(depth: usize) -> OpenAnf { OpenAnf { steps: Vec::new(), step_tys: Vec::new(), step_locs: Vec::new(), cur_loc: NO, depth: depth, done: None } }
+fn anf_push(anf: &mut OpenAnf, step: Tm, ty: usize) -> Atom { let slot = anf.depth; Vec::push(&mut anf.steps, step); Vec::push(&mut anf.step_tys, ty); Vec::push(&mut anf.step_locs, anf.cur_loc); anf.depth = slot + 1; Atom::Var(slot) }
 fn anf_let(anf: &mut OpenAnf, rhs: Rhs, ty: usize) -> Atom { anf_push(anf, Tm::Let(rhs, 0), ty) }
 fn anf_closure(anf: &mut OpenAnf, fn_id: usize, caps: Vec<Atom>, fn_ty: usize) -> Atom / {CoreEmit} { anf_let(anf, Rhs::Closure(fn_id, emit_atoms(caps)), fn_ty) }
 fn anf_call(anf: &mut OpenAnf, callee: Atom, args: Vec<Atom>, callee_fty: usize, fallback_rty: usize) -> Atom / {CoreEmit} {
@@ -102,9 +103,9 @@ fn anf_host(anf: &mut OpenAnf, id: usize, args: Vec<Atom>, ret_ty: usize) -> Ato
     anf_push(anf, Tm::Host(id, as_, 0), rty)
 }
 fn anf_tail(anf: OpenAnf, tail_tm: usize) -> (usize, Vec<usize>) / {CoreEmit} {
-    let OpenAnf { steps, step_tys, depth: _, done } = anf;
+    let OpenAnf { steps, step_tys, step_locs, cur_loc: _, depth: _, done } = anf;
     let mut cur = match(done) { Some(d_tm) => d_tm, None => tail_tm };
-    for_n_rev(steps.len()) { i => cur = emit_tm(set_tm_next(steps[i], cur)) };
+    for_n_rev(steps.len()) { i => cur = emit_tm_loc(set_tm_next(steps[i], cur), step_locs[i]) };
     (cur, step_tys)
 }
 fn anf_ret(anf: OpenAnf, a: Atom) -> (usize, Vec<usize>) / {CoreEmit} { anf_tail(anf, emit_tm(Tm::Ret(a))) }
@@ -257,7 +258,43 @@ struct LowerEnv {
     handle_ops: Vec<Vec<(usize, usize)>>, next_hop_id: usize,
     used_mark: Vec<usize>, lib_used_mark: Vec<usize>, used_gen: usize,
     reflect_trait: usize, reflect_specs: HashMap<String, (usize, usize)>, reflect_seq: usize,
-    dbg_vars: Vec<DbgVarEntry>
+    dbg_vars: Vec<DbgVarEntry>,
+    loc_map: HashMap<usize, usize>, loc_entries: Vec<(usize, usize)>,
+    abort_at_d: usize, assert_at_d: usize, assert_message_at_d: usize,
+    result_unwrap_at_d: usize, result_expect_at_d: usize,
+    result_unwrap_err_at_d: usize, result_expect_err_at_d: usize,
+    slice_split_at_loc_d: usize
+}
+
+fn intern_loc_byte(p: &Source, le: &mut LowerEnv, file: usize, byte: usize) -> usize {
+    when(file >= p.files.len()) { return(NO, @intern_loc_byte) };
+    let fp = p.files[file].path.as_str();
+    when(fp.is_empty() or { fp.starts_with("<") }) { return(NO, @intern_loc_byte) };
+    let key = file * 100000000usize + byte;
+    match(HashMap::get(&le.loc_map, &key)) {
+        Some(id) => *id,
+        None =>
+            let id = le.loc_entries.len();
+            Vec::push(&mut le.loc_entries, (file, byte));
+            HashMap::insert(&mut le.loc_map, key, id);
+            id
+    }
+}
+
+fn format_loc_str(p: &Source, file: usize, byte: usize) -> String {
+    when(file >= p.files.len()) { return(String::new(), @format_loc_str) };
+    let fp = p.files[file].path.as_str();
+    when(fp.is_empty() or { fp.starts_with("<") }) { return(String::new(), @format_loc_str) };
+    let (ln, col) = Tree::line_col_at(ftree(p, file), byte);
+    when(ln == 0) { return(String::new(), @format_loc_str) };
+    str_cat((fp, ":", ln, ":", col))
+}
+
+fn strref_store_ty(p: &Source, cx: &mut Cx, le: &LowerEnv) -> usize {
+    if(le.abort_at_d != NONE) {
+        let ps = fn_params(&cx.s, fn_sig(p, cx, le.abort_at_d).ty);
+        if(ps.len() > 0) { ps[0] } else { NONE }
+    } else { NONE }
 }
 
 struct DbgVarEntry { fn_id: usize, slot: usize, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, name: String }
@@ -2517,7 +2554,22 @@ fn lower_comptime_fn_call(
 }
 
 fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let needs_loc = match(cx.hir.ex[e]) {
+        HExpr::Binary(_, _, _, _) => true,
+        HExpr::Unary(_, _, _) => true,
+        HExpr::As(_, _) => true,
+        HExpr::Index(_, _) => true,
+        HExpr::Call(_, _, _) => true,
+        HExpr::DotCall(_, _, _, _, _) => true,
+        _ => false
+    };
+    let saved_loc = anf.cur_loc;
+    when(needs_loc) {
+        let cst = cx.hir.ex_cst[e];
+        anf.cur_loc = intern_loc_byte(p, le, fc.file, Tree::span(ftree(p, fc.file), cst).0)
+    };
     let (va, vty) = lower_expr_raw(p, cx, le, fc, anf, e);
+    anf.cur_loc = saved_loc;
     let keep_flags = match(cx.hir.ex[e]) {
         HExpr::Local(_) => true,
         HExpr::Move(_) => true,
@@ -2839,13 +2891,65 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
 }
 
 fn lower_index_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: usize, base_ptr: Atom, base_st: usize, idx_e: usize, uniq: Bool) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let saved_loc = anf.cur_loc;
+    anf.cur_loc = intern_loc_byte(p, le, fc.file, Tree::span(ftree(p, fc.file), cx.hir.ex_cst[target]).0);
     let (mname, base_res, idx_res, elem_st) = (if(uniq) { "place_at" } else { "element_at" }, resolve_store_ty(cx, le, base_st), resolve_store_ty(cx, le, expr_store_ty(cx, idx_e)), expr_store_ty(cx, target));
-    let (elem_ref_ty, fps) = (emit_ty(Ty::Ref(lower_ty(p, cx, le, elem_st))), if(uniq) { vec2(idx_res, base_res) } else { vec2(base_res, idx_res) });
+    let elem_ref_ty = emit_ty(Ty::Ref(lower_ty(p, cx, le, elem_st)));
+    let inner_st = strip_refs_store(cx, le, base_res);
+    let is_usize_idx = is_k(cx, idx_res, T_CON) and { cx.s.heads[cx.s.nodes[idx_res].h].name.as_str() == "usize" };
+    when(is_usize_idx and { is_k(cx, inner_st, T_CON) }) {
+        let (is_fixed, is_vec, is_slice) = {
+            let inm = cx.s.heads[cx.s.nodes[inner_st].h].name.as_str();
+            (inm == "Fixed", inm == "Vec", (inm == "SliceRef" and { not(uniq) }) or { inm == "SliceMut" })
+        };
+        if(is_fixed) {
+            let inner_ty = lower_ty(p, cx, le, inner_st);
+            when(lay_of_ty(inner_ty).size > 0) {
+                let (ia, _) = lower_expr(p, cx, le, fc, anf, idx_e);
+                let base_ref_ty = emit_ty(Ty::Ref(inner_ty));
+                let res = anf_mem(anf, MemOp::Focus, vec3(base_ptr, ia, Atom::Int(-1i128)), base_ref_ty, elem_ref_ty);
+                anf.cur_loc = saved_loc;
+                return((res, elem_ref_ty), @lower_index_call)
+            }
+        } else when(is_slice or { is_vec }) {
+            let cd = first_ctor_of(le, cx.s.heads[cx.s.nodes[inner_st].h].decl);
+            when(cd != NONE) {
+                let ci = ctor_info(p, cx, cd);
+                let sparts = parts(&cx.s, inner_st);
+                let ssf = subst(&mut cx.s, ci.fields, &sparts);
+                let sfts = parts(&cx.s, ssf);
+                let len_fi = if(is_vec) { 2usize } else { 1usize };
+                when(sfts.len() > len_fi) {
+                    let (ia, _) = lower_expr(p, cx, le, fc, anf, idx_e);
+                    let inner_ty = lower_ty(p, cx, le, inner_st);
+                    let base_ref_ty = emit_ty(Ty::Ref(inner_ty));
+                    let ptr_ty = lower_ty(p, cx, le, sfts[0]);
+                    let usize_ty = emit_ty(Ty::Scalar(-64i128));
+                    let len_ref = anf_mem(anf, MemOp::Focus, vec2(base_ptr, Atom::Int(len_fi as i128)), base_ref_ty, emit_ty(Ty::Ref(usize_ty)));
+                    let len_a = anf_load(anf, len_ref, usize_ty);
+                    let checked_i = anf_prim(anf, Prim::Int(IntOp::Below, -64i128), vec2(ia, len_a), usize_ty);
+                    let at_ref = anf_mem(anf, MemOp::Focus, vec2(base_ptr, Atom::Int(0i128)), base_ref_ty, emit_ty(Ty::Ref(ptr_ty)));
+                    let pa = anf_load(anf, at_ref, ptr_ty);
+                    let elem_sz = anf_mem(anf, MemOp::SizeOf, vec1(pa), ptr_ty, usize_ty);
+                    let boff = anf_prim(anf, Prim::Int(IntOp::Wmul, -64i128), vec2(checked_i, elem_sz), usize_ty);
+                    let ep = anf_mem(anf, MemOp::Offset, vec2(pa, boff), ptr_ty, ptr_ty);
+                    let epv = atom_slot(ensure_var_atom(anf, ep, ptr_ty));
+                    let addr = anf_let(anf, Rhs::Place(epv, emit_nums(vec1(0))), usize_ty);
+                    let eref = anf_mem(anf, MemOp::Deref, vec3(ep, addr, Atom::Int(le.ptr_mut_tag as i128)), ptr_ty, elem_ref_ty);
+                    anf.cur_loc = saved_loc;
+                    return((eref, elem_ref_ty), @lower_index_call)
+                }
+            }
+        }
+    };
+    let fps = if(uniq) { vec2(idx_res, base_res) } else { vec2(base_res, idx_res) };
     let call_st = make_call_st(cx, le, &fps, elem_st);
-    match(resolve_method_call(p, cx, le, base_st, mname, NONE, call_st)) {
+    let out = match(resolve_method_call(p, cx, le, base_st, mname, NONE, call_st)) {
         Some((fid, fty, _)) => let (ia, _) = lower_expr(p, cx, le, fc, anf, idx_e); let fa = anf_closure(anf, fid, Vec::new(), fty); (anf_call(anf, fa, if(uniq) { vec2(ia, base_ptr) } else { vec2(base_ptr, ia) }, fty, elem_ref_ty), elem_ref_ty),
         None => abort_lower(String::from("direct: unresolved index ") + mname)
-    }
+    };
+    anf.cur_loc = saved_loc;
+    out
 }
 fn lower_index_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, base_e: usize, idx_e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (base_st, elem_ty) = (expr_store_ty(cx, base_e), expr_ty(p, cx, le, e));
@@ -3243,11 +3347,60 @@ fn build_call_store_ty(cx: &mut Cx, le: &LowerEnv, callee: usize, recv_st: usize
 fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, recv_e: usize, mtok: usize, args_sp: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
     when(mtok == HNONE) { abort_lower(String::from("malformed dot-method call")) };
     let (t, args, rty, recv_st) = (ftree(p, fc.file), hir_ids(cx, args_sp), expr_ty(p, cx, le, e), expr_store_ty(cx, recv_e));
-    when(is_never_ty(cx, resolve_store_ty(cx, le, recv_st))) {
+    let recv_res = resolve_store_ty(cx, le, recv_st);
+    when(is_never_ty(cx, recv_res)) {
         let (ra, _) = lower_expr(p, cx, le, fc, anf, recv_e);
         return(never_val(anf, ra, rty), @lower_dot_call)
     };
-    let (mname, call_st) = (Tree::token_text(t, mtok), build_call_store_ty(cx, le, HNONE, recv_st, &args, e));
+    let mname = Tree::token_text(t, mtok);
+    let call_pos = Tree::span(t, cx.hir.ex_cst[e]).0;
+    when(is_k(cx, recv_res, T_CON) and { cx.s.heads[cx.s.nodes[recv_res].h].decl == le.bool_decl }) {
+        if((mname == "unwrap" and { args.len() == 0 } and { le.result_unwrap_at_d != NONE })
+            or { mname == "unwrap_err" and { args.len() == 0 } and { le.result_unwrap_err_at_d != NONE } }) {
+            let loc_s = format_loc_str(p, fc.file, call_pos);
+            let str_st = strref_store_ty(p, cx, le);
+            when(not(loc_s.is_empty()) and { str_st != NONE }) {
+                let hdecl = if(mname == "unwrap") { le.result_unwrap_at_d } else { le.result_unwrap_err_at_d };
+                let (ra, _) = lower_expr(p, cx, le, fc, anf, recv_e);
+                let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+                let fps = vec2(recv_res, str_st);
+                let (fid, fty) = ensure_fn_at(p, cx, le, hdecl, make_call_st(cx, le, &fps, expr_store_ty(cx, e)));
+                let fa = anf_closure(anf, fid, Vec::new(), fty);
+                return((anf_call(anf, fa, vec2(ra, loc_a), fty, rty), rty), @lower_dot_call)
+            }
+        } else when((mname == "expect" and { args.len() == 1 } and { le.result_expect_at_d != NONE })
+            or { mname == "expect_err" and { args.len() == 1 } and { le.result_expect_err_at_d != NONE } }) {
+            let loc_s = format_loc_str(p, fc.file, call_pos);
+            let str_st = strref_store_ty(p, cx, le);
+            when(not(loc_s.is_empty()) and { str_st != NONE }) {
+                let hdecl = if(mname == "expect") { le.result_expect_at_d } else { le.result_expect_err_at_d };
+                let (ra, _) = lower_expr(p, cx, le, fc, anf, recv_e);
+                let (ma, _) = lower_expr(p, cx, le, fc, anf, args[0]);
+                let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+                let fps = vec3(recv_res, resolve_store_ty(cx, le, coerced_store_ty(cx, args[0])), str_st);
+                let (fid, fty) = ensure_fn_at(p, cx, le, hdecl, make_call_st(cx, le, &fps, expr_store_ty(cx, e)));
+                let fa = anf_closure(anf, fid, Vec::new(), fty);
+                return((anf_call(anf, fa, vec3(ra, ma, loc_a), fty, rty), rty), @lower_dot_call)
+            }
+        }
+    };
+    when(mname == "split_at" and { args.len() == 1 } and { le.slice_split_at_loc_d != NONE }
+        and { is_k(cx, recv_res, T_CON) } and { cx.s.heads[cx.s.nodes[recv_res].h].decl == le.sliceref_decl }) {
+        let loc_s = format_loc_str(p, fc.file, call_pos);
+        when(not(loc_s.is_empty())) {
+            let str_st = strref_store_ty(p, cx, le);
+            when(str_st != NONE) {
+                let (ra, _) = lower_expr(p, cx, le, fc, anf, recv_e);
+                let (ma, _) = lower_expr(p, cx, le, fc, anf, args[0]);
+                let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+                let fps = vec3(recv_res, resolve_store_ty(cx, le, coerced_store_ty(cx, args[0])), str_st);
+                let (fid, fty) = ensure_fn_at(p, cx, le, le.slice_split_at_loc_d, make_call_st(cx, le, &fps, expr_store_ty(cx, e)));
+                let fa = anf_closure(anf, fid, Vec::new(), fty);
+                return((anf_call(anf, fa, vec3(ra, ma, loc_a), fty, rty), rty), @lower_dot_call)
+            }
+        }
+    };
+    let call_st = build_call_store_ty(cx, le, HNONE, recv_st, &args, e);
     match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
         Some((fid, fty, want_refs)) => let mut full = vec1(recv_e); append_vec(&mut full, &args); lower_fn_call(p, cx, le, fc, anf, fid, fty, &full, want_refs, rty),
         None => abort_at(p, fc.file, t.tokens[mtok].start, String::from("direct: unresolved method ") + mname)
@@ -3399,6 +3552,39 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             }
         };
         (anf_host(anf, 5, vec2(fa, Atom::Int(ar as i128)), rty), rty)
+    }
+    else if((is_prelude_fn(p, cdecl, "abort") or { is_prelude_fn(p, cdecl, "unreachable") }) and { args.len() == 1 } and { le.abort_at_d != NONE }) {
+        let loc_s = format_loc_str(p, fc.file, call_pos);
+        if(not(loc_s.is_empty())) {
+            let (ma, _) = lower_expr(p, cx, le, fc, anf, args[0]);
+            let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+            let m_st = resolve_store_ty(cx, le, coerced_store_ty(cx, args[0]));
+            let fps = vec2(m_st, m_st);
+            let (fid, fty) = ensure_fn_at(p, cx, le, le.abort_at_d, make_call_st(cx, le, &fps, expr_store_ty(cx, e)));
+            let fa = anf_closure(anf, fid, Vec::new(), fty);
+            (anf_call(anf, fa, vec2(loc_a, ma), fty, rty), rty)
+        } else { lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos) }
+    }
+    else if(is_prelude_fn(p, cdecl, "assert") and { args.len() == 1 } and { le.assert_at_d != NONE }) {
+        let loc_s = format_loc_str(p, fc.file, call_pos);
+        if(not(loc_s.is_empty())) {
+            let (ca, _) = lower_expr(p, cx, le, fc, anf, args[0]);
+            let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+            let (fid, fty) = ensure_fn_at(p, cx, le, le.assert_at_d, NONE);
+            let fa = anf_closure(anf, fid, Vec::new(), fty);
+            (anf_call(anf, fa, vec2(ca, loc_a), fty, rty), rty)
+        } else { lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos) }
+    }
+    else if(is_prelude_fn(p, cdecl, "assert_message") and { args.len() == 2 } and { le.assert_message_at_d != NONE }) {
+        let loc_s = format_loc_str(p, fc.file, call_pos);
+        if(not(loc_s.is_empty())) {
+            let (ca, _) = lower_expr(p, cx, le, fc, anf, args[0]);
+            let (ma, _) = lower_expr(p, cx, le, fc, anf, args[1]);
+            let (loc_a, _) = lower_static_bytes(le, anf, String::into_bytes(loc_s));
+            let (fid, fty) = ensure_fn_at(p, cx, le, le.assert_message_at_d, NONE);
+            let fa = anf_closure(anf, fid, Vec::new(), fty);
+            (anf_call(anf, fa, vec3(ca, ma, loc_a), fty, rty), rty)
+        } else { lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos) }
     }
     else if(is_prelude_fn(p, cdecl, "not") and { args.len() == 1 } and { is_result_ty(cx, le, args[0]) }) { let (ba, bty) = lower_expr(p, cx, le, fc, anf, args[0]); lower_not_val(le, fc, anf, ba, bty, rty) }
     else if((cname == "return" or { cname == "break_at" }) and { args.len() == 2 } and { cdecl != HNONE } and { p.decls[cdecl].file != NAMES_NO } and { p.files[p.decls[cdecl].file].library }) { lower_label_jump(p, cx, le, fc, anf, args[0], args[1], rty) }
@@ -7501,7 +7687,10 @@ fn lower_compound_assign(
             Some(iop) =>
                 let wd0 = int_width_of(lhs_ty);
                 let wd = if(wd0 == 0i128) { 64i128 } else { wd0 };
+                let saved_loc = anf.cur_loc;
+                anf.cur_loc = intern_loc_byte(p, le, fc.file, ftree(p, fc.file).tokens[op_tok].start);
                 let res = anf_prim(anf, Prim::Int(iop, wd), vec2(cur, va), lhs_ty);
+                anf.cur_loc = saved_loc;
                 let _ = anf_mem(anf, MemOp::Store, vec2(ra, res), ra_ty, le.unit_ty); (),
             None => abort_lower(String::from("direct: unsupported compound assign op ") + op_full)
         }
@@ -8149,7 +8338,12 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             prune_ops: not(lib_mode), performed_ops: HashMap::new(), pending_arms: Vec::new(), handle_ops: Vec::new(), next_hop_id: 10000,
             used_mark: Vec::filled(p.locals.len(), 0), lib_used_mark: Vec::new(), used_gen: 0,
             reflect_trait: NONE, reflect_specs: HashMap::new(), reflect_seq: 0,
-            dbg_vars: Vec::new()
+            dbg_vars: Vec::new(),
+            loc_map: HashMap::new(), loc_entries: Vec::new(),
+            abort_at_d: NONE, assert_at_d: NONE, assert_message_at_d: NONE,
+            result_unwrap_at_d: NONE, result_expect_at_d: NONE,
+            result_unwrap_err_at_d: NONE, result_expect_err_at_d: NONE,
+            slice_split_at_loc_d: NONE
         };
         record_ctor_name(0, String::from("()")); index_cx_tables(cx, &mut le, 0, 0);
         for_n(cx.impl_fns.len()) { j =>
@@ -8180,7 +8374,20 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
                 if(nm == "Result") { le.bool_decl = d } else if(nm == "StrRef") { le.strref_decl = d } else if(nm == "SliceRef") { le.sliceref_decl = d } else if(nm == "String") { le.string_decl = d } else if(nm == "PtrMut") { ptr_mut_decl = d } else if(nm == "Ptr") { ptr_decl = d } else when(nm == "UnsafeCell") { uc_decl = d }
             } else if(dk == K_TRAIT and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == "std::reflect::Reflect" }) { le.reflect_trait = d }
             else when(dk == K_FN) {
-                when(p.decls[d].own_type.len() == 0) { HashMap::push_at(&mut le.free_fns_by_name, name_hash(p.decls[d].name.as_str()), d) };
+                when(p.decls[d].own_type.len() == 0) {
+                    HashMap::push_at(&mut le.free_fns_by_name, name_hash(p.decls[d].name.as_str()), d);
+                    when(p.decls[d].file != NAMES_NO and { p.files[p.decls[d].file].library }) {
+                        let fnm = p.decls[d].name.as_str();
+                        if(fnm == "abort_at") { le.abort_at_d = d }
+                        else if(fnm == "assert_at") { le.assert_at_d = d }
+                        else if(fnm == "assert_message_at") { le.assert_message_at_d = d }
+                        else if(fnm == "result_unwrap_at") { le.result_unwrap_at_d = d }
+                        else if(fnm == "result_expect_at") { le.result_expect_at_d = d }
+                        else if(fnm == "result_unwrap_err_at") { le.result_unwrap_err_at_d = d }
+                        else if(fnm == "result_expect_err_at") { le.result_expect_err_at_d = d }
+                        else when(fnm == "slice_split_at_loc") { le.slice_split_at_loc_d = d }
+                    }
+                };
                 when(p.decls[d].global.as_str() == "main") { main_decl = d };
                 let key = p.decls[d].file * 1000000 + p.decls[d].node;
                 when(HashMap::contains_key(&export_names, &key)) { Vec::push(&mut c_export_decls, d) }
@@ -8301,12 +8508,15 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
                 None => (main_id, main_fty)
             };
             let mut manf = open_anf(0); let eclo = anf_closure(&mut manf, entry_id, Vec::new(), entry_fty);
-            (true, finish_anf_tail(&mut manf, eclo, Vec::new()), replace(&mut le.dbg_vars, Vec::new()))
-        } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new()), replace(&mut le.dbg_vars, Vec::new())) }
+            (true, finish_anf_tail(&mut manf, eclo, Vec::new()), replace(&mut le.dbg_vars, Vec::new()), replace(&mut le.loc_entries, Vec::new()))
+        } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new()), replace(&mut le.dbg_vars, Vec::new()), replace(&mut le.loc_entries, Vec::new())) }
     }() {
-        (hm, (m_tm, m_tys), dbg_vars) =>
+        (hm, (m_tm, m_tys), dbg_vars, loc_entries) =>
             prog.has_main = hm; prog.main = m_tm; prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys);
             collect_boxes(&mut prog, &cache);
+            when(loc_entries.len() > 0) {
+                prog.loc_texts = map_n(loc_entries.len()) { i => format_loc_str(p, loc_entries[i].0, loc_entries[i].1) }
+            };
             when(dbg_vars.len() > 0) {
                 let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
                 let mut fn_order: Vec<usize> = Vec::new();
@@ -8331,7 +8541,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
         abort_lower_diag(diag) =>
             err = diag.msg; err_file = diag.file; err_start = diag.start; err_end = diag.end;
             err_code = diag.code; err_help = diag.help,
-        emit_tm(tm) => Vec::push(&mut prog.tms, tm); prog.tms.len() - 1,
+        emit_tm(tm) => Vec::push(&mut prog.tms, tm); Vec::push(&mut prog.tm_locs, NO); prog.tms.len() - 1,
+        emit_tm_loc(tm, loc) => Vec::push(&mut prog.tms, tm); Vec::push(&mut prog.tm_locs, loc); prog.tms.len() - 1,
         emit_pat(pat) => Vec::push(&mut prog.pats, pat); prog.pats.len() - 1,
         emit_clause(pats, body) => Vec::push(&mut prog.clauses, Clause { pats: pats, body: body, lays: empty(), plain: empty() }); prog.clauses.len() - 1,
         emit_atoms(xs) => push_span(&mut prog.atoms, &xs), emit_nums(xs) => push_span(&mut prog.nums, &xs),

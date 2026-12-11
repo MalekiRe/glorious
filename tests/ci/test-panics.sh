@@ -83,7 +83,7 @@ if "$G" native -g "$work/abort_demo.glorious" -o "$work/abort_dbg" --library "$l
     timeout 30s "$work/abort_dbg" >"$work/r1.out" 2>"$work/r1.err" || rc=$?
     if [ "$rc" -eq 2 ] \
         && grep -Fq "flushed-before-panic" "$work/r1.out" \
-        && grep -Fq "panic: custom panic reason" "$work/r1.err" \
+        && grep -qE "panic at .*abort_demo\.glorious:3:[0-9]+: custom panic reason" "$work/r1.err" \
         && grep -Fq "stack backtrace:" "$work/r1.err" \
         && grep -qE "^[[:space:]]+0:.*inner_boom" "$work/r1.err" \
         && grep -Fq "middle_step" "$work/r1.err" \
@@ -102,7 +102,7 @@ if [ -x "$work/abort_dbg" ]; then
     rc=0
     GLORIOUS_BACKTRACE=0 timeout 30s "$work/abort_dbg" >"$work/r2.out" 2>"$work/r2.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: custom panic reason" "$work/r2.err" \
+        && grep -qE "panic at .*abort_demo\.glorious:3:[0-9]+: custom panic reason" "$work/r2.err" \
         && ! grep -Fq "stack backtrace:" "$work/r2.err"; then
         ok "GLORIOUS_BACKTRACE=0: exit=2, panic reason printed, backtrace suppressed"
     else
@@ -115,7 +115,7 @@ if [ -x "$work/abort_dbg" ]; then
     rc=0
     GLORIOUS_BACKTRACE=full timeout 30s "$work/abort_dbg" >"$work/r3.out" 2>"$work/r3.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: custom panic reason" "$work/r3.err" \
+        && grep -qE "panic at .*abort_demo\.glorious:3:[0-9]+: custom panic reason" "$work/r3.err" \
         && grep -Fq "stack backtrace:" "$work/r3.err" \
         && grep -Fq "wasm_trap" "$work/r3.err"; then
         ok "GLORIOUS_BACKTRACE=full: exit=2, includes internal runtime frames"
@@ -129,7 +129,7 @@ if "$G" native "$work/abort_demo.glorious" -o "$work/abort_rel" --library "$lib"
     rc=0
     timeout 30s "$work/abort_rel" >"$work/r4.out" 2>"$work/r4.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: custom panic reason" "$work/r4.err" \
+        && grep -qE "panic at .*abort_demo\.glorious:3:[0-9]+: custom panic reason" "$work/r4.err" \
         && grep -Fq "stack backtrace:" "$work/r4.err" \
         && grep -qE "^[[:space:]]+0: __glo_fn_[0-9]+\+0x" "$work/r4.err" \
         && grep -qE "^[[:space:]]+1: __glo_fn_[0-9]+\+0x" "$work/r4.err" \
@@ -157,7 +157,7 @@ if "$G" native -g "$work/div0.glorious" -o "$work/div0" --library "$lib" >"$work
     rc=0
     timeout 30s "$work/div0" >"$work/r5.out" 2>"$work/r5.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: runtime check failed" "$work/r5.err" \
+        && grep -qE "panic at .*div0\.glorious:2:[0-9]+: attempt to divide by zero" "$work/r5.err" \
         && grep -Fq "stack backtrace:" "$work/r5.err" \
         && grep -Fq "bad_div" "$work/r5.err" \
         && grep -Fq "div_caller" "$work/r5.err" \
@@ -182,7 +182,7 @@ if "$G" native -g "$work/ovf.glorious" -o "$work/ovf" --library "$lib" >"$work/c
     rc=0
     timeout 30s "$work/ovf" >"$work/r6.out" 2>"$work/r6.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: runtime check failed" "$work/r6.err" \
+        && grep -qE "panic at .*ovf\.glorious:2:[0-9]+: attempt to add with overflow" "$work/r6.err" \
         && grep -Fq "stack backtrace:" "$work/r6.err" \
         && grep -Fq "bump_overflow" "$work/r6.err"; then
         ok "arithmetic overflow: exit=2, clear panic + symbolized backtrace"
@@ -205,7 +205,7 @@ if "$G" native -g "$work/arr_oob.glorious" -o "$work/arr_oob" --library "$lib" >
     rc=0
     timeout 30s "$work/arr_oob" >"$work/r7.out" 2>"$work/r7.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: runtime check failed" "$work/r7.err" \
+        && grep -qE "panic at .*arr_oob\.glorious:2:[0-9]+: index out of bounds: the len is 3 but the index is 5" "$work/r7.err" \
         && grep -Fq "stack backtrace:" "$work/r7.err" \
         && grep -Fq "array_at" "$work/r7.err"; then
         ok "fixed-array OOB: exit=2, clear panic + symbolized backtrace"
@@ -229,7 +229,7 @@ if "$G" native -g "$work/slice_oob.glorious" -o "$work/slice_oob" --library "$li
     rc=0
     timeout 30s "$work/slice_oob" >"$work/r8.out" 2>"$work/r8.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: index out of bounds: the len is 3 but the index is 5" "$work/r8.err" \
+        && grep -qE "panic at .*slice_oob\.glorious:2:[0-9]+: index out of bounds: the len is 3 but the index is 5" "$work/r8.err" \
         && grep -Fq "stack backtrace:" "$work/r8.err" \
         && grep -Fq "slice_grab" "$work/r8.err"; then
         ok "slice OOB: exit=2, exact len=3 index=5 message + symbolized backtrace"
@@ -255,7 +255,7 @@ if "$G" native -g "$work/split_oob.glorious" -o "$work/split_oob" --library "$li
     rc=0
     timeout 30s "$work/split_oob" >"$work/r8b.out" 2>"$work/r8b.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: slice split_at index out of bounds: the len is 3 but the index is 7" "$work/r8b.err" \
+        && grep -qE "panic at .*split_oob\.glorious:3:[0-9]+: slice split_at index out of bounds: the len is 3 but the index is 7" "$work/r8b.err" \
         && grep -Fq "bad_split" "$work/r8b.err"; then
         ok "slice split_at OOB: exit=2, exact len=3 index=7 message + backtrace"
     else
@@ -278,7 +278,7 @@ if "$G" native -g "$work/unwrap_none.glorious" -o "$work/unwrap_none" --library 
     rc=0
     timeout 30s "$work/unwrap_none" >"$work/r9a.out" 2>"$work/r9a.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: unwrap of nothing" "$work/r9a.err" \
+        && grep -qE "panic at .*unwrap_none\.glorious:2:[0-9]+: unwrap of nothing" "$work/r9a.err" \
         && grep -Fq "stack backtrace:" "$work/r9a.err" \
         && grep -Fq "unwrap_helper" "$work/r9a.err"; then
         ok "Option::unwrap(None): exit=2, panic message + symbolized backtrace"
@@ -346,7 +346,7 @@ if "$G" native --target x86_64-linux-musl -g "$work/abort_demo.glorious" -o "$wo
     rc=0
     timeout 30s "$work/abort_musl" >"$work/r11.out" 2>"$work/r11.err" || rc=$?
     if [ "$rc" -eq 2 ] \
-        && grep -Fq "panic: custom panic reason" "$work/r11.err" \
+        && grep -qE "panic at .*abort_demo\.glorious:3:[0-9]+: custom panic reason" "$work/r11.err" \
         && grep -Fq "stack backtrace:" "$work/r11.err" \
         && grep -Fq "inner_boom" "$work/r11.err" \
         && grep -Fq "middle_step" "$work/r11.err"; then

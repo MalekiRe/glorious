@@ -314,7 +314,16 @@ fn emit_x86_inst(
             let ok_l = new_label(c);
             let ok_cc = if(k == 0 or { k == 2 } or { k == 4 }) { CC_AE } else { 1u8 };
             jcc_lbl(c, ok_cc, ok_l);
-            call_sym(c, String::from("glo3_wrong"));
+            let pcode = if(k <= 1) { 4i64 } else if(k <= 3) { 5i64 } else { 6i64 };
+            mov_ri64(c, RDI, pcode);
+            if(inst.loc_sid != SNO and { inst.loc_sid < sp.statics.len() } and { inst.loc_sid < static_offs.len() }) {
+                lea_rip_sym(c, RSI, String::from(".rodata"), static_offs[inst.loc_sid] as i64);
+                mov_ri64(c, RDX, sp.statics[inst.loc_sid].len() as i64)
+            } else {
+                xor_rr(c, false, RSI, RSI);
+                xor_rr(c, false, RDX, RDX)
+            };
+            call_sym(c, String::from("glo3_panic_code"));
             bind_label(c, ok_l);
             emit_store_gpr(c, dloc, RAX),
         SOp::Fma(a, b, cv) =>
@@ -970,7 +979,9 @@ fn hash_sfn_body(sp: &SProg, f: &SFn, static_syms: &Vec<String>, fn_syms: &Vec<S
                 SOp::ConstInt(k) => sh_m(&mut h, 3i64); sh_m(&mut h, k), SOp::ConstF32(b) => sh_m(&mut h, 4i64); sh_m(&mut h, int(b)),
                 SOp::ConstF64(b) => sh_m(&mut h, 5i64); sh_m(&mut h, i64_bits(b)),
                 SOp::Bin(op, a, b) => sh_m(&mut h, 6i64); sh_m(&mut h, sbin_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
-                SOp::CheckedBin(k, a, b) => sh_m(&mut h, 43i64); sh_u(&mut h, k); sh_u(&mut h, a); sh_u(&mut h, b),
+                SOp::CheckedBin(k, a, b) =>
+                    sh_m(&mut h, 43i64); sh_u(&mut h, k); sh_u(&mut h, a); sh_u(&mut h, b);
+                    sh_str(&mut h, if(inst.loc_sid != SNO and { inst.loc_sid < static_syms.len() }) { static_syms[inst.loc_sid].as_str() } else { "" }),
                 SOp::Cmp(op, a, b) => sh_m(&mut h, 7i64); sh_m(&mut h, scmp_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
                 SOp::Cast(op, a) => sh_m(&mut h, 8i64); sh_m(&mut h, scast_tag(op)); sh_u(&mut h, a),
                 SOp::Select(c, a, b) => sh_u3(&mut h, 9i64, c, a, b), SOp::Fma(a, b, c) => sh_u3(&mut h, 10i64, a, b, c),

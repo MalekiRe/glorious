@@ -513,7 +513,12 @@ const SRT_FSHL_I32: usize = 29;
 const SRT_FSHR_I32: usize = 30;
 const SRT_FSHL_I64: usize = 31;
 const SRT_FSHR_I64: usize = 32;
-const SRT_COUNT: usize = 33;
+const SRT_PANIC_CODE: usize = 33;
+const SRT_COUNT: usize = 34;
+
+fn checked_bin_panic_code(k: usize) -> usize {
+    if(k <= 1) { 4usize } else if(k <= 3) { 5usize } else { 6usize }
+}
 
 fn ov_rt_id(k: usize, ty: STy) -> usize { SRT_OV_BASE + k * 2 + (if(ty is STy::I32) { 0 } else { 1 }) }
 fn ov_ir_ty(ty: STy) -> IrTy { if(ty is STy::I32) { IrTy::OvI32 } else { IrTy::OvI64 } }
@@ -866,11 +871,13 @@ fn detect_even_pow2_cond(f: &SFn, def_i: &Vec<usize>, cond_v: usize) -> Option<(
 fn emit_spec_arm(
     b: &mut BcBuilder, f: &SFn, def_i: &Vec<usize>, vmap: &mut Vec<IrVal>, bb: usize,
     even_x: usize, even_d: i64, even_sh: i64
-) -> Option<IrVal> {
+) -> (Option<IrVal>, usize, usize) {
     let blk = &f.blocks[bb];
     let n = blk.insts.len();
     let nv = vmap.len();
     let mut ovf_acc: Option<IrVal> = None;
+    let mut ovf_code = 0usize;
+    let mut ovf_loc = SNO;
     let mut skip_ki = SNO;
     let mut ki = 0usize;
     while({ ki < n }) {
@@ -967,6 +974,7 @@ fn emit_spec_arm(
                             let (neg_lo, span) = smul_add_range(c, add_k);
                             let sh = bb_emit(b, IrInst::BinOp(BIN_ADD, 0, vx, bb_const(b, IrConst::Int(IrTy::I64, neg_lo))));
                             let ov = bb_emit(b, IrInst::Cmp(ICMP_UGT, sh, bb_const(b, IrConst::Int(IrTy::I64, span))));
+                            when(ovf_acc.is_none()) { ovf_code = checked_bin_panic_code(k); ovf_loc = inst.loc_sid };
                             ovf_acc = match(ovf_acc) { Some(prev) => Some(bb_emit(b, IrInst::BinOp(BIN_OR, 0, prev, ov))), None => Some(ov) };
                             when(fused_next) {
                                 when(inst.res != SNO and { inst.res < nv }) { vmap[inst.res] = prod };
@@ -978,6 +986,7 @@ fn emit_spec_arm(
                             let (va, vb, ety) = (gva(b, vmap, f, a, inst.ty, false), gva(b, vmap, f, bv, inst.ty, false), sty_to_ir(inst.ty));
                             let ovp = bb_rt_call(b, ov_ir_ty(inst.ty), ov_rt_id(k, inst.ty), Vec::from_array([ety, ety]), Vec::from_array([va, vb]));
                             let (res, ov) = (bb_emit(b, IrInst::ExtractVal(ovp, 0)), bb_emit(b, IrInst::ExtractVal(ovp, 1)));
+                            when(ovf_acc.is_none()) { ovf_code = checked_bin_panic_code(k); ovf_loc = inst.loc_sid };
                             ovf_acc = match(ovf_acc) { Some(prev) => Some(bb_emit(b, IrInst::BinOp(BIN_OR, 0, prev, ov))), None => Some(ov) };
                             res
                     },
@@ -986,7 +995,7 @@ fn emit_spec_arm(
             when(not(fused_next) and { inst.res != SNO } and { inst.res < nv }) { vmap[inst.res] = out_v }
         }
     };
-    ovf_acc
+    (ovf_acc, ovf_code, ovf_loc)
 }
 
 fn dbg_ty_code_fallback(st: STy) -> usize {
@@ -1360,7 +1369,16 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     // Pending Phi incoming edges: `(dst_bb, param_idx, pred_llvm_bb, src_ssa_val)` and pre-lowered `IrVal` edges.
     let mut phi_edges: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut phi_ir_edges: Vec<(usize, usize, usize, IrVal)> = Vec::new();
-    let mut wrong_bb = SNO;
+    let mut panic_bbs: Vec<(usize, usize, usize)> = Vec::new();
+    let get_panic_bb = fn(b: &mut BcBuilder, pbs: &mut Vec<(usize, usize, usize)>, code: usize, loc_sid: usize) -> usize {
+        let mut found = SNO;
+        for_n(pbs.len()) { i => when(found == SNO and { pbs[i].0 == code } and { pbs[i].1 == loc_sid }) { found = pbs[i].2 } };
+        if(found != SNO) { found } else {
+            let bb = bb_new(b);
+            Vec::push(pbs, (code, loc_sid, bb));
+            bb
+        }
+    };
     b.body.emit_order = Vec::with_capacity(nb + 8);
 
     // Precompute block predecessor counts & external value use flags for checked-arith diamond if-conversion.
@@ -1511,9 +1529,9 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         let (va, vb, ety) = (gva(&mut b, &vmap, f, a, inst.ty, false), gva(&mut b, &vmap, f, bv, inst.ty, false), sty_to_ir(inst.ty));
                         let ovp = bb_rt_call(&mut b, ov_ir_ty(inst.ty), ov_rt_id(k, inst.ty), Vec::from_array([ety, ety]), Vec::from_array([va, vb]));
                         let (res, ov) = (bb_emit(&mut b, IrInst::ExtractVal(ovp, 0)), bb_emit(&mut b, IrInst::ExtractVal(ovp, 1)));
-                        when(wrong_bb == SNO) { wrong_bb = bb_new(&mut b) };
+                        let pbb = get_panic_bb(&mut b, &mut panic_bbs, checked_bin_panic_code(k), inst.loc_sid);
                         let ok_bb = bb_new(&mut b); Vec::push(&mut b.body.emit_order, ok_bb);
-                        bb_void(&mut b, IrInst::CondBr(ov, wrong_bb, ok_bb));
+                        bb_void(&mut b, IrInst::CondBr(ov, pbb, ok_bb));
                         b.cur_bb = ok_bb; res,
                     SOp::Fma(a, bv, c) =>
                         let (va, vb, vc) = (gva(&mut b, &vmap, f, a, inst.ty, false), gva(&mut b, &vmap, f, bv, inst.ty, false), gva(&mut b, &vmap, f, c, inst.ty, false));
@@ -1985,15 +2003,14 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                                         Some((x, d, sh, et)) => (x, d, sh, et),
                                         None => (SNO, 0i64, 0i64, true)
                                     };
-                                    let ov_t = emit_spec_arm(&mut b, f, &def_i, &mut vmap, tb, if(ev_t) { ev_x } else { SNO }, ev_d, ev_sh);
-                                    let ov_f = emit_spec_arm(&mut b, f, &def_i, &mut vmap, fb, if(not(ev_t)) { ev_x } else { SNO }, ev_d, ev_sh);
+                                    let (ov_t, code_t, loc_t) = emit_spec_arm(&mut b, f, &def_i, &mut vmap, tb, if(ev_t) { ev_x } else { SNO }, ev_d, ev_sh);
+                                    let (ov_f, code_f, loc_f) = emit_spec_arm(&mut b, f, &def_i, &mut vmap, fb, if(not(ev_t)) { ev_x } else { SNO }, ev_d, ev_sh);
                                     let any_ov = match((ov_t, ov_f)) {
                                         (Some(ot), Some(of_)) => bb_emit(&mut b, IrInst::BinOp(BIN_OR, 0, ot, of_)),
                                         (Some(ot), None) => ot,
                                         (None, Some(of_)) => of_,
                                         (None, None) => bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64))
                                     };
-                                    when(wrong_bb == SNO) { wrong_bb = bb_new(&mut b) };
                                     let (cold_chk_bb, ok_bb) = (bb_new(&mut b), bb_new(&mut b));
                                     Vec::push(&mut b.body.emit_order, cold_chk_bb);
                                     Vec::push(&mut b.body.emit_order, ok_bb);
@@ -2001,13 +2018,32 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                                     let exp_ov = bb_rt_call(&mut b, IrTy::I1, SRT_EXPECT_I1, Vec::from_array([IrTy::I1, IrTy::I1]), Vec::from_array([any_ov, c_false]));
                                     bb_void(&mut b, IrInst::CondBr(exp_ov, cold_chk_bb, ok_bb));
                                     b.cur_bb = cold_chk_bb;
-                                    let real_ov = match((ov_t, ov_f)) {
-                                        (Some(ot), Some(of_)) => bb_emit(&mut b, IrInst::Select(vc, ot, of_)),
-                                        (Some(_), None) => vc,
-                                        (None, Some(_)) => let c_true = bb_const(&mut b, IrConst::Int(IrTy::I1, 1i64)); bb_emit(&mut b, IrInst::BinOp(BIN_XOR, 0, vc, c_true)),
-                                        (None, None) => c_false
+                                    match((ov_t, ov_f)) {
+                                        (Some(ot), Some(of_)) =>
+                                            if(code_t == code_f and { loc_t == loc_f }) {
+                                                let real_ov = bb_emit(&mut b, IrInst::Select(vc, ot, of_));
+                                                let pbb = get_panic_bb(&mut b, &mut panic_bbs, code_t, loc_t);
+                                                bb_void(&mut b, IrInst::CondBr(real_ov, pbb, ok_bb))
+                                            } else {
+                                                let (ct_bb, cf_bb) = (bb_new(&mut b), bb_new(&mut b));
+                                                Vec::push(&mut b.body.emit_order, ct_bb);
+                                                Vec::push(&mut b.body.emit_order, cf_bb);
+                                                let pt_bb = get_panic_bb(&mut b, &mut panic_bbs, code_t, loc_t);
+                                                let pf_bb = get_panic_bb(&mut b, &mut panic_bbs, code_f, loc_f);
+                                                bb_void(&mut b, IrInst::CondBr(vc, ct_bb, cf_bb));
+                                                b.cur_bb = ct_bb; bb_void(&mut b, IrInst::CondBr(ot, pt_bb, ok_bb));
+                                                b.cur_bb = cf_bb; bb_void(&mut b, IrInst::CondBr(of_, pf_bb, ok_bb))
+                                            },
+                                        (Some(_), None) =>
+                                            let pbb = get_panic_bb(&mut b, &mut panic_bbs, code_t, loc_t);
+                                            bb_void(&mut b, IrInst::CondBr(vc, pbb, ok_bb)),
+                                        (None, Some(_)) =>
+                                            let c_true = bb_const(&mut b, IrConst::Int(IrTy::I1, 1i64));
+                                            let real_ov = bb_emit(&mut b, IrInst::BinOp(BIN_XOR, 0, vc, c_true));
+                                            let pbb = get_panic_bb(&mut b, &mut panic_bbs, code_f, loc_f);
+                                            bb_void(&mut b, IrInst::CondBr(real_ov, pbb, ok_bb)),
+                                        (None, None) => bb_void(&mut b, IrInst::Br(ok_bb))
                                     };
-                                    bb_void(&mut b, IrInst::CondBr(real_ov, wrong_bb, ok_bb));
                                     b.cur_bb = ok_bb;
                                     for_n(jsp_t.len) { pi =>
                                         let pty = f.val_tys[f.blocks[j_t].params[pi]];
@@ -2059,10 +2095,17 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                 }
         }
     } };
-    when(wrong_bb != SNO) {
-        Vec::push(&mut b.body.emit_order, wrong_bb);
-        b.cur_bb = wrong_bb;
-        let _ = bb_rt_call(&mut b, IrTy::Void, SRT_WRONG, Vec::new(), Vec::new());
+    for_n(panic_bbs.len()) { pi =>
+        let (pcode, ploc_sid, pbb) = panic_bbs[pi];
+        Vec::push(&mut b.body.emit_order, pbb);
+        b.cur_bb = pbb;
+        let kc = bb_const(&mut b, IrConst::Int(IrTy::I64, pcode as i64));
+        let (lp, ll) = if(ploc_sid != SNO and { ploc_sid < sp.statics.len() }) {
+            (IrVal::Sym(IrSym::Stat(ploc_sid)), bb_const(&mut b, IrConst::Int(IrTy::I64, sp.statics[ploc_sid].len() as i64)))
+        } else {
+            (bb_const(&mut b, IrConst::Null(IrTy::Ptr)), bb_const(&mut b, IrConst::Int(IrTy::I64, 0i64)))
+        };
+        let _ = bb_rt_call(&mut b, IrTy::Void, SRT_PANIC_CODE, Vec::from_array([IrTy::I64, IrTy::Ptr, IrTy::I64]), Vec::from_array([kc, lp, ll]));
         bb_void(&mut b, IrInst::Unreachable)
     };
 
@@ -2192,7 +2235,9 @@ fn scan_sfn_refs(
             SOp::Alloc(_, _) => need_rt[SRT_ALLOC] = true,
             SOp::Free(_) => need_rt[SRT_FREE] = true,
             SOp::Realloc(_, _, _) => need_rt[SRT_REALLOC] = true,
-            SOp::CheckedBin(k, _, _) => need_rt[SRT_WRONG] = true; need_rt[SRT_EXPECT_I1] = true; need_rt[ov_rt_id(k, inst.ty)] = true,
+            SOp::CheckedBin(k, _, _) =>
+                need_rt[SRT_PANIC_CODE] = true; need_rt[SRT_EXPECT_I1] = true; need_rt[ov_rt_id(k, inst.ty)] = true;
+                when(inst.loc_sid != SNO and { inst.loc_sid < n_stats }) { need_stat[inst.loc_sid] = true },
             _ => when(inst.ty is STy::I1 and { inst.range_hi == 2 }) { need_rt[SRT_EXPECT_I1] = true }
         } }
     } }
@@ -2315,6 +2360,7 @@ fn emit_shard_bc(
     when(need_rt[SRT_FREE]) { rt_vid[SRT_FREE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FREE, "glo3_free", IrTy::Void, Vec::from_array([IrTy::Ptr]), 0, 0) };
     when(need_rt[SRT_REALLOC]) { rt_vid[SRT_REALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_REALLOC, "glo3_realloc", IrTy::Ptr, Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), 6, 0) };
     when(need_rt[SRT_WRONG]) { rt_vid[SRT_WRONG] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_WRONG, "glo3_wrong", IrTy::Void, Vec::new(), 5, 0) };
+    when(need_rt[SRT_PANIC_CODE]) { rt_vid[SRT_PANIC_CODE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_PANIC_CODE, "glo3_panic_code", IrTy::Void, Vec::from_array([IrTy::I64, IrTy::Ptr, IrTy::I64]), 5, 0) };
     for_n(6) { k => for_n(2) { w => let rid = SRT_OV_BASE + k * 2 + w; when(need_rt[rid]) {
         let (et, rt) = if(w == 1) { (IrTy::I64, IrTy::OvI64) } else { (IrTy::I32, IrTy::OvI32) };
         rt_vid[rid] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, rid, ov_fn_name(k, w == 1).as_str(), rt, Vec::from_array([et, et]), 0, 4)
@@ -2332,7 +2378,7 @@ fn emit_shard_bc(
                     let is_va = vararg_fixed != SNO and { ext_sig_args[eid].len() >= vararg_fixed };
                     let n_decl_p = if(is_va) { vararg_fixed } else { ext_sig_args[eid].len() };
                     let (rt, pts, pa): (usize, Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid])), map_n(n_decl_p) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) }, Vec::new());
-                    let eh = if(nm == "glo3_wrong") { 5usize } else if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" }) { 6usize } else { 0usize };
+                    let eh = if(nm == "glo3_wrong" or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" }) { 5usize } else if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" }) { 6usize } else { 0usize };
                     let (fty, aid) = (ty_fn(&mut m, is_va, rt, pts), intern_fn_attrs(&mut m, eh, 0, false, &pa));
                     let vid = n_globals + add_fn(&mut m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: n_decl_p, cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
                     HashMap::insert(&mut decl_by_name, k, vid); ext_vid[eid] = vid

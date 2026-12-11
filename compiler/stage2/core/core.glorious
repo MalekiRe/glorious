@@ -214,14 +214,17 @@ pub struct Program {
     pub main_lays: Span,
     pub boxes: Vec<(usize, Laid)>,
     pub sigs: Vec<Sig>,
-    pub exports: Vec<CExport>
+    pub exports: Vec<CExport>,
+    pub loc_texts: Vec<String>,
+    pub tm_locs: Vec<usize>
 }
 
 pub fn new_program() -> Program {
     Program { tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
               clauses: Vec::new(), laids: Vec::new(), flags: Vec::new(), lays: Vec::new(), lay_fields: Vec::new(),
               lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(), main: 0, has_main: true, drops: Vec::new(), names: Vec::new(),
-              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new(), exports: Vec::new() }
+              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new(), exports: Vec::new(),
+              loc_texts: Vec::new(), tm_locs: Vec::new() }
 }
 
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
