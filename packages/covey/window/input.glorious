@@ -3,7 +3,6 @@
 
 // A physical key by Linux evdev code: `KeyCode::A` is the key where A sits
 // on a US keyboard regardless of active layout.
-use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 pub struct KeyCode { pub code: u16 }
 impl Use<[0, *]> for KeyCode {}
 
@@ -206,8 +205,8 @@ impl MouseButton {
 fn ctz64(w: u64) -> usize {
     let mut x = w;
     let mut n = 0usize;
-    while({ int_and(x, 1u64) == 0u64 }) {
-        x = int_shr(x, 1u64);
+    while({ (x & 1u64) == 0u64 }) {
+        x = x >> 1u64;
         n = n + 1usize
     };
     n
@@ -234,8 +233,8 @@ impl Keys {
             false
         } else {
             let word = k.pressed_words[i / 64usize];
-            let mask = int_shl(1u64, (i % 64usize) as u64);
-            int_and(word, mask) != 0u64
+            let mask = 1u64 << ((i % 64usize) as u64);
+            (word & mask) != 0u64
         }
     }
 
@@ -262,8 +261,8 @@ impl Keys {
                 false
             } else {
                 let wi = i / 64usize;
-                let mask = int_shl(1u64, (i % 64usize) as u64);
-                k.pressed_words[wi] = int_xor(k.pressed_words[wi], mask);
+                let mask = 1u64 << ((i % 64usize) as u64);
+                k.pressed_words[wi] = k.pressed_words[wi] ^ mask;
                 if(KeyCode::is_modifier(code)) {
                     k.modifiers = Keys::derive(&*k)
                 };
@@ -319,7 +318,7 @@ impl Pointer {
     }
 
     pub fn pressed(p: &Pointer, button: MouseButton) -> Bool {
-        int_and(p.buttons, MouseButton::bit(button)) != 0u32
+        (p.buttons & MouseButton::bit(button)) != 0u32
     }
 
     pub fn take_delta(p: &mut Pointer) -> (f32, f32) {
@@ -356,9 +355,9 @@ impl Pointer {
     pub fn set_button(p: &mut Pointer, button: MouseButton, down: Bool) {
         let b = MouseButton::bit(button);
         if(down) {
-            p.buttons = int_or(p.buttons, b)
+            p.buttons = p.buttons | b
         } else {
-            p.buttons = int_and(p.buttons, int_xor(b, 4294967295u32))
+            p.buttons = p.buttons & (b ^ 4294967295u32)
         }
     }
 }

@@ -7,7 +7,6 @@
 //   over `MockCompositor`, Linux `WaylandConn`, or any `WindowBackend` handler,
 //   passing linear `FrameTicket` (`Use<[1, 1]>`) through `Redraw`!
 
-use std::intrinsics::{int_or};
 use std::vec::{Vec};
 use super::scale::{Scale};
 use super::pacer::{Pacer, Paced};
@@ -618,10 +617,10 @@ impl WindowLoop {
         let mods = Keys::modifiers(&world.keys);
         // Sync keymap shift/ctrl/alt/super from tracked keys as well as protocol modifiers.
         let mut mask = 0u32;
-        if(mods.shift) { mask = int_or(mask, 1u32) };
-        if(mods.control) { mask = int_or(mask, 4u32) };
-        if(mods.alt) { mask = int_or(mask, 8u32) };
-        if(mods.super_) { mask = int_or(mask, 64u32) };
+        if(mods.shift) { mask = mask | 1u32 };
+        if(mods.control) { mask = mask | 4u32 };
+        if(mods.alt) { mask = mask | 8u32 };
+        if(mods.super_) { mask = mask | 64u32 };
         Keymap::set_modifiers(&mut lp.keymap, mask, 0u32, 0u32, 0u32);
 
         let key = Keymap::key(&lp.keymap, evdev);
@@ -964,7 +963,7 @@ impl WindowLoop {
     }
 
     // Stage 4: Sync ECS world requests -> `WindowBackend` effect.
-    fn sync_world(lp: &mut WindowLoop, world: &mut WindowWorld) / WindowBackend {
+    pub fn sync_world(lp: &mut WindowLoop, world: &mut WindowWorld) / WindowBackend {
         // 1. Destroy windows despawned or whose `Window` component was removed.
         let mut kept = Vec::with_capacity(Vec::len(&lp.bindings));
         let old = replace(&mut lp.bindings, Vec::new());
@@ -1082,7 +1081,7 @@ impl WindowLoop {
 
     // Stage 5: Allocate/resize framebuffers, acquire linear `FrameTicket`, run
     // caller's `on_redraw` consuming & returning the ticket, commit to backend!
-    fn present_framebuffers<R, E: EffectRow>(
+    pub fn present_framebuffers<R, E: EffectRow>(
         lp: &mut WindowLoop,
         world: &mut WindowWorld,
         mut on_redraw: R
@@ -1159,18 +1158,14 @@ impl WindowLoop {
         }
     }
 
-    // One complete 5-stage wakeup of the Covey `WindowLoop`!
-    pub fn step_with<F, R, E: EffectRow>(
+    // Stages 1-2: Poll backend events, pump key repeat, advance StereoKit `Pacer`
+    // and update `FrameTime`. Separated so ECS plugins can schedule poll, UI layout,
+    // user systems, and presentation independently on one shared `covey_ecs::App`.
+    pub fn poll_step(
         lp: &mut WindowLoop,
         world: &mut WindowWorld,
-        timeout_ms: i32,
-        mut on_step: F,
-        mut on_redraw: R
-    ) -> Flow / WindowBackend + E
-    where
-        F: Fn<(&mut WindowWorld,), Output = (), Effects = E>,
-        R: Fn<(&mut WindowWorld, Entity, FrameTicket), Output = FrameTicket, Effects = E>
-    {
+        timeout_ms: i32
+    ) -> Flow / WindowBackend {
         WindowWorld::advance_tick(world);
         WindowWorld::clear_step_events(world);
 
@@ -1226,17 +1221,35 @@ impl WindowLoop {
                 elapsed_ns: elapsed_ns
             };
             lp.stats.frames = lp.stats.frames + 1u64;
+            Flow::Continue
+        }
+    }
 
-            // 3. Emit `Step` (user update + UI layout hook).
-            on_step(world);
+    // One complete 5-stage wakeup of the Covey `WindowLoop`!
+    pub fn step_with<F, R, E: EffectRow>(
+        lp: &mut WindowLoop,
+        world: &mut WindowWorld,
+        timeout_ms: i32,
+        mut on_step: F,
+        mut on_redraw: R
+    ) -> Flow / WindowBackend + E
+    where
+        F: Fn<(&mut WindowWorld,), Output = (), Effects = E>,
+        R: Fn<(&mut WindowWorld, Entity, FrameTicket), Output = FrameTicket, Effects = E>
+    {
+        match(WindowLoop::poll_step(lp, world, timeout_ms)) {
+            Flow::Disconnected => Flow::Disconnected,
+            _ =>
+                // 3. Emit `Step` (user update + UI layout hook).
+                on_step(world);
 
-            // 4. Sync world state -> compositor backend.
-            WindowLoop::sync_world(lp, world);
+                // 4. Sync world state -> compositor backend.
+                WindowLoop::sync_world(lp, world);
 
-            // 5. Present framebuffers via linear `FrameTicket` + `Redraw`.
-            WindowLoop::present_framebuffers(lp, world, on_redraw);
+                // 5. Present framebuffers via linear `FrameTicket` + `Redraw`.
+                WindowLoop::present_framebuffers(lp, world, on_redraw);
 
-            if(Vec::len(&lp.bindings) == 0usize) { Flow::Done } else { Flow::Continue }
+                if(Vec::len(&lp.bindings) == 0usize) { Flow::Done } else { Flow::Continue }
         }
     }
 }

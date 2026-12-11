@@ -1,0 +1,10 @@
+[package]
+name = "covey_shell"
+version = "0.1.0"
+entry = "shell.glorious"
+description = "Unified Covey ECS + Window + UI plugins: algebraic-effect WindowBackend & TextMeasure on one shared ScopedApp"
+
+[dependencies]
+covey_ecs = { path = "../ecs" }
+covey_window = { path = "../window" }
+covey_ui = { path = "../ui" }

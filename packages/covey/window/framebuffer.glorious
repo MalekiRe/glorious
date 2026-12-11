@@ -284,6 +284,28 @@ impl FrameTicket {
         FrameTicket::fill_rect(t, PixelRect::new(0u32, 0u32, t.width, t.height), argb)
     }
 
+    // Blit an ARGB8888 pixel buffer (`src_w x src_h`) into the backbuffer (clipped to min dimensions).
+    pub fn blit_argb(t: &mut FrameTicket, pixels: &Vec<u32>, src_w: usize, src_h: usize) {
+        if(t.pixels_ptr != 0usize and { src_w > 0usize } and { src_h > 0usize }) {
+            let dst_w = t.width as usize;
+            let dst_h = t.height as usize;
+            let copy_w = if(src_w < dst_w) { src_w } else { dst_w };
+            let copy_h = if(src_h < dst_h) { src_h } else { dst_h };
+            let base = t.pixels_ptr;
+            let total = Vec::len(pixels);
+            for(0..copy_h) { y =>
+                let src_row = y * src_w;
+                let dst_row = y * dst_w;
+                if(src_row + copy_w <= total) {
+                    for(0..copy_w) { x =>
+                        let px = *Vec::index(pixels, src_row + x);
+                        unsafe { ptr_write(base + (dst_row + x) * 4usize, 32, px as i64) }
+                    }
+                };
+            }
+        };
+    }
+
     // Consume an orphaned ticket if its owning Framebuffer was despawned mid-Redraw.
     pub fn drop_orphan(t: FrameTicket) {
         match(t) {

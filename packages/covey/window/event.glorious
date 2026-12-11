@@ -1,7 +1,6 @@
 // Covey window components, immutable state components, timing resources,
 // event labels, and normalized backend-agnostic `CompositorEvent`.
 
-use std::intrinsics::{int_and, int_or, int_shl};
 use super::scale::{Scale};
 use super::input::{Key, KeyCode, Modifiers, MouseButton};
 
@@ -21,7 +20,7 @@ impl Entity {
 
     // Stable 64-bit packed identifier for backend protocol tagging.
     pub fn raw_id(e: Entity) -> u64 {
-        int_or(int_shl((e.generation as u64), 32u64), int_and((e.index as u64), 4294967295u64))
+        ((e.generation as u64) << 32u64) | ((e.index as u64) & 4294967295u64)
     }
 }
 

@@ -1,0 +1,217 @@
+// End-to-end integration test for `covey_shell`:
+// Drives `covey_ecs` + `WindowPlugin` + `UiPlugin` + `MockCompositor` + `TextMeasure`
+// + SIMD `Canvas` rasterization + linear `FrameTicket` + linear `ShellApp` + custom
+// `[1, 1]` algebraic effect + `#[covey::immutable]` / `#[covey::one_of]` on ONE shared app!
+
+use std::vec::{Vec};
+use covey_ecs::{App, Query, component_meta};
+use covey_window::{
+    MockCompositor, CompositorEvent, WindowState, MouseButton, Flow,
+    with_mock_compositor
+};
+use covey_ui::layout::{Color, Padding};
+use covey_ui::ui::{
+    UiWorld, UiStyle, spawn_button, spawn_toggle
+};
+use covey_shell::{
+    WindowPlugin, UiPlugin, WindowRuntime, UiRenderState, ShellApp,
+    UiLayout, with_monospace_text
+};
+
+// User ECS components showcasing open `#[covey::...]` attributes on the SAME world!
+#[covey::immutable]
+struct AppVersion(i64)
+
+#[covey::sparse]
+struct FrameCounter(i64)
+
+#[covey::one_of("app_mode")]
+struct ModeIdle
+
+#[covey::one_of("app_mode")]
+struct ModeActive
+
+// Custom `[1, 1]` algebraic effect composed alongside `WindowBackend` and `TextMeasure`
+// (ZERO forced `/ Console` anywhere in the ECS dispatch pipeline!).
+effect AppTelemetry {
+    [1, 1] record_ui_frame(cmds: usize) -> ()
+}
+
+fn telemetry_system(render: &UiRenderState, counters: &mut Query<(&mut FrameCounter,), ()>) / {AppTelemetry} {
+    for(&mut *counters) { (mut c,) => c.0 = c.0 + 1; };
+    record_ui_frame(render.last_cmd_count)
+}
+
+fn assert_ok(cond: Bool, msg: &str) {
+    if(not(cond)) { abort(msg) };
+}
+
+fn main() -> i64 {
+    let mut mock = MockCompositor::new();
+    mock.auto_release_buffers = true;
+
+    let clear_col = Color::rgb(18u8, 22u8, 30u8);
+    let app = App::new()
+        .register<AppVersion>()
+        .register<FrameCounter>()
+        .register<ModeIdle>()
+        .register<ModeActive>();
+    let app = WindowPlugin::install(WindowPlugin::new(0i32), app);
+    let app = UiPlugin::install(UiPlugin::new(320.0f32, 200.0f32, clear_col), app)
+        .add_effect_systems(UiLayout, telemetry_system)
+        .build();
+
+    let mut telemetry_frames = 0u64;
+    let mut last_telemetry_cmds = 0usize;
+
+    let ok = ShellApp::scope(app, 320.0f32, 200.0f32, fn(shell: &mut ShellApp<_, _>) -> Bool {
+        // Spawn a gameplay/app ECS entity with open-attribute components.
+        let app_ent = shell.ecs.world_mut().spawn_bundle((AppVersion(7), FrameCounter(0), ModeIdle));
+        // Verify `#[covey::one_of("app_mode")]` eviction on the shared ECS world.
+        discard(shell.ecs.world_mut().insert(app_ent, ModeActive));
+        assert_ok(shell.ecs.world().get<ModeIdle>(app_ent).is_none(), "one_of evicted ModeIdle");
+        assert_ok(shell.ecs.world().get<ModeActive>(app_ent).is_some(), "ModeActive present");
+        let ver_meta = component_meta<AppVersion>();
+        assert_ok(ver_meta.immutable, "AppVersion marked #[covey::immutable]");
+
+        // Spawn a real window + SHM framebuffer on the shared ECS WindowRuntime.
+        let win_ent = match(shell.ecs.world_mut().resource_mut<WindowRuntime>()) {
+            Some(rt) => WindowRuntime::spawn_window(rt, "Covey Unified", 320u32, 200u32),
+            None => abort("missing WindowRuntime")
+        };
+        let _ = win_ent;
+
+        // Build retained Covey UI tree with algebraic-effect fiber widgets!
+        let root = UiWorld::spawn_node(
+            &mut shell.ui.world,
+            covey_ui::ui::Entity::none(),
+            UiStyle::with_gap(UiStyle::with_padding(UiStyle::column(), Padding::all(12.0f32)), 8.0f32)
+        );
+        let btn = spawn_button(&mut shell.ui, root, "Launch");
+        let tog = spawn_toggle(&mut shell.ui, root, false);
+        let _ = tog;
+
+        // --- Frame 0: sync creates window (id=1) in MockCompositor ---
+        let f0 = with_mock_compositor(&mut mock, fn() -> Flow {
+            with_monospace_text(fn() -> Flow / {covey_window::WindowBackend} {
+                handle ShellApp::step(shell) {
+                    v => v,
+                    record_ui_frame(cmds, k) =>
+                        telemetry_frames = telemetry_frames + 1u64;
+                        last_telemetry_cmds = cmds;
+                        k(())
+                }
+            })
+        });
+        assert_ok(match(f0) { Flow::Continue => true, _ => false }, "frame 0 continue");
+
+        // --- Frame 1: Configure 320x200 -> Clay layout + SIMD raster -> linear FrameTicket commit! ---
+        MockCompositor::advance_ns(&mut mock, 16666667u64);
+        MockCompositor::push_event(&mut mock, CompositorEvent::Configure(1u32, 320u32, 200u32, WindowState::empty()));
+        let f1 = with_mock_compositor(&mut mock, fn() -> Flow {
+            with_monospace_text(fn() -> Flow / {covey_window::WindowBackend} {
+                handle ShellApp::step(shell) {
+                    v => v,
+                    record_ui_frame(cmds, k) =>
+                        telemetry_frames = telemetry_frames + 1u64;
+                        last_telemetry_cmds = cmds;
+                        k(())
+                }
+            })
+        });
+        assert_ok(match(f1) { Flow::Continue => true, _ => false }, "frame 1 continue");
+
+        // Read button's computed Clay layout box!
+        let rb = UiWorld::box_of(&shell.ui.world, btn);
+        assert_ok(rb.width > 10.0f32 and { rb.height > 10.0f32 }, "button laid out");
+
+        // --- Frame 2: compositor pointer hover + press -> forwarded into UiApp ---
+        MockCompositor::advance_ns(&mut mock, 16666667u64);
+        MockCompositor::push_event(&mut mock, CompositorEvent::PointerEnter(1u32, rb.x + 8.0f32, rb.y + 8.0f32));
+        MockCompositor::push_event(&mut mock, CompositorEvent::PointerMotion(1u32, rb.x + 8.0f32, rb.y + 8.0f32));
+        MockCompositor::push_event(&mut mock, CompositorEvent::PointerButton(1u32, MouseButton::Left, true));
+        let _ = with_mock_compositor(&mut mock, fn() -> Flow {
+            with_monospace_text(fn() -> Flow / {covey_window::WindowBackend} {
+                handle ShellApp::step(shell) {
+                    v => v,
+                    record_ui_frame(cmds, k) =>
+                        telemetry_frames = telemetry_frames + 1u64;
+                        last_telemetry_cmds = cmds;
+                        k(())
+                }
+            })
+        });
+
+        // --- Frame 3: pointer release -> button algebraic-effect Bridge fiber fires Click! ---
+        MockCompositor::advance_ns(&mut mock, 16666667u64);
+        MockCompositor::push_event(&mut mock, CompositorEvent::PointerButton(1u32, MouseButton::Left, false));
+        let _ = with_mock_compositor(&mut mock, fn() -> Flow {
+            with_monospace_text(fn() -> Flow / {covey_window::WindowBackend} {
+                handle ShellApp::step(shell) {
+                    v => v,
+                    record_ui_frame(cmds, k) =>
+                        telemetry_frames = telemetry_frames + 1u64;
+                        last_telemetry_cmds = cmds;
+                        k(())
+                }
+            })
+        });
+
+        let clicks = match(covey_ui::ui::Column::get(&shell.ui.world.clicks, btn)) {
+            Some(c) => c.count,
+            None => 0u32
+        };
+        assert_ok(clicks == 1u32, "button clicked once via window->UI bridge");
+
+        // --- Frame 4: compositor resize 400x240 -> UI viewport + SIMD Canvas auto-resize & commit! ---
+        MockCompositor::advance_ns(&mut mock, 16666667u64);
+        MockCompositor::push_event(&mut mock, CompositorEvent::Configure(1u32, 400u32, 240u32, WindowState::empty()));
+        let _ = with_mock_compositor(&mut mock, fn() -> Flow {
+            with_monospace_text(fn() -> Flow / {covey_window::WindowBackend} {
+                handle ShellApp::step(shell) {
+                    v => v,
+                    record_ui_frame(cmds, k) =>
+                        telemetry_frames = telemetry_frames + 1u64;
+                        last_telemetry_cmds = cmds;
+                        k(())
+                }
+            })
+        });
+
+        assert_ok(shell.ui.world.viewport_w == 400.0f32 and { shell.ui.world.viewport_h == 240.0f32 }, "UI resized to 400x240");
+
+        // Verify ECS FrameCounter via unified `for` query on the same world!
+        let mut total_ticks = 0;
+        let mut q = shell.ecs.world_mut().query<(&FrameCounter,)>();
+        for(&mut q) { (fc,) => total_ticks = total_ticks + fc.0; };
+        discard(q);
+        assert_ok(total_ticks == 5, "FrameCounter incremented across all 5 steps");
+
+        // Verify render state stats.
+        match(shell.ecs.world().resource<UiRenderState>()) {
+            Some(r) =>
+                assert_ok(r.canvas.width == 400usize and { r.canvas.height == 240usize }, "Canvas resized to 400x240");
+                assert_ok(r.frames_painted >= 2u64, "painted multiple frames");
+                assert_ok(r.inputs_forwarded >= 3u64, "forwarded pointer events");
+                assert_ok(r.resized_count == 1u64, "handled real 320x200 -> 400x240 resize");
+                assert_ok(r.last_cmd_count > 0usize, "emitted UI render commands"),
+            None => abort("missing UiRenderState")
+        };
+        true
+    });
+
+    assert_ok(ok, "unified shell scope succeeded");
+    assert_ok(Vec::len(&mock.created_ids) == 1usize, "created 1 window");
+    assert_ok(mock.created_titles[0].as_str() == "Covey Unified", "window title synced");
+    assert_ok(Vec::len(&mock.commits) >= 2usize, "committed SHM frames via linear FrameTicket");
+    let last_commit = mock.commits[Vec::len(&mock.commits) - 1usize];
+    assert_ok(last_commit.width == 400u32 and { last_commit.height == 240u32 }, "final commit resized to 400x240");
+    assert_ok(last_commit.first_pixel != 0u32, "SIMD Canvas blitted non-zero ARGB8888 pixels into SHM FrameTicket");
+    assert_ok(telemetry_frames == 5u64 and { last_telemetry_cmds > 0usize }, "AppTelemetry effect fired on all 5 steps");
+
+    println("COVEY SHELL UNIFIED: PASS (window=" + mock.created_titles[0].as_str()
+        + ", commits=" + Vec::len(&mock.commits).to_string().as_str()
+        + ", final=" + last_commit.width.to_string().as_str() + "x" + last_commit.height.to_string().as_str()
+        + ", telemetry=" + telemetry_frames.to_string().as_str() + ")");
+    0
+}
