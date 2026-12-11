@@ -3980,7 +3980,8 @@ pub fn plan_ssa_bc_shards(
     let nf = p.fns.len();
     let mut is_live = Vec::filled(nf, false);
     for_n(nf) { fi => when(get_bool(&pm.reach, fi)) { is_live[fi] = true } };
-    let (pm_has_main, pm_entry) = (pm.has_main, pm.entry);
+    let pm_ref = &pm;
+    let (pm_has_main, pm_entry) = (pm_ref.has_main, pm_ref.entry);
     when(not(lib_mode) and { pm_has_main } and { pm_entry != NO } and { pm_entry < nf }) { is_live[pm_entry] = true };
     let mut is_exp_core = Vec::filled(nf, false);
     for_n(p.exports.len()) { k =>
@@ -4006,9 +4007,9 @@ pub fn plan_ssa_bc_shards(
     };
     let n_live = live_core.len();
     let multi_user = has_multi_user_mods(&p.names);
-    when(n_shards <= 1 or { n_live < 24 } or { not(multi_user) and { opt_level >= 2 } and { total_terms < 30000 } }) {
-        return(finish_single_shard_plan(p, pm, lib_mode, raw_exports, inline_small, target, opt_level), @plan_ssa_bc_shards)
-    };
+    if(n_shards <= 1 or { n_live < 24 } or { not(multi_user) and { opt_level >= 2 } and { total_terms < 30000 } }) {
+        finish_single_shard_plan(p, pm, lib_mode, raw_exports, inline_small, target, opt_level)
+    } else {
     let st = prepare_full_prog_state(p, pm, lib_mode, raw_exports, inline_small);
     let tp2 = monotonic();
     let st_r: &FullProgState = &st;
@@ -4420,6 +4421,7 @@ pub fn plan_ssa_bc_shards(
         might_inline: might_inline, shard_of_core: shard_of_core, shard_core_fns: packed_shards, shard_hashes: shard_hashes,
         prep_ms: (tp1 - tp0) / 1000000, state_ms: (tp2 - tp1) / 1000000, hash_ms: (tp3 - tp2) / 1000000
     })
+    }
 }
 
 fn emit_dirty_bc_par(
