@@ -348,7 +348,9 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         }
     } } };
 
-    // Pre-collect incoming edges per block for `OpPhi` emission!
+    // Pre-collect incoming edges per block for `OpPhi` emission and detect structured loops!
+    let mut rpo_pos = Vec::filled(nb, nb);
+    for_n(rpo.len()) { ri => rpo_pos[rpo[ri]] = ri };
     let mut in_edges: Vec<Vec<(usize, Span)>> = map_n(nb) { _ => Vec::new() };
     for_n(nb) { bi => when(reach[bi]) { match(f.blocks[bi].term) {
         STerm::Br(tb, sp_) => Vec::push(&mut in_edges[tb], (bi, sp_)),
@@ -356,6 +358,59 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         STerm::Switch(_, db, dsp, _) => Vec::push(&mut in_edges[db], (bi, dsp)),
         _ => ()
     } } };
+
+    // Identify loop headers (either explicit `StructHint::Loop` or backedge-detected after CFG opt)
+    // and allocate selection-merge trampolines for conditional loop-break branches so SPIR-V merge
+    // blocks are strictly unique and never collide with `OpLoopMerge` or its continue target.
+    let mut lp_merge = Vec::filled(nb, SNO);
+    let mut lp_cont = Vec::filled(nb, SNO);
+    let mut is_lp_merge = Vec::filled(nb, false);
+    let mut is_lp_cont = Vec::filled(nb, false);
+    for_n(rpo.len()) { ri =>
+        let bi = rpo[ri];
+        match(f.blocks[bi].hint) {
+            StructHint::Loop(mbb, cbb) => when(mbb < nb and { cbb < nb } and { reach[mbb] } and { reach[cbb] }) {
+                lp_merge[bi] = mbb; lp_cont[bi] = cbb; is_lp_merge[mbb] = true; is_lp_cont[cbb] = true
+            },
+            _ =>
+                let ie = &in_edges[bi];
+                let mut back_p = SNO;
+                for_n(ie.len()) { ei => let pbb = ie[ei].0; when(rpo_pos[pbb] >= ri and { back_p == SNO }) { back_p = pbb } };
+                when(back_p != SNO) {
+                    match(f.blocks[bi].term) {
+                        STerm::CondBr(_, tb, _, fb, _) =>
+                            let mbb = if(rpo_pos[fb] > rpo_pos[back_p]) { fb } else if(rpo_pos[tb] > rpo_pos[back_p]) { tb } else { SNO };
+                            when(mbb != SNO and { reach[mbb] }) {
+                                lp_merge[bi] = mbb; lp_cont[bi] = back_p; is_lp_merge[mbb] = true; is_lp_cont[back_p] = true
+                            },
+                        _ => ()
+                    }
+                }
+        }
+    };
+    let mut brk_tramp_lbl = Vec::filled(nb, 0u32);
+    let mut brk_tramp_tgt = Vec::filled(nb, SNO);
+    let mut brk_tramp_is_t = Vec::filled(nb, false);
+    for_n(rpo.len()) { ri =>
+        let bi = rpo[ri];
+        when(lp_merge[bi] == SNO) {
+            match(f.blocks[bi].term) {
+                STerm::CondBr(_, tb, _, fb, _) =>
+                    let has_sel = match(f.blocks[bi].hint) {
+                        StructHint::Selection(mbb) => mbb < nb and { reach[mbb] } and { not(is_lp_merge[mbb]) } and { not(is_lp_cont[mbb]) },
+                        _ => false
+                    };
+                    when(not(has_sel)) {
+                        if(is_lp_merge[tb] and { not(is_lp_merge[fb]) }) {
+                            brk_tramp_lbl[bi] = fresh_id(); brk_tramp_tgt[bi] = fb; brk_tramp_is_t[bi] = false
+                        } else when(is_lp_merge[fb] and { not(is_lp_merge[tb]) }) {
+                            brk_tramp_lbl[bi] = fresh_id(); brk_tramp_tgt[bi] = tb; brk_tramp_is_t[bi] = true
+                        }
+                    },
+                _ => ()
+            }
+        }
+    };
 
     // Pre-collect v4 output value IDs
     let mut v4_outs: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
@@ -406,7 +461,8 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
                 for_n(ie.len()) { ei =>
                     let (pbb, sp_) = ie[ei];
                     let av = if(pi < sp_.len) { val_id[f.args[sp_.start + pi]] } else { k_u32(m, 0u32) };
-                    Vec::push(&mut body, av); Vec::push(&mut body, bb_lbl[pbb])
+                    let plbl = if(brk_tramp_lbl[pbb] != 0u32 and { brk_tramp_tgt[pbb] == bi }) { brk_tramp_lbl[pbb] } else { bb_lbl[pbb] };
+                    Vec::push(&mut body, av); Vec::push(&mut body, plbl)
                 }
             }
         };
@@ -420,16 +476,18 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         };
 
         // Emit structured merge annotation BEFORE terminator!
-        match(blk.hint) {
-            StructHint::Loop(mbb, cbb) =>
-                when(mbb < nb and { cbb < nb } and { reach[mbb] } and { reach[cbb] }) {
-                    w3(&mut body, 246u32, bb_lbl[mbb], bb_lbl[cbb], 0u32) // OpLoopMerge
-                },
-            StructHint::Selection(mbb) =>
-                when(blk.term is STerm::CondBr(_, _, _, _, _) and { mbb < nb } and { reach[mbb] }) {
-                    w2(&mut body, 247u32, bb_lbl[mbb], 0u32)              // OpSelectionMerge
-                },
-            StructHint::None => ()
+        if(lp_merge[bi] != SNO) {
+            w3(&mut body, 246u32, bb_lbl[lp_merge[bi]], bb_lbl[lp_cont[bi]], 0u32) // OpLoopMerge
+        } else if(brk_tramp_lbl[bi] != 0u32) {
+            w2(&mut body, 247u32, brk_tramp_lbl[bi], 0u32)                         // OpSelectionMerge -> trampoline
+        } else {
+            match(blk.hint) {
+                StructHint::Selection(mbb) =>
+                    when(blk.term is STerm::CondBr(_, _, _, _, _) and { mbb < nb } and { reach[mbb] } and { not(is_lp_merge[mbb]) }) {
+                        w2(&mut body, 247u32, bb_lbl[mbb], 0u32)                   // OpSelectionMerge
+                    },
+                _ => ()
+            }
         };
 
         // Emit terminator
@@ -437,7 +495,14 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
             STerm::Unreachable => w0(&mut body, 255u32), // OpUnreachable
             STerm::Ret(_) => w0(&mut body, 253u32),      // OpReturn
             STerm::Br(tb, _) => w1(&mut body, 249u32, bb_lbl[tb]), // OpBranch
-            STerm::CondBr(c, tb, _, fb, _) => w3(&mut body, 250u32, val_id[c], bb_lbl[tb], bb_lbl[fb]),
+            STerm::CondBr(c, tb, _, fb, _) =>
+                if(brk_tramp_lbl[bi] != 0u32) {
+                    let tl = if(brk_tramp_is_t[bi]) { brk_tramp_lbl[bi] } else { bb_lbl[tb] };
+                    let fl = if(brk_tramp_is_t[bi]) { bb_lbl[fb] } else { brk_tramp_lbl[bi] };
+                    w3(&mut body, 250u32, val_id[c], tl, fl);
+                    w1(&mut body, 248u32, brk_tramp_lbl[bi]); // OpLabel (selection merge trampoline)
+                    w1(&mut body, 249u32, bb_lbl[brk_tramp_tgt[bi]]) // OpBranch -> fallthrough
+                } else { w3(&mut body, 250u32, val_id[c], bb_lbl[tb], bb_lbl[fb]) },
             STerm::Switch(v, db, _, cs) =>
                 Vec::push(&mut body, op_hdr(251u32, (3 + cs.len * 2) as u32));
                 Vec::push(&mut body, val_id[v]); Vec::push(&mut body, bb_lbl[db]);

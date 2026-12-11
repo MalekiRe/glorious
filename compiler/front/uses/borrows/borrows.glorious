@@ -699,7 +699,7 @@ fn try_err_cannot_borrow(p: &Program, cx: &Cx, h: &Hir, callee_decl: usize, arg_
 fn is_loop_decl(p: &Program, d: usize) -> Bool {
     d != NONE and { d != HNONE } and { d < p.decls.len() } and {
         let nm = p.decls[d].name.as_str();
-        nm == "while" or { nm == "loop" } or { nm == "for_n" } or { nm == "for_range" } or { nm == "for_n_rev" }
+        nm == "while" or { nm == "while_loop" } or { nm == "loop" } or { nm == "for" } or { nm == "for_all" } or { nm == "for_n" } or { nm == "for_range" } or { nm == "for_n_rev" }
         or { nm == "for_n_break" } or { nm == "for_each" } or { nm == "map_n" } or { nm == "filter_map_n" }
         or { nm == "fold_n" } or { nm == "any_of" } or { nm == "all_of" } or { nm == "find_idx" }
         or { nm == "find_map_n" } or { nm == "find_map_rev" }

@@ -162,6 +162,7 @@ fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
                 }
                 else if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
                 else if(p == Kind::Attr and { y == "(" }) { false }
+                else if((p == Kind::RangeExpr or { p == Kind::RangePat }) and { x == "=" or { y == "=" } or { x == "=-" } or { y == "=-" } }) { false }
                 else if(y == "{") { true }
                 else if(x == "{") { y != "}" and { not(tight(p)) } }
                 else if(y == "}") { not(tight(p)) }

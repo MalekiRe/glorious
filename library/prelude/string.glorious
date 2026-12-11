@@ -1423,6 +1423,36 @@ impl<'a> Iterator for Bytes<'a> {
 impl<'a> DoubleEndedIterator for Bytes<'a> {
     fn next_back(it: &mut Bytes<'a>) -> Option<u8> { if(it.at >= it.end) { None } else { it.end = it.end - 1; Some(it.text.byte(it.end)) } }
 }
+impl<'a> Each for Chars<'a> {
+    type Item = char;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> EachAll for Chars<'a> {
+    type Item = char;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> Each for CharIndices<'a> {
+    type Item = (usize, char);
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> EachAll for CharIndices<'a> {
+    type Item = (usize, char);
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> Each for Bytes<'a> {
+    type Item = u8;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> EachAll for Bytes<'a> {
+    type Item = u8;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E { iter_each(it, body) }
+}
 
 impl String {
     pub fn reserve(value: &mut Self, additional: usize) {

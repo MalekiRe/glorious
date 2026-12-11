@@ -1,17 +1,10 @@
 // What is iterated, and what iterates: `Iterator` and `IntoIterator` are the
 // prelude's (`prelude/vec.glorious`), named here again.
-pub use prelude::{Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back};
-
-
-// From one value up to, not including, another (the library
-// specification's §3); of whole numbers, what is iterated.
-#[prelude]
-pub struct Range<T> { pub start: T, pub end: T }
-pub fn range<T>(from: T, to: T) -> Range<T> { Range { start: from, end: to } }
-impl<T> Iterator for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
-    type Item = T;
-    fn next(r: &mut Range<T>) -> Option<T> { if(r.start < r.end) { let v = r.start; r.start = step_up(v); Some(v) } else { None } }
-}
+pub use prelude::{
+    Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back,
+    Range, RangeInclusive, RevRange, RevRangeInclusive, StepRange, StepRangeInclusive,
+    range, range_inclusive, Each, EachAll, for, each, for_all
+};
 
 
 
@@ -950,4 +943,241 @@ impl<T, E> Result<T, E> {
     pub fn unwrap_or_default(value: Self) -> T where T: std::value::Default {
         match(value) { Ok(x) => x, Err(_) => std::value::default() }
     }
+}
+
+// `Each` and `EachAll` implementations for every `std::iterator` adapter so
+// `for(it) { ... }`, `for_all(it) { ... }`, and `it.each { ... }` work seamlessly.
+impl<T> Each for ArrayIntoIter<T> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<T> EachAll for ArrayIntoIter<T> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<I, F, B> Each for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output = B> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Map<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F, B> EachAll for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output = B> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Map<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> Each for Filter<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Filter<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> EachAll for Filter<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Filter<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> Each for Take<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Take<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> EachAll for Take<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Take<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> Each for Skip<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Skip<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> EachAll for Skip<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Skip<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> Each for Enumerate<I, A> where I: Iterator<Item = A> {
+    type Item = (usize, A);
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Enumerate<I, A>, body: fn((usize, A)) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> EachAll for Enumerate<I, A> where I: Iterator<Item = A> {
+    type Item = (usize, A);
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Enumerate<I, A>, body: fn((usize, A)) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, J, A, B> Each for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
+    type Item = (A, B);
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Zip<I, J, A, B>, body: fn((A, B)) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, J, A, B> EachAll for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
+    type Item = (A, B);
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Zip<I, J, A, B>, body: fn((A, B)) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, J, A> Each for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Chain<I, J, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, J, A> EachAll for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Chain<I, J, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> Each for Rev<I> where I: DoubleEndedIterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Rev<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> EachAll for Rev<I> where I: DoubleEndedIterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Rev<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> Each for Peekable<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Peekable<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, A> EachAll for Peekable<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Peekable<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> Each for Fuse<I> where I: Iterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Fuse<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> EachAll for Fuse<I> where I: Iterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Fuse<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F, e: EffectRow> Each for Inspect<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects + e;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Inspect<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
+}
+impl<I, F, e: EffectRow> EachAll for Inspect<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects + e;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Inspect<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
+}
+impl<I, F, B> Each for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: FilterMap<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F, B> EachAll for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: FilterMap<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, S, B, F> Each for Scan<I, S, F> where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: Scan<I, S, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, S, B, F> EachAll for Scan<I, S, F> where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
+    type Item = B;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: Scan<I, S, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> Each for TakeWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: TakeWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> EachAll for TakeWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: TakeWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> Each for SkipWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: SkipWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F> EachAll for SkipWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: SkipWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> Each for StepBy<I> where I: Iterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: StepBy<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I> EachAll for StepBy<I> where I: Iterator {
+    type Item = I::Item;
+    type Effects = <I as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: StepBy<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F, J> Each for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
+    type Item = J::Item;
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: FlatMap<I, F, J>, body: fn(J::Item) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<I, F, J> EachAll for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
+    type Item = J::Item;
+    type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: FlatMap<I, F, J>, body: fn(J::Item) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+}
+impl<'a> Each for LinesIter<'a> {
+    type Item = &'a str;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a> EachAll for LinesIter<'a> {
+    type Item = &'a str;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, 'b> Each for SplitIter<'a, 'b> {
+    type Item = &'a str;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, 'b> EachAll for SplitIter<'a, 'b> {
+    type Item = &'a str;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
 }

@@ -979,3 +979,159 @@ where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>,
     let _ = Vec::pop(v);
     out
 }
+
+// Drain any `Iterator` into `body`, used to implement `Each` / `EachAll` on iterators.
+// Tail-recursive (no inner `while` LoopControl handler) so `break(val)` in `body`
+// propagates cleanly to the enclosing `for`.
+fn iter_each_ref<I: Iterator, E: EffectRow>(it: &mut I, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects {
+    match(next(it)) {
+        Some(x) => body(x); tail iter_each_ref(it, body),
+        None => ()
+    }
+}
+#[inline(always)]
+pub fn iter_each<I: Iterator, E: EffectRow>(mut it: I, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects {
+    iter_each_ref(&mut it, body)
+}
+
+fn slice_each_ref_go<'a, T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(&'a T) -> () / E) -> () / E where T: Use<[1, 1]> {
+    if(i < len) { body(unsafe { ptr_ref(ptr_elem(at, i)) }); tail slice_each_ref_go(at, len, i + 1, body) } else { () }
+}
+fn slice_each_mut_go<'a, T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(&'a mut T) -> () / E) -> () / E where T: Use<[1, 1]> {
+    if(i < len) { let p = ptr_elem(at, i); body(unsafe { ptr_mut_ref(p) }); tail slice_each_mut_go(at, len, i + 1, body) } else { () }
+}
+
+impl<'a, T> Each for SliceRef<'a, T> where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(s.at, s.len, 0, body) }
+}
+impl<'a, T> EachAll for SliceRef<'a, T> where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(s.at, s.len, 0, body) }
+}
+
+impl<'a, T> Each for SliceMut<'a, T> where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(s.at, s.len, 0, body) }
+}
+impl<'a, T> EachAll for SliceMut<'a, T> where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(s.at, s.len, 0, body) }
+}
+
+impl<'a, T, N> Each for &'a [T; N] where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E { let s: &'a [T] = a; slice_each_ref_go(s.at, s.len, 0, body) }
+}
+impl<'a, T, N> EachAll for &'a [T; N] where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E { let s: &'a [T] = a; slice_each_ref_go(s.at, s.len, 0, body) }
+}
+
+impl<'a, T, N> Each for &'a mut [T; N] where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E { let s: &'a mut [T] = a; slice_each_mut_go(s.at, s.len, 0, body) }
+}
+impl<'a, T, N> EachAll for &'a mut [T; N] where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E { let s: &'a mut [T] = a; slice_each_mut_go(s.at, s.len, 0, body) }
+}
+
+impl<'a, T> Each for &'a Vec<T> where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(v.at, v.len, 0, body) }
+}
+impl<'a, T> EachAll for &'a Vec<T> where T: Use<[1, 1]> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(v.at, v.len, 0, body) }
+}
+
+impl<'a, T> Each for &'a mut Vec<T> where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(v.at, v.len, 0, body) }
+}
+impl<'a, T> EachAll for &'a mut Vec<T> where T: Use<[1, 1]> {
+    type Item = &'a mut T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(v.at, v.len, 0, body) }
+}
+
+// By-value `Vec<T>`: `Each` requires droppable `T` (`Use<[0, 1]>` default) so early
+// `break` drops remaining elements via `IntoIter`'s `Drop` (zero leaks); `EachAll`
+// drains strictly linear `T: Use<[1, 1]>` elements exhaustively (`F: Returns`).
+impl<T> Each for Vec<T> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(v: Vec<T>, body: fn(T) -> () / E) -> () / E {
+        iter_each(Vec::into_iter(v), body)
+    }
+}
+fn vec_each_all_go<T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(T) -> () / E) -> () / E where T: Use<[1, 1]> {
+    if(i < len) {
+        let tmp = Vec { at: at, cap: 0, len: 0 };
+        let item = unsafe { vec_take_at(&tmp, i) };
+        unsafe { vec_forget(tmp) };
+        body(item);
+        tail vec_each_all_go(at, len, i + 1, body)
+    } else { () }
+}
+impl<T> EachAll for Vec<T> where T: Use<[1, 1]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(v: Vec<T>, body: fn(T) -> () / E) -> () / E {
+        let parts = vec_parts_of(v);
+        vec_each_all_go(parts.at, parts.len, 0, body);
+        if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () }
+    }
+}
+
+impl<'a, T> Each for SliceIter<'a, T> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<'a, T> EachAll for SliceIter<'a, T> {
+    type Item = &'a T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E { iter_each(it, body) }
+}
+
+impl<T> Each for IntoIter<T> {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+}
+impl<T> EachAll for IntoIter<T> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+}
+
+impl<T, N> Each for [T; N] {
+    type Item = T;
+    #[inline(always)]
+    fn each_item<E: EffectRow>(a: [T; N], body: fn(T) -> () / E) -> () / E {
+        iter_each(Vec::into_iter(to_vec(a)), body)
+    }
+}
+impl<T, N> EachAll for [T; N] where T: Use<[1, 1]> {
+    type Item = T;
+    #[inline(always)]
+    fn each_all<E: EffectRow>(a: [T; N], body: fn(T) -> () / E) -> () / E {
+        let n = fixed_len_at(&a);
+        let mut i = 0usize;
+        while({ i < n }) { body(unsafe { read_out(fixed_at(&a, i)) }); i = i + 1 };
+        unsafe { let _: () = transmute(a); () }
+    }
+}

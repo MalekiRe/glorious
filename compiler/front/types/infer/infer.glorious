@@ -82,10 +82,16 @@ fn mismatch(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     let exp_s = shown(cx, expected);
     let fnd_s = shown(cx, found);
     let mut msg = str_cat((what, ": expected `", &exp_s, "`, found `", &fnd_s, "`"));
+    let ex_n = cx.s.nodes[find(&cx.s, expected)];
+    let fn_n = cx.s.nodes[find(&cx.s, found)];
+    let exp_is_unit = ex_n.k == T_TUPLE and { ex_n.n == 0 };
+    let fnd_is_unit = fn_n.k == T_TUPLE and { fn_n.n == 0 };
     let (code, help) = if(u != NONE) {
         let ename = cx.s.heads[u].name.as_str();
         push_parts(&mut msg, (" (effect `", ename, "` is not handled here)"));
         (String::from("E0202"), str_cat(("add `/ {", ename, "}` to the enclosing function signature, or handle `", ename, "` with `handle ... { ... }`")))
+    } else if(exp_is_unit and { not(fnd_is_unit) }) {
+        (String::from("E0201"), String::from("add a trailing semicolon `;` to ignore this value so the block evaluates to `()`, or use it (e.g. `... else { ... }`)"))
     } else {
         (String::from("E0201"), String::new())
     };
@@ -836,7 +842,28 @@ fn candidates(cx: &mut Cx, q: usize) -> Vec<usize> {
 fn scalar_ty(cx: &Cx, t: usize) -> Bool { let n = cx.s.nodes[find(&cx.s, t)]; n.k == T_CON and { n.n == 0 } and { scalar_name(cx.s.heads[n.h].name.as_str()) } }
 
 fn self_defaults(p: &Program, cx: &mut Cx, q: usize, known: Bool, only: usize) -> Bool {
-    let pq = cx.pends[q]; let ti = trait_info(p, cx, pq.trait_decl);
+    let pq = cx.pends[q];
+    let lr_tr = lang_trait(p, cx, "LoopResult");
+    when(lr_tr != NONE and { pq.trait_decl == lr_tr }) {
+        when(known) { return(false, @self_defaults) };
+        let selfx = find(&cx.s, pq.subject);
+        when(cx.s.nodes[selfx].k != T_VAR) { return(false, @self_defaults) };
+        let ax0 = find(&cx.s, pq.args); let an0 = cx.s.nodes[ax0];
+        when(an0.k != T_TUPLE or { an0.n < 1 }) { return(false, @self_defaults) };
+        let bx = find(&cx.s, kid(&cx.s, ax0, 0)); let bn = cx.s.nodes[bx];
+        let u = cx.s.unit;
+        let is_unit_or_plain = (bn.k == T_TUPLE and { bn.n == 0 })
+            or { bn.k == T_VAR and { match(cx.s.lits[bn.h]) { LitKind::Plain => true, _ => false } } };
+        if(is_unit_or_plain) {
+            let ok1 = unify(&mut cx.s, selfx, u);
+            let ok2 = unify(&mut cx.s, bx, u);
+            return(ok1 or { ok2 }, @self_defaults)
+        } else {
+            let opt = con2(&mut cx.s, "Result", bx, u);
+            return(unify(&mut cx.s, selfx, opt), @self_defaults)
+        }
+    };
+    let ti = trait_info(p, cx, pq.trait_decl);
     let ax = find(&cx.s, pq.args); let an = cx.s.nodes[ax];
     let mut places = Vec::new();
     when(an.k == T_TUPLE) {
@@ -2057,7 +2084,7 @@ fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: 
         }
     };
     let (f, cn) = match(cx.hir.ex[callee]) {
-        HExpr::Decl(d, tok, ta) => let ex = explicit_ta(p, cx, ta, call_ta); (decl_type(p, cx, d, &ex, c_at), CallName::Tok(tok)),
+        HExpr::Decl(d, tok, ta) => let ex = explicit_ta(p, cx, ta, call_ta); (decl_type(p, cx, d, &ex, c_at), if(tok != HNONE) { CallName::Tok(tok) } else { CallName::Decl(d) }),
         HExpr::Local(l) => (local_lookup(cx, l), CallName::Local(l)),
         HExpr::Unresolved(tok, ta) => let ex = explicit_ta(p, cx, ta, call_ta); (unresolved_name_type(p, cx, tok, &ex), CallName::Tok(tok)),
         HExpr::Block(_, _, bk) => (if(bk == BLK_PLAIN) { callable_of(p, cx, callee, NONE) } else { infer(p, cx, callee, NONE) }, CallName::Plain),

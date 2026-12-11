@@ -898,6 +898,17 @@ fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Ass
                 finish(p, m, Kind::BinaryExpr); shape = S_CALL
             }
         } else if(cl(p, 0) == OP) { let msg = no_infix(p); fail_string(p, msg); going = false }
+        else if(at_dots(p) and { 5 >= min }) {
+            when(last) { (prec2, _) => when(prec2 == 5) {
+                let msg = String::from("`..` does not group with another range: write brackets"); fail_string(p, msg)
+            } };
+            last = Some((5, Assoc::Non));
+            if(is_p(p, 2, "=")) { bump2(p); bump(p) }
+            else if(is_o(p, 2, "=-")) { bump2(p); bump(p) }
+            else { bump2(p) };
+            parse_binary(p, 6, no_block, Some((5, Assoc::Non)));
+            finish(p, m, Kind::RangeExpr); shape = S_CALL
+        }
         else if(at_w(p, "is") and { 4 >= min }) { bump(p); pattern(p); finish(p, m, Kind::IsExpr); shape = S_CALL }
         else { going = false }
     };
@@ -965,7 +976,7 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
                 close(p, "}"); finish(p, m, Kind::RecordExpr); shape = S_CALL
             } else if(no_block) { going = false } else { trailing_blocks(p); finish(p, m, Kind::CallExpr); shape = S_CALL }
         } else if(at_p(p, "[")) { bump(p); expr(p); close(p, "]"); finish(p, m, Kind::IndexExpr); shape = S_CALL }
-        else if(at_p(p, ".")) {
+        else if(at_p(p, ".") and { not(at_dots(p)) }) {
             let c1 = cl(p, 1);
             if(c1 == INT or { c1 == IDENT }) {
                 let is_await = c1 == IDENT and { tx(p, 1) == "await" } and { not(is_p(p, 2, "(")) };
@@ -1119,7 +1130,7 @@ fn clause(p: &mut P) -> ClauseRead {
 
 fn stmt_hint(p: &mut P) {
     if(at_w(p, "return") and { operand(p, 1) }) { fail(p, "`return` is the library's function of a value and the function's label, `return(value, @f)`; or the value is written last, without `;`") }
-    else if(at_w(p, "for") and { cl(p, 1) == IDENT } and { is_w(p, 2, "in") }) { fail(p, "there is no `for .. in` loop: go through an iterator with `for_each(&mut it, { (x) => .. })`, or loop with `while({ condition }, { body })`") }
+    else if(at_w(p, "for") and { cl(p, 1) == IDENT } and { is_w(p, 2, "in") }) { fail(p, "there is no `for .. in` loop: write `for(0..n) { x => ... }` or `for(&xs) { x => ... }`") }
     else if(at_w(p, "match") and { operand(p, 1) }) { fail(p, "`match` is given what it matches in parentheses: `match(x) { pattern => .. }`") }
     else if(at_w(p, "if") and { is_w(p, 1, "let") }) { fail(p, "`if let` is not read: test with `is`, `if(a is Some(x)) { .. } else { .. }`") }
     else if(at_w(p, "while") and { is_w(p, 1, "let") }) { fail(p, "`while let` is not read: test with `is`, `while({ a is Some(x) }) { .. }`") }

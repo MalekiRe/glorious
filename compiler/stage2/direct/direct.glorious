@@ -236,7 +236,7 @@ struct LowerEnv {
     ct_is_enum_of_d: usize, ct_is_struct_of_d: usize, ct_variant_count_of_d: usize, ct_variant_tag_d: usize,
     ct_for_fields_d: usize, ct_for_fields_mut_d: usize, ct_for_fields_of_d: usize, ct_for_fields_pair_d: usize,
     ct_for_variants_d: usize, ct_for_variants_mut_d: usize, ct_for_variants_of_d: usize, ct_for_variants_pair_d: usize,
-    ct_unroll_d: usize, string_decl: usize,
+    ct_unroll_d: usize, string_decl: usize, break_d: usize, cont_d: usize,
     bind_tys: HashMap<usize, usize>, call_targs: HashMap<usize, Vec<usize>>, ctors_of: HashMap<usize, Vec<usize>>,
     unit_ty: usize, int_ty: usize, bool_ty: usize, bool_decl: usize, true_tag: usize, false_tag: usize,
     strref_decl: usize, strref_ty: usize, strref_tag: usize, ptr_mut_tag: usize,
@@ -773,7 +773,7 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     }
     else if(pn.k == T_TUPLE and { an.k == T_TUPLE }) { pn.n == an.n and { all_of(pn.n) { i => self_matches(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i]) } } }
     else if(pn.k == T_FN and { an.k == T_FN }) { pn.n == an.n }
-    else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } else { false }
+    else if(pn.k == T_REF and { an.k == T_REF }) { pn.h == an.h and { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } } else { false }
 }
 fn classify_lower_diag(msg: &str) -> (&'static str, &'static str) {
     if(msg.starts_with("comptime_assert") or { msg.starts_with("comptime:") } or { msg.contains("comptime ") }) {
@@ -900,7 +900,14 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
         let found_u = find_in_bucket(&le.free_fns_by_name, mh) { d =>
             p.decls[d].name.as_str() == mname and { let ps0 = fn_params(&cx.s, fn_sig(p, cx, d).ty); ps0.len() > 0 and { self_matches(cx, strip_refs(&cx.s, ps0[0]), base) } }
         };
-        when(found_u != NONE) { let sig = fn_sig(p, cx, found_u); return(method_res(cx, ensure_fn_at(p, cx, le, found_u, call_ty_store), sig.ty), @resolve_method_call) }
+        when(found_u != NONE) {
+            let sig = fn_sig(p, cx, found_u);
+            let ps0 = fn_params(&cx.s, sig.ty);
+            let p0k = if(ps0.len() > 0) { cx.s.nodes[find(&cx.s, ps0[0])].k } else { T_TUPLE };
+            let wr = if(p0k == T_PARAM) { NONE } else { sig_param0_ref_depth(cx, sig.ty) };
+            let pair = ensure_fn_at(p, cx, le, found_u, call_ty_store);
+            return(Some((pair.0, pair.1, wr)), @resolve_method_call)
+        }
     };
     None
 }
@@ -2946,6 +2953,21 @@ fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
         None => abort_at(p, fc.file, t.tokens[mtok].start, String::from("direct: unresolved method ") + mname)
     }
 }
+fn lower_call_fallback(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    e: usize, callee: usize, cdecl: usize, cname: &str, tok: usize, args: &Vec<usize>, call_ta: usize, rty: usize, call_pos: usize
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let (fa, fty) = if(call_ta != HNONE and { cdecl != HNONE } and { p.decls[cdecl].kind == K_FN or { p.decls[cdecl].kind == K_BLOCK_FN } }) {
+        let ta0 = match(cx.hir.ex[callee]) { HExpr::Decl(_, _, ta) => ta, _ => HNONE };
+        let mut cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+        merge_cst_const_targs(p, cx, le, fc.file, cdecl, ta0, call_ta, &mut cta);
+        let (fid, fty0) = ensure_fn_with_targs(p, cx, le, cdecl, expr_store_ty(cx, callee), &cta);
+        (anf_closure(anf, fid, Vec::new(), fty0), fty0)
+    } else { lower_expr(p, cx, le, fc, anf, callee) };
+    lower_call_args(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), args, NONE, rty)
+}
+
 fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, callee: usize, args_sp: HSpan, call_ta: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (t, args) = (ftree(p, fc.file), hir_ids(cx, args_sp));
     let (cname, tok, cdecl) = callee_tok_name(t, cx, callee);
@@ -3010,7 +3032,26 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
     } else if(is_prelude_fn(p, cdecl, "if") and { args.len() == 3 } and { is_result_expr(cx, le, args[0]) }) { lower_if(p, cx, le, fc, anf, args[0], args[1], args[2], rty) }
     else if(is_prelude_fn(p, cdecl, "if") and { args.len() == 2 } and { is_result_expr(cx, le, args[0]) }) { lower_if_val(p, cx, le, fc, anf, args[0], args[1], rty, e) }
     else if(is_prelude_fn(p, cdecl, "match") and { args.len() == 2 }) { lower_match(p, cx, le, fc, anf, args[0], args[1], rty) }
-    else if(is_prelude_fn(p, cdecl, "while") and { args.len() == 2 } and { is_while_bool_cond(cx, le, args[0]) }) { lower_while(p, cx, le, fc, anf, args[0], args[1]) }
+    else if(is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "while_loop") }) {
+        if(args.len() == 2) {
+            match(try_lower_while(p, cx, le, fc, anf, e, args[0], args[1], rty)) {
+                Some(res) => res,
+                None => lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos)
+            }
+        } else { lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos) }
+    }
+    else if((is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") }) and { args.len() == 2 }) {
+        match(try_lower_for(p, cx, le, fc, anf, e, args[0], args[1], rty, is_prelude_fn(p, cdecl, "for_all"))) {
+            Some(res) => res,
+            None => lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos)
+        }
+    }
+    else if(is_prelude_fn(p, cdecl, "loop") and { args.len() == 1 }) {
+        match(try_lower_loop(p, cx, le, fc, anf, e, args[0], rty)) {
+            Some(res) => res,
+            None => lower_call_fallback(p, cx, le, fc, anf, e, callee, cdecl, cname, tok, &args, call_ta, rty, call_pos)
+        }
+    }
     else if(cname == "cancel" and { args.len() == 1 }) { let (ka, _) = lower_expr(p, cx, le, fc, anf, args[0]); (anf_push(anf, Tm::Cancel(ka, 0), le.unit_ty), le.unit_ty) }
     else if(cname == "c_callback" and { args.len() == 2 }) {
         let (fa, _) = lower_expr(p, cx, le, fc, anf, args[0]);
@@ -4757,6 +4798,771 @@ fn lower_while(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
     (anf_call(anf, anf_closure(anf, loop_id, cap_atoms, loop_fty), Vec::new(), loop_fty, le.unit_ty), le.unit_ty)
 }
 
+// ---------------------------------------------------------------- Direct CPU/GPU structured loops (`for`/`for_all`/`while`/`loop` with `break`/`continue`)
+
+struct LoopCtrl { is_opt: Bool, step_ty: usize, opt_ty: usize, break_d: usize, cont_d: usize }
+impl Use<[0, *]> for LoopCtrl {}
+
+fn make_loop_ctrl(le: &LowerEnv, is_opt: Bool, opt_ty: usize) -> LoopCtrl / {CoreEmit} {
+    let step_ty = if(is_opt) { emit_ty(Ty::Tuple(emit_ty_list(vec2(le.int_ty, opt_ty)))) } else { le.int_ty };
+    LoopCtrl { is_opt: is_opt, step_ty: step_ty, opt_ty: opt_ty, break_d: le.break_d, cont_d: le.cont_d }
+}
+fn loop_step_normal(le: &LowerEnv, anf: &mut OpenAnf, lc: LoopCtrl) -> Atom / {CoreEmit} {
+    if(lc.is_opt) { let n = lower_none_val(le, anf, lc.opt_ty).0; anf_ctor(anf, 0, vec2(Atom::Int(0i128), n), lc.step_ty) }
+    else { Atom::Int(0i128) }
+}
+fn loop_step_continue(le: &LowerEnv, anf: &mut OpenAnf, lc: LoopCtrl) -> Atom / {CoreEmit} {
+    if(lc.is_opt) { let n = lower_none_val(le, anf, lc.opt_ty).0; anf_ctor(anf, 0, vec2(Atom::Int(1i128), n), lc.step_ty) }
+    else { Atom::Int(1i128) }
+}
+fn loop_step_break(le: &LowerEnv, anf: &mut OpenAnf, lc: LoopCtrl, val_a: Atom) -> Atom / {CoreEmit} {
+    if(lc.is_opt) { let s = anf_ctor(anf, le.true_tag, vec1(val_a), lc.opt_ty); anf_ctor(anf, 0, vec2(Atom::Int(2i128), s), lc.step_ty) }
+    else { Atom::Int(2i128) }
+}
+fn loop_step_tag(le: &LowerEnv, anf: &mut OpenAnf, lc: LoopCtrl, res_a: Atom) -> Atom / {CoreEmit} {
+    if(lc.is_opt) { let v = atom_slot(ensure_var_atom(anf, res_a, lc.step_ty)); anf_let(anf, Rhs::Place(v, emit_nums(vec1(0))), le.int_ty) }
+    else { res_a }
+}
+fn loop_step_opt(le: &LowerEnv, anf: &mut OpenAnf, lc: LoopCtrl, res_a: Atom) -> Atom / {CoreEmit} {
+    let v = atom_slot(ensure_var_atom(anf, res_a, lc.step_ty)); anf_let(anf, Rhs::Place(v, emit_nums(vec1(1))), lc.opt_ty)
+}
+fn loop_done_val(le: &LowerEnv, anf: &mut OpenAnf, is_opt: Bool, rty: usize) -> Atom / {CoreEmit} {
+    if(is_opt) { lower_none_val(le, anf, rty).0 } else { lower_unit(le, anf).0 }
+}
+
+fn is_loop_call_decl(p: &Source, d: usize) -> Bool {
+    is_prelude_fn(p, d, "for") or { is_prelude_fn(p, d, "for_all") } or { is_prelude_fn(p, d, "while") } or { is_prelude_fn(p, d, "while_loop") } or { is_prelude_fn(p, d, "loop") }
+}
+fn row_has_loop_ctrl(cx: &mut Cx, le: &LowerEnv, t: usize, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(false, @row_has_loop_ctrl) };
+    let x = resolve_deep(cx, le, t, 0);
+    when(x == NONE) { return(false, @row_has_loop_ctrl) };
+    let n = cx.s.nodes[x];
+    if(n.k == T_EFF) { cx.s.heads[n.h].name.as_str() == "LoopControl" }
+    else if(n.k == T_ROW) {
+        any_of(n.n) { i => row_has_loop_ctrl(cx, le, cx.s.kids[n.a + i], depth + 1) }
+            or { n.row != NONE and { row_has_loop_ctrl(cx, le, n.row, depth + 1) } }
+    } else if(n.k == T_TUPLE) { any_of(n.n) { i => row_has_loop_ctrl(cx, le, cx.s.kids[n.a + i], depth + 1) } }
+    else if(n.k == T_FN) {
+        let (es, rtail) = fn_row(&cx.s, x);
+        any_of(es.len()) { i => row_has_loop_ctrl(cx, le, es[i], depth + 1) }
+            or { rtail != NONE and { row_has_loop_ctrl(cx, le, rtail, depth + 1) } }
+    }
+    else { false }
+}
+fn callee_performs_loop_ctrl(p: &Source, cx: &mut Cx, le: &LowerEnv, callee: usize, cdecl: usize) -> Bool {
+    if(row_has_loop_ctrl(cx, le, expr_store_ty(cx, callee), 0)) { true }
+    else if(cdecl != HNONE and { p.decls[cdecl].kind == K_FN or { p.decls[cdecl].kind == K_BLOCK_FN } }) {
+        row_has_loop_ctrl(cx, le, fn_sig(p, cx, cdecl).ty, 0)
+    } else { false }
+}
+fn lc_max(a: usize, b: usize) -> usize { if(a > b) { a } else { b } }
+
+// Returns 0 = no break/continue, 1 = structured break/continue only, 2 = dynamic/unsupported LoopControl.
+fn branch_loop_ctrl_status(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, e: usize, break_d: usize, cont_d: usize) -> usize / {CoreEmit, LowerErr} {
+    match(cx.hir.ex[e]) {
+        HExpr::Block(ss, _, bk) => if(bk == BLK_PLAIN) { stmts_loop_ctrl_status(p, cx, le, file, ss, break_d, cont_d) } else { if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 } },
+        HExpr::Closure(cs, _, _) => if(cs.len == 1) {
+            let cl = cx.hir.cl[cx.hir.ids[cs.start]];
+            let simple_pat = cl.guard == HNONE and { cl.pats.len <= 1 } and {
+                cl.pats.len == 0 or { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Wild => true, HPat::Bind(_, false, _) => true, _ => false } }
+            };
+            if(simple_pat) { stmts_loop_ctrl_status(p, cx, le, file, cl.stmts, break_d, cont_d) }
+            else if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+        } else if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 },
+        _ => if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+    }
+}
+fn expr_has_any_loop_ctrl(p: &Source, cx: &mut Cx, le: &LowerEnv, file: usize, e: usize, break_d: usize, cont_d: usize) -> Bool {
+    when(e == HNONE) { return(false, @expr_has_any_loop_ctrl) };
+    let t = ftree(p, file);
+    match(cx.hir.ex[e]) {
+        HExpr::Call(callee, args_sp, _) =>
+            let (_, _, cdecl) = callee_tok_name(t, cx, callee);
+            if(cdecl != HNONE and { cdecl == break_d or { cdecl == cont_d } }) { true }
+            else if(is_loop_call_decl(p, cdecl)) {
+                (is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") }) and { args_sp.len >= 1 } and { expr_has_any_loop_ctrl(p, cx, le, file, cx.hir.ids[args_sp.start], break_d, cont_d) }
+            } else {
+                callee_performs_loop_ctrl(p, cx, le, callee, cdecl)
+                    or { expr_has_any_loop_ctrl(p, cx, le, file, callee, break_d, cont_d) }
+                    or { any_of(args_sp.len) { k => expr_has_any_loop_ctrl(p, cx, le, file, cx.hir.ids[args_sp.start + k], break_d, cont_d) } }
+            },
+        HExpr::DotCall(recv, _, d, args_sp, _) =>
+            callee_performs_loop_ctrl(p, cx, le, e, d)
+                or { expr_has_any_loop_ctrl(p, cx, le, file, recv, break_d, cont_d) }
+                or { any_of(args_sp.len) { k => expr_has_any_loop_ctrl(p, cx, le, file, cx.hir.ids[args_sp.start + k], break_d, cont_d) } },
+        HExpr::Block(ss, _, _) => stmts_have_any_loop_ctrl(p, cx, le, file, ss, 0, break_d, cont_d),
+        HExpr::Closure(cs, _, _) => any_of(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; (cl.guard != HNONE and { expr_has_any_loop_ctrl(p, cx, le, file, cl.guard, break_d, cont_d) }) or { stmts_have_any_loop_ctrl(p, cx, le, file, cl.stmts, 0, break_d, cont_d) } },
+        HExpr::Handle(subj, cs) =>
+            let catches_lc = any_of(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; cl.pats.len > 0 and { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Ctor(d, _, _, _) => d == break_d or { d == cont_d }, _ => false } } };
+            (not(catches_lc) and { expr_has_any_loop_ctrl(p, cx, le, file, subj, break_d, cont_d) })
+                or { any_of(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; stmts_have_any_loop_ctrl(p, cx, le, file, cl.stmts, 0, break_d, cont_d) } },
+        _ => let mut hit = false; for_hex_sub(&cx.hir, e) { sub => when(not(hit) and { expr_has_any_loop_ctrl(p, cx, le, file, sub, break_d, cont_d) }) { hit = true } }; hit
+    }
+}
+fn stmts_have_any_loop_ctrl(p: &Source, cx: &mut Cx, le: &LowerEnv, file: usize, ss: HSpan, from: usize, break_d: usize, cont_d: usize) -> Bool {
+    from < ss.len and { any_of(ss.len - from) { off => match(cx.hir.st[cx.hir.ids[ss.start + from + off]]) {
+        HStmt::Let(_, _, init_e, _) => init_e != HNONE and { expr_has_any_loop_ctrl(p, cx, le, file, init_e, break_d, cont_d) },
+        HStmt::Expr(e, _) => expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d),
+        HStmt::Defer(e) => expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d),
+        HStmt::Assign(lhs, rhs, _, _) => expr_has_any_loop_ctrl(p, cx, le, file, lhs, break_d, cont_d) or { expr_has_any_loop_ctrl(p, cx, le, file, rhs, break_d, cont_d) },
+        HStmt::ItemFn(_) => false
+    } } }
+}
+fn expr_loop_ctrl_status(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, e: usize, break_d: usize, cont_d: usize) -> usize / {CoreEmit, LowerErr} {
+    when(e == HNONE) { return(0, @expr_loop_ctrl_status) };
+    let t = ftree(p, file);
+    match(cx.hir.ex[e]) {
+        HExpr::Block(ss, _, bk) => if(bk == BLK_PLAIN) { stmts_loop_ctrl_status(p, cx, le, file, ss, break_d, cont_d) } else if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 },
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) =>
+            let op = tok_text(t, op_tok);
+            if(op == "else" and { is_prelude_fn(p, op_decl, "else") }) {
+                match(is_if2_call(p, t, cx, le, lhs)) {
+                    Some((c_e, th_e)) =>
+                        if(match(cx.hir.ex[c_e]) { HExpr::Is(_, _) => true, _ => false } or { expr_has_any_loop_ctrl(p, cx, le, file, c_e, break_d, cont_d) }) {
+                            if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+                        } else {
+                            lc_max(branch_loop_ctrl_status(p, cx, le, file, th_e, break_d, cont_d), branch_loop_ctrl_status(p, cx, le, file, rhs, break_d, cont_d))
+                        },
+                    None => if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+                }
+            } else if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 },
+        HExpr::Call(callee, args_sp, _) =>
+            let (_, _, cdecl) = callee_tok_name(t, cx, callee);
+            if(cdecl != HNONE and { cdecl == break_d } and { args_sp.len == 1 }) {
+                if(expr_has_any_loop_ctrl(p, cx, le, file, cx.hir.ids[args_sp.start], break_d, cont_d)) { 2 } else { 1 }
+            } else if(cdecl != HNONE and { cdecl == cont_d } and { args_sp.len == 0 }) { 1 }
+            else if((is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") }) and { args_sp.len == 2 or { is_prelude_fn(p, cdecl, "if") and { args_sp.len == 3 } } }) {
+                let c_e = cx.hir.ids[args_sp.start];
+                let th_e = cx.hir.ids[args_sp.start + 1];
+                if(match(cx.hir.ex[c_e]) { HExpr::Is(_, _) => true, _ => false } or { not(is_result_ty(cx, le, c_e)) } or { expr_has_any_loop_ctrl(p, cx, le, file, c_e, break_d, cont_d) }) {
+                    if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+                } else {
+                    let s1 = branch_loop_ctrl_status(p, cx, le, file, th_e, break_d, cont_d);
+                    let s2 = if(args_sp.len == 3) { branch_loop_ctrl_status(p, cx, le, file, cx.hir.ids[args_sp.start + 2], break_d, cont_d) } else { 0 };
+                    lc_max(s1, s2)
+                }
+            } else if(is_loop_call_decl(p, cdecl)) {
+                if((is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") }) and { args_sp.len >= 1 } and { expr_has_any_loop_ctrl(p, cx, le, file, cx.hir.ids[args_sp.start], break_d, cont_d) }) { 2 } else { 0 }
+            } else if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 },
+        _ => if(expr_has_any_loop_ctrl(p, cx, le, file, e, break_d, cont_d)) { 2 } else { 0 }
+    }
+}
+fn stmts_loop_ctrl_status(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, ss: HSpan, break_d: usize, cont_d: usize) -> usize / {CoreEmit, LowerErr} {
+    let mut st = 0usize;
+    for_n(ss.len) { i =>
+        when(st < 2) {
+            match(cx.hir.st[cx.hir.ids[ss.start + i]]) {
+                HStmt::Let(pat_q, _, init_e, _) =>
+                    if(init_e != HNONE and { expr_has_any_loop_ctrl(p, cx, le, file, init_e, break_d, cont_d) }) { st = 2 }
+                    else when(stmts_have_any_loop_ctrl(p, cx, le, file, ss, i + 1, break_d, cont_d)) {
+                        match(cx.hir.pt[pat_q]) {
+                            HPat::Wild => (),
+                            HPat::Bind(lid, _, _) =>
+                                let vst = expr_store_ty(cx, init_e);
+                                when(ref_depth(cx, le, vst) == 0 and { type_needs_drop(p, cx, le, vst) }) {
+                                    let mut ms = MoveScan { whole: false, partial: false, in_clo: false, reassigned: false };
+                                    scan_moves_stmts(p, cx, le, file, ss, i + 1, lid, false, &mut ms);
+                                    when(ms.whole or { ms.partial }) { st = 2 }
+                                },
+                            _ => st = 2
+                        }
+                    },
+                HStmt::Assign(lhs, rhs, _, _) => when(expr_has_any_loop_ctrl(p, cx, le, file, lhs, break_d, cont_d) or { expr_has_any_loop_ctrl(p, cx, le, file, rhs, break_d, cont_d) }) { st = 2 },
+                HStmt::Defer(de) => when(expr_has_any_loop_ctrl(p, cx, le, file, de, break_d, cont_d)) { st = 2 },
+                HStmt::Expr(e, _) => st = lc_max(st, expr_loop_ctrl_status(p, cx, le, file, e, break_d, cont_d)),
+                HStmt::ItemFn(_) => ()
+            }
+        }
+    };
+    st
+}
+
+fn lower_loop_branch(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, found_opt: Option<(Atom, usize, usize)>, lc: LoopCtrl) -> Atom / {CoreEmit, LowerErr} {
+    match(cx.hir.ex[e]) {
+        HExpr::Block(ss, _, _) => with_scope(fc) { fc => lower_loop_stmts(p, cx, le, fc, anf, ss, 0, lc) },
+        HExpr::Closure(cs, _, _) => if(cs.len == 1) {
+            let cl = cx.hir.cl[cx.hir.ids[cs.start]];
+            with_scope(fc) { fc =>
+                when(cl.pats.len == 1) {
+                    when(found_opt) { (fa, fty, fst) =>
+                        match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) {
+                            HPat::Bind(lid, _, _) => let fslot = atom_slot(ensure_var_atom(anf, fa, fty)); Vec::push(&mut fc.binds, mk_bind_st(lid, fslot, fty, false, fst)),
+                            _ => ()
+                        }
+                    }
+                };
+                lower_loop_stmts(p, cx, le, fc, anf, cl.stmts, 0, lc)
+            }
+        } else { let _ = lower_block_body(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc) },
+        _ => let _ = lower_expr(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc)
+    }
+}
+fn lower_loop_if(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, cond_e: usize, then_e: usize, else_e: usize, lc: LoopCtrl) -> Atom / {CoreEmit, LowerErr} {
+    let mut ctemps: Vec<usize> = Vec::new();
+    collect_borrowing_temps(p, cx, le, fc, cond_e, false, &mut ctemps);
+    let (ca, cty) = if(ctemps.len() > 0) {
+        with_hoisted_temps(p, cx, le, fc, anf, &ctemps, 0) { cx, le, fci, ai => lower_expr(p, cx, le, fci, ai, cond_e) }
+    } else { lower_expr(p, cx, le, fc, anf, cond_e) };
+    let cond_st = resolve_deep(cx, le, expr_store_ty(cx, cond_e), 0);
+    let ok_st = if(is_k(cx, cond_st, T_CON) and { cx.s.nodes[cond_st].n == 2 }) { resolve_store_ty(cx, le, cx.s.kids[cx.s.nodes[cond_st].a]) } else { NONE };
+    let is_bool = cty == le.bool_ty or { ok_st == NONE } or { is_k(cx, ok_st, T_TUPLE) and { cx.s.nodes[ok_st].n == 0 } };
+    let ok_ty = if(is_bool) { le.unit_ty } else { lower_ty(p, cx, le, ok_st) };
+    with_switch1(fc, anf, "%lif_", ca, cty, lc.step_ty) { ofn, fc, inner_binds, nc =>
+        if(is_bool) {
+            with_ctx_clause(ofn, fc, shift_binds(inner_binds, 1), vec1(emit_bool_pat(le.true_tag)), 1 + nc) { fc0, a0 =>
+                lower_loop_branch(p, cx, le, fc0, a0, then_e, None, lc)
+            };
+            with_ctx_clause(ofn, fc, shift_binds(inner_binds, 1), vec1(emit_bool_pat(le.false_tag)), 1 + nc) { fc1, a1 =>
+                if(else_e != HNONE) { lower_loop_branch(p, cx, le, fc1, a1, else_e, None, lc) } else { loop_step_normal(le, a1, lc) }
+            }
+        } else {
+            with_ctx_clause(ofn, fc, shift_binds(inner_binds, 1), vec1(emit_bind_ctor_pat(le.true_tag)), 2 + nc) { fc0, a0 =>
+                lower_loop_branch(p, cx, le, fc0, a0, then_e, Some((Atom::Var(1 + nc), ok_ty, ok_st)), lc)
+            };
+            with_ctx_clause(ofn, fc, shift_binds(inner_binds, 1), vec1(emit_pat(Pat::Wild)), 1 + nc) { fc1, a1 =>
+                if(else_e != HNONE) { lower_loop_branch(p, cx, le, fc1, a1, else_e, None, lc) } else { loop_step_normal(le, a1, lc) }
+            }
+        }
+    }.0
+}
+fn lower_loop_ctrl_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, lc: LoopCtrl) -> Atom / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    match(cx.hir.ex[e]) {
+        HExpr::Block(ss, _, _) => with_scope(fc) { fc => lower_loop_stmts(p, cx, le, fc, anf, ss, 0, lc) },
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) =>
+            let op = tok_text(t, op_tok);
+            if(op == "else" and { is_prelude_fn(p, op_decl, "else") }) {
+                match(is_if2_call(p, t, cx, le, lhs)) {
+                    Some((c_e, th_e)) => lower_loop_if(p, cx, le, fc, anf, c_e, th_e, rhs, lc),
+                    None => let _ = lower_expr(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc)
+                }
+            } else { let _ = lower_expr(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc) },
+        HExpr::Call(callee, args_sp, _) =>
+            let (_, _, cdecl) = callee_tok_name(t, cx, callee);
+            if(cdecl != HNONE and { cdecl == lc.break_d } and { args_sp.len == 1 }) {
+                let (va, _) = lower_expr(p, cx, le, fc, anf, cx.hir.ids[args_sp.start]);
+                loop_step_break(le, anf, lc, va)
+            } else if(cdecl != HNONE and { cdecl == lc.cont_d } and { args_sp.len == 0 }) {
+                loop_step_continue(le, anf, lc)
+            } else if((is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") }) and { args_sp.len >= 2 }) {
+                let c_e = cx.hir.ids[args_sp.start];
+                let th_e = cx.hir.ids[args_sp.start + 1];
+                let el_e = if(args_sp.len == 3) { cx.hir.ids[args_sp.start + 2] } else { HNONE };
+                lower_loop_if(p, cx, le, fc, anf, c_e, th_e, el_e, lc)
+            } else { let _ = lower_expr(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc) },
+        _ => let _ = lower_expr(p, cx, le, fc, anf, e); loop_step_normal(le, anf, lc)
+    }
+}
+fn lower_loop_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: HSpan, idx: usize, lc: LoopCtrl) -> Atom / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let (mut i, mut early): (usize, Option<Atom>) = (idx, None);
+    while({ early.is_none() and { i < stmts.len } }) {
+        match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+            HStmt::Let(pat_q, _, init_e, is_mut) => when(init_e != HNONE) {
+                let vst = expr_store_ty(cx, init_e);
+                let (va, vty) = lower_expr(p, cx, le, fc, anf, init_e);
+                let (in_nd, in_rs) = (le.last_expr_no_drop, le.last_expr_is_resump);
+                let drop_opt = if(in_rs) { Some(ensure_resump_drop_glue(le, vty)) } else if(in_nd or { ref_depth(cx, le, vst) > 0 }) { None } else { ensure_drop_glue(p, cx, le, vst) };
+                match(cx.hir.pt[pat_q]) {
+                    HPat::Wild => emit_drop_val_opt(le, fc, anf, va, vty, drop_opt),
+                    HPat::Bind(lid, _, _) =>
+                        let need_cell = is_mut or { drop_opt.is_some() } or { HashMap::get_or(&le.borrowed_lids, &lid, 0) != 0 };
+                        if(need_cell) {
+                            let (ref_ty, _, cap_atoms, cap_tys, inner_binds) = prep_cell_binds_st(fc, vty, lid, true, vst);
+                            early = Some(with_cell_scope(fc, anf, "%lcell_", va, ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
+                                match(drop_opt) {
+                                    Some((dfid, dfty)) =>
+                                        let cl_clo = make_drop_guard_clo(le, fci, ai, Atom::Var(0), ref_ty, dfid, dfty);
+                                        let (bd_caps, bd_ctys, bd_binds) = capture_env(fci);
+                                        let (bd_clo, _) = with_thunk_clo(fci, ai, "%ldrop_bd_", bd_caps, bd_ctys, bd_binds) { fci_bd, bd_anf => (lower_loop_stmts(p, cx, le, fci_bd, bd_anf, stmts, i + 1, lc), lc.step_ty) };
+                                        (anf_push(ai, Tm::Guard(cl_clo, bd_clo, 0), lc.step_ty), lc.step_ty),
+                                    None => (lower_loop_stmts(p, cx, le, fci, ai, stmts, i + 1, lc), lc.step_ty)
+                                }
+                            }.0)
+                        } else {
+                            let slot = atom_slot(ensure_var_atom(anf, va, vty));
+                            Vec::push(&mut fc.binds, mk_bind_st(lid, slot, vty, false, vst))
+                        },
+                    _ => emit_drop_val_opt(le, fc, anf, va, vty, drop_opt)
+                }
+            },
+            HStmt::Assign(lhs, rhs, _, _) =>
+                let mut atemps: Vec<usize> = Vec::new();
+                collect_borrowing_temps(p, cx, le, fc, lhs, false, &mut atemps);
+                collect_borrowing_temps(p, cx, le, fc, rhs, false, &mut atemps);
+                if(atemps.len() > 0) {
+                    let _ = with_hoisted_temps(p, cx, le, fc, anf, &atemps, 0) { cx, le, fci, ai => lower_assign_core(p, cx, le, fci, ai, lhs, rhs); lower_unit(le, ai) }; ()
+                } else { lower_assign_core(p, cx, le, fc, anf, lhs, rhs) },
+            HStmt::Defer(de) =>
+                let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+                let (cl_clo, _) = with_thunk_clo(fc, anf, "%ldefer_cl_", copy_vec(&cap_atoms), clone(&cap_tys), shift_binds(&base_binds, 0)) { fci_cl, cl_anf => let _ = lower_expr(p, cx, le, fci_cl, cl_anf, de); lower_unit(le, cl_anf) };
+                let (bd_clo, _) = with_thunk_clo(fc, anf, "%ldefer_bd_", cap_atoms, cap_tys, base_binds) { fci_bd, bd_anf => (lower_loop_stmts(p, cx, le, fci_bd, bd_anf, stmts, i + 1, lc), lc.step_ty) };
+                early = Some(anf_push(anf, Tm::Guard(cl_clo, bd_clo, 0), lc.step_ty)),
+            HStmt::Expr(e, semi) =>
+                let es = expr_loop_ctrl_status(p, cx, le, fc.file, e, lc.break_d, lc.cont_d);
+                if(es == 0) {
+                    let if2 = if(semi) { is_if2_call(p, t, cx, le, e) } else { None };
+                    let mut etemps: Vec<usize> = Vec::new();
+                    when(if2.is_none()) { collect_borrowing_temps(p, cx, le, fc, e, false, &mut etemps) };
+                    let res = match(if2) {
+                        Some((c_e, th_e)) => let uty = le.unit_ty; lower_if(p, cx, le, fc, anf, c_e, th_e, HNONE, uty),
+                        None => if(etemps.len() > 0) {
+                            with_hoisted_temps(p, cx, le, fc, anf, &etemps, 0) { cx, le, fci, ai => lower_expr(p, cx, le, fci, ai, e) }
+                        } else { lower_expr(p, cx, le, fc, anf, e) }
+                    };
+                    let (semi_nd, semi_rs) = (le.last_expr_no_drop, le.last_expr_is_resump);
+                    let semi_drop = if(semi and { if2.is_none() }) {
+                        if(semi_rs) { Some(ensure_resump_drop_glue(le, res.1)) }
+                        else if(semi_nd) { None }
+                        else { let est = expr_store_ty(cx, e); if(ref_depth(cx, le, est) == 0) { ensure_drop_glue(p, cx, le, est) } else { None } }
+                    } else { None };
+                    emit_drop_val_opt(le, fc, anf, res.0, res.1, semi_drop)
+                } else {
+                    let step_v = lower_loop_ctrl_expr(p, cx, le, fc, anf, e, lc);
+                    let is_direct_jump = match(cx.hir.ex[e]) {
+                        HExpr::Call(ce, _, _) => let d = callee_tok_name(t, cx, ce).2; d != HNONE and { d == lc.break_d or { d == lc.cont_d } },
+                        _ => false
+                    };
+                    if(is_direct_jump or { i + 1 >= stmts.len }) {
+                        early = Some(step_v)
+                    } else {
+                        let tag_a = loop_step_tag(le, anf, lc, step_v);
+                        let (mut cap_atoms, mut cap_tys, base_binds) = capture_env(fc);
+                        let sv_slot = 1 + cap_atoms.len();
+                        Vec::push(&mut cap_atoms, step_v); Vec::push(&mut cap_tys, lc.step_ty);
+                        early = Some(with_switch1_env(fc, anf, "%lseq_", tag_a, le.int_ty, lc.step_ty, (cap_atoms, cap_tys, base_binds)) { ofn, fc, ib, nc =>
+                            with_ctx_clause(ofn, fc, shift_binds(ib, 1), vec1(emit_pat(Pat::Int(0i128))), 1 + nc) { fc0, a0 =>
+                                lower_loop_stmts(p, cx, le, fc0, a0, stmts, i + 1, lc)
+                            };
+                            with_clause(ofn, vec1(emit_pat(Pat::Wild)), 1 + nc) { _ => Atom::Var(sv_slot) }
+                        }.0)
+                    }
+                },
+            HStmt::ItemFn(_) => ()
+        };
+        i = i + 1
+    };
+    match(early) { Some(v) => v, None => loop_step_normal(le, anf, lc) }
+}
+
+fn extract_loop_body(cx: &Cx, body_e: usize) -> Option<(usize, Bool, HSpan)> {
+    match(cx.hir.ex[body_e]) {
+        HExpr::Block(ss, _, bk) => if(bk == BLK_PLAIN) { Some((HNONE, false, ss)) } else { None },
+        HExpr::Closure(cs, _, _) => if(cs.len == 1) {
+            let cl = cx.hir.cl[cx.hir.ids[cs.start]];
+            if(cl.guard != HNONE or { cl.pats.len > 1 }) { None }
+            else if(cl.pats.len == 0) { Some((HNONE, false, cl.stmts)) }
+            else {
+                match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) {
+                    HPat::Wild => Some((HNONE, false, cl.stmts)),
+                    HPat::Bind(lid, is_mut, _) => Some((lid, is_mut, cl.stmts)),
+                    _ => None
+                }
+            }
+        } else { None },
+        _ => None
+    }
+}
+fn lower_loop_body_run(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    item_lid: usize, item_is_mut: Bool, item_a: Atom, item_ty: usize, item_st: usize,
+    body_stmts: HSpan, status: usize, lc: LoopCtrl
+) -> Atom / {CoreEmit, LowerErr} {
+    with_scope(fc) { fc =>
+        if(item_lid != HNONE and { item_is_mut or { HashMap::get_or(&le.borrowed_lids, &item_lid, 0) != 0 } }) {
+            let (ref_ty, _, cap_atoms, cap_tys, inner_binds) = prep_cell_binds_st(fc, item_ty, item_lid, true, item_st);
+            with_cell_scope(fc, anf, "%licell_", item_a, ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
+                if(status == 0) { let _ = lower_stmts(p, cx, le, fci, ai, body_stmts, 0); lower_unit(le, ai) }
+                else { (lower_loop_stmts(p, cx, le, fci, ai, body_stmts, 0, lc), lc.step_ty) }
+            }.0
+        } else {
+            when(item_lid != HNONE) {
+                let slot = atom_slot(ensure_var_atom(anf, item_a, item_ty));
+                Vec::push(&mut fc.binds, mk_bind_st(item_lid, slot, item_ty, false, item_st))
+            };
+            if(status == 0) { let _ = lower_stmts(p, cx, le, fc, anf, body_stmts, 0); lower_unit(le, anf).0 }
+            else { lower_loop_stmts(p, cx, le, fc, anf, body_stmts, 0, lc) }
+        }
+    }
+}
+
+fn try_lower_while(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, cond_e: usize, body_e: usize, rty: usize) -> Option<(Atom, usize)> / {CoreEmit, LowerErr} {
+    when(not(is_while_bool_cond(cx, le, cond_e))) { return(None, @try_lower_while) };
+    when(expr_has_any_loop_ctrl(p, cx, le, fc.file, cond_e, le.break_d, le.cont_d)) { return(None, @try_lower_while) };
+    let (item_lid, item_is_mut, body_stmts) = match(extract_loop_body(cx, body_e)) { Some(x) => x, None => return(None, @try_lower_while) };
+    let status = stmts_loop_ctrl_status(p, cx, le, fc.file, body_stmts, le.break_d, le.cont_d);
+    when(status >= 2) { return(None, @try_lower_while) };
+    let is_opt = is_result_ty(cx, le, e);
+    when(status == 0 and { not(is_opt) }) { return(Some(lower_while(p, cx, le, fc, anf, cond_e, body_e)), @try_lower_while) };
+    let lc = make_loop_ctrl(le, is_opt, if(is_opt) { rty } else { le.unit_ty });
+    let ((cap_atoms, cap_tys, inner_binds), fid) = (capture_for_exprs(cx, le, fc, cond_e, body_e), fc.next_id); fc.next_id = fid + 1;
+    let (nc, loop_id, loop_fty, mut if_fn) = (cap_atoms.len(), reserve_fn(str_cat(("%while_", fid))), emit_ty(Ty::Fn(empty(), rty)), open_synth(fc, "%wstep_"));
+    let b0 = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fc0 =>
+        let mut a0 = open_anf(1 + nc);
+        if(status == 0) {
+            let _ = lower_block_body(p, cx, le, fc0, &mut a0, body_e);
+            let self_clo = anf_closure(&mut a0, loop_id, map_n(nc) { ci => Atom::Var(1 + ci) }, loop_fty);
+            finish_anf_tail(&mut a0, self_clo, Vec::new())
+        } else {
+            let (u_a, _) = lower_unit(le, &mut a0);
+            let step_v = lower_loop_body_run(p, cx, le, fc0, &mut a0, item_lid, item_is_mut, u_a, le.unit_ty, NONE, body_stmts, 1, lc);
+            let tag_a = loop_step_tag(le, &mut a0, lc, step_v);
+            let mut c_fn = open_synth(fc0, "%wcont_");
+            let mut c_caps = map_n(nc) { ci => Atom::Var(1 + ci) };
+            let mut c_ctys = clone(&cap_tys);
+            let sv_slot = 1 + nc;
+            Vec::push(&mut c_caps, step_v); Vec::push(&mut c_ctys, lc.step_ty);
+            with_clause(&mut c_fn, vec1(emit_pat(Pat::Int(2i128))), 2 + nc) { ac =>
+                if(is_opt) { loop_step_opt(le, ac, lc, Atom::Var(sv_slot)) } else { lower_unit(le, ac).0 }
+            };
+            let bc = {
+                let mut ac = open_anf(2 + nc);
+                let self_clo = anf_closure(&mut ac, loop_id, map_n(nc) { ci => Atom::Var(1 + ci) }, loop_fty);
+                finish_anf_tail(&mut ac, self_clo, Vec::new())
+            };
+            finish_clause(&mut c_fn, open_clause(vec1(emit_pat(Pat::Wild))), bc);
+            let (c_clo, _) = close_fn_clo(&mut a0, c_fn, c_caps, c_ctys, vec1(le.int_ty), rty);
+            finish_anf_tail(&mut a0, c_clo, vec1(tag_a))
+        }
+    };
+    finish_clause(&mut if_fn, open_clause(vec1(emit_bool_pat(le.true_tag))), b0);
+    with_clause(&mut if_fn, vec1(emit_bool_pat(le.false_tag)), 1 + nc) { a1 => loop_done_val(le, a1, is_opt, rty) };
+    let ((if_fn_id, if_fty), mut loop_ofn) = (close_fn_ty(if_fn, clone(&cap_tys), vec1(le.bool_ty), rty), open_fn_reserved(loop_id));
+    let bl = with_sub_ctx(fc, inner_binds) { fcl =>
+        let mut al = open_anf(nc); let (cond_a, _) = lower_block_body(p, cx, le, fcl, &mut al, cond_e);
+        let if_clo = anf_closure(&mut al, if_fn_id, map_n(nc) { ci => Atom::Var(ci) }, if_fty);
+        finish_anf_tail(&mut al, if_clo, vec1(cond_a))
+    };
+    finish_clause(&mut loop_ofn, open_clause(Vec::new()), bl);
+    let _ = close_fn(loop_ofn, cap_tys, Vec::new(), rty);
+    Some((anf_call(anf, anf_closure(anf, loop_id, cap_atoms, loop_fty), Vec::new(), loop_fty, rty), rty))
+}
+
+fn try_lower_loop(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, body_e: usize, rty: usize) -> Option<(Atom, usize)> / {CoreEmit, LowerErr} {
+    let (_, _, body_stmts) = match(extract_loop_body(cx, body_e)) { Some(x) => x, None => return(None, @try_lower_loop) };
+    let status = stmts_loop_ctrl_status(p, cx, le, fc.file, body_stmts, le.break_d, le.cont_d);
+    when(status >= 2) { return(None, @try_lower_loop) };
+    let ret_st = resolve_deep(cx, le, expr_store_ty(cx, e), 0);
+    let is_unit_ret = rty == le.unit_ty or { is_k(cx, ret_st, T_TUPLE) and { cx.s.nodes[ret_st].n == 0 } };
+    let opt_ty = if(is_unit_ret) { le.unit_ty } else {
+        when(le.bool_decl == NONE) { return(None, @try_lower_loop) };
+        let res_h = cx.s.heads.len();
+        let mut rh = NONE;
+        for_n(res_h) { hi => when(rh == NONE and { cx.s.heads[hi].decl == le.bool_decl }) { rh = hi } };
+        when(rh == NONE) { return(None, @try_lower_loop) };
+        let u_st = cx.s.unit;
+        let opt_st = con(&mut cx.s, rh, &vec2(ret_st, u_st));
+        lower_ty(p, cx, le, opt_st)
+    };
+    let lc = make_loop_ctrl(le, not(is_unit_ret), opt_ty);
+    let ((cap_atoms, cap_tys, inner_binds), fid) = (capture_for_exprs(cx, le, fc, body_e, HNONE), fc.next_id); fc.next_id = fid + 1;
+    let (nc, loop_id, loop_fty) = (cap_atoms.len(), reserve_fn(str_cat(("%loop_", fid))), emit_ty(Ty::Fn(empty(), rty)));
+    let mut loop_ofn = open_fn_reserved(loop_id);
+    let bl = with_sub_ctx(fc, inner_binds) { fcl =>
+        let mut al = open_anf(nc);
+        let step_v = with_scope(fcl) { fcl => lower_loop_stmts(p, cx, le, fcl, &mut al, body_stmts, 0, lc) };
+        let tag_a = loop_step_tag(le, &mut al, lc, step_v);
+        let mut c_fn = open_synth(fcl, "%lcont_");
+        let mut c_caps = map_n(nc) { ci => Atom::Var(ci) };
+        let mut c_ctys = clone(&cap_tys);
+        let sv_slot = 1 + nc;
+        Vec::push(&mut c_caps, step_v); Vec::push(&mut c_ctys, lc.step_ty);
+        with_clause(&mut c_fn, vec1(emit_pat(Pat::Int(2i128))), 2 + nc) { ac =>
+            if(is_unit_ret) { lower_unit(le, ac).0 }
+            else {
+                let opt_a = loop_step_opt(le, ac, lc, Atom::Var(sv_slot));
+                let mut ufn = open_synth(fcl, "%lunw_");
+                with_clause(&mut ufn, vec1(emit_bind_ctor_pat(le.true_tag)), 2) { _ => Atom::Var(1) };
+                close_fn_call1(ac, ufn, Vec::new(), Vec::new(), opt_ty, opt_a, rty).0
+            }
+        };
+        let bc = {
+            let mut ac = open_anf(2 + nc);
+            let self_clo = anf_closure(&mut ac, loop_id, map_n(nc) { ci => Atom::Var(1 + ci) }, loop_fty);
+            finish_anf_tail(&mut ac, self_clo, Vec::new())
+        };
+        finish_clause(&mut c_fn, open_clause(vec1(emit_pat(Pat::Wild))), bc);
+        let (c_clo, _) = close_fn_clo(&mut al, c_fn, c_caps, c_ctys, vec1(le.int_ty), rty);
+        finish_anf_tail(&mut al, c_clo, vec1(tag_a))
+    };
+    finish_clause(&mut loop_ofn, open_clause(Vec::new()), bl);
+    let _ = close_fn(loop_ofn, cap_tys, Vec::new(), rty);
+    Some((anf_call(anf, anf_closure(anf, loop_id, cap_atoms, loop_fty), Vec::new(), loop_fty, rty), rty))
+}
+
+fn lower_for_range_int(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    start_e: usize, end_e: usize, inclusive: Bool, body_e: usize,
+    item_lid: usize, item_is_mut: Bool, body_stmts: HSpan, status: usize, is_opt: Bool, rty: usize
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let elem_st = resolve_deep(cx, le, expr_store_ty(cx, start_e), 0);
+    let elem_ty = lower_ty(p, cx, le, elem_st);
+    let wd = int_width_of(elem_ty);
+    let (start_a, _) = lower_expr(p, cx, le, fc, anf, start_e);
+    let (end_a, _) = lower_expr(p, cx, le, fc, anf, end_e);
+    let lc = make_loop_ctrl(le, is_opt, if(is_opt) { rty } else { le.unit_ty });
+    let ((mut cap_atoms, mut cap_tys, inner_binds), fid) = (capture_for_exprs(cx, le, fc, body_e, HNONE), fc.next_id); fc.next_id = fid + 1;
+    let end_cap_idx = cap_atoms.len();
+    Vec::push(&mut cap_atoms, end_a); Vec::push(&mut cap_tys, elem_ty);
+    let nc = cap_atoms.len();
+    let loop_id = reserve_fn(str_cat(("%for_", fid)));
+    let loop_fty = emit_ty(Ty::Fn(emit_ty_list(vec1(elem_ty)), rty));
+    let one_a = if(wd == 64i128) { Atom::Int(1i128) } else { anf_cast(anf, Atom::Int(1i128), wd, elem_ty) };
+    let one_cap_idx = cap_atoms.len();
+    let use_one_cap = wd != 64i128;
+    when(use_one_cap) { Vec::push(&mut cap_atoms, one_a); Vec::push(&mut cap_tys, elem_ty) };
+    let nc2 = cap_atoms.len();
+
+    if(not(inclusive)) {
+        let mut step_fn = open_synth(fc, "%fstep_");
+        let b0 = with_sub_ctx(fc, shift_binds(&inner_binds, 2)) { fc0 =>
+            let mut a0 = open_anf(2 + nc2);
+            let i_var = Atom::Var(1);
+            let one_v = if(use_one_cap) { Atom::Var(2 + one_cap_idx) } else { Atom::Int(1i128) };
+            if(status == 0) {
+                let _ = lower_loop_body_run(p, cx, le, fc0, &mut a0, item_lid, item_is_mut, i_var, elem_ty, elem_st, body_stmts, 0, lc);
+                let next_i = anf_prim(&mut a0, Prim::Int(IntOp::Add, wd), vec2(i_var, one_v), elem_ty);
+                let self_clo = anf_closure(&mut a0, loop_id, map_n(nc2) { ci => Atom::Var(2 + ci) }, loop_fty);
+                finish_anf_tail(&mut a0, self_clo, vec1(next_i))
+            } else {
+                let step_v = lower_loop_body_run(p, cx, le, fc0, &mut a0, item_lid, item_is_mut, i_var, elem_ty, elem_st, body_stmts, 1, lc);
+                let tag_a = loop_step_tag(le, &mut a0, lc, step_v);
+                let mut c_fn = open_synth(fc0, "%fcont_");
+                let mut c_caps = map_n(nc2) { ci => Atom::Var(2 + ci) };
+                let mut c_ctys = clone(&cap_tys);
+                let i_slot = 1 + nc2; Vec::push(&mut c_caps, i_var); Vec::push(&mut c_ctys, elem_ty);
+                let sv_slot = 2 + nc2; Vec::push(&mut c_caps, step_v); Vec::push(&mut c_ctys, lc.step_ty);
+                with_clause(&mut c_fn, vec1(emit_pat(Pat::Int(2i128))), 3 + nc2) { ac =>
+                    if(is_opt) { loop_step_opt(le, ac, lc, Atom::Var(sv_slot)) } else { lower_unit(le, ac).0 }
+                };
+                let bc = {
+                    let mut ac = open_anf(3 + nc2);
+                    let ov = if(use_one_cap) { Atom::Var(1 + one_cap_idx) } else { Atom::Int(1i128) };
+                    let next_i = anf_prim(&mut ac, Prim::Int(IntOp::Add, wd), vec2(Atom::Var(i_slot), ov), elem_ty);
+                    let self_clo = anf_closure(&mut ac, loop_id, map_n(nc2) { ci => Atom::Var(1 + ci) }, loop_fty);
+                    finish_anf_tail(&mut ac, self_clo, vec1(next_i))
+                };
+                finish_clause(&mut c_fn, open_clause(vec1(emit_pat(Pat::Wild))), bc);
+                let (c_clo, _) = close_fn_clo(&mut a0, c_fn, c_caps, c_ctys, vec1(le.int_ty), rty);
+                finish_anf_tail(&mut a0, c_clo, vec1(tag_a))
+            }
+        };
+        finish_clause(&mut step_fn, open_clause(vec2(emit_bool_pat(le.true_tag), emit_pat(Pat::Wild))), b0);
+        with_clause(&mut step_fn, vec2(emit_bool_pat(le.false_tag), emit_pat(Pat::Wild)), 2 + nc2) { a1 => loop_done_val(le, a1, is_opt, rty) };
+        let ((step_id, step_fty), mut loop_ofn) = (close_fn_ty(step_fn, clone(&cap_tys), vec2(le.bool_ty, elem_ty), rty), open_fn_reserved(loop_id));
+        let bl = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fcl =>
+            let mut al = open_anf(1 + nc2);
+            let cmp = anf_prim(&mut al, Prim::Int(IntOp::Lt, wd), vec2(Atom::Var(0), Atom::Var(1 + end_cap_idx)), le.int_ty);
+            let cond_b = lower_i64_to_bool(le, fcl, &mut al, cmp, le.int_ty, false);
+            let step_clo = anf_closure(&mut al, step_id, map_n(nc2) { ci => Atom::Var(1 + ci) }, step_fty);
+            finish_anf_tail(&mut al, step_clo, vec2(cond_b, Atom::Var(0)))
+        };
+        finish_clause(&mut loop_ofn, open_clause(vec1(emit_pat(Pat::Wild))), bl);
+        let _ = close_fn(loop_ofn, clone(&cap_tys), vec1(elem_ty), rty);
+        (anf_call(anf, anf_closure(anf, loop_id, cap_atoms, loop_fty), vec1(start_a), loop_fty, rty), rty)
+    } else {
+        // Inclusive `start..=end`: check `not(end < start)` once before entering, then check `i < end` after each body to avoid overflow at T::MAX!
+        let mut next_fn = open_synth(fc, "%finc_");
+        let bn = {
+            let mut a0 = open_anf(2 + nc2);
+            let ov = if(use_one_cap) { Atom::Var(2 + one_cap_idx) } else { Atom::Int(1i128) };
+            let next_i = anf_prim(&mut a0, Prim::Int(IntOp::Add, wd), vec2(Atom::Var(1), ov), elem_ty);
+            let self_clo = anf_closure(&mut a0, loop_id, map_n(nc2) { ci => Atom::Var(2 + ci) }, loop_fty);
+            finish_anf_tail(&mut a0, self_clo, vec1(next_i))
+        };
+        finish_clause(&mut next_fn, open_clause(vec2(emit_bool_pat(le.true_tag), emit_pat(Pat::Wild))), bn);
+        with_clause(&mut next_fn, vec2(emit_bool_pat(le.false_tag), emit_pat(Pat::Wild)), 2 + nc2) { a1 => loop_done_val(le, a1, is_opt, rty) };
+        let (next_id, next_fty) = close_fn_ty(next_fn, clone(&cap_tys), vec2(le.bool_ty, elem_ty), rty);
+        let mut loop_ofn = open_fn_reserved(loop_id);
+        let bl = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fcl =>
+            let mut al = open_anf(1 + nc2);
+            let i_var = Atom::Var(0);
+            if(status == 0) {
+                let _ = lower_loop_body_run(p, cx, le, fcl, &mut al, item_lid, item_is_mut, i_var, elem_ty, elem_st, body_stmts, 0, lc);
+                let cmp = anf_prim(&mut al, Prim::Int(IntOp::Lt, wd), vec2(i_var, Atom::Var(1 + end_cap_idx)), le.int_ty);
+                let cond_b = lower_i64_to_bool(le, fcl, &mut al, cmp, le.int_ty, false);
+                let next_clo = anf_closure(&mut al, next_id, map_n(nc2) { ci => Atom::Var(1 + ci) }, next_fty);
+                finish_anf_tail(&mut al, next_clo, vec2(cond_b, i_var))
+            } else {
+                let step_v = lower_loop_body_run(p, cx, le, fcl, &mut al, item_lid, item_is_mut, i_var, elem_ty, elem_st, body_stmts, 1, lc);
+                let tag_a = loop_step_tag(le, &mut al, lc, step_v);
+                let mut c_fn = open_synth(fcl, "%fcont_");
+                let mut c_caps = map_n(nc2) { ci => Atom::Var(1 + ci) };
+                let mut c_ctys = clone(&cap_tys);
+                let i_slot = 1 + nc2; Vec::push(&mut c_caps, i_var); Vec::push(&mut c_ctys, elem_ty);
+                let sv_slot = 2 + nc2; Vec::push(&mut c_caps, step_v); Vec::push(&mut c_ctys, lc.step_ty);
+                with_clause(&mut c_fn, vec1(emit_pat(Pat::Int(2i128))), 3 + nc2) { ac =>
+                    if(is_opt) { loop_step_opt(le, ac, lc, Atom::Var(sv_slot)) } else { lower_unit(le, ac).0 }
+                };
+                let bc = {
+                    let mut ac = open_anf(3 + nc2);
+                    let cmp = anf_prim(&mut ac, Prim::Int(IntOp::Lt, wd), vec2(Atom::Var(i_slot), Atom::Var(1 + end_cap_idx)), le.int_ty);
+                    let cond_b = lower_i64_to_bool(le, fcl, &mut ac, cmp, le.int_ty, false);
+                    let next_clo = anf_closure(&mut ac, next_id, map_n(nc2) { ci => Atom::Var(1 + ci) }, next_fty);
+                    finish_anf_tail(&mut ac, next_clo, vec2(cond_b, Atom::Var(i_slot)))
+                };
+                finish_clause(&mut c_fn, open_clause(vec1(emit_pat(Pat::Wild))), bc);
+                let (c_clo, _) = close_fn_clo(&mut al, c_fn, c_caps, c_ctys, vec1(le.int_ty), rty);
+                finish_anf_tail(&mut al, c_clo, vec1(tag_a))
+            }
+        };
+        finish_clause(&mut loop_ofn, open_clause(vec1(emit_pat(Pat::Wild))), bl);
+        let _ = close_fn(loop_ofn, clone(&cap_tys), vec1(elem_ty), rty);
+        // Guard: `not(end < start)` -> call loop(start), else loop_done.
+        let cmp0 = anf_prim(anf, Prim::Int(IntOp::Lt, wd), vec2(end_a, start_a), le.int_ty);
+        let ok0 = lower_i64_to_bool(le, fc, anf, cmp0, le.int_ty, true);
+        let mut g_caps = cap_atoms;
+        let mut g_ctys = clone(&cap_tys);
+        let st_slot = 1 + nc2; Vec::push(&mut g_caps, start_a); Vec::push(&mut g_ctys, elem_ty);
+        let mut g_fn = open_synth(fc, "%fincg_");
+        let bg = {
+            let mut ag = open_anf(2 + nc2);
+            let lclo = anf_closure(&mut ag, loop_id, map_n(nc2) { ci => Atom::Var(1 + ci) }, loop_fty);
+            finish_anf_tail(&mut ag, lclo, vec1(Atom::Var(st_slot)))
+        };
+        finish_clause(&mut g_fn, open_clause(vec1(emit_bool_pat(le.true_tag))), bg);
+        with_clause(&mut g_fn, vec1(emit_bool_pat(le.false_tag)), 2 + nc2) { a1 => loop_done_val(le, a1, is_opt, rty) };
+        close_fn_call1(anf, g_fn, g_caps, g_ctys, le.bool_ty, ok0, rty)
+    }
+}
+
+fn lower_for_slice_or_vec(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    src_e: usize, is_vec_ref: Bool, is_mut_ref: Bool, elem_st: usize, life_st: usize,
+    body_e: usize, item_lid: usize, item_is_mut: Bool, body_stmts: HSpan, status: usize, is_opt: Bool, rty: usize
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let usize_ty = emit_ty(Ty::Scalar(-64i128));
+    let elem_ty = lower_ty(p, cx, le, elem_st);
+    let elem_ref_ty = emit_ty(Ty::Ref(elem_ty));
+    let elem_ref_st = if(life_st != NONE) { reference_life(&mut cx.s, is_mut_ref, elem_st, life_st) } else { reference(&mut cx.s, is_mut_ref, elem_st) };
+    let (src_a, src_ty) = lower_expr(p, cx, le, fc, anf, src_e);
+    let src_st = resolve_deep(cx, le, expr_store_ty(cx, src_e), 0);
+    let (ptr_a, ptr_ty, len_a) = if(is_vec_ref) {
+        let vec_st = resolve_deep(cx, le, kid(&cx.s, src_st, 0), 0);
+        let vec_ty = lower_ty(p, cx, le, vec_st);
+        let vec_decl = cx.s.heads[cx.s.nodes[vec_st].h].decl;
+        let ci = ctor_info(p, cx, first_ctor_of(le, vec_decl));
+        let vparts = parts(&cx.s, vec_st);
+        let vsf = subst(&mut cx.s, ci.fields, &vparts);
+        let vfts = parts(&cx.s, vsf);
+        let p_ty = lower_ty(p, cx, le, vfts[0]);
+        let v_val = anf_load(anf, src_a, vec_ty);
+        let vv = atom_slot(ensure_var_atom(anf, v_val, vec_ty));
+        (anf_let(anf, Rhs::Place(vv, emit_nums(vec1(0))), p_ty), p_ty, anf_let(anf, Rhs::Place(vv, emit_nums(vec1(2))), usize_ty))
+    } else {
+        let sl_decl = cx.s.heads[cx.s.nodes[src_st].h].decl;
+        let ci = ctor_info(p, cx, first_ctor_of(le, sl_decl));
+        let sparts = parts(&cx.s, src_st);
+        let ssf = subst(&mut cx.s, ci.fields, &sparts);
+        let sfts = parts(&cx.s, ssf);
+        let p_ty = lower_ty(p, cx, le, sfts[0]);
+        let sv = atom_slot(ensure_var_atom(anf, src_a, src_ty));
+        (anf_let(anf, Rhs::Place(sv, emit_nums(vec1(0))), p_ty), p_ty, anf_let(anf, Rhs::Place(sv, emit_nums(vec1(1))), usize_ty))
+    };
+    let lc = make_loop_ctrl(le, is_opt, if(is_opt) { rty } else { le.unit_ty });
+    let ((mut cap_atoms, mut cap_tys, inner_binds), fid) = (capture_for_exprs(cx, le, fc, body_e, HNONE), fc.next_id); fc.next_id = fid + 1;
+    let ptr_cap = cap_atoms.len(); Vec::push(&mut cap_atoms, ptr_a); Vec::push(&mut cap_tys, ptr_ty);
+    let len_cap = cap_atoms.len(); Vec::push(&mut cap_atoms, len_a); Vec::push(&mut cap_tys, usize_ty);
+    let one_a = anf_cast(anf, Atom::Int(1i128), -64i128, usize_ty);
+    let one_cap = cap_atoms.len(); Vec::push(&mut cap_atoms, one_a); Vec::push(&mut cap_tys, usize_ty);
+    let nc = cap_atoms.len();
+    let loop_id = reserve_fn(str_cat(("%fors_", fid)));
+    let loop_fty = emit_ty(Ty::Fn(emit_ty_list(vec1(usize_ty)), rty));
+    let mut step_fn = open_synth(fc, "%fsstep_");
+    let b0 = with_sub_ctx(fc, shift_binds(&inner_binds, 2)) { fc0 =>
+        let mut a0 = open_anf(2 + nc);
+        let i_var = Atom::Var(1);
+        let pa = Atom::Var(2 + ptr_cap);
+        let elem_sz = anf_mem(&mut a0, MemOp::SizeOf, vec1(pa), ptr_ty, usize_ty);
+        let boff = anf_prim(&mut a0, Prim::Int(IntOp::Wmul, -64i128), vec2(i_var, elem_sz), usize_ty);
+        let ep = anf_mem(&mut a0, MemOp::Offset, vec2(pa, boff), ptr_ty, ptr_ty);
+        let epv = atom_slot(ensure_var_atom(&mut a0, ep, ptr_ty));
+        let addr = anf_let(&mut a0, Rhs::Place(epv, emit_nums(vec1(0))), usize_ty);
+        let eref = anf_mem(&mut a0, MemOp::Deref, vec3(ep, addr, Atom::Int(le.ptr_mut_tag as i128)), ptr_ty, elem_ref_ty);
+        if(status == 0) {
+            let _ = lower_loop_body_run(p, cx, le, fc0, &mut a0, item_lid, item_is_mut, eref, elem_ref_ty, elem_ref_st, body_stmts, 0, lc);
+            let next_i = anf_prim(&mut a0, Prim::Int(IntOp::Add, -64i128), vec2(i_var, Atom::Var(2 + one_cap)), usize_ty);
+            let self_clo = anf_closure(&mut a0, loop_id, map_n(nc) { ci => Atom::Var(2 + ci) }, loop_fty);
+            finish_anf_tail(&mut a0, self_clo, vec1(next_i))
+        } else {
+            let step_v = lower_loop_body_run(p, cx, le, fc0, &mut a0, item_lid, item_is_mut, eref, elem_ref_ty, elem_ref_st, body_stmts, 1, lc);
+            let tag_a = loop_step_tag(le, &mut a0, lc, step_v);
+            let mut c_fn = open_synth(fc0, "%fscont_");
+            let mut c_caps = map_n(nc) { ci => Atom::Var(2 + ci) };
+            let mut c_ctys = clone(&cap_tys);
+            let i_slot = 1 + nc; Vec::push(&mut c_caps, i_var); Vec::push(&mut c_ctys, usize_ty);
+            let sv_slot = 2 + nc; Vec::push(&mut c_caps, step_v); Vec::push(&mut c_ctys, lc.step_ty);
+            with_clause(&mut c_fn, vec1(emit_pat(Pat::Int(2i128))), 3 + nc) { ac =>
+                if(is_opt) { loop_step_opt(le, ac, lc, Atom::Var(sv_slot)) } else { lower_unit(le, ac).0 }
+            };
+            let bc = {
+                let mut ac = open_anf(3 + nc);
+                let next_i = anf_prim(&mut ac, Prim::Int(IntOp::Add, -64i128), vec2(Atom::Var(i_slot), Atom::Var(1 + one_cap)), usize_ty);
+                let self_clo = anf_closure(&mut ac, loop_id, map_n(nc) { ci => Atom::Var(1 + ci) }, loop_fty);
+                finish_anf_tail(&mut ac, self_clo, vec1(next_i))
+            };
+            finish_clause(&mut c_fn, open_clause(vec1(emit_pat(Pat::Wild))), bc);
+            let (c_clo, _) = close_fn_clo(&mut a0, c_fn, c_caps, c_ctys, vec1(le.int_ty), rty);
+            finish_anf_tail(&mut a0, c_clo, vec1(tag_a))
+        }
+    };
+    finish_clause(&mut step_fn, open_clause(vec2(emit_bool_pat(le.true_tag), emit_pat(Pat::Wild))), b0);
+    with_clause(&mut step_fn, vec2(emit_bool_pat(le.false_tag), emit_pat(Pat::Wild)), 2 + nc) { a1 => loop_done_val(le, a1, is_opt, rty) };
+    let ((step_id, step_fty), mut loop_ofn) = (close_fn_ty(step_fn, clone(&cap_tys), vec2(le.bool_ty, usize_ty), rty), open_fn_reserved(loop_id));
+    let bl = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fcl =>
+        let mut al = open_anf(1 + nc);
+        let cmp = anf_prim(&mut al, Prim::Int(IntOp::Lt, -64i128), vec2(Atom::Var(0), Atom::Var(1 + len_cap)), le.int_ty);
+        let cond_b = lower_i64_to_bool(le, fcl, &mut al, cmp, le.int_ty, false);
+        let step_clo = anf_closure(&mut al, step_id, map_n(nc) { ci => Atom::Var(1 + ci) }, step_fty);
+        finish_anf_tail(&mut al, step_clo, vec2(cond_b, Atom::Var(0)))
+    };
+    finish_clause(&mut loop_ofn, open_clause(vec1(emit_pat(Pat::Wild))), bl);
+    let _ = close_fn(loop_ofn, cap_tys, vec1(usize_ty), rty);
+    let zero_a = anf_cast(anf, Atom::Int(0i128), -64i128, usize_ty);
+    (anf_call(anf, anf_closure(anf, loop_id, cap_atoms, loop_fty), vec1(zero_a), loop_fty, rty), rty)
+}
+
+fn try_lower_for(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, src_e: usize, body_e: usize, rty: usize, is_all: Bool) -> Option<(Atom, usize)> / {CoreEmit, LowerErr} {
+    let (item_lid, item_is_mut, body_stmts) = match(extract_loop_body(cx, body_e)) { Some(x) => x, None => return(None, @try_lower_for) };
+    let status = if(is_all) { 0 } else { stmts_loop_ctrl_status(p, cx, le, fc.file, body_stmts, le.break_d, le.cont_d) };
+    when(status >= 2) { return(None, @try_lower_for) };
+    let is_opt = not(is_all) and { is_result_ty(cx, le, e) };
+    let t = ftree(p, fc.file);
+    // 1. Direct `range(a, b)` / `range_inclusive(a, b)` on integer types (`a..b` / `a..=b`)
+    match(cx.hir.ex[src_e]) {
+        HExpr::Call(rcallee, rargs, _) =>
+            let (_, _, rdecl) = callee_tok_name(t, cx, rcallee);
+            when(rargs.len == 2 and { is_prelude_fn(p, rdecl, "range") or { is_prelude_fn(p, rdecl, "range_inclusive") } }) {
+                let (s_e, e_e) = (cx.hir.ids[rargs.start], cx.hir.ids[rargs.start + 1]);
+                let elem_st = resolve_deep(cx, le, expr_store_ty(cx, s_e), 0);
+                when(is_int_store(cx, le, elem_st)) {
+                    return(Some(lower_for_range_int(p, cx, le, fc, anf, s_e, e_e, is_prelude_fn(p, rdecl, "range_inclusive"), body_e, item_lid, item_is_mut, body_stmts, status, is_opt, rty)), @try_lower_for)
+                }
+            },
+        _ => ()
+    };
+    // 2. Direct slice (`&[T]`, `&mut [T]`) or borrowed Vec (`&Vec<T>`, `&mut Vec<T>`)
+    let src_st = resolve_deep(cx, le, expr_store_ty(cx, src_e), 0);
+    when(src_st != NONE) {
+        let sn = cx.s.nodes[src_st];
+        if(sn.k == T_CON and { sn.n == 2 }) {
+            let nm = cx.s.heads[sn.h].name.as_str();
+            when(nm == "SliceRef" or { nm == "SliceMut" }) {
+                let (life_st, elem_st) = (kid(&cx.s, src_st, 0), resolve_deep(cx, le, kid(&cx.s, src_st, 1), 0));
+                return(Some(lower_for_slice_or_vec(p, cx, le, fc, anf, src_e, false, nm == "SliceMut", elem_st, life_st, body_e, item_lid, item_is_mut, body_stmts, status, is_opt, rty)), @try_lower_for)
+            }
+        } else when(sn.k == T_REF) {
+            let inn = resolve_deep(cx, le, kid(&cx.s, src_st, 0), 0);
+            when(inn != NONE and { cx.s.nodes[inn].k == T_CON } and { cx.s.nodes[inn].n == 1 } and { cx.s.heads[cx.s.nodes[inn].h].name.as_str() == "Vec" }) {
+                let elem_st = resolve_deep(cx, le, kid(&cx.s, inn, 0), 0);
+                return(Some(lower_for_slice_or_vec(p, cx, le, fc, anf, src_e, true, sn.h == 1, elem_st, sn.row, body_e, item_lid, item_is_mut, body_stmts, status, is_opt, rty)), @try_lower_for)
+            }
+        }
+    };
+    None
+}
+
 fn expr_uses_lid(cx: &Cx, e: usize, lid: usize) -> Bool {
     when(e == HNONE) { return(false, @expr_uses_lid) };
     match(cx.hir.ex[e]) {
@@ -4979,7 +5785,7 @@ fn is_direct_tail_call(p: &Source, cx: &Cx, file: usize, e: usize) -> Option<(us
         HExpr::Tail(inner) => match(cx.hir.ex[inner]) {
             HExpr::Call(callee, args, _) =>
                 let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
-                let special = cname == "cancel" or { is_prelude_fn(p, cdecl, "if") } or { is_prelude_fn(p, cdecl, "match") } or { is_prelude_fn(p, cdecl, "while") }
+                let special = cname == "cancel" or { is_prelude_fn(p, cdecl, "if") } or { is_prelude_fn(p, cdecl, "match") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "for") } or { is_prelude_fn(p, cdecl, "for_all") } or { is_prelude_fn(p, cdecl, "loop") }
                     or { is_prelude_fn(p, cdecl, "not") } or { is_prelude_fn(p, cdecl, "Some") }
                     or { cdecl != HNONE and { let dk = p.decls[cdecl].kind; dk == K_CTOR or { dk == K_OP } or { p.decls[cdecl].global.as_str() == "host_write" } } };
                 if(special) { None } else { Some((callee, args)) },
@@ -5158,9 +5964,10 @@ fn count_lid_uses_expr(p: &Source, cx: &Cx, file: usize, e: usize, lid: usize, i
         HExpr::Local(l) => if(l == lid) { if(in_loop) { 2 } else { 1 } } else { 0 },
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
-            let is_lp = is_prelude_fn(p, cdecl, "while") or { cname == "while" } or { cname == "for_n" } or { cname == "for_range" };
+            let is_lp = is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { cname == "while" } or { cname == "for_n" } or { cname == "for_range" };
+            let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
             let mut c = count_lid_uses_expr(p, cx, file, callee, lid, in_loop);
-            for_n(args_sp.len) { k => c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp }) };
+            for_n(args_sp.len) { k => c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, in_loop or { is_lp } or { is_for and { k >= 1 } }) };
             c,
         HExpr::Block(stmts, _, _) => count_lid_uses_stmts(p, cx, file, stmts, 0, lid, in_loop),
         HExpr::Closure(cs, _, _) =>
@@ -5412,7 +6219,8 @@ fn scan_move_closures_expr(
             },
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
-            let is_while = is_prelude_fn(p, cdecl, "while") or { cname == "while" };
+            let is_while = is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { cname == "while" };
+            let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
             let is_if = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { cname == "if" } or { cname == "when" };
             let is_match = is_prelude_fn(p, cdecl, "match") or { cname == "match" };
             let is_ret = cname == "return" or { cname == "break_at" };
@@ -5426,7 +6234,9 @@ fn scan_move_closures_expr(
                 when(not(is_if) and { not(is_match) }) {
                     for_range(k + 1, args_sp.len) { kj => Vec::push(&mut sibs, cx.hir.ids[args_sp.start + kj]) }
                 };
+                when(is_for and { k == 1 }) { Vec::push(loop_spans, Tree::span(ftree(p, file), cx.hir.ex_cst[e])) };
                 let amode = if(is_while) { MOVE_CLO_NONE }
+                    else if(is_for) { if(k == 0) { call_arg_move_mode(p, cx, file, callee, k) } else { MOVE_CLO_NONE } }
                     else if(is_if) { if(k == 0) { MOVE_CLO_NONE } else { esc_mode } }
                     else if(is_match) { if(k == 0) { MOVE_CLO_NONE } else { esc_mode } }
                     else if(is_ret) { if(k == 0) { MOVE_CLO_ONCE } else { MOVE_CLO_NONE } }
@@ -6030,7 +6840,7 @@ fn scan_moves_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, e: u
             for_n(args_sp.len) { k => scan_moves_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], lid, false, in_clo, ms) },
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(ftree(p, file), cx, callee);
-            let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "match") }
+            let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "when") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { is_prelude_fn(p, cdecl, "match") }
                 or { cname == "if" } or { cname == "when" } or { cname == "while" } or { cname == "match" };
             scan_moves_expr(p, cx, le, file, callee, lid, false, in_clo, ms);
             for_n(args_sp.len) { k =>
@@ -6135,8 +6945,10 @@ fn collect_borrowing_temps(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCt
             },
         HExpr::Call(callee, args_sp, _) =>
             let (cname, _, cdecl) = callee_tok_name(t, cx, callee);
-            let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "match") } or { is_prelude_fn(p, cdecl, "while") } or { cname == "if" } or { cname == "match" } or { cname == "while" };
-            when(not(is_ctrl)) {
+            let is_ctrl = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "match") } or { is_prelude_fn(p, cdecl, "while") } or { is_prelude_fn(p, cdecl, "while_loop") } or { is_prelude_fn(p, cdecl, "loop") } or { cname == "if" } or { cname == "match" } or { cname == "while" };
+            let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
+            when(is_for and { args_sp.len >= 1 }) { collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start], false, out) };
+            when(not(is_ctrl) and { not(is_for) }) {
                 let ret_borrows = type_may_borrow(p, cx, le, expr_store_ty(cx, e));
                 collect_borrowing_temps(p, cx, le, fc, callee, false, out);
                 for_n(args_sp.len) { k => collect_borrowing_temps(p, cx, le, fc, cx.hir.ids[args_sp.start + k], not(ret_borrows), out) }
@@ -6927,7 +7739,7 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             ct_for_fields_d: lang_fn(p, cx, "for_fields"), ct_for_fields_mut_d: lang_fn(p, cx, "for_fields_mut"), ct_for_fields_of_d: lang_fn(p, cx, "for_fields_of"), ct_for_fields_pair_d: lang_fn(p, cx, "for_fields_pair"),
             ct_for_variants_d: lang_fn(p, cx, "for_variants"), ct_for_variants_mut_d: lang_fn(p, cx, "for_variants_mut"), ct_for_variants_of_d: lang_fn(p, cx, "for_variants_of"), ct_for_variants_pair_d: lang_fn(p, cx, "for_variants_pair"),
             ct_unroll_d: lang_fn(p, cx, "comptime_unroll"),
-            string_decl: NONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
+            string_decl: NONE, break_d: HNONE, cont_d: HNONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())), int_ty: emit_ty(Ty::Int), bool_ty: 0, bool_decl: NONE, true_tag: 1, false_tag: 0,
             strref_decl: NONE, strref_ty: 0, strref_tag: 0, ptr_mut_tag: 0, lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
             pending_refs: Vec::new(), cur_match_scrut: NONE, drop_impl_fns: Vec::new(), drop_decls: HashMap::new(), drop_has_generic: false, in_drop_fn: false,
@@ -6961,6 +7773,10 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             let dk = p.decls[d].kind;
             if(dk == K_CTOR and { p.decls[d].owner != NAMES_NO }) { HashMap::push_at(&mut le.ctors_of, p.decls[d].owner, d) }
             else if(dk == K_METHOD and { p.decls[d].owner != NAMES_NO }) { HashMap::push_at(&mut le.trait_methods, p.decls[d].owner, d) }
+            else if(dk == K_OP and { p.decls[d].home == 0 }) {
+                let nm = p.decls[d].name.as_str();
+                if(nm == "break") { le.break_d = d } else when(nm == "continue") { le.cont_d = d }
+            }
             else if(dk == K_CONST) { HashMap::push_at(&mut le.consts_by_name, name_hash(p.decls[d].name.as_str()), d) }
             else if(dk == K_TYPE) {
                 let nm = p.decls[d].name.as_str();
