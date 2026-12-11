@@ -91,8 +91,9 @@ fn test_framebuffer(pass: &mut i64, fail: &mut i64) / Console {
 
     // Frame 1: acquire buffer 0 (full damage), draw pixel, linearly commit (no effectful calls while holding linear ticket!)
     let mut t0 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 0") };
-    let t0_idx = t0.buf_idx;
-    let t0_full = Vec::len(&t0.regions) == 1usize and { t0.regions[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
+    let t0_idx = FrameTicket::buf_idx(&t0);
+    let t0_regs = FrameTicket::regions(&t0);
+    let t0_full = Vec::len(t0_regs) == 1usize and { t0_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
     FrameTicket::put_pixel(&mut t0, 5u32, 5u32, 4294901760u32); // 0xFFFF0000
     let t0_px = FrameTicket::get_pixel(&t0, 5u32, 5u32);
     let c0 = Framebuffer::commit_frame(&mut fb, t0);
@@ -107,8 +108,9 @@ fn test_framebuffer(pass: &mut i64, fail: &mut i64) / Console {
 
     // Frame 2: buffer 0 is busy, so acquire picks buffer 1 (still has initial full damage + R1 -> merged to full 64x64)
     let mut t1 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 1") };
-    let t1_idx = t1.buf_idx;
-    let t1_full = Vec::len(&t1.regions) == 1usize and { t1.regions[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
+    let t1_idx = FrameTicket::buf_idx(&t1);
+    let t1_regs = FrameTicket::regions(&t1);
+    let t1_full = Vec::len(t1_regs) == 1usize and { t1_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
     FrameTicket::clear(&mut t1, 4278255360u32); // 0xFF00FF00
     let c1 = Framebuffer::commit_frame(&mut fb, t1);
     check(t1_idx == 1usize, "frame 2 gets buffer 1 while 0 busy", pass, fail);

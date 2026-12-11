@@ -284,8 +284,8 @@ pub fn present_ui_to_window(win: &mut WindowRuntime, ui: &UiApp, render: &mut Ui
     let cache_ref = &mut render.glyph_cache;
     WindowLoop::present_framebuffers(&mut win.lp, &mut win.world, fn(w: &mut WindowWorld, e: WinEntity, mut ticket: FrameTicket) -> FrameTicket {
         let _ = (w, e);
-        let tw = ticket.width as usize;
-        let th = ticket.height as usize;
+        let tw = FrameTicket::width(&ticket) as usize;
+        let th = FrameTicket::height(&ticket) as usize;
         if(canvas_ref.width != tw or { canvas_ref.height != th }) {
             *canvas_ref = Canvas::new(tw, th)
         };

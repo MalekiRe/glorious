@@ -28,7 +28,7 @@ pub struct BufferCommit {
     pub scale: Scale,
     pub damage: Vec<PixelRect>,
     pub request_frame: Bool,
-    pub pixels_ptr: usize,
+    pub first_pixel: u32,
     pub shm_fd: i32,
     pub shm_bytes: usize
 }
@@ -143,11 +143,7 @@ impl MockCompositor {
         let seq = m.next_seq;
         let dmg_count = Vec::len(&commit.damage);
         let first_dmg = if(dmg_count > 0usize) { commit.damage[0] } else { PixelRect::new(0u32, 0u32, 0u32, 0u32) };
-        let first_px = if(commit.pixels_ptr != 0usize and { commit.width > 0u32 } and { commit.height > 0u32 }) {
-            unsafe { ptr_read<u32>(commit.pixels_ptr, -32) }
-        } else {
-            0u32
-        };
+        let first_px = commit.first_pixel;
         Vec::push(&mut m.commits, RecordedCommit {
             win_id: commit.win_id,
             buf_idx: commit.buf_idx,

@@ -1142,7 +1142,7 @@ impl WindowLoop {
                             scale: committed.scale,
                             damage: committed.regions,
                             request_frame: want_cb,
-                            pixels_ptr: committed.pixels_ptr,
+                            first_pixel: committed.first_pixel,
                             shm_fd: committed.shm_fd,
                             shm_bytes: committed.shm_bytes
                         });

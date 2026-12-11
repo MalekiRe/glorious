@@ -180,7 +180,7 @@ pub trait LinkColumn<R> { type Col; }
 impl<R> LinkColumn<R> for OneToMany { type Col = Relates<R>; }
 impl<R> LinkColumn<R> for OneToOne { type Col = Relates<R>; }
 impl<R> LinkColumn<R> for ManyToMany { type Col = Links<R>; }
-impl<R, Q> ItemTouches for From<R, Q> where Q: ItemTouches, Q: OneEach, <Q as ItemTouches>::List: Joining { type List = (Read<Sources<R>>, <<Q as ItemTouches>::List as Joining>::Out); }
+impl<R, Q, K> ItemTouches for From<R, Q> where R: Relation<Kind = K>, Q: ItemTouches, Q: OneEach, K: JoinWrap<<Q as ItemTouches>::List> { type List = (Read<Sources<R>>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out); }
 // What a list a join gives lends each of (a many-to-many's targets, a
 // `From`'s sources): distinct entities, so a write through a join of each
 // is apart from the others' only where it leads each to its own entity, a

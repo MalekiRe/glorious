@@ -8,6 +8,7 @@
 //   compile-time error!
 
 use std::intrinsics::{fixed_ptr, ptr_address, ptr_const, ptr_read, ptr_write};
+use std::sync::{Arc};
 use std::vec::{Vec};
 use super::scale::{Scale};
 
@@ -128,33 +129,41 @@ fn clone_rects(src: &Vec<PixelRect>) -> Vec<PixelRect> {
     out
 }
 
-// Owned RAII double-buffered shared-memory pixel pool (`memfd_create` + `mmap`).
-// Automatically unmaps memory and closes the file descriptor on `Drop`.
-pub struct ShmPool {
-    pub fd: i32,
-    pub ptr: usize,
-    pub bytes: usize,
-    pub frame_bytes: usize,
-    pub width: u32,
-    pub height: u32,
-    pub scale: Scale,
-    pub generation: u32,
-    pub busy: [Bool; 2],
-    pub pending_a: Vec<PixelRect>,
-    pub pending_b: Vec<PixelRect>
+// Ref-counted RAII OS mapping (`memfd_create` + `mmap`).
+// Shared between `ShmPool` and any live `FrameTicket` so resizing or dropping
+// `Framebuffer` while a `FrameTicket` is in flight can NEVER unmap memory out
+// from under the ticket.
+struct ShmMapping {
+    fd: i32,
+    ptr: usize,
+    bytes: usize
 }
 
-impl Drop for ShmPool {
-    fn drop(pool: &mut ShmPool) {
-        if(pool.ptr != 0usize and { pool.bytes > 0usize }) {
-            let _ = unsafe { munmap(pool.ptr, pool.bytes) };
-            pool.ptr = 0usize
+impl Drop for ShmMapping {
+    fn drop(m: &mut ShmMapping) {
+        if(m.ptr != 0usize and { m.bytes > 0usize }) {
+            let _ = unsafe { munmap(m.ptr, m.bytes) };
+            m.ptr = 0usize
         };
-        if(pool.fd >= 0i32) {
-            let _ = unsafe { close(pool.fd) };
-            pool.fd = 0i32 - 1i32
+        if(m.fd >= 0i32) {
+            let _ = unsafe { close(m.fd) };
+            m.fd = 0i32 - 1i32
         };
     }
+}
+
+// Owned double-buffered shared-memory pixel pool (`memfd_create` + `mmap`).
+// All OS resource fields are private so safe code cannot forge raw addresses or fds.
+pub struct ShmPool {
+    mapping: Arc<ShmMapping>,
+    frame_bytes: usize,
+    width: u32,
+    height: u32,
+    scale: Scale,
+    generation: u32,
+    busy: [Bool; 2],
+    pending_a: Vec<PixelRect>,
+    pending_b: Vec<PixelRect>
 }
 
 impl ShmPool {
@@ -184,10 +193,9 @@ impl ShmPool {
                     Vec::push(&mut pa, whole);
                     let mut pb = Vec::new();
                     Vec::push(&mut pb, whole);
+                    let mapping = Arc::new(ShmMapping { fd: fd, ptr: mapped, bytes: total_bytes });
                     Some(ShmPool {
-                        fd: fd,
-                        ptr: mapped,
-                        bytes: total_bytes,
+                        mapping: mapping,
                         frame_bytes: frame_bytes,
                         width: w,
                         height: h,
@@ -202,8 +210,14 @@ impl ShmPool {
         }
     }
 
-    pub fn buffer_ptr(pool: &ShmPool, buf_idx: usize) -> usize {
-        pool.ptr + buf_idx * pool.frame_bytes
+    pub fn fd(pool: &ShmPool) -> i32 { Arc::as_ref(&pool.mapping).fd }
+    pub fn bytes(pool: &ShmPool) -> usize { Arc::as_ref(&pool.mapping).bytes }
+    pub fn width(pool: &ShmPool) -> u32 { pool.width }
+    pub fn height(pool: &ShmPool) -> u32 { pool.height }
+    pub fn generation(pool: &ShmPool) -> u32 { pool.generation }
+
+    fn buffer_ptr(pool: &ShmPool, buf_idx: usize) -> usize {
+        Arc::as_ref(&pool.mapping).ptr + buf_idx * pool.frame_bytes
     }
 
     pub fn pixel_count(pool: &ShmPool) -> usize {
@@ -211,7 +225,8 @@ impl ShmPool {
     }
 
     pub fn read_pixel(pool: &ShmPool, buf_idx: usize, x: u32, y: u32) -> u32 {
-        if(x >= pool.width or { y >= pool.height } or { buf_idx > 1usize } or { pool.ptr == 0usize }) {
+        let base_ptr = Arc::as_ref(&pool.mapping).ptr;
+        if(x >= pool.width or { y >= pool.height } or { buf_idx > 1usize } or { base_ptr == 0usize }) {
             0u32
         } else {
             let base = ShmPool::buffer_ptr(pool, buf_idx);
@@ -222,21 +237,31 @@ impl ShmPool {
 }
 
 // Linear typestate handle to an acquired backbuffer (`Use<[1, 1]>`).
-// Must be consumed ONCE by `Framebuffer::commit_frame` or `Framebuffer::cancel_frame`:
-// forgetting to present or double-presenting is rejected at compile time!
+// Keeps the underlying `ShmMapping` alive via `Arc` even if the owning
+// `Framebuffer` is resized or despawned mid-Redraw; all fields are private so
+// safe code cannot forge a ticket or corrupt `pixels_ptr`.
 pub struct FrameTicket {
-    pub buf_idx: usize,
-    pub generation: u32,
-    pub width: u32,
-    pub height: u32,
-    pub scale: Scale,
-    pub pixels_ptr: usize,
-    pub pixel_count: usize,
-    pub regions: Vec<PixelRect>
+    mapping: Arc<ShmMapping>,
+    buf_idx: usize,
+    generation: u32,
+    width: u32,
+    height: u32,
+    scale: Scale,
+    pixels_ptr: usize,
+    pixel_count: usize,
+    regions: Vec<PixelRect>
 }
 impl Use<[1, 1]> for FrameTicket {}
 
 impl FrameTicket {
+    pub fn buf_idx(t: &FrameTicket) -> usize { t.buf_idx }
+    pub fn generation(t: &FrameTicket) -> u32 { t.generation }
+    pub fn width(t: &FrameTicket) -> u32 { t.width }
+    pub fn height(t: &FrameTicket) -> u32 { t.height }
+    pub fn scale(t: &FrameTicket) -> Scale { t.scale }
+    pub fn pixel_count(t: &FrameTicket) -> usize { t.pixel_count }
+    pub fn regions<'a>(t: &'a FrameTicket) -> &'a Vec<PixelRect> { &t.regions }
+
     // Bounds-checked ARGB8888 / XRGB8888 pixel write.
     pub fn put_pixel(t: &mut FrameTicket, x: u32, y: u32, argb: u32) {
         if(x < t.width and { y < t.height } and { t.pixels_ptr != 0usize }) {
@@ -309,14 +334,15 @@ impl FrameTicket {
     // Consume an orphaned ticket if its owning Framebuffer was despawned mid-Redraw.
     pub fn drop_orphan(t: FrameTicket) {
         match(t) {
-            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
-                let _ = (buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions); ()
+            FrameTicket { mapping, buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = (mapping, buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions); ()
         }
     }
 }
 
 // Proof returned by `Framebuffer::commit_frame`: carries everything the
-// compositor backend needs to attach, damage, and commit the frame.
+// compositor backend needs to attach, damage, and commit the frame without
+// exposing raw pixel pointers.
 pub struct CommittedFrame {
     pub buf_idx: usize,
     pub generation: u32,
@@ -324,7 +350,7 @@ pub struct CommittedFrame {
     pub height: u32,
     pub scale: Scale,
     pub regions: Vec<PixelRect>,
-    pub pixels_ptr: usize,
+    pub first_pixel: u32,
     pub shm_fd: i32,
     pub shm_bytes: usize
 }
@@ -472,6 +498,7 @@ impl Framebuffer {
                         fb.wanted = false;
                         fb.in_flight = true;
                         Some(FrameTicket {
+                            mapping: Arc::clone(&s.mapping),
                             buf_idx: chosen,
                             generation: s.generation,
                             width: s.width,
@@ -489,9 +516,10 @@ impl Framebuffer {
     // Linearly consume `FrameTicket`, marking the buffer busy with the compositor
     // and returning a `CommittedFrame` descriptor for `WindowBackend::backend_commit_buffer`.
     pub fn commit_frame(fb: &mut Framebuffer, ticket: FrameTicket) -> CommittedFrame {
+        let first_pixel = FrameTicket::get_pixel(&ticket, 0u32, 0u32);
         match(ticket) {
-            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
-                let _ = pixel_count;
+            FrameTicket { mapping, buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = (mapping, pixels_ptr, pixel_count);
                 fb.in_flight = false;
                 let mut shm_fd = 0i32 - 1i32;
                 let mut shm_bytes = 0usize;
@@ -500,8 +528,8 @@ impl Framebuffer {
                         if(s.generation == generation and { buf_idx < 2usize }) {
                             s.busy[buf_idx] = true
                         };
-                        shm_fd = s.fd;
-                        shm_bytes = s.bytes,
+                        shm_fd = ShmPool::fd(&*s);
+                        shm_bytes = ShmPool::bytes(&*s),
                     None => ()
                 };
                 CommittedFrame {
@@ -511,7 +539,7 @@ impl Framebuffer {
                     height: height,
                     scale: scale,
                     regions: regions,
-                    pixels_ptr: pixels_ptr,
+                    first_pixel: first_pixel,
                     shm_fd: shm_fd,
                     shm_bytes: shm_bytes
                 }
@@ -522,8 +550,8 @@ impl Framebuffer {
     // regions so the next frame will still repaint them.
     pub fn cancel_frame(fb: &mut Framebuffer, ticket: FrameTicket) {
         match(ticket) {
-            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
-                let _ = (width, height, scale, pixels_ptr, pixel_count);
+            FrameTicket { mapping, buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = (mapping, width, height, scale, pixels_ptr, pixel_count);
                 fb.in_flight = false;
                 fb.wanted = true;
                 match(&mut fb.shm) {

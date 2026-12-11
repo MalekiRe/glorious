@@ -63,11 +63,22 @@ pub use markers::{
     WorldDiff, History
 };
 pub use query::{
-    Item, Mut, mut_at, Has, To, ToKind, From, item_through,
-    lend_now, lend_read, lent_mut, lent, Fill, ToFill,
+    EcsCap, ColRef, ColMut, UniqueEach,
+    Item, Mut, Has, To, ToKind, From,
+    Fill, ToFill,
     Query, With, Without, Only, Added, Changed, Or, AnyOnly, Related, Relinked, MayHave,
-    Mentions, Hidden, Cascading, has_entity, Single
+    Mentions, Hidden, Cascading, Single
 };
+use query::{ ecs_cap, mut_at, item_through, lend_now, lend_read, lent_mut, lent, has_entity };
+
+// Sealed pointer to a `World<S>` for cooperative thread/chain execution:
+// private field prevents safe forging, and `&mut World<S>` is only materialized
+// inside tight non-yielding `{ ... }` scopes (never held across `Threads` yields).
+pub struct WorldPtr<S> { ptr: PtrMut<World<S>> }
+impl<S> Use<[0, *]> for WorldPtr<S> {}
+fn world_ptr<S>(world: &mut World<S>) -> WorldPtr<S> { WorldPtr { ptr: ptr_mut(world) } }
+unsafe fn world_ptr_mut<'a, S>(w: WorldPtr<S>) -> &'a mut World<S> { std::ptr::as_mut(w.ptr) }
+unsafe fn world_ptr_ref<'a, S>(w: WorldPtr<S>) -> &'a World<S> { std::ptr::as_ref(as_const(w.ptr)) }
 pub use conflict::{
     Local, Localing, Enveloped, PointKind, SyncPointOf, Writes, Read, Asking, Querying, Singling, Shared, Owned, Maybe, MaybeOwned, AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart, Apart, Filtered, Yes, No, SameIs, Either, KeptApart, Concluded, WithOf, WithoutOf, ExcludesIs, AllExcluded, Both, Under, UnderOne, ApartFrom, AllApart, Concat, ItemTouches, Joined, Joining, Fan, Fanning, JoinWrap, LinkColumn, AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity, ListJoin, OneEach, EachJoin, EachFrom, ItemReadsOnly, Touches, Group, Ticks, FilterTicks, RowApart, RowFrom, SameRow, CrossApart, CrossFrom, Bare, AllTouches, Everything, AnExclusiveSystemRunsAloneNotBesideAnother, PointGroups, EnvGroups, ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds, CoversIs, ItemsCoverIs, GroupsCoverIs, Enveloped_, ItemsWithin, WithinEnvelope, ApartAcross, AloneIfExclusive, ItemFrom, ItemsAcross, GroupsAcross, GroupFrom, BranchApart, AConditionOnlyReads, OnlyReads, ReadsOnly, AComponentIsGivenOnceInABundle, ABundleHoldsOneMemberOfEachOneOfGroup, HasGroupIs, SharesIs, GivenOnce, OneOfEachGroup, MemberPair, MembersApartFrom, MembersApart
 };
@@ -1179,8 +1190,8 @@ impl<S> World<S> {
         WorldQuery {
             world: world,
             query: query,
-            put_back: fn(world: &mut World<S>, store: <Q as Item>::Store) { <Q as Fill<S>>::unfill(&mut world.columns, store) },
-            blank: fn() -> <Q as Item>::Store { <Q as Fill<S>>::hollow() }
+            put_back: fn(world: &mut World<S>, store: <Q as Item>::Store) { <Q as Fill<S>>::unfill(ecs_cap(), &mut world.columns, store) },
+            blank: fn() -> <Q as Item>::Store { <Q as Fill<S>>::hollow(ecs_cap()) }
         }
     }
 
@@ -1267,13 +1278,14 @@ impl<'w, Q, N, S, St> WorldQuery<'w, Q, N, S, St> {
 }
 
 
-// Unified `for` loop (`Each`) directly on `&mut WorldQuery`:
-impl<'q, 'w, Q, N, S, St> Each for &'q mut WorldQuery<'w, Q, N, S, St> where Q: Item<Store = St> {
+// Unified `for` loop (`Each`) directly on `&mut WorldQuery` for flat (non-join) queries:
+impl<'q, 'w, Q, N, S, St> Each for &'q mut WorldQuery<'w, Q, N, S, St> where Q: Item<Store = St>, Q: UniqueEach {
     type Item = Q::Got<'q>;
     fn each_item<E: EffectRow>(q: &'q mut WorldQuery<'w, Q, N, S, St>, body: fn(Q::Got<'q>) -> () / E) -> () / E {
+        let cap = ecs_cap();
         let store_ptr = ptr_mut(&mut q.query.store);
         for(0..q.query.entities.len()) { i =>
-            match(unsafe { item_through<Q>(store_ptr, q.query.entities[i]) }) {
+            match(unsafe { item_through<Q>(cap, store_ptr, q.query.entities[i]) }) {
                 Some(got) => body(got),
                 None => ()
             };
@@ -1435,39 +1447,39 @@ impl<X, R> BranchesApart for (X, R) where X: SystemTouches, R: BranchesFrom<<X a
 // resource was out of its place, which a system asking for each once rules
 // out.)
 pub trait Fetch<E, S, Gathered, F, O, Lc> {
-    fn fetch(&E, &mut World<S>, &mut Commands<S>, &mut Lc, Gathered, &F) -> Option<O> / {Console}
+    fn fetch(EcsCap, &E, &mut World<S>, &mut Commands<S>, &mut Lc, Gathered, &F) -> Option<O> / {Console}
 }
 impl<E, S, ..G, F, O, Lc> Fetch<E, S, (..G), F, O, Lc> for () where (..G): Apply<F, O, Effects = {Console}> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> { Some(<(..G) as Apply<F, O>>::apply_parts(f, gathered)) }
+    fn fetch(_cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> { Some(<(..G) as Apply<F, O>>::apply_parts(f, gathered)) }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> Fetch<E, S, (..G), F, O, Lc> for (Writes<A>, Rest)
     where S: Get<A>, Rest: Fetch<E, S, (..G, &mut Column<A>), F, O, Lc>, A: Writable, (..G): Push<&mut Column<A>, Out = (..G, &mut Column<A>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be written in a system");
         let a = lend_now<A, S>(&mut world.columns, world.tick);
-        <Rest as Fetch<E, S, (..G, &mut Column<A>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f)
+        <Rest as Fetch<E, S, (..G, &mut Column<A>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> Fetch<E, S, (..G), F, O, Lc> for (Read<A>, Rest)
     where S: Get<A>, Rest: Fetch<E, S, (..G, &Column<A>), F, O, Lc>, (..G): Push<&Column<A>, Out = (..G, &Column<A>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         let a = lend_read<A, S>(&mut world.columns, world.tick);
-        <Rest as Fetch<E, S, (..G, &Column<A>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f)
+        <Rest as Fetch<E, S, (..G, &Column<A>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f)
     }
 }
 // A shared reference to the label's type is the value emitted; to any other
 // type, a resource.
 impl<E, S, ..G, F, O, Lc, Rest> Fetch<E, S, (..G), F, O, Lc> for (Shared<E>, Rest) where Rest: Fetch<E, S, (..G, &E), F, O, Lc>, (..G): Push<&E, Out = (..G, &E)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
-        <Rest as Fetch<E, S, (..G, &E), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&E>>::push(gathered, event), f)
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+        <Rest as Fetch<E, S, (..G, &E), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&E>>::push(gathered, event), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (Shared<X>, Rest)
     where S: Holds<X>, Rest: Fetch<E, S, (..G, &X), F, O, Lc>, (..G): Push<&X, Out = (..G, &X)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
-                        let made = <Rest as Fetch<E, S, (..G, &X), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&X>>::push(gathered, &value), f);
+                        let made = <Rest as Fetch<E, S, (..G, &X), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&X>>::push(gathered, &value), f);
                 lower<X, S>(&mut world.columns, value);
                 made,
             None => discard(gathered); None
@@ -1476,11 +1488,11 @@ impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (Shared<X>, 
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (Owned<X>, Rest)
     where S: Holds<X>, Rest: Fetch<E, S, (..G, &mut X), F, O, Lc>, X: Writable, (..G): Push<&mut X, Out = (..G, &mut X)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
                         let mut value = value;
-                let made = <Rest as Fetch<E, S, (..G, &mut X), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&mut X>>::push(gathered, &mut value), f);
+                let made = <Rest as Fetch<E, S, (..G, &mut X), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&mut X>>::push(gathered, &mut value), f);
                 lower<X, S>(&mut world.columns, value);
                 made,
             None => discard(gathered); None
@@ -1489,26 +1501,26 @@ impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (Owned<X>, R
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (Maybe<X>, Rest)
     where S: Holds<X>, Rest: Fetch<E, S, (..G, Option<&X>), F, O, Lc>, (..G): Push<Option<&X>, Out = (..G, Option<&X>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
-                        let made = <Rest as Fetch<E, S, (..G, Option<&X>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<Option<&X>>>::push(gathered, Some(&value)), f);
+                        let made = <Rest as Fetch<E, S, (..G, Option<&X>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<Option<&X>>>::push(gathered, Some(&value)), f);
                 lower<X, S>(&mut world.columns, value);
                 made,
-            None => <Rest as Fetch<E, S, (..G, Option<&X>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<Option<&X>>>::push(gathered, None), f)
+            None => <Rest as Fetch<E, S, (..G, Option<&X>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<Option<&X>>>::push(gathered, None), f)
         }
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (MaybeOwned<X>, Rest)
     where S: Holds<X>, Rest: Fetch<E, S, (..G, Option<&mut X>), F, O, Lc>, (..G): Push<Option<&mut X>, Out = (..G, Option<&mut X>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
                         let mut value = value;
-                let made = <Rest as Fetch<E, S, (..G, Option<&mut X>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<Option<&mut X>>>::push(gathered, Some(&mut value)), f);
+                let made = <Rest as Fetch<E, S, (..G, Option<&mut X>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<Option<&mut X>>>::push(gathered, Some(&mut value)), f);
                 lower<X, S>(&mut world.columns, value);
                 made,
-            None => <Rest as Fetch<E, S, (..G, Option<&mut X>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<Option<&mut X>>>::push(gathered, None), f)
+            None => <Rest as Fetch<E, S, (..G, Option<&mut X>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<Option<&mut X>>>::push(gathered, None), f)
         }
     }
 }
@@ -1522,46 +1534,46 @@ fn query_of<Q, N, S>(world: &mut World<S>) -> Query<Q, N, <Q as Item>::Store> wh
             if(not(<S as Hidden<Q, N>>::hidden(&world.columns, all[i]))) { Vec::push(&mut found, all[i]) };
         };
 };
-    Query { store: <Q as Fill<S>>::fill(&mut world.columns, world.tick), entities: found }
+    Query { store: <Q as Fill<S>>::fill(ecs_cap(), &mut world.columns, world.tick), entities: found }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> Fetch<E, S, (..G), F, O, Lc> for (Querying<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Fetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>, (..G): Push<&mut Query<Q, N, St>, Out = (..G, &mut Query<Q, N, St>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         let mut query = query_of<Q, N, S>(world);
-        let made = <Rest as Fetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut query), f);
+        let made = <Rest as Fetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut query), f);
         let Query { store, entities } = query;
-        <Q as Fill<S>>::unfill(&mut world.columns, store);
+        <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
         made
     }
 }
 // (Not run unless the query is of exactly one entity.)
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> Fetch<E, S, (..G), F, O, Lc> for (Singling<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Fetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>, (..G): Push<&mut Single<Q, N, St>, Out = (..G, &mut Single<Q, N, St>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         let Query { store, entities: all } = query_of<Q, N, S>(world);
         let mut store = store;
         let mut found = Vec::new();
         for(0..len_at(&all)) { i =>
-            if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
+            if(<Q as Item>::item_at(cap, &mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
 };
         if(len_at(&found) == 1) {
             let mut single = Single { query: Query { store: store, entities: found } };
-                let made = <Rest as Fetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut single), f);
+                let made = <Rest as Fetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::fetch(cap, event, world, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut single), f);
             let Single { query } = single;
             let Query { store, entities } = query;
-            <Q as Fill<S>>::unfill(&mut world.columns, store);
+            <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
             made
         } else {
-            <Q as Fill<S>>::unfill(&mut world.columns, store);
+            <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
             discard(gathered);
             None
         }
     }
 }
 impl<E, S, ..G, F, O, Lc, Rest> Fetch<E, S, (..G), F, O, Lc> for (Asking, Rest) where Rest: Fetch<E, S, (..G, &mut Commands<S>), F, O, Lc>, (..G): Push<&mut Commands<S>, Out = (..G, &mut Commands<S>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> {
         let mut none = Commands { queue: Vec::new(), next: 0, made: std::thread::AtomicInt::new(0), world: world.id };
-        <Rest as Fetch<E, S, (..G, &mut Commands<S>), F, O, Lc>>::fetch(event, world, &mut none, state, <(..G) as Push<&mut Commands<S>>>::push(gathered, commands), f)
+        <Rest as Fetch<E, S, (..G, &mut Commands<S>), F, O, Lc>>::fetch(cap, event, world, &mut none, state, <(..G) as Push<&mut Commands<S>>>::push(gathered, commands), f)
     }
 }
 
@@ -1570,8 +1582,8 @@ impl<E, S, ..G, F, O, Lc, Rest> Fetch<E, S, (..G), F, O, Lc> for (Asking, Rest) 
 // (`Local`, `Localing` live in `conflict.glorious`.)
 impl<E, S, ..G, F, O, T, Lc, Rest> Fetch<E, S, (..G), F, O, (Local<T>, Lc)> for (Localing<T>, Rest)
     where Rest: Fetch<E, S, (..G, &mut Local<T>), F, O, Lc>, (..G): Push<&mut Local<T>, Out = (..G, &mut Local<T>)> {
-    fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> {
-        <Rest as Fetch<E, S, (..G, &mut Local<T>), F, O, Lc>>::fetch(event, world, commands, &mut state.1, <(..G) as Push<&mut Local<T>>>::push(gathered, &mut state.0), f)
+    fn fetch(cap: EcsCap, event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> {
+        <Rest as Fetch<E, S, (..G, &mut Local<T>), F, O, Lc>>::fetch(cap, event, world, commands, &mut state.1, <(..G) as Push<&mut Local<T>>>::push(gathered, &mut state.0), f)
     }
 }
 
@@ -1583,136 +1595,136 @@ impl<E, S, ..G, F, O, T, Lc, Rest> Fetch<E, S, (..G), F, O, (Local<T>, Lc)> for 
 // system asking for one runs with the world lent.)
 pub trait Takes<E, S> {
     type Taken;
-    fn take_asked(&mut World<S>) -> Option<Self::Taken>
-    fn put_asked_back(&mut World<S>, Self::Taken)
+    fn take_asked(EcsCap, &mut World<S>) -> Option<Self::Taken>
+    fn put_asked_back(EcsCap, &mut World<S>, Self::Taken)
 }
 impl<E, S> Takes<E, S> for () {
     type Taken = ();
-    fn take_asked(world: &mut World<S>) -> Option<()> { Some(()) }
-    fn put_asked_back(world: &mut World<S>, taken: ()) { () }
+    fn take_asked(_cap: EcsCap, world: &mut World<S>) -> Option<()> { Some(()) }
+    fn put_asked_back(_cap: EcsCap, world: &mut World<S>, taken: ()) { () }
 }
 // (A column is lent, as to a query: nothing of it is taken out.)
 impl<E, S, A, Rest> Takes<E, S> for (Writes<A>, Rest) where S: Get<A>, Rest: Takes<E, S> {
-    type Taken = (PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken)> {
+    type Taken = (ColMut<A>, <Rest as Takes<E, S>>::Taken);
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(ColMut<A>, <Rest as Takes<E, S>>::Taken)> {
         let a = lend_now<A, S>(&mut world.columns, world.tick);
-        match(<Rest as Takes<E, S>>::take_asked(world)) { Some(rest) => Some((a, rest)), None => None }
+        match(<Rest as Takes<E, S>>::take_asked(cap, world)) { Some(rest) => Some((a, rest)), None => None }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (ColMut<A>, <Rest as Takes<E, S>>::Taken)) {
         let (_, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest)
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest)
     }
 }
 impl<E, S, A, Rest> Takes<E, S> for (Read<A>, Rest) where S: Get<A>, Rest: Takes<E, S> {
-    type Taken = (Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken)> {
+    type Taken = (ColRef<A>, <Rest as Takes<E, S>>::Taken);
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(ColRef<A>, <Rest as Takes<E, S>>::Taken)> {
         let a = lend_read<A, S>(&mut world.columns, world.tick);
-        match(<Rest as Takes<E, S>>::take_asked(world)) { Some(rest) => Some((a, rest)), None => None }
+        match(<Rest as Takes<E, S>>::take_asked(cap, world)) { Some(rest) => Some((a, rest)), None => None }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (ColRef<A>, <Rest as Takes<E, S>>::Taken)) {
         let (_, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest)
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest)
     }
 }
 impl<E, S, Rest> Takes<E, S> for (Shared<E>, Rest) where Rest: Takes<E, S> {
     type Taken = <Rest as Takes<E, S>>::Taken;
-    fn take_asked(world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(world) }
-    fn put_asked_back(world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(world, taken) }
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(cap, world) }
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(cap, world, taken) }
 }
 impl<E, S, X, Rest> Takes<E, S> for (Shared<X>, Rest) where S: Holds<X>, Rest: Takes<E, S> {
     type Taken = (X, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(X, <Rest as Takes<E, S>>::Taken)> {
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(X, <Rest as Takes<E, S>>::Taken)> {
         match(lift<X, S>(&mut world.columns)) {
-            Some(x) => match(<Rest as Takes<E, S>>::take_asked(world)) { Some(rest) => Some((x, rest)), None => lower<X, S>(&mut world.columns, x); None },
+            Some(x) => match(<Rest as Takes<E, S>>::take_asked(cap, world)) { Some(rest) => Some((x, rest)), None => lower<X, S>(&mut world.columns, x); None },
             None => None
         }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (X, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (X, <Rest as Takes<E, S>>::Taken)) {
         let (x, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest);
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest);
         lower<X, S>(&mut world.columns, x)
     }
 }
 impl<E, S, X, Rest> Takes<E, S> for (Owned<X>, Rest) where S: Holds<X>, Rest: Takes<E, S> {
     type Taken = (X, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(X, <Rest as Takes<E, S>>::Taken)> {
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(X, <Rest as Takes<E, S>>::Taken)> {
         match(lift<X, S>(&mut world.columns)) {
-            Some(x) => match(<Rest as Takes<E, S>>::take_asked(world)) { Some(rest) => Some((x, rest)), None => lower<X, S>(&mut world.columns, x); None },
+            Some(x) => match(<Rest as Takes<E, S>>::take_asked(cap, world)) { Some(rest) => Some((x, rest)), None => lower<X, S>(&mut world.columns, x); None },
             None => None
         }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (X, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (X, <Rest as Takes<E, S>>::Taken)) {
         let (x, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest);
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest);
         lower<X, S>(&mut world.columns, x)
     }
 }
 impl<E, S, X, Rest> Takes<E, S> for (Maybe<X>, Rest) {
     type Taken = ();
-    fn take_asked(world: &mut World<S>) -> Option<()> { None }
-    fn put_asked_back(world: &mut World<S>, taken: ()) { () }
+    fn take_asked(_cap: EcsCap, world: &mut World<S>) -> Option<()> { None }
+    fn put_asked_back(_cap: EcsCap, world: &mut World<S>, taken: ()) { () }
 }
 impl<E, S, X, Rest> Takes<E, S> for (MaybeOwned<X>, Rest) {
     type Taken = ();
-    fn take_asked(world: &mut World<S>) -> Option<()> { None }
-    fn put_asked_back(world: &mut World<S>, taken: ()) { () }
+    fn take_asked(_cap: EcsCap, world: &mut World<S>) -> Option<()> { None }
+    fn put_asked_back(_cap: EcsCap, world: &mut World<S>, taken: ()) { () }
 }
 impl<E, S, Q, N, St, Rest> Takes<E, S> for (Querying<Q, N, St>, Rest) where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S> {
     type Taken = (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(Query<Q, N, St>, <Rest as Takes<E, S>>::Taken)> {
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(Query<Q, N, St>, <Rest as Takes<E, S>>::Taken)> {
         let query = query_of<Q, N, S>(world);
-        match(<Rest as Takes<E, S>>::take_asked(world)) {
+        match(<Rest as Takes<E, S>>::take_asked(cap, world)) {
             Some(rest) => Some((query, rest)),
-            None => let Query { store, entities } = query; <Q as Fill<S>>::unfill(&mut world.columns, store); None
+            None => let Query { store, entities } = query; <Q as Fill<S>>::unfill(cap, &mut world.columns, store); None
         }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken)) {
         let (query, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest);
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest);
         let Query { store, entities } = query;
-        <Q as Fill<S>>::unfill(&mut world.columns, store)
+        <Q as Fill<S>>::unfill(cap, &mut world.columns, store)
     }
 }
 impl<E, S, Q, N, St, Rest> Takes<E, S> for (Singling<Q, N, St>, Rest) where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S> {
     type Taken = (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken);
-    fn take_asked(world: &mut World<S>) -> Option<(Single<Q, N, St>, <Rest as Takes<E, S>>::Taken)> {
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<(Single<Q, N, St>, <Rest as Takes<E, S>>::Taken)> {
         let Query { store, entities: all } = query_of<Q, N, S>(world);
         let mut store = store;
         let mut found = Vec::new();
         for(0..len_at(&all)) { i =>
-            if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
+            if(<Q as Item>::item_at(cap, &mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
 };
         if(len_at(&found) == 1) {
-            match(<Rest as Takes<E, S>>::take_asked(world)) {
+            match(<Rest as Takes<E, S>>::take_asked(cap, world)) {
                 Some(rest) => Some((Single { query: Query { store: store, entities: found } }, rest)),
-                None => <Q as Fill<S>>::unfill(&mut world.columns, store); None
+                None => <Q as Fill<S>>::unfill(cap, &mut world.columns, store); None
             }
-        } else { <Q as Fill<S>>::unfill(&mut world.columns, store); None }
+        } else { <Q as Fill<S>>::unfill(cap, &mut world.columns, store); None }
     }
-    fn put_asked_back(world: &mut World<S>, taken: (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken)) {
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken)) {
         let (single, rest) = taken;
-        <Rest as Takes<E, S>>::put_asked_back(world, rest);
+        <Rest as Takes<E, S>>::put_asked_back(cap, world, rest);
         let Single { query } = single;
         let Query { store, entities } = query;
-        <Q as Fill<S>>::unfill(&mut world.columns, store)
+        <Q as Fill<S>>::unfill(cap, &mut world.columns, store)
     }
 }
 impl<E, S, Rest> Takes<E, S> for (Asking, Rest) where Rest: Takes<E, S> {
     type Taken = <Rest as Takes<E, S>>::Taken;
-    fn take_asked(world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(world) }
-    fn put_asked_back(world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(world, taken) }
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(cap, world) }
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(cap, world, taken) }
 }
 impl<E, S, T, Rest> Takes<E, S> for (Localing<T>, Rest) where Rest: Takes<E, S> {
     type Taken = <Rest as Takes<E, S>>::Taken;
-    fn take_asked(world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(world) }
-    fn put_asked_back(world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(world, taken) }
+    fn take_asked(cap: EcsCap, world: &mut World<S>) -> Option<<Rest as Takes<E, S>>::Taken> { <Rest as Takes<E, S>>::take_asked(cap, world) }
+    fn put_asked_back(cap: EcsCap, world: &mut World<S>, taken: <Rest as Takes<E, S>>::Taken) { <Rest as Takes<E, S>>::put_asked_back(cap, world, taken) }
 }
 // The function called with what was taken: as `Fetch` gathers, from `taken`.
 pub trait CallTaken<E, S, Gathered, F, O, Lc> {
-    fn call_taken(&E, &mut <Self as Takes<E, S>>::Taken, &mut Commands<S>, &mut Lc, Gathered, &F) -> O / {Console, std::thread::Threads}
+    fn call_taken(EcsCap, &E, &mut <Self as Takes<E, S>>::Taken, &mut Commands<S>, &mut Lc, Gathered, &F) -> O / {Console, std::thread::Threads}
 }
 impl<E, S, ..G, F, O, Lc> CallTaken<E, S, (..G), F, O, Lc> for () where F: CallWaiting<(..G), O> {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { <F as CallWaiting<(..G), O>>::call_waiting(f, gathered) }
+    fn call_taken(_cap: EcsCap, event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { <F as CallWaiting<(..G), O>>::call_waiting(f, gathered) }
 }
 // A function called where it may wait (`Threads`): any function that
 // performs nothing, or one made a system by `waits(f)`, which may wait at a
@@ -1728,61 +1740,61 @@ impl<..P, O, F> CallWaiting<(..P), O> for Waits<F> where F: Fn<(..P), Output = O
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Writes<A>, Rest)
     where S: Get<A>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Column<A>), F, O, Lc>, (..G): Push<&mut Column<A>, Out = (..G, &mut Column<A>)> {
-    fn call_taken(event: &E, taken: &mut (PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (ColMut<A>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let a = taken.0;
-        <Rest as CallTaken<E, S, (..G, &mut Column<A>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f)
+        <Rest as CallTaken<E, S, (..G, &mut Column<A>), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Read<A>, Rest)
     where S: Get<A>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &Column<A>), F, O, Lc>, (..G): Push<&Column<A>, Out = (..G, &Column<A>)> {
-    fn call_taken(event: &E, taken: &mut (Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (ColRef<A>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let a = taken.0;
-        <Rest as CallTaken<E, S, (..G, &Column<A>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f)
+        <Rest as CallTaken<E, S, (..G, &Column<A>), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Shared<E>, Rest) where (Shared<E>, Rest): Takes<E, S>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &E), F, O, Lc>, (..G): Push<&E, Out = (..G, &E)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &E), F, O, Lc>>::call_taken(event, taken, commands, state, <(..G) as Push<&E>>::push(gathered, event), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &E), F, O, Lc>>::call_taken(cap, event, taken, commands, state, <(..G) as Push<&E>>::push(gathered, event), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Shared<X>, Rest) where (Shared<X>, Rest): Takes<E, S>, S: Holds<X>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &X), F, O, Lc>, (..G): Push<&X, Out = (..G, &X)> {
-    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &X), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&X>>::push(gathered, &taken.0), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &X), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&X>>::push(gathered, &taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Owned<X>, Rest) where S: Holds<X>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut X), F, O, Lc>, (..G): Push<&mut X, Out = (..G, &mut X)> {
-    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &mut X), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut X>>::push(gathered, &mut taken.0), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &mut X), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&mut X>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Maybe<X>, Rest) {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
+    fn call_taken(_cap: EcsCap, event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (MaybeOwned<X>, Rest) {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
+    fn call_taken(_cap: EcsCap, event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Querying<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>, (..G): Push<&mut Query<Q, N, St>, Out = (..G, &mut Query<Q, N, St>)> {
-    fn call_taken(event: &E, taken: &mut (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut taken.0), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Singling<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>, (..G): Push<&mut Single<Q, N, St>, Out = (..G, &mut Single<Q, N, St>)> {
-    fn call_taken(event: &E, taken: &mut (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut taken.0), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::call_taken(cap, event, &mut taken.1, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Asking, Rest) where Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Commands<S>), F, O, Lc>, (..G): Push<&mut Commands<S>, Out = (..G, &mut Commands<S>)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let mut none = Commands { queue: Vec::new(), next: 0, made: std::thread::AtomicInt::new(0), world: commands.world };
-        <Rest as CallTaken<E, S, (..G, &mut Commands<S>), F, O, Lc>>::call_taken(event, taken, &mut none, state, <(..G) as Push<&mut Commands<S>>>::push(gathered, commands), f)
+        <Rest as CallTaken<E, S, (..G, &mut Commands<S>), F, O, Lc>>::call_taken(cap, event, taken, &mut none, state, <(..G) as Push<&mut Commands<S>>>::push(gathered, commands), f)
     }
 }
 impl<E, S, ..G, F, O, Tl, Lc, Rest> CallTaken<E, S, (..G), F, O, (Local<Tl>, Lc)> for (Localing<Tl>, Rest)
     where Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Local<Tl>), F, O, Lc>, (..G): Push<&mut Local<Tl>, Out = (..G, &mut Local<Tl>)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut (Local<Tl>, Lc), gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
-        <Rest as CallTaken<E, S, (..G, &mut Local<Tl>), F, O, Lc>>::call_taken(event, taken, commands, &mut state.1, <(..G) as Push<&mut Local<Tl>>>::push(gathered, &mut state.0), f)
+    fn call_taken(cap: EcsCap, event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut (Local<Tl>, Lc), gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
+        <Rest as CallTaken<E, S, (..G, &mut Local<Tl>), F, O, Lc>>::call_taken(cap, event, taken, commands, &mut state.1, <(..G) as Push<&mut Local<Tl>>>::push(gathered, &mut state.0), f)
     }
 }
 // What a system touches: a component or resource by its name, written or
@@ -1869,9 +1881,9 @@ pub trait System<E, S> {
     type Prepared;
     // (What it touches, `TouchNames`: of one not run this way, everything.)
     fn touches(&Self) -> Vec<Touch>
-    fn prepare(&mut Self, &E, &mut World<S>) -> Option<Self::Prepared>
-    fn run_prepared(&mut Self, &E, &mut Self::Prepared, &mut Commands<S>) / {Console, std::thread::Threads}
-    fn finish(&mut Self, &mut World<S>, Self::Prepared)
+    fn prepare(EcsCap, &mut Self, &E, &mut World<S>) -> Option<Self::Prepared>
+    fn run_prepared(EcsCap, &mut Self, &E, &mut Self::Prepared, &mut Commands<S>) / {Console, std::thread::Threads}
+    fn finish(EcsCap, &mut Self, &mut World<S>, Self::Prepared)
 }
 // A system as the app lists it (`app.system_infos()`): its function's name,
 // where it is (`parallel[0] > chain[1]`), and what it reads and writes.
@@ -1896,9 +1908,9 @@ impl<E, S> System<E, S> for () {
     fn step(nothing: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { at }
     type Prepared = ();
     fn touches(system: &()) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut (), event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut (), event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut (), world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut (), event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut (), event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut (), world: &mut World<S>, prepared: ()) { () }
     fn why_not(nothing: &(), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn run(nothing: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () }
     fn system_names(nothing: &(), names: Vec<String>) -> Vec<String> { names }
@@ -1914,15 +1926,15 @@ impl<E, S, X, Y> System<E, S> for (X, Y) where X: System<E, S>, Y: System<E, S> 
         <Y as System<E, S>>::explain_chain(&pair.1, places, at + 1, out)
     }
     fn system_names(pair: &(X, Y), names: Vec<String>) -> Vec<String> { <Y as System<E, S>>::system_names(&pair.1, <X as System<E, S>>::system_names(&pair.0, names)) }
-    type Prepared = PtrMut<World<S>>;
+    type Prepared = WorldPtr<S>;
     fn touches(pair: &(X, Y)) -> Vec<Touch> { join_onto(<X as System<E, S>>::touches(&pair.0), <Y as System<E, S>>::touches(&pair.1)) }
-    fn prepare(pair: &mut (X, Y), event: &E, world: &mut World<S>) -> Option<PtrMut<World<S>>> { Some(ptr_mut(world)) }
-    fn run_prepared(pair: &mut (X, Y), event: &E, prepared: &mut PtrMut<World<S>>, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
+    fn prepare(_cap: EcsCap, pair: &mut (X, Y), event: &E, world: &mut World<S>) -> Option<WorldPtr<S>> { Some(world_ptr(world)) }
+    fn run_prepared(cap: EcsCap, pair: &mut (X, Y), event: &E, prepared: &mut WorldPtr<S>, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         let at = *prepared;
-        run_in_turn<E, S, X>(&mut pair.0, event, at, commands);
-        run_in_turn<E, S, Y>(&mut pair.1, event, at, commands)
+        run_in_turn<E, S, X>(cap, &mut pair.0, event, at, commands);
+        run_in_turn<E, S, Y>(cap, &mut pair.1, event, at, commands)
     }
-    fn finish(pair: &mut (X, Y), world: &mut World<S>, prepared: PtrMut<World<S>>) { () }
+    fn finish(_cap: EcsCap, pair: &mut (X, Y), world: &mut World<S>, prepared: WorldPtr<S>) { () }
     fn why_not(pair: &(X, Y), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> {
         match(<X as System<E, S>>::why_not(&pair.0, name, world, entity)) { Some(why) => Some(why), None => <Y as System<E, S>>::why_not(&pair.1, name, world, entity) }
     }
@@ -1937,15 +1949,24 @@ impl<E, S, X, Y> System<E, S> for (X, Y) where X: System<E, S>, Y: System<E, S> 
 }
 // One of a list run on a thread: in its steps where it has them, so that
 // one that may wait waits among the threads it is beside; at once where not.
-fn run_in_turn<E, S, X>(system: &mut X, event: &E, at: PtrMut<World<S>>, commands: &mut Commands<S>) / {Console, std::thread::Threads} where X: System<E, S> {
-    let world: &mut World<S> = unsafe { std::ptr::as_mut(at) };
-    match(<X as System<E, S>>::prepare(system, event, world)) {
+// `&mut World<S>` is strictly scoped inside non-yielding `{ ... }` blocks so
+// it is never held live across `run_prepared` yields.
+fn run_in_turn<E, S, X>(cap: EcsCap, system: &mut X, event: &E, at: WorldPtr<S>, commands: &mut Commands<S>) / {Console, std::thread::Threads} where X: System<E, S> {
+    let prep = {
+        let world: &mut World<S> = unsafe { world_ptr_mut(at) };
+        <X as System<E, S>>::prepare(cap, system, event, world)
+    };
+    match(prep) {
         Some(prepared) =>
             let mut p = prepared;
-            <X as System<E, S>>::run_prepared(system, event, &mut p, commands);
-            let again: &mut World<S> = unsafe { std::ptr::as_mut(at) };
-            <X as System<E, S>>::finish(system, again, p),
-        None => <X as System<E, S>>::run(system, event, world, commands)
+            <X as System<E, S>>::run_prepared(cap, system, event, &mut p, commands);
+            {
+                let again: &mut World<S> = unsafe { world_ptr_mut(at) };
+                <X as System<E, S>>::finish(cap, system, again, p)
+            },
+        None =>
+            let world: &mut World<S> = unsafe { world_ptr_mut(at) };
+            <X as System<E, S>>::run(system, event, world, commands)
     }
 }
 // A function, of however many parameters, each asking for something, no
@@ -2042,17 +2063,17 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
           L: Takes<E, S>, L: CallTaken<E, S, (), F, (), Lc>, L: TouchNames {
     type Prepared = <L as Takes<E, S>>::Taken;
     fn touches(sys: &Sys<F, Lc>) -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
-    fn prepare(sys: &mut Sys<F, Lc>, event: &E, world: &mut World<S>) -> Option<<L as Takes<E, S>>::Taken> {
+    fn prepare(cap: EcsCap, sys: &mut Sys<F, Lc>, event: &E, world: &mut World<S>) -> Option<<L as Takes<E, S>>::Taken> {
         world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-        let taken = <L as Takes<E, S>>::take_asked(world);
+        let taken = <L as Takes<E, S>>::take_asked(cap, world);
         world.since = 0;
         taken
     }
-    fn run_prepared(sys: &mut Sys<F, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
-        <L as CallTaken<E, S, (), F, (), Lc>>::call_taken(event, prepared, commands, &mut sys.locals, (), &sys.f)
+    fn run_prepared(cap: EcsCap, sys: &mut Sys<F, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
+        <L as CallTaken<E, S, (), F, (), Lc>>::call_taken(cap, event, prepared, commands, &mut sys.locals, (), &sys.f)
     }
-    fn finish(sys: &mut Sys<F, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
-        <L as Takes<E, S>>::put_asked_back(world, prepared);
+    fn finish(cap: EcsCap, sys: &mut Sys<F, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
+        <L as Takes<E, S>>::put_asked_back(cap, world, prepared);
         sys.last = world.tick;
         world.tick = world.tick + 1
     }
@@ -2065,7 +2086,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
     fn step(sys: &mut Sys<F, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
             world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-            let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f).is_some();
+            let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(ecs_cap(), event, world, commands, &mut sys.locals, (), &sys.f).is_some();
             world.since = 0;
             if(ran) { sys.last = world.tick; world.tick = world.tick + 1 };
             Stepper { at: at.at + 1, target: at.target, kind: 1, flag: ran }
@@ -2075,7 +2096,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
         // (A world put in the app's place after the system last ran has a
         // clock of its own: all of it is new to the system.)
         world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-        let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f).is_some();
+        let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(ecs_cap(), event, world, commands, &mut sys.locals, (), &sys.f).is_some();
         world.since = 0;
         // (One that was not run, for want of what it asks, still sees what
         // changed before.)
@@ -2108,16 +2129,17 @@ impl<E, S, ..P, L, Ts, F, Lc> IntoSystem<E, S> for F
 // function run among the threads of a run of its own.)
 fn run_waiting<E, S, F, L, Lc>(sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) -> Bool
     where L: Takes<E, S>, L: CallTaken<E, S, (), Waits<F>, (), Lc> {
+    let cap = ecs_cap();
     world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-    let taken = <L as Takes<E, S>>::take_asked(world);
+    let taken = <L as Takes<E, S>>::take_asked(cap, world);
     world.since = 0;
     match(taken) {
         Some(t) =>
             let mut prepared = t;
             std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
-                <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(event, &mut prepared, commands, &mut sys.locals, (), &sys.f)
+                <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(cap, event, &mut prepared, commands, &mut sys.locals, (), &sys.f)
             });
-            <L as Takes<E, S>>::put_asked_back(world, prepared);
+            <L as Takes<E, S>>::put_asked_back(cap, world, prepared);
             sys.last = world.tick;
             world.tick = world.tick + 1;
             true,
@@ -2144,17 +2166,17 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<Waits<F>, Lc>
           L: Takes<E, S>, L: CallTaken<E, S, (), Waits<F>, (), Lc>, L: TouchNames {
     type Prepared = <L as Takes<E, S>>::Taken;
     fn touches(sys: &Sys<Waits<F>, Lc>) -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
-    fn prepare(sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &mut World<S>) -> Option<<L as Takes<E, S>>::Taken> {
+    fn prepare(cap: EcsCap, sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &mut World<S>) -> Option<<L as Takes<E, S>>::Taken> {
         world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-        let taken = <L as Takes<E, S>>::take_asked(world);
+        let taken = <L as Takes<E, S>>::take_asked(cap, world);
         world.since = 0;
         taken
     }
-    fn run_prepared(sys: &mut Sys<Waits<F>, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
-        <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(event, prepared, commands, &mut sys.locals, (), &sys.f)
+    fn run_prepared(cap: EcsCap, sys: &mut Sys<Waits<F>, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
+        <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(cap, event, prepared, commands, &mut sys.locals, (), &sys.f)
     }
-    fn finish(sys: &mut Sys<Waits<F>, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
-        <L as Takes<E, S>>::put_asked_back(world, prepared);
+    fn finish(cap: EcsCap, sys: &mut Sys<Waits<F>, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
+        <L as Takes<E, S>>::put_asked_back(cap, world, prepared);
         sys.last = world.tick;
         world.tick = world.tick + 1
     }
@@ -2185,7 +2207,7 @@ impl<E, S, ..P, L, Ts, Lc> Condition<E, S> for Cond<fn(..P) -> Bool / {Console},
     where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, L: Locals<State = Lc>,
           L: Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc> {
     fn holds(c: &mut Cond<fn(..P) -> Bool / {Console}, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) -> Bool {
-        match(<L as Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc>>::fetch(event, world, commands, &mut c.locals, (), &c.f)) {
+        match(<L as Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc>>::fetch(ecs_cap(), event, world, commands, &mut c.locals, (), &c.f)) {
             Some(answer) => answer,
             None => false
         }
@@ -2209,9 +2231,9 @@ impl<E, S, P, C> System<E, S> for RunIf<P, C> where P: System<E, S>, C: Conditio
     fn system_names(guarded: &RunIf<P, C>, names: Vec<String>) -> Vec<String> { <P as System<E, S>>::system_names(&guarded.systems, names) }
     type Prepared = ();
     fn touches(system: &RunIf<P, C>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut RunIf<P, C>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut RunIf<P, C>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut RunIf<P, C>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut RunIf<P, C>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut RunIf<P, C>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut RunIf<P, C>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(guarded: &RunIf<P, C>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <P as System<E, S>>::why_not(&guarded.systems, name, world, entity) }
     // (Its condition a step of its own; what it guards, steps only where it held.)
     fn step(guarded: &mut RunIf<P, C>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
@@ -2248,9 +2270,9 @@ impl<E, S, F> System<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output
     fn system_names(system: &Exclusive<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &Exclusive<F>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut Exclusive<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Exclusive<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut Exclusive<F>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut Exclusive<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut Exclusive<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut Exclusive<F>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &Exclusive<F>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut Exclusive<F>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
@@ -2276,9 +2298,9 @@ impl<E, S, F> System<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>),
     fn system_names(system: &ExclusiveWith<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &ExclusiveWith<F>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut ExclusiveWith<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut ExclusiveWith<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut ExclusiveWith<F>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut ExclusiveWith<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut ExclusiveWith<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut ExclusiveWith<F>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &ExclusiveWith<F>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut ExclusiveWith<F>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
@@ -2338,32 +2360,32 @@ impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E,
 // dependencies): what each commands is joined to the group's in the order
 // of the branches. (`kept`: each branch's commands, once it has finished.)
 pub trait StartBranches<E, S> {
-    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize) -> Bool / Console
-    fn any_branch_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
-    fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize)
+    fn start_branches(EcsCap, &mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize) -> Bool / Console
+    fn any_branch_finished(EcsCap, &Self, &Vec<Option<i64>>, usize) -> Bool
+    fn finish_branches(EcsCap, &mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize)
     fn count_branches() -> usize
 }
 impl<E, S> StartBranches<E, S> for () {
-    fn start_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) -> Bool { false }
-    fn any_branch_finished(none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
-    fn finish_branches(none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) { () }
+    fn start_branches(_cap: EcsCap, none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) -> Bool { false }
+    fn any_branch_finished(_cap: EcsCap, none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
+    fn finish_branches(_cap: EcsCap, none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) { () }
     fn count_branches() -> usize { 0 }
 }
 impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartBranches<E, S> {
-    fn start_branches(list: &mut (X, R), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope,
+    fn start_branches(cap: EcsCap, list: &mut (X, R), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope,
                       done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) -> Bool {
         let can = if(done[at]) { false } else { running[at].is_none() };
         let started = if(can) {
             let mine = <X as System<E, S>>::touches(&list.0);
             if(apart_from_running(&mine, &*running, &*touching)) {
-                match(<X as System<E, S>>::prepare(&mut list.0, event, world)) {
+                match(<X as System<E, S>>::prepare(cap, &mut list.0, event, world)) {
                     Some(prepared) =>
                         let sys = &mut list.0;
                         let cmds = commands_beside(commands);
                         let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<X as System<E, S>>::Prepared, Commands<S>) / {Console, std::thread::Threads} {
                             let mut taken = prepared;
                             let mut theirs = cmds;
-                            <X as System<E, S>>::run_prepared(sys, event, &mut taken, &mut theirs);
+                            <X as System<E, S>>::run_prepared(cap, sys, event, &mut taken, &mut theirs);
                             (taken, theirs)
                         }) };
                         running[at] = Some(cell);
@@ -2380,25 +2402,25 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
                 }
             } else { false }
         } else { false };
-        let rest = <R as StartBranches<E, S>>::start_branches(&mut list.1, event, world, commands, s, done, running, touching, kept, at + 1);
+        let rest = <R as StartBranches<E, S>>::start_branches(cap, &mut list.1, event, world, commands, s, done, running, touching, kept, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_branch_finished(list: &(X, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
+    fn any_branch_finished(cap: EcsCap, list: &(X, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
         let here = match(running[at]) { Some(cell) => unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }, None => false };
-        if(here) { true } else { <R as StartBranches<E, S>>::any_branch_finished(&list.1, running, at + 1) }
+        if(here) { true } else { <R as StartBranches<E, S>>::any_branch_finished(cap, &list.1, running, at + 1) }
     }
-    fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) {
+    fn finish_branches(cap: EcsCap, list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) {
         if(running[at] is Some(cell)) {
             if(unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) };
-                <X as System<E, S>>::finish(&mut list.0, world, taken);
+                <X as System<E, S>>::finish(cap, &mut list.0, world, taken);
                 kept[at] = theirs;
                 done[at] = true;
                 running[at] = None;
                 touching[at] = Vec::new()
             };
         };
-        <R as StartBranches<E, S>>::finish_branches(&mut list.1, world, done, running, touching, kept, at + 1)
+        <R as StartBranches<E, S>>::finish_branches(cap, &mut list.1, world, done, running, touching, kept, at + 1)
     }
     fn count_branches() -> usize { 1 + <R as StartBranches<E, S>>::count_branches() }
 }
@@ -2409,12 +2431,13 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
     fn system_names(group: &Parallel<P>, names: Vec<String>) -> Vec<String> { <P as Branches<E, S>>::branch_names(&group.branches, names) }
     type Prepared = ();
     fn touches(system: &Parallel<P>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut Parallel<P>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Parallel<P>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut Parallel<P>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut Parallel<P>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut Parallel<P>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut Parallel<P>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(group: &Parallel<P>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <P as Branches<E, S>>::why_not_branches(&group.branches, name, world, entity) }
     fn step(group: &mut Parallel<P>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { <P as Branches<E, S>>::step_branches(&mut group.branches, event, world, commands, at) }
     fn run(group: &mut Parallel<P>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
+        let cap = ecs_cap();
         let n = <P as StartBranches<E, S>>::count_branches();
         let mut done = Vec::new();
         let mut running = Vec::new();
@@ -2424,12 +2447,12 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
         std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
-                let started = <P as StartBranches<E, S>>::start_branches(&mut group.branches, event, world, &*commands, s, &mut done, &mut running, &mut touching, &mut kept, 0);
+                let started = <P as StartBranches<E, S>>::start_branches(cap, &mut group.branches, event, world, &*commands, s, &mut done, &mut running, &mut touching, &mut kept, 0);
                 if(none_running(&running)) {
                     if(started) { () } else { going = false }
                 } else {
-                    while({ not(<P as StartBranches<E, S>>::any_branch_finished(&group.branches, &running, 0)) }) { std::thread::yield_now() };
-                    <P as StartBranches<E, S>>::finish_branches(&mut group.branches, world, &mut done, &mut running, &mut touching, &mut kept, 0)
+                    while({ not(<P as StartBranches<E, S>>::any_branch_finished(cap, &group.branches, &running, 0)) }) { std::thread::yield_now() };
+                    <P as StartBranches<E, S>>::finish_branches(cap, &mut group.branches, world, &mut done, &mut running, &mut touching, &mut kept, 0)
                 }
             }
         });
@@ -2488,14 +2511,14 @@ impl<M, R, Ns> DepsDone<Ns> for (M, R) where Ns: IndexOf<M>, R: DepsDone<Ns> {
 // what it asks for not there) runs alone, with the world lent.
 // (`running`: the cell of each node's thread, if one runs; `touching`: what it touches.)
 pub trait StartNodes<E, S, Ns> {
-    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize) -> Bool / Console
-    fn any_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
-    fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize)
+    fn start_nodes(EcsCap, &mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize) -> Bool / Console
+    fn any_finished(EcsCap, &Self, &Vec<Option<i64>>, usize) -> Bool
+    fn finish_nodes(EcsCap, &mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize)
 }
 impl<E, S, Ns> StartNodes<E, S, Ns> for () {
-    fn start_nodes(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) -> Bool { false }
-    fn any_finished(none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
-    fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) { () }
+    fn start_nodes(_cap: EcsCap, none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) -> Bool { false }
+    fn any_finished(_cap: EcsCap, none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
+    fn finish_nodes(_cap: EcsCap, none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) { () }
 }
 fn none_running(running: &Vec<Option<i64>>) -> Bool { let mut none = true; for(0..len_at(running)) { i => if(running[i].is_some()) { none = false }; }; none }
 fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Option<i64>>, touching: &Vec<Vec<Touch>>) -> Bool {
@@ -2506,20 +2529,20 @@ fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Option<i64>>, touching: &
     apart
 }
 impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: System<E, S>, D: DepsDone<Ns>, R: StartNodes<E, S, Ns> {
-    fn start_nodes(list: &mut (Node<N, P, D>, R), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope,
+    fn start_nodes(cap: EcsCap, list: &mut (Node<N, P, D>, R), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope,
                    done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) -> Bool {
         let can = if(done[at]) { false } else { if(running[at].is_some()) { false } else { <D as DepsDone<Ns>>::deps_done(&*done) } };
         let started = if(can) {
             let mine = <P as System<E, S>>::touches(&list.0.systems);
             if(apart_from_running(&mine, &*running, &*touching)) {
-                match(<P as System<E, S>>::prepare(&mut list.0.systems, event, world)) {
+                match(<P as System<E, S>>::prepare(cap, &mut list.0.systems, event, world)) {
                     Some(prepared) =>
                         let sys = &mut list.0.systems;
                         let cmds = commands_beside(&*commands);
                         let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<P as System<E, S>>::Prepared, Commands<S>) / {Console, std::thread::Threads} {
                             let mut taken = prepared;
                             let mut mine = cmds;
-                            <P as System<E, S>>::run_prepared(sys, event, &mut taken, &mut mine);
+                            <P as System<E, S>>::run_prepared(cap, sys, event, &mut taken, &mut mine);
                             (taken, mine)
                         }) };
                         running[at] = Some(cell);
@@ -2534,25 +2557,25 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
                 }
             } else { false }
         } else { false };
-        let rest = <R as StartNodes<E, S, Ns>>::start_nodes(&mut list.1, event, world, commands, s, done, running, touching, at + 1);
+        let rest = <R as StartNodes<E, S, Ns>>::start_nodes(cap, &mut list.1, event, world, commands, s, done, running, touching, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_finished(list: &(Node<N, P, D>, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
+    fn any_finished(cap: EcsCap, list: &(Node<N, P, D>, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
         let here = match(running[at]) { Some(cell) => unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }, None => false };
-        if(here) { true } else { <R as StartNodes<E, S, Ns>>::any_finished(&list.1, running, at + 1) }
+        if(here) { true } else { <R as StartNodes<E, S, Ns>>::any_finished(cap, &list.1, running, at + 1) }
     }
-    fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) {
+    fn finish_nodes(cap: EcsCap, list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) {
         if(running[at] is Some(cell)) {
             if(unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) };
-                <P as System<E, S>>::finish(&mut list.0.systems, world, taken);
+                <P as System<E, S>>::finish(cap, &mut list.0.systems, world, taken);
                 join_commands(commands, theirs);
                 done[at] = true;
                 running[at] = None;
                 touching[at] = Vec::new()
             };
         };
-        <R as StartNodes<E, S, Ns>>::finish_nodes(&mut list.1, world, commands, done, running, touching, at + 1)
+        <R as StartNodes<E, S, Ns>>::finish_nodes(cap, &mut list.1, world, commands, done, running, touching, at + 1)
     }
 }
 
@@ -2566,9 +2589,9 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
     fn system_names(graph: &Graph<Ns>, names: Vec<String>) -> Vec<String> { names }
     type Prepared = ();
     fn touches(system: &Graph<Ns>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut Graph<Ns>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Graph<Ns>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut Graph<Ns>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut Graph<Ns>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut Graph<Ns>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut Graph<Ns>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &Graph<Ns>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut Graph<Ns>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
@@ -2577,6 +2600,7 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
         } else { Stepper { at: at.at + 1, target: at.target, kind: at.kind, flag: at.flag } }
     }
     fn run(graph: &mut Graph<Ns>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
+        let cap = ecs_cap();
         let mut done = Vec::new();
         let mut running = Vec::new();
         let mut touching = Vec::new();
@@ -2584,13 +2608,13 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
         std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
-                let started = <Ns as StartNodes<E, S, Ns>>::start_nodes(&mut graph.nodes, event, world, commands, s, &mut done, &mut running, &mut touching, 0);
+                let started = <Ns as StartNodes<E, S, Ns>>::start_nodes(cap, &mut graph.nodes, event, world, commands, s, &mut done, &mut running, &mut touching, 0);
                 if(none_running(&running)) {
                     if(started) { () } else { going = false }
                 } else {
                     // (Letting the nodes' threads run until one has finished.)
-                    while({ not(<Ns as StartNodes<E, S, Ns>>::any_finished(&graph.nodes, &running, 0)) }) { std::thread::yield_now() };
-                    <Ns as StartNodes<E, S, Ns>>::finish_nodes(&mut graph.nodes, world, commands, &mut done, &mut running, &mut touching, 0)
+                    while({ not(<Ns as StartNodes<E, S, Ns>>::any_finished(cap, &graph.nodes, &running, 0)) }) { std::thread::yield_now() };
+                    <Ns as StartNodes<E, S, Ns>>::finish_nodes(cap, &mut graph.nodes, world, commands, &mut done, &mut running, &mut touching, 0)
                 }
             }
         })
@@ -2677,9 +2701,9 @@ impl<E, S, Q> System<E, S> for SharedSystem<Q> where Q: System<E, S> {
     fn system_names(system: &SharedSystem<Q>, names: Vec<String>) -> Vec<String> { with_shared_mut(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }) }
     type Prepared = ();
     fn touches(system: &SharedSystem<Q>) -> Vec<Touch> { writes_all() }
-    fn prepare(system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut SharedSystem<Q>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
-    fn finish(system: &mut SharedSystem<Q>, world: &mut World<S>, prepared: ()) { () }
+    fn prepare(_cap: EcsCap, system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>) -> Option<()> { None }
+    fn run_prepared(_cap: EcsCap, system: &mut SharedSystem<Q>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
+    fn finish(_cap: EcsCap, system: &mut SharedSystem<Q>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &SharedSystem<Q>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> {
         with_shared_mut(&system.shared, fn(q: &mut Q) -> Option<Vec<String>> { <Q as System<E, S>>::why_not(&*q, name, world, entity) })
     }
@@ -3374,7 +3398,7 @@ impl<S, O, ..P, L, Ts, Lc, F> RunsOnWorld<S, O> for F
     fn touch_list() -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
     fn run_on(f: &F, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> {
         let mut locals = <L as Locals>::start();
-        <L as Fetch<(), S, (), F, O, Lc>>::fetch(&(), world, commands, &mut locals, (), f)
+        <L as Fetch<(), S, (), F, O, Lc>>::fetch(ecs_cap(), &(), world, commands, &mut locals, (), f)
     }
 }
 
@@ -3430,7 +3454,7 @@ impl<S, O, ..P, L, Ts, Lc, F> KeptRun<S, O, Lc> for F
     where F: Fn<(..P), Output = O, Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Fetch<(), S, (), F, O, Lc> {
     fn run_kept(f: &F, world: &mut World<S>, commands: &mut Commands<S>, locals: &mut Lc) -> Option<O> {
-        <L as Fetch<(), S, (), F, O, Lc>>::fetch(&(), world, commands, locals, (), f)
+        <L as Fetch<(), S, (), F, O, Lc>>::fetch(ecs_cap(), &(), world, commands, locals, (), f)
     }
 }
 pub fn keep<F, Lc>(f: F) -> Kept<F, Lc> where F: StartLocals<Lc> { Kept { f: f, locals: <F as StartLocals<Lc>>::start_locals(), last: 0 } }
@@ -3754,7 +3778,7 @@ impl<G, S, B, T> Follows<G, S> for (BehaviorsOf<B, S>, T) where T: Follows<G, S>
 // commands is done before the sync point is left. `until` asks again at the
 // next sync point while its parameters are not there.
 // (Those granted at one sync point are run one after another.)
-pub struct Request<S> { point: &'static str, touches: Vec<Touch>, run: for<'a, 'b> fn(&'a mut World<S>, &'b mut Commands<S>) -> Option<Request<S>> / {Threads, Console}, fail: fn() }
+pub struct Request<S> { point: &'static str, touches: Vec<Touch>, run: for<'a> fn(WorldPtr<S>, &'a mut Commands<S>) -> Option<Request<S>> / {Threads, Console}, fail: fn() }
 // What a sync point runs for another thread: a function as a system is, or
 // one that may wait (`waits(f)`: at a barrier, for a channel), run among
 // the threads of the point's run.
@@ -3762,14 +3786,15 @@ pub struct Request<S> { point: &'static str, touches: Vec<Touch>, run: for<'a, '
 pub trait RemoteWithin<P> {}
 impl<P, Env, ..Q, O, L, Ts, F> RemoteWithin<P> for F where F: Fn<(..Q), Output = O, Effects = {Console}>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
 impl<P, Env, ..Q, O, L, Ts, F> RemoteWithin<P> for Waits<F> where F: Fn<(..Q), Output = O, Effects = {Console, std::thread::Threads}>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
-pub trait RunsRemote<S, O> { type Touched; fn run_remote(&Self, &mut World<S>, &mut Commands<S>) -> Option<O> / {Console, Threads} fn remote_touches() -> Vec<Touch> }
+pub trait RunsRemote<S, O> { type Touched; fn run_remote(&Self, EcsCap, WorldPtr<S>, &mut Commands<S>) -> Option<O> / {Console, Threads} fn remote_touches() -> Vec<Touch> }
 impl<S, O, ..P, L, Ts, Lc, F> RunsRemote<S, O> for F
     where F: Fn<(..P), Output = O, Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Fetch<(), S, (), F, O, Lc>, L: TouchNames {
     type Touched = Ts;
-    fn run_remote(f: &F, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
+    fn run_remote(f: &F, cap: EcsCap, w: WorldPtr<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
         let mut locals = <L as Locals>::start();
-        <L as Fetch<(), S, (), F, O, Lc>>::fetch(&(), world, commands, &mut locals, (), f)
+        let world = unsafe { world_ptr_mut(w) };
+        <L as Fetch<(), S, (), F, O, Lc>>::fetch(cap, &(), world, commands, &mut locals, (), f)
     }
     fn remote_touches() -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
 }
@@ -3777,13 +3802,22 @@ impl<S, O, ..P, L, Ts, Lc, F> RunsRemote<S, O> for Waits<F>
     where F: Fn<(..P), Output = O, Effects = {Console, Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Takes<(), S>, L: CallTaken<(), S, (), Waits<F>, O, Lc>, L: TouchNames {
     type Touched = Ts;
-    fn run_remote(w: &Waits<F>, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
-        match(<L as Takes<(), S>>::take_asked(world)) {
+    fn run_remote(w_fn: &Waits<F>, cap: EcsCap, w: WorldPtr<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
+        // Materialize `&mut World<S>` only inside non-yielding `{ ... }` scopes
+        // so cooperative threads never simultaneously hold `&mut World<S>`.
+        let taken = {
+            let world = unsafe { world_ptr_mut(w) };
+            <L as Takes<(), S>>::take_asked(cap, world)
+        };
+        match(taken) {
             Some(taken) =>
                 let mut t = taken;
                 let mut locals = <L as Locals>::start();
-                let out = <L as CallTaken<(), S, (), Waits<F>, O, Lc>>::call_taken(&(), &mut t, commands, &mut locals, (), w);
-                <L as Takes<(), S>>::put_asked_back(world, t);
+                let out = <L as CallTaken<(), S, (), Waits<F>, O, Lc>>::call_taken(cap, &(), &mut t, commands, &mut locals, (), w_fn);
+                {
+                    let world = unsafe { world_ptr_mut(w) };
+                    <L as Takes<(), S>>::put_asked_back(cap, world, t);
+                };
                 Some(out),
             None => None
         }
@@ -3826,20 +3860,20 @@ impl<S> Remote<S> {
 fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Result<O, BridgeError>>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
     let touches = <F as RunsRemote<S, O>>::remote_touches();
     let back = tx;
-    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
+    Request { point: point, touches: touches, run: fn(world: WorldPtr<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
         let g = f;
         let to = tx;
-        match(<F as RunsRemote<S, O>>::run_remote(&g, world, commands)) { Some(out) => send(&to, Ok(out)), None => send(&to, Err(BridgeError::Invalid)) };
+        match(<F as RunsRemote<S, O>>::run_remote(&g, ecs_cap(), world, commands)) { Some(out) => send(&to, Ok(out)), None => send(&to, Err(BridgeError::Invalid)) };
         None
     }, fail: fn() { let t = back; send(&t, Err(BridgeError::Closed)) } }
 }
 // (Asked again at the next sync point while it cannot run.)
 fn until_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<O>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
     let touches = <F as RunsRemote<S, O>>::remote_touches();
-    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
+    Request { point: point, touches: touches, run: fn(world: WorldPtr<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
         let g = f;
         let to = tx;
-        match(<F as RunsRemote<S, O>>::run_remote(&g, world, commands)) {
+        match(<F as RunsRemote<S, O>>::run_remote(&g, ecs_cap(), world, commands)) {
             Some(out) => send(&to, out); None,
             None => Some(until_request<S, F, O>(point, g, to))
         }
@@ -3882,9 +3916,9 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
     // (An envelope's: the world, lent to the point's thread, and the
     // requests within its envelope, run there beside the systems apart from
     // it; what they ask again.)
-    type Prepared = (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>);
+    type Prepared = (WorldPtr<S>, Vec<Request<S>>, Vec<Request<S>>);
     fn touches(system: &SyncPointOf<P>) -> Vec<Touch> { <P as PointTouches>::point_touches() }
-    fn prepare(system: &mut SyncPointOf<P>, event: &E, world: &mut World<S>) -> Option<(PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>)> {
+    fn prepare(_cap: EcsCap, system: &mut SyncPointOf<P>, event: &E, world: &mut World<S>) -> Option<(WorldPtr<S>, Vec<Request<S>>, Vec<Request<S>>)> {
         if(<P as PointKind>::EXCLUSIVE) { None } else {
             let name = <P as Schedule>::NAME;
             let allowed = <P as PointTouches>::point_touches();
@@ -3900,10 +3934,10 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
                 None => false
             } }) { () };
             with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) });
-            Some((ptr_mut(world), mine, Vec::new()))
+            Some((world_ptr(world), mine, Vec::new()))
         }
     }
-    fn run_prepared(system: &mut SyncPointOf<P>, event: &E, prepared: &mut (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>), commands: &mut Commands<S>) / {Console, std::thread::Threads} {
+    fn run_prepared(_cap: EcsCap, system: &mut SyncPointOf<P>, event: &E, prepared: &mut (WorldPtr<S>, Vec<Request<S>>, Vec<Request<S>>), commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         let at = prepared.0;
         let mine = replace(&mut prepared.1, Vec::new());
         let mut again = Vec::new();
@@ -3911,14 +3945,13 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
         while({ match(next(&mut each)) {
             Some(request) =>
                 let Request { point, touches, run, fail } = request;
-                let world: &mut World<S> = unsafe { std::ptr::as_mut(at) };
-                match(run(world, commands)) { Some(later) => Vec::push(&mut again, later), None => () };
+                match(run(at, commands)) { Some(later) => Vec::push(&mut again, later), None => () };
                 true,
             None => false
         } }) { () };
         prepared.2 = again
     }
-    fn finish(system: &mut SyncPointOf<P>, world: &mut World<S>, prepared: (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>)) {
+    fn finish(_cap: EcsCap, system: &mut SyncPointOf<P>, world: &mut World<S>, prepared: (WorldPtr<S>, Vec<Request<S>>, Vec<Request<S>>)) {
         let (_, left, again) = prepared;
         let back = join_onto(left, again);
         with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(back, later) })
@@ -3953,7 +3986,8 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
             } else {
                 let first = match(Vec::remove(&mut mine, 0)) { Some(f) => f, None => abort("no request") };
                 let Request { point, touches, run, fail } = first;
-                match(std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(world, commands) })) { Some(later) => Vec::push(&mut kept, later), None => () }
+                let wp = world_ptr(world);
+                match(std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(wp, commands) })) { Some(later) => Vec::push(&mut kept, later), None => () }
             }
         };
         with_shared_mut(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) })
@@ -3998,11 +4032,12 @@ fn run_wave<S>(wave: Vec<Request<S>>, world: &mut World<S>) -> Vec<Request<S>> /
         let (first, _) = first_of(wave);
         let Request { point, touches, run, fail } = first;
         let mut mine = no_commands(&*world);
-        let again = std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(world, &mut mine) });
+        let wp = world_ptr(world);
+        let again = std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(wp, &mut mine) });
         apply(mine, world);
         match(again) { Some(later) => Vec::from_array([later]), None => Vec::new() }
     } else {
-        let at = ptr_mut(world);
+        let at = world_ptr(world);
         let done = std::thread::scope(fn(s: &std::thread::Scope) -> Vec<(Option<Request<S>>, Commands<S>)> / {Console, std::thread::Threads} {
             let mut cells = Vec::new();
             let mut each = into_iter(wave);
@@ -4011,9 +4046,11 @@ fn run_wave<S>(wave: Vec<Request<S>>, world: &mut World<S>) -> Vec<Request<S>> /
                     let Request { point, touches, run, fail } = r;
                     let w = at;
                     let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (Option<Request<S>>, Commands<S>) / {Console, std::thread::Threads} {
-                        let lent: &mut World<S> = unsafe { std::ptr::as_mut(w) };
-                        let mut theirs = no_commands(&*lent);
-                        let again = run(lent, &mut theirs);
+                        let mut theirs = {
+                            let lent = unsafe { world_ptr_ref(w) };
+                            no_commands(lent)
+                        };
+                        let again = run(w, &mut theirs);
                         (again, theirs)
                     }) };
                     Vec::push(&mut cells, cell);
@@ -4129,7 +4166,7 @@ impl<S> Drop for AppGuard<S> {
 // A request told the world is closed, and let go.
 fn fail_request<S>(r: Request<S>) / {Console, Threads} { let Request { point, touches, run, fail } = r; cancel(run); fail() }
 fn fail_request_now<S>(r: Request<S>) { std::thread::scope(fn(s: &std::thread::Scope) / {Console, Threads} { fail_request(r) }) }
-fn closed_mark<S>() -> Request<S> { Request { point: "%closed", touches: Vec::new(), run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} { None }, fail: fn() { () } } }
+fn closed_mark<S>() -> Request<S> { Request { point: "%closed", touches: Vec::new(), run: fn(world: WorldPtr<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} { None }, fail: fn() { () } } }
 fn is_closed<S>(queue: &Vec<Request<S>>) -> Bool {
     let mut found = false;
     let closed: &'static str = "%closed";
@@ -4564,12 +4601,12 @@ pub fn par_join<A, B, FA, FB>(a: FA, b: FB) -> (A, B)
 // (matching `std::tuple::Apply` & `prelude::Each` — zero forced `/ Console`!).
 pub trait EffectFetch<E, S, Gathered, F, O, Lc> {
     type Effects: EffectRow = {};
-    fn fetch_eff(&E, &mut World<S>, &mut Lc, Gathered, &F) -> Option<O> / Self::Effects
+    fn fetch_eff(EcsCap, &E, &mut World<S>, &mut Lc, Gathered, &F) -> Option<O> / Self::Effects
 }
 impl<E, S, ..G, F, O, Lc, Ef: EffectRow> EffectFetch<E, S, (..G), F, O, Lc> for ()
     where (..G): Apply<F, O, Effects = Ef> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(_cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         Some(<(..G) as Apply<F, O>>::apply_parts(f, gathered))
     }
 }
@@ -4577,11 +4614,11 @@ impl<E, S, ..G, F, O, Lc, Ef: EffectRow, A, Rest> EffectFetch<E, S, (..G), F, O,
     where S: Get<A>, Rest: EffectFetch<E, S, (..G, &mut Column<A>), F, O, Lc, Effects = Ef>, A: Writable,
           (..G): Push<&mut Column<A>, Out = (..G, &mut Column<A>)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be written in a system");
         let a = lend_now<A, S>(&mut world.columns, world.tick);
         <Rest as EffectFetch<E, S, (..G, &mut Column<A>), F, O, Lc>>::fetch_eff(
-            event, world, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f
+            cap, event, world, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f
         )
     }
 }
@@ -4589,30 +4626,30 @@ impl<E, S, ..G, F, O, Lc, Ef: EffectRow, A, Rest> EffectFetch<E, S, (..G), F, O,
     where S: Get<A>, Rest: EffectFetch<E, S, (..G, &Column<A>), F, O, Lc, Effects = Ef>,
           (..G): Push<&Column<A>, Out = (..G, &Column<A>)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         let a = lend_read<A, S>(&mut world.columns, world.tick);
         <Rest as EffectFetch<E, S, (..G, &Column<A>), F, O, Lc>>::fetch_eff(
-            event, world, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f
+            cap, event, world, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f
         )
     }
 }
 impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Shared<E>, Rest)
     where Rest: EffectFetch<E, S, (..G, &E), F, O, Lc, Effects = Ef>, (..G): Push<&E, Out = (..G, &E)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         <Rest as EffectFetch<E, S, (..G, &E), F, O, Lc>>::fetch_eff(
-            event, world, state, <(..G) as Push<&E>>::push(gathered, event), f
+            cap, event, world, state, <(..G) as Push<&E>>::push(gathered, event), f
         )
     }
 }
 impl<E, S, ..G, F, O, Lc, Ef: EffectRow, X, Rest> EffectFetch<E, S, (..G), F, O, Lc> for (Shared<X>, Rest)
     where S: Holds<X>, Rest: EffectFetch<E, S, (..G, &X), F, O, Lc, Effects = Ef>, (..G): Push<&X, Out = (..G, &X)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
                 let made = <Rest as EffectFetch<E, S, (..G, &X), F, O, Lc>>::fetch_eff(
-                    event, world, state, <(..G) as Push<&X>>::push(gathered, &value), f
+                    cap, event, world, state, <(..G) as Push<&X>>::push(gathered, &value), f
                 );
                 lower<X, S>(&mut world.columns, value);
                 made,
@@ -4624,12 +4661,12 @@ impl<E, S, ..G, F, O, Lc, Ef: EffectRow, X, Rest> EffectFetch<E, S, (..G), F, O,
     where S: Holds<X>, Rest: EffectFetch<E, S, (..G, &mut X), F, O, Lc, Effects = Ef>, X: Writable,
           (..G): Push<&mut X, Out = (..G, &mut X)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         match(lift<X, S>(&mut world.columns)) {
             Some(value) =>
                 let mut value = value;
                 let made = <Rest as EffectFetch<E, S, (..G, &mut X), F, O, Lc>>::fetch_eff(
-                    event, world, state, <(..G) as Push<&mut X>>::push(gathered, &mut value), f
+                    cap, event, world, state, <(..G) as Push<&mut X>>::push(gathered, &mut value), f
                 );
                 lower<X, S>(&mut world.columns, value);
                 made,
@@ -4642,13 +4679,13 @@ impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Q, N, St, Rest> EffectFetch<E, S, (..G)
           Rest: EffectFetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc, Effects = Ef>,
           (..G): Push<&mut Query<Q, N, St>, Out = (..G, &mut Query<Q, N, St>)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         let mut q = query_of<Q, N, S>(world);
         let made = <Rest as EffectFetch<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::fetch_eff(
-            event, world, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut q), f
+            cap, event, world, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut q), f
         );
         let Query { store, entities: _ } = q;
-        <Q as Fill<S>>::unfill(&mut world.columns, store);
+        <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
         made
     }
 }
@@ -4657,34 +4694,34 @@ impl<E, S, ..G, F, O, Lc, Ef: EffectRow, Q, N, St, Rest> EffectFetch<E, S, (..G)
           Rest: EffectFetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc, Effects = Ef>,
           (..G): Push<&mut Single<Q, N, St>, Out = (..G, &mut Single<Q, N, St>)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> / Ef {
         let mut q = query_of<Q, N, S>(world);
         match(q.only_entity()) {
             Some(only) =>
                 q.entities = Vec::from_array([only]);
                 let mut s = Single { query: q };
                 let made = <Rest as EffectFetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::fetch_eff(
-                    event, world, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut s), f
+                    cap, event, world, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut s), f
                 );
                 let Single { query: q2 } = s;
                 let Query { store, entities: _ } = q2;
-                <Q as Fill<S>>::unfill(&mut world.columns, store);
+                <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
                 made,
             None =>
                 let Query { store, entities: _ } = q;
-                <Q as Fill<S>>::unfill(&mut world.columns, store);
+                <Q as Fill<S>>::unfill(cap, &mut world.columns, store);
                 discard(gathered);
                 None
         }
     }
 }
-impl<E, S, ..G, F, O, T, Lc, Ef: EffectRow, Rest> EffectFetch<E, S, (..G), F, O, (Local<T>, Lc)> for (Localing<T>, Rest)
+impl<E, S, ..G, F, O, Lc, T, Ef: EffectRow, Rest> EffectFetch<E, S, (..G), F, O, (Local<T>, Lc)> for (Localing<T>, Rest)
     where Rest: EffectFetch<E, S, (..G, &mut Local<T>), F, O, Lc, Effects = Ef>,
           (..G): Push<&mut Local<T>, Out = (..G, &mut Local<T>)> {
     type Effects = Ef;
-    fn fetch_eff(event: &E, world: &mut World<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> / Ef {
+    fn fetch_eff(cap: EcsCap, event: &E, world: &mut World<S>, state: &mut (Local<T>, Lc), gathered: (..G), f: &F) -> Option<O> / Ef {
         <Rest as EffectFetch<E, S, (..G, &mut Local<T>), F, O, Lc>>::fetch_eff(
-            event, world, &mut state.1, <(..G) as Push<&mut Local<T>>>::push(gathered, &mut state.0), f
+            cap, event, world, &mut state.1, <(..G) as Push<&mut Local<T>>>::push(gathered, &mut state.0), f
         )
     }
 }
@@ -4718,7 +4755,7 @@ impl<E, S, Ef: EffectRow, ..P, L, Ts, F, Lc> EffectSystem<E, S> for EffectSys<F,
     type Effects = Ef;
     fn run_effect(sys: &mut EffectSys<F, Lc>, event: &E, world: &mut World<S>) / Ef {
         world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-        let ran = <L as EffectFetch<E, S, (), F, (), Lc>>::fetch_eff(event, world, &mut sys.locals, (), &sys.f).is_some();
+        let ran = <L as EffectFetch<E, S, (), F, (), Lc>>::fetch_eff(ecs_cap(), event, world, &mut sys.locals, (), &sys.f).is_some();
         world.since = 0;
         if(ran) { sys.last = world.tick; world.tick = world.tick + 1 };
     }

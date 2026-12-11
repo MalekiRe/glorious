@@ -5,17 +5,89 @@
 use std::vec::{Vec};
 use std::comptime::{comptime_assert, has_type_attr};
 use std::tuple::{Prepend};
-use std::ptr::{Ptr, PtrMut, ptr_mut, as_const, dangling, dangling_mut};
+use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut, from_addr_mut, add_mut};
 use super::entity::{Entity, Column, Resource, Get, Writable, slot_of, same_entity, copied, not_b};
 use super::markers::{
     Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, Acyclic, Same, Disabling, is_disabling
 };
 
+// Sealed capability token: constructible only inside `covey::ecs` after
+// disjointness (`AllApart`) and lifetime containment are established.
+pub struct EcsCap { _sealed: () }
+impl Use<[0, *]> for EcsCap {}
+pub(crate) fn ecs_cap() -> EcsCap { EcsCap { _sealed: () } }
+
+// Sealed column pointers with private fields: safe external code cannot forge
+// raw addresses or create overlapping `&mut Column<A>` borrows across rows.
+pub struct ColRef<A> { ptr: Ptr<Column<A>>, valid: Bool }
+impl<A> Use<[0, *]> for ColRef<A> {}
+pub struct ColMut<A> {
+    col: PtrMut<Column<A>>,
+    slots: Ptr<Vec<Option<usize>>>,
+    owners: Ptr<Vec<Entity>>,
+    dense_ptr: PtrMut<A>,
+    dense_len: usize,
+    changed_ptr: PtrMut<i64>,
+    changed_len: usize,
+    now: i64,
+    valid: Bool
+}
+impl<A> Use<[0, *]> for ColMut<A> {}
+
+fn vec_base_mut<T>(v: &Vec<T>) -> PtrMut<T> {
+    if(size_of<T>() == 0usize) {
+        dangling_mut()
+    } else {
+        let raw: *mut T = Vec::as_mut_ptr(v);
+        let a: usize = unsafe { transmute(raw) };
+        from_addr_mut<T>(a)
+    }
+}
+
+fn slot_in(slots: &Vec<Option<usize>>, owners: &Vec<Entity>, entity: Entity) -> Option<usize> {
+    match(element(slots, entity.index)) {
+        Some(slot) => match(*slot) {
+            Some(at) => if(owners[at].generation == entity.generation) { Some(at) } else { None },
+            None => None
+        },
+        None => None
+    }
+}
+
+pub(crate) fn hollow_mut<A>() -> ColMut<A> {
+    ColMut {
+        col: dangling_mut(),
+        slots: dangling(),
+        owners: dangling(),
+        dense_ptr: dangling_mut(),
+        dense_len: 0usize,
+        changed_ptr: dangling_mut(),
+        changed_len: 0usize,
+        now: 0,
+        valid: false
+    }
+}
+pub(crate) fn hollow_ref<A>() -> ColRef<A> { ColRef { ptr: dangling(), valid: false } }
+
 pub trait Item {
     type Store;
     type Got<'a>;
-    fn item_at<'a>(&'a mut Store, Entity) -> Option<Got<'a>>
+    fn item_at<'a>(EcsCap, &'a mut Store, Entity) -> Option<Got<'a>>
 }
+
+// Marker for flat (non-join) query items whose rows are strictly disjoint across
+// distinct entities, making non-lending `Each` (`for(&mut q)`) sound even when
+// yielded `&'q mut` references are retained across loop iterations.
+// Join queries (`To`/`From`) must iterate via HRTB `for_each` / `cascade`.
+pub trait UniqueEach {}
+impl<A> UniqueEach for &A {}
+impl<A> UniqueEach for &mut A {}
+impl<A> UniqueEach for Option<&A> {}
+impl<A> UniqueEach for Option<&mut A> {}
+impl<A> UniqueEach for Has<A> {}
+impl UniqueEach for Entity {}
+impl UniqueEach for () {}
+impl<H, ..R> UniqueEach for (H, ..R) where H: UniqueEach, (..R): UniqueEach {}
 
 // A component that may be changed: what is read of it through `get` is not
 // a change; what is had of it through `get_mut` is, at the time it is had.
@@ -32,57 +104,76 @@ pub(crate) fn mut_at<'a, A>(column: &'a mut Column<A>, at: usize) -> Mut<'a, A> 
 }
 
 impl<A> Item for &mut A {
-    type Store = PtrMut<Column<A>>;
+    type Store = ColMut<A>;
     type Got<'a> = Mut<'a, A>;
-    fn item_at<'a>(store: &'a mut PtrMut<Column<A>>, entity: Entity) -> Option<Mut<'a, A>> {
-        let column: &'a mut Column<A> = unsafe { lent_mut(*store) };
-        let at = slot_of(&*column, entity);
-        if(at is Some(at)) { Some(mut_at(column, at)) } else { None }
+    fn item_at<'a>(_cap: EcsCap, store: &'a mut ColMut<A>, entity: Entity) -> Option<Mut<'a, A>> {
+        if(not_b(store.valid) or { store.dense_len == 0usize }) {
+            None
+        } else {
+            let slots: &Vec<Option<usize>> = unsafe { std::ptr::as_ref(store.slots) };
+            let owners: &Vec<Entity> = unsafe { std::ptr::as_ref(store.owners) };
+            let at = slot_in(slots, owners, entity);
+            if(at is Some(at)) {
+                if(at < store.dense_len and { at < store.changed_len }) {
+                    let val_p = unsafe { add_mut(store.dense_ptr, at) };
+                    let tick_p = unsafe { add_mut(store.changed_ptr, at) };
+                    Some(Mut { value: unsafe { std::ptr::as_mut(val_p) }, tick: unsafe { std::ptr::as_mut(tick_p) }, now: store.now })
+                } else { None }
+            } else { None }
+        }
     }
 }
 impl<A> Item for &A {
-    type Store = Ptr<Column<A>>;
+    type Store = ColRef<A>;
     type Got<'a> = &'a A;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<&'a A> {
-        let column: &'a Column<A> = unsafe { lent(*store) };
-        let at = slot_of(column, entity);
-        if(at is Some(at)) { Some(&column.dense[at]) } else { None }
+    fn item_at<'a>(_cap: EcsCap, store: &'a mut ColRef<A>, entity: Entity) -> Option<&'a A> {
+        if(not_b(store.valid)) {
+            None
+        } else {
+            let column: &'a Column<A> = unsafe { lent(*store) };
+            let at = slot_of(column, entity);
+            if(at is Some(at)) { Some(&column.dense[at]) } else { None }
+        }
     }
 }
 impl Item for () {
     type Store = ();
     type Got<'a> = ();
-    fn item_at<'a>(store: &'a mut (), entity: Entity) -> Option<()> { Some(()) }
+    fn item_at<'a>(_cap: EcsCap, store: &'a mut (), entity: Entity) -> Option<()> { Some(()) }
 }
 impl Item for Entity {
     type Store = ();
     type Got<'a> = Entity;
-    fn item_at<'a>(store: &'a mut (), entity: Entity) -> Option<Entity> { Some(entity) }
+    fn item_at<'a>(_cap: EcsCap, store: &'a mut (), entity: Entity) -> Option<Entity> { Some(entity) }
 }
 
 // Whether the entity has an `A`: every entity is found, with it or not.
 pub struct Has<A>(A)
 impl<A> Item for Has<A> {
-    type Store = Ptr<Column<A>>;
+    type Store = ColRef<A>;
     type Got<'a> = Bool;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Bool> {
-        let column: &Column<A> = unsafe { lent(*store) };
-        Some(slot_of(column, entity).is_some())
+    fn item_at<'a>(_cap: EcsCap, store: &'a mut ColRef<A>, entity: Entity) -> Option<Bool> {
+        if(not_b(store.valid)) {
+            Some(false)
+        } else {
+            let column: &Column<A> = unsafe { lent(*store) };
+            Some(slot_of(column, entity).is_some())
+        }
     }
 }
 
 impl<A> Item for Option<&mut A> {
-    type Store = PtrMut<Column<A>>;
+    type Store = ColMut<A>;
     type Got<'a> = Option<Mut<'a, A>>;
-    fn item_at<'a>(store: &'a mut PtrMut<Column<A>>, entity: Entity) -> Option<Option<Mut<'a, A>>> {
-        Some(<&mut A as Item>::item_at(store, entity))
+    fn item_at<'a>(cap: EcsCap, store: &'a mut ColMut<A>, entity: Entity) -> Option<Option<Mut<'a, A>>> {
+        Some(<&mut A as Item>::item_at(cap, store, entity))
     }
 }
 impl<A> Item for Option<&A> {
-    type Store = Ptr<Column<A>>;
+    type Store = ColRef<A>;
     type Got<'a> = Option<&'a A>;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Option<&'a A>> {
-        Some(<&A as Item>::item_at(store, entity))
+    fn item_at<'a>(cap: EcsCap, store: &'a mut ColRef<A>, entity: Entity) -> Option<Option<&'a A>> {
+        Some(<&A as Item>::item_at(cap, store, entity))
     }
 }
 
@@ -91,50 +182,61 @@ pub struct To<R, Q>(R, Q)
 impl<R, Q, K> Item for To<R, Q> where R: Relation<Kind = K>, K: ToKind<R, Q>, Q: Item {
     type Store = K::Store;
     type Got<'a> = K::Got<'a>;
-    fn item_at<'a>(store: &'a mut K::Store, entity: Entity) -> Option<K::Got<'a>> { <K as ToKind<R, Q>>::to_item(store, entity) }
+    fn item_at<'a>(cap: EcsCap, store: &'a mut K::Store, entity: Entity) -> Option<K::Got<'a>> { <K as ToKind<R, Q>>::to_item(cap, store, entity) }
 }
 pub trait ToKind<R, Q> {
     type Store;
     type Got<'a>;
-    fn to_item<'a>(&'a mut Store, Entity) -> Option<Got<'a>>
+    fn to_item<'a>(EcsCap, &'a mut Store, Entity) -> Option<Got<'a>>
 }
-fn one_target<'a, R, Q>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> where Q: Item {
-    let links: &Column<Relates<R>> = unsafe { lent(store.0) };
-    let at = slot_of(links, entity);
-    if(at is Some(at)) {
-        let target = links.dense[at].target;
-        if(has_entity(&store.1.1, target)) { Some(None) }
-        else { Some(<Q as Item>::item_at(&mut store.1.0, target)) }
-    } else { Some(None) }
-}
-impl<R, Q> ToKind<R, Q> for OneToMany where Q: Item {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Option<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(store, entity) }
-}
-impl<R, Q> ToKind<R, Q> for OneToOne where Q: Item {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Option<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(store, entity) }
-}
-impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
-    type Store = (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>));
-    type Got<'a> = Vec<Q::Got<'a>>;
-    fn to_item<'a>(store: &'a mut (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
-        let links: &Column<Links<R>> = unsafe { lent(store.0) };
-        let hidden = copied(&store.1.1);
-        let inner = ptr_mut(&mut store.1.0);
-        let mut out = Vec::new();
+fn one_target<'a, R, Q>(cap: EcsCap, store: &'a mut (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> where Q: Item {
+    if(not_b(store.0.valid)) {
+        Some(None)
+    } else {
+        let links: &Column<Relates<R>> = unsafe { lent(store.0) };
         let at = slot_of(links, entity);
         if(at is Some(at)) {
-            let targets = targets_at<R>(links, at);
-            for(0..targets.len()) { i =>
-                if(not_b(has_entity(&hidden, targets[i]))) {
-                    match(unsafe { item_through<Q>(inner, targets[i]) }) { Some(got) => out.push(got), None => () }
-                };
-            }
-        };
-        Some(out)
+            let target = links.dense[at].target;
+            if(has_entity(&store.1.1, target)) { Some(None) }
+            else { Some(<Q as Item>::item_at(cap, &mut store.1.0, target)) }
+        } else { Some(None) }
+    }
+}
+impl<R, Q> ToKind<R, Q> for OneToMany where Q: Item {
+    type Store = (ColRef<Relates<R>>, (Q::Store, Vec<Entity>));
+    type Got<'a> = Option<Q::Got<'a>>;
+    fn to_item<'a>(cap: EcsCap, store: &'a mut (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(cap, store, entity) }
+}
+impl<R, Q> ToKind<R, Q> for OneToOne where Q: Item {
+    type Store = (ColRef<Relates<R>>, (Q::Store, Vec<Entity>));
+    type Got<'a> = Option<Q::Got<'a>>;
+    fn to_item<'a>(cap: EcsCap, store: &'a mut (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> { one_target<R, Q>(cap, store, entity) }
+}
+impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
+    type Store = (ColRef<Links<R>>, (Q::Store, Vec<Entity>));
+    type Got<'a> = Vec<Q::Got<'a>>;
+    fn to_item<'a>(cap: EcsCap, store: &'a mut (ColRef<Links<R>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
+        if(not_b(store.0.valid)) {
+            Some(Vec::new())
+        } else {
+            let links: &Column<Links<R>> = unsafe { lent(store.0) };
+            let hidden = copied(&store.1.1);
+            let inner = ptr_mut(&mut store.1.0);
+            let mut out = Vec::new();
+            let mut seen = Vec::new();
+            let at = slot_of(links, entity);
+            if(at is Some(at)) {
+                let targets = targets_at<R>(links, at);
+                for(0..targets.len()) { i =>
+                    let target = targets[i];
+                    if(not_b(has_entity(&hidden, target)) and { not_b(has_entity(&seen, target)) }) {
+                        seen.push(target);
+                        match(unsafe { item_through<Q>(cap, inner, target) }) { Some(got) => out.push(got), None => () }
+                    };
+                }
+            };
+            Some(out)
+        }
     }
 }
 fn targets_at<R>(links: &Column<Links<R>>, at: usize) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
@@ -147,36 +249,43 @@ fn clone_targets<R>(list: &Vec<Relates<R>>) -> Vec<Entity> {
 // Of each entity that relates to it by `R`, in the order they came to.
 pub struct From<R, Q>(R, Q)
 impl<R, Q> Item for From<R, Q> where Q: Item {
-    type Store = (Ptr<Column<Sources<R>>>, (Q::Store, Vec<Entity>));
+    type Store = (ColRef<Sources<R>>, (Q::Store, Vec<Entity>));
     type Got<'a> = Vec<Q::Got<'a>>;
-    fn item_at<'a>(store: &'a mut (Ptr<Column<Sources<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
-        let sources: &Column<Sources<R>> = unsafe { lent(store.0) };
-        let hidden = copied(&store.1.1);
-        let inner = ptr_mut(&mut store.1.0);
-        let mut out = Vec::new();
-        let at = slot_of(sources, entity);
-        if(at is Some(at)) {
-            let list = copied(&sources.dense[at].list);
-            for(0..list.len()) { i =>
-                if(not_b(has_entity(&hidden, list[i]))) {
-                    match(unsafe { item_through<Q>(inner, list[i]) }) { Some(got) => out.push(got), None => () }
-                };
-            }
-        };
-        Some(out)
+    fn item_at<'a>(cap: EcsCap, store: &'a mut (ColRef<Sources<R>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Vec<Q::Got<'a>>> {
+        if(not_b(store.0.valid)) {
+            Some(Vec::new())
+        } else {
+            let sources: &Column<Sources<R>> = unsafe { lent(store.0) };
+            let hidden = copied(&store.1.1);
+            let inner = ptr_mut(&mut store.1.0);
+            let mut out = Vec::new();
+            let mut seen = Vec::new();
+            let at = slot_of(sources, entity);
+            if(at is Some(at)) {
+                let list = copied(&sources.dense[at].list);
+                for(0..list.len()) { i =>
+                    let src = list[i];
+                    if(not_b(has_entity(&hidden, src)) and { not_b(has_entity(&seen, src)) }) {
+                        seen.push(src);
+                        match(unsafe { item_through<Q>(cap, inner, src) }) { Some(got) => out.push(got), None => () }
+                    };
+                }
+            };
+            Some(out)
+        }
     }
 }
 
-pub(crate) unsafe fn item_through<'a, Q>(store: PtrMut<Q::Store>, entity: Entity) -> Option<Q::Got<'a>> where Q: Item {
-    <Q as Item>::item_at(std::ptr::as_mut(store), entity)
+pub(crate) unsafe fn item_through<'a, Q>(cap: EcsCap, store: PtrMut<Q::Store>, entity: Entity) -> Option<Q::Got<'a>> where Q: Item {
+    <Q as Item>::item_at(cap, std::ptr::as_mut(store), entity)
 }
 
 impl<H, ..R> Item for (H, ..R) where H: Item, (..R): Item {
     type Store = (H::Store, <(..R) as Item>::Store);
     type Got<'a> = <<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::Out;
-    fn item_at<'a>(store: &'a mut (H::Store, <(..R) as Item>::Store), entity: Entity) -> Option<<<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::Out> {
-        match(<H as Item>::item_at(&mut store.0, entity)) {
-            Some(h) => match(<(..R) as Item>::item_at(&mut store.1, entity)) {
+    fn item_at<'a>(cap: EcsCap, store: &'a mut (H::Store, <(..R) as Item>::Store), entity: Entity) -> Option<<<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::Out> {
+        match(<H as Item>::item_at(cap, &mut store.0, entity)) {
+            Some(h) => match(<(..R) as Item>::item_at(cap, &mut store.1, entity)) {
                 Some(rest) => Some(<<(..R) as Item>::Got<'a> as Prepend<H::Got<'a>>>::prepend(h, rest)),
                 None => None
             },
@@ -186,111 +295,132 @@ impl<H, ..R> Item for (H, ..R) where H: Item, (..R): Item {
 }
 
 // Column pointer lending helpers (used by `Fill` and `Fetch`).
-pub(crate) fn lend_now<A, S>(columns: &mut S, now: i64) -> PtrMut<Column<A>> where S: Get<A> {
+pub(crate) fn lend_now<A, S>(columns: &mut S, now: i64) -> ColMut<A> where S: Get<A> {
     let column = <S as Get<A>>::column_mut(columns);
     column.now = now;
-    ptr_mut(column)
+    let dense_len = column.dense.len();
+    let changed_len = column.changed.len();
+    let dense_ptr = vec_base_mut(&column.dense);
+    let changed_ptr = vec_base_mut(&column.changed);
+    let slots = ptr(&column.slots);
+    let owners = ptr(&column.owners);
+    let col = ptr_mut(column);
+    ColMut {
+        col: col,
+        slots: slots,
+        owners: owners,
+        dense_ptr: dense_ptr,
+        dense_len: dense_len,
+        changed_ptr: changed_ptr,
+        changed_len: changed_len,
+        now: now,
+        valid: true
+    }
 }
-pub(crate) fn lend_read<A, S>(columns: &mut S, now: i64) -> Ptr<Column<A>> where S: Get<A> { as_const(lend_now<A, S>(columns, now)) }
-pub(crate) unsafe fn lent_mut<'a, A>(p: PtrMut<Column<A>>) -> &'a mut Column<A> { std::ptr::as_mut(p) }
-pub(crate) unsafe fn lent<'a, A>(p: Ptr<Column<A>>) -> &'a Column<A> { std::ptr::as_ref(p) }
+pub(crate) fn lend_read<A, S>(columns: &mut S, now: i64) -> ColRef<A> where S: Get<A> {
+    let column = <S as Get<A>>::column_mut(columns);
+    column.now = now;
+    ColRef { ptr: as_const(ptr_mut(column)), valid: true }
+}
+pub(crate) unsafe fn lent_mut<'a, A>(p: ColMut<A>) -> &'a mut Column<A> { std::ptr::as_mut(p.col) }
+pub(crate) unsafe fn lent<'a, A>(p: ColRef<A>) -> &'a Column<A> { std::ptr::as_ref(p.ptr) }
 
 pub trait Fill<S>: Item {
-    fn fill(&mut S, i64) -> Self::Store
-    fn unfill(&mut S, Self::Store)
-    fn hollow() -> Self::Store
+    fn fill(EcsCap, &mut S, i64) -> Self::Store
+    fn unfill(EcsCap, &mut S, Self::Store)
+    fn hollow(EcsCap) -> Self::Store
 }
 impl<A, S> Fill<S> for &mut A where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <&mut A as Item>::Store {
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <&mut A as Item>::Store {
         comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be queried mutably");
         lend_now<A, S>(columns, now)
     }
-    fn unfill(columns: &mut S, column: <&mut A as Item>::Store) { () }
-    fn hollow() -> <&mut A as Item>::Store { dangling_mut() }
+    fn unfill(_cap: EcsCap, columns: &mut S, column: <&mut A as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <&mut A as Item>::Store { hollow_mut() }
 }
 impl<A, S> Fill<S> for &A where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <&A as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <&A as Item>::Store) { () }
-    fn hollow() -> <&A as Item>::Store { dangling() }
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <&A as Item>::Store { lend_read<A, S>(columns, now) }
+    fn unfill(_cap: EcsCap, columns: &mut S, column: <&A as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <&A as Item>::Store { hollow_ref() }
 }
 impl<S> Fill<S> for () {
-    fn fill(columns: &mut S, now: i64) -> <() as Item>::Store { () }
-    fn unfill(columns: &mut S, store: <() as Item>::Store) { () }
-    fn hollow() -> <() as Item>::Store { () }
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <() as Item>::Store { () }
+    fn unfill(_cap: EcsCap, columns: &mut S, store: <() as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <() as Item>::Store { () }
 }
 impl<S> Fill<S> for Entity {
-    fn fill(columns: &mut S, now: i64) -> <Entity as Item>::Store { () }
-    fn unfill(columns: &mut S, store: <Entity as Item>::Store) { () }
-    fn hollow() -> <Entity as Item>::Store { () }
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <Entity as Item>::Store { () }
+    fn unfill(_cap: EcsCap, columns: &mut S, store: <Entity as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <Entity as Item>::Store { () }
 }
 impl<A, S> Fill<S> for Has<A> where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <Has<A> as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <Has<A> as Item>::Store) { () }
-    fn hollow() -> <Has<A> as Item>::Store { dangling() }
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <Has<A> as Item>::Store { lend_read<A, S>(columns, now) }
+    fn unfill(_cap: EcsCap, columns: &mut S, column: <Has<A> as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <Has<A> as Item>::Store { hollow_ref() }
 }
 impl<A, S> Fill<S> for Option<&mut A> where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store {
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store {
         comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be queried mutably");
         lend_now<A, S>(columns, now)
     }
-    fn unfill(columns: &mut S, column: <Option<&mut A> as Item>::Store) { () }
-    fn hollow() -> <Option<&mut A> as Item>::Store { dangling_mut() }
+    fn unfill(_cap: EcsCap, columns: &mut S, column: <Option<&mut A> as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <Option<&mut A> as Item>::Store { hollow_mut() }
 }
 impl<A, S> Fill<S> for Option<&A> where S: Get<A> {
-    fn fill(columns: &mut S, now: i64) -> <Option<&A> as Item>::Store { lend_read<A, S>(columns, now) }
-    fn unfill(columns: &mut S, column: <Option<&A> as Item>::Store) { () }
-    fn hollow() -> <Option<&A> as Item>::Store { dangling() }
+    fn fill(_cap: EcsCap, columns: &mut S, now: i64) -> <Option<&A> as Item>::Store { lend_read<A, S>(columns, now) }
+    fn unfill(_cap: EcsCap, columns: &mut S, column: <Option<&A> as Item>::Store) { () }
+    fn hollow(_cap: EcsCap) -> <Option<&A> as Item>::Store { hollow_ref() }
 }
 impl<R, Q, S, K> Fill<S> for To<R, Q> where R: Relation<Kind = K>, K: ToKind<R, Q>, K: ToFill<R, Q, S>, Q: Item {
-    fn fill(columns: &mut S, now: i64) -> K::Store { <K as ToFill<R, Q, S>>::to_fill(columns, now) }
-    fn unfill(columns: &mut S, store: K::Store) { <K as ToFill<R, Q, S>>::to_unfill(columns, store) }
-    fn hollow() -> K::Store { <K as ToFill<R, Q, S>>::to_hollow() }
+    fn fill(cap: EcsCap, columns: &mut S, now: i64) -> K::Store { <K as ToFill<R, Q, S>>::to_fill(cap, columns, now) }
+    fn unfill(cap: EcsCap, columns: &mut S, store: K::Store) { <K as ToFill<R, Q, S>>::to_unfill(cap, columns, store) }
+    fn hollow(cap: EcsCap) -> K::Store { <K as ToFill<R, Q, S>>::to_hollow(cap) }
 }
 pub trait ToFill<R, Q, S> {
     type Store;
-    fn to_fill(&mut S, i64) -> Store
-    fn to_unfill(&mut S, Store)
-    fn to_hollow() -> Store
+    fn to_fill(EcsCap, &mut S, i64) -> Store
+    fn to_unfill(EcsCap, &mut S, Store)
+    fn to_hollow(EcsCap) -> Store
 }
 fn hidden_targets<Q, S>(columns: &S, targets: Vec<Entity>) -> Vec<Entity> where S: Hidden<Q, ()> {
     let mut hidden = Vec::new();
     for(0..targets.len()) { i => if(<S as Hidden<Q, ()>>::hidden(columns, targets[i])) { hidden.push(targets[i]) }; };
     hidden
 }
-fn fill_one<R, Q, S>(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
+fn fill_one<R, Q, S>(cap: EcsCap, columns: &mut S, now: i64) -> (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
     let lent_links = lend_read<Relates<R>, S>(columns, now);
     let links: &Column<Relates<R>> = unsafe { lent(lent_links) };
     let targets = clone_targets(&links.dense);
     let hidden = hidden_targets<Q, S>(&*columns, targets);
-    (lent_links, (<Q as Fill<S>>::fill(columns, now), hidden))
+    (lent_links, (<Q as Fill<S>>::fill(cap, columns, now), hidden))
 }
 impl<R, Q, S> ToFill<R, Q, S> for OneToMany where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
+    type Store = (ColRef<Relates<R>>, (Q::Store, Vec<Entity>));
+    fn to_fill(cap: EcsCap, columns: &mut S, now: i64) -> (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(cap, columns, now) }
+    fn to_unfill(cap: EcsCap, columns: &mut S, store: (ColRef<Relates<R>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(cap, columns, inner) }
+    fn to_hollow(cap: EcsCap) -> (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)) { (hollow_ref(), (<Q as Fill<S>>::hollow(cap), Vec::new())) }
 }
 impl<R, Q, S> ToFill<R, Q, S> for OneToOne where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
+    type Store = (ColRef<Relates<R>>, (Q::Store, Vec<Entity>));
+    fn to_fill(cap: EcsCap, columns: &mut S, now: i64) -> (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(cap, columns, now) }
+    fn to_unfill(cap: EcsCap, columns: &mut S, store: (ColRef<Relates<R>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(cap, columns, inner) }
+    fn to_hollow(cap: EcsCap) -> (ColRef<Relates<R>>, (Q::Store, Vec<Entity>)) { (hollow_ref(), (<Q as Fill<S>>::hollow(cap), Vec::new())) }
 }
 impl<R, Q, S> ToFill<R, Q, S> for ManyToMany where S: Get<Links<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    type Store = (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) {
+    type Store = (ColRef<Links<R>>, (Q::Store, Vec<Entity>));
+    fn to_fill(cap: EcsCap, columns: &mut S, now: i64) -> (ColRef<Links<R>>, (Q::Store, Vec<Entity>)) {
         let lent_links = lend_read<Links<R>, S>(columns, now);
         let links: &Column<Links<R>> = unsafe { lent(lent_links) };
         let mut targets = Vec::new();
         for(0..links.dense.len()) { i => Vec::append(&mut targets, targets_at<R>(links, i)); };
         let hidden = hidden_targets<Q, S>(&*columns, targets);
-        (lent_links, (<Q as Fill<S>>::fill(columns, now), hidden))
+        (lent_links, (<Q as Fill<S>>::fill(cap, columns, now), hidden))
     }
-    fn to_unfill(columns: &mut S, store: (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
-    fn to_hollow() -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
+    fn to_unfill(cap: EcsCap, columns: &mut S, store: (ColRef<Links<R>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(cap, columns, inner) }
+    fn to_hollow(cap: EcsCap) -> (ColRef<Links<R>>, (Q::Store, Vec<Entity>)) { (hollow_ref(), (<Q as Fill<S>>::hollow(cap), Vec::new())) }
 }
 impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    fn fill(columns: &mut S, now: i64) -> <From<R, Q> as Item>::Store {
+    fn fill(cap: EcsCap, columns: &mut S, now: i64) -> <From<R, Q> as Item>::Store {
         let lent_sources = lend_read<Sources<R>, S>(columns, now);
         let sources: &Column<Sources<R>> = unsafe { lent(lent_sources) };
         let mut hidden = Vec::new();
@@ -298,26 +428,26 @@ impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: It
             let list = &sources.dense[i].list;
             for(0..list.len()) { k => if(<S as Hidden<Q, ()>>::hidden(&*columns, list[k])) { hidden.push(list[k]) }; };
         };
-        (lent_sources, (<Q as Fill<S>>::fill(columns, now), hidden))
+        (lent_sources, (<Q as Fill<S>>::fill(cap, columns, now), hidden))
     }
-    fn unfill(columns: &mut S, store: <From<R, Q> as Item>::Store) {
+    fn unfill(cap: EcsCap, columns: &mut S, store: <From<R, Q> as Item>::Store) {
         let (_, rest) = store;
         let (inner, _) = rest;
-        <Q as Fill<S>>::unfill(columns, inner)
+        <Q as Fill<S>>::unfill(cap, columns, inner)
     }
-    fn hollow() -> <From<R, Q> as Item>::Store { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
+    fn hollow(cap: EcsCap) -> <From<R, Q> as Item>::Store { (hollow_ref(), (<Q as Fill<S>>::hollow(cap), Vec::new())) }
 }
 impl<H, ..R, S> Fill<S> for (H, ..R) where H: Fill<S>, (..R): Fill<S>, H: Item, (..R): Item {
-    fn fill(columns: &mut S, now: i64) -> <(H, ..R) as Item>::Store {
-        (<H as Fill<S>>::fill(columns, now), <(..R) as Fill<S>>::fill(columns, now))
+    fn fill(cap: EcsCap, columns: &mut S, now: i64) -> <(H, ..R) as Item>::Store {
+        (<H as Fill<S>>::fill(cap, columns, now), <(..R) as Fill<S>>::fill(cap, columns, now))
     }
-    fn unfill(columns: &mut S, store: <(H, ..R) as Item>::Store) {
+    fn unfill(cap: EcsCap, columns: &mut S, store: <(H, ..R) as Item>::Store) {
         let (h, rest) = store;
-        <H as Fill<S>>::unfill(columns, h);
-        <(..R) as Fill<S>>::unfill(columns, rest)
+        <H as Fill<S>>::unfill(cap, columns, h);
+        <(..R) as Fill<S>>::unfill(cap, columns, rest)
     }
-    fn hollow() -> <(H, ..R) as Item>::Store {
-        (<H as Fill<S>>::hollow(), <(..R) as Fill<S>>::hollow())
+    fn hollow(cap: EcsCap) -> <(H, ..R) as Item>::Store {
+        (<H as Fill<S>>::hollow(cap), <(..R) as Fill<S>>::hollow(cap))
     }
 }
 
@@ -414,13 +544,15 @@ impl<T, R, Q, N> Hidden<Q, N> for (Resource<T>, R) where R: Hidden<Q, N> {
 impl<Q, N, St> Query<Q, N, St> {
     // What the query asks for, of each entity that has it.
     pub fn for_each<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / e) / e where Q: Item<Store = St> {
+        let cap = ecs_cap();
         for(0..query.entities.len()) { i =>
-            match(<Q as Item>::item_at(&mut query.store, query.entities[i])) { Some(got) => f(got), None => () };
+            match(<Q as Item>::item_at(cap, &mut query.store, query.entities[i])) { Some(got) => f(got), None => () };
         }
     }
 
     // Each row, one at a time, each after its parent (`To<R, P>` through an `Acyclic` relation).
     pub fn cascade<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / e) / e where Q: Item<Store = St>, St: Cascading {
+        let cap = ecs_cap();
         let rows = copied(&query.entities);
         let mut placed = std::vec::from_fn(rows.len(), fn(_i: usize) -> Bool { false });
         let mut order = Vec::new();
@@ -429,7 +561,7 @@ impl<Q, N, St> Query<Q, N, St> {
             grew = false;
             for(0..rows.len()) { i =>
                 if(not(placed[i])) {
-                    let ready = match(<St as Cascading>::parent_in(&query.store, rows[i])) {
+                    let ready = match(<St as Cascading>::parent_in(cap, &query.store, rows[i])) {
                         Some(parent) => row_placed(&rows, &placed, parent),
                         None => true
                     };
@@ -439,43 +571,47 @@ impl<Q, N, St> Query<Q, N, St> {
         };
         for(0..rows.len()) { k => if(not(placed[k])) { order.push(rows[k]) }; };
         for(0..order.len()) { j =>
-            match(<Q as Item>::item_at(&mut query.store, order[j])) { Some(got) => f(got), None => () };
+            match(<Q as Item>::item_at(cap, &mut query.store, order[j])) { Some(got) => f(got), None => () };
         }
     }
 
     // What it asks for of one entity, if the query is of it.
     pub fn get_mut(query: &mut Self, entity: Entity) -> Option<Q::Got<'_>> where Q: Item<Store = St> {
-        if(has_entity(&query.entities, entity)) { <Q as Item>::item_at(&mut query.store, entity) } else { None }
+        if(has_entity(&query.entities, entity)) { <Q as Item>::item_at(ecs_cap(), &mut query.store, entity) } else { None }
     }
 
     // How many entities it is of.
     pub fn count(query: &mut Self) -> i64 where Q: Item<Store = St> {
+        let cap = ecs_cap();
         let mut n = 0;
         for(0..query.entities.len()) { i =>
-            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1 };
+            if(<Q as Item>::item_at(cap, &mut query.store, query.entities[i]).is_some()) { n = n + 1 };
         };
         n
     }
 
     // The one entity it is of, if it is of exactly one.
     pub fn only_entity(query: &mut Self) -> Option<Entity> where Q: Item<Store = St> {
+        let cap = ecs_cap();
         let mut found = None;
         let mut n = 0;
         for(0..query.entities.len()) { i =>
-            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) };
+            if(<Q as Item>::item_at(cap, &mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) };
         };
         if(n == 1) { found } else { None }
     }
 }
 
-// Unified `for` loop (`Each`) directly on `&mut Query<Q, N, St>`:
-// supports `break`, `continue`, `else`, and arbitrary effect rows!
-impl<'q, Q, N, St> Each for &'q mut Query<Q, N, St> where Q: Item<Store = St> {
+// Unified `for` loop (`Each`) directly on `&mut Query<Q, N, St>` for flat
+// (non-join) queries: supports `break`, `continue`, `else`, and arbitrary
+// effect rows without `&mut` aliasing across rows.
+impl<'q, Q, N, St> Each for &'q mut Query<Q, N, St> where Q: Item<Store = St>, Q: UniqueEach {
     type Item = Q::Got<'q>;
     fn each_item<E: EffectRow>(query: &'q mut Query<Q, N, St>, body: fn(Q::Got<'q>) -> () / E) -> () / E {
+        let cap = ecs_cap();
         let store_ptr = ptr_mut(&mut query.store);
         for(0..query.entities.len()) { i =>
-            match(unsafe { item_through<Q>(store_ptr, query.entities[i]) }) {
+            match(unsafe { item_through<Q>(cap, store_ptr, query.entities[i]) }) {
                 Some(got) => body(got),
                 None => ()
             };
@@ -489,12 +625,16 @@ fn row_placed(rows: &Vec<Entity>, placed: &Vec<Bool>, parent: Entity) -> Bool {
     out
 }
 
-pub trait Cascading { fn parent_in(&Self, Entity) -> Option<Entity> }
-impl<R, Inner, Rest> Cascading for ((Ptr<Column<Relates<R>>>, Inner), Rest) where R: Acyclic {
-    fn parent_in(store: &((Ptr<Column<Relates<R>>>, Inner), Rest), entity: Entity) -> Option<Entity> {
-        let links: &Column<Relates<R>> = unsafe { lent(store.0.0) };
-        let at = slot_of(links, entity);
-        if(at is Some(at)) { Some(links.dense[at].target) } else { None }
+pub trait Cascading { fn parent_in(EcsCap, &Self, Entity) -> Option<Entity> }
+impl<R, Inner, Rest> Cascading for ((ColRef<Relates<R>>, Inner), Rest) where R: Acyclic {
+    fn parent_in(_cap: EcsCap, store: &((ColRef<Relates<R>>, Inner), Rest), entity: Entity) -> Option<Entity> {
+        if(not_b(store.0.0.valid)) {
+            None
+        } else {
+            let links: &Column<Relates<R>> = unsafe { lent(store.0.0) };
+            let at = slot_of(links, entity);
+            if(at is Some(at)) { Some(links.dense[at].target) } else { None }
+        }
     }
 }
 
@@ -512,7 +652,7 @@ pub struct Single<Q, Only = (), St = <Q as Item>::Store> { pub(crate) query: Que
 impl<Q, N, St> Single<Q, N, St> {
     pub fn get_mut(single: &mut Self) -> Option<Q::Got<'_>> where Q: Item<Store = St> {
         let entity = single.query.entities[0];
-        <Q as Item>::item_at(&mut single.query.store, entity)
+        <Q as Item>::item_at(ecs_cap(), &mut single.query.store, entity)
     }
     pub fn entity(single: &Self) -> Entity { single.query.entities[0] }
 }
