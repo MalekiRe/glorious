@@ -3715,12 +3715,24 @@ static int glo_bt_is_skip_frame(const char *name) {
     if (strncmp(name, "glo_capture_frames", 18) == 0) return 1;
     if (strncmp(name, "glo_abi_panic", 13) == 0) return 1;
     if (strncmp(name, "glo3_wrong", 10) == 0) return 1;
+    if (strncmp(name, "glo3_panic_", 11) == 0) return 1;
+    if (strncmp(name, "rt_panic_", 9) == 0) return 1;
     if (strncmp(name, "panic_io::", 10) == 0) return 1;
     if (strcmp(name, "wasm_trap") == 0) return 1;
     if (strcmp(name, "rt_wrong") == 0) return 1;
     if (strcmp(name, "abort") == 0 || strncmp(name, "abort::%", 8) == 0) return 1;
+    if (strcmp(name, "abort_at") == 0 || strncmp(name, "abort_at::%", 11) == 0) return 1;
     if (strcmp(name, "slice_index_oob") == 0 || strncmp(name, "slice_index_oob::%", 18) == 0) return 1;
+    if (strcmp(name, "slice_index_oob_at") == 0 || strncmp(name, "slice_index_oob_at::%", 21) == 0) return 1;
     if (strcmp(name, "slice_split_oob") == 0 || strncmp(name, "slice_split_oob::%", 18) == 0) return 1;
+    if (strcmp(name, "slice_split_oob_at") == 0 || strncmp(name, "slice_split_oob_at::%", 21) == 0) return 1;
+    if (strcmp(name, "slice_split_at_loc") == 0 || strncmp(name, "slice_split_at_loc::%", 21) == 0) return 1;
+    if (strcmp(name, "result_unwrap_at") == 0 || strncmp(name, "result_unwrap_at::%", 19) == 0) return 1;
+    if (strcmp(name, "result_expect_at") == 0 || strncmp(name, "result_expect_at::%", 19) == 0) return 1;
+    if (strcmp(name, "result_unwrap_err_at") == 0 || strncmp(name, "result_unwrap_err_at::%", 23) == 0) return 1;
+    if (strcmp(name, "result_expect_err_at") == 0 || strncmp(name, "result_expect_err_at::%", 23) == 0) return 1;
+    if (strcmp(name, "assert_at") == 0 || strncmp(name, "assert_at::%", 12) == 0) return 1;
+    if (strcmp(name, "assert_message_at") == 0 || strncmp(name, "assert_message_at::%", 20) == 0) return 1;
     if (strcmp(name, "vec_oob") == 0 || strncmp(name, "vec_oob::%", 10) == 0) return 1;
     if (strcmp(name, "element_at") == 0 || strncmp(name, "element_at::%", 13) == 0) return 1;
     if (strcmp(name, "place_at") == 0 || strncmp(name, "place_at::%", 11) == 0) return 1;
@@ -4788,14 +4800,37 @@ void glo_abi_print_backtrace(void) {
     glo_print_backtrace_impl(caller);
 }
 
-void glo_abi_panic(const char *msg, size_t len) {
+static const char *glo_panic_reason_for_code(uint64_t code) {
+    switch (code) {
+        case 1:  return "attempt to divide by zero";
+        case 2:  return "attempt to calculate the remainder with a divisor of zero";
+        case 3:  return "attempt to divide with overflow";
+        case 4:  return "attempt to add with overflow";
+        case 5:  return "attempt to subtract with overflow";
+        case 6:  return "attempt to multiply with overflow";
+        case 7:  return "attempt to shift left with overflow";
+        case 8:  return "attempt to shift right with overflow";
+        case 9:  return "integer cast overflow";
+        case 10: return "index out of bounds";
+        case 11: return "unreachable code entered";
+        default: return "runtime check failed (index out of bounds, division by zero, or arithmetic overflow)";
+    }
+}
+
+void glo_abi_panic_at(const char *loc, size_t loc_len, const char *msg, size_t msg_len) {
     if (!glo_panic_enter_guard()) {
         glo_bt_write_cstr("fatal runtime error: panic in a panic handler; aborting\n");
         _exit(2);
     }
-    glo_bt_write_cstr("panic: ");
-    if (msg && len > 0) {
-        glo_bt_write_stderr(msg, len);
+    if (loc && loc_len > 0) {
+        glo_bt_write_cstr("panic at ");
+        glo_bt_write_stderr(loc, loc_len);
+        glo_bt_write_cstr(": ");
+    } else {
+        glo_bt_write_cstr("panic: ");
+    }
+    if (msg && msg_len > 0) {
+        glo_bt_write_stderr(msg, msg_len);
     } else {
         glo_bt_write_cstr("runtime check failed");
     }
@@ -4809,6 +4844,33 @@ void glo_abi_panic(const char *msg, size_t len) {
     fflush(stdout);
     fflush(stderr);
     exit(2);
+}
+
+void glo_abi_panic_code(uint64_t code, const char *loc, size_t loc_len) {
+    if (getenv("GLORIOUS_RUN") != NULL) {
+        fflush(stdout);
+        exit(2);
+    }
+    const char *reason = glo_panic_reason_for_code(code);
+    glo_abi_panic_at(loc, loc_len, reason, strlen(reason));
+}
+
+void glo_abi_panic_oob(const char *loc, size_t loc_len, size_t idx, size_t len) {
+    if (getenv("GLORIOUS_RUN") != NULL) {
+        fflush(stdout);
+        exit(2);
+    }
+    char buf[160];
+    int k = snprintf(buf, sizeof(buf),
+                     "index out of bounds: the len is %llu but the index is %llu",
+                     (unsigned long long)len, (unsigned long long)idx);
+    if (k < 0) k = 0;
+    size_t n = ((size_t)k < sizeof(buf)) ? (size_t)k : (sizeof(buf) - 1);
+    glo_abi_panic_at(loc, loc_len, buf, n);
+}
+
+void glo_abi_panic(const char *msg, size_t len) {
+    glo_abi_panic_at(NULL, 0, msg, len);
 }
 
 /* Native finalizer for prelude `abort(msg)` (which writes `panic: <msg>\n` to

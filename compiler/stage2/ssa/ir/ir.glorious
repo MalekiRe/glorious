@@ -68,7 +68,7 @@ pub enum SOp {
 }
 impl Use<[0, *]> for SOp {}
 
-pub struct SInst { pub res: usize, pub ty: STy, pub op: SOp, pub dead: Bool, pub fast: Bool, pub range_hi: usize, pub align_hint: usize }
+pub struct SInst { pub res: usize, pub ty: STy, pub op: SOp, pub dead: Bool, pub fast: Bool, pub range_hi: usize, pub align_hint: usize, pub loc_sid: usize }
 impl Use<[0, *]> for SInst {}
 
 pub enum STerm {
@@ -209,30 +209,35 @@ pub fn sfn_push_args(f: &mut SFn, xs: &Vec<usize>) -> Span {
 }
 pub fn sfn_emit(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0 });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
+    Vec::push(&mut f.blocks[bb].insts, idx); res
+}
+pub fn sfn_emit_loc(f: &mut SFn, bb: usize, ty: STy, op: SOp, loc_sid: usize) -> usize {
+    let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: loc_sid });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_fast(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: true, range_hi: 0, align_hint: 0 });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: true, range_hi: 0, align_hint: 0, loc_sid: SNO });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_ranged(f: &mut SFn, bb: usize, ty: STy, op: SOp, range_hi: usize) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: range_hi, align_hint: 0 });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: range_hi, align_hint: 0, loc_sid: SNO });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_aligned(f: &mut SFn, bb: usize, ty: STy, op: SOp, align_hint: usize) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint, loc_sid: SNO });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_void(f: &mut SFn, bb: usize, op: SOp) -> usize {
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0 });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
     Vec::push(&mut f.blocks[bb].insts, idx); idx
 }
 pub fn sfn_emit_void_aligned(f: &mut SFn, bb: usize, op: SOp, align_hint: usize) -> usize {
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint, loc_sid: SNO });
     Vec::push(&mut f.blocks[bb].insts, idx); idx
 }
 pub fn sfn_slot(f: &mut SFn, ty: STy) -> usize { let id = f.slots.len(); Vec::push(&mut f.slots, SSlot { ty: ty, init_zero: true }); id }

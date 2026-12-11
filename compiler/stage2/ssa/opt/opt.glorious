@@ -275,7 +275,7 @@ fn pass_stack2reg(f: &mut SFn, large: Bool) {
                         let sty = f.slots[sl].ty;
                         let sv = if(sty_eq(f.val_tys[v], sty)) { v } else {
                             let cv = f.val_tys.len(); Vec::push(&mut f.val_tys, sty);
-                            let ci = f.insts.len(); Vec::push(&mut f.insts, SInst { res: cv, ty: sty, op: SOp::Cast(SCast::Bitcast, v), dead: false, fast: false, range_hi: 0, align_hint: 0 });
+                            let ci = f.insts.len(); Vec::push(&mut f.insts, SInst { res: cv, ty: sty, op: SOp::Cast(SCast::Bitcast, v), dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
                             Vec::push(&mut f.blocks[bi].insts, ci); cv
                         };
                         f.insts[ii].op = SOp::SlotStore(sl, sv)
@@ -307,7 +307,7 @@ fn pass_mem2reg(f: &mut SFn) {
         let ty = f.slots[sl].ty;
         let z = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
         let zop = match(ty) { STy::F32 => SOp::ConstF32(0u32), STy::F64 => SOp::ConstF64(0u64), _ => SOp::ConstInt(0i64) };
-        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false, range_hi: 0, align_hint: 0 });
+        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
         Vec::push(&mut zeros, z); Vec::push(&mut z_insts, ii)
     };
     let old0 = replace(&mut f.blocks[0].insts, z_insts);
@@ -437,7 +437,7 @@ fn i64_bits(x: u64) -> i64 {
 fn wrap_sub(a: i64, b: i64) -> i64 { int_wrapping_add(a, int_wrapping_add(int_xor(b, -1i64), 1i64)) }
 fn emit_entry_op(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, op: SOp) -> usize {
     let kv = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
-    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0 });
+    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
     Vec::push(ec, ki); kv
 }
 fn emit_entry_const(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, v: i64) -> usize { emit_entry_op(f, ec, ty, SOp::ConstInt(v)) }
@@ -972,7 +972,7 @@ fn pass_cfg_cleanup(f: &mut SFn) -> Bool {
                             for_n(f.blocks[b].params.len()) { pi => when(pi < asp.len) {
                                 let (pv, av) = (f.blocks[b].params[pi], f.args[asp.start + pi]);
                                 let ci = f.insts.len();
-                                Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false, range_hi: 0, align_hint: 0 });
+                                Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
                                 Vec::push(&mut f.blocks[a].insts, ci)
                             } };
                             for_n(f.blocks[b].insts.len()) { k => Vec::push(&mut f.blocks[a].insts, f.blocks[b].insts[k]) };
@@ -1712,6 +1712,9 @@ pub fn compute_fn_purity(sp: &mut SProg) {
         when(f.blocks.len() > 0 and { f.export_kind != crate::stage2::core::EXP_GPU_KERNEL }) { mk[fi] = 1usize; acyc[fi] = not(has_back_edge(f)) }
     };
     let wrong_eid = find_ext_id(sp, "glo3_wrong");
+    let pcode_eid = find_ext_id(sp, "glo3_panic_code");
+    let poob_eid = find_ext_id(sp, "glo3_panic_oob");
+    let pat_eid = find_ext_id(sp, "glo3_panic_at");
     let (mut changed, mut it) = (true, 0usize);
     while({ changed and { it < 16 } }) {
         changed = false; it = it + 1;
@@ -1726,7 +1729,7 @@ pub fn compute_fn_purity(sp: &mut SProg) {
                         SOp::Store(_, _, _) => m = 0, SOp::Memcpy(_, _, _) => m = 0, SOp::Alloc(_, _) => m = 0, SOp::Free(_) => m = 0, SOp::Realloc(_, _, _) => m = 0,
                         SOp::AtomicStore(_, _, _) => m = 0, SOp::AtomicCas(_, _, _, _) => m = 0, SOp::AtomicRmw(_, _, _, _) => m = 0, SOp::AtomicFence => m = 0, SOp::GpuMem(_, _) => m = 0,
                         SOp::CheckedBin(_, _, _) => ac = false,
-                        SOp::CallExt(eid, _) => if(eid == wrong_eid) { ac = false } else { m = 0; ac = false },
+                        SOp::CallExt(eid, _) => if(eid == wrong_eid or { eid == pcode_eid } or { eid == poob_eid } or { eid == pat_eid }) { ac = false } else { m = 0; ac = false },
                         SOp::CallInd(_, _) => m = 0; ac = false,
                         SOp::Call(cid, _) =>
                             if(cid >= n or { cid == fi }) { m = 0; ac = false }
@@ -1844,7 +1847,7 @@ fn clone_block_insts(f: &mut SFn, dst_bb: usize, c: &TinyFn, src_bb: usize, vm: 
             } else { SNO };
             let nop = remap_op_from(f, &c.args, cinst.op, vm);
             let nii = f.insts.len();
-            Vec::push(&mut f.insts, SInst { res: new_res, ty: cinst.ty, op: nop, dead: false, fast: cinst.fast, range_hi: cinst.range_hi, align_hint: cinst.align_hint });
+            Vec::push(&mut f.insts, SInst { res: new_res, ty: cinst.ty, op: nop, dead: false, fast: cinst.fast, range_hi: cinst.range_hi, align_hint: cinst.align_hint, loc_sid: cinst.loc_sid });
             Vec::push(&mut f.blocks[dst_bb].insts, nii)
         }
     }
@@ -2445,7 +2448,11 @@ fn ptr_root_of(f: &SFn, def_i: &Vec<usize>, v0: usize) -> usize {
     cur
 }
 
-fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) -> Bool {
+fn is_panic_ext_id(panic_eids: &Vec<Bool>, eid: usize) -> Bool {
+    eid < panic_eids.len() and { panic_eids[eid] }
+}
+
+fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>) -> Bool {
     let nb = f.blocks.len();
     when(nb < 3 or { nb > 48 }) { return(false, @pass_hoist_checked_iv) };
     let (rpo, reach) = compute_rpo(f);
@@ -2510,7 +2517,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) ->
                                             else { () }
                                         },
                                         SOp::Call(cid, _) => when(not(cid < cold_fns.len() and { cold_fns[cid] })) { loop_has_non_cold_call = true },
-                                        SOp::CallExt(eid, _) => when(eid != wrong_eid) { loop_has_non_cold_call = true },
+                                        SOp::CallExt(eid, _) => when(not(is_panic_ext_id(panic_eids, eid))) { loop_has_non_cold_call = true },
                                         SOp::CallInd(_, _) => loop_has_non_cold_call = true,
                                         SOp::Memcpy(_, _, _) => loop_has_non_cold_call = true,
                                         _ => ()
@@ -2531,12 +2538,12 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) ->
                                             live_c = live_c + 1;
                                             match(ins.op) {
                                                 SOp::Call(cid, _) => when(cid < cold_fns.len() and { cold_fns[cid] }) { saw_cold = true },
-                                                SOp::CallExt(eid, _) => when(eid == wrong_eid) { saw_cold = true },
+                                                SOp::CallExt(eid, _) => when(is_panic_ext_id(panic_eids, eid)) { saw_cold = true },
                                                 _ => ()
                                             }
                                         }
                                     };
-                                    live_c <= 2 and { saw_cold }
+                                    live_c <= 5 and { saw_cold }
                                 }
                             };
                             for_n(l_bbs.len()) { li =>
@@ -2628,7 +2635,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) ->
                                         let nres = if(ins.res != SNO) { vm[ins.res] } else { SNO };
                                         let nrhi = if(ii == hit_ii) { 1usize } else { ins.range_hi };
                                         let nii = f.insts.len();
-                                        Vec::push(&mut f.insts, SInst { res: nres, ty: ins.ty, op: op0, dead: false, fast: ins.fast, range_hi: nrhi, align_hint: ins.align_hint });
+                                        Vec::push(&mut f.insts, SInst { res: nres, ty: ins.ty, op: op0, dead: false, fast: ins.fast, range_hi: nrhi, align_hint: ins.align_hint, loc_sid: ins.loc_sid });
                                         Vec::push(&mut f.blocks[nb_id].insts, nii)
                                     }
                                 };
@@ -2684,7 +2691,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) ->
     changed
 }
 
-fn pass_checked_opt(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize, allow_hoist: Bool) -> Bool {
+fn pass_checked_opt(f: &mut SFn, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, allow_hoist: Bool) -> Bool {
     let mut changed = pass_noalias_loop_iv_load_fwd(f);
     when(changed) { let _ = pass_simplify(f); () };
     when(f.blocks.len() > 1) {
@@ -2698,13 +2705,13 @@ fn pass_checked_opt(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize, allow_h
         let mut guards: Vec<(SCmp, usize, usize)> = Vec::new();
         checked_dfs(f, &kids, &preds, &def_i, 0, &mut guards, &mut changed)
     };
-    when(allow_hoist and { pass_hoist_checked_iv(f, cold_fns, wrong_eid) }) { changed = true };
+    when(allow_hoist and { pass_hoist_checked_iv(f, cold_fns, panic_eids) }) { changed = true };
     changed
 }
 
 // ---------------------------------------------------------------- Pipeline Drivers
 
-fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
+fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
     let _ = pass_simplify(f);
     let _ = pass_cfg_cleanup(f);
     when(not(large)) { let _ = pass_local_mem(f, mk); () };
@@ -2727,7 +2734,7 @@ fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_
             let mut m = false;
             when(iter == 1) { pass_stack2reg(f, large); pass_mem2reg(f); when(pass_simplify(f)) { m = true } };
             when(pass_ctpop_idiom(f, wrong_eid)) { m = true };
-            when(pass_checked_opt(f, cold_fns, wrong_eid, true)) { m = true };
+            when(pass_checked_opt(f, cold_fns, panic_eids, true)) { m = true };
             m
         } else { false };
         pass_dce_ex(f, pa);
@@ -2737,7 +2744,7 @@ fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_
     pass_compact_blocks(f)
 }
 
-pub fn opt_sfn_ex(f: &mut SFn, large: Bool) { let (no_pa, no_mk, no_cf): (Vec<Bool>, Vec<usize>, Vec<Bool>) = (Vec::new(), Vec::new(), Vec::new()); opt_sfn_full(f, large, &no_pa, &no_mk, &no_cf, SNO, SNO, SNO, SNO, SNO) }
+pub fn opt_sfn_ex(f: &mut SFn, large: Bool) { let (no_pa, no_mk, no_cf, no_pe): (Vec<Bool>, Vec<usize>, Vec<Bool>, Vec<Bool>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new()); opt_sfn_full(f, large, &no_pa, &no_mk, &no_cf, &no_pe, SNO, SNO, SNO, SNO, SNO) }
 pub fn opt_sfn(f: &mut SFn) { opt_sfn_ex(f, false) }
 
 // Peel a void self-recursive function's entry null-pointer guard (`if (*param_k == null) return`)
@@ -2843,7 +2850,7 @@ fn pass_peel_rec_null_guard(f: &mut SFn) -> Bool {
 
 // LLVM-targeted SSA optimization: `simplify` + `cfg_cleanup` + `local_mem` + `stack2reg` + `mem2reg` +
 // `ctpop` idiom + checked-overflow/IV hoisting + linear heap reuse + dead heap-alloc elimination.
-fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
+fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
     when(f.blocks.len() == 0) { return((), @opt_sfn_llvm) };
     let (no_pa, no_mk): (Vec<Bool>, Vec<usize>) = (Vec::new(), Vec::new());
     let _ = pass_simplify(f);
@@ -2869,7 +2876,7 @@ fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, alloc_eid: usize
         let _ = pass_simplify(f);
         let _ = pass_cfg_cleanup(f);
         let c_pop = pass_ctpop_idiom(f, wrong_eid);
-        let c_chk = pass_checked_opt(f, cold_fns, wrong_eid, false);
+        let c_chk = pass_checked_opt(f, cold_fns, panic_eids, false);
         when(c_pop or { c_chk }) { let _ = pass_simplify(f); let _ = pass_cfg_cleanup(f); () }
     };
     let c_hr = pass_heap_reuse(f, alloc_eid, alloc_z_eid, free_eid);
@@ -2898,7 +2905,7 @@ fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, alloc_eid: usize
     pass_compact_blocks(f)
 }
 
-fn inline_tiny_sprog(sp: &mut SProg, max_insts: usize, allow_multi: Bool, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
+fn inline_tiny_sprog(sp: &mut SProg, max_insts: usize, allow_multi: Bool, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
     let n = sp.fns.len();
     let mut tiny_idx = Vec::filled(n, SNO);
     let mut tiny_fns: Vec<TinyFn> = Vec::new();
@@ -2912,9 +2919,9 @@ fn inline_tiny_sprog(sp: &mut SProg, max_insts: usize, allow_multi: Bool, large:
     for_n(n) { fi =>
         when(pass_inline_tiny(&mut sp.fns[fi], fi, &tiny_idx, &tiny_fns)) {
             if(for_llvm) {
-                opt_sfn_llvm(&mut sp.fns[fi], large, cold_fns, ae, aze, eae, fe, we)
+                opt_sfn_llvm(&mut sp.fns[fi], large, cold_fns, panic_eids, ae, aze, eae, fe, we)
             } else {
-                opt_sfn_full(&mut sp.fns[fi], large, pa, mk, cold_fns, ae, aze, eae, fe, we)
+                opt_sfn_full(&mut sp.fns[fi], large, pa, mk, cold_fns, panic_eids, ae, aze, eae, fe, we)
             }
         }
     }
@@ -2949,11 +2956,11 @@ fn prune_unreachable_fns(sp: &mut SProg) {
     } }
 }
 
-fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) -> Vec<Vec<SFn>> {
+fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) -> Vec<Vec<SFn>> {
     let n = chunks.len();
     if(n <= 1) {
         when(n == 1) { for_n(chunks[0].len()) { i =>
-            if(for_llvm) { opt_sfn_llvm(&mut chunks[0][i], large, cold_fns, ae, aze, eae, fe, we) } else { opt_sfn_full(&mut chunks[0][i], large, pa, mk, cold_fns, ae, aze, eae, fe, we) }
+            if(for_llvm) { opt_sfn_llvm(&mut chunks[0][i], large, cold_fns, panic_eids, ae, aze, eae, fe, we) } else { opt_sfn_full(&mut chunks[0][i], large, pa, mk, cold_fns, panic_eids, ae, aze, eae, fe, we) }
         } };
         chunks
     } else {
@@ -2962,8 +2969,8 @@ fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &V
         for_n(n) { i => let ch = replace(&mut chunks[i], Vec::new()); if(i < mid) { Vec::push(&mut l, ch) } else { Vec::push(&mut r, ch) } };
         let (mut ol, mut or_): (Vec<Vec<SFn>>, Vec<Vec<SFn>>) = (Vec::new(), Vec::new());
         unsafe { par_join(
-            fn() -> i64 { ol = opt_chunks_par(l, large, pa, mk, cold_fns, ae, aze, eae, fe, we, for_llvm); 0 },
-            fn() -> i64 { or_ = opt_chunks_par(r, large, pa, mk, cold_fns, ae, aze, eae, fe, we, for_llvm); 0 }
+            fn() -> i64 { ol = opt_chunks_par(l, large, pa, mk, cold_fns, panic_eids, ae, aze, eae, fe, we, for_llvm); 0 },
+            fn() -> i64 { or_ = opt_chunks_par(r, large, pa, mk, cold_fns, panic_eids, ae, aze, eae, fe, we, for_llvm); 0 }
         ) };
         Vec::append(&mut ol, or_); ol
     }
@@ -3130,6 +3137,10 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
     for_n(n) { fi => when(sp.fns[fi].blocks.len() > 0) { live_cnt = live_cnt + 1 } };
     let large = live_cnt >= 2048;
     let (ae, aze, eae, fe, we) = (find_ext_id(sp, "glo3_alloc"), find_ext_id(sp, "glo3_alloc_zeroed"), find_ext_id(sp, "glo3_env_alloc"), find_ext_id(sp, "glo3_free"), find_ext_id(sp, "glo3_wrong"));
+    let panic_eids = map_n(sp.ext_names.len()) { ei =>
+        let nm = sp.ext_names[ei].as_str();
+        nm == "glo3_wrong" or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" }
+    };
     let (pa, mk) = if(not(large) and { not(for_llvm) }) {
         compute_fn_purity(sp);
         (map_n(n) { i => sp.fns[i].mem_kind == 1 and { sp.fns[i].is_acyclic } }, map_n(n) { i => sp.fns[i].mem_kind })
@@ -3142,23 +3153,23 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
         let mut chunks: Vec<Vec<SFn>> = map_n(nc) { _ => Vec::with_capacity((n + nc - 1) / nc) };
         let mut idx = n;
         while({ idx > 0 }) { idx = idx - 1; when(Vec::pop(&mut fns)) { f => Vec::push(&mut chunks[idx % nc], f) } };
-        let mut done = opt_chunks_par(chunks, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, for_llvm);
+        let mut done = opt_chunks_par(chunks, large, &pa, &mk, &cold_fns, &panic_eids, ae, aze, eae, fe, we, for_llvm);
         let mut out: Vec<SFn> = Vec::with_capacity(n);
         for_n(n) { i => when(Vec::pop(&mut done[i % nc])) { f => Vec::push(&mut out, f) } };
         sp.fns = out
     } else {
         for_n(n) { fi =>
-            if(for_llvm) { opt_sfn_llvm(&mut sp.fns[fi], large, &cold_fns, ae, aze, eae, fe, we) } else { opt_sfn_full(&mut sp.fns[fi], large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we) }
+            if(for_llvm) { opt_sfn_llvm(&mut sp.fns[fi], large, &cold_fns, &panic_eids, ae, aze, eae, fe, we) } else { opt_sfn_full(&mut sp.fns[fi], large, &pa, &mk, &cold_fns, &panic_eids, ae, aze, eae, fe, we) }
         }
     };
     // Inline tiny 1-block & small single-Ret guard SSA helpers (e.g. f64::add/mul/sub, Vec bounds checks!)
     // so all backends eliminate bitcast roundtrips, fuse FMAs, CSE repeated loads, and fold duplicate checks!
     when(not(large) and { not(sp.dbg_enabled) }) {
-        inline_tiny_sprog(sp, if(for_llvm) { 12 } else { 16 }, true, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, for_llvm);
-        when(not(for_llvm)) { inline_tiny_sprog(sp, 16, true, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, false) };
+        inline_tiny_sprog(sp, if(for_llvm) { 12 } else { 16 }, true, large, &pa, &mk, &cold_fns, &panic_eids, ae, aze, eae, fe, we, for_llvm);
+        when(not(for_llvm)) { inline_tiny_sprog(sp, 16, true, large, &pa, &mk, &cold_fns, &panic_eids, ae, aze, eae, fe, we, false) };
         when(for_llvm) {
             for_n(sp.fns.len()) { fi =>
-                when(sp.fns[fi].blocks.len() > 0 and { pass_hoist_checked_iv(&mut sp.fns[fi], &cold_fns, we) }) {
+                when(sp.fns[fi].blocks.len() > 0 and { pass_hoist_checked_iv(&mut sp.fns[fi], &cold_fns, &panic_eids) }) {
                     let _ = pass_simplify(&mut sp.fns[fi]);
                     let _ = pass_cfg_cleanup(&mut sp.fns[fi]);
                     pass_dce(&mut sp.fns[fi]);

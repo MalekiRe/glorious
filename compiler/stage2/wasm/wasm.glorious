@@ -289,7 +289,8 @@ fn emit_call_ext(
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
         call_fn(out, rt.fn_glo3_read);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
-    } else if(nm == "glo3_wrong" or { nm == "glo3_export_unwound" } or { nm == "abort" } or { nm == "wasm_trap" }
+    } else if(nm == "glo3_wrong" or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" }
+        or { nm == "glo3_export_unwound" } or { nm == "abort" } or { nm == "wasm_trap" }
         or { nm == "glo3_switch" } or { nm == "glo3_fiber_new" } or { nm == "glo3_fiber_finish" }) {
         unreachable_op(out)
     } else if(nm == "glo3_fiber_free") {

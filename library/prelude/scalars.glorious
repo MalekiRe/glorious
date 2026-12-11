@@ -783,7 +783,7 @@ fn panic_push_usize(buf: &mut [u8; 128], pos: &mut usize, n: usize) {
 }
 
 #[inline(never)]
-fn slice_index_oob<T>(index: usize, len: usize) -> T {
+fn slice_index_oob_at<T>(loc: &str, index: usize, len: usize) -> T {
     let mut buf: [u8; 128] = [0u8; 128];
     let mut pos = 0usize;
     panic_push_bytes(&mut buf, &mut pos, "index out of bounds: the len is ");
@@ -791,11 +791,16 @@ fn slice_index_oob<T>(index: usize, len: usize) -> T {
     panic_push_bytes(&mut buf, &mut pos, " but the index is ");
     panic_push_usize(&mut buf, &mut pos, index);
     let msg = unsafe { str_at(ptr_mut_address(fixed_ptr(&buf)), pos) };
-    abort(msg)
+    abort_at(loc, msg)
 }
 
 #[inline(never)]
-fn slice_split_oob<T>(mid: usize, len: usize) -> T {
+fn slice_index_oob<T>(index: usize, len: usize) -> T {
+    slice_index_oob_at("", index, len)
+}
+
+#[inline(never)]
+fn slice_split_oob_at<T>(loc: &str, mid: usize, len: usize) -> T {
     let mut buf: [u8; 128] = [0u8; 128];
     let mut pos = 0usize;
     panic_push_bytes(&mut buf, &mut pos, "slice split_at index out of bounds: the len is ");
@@ -803,18 +808,40 @@ fn slice_split_oob<T>(mid: usize, len: usize) -> T {
     panic_push_bytes(&mut buf, &mut pos, " but the index is ");
     panic_push_usize(&mut buf, &mut pos, mid);
     let msg = unsafe { str_at(ptr_mut_address(fixed_ptr(&buf)), pos) };
-    abort(msg)
+    abort_at(loc, msg)
 }
 
-// Stopping: flushes buffered stdout, writes `panic: <message>\n` to stderr,
-// prints a symbolized stack backtrace (unless `GLORIOUS_BACKTRACE=0`), and
-// exits with code 2 (or traps cleanly on WebAssembly).
 #[inline(never)]
-fn abort<T>(message: &str) -> T {
+fn slice_split_oob<T>(mid: usize, len: usize) -> T {
+    slice_split_oob_at("", mid, len)
+}
+
+#[inline(always)]
+fn slice_split_at_loc<'a, T>(s: SliceRef<'a, T>, mid: usize, loc: &str) -> (SliceRef<'a, T>, SliceRef<'a, T>) {
+    match(int_lt(s.len, mid)) {
+        0 => unsafe { (slice_at(s.at, mid), slice_at(ptr_elem(s.at, mid), int_sub(s.len, mid))) },
+        _ => slice_split_oob_at(loc, mid, s.len)
+    }
+}
+
+// Stopping: flushes buffered stdout, writes `panic at <loc>: <message>\n` (or
+// `panic: <message>\n` when no location is given) to stderr, prints a symbolized
+// stack backtrace (unless `GLORIOUS_BACKTRACE=0`), and exits with code 2 (or
+// traps cleanly on WebAssembly).
+#[inline(never)]
+fn abort_at<T>(loc: &str, message: &str) -> T {
     unsafe {
         panic_io::flush_stdout();
-        let prefix = "panic: ";
-        panic_io::write_stderr_all(prefix.address(), prefix.len());
+        if(int_lt(0usize, loc.len()) == 1) {
+            let p1 = "panic at ";
+            panic_io::write_stderr_all(p1.address(), p1.len());
+            panic_io::write_stderr_all(loc.address(), loc.len());
+            let p2 = ": ";
+            panic_io::write_stderr_all(p2.address(), p2.len())
+        } else {
+            let prefix = "panic: ";
+            panic_io::write_stderr_all(prefix.address(), prefix.len())
+        };
         panic_io::write_stderr_all(message.address(), message.len());
         let nl = "\n";
         panic_io::write_stderr_all(nl.address(), nl.len());
@@ -822,7 +849,25 @@ fn abort<T>(message: &str) -> T {
     };
     fixed_get(no_elements(), 0)
 }
+#[inline(never)]
+fn abort<T>(message: &str) -> T { abort_at("", message) }
 fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
+#[inline(always)]
+fn result_unwrap_at<T, E>(value: Result<T, E>, loc: &str) -> T where T: Use<[1, 1]> {
+    match(value) { Ok(x) => x, Err(_) => abort_at(loc, "unwrap of nothing") }
+}
+#[inline(always)]
+fn result_expect_at<T, E>(value: Result<T, E>, message: &str, loc: &str) -> T where T: Use<[1, 1]> {
+    match(value) { Ok(x) => x, Err(_) => abort_at(loc, message) }
+}
+#[inline(always)]
+fn result_unwrap_err_at<T, E>(value: Result<T, E>, loc: &str) -> E where E: Use<[1, 1]> {
+    match(value) { Ok(_) => abort_at(loc, "unwrap_err of Ok"), Err(e) => e }
+}
+#[inline(always)]
+fn result_expect_err_at<T, E>(value: Result<T, E>, message: &str, loc: &str) -> E where E: Use<[1, 1]> {
+    match(value) { Ok(_) => abort_at(loc, message), Err(e) => e }
+}
 // What an `Option` or a `Result` has beyond the built-in `if`, `else`, `and`,
 // `or`, `not`, and `option` coercion: predicates, reference views, aborting
 // unwraps, and Rust-parity combinators. (`Option<T>` is `Result<T, ()>`, so
@@ -921,7 +966,11 @@ impl<T, D, E> Result<Result<T, D>, E> {
     }
 }
 fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
+#[inline(always)]
+fn assert_at(condition: Result<(), ()>, loc: &str) { match(condition) { Ok(_) => (), Err(_) => abort_at(loc, "assertion failed") } }
 fn assert_message(condition: Result<(), ()>, message: &str) { match(condition) { Ok(_) => (), Err(_) => abort(message) } }
+#[inline(always)]
+fn assert_message_at(condition: Result<(), ()>, message: &str, loc: &str) { match(condition) { Ok(_) => (), Err(_) => abort_at(loc, message) } }
 fn assert_eq<T>(left: &T, right: &T) where T: Eq, T: Debug {
     match(eq(left, right)) { Ok(_) => (), Err(_) => abort((format_debug(left) + " is not " + format_debug(right).as_str()).as_str()) }
 }

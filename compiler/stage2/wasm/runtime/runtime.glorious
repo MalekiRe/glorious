@@ -187,7 +187,7 @@ pub fn is_supported_ext(nm: &str) -> Bool {
     or { nm == "write" } or { nm == "read" } or { nm == "__errno_location" }
     or { nm == "glo3_char" } or { nm == "glo3_line" } or { nm == "glo3_flush" } or { nm == "fflush" }
     or { nm == "glo3_write" } or { nm == "glo3_result" } or { nm == "glo3_start" } or { nm == "glo3_enter" }
-    or { nm == "glo3_handlers_from" } or { nm == "glo3_wrong" } or { nm == "glo3_export_unwound" } or { nm == "abort" }
+    or { nm == "glo3_handlers_from" } or { nm == "glo3_wrong" } or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" } or { nm == "glo3_export_unwound" } or { nm == "abort" }
     or { nm == "glo3_float" } or { nm == "glo3_read" }
     or { nm == "glo3_save" } or { nm == "glo3_restore" } or { nm == "glo3_discard" }
     or { nm == "glo3_arm_left" } or { nm == "glo3_handler_left" } or { nm == "glo3_far" } or { nm == "glo3_far_back" }

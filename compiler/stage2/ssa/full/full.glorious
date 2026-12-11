@@ -27,7 +27,7 @@ use crate::stage2::native::opt::{PreparedBase, join2};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg, SDbgVar, SDbgField, SDbgType,
     sty_eq, sty_bytes, new_sprog, new_sfn, sfn_block, sfn_block_param, sfn_push_args,
-    sfn_emit, sfn_emit_ranged, sfn_emit_aligned, sfn_emit_void, sfn_emit_void_aligned, sfn_frame_buf
+    sfn_emit, sfn_emit_loc, sfn_emit_ranged, sfn_emit_aligned, sfn_emit_void, sfn_emit_void_aligned, sfn_frame_buf
 };
 
 effect FullErr { [0, 0] fail_full(msg: String) -> ! }
@@ -73,6 +73,7 @@ struct FullCtx {
     addr_list: Vec<usize>,
     ext_map: HashMap<String, usize>,
     desc_static: Vec<usize>,
+    loc_static: Vec<usize>,
     core_static: Vec<usize>,
     box_by_text: Vec<usize>,
     box_shift: Vec<usize>,
@@ -89,6 +90,7 @@ struct FullCtx {
     fn_base: usize,
     stat_base: usize,
     local_desc: HashMap<usize, usize>,
+    local_loc: HashMap<usize, usize>,
     miss_fn: usize,
     pure_specs: Vec<(usize, Vec<(usize, usize)>, usize)>,
     pure_spec_sids: HashMap<usize, Bool>,
@@ -284,7 +286,8 @@ struct FnCtx {
     def_envs: Vec<Vec<(usize, Laid)>>,
     def_env_depth: Vec<usize>,
     statics: Vec<StaticFrame>,
-    reuse_slot: usize, reuse_sz: usize, reuse_al: usize, reuse_lay: usize
+    reuse_slot: usize, reuse_sz: usize, reuse_al: usize, reuse_lay: usize,
+    cur_tm_loc: usize
 }
 
 const DEF_ENV_BASE: usize = 200000000000usize;
@@ -319,6 +322,36 @@ fn add_static_bytes(cx: &mut FullCtx, bs: &Vec<usize>) -> usize {
     let id = cx.stat_base + cx.sp.statics.len();
     let v = map_n(bs.len()) { i => (bs[i] % 256) as u8 };
     Vec::push(&mut cx.sp.statics, v); id
+}
+
+fn add_static_str(cx: &mut FullCtx, s: &str) -> usize {
+    let id = cx.stat_base + cx.sp.statics.len();
+    let bs = s.as_bytes();
+    let v = map_n(bs.len()) { i => bs[i] };
+    Vec::push(&mut cx.sp.statics, v); id
+}
+
+fn ensure_loc_static(cx: &mut FullCtx, p: &Program, loc_id: usize) -> (usize, usize) {
+    when(loc_id == NO or { loc_id >= p.loc_texts.len() }) { return((SNO, 0usize), @ensure_loc_static) };
+    let s = p.loc_texts[loc_id].as_str();
+    when(s.is_empty()) { return((SNO, 0usize), @ensure_loc_static) };
+    let slen = s.len();
+    if(cx.par_mode) {
+        match(HashMap::get(&cx.local_loc, &loc_id)) {
+            Some(id) => (*id, slen),
+            None =>
+                let sid = add_static_str(cx, s);
+                HashMap::insert(&mut cx.local_loc, loc_id, sid);
+                (sid, slen)
+        }
+    } else if(loc_id < cx.loc_static.len() and { cx.loc_static[loc_id] != SNO }) {
+        (cx.loc_static[loc_id], slen)
+    } else {
+        let sid = add_static_str(cx, s);
+        while({ cx.loc_static.len() <= loc_id }) { Vec::push(&mut cx.loc_static, SNO) };
+        cx.loc_static[loc_id] = sid;
+        (sid, slen)
+    }
 }
 
 fn add_static_i64s(cx: &mut FullCtx, xs: &Vec<usize>) -> usize {
@@ -493,7 +526,7 @@ fn wrap_helper_fc(sf: SFn, bb0: usize, env_p: usize, out_p: usize) -> FnCtx {
         f: sf, cur_bb: bb0, dead_bb: false, unwind_bb: SNO, wrong_bb: SNO, top_bb: bb0, ret_bb: SNO, env_p: env_p, out_p: out_p,
         g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(),
         self_cap_fields: Vec::new(), self_slots: Vec::new(), self_untag: false, self_direct: false, self_ret_sty: None,
-        inline_stack: Vec::new(), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO
+        inline_stack: Vec::new(), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO, cur_tm_loc: NO
     }
 }
 fn new_helper_fc(sid: usize, name: String, ret_ty: STy, ptys: &Vec<STy>) -> FnCtx {
@@ -548,6 +581,35 @@ fn ensure_wrong_bb(cx: &mut FullCtx, fc: &mut FnCtx) -> usize {
 fn emit_wrong_if(cx: &mut FullCtx, fc: &mut FnCtx, cond: usize) {
     let (c1, wb, ok_bb) = (coerce(fc, cond, STy::I1, false), ensure_wrong_bb(cx, fc), sfn_block(&mut fc.f));
     b_cbr(fc, c1, wb, ok_bb); fc.cur_bb = ok_bb
+}
+fn emit_panic_code_bb(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, code: usize) -> usize {
+    let (lsid, llen) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+    let (wb, sv) = (sfn_block(&mut fc.f), fc.cur_bb);
+    fc.cur_bb = wb;
+    let kc = k_i64(fc, code as i64);
+    let lp = if(lsid != SNO) { e_op(fc, STy::Ptr, SOp::StaticAddr(lsid)) } else { k_ptr0(fc) };
+    let ll = k_i64(fc, llen as i64);
+    call_ext_v(cx, fc, "glo3_panic_code", &Vec::from_array([kc, lp, ll]));
+    fc.f.blocks[wb].term = STerm::Unreachable;
+    fc.cur_bb = sv;
+    wb
+}
+fn emit_panic_code_if(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, cond: usize, code: usize) {
+    let (c1, wb, ok_bb) = (coerce(fc, cond, STy::I1, false), emit_panic_code_bb(cx, fc, p, code), sfn_block(&mut fc.f));
+    b_cbr(fc, c1, wb, ok_bb); fc.cur_bb = ok_bb
+}
+fn emit_panic_oob_if(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, cond: usize, idx_val: usize, len_val: usize) {
+    let (lsid, llen) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+    let (c1, wb, ok_bb) = (coerce(fc, cond, STy::I1, false), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    b_cbr(fc, c1, wb, ok_bb);
+    fc.cur_bb = wb;
+    let lp = if(lsid != SNO) { e_op(fc, STy::Ptr, SOp::StaticAddr(lsid)) } else { k_ptr0(fc) };
+    let ll = k_i64(fc, llen as i64);
+    let iv = coerce(fc, idx_val, STy::I64, false);
+    let lv = coerce(fc, len_val, STy::I64, false);
+    call_ext_v(cx, fc, "glo3_panic_oob", &Vec::from_array([lp, ll, iv, lv]));
+    fc.f.blocks[wb].term = STerm::Unreachable;
+    fc.cur_bb = ok_bb
 }
 fn ensure_unwind_bb(fc: &mut FnCtx) -> usize {
     when(fc.unwind_bb == SNO) {
@@ -1023,7 +1085,11 @@ fn tag_at(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, q0: usize, l0: usize, p
             let case_bbs = map_n(cs.len) { k => let cbb = sfn_block(&mut fc.f); Vec::push(&mut fc.f.sw_cases, (k as i64, cbb)); cbb };
             fc.f.blocks[fc.cur_bb].term = STerm::Switch(tag_ix, def_bb, empty(), Span { start: sw_start, len: cs.len });
             for_n(cs.len) { k => fc.cur_bb = case_bbs[k]; b_br_args(fc, join_bb, &Vec::from_array([k_i64(fc, p.lay_ctors[cs.start + k].0 as i64)])) };
-            fc.cur_bb = def_bb; call_ext_v(cx, fc, "glo3_wrong", &Vec::new()); fc.f.blocks[def_bb].term = STerm::Unreachable;
+            fc.cur_bb = def_bb;
+            let (lsid, llen) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+            let lp = if(lsid != SNO) { e_op(fc, STy::Ptr, SOp::StaticAddr(lsid)) } else { k_ptr0(fc) };
+            call_ext_v(cx, fc, "glo3_panic_code", &Vec::from_array([k_i64(fc, 11i64), lp, k_i64(fc, llen as i64)]));
+            fc.f.blocks[def_bb].term = STerm::Unreachable;
             fc.cur_bb = join_bb; res_v,
         _ => fail_full(String::from("ssa::full: tag of non-tagged layout"))
     }
@@ -1082,16 +1148,16 @@ fn smin_i64(bs: usize) -> i64 { if(bs == 8) { -128i64 } else if(bs == 16) { -327
 fn smax_i64(bs: usize) -> i64 { if(bs == 8) { 127i64 } else if(bs == 16) { 32767i64 } else if(bs == 32) { 2147483647i64 } else { 9223372036854775807i64 } }
 fn umax_i64(bs: usize) -> i64 { if(bs == 8) { 255i64 } else if(bs == 16) { 65535i64 } else { 4294967295i64 } }
 
-fn check_narrow_range(cx: &mut FullCtx, fc: &mut FnCtx, r64: usize, bits: usize, signed: Bool) {
+fn check_narrow_range(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, r64: usize, bits: usize, signed: Bool, code: usize) {
     let ov = if(signed) {
         let c1 = b_cmp(fc, SCmp::SLt, r64, k_i64(fc, smin_i64(bits)));
         let c2 = b_cmp(fc, SCmp::SGt, r64, k_i64(fc, smax_i64(bits)));
         b1(fc, SBin::Or, c1, c2)
     } else { b_cmp(fc, SCmp::UGt, r64, k_i64(fc, umax_i64(bits))) };
-    emit_wrong_if(cx, fc, ov)
+    emit_panic_code_if(cx, fc, p, ov, code)
 }
 
-fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, op: IntOp, bits: usize, signed: Bool, a: usize, b: usize) -> usize {
+fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, op: IntOp, bits: usize, signed: Bool, a: usize, b: usize) -> usize {
     let ty = int_sty_b(bits / 8);
     match(op) {
         IntOp::Wadd => b_bin(fc, ty, SBin::Add, a, b),
@@ -1103,36 +1169,39 @@ fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, op: IntOp, bits: usize, si
         IntOp::Eq => coerce(fc, b_cmp(fc, SCmp::Eq, a, b), STy::I32, false),
         IntOp::Add =>
             if(bits == 32 or { bits == 64 }) {
-                e_op(fc, ty, SOp::CheckedBin(if(signed) { 1usize } else { 0usize }, a, b))
+                let (lsid, _) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+                sfn_emit_loc(&mut fc.f, fc.cur_bb, ty, SOp::CheckedBin(if(signed) { 1usize } else { 0usize }, a, b), lsid)
             } else {
                 let r64 = b64(fc, SBin::Add, coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
-                check_narrow_range(cx, fc, r64, bits, signed); coerce(fc, r64, ty, signed)
+                check_narrow_range(cx, fc, p, r64, bits, signed, 4usize); coerce(fc, r64, ty, signed)
             },
         IntOp::Sub =>
             if(bits == 32 or { bits == 64 }) {
-                e_op(fc, ty, SOp::CheckedBin(if(signed) { 3usize } else { 2usize }, a, b))
+                let (lsid, _) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+                sfn_emit_loc(&mut fc.f, fc.cur_bb, ty, SOp::CheckedBin(if(signed) { 3usize } else { 2usize }, a, b), lsid)
             } else {
                 let (a64, b64v) = (coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
                 let r64 = b64(fc, SBin::Sub, a64, b64v);
-                if(signed) { check_narrow_range(cx, fc, r64, bits, true) } else { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::ULt, a64, b64v)) };
+                if(signed) { check_narrow_range(cx, fc, p, r64, bits, true, 5usize) } else { emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::ULt, a64, b64v), 5usize) };
                 coerce(fc, r64, ty, signed)
             },
         IntOp::Mul =>
             if(bits == 32 or { bits == 64 }) {
-                e_op(fc, ty, SOp::CheckedBin(if(signed) { 5usize } else { 4usize }, a, b))
+                let (lsid, _) = ensure_loc_static(cx, p, fc.cur_tm_loc);
+                sfn_emit_loc(&mut fc.f, fc.cur_bb, ty, SOp::CheckedBin(if(signed) { 5usize } else { 4usize }, a, b), lsid)
             } else {
                 let r64 = b64(fc, SBin::Mul, coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
-                check_narrow_range(cx, fc, r64, bits, signed); coerce(fc, r64, ty, signed)
+                check_narrow_range(cx, fc, p, r64, bits, signed, 6usize); coerce(fc, r64, ty, signed)
             },
         IntOp::Div =>
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, 0i64)));
+            emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, 0i64)), 1usize);
             when(signed) {
                 let ov = b1(fc, SBin::And, b_cmp(fc, SCmp::Eq, a, k_int(fc, ty, smin_i64(bits))), b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, -1i64)));
-                emit_wrong_if(cx, fc, ov)
+                emit_panic_code_if(cx, fc, p, ov, 3usize)
             };
             b_bin(fc, ty, if(signed) { SBin::SDiv } else { SBin::UDiv }, a, b),
         IntOp::Rem =>
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, 0i64)));
+            emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, 0i64)), 2usize);
             if(signed) {
                 let sp = b1(fc, SBin::And, b_cmp(fc, SCmp::Eq, a, k_int(fc, ty, smin_i64(bits))), b_cmp(fc, SCmp::Eq, b, k_int(fc, ty, -1i64)));
                 let (z_bb, d_bb, j_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
@@ -1143,12 +1212,12 @@ fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, op: IntOp, bits: usize, si
                 fc.cur_bb = j_bb; jv
             } else { b_bin(fc, ty, SBin::URem, a, b) },
         IntOp::Shl =>
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::UGe, b, k_int(fc, ty, bits as i64)));
+            emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::UGe, b, k_int(fc, ty, bits as i64)), 7usize);
             let r = b_bin(fc, ty, SBin::Shl, a, b);
             let bk = b_bin(fc, ty, if(signed) { SBin::AShr } else { SBin::LShr }, r, b);
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Ne, bk, a)); r,
+            emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Ne, bk, a), 7usize); r,
         IntOp::Shr =>
-            when(signed) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, b, k_int(fc, ty, 0i64))) };
+            when(signed) { emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::SLt, b, k_int(fc, ty, 0i64)), 8usize) };
             let ge = b_cmp(fc, SCmp::UGe, b, k_int(fc, ty, bits as i64));
             let (ov_bb, ok_bb, j_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
             let jv = sfn_block_param(&mut fc.f, j_bb, ty);
@@ -1159,8 +1228,10 @@ fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, op: IntOp, bits: usize, si
             fc.cur_bb = ok_bb; b_br_args(fc, j_bb, &Vec::from_array([b_bin(fc, ty, if(signed) { SBin::AShr } else { SBin::LShr }, a, b)]));
             fc.cur_bb = j_bb; jv,
         IntOp::Below =>
-            when(signed) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, a, k_int(fc, ty, 0i64))) };
-            emit_wrong_if(cx, fc, b_cmp(fc, if(signed) { SCmp::SGe } else { SCmp::UGe }, a, b)); a
+            let oob = if(signed) {
+                b1(fc, SBin::Or, b_cmp(fc, SCmp::SLt, a, k_int(fc, ty, 0i64)), b_cmp(fc, SCmp::SGe, a, b))
+            } else { b_cmp(fc, SCmp::UGe, a, b) };
+            emit_panic_oob_if(cx, fc, p, oob, a, b); a
     }
 }
 
@@ -1187,7 +1258,8 @@ fn emit_fixed(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &
         if(k == 4) { store_int(fc, p, dst, dl.lay, k_i64(fc, n as i64), false) }
         else {
             let (base, idx) = (f_slot(fr, a), int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false));
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::UGe, idx, k_i64(fc, n as i64)));
+            let kn = k_i64(fc, n as i64);
+            emit_panic_oob_if(cx, fc, p, b_cmp(fc, SCmp::UGe, idx, kn), idx, kn);
             let off = b64(fc, SBin::Mul, idx, k_i64(fc, stride as i64));
             if(k == 2) { copy_mem(fc, dst, ptr_add_v(fc, base, off), dl.size) }
             else { copy_mem(fc, dst, base, al.size); put_field(cx, fc, p, fr, ptr_add_v(fc, dst, off), el, p.atoms[args.start + 2]) }
@@ -1315,20 +1387,26 @@ fn emit_i128_mul(fc: &mut FnCtx, alo: usize, ahi: usize, blo: usize, bhi: usize,
     store_i128(fc, dst, rlo, rhi)
 }
 
-fn emit_i128_add(cx: &mut FullCtx, fc: &mut FnCtx, signed: Bool, checked: Bool, alo: usize, ahi: usize, blo: usize, bhi: usize, z: usize, dst: usize) {
+fn emit_i128_add(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, signed: Bool, checked: Bool, alo: usize, ahi: usize, blo: usize, bhi: usize, z: usize, dst: usize) {
     let rlo = b64(fc, SBin::Add, alo, blo);
     let cy = coerce(fc, b_cmp(fc, SCmp::ULt, rlo, alo), STy::I64, false);
     let rhi = b64(fc, SBin::Add, b64(fc, SBin::Add, ahi, bhi), cy);
     when(checked) {
         let ov = if(signed) { b_cmp(fc, SCmp::SLt, b64(fc, SBin::And, b64(fc, SBin::Xor, ahi, rhi), b64(fc, SBin::Xor, bhi, rhi)), z) }
             else { cmp128_lt(fc, false, rlo, rhi, alo, ahi) };
-        emit_wrong_if(cx, fc, ov)
+        emit_panic_code_if(cx, fc, p, ov, 4usize)
     };
     store_i128(fc, dst, rlo, rhi)
 }
 
-fn emit_i128_divrem(cx: &mut FullCtx, fc: &mut FnCtx, signed: Bool, is_div: Bool, alo: usize, ahi: usize, blo: usize, bhi: usize, z: usize, dst: usize) {
-    emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Eq, b64(fc, SBin::Or, blo, bhi), z));
+fn emit_i128_divrem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, signed: Bool, is_div: Bool, alo: usize, ahi: usize, blo: usize, bhi: usize, z: usize, dst: usize) {
+    emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Eq, b64(fc, SBin::Or, blo, bhi), z), if(is_div) { 1usize } else { 2usize });
+    when(signed and { is_div }) {
+        let mlo = b_cmp(fc, SCmp::Eq, alo, z);
+        let mhi = b_cmp(fc, SCmp::Eq, ahi, k_i64(fc, -9223372036854775807i64 - 1i64));
+        let bn1 = b1(fc, SBin::And, b_cmp(fc, SCmp::Eq, blo, k_i64(fc, -1i64)), b_cmp(fc, SCmp::Eq, bhi, k_i64(fc, -1i64)));
+        emit_panic_code_if(cx, fc, p, b1(fc, SBin::And, b1(fc, SBin::And, mlo, mhi), bn1), 3usize)
+    };
     let (dsid, oq, or_b) = (ensure_udivmod128_fn(cx), alloc_buf(fc, 16, 8), alloc_buf(fc, 16, 8));
     let out_b = if(is_div) { oq } else { or_b };
     if(not(signed)) {
@@ -1359,20 +1437,20 @@ fn emit_i128_op(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: 
             store_int(fc, p, dst, dl.lay, coerce(fc, eq, STy::I32, false), false),
         IntOp::Lt =>
             store_int(fc, p, dst, dl.lay, coerce(fc, cmp128_lt(fc, signed, alo, ahi, blo, bhi), STy::I32, false), false),
-        IntOp::Wadd => emit_i128_add(cx, fc, signed, false, alo, ahi, blo, bhi, z, dst),
-        IntOp::Add => emit_i128_add(cx, fc, signed, true, alo, ahi, blo, bhi, z, dst),
+        IntOp::Wadd => emit_i128_add(cx, fc, p, signed, false, alo, ahi, blo, bhi, z, dst),
+        IntOp::Add => emit_i128_add(cx, fc, p, signed, true, alo, ahi, blo, bhi, z, dst),
         IntOp::Sub =>
             let rlo = b64(fc, SBin::Sub, alo, blo);
             let bor = coerce(fc, b_cmp(fc, SCmp::ULt, alo, blo), STy::I64, false);
             let rhi = b64(fc, SBin::Sub, b64(fc, SBin::Sub, ahi, bhi), bor);
             let ov = if(signed) { b_cmp(fc, SCmp::SLt, b64(fc, SBin::And, b64(fc, SBin::Xor, ahi, bhi), b64(fc, SBin::Xor, ahi, rhi)), z) }
                 else { cmp128_lt(fc, false, alo, ahi, blo, bhi) };
-            emit_wrong_if(cx, fc, ov); store_i128(fc, dst, rlo, rhi),
+            emit_panic_code_if(cx, fc, p, ov, 5usize); store_i128(fc, dst, rlo, rhi),
         IntOp::Mul => emit_i128_mul(fc, alo, ahi, blo, bhi, dst),
         IntOp::Wmul => emit_i128_mul(fc, alo, ahi, blo, bhi, dst),
         IntOp::Shl =>
             let (k64, k128) = (k_i64(fc, 64i64), k_i64(fc, 128i64));
-            emit_wrong_if(cx, fc, b_cmp(fc, SCmp::UGe, blo, k128));
+            emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::UGe, blo, k128), 7usize);
             let (s0, lt64) = (b_cmp(fc, SCmp::Eq, blo, z), b_cmp(fc, SCmp::ULt, blo, k64));
             let l_lo = b64(fc, SBin::Shl, alo, blo);
             let l_hi = b64(fc, SBin::Or, b64(fc, SBin::Shl, ahi, blo), b64(fc, SBin::LShr, alo, b64(fc, SBin::Sub, k64, blo)));
@@ -1388,11 +1466,13 @@ fn emit_i128_op(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: 
             let rlo = b_sel(fc, STy::I64, ge128, sfill, b_sel(fc, STy::I64, s0, alo, b_sel(fc, STy::I64, lt64, l_lo, g_lo)));
             let rhi = b_sel(fc, STy::I64, ge128, sfill, b_sel(fc, STy::I64, s0, ahi, b_sel(fc, STy::I64, lt64, l_hi, sfill)));
             store_i128(fc, dst, rlo, rhi),
-        IntOp::Div => emit_i128_divrem(cx, fc, signed, true, alo, ahi, blo, bhi, z, dst),
-        IntOp::Rem => emit_i128_divrem(cx, fc, signed, false, alo, ahi, blo, bhi, z, dst),
+        IntOp::Div => emit_i128_divrem(cx, fc, p, signed, true, alo, ahi, blo, bhi, z, dst),
+        IntOp::Rem => emit_i128_divrem(cx, fc, p, signed, false, alo, ahi, blo, bhi, z, dst),
         IntOp::Below =>
-            when(signed) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, ahi, z)) };
-            emit_wrong_if(cx, fc, b1(fc, SBin::Xor, cmp128_lt(fc, signed, alo, ahi, blo, bhi), k_int(fc, STy::I1, 1i64)));
+            let oob = if(signed) {
+                b1(fc, SBin::Or, b_cmp(fc, SCmp::SLt, ahi, z), b1(fc, SBin::Xor, cmp128_lt(fc, signed, alo, ahi, blo, bhi), k_int(fc, STy::I1, 1i64)))
+            } else { b1(fc, SBin::Xor, cmp128_lt(fc, signed, alo, ahi, blo, bhi), k_int(fc, STy::I1, 1i64)) };
+            emit_panic_oob_if(cx, fc, p, oob, alo, blo);
             store_i128(fc, dst, alo, ahi)
     }
 }
@@ -1415,24 +1495,24 @@ fn emit_prim(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &F
             if(bits0 > 64) { emit_i128_op(cx, fc, p, fr, op, signed, args, dst, dl) }
             else {
                 let (a, b) = (int_atom(fc, p, fr, p.atoms[args.start], bits0, signed), int_atom(fc, p, fr, p.atoms[args.start + 1], bits0, signed));
-                store_int(fc, p, dst, dl.lay, emit_checked_int(cx, fc, op, bits0, signed, a, b), signed)
+                store_int(fc, p, dst, dl.lay, emit_checked_int(cx, fc, p, op, bits0, signed, a, b), signed)
             },
         Prim::Conv(src, dst_w) =>
             let (sw, dw, ss, ds) = (width_abs(src), width_abs(dst_w), src >= 0i128, dst_w >= 0i128);
             if(sw > 64 or { dw > 64 }) {
                 let ((lo, hi), z) = (load_i128(fc, p, fr, p.atoms[args.start], ss), k_i64(fc, 0i64));
                 if(dw > 64) {
-                    when(ss != ds) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, hi, z)) };
+                    when(ss != ds) { emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::SLt, hi, z), 9usize) };
                     store_i128(fc, dst, lo, hi)
                 } else {
                     if(ss) {
-                        emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Ne, hi, b64(fc, SBin::AShr, lo, k_i64(fc, 63i64))));
-                        when(not(ds)) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, lo, z)) };
-                        when(dw < 64) { check_narrow_range(cx, fc, lo, dw, ds) }
+                        emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Ne, hi, b64(fc, SBin::AShr, lo, k_i64(fc, 63i64))), 9usize);
+                        when(not(ds)) { emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::SLt, lo, z), 9usize) };
+                        when(dw < 64) { check_narrow_range(cx, fc, p, lo, dw, ds, 9usize) }
                     } else {
-                        emit_wrong_if(cx, fc, b_cmp(fc, SCmp::Ne, hi, z));
+                        emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::Ne, hi, z), 9usize);
                         let db = if(ds) { dw - 1 } else { dw };
-                        when(db < 64) { emit_wrong_if(cx, fc, b_cmp(fc, SCmp::UGt, lo, k_i64(fc, i128_to_i64_bits((pow2u(db) - 1u128) as i128)))) }
+                        when(db < 64) { emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::UGt, lo, k_i64(fc, i128_to_i64_bits((pow2u(db) - 1u128) as i128))), 9usize) }
                     };
                     store_int(fc, p, dst, dl.lay, coerce(fc, lo, int_sty_b(dw / 8), ss), ds)
                 }
@@ -1440,11 +1520,11 @@ fn emit_prim(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &F
                 let (x, sb, db, sty) = (int_atom(fc, p, fr, p.atoms[args.start], sw, ss), if(ss) { sw - 1 } else { sw }, if(ds) { dw - 1 } else { dw }, int_sty_b(sw / 8));
                 when(ss and { not(ds) or { sw > dw } }) {
                     let lo = if(not(ds)) { 0i64 } else { i128_to_i64_bits(0i128 - (pow2u(dw - 1) as i128)) };
-                    emit_wrong_if(cx, fc, b_cmp(fc, SCmp::SLt, x, k_int(fc, sty, lo)))
+                    emit_panic_code_if(cx, fc, p, b_cmp(fc, SCmp::SLt, x, k_int(fc, sty, lo)), 9usize)
                 };
                 when(db < sb) {
                     let hi = i128_to_i64_bits((pow2u(db) - 1u128) as i128);
-                    emit_wrong_if(cx, fc, b_cmp(fc, if(ss) { SCmp::SGt } else { SCmp::UGt }, x, k_int(fc, sty, hi)))
+                    emit_panic_code_if(cx, fc, p, b_cmp(fc, if(ss) { SCmp::SGt } else { SCmp::UGt }, x, k_int(fc, sty, hi)), 9usize)
                 };
                 store_int(fc, p, dst, dl.lay, coerce(fc, x, int_sty_b(dw / 8), ss), ds)
             },
@@ -1552,14 +1632,21 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
             let (base, fl, bsh) = match(p.lays[fl0]) { Lay::Boxed(k) => (ld_ptr(fc, base0), box_laid(cx, p, k).lay, box_shift_of(cx, k)), _ => (base0, fl0, 0usize) };
             let r = match((p.lays[fl], p.atoms[a0 + 1])) {
                 (Lay::Fields(_, fs), Atom::Int(j)) => match(field_of(p, fs, if(j < 0i128) { 0 } else { j as usize })) {
-                    Some((o, _)) => ptr_off(fc, base, o), None => fail_full(str_cat(("ssa::full: focus no field ", j)))
+                    Some((o, _)) => ptr_off(fc, base, o),
+                    None =>
+                        if(args.len >= 3) {
+                            let idx = k_i64(fc, i128_to_i64_bits(j));
+                            let kn = k_i64(fc, fs.len as i64);
+                            emit_panic_oob_if(cx, fc, p, k_int(fc, STy::I1, 1i64), idx, kn);
+                            k_ptr0(fc)
+                        } else { fail_full(str_cat(("ssa::full: focus no field ", j))) }
                 },
                 (Lay::Fields(_, fs), Atom::Var(_)) =>
                     let stride = if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { dl.size };
                     let idx = int_atom(fc, p, fr, p.atoms[a0 + 1], 64, false);
                     let kn = k_i64(fc, fs.len as i64);
                     let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, idx, kn));
-                    emit_wrong_if(cx, fc, bad);
+                    emit_panic_oob_if(cx, fc, p, bad, idx, kn);
                     let kst = k_i64(fc, stride as i64);
                     let off = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, idx, kst));
                     ptr_add_v(fc, base, off),
@@ -2804,7 +2891,8 @@ fn emit_handle(
                             when(not(is_known_pure)) { tls_used = true },
                         SOp::CallExt(eid, _) =>
                             let nm = if(eid < cx.sp.ext_names.len()) { cx.sp.ext_names[eid].as_str() } else { "" };
-                            let safe_ext = nm == "glo3_wrong" or { nm == "glo3_alloc" } or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_free" }
+                            let safe_ext = nm == "glo3_wrong" or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" }
+                                or { nm == "glo3_alloc" } or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_free" }
                                 or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" } or { nm == "glo3_env_release" };
                             when(not(safe_ext)) { tls_used = true },
                         _ => ()
@@ -3385,6 +3473,7 @@ fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
 fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut FFrame, fi: usize, n0: usize, ret: Laid, t0: usize) / {FullErr} {
     let (mut n, mut t, mut going) = (n0, t0, true);
     while({ going and { not(fc.dead_bb) } }) {
+        fc.cur_tm_loc = if(t < p.tm_locs.len()) { p.tm_locs[t] } else { NO };
         match(p.tms[t]) {
             Tm::Ret(a) =>
                 going = false;
@@ -3841,7 +3930,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
         self_param_lays: copy_vec(&params), self_cap_fields: copy_vec(&cap_fields),
         self_slots: Vec::with_capacity(np + nc), self_untag: untag,
         self_direct: is_dir, self_ret_sty: ret_sty,
-        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: match(pure_spec) { Some(h_ds) => Vec::from_array([StaticFrame::Handle(Vec::new(), SNO, ps_env, h_ds)]), None => Vec::new() }, reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO
+        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: match(pure_spec) { Some(h_ds) => Vec::from_array([StaticFrame::Handle(Vec::new(), SNO, ps_env, h_ds)]), None => Vec::new() }, reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO, cur_tm_loc: NO
     };
     when(is_reg and { not(has_out) }) {
         fc.out_p = if(ret_sty.is_some()) { alloc_buf(&mut fc, sg.ret.size, sg.ret.align) } else { k_ptr0(&mut fc) }
@@ -4125,6 +4214,9 @@ struct ParChunk {
 
 fn remap_sfn(sf: &mut SFn, fn_base: usize, fn_off: usize, stat_base: usize, stat_off: usize, ext_remap: &Vec<usize>) {
     for_n(sf.insts.len()) { i =>
+        when(sf.insts[i].loc_sid != SNO and { sf.insts[i].loc_sid >= stat_base }) {
+            sf.insts[i].loc_sid = stat_off + (sf.insts[i].loc_sid - stat_base)
+        };
         match(sf.insts[i].op) {
             SOp::Call(id, sp) => when(id >= fn_base) { sf.insts[i].op = SOp::Call(fn_off + (id - fn_base), sp) },
             SOp::FnAddr(id) => when(id >= fn_base) { sf.insts[i].op = SOp::FnAddr(fn_off + (id - fn_base)) },
@@ -4146,6 +4238,7 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         addr_list: Vec::new(),
         ext_map: HashMap::new(),
         desc_static: Vec::new(),
+        loc_static: Vec::new(),
         core_static: copy_vec(&sh.core_static),
         box_by_text: copy_vec(&sh.box_by_text),
     box_shift: copy_vec(&sh.box_shift),
@@ -4163,6 +4256,7 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         fn_base: lbase,
         stat_base: lbase,
         local_desc: HashMap::new(),
+        local_loc: HashMap::new(),
         miss_fn: NO,
         pure_specs: Vec::new(),
         pure_spec_sids: HashMap::new(),
@@ -4306,11 +4400,11 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
     let bshifts = compute_box_shifts(p, &pm.box_by_text, lib_mode, pm.has_main, pm.entry);
     let mut cx = FullCtx {
         sp: sp, core_to_sfn: Vec::filled(p.fns.len(), SNO), todo_fns: Vec::new(), addr_fns: Vec::filled(p.fns.len(), false), addr_list: Vec::new(),
-        ext_map: HashMap::new(), desc_static: Vec::filled(p.lays.len(), SNO), core_static: Vec::with_capacity(p.statics.len()),
+        ext_map: HashMap::new(), desc_static: Vec::filled(p.lays.len(), SNO), loc_static: Vec::filled(p.loc_texts.len(), SNO), core_static: Vec::with_capacity(p.statics.len()),
         box_by_text: copy_vec(&pm.box_by_text), box_shift: bshifts, names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false), raw_exports: raw_exports, inline_small: inline_small,
-        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
+        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), local_loc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
         dbg_enabled: dbg_enabled, dbg_var_eid: SNO, core_dbg_vars: if(dbg_enabled) { parse_core_dbg_vars(p) } else { HashMap::new() }
     };
     when(dbg_enabled) {

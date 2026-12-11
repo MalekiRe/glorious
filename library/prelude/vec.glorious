@@ -630,9 +630,9 @@ fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
 }
 // A place that is not there stops the program.
 #[inline(never)]
-fn vec_oob() { abort("a place of a `Vec` that is not there") }
+fn vec_oob(index: usize, len: usize) { slice_index_oob(index, len) }
 fn vec_must_be_at<T>(v: &Vec<T>, i: usize) {
-    if(i >= v.len) { vec_oob() } else { () }
+    if(i >= v.len) { vec_oob(i, v.len) } else { () }
 }
 
 // The elements destroyed, and the memory freed.
@@ -656,7 +656,8 @@ impl<T> Index for Vec<T> {
     fn index(v: Vec<T>, i: usize) -> T {
         let mut v = v;
         vec_must_be_at(&v, i);
-        match(Vec::remove(&mut v, i)) { Some(x) => x, None => abort("a place of a `Vec` that is not there") }
+        let n = v.len;
+        match(Vec::remove(&mut v, i)) { Some(x) => x, None => slice_index_oob(i, n) }
     }
 }
 impl<T> IndexMut for Vec<T> {
