@@ -5,7 +5,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{FileRead, FileWrite, read_text, read_file, write_file_atomic};
 use crate::front::lex::{Token, lex, Kind as TokenKind, is_trivia};
-use crate::front::syntax::{parse, parse_lexed, records_of_toks, ast_hash_text, ast_hash_recs, ast_hex, encode_tree, decode_tokens, decode_tree_with_toks, decode_tree};
+use crate::front::syntax::{parse, parse_lexed, records_of_toks, ast_hash_text, ast_hash_recs, ast_hex, encode_tree, decode_tokens, decode_tree_with_toks, decode_tree, decode_tree_slice};
 use crate::front::names::model::{File, copy_path, same_path, is_prefix};
 
 pub fn library_prelude() -> Vec<(&'static str, &'static str)> {
@@ -105,6 +105,31 @@ fn lib_file_path(library: &str, path: &Vec<String>) -> String {
     rel.push_str(".glorious"); joined(library, rel.as_str())
 }
 
+fn b_put_u32(o: &mut Vec<u8>, v: usize) {
+    Vec::push(o, int_and(v, 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 8usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 16usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 24usize), 255usize) as u8)
+}
+
+fn b_get_u32(b: &Vec<u8>, p: usize) -> usize {
+    int_or(
+        int_or(b[p] as usize, int_shl(b[p + 1] as usize, 8usize)),
+        int_or(int_shl(b[p + 2] as usize, 16usize), int_shl(b[p + 3] as usize, 24usize))
+    )
+}
+
+fn mix_h(h1: &mut i64, h2: &mut i64, v: i64) {
+    *h1 = int_wrapping_mul(int_xor(*h1, v), 1099511628211i64);
+    *h2 = int_wrapping_mul(int_xor(*h2, v), 6364136223846793005i64)
+}
+
+fn mix_str(h1: &mut i64, h2: &mut i64, s: &str) {
+    let (a, b) = ast_hash_text(s);
+    mix_h(h1, h2, a);
+    mix_h(h1, h2, b)
+}
+
 fn load_lazy_std(library: &str, cache_dir: &str, raw: &Vec<RawFile>, par: Bool) -> (Bool, Vec<LibText>) / {FileRead} {
     let (mut many, mut todo): (Bool, Vec<Vec<String>>) = (false, Vec::new());
     for_n(raw.len()) { k =>
@@ -118,6 +143,7 @@ fn load_lazy_std(library: &str, cache_dir: &str, raw: &Vec<RawFile>, par: Bool) 
     when(many) { return((true, Vec::new()), @load_lazy_std) };
     let (mut seen, mut loaded): (HashMap<String, Bool>, Vec<LibText>) = (HashMap::new(), Vec::new());
     let mut fuel = 4096;
+    let use_bundle = not(cache_dir.is_empty());
     while({ todo.len() > 0 and { fuel > 0 } }) {
         let mut wave = replace(&mut todo, Vec::new());
         let mut batch: Vec<(Vec<String>, String, String, String, Vec<u8>)> = Vec::with_capacity(wave.len());
@@ -131,22 +157,41 @@ fn load_lazy_std(library: &str, cache_dir: &str, raw: &Vec<RawFile>, par: Bool) 
                     HashMap::insert(&mut seen, pk, true);
                     let file = lib_file_path(library, &path);
                     when(read_text(file.as_str())) { text =>
-                        let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
-                        Vec::push(&mut batch, (path, file, text, ckey, cbin))
+                        if(use_bundle) {
+                            Vec::push(&mut batch, (path, file, text, String::new(), Vec::new()))
+                        } else {
+                            let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
+                            Vec::push(&mut batch, (path, file, text, ckey, cbin))
+                        }
                     }
                 }
             }
         };
         when(batch.len() > 0) {
-            let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
-            Vec::reverse(&mut lexed);
-            while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
-                let (_, named) = library_names(lb.text.as_str());
-                for_n(named.len()) { j => Vec::push(&mut todo, copy_path(&named[j])) };
-                let found = token_modules_of(lb.text.as_str(), &lb.toks);
-                for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&lb.path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut todo, child) } };
-                Vec::push(&mut loaded, lb)
-            } }
+            if(use_bundle) {
+                Vec::reverse(&mut batch);
+                while({ batch.len() > 0 }) { when(Vec::pop(&mut batch)) { (path, file, text, ckey, cbin) =>
+                    let (_, named) = library_names(text.as_str());
+                    for_n(named.len()) { j => Vec::push(&mut todo, copy_path(&named[j])) };
+                    let toks = if(text.as_str().contains("mod ")) {
+                        let ts = lex(text.as_str());
+                        let found = token_modules_of(text.as_str(), &ts);
+                        for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut todo, child) } };
+                        ts
+                    } else { Vec::new() };
+                    Vec::push(&mut loaded, LibText { path: path, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
+                } }
+            } else {
+                let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
+                Vec::reverse(&mut lexed);
+                while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
+                    let (_, named) = library_names(lb.text.as_str());
+                    for_n(named.len()) { j => Vec::push(&mut todo, copy_path(&named[j])) };
+                    let found = token_modules_of(lb.text.as_str(), &lb.toks);
+                    for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&lb.path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut todo, child) } };
+                    Vec::push(&mut loaded, lb)
+                } }
+            }
         }
     };
     (false, loaded)
@@ -189,6 +234,7 @@ fn read_ast_bin(cache_dir: &str, text: &str) -> (String, Vec<u8>) / {FileRead} {
 
 fn library_texts(library: &str, cache_dir: &str) -> Vec<LibText> / {FileRead} {
     let (mut out, par) = (Vec::new(), os_available_parallelism() > 1i64);
+    let use_bundle = not(cache_dir.is_empty());
     let mut wave: Vec<Vec<String>> = Vec::from_array([
         Vec::from_array([String::from("std")]),
         Vec::from_array([String::from("core")]),
@@ -203,17 +249,34 @@ fn library_texts(library: &str, cache_dir: &str) -> Vec<LibText> / {FileRead} {
             for_n(path.len()) { k => when(k > 0) { rel.push_str("/") }; rel.push_str(path[k].as_str()) };
             rel.push_str(".glorious"); let file = joined(library, rel.as_str());
             when(read_text(file.as_str())) { text =>
-                let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
-                Vec::push(&mut batch, (path, file, text, ckey, cbin))
+                if(use_bundle) {
+                    Vec::push(&mut batch, (path, file, text, String::new(), Vec::new()))
+                } else {
+                    let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
+                    Vec::push(&mut batch, (path, file, text, ckey, cbin))
+                }
             }
         } };
-        let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
-        Vec::reverse(&mut lexed);
-        while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
-            let found = token_modules_of(lb.text.as_str(), &lb.toks);
-            for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&lb.path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut wave, child) } };
-            Vec::push(&mut out, lb)
-        } }
+        if(use_bundle) {
+            Vec::reverse(&mut batch);
+            while({ batch.len() > 0 }) { when(Vec::pop(&mut batch)) { (path, file, text, ckey, cbin) =>
+                let toks = if(text.as_str().contains("mod ")) {
+                    let ts = lex(text.as_str());
+                    let found = token_modules_of(text.as_str(), &ts);
+                    for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut wave, child) } };
+                    ts
+                } else { Vec::new() };
+                Vec::push(&mut out, LibText { path: path, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
+            } }
+        } else {
+            let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
+            Vec::reverse(&mut lexed);
+            while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
+                let found = token_modules_of(lb.text.as_str(), &lb.toks);
+                for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&lb.path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut wave, child) } };
+                Vec::push(&mut out, lb)
+            } }
+        }
     };
     out
 }
@@ -359,6 +422,95 @@ fn parse_prelude_par(items: Vec<(String, String, String, Vec<u8>)>, prelude: &Ve
     }
 }
 
+fn decode_pre_par(items: Vec<(String, String, usize, usize)>, bundle: &Vec<u8>, prelude: &Vec<String>) -> (Vec<File>, Bool) {
+    let n = items.len();
+    if(n <= 1) {
+        let mut it = items;
+        let mut out: Vec<File> = Vec::with_capacity(n);
+        let mut ok = true;
+        Vec::reverse(&mut it);
+        while({ it.len() > 0 }) { when(Vec::pop(&mut it)) { (fpath, text, st, en) =>
+            if(st == en) {
+                Vec::push(&mut out, File { path: fpath, module: copy_path(prelude), tree: parse(text), library: true, only: Vec::new(), few: false })
+            } else {
+                match(decode_tree_slice(text, bundle, st, en, 0i64, 0i64)) {
+                    Ok(tr) => Vec::push(&mut out, File { path: fpath, module: copy_path(prelude), tree: tr, library: true, only: Vec::new(), few: false }),
+                    Err(t2) => ok = false; Vec::push(&mut out, File { path: fpath, module: copy_path(prelude), tree: parse(t2), library: true, only: Vec::new(), few: false })
+                }
+            }
+        } };
+        (out, ok)
+    } else {
+        let mid = n / 2;
+        let mut l_in = items;
+        let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
+        let ((mut lf, mut lok), (mut rf, mut rok)): ((Vec<File>, Bool), (Vec<File>, Bool)) = ((Vec::new(), true), (Vec::new(), true));
+        unsafe { par_join(
+            fn() -> i64 { let r = decode_pre_par(replace(&mut l_in, Vec::new()), bundle, prelude); lf = r.0; lok = r.1; 0 },
+            fn() -> i64 { let r = decode_pre_par(replace(&mut r_in, Vec::new()), bundle, prelude); rf = r.0; rok = r.1; 0 }
+        ) };
+        Vec::append(&mut lf, rf);
+        (lf, lok and { rok })
+    }
+}
+
+fn decode_lib_par(items: Vec<(RawFile, usize, usize)>, bundle: &Vec<u8>, lib_recs: &Vec<String>) -> (Vec<File>, Bool) {
+    let n = items.len();
+    if(n <= 1) {
+        let mut it = items;
+        let mut out: Vec<File> = Vec::with_capacity(n);
+        let mut ok = true;
+        Vec::reverse(&mut it);
+        while({ it.len() > 0 }) { when(Vec::pop(&mut it)) { (rf, st, en) =>
+            let RawFile { path, module, text, toks: _, library, only, few, ckey: _, cbin: _ } = rf;
+            if(st == en) {
+                let ts = lex(text.as_str());
+                Vec::push(&mut out, File { path: path, module: module, tree: parse_lexed(text, ts, lib_recs), library: library, only: only, few: few })
+            } else {
+                match(decode_tree_slice(text, bundle, st, en, 0i64, 0i64)) {
+                    Ok(tr) => Vec::push(&mut out, File { path: path, module: module, tree: tr, library: library, only: only, few: few }),
+                    Err(t2) => ok = false; let ts = lex(t2.as_str()); Vec::push(&mut out, File { path: path, module: module, tree: parse_lexed(t2, ts, lib_recs), library: library, only: only, few: few })
+                }
+            }
+        } };
+        (out, ok)
+    } else {
+        let mid = n / 2;
+        let mut l_in = items;
+        let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
+        let ((mut lf, mut lok), (mut rf, mut rok)): ((Vec<File>, Bool), (Vec<File>, Bool)) = ((Vec::new(), true), (Vec::new(), true));
+        unsafe { par_join(
+            fn() -> i64 { let r = decode_lib_par(replace(&mut l_in, Vec::new()), bundle, lib_recs); lf = r.0; lok = r.1; 0 },
+            fn() -> i64 { let r = decode_lib_par(replace(&mut r_in, Vec::new()), bundle, lib_recs); rf = r.0; rok = r.1; 0 }
+        ) };
+        Vec::append(&mut lf, rf);
+        (lf, lok and { rok })
+    }
+}
+
+fn encode_trees_par(files: &Vec<File>, lo: usize, hi: usize) -> Vec<Vec<u8>> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 1) {
+        let mut out: Vec<Vec<u8>> = Vec::with_capacity(hi - lo);
+        for_range(lo, hi) { i =>
+            match(encode_tree(&files[i].tree, 0i64, 0i64)) {
+                Some(eb) => Vec::push(&mut out, eb),
+                None => Vec::push(&mut out, Vec::new())
+            }
+        };
+        out
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = encode_trees_par(files, lo, mid); 0 },
+            fn() -> i64 { r = encode_trees_par(files, mid, hi); 0 }
+        ) };
+        Vec::append(&mut l, r);
+        l
+    }
+}
+
 fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<String>, pre2: Option<String>) -> (Vec<File>, Vec<(String, Vec<u8>)>) / {FileRead} {
     let (mut raw, root): (Vec<RawFile>, String) = (Vec::new(), read_text(path) else { String::new() });
     let (rck, rcb) = read_ast_bin(cache_dir, root.as_str());
@@ -402,13 +554,15 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
             } }
         }
     };
+    let mut lib_raw: Vec<RawFile> = Vec::new();
+    let use_bundle = not(cache_dir.is_empty());
     when(uses_std(&raw) and { not(raw[0].text.as_str().contains("#![no_std]")) }) {
         let (is_many, mut loaded) = load_lazy_std(library, cache_dir, &raw, par);
         if(is_many) {
             let mut libs = library_texts(library, cache_dir); Vec::reverse(&mut libs);
             while({ libs.len() > 0 }) { when(Vec::pop(&mut libs)) { lb =>
                 let LibText { path, file, text, toks, ckey, cbin } = lb;
-                push_raw(&mut raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
+                push_raw(&mut lib_raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
             } }
         } else {
             let needed = map_n(loaded.len()) { k => copy_path(&loaded[k].path) };
@@ -419,20 +573,175 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                 when(only.len() > 0) {
                     let rfile = lib_file_path(library, &rpath);
                     when(read_text(rfile.as_str())) { text =>
-                        let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
-                        let toks = lex_one(text.as_str(), &cbin);
-                        push_raw(&mut raw, rfile, rpath, text, toks, true, only, true, ckey, cbin)
+                        if(use_bundle) {
+                            push_raw(&mut lib_raw, rfile, rpath, text, Vec::new(), true, only, true, String::new(), Vec::new())
+                        } else {
+                            let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
+                            let toks = lex_one(text.as_str(), &cbin);
+                            push_raw(&mut lib_raw, rfile, rpath, text, toks, true, only, true, ckey, cbin)
+                        }
                     }
                 }
             };
             Vec::reverse(&mut loaded);
             while({ loaded.len() > 0 }) { when(Vec::pop(&mut loaded)) { lb =>
                 let LibText { path, file, text, toks, ckey, cbin } = lb;
-                push_raw(&mut raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
+                push_raw(&mut lib_raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
             } }
         }
     };
+    let mut lib_files: Vec<File> = Vec::new();
+    let mut lib_recs: Vec<String> = Vec::new();
+    let mut lib_saves: Vec<(String, Vec<u8>)> = Vec::new();
+    when(lib_raw.len() > 0) {
+        let mut std_hit = false;
+        let mut std_key = String::new();
+        when(use_bundle) {
+            let (mut sh1, mut sh2) = (1469598103934665603i64, 3735928559i64);
+            mix_str(&mut sh1, &mut sh2, "GSTD02");
+            mix_h(&mut sh1, &mut sh2, lib_raw.len() as i64);
+            for_n(lib_raw.len()) { k =>
+                mix_str(&mut sh1, &mut sh2, lib_raw[k].path.as_str());
+                mix_str(&mut sh1, &mut sh2, lib_raw[k].text.as_str())
+            };
+            std_key = ast_hex(sh1, sh2);
+            let bpath = str_cat((cache_dir, "/std-v2-", std_key.as_str(), ".bin"));
+            when(read_file(bpath)) { bundle =>
+                let b_ok = bundle.len() >= 14
+                    and { bundle[0] == 71u8 } and { bundle[1] == 83u8 } and { bundle[2] == 84u8 }
+                    and { bundle[3] == 68u8 } and { bundle[4] == 48u8 } and { bundle[5] == 50u8 };
+                when(b_ok) {
+                    let n_recs = b_get_u32(&bundle, 6);
+                    let mut pos = 10usize;
+                    let mut recs_ok = true;
+                    let mut got_recs: Vec<String> = Vec::with_capacity(n_recs);
+                    let mut ri = 0usize;
+                    while({ ri < n_recs and { recs_ok } }) {
+                        if(pos + 4 <= bundle.len()) {
+                            let rlen = b_get_u32(&bundle, pos); pos = pos + 4;
+                            if(pos + rlen <= bundle.len()) {
+                                let mut rb: Vec<u8> = Vec::with_capacity(rlen);
+                                for_n(rlen) { j => Vec::push(&mut rb, bundle[pos + j]) };
+                                pos = pos + rlen;
+                                match(String::from_utf8(rb)) { Ok(s) => Vec::push(&mut got_recs, s), Err(_) => recs_ok = false }
+                            } else { recs_ok = false }
+                        } else { recs_ok = false };
+                        ri = ri + 1
+                    };
+                    when(recs_ok and { pos + 4 <= bundle.len() }) {
+                        let cnt = b_get_u32(&bundle, pos); pos = pos + 4;
+                        when(cnt == lib_raw.len()) {
+                            let mut spans: Vec<(usize, usize)> = Vec::with_capacity(cnt);
+                            let mut sp_ok = true;
+                            let mut ci = 0usize;
+                            while({ ci < cnt and { sp_ok } }) {
+                                if(pos + 4 <= bundle.len()) {
+                                    let tlen = b_get_u32(&bundle, pos); pos = pos + 4;
+                                    if(pos + tlen <= bundle.len()) { Vec::push(&mut spans, (pos, pos + tlen)); pos = pos + tlen }
+                                    else { sp_ok = false }
+                                } else { sp_ok = false };
+                                ci = ci + 1
+                            };
+                            when(sp_ok and { pos == bundle.len() }) {
+                                let mut work: Vec<(RawFile, usize, usize)> = Vec::with_capacity(cnt);
+                                let mut orig_raw = replace(&mut lib_raw, Vec::new());
+                                Vec::reverse(&mut orig_raw);
+                                let mut idx = 0usize;
+                                while({ orig_raw.len() > 0 }) {
+                                    when(Vec::pop(&mut orig_raw)) { rf =>
+                                        let (st, en) = spans[idx]; idx = idx + 1;
+                                        Vec::push(&mut work, (rf, st, en))
+                                    }
+                                };
+                                let (out_lf, dec_ok) = if(par and { cnt >= 2 }) { decode_lib_par(work, &bundle, &got_recs) } else {
+                                    let mut out: Vec<File> = Vec::with_capacity(cnt);
+                                    let mut ok1 = true;
+                                    Vec::reverse(&mut work);
+                                    while({ work.len() > 0 }) { when(Vec::pop(&mut work)) { (rf, st, en) =>
+                                        let RawFile { path, module, text, toks: _, library, only, few, ckey: _, cbin: _ } = rf;
+                                        if(st == en) {
+                                            let ts = lex(text.as_str());
+                                            Vec::push(&mut out, File { path: path, module: module, tree: parse_lexed(text, ts, &got_recs), library: library, only: only, few: few })
+                                        } else {
+                                            match(decode_tree_slice(text, &bundle, st, en, 0i64, 0i64)) {
+                                                Ok(tr) => Vec::push(&mut out, File { path: path, module: module, tree: tr, library: library, only: only, few: few }),
+                                                Err(t2) => ok1 = false; let ts = lex(t2.as_str()); Vec::push(&mut out, File { path: path, module: module, tree: parse_lexed(t2, ts, &got_recs), library: library, only: only, few: few })
+                                            }
+                                        }
+                                    } };
+                                    (out, ok1)
+                                };
+                                if(dec_ok) {
+                                    lib_files = out_lf;
+                                    lib_recs = got_recs;
+                                    std_hit = true
+                                } else {
+                                    let mut restored: Vec<RawFile> = Vec::with_capacity(cnt);
+                                    let mut tmp_lf = out_lf;
+                                    Vec::reverse(&mut tmp_lf);
+                                    while({ tmp_lf.len() > 0 }) { when(Vec::pop(&mut tmp_lf)) { fl =>
+                                        Vec::push(&mut restored, RawFile { path: fl.path, module: fl.module, text: fl.tree.text, toks: Vec::new(), library: fl.library, only: fl.only, few: fl.few, ckey: String::new(), cbin: Vec::new() })
+                                    } };
+                                    lib_raw = restored
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        when(not(std_hit)) {
+            for_n(lib_raw.len()) { k =>
+                when(lib_raw[k].toks.len() == 0 and { lib_raw[k].text.len() > 0 }) {
+                    let ts = lex(lib_raw[k].text.as_str());
+                    lib_raw[k].toks = ts
+                }
+            };
+            let mut lseen: HashMap<String, Bool> = HashMap::new();
+            if(par and { lib_raw.len() >= 8 }) {
+                let r = records_par(&lib_raw, 0, lib_raw.len());
+                for_n(r.len()) { j => when(not(HashMap::contains_key(&lseen, &r[j]))) { HashMap::insert(&mut lseen, clone(&r[j]), true); Vec::push(&mut lib_recs, clone(&r[j])) } }
+            } else {
+                for_n(lib_raw.len()) { k =>
+                    let rk = &lib_raw[k]; let r = records_of_toks(rk.text.as_str(), &rk.toks);
+                    for_n(r.len()) { j => when(not(HashMap::contains_key(&lseen, &r[j]))) { HashMap::insert(&mut lseen, clone(&r[j]), true); Vec::push(&mut lib_recs, clone(&r[j])) } }
+                }
+            };
+            let l_in = replace(&mut lib_raw, Vec::new());
+            let (lf, ls) = if(par and { l_in.len() >= 2 }) { parse_raw_par(l_in, &lib_recs, 0i64, 0i64) } else { parse_raw_seq(l_in, &lib_recs, 0i64, 0i64) };
+            lib_files = lf;
+            if(use_bundle and { not(std_key.is_empty()) }) {
+                let mut enc_all = if(par and { lib_files.len() >= 2 }) { encode_trees_par(&lib_files, 0, lib_files.len()) } else {
+                    let mut ea: Vec<Vec<u8>> = Vec::with_capacity(lib_files.len());
+                    for_n(lib_files.len()) { i => match(encode_tree(&lib_files[i].tree, 0i64, 0i64)) { Some(eb) => Vec::push(&mut ea, eb), None => Vec::push(&mut ea, Vec::new()) } };
+                    ea
+                };
+                let mut tot_sz = 16usize;
+                for_n(lib_recs.len()) { i => tot_sz = tot_sz + 4 + lib_recs[i].len() };
+                for_n(enc_all.len()) { i => tot_sz = tot_sz + 4 + enc_all[i].len() };
+                let mut bun: Vec<u8> = Vec::with_capacity(tot_sz);
+                Vec::push(&mut bun, 71u8); Vec::push(&mut bun, 83u8); Vec::push(&mut bun, 84u8);
+                Vec::push(&mut bun, 68u8); Vec::push(&mut bun, 48u8); Vec::push(&mut bun, 50u8);
+                b_put_u32(&mut bun, lib_recs.len());
+                for_n(lib_recs.len()) { i =>
+                    let rb = lib_recs[i].as_bytes();
+                    b_put_u32(&mut bun, rb.len());
+                    for_n(rb.len()) { j => Vec::push(&mut bun, rb[j]) }
+                };
+                b_put_u32(&mut bun, enc_all.len());
+                Vec::reverse(&mut enc_all);
+                while({ enc_all.len() > 0 }) {
+                    when(Vec::pop(&mut enc_all)) { eb =>
+                        b_put_u32(&mut bun, eb.len());
+                        Vec::append(&mut bun, eb)
+                    }
+                };
+                Vec::push(&mut lib_saves, (str_cat(("std-v2-", std_key.as_str())), bun))
+            } else { lib_saves = ls }
+        }
+    };
     let (mut seen, mut all): (HashMap<String, Bool>, Vec<String>) = (HashMap::new(), Vec::new());
+    for_n(lib_recs.len()) { j => when(not(HashMap::contains_key(&seen, &lib_recs[j]))) { HashMap::insert(&mut seen, clone(&lib_recs[j]), true); Vec::push(&mut all, clone(&lib_recs[j])) } };
     if(par and { raw.len() >= 8 }) {
         let r = records_par(&raw, 0, raw.len());
         for_n(r.len()) { j => when(not(HashMap::contains_key(&seen, &r[j]))) { HashMap::insert(&mut seen, clone(&r[j]), true); Vec::push(&mut all, clone(&r[j])) } }
@@ -445,9 +754,11 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
     let (rh1, rh2) = if(cache_dir.is_empty()) { (0i64, 0i64) } else { ast_hash_recs(&all) };
     let raw_in = raw;
     let (mut files, mut saves) = if(par and { raw_in.len() >= 2 }) { parse_raw_par(raw_in, &all, rh1, rh2) } else { parse_raw_seq(raw_in, &all, rh1, rh2) };
+    Vec::append(&mut files, lib_files);
+    Vec::append(&mut saves, lib_saves);
     let mut pre1 = pre1; let mut pre2 = pre2;
     let (prelude, parts, mut written) = (Vec::from_array([String::from("%prelude")]), ["intrinsics", "", "core", "operators", "scalars", "integers", "floats", "", "world", "vec", "slices", "string", "console", "", "layouts"], 0);
-    let mut pre_items: Vec<(String, String, String, Vec<u8>)> = Vec::with_capacity(15);
+    let mut pre_raw: Vec<(String, String)> = Vec::with_capacity(15);
     for_n(15) { k =>
         let (fpath, text_opt) = if(parts[k] == "") {
             let w = written; written = written + 1;
@@ -456,13 +767,103 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                 else { written_prelude(w) };
             (String::from("<the prelude, as the compiler writes it>"), Some(tx))
         } else { let f = joined(library, str_cat(("prelude/", parts[k], ".glorious")).as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
-        when(text_opt) { text =>
-            let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
-            Vec::push(&mut pre_items, (fpath, text, ckey, cbin))
+        when(text_opt) { text => Vec::push(&mut pre_raw, (fpath, text)) }
+    };
+    let mut pre_hit = false;
+    let mut pre_key = String::new();
+    let mut pre_files: Vec<File> = Vec::new();
+    let mut pre_saves: Vec<(String, Vec<u8>)> = Vec::new();
+    when(use_bundle and { pre_raw.len() > 0 }) {
+        let (mut ph1, mut ph2) = (1469598103934665603i64, 3735928559i64);
+        mix_str(&mut ph1, &mut ph2, "GPRE02");
+        mix_h(&mut ph1, &mut ph2, pre_raw.len() as i64);
+        for_n(pre_raw.len()) { k => mix_str(&mut ph1, &mut ph2, pre_raw[k].1.as_str()) };
+        pre_key = ast_hex(ph1, ph2);
+        let bpath = str_cat((cache_dir, "/prelude-v2-", pre_key.as_str(), ".bin"));
+        when(read_file(bpath)) { bundle =>
+            let b_ok = bundle.len() >= 10
+                and { bundle[0] == 71u8 } and { bundle[1] == 80u8 } and { bundle[2] == 82u8 }
+                and { bundle[3] == 69u8 } and { bundle[4] == 48u8 } and { bundle[5] == 50u8 };
+            when(b_ok) {
+                let cnt = b_get_u32(&bundle, 6);
+                when(cnt == pre_raw.len()) {
+                    let mut pos = 10usize;
+                    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(cnt);
+                    let mut sp_ok = true;
+                    let mut ci = 0usize;
+                    while({ ci < cnt and { sp_ok } }) {
+                        if(pos + 4 <= bundle.len()) {
+                            let tlen = b_get_u32(&bundle, pos); pos = pos + 4;
+                            if(pos + tlen <= bundle.len()) { Vec::push(&mut spans, (pos, pos + tlen)); pos = pos + tlen }
+                            else { sp_ok = false }
+                        } else { sp_ok = false };
+                        ci = ci + 1
+                    };
+                    when(sp_ok and { pos == bundle.len() }) {
+                        let mut work: Vec<(String, String, usize, usize)> = Vec::with_capacity(cnt);
+                        let mut orig_pre = replace(&mut pre_raw, Vec::new());
+                        Vec::reverse(&mut orig_pre);
+                        let mut idx = 0usize;
+                        while({ orig_pre.len() > 0 }) {
+                            when(Vec::pop(&mut orig_pre)) { (fpath, text) =>
+                                let (st, en) = spans[idx]; idx = idx + 1;
+                                Vec::push(&mut work, (fpath, text, st, en))
+                            }
+                        };
+                        let (out_pf, _) = if(par and { cnt >= 2 }) { decode_pre_par(work, &bundle, &prelude) } else {
+                            let mut out: Vec<File> = Vec::with_capacity(cnt);
+                            Vec::reverse(&mut work);
+                            while({ work.len() > 0 }) { when(Vec::pop(&mut work)) { (fpath, text, st, en) =>
+                                if(st == en) {
+                                    Vec::push(&mut out, File { path: fpath, module: copy_path(&prelude), tree: parse(text), library: true, only: Vec::new(), few: false })
+                                } else {
+                                    match(decode_tree_slice(text, &bundle, st, en, 0i64, 0i64)) {
+                                        Ok(tr) => Vec::push(&mut out, File { path: fpath, module: copy_path(&prelude), tree: tr, library: true, only: Vec::new(), few: false }),
+                                        Err(t2) => Vec::push(&mut out, File { path: fpath, module: copy_path(&prelude), tree: parse(t2), library: true, only: Vec::new(), few: false })
+                                    }
+                                }
+                            } };
+                            (out, true)
+                        };
+                        pre_files = out_pf;
+                        pre_hit = true
+                    }
+                }
+            }
         }
     };
-    let pre_in = pre_items;
-    let (pre_files, pre_saves) = if(par and { pre_in.len() >= 2 }) { parse_prelude_par(pre_in, &prelude) } else { parse_prelude_seq(pre_in, &prelude) };
+    when(not(pre_hit)) {
+        let mut pre_items: Vec<(String, String, String, Vec<u8>)> = Vec::with_capacity(pre_raw.len());
+        Vec::reverse(&mut pre_raw);
+        while({ pre_raw.len() > 0 }) {
+            when(Vec::pop(&mut pre_raw)) { (fpath, text) =>
+                Vec::push(&mut pre_items, (fpath, text, String::new(), Vec::new()))
+            }
+        };
+        let (pf, ps) = if(par and { pre_items.len() >= 2 }) { parse_prelude_par(pre_items, &prelude) } else { parse_prelude_seq(pre_items, &prelude) };
+        pre_files = pf;
+        if(use_bundle and { not(pre_key.is_empty()) }) {
+            let mut enc_all = if(par and { pre_files.len() >= 2 }) { encode_trees_par(&pre_files, 0, pre_files.len()) } else {
+                let mut ea: Vec<Vec<u8>> = Vec::with_capacity(pre_files.len());
+                for_n(pre_files.len()) { i => match(encode_tree(&pre_files[i].tree, 0i64, 0i64)) { Some(eb) => Vec::push(&mut ea, eb), None => Vec::push(&mut ea, Vec::new()) } };
+                ea
+            };
+            let mut tot_sz = 16usize;
+            for_n(enc_all.len()) { i => tot_sz = tot_sz + 4 + enc_all[i].len() };
+            let mut bun: Vec<u8> = Vec::with_capacity(tot_sz);
+            Vec::push(&mut bun, 71u8); Vec::push(&mut bun, 80u8); Vec::push(&mut bun, 82u8);
+            Vec::push(&mut bun, 69u8); Vec::push(&mut bun, 48u8); Vec::push(&mut bun, 50u8);
+            b_put_u32(&mut bun, enc_all.len());
+            Vec::reverse(&mut enc_all);
+            while({ enc_all.len() > 0 }) {
+                when(Vec::pop(&mut enc_all)) { eb =>
+                    b_put_u32(&mut bun, eb.len());
+                    Vec::append(&mut bun, eb)
+                }
+            };
+            Vec::push(&mut pre_saves, (str_cat(("prelude-v2-", pre_key.as_str())), bun))
+        } else { pre_saves = ps }
+    };
     Vec::append(&mut files, pre_files);
     Vec::append(&mut saves, pre_saves);
     (files, saves)
@@ -481,7 +882,11 @@ pub fn read_program_ext(path: &str, library: &str, cache_dir: &str, pre1: Option
     when(not(cache_dir.is_empty())) {
         Vec::reverse(&mut saves);
         while({ saves.len() > 0 }) { when(Vec::pop(&mut saves)) { (ckey, bytes) =>
-            let cpath = str_cat((cache_dir, "/ast-v1-", ckey.as_str(), ".bin"));
+            let cpath = if(ckey.as_str().starts_with("prelude-v2-") or { ckey.as_str().starts_with("std-v2-") }) {
+                str_cat((cache_dir, "/", ckey.as_str(), ".bin"))
+            } else {
+                str_cat((cache_dir, "/ast-v1-", ckey.as_str(), ".bin"))
+            };
             let _ = write_file_atomic(cpath, bytes); ()
         } }
     };
