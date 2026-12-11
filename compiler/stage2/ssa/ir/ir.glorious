@@ -93,6 +93,19 @@ impl Use<[0, 1]> for OpenBlock {}
 // Source debug metadata (populated only when `-g` / `--debug` is enabled).
 pub struct SCallLoc { pub callee: String, pub line: usize, pub col: usize }
 
+pub struct SDbgField {
+    pub name: String,
+    pub ty_code: usize,
+    pub off_bits: usize,
+    pub size_bits: usize
+}
+
+pub enum SDbgType {
+    Ptr(usize),
+    Array(usize, usize, usize),
+    Struct(String, usize, usize, Vec<SDbgField>)
+}
+
 pub struct SDbgVar {
     pub name: String,
     pub arg_idx: usize,
@@ -155,14 +168,14 @@ pub struct SProg {
     pub fns: Vec<SFn>, pub main_fn: usize, pub has_main: Bool,
     pub statics: Vec<Vec<u8>>, pub ext_names: Vec<String>,
     pub globals: Vec<SGlobal>, pub has_tls: Bool, pub raw_main: Bool,
-    pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<(String, String)>
+    pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<(String, String)>, pub dbg_types: Vec<SDbgType>
 }
 
 pub fn new_sprog() -> SProg {
     SProg {
         fns: Vec::new(), main_fn: SNO, has_main: false, statics: Vec::new(), ext_names: Vec::new(),
         globals: Vec::new(), has_tls: false, raw_main: false,
-        dbg_enabled: false, dbg_main_file: 0, dbg_files: Vec::new()
+        dbg_enabled: false, dbg_main_file: 0, dbg_files: Vec::new(), dbg_types: Vec::new()
     }
 }
 

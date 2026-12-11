@@ -106,7 +106,13 @@ pub struct BcGlobal { pub name: String, pub val_ty: usize, pub is_const: Bool, p
 pub struct BcFn { pub name: String, pub fn_ty: usize, pub ret_ty: usize, pub n_params: usize, pub cc: usize, pub is_proto: Bool, pub linkage: usize, pub attr_id: usize }
 pub struct BcDbgFile { pub filename: String, pub directory: String }
 pub struct BcDbgSubprogram { pub name: String, pub linkage_name: String, pub file_idx: usize, pub line: usize, pub is_local: Bool }
-pub struct IrDbgDeclare { pub name: String, pub arg_idx: usize, pub line: usize, pub ty_code: usize, pub alloca_ei: usize }
+pub struct BcDbgField { pub name: String, pub ty_code: usize, pub off_bits: usize, pub size_bits: usize }
+pub enum BcDbgType {
+    Ptr(usize),
+    Array(usize, usize, usize),
+    Struct(String, usize, usize, Vec<BcDbgField>)
+}
+pub struct IrDbgDeclare { pub name: String, pub arg_idx: usize, pub line: usize, pub ty_code: usize, pub alloca_ei: usize, pub deref: Bool }
 
 pub struct BcMod {
     pub tys: Vec<BcTy>, ty_buckets: HashMap<i64, Vec<usize>>, memcpy_align_attr: Vec<(usize, usize)>,
@@ -119,6 +125,8 @@ pub struct BcMod {
     pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>,
     pub triple: String, pub datalayout: String,
     pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<BcDbgFile>, pub dbg_subprograms: Vec<BcDbgSubprogram>,
+    pub dbg_types: Vec<BcDbgType>, pub dbg_deref_expr_slot: usize,
+    dbg_i64_vals: Vec<u64>, dbg_i64_consts: Vec<usize>, dbg_i64_base_slot: usize, dbg_type_refs: Vec<u64>,
     pub dbg_md_count: usize, pub dbg_c_warn: usize, pub dbg_c_dwarf: usize, pub dbg_c_ver: usize,
     pub dbg_c_8: usize, pub dbg_c_16: usize, pub dbg_c_32: usize, pub dbg_c_64: usize, pub source_filename: String
 }
@@ -134,6 +142,8 @@ pub fn new_bc_mod() -> BcMod {
         globals: Vec::new(), fns: Vec::new(), consts: Vec::new(),
         triple: String::new(), datalayout: String::new(),
         dbg_enabled: false, dbg_main_file: 0, dbg_files: Vec::new(), dbg_subprograms: Vec::new(),
+        dbg_types: Vec::new(), dbg_deref_expr_slot: 10,
+        dbg_i64_vals: Vec::new(), dbg_i64_consts: Vec::new(), dbg_i64_base_slot: 0, dbg_type_refs: Vec::new(),
         dbg_md_count: 0, dbg_c_warn: BC_NONE, dbg_c_dwarf: BC_NONE, dbg_c_ver: BC_NONE,
         dbg_c_8: BC_NONE, dbg_c_16: BC_NONE, dbg_c_32: BC_NONE, dbg_c_64: BC_NONE, source_filename: String::new()
     };
@@ -237,6 +247,22 @@ pub fn add_global(m: &mut BcMod, g: BcGlobal) -> usize { let id = m.globals.len(
 pub fn add_fn(m: &mut BcMod, f: BcFn) -> usize { let id = m.fns.len(); Vec::push(&mut m.fns, f); id }
 pub fn add_mod_const(m: &mut BcMod, c: BcConst) -> usize { let id = m.consts.len(); Vec::push(&mut m.consts, c); id }
 
+fn intern_dbg_i64(m: &mut BcMod, v: u64) {
+    when(not(any_of(m.dbg_i64_vals.len()) { i => m.dbg_i64_vals[i] == v })) {
+        let ti64 = m.ty_i64;
+        let cid = add_mod_const(m, if(v == 0u64) { BcConst::Null(ti64) } else { BcConst::Int(ti64, v as i64) });
+        Vec::push(&mut m.dbg_i64_vals, v);
+        Vec::push(&mut m.dbg_i64_consts, cid)
+    }
+}
+
+fn dbg_i64_md_ref(m: &BcMod, v: u64) -> u64 {
+    match(find_idx(m.dbg_i64_vals.len()) { i => m.dbg_i64_vals[i] == v }) {
+        Some(i) => (m.dbg_i64_base_slot + i + 1) as u64,
+        None => 15u64
+    }
+}
+
 // Finalize module-level DWARF debug metadata slots before streaming function bodies.
 // Returns the 0-based module metadata slot index for each entry in `m.dbg_subprograms`.
 pub fn finalize_bc_debug(m: &mut BcMod) -> Vec<usize> {
@@ -254,7 +280,46 @@ pub fn finalize_bc_debug(m: &mut BcMod) -> Vec<usize> {
     m.dbg_c_32 = add_mod_const(m, BcConst::Int(ti64, 32i64));
     m.dbg_c_64 = add_mod_const(m, BcConst::Int(ti64, 64i64));
     let base_sp = 59 + 3 * m.dbg_files.len();
-    m.dbg_md_count = base_sp + 2 * m.dbg_subprograms.len();
+    let mut cur_slot = base_sp + 2 * m.dbg_subprograms.len();
+    m.dbg_deref_expr_slot = cur_slot;
+    cur_slot = cur_slot + 1;
+    let nt = m.dbg_types.len();
+    for_n(nt) { ti =>
+        let mut need: Vec<u64> = Vec::new();
+        match(&m.dbg_types[ti]) {
+            BcDbgType::Ptr(_) => (),
+            BcDbgType::Array(_, count, total_bits) =>
+                Vec::push(&mut need, *count as u64);
+                Vec::push(&mut need, *total_bits as u64),
+            BcDbgType::Struct(_, size_bits, _, fs) =>
+                Vec::push(&mut need, *size_bits as u64);
+                for_n(fs.len()) { fi =>
+                    Vec::push(&mut need, fs[fi].off_bits as u64);
+                    Vec::push(&mut need, fs[fi].size_bits as u64)
+                }
+        };
+        for_n(need.len()) { k => intern_dbg_i64(m, need[k]) }
+    };
+    m.dbg_i64_base_slot = cur_slot;
+    cur_slot = cur_slot + m.dbg_i64_vals.len();
+    m.dbg_type_refs = Vec::filled(nt, 23u64);
+    for_n(nt) { ti =>
+        match(&m.dbg_types[ti]) {
+            BcDbgType::Ptr(_) =>
+                m.dbg_type_refs[ti] = (cur_slot + 1) as u64;
+                cur_slot = cur_slot + 1,
+            BcDbgType::Array(_, _, _) =>
+                m.dbg_type_refs[ti] = (cur_slot + 3) as u64;
+                cur_slot = cur_slot + 3,
+            BcDbgType::Struct(_, _, _, fs) =>
+                let nf = fs.len();
+                cur_slot = cur_slot + 2 * nf;
+                when(nf > 0) { cur_slot = cur_slot + 1 };
+                m.dbg_type_refs[ti] = (cur_slot + 2) as u64;
+                cur_slot = cur_slot + 2
+        }
+    };
+    m.dbg_md_count = cur_slot;
     map_n(m.dbg_subprograms.len()) { si => base_sp + 2 * si + 1 }
 }
 
@@ -360,10 +425,11 @@ pub fn new_ir_fn_body() -> IrFnBody {
     }
 }
 
-fn dbg_type_md_ref(ty_code: usize) -> u64 {
+fn dbg_type_md_ref(m: &BcMod, ty_code: usize) -> u64 {
     if(ty_code >= 1 and { ty_code <= 14 }) { (17 + 2 * (ty_code - 1)) as u64 }
     else if(ty_code == 15) { 44u64 }
     else if(ty_code >= 17 and { ty_code <= 30 }) { (45 + (ty_code - 17)) as u64 }
+    else if(ty_code >= 32 and { ty_code - 32 < m.dbg_type_refs.len() }) { m.dbg_type_refs[ty_code - 32] }
     else { 23u64 } // default: i64 (slot 22, ref 23)
 }
 
@@ -465,7 +531,7 @@ where FR: Fn<(IrSym,), Output = usize>
     let md_base = m.dbg_md_count;
     let has_dbg = body.dbg_sp_md != BC_NONE;
     let has_dbg_declares = has_dbg and { body.dbg_declares.len() > 0 };
-    let mut dbg_rec_slots: Vec<(usize, usize, usize)> = Vec::new();
+    let mut dbg_rec_slots: Vec<(usize, usize, usize, Bool)> = Vec::new();
     when(has_ranges or { has_dbg_declares }) {
         let ((mob, mso), mut next_md) = (w_enter(w, 15, 4), md_base);
         when(has_ranges) {
@@ -495,7 +561,7 @@ where FR: Fn<(IrSym,), Output = usize>
                     let lv_slot = next_md;
                     let lv_ops: Vec<u64> = Vec::from_array([
                         2u64, (body.dbg_sp_md + 1) as u64, (name_slot + 1) as u64, fref, v_line as u64,
-                        dbg_type_md_ref(dd.ty_code), dd.arg_idx as u64, 0u64, 0u64, 0u64
+                        dbg_type_md_ref(m, dd.ty_code), dd.arg_idx as u64, 0u64, 0u64, 0u64
                     ]);
                     w_rec(w, 28, &lv_ops);
                     next_md = next_md + 1;
@@ -508,7 +574,7 @@ where FR: Fn<(IrSym,), Output = usize>
                     let val_slot = next_md;
                     w_rec2(w, 2, m.ty_ptr as u64, (inst_base + entry_off[dd.alloca_ei]) as u64);
                     next_md = next_md + 1;
-                    Vec::push(&mut dbg_rec_slots, (loc_slot, lv_slot, val_slot))
+                    Vec::push(&mut dbg_rec_slots, (loc_slot, lv_slot, val_slot, dd.deref))
                 }
             }
         };
@@ -594,8 +660,9 @@ where FR: Fn<(IrSym,), Output = usize>
                     };
                     when(has_dbg_declares and { not(emitted_dbg_decls) } and { bi == 0 }) {
                         for_n(dbg_rec_slots.len()) { di =>
-                            let (loc_s, lv_s, val_s) = dbg_rec_slots[di];
-                            w_rec4(w, 62, loc_s as u64, lv_s as u64, 10u64, val_s as u64)
+                            let (loc_s, lv_s, val_s, is_deref) = dbg_rec_slots[di];
+                            let expr_s = if(is_deref) { m.dbg_deref_expr_slot as u64 } else { 10u64 };
+                            w_rec4(w, 62, loc_s as u64, lv_s as u64, expr_s, val_s as u64)
                         };
                         emitted_dbg_decls = true
                     }
@@ -724,6 +791,71 @@ fn encode_mod_debug_md(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
             0u64, sp_flags, 0u64, 0u64, cu_ref, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ]);
         w_rec(w, 21, &sp_ops)
+    };
+    // Slot m.dbg_deref_expr_slot: !DIExpression(DW_OP_deref) (version=3 -> flags=6, DW_OP_deref=6)
+    w_rec2(w, 29, 6u64, 6u64);
+    // Slots m.dbg_i64_base_slot .. +len: i64 constant VALUE entries for composite type sizes/offsets/counts
+    for_n(m.dbg_i64_consts.len()) { ki =>
+        w_rec2(w, 2, m.ty_i64 as u64, (n_gv_fn + m.dbg_i64_consts[ki]) as u64)
+    };
+    // Composite / pointer / array DWARF types (`ty_code = 32 + ti`)
+    let mut cur_slot = m.dbg_i64_base_slot + m.dbg_i64_consts.len();
+    for_n(m.dbg_types.len()) { ti =>
+        match(&m.dbg_types[ti]) {
+            BcDbgType::Ptr(elem_tc) =>
+                let base_ref = dbg_type_md_ref(m, *elem_tc);
+                let ptr_ops: Vec<u64> = Vec::from_array([2u64, 15u64, 0u64, 0u64, 0u64, 0u64, base_ref, 15u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+                w_rec(w, 17, &ptr_ops);
+                cur_slot = cur_slot + 1,
+            BcDbgType::Array(elem_tc, count, total_bits) =>
+                let sub_slot = cur_slot;
+                let sub_ops: Vec<u64> = Vec::from_array([4u64, dbg_i64_md_ref(m, *count as u64), 0u64, 0u64, 0u64]);
+                w_rec(w, 13, &sub_ops);
+                cur_slot = cur_slot + 1;
+                let tup_slot = cur_slot;
+                w_rec1(w, 3, (sub_slot + 1) as u64);
+                cur_slot = cur_slot + 1;
+                let elem_ref = dbg_type_md_ref(m, *elem_tc);
+                let arr_ops: Vec<u64> = Vec::from_array([
+                    6u64, 1u64, 0u64, 0u64, 0u64, 0u64, elem_ref, dbg_i64_md_ref(m, *total_bits as u64), 0u64, 0u64, 0u64, (tup_slot + 1) as u64,
+                    0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 4294967295u64, 0u64
+                ]);
+                w_rec(w, 18, &arr_ops);
+                cur_slot = cur_slot + 1,
+            BcDbgType::Struct(sname, size_bits, align_bits, fs) =>
+                let mut mrefs: Vec<u64> = Vec::with_capacity(fs.len());
+                for_n(fs.len()) { fi =>
+                    let fld = &fs[fi];
+                    let fn_slot = cur_slot;
+                    w_rec_str(w, 1, fld.name.as_str());
+                    cur_slot = cur_slot + 1;
+                    let m_slot = cur_slot;
+                    let m_ops: Vec<u64> = Vec::from_array([
+                        2u64, 13u64, (fn_slot + 1) as u64, mf_ref, 0u64, 0u64, dbg_type_md_ref(m, fld.ty_code),
+                        dbg_i64_md_ref(m, fld.size_bits as u64), 0u64, dbg_i64_md_ref(m, fld.off_bits as u64),
+                        0u64, 0u64, 0u64, 0u64, 0u64
+                    ]);
+                    w_rec(w, 17, &m_ops);
+                    cur_slot = cur_slot + 1;
+                    Vec::push(&mut mrefs, (m_slot + 1) as u64)
+                };
+                let elems_ref = if(mrefs.len() > 0) {
+                    let et_slot = cur_slot;
+                    w_rec(w, 3, &mrefs);
+                    cur_slot = cur_slot + 1;
+                    (et_slot + 1) as u64
+                } else { 9u64 };
+                let sn_slot = cur_slot;
+                w_rec_str(w, 1, sname.as_str());
+                cur_slot = cur_slot + 1;
+                let st_ops: Vec<u64> = Vec::from_array([
+                    6u64, 19u64, (sn_slot + 1) as u64, mf_ref, 0u64, 0u64, 0u64, dbg_i64_md_ref(m, *size_bits as u64),
+                    *align_bits as u64, 0u64, 0u64, elems_ref,
+                    0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 4294967295u64, 0u64
+                ]);
+                w_rec(w, 18, &st_ops);
+                cur_slot = cur_slot + 1
+        }
     };
     // Named metadata: !llvm.dbg.cu and !llvm.module.flags (0-based slot indices!)
     w_rec_str(w, 4, "llvm.dbg.cu");
