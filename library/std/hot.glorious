@@ -10,6 +10,7 @@
 // transparently routed through the object-address-keyed side-table (`ext_get` /
 // `ext_set`). Programs may also call `std::hot` directly.
 
+use std::intrinsics::{int_shr, int_wrapping_mul, int_xor};
 use std::hash::{HashMap};
 
 extern "C" {

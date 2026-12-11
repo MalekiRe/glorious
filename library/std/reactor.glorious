@@ -8,6 +8,7 @@
 // under `run_reactor` multiplexes concurrent fibers on a real OS `epoll` +
 // `timerfd` + `eventfd` event loop with zero busy-waiting.
 
+use std::intrinsics::{heap_new, heap_put, heap_take, int_and, int_or, ptr_read, ptr_write};
 use std::c::{malloc, free};
 use std::error::{IoError};
 use std::vec::{Vec};

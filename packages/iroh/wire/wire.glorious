@@ -1,6 +1,7 @@
 // RFC 9000 QUIC v1 & RFC 9001 Packet Protection / Header Protection / Frame Codec.
 // Compact, zero-copy-friendly idiomatic Glorious implementation.
 
+use std::intrinsics::{int_and, int_or, int_xor};
 use std::vec::{Vec};
 use crate::crypto::{
     shl8, shr8, shl16, shr16, shl32, shr32, shl64, shr64,

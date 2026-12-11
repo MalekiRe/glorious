@@ -2,6 +2,7 @@
 // Defines `#[spirv_compute] pub fn spv_saxpy` AND `fn main()` in ONE file, embeds binary
 // SPIR-V 1.5 at compile time, and dispatches live on the local Vulkan 1.2 GPU via `std::vulkan`.
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_add, gpu_f32_mul};

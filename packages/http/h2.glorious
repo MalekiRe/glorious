@@ -5,6 +5,7 @@
 // Zero external dependencies: runs over `run_http_net_memory`, `run_http_net_tcp`
 // (`h2c`), or `tls::run_http_net_tls` (`https` with ALPN `h2`).
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use super::http::{
     Method, Header, Headers, Request, Response, HttpError, HttpNet,

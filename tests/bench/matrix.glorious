@@ -2,6 +2,7 @@
 // product factored as LU with partial pivoting, and a system solved with the
 // factors; checksums of the product and of the solution's error.
 
+use std::intrinsics::{int_and};
 struct Matrix { n: usize, data: Vec<f64> }
 
 impl Matrix {

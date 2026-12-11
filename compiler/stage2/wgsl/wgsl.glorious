@@ -5,6 +5,7 @@
 // directly to `@compute @workgroup_size(64, 1, 1)` WGSL shaders with storage buffers,
 // uniform parameter structs, workgroup shared memory, barriers, and structured CFG.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use crate::stage2::core::{
     Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE,

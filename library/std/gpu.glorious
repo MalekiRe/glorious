@@ -17,6 +17,7 @@
 // opcodes consumed directly by the PTX (standard `sm_86` + Blackwell `sm_100a`/`sm_120a`),
 // SPIR-V (Vulkan Compute & Graphics), and WebGPU WGSL backends.
 
+use std::intrinsics::{int_xor};
 use std::vec::{Vec};
 
 // ================================================================

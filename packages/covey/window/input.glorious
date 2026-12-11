@@ -3,6 +3,7 @@
 
 // A physical key by Linux evdev code: `KeyCode::A` is the key where A sits
 // on a US keyboard regardless of active layout.
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 pub struct KeyCode { pub code: u16 }
 impl Use<[0, *]> for KeyCode {}
 

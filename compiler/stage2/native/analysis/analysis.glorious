@@ -4,6 +4,7 @@
 // fused effect-freedom (`effect_free_pair`), divergence (`diverging_fns_with`),
 // and closure lifetime/release planning (`release_of`, `consume_plan`).
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Niche, niche_of_tagged, empty, tm_next};

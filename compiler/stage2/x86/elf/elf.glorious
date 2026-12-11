@@ -2,6 +2,7 @@
 // Zero LLVM, zero external assembler: emits standard `ET_REL` / `EM_X86_64`
 // `.o` bytes linkable directly by `cc` / `ld` / `ld.lld`.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, ptr_mut_address, vec_append_raw};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::x86::enc::{Reloc};

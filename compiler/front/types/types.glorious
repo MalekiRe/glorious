@@ -1,6 +1,7 @@
 // Front-end type checking: model (`model`), declarations (`declare`), and body
 // inference (`infer`), with prelude/stdlib synthesized impls and `type_at`.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 pub mod model;
 pub mod declare;
 pub mod infer;

@@ -3,6 +3,7 @@
 // `std::gpu::gpu_embedded_spirv()`, allocates host-coherent storage buffers,
 // builds compute pipelines, dispatches workgroups, and reads results back.
 
+use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, mem_copy, ptr_address, ptr_const, ptr_mut_address};
 use std::vec::{Vec};
 use std::gpu::{gpu_embedded_spirv};
 

@@ -1,5 +1,6 @@
 // What C calls: a Glorious library (`glorious native --lib`), its header
 // written by `glorious headers`, called by `main.c`.
+use std::intrinsics::{ptr_address};
 #[repr(C)]
 pub struct Point { x: f64, y: f64 }
 #[repr(C)]

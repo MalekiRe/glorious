@@ -1,6 +1,7 @@
 // Rust's `std::f32`: the constants of mathematics as `f32`s, `consts::PI` and the
 // others (the type's own, `f32::MAX` and the rest, are the prelude's), each the
 // float nearest the number, given by its bits.
+use std::intrinsics::{f32_of};
 pub mod consts {
     // Archimedes' constant, π
     pub const PI: f32 = f32_of(1078530011);

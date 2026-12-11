@@ -13,6 +13,7 @@
 //   scanline quadratic-Bezier outline rasterizer + LRU `GlyphCache`!
 // - `write_ppm` helper for visual inspection.
 
+use std::intrinsics::{int_and, int_shr};
 use std::vec::{Vec};
 use std::text::{String};
 use std::fs;

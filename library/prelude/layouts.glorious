@@ -7,13 +7,13 @@
 // lowering lays it out from the type (`Lower.Layout`), as Rust's
 // `size_of::<T>()` is the compiler's, `T` known at each copy of what asks
 // (`FnSig.targs`).
-fn size_of<T>() -> usize { let p: *mut T = PtrMut(0); size_of_at(p) }
-fn align_of<T>() -> usize { let p: *mut T = PtrMut(0); align_of_at(p) }
+pub fn size_of<T>() -> usize { let p: *mut T = PtrMut(0); size_of_at(p) }
+pub fn align_of<T>() -> usize { let p: *mut T = PtrMut(0); align_of_at(p) }
 // A type with one value, which is nothing: no payload, no finalizer (the
 // specification's `nil_represented`, 4): `()`, a struct with no fields, a
 // tuple or struct of such. Each that is has it, and no other.
 #[lang(NilRepresented)]
-trait NilRepresented {}
+pub trait NilRepresented {}
 
 // What a value is in memory: its bytes from an address, as its type lays
 // them out, written there and read back. Writing one moves it into memory

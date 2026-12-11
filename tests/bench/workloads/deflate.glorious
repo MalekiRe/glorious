@@ -3,6 +3,7 @@
 // matches of 3 to 258 bytes) and Huffman coding (codes built with a binary
 // heap, made canonical, packed into bytes), then decompressed bit by bit
 // and compared with the original.
+use std::intrinsics::{int_and, int_or, int_xor};
 use std::collections::{BinaryHeap};
 
 struct Rng { state: i64 }

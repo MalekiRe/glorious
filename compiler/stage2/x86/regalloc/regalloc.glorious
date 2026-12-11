@@ -2,6 +2,7 @@
 // Callee-saved GPRs (5): RBX, R12..R15; Caller-saved GPRs (5): RDI, RSI, R8..R10;
 // Caller-saved XMMs (13): XMM2..XMM14; Scratch: RAX, RCX, RDX, R11, XMM0, XMM1, XMM15.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 use std::vec::{Vec};
 use crate::stage2::ssa::{SNO, STy, SOp, SFn};
 use crate::stage2::ssa::opt::{for_op_vals, for_term_vals, term_succs, compute_rpo};

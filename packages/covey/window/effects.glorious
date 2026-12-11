@@ -9,6 +9,7 @@
 //     2. `WaylandConn` (pure-Glorious zero-dependency Linux Wayland client),
 //     3. Future Android `ANativeWindow` or custom embedded backends.
 
+use std::intrinsics::{ptr_read};
 use std::vec::{Vec};
 use super::scale::{Scale};
 use super::cursor::{CursorIcon};

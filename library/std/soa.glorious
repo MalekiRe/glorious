@@ -9,6 +9,7 @@
 //     lowering to 0B `.local` stack spill and 100% coalesced unit-stride `ld.global` / `st.global`
 //     (scalar & 128-bit `v4.f32`/`v4.u32`) across PTX, SPIR-V, and WebGPU WGSL.
 
+use std::intrinsics::{fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_copy, mem_free, ptr_at, ptr_const, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, repr_load, slice_at, slice_mut_at};
 use std::vec::{Vec};
 use std::comptime::{for_fields, for_fields_mut, for_fields_of, field_count, size_of_val, type_name};
 use std::simd::{F32x4, F32x8, F64x4, I32x4, U32x4};

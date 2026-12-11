@@ -14,6 +14,7 @@
 // - Merged damage rects (`UiDamage`) diffed against previous frame's `RenderCmd`s
 //   (idle frame = 0 dirty rects; small edit = tight dirty rect!).
 
+use std::intrinsics::{int_and, int_or};
 use std::vec::{Vec};
 use std::text::{String};
 use super::layout::{

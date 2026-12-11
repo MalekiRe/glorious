@@ -7,6 +7,7 @@
 //   4. Vectorized f32x4 + Warp/Block Parallel Reduction (4M f32s = 16 MB)
 //   5. 512x512 GPU Raytracer (3 spheres + checkerboard plane + shadows + Phong shading)
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit, monotonic};
 use std::gpu::{

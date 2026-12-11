@@ -8,6 +8,7 @@
 //   - Per-instruction `SInst.fast` -> LLVM `fast` math flags (`0xFE`)
 //   - Parallel multi-shard `.bc` emission with `par_join`
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Clock, monotonic};

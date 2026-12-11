@@ -2,6 +2,7 @@
 // tasks that take turns (`round_robin`), and a real OS-backed multi-threaded
 // work-stealing executor (`run_pool`, `run_async`).
 
+use std::intrinsics::{heap_new, heap_put, heap_take, os_yield_now};
 use std::generator::{Yield, yield, Coroutine, Generator, GeneratorStep, resume};
 use std::vec::{Vec, IntoIter, ToVec};
 use std::collections::{VecDeque};

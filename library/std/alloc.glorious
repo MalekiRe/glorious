@@ -14,6 +14,7 @@
 //   - `effect Alloc` + `handle_system_alloc` / `handle_allocator` for explicit
 //     effect-polymorphic allocation!
 
+use std::intrinsics::{fixed_ptr, mem_alloc, mem_alloc_unset, mem_free, mem_realloc_unset, ptr_mut_address};
 extern "C" {
     fn glo_alloc_sys_alloc(size: usize, align: usize, zeroed: i32) -> usize;
     fn glo_alloc_sys_realloc(ptr: usize, size: usize, align: usize, zeroed: i32) -> usize;

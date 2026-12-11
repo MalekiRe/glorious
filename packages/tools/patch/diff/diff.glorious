@@ -1,6 +1,7 @@
 // Semantic Diff, Static Safety Gate, Inlined-Callee Patch Closure Engine,
 // and Zero-Move Struct/Enum Layout Adapter (`patch::diff`).
 
+use std::intrinsics::{int_and, int_or, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::x86::meta::{MetaInfo, FnMeta, SrcFnMeta, StructMeta, EnumMeta};

@@ -2,7 +2,7 @@
 // An owned text that grows where it is, as Rust's `String`: inline up to 23
 // bytes (SSO: bit 63 of `buf[2]` set, byte 23 = `0x80 | len`), or heap
 // (`buf = [at, cap, len]`, bit 63 of `buf[2]` clear). (`std::text` names it again.)
-struct String { buf: [u64; 3] }
+pub struct String { buf: [u64; 3] }
 
 #[inline(always)]
 fn str_len_raw(s: &String) -> usize {
@@ -207,7 +207,7 @@ coerce string_as_str
 fn string_as_str<'a>(s: &'a String) -> &'a str { String::as_str(s) }
 
 // Text that can be appended to a `String`: `&str`, `String`, and `&String`.
-trait StrAppend {
+pub trait StrAppend {
     fn str_append_len(&Self) -> usize
     fn str_append_to(Self, &mut String)
 }
@@ -341,7 +341,7 @@ fn str_from_utf8<'a>(bytes: &'a [u8]) -> Option<&'a str> {
 }
 
 // What is text to borrow: `&str` and `String` (Rust's `AsRef<str>`).
-trait AsStr { fn as_str(&Self) -> &str }
+pub trait AsStr { fn as_str(&Self) -> &str }
 impl<'a> AsStr for StrRef<'a> { fn as_str(s: &StrRef<'a>) -> &str { *s } }
 impl AsStr for String { fn as_str(s: &String) -> &str { String::as_str(s) } }
 
@@ -604,7 +604,7 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
 
 // A text's characters, decoded from UTF-8 one at a time, from the front
 // (`at`) and from the back (`end`).
-struct Chars<'a> { text: &'a str, at: usize, end: usize }
+pub struct Chars<'a> { text: &'a str, at: usize, end: usize }
 impl<'a> Chars<'a> {
     // The next character of bytes held in a `Vec`, read as its elements.
     fn next_typed(it: &mut Chars<'a>, bytes: &Vec<u8>) -> Option<char> {
@@ -666,8 +666,8 @@ impl String {
 
 // What a value is written as for a reader, `{}`, as Rust's `Display`; and for
 // a programmer, `{:?}`, as Rust's `Debug`. Each writes into a `Formatter`.
-trait Display { fn fmt(&Self, &mut Formatter) }
-trait Debug {
+pub trait Display { fn fmt(&Self, &mut Formatter) }
+pub trait Debug {
     fn fmt(value: &Self, out: &mut Formatter) {
         if(comptime_ops::is_enum_of(value)) {
             comptime_ops::for_variants(value) { vname, payload =>
@@ -722,12 +722,12 @@ trait Debug {
 }
 
 // Why writing failed.
-enum FormatError { OutputLimit, InvalidIndent }
+pub enum FormatError { OutputLimit, InvalidIndent }
 
 // Where a value is written: the text so far, how deep the indentation is,
 // how wide a step of it is, and whether the line being written has nothing
 // on it yet.
-struct Formatter { text: String, depth: i64, width: i64, fresh: Bool }
+pub struct Formatter { text: String, depth: i64, width: i64, fresh: Bool }
 
 impl Formatter {
     pub fn new() -> Self { Self { text: String::new(), depth: 0, width: 4, fresh: true } }
@@ -819,18 +819,18 @@ impl Ord for String {
 }
 
 // What a value is written as, by `Display` and by `Debug`.
-fn format<T: Display>(value: &T) -> String where T: Use<[1, 1]> {
+pub fn format<T: Display>(value: &T) -> String where T: Use<[1, 1]> {
     let mut out = Formatter::new();
     Display::fmt(value, &mut out);
     match(out) { Formatter { text, depth, width, fresh } => text }
 }
-fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
+pub fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
     let mut out = Formatter::new();
     Debug::fmt(value, &mut out);
     match(out) { Formatter { text, depth, width, fresh } => text }
 }
 // `x.to_string()`: what `Display` writes it as, as Rust's.
-fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
+pub fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
 
 impl<'a, T> Display for &'a T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) } }
 impl<'a, T> Display for &'a mut T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) } }
@@ -2151,7 +2151,7 @@ impl FromStr for f32 {
 }
 
 // Zero-allocation streaming text builder over heterogeneous tuples.
-trait WritePart { fn write_part(Self, &mut String) -> () }
+pub trait WritePart { fn write_part(Self, &mut String) -> () }
 impl<'a> WritePart for &'a str { fn write_part(v: &'a str, out: &mut String) { String::push_str(out, v) } }
 impl<'a> WritePart for &'a String { fn write_part(v: &'a String, out: &mut String) { String::push_str(out, String::as_str(v)) } }
 impl WritePart for String { fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) } }
@@ -2180,9 +2180,9 @@ impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
     }
 }
 
-fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
-fn fmt_cap<P: WritePart>(cap: usize, parts: P) -> String { let mut out = String::with_capacity(cap); WritePart::write_part(parts, &mut out); out }
-fn str_cat<P: WritePart>(parts: P) -> String { fmt_cap(32, parts) }
+pub fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
+pub fn fmt_cap<P: WritePart>(cap: usize, parts: P) -> String { let mut out = String::with_capacity(cap); WritePart::write_part(parts, &mut out); out }
+pub fn str_cat<P: WritePart>(parts: P) -> String { fmt_cap(32, parts) }
 
 // Bounds- and UTF-8 char-boundary-checked range slicing for `String` and `&str`.
 #[inline(never)]

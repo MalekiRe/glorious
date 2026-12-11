@@ -3,6 +3,7 @@
 // neighbours are found through a uniform grid rebuilt every step; 200
 // steps. The particles are structs in a `Vec`, and so are the grid's cells.
 
+use std::intrinsics::{int_and};
 struct Rng { state: i64 }
 impl Rng {
     fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }

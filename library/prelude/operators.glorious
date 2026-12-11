@@ -10,14 +10,14 @@ infixl 7 %
 // is written, `T: Add`. Its `Output` of a whole number not yet decided is
 // that number's type, which the checker knows it by, `#[lang(Add)]`.)
 #[lang(Add)]
-trait Add<R = Self> { type Output; fn +(Self, R) -> Output }
-trait Sub { fn -(Self, Self) -> Self }
-trait Mul { fn *(Self, Self) -> Self }
-trait Div { fn /(Self, Self) -> Self }
-trait Rem { fn %(Self, Self) -> Self }
+pub trait Add<R = Self> { type Output; fn +(Self, R) -> Output }
+pub trait Sub { fn -(Self, Self) -> Self }
+pub trait Mul { fn *(Self, Self) -> Self }
+pub trait Div { fn /(Self, Self) -> Self }
+pub trait Rem { fn %(Self, Self) -> Self }
 // `-` before a value is `negate`; between two it is the `-` above.
 prefix 9 - = negate
-trait Neg { fn negate(Self) -> Self }
+pub trait Neg { fn negate(Self) -> Self }
 // Bitwise operators: `&`, `|`, `^`, `<<`, `>>`, and unary `~` (`bit_not`).
 infixl 7 & = bit_and
 infixl 6 | = bit_or
@@ -25,13 +25,13 @@ infixl 6 ^ = bit_xor
 prefix 9 ~ = bit_not
 // Compound in-place addition (`+=`), e.g. `String += &str`.
 #[lang(AddAssign)]
-trait AddAssign<R = Self> { fn add_assign(&mut Self, R) }
+pub trait AddAssign<R = Self> { fn add_assign(&mut Self, R) }
 // The bits of a whole number; `shl` and `shr` move them up and down.
 // What a callable given to a function that holds a value that has to be
 // used while it calls it says: that it comes back, and jumps to no label.
-trait Returns {}
+pub trait Returns {}
 
-trait Bits {
+pub trait Bits {
     fn bit_and(Self, Self) -> Self
     fn bit_or(Self, Self) -> Self
     fn bit_xor(Self, Self) -> Self
@@ -43,7 +43,7 @@ trait Bits {
 }
 
 // What a test gives, 1 or 0, as truth.
-fn bool(n: i32) -> Bool {
+pub fn bool(n: i32) -> Bool {
     match(n) { 0 => false, _ => true }
 }
 
@@ -61,7 +61,7 @@ infix 4 != ref ne
 // Rust's `PartialEq::eq` and `PartialOrd::lt` do: of a value that is
 // copied, as `==` and `<` say; a type that is not says its own.
 #[lang(Eq)]
-trait Eq {
+pub trait Eq {
     fn ==(a: Self, b: Self) -> Bool { eq(&a, &b) }
     fn !=(a: Self, b: Self) -> Bool { not (a == b) }
     fn eq(a: &Self, b: &Self) -> Bool { *a == *b }
@@ -89,7 +89,7 @@ fn __default_eq<T>(a: &T, b: &T) -> Bool where T: Use<[1, 1]> {
         same
     }
 }
-trait Ord: Eq {
+pub trait Ord: Eq {
     fn <(Self, Self) -> Bool
     fn >(a: Self, b: Self) -> Bool { b < a }
     fn <=(a: Self, b: Self) -> Bool { not (b < a) }
@@ -104,7 +104,7 @@ impl<'a, T> Eq for &'a T where T: Eq { fn ==(a: &'a T, b: &'a T) -> Bool { eq(a,
 impl<'a, T> Ord for &'a T where T: Ord { fn <(a: &'a T, b: &'a T) -> Bool { lt(a, b) } }
 
 // The next whole number: what a range counts by.
-trait Step {
+pub trait Step {
     fn step_up(Self) -> Self;
     fn step_down(Self) -> Self;
 }
@@ -116,7 +116,7 @@ trait Step {
 // that of `B` or, `.._as`, of `L`, the implementation's list (what `..`
 // written in it is: what it spreads is as long as that).
 #[lang(Spread)]
-trait Spread { fn spread_length() -> i64 }
+pub trait Spread { fn spread_length() -> i64 }
 impl Spread for () { fn spread_length() -> i64 { 0 } }
 impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() } }
 #[lang(spread_split)]
@@ -139,7 +139,7 @@ fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<
 // Scoped split of a reference to a non-empty tuple `&(H, ..R)` into `(&H, &R)`,
 // keeping the tail view strictly scoped so references cannot escape.
 #[lang(with_spread_ref)]
-fn with_spread_ref<'a, H, R, Out, F, e: EffectRow>(p: &'a (H, ..R), f: F) -> Out / e
+pub fn with_spread_ref<'a, H, R, Out, F, e: EffectRow>(p: &'a (H, ..R), f: F) -> Out / e
 where
     F: Fn<(&'a H, &'a R), Output = Out, Effects = e> + Use<[1, 1]>,
     Out: Use<[1, 1]>

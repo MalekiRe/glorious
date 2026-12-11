@@ -1,5 +1,6 @@
 // Body type inference and trait/effect solving on flat-arena HIR (`front::hir`).
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind, digit_of};

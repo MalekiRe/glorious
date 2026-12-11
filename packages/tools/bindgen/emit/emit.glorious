@@ -2,6 +2,7 @@
 // keyword escaping, opaque/union/bitfield fallback, pointer-return ABI wrappers,
 // and `--verify-layout` comptime_assert generation.
 
+use std::intrinsics::{ptr_address, ptr_at, ptr_mut_address, ptr_mut_at};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Process, ProcessEnvironment};

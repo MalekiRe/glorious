@@ -7,6 +7,7 @@
 //   - Linux / macOS: system OpenSSL (`libssl.so.3` / `libssl.dylib` via `dlopen`)
 // Zero extra link flags required on either platform.
 
+use std::intrinsics::{ptr_mut_address};
 use std::c::{c_string, text_at, read_bytes, malloc, free};
 use std::net::{Net, to_socket_addrs, socket_connect};
 use std::vec::{Vec};

@@ -7,6 +7,7 @@
 //   over `MockCompositor`, Linux `WaylandConn`, or any `WindowBackend` handler,
 //   passing linear `FrameTicket` (`Use<[1, 1]>`) through `Redraw`!
 
+use std::intrinsics::{int_or};
 use std::vec::{Vec};
 use super::scale::{Scale};
 use super::pacer::{Pacer, Paced};

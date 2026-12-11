@@ -10,6 +10,7 @@
 //   3. Full TypeScript `.d.ts` declarations (`WasmLoadOptions`, `GloriousWasmModule`,
 //      `BrowserHostOptions`, `GloriousBrowserHost`, `GloriousBrowserInstance`)
 
+use std::intrinsics::{char_of};
 use std::vec::{Vec};
 use crate::stage2::core::{EXP_C};
 use crate::stage2::ssa::{STy, SFn, SProg};

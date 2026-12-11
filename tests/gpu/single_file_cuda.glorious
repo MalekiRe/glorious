@@ -3,6 +3,7 @@
 // live in the same file as `fn main()`, are automatically compiled and embedded at
 // compile time, and launch directly on the RTX 3080 with ZERO manual `glorious2 ptx` step!
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::gpu::{

@@ -72,3 +72,4 @@ pub mod sync;
 pub mod channel;
 pub mod cell;
 pub mod alloc;
+pub mod intrinsics;

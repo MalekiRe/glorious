@@ -2,6 +2,7 @@
 // Wraps `runtime/hotpatch.c` ELF64 metadata reading, ptrace multi-thread
 // safe-point patching, near-`.text` mmap injection, and multi-level rollback.
 
+use std::intrinsics::{ptr_mut_address};
 use std::vec::{Vec};
 use std::c::{c_string, free};
 

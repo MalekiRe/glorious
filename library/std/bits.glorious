@@ -3,6 +3,7 @@
 // (`__builtin_ctz*`, `__builtin_clz*`, `__builtin_popcount*`, `__builtin_bswap*`,
 // `__builtin_bitreverse*`, `__uint128_t`), safe for all inputs including 0.
 
+use std::intrinsics::{fixed_ptr, ptr_mut_address};
 extern "C" {
     fn glo_intr_ctz_u32(x: u32) -> u32;
     fn glo_intr_ctz_u64(x: u64) -> u32;

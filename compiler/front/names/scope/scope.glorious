@@ -63,7 +63,8 @@ pub fn gather(p: &mut Program) {
             let (name, (s, e), inline, vis) = mod_info(ftree(p, it.file), n);
             when(inline and { name.len() > 0 }) {
                 let child = Vec::from_array([String::from("%prelude"), name]);
-                let d = module_decl(p, &child, it.file, s, e); gather_at(p, it.file, n, child, 0, d, vis == V_PRIV)
+                let is_internal_mod = child[1].as_str().starts_with("__");
+                let d = module_decl(p, &child, it.file, s, e); gather_at(p, it.file, n, child, 0, d, vis == V_PRIV or { is_internal_mod })
             }
         }
     };
@@ -129,7 +130,7 @@ fn get_count(m: &HashMap<String, usize>, s: &str) -> usize { HashMap::get_or(m, 
 
 fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_only: Bool, out: &mut HashMap<String, Bool>) {
     let path = copy_path(mpath(p, m));
-    let (everyone, n_items) = (is_prelude_path(&path) and { path.len() == 1 }, p.modules[m].items.len());
+    let n_items = p.modules[m].items.len();
     let (mut ctors, mut methods): (HashMap<String, usize>, HashMap<String, usize>) = (HashMap::new(), HashMap::new());
     for_n(n_items) { i =>
         let it = item_at(p, m, i); let t = ftree(p, it.file); let n = Tree::inner_item(t, it.node);
@@ -144,7 +145,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_on
     for_n(n_items) { i =>
         let it = item_at(p, m, i); let f = it.file;
         let n = Tree::inner_item(ftree(p, f), it.node); let k = Tree::kind(ftree(p, f), n);
-        let vis = if(everyone) { V_PUB } else { vis_of(ftree(p, f), n) };
+        let vis = vis_of(ftree(p, f), n);
         match(k) {
             Kind::Fn => add_named(p, m, f, n, K_FN, vis, &path, taken, names_only, out); (),
             Kind::Const => add_named(p, m, f, n, K_CONST, vis, &path, taken, names_only, out); (),
@@ -182,7 +183,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_on
                     let fn_n = Tree::inner_item(ftree(p, f), raw_fn);
                     let fk = Tree::kind(ftree(p, f), fn_n);
                     when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
-                        let (own, v) = (String::from(Tree::name_text(ftree(p, f), fn_n)), if(everyone) { V_PUB } else { vis_of(ftree(p, f), fn_n) });
+                        let (own, v) = (String::from(Tree::name_text(ftree(p, f), fn_n)), vis_of(ftree(p, f), fn_n));
                         let o = add_decl(p, m, f, fn_n, str_cat((&ty, "::", &own)), if(fk == Kind::Fn) { K_FN } else { K_CONST }, v, &path, taken, names_only, out);
                         when(o != NO) { p.decls[o].own_type = clone(&ty); p.decls[o].own_name = own }
                     }
@@ -268,9 +269,10 @@ fn resolve_bound(p: &Program, m: usize, space: i64, name: &str) -> (usize, usize
         }
     };
     when(first == NO and { p.modules[m].has_prelude }) {
+        let in_pre = is_prelude_path(mpath(p, m));
         each_bound_named(p, 0, name) { idx =>
             let b = bound_at(p, 0, idx);
-            when(first == NO and { b.rank == 0 } and { space_of(p.decls[b.decl].kind) == space }) { first = b.decl }
+            when(first == NO and { b.rank == 0 } and { b.shown == V_PUB or { in_pre } } and { space_of(p.decls[b.decl].kind) == space }) { first = b.decl }
         }
     };
     when(first == NO and { p.modules[m].has_lib_prelude }) {
@@ -320,9 +322,10 @@ pub fn has_postfix_fixity(p: &Program, m: usize, name: &str) -> Bool {
     };
     in_m or {
         m < p.modules.len() and { p.modules[m].has_prelude } and { p.modules.len() > 0 } and {
+            let in_pre = is_prelude_path(mpath(p, m));
             any_of(p.modules[0].fixities.len()) { i =>
                 let fx = &p.modules[0].fixities[i];
-                fx.is_postfix and { fx.op.as_str() == name }
+                fx.is_postfix and { fx.op.as_str() == name } and { fx.vis == V_PUB or { in_pre } }
             }
         }
     }
@@ -456,7 +459,7 @@ pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
     };
     p.modules[m].state = ScopeState::Resolving; Vec::push(&mut p.busy, m);
     for_n(p.modules[m].own.len()) { k => let d = p.modules[m].own[k]; let v = p.decls[d].vis; push_decl_bound(p, m, d, v, 0) };
-    for_range(1, p.modules.len()) { k => when(p.modules[k].parent == m and { p.modules[k].decl != NO }) { let d = p.modules[k].decl; push_decl_bound(p, m, d, V_PUB, 0) } };
+    for_range(1, p.modules.len()) { k => when(p.modules[k].parent == m and { p.modules[k].decl != NO }) { let d = p.modules[k].decl; let mv = if(p.modules[k].hidden) { V_PRIV } else { V_PUB }; push_decl_bound(p, m, d, mv, 0) } };
     collect_module_fixities(p, m);
     for_n(p.modules[m].items.len()) { i =>
         let it = item_at(p, m, i); let n = Tree::inner_item(ftree(p, it.file), it.node);
@@ -634,7 +637,7 @@ fn enter(p: &mut Program, viewer: usize, target: usize, at: &At, start: usize, e
         let mut parent = copy_path(mpath(p, target)); Vec::pop(&mut parent);
         let msg = {
             let pr: &Program = p;
-            if(same_path(mpath(pr, viewer), &parent) or { is_prefix(mpath(pr, target), mpath(pr, viewer)) }) { String::new() }
+            if(same_path(mpath(pr, viewer), &parent) or { is_prefix(mpath(pr, target), mpath(pr, viewer)) } or { is_prelude_path(&parent) and { is_library_path(mpath(pr, viewer)) } }) { String::new() }
             else { str_cat((show_path(mpath(pr, viewer)), " cannot name ", show_path(mpath(pr, target)), ", which is private to ", show_path(&parent), ": only a `pub mod` can be named from outside the module it is written in")) }
         };
         when(msg.len() > 0) { error(p, at, start, end, msg, P_RESOLVE) }
@@ -698,7 +701,7 @@ pub fn check_sealed(p: &mut Program, here: usize, written: &str, d: usize, at: &
 pub fn prelude_not_in(p: &mut Program, here: usize, space: i64, name: &str, at: &At, start: usize, end: usize) -> Bool {
     let mp = mpath(p, here); let library = (mp.len() > 0 and { mp[0].as_str() == "std" }) or { here == 0 };
     if(p.bare and { not(library) }) {
-        let found = { let pr: &Program = p; let own = mown(pr, 0); any_of(own.len()) { k => space_of(pr.decls[own[k]].kind) == space and { pr.decls[own[k]].name.as_str() == name } } };
+        let found = { let pr: &Program = p; let own = mown(pr, 0); any_of(own.len()) { k => pr.decls[own[k]].vis == V_PUB and { space_of(pr.decls[own[k]].kind) == space } and { pr.decls[own[k]].name.as_str() == name } } };
         when(found) { error(p, at, start, end, str_cat(("unknown name `", name, "`: the prelude is not brought in here (`use prelude::", name, ";`)")), P_RESOLVE) }; found
     } else { false }
 }
@@ -756,7 +759,8 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                     let pr: &Program = p; let mut o = NO;
                     each_bound_named(pr, here, last.as_str()) { idx => let d = bound_at(pr, here, idx).decl; when(o == NO and { is_owner_kind(pr.decls[d].kind) }) { o = d } };
                     when(o == NO and { pr.modules[here].has_prelude }) {
-                        each_bound_named(pr, 0, last.as_str()) { idx => let b = bound_at(pr, 0, idx); when(o == NO and { b.rank == 0 } and { is_owner_kind(pr.decls[b.decl].kind) }) { o = b.decl } }
+                        let in_pre = is_prelude_path(mpath(pr, here));
+                        each_bound_named(pr, 0, last.as_str()) { idx => let b = bound_at(pr, 0, idx); when(o == NO and { b.rank == 0 } and { b.shown == V_PUB or { in_pre } } and { is_owner_kind(pr.decls[b.decl].kind) }) { o = b.decl } }
                     };
                     when(o == NO and { pr.modules[here].has_lib_prelude }) {
                         for_n(pr.prelude_bounds.len()) { k => let pb = &pr.prelude_bounds[k]; when(o == NO and { pb.0.as_str() == last.as_str() } and { is_owner_kind(pr.decls[pb.1].kind) }) { o = pb.1 } }
@@ -784,7 +788,11 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                 } else when(n == 2 and { is_builtin_type(last.as_str()) }) {
                     let own_name = str_cat((&last, "::", &name));
                     let inherent = own_value(p, 0, own_name.as_str());
-                    when(inherent != NO) { out.decls[n - 1] = inherent; out.how = R_FOUND }
+                    when(inherent != NO) {
+                        let ok = { let pr: &Program = p; here == 0 or { is_prelude_path(mpath(pr, here)) } or { visible(pr.decls[inherent].vis, mpath(pr, 0), mpath(pr, here)) } };
+                        when(not(ok)) { priv_err(p, at, ns, ne, own_name.as_str(), 0) };
+                        out.decls[n - 1] = inherent; out.how = R_FOUND
+                    }
                 }
         }
     }; out
@@ -829,8 +837,9 @@ fn ctors_by_last(p: &Program, m: usize, name: &str) -> Vec<usize> {
     let scope = mscope(p, m);
     for_n(scope.len()) { k => let d = scope[k].decl; when(p.decls[d].kind == K_CTOR and { p.decls[d].own_name.as_str() == name } and { scope[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } };
     when(p.modules[m].has_prelude) {
+        let in_pre = is_prelude_path(mpath(p, m));
         let psc = mscope(p, 0);
-        for_n(psc.len()) { k => let d = psc[k].decl; when(psc[k].rank == 0 and { p.decls[d].kind == K_CTOR } and { p.decls[d].own_name.as_str() == name } and { psc[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } }
+        for_n(psc.len()) { k => let d = psc[k].decl; when(psc[k].rank == 0 and { psc[k].shown == V_PUB or { in_pre } } and { p.decls[d].kind == K_CTOR } and { p.decls[d].own_name.as_str() == name } and { psc[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } }
     }; out
 }
 

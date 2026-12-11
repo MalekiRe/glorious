@@ -3,6 +3,7 @@
 // 20% packet loss + reordering retransmission, NAT-blocked Iroh Relay, STUN, DISCO hole-punching,
 // ALPN Router, NodeTicket, and Linear `Use<[1, 1]>` Connection/Stream safety.
 
+use std::intrinsics::{int_xor};
 pub mod crypto;
 pub mod wire;
 pub mod tls;

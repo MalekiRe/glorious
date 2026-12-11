@@ -36,6 +36,40 @@ impl Debug for Utf8Error {
     }
 }
 
+use std::intrinsics::{ptr_mut_address, str_at};
+
+fn ascii_lower_byte(b: u8) -> u8 { if(b >= 65u8 and { b <= 90u8 }) { b + 32u8 } else { b } }
+
+fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
+    let n = bytes.len();
+    let mut i = from;
+    let mut bad = n;
+    let mut width = 0;
+    let mut kind = 0;
+    while({ i < n and { bad == n } }) {
+        let b0 = int(*element_at(&bytes, i));
+        if(b0 < 128) { i = i + 1 } else {
+            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 } else { if(b0 >= 224 and { b0 <= 239 }) { 2 } else { if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 } } };
+            if(need == 0) { bad = i; width = 1; kind = if(b0 < 192) { 1 } else { if(b0 < 194) { 3 } else { 5 } } } else {
+                let low = if(b0 == 224) { 160 } else { if(b0 == 240) { 144 } else { 128 } };
+                let high = if(b0 == 237) { 159 } else { if(b0 == 244) { 143 } else { 191 } };
+                let mut k = 1;
+                let mut ok = true;
+                while({ ok and { k <= need } }) {
+                    if(i + k >= n) { ok = false; bad = i; width = 0; kind = 6 } else {
+                        let b = int(*element_at(&bytes, i + k));
+                        if(k == 1 and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
+                            ok = false; bad = i; width = 1; kind = if(b0 == 237) { 4 } else { if(b0 == 244) { 5 } else { 3 } }
+                        } else { if(b < 128 or { b > 191 }) { ok = false; bad = i; width = k; kind = 2 } else { k = k + 1 } }
+                    }
+                };
+                if(ok) { i = i + need + 1 } else { () }
+            }
+        }
+    };
+    (bad, width, kind)
+}
+
 // Bytes as borrowed text, if they are UTF-8: Rust's `std::str::from_utf8`.
 pub fn from_utf8<'a>(bytes: &'a [u8]) -> Result<&'a str, Utf8Error> {
     let (bad, width, why) = utf8_bad_from(bytes, 0);
@@ -53,7 +87,7 @@ pub fn utf8_valid_prefix(bytes: &[u8]) -> usize { utf8_bad_from(bytes, 0).0 }
 pub fn ascii_eq_ignore_case(left: &[u8], right: &[u8]) -> Bool {
     if(left.len() != right.len()) { false } else {
         let mut i = 0;
-        while({ i < left.len() and { str_ascii_lower(*element_at(&left, i)) == str_ascii_lower(*element_at(&right, i)) } }) { i = i + 1 };
+        while({ i < left.len() and { ascii_lower_byte(*element_at(&left, i)) == ascii_lower_byte(*element_at(&right, i)) } }) { i = i + 1 };
         i == left.len()
     }
 }

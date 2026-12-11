@@ -1,5 +1,6 @@
 // What is iterated, and what iterates: `Iterator` and `IntoIterator` are the
 // prelude's (`prelude/vec.glorious`), named here again.
+use std::intrinsics::{align_of_at, fixed_len_at, fixed_ptr, int_sub, int_wrapping_add, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref_at, ptr_read, ptr_ref_at, size_of_at, str_at};
 pub use prelude::{
     Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back,
     Range, RangeInclusive, RevRange, RevRangeInclusive, StepRange, StepRangeInclusive,

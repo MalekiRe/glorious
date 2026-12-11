@@ -1,6 +1,7 @@
 // Effect handlers at work: a binary tree's keys walked by a generator,
 // consumed by a handler that sums them and as iterators compared pairwise
 // (same fringe); and a counter kept by a state effect in a loop.
+use std::intrinsics::{int_and};
 use std::generator::{Yield, yield, generator, iterate};
 use std::iterator::{next};
 

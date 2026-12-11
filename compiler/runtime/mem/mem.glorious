@@ -1,6 +1,7 @@
 // Low-level libc FFI, global .bss state offsets, per-thread TLS block,
 // raw memory helpers, and the native allocator / closure-env hooks (`glo3_*`).
 
+use std::intrinsics::{atomic_cmpxchg, atomic_load, atomic_rmw, atomic_store, fixed_ptr, int_and, int_xor, ptr_address, ptr_at, ptr_mut_address, ptr_mut_at, ptr_read, ptr_write};
 pub extern "C" {
     fn glo3_rt_state() -> usize;
     fn glo3_switch(save: usize, to: usize);

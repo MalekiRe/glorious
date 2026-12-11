@@ -2,6 +2,7 @@
 // (arithmetic, bitwise ops, comparisons, branches, function calls/returns with
 // local frames, and heap array allocation/load/store) for ~40M instructions.
 
+use std::intrinsics::{int_and, int_shr, int_xor};
 enum Op {
     Push(i64),
     Pop,

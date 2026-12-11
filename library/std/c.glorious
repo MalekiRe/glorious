@@ -1,6 +1,7 @@
 // What C has: its memory, and texts as it writes them. Everything here is
 // unsafe: an address is whatever a program says it is.
 
+use std::intrinsics::{ptr_read, ptr_write, vec_append_raw};
 use std::vec::{Vec};
 use std::value::{Rejected};
 

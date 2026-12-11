@@ -4,6 +4,7 @@
 // 100% standalone & CPU-only: parses PTX emitted by `stage2::cuda` (or any standard
 // PTX 7.x/8.x module) without requiring `ptxas` or a GPU driver.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 

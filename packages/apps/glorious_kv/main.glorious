@@ -15,6 +15,7 @@
 //       SET <k> <v> | GET <k> | DEL <k> | BEGIN | COMMIT | ROLLBACK | COMPACT | STATS | KEYS | PING | QUIT
 //   - 100% safe Glorious (zero `unsafe` blocks)
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 use std::collections::{BTreeMap};
 use std::env::{args};
 use std::fs::{File, OpenMode, remove_file};

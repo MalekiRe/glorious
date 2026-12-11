@@ -5,6 +5,7 @@
 //   payload length encoding
 // - Effect-polymorphic `ws_send_frame` / `ws_recv_frame` over `HttpNet`
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::bytes::{base64_encode, Base64Options, Base64Alphabet, Padding};
 use super::http::{

@@ -3,6 +3,7 @@
 // chains, decompresses back, verifies byte-for-byte roundtrip equality, and
 // prints compressed size and checksum.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 const WIN_SIZE: usize = 32768;
 const WIN_MASK: usize = 32767;
 const HASH_SIZE: usize = 32768;

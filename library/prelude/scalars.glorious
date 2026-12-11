@@ -7,12 +7,12 @@
 // The `i64` a whole number or a character is; of a floating point number,
 // what is before its point, as `as` gives it: the nearest bound where it is
 // beyond one, 0 of a NaN.
-trait ToInt { fn int(Self) -> i64 }
+pub trait ToInt { fn int(Self) -> i64 }
 
 // A whole number of one type as one of another, `let b: u8 = to(n)`, if it
 // fits: through the widest type, which holds every value but the upper half
 // of `u128`.
-trait Whole {
+pub trait Whole {
     fn whole(Self) -> i128
     fn of_whole(i128) -> Self
 }
@@ -20,24 +20,24 @@ impl Whole for char {
     fn whole(c: char) -> i128 { (char_bits(c) as i128) }
     fn of_whole(n: i128) -> char { char(n as i64) else { '\u{FFFD}' } }
 }
-fn to<T, U>(x: T) -> U where T: Whole, U: Whole, T: Use<[1, 1]>, U: Use<[1, 1]> { of_whole(whole(x)) }
+pub fn to<T, U>(x: T) -> U where T: Whole, U: Whole, T: Use<[1, 1]>, U: Use<[1, 1]> { of_whole(whole(x)) }
 
 // One type made from another: `impl From<Meters> for Feet`, plus the
 // reciprocal `Into<T>`, fallible `TryFrom<T>` / `TryInto<T>`, and cheap
 // reference conversions `AsRef<T>` / `AsMut<T>`.
-trait From<T> { fn from(T) -> Self }
+pub trait From<T> { fn from(T) -> Self }
 impl<T> From<T> for T where T: Use<[1, 1]> {
     fn from(value: T) -> T { value }
 }
-trait Into<T> { fn into(Self) -> T }
+pub trait Into<T> { fn into(Self) -> T }
 impl<T, U> Into<U> for T where U: From<T>, T: Use<[1, 1]>, U: Use<[1, 1]> {
     fn into(value: T) -> U { <U as From<T>>::from(value) }
 }
-trait TryFrom<T> {
+pub trait TryFrom<T> {
     type Error;
     fn try_from(T) -> Result<Self, Error>
 }
-trait TryInto<T> {
+pub trait TryInto<T> {
     type Error;
     fn try_into(Self) -> Result<T, Error>
 }
@@ -45,8 +45,8 @@ impl<T, U> TryInto<U> for T where U: TryFrom<T>, T: Use<[1, 1]>, U: Use<[1, 1]> 
     type Error = <U as TryFrom<T>>::Error;
     fn try_into(value: T) -> Result<U, <U as TryFrom<T>>::Error> { <U as TryFrom<T>>::try_from(value) }
 }
-trait AsRef<T> { fn as_ref(&Self) -> &T }
-trait AsMut<T> { fn as_mut(&mut Self) -> &mut T }
+pub trait AsRef<T> { fn as_ref(&Self) -> &T }
+pub trait AsMut<T> { fn as_mut(&mut Self) -> &mut T }
 
 // How numbers are written as text: their characters put after a `String`'s.
 mod number_text {
@@ -157,9 +157,29 @@ use number_text::{push_whole, push_unsigned, push_float};
 // have one says nothing of what is at the address; reading and writing
 // there is unsafe, and the library's to give.
 #[lang(Ptr)]
-struct Ptr<T>(usize)
+pub struct Ptr<T>(usize)
 #[lang(PtrMut)]
-struct PtrMut<T>(usize)
+pub struct PtrMut<T>(usize)
+
+impl<T> Ptr<T> {
+    pub fn from_addr(address: usize) -> *const T { Ptr(address) }
+    pub fn addr(p: *const T) -> usize { p.0 }
+}
+impl<T> PtrMut<T> {
+    pub fn from_addr(address: usize) -> *mut T { PtrMut(address) }
+    pub fn addr(p: *mut T) -> usize { p.0 }
+    pub fn as_const(p: *mut T) -> *const T { Ptr(p.0) }
+    pub fn beside(base: *mut T, address: usize) -> *mut T { let mut p = base; p.0 = address; p }
+    pub fn elem(at: *mut T, i: usize) -> *mut T { ptr_elem(at, i) }
+    pub fn offset(p: *mut T, n: usize) -> *mut T { ptr_offset(p, n) }
+}
+
+pub mod __lib {
+    pub unsafe fn mk_slice_at<'a, T>(at: *mut T, len: usize) -> &'a [T] { slice_at(at, len) }
+    pub unsafe fn mk_slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { slice_mut_at(at, len) }
+    pub unsafe fn mk_str_at<'a>(at: usize, len: usize) -> &'a str { str_at(at, len) }
+    pub unsafe fn raw_vec_append<T>(v: &mut Vec<T>, from: usize, count: usize) { vec_append_raw(v, from, count) }
+}
 
 #[lang(ptr_at)]
 fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
@@ -168,8 +188,12 @@ fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
 // Native code is told that nothing a `&` reference reaches changes while it
 // is live, unless it is in one of these (`docs/unsafe.md`): a type that
 // changes what it holds through `&self` holds it in one.
-struct UnsafeCell<T> { value: [T; 1] }
+pub struct UnsafeCell<T> { value: [T; 1] }
 impl<T> Use<[0, 1]> for UnsafeCell<T> {}
+impl<T> UnsafeCell<T> {
+    pub fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value: [value] } }
+    pub fn get(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell.value) } }
+}
 fn unsafe_cell_new<T>(value: T) -> UnsafeCell<T> { UnsafeCell { value: [value] } }
 fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell.value) } }
 // How many bytes a value of what a pointer is to takes, and at what
@@ -182,10 +206,10 @@ fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell
 // (Two words each, as Rust's: what they borrow is their type's `'a`, held by
 // no field. A `SliceMut` is used at most once, as a `&mut` is: never two.)
 #[lang(SliceRef)]
-struct SliceRef<'a, T> { at: *mut T, len: usize }
+pub struct SliceRef<'a, T> { at: *mut T, len: usize }
 impl<'a, T> Use<[0, *]> for SliceRef<'a, T> {}
 #[lang(SliceMut)]
-struct SliceMut<'a, T> { at: *mut T, len: usize }
+pub struct SliceMut<'a, T> { at: *mut T, len: usize }
 impl<'a, T> Use<[0, 1]> for SliceMut<'a, T> {}
 // So many `T`s from where a pointer points, borrowed for as long as the
 // caller says: the caller's to get right.
@@ -196,34 +220,34 @@ unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { SliceMut 
 // (Its length from the array, not from `N`: a coercion is given no
 // trait.)
 coerce fixed_slice
-fn fixed_slice<'a, T, N>(a: &'a [T; N]) -> &'a [T] {
+pub fn fixed_slice<'a, T, N>(a: &'a [T; N]) -> &'a [T] {
     unsafe { SliceRef { at: fixed_ptr(a), len: fixed_len_at(a) } }
 }
 coerce fixed_slice_mut
-fn fixed_slice_mut<'a, T, N>(a: &'a mut [T; N]) -> &'a mut [T] {
+pub fn fixed_slice_mut<'a, T, N>(a: &'a mut [T; N]) -> &'a mut [T] {
     unsafe { SliceMut { at: fixed_ptr(&*a), len: fixed_len_at(&*a) } }
 }
 // An array's elements as a slice, and by reference, as Rust's arrays have.
 impl<T, N> Fixed<T, N> {
-    fn as_slice<'a>(a: &'a Self) -> &'a [T] { fixed_slice(a) }
-    fn as_mut_slice<'a>(a: &'a mut Self) -> &'a mut [T] { fixed_slice_mut(a) }
-    fn iter<'a>(a: &'a Self) -> SliceIter<'a, T> { SliceIter { rest: fixed_slice(a) } }
+    pub fn as_slice<'a>(a: &'a Self) -> &'a [T] { fixed_slice(a) }
+    pub fn as_mut_slice<'a>(a: &'a mut Self) -> &'a mut [T] { fixed_slice_mut(a) }
+    pub fn iter<'a>(a: &'a Self) -> SliceIter<'a, T> { SliceIter { rest: fixed_slice(a) } }
 }
 impl<'a, T> SliceRef<'a, T> {
-    fn len(s: Self) -> usize { s.len }
-    fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
+    pub fn len(s: Self) -> usize { s.len }
+    pub fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
     // The element at a place, if there is one there.
-    fn get(s: Self, i: usize) -> Option<&'a T> {
+    pub fn get(s: Self, i: usize) -> Option<&'a T> {
         match(int_lt(i, s.len)) {
             0 => None,
             _ => Some(unsafe { ptr_ref(ptr_elem(s.at, i)) })
         }
     }
-    fn first(s: Self) -> Option<&'a T> { SliceRef::get(s, 0) }
-    fn last(s: Self) -> Option<&'a T> { match(int_lt(0, s.len)) { 0 => None, _ => SliceRef::get(s, int_sub(s.len, 1)) } }
+    pub fn first(s: Self) -> Option<&'a T> { SliceRef::get(s, 0) }
+    pub fn last(s: Self) -> Option<&'a T> { match(int_lt(0, s.len)) { 0 => None, _ => SliceRef::get(s, int_sub(s.len, 1)) } }
     // The elements from one place up to, not including, another, if both
     // are places of it (`s.get(from..to)` in Rust).
-    fn sub(s: Self, from: usize, to: usize) -> Option<&'a [T]> {
+    pub fn sub(s: Self, from: usize, to: usize) -> Option<&'a [T]> {
         match(int_mul(int_eq(int_lt(to, from), 0), int_eq(int_lt(s.len, to), 0))) {
             0 => None,
             _ => Some(unsafe { slice_at(ptr_elem(s.at, from), int_sub(to, from)) })
@@ -231,7 +255,7 @@ impl<'a, T> SliceRef<'a, T> {
     }
     // What is before a place, and what is from it on; the program stops
     // where the place is past its end, as Rust's does.
-    fn split_at(s: Self, mid: usize) -> (&'a [T], &'a [T]) {
+    pub fn split_at(s: Self, mid: usize) -> (&'a [T], &'a [T]) {
         match(int_eq(int_lt(s.len, mid), 0)) {
             0 => slice_split_oob(mid, s.len),
             _ => unsafe { (slice_at(s.at, mid), slice_at(ptr_elem(s.at, mid), int_sub(s.len, mid))) }
@@ -239,43 +263,43 @@ impl<'a, T> SliceRef<'a, T> {
     }
     // The first element and the rest, if there is one.
     #[inline(always)]
-    fn split_first(s: Self) -> Option<(&'a T, &'a [T])> {
+    pub fn split_first(s: Self) -> Option<(&'a T, &'a [T])> {
         match(int_lt(0, s.len)) {
             0 => None,
             _ => Some(unsafe { (ptr_ref_at(s.at, ptr_mut_address(s.at)), slice_at(ptr_elem(s.at, 1), int_sub(s.len, 1))) })
         }
     }
     // Its elements by reference, first to last.
-    fn iter(s: Self) -> SliceIter<'a, T> { SliceIter { rest: s } }
+    pub fn iter(s: Self) -> SliceIter<'a, T> { SliceIter { rest: s } }
     // Where its elements are.
-    fn as_ptr(s: Self) -> *mut T { s.at }
+    pub fn as_ptr(s: Self) -> *mut T { s.at }
 }
 impl<'a, T> SliceMut<'a, T> {
-    fn len(s: &Self) -> usize { s.len }
-    fn is_empty(s: &Self) -> Bool { int_eq(s.len, 0) == 1 }
-    fn get(s: &Self, i: usize) -> Option<&T> {
+    pub fn len(s: &Self) -> usize { s.len }
+    pub fn is_empty(s: &Self) -> Bool { int_eq(s.len, 0) == 1 }
+    pub fn get(s: &Self, i: usize) -> Option<&T> {
         match(int_lt(i, s.len)) {
             0 => None,
             _ => Some(unsafe { ptr_ref(ptr_elem(s.at, i)) })
         }
     }
-    fn get_mut(s: &mut Self, i: usize) -> Option<&mut T> {
+    pub fn get_mut(s: &mut Self, i: usize) -> Option<&mut T> {
         match(int_lt(i, s.len)) {
             0 => None,
             _ => Some(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) })
         }
     }
     // The same elements, to read.
-    fn as_slice<'b>(s: &'b Self) -> &'b [T] { unsafe { slice_at(s.at, s.len) } }
-    fn as_ptr(s: &Self) -> *mut T { s.at }
+    pub fn as_slice<'b>(s: &'b Self) -> &'b [T] { unsafe { slice_at(s.at, s.len) } }
+    pub fn as_ptr(s: &Self) -> *mut T { s.at }
 }
 // A slice's elements by reference, first to last (`Iterator` is
 // `std::iterator`'s).
-struct SliceIter<'a, T> { rest: &'a [T] }
+pub struct SliceIter<'a, T> { rest: &'a [T] }
 impl<'a, T> SliceIter<'a, T> {
     // The next element, if there is one.
     #[inline(always)]
-    fn next_ref(it: &mut Self) -> Option<&'a T> {
+    pub fn next_ref(it: &mut Self) -> Option<&'a T> {
         let n = it.rest.len;
         if(n == 0) { None } else {
             let p = it.rest.at;
@@ -284,10 +308,10 @@ impl<'a, T> SliceIter<'a, T> {
         }
     }
     // What is left.
-    fn as_slice(it: &Self) -> &'a [T] { it.rest }
+    pub fn as_slice(it: &Self) -> &'a [T] { it.rest }
     // Every element left, folded into one.
     #[inline(always)]
-    fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e
+    pub fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e
     where F: Fn<(A, &'a T), Output = A, Effects = e>, A: Use<[1, 1]> {
         match(SliceIter::next_ref(it)) {
             Some(x) => tail SliceIter::fold(it, f(acc, x), f),
@@ -350,19 +374,19 @@ impl<'a, T> Len for SliceMut<'a, T> { fn len(s: SliceMut<'a, T>) -> usize { s.le
 // (Two words, as Rust's: what it borrows is its type's `'a`, held by no
 // field.)
 #[lang(StrRef)]
-struct StrRef<'a> { at: usize, len: usize }
+pub struct StrRef<'a> { at: usize, len: usize }
 // So many bytes of text at an address, borrowed for as long as the caller
 // says: the caller's to get right.
 #[lang(str_at)]
 unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { StrRef { at: at, len: len } }
 impl<'a> StrRef<'a> {
     // How many bytes.
-    fn len(s: Self) -> usize { s.len }
-    fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
+    pub fn len(s: Self) -> usize { s.len }
+    pub fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
     // The byte at a place, which is there.
-    fn byte(s: Self, i: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(s.at, i), -8) } }
+    pub fn byte(s: Self, i: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(s.at, i), -8) } }
     // Where its bytes are.
-    fn address(s: Self) -> usize { s.at }
+    pub fn address(s: Self) -> usize { s.at }
 }
 fn str_char_at(s: &StrRef, i: usize) -> char { char_of((StrRef::byte(*s, i) as i64)) }
 // Two texts are equal where their bytes are: compared at once (C's `bcmp`,
@@ -451,12 +475,12 @@ unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) {
 // `a[i]` is `index(a, i)`, and `a[i] = v` requires `IndexMut` (`index_set(a, i, v)`).
 // A place that is not there has no meaning: the program stops.
 #[lang(Index)]
-trait Index<Idx = usize> {
+pub trait Index<Idx = usize> {
     type Elem;
     #[lang(index)] fn index(Self, Idx) -> Elem
 }
 #[lang(IndexMut)]
-trait IndexMut<Idx = usize>: Index {
+pub trait IndexMut<Idx = usize>: Index {
     #[lang(index_set)] fn index_set(Self, Idx, Self::Elem) -> Self
 }
 // Generic by-reference indexing (`a[idx]`, `&a[idx]`, `&mut a[idx]`, `a[idx] = v`).
@@ -485,19 +509,19 @@ pub trait SliceIndexMut<Idx> {
 pub trait StrIndex<Idx> {
     fn str_index<'a>(&'a Self, Idx) -> &'a str
 }
-trait Len { fn len(Self) -> usize }
+pub trait Len { fn len(Self) -> usize }
 
 // Whole numbers as types, for how long a `[T; N]` is: the bits from the
 // lowest, `B1<B0<B1<Z>>>` for five. What number a type stands for is its
 // `VALUE`.
 #[lang(Z)]
-struct Z
+pub struct Z
 #[lang(B0)]
-struct B0<N>
+pub struct B0<N>
 #[lang(B1)]
-struct B1<N>
+pub struct B1<N>
 #[lang(Known)]
-trait Known { const VALUE: i64; }
+pub trait Known { const VALUE: i64; }
 impl Known for Z { const VALUE: i64 = 0; }
 impl<N> Known for B0<N> where N: Known { const VALUE: i64 = int_mul(2, N::VALUE); }
 impl<N> Known for B1<N> where N: Known { const VALUE: i64 = int_add(int_mul(2, N::VALUE), 1); }
@@ -512,7 +536,7 @@ impl<N> Known for B1<N> where N: Known { const VALUE: i64 = int_add(int_mul(2, N
 #[intrinsic] unsafe fn heap_put<T>(cell: i64, value: T, of: [T; 0]) where T: Use<[1, 1]>;
 // `[T; N]`: an array of exactly `N` elements.
 #[lang(Fixed)]
-struct Fixed<T, N>(T)
+pub struct Fixed<T, N>(T)
 // (Built by the machines, one constructor of `N` fields for each `N`, the
 // length in its type: the field written here only says what it holds.)
 impl<T, N> Index for Fixed<T, N> {
@@ -524,12 +548,12 @@ impl<T, N> IndexMut for Fixed<T, N> {
 }
 impl<T, N> Len for Fixed<T, N> where N: Known { fn len(a: Fixed<T, N>) -> usize { N::VALUE as usize } }
 // `N` of one value: `[x; N]`.
-fn fixed_repeat<T, N>(x: T) -> Fixed<T, N> where N: Known, T: Use<[0, *]> { fixed_fill(x, N::VALUE) }
+pub fn fixed_repeat<T, N>(x: T) -> Fixed<T, N> where N: Known, T: Use<[0, *]> { fixed_fill(x, N::VALUE) }
 // `[x; 4]`: four of `x`.
 #[lang(fixed_repeat_of)]
 fn fixed_repeat_of<N, T>(x: T) -> Fixed<T, N> where N: Known, T: Use<[0, *]> { fixed_fill(x, N::VALUE) }
 // `[]` of a length its type says, `[T; 0]`.
-fn no_elements<T>() -> [T; 0] { fixed_make() }
+pub fn no_elements<T>() -> [T; 0] { fixed_make() }
 
 // What `[first, ..rest]` in a pattern is read with: whether a slice (or an
 // array) has so many elements, or exactly so many, and what is left without
@@ -577,10 +601,10 @@ impl<'a, T> RestOf for SliceMut<'a, T> {
 
 // How many elements what a reference points to has (an array, a `[T; N]`,
 // a `Vec`, a slice).
-fn len_at<A>(a: &A) -> usize where A: Indexed { size_at(a) }
+pub fn len_at<A>(a: &A) -> usize where A: Indexed { size_at(a) }
 
 // The element at a place, by reference, if the place is there.
-fn element<A, T>(a: &A, i: usize) -> Option<&T> where A: Indexed<Element = T> {
+pub fn element<A, T>(a: &A, i: usize) -> Option<&T> where A: Indexed<Element = T> {
     match(int_lt(i, size_at(a))) {
         0 => None,
         _ => Some(element_at(a, i))
@@ -591,12 +615,12 @@ fn element<A, T>(a: &A, i: usize) -> Option<&T> where A: Indexed<Element = T> {
 // there has no meaning: the program stops, as it does for `a[i]`.
 // What holds elements in order: one borrowed in place, to read or to write
 // through. `&a[i]` and `a[i] = v` are of these.
-trait Indexed {
+pub trait Indexed {
     type Element;
     #[lang(element_at)] fn element_at(&Self, usize) -> &Element
     fn size_at(&Self) -> usize
 }
-trait IndexedMut: Indexed {
+pub trait IndexedMut: Indexed {
     #[lang(place_at)] fn place_at(usize, &mut Self) -> &mut Self::Element
 }
 impl<T, N> Indexed for Fixed<T, N> where N: Known {
@@ -643,7 +667,7 @@ impl<'a, A> IndexMut for &'a mut A where A: IndexedMut {
 }
 
 // The same to write through.
-fn element_mut<A, T>(a: &mut A, i: usize) -> Option<&mut T> where A: IndexedMut, A: Indexed<Element = T> {
+pub fn element_mut<A, T>(a: &mut A, i: usize) -> Option<&mut T> where A: IndexedMut, A: Indexed<Element = T> {
     match(int_lt(i, size_at(&*a))) {
         0 => None,
         _ => Some(place_at(i, a))
@@ -652,7 +676,7 @@ fn element_mut<A, T>(a: &mut A, i: usize) -> Option<&mut T> where A: IndexedMut,
 
 // `f(f(f(init, a[0]), a[1]), ..)`, of the elements of anything that has
 // them one after another: an array, a `[T; N]`, a `Vec`, a slice.
-fn fold<A, T, U, e: EffectRow>(a: A, init: U, f: fn(U, T) -> U / e) -> U / e
+pub fn fold<A, T, U, e: EffectRow>(a: A, init: U, f: fn(U, T) -> U / e) -> U / e
 where A: Indexed<Element = T>, T: Use<[0, *]>, U: Use<[1, 1]> {
     let held = a;
     fold_from(&held, size_at(&held), 0, init, f)
@@ -669,7 +693,7 @@ where A: Indexed<Element = T>, T: Use<[0, *]>, U: Use<[1, 1]> {
 // specification's §3.1): of what is copied as it is read, the copy; of a
 // tuple, a `Result` or an array, each part's.
 #[lang(Clone)]
-trait Clone {
+pub trait Clone {
     fn clone(value: &Self) -> Self { comptime_ops::comptime_clone(value) }
 }
 
@@ -677,9 +701,9 @@ trait Clone {
 // the field is of what `deref` gives, and of what `deref_mut` gives where it
 // is written or borrowed `&mut` (a `Mut<T>` as its `T`).
 #[lang(Deref)]
-trait Deref { type Target; #[lang(deref)] fn deref(value: &Self) -> &Target }
+pub trait Deref { type Target; #[lang(deref)] fn deref(value: &Self) -> &Target }
 #[lang(DerefMut)]
-trait DerefMut { type Target; #[lang(deref_mut)] fn deref_mut(value: &mut Self) -> &mut Target }
+pub trait DerefMut { type Target; #[lang(deref_mut)] fn deref_mut(value: &mut Self) -> &mut Target }
 impl Clone for char { fn clone(v: &char) -> char { *v } }
 impl Clone for f64 { fn clone(v: &f64) -> f64 { *v } }
 impl Clone for f32 { fn clone(v: &f32) -> f32 { *v } }
@@ -703,7 +727,7 @@ impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
 // error made another first; leaving with an error unless a condition holds;
 // and of an option, what `Some` holds or else leaving with what a fallback
 // gives. (The library specification's §6. There is no `?`.)
-fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / e where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
+pub fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / e where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(e)) }
 }
 #[inline(always)]
@@ -721,13 +745,13 @@ where
         Err(e) => out(Err(<F as From<E>>::from(e)))
     }
 }
-fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / e) -> T / e where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
+pub fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / e) -> T / e where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(map_error(e))) }
 }
-fn ensure<R, E, L, e: EffectRow>(condition: Result<(), ()>, target: L, make_error: fn() -> E / e) -> () / e where L: Label<Result<R, E>>, R: Use<[1, 1]>, E: Use<[1, 1]> {
+pub fn ensure<R, E, L, e: EffectRow>(condition: Result<(), ()>, target: L, make_error: fn() -> E / e) -> () / e where L: Label<Result<R, E>>, R: Use<[1, 1]>, E: Use<[1, 1]> {
     match(condition) { Ok(_) => (), Err(_) => target(Err(make_error())) }
 }
-fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallback: fn() -> R / e) -> T / e where L: Label<R>, T: Use<[1, 1]>, R: Use<[1, 1]> {
+pub fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallback: fn() -> R / e) -> T / e where L: Label<R>, T: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(_) => target(fallback()) }
 }
 
@@ -850,8 +874,8 @@ fn abort_at<T>(loc: &str, message: &str) -> T {
     fixed_get(no_elements(), 0)
 }
 #[inline(never)]
-fn abort<T>(message: &str) -> T { abort_at("", message) }
-fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
+pub fn abort<T>(message: &str) -> T { abort_at("", message) }
+pub fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
 #[inline(always)]
 fn result_unwrap_at<T, E>(value: Result<T, E>, loc: &str) -> T where T: Use<[1, 1]> {
     match(value) { Ok(x) => x, Err(_) => abort_at(loc, "unwrap of nothing") }
@@ -873,33 +897,33 @@ fn result_expect_err_at<T, E>(value: Result<T, E>, message: &str, loc: &str) -> 
 // unwraps. (`Option<T>` is `Result<T, ()>`, so every method here works
 // seamlessly on both.)
 impl<T, E> Result<T, E> {
-    fn is_some(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
-    fn is_none(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
-    fn is_ok(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
-    fn is_err(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
-    fn as_ref<'a>(value: &'a Self) -> Result<&'a T, &'a E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &Ok(x) => Ok(x), &Err(e) => Err(e) } }
-    fn as_mut<'a>(value: &'a mut Self) -> Result<&'a mut T, &'a mut E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &mut Ok(x) => Ok(x), &mut Err(e) => Err(e) } }
-    fn unwrap(value: Self) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort("unwrap of nothing") } }
-    fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
-    fn unwrap_err(value: Self) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort("unwrap_err of Ok"), Err(e) => e } }
-    fn expect_err(value: Self, message: &str) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort(message), Err(e) => e } }
+    pub fn is_some(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
+    pub fn is_none(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
+    pub fn is_ok(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
+    pub fn is_err(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
+    pub fn as_ref<'a>(value: &'a Self) -> Result<&'a T, &'a E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &Ok(x) => Ok(x), &Err(e) => Err(e) } }
+    pub fn as_mut<'a>(value: &'a mut Self) -> Result<&'a mut T, &'a mut E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &mut Ok(x) => Ok(x), &mut Err(e) => Err(e) } }
+    pub fn unwrap(value: Self) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort("unwrap of nothing") } }
+    pub fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
+    pub fn unwrap_err(value: Self) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort("unwrap_err of Ok"), Err(e) => e } }
+    pub fn expect_err(value: Self, message: &str) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort(message), Err(e) => e } }
 }
 impl<'a, T, E> Result<&'a T, E> {
-    fn copied(value: Self) -> Result<T, E> where T: Use<[0, *]>, E: Use<[1, 1]> {
+    pub fn copied(value: Self) -> Result<T, E> where T: Use<[0, *]>, E: Use<[1, 1]> {
         match(value) { Ok(r) => Ok(*r), Err(e) => Err(e) }
     }
-    fn cloned(value: Self) -> Result<T, E> where T: Clone, T: Use<[1, 1]>, E: Use<[1, 1]> {
+    pub fn cloned(value: Self) -> Result<T, E> where T: Clone, T: Use<[1, 1]>, E: Use<[1, 1]> {
         match(value) { Ok(r) => Ok(clone(r)), Err(e) => Err(e) }
     }
 }
 impl<T, E> Result<Result<T, E>, E> {
-    fn flatten(value: Self) -> Result<T, E> where T: Use<[1, 1]>, E: Use<[1, 1]> {
+    pub fn flatten(value: Self) -> Result<T, E> where T: Use<[1, 1]>, E: Use<[1, 1]> {
         match(value) { Ok(inner) => inner, Err(e) => Err(e) }
     }
 }
 impl<T, D, E> Result<Result<T, D>, E> {
     // Swaps `Option<Result<T, D>>` <-> `Result<Option<T>, D>` (and generalizes to nested `Result`).
-    fn transpose(value: Self) -> Result<Result<T, E>, D> where T: Use<[1, 1]>, D: Use<[1, 1]>, E: Use<[1, 1]> {
+    pub fn transpose(value: Self) -> Result<Result<T, E>, D> where T: Use<[1, 1]>, D: Use<[1, 1]>, E: Use<[1, 1]> {
         match(value) {
             Ok(Ok(x)) => Ok(Ok(x)),
             Ok(Err(d)) => Err(d),
@@ -907,16 +931,16 @@ impl<T, D, E> Result<Result<T, D>, E> {
         }
     }
 }
-fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
+pub fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
 #[inline(always)]
 fn assert_at(condition: Result<(), ()>, loc: &str) { match(condition) { Ok(_) => (), Err(_) => abort_at(loc, "assertion failed") } }
-fn assert_message(condition: Result<(), ()>, message: &str) { match(condition) { Ok(_) => (), Err(_) => abort(message) } }
+pub fn assert_message(condition: Result<(), ()>, message: &str) { match(condition) { Ok(_) => (), Err(_) => abort(message) } }
 #[inline(always)]
 fn assert_message_at(condition: Result<(), ()>, message: &str, loc: &str) { match(condition) { Ok(_) => (), Err(_) => abort_at(loc, message) } }
-fn assert_eq<T>(left: &T, right: &T) where T: Eq, T: Debug {
+pub fn assert_eq<T>(left: &T, right: &T) where T: Eq, T: Debug {
     match(eq(left, right)) { Ok(_) => (), Err(_) => abort((format_debug(left) + " is not " + format_debug(right).as_str()).as_str()) }
 }
-fn assert_ne<T>(left: &T, right: &T) where T: Eq, T: Debug {
+pub fn assert_ne<T>(left: &T, right: &T) where T: Eq, T: Debug {
     match(eq(left, right)) { Ok(_) => abort((format_debug(left) + " is what it should not be").as_str()), Err(_) => () }
 }
 
@@ -975,7 +999,7 @@ impl<A, B> Ord for (A, B) where A: Ord, B: Ord, A: Use<[0, *]> {
 impl Eq for char { fn ==(a: char, b: char) -> Bool { bool(int_eq(char_bits(a), char_bits(b))) } }
 impl Ord for char { fn <(a: char, b: char) -> Bool { bool(int_lt(char_bits(a), char_bits(b))) } }
 impl ToInt for char { fn int(c: char) -> i64 { char_bits(c) } }
-fn char(code: i64) -> Option<char> {
+pub fn char(code: i64) -> Option<char> {
     match(int_add(int_lt(code, 0), int_add(int_lt(1114111, code),
             int_mul(int_lt(55295, code), int_lt(code, 57344))))) {
         0 => Some(char_of(code)),
@@ -1006,7 +1030,7 @@ impl ToInt for f64 { fn int(x: f64) -> i64 { x as i64 } }
 // What a floating point number has beside arithmetic. `round` is to the
 // nearest whole number, a half away from zero, as Rust's (`f64::round_ties_even`
 // takes a half to the even one).
-trait Real {
+pub trait Real {
     fn sqrt(Self) -> Self
     fn floor(Self) -> Self
     fn ceil(Self) -> Self
@@ -1014,7 +1038,7 @@ trait Real {
     fn round(Self) -> Self
 }
 // How far from zero, as a value of the same type.
-trait Abs { fn abs(Self) -> Self }
+pub trait Abs { fn abs(Self) -> Self }
 impl Abs for i64 { fn abs(n: i64) -> i64 { match(int_lt(n, 0)) { 0 => n, _ => int_sub(0, n) } } }
 impl Abs for f64 { fn abs(x: f64) -> f64 { f64_of(int_and(f64_bits(x), 9223372036854775807)) } }
 impl Abs for f32 { fn abs(x: f32) -> f32 { narrow(abs(widen(x))) } }
@@ -1029,12 +1053,12 @@ impl Real for f64 {
         if(abs(x - t) >= 0.5) { t + f64_copysign(1.0, x) } else { t }
     }
 }
-fn f64(n: i64) -> f64 { f64_of(f64_of_int(n, 0)) }
+pub fn f64(n: i64) -> f64 { f64_of(f64_of_int(n, 0)) }
 
 // A 32-bit number is computed with as a 64-bit one and the result brought
 // back to the nearest it can hold, which is the nearest to the true result.
-fn widen(x: f32) -> f64 { f64_of(f64_widen(f32_bits(x), 0)) }
-fn narrow(x: f64) -> f32 { f32_of(f64_narrow(f64_bits(x), 0)) }
+pub fn widen(x: f32) -> f64 { f64_of(f64_widen(f32_bits(x), 0)) }
+pub fn narrow(x: f64) -> f32 { f32_of(f64_narrow(f64_bits(x), 0)) }
 impl Add for f32 { type Output = f32; fn +(a: f32, b: f32) -> f32 { narrow(widen(a) + widen(b)) } }
 impl Sub for f32 { fn -(a: f32, b: f32) -> f32 { narrow(widen(a) - widen(b)) } }
 impl Mul for f32 { fn *(a: f32, b: f32) -> f32 { narrow(widen(a) * widen(b)) } }
@@ -1058,5 +1082,5 @@ impl Real for f32 {
     fn trunc(x: f32) -> f32 { narrow(trunc(widen(x))) }
     fn round(x: f32) -> f32 { narrow(round(widen(x))) }
 }
-fn f32(n: i64) -> f32 { narrow(f64(n)) }
+pub fn f32(n: i64) -> f32 { narrow(f64(n)) }
 

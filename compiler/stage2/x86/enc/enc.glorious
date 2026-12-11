@@ -1,6 +1,7 @@
 // Pure-Glorious x86-64 machine code encoder (`stage2::x86::enc`).
 // Emits raw x86-64 instruction bytes + local jump fixups + ELF64 relocations.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 
 pub const RAX: u8 = 0u8; pub const RCX: u8 = 1u8; pub const RDX: u8 = 2u8; pub const RBX: u8 = 3u8;

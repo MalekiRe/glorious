@@ -1,6 +1,7 @@
 // 2D weighted Grid A* pathfinding across 40 generated 256x256 terrain mazes
 // using an explicit binary min-heap, Manhattan heuristic, and flat grid arrays.
 
+use std::intrinsics::{int_and};
 const W: usize = 256;
 const H: usize = 256;
 const CELLS: usize = 65536;

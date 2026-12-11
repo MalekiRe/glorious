@@ -16,6 +16,7 @@
 // - `wl_data_device_manager`, `wl_data_device`, `wl_data_source`, `wl_data_offer`
 // - `with_wayland_backend`: `WindowBackend` effect handler driving real Wayland!
 
+use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, ptr_address, ptr_const, ptr_read};
 use std::vec::{Vec};
 use super::scale::{Scale};
 use super::cursor::{CursorIcon};

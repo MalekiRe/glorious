@@ -1,5 +1,6 @@
 // Uses and borrows checking directly on `front::types` + `front::hir`.
 
+use std::intrinsics::{int_and, int_or, os_available_parallelism, par_join};
 pub mod count;
 pub mod paths;
 pub mod borrows;

@@ -15,6 +15,7 @@
 // API: `Regex::compile`, `Regex::compile_case_insensitive`, `is_match`, `find`,
 //      `find_from`, `find_bytes_from`, `find_all`, `replace_all`.
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::mem::{swap};
 use std::vec::{Vec};
 

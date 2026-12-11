@@ -1,6 +1,7 @@
 // Clang invocation, native JSON AST extraction, macro extraction (-dM -E / -dD -E),
 // and exact C sizeof/alignof layout probing.
 
+use std::intrinsics::{char_of};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::json::{Json};

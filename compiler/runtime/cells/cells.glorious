@@ -1,6 +1,7 @@
 // Shared heap cells (`glo3_heap_new`/`take`/`put`/`coming`) and C-callable
 // trampolines (`glo3_callback`).
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address};
 use crate::mem::{
     OFF_CELLS_MUTEX, OFF_CELLS_COND, OFF_CELLS_PTR, OFF_CELLS_LEN, OFF_CELLS_CAP,
     OFF_CELLS_THREADS, OFF_CELLS_WAIT_PTR,

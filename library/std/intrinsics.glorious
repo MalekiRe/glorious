@@ -1,0 +1,145 @@
+// Explicit low-level compiler intrinsics and raw memory/pointer helpers.
+// Kept out of the global prelude so user programs never see raw machine ops
+// unless they explicitly import `std::intrinsics::*`.
+
+use prelude::__lib::{mk_slice_at, mk_slice_mut_at, mk_str_at, raw_vec_append};
+
+// Integer arithmetic & bitwise intrinsics.
+#[intrinsic] pub fn int_add<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_sub<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_mul<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_div<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_rem<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_lt<T>(a: T, b: T) -> i32;
+#[intrinsic] pub fn int_eq<T>(a: T, b: T) -> i32;
+#[intrinsic] pub fn int_below<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_wrapping_add<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_wrapping_mul<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_and<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_or<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_xor<T>(a: T, b: T) -> T;
+#[intrinsic] pub fn int_shl<T>(a: T, n: T) -> T;
+#[intrinsic] pub fn int_shr<T>(a: T, n: T) -> T;
+
+// Scalar conversions.
+#[intrinsic] pub fn int_as<T, U>(a: T) -> U;
+#[intrinsic] pub fn int_as_float<T, U>(a: T) -> U;
+#[intrinsic] pub fn float_as_int<T, U>(a: T) -> U;
+#[intrinsic] pub fn float_as_float<T, U>(a: T) -> U;
+
+// Scalar bit-level conversion intrinsics.
+#[intrinsic] pub fn i8_of(n: i64) -> i8;
+#[intrinsic] pub fn i16_of(n: i64) -> i16;
+#[intrinsic] pub fn i32_of(n: i64) -> i32;
+#[intrinsic] pub fn isize_of(n: i64) -> isize;
+#[intrinsic] pub fn i128_of(n: i64) -> i128;
+#[intrinsic] pub fn u8_of(n: i64) -> u8;
+#[intrinsic] pub fn u16_of(n: i64) -> u16;
+#[intrinsic] pub fn u32_of(n: i64) -> u32;
+#[intrinsic] pub fn u64_of(n: i64) -> u64;
+#[intrinsic] pub fn usize_of(n: i64) -> usize;
+#[intrinsic] pub fn u128_of(n: i64) -> u128;
+#[intrinsic] pub fn f32_of(n: i64) -> f32;
+#[intrinsic] pub fn f64_of(n: i64) -> f64;
+#[intrinsic] pub fn char_of(n: i64) -> char;
+#[intrinsic] pub fn f64_bits(x: f64) -> i64;
+#[intrinsic] pub fn f32_bits(x: f32) -> i64;
+#[intrinsic] pub fn char_bits(x: char) -> i64;
+
+// Float bit-level intrinsics.
+#[intrinsic] pub fn f64_add(a: i64, b: i64) -> i64;
+#[intrinsic] pub fn f64_sub(a: i64, b: i64) -> i64;
+#[intrinsic] pub fn f64_mul(a: i64, b: i64) -> i64;
+#[intrinsic] pub fn f64_div(a: i64, b: i64) -> i64;
+#[intrinsic] pub fn f64_lt(a: i64, b: i64) -> i32;
+#[intrinsic] pub fn f64_eq(a: i64, b: i64) -> i32;
+#[intrinsic] pub fn f64_of_int(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_to_int(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_narrow(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_widen(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_of_decimal(digits: i64, exp10: i64) -> i64;
+#[intrinsic] pub fn f64_digits(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_exp10(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_sqrt(a: i64, unused: i64) -> i64;
+#[intrinsic] pub fn f64_round(a: i64, mode: i64) -> i64;
+
+// Host / VM intrinsics.
+#[intrinsic] pub fn host_write<T>(value: T) where T: Use<[1, 1]>;
+#[intrinsic] pub fn host_read() -> (i64, i64);
+#[intrinsic] pub fn host_put(code: i64);
+#[intrinsic] pub fn host_line();
+#[intrinsic] pub unsafe fn host_fn_name<T>(value: T, at: i64) -> (i64, T) where T: Use<[1, 1]>;
+
+// Raw memory & pointer intrinsics.
+#[intrinsic] pub unsafe fn ptr_read<T>(at: usize, bits: i64) -> T;
+#[intrinsic] pub unsafe fn ptr_write<T>(at: usize, bits: i64, value: T);
+#[intrinsic] pub unsafe fn heap_machine_coming() -> (i64, i64);
+#[intrinsic] pub unsafe fn heap_new<T>(value: T, of: [T; 0]) -> i64 where T: Use<[1, 1]>;
+#[intrinsic] pub unsafe fn heap_take<T>(cell: i64, of: [T; 0]) -> T;
+#[intrinsic] pub unsafe fn heap_put<T>(cell: i64, value: T, of: [T; 0]) where T: Use<[1, 1]>;
+#[intrinsic] pub unsafe fn mem_alloc(size: usize, align: usize) -> usize;
+#[intrinsic] pub unsafe fn mem_free(at: usize);
+#[intrinsic] pub unsafe fn mem_copy(to: usize, from: usize, count: usize);
+#[intrinsic] pub unsafe fn mem_realloc(at: usize, size: usize, align: usize) -> usize;
+#[intrinsic] pub unsafe fn mem_alloc_unset(size: usize, align: usize) -> usize;
+#[intrinsic] pub unsafe fn mem_realloc_unset(at: usize, size: usize, align: usize) -> usize;
+#[intrinsic] pub unsafe fn mem_differ(a: usize, b: usize, count: usize) -> usize;
+#[intrinsic] pub fn ptr_offset_bytes<P>(p: P, bytes: usize) -> P;
+#[intrinsic] pub fn size_of_at<T>(p: *mut T) -> usize;
+#[intrinsic] pub fn align_of_at<T>(p: *mut T) -> usize;
+#[intrinsic] pub unsafe fn ptr_ref_at<'a, T>(base: *mut T, at: usize) -> &'a T;
+#[intrinsic] pub unsafe fn ptr_mut_ref_at<'a, T>(base: *mut T, at: usize) -> &'a mut T;
+#[intrinsic] pub unsafe fn fixed_ptr<T, N>(a: &[T; N]) -> *mut T;
+#[intrinsic] pub fn fixed_len_at<T, N>(a: &[T; N]) -> usize;
+
+// Atomic, futex, OS thread, and fork-join parallelism intrinsics.
+#[intrinsic] pub unsafe fn atomic_load<T>(p: *const T, order: i64) -> T;
+#[intrinsic] pub unsafe fn atomic_store<T>(p: *mut T, value: T, order: i64);
+#[intrinsic] pub unsafe fn atomic_rmw<T>(op: i64, p: *mut T, value: T, order: i64) -> T;
+#[intrinsic] pub unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
+#[intrinsic] pub fn atomic_fence(order: i64);
+#[intrinsic] pub unsafe fn futex_wait(p: *const u32, expected: u32, timeout: i64) -> i64;
+#[intrinsic] pub unsafe fn futex_wake(p: *const u32, count: i64) -> i64;
+#[intrinsic] pub unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64 where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic] pub unsafe fn os_thread_join(thread: u64) -> i64;
+#[intrinsic] pub fn os_available_parallelism() -> i64;
+#[intrinsic] pub fn os_thread_id() -> u64;
+#[intrinsic] pub fn os_yield_now();
+#[intrinsic] pub unsafe fn par_join<A, B>(a: A, b: B) where A: Fn<(), Output = i64, Effects = {}>, A: Use<[1, 1]>, A: Returns, B: Fn<(), Output = i64, Effects = {}>, B: Use<[1, 1]>, B: Returns;
+#[intrinsic] pub unsafe fn par_scope_spawn<F>(scope: usize, f: F) where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic] pub unsafe fn par_scope_wait(scope: usize);
+
+// Raw pointer, slice, cell, and representation helpers (formerly leaked in prelude).
+pub fn ptr_at<T>(address: usize) -> *const T { Ptr::from_addr(address) }
+pub fn ptr_mut_at<T>(address: usize) -> *mut T { PtrMut::from_addr(address) }
+pub fn ptr_address<T>(p: *const T) -> usize { Ptr::addr(p) }
+pub fn ptr_mut_address<T>(p: *mut T) -> usize { PtrMut::addr(p) }
+pub fn ptr_const<T>(p: *mut T) -> *const T { PtrMut::as_const(p) }
+pub fn ptr_mut_beside<T>(base: *mut T, address: usize) -> *mut T { PtrMut::beside(base, address) }
+pub fn ptr_elem<T>(at: *mut T, i: usize) -> *mut T { PtrMut::elem(at, i) }
+pub fn ptr_offset<T>(p: *mut T, n: usize) -> *mut T { PtrMut::offset(p, n) }
+pub unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, PtrMut::addr(p)) }
+pub unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, PtrMut::addr(p)) }
+pub unsafe fn ptr_load<T>(p: *const T) -> T { repr_load(Ptr::addr(p)) }
+pub unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> { repr_store(PtrMut::addr(p), value) }
+pub unsafe fn alloc_of<T>(count: usize) -> *mut T { PtrMut::from_addr(mem_alloc(int_mul(count, size_of<T>()), align_of<T>())) }
+pub unsafe fn free_of<T>(p: *mut T) { mem_free(PtrMut::addr(p)) }
+pub unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) { mem_copy(PtrMut::addr(to), Ptr::addr(from), int_mul(count, size_of<T>())) }
+
+pub unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> { let p: *mut T = PtrMut::from_addr(at); overwrite(ptr_mut_ref_at(p, at), value) }
+pub unsafe fn repr_load<T>(at: usize) -> T { let p: *mut T = PtrMut::from_addr(at); read_out(ptr_ref_at(p, at)) }
+pub fn repr_at(at: usize, offset: usize) -> usize { int_add(at, offset) }
+
+pub fn unsafe_cell_new<T>(value: T) -> UnsafeCell<T> { UnsafeCell::new(value) }
+pub fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { UnsafeCell::get(cell) }
+pub unsafe fn slice_at<'a, T>(at: *mut T, len: usize) -> &'a [T] { mk_slice_at(at, len) }
+pub unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { mk_slice_mut_at(at, len) }
+pub unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { mk_str_at(at, len) }
+
+struct RawVecParts { a: usize, b: usize, c: usize }
+pub unsafe fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { ptr_ref(ptr_elem(Vec::as_mut_ptr(v), i)) }
+pub unsafe fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { ptr_mut_ref(ptr_elem(Vec::as_mut_ptr(&*v), i)) }
+pub unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
+pub unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(vec_at_mut(v, i), item) }
+pub unsafe fn vec_forget<T>(value: T) { let _: RawVecParts = transmute(value); () }
+pub unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) { raw_vec_append(v, from, count) }

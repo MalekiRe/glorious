@@ -2,6 +2,7 @@
 // candidates, with the digits used in each row, column and box kept as bit
 // sets. Puzzles are made by blanking cells of shuffled solved grids.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_xor};
 struct Rng { state: i64 }
 impl Rng {
     fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }

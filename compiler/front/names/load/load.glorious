@@ -1,6 +1,7 @@
 // Program file discovery (`read_program`): root file, `mod name;` files, needed
 // library modules (`std`/`core`/`alloc`), and the prelude, parsed once per file.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{FileRead, FileWrite, read_text, read_file, write_file_atomic};
@@ -11,8 +12,7 @@ use crate::front::names::model::{File, copy_path, same_path, is_prefix};
 pub fn library_prelude() -> Vec<(&'static str, &'static str)> {
     Vec::from_array([
         ("identity", "value"), ("Either", "value"), ("Left", "value"), ("Right", "value"),
-        ("Rejected", "value"), ("Ordering", "cmp"), ("Less", "cmp"), ("Equal", "cmp"),
-        ("Greater", "cmp"), ("Fail", "value"), ("fail", "value"),
+        ("Rejected", "value"), ("Fail", "value"), ("fail", "value"),
         ("Report", "value"), ("report", "value"), ("catch_fail", "value")
     ])
 }
@@ -24,7 +24,9 @@ fn is_decl_word(w: &str) -> Bool { w == "fn" or { w == "enum" } or { w == "struc
 
 // Library prelude modules referenced bare (neither declared nor imported) in `text`.
 pub fn prelude_modules(text: &str) -> Vec<String> {
-    let (names, bytes, mut mentioned, mut own) = (library_prelude(), text.as_bytes(), Vec::filled(14, false), Vec::filled(14, false));
+    let names = library_prelude();
+    let nnames = names.len();
+    let (bytes, mut mentioned, mut own) = (text.as_bytes(), Vec::filled(nnames, false), Vec::filled(nnames, false));
     let (n, mut before, mut start, mut in_word, mut after_path, mut prev_decl, mut in_use) = (bytes.len(), 32, 0, false, false, false, false);
     for_n(n + 1) { i =>
         let b = if(i < n) { int(bytes[i]) } else { 32 };
@@ -33,7 +35,7 @@ pub fn prelude_modules(text: &str) -> Vec<String> {
             when(in_word) {
                 in_word = false; let word = text.slice(start, i);
                 if(word == "use") { prev_decl = false; in_use = true } else {
-                    when(find_idx(14) { k => names[k].0 == word }) { idx => if(in_use or { after_path } or { prev_decl }) { own[idx] = true } else { mentioned[idx] = true } };
+                    when(find_idx(nnames) { k => names[k].0 == word }) { idx => if(in_use or { after_path } or { prev_decl }) { own[idx] = true } else { mentioned[idx] = true } };
                     prev_decl = is_decl_word(word)
                 }
             };
@@ -41,7 +43,7 @@ pub fn prelude_modules(text: &str) -> Vec<String> {
         }
     };
     let mut out = Vec::new();
-    for_n(names.len()) { k => let (_, m) = names[k]; when(mentioned[k] and { not(own[k]) } and { not(has_str(&out, m)) }) { Vec::push(&mut out, String::from(m)) } };
+    for_n(nnames) { k => let (_, m) = names[k]; when(mentioned[k] and { not(own[k]) } and { not(has_str(&out, m)) }) { Vec::push(&mut out, String::from(m)) } };
     out
 }
 
@@ -297,7 +299,7 @@ fn written_prelude(which: usize) -> String {
         for_n(3) { k => push_parts(&mut out, ("#[intrinsic] fn ", bits[k], "_bits(x: ", bits[k], ") -> i64;\n")) }
     } else if(which == 1) {
         ()
-    } else { out.push_str("trait Elements { type Each; fn elements(Self) -> Each }\n") };
+    } else { out.push_str("pub trait Elements { type Each; fn elements(Self) -> Each }\n") };
     out
 }
 

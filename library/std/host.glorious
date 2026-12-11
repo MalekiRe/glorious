@@ -6,6 +6,7 @@
 // `run_main`): it is the one place here that is unsafe (with `std::net`'s
 // `run_net`, which it calls), and it has no meaning on the proved machines.
 
+use std::intrinsics::{int_and, ptr_read, ptr_write, vec_append_raw};
 use std::c::{malloc, free, c_string, text_at, write_bytes, read_byte};
 use std::vec::{Vec};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -4,6 +4,7 @@
 //
 // Depends on the pure compiler library (`stage2::compile`) in-process.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::time::{Duration, SystemTime};

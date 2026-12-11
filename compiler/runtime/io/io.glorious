@@ -2,6 +2,7 @@
 // layout-directed value printing (`glo3_write` / `glo3_result`), CLI numeric
 // input (`glo3_read`), error termination (`glo3_wrong`), and float helpers (`glo3_float`).
 
+use std::intrinsics::{f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl, ptr_address, ptr_mut_address};
 use crate::mem::{
     OFF_TABLES_INIT, OFF_NAMES_PTR, OFF_NAMES_LEN, OFF_BOXES_PTR, OFF_BOXES_LEN,
     OFF_IO_MUTEX, OFF_IO_OUT_PTR, OFF_IO_OUT_LEN, OFF_IO_OUT_CAP,

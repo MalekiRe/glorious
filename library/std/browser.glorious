@@ -18,6 +18,7 @@
 //     arbitrary-length framed RPC channel over WASI `fd=100` (`FD_BROWSER_RPC`)
 //     implemented by `createBrowserHost(...)` in `stage2::wasm::bindgen`.
 
+use std::intrinsics::{f32_bits, f32_of, f64_bits, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_free, ptr_mut_address, ptr_read, vec_append_raw};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::time::{Duration};

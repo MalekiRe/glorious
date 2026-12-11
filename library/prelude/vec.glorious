@@ -3,7 +3,7 @@
 // rest.)
 
 // A value let go: its `drop` runs, if it has one.
-fn discard<T>(value: T) { let _x = value; () }
+pub fn discard<T>(value: T) { let _x = value; () }
 
 // One value at a time, asked for through a `&mut` reference: the shape the
 // library specification gives iteration (18). What is iterated says what its
@@ -962,7 +962,7 @@ impl<T> Vec<T> {
 }
 
 // Run `body(v)` and truncate `v` back to its prior length afterwards.
-fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / e
+pub fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / e
 where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     let saved = Vec::len(v);
@@ -972,7 +972,7 @@ where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>,
 }
 
 // Push `item` onto `v`, run `body(v)`, pop it back off, and return `body`'s result.
-fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / e
+pub fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / e
 where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     Vec::push(v, item);

@@ -8,6 +8,7 @@
 //   - exact target layout queries via `stage2::lower::lay_of` (bit-identical
 //     to `stage2::direct`, including struct packing, enums, and niches).
 
+use std::intrinsics::{f64_add, f64_div, f64_eq, f64_lt, f64_mul, f64_narrow, f64_of_decimal, f64_of_int, f64_round, f64_sqrt, f64_sub, f64_to_int, f64_widen, int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind, digit_of};

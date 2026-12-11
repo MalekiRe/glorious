@@ -1,6 +1,7 @@
 // Unwinding, direct/resumptive effect fibers, stack-overflow guard,
 // and closure/resumption release (`glo3_give_up`, `glo3_cancel_callable`, etc.).
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address, ptr_mut_at};
 use crate::mem::{
     OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
     TLS_STACKS_PTR, TLS_MADE_PTR, TLS_ALTSTACK,

@@ -2,6 +2,7 @@
 // 100 ticks with velocity integration, wall bounce, periodic sparse-set
 // despawn/respawn churn, and 2D spatial hash grid collision resolution.
 
+use std::intrinsics::{int_and};
 const MAX_ENTITIES: usize = 24576;
 const INIT_ENTITIES: usize = 20000;
 const TICKS: i64 = 100;

@@ -3,6 +3,7 @@
 // inline-asm compiler barrier, `__builtin_expect`, `__builtin_unreachable`,
 // `__builtin_prefetch`).
 
+use std::intrinsics::{fixed_ptr, ptr_mut_address, ptr_ref};
 use std::ptr::{Ptr, PtrMut, addr, addr_mut};
 
 extern "C" {

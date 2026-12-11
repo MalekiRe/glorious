@@ -3,6 +3,7 @@
 // map is changed where it is, as Rust's is; one whose earlier versions are
 // kept is `std::map`'s.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_read, ptr_ref, ptr_write, vec_at_mut, vec_at_ref, vec_put_at, vec_take_at};
 use std::vec::{Vec, IntoIter};
 
 // A whole number for what a reference is to: equal values have equal

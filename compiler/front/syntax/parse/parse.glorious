@@ -1,5 +1,6 @@
 // Syntax-tree parser: recursive descent + precedence climbing with error recovery.
 
+use std::intrinsics::{char_of, u128_of};
 use std::vec::{Vec};
 use crate::front::lex::{Token, lex, is_trivia, digit_of, scan_digits};
 use crate::front::lex::{Kind as TokenKind};

@@ -2,6 +2,7 @@
 // has it (22.3): a single-allocation owning heap pointer with deterministic
 // `Drop` that destroys the inner `T` and frees the heap block.
 
+use std::intrinsics::{mem_alloc_unset, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
 use std::value::{Rejected};
 use std::c::{AllocError};
 use std::mem::{forget};

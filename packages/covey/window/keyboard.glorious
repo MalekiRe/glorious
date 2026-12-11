@@ -7,6 +7,7 @@
 // - Dead keys compose cleanly (e.g. dead_acute + e -> 'é'); unmatched pairs
 //   abort and produce nothing, matching libxkbcommon / sk_app.
 
+use std::intrinsics::{int_and, int_or};
 use super::input::{Key, KeyCode};
 
 pub enum Typed {

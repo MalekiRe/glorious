@@ -4,6 +4,7 @@
 // summed by route, client, status, hour and browser; then a report: the
 // busiest routes and clients, the routes with the most errors, and the
 // response sizes' percentiles.
+use std::intrinsics::{int_and};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }

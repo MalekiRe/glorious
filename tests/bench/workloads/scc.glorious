@@ -3,6 +3,7 @@
 // connected components are found by Tarjan's algorithm (without recursion),
 // the components' graph is walked for the heaviest chain of dependencies,
 // and the nodes are visited breadth first from node 0.
+use std::intrinsics::{int_and};
 use std::collections::{VecDeque};
 
 struct Rng { state: i64 }

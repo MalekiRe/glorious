@@ -5,6 +5,7 @@
 // `pub` is seen only by the unsafe ones: `type_info_unchecked`,
 // `describe_unchecked`, `set_field_unchecked`; the safe ones see a type that
 // is not `pub` as opaque, and none of a type's fields that are not.
+use std::intrinsics::{f32_bits, f64_of, f64_widen};
 use std::vec::{Vec, ToVec, to_vec};
 
 #[lang(TypeKind, KindWhole, KindFloat, KindFlag, KindChar, KindText, KindStruct, KindEnum)]

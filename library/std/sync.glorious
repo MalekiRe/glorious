@@ -9,6 +9,7 @@
 //   - `OnceLock<T>`              : futex thread-safe one-time lazy initializer
 //   - `Barrier`                  : multi-phase N-thread futex barrier
 
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::ptr::{addr_mut};
 use std::mem::{forget};

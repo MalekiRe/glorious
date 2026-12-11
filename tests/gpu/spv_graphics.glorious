@@ -1,5 +1,6 @@
 // Vulkan SPIR-V 1.5 Graphics shaders (Vertex + Fragment) compiled directly to binary `.spv`!
 
+use std::intrinsics::{int_and, int_shr};
 use std::gpu::{
     gpu_vertex_id, gpu_frag_coord_x, gpu_frag_coord_y,
     gpu_f32_from_u32, gpu_f32_mul, gpu_f32_sub,

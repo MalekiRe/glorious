@@ -18,6 +18,7 @@
 //   glorious2 wasm --lib my_lib.glorious -o my_lib.wasm   # zero-WASI JS/browser library
 //   glorious2 wasm my_cli.glorious -o my_cli.wasm         # WASI `_start` executable
 
+use std::intrinsics::{int_or, int_shl, mem_alloc, mem_free, ptr_address, ptr_mut_address, ptr_read, ptr_write};
 use std::vec::{Vec};
 
 pub const WASM_PAGE_SIZE: usize = 65536;

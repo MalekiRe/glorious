@@ -13,6 +13,7 @@
 // Plus `to_cbor_struct(&v)` (`for_fields`) and `from_cbor_struct(&mut v, bytes)`
 // (`for_fields_mut`) with zero macros, including nested structs and `Spread` tuples.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use std::comptime::{for_fields, for_fields_mut};
 use std::reflect::{Reflect, describe, Described};

@@ -9,6 +9,7 @@
 //    built-in 8x16 font, real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU cache,
 //    bit-for-bit `paint_cmds_damaged` == `paint_cmds_full`, and `write_ppm`!
 
+use std::intrinsics::{int_or};
 pub mod layout;
 pub mod ui;
 pub mod raster;

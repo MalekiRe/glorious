@@ -6,6 +6,7 @@
 // A socket is the operating system's for as long as its value is held:
 // letting the `TcpStream`, `TcpListener` or `UdpSocket` go closes it.
 
+use std::intrinsics::{int_shr, ptr_mut_address, ptr_read, ptr_write, vec_append_raw};
 use std::error::{IoError};
 use std::time::{Duration};
 use std::vec::{Vec};

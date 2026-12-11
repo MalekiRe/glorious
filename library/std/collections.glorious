@@ -2,6 +2,7 @@
 // where they are, through a `&mut` reference, in the shape the library
 // specification gives them (16) and Rust's.
 
+use std::intrinsics::{align_of_at, fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_alloc_unset, mem_copy, mem_free, mem_realloc_unset, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_beside, ptr_mut_ref, ptr_ref, size_of_at, slice_at, slice_mut_at, vec_forget};
 use std::vec::{Vec, IntoIter, ToVec, to_vec};
 // (Where Rust keeps its maps, sets, and entry API.)
 pub use std::hash::{HashMap, HashSet, Entry, OccupiedEntry, VacantEntry};

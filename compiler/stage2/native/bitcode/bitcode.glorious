@@ -1,5 +1,6 @@
 // Pure-Glorious binary LLVM 22.1.6 bitcode (`.bc`) writer + streaming `IrFnBody` encoder.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 

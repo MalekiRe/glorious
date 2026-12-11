@@ -6,6 +6,7 @@
 // Tensor Core (`tcgen05.alloc`/`mma`/`commit`/`dealloc`), all guarded by
 // Glorious's linear `Use<[1, 1]>` `ProducerSlot` / `ConsumerSlot` typestate.
 
+use std::intrinsics::{int_xor};
 use std::gpu::{
     SmemChannel, ProducerSlot, ConsumerSlot,
     gpu_tid_x, gpu_warp_id, gpu_elect_sync, gpu_syncthreads,

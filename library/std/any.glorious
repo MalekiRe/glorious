@@ -3,6 +3,7 @@
 // The name of the function a callable is of, as the program names it (a
 // copy made for types it is given has them after `@`), and the callable
 // back. `""` of one written in place.
+use std::intrinsics::{char_of, host_fn_name};
 pub fn fn_name<F>(f: F) -> (String, F) { let mut name = String::new(); let f = name_onto(f, 0, &mut name); (name, f) }
 // (Its characters from a place on, one at a time: `-1` past its end.)
 fn name_onto<F>(f: F, i: i64, out: &mut String) -> F {

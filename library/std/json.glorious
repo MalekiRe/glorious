@@ -3,6 +3,7 @@
 // written again; `as_i64` reads a whole one. An object keeps its members in
 // the order written, a name given twice twice.
 
+use std::intrinsics::{char_of, ptr_elem, ptr_mut_address, vec_append_raw};
 use std::vec::{Vec};
 
 pub enum Json { Null, Bool(Bool), Number(String), Text(String), Array(Vec<Json>), Object(Vec<(String, Json)>) }
@@ -154,6 +155,13 @@ fn json_append(out: &mut Vec<u8>, bytes: &[u8], from: usize, to: usize) {
     unsafe { vec_append_raw(out, ptr_mut_address(ptr_elem(bytes.as_ptr(), from)), to - from) }
 }
 
+fn json_encode_utf8(code: i64, out: &mut Vec<u8>) {
+    if(code < 128) { Vec::push(out, code as u8) }
+    else if(code < 2048) { Vec::push(out, u8(192 + code / 64)); Vec::push(out, u8(128 + code % 64)) }
+    else if(code < 65536) { Vec::push(out, u8(224 + code / 4096)); Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64)) }
+    else { Vec::push(out, u8(240 + code / 262144)); Vec::push(out, u8(128 + code / 4096 % 64)); Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64)) }
+}
+
 // A string: its escapes read, `\u` with the pairs that stand for one
 // character above 65535.
 fn json_text(bytes: &[u8], at: &mut usize) -> Result<String, JsonError> {
@@ -186,13 +194,13 @@ fn json_text(bytes: &[u8], at: &mut usize) -> Result<String, JsonError> {
                                 if(c >= 55296 and { c < 56320 } and { i + 12 <= n } and { int(bytes[i + 6]) == 92 } and { int(bytes[i + 7]) == 117 }) {
                                     match(json_hex(bytes, i + 8)) {
                                         Some(low) => if(low >= 56320 and { low < 57344 }) {
-                                                string_encode(65536 + (c - 55296) * 1024 + (low - 56320), &mut out); i = i + 12
-                                            } else { string_encode(65533, &mut out); i = i + 6 },
-                                        None => string_encode(65533, &mut out); i = i + 6
+                                                json_encode_utf8(65536 + (c - 55296) * 1024 + (low - 56320), &mut out); i = i + 12
+                                            } else { json_encode_utf8(65533, &mut out); i = i + 6 },
+                                        None => json_encode_utf8(65533, &mut out); i = i + 6
                                     }
                                 } else {
                                     // (Half of a pair alone: the character that stands for one not known.)
-                                    string_encode(if(c >= 55296 and { c < 57344 }) { 65533 } else { c }, &mut out); i = i + 6
+                                    json_encode_utf8(if(c >= 55296 and { c < 57344 }) { 65533 } else { c }, &mut out); i = i + 6
                                 }
                         }
                     } else {

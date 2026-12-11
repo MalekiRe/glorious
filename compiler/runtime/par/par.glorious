@@ -1,6 +1,7 @@
 // Futexes, OS threads, and the parallel work-stealing pool
 // (`glo3_futex_*`, `glo3_thread_*`, `glo3_par_*`).
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address};
 use crate::mem::{
     OFF_NEXT_TID, OFF_THREADS_MUTEX, OFF_THREADS_PTR, OFF_THREADS_LEN, OFF_THREADS_CAP,
     OFF_POOL_INIT, OFF_POOL_PTR, TLS_THREAD_NUM, TLS_WORKER_IDX,

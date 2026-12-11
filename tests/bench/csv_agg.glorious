@@ -2,6 +2,7 @@
 // sales records (`region,category,qty,price,discount`), parses them line by line
 // without per-row Vec allocations, aggregates per-group statistics in a
 // HashMap<String, Stats>, sorts keys lexicographically, and prints a checksum.
+use std::intrinsics::{char_of, int_and};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }

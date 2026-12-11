@@ -4,6 +4,7 @@
 // by name, downloads and ratings summed, checksums folded), written back in
 // canonical form, and the written text parsed and written again: the two
 // written texts must agree.
+use std::intrinsics::{char_of, int_and, int_xor};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }

@@ -2,6 +2,7 @@
 // to a node of a doubly linked list kept in recency order, the nodes in a
 // `Vec` linked by index. A skewed stream of requests; hits, misses and a
 // checksum of what was read.
+use std::intrinsics::{int_and};
 use std::hash::{HashMap};
 
 struct Node { key: i64, value: i64, prev: usize, next: usize }

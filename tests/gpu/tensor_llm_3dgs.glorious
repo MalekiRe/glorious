@@ -4,6 +4,7 @@
 //   3. INT8 Tensor Core GEMM (`mma.m16n8k32.s8`, `ldmatrix.x2`) + `dp4a.s32.s32`
 //   4. 3DGS / LLM Warp Scan, 1-Cycle Stream Compaction, Bit Ops, Packed f16x2, u16/u32x4 Mem & Atomics
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::gpu::{

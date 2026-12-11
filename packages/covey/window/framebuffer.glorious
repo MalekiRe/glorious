@@ -7,6 +7,7 @@
 //   Forgetting to commit/cancel or double-committing a `FrameTicket` is a
 //   compile-time error!
 
+use std::intrinsics::{fixed_ptr, ptr_address, ptr_const, ptr_read, ptr_write};
 use std::vec::{Vec};
 use super::scale::{Scale};
 

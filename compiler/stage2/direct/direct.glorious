@@ -7,6 +7,7 @@
 //   - `Use<[0, 1]>` affine typestate (`OpenAnf`, `OpenClause`, `OpenFn`) so blocks
 //     cannot be left unterminated and local types stay 1-to-1 with Core terms.
 
+use std::intrinsics::{f64_narrow, f64_of_decimal, int_and, int_or, int_shl, int_wrapping_add, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use std::host::{FileRead, read_file, run_host};

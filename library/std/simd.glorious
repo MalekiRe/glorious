@@ -9,6 +9,7 @@
 //   - Low-level `simd_f32x4_*` / `simd_f32x8_fma` intrinsics are preserved 100% and lowered
 //     directly to LLVM `<4 x float>` / `<8 x float>` vector ops (and SSE2/AVX2+FMA3 in x86).
 
+use std::intrinsics::{f32_bits, f32_of, f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
 use std::vec::{Vec};
 use std::num::{
     fast_f32_add, fast_f32_sub, fast_f32_mul, fast_f32_div, fast_f32_fma, fast_f32_sqrt,

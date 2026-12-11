@@ -7,6 +7,7 @@
 //   - Tail-resumptive `[1, 1]` `effect PtxOut` for streaming PTX emission
 //   - Linear `Use<[1, 1]>` `OpenPtxFn` typestate guaranteeing balanced `{ ... }`
 
+use std::intrinsics::{int_and, int_shl, int_shr};
 use std::vec::{Vec};
 use crate::stage2::core::{
     Program, Span, Tm, MemOp, tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_FRAGMENT,

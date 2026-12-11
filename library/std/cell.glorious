@@ -5,6 +5,7 @@
 // None of these types implement `ThreadSafe`: the compiler statically rejects
 // sending or sharing them across OS threads via `spawn_os`.
 
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::mem::{forget};
 
 // ============================================================================

@@ -11,6 +11,7 @@
 //   7. `heap_reuse`: linear Perceus-style FBIP in-place heap reuse
 //   8. `dce` & `compact_blocks`: reachability, live-value sweep, dead block-params & RPO compaction
 
+use std::intrinsics::{int_and, int_or, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Span, INLINE_ALWAYS, INLINE_NEVER, EXP_C, EXP_GPU_KERNEL};

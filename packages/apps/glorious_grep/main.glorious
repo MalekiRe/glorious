@@ -17,6 +17,7 @@
 //   - Standard grep exit codes: 0 = matched, 1 = no match, 2 = error
 //   - 100% safe Glorious (zero raw memory blocks)
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use std::env::{args, var};
 use std::fs::{read, metadata, read_dir_recursive, Metadata, FileType, DirEntry};
 use std::host::{run_host, println, eprintln, exit};

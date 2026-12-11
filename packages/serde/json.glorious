@@ -5,6 +5,7 @@
 // with zero `#[derive]` macros. Nested structs, `Option<T>`, `Vec<T>`, and
 // arbitrary-arity tuples (via `Spread`) work automatically.
 
+use std::intrinsics::{int_and, int_shr};
 use std::vec::{Vec};
 use std::comptime::{for_fields, for_fields_mut};
 use std::reflect::{Reflect, describe, Described};

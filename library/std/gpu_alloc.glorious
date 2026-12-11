@@ -13,6 +13,7 @@
 //      `GpuVecF32`/`GpuBufF32`)
 //      - Zero `.local` stack spills in emitted PTX; usable directly inside `#[gpu_kernel]`.
 
+use std::intrinsics::{atomic_cmpxchg, atomic_load, atomic_rmw, atomic_store, f32_bits, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_xor, mem_alloc, mem_free, ptr_address, ptr_const, ptr_mut_at, ptr_read, ptr_write};
 use std::vec::{Vec};
 use std::gpu::{
     GpuElem, gpu_elem_bytes,

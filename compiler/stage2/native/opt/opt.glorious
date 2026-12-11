@@ -4,6 +4,7 @@
 // 3. Demand-driven bounded higher-order specialization + single-clause Core
 //    inlining + dead-closure compaction (`optimize_core`)
 
+use std::intrinsics::{int_and, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, EXP_C, EXP_GPU_KERNEL, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, push_tm, push_span, tm_next, set_tm_next};

@@ -18,6 +18,7 @@
 //     projection (`Expr::Proj`), quotient (`Quot.lift`/`Quot.ind`),
 //     `NatLit` arithmetic, `Prop` proof irrelevance, eta & structure eta.
 
+use std::intrinsics::{int_wrapping_add, int_wrapping_mul};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 

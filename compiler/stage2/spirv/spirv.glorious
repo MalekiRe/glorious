@@ -11,6 +11,7 @@
 //   - Tail-resumptive `[1, 1]` `effect SpvIds` for monotonically increasing SPIR-V `<id>`s
 //   - Linear `Use<[1, 1]>` `OpenSpvFn` typestate guaranteeing balanced `OpFunction`/`OpFunctionEnd`
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{

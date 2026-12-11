@@ -8,6 +8,7 @@
 //   - Linear `Use<[1, 1]>` `Asset` handle guaranteeing every `AAssetManager_open` is paired
 //     with `AAsset_close` at compile time.
 
+use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, ptr_address, ptr_const, ptr_mut_address, ptr_read, ptr_write};
 use std::vec::{Vec};
 
 // ---------------------------------------------------------------- Android NDK constants

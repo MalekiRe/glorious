@@ -1,6 +1,7 @@
 // Iroh Relay (DERP-compatible frame wire protocol), RFC 5389 STUN, and Iroh DISCO
 // ("TS\xf0\x9f\x92\xac") authenticated NAT hole-punching & path-upgrade protocol.
 
+use std::intrinsics::{int_and, int_or, int_xor};
 use std::vec::{Vec};
 use crate::crypto::{
     shl16, shr16, load_be32, push_be16, push_be32, push_bytes, slice_bytes, ct_eq, from_hex,

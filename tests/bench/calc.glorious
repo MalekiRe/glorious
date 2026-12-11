@@ -2,6 +2,7 @@
 // assignments (`v12 = (v3 + 41) * -v7 % 9;`) is tokenized, parsed by
 // recursive descent into trees and evaluated, modulo a prime, with the
 // variables in a hash map.
+use std::intrinsics::{char_of, int_and};
 use std::hash::{HashMap};
 
 const MODULUS: i64 = 1000003;

@@ -10,6 +10,7 @@
 // - Full crash recovery (replays committed transactions, discards partial,
 //   uncommitted, and corrupted tail frames) and atomic WAL compaction.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::fs::{File, OpenMode, FileHandle, FileRead, FileWrite, read, write_file_atomic};
 

@@ -3,6 +3,7 @@
 // Reuses `crate::front::render` directly for multi-line Ariadne source-span diagnostics
 // (respecting `--no-color` and `NO_COLOR`), and produces strictly valid JSON for `--json`.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
 use std::vec::{Vec};
 use crate::front::render::{
     Severity, RichDiag, rich_diag, add_label, add_note, add_help, render_ariadne

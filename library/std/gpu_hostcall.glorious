@@ -16,6 +16,7 @@
 //   - Supports both real CUDA pinned zero-copy memory (`new_cuda_pinned`) and
 //     deterministic CPU-backed multi-threaded simulation (`new_cpu_backed`).
 
+use std::intrinsics::{atomic_cmpxchg, atomic_fence, atomic_load, atomic_rmw, atomic_store, f32_bits, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_copy, mem_free, os_yield_now, ptr_address, ptr_const, ptr_mut_at, ptr_read, ptr_write};
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, Clock, println, read_file, write_file, monotonic};
 use std::gpu::{

@@ -2,6 +2,7 @@
 // across 6 epochs: exercises u32 wrapping arithmetic, rotations, shifts, XOR/AND,
 // fixed [u32; 64] message schedules, and big-endian byte packing.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor};
 const LEAVES: usize = 16384;
 const EPOCHS: i64 = 6;
 

@@ -8,7 +8,7 @@ use crate::front::syntax::{Kind, Tree, TREE_NONE, is_expr, is_type, is_pattern, 
 use crate::front::names::model::{Program, Local, NO, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT};
-use crate::front::names::model::{V_PRIV, P_RESOLVE, P_CHECK, H_NAME, H_DECLARED, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
+use crate::front::names::model::{V_PRIV, V_PUB, P_RESOLVE, P_CHECK, H_NAME, H_DECLARED, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE, is_prelude_path};
 use crate::front::names::model::{ftree, mpath, mown, mscope, dname, dglobal, item_at, show_path, space_of, best_suggestion, best_suggestion_limit, best_field_suggestion, max_edit_dist};
 use crate::front::names::scope::{At, Seg, no_at, new_decl, written_of, error, error_rich, note_ref, note_edge, resolve_value, resolve_named, lookup_in, has_postfix_fixity, check_sealed, field_decl};
 use crate::front::names::scope::{own_value, name_span, is_inherent, R_FOUND, R_MEMBER, R_ERROR};
@@ -99,6 +99,12 @@ fn own_dot_member(p: &Program, cx: &Cx, n: usize) -> Option<Seg> {
 fn own_name(p: &Program, cx: &Cx, n: usize) -> Option<Seg> { let (t, i) = (ftree(p, cx.file), own_first_ident(ftree(p, cx.file), n)); if(i == TREE_NONE) { None } else { Some(token_seg(t, i)) } }
 fn name_seg(p: &Program, cx: &Cx, n: usize) -> Option<Seg> { let t = ftree(p, cx.file); Tree::name(t, n) and { i => Some(token_seg(t, i)) } }
 fn by_global(p: &Program, name: &str, space: i64) -> usize { match(HashMap::get(&p.by_global, &str_cat((name, "#", space)))) { Some(d) => *d, None => NO } }
+fn by_global_vis(p: &Program, viewer: usize, name: &str, space: i64) -> usize {
+    let d = by_global(p, name, space);
+    if(d == NO) { NO }
+    else if(p.decls[d].home == 0 and { p.decls[d].vis != V_PUB } and { not(is_prelude_path(mpath(p, viewer))) }) { NO }
+    else { d }
+}
 fn needs_self(cx: &Cx, segs: &Vec<Seg>) -> Bool { cx.self_segs.len() > 0 and { segs.len() > 0 } and { segs[0].text.as_str() == "Self" } }
 
 fn expand_self(cx: &Cx, segs: &Vec<Seg>) -> Vec<Seg> {
@@ -130,7 +136,7 @@ fn value_path_in(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool) -
         for_range(1, n - 1) { k => member(p, cx, segs[k].start, segs[k].end) };
         if(n > 2) { member(p, cx, ls, le); NO } else {
             let named = lookup_in(p, cx.module, S_VALUE, name.as_str());
-            let d = if(named != NO and { p.decls[named].kind == K_METHOD } and { p.decls[named].constant }) { named } else { by_global(p, name.as_str(), S_VALUE) };
+            let d = if(named != NO and { p.decls[named].kind == K_METHOD } and { p.decls[named].constant }) { named } else { by_global_vis(p, cx.module, name.as_str(), S_VALUE) };
             if(d != NO) {
                 use_val(p, cx, ls, le, d); let first = segs[0].text.as_str();
                 if(first == "Self" and { cx.self_trait != NO }) { let q = clone(dglobal(p, cx.self_trait)); qualified(p, cx, d, q.as_str(), ls, le) }
@@ -148,7 +154,7 @@ fn resolved_path(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool, p
     if(m.how == R_FOUND) { use_val(p, cx, ls, le, d); when(m.qual != NO) { let q = clone(dglobal(p, m.qual)); qualified(p, cx, d, q.as_str(), ls, le) }; d }
     else if(m.how == R_ERROR) { unknown(p, cx, ls, le); NO }
     else {
-        let g = by_global(p, name.as_str(), S_VALUE);
+        let g = by_global_vis(p, cx.module, name.as_str(), S_VALUE);
         if(g != NO) {
             use_val(p, cx, ls, le, g);
             if(m.qual != NO) { let q = clone(dglobal(p, m.qual)); qualified(p, cx, g, q.as_str(), ls, le) }
@@ -208,11 +214,12 @@ fn suggest_value_name(p: &Program, cx: &Cx, name: &str, pattern: Bool, qual_owne
                 let lim = if(max_edit_dist(name.len()) >= 1) { 1usize } else { 0usize };
                 let mut prel: Vec<String> = Vec::new();
                 when(lim > 0 and { p.modules[cx.module].has_prelude }) {
+                    let in_pre = is_prelude_path(mpath(p, cx.module));
                     let psc = mscope(p, 0);
                     for_n(psc.len()) { k =>
                         let d = psc[k].decl;
                         let dk = p.decls[d].kind;
-                        when(psc[k].rank == 0 and { space_of(dk) == S_VALUE } and { not(pattern) or { dk == K_CTOR } or { dk == K_CONST } }) {
+                        when(psc[k].rank == 0 and { psc[k].shown == V_PUB or { in_pre } } and { space_of(dk) == S_VALUE } and { not(pattern) or { dk == K_CTOR } or { dk == K_CONST } }) {
                             push_unique_cand(&mut prel, psc[k].name.as_str())
                         }
                     }
@@ -244,10 +251,11 @@ fn suggest_named_space(p: &Program, cx: &Cx, name: &str, space: i64) -> Option<S
         when(space_of(p.decls[d].kind) == space) { push_unique_cand(&mut cands, sc[k].name.as_str()) }
     };
     when(p.modules[cx.module].has_prelude) {
+        let in_pre = is_prelude_path(mpath(p, cx.module));
         let psc = mscope(p, 0);
         for_n(psc.len()) { k =>
             let d = psc[k].decl;
-            when(psc[k].rank == 0 and { space_of(p.decls[d].kind) == space }) { push_unique_cand(&mut cands, psc[k].name.as_str()) }
+            when(psc[k].rank == 0 and { psc[k].shown == V_PUB or { in_pre } } and { space_of(p.decls[d].kind) == space }) { push_unique_cand(&mut cands, psc[k].name.as_str()) }
         }
     };
     when(p.modules[cx.module].has_lib_prelude) {
@@ -339,7 +347,7 @@ fn named_resolve(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, space: i64, decl
     if(m.how == R_FOUND) { use_kept(p, cx, ls, le, d) }
     else if(m.how == R_ERROR) { unknown(p, cx, ls, le) }
     else {
-        let g = if(segs.len() == 1) { by_global(p, name, space) } else { NO };
+        let g = if(segs.len() == 1) { by_global_vis(p, cx.module, name, space) } else { NO };
         if(g != NO) { use_kept(p, cx, ls, le, g) } else {
             unknown(p, cx, ls, le);
             let sugg = suggest_named_space(p, cx, name, space);
@@ -911,7 +919,7 @@ fn item(p: &mut Program, cx: &mut Cx, n: usize) {
         when(own_after(p, cx, n, "coerce")) { s =>
             let (ss, se, written) = (s.start, s.end, clone(&s.text));
             let mr = resolve_value(p, cx.module, &Vec::from_array([s]), &cx.at);
-            let d = if(mr.how == R_FOUND) { mr.decls[0] } else if(mr.how == R_ERROR) { NO } else { by_global(p, written.as_str(), S_VALUE) };
+            let d = if(mr.how == R_FOUND) { mr.decls[0] } else if(mr.how == R_ERROR) { NO } else { by_global_vis(p, cx.module, written.as_str(), S_VALUE) };
             if(d != NO) { use_kept(p, cx, ss, se, d) } else { unknown(p, cx, ss, se) };
             when(mr.how != R_ERROR and { d == NO or { p.decls[d].kind != K_FN } }) {
                 let shown = dglobal_or(p, d, written.as_str());

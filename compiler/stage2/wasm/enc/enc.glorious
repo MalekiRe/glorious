@@ -1,5 +1,6 @@
 // Binary WebAssembly 1.0 Encoder & Signature Pool (`stage2::wasm::enc`).
 
+use std::intrinsics::{int_and, int_or, int_shr};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::ssa::{STy};

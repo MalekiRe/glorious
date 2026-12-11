@@ -1,6 +1,7 @@
 // A text processing pipeline: a generated text of three million words is
 // split into words, stripped of punctuation and lowercased; the words are
 // counted, sorted by count (and then alphabetically) and the top ten shown.
+use std::intrinsics::{char_of, int_and};
 use std::hash::{HashMap};
 
 struct Rng { state: i64 }

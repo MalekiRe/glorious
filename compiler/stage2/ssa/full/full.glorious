@@ -9,6 +9,7 @@
 //   - Uniform `(env: ptr, out: ptr, a0: ptr, ...) -> i32` ABI (0 = ok, 1 = unwind)
 //   - Self-tail loops & single-caller tail-inlining into SSA loops + shared `opt_sprog`
 
+use std::intrinsics::{int_and, int_shr, os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Niche, niche_of_tagged, niche_unit_code, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, tm_next};

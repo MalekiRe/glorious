@@ -1,6 +1,7 @@
 // Covey window components, immutable state components, timing resources,
 // event labels, and normalized backend-agnostic `CompositorEvent`.
 
+use std::intrinsics::{int_and, int_or, int_shl};
 use super::scale::{Scale};
 use super::input::{Key, KeyCode, Modifiers, MouseButton};
 

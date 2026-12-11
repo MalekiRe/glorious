@@ -10,6 +10,7 @@
 //     alignment, field offsets/sizes/types, and enum variant tags/payload layouts.
 //   - Global symbols for live address resolution.
 
+use std::intrinsics::{int_and, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{run_host, args, env, file_kind};

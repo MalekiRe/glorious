@@ -3,6 +3,7 @@
 // executes all 4 kernels LIVE on the local NVIDIA GPU, and diffs every element
 // against CPU reference values.
 
+use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, read_file, args, println, eprintln, exit};
 use std::cuda::{CudaCtx, DeviceBuf};

@@ -2,6 +2,7 @@
 // a leaf, and flat pre-order nodes over token ranges `start..end` with subtree
 // node counts `size`. Reprinting all tokens reproduces the source byte for byte.
 
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use crate::front::lex::{Token, Kind as TokenKind, kind_code as tok_kind_code, kind_from_code as tok_kind_from_code, is_trivia};
 

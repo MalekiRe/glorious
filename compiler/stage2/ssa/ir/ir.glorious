@@ -8,6 +8,7 @@
 //   - `Use<[0, *]>` value enums & `Use<[0, 1]>` affine `OpenBlock` typestate
 //   - Block parameters instead of Phi nodes + structured `Selection`/`Loop` hints
 
+use std::intrinsics::{int_and, int_or};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Span, EXP_C};
