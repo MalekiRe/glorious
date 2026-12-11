@@ -1569,14 +1569,14 @@ fn stmt_one(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx
                 when(has_temp_loan(bx, &v) and { any_of(xs.len()) { xi => holds_refs(cx, ty_of_local(locals, xs[xi]), 0) } }) { refuse_temp_escape(bx) };
                 bind_loans(cx, locals, bx, &xs, &v)
             }; (Vec::new(), div),
-        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
-            let (v, div) = if(op_tok != HNONE) {
-                (with_temps(bx) { bx => expr_call_list(p, cx, locals, ui, bx, op_decl, HNONE, HNONE, Vec::new(), &Vec::from_array([lhs, rhs]), &Vec::new()) }, false)
-            } else { eval_expr_div(p, cx, locals, ui, bx, rhs) };
+        HStmt::Assign(lhs, rhs, op_tok, _) =>
+            let (v0, div) = eval_expr_div(p, cx, locals, ui, bx, rhs);
+            let keep_v = op_tok == HNONE or { holds_refs(cx, hir_ty(h, lhs), 0) };
+            let v = if(keep_v) { v0 } else { Vec::new() };
             when(has_temp_loan(bx, &v)) { refuse_temp_escape(bx) };
             match(h.ex[lhs]) {
                 HExpr::Local(lv) =>
-                    when(op_tok == HNONE) { unmark_moved(bx, lv, &Vec::new()) };
+                    if(op_tok == HNONE) { unmark_moved(bx, lv, &Vec::new()) } else { check_not_moved(p, cx, bx, lv, &Vec::new(), false) };
                     if(bx.cells.contains(&lv)) { use_cell(p, cx, bx, lv, UseOp::Write, NONE); when(holds_refs(cx, ty_of_local(locals, lv), 0)) { let mut hl = held_by(bx, lv); add_all(&mut hl, &v); set_held(bx, lv, hl) } }
                     else when(bx.refs.contains(&lv)) { use_through(p, cx, bx, lv, true, NONE) },
                 HExpr::Deref(di, _) =>
@@ -1594,8 +1594,8 @@ fn stmt_one(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx
                 _ =>
                     let (root_p, path_p, crossed) = place_owned_path(p, cx, locals, bx, lhs);
                     when(root_p != NONE) {
-                        if(crossed) { check_not_moved(p, cx, bx, root_p, &path_p, false) }
-                        else { check_prefix_not_moved(p, cx, bx, root_p, &path_p); when(op_tok == HNONE) { unmark_moved(bx, root_p, &path_p) } }
+                        if(crossed or { op_tok != HNONE }) { check_not_moved(p, cx, bx, root_p, &path_p, false) }
+                        else { check_prefix_not_moved(p, cx, bx, root_p, &path_p); unmark_moved(bx, root_p, &path_p) }
                     };
                     let (root, field) = place_root(p, h, bx, lhs);
                     let lhs_loans = expr_place(p, cx, locals, ui, bx, lhs);

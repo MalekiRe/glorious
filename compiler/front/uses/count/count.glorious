@@ -255,9 +255,8 @@ fn count_stmts(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, sp: HSp
     for_n(sp.len) { i => match(h.st[h.ids[sp.start + i]]) {
         HStmt::Expr(ex, _) => count_expr(p, h, ui, ops, file, ex, c), HStmt::Defer(ex) => count_expr(p, h, ui, ops, file, ex, c),
         HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { count_expr(p, h, ui, ops, file, init_e, c) },
-        HStmt::Assign(lhs, rhs, op_tok, _) =>
-            if(op_tok == HNONE) { match(h.ex[lhs]) { HExpr::Deref(di, _) => count_expr(p, h, ui, ops, file, di, c), _ => () } }
-            else { count_expr(p, h, ui, ops, file, lhs, c) };
+        HStmt::Assign(lhs, rhs, _, _) =>
+            count_place(p, h, ui, ops, file, lhs, false, c);
             count_expr(p, h, ui, ops, file, rhs, c),
         HStmt::ItemFn(_) => ()
     } }

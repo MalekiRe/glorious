@@ -11,9 +11,16 @@ fn /(a: i64, b: i64) -> i64 { int_div(a, b) }
 fn %(a: i64, b: i64) -> i64 { int_rem(a, b) }
 prefix 9 - = negate
 fn negate(a: i64) -> i64 { int_sub(0, a) }
+infixl 7 & = bit_and
+infixl 6 | = bit_or
+infixl 6 ^ = bit_xor
+prefix 9 ~ = bit_not
 fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) }
 fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) }
 fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) }
+fn bit_not(a: i64) -> i64 { int_xor(a, -1) }
+fn bit_shl(a: i64, n: i64) -> i64 { int_shl(a, n) }
+fn bit_shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
 fn shl(a: i64, n: i64) -> i64 { int_shl(a, n) }
 fn shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
 

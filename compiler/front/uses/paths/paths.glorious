@@ -560,12 +560,15 @@ fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: R
                 } };
                 cap(p, h, ui, ac, ax, r.depth, out)
             },
-        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
-            let found = if(op_tok != HNONE) { run_dispatch(p, h, ui, ac, ax, r, if(op_decl == HNONE) { NONE } else { op_decl }, HNONE, false, &Vec::from_array([lhs, rhs]), &Vec::new(), false) }
-                else { run_expr(p, h, ui, ac, ax, r, rhs) };
+        HStmt::Assign(lhs, rhs, op_tok, _) =>
+            let found = run_expr(p, h, ui, ac, ax, r, rhs);
             let ((on, first, left), mut out) = (settle(p, h, ui, ac, ax, r.depth, &found, true), Vec::new());
             when(on) {
-                let (on2, inside, left2) = match(h.ex[lhs]) { HExpr::Deref(di, _) => settle(p, h, ui, ac, ax, r.depth, &run_expr(p, h, ui, ac, ax, r, di), true), _ => (true, 0, Vec::new()) };
+                let (on2, inside, left2) = match(h.ex[lhs]) {
+                    HExpr::Deref(di, _) => settle(p, h, ui, ac, ax, r.depth, &run_expr(p, h, ui, ac, ax, r, di), true),
+                    HExpr::Index(_, idx) => settle(p, h, ui, ac, ax, r.depth, &run_expr(p, h, ui, ac, ax, r, idx), true),
+                    _ => (true, 0, Vec::new())
+                };
                 let env_next = if(op_tok == HNONE and { not(ax.lower) }) {
                     let lv = assign_root_local(h, lhs);
                     if(lv != NONE) { bind(ax, r.env, lv, 0) } else { r.env }
@@ -642,9 +645,8 @@ pub fn used_first(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, bi: usize, x: 
             when(init_e != HNONE) { when(check_first_ex(p, h, ui, ac, file, x, init_e)) { res => return(res, @used_first) } };
             if(is_mut) { when(let_mut_local(h, pat) == x) { return(false, @used_first) } }
             else { let mut b = Vec::new(); pat_binders(h, pat, &mut b); when(b.contains(&x)) { return(false, @used_first) } },
-        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
-            if(op_tok != HNONE) { let r = first_parts(p, h, ui, ac, file, x, quiet_decl(h, ui, ac, op_decl), &Vec::from_array([lhs, rhs])); when(r != 0) { return(r == 1, @used_first) } }
-            else { when(check_first_ex(p, h, ui, ac, file, x, rhs)) { res => return(res, @used_first) } }
+        HStmt::Assign(_, rhs, _, _) =>
+            when(check_first_ex(p, h, ui, ac, file, x, rhs)) { res => return(res, @used_first) }
     } };
     false
 }

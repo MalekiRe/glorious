@@ -320,7 +320,7 @@ impl Rem for i8 { fn %(a: i8, b: i8) -> i8 { int_rem(a, b) } }
 impl Neg for i8 { fn negate(a: i8) -> i8 { int_sub(0i8, a) } }
 impl Eq for i8 { fn ==(a: i8, b: i8) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for i8 { fn <(a: i8, b: i8) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for i8 { fn bit_and(a: i8, b: i8) -> i8 { int_and(a, b) } fn bit_or(a: i8, b: i8) -> i8 { int_or(a, b) } fn bit_xor(a: i8, b: i8) -> i8 { int_xor(a, b) } fn shl(a: i8, n: i64) -> i8 { int_shl(a, n as i8) } fn shr(a: i8, n: i64) -> i8 { int_shr(a, n as i8) } }
+impl Bits for i8 { fn bit_and(a: i8, b: i8) -> i8 { int_and(a, b) } fn bit_or(a: i8, b: i8) -> i8 { int_or(a, b) } fn bit_xor(a: i8, b: i8) -> i8 { int_xor(a, b) } fn shl(a: i8, n: i64) -> i8 { int_shl(a, n as i8) } fn shr(a: i8, n: i64) -> i8 { int_shr(a, n as i8) } fn bit_not(a: i8) -> i8 { int_xor(a, -1i8) } fn bit_shl(a: i8, n: i8) -> i8 { int_shl(a, n) } fn bit_shr(a: i8, n: i8) -> i8 { int_shr(a, n) } }
 impl Step for i8 { fn step_up(a: i8) -> i8 { int_add(a, 1i8) } }
 impl ToInt for i8 { fn int(x: i8) -> i64 { x as i64 } }
 impl Whole for i8 { fn whole(x: i8) -> i128 { x as i128 } fn of_whole(n: i128) -> i8 { n as i8 } }
@@ -405,7 +405,7 @@ impl Rem for i16 { fn %(a: i16, b: i16) -> i16 { int_rem(a, b) } }
 impl Neg for i16 { fn negate(a: i16) -> i16 { int_sub(0i16, a) } }
 impl Eq for i16 { fn ==(a: i16, b: i16) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for i16 { fn <(a: i16, b: i16) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for i16 { fn bit_and(a: i16, b: i16) -> i16 { int_and(a, b) } fn bit_or(a: i16, b: i16) -> i16 { int_or(a, b) } fn bit_xor(a: i16, b: i16) -> i16 { int_xor(a, b) } fn shl(a: i16, n: i64) -> i16 { int_shl(a, n as i16) } fn shr(a: i16, n: i64) -> i16 { int_shr(a, n as i16) } }
+impl Bits for i16 { fn bit_and(a: i16, b: i16) -> i16 { int_and(a, b) } fn bit_or(a: i16, b: i16) -> i16 { int_or(a, b) } fn bit_xor(a: i16, b: i16) -> i16 { int_xor(a, b) } fn shl(a: i16, n: i64) -> i16 { int_shl(a, n as i16) } fn shr(a: i16, n: i64) -> i16 { int_shr(a, n as i16) } fn bit_not(a: i16) -> i16 { int_xor(a, -1i16) } fn bit_shl(a: i16, n: i16) -> i16 { int_shl(a, n) } fn bit_shr(a: i16, n: i16) -> i16 { int_shr(a, n) } }
 impl Step for i16 { fn step_up(a: i16) -> i16 { int_add(a, 1i16) } }
 impl ToInt for i16 { fn int(x: i16) -> i64 { x as i64 } }
 impl Whole for i16 { fn whole(x: i16) -> i128 { x as i128 } fn of_whole(n: i128) -> i16 { n as i16 } }
@@ -490,7 +490,7 @@ impl Rem for i32 { fn %(a: i32, b: i32) -> i32 { int_rem(a, b) } }
 impl Neg for i32 { fn negate(a: i32) -> i32 { int_sub(0i32, a) } }
 impl Eq for i32 { fn ==(a: i32, b: i32) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for i32 { fn <(a: i32, b: i32) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for i32 { fn bit_and(a: i32, b: i32) -> i32 { int_and(a, b) } fn bit_or(a: i32, b: i32) -> i32 { int_or(a, b) } fn bit_xor(a: i32, b: i32) -> i32 { int_xor(a, b) } fn shl(a: i32, n: i64) -> i32 { int_shl(a, n as i32) } fn shr(a: i32, n: i64) -> i32 { int_shr(a, n as i32) } }
+impl Bits for i32 { fn bit_and(a: i32, b: i32) -> i32 { int_and(a, b) } fn bit_or(a: i32, b: i32) -> i32 { int_or(a, b) } fn bit_xor(a: i32, b: i32) -> i32 { int_xor(a, b) } fn shl(a: i32, n: i64) -> i32 { int_shl(a, n as i32) } fn shr(a: i32, n: i64) -> i32 { int_shr(a, n as i32) } fn bit_not(a: i32) -> i32 { int_xor(a, -1i32) } fn bit_shl(a: i32, n: i32) -> i32 { int_shl(a, n) } fn bit_shr(a: i32, n: i32) -> i32 { int_shr(a, n) } }
 impl Step for i32 { fn step_up(a: i32) -> i32 { int_add(a, 1i32) } }
 impl ToInt for i32 { fn int(x: i32) -> i64 { x as i64 } }
 impl Whole for i32 { fn whole(x: i32) -> i128 { x as i128 } fn of_whole(n: i128) -> i32 { n as i32 } }
@@ -575,7 +575,7 @@ impl Rem for i64 { fn %(a: i64, b: i64) -> i64 { int_rem(a, b) } }
 impl Neg for i64 { fn negate(a: i64) -> i64 { int_sub(0i64, a) } }
 impl Eq for i64 { fn ==(a: i64, b: i64) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for i64 { fn <(a: i64, b: i64) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for i64 { fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) } fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) } fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) } fn shl(a: i64, n: i64) -> i64 { int_shl(a, n as i64) } fn shr(a: i64, n: i64) -> i64 { int_shr(a, n as i64) } }
+impl Bits for i64 { fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) } fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) } fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) } fn shl(a: i64, n: i64) -> i64 { int_shl(a, n as i64) } fn shr(a: i64, n: i64) -> i64 { int_shr(a, n as i64) } fn bit_not(a: i64) -> i64 { int_xor(a, -1i64) } fn bit_shl(a: i64, n: i64) -> i64 { int_shl(a, n) } fn bit_shr(a: i64, n: i64) -> i64 { int_shr(a, n) } }
 impl Step for i64 { fn step_up(a: i64) -> i64 { int_add(a, 1i64) } }
 impl ToInt for i64 { fn int(x: i64) -> i64 { x as i64 } }
 impl Whole for i64 { fn whole(x: i64) -> i128 { x as i128 } fn of_whole(n: i128) -> i64 { n as i64 } }
@@ -659,7 +659,7 @@ impl Rem for isize { fn %(a: isize, b: isize) -> isize { int_rem(a, b) } }
 impl Neg for isize { fn negate(a: isize) -> isize { int_sub(0isize, a) } }
 impl Eq for isize { fn ==(a: isize, b: isize) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for isize { fn <(a: isize, b: isize) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for isize { fn bit_and(a: isize, b: isize) -> isize { int_and(a, b) } fn bit_or(a: isize, b: isize) -> isize { int_or(a, b) } fn bit_xor(a: isize, b: isize) -> isize { int_xor(a, b) } fn shl(a: isize, n: i64) -> isize { int_shl(a, n as isize) } fn shr(a: isize, n: i64) -> isize { int_shr(a, n as isize) } }
+impl Bits for isize { fn bit_and(a: isize, b: isize) -> isize { int_and(a, b) } fn bit_or(a: isize, b: isize) -> isize { int_or(a, b) } fn bit_xor(a: isize, b: isize) -> isize { int_xor(a, b) } fn shl(a: isize, n: i64) -> isize { int_shl(a, n as isize) } fn shr(a: isize, n: i64) -> isize { int_shr(a, n as isize) } fn bit_not(a: isize) -> isize { int_xor(a, -1isize) } fn bit_shl(a: isize, n: isize) -> isize { int_shl(a, n) } fn bit_shr(a: isize, n: isize) -> isize { int_shr(a, n) } }
 impl Step for isize { fn step_up(a: isize) -> isize { int_add(a, 1isize) } }
 impl ToInt for isize { fn int(x: isize) -> i64 { x as i64 } }
 impl Whole for isize { fn whole(x: isize) -> i128 { x as i128 } fn of_whole(n: i128) -> isize { n as isize } }
@@ -744,7 +744,7 @@ impl Rem for i128 { fn %(a: i128, b: i128) -> i128 { int_rem(a, b) } }
 impl Neg for i128 { fn negate(a: i128) -> i128 { int_sub(0i128, a) } }
 impl Eq for i128 { fn ==(a: i128, b: i128) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for i128 { fn <(a: i128, b: i128) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for i128 { fn bit_and(a: i128, b: i128) -> i128 { int_and(a, b) } fn bit_or(a: i128, b: i128) -> i128 { int_or(a, b) } fn bit_xor(a: i128, b: i128) -> i128 { int_xor(a, b) } fn shl(a: i128, n: i64) -> i128 { int_shl(a, n as i128) } fn shr(a: i128, n: i64) -> i128 { int_shr(a, n as i128) } }
+impl Bits for i128 { fn bit_and(a: i128, b: i128) -> i128 { int_and(a, b) } fn bit_or(a: i128, b: i128) -> i128 { int_or(a, b) } fn bit_xor(a: i128, b: i128) -> i128 { int_xor(a, b) } fn shl(a: i128, n: i64) -> i128 { int_shl(a, n as i128) } fn shr(a: i128, n: i64) -> i128 { int_shr(a, n as i128) } fn bit_not(a: i128) -> i128 { int_xor(a, -1i128) } fn bit_shl(a: i128, n: i128) -> i128 { int_shl(a, n) } fn bit_shr(a: i128, n: i128) -> i128 { int_shr(a, n) } }
 impl Step for i128 { fn step_up(a: i128) -> i128 { int_add(a, 1i128) } }
 impl ToInt for i128 { fn int(x: i128) -> i64 { x as i64 } }
 impl Whole for i128 { fn whole(x: i128) -> i128 { x as i128 } fn of_whole(n: i128) -> i128 { n as i128 } }
@@ -828,7 +828,7 @@ impl Div for u8 { fn /(a: u8, b: u8) -> u8 { int_div(a, b) } }
 impl Rem for u8 { fn %(a: u8, b: u8) -> u8 { int_rem(a, b) } }
 impl Eq for u8 { fn ==(a: u8, b: u8) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for u8 { fn <(a: u8, b: u8) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for u8 { fn bit_and(a: u8, b: u8) -> u8 { int_and(a, b) } fn bit_or(a: u8, b: u8) -> u8 { int_or(a, b) } fn bit_xor(a: u8, b: u8) -> u8 { int_xor(a, b) } fn shl(a: u8, n: i64) -> u8 { int_shl(a, n as u8) } fn shr(a: u8, n: i64) -> u8 { int_shr(a, n as u8) } }
+impl Bits for u8 { fn bit_and(a: u8, b: u8) -> u8 { int_and(a, b) } fn bit_or(a: u8, b: u8) -> u8 { int_or(a, b) } fn bit_xor(a: u8, b: u8) -> u8 { int_xor(a, b) } fn shl(a: u8, n: i64) -> u8 { int_shl(a, n as u8) } fn shr(a: u8, n: i64) -> u8 { int_shr(a, n as u8) } fn bit_not(a: u8) -> u8 { int_xor(a, 255u8) } fn bit_shl(a: u8, n: u8) -> u8 { int_shl(a, n) } fn bit_shr(a: u8, n: u8) -> u8 { int_shr(a, n) } }
 impl Step for u8 { fn step_up(a: u8) -> u8 { int_add(a, 1u8) } }
 impl ToInt for u8 { fn int(x: u8) -> i64 { x as i64 } }
 impl Whole for u8 { fn whole(x: u8) -> i128 { x as i128 } fn of_whole(n: i128) -> u8 { n as u8 } }
@@ -905,7 +905,7 @@ impl Div for u16 { fn /(a: u16, b: u16) -> u16 { int_div(a, b) } }
 impl Rem for u16 { fn %(a: u16, b: u16) -> u16 { int_rem(a, b) } }
 impl Eq for u16 { fn ==(a: u16, b: u16) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for u16 { fn <(a: u16, b: u16) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for u16 { fn bit_and(a: u16, b: u16) -> u16 { int_and(a, b) } fn bit_or(a: u16, b: u16) -> u16 { int_or(a, b) } fn bit_xor(a: u16, b: u16) -> u16 { int_xor(a, b) } fn shl(a: u16, n: i64) -> u16 { int_shl(a, n as u16) } fn shr(a: u16, n: i64) -> u16 { int_shr(a, n as u16) } }
+impl Bits for u16 { fn bit_and(a: u16, b: u16) -> u16 { int_and(a, b) } fn bit_or(a: u16, b: u16) -> u16 { int_or(a, b) } fn bit_xor(a: u16, b: u16) -> u16 { int_xor(a, b) } fn shl(a: u16, n: i64) -> u16 { int_shl(a, n as u16) } fn shr(a: u16, n: i64) -> u16 { int_shr(a, n as u16) } fn bit_not(a: u16) -> u16 { int_xor(a, 65535u16) } fn bit_shl(a: u16, n: u16) -> u16 { int_shl(a, n) } fn bit_shr(a: u16, n: u16) -> u16 { int_shr(a, n) } }
 impl Step for u16 { fn step_up(a: u16) -> u16 { int_add(a, 1u16) } }
 impl ToInt for u16 { fn int(x: u16) -> i64 { x as i64 } }
 impl Whole for u16 { fn whole(x: u16) -> i128 { x as i128 } fn of_whole(n: i128) -> u16 { n as u16 } }
@@ -982,7 +982,7 @@ impl Div for u32 { fn /(a: u32, b: u32) -> u32 { int_div(a, b) } }
 impl Rem for u32 { fn %(a: u32, b: u32) -> u32 { int_rem(a, b) } }
 impl Eq for u32 { fn ==(a: u32, b: u32) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for u32 { fn <(a: u32, b: u32) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for u32 { fn bit_and(a: u32, b: u32) -> u32 { int_and(a, b) } fn bit_or(a: u32, b: u32) -> u32 { int_or(a, b) } fn bit_xor(a: u32, b: u32) -> u32 { int_xor(a, b) } fn shl(a: u32, n: i64) -> u32 { int_shl(a, n as u32) } fn shr(a: u32, n: i64) -> u32 { int_shr(a, n as u32) } }
+impl Bits for u32 { fn bit_and(a: u32, b: u32) -> u32 { int_and(a, b) } fn bit_or(a: u32, b: u32) -> u32 { int_or(a, b) } fn bit_xor(a: u32, b: u32) -> u32 { int_xor(a, b) } fn shl(a: u32, n: i64) -> u32 { int_shl(a, n as u32) } fn shr(a: u32, n: i64) -> u32 { int_shr(a, n as u32) } fn bit_not(a: u32) -> u32 { int_xor(a, 4294967295u32) } fn bit_shl(a: u32, n: u32) -> u32 { int_shl(a, n) } fn bit_shr(a: u32, n: u32) -> u32 { int_shr(a, n) } }
 impl Step for u32 { fn step_up(a: u32) -> u32 { int_add(a, 1u32) } }
 impl ToInt for u32 { fn int(x: u32) -> i64 { x as i64 } }
 impl Whole for u32 { fn whole(x: u32) -> i128 { x as i128 } fn of_whole(n: i128) -> u32 { n as u32 } }
@@ -1059,7 +1059,7 @@ impl Div for u64 { fn /(a: u64, b: u64) -> u64 { int_div(a, b) } }
 impl Rem for u64 { fn %(a: u64, b: u64) -> u64 { int_rem(a, b) } }
 impl Eq for u64 { fn ==(a: u64, b: u64) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for u64 { fn <(a: u64, b: u64) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for u64 { fn bit_and(a: u64, b: u64) -> u64 { int_and(a, b) } fn bit_or(a: u64, b: u64) -> u64 { int_or(a, b) } fn bit_xor(a: u64, b: u64) -> u64 { int_xor(a, b) } fn shl(a: u64, n: i64) -> u64 { int_shl(a, n as u64) } fn shr(a: u64, n: i64) -> u64 { int_shr(a, n as u64) } }
+impl Bits for u64 { fn bit_and(a: u64, b: u64) -> u64 { int_and(a, b) } fn bit_or(a: u64, b: u64) -> u64 { int_or(a, b) } fn bit_xor(a: u64, b: u64) -> u64 { int_xor(a, b) } fn shl(a: u64, n: i64) -> u64 { int_shl(a, n as u64) } fn shr(a: u64, n: i64) -> u64 { int_shr(a, n as u64) } fn bit_not(a: u64) -> u64 { int_xor(a, 18446744073709551615u64) } fn bit_shl(a: u64, n: u64) -> u64 { int_shl(a, n) } fn bit_shr(a: u64, n: u64) -> u64 { int_shr(a, n) } }
 impl Step for u64 { fn step_up(a: u64) -> u64 { int_add(a, 1u64) } }
 impl ToInt for u64 { fn int(x: u64) -> i64 { x as i64 } }
 impl Whole for u64 { fn whole(x: u64) -> i128 { x as i128 } fn of_whole(n: i128) -> u64 { n as u64 } }
@@ -1136,7 +1136,7 @@ impl Div for usize { fn /(a: usize, b: usize) -> usize { int_div(a, b) } }
 impl Rem for usize { fn %(a: usize, b: usize) -> usize { int_rem(a, b) } }
 impl Eq for usize { fn ==(a: usize, b: usize) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for usize { fn <(a: usize, b: usize) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for usize { fn bit_and(a: usize, b: usize) -> usize { int_and(a, b) } fn bit_or(a: usize, b: usize) -> usize { int_or(a, b) } fn bit_xor(a: usize, b: usize) -> usize { int_xor(a, b) } fn shl(a: usize, n: i64) -> usize { int_shl(a, n as usize) } fn shr(a: usize, n: i64) -> usize { int_shr(a, n as usize) } }
+impl Bits for usize { fn bit_and(a: usize, b: usize) -> usize { int_and(a, b) } fn bit_or(a: usize, b: usize) -> usize { int_or(a, b) } fn bit_xor(a: usize, b: usize) -> usize { int_xor(a, b) } fn shl(a: usize, n: i64) -> usize { int_shl(a, n as usize) } fn shr(a: usize, n: i64) -> usize { int_shr(a, n as usize) } fn bit_not(a: usize) -> usize { int_xor(a, 18446744073709551615usize) } fn bit_shl(a: usize, n: usize) -> usize { int_shl(a, n) } fn bit_shr(a: usize, n: usize) -> usize { int_shr(a, n) } }
 impl Step for usize { fn step_up(a: usize) -> usize { int_add(a, 1usize) } }
 impl ToInt for usize { fn int(x: usize) -> i64 { x as i64 } }
 impl Whole for usize { fn whole(x: usize) -> i128 { x as i128 } fn of_whole(n: i128) -> usize { n as usize } }
@@ -1213,7 +1213,7 @@ impl Div for u128 { fn /(a: u128, b: u128) -> u128 { int_div(a, b) } }
 impl Rem for u128 { fn %(a: u128, b: u128) -> u128 { int_rem(a, b) } }
 impl Eq for u128 { fn ==(a: u128, b: u128) -> Bool { bool(int_eq(a, b)) } }
 impl Ord for u128 { fn <(a: u128, b: u128) -> Bool { bool(int_lt(a, b)) } }
-impl Bits for u128 { fn bit_and(a: u128, b: u128) -> u128 { int_and(a, b) } fn bit_or(a: u128, b: u128) -> u128 { int_or(a, b) } fn bit_xor(a: u128, b: u128) -> u128 { int_xor(a, b) } fn shl(a: u128, n: i64) -> u128 { int_shl(a, n as u128) } fn shr(a: u128, n: i64) -> u128 { int_shr(a, n as u128) } }
+impl Bits for u128 { fn bit_and(a: u128, b: u128) -> u128 { int_and(a, b) } fn bit_or(a: u128, b: u128) -> u128 { int_or(a, b) } fn bit_xor(a: u128, b: u128) -> u128 { int_xor(a, b) } fn shl(a: u128, n: i64) -> u128 { int_shl(a, n as u128) } fn shr(a: u128, n: i64) -> u128 { int_shr(a, n as u128) } fn bit_not(a: u128) -> u128 { int_xor(a, 340282366920938463463374607431768211455u128) } fn bit_shl(a: u128, n: u128) -> u128 { int_shl(a, n) } fn bit_shr(a: u128, n: u128) -> u128 { int_shr(a, n) } }
 impl Step for u128 { fn step_up(a: u128) -> u128 { int_add(a, 1u128) } }
 impl ToInt for u128 { fn int(x: u128) -> i64 { x as i64 } }
 impl Whole for u128 { fn whole(x: u128) -> i128 { x as i128 } fn of_whole(n: i128) -> u128 { n as u128 } }

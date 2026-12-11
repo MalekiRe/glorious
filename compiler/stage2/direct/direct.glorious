@@ -27,7 +27,7 @@ use crate::front::types::model::{
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{BoundI, fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children, inherent_lookup};
-use crate::front::types::infer::{lang_fn, const_type, check_const_val};
+use crate::front::types::infer::{lang_fn, lang_trait, const_type, check_const_val};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program,
     push_span, tm_next, set_tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT,
@@ -810,22 +810,33 @@ fn sig_param0_ref_depth(cx: &Cx, sig_ty: usize) -> usize {
     let (mut x, mut d) = (find(&cx.s, ps0[0]), 0);
     while({ d < 8 and { is_k(cx, x, T_REF) } }) { d = d + 1; x = find(&cx.s, kid(&cx.s, x, 0)) }; d
 }
-fn impl_sig_matches(cx: &mut Cx, le: &LowerEnv, im_self_ty: usize, target_self: usize, sig_ty: usize, call_ty_store: usize) -> Bool {
-    when(call_ty_store == NONE) { return(true, @impl_sig_matches) };
+fn impl_sig_matches_ex(cx: &mut Cx, le: &LowerEnv, im_self_ty: usize, target_self: usize, sig_ty: usize, call_ty_store: usize, exact_refs: Bool) -> Bool {
+    when(call_ty_store == NONE) { return(true, @impl_sig_matches_ex) };
     let ct = find(&cx.s, call_ty_store);
-    when(cx.s.nodes[ct].k != T_FN) { return(true, @impl_sig_matches) };
+    when(cx.s.nodes[ct].k != T_FN) { return(true, @impl_sig_matches_ex) };
     let (ps_s, ps_c) = (fn_params(&cx.s, sig_ty), fn_params(&cx.s, ct));
-    when(ps_s.len() != ps_c.len()) { return(false, @impl_sig_matches) };
+    when(ps_s.len() != ps_c.len()) { return(false, @impl_sig_matches_ex) };
     let mut self_binds: Vec<usize> = Vec::new();
     match_targs(cx, im_self_ty, target_self, &mut self_binds, 0);
     all_of(ps_s.len()) { i =>
-        let sx0 = strip_refs(&cx.s, ps_s[i]);
-        let sx = if(sx0 != NONE and { cx.s.nodes[sx0].k == T_PARAM } and { cx.s.nodes[sx0].h < self_binds.len() } and { self_binds[cx.s.nodes[sx0].h] != NONE }) {
-            strip_refs_store(cx, le, self_binds[cx.s.nodes[sx0].h])
-        } else { sx0 };
-        let ax = strip_refs_store(cx, le, resolve_deep(cx, le, ps_c[i], 0));
-        sx == NONE or { ax == NONE } or { let (sk, ak) = (cx.s.nodes[sx].k, cx.s.nodes[ax].k); not((sk == T_CON or { sk == T_TUPLE }) and { ak == T_CON or { ak == T_TUPLE } }) or { self_matches(cx, sx, ax) } }
+        let ref_ok = not(exact_refs) or { i == 0 } or {
+            let sr = find(&cx.s, ps_s[i]);
+            let cr = resolve_deep(cx, le, ps_c[i], 0);
+            sr == NONE or { cr == NONE } or { cx.s.nodes[sr].k == T_PARAM } or { cx.s.nodes[cr].k == T_PARAM }
+                or { (cx.s.nodes[sr].k == T_REF) == (cx.s.nodes[cr].k == T_REF) }
+        };
+        ref_ok and {
+            let sx0 = strip_refs(&cx.s, ps_s[i]);
+            let sx = if(sx0 != NONE and { cx.s.nodes[sx0].k == T_PARAM } and { cx.s.nodes[sx0].h < self_binds.len() } and { self_binds[cx.s.nodes[sx0].h] != NONE }) {
+                strip_refs_store(cx, le, self_binds[cx.s.nodes[sx0].h])
+            } else { sx0 };
+            let ax = strip_refs_store(cx, le, resolve_deep(cx, le, ps_c[i], 0));
+            sx == NONE or { ax == NONE } or { let (sk, ak) = (cx.s.nodes[sx].k, cx.s.nodes[ax].k); not((sk == T_CON or { sk == T_TUPLE }) and { ak == T_CON or { ak == T_TUPLE } }) or { self_matches(cx, sx, ax) } }
+        }
     }
+}
+fn impl_sig_matches(cx: &mut Cx, le: &LowerEnv, im_self_ty: usize, target_self: usize, sig_ty: usize, call_ty_store: usize) -> Bool {
+    impl_sig_matches_ex(cx, le, im_self_ty, target_self, sig_ty, call_ty_store, false)
 }
 fn contains_param0(cx: &Cx, st: usize, depth: usize) -> Bool {
     when(st == NONE or { depth > 16 }) { return(false, @contains_param0) };
@@ -838,10 +849,13 @@ fn method_self_arg_idx(cx: &Cx, sig_ty: usize) -> usize { let ps = fn_params(&cx
 fn find_trait_method(p: &Source, le: &LowerEnv, trait_decl: usize, mname: &str) -> usize {
     match(HashMap::get(&le.trait_methods, &trait_decl)) { Some(ms) => match(find_idx(ms.len()) { i => p.decls[ms[i]].name.as_str() == mname }) { Some(i) => ms[i], None => NONE }, None => NONE }
 }
-fn impl_fn_matches(p: &Source, cx: &mut Cx, le: &LowerEnv, j: usize, mname: &str, trait_hint: usize, target_self: usize, call_ty_store: usize, ref_only: Bool) -> Bool {
+fn impl_fn_matches_ex(p: &Source, cx: &mut Cx, le: &LowerEnv, j: usize, mname: &str, trait_hint: usize, target_self: usize, call_ty_store: usize, ref_only: Bool, exact_refs: Bool) -> Bool {
     let ((ii, fnode), im) = (cx.impl_fns[j], cx.impls[cx.impl_fns[j].0]);
     (trait_hint == NONE or { im.trait_decl == trait_hint }) and { not(ref_only) or { cx.s.nodes[find(&cx.s, im.self_ty)].k == T_REF } }
-        and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, target_self) } and { impl_sig_matches(cx, le, im.self_ty, target_self, impl_fn_sig(p, cx, j).ty, call_ty_store) }
+        and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, target_self) } and { impl_sig_matches_ex(cx, le, im.self_ty, target_self, impl_fn_sig(p, cx, j).ty, call_ty_store, exact_refs) }
+}
+fn impl_fn_matches(p: &Source, cx: &mut Cx, le: &LowerEnv, j: usize, mname: &str, trait_hint: usize, target_self: usize, call_ty_store: usize, ref_only: Bool) -> Bool {
+    impl_fn_matches_ex(p, cx, le, j, mname, trait_hint, target_self, call_ty_store, ref_only, false)
 }
 fn default_method_at(p: &Source, cx: &Cx, le: &LowerEnv, ii: usize, trait_hint: usize, base: usize, mname: &str) -> usize {
     let im = cx.impls[ii];
@@ -870,23 +884,27 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
         let (mut peel, mut actual_self) = (if(td != NONE) { sig_param0_ref_depth(cx, method_sig(p, cx, td).ty) } else { 0 }, recv_deep);
         while({ peel > 0 and { is_k(cx, actual_self, T_REF) } }) { actual_self = resolve_deep(cx, le, kid(&cx.s, actual_self, 0), 0); peel = peel - 1 };
         when(is_k(cx, actual_self, T_REF)) {
-            let found_ref = find_in_bucket(&le.impl_fns_by_name, mh) { j => impl_fn_matches(p, cx, le, j, mname, trait_hint, actual_self, call_ty_store, true) };
+            let found_ref = find_in_bucket(&le.impl_fns_by_name, mh) { j => impl_fn_matches_ex(p, cx, le, j, mname, trait_hint, actual_self, call_ty_store, true, true) };
+            let found_ref = if(found_ref != NONE) { found_ref } else { find_in_bucket(&le.impl_fns_by_name, mh) { j => impl_fn_matches(p, cx, le, j, mname, trait_hint, actual_self, call_ty_store, true) } };
             when(found_ref != NONE) { let sig = impl_fn_sig(p, cx, found_ref); return(method_res(cx, ensure_impl_fn_at(p, cx, le, found_ref, actual_self, call_ty_store), sig.ty), @resolve_method_call) }
         }
     };
     let (mut found_j, mut found_cons, mut found_blanket) = (NONE, NONE, NONE);
     when(HashMap::get(&le.impl_fns_by_name, &mh)) { idxs =>
-        let mut k = 0;
-        while({ found_j == NONE and { k < idxs.len() } }) {
-            let j = idxs[k];
-            when(impl_fn_matches(p, cx, le, j, mname, trait_hint, base, call_ty_store, false)) {
-                let imx = find(&cx.s, cx.impls[cx.impl_fns[j].0].self_ty);
-                if(cx.s.nodes[imx].k == T_PARAM) { when(found_blanket == NONE) { found_blanket = j } }
-                else if(is_cons_ty(cx, imx)) { when(found_cons == NONE) { found_cons = j } }
-                else { found_j = j }
-            };
-            k = k + 1
-        }
+        for_n(2) { pass => when(found_j == NONE and { found_cons == NONE } and { found_blanket == NONE }) {
+            let exact_r = pass == 0;
+            let mut k = 0;
+            while({ found_j == NONE and { k < idxs.len() } }) {
+                let j = idxs[k];
+                when(impl_fn_matches_ex(p, cx, le, j, mname, trait_hint, base, call_ty_store, false, exact_r)) {
+                    let imx = find(&cx.s, cx.impls[cx.impl_fns[j].0].self_ty);
+                    if(cx.s.nodes[imx].k == T_PARAM) { when(found_blanket == NONE) { found_blanket = j } }
+                    else if(is_cons_ty(cx, imx)) { when(found_cons == NONE) { found_cons = j } }
+                    else { found_j = j }
+                };
+                k = k + 1
+            }
+        } }
     };
     let pick_j = if(found_j != NONE) { found_j } else if(found_cons != NONE) { found_cons } else { found_blanket };
     when(pick_j != NONE) { let sig = impl_fn_sig(p, cx, pick_j); return(method_res(cx, ensure_impl_fn_at(p, cx, le, pick_j, base, call_ty_store), sig.ty), @resolve_method_call) };
@@ -1385,7 +1403,15 @@ fn field_index(p: &Source, cx: &mut Cx, le: &LowerEnv, struct_ty: usize, fname: 
 fn field_expr_index(p: &Source, cx: &mut Cx, le: &LowerEnv, t: &Tree, ntok: usize, tidx: usize, base_st: usize) -> usize / {LowerErr} {
     if(ntok == HNONE) { if(tidx != HNONE) { tidx } else { 0 } } else { field_index(p, cx, le, base_st, Tree::token_text(t, ntok)) }
 }
-fn lower_int_op(op: &str) -> Option<IntOp> { let t = [("+", IntOp::Add), ("-", IntOp::Sub), ("*", IntOp::Mul), ("/", IntOp::Div), ("%", IntOp::Rem)]; tbl_find(op, fixed_slice(&t)) }
+fn direct_op_method_name(op: &str) -> &str {
+    if(op == "&") { "bit_and" } else if(op == "|") { "bit_or" } else if(op == "^") { "bit_xor" }
+    else if(op == "<<") { "bit_shl" } else if(op == ">>") { "bit_shr" } else { op }
+}
+fn lower_int_op(op: &str) -> Option<IntOp> {
+    let t = [("+", IntOp::Add), ("-", IntOp::Sub), ("*", IntOp::Mul), ("/", IntOp::Div), ("%", IntOp::Rem),
+        ("&", IntOp::And), ("|", IntOp::Or), ("^", IntOp::Xor), ("<<", IntOp::Shl), (">>", IntOp::Shr)];
+    tbl_find(op, fixed_slice(&t))
+}
 fn lower_int_cmp(op: &str) -> Option<(IntOp, Bool, Bool)> {
     let t = [("<", (IntOp::Lt, false, false)), ("==", (IntOp::Eq, false, false)), (">", (IntOp::Lt, true, false)), ("<=", (IntOp::Lt, true, true)), (">=", (IntOp::Lt, false, true)), ("!=", (IntOp::Eq, false, true))];
     tbl_find(op, fixed_slice(&t))
@@ -2488,6 +2514,21 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                             None => let (ea, ety) = lower_expr(p, cx, le, fc, anf, inner); lower_int_neg(anf, ea, ety)
                         }
                     }
+                } else if(op == "~") {
+                    let est = expr_store_ty(cx, inner);
+                    if(is_int_store(cx, le, est)) {
+                        let (ea, ety) = lower_expr(p, cx, le, fc, anf, inner);
+                        let wd0 = int_width_of(ety); let wd = if(wd0 == 0i128) { 64i128 } else { wd0 };
+                        (anf_prim(anf, Prim::Int(IntOp::Xor, wd), vec2(ea, Atom::Int(-1i128)), ety), ety)
+                    } else {
+                        let fps = vec1(resolve_store_ty(cx, le, est));
+                        let (cst_ty, rty) = (make_call_st(cx, le, &fps, expr_store_ty(cx, e)), expr_ty(p, cx, le, e));
+                        let trait_hint = if(op_decl != HNONE and { p.decls[op_decl].kind == K_METHOD }) { p.decls[op_decl].owner } else { NONE };
+                        match(resolve_method_call(p, cx, le, est, "bit_not", trait_hint, cst_ty)) {
+                            Some((fid, fty, want_refs)) => lower_fn_call(p, cx, le, fc, anf, fid, fty, &vec1(inner), want_refs, rty),
+                            None => abort_lower(String::from("direct: unresolved unary op ~"))
+                        }
+                    }
                 } else if(op == "not" and { is_prelude_fn(p, op_decl, "not") } and { is_result_ty(cx, le, inner) }) {
                     let (ea, ety) = lower_expr(p, cx, le, fc, anf, inner); lower_not_val(le, fc, anf, ea, ety, expr_ty(p, cx, le, e))
                 } else if(op_decl != HNONE and { p.decls[op_decl].kind == K_FN or { p.decls[op_decl].kind == K_BLOCK_FN } }) {
@@ -2549,7 +2590,9 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
             let (base_st, have_r) = (expr_store_ty(cx, base_e), ref_depth(cx, le, expr_store_ty(cx, base_e)));
             let base_ptr = if(have_r == 0) { lower_borrow(p, cx, le, fc, anf, base_e, uniq).0 } else { let (bp0, bty0) = lower_expr(p, cx, le, fc, anf, base_e); anf_deref_n(anf, bp0, bty0, have_r - 1).0 };
             lower_index_call(p, cx, le, fc, anf, target, base_ptr, base_st, idx_e, uniq),
-        HExpr::Deref(inner, _) => lower_expr(p, cx, le, fc, anf, inner),
+        HExpr::Deref(inner, stars) =>
+            let (ra0, rcur0) = lower_expr(p, cx, le, fc, anf, inner);
+            if(stars > 1) { anf_deref_n(anf, ra0, rcur0, stars - 1) } else { (ra0, rcur0) },
         _ => lower_borrow_temp(p, cx, fc, target)
     }
 }
@@ -2667,7 +2710,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         let (la, _) = lower_expr(p, cx, le, fc, anf, lhs);
         return(never_val(anf, la, rty), @lower_binary)
     };
-    let op = Tree::token_text(t, op_tok);
+    let op = Tree::binary_op_text(t, op_tok);
     if(op == "else" and { is_prelude_fn(p, op_decl, "else") } and { is_if2_call(p, t, cx, le, lhs).is_some() or { is_result_ty(cx, le, lhs) } }) {
         match(is_if2_call(p, t, cx, le, lhs)) { Some((c_e, th_e)) => lower_if(p, cx, le, fc, anf, c_e, th_e, rhs, rty), None => lower_result_else(p, cx, le, fc, anf, lhs, rhs, rty) }
     } else if(op == "and" and { is_prelude_fn(p, op_decl, "and") } and { is_result_expr(cx, le, lhs) } and { is_block_result_ty(cx, le, rhs) }) {
@@ -2684,7 +2727,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         if(not(is_int_store(cx, le, lhs_st))) {
             let trait_hint = if(op_decl != HNONE and { p.decls[op_decl].kind == K_METHOD }) { p.decls[op_decl].owner } else { NONE };
             let f_ps = vec2(resolve_store_ty(cx, le, lhs_st), resolve_store_ty(cx, le, expr_store_ty(cx, rhs)));
-            match(resolve_method_call(p, cx, le, lhs_st, op, trait_hint, make_call_st(cx, le, &f_ps, expr_store_ty(cx, e)))) {
+            match(resolve_method_call(p, cx, le, lhs_st, direct_op_method_name(op), trait_hint, make_call_st(cx, le, &f_ps, expr_store_ty(cx, e)))) {
                 Some((fid, fty, want_refs)) => lower_fn_call(p, cx, le, fc, anf, fid, fty, &vec2(lhs, rhs), want_refs, rty),
                 None => abort_lower(String::from("direct: unresolved binary operator ") + op)
             }
@@ -2697,7 +2740,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                     let c = anf_prim(anf, Prim::Int(iop, wd), vec2(a1, a2), ity);
                     (lower_i64_to_bool(le, fc, anf, c, ity, flip), le.bool_ty),
                 None => match(lower_int_op(op)) {
-                    Some(iop) => let wd = match(la) { Atom::Var(_) => int_width_of(lty), Atom::Int(_) => atom_int_width(ra, rty_rhs) }; (anf_prim(anf, Prim::Int(iop, wd), vec2(la, ra), rty), rty),
+                    Some(iop) => let wd0 = int_width_of(rty); let wd = if(wd0 == 0i128) { 64i128 } else { wd0 }; (anf_prim(anf, Prim::Int(iop, wd), vec2(la, ra), rty), rty),
                     None => abort_lower(String::from("direct: unsupported binary op ") + op)
                 }
             }
@@ -6338,7 +6381,61 @@ fn guard_rest_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, 
     (anf_push(anf, Tm::Guard(cl_clo, bd_clo, 0), rty), rty)
 }
 
-fn lower_assign_core(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, lhs: usize, rhs: usize) / {CoreEmit, LowerErr} {
+fn lower_compound_assign(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    lhs: usize, rhs: usize, op_tok: usize, op_decl: usize
+) / {CoreEmit, LowerErr} {
+    when(is_never_expr(cx, le, lhs)) { let _ = lower_expr(p, cx, le, fc, anf, lhs); return((), @lower_compound_assign) };
+    let (ra, ra_ty) = lower_borrow(p, cx, le, fc, anf, lhs, true);
+    when(is_never_expr(cx, le, rhs)) { let _ = lower_expr(p, cx, le, fc, anf, rhs); return((), @lower_compound_assign) };
+    let (va, _) = lower_expr(p, cx, le, fc, anf, rhs);
+    let op_full = Tree::token_text(ftree(p, fc.file), op_tok);
+    let base_op = op_full.slice(0, op_full.len() - 1);
+    let (lhs_st, lhs_ty) = (expr_store_ty(cx, lhs), expr_ty(p, cx, le, lhs));
+    if(is_int_store(cx, le, lhs_st)) {
+        let cur = anf_load(anf, ra, lhs_ty);
+        match(lower_int_op(base_op)) {
+            Some(iop) =>
+                let wd0 = int_width_of(lhs_ty);
+                let wd = if(wd0 == 0i128) { 64i128 } else { wd0 };
+                let res = anf_prim(anf, Prim::Int(iop, wd), vec2(cur, va), lhs_ty);
+                let _ = anf_mem(anf, MemOp::Store, vec2(ra, res), ra_ty, le.unit_ty); (),
+            None => abort_lower(String::from("direct: unsupported compound assign op ") + op_full)
+        }
+    } else {
+        let rhs_st = coerced_store_ty(cx, rhs);
+        when(op_full == "+=") {
+            let aa_tr = lang_trait(p, cx, "AddAssign");
+            when(aa_tr != NONE) {
+                let lhs_r = resolve_store_ty(cx, le, lhs_st);
+                let lhs_ref_st = reference(&mut cx.s, true, lhs_r);
+                let f_ps = vec2(lhs_ref_st, resolve_store_ty(cx, le, rhs_st));
+                let aa_call_st = make_call_st(cx, le, &f_ps, cx.s.unit);
+                match(resolve_method_call(p, cx, le, lhs_st, "add_assign", aa_tr, aa_call_st)) {
+                    Some((fid, fty, _)) =>
+                        let fa = anf_closure(anf, fid, Vec::new(), fty);
+                        let _ = anf_call(anf, fa, vec2(ra, va), fty, le.unit_ty);
+                        return((), @lower_compound_assign),
+                    None => ()
+                }
+            }
+        };
+        let cur = anf_load(anf, ra, lhs_ty);
+        let trait_hint = if(op_decl != HNONE and { p.decls[op_decl].kind == K_METHOD }) { p.decls[op_decl].owner } else { NONE };
+        let f_ps = vec2(resolve_store_ty(cx, le, lhs_st), resolve_store_ty(cx, le, rhs_st));
+        let call_st = make_call_st(cx, le, &f_ps, lhs_st);
+        match(resolve_method_call(p, cx, le, lhs_st, direct_op_method_name(base_op), trait_hint, call_st)) {
+            Some((fid, fty, _)) =>
+                let fa = anf_closure(anf, fid, Vec::new(), fty);
+                let res = anf_call(anf, fa, vec2(cur, va), fty, lhs_ty);
+                let _ = anf_mem(anf, MemOp::Store, vec2(ra, res), ra_ty, le.unit_ty); (),
+            None => abort_lower(String::from("direct: unresolved compound assign operator ") + op_full)
+        }
+    }
+}
+
+fn lower_assign_core(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, lhs: usize, rhs: usize, op_tok: usize, op_decl: usize) / {CoreEmit, LowerErr} {
+    when(op_tok != HNONE) { lower_compound_assign(p, cx, le, fc, anf, lhs, rhs, op_tok, op_decl); return((), @lower_assign_core) };
     let lhs_st = expr_store_ty(cx, lhs);
     match(ensure_drop_glue(p, cx, le, lhs_st)) {
         None =>
@@ -6572,16 +6669,16 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                         }
                 }
             },
-            HStmt::Assign(lhs, rhs, _, _) =>
+            HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
                 let mut atemps: Vec<usize> = Vec::new();
                 collect_borrowing_temps(p, cx, le, fc, lhs, false, &mut atemps);
                 collect_borrowing_temps(p, cx, le, fc, rhs, false, &mut atemps);
                 if(atemps.len() > 0) {
                     let _ = with_hoisted_temps(p, cx, le, fc, anf, &atemps, 0) { cx, le, fci, ai =>
-                        lower_assign_core(p, cx, le, fci, ai, lhs, rhs);
+                        lower_assign_core(p, cx, le, fci, ai, lhs, rhs, op_tok, op_decl);
                         lower_unit(le, ai)
                     }; ()
-                } else { lower_assign_core(p, cx, le, fc, anf, lhs, rhs) };
+                } else { lower_assign_core(p, cx, le, fc, anf, lhs, rhs, op_tok, op_decl) };
                 has_last = false,
             HStmt::Defer(e) =>
                 let (cap_atoms, cap_tys, base_binds) = capture_env(fc);

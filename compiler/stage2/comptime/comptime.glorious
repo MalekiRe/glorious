@@ -673,9 +673,10 @@ fn ct_eval_int_bin(op: &str, a: i128, b: i128, bits: i128) -> CtVal / {CtErr} {
     else if(op == "&" or { op == "bit_and" }) { CtVal::Int(ct_mask_int(int_and(a, b), bits), bits) }
     else if(op == "|" or { op == "bit_or" }) { CtVal::Int(ct_mask_int(int_or(a, b), bits), bits) }
     else if(op == "^" or { op == "bit_xor" }) { CtVal::Int(ct_mask_int(int_xor(a, b), bits), bits) }
-    else if(op == "<<" or { op == "shl" }) { CtVal::Int(ct_mask_int(int_shl(a, b), bits), bits) }
-    else if(op == ">>" or { op == "shr" }) {
-        CtVal::Int(ct_mask_int(int_shr(a, b), bits), bits)
+    else if(op == "<<" or { op == "shl" } or { op == "bit_shl" }) { CtVal::Int(ct_mask_int(int_shl(a, b), bits), bits) }
+    else if(op == ">>" or { op == "shr" } or { op == "bit_shr" }) {
+        if(bits == -128i128) { CtVal::Int(int_shr(a as u128, b as u128) as i128, bits) }
+        else { CtVal::Int(ct_mask_int(int_shr(a, b), bits), bits) }
     } else { ct_fail(str_cat(("comptime: unsupported integer operator `", op, "`"))) }
 }
 
@@ -885,6 +886,22 @@ fn ct_resolve_place(
     }
 }
 
+fn ct_read_steps(cur: &CtVal, steps: &Vec<PlaceStep>, k: usize) -> CtVal / {CtErr} {
+    if(k >= steps.len()) { clone_ct_val(cur) } else {
+        match(steps[k]) {
+            PlaceStep::Field(fi) => match(cur) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { ct_read_steps(&fs[fi], steps, k + 1) } else { ct_fail(String::from("comptime: field index out of bounds")) },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { ct_read_steps(&xs[fi], steps, k + 1) } else { ct_fail(String::from("comptime: tuple index out of bounds")) },
+                _ => ct_fail(String::from("comptime: field read on non-struct"))
+            },
+            PlaceStep::Index(idx) => match(cur) {
+                CtVal::Array(xs) => if(idx < xs.len()) { ct_read_steps(&xs[idx], steps, k + 1) } else { ct_fail(str_cat(("comptime: array index ", idx, " out of bounds (len ", xs.len(), ")"))) },
+                _ => ct_fail(String::from("comptime: index read on non-array"))
+            }
+        }
+    }
+}
+
 fn ct_write_steps(cur: &mut CtVal, steps: &Vec<PlaceStep>, k: usize, new_v: CtVal) / {CtErr} {
     if(k >= steps.len()) { *cur = new_v } else {
         match(steps[k]) {
@@ -947,13 +964,24 @@ fn ct_eval_stmts(
                     when(env.jump_val.is_none()) { ct_bind_pat_force(p, cx, env, pat_q, v, is_mut) }
                 };
                 has_last = false,
-            HStmt::Assign(lhs, rhs, _, _) =>
+            HStmt::Assign(lhs, rhs, op_tok, _) =>
                 let v = eval_expr(p, cx, ctors_of, call_targs, env, rhs);
                 when(env.jump_val.is_none()) {
                     let mut steps = Vec::new();
                     let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, lhs, &mut steps);
                     let mut root = replace(&mut env.cells[cid], CtVal::Unit);
-                    ct_write_steps(&mut root, &steps, 0, v);
+                    let nv = if(op_tok != HNONE) {
+                        let op_full = Tree::token_text(ftree(p, env.file), op_tok);
+                        let op = op_full.slice(0, op_full.len() - 1);
+                        let cur = ct_read_steps(&root, &steps, 0);
+                        match(&cur) {
+                            CtVal::Int(a, ab) => match(&v) { CtVal::Int(b, _) => ct_eval_int_bin(op, *a, *b, *ab), _ => ct_fail(str_cat(("comptime: unsupported compound assign `", op_full, "`"))) },
+                            CtVal::Float(a, f1) => match(&v) { CtVal::Float(b, _) => ct_eval_float_bin(op, *a, *b, *f1), _ => ct_fail(str_cat(("comptime: unsupported compound assign `", op_full, "`"))) },
+                            CtVal::Str(a) => match(&v) { CtVal::Str(b) => if(op == "+") { CtVal::Str(str_cat((a.as_str(), b.as_str()))) } else { ct_fail(str_cat(("comptime: unsupported string compound assign `", op_full, "`"))) }, _ => ct_fail(str_cat(("comptime: unsupported compound assign `", op_full, "`"))) },
+                            _ => ct_fail(str_cat(("comptime: unsupported compound assign `", op_full, "`")))
+                        }
+                    } else { v };
+                    ct_write_steps(&mut root, &steps, 0, nv);
                     env.cells[cid] = root
                 };
                 has_last = false,
@@ -1835,7 +1863,7 @@ fn ct_eval_binary(
     p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
     env: &mut CtEnv, op_tok: usize, lhs: usize, rhs: usize
 ) -> CtVal / {CtErr} {
-    let op = Tree::token_text(ftree(p, env.file), op_tok);
+    let op = Tree::binary_op_text(ftree(p, env.file), op_tok);
     if(op == "else") {
         let lv = eval_expr(p, cx, ctors_of, call_targs, env, lhs);
         return(match(ct_is_result_ok(env, &lv)) {
@@ -2017,6 +2045,11 @@ fn eval_expr(
                     CtVal::Int(n, b) => CtVal::Int(ct_mask_int(0i128 - *n, *b), *b),
                     CtVal::Float(bits, is32) => CtVal::Float(int_xor(*bits, if(*is32) { 2147483648 } else { -9223372036854775808 }), *is32),
                     _ => ct_fail(String::from("comptime: unary `-` on non-number"))
+                }
+            } else if(op == "~") {
+                match(ct_deref_val(env, &v)) {
+                    CtVal::Int(n, b) => CtVal::Int(ct_mask_int(int_xor(*n, -1i128), *b), *b),
+                    _ => ct_fail(String::from("comptime: unary `~` on non-integer"))
                 }
             } else if(op == "not") {
                 match(ct_deref_val(env, &v)) {

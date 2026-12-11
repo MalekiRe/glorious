@@ -18,6 +18,14 @@ trait Rem { fn %(Self, Self) -> Self }
 // `-` before a value is `negate`; between two it is the `-` above.
 prefix 9 - = negate
 trait Neg { fn negate(Self) -> Self }
+// Bitwise operators: `&`, `|`, `^`, `<<`, `>>`, and unary `~` (`bit_not`).
+infixl 7 & = bit_and
+infixl 6 | = bit_or
+infixl 6 ^ = bit_xor
+prefix 9 ~ = bit_not
+// Compound in-place addition (`+=`), e.g. `String += &str`.
+#[lang(AddAssign)]
+trait AddAssign<R = Self> { fn add_assign(&mut Self, R) }
 // The bits of a whole number; `shl` and `shr` move them up and down.
 // What a callable given to a function that holds a value that has to be
 // used while it calls it says: that it comes back, and jumps to no label.
@@ -29,6 +37,9 @@ trait Bits {
     fn bit_xor(Self, Self) -> Self
     fn shl(Self, i64) -> Self
     fn shr(Self, i64) -> Self
+    fn bit_not(Self) -> Self
+    fn bit_shl(Self, Self) -> Self
+    fn bit_shr(Self, Self) -> Self
 }
 
 // What a test gives, 1 or 0, as truth.

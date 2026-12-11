@@ -340,7 +340,7 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
                 SOp::ConstInt(n) =>
                     let cid = if(inst.ty is STy::I1) { if(n != 0i64) { m.c_true } else { m.c_false } }
                         else if(inst.ty is STy::I64 or { inst.ty is STy::Ptr }) { k_u64(m, n) }
-                        else { k_u32(m, n as u32) };
+                        else { k_u32(m, int_and(n, 4294967295i64) as u32) };
                     val_id[inst.res] = cid; is_global_const[inst.res] = true,
                 SOp::ConstF32(bits) => val_id[inst.res] = k_f32(m, bits); is_global_const[inst.res] = true,
                 _ => ()
@@ -491,7 +491,7 @@ fn emit_spv_inst(
                 let spv_op = match(op) {
                     SBin::Add => 128u32, SBin::Sub => 130u32, SBin::Mul => 132u32,
                     SBin::UDiv => 134u32, SBin::SDiv => 135u32, SBin::URem => 137u32, SBin::SRem => 138u32,
-                    SBin::And => 199u32, SBin::Or => 197u32, SBin::Xor => 200u32,
+                    SBin::And => 199u32, SBin::Or => 197u32, SBin::Xor => 198u32,
                     SBin::Shl => 196u32, SBin::LShr => 194u32, SBin::AShr => 195u32,
                     SBin::FAdd => 129u32, SBin::FSub => 131u32, SBin::FMul => 133u32, SBin::FDiv => 136u32
                 };
