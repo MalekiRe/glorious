@@ -43,15 +43,23 @@ fn module_file(top: &str, path: &str) -> String {
     out + ".glorious"
 }
 
+fn append_source_dir(mut s: String, from: &str) -> String {
+    when(s.len() > 0 and { not(s.as_str().ends_with("\n")) }) { s.push_str("\n") };
+    s.push_str("// @glorious-source-dir: ");
+    s.push_str(paths::parent(from).as_str());
+    s.push_str("\n");
+    s
+}
+
 fn copy(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy(Err(e)) };
-    let clean = strip_test_bench_attrs(t.as_str());
+    let clean = append_source_dir(strip_test_bench_attrs(t.as_str()), from);
     match(fsx::write_if_changed(to, clean.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
 }
 
 fn copy_harness(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy_harness(Err(e)) };
-    let prepped = prepare_harness_source(t.as_str(), false);
+    let prepped = append_source_dir(prepare_harness_source(t.as_str(), false), from);
     match(fsx::write_if_changed(to, prepped.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
 }
 
@@ -122,6 +130,7 @@ pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -
             when(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") };
             when(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") };
             t.push_str(uses.as_str());
+            t = append_source_dir(t, entry.as_str());
             match(place(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
             map.push((String::new(), paths::relative(entry.as_str(), cwd)));
             t,
@@ -169,6 +178,7 @@ pub fn lay_out_harness(
             t.push_str(uses.as_str());
             t.push_str("\n");
             t.push_str(harness_main);
+            t = append_source_dir(t, entry.as_str());
             match(place_harness(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) };
             map.push((String::new(), paths::relative(entry.as_str(), cwd)));
             t,

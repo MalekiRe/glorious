@@ -10,6 +10,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
+use std::host::{run_host, read_file};
 use crate::front::lex::{Kind as TokenKind, digit_of};
 use crate::front::syntax::{Kind, Tree, own_has_text};
 use crate::front::names::{
@@ -33,7 +34,7 @@ use crate::stage2::lower::{
     FIXED_NAME, LEN_BASE, new_cache, lay_of
 };
 
-pub const MAX_CT_STEPS: usize = 1000000;
+pub const MAX_CT_STEPS: usize = 4000000;
 pub const MAX_CT_DEPTH: usize = 256;
 
 // ---------------------------------------------------------------- effect & value domain
@@ -49,6 +50,7 @@ pub enum CtVal {
     Bool(Bool),
     Char(i64),
     Str(String),
+    Bytes(Vec<u8>),
     Tuple(Vec<CtVal>),
     Array(Vec<CtVal>),
     Record(usize, Vec<CtVal>),     // (ctor_decl, fields in declaration order)
@@ -65,6 +67,7 @@ pub fn clone_ct_val(v: &CtVal) -> CtVal {
         CtVal::Bool(b) => CtVal::Bool(*b),
         CtVal::Char(c) => CtVal::Char(*c),
         CtVal::Str(s) => CtVal::Str(clone(s)),
+        CtVal::Bytes(bs) => CtVal::Bytes(clone(bs)),
         CtVal::Tuple(xs) => CtVal::Tuple(map_n(xs.len()) { i => clone_ct_val(&xs[i]) }),
         CtVal::Array(xs) => CtVal::Array(map_n(xs.len()) { i => clone_ct_val(&xs[i]) }),
         CtVal::Record(cd, fs) => CtVal::Record(*cd, map_n(fs.len()) { i => clone_ct_val(&fs[i]) }),
@@ -108,6 +111,17 @@ pub fn ct_val_key(v: &CtVal) -> String {
                 else { out.push('_'); out.push_str(c.to_string().as_str()) }
             };
             out,
+        CtVal::Bytes(bs) =>
+            let mut h1 = 1469598103934665603i64;
+            let mut h2 = 3735928559i64;
+            for_n(bs.len()) { i =>
+                let b = int(bs[i]);
+                h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+                h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
+            };
+            let u1 = int_and(h1, 9223372036854775807i64);
+            let u2 = int_and(h2, 9223372036854775807i64);
+            str_cat(("b", bs.len(), "_", u1, "_", u2)),
         CtVal::Tuple(xs) =>
             let mut out = String::from("t");
             out.push_str(xs.len().to_string().as_str());
@@ -733,6 +747,10 @@ fn ct_val_eq(a: &CtVal, b: &CtVal) -> Bool {
         CtVal::Bool(x) => match(b) { CtVal::Bool(y) => *x == *y, _ => false },
         CtVal::Char(x) => match(b) { CtVal::Char(y) => *x == *y, _ => false },
         CtVal::Str(x) => match(b) { CtVal::Str(y) => x.as_str() == y.as_str(), _ => false },
+        CtVal::Bytes(xs) => match(b) {
+            CtVal::Bytes(ys) => xs.len() == ys.len() and { all_of(xs.len()) { i => xs[i] == ys[i] } },
+            _ => false
+        },
         CtVal::Tuple(xs) => match(b) { CtVal::Tuple(ys) => xs.len() == ys.len() and { all_of(xs.len()) { i => ct_val_eq(&xs[i], &ys[i]) } }, _ => false },
         CtVal::Array(xs) => match(b) { CtVal::Array(ys) => xs.len() == ys.len() and { all_of(xs.len()) { i => ct_val_eq(&xs[i], &ys[i]) } }, _ => false },
         CtVal::Record(c1, f1) => match(b) { CtVal::Record(c2, f2) => *c1 == *c2 and { f1.len() == f2.len() } and { all_of(f1.len()) { i => ct_val_eq(&f1[i], &f2[i]) } }, _ => false },
@@ -793,6 +811,11 @@ fn ct_match_pat(p: &Source, cx: &Cx, env: &mut CtEnv, q: usize, val: &CtVal, out
                     if(xs.len() != subs.len) { false } else {
                         let copy_xs = map_n(xs.len()) { i => clone_ct_val(&xs[i]) };
                         all_of(subs.len) { i => ct_match_pat(p, cx, env, cx.hir.ids[subs.start + i], &copy_xs[i], out) }
+                    },
+                CtVal::Bytes(bs) =>
+                    if(bs.len() != subs.len) { false } else {
+                        let copy_bs = clone(bs);
+                        all_of(subs.len) { i => ct_match_pat(p, cx, env, cx.hir.ids[subs.start + i], &CtVal::Int(copy_bs[i] as i128, -8i128), out) }
                     },
                 _ => false
             },
@@ -1195,9 +1218,45 @@ fn ct_eval_intrinsic(
         };
         return(Some(CtVal::Int(idx as i128, -64i128)), @ct_eval_intrinsic)
     };
+    if(name == "embed_bytes" and { args.len() == 1 }) {
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let raw_path = match(ct_deref_val(env, &pv)) {
+            CtVal::Str(s) => clone(s),
+            _ => ct_fail(String::from("`embed_bytes` path must be a compile-time `&str` constant"))
+        };
+        match(ct_read_embed_file(p, env.file, raw_path.as_str(), "embed_bytes")) {
+            Ok((_, bs)) => return(Some(CtVal::Bytes(bs)), @ct_eval_intrinsic),
+            Err(msg) => ct_fail(msg)
+        }
+    };
+    if(name == "embed_str" and { args.len() == 1 }) {
+        let pv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let raw_path = match(ct_deref_val(env, &pv)) {
+            CtVal::Str(s) => clone(s),
+            _ => ct_fail(String::from("`embed_str` path must be a compile-time `&str` constant"))
+        };
+        match(ct_read_embed_str(p, env.file, raw_path.as_str())) {
+            Ok(s) => return(Some(CtVal::Str(s)), @ct_eval_intrinsic),
+            Err(msg) => ct_fail(msg)
+        }
+    };
+    if(name == "static_bytes" and { args.len() == 1 }) {
+        let bv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        match(ct_val_to_bytes(ct_deref_val(env, &bv))) {
+            Some(bs) => return(Some(CtVal::Bytes(bs)), @ct_eval_intrinsic),
+            None => ct_fail(String::from("`static_bytes` expects a compile-time `Vec<u8>`, byte array, or `&[u8]`"))
+        }
+    };
+    if(name == "static_str" and { args.len() == 1 }) {
+        let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        match(ct_deref_val(env, &sv)) {
+            CtVal::Str(s) => return(Some(CtVal::Str(clone(s))), @ct_eval_intrinsic),
+            _ => ct_fail(String::from("`static_str` expects a compile-time `String` or `&str`"))
+        }
+    };
     if(name == "fixed_len_at" and { args.len() == 1 }) {
         let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
-        let n = match(ct_deref_val(env, &v)) { CtVal::Array(xs) => xs.len(), _ => 0 };
+        let n = match(ct_deref_val(env, &v)) { CtVal::Array(xs) => xs.len(), CtVal::Bytes(bs) => bs.len(), _ => 0 };
         return(Some(CtVal::Int(n as i128, -64i128)), @ct_eval_intrinsic)
     };
     if(name == "discard" and { args.len() == 1 }) { let _ = eval_expr(p, cx, ctors_of, call_targs, env, args[0]); return(Some(CtVal::Unit), @ct_eval_intrinsic) };
@@ -1556,9 +1615,25 @@ fn ct_eval_builtin_assoc(
         } else if(mtxt == "len" and { args.len() == 1 }) {
             let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
             return(Some(match(ct_deref_val(env, &rv)) { CtVal::Str(s) => CtVal::Int(s.len() as i128, -64i128), _ => ct_fail(String::from("comptime: String::len on non-String")) }), @ct_eval_builtin_assoc)
-        } else when(mtxt == "as_str" and { args.len() == 1 }) {
+        } else if(mtxt == "as_str" and { args.len() == 1 }) {
             let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
             return(Some(match(ct_deref_val(env, &rv)) { CtVal::Str(s) => CtVal::Str(clone(s)), _ => ct_fail(String::from("comptime: String::as_str on non-String")) }), @ct_eval_builtin_assoc)
+        } else if(mtxt == "as_bytes" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(ct_deref_val(env, &rv)) {
+                CtVal::Str(s) => let sb = s.as_bytes(); CtVal::Bytes(map_n(sb.len()) { i => sb[i] }),
+                _ => ct_fail(String::from("comptime: String::as_bytes on non-String"))
+            }), @ct_eval_builtin_assoc)
+        } else when(mtxt == "from_utf8" and { args.len() == 1 }) {
+            let av = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            match(ct_val_to_bytes(ct_deref_val(env, &av))) {
+                Some(bs) =>
+                    return(Some(match(String::from_utf8(bs)) {
+                        Ok(s) => CtVal::Record(env.ok_decl, Vec::from_array([CtVal::Str(s)])),
+                        Err(bad) => CtVal::Record(env.err_decl, Vec::from_array([CtVal::Bytes(bad)]))
+                    }), @ct_eval_builtin_assoc),
+                None => ct_fail(String::from("comptime: String::from_utf8 expects Vec<u8>"))
+            }
         }
     } else when(htxt == "Vec") {
         if((mtxt == "new" or { mtxt == "with_capacity" }) and { args.len() <= 1 }) {
@@ -1580,9 +1655,16 @@ fn ct_eval_builtin_assoc(
                 },
                 _ => ct_fail(String::from("comptime: Vec::pop expects &mut Vec"))
             }), @ct_eval_builtin_assoc)
-        } else when(mtxt == "len" and { args.len() == 1 }) {
+        } else if(mtxt == "len" and { args.len() == 1 }) {
             let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
-            return(Some(match(ct_deref_val(env, &rv)) { CtVal::Array(xs) => CtVal::Int(xs.len() as i128, -64i128), _ => ct_fail(String::from("comptime: Vec::len on non-Vec")) }), @ct_eval_builtin_assoc)
+            return(Some(match(ct_deref_val(env, &rv)) {
+                CtVal::Array(xs) => CtVal::Int(xs.len() as i128, -64i128),
+                CtVal::Bytes(bs) => CtVal::Int(bs.len() as i128, -64i128),
+                _ => ct_fail(String::from("comptime: Vec::len on non-Vec"))
+            }), @ct_eval_builtin_assoc)
+        } else when(mtxt == "as_slice" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(clone_ct_val(ct_deref_val(env, &rv))), @ct_eval_builtin_assoc)
         }
     };
     None
@@ -1788,6 +1870,7 @@ fn ct_eval_dot_call(
         let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
         return(match(ct_deref_val(env, &rv)) {
             CtVal::Str(s) => CtVal::Int(s.len() as i128, -64i128),
+            CtVal::Bytes(bs) => CtVal::Int(bs.len() as i128, -64i128),
             CtVal::Array(xs) => CtVal::Int(xs.len() as i128, -64i128),
             _ => ct_fail(String::from("comptime: `.len()` unsupported on this value"))
         }, @ct_eval_dot_call)
@@ -1796,9 +1879,44 @@ fn ct_eval_dot_call(
         let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
         return(match(ct_deref_val(env, &rv)) {
             CtVal::Str(s) => CtVal::Bool(s.len() == 0),
+            CtVal::Bytes(bs) => CtVal::Bool(bs.len() == 0),
             CtVal::Array(xs) => CtVal::Bool(xs.len() == 0),
             _ => ct_fail(String::from("comptime: `.is_empty()` unsupported on this value"))
         }, @ct_eval_dot_call)
+    };
+    if(mname == "as_bytes" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(match(ct_deref_val(env, &rv)) {
+            CtVal::Str(s) => let sb = s.as_bytes(); CtVal::Bytes(map_n(sb.len()) { i => sb[i] }),
+            CtVal::Bytes(bs) => CtVal::Bytes(clone(bs)),
+            _ => ct_fail(String::from("comptime: `.as_bytes()` expects `&str` or `String`"))
+        }, @ct_eval_dot_call)
+    };
+    if(mname == "byte" and { args.len() == 1 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        let idx = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+        return(match(ct_deref_val(env, &rv)) {
+            CtVal::Str(s) =>
+                let sb = s.as_bytes();
+                if(idx < sb.len()) { CtVal::Int(sb[idx] as i128, -8i128) }
+                else { ct_fail(str_cat(("comptime: string byte index ", idx, " out of bounds (len ", sb.len(), ")"))) },
+            CtVal::Bytes(bs) =>
+                if(idx < bs.len()) { CtVal::Int(bs[idx] as i128, -8i128) }
+                else { ct_fail(str_cat(("comptime: byte slice index ", idx, " out of bounds (len ", bs.len(), ")"))) },
+            _ => ct_fail(String::from("comptime: `.byte()` expects `&str` or `&[u8]`"))
+        }, @ct_eval_dot_call)
+    };
+    if(mname == "to_vec" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(match(ct_deref_val(env, &rv)) {
+            CtVal::Bytes(bs) => CtVal::Array(map_n(bs.len()) { i => CtVal::Int(bs[i] as i128, -8i128) }),
+            CtVal::Array(xs) => CtVal::Array(map_n(xs.len()) { i => clone_ct_val(&xs[i]) }),
+            _ => ct_fail(String::from("comptime: `.to_vec()` unsupported on this value"))
+        }, @ct_eval_dot_call)
+    };
+    if(mname == "as_slice" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(clone_ct_val(ct_deref_val(env, &rv)), @ct_eval_dot_call)
     };
     if(mname == "as_str" and { args.len() == 0 }) {
         let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
@@ -2012,6 +2130,9 @@ fn eval_expr(
                 CtVal::Array(xs) =>
                     if(idx < xs.len()) { clone_ct_val(&xs[idx]) }
                     else { ct_fail(str_cat(("comptime: array index ", idx, " out of bounds (len ", xs.len(), ")"))) },
+                CtVal::Bytes(bs) =>
+                    if(idx < bs.len()) { CtVal::Int(bs[idx] as i128, -8i128) }
+                    else { ct_fail(str_cat(("comptime: byte slice index ", idx, " out of bounds (len ", bs.len(), ")"))) },
                 _ => ct_fail(String::from("comptime: indexing non-array"))
             },
         HExpr::Borrow(inner, flags) =>
@@ -2103,6 +2224,103 @@ fn eval_expr(
         HExpr::Handle(_, _) => ct_fail(String::from("comptime: `handle` expressions are not supported in `comptime` blocks")),
         HExpr::TypePath(_, _, _, _) => ct_fail(String::from("comptime: unsupported bare type path expression")),
         HExpr::Qualified(_, _, _, _, _) => ct_fail(String::from("comptime: unsupported qualified expression"))
+    }
+}
+
+// ---------------------------------------------------------------- compile-time asset embedding
+
+fn embed_is_abs_path(path: &str) -> Bool {
+    let bs = path.as_bytes();
+    when(bs.len() == 0) { return(false, @embed_is_abs_path) };
+    when(int(bs[0]) == 47 or { int(bs[0]) == 92 }) { return(true, @embed_is_abs_path) };
+    if(bs.len() >= 3 and { int(bs[1]) == 58 } and { int(bs[2]) == 47 or { int(bs[2]) == 92 } }) {
+        let c = int(bs[0]);
+        (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } }
+    } else { false }
+}
+
+fn embed_dir_of_path(path: &str) -> String {
+    let bs = path.as_bytes();
+    let mut slash = NONE;
+    for_n(bs.len()) { i => when(int(bs[i]) == 47 or { int(bs[i]) == 92 }) { slash = i } };
+    if(slash == NONE) { String::from(".") }
+    else if(slash == 0) { String::from("/") }
+    else { String::from(path.slice(0, slash)) }
+}
+
+// Check for a trailing `// @glorious-source-dir: <dir>` marker emitted by `glorious-build`
+// when staging package sources under `target/src/...`.
+fn embed_source_dir(p: &Source, file: usize) -> String {
+    when(file >= p.files.len()) { return(String::from("."), @embed_source_dir) };
+    let txt = p.files[file].tree.text.as_str();
+    let bs = txt.as_bytes();
+    let mut end = bs.len();
+    while({ end > 0 and { int(bs[end - 1]) == 10 or { int(bs[end - 1]) == 13 } or { int(bs[end - 1]) == 32 } or { int(bs[end - 1]) == 9 } } }) {
+        end = end - 1
+    };
+    let mut start = end;
+    while({ start > 0 and { int(bs[start - 1]) != 10 } }) { start = start - 1 };
+    let line = txt.slice(start, end);
+    let prefix = "// @glorious-source-dir: ";
+    when(line.starts_with(prefix) and { line.len() > prefix.len() }) {
+        return(String::from(line.slice(prefix.len(), line.len())), @embed_source_dir)
+    };
+    embed_dir_of_path(p.files[file].path.as_str())
+}
+
+fn embed_io_err_desc(code: i64) -> &'static str {
+    if(code == 2) { "file not found" }
+    else if(code == 13) { "permission denied" }
+    else if(code == 20) { "not a directory" }
+    else if(code == 21) { "is a directory" }
+    else { "I/O error" }
+}
+
+pub fn ct_read_embed_file(p: &Source, file: usize, raw_path: &str, fn_name: &str) -> Result<(String, Vec<u8>), String> {
+    when(raw_path.is_empty()) {
+        return(Err(str_cat(("`", fn_name, "`: file path cannot be empty"))), @ct_read_embed_file)
+    };
+    let resolved = if(embed_is_abs_path(raw_path)) {
+        String::from(raw_path)
+    } else {
+        let dir = embed_source_dir(p, file);
+        if(dir.as_str() == ".") { String::from(raw_path) }
+        else if(dir.as_str().ends_with("/") or { dir.as_str().ends_with("\\") }) { str_cat((dir.as_str(), raw_path)) }
+        else { str_cat((dir.as_str(), "/", raw_path)) }
+    };
+    let read_res = run_host({ read_file(clone(&resolved)) });
+    match(read_res) {
+        Ok(bytes) => Ok((resolved, bytes)),
+        Err(e) =>
+            Err(str_cat(("`", fn_name, "`: failed to read `", raw_path, "` (resolved to `", resolved.as_str(), "`): ", embed_io_err_desc(e.code), " (errno ", e.code, ")")))
+    }
+}
+
+pub fn ct_read_embed_str(p: &Source, file: usize, raw_path: &str) -> Result<String, String> {
+    match(ct_read_embed_file(p, file, raw_path, "embed_str")) {
+        Err(msg) => Err(msg),
+        Ok((resolved, bytes)) =>
+            match(String::from_utf8(bytes)) {
+                Ok(s) => Ok(s),
+                Err(_) => Err(str_cat(("`embed_str`: file `", raw_path, "` (resolved to `", resolved.as_str(), "`) is not valid UTF-8")))
+            }
+    }
+}
+
+pub fn ct_val_to_bytes(v: &CtVal) -> Option<Vec<u8>> {
+    match(v) {
+        CtVal::Bytes(bs) => Some(clone(bs)),
+        CtVal::Str(s) => let sb = s.as_bytes(); Some(map_n(sb.len()) { i => sb[i] }),
+        CtVal::Array(xs) =>
+            let mut out: Vec<u8> = Vec::with_capacity(xs.len());
+            for_n(xs.len()) { i =>
+                match(&xs[i]) {
+                    CtVal::Int(n, _) => Vec::push(&mut out, int_and(*n, 255i128) as u8),
+                    _ => return(None, @ct_val_to_bytes)
+                }
+            };
+            Some(out),
+        _ => None
     }
 }
 

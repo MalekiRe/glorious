@@ -979,3 +979,17 @@ where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>,
     let _ = Vec::pop(v);
     out
 }
+
+// Materialize a static `&[u8]` slice into an owned `Vec<u8>` (used by comptime lowering).
+#[lang(vec_from_bytes)]
+fn vec_from_bytes(s: &[u8]) -> Vec<u8> {
+    let n = s.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    when(n > 0) {
+        unsafe {
+            mem_copy(ptr_mut_address(out.at), ptr_mut_address(s.at), n);
+            vec_set_len(&mut out, n)
+        }
+    };
+    out
+}

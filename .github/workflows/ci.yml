@@ -180,6 +180,7 @@ jobs:
           sh tests/ci/test-comptime.sh
           bash tests/ci/test-comptime-variants.sh
           bash tests/ci/test-comptime-defaults.sh
+          bash tests/ci/test-embed-bytes.sh
           sh tests/ci/test-async.sh
           bash tests/ci/test-await.sh
           bash tests/ci/test-dot-try.sh

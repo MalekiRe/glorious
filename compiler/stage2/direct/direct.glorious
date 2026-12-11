@@ -42,6 +42,7 @@ use crate::stage2::lower::{
 use crate::stage2::comptime::{
     CtErr, CtVal, clone_ct_val, clone_ct_binds, ct_val_key, ct_type_name, ct_struct_fields, ct_field_count_of,
     ct_is_enum, ct_is_struct, ct_enum_variants, ct_variant_count_of, ct_variant_payload_ty,
+    ct_read_embed_file, ct_read_embed_str, ct_val_to_bytes,
     fn_comptime_mask, fn_has_comptime_params, eval_comptime_stmts, eval_comptime_expr, try_eval_ct_bool
 };
 
@@ -236,10 +237,13 @@ struct LowerEnv {
     ct_is_enum_of_d: usize, ct_is_struct_of_d: usize, ct_variant_count_of_d: usize, ct_variant_tag_d: usize,
     ct_for_fields_d: usize, ct_for_fields_mut_d: usize, ct_for_fields_of_d: usize, ct_for_fields_pair_d: usize,
     ct_for_variants_d: usize, ct_for_variants_mut_d: usize, ct_for_variants_of_d: usize, ct_for_variants_pair_d: usize,
-    ct_unroll_d: usize, ct_clone_d: usize, default_eq_d: usize, clone_trait_d: usize, eq_method_d: usize, string_decl: usize,
+    ct_unroll_d: usize, ct_clone_d: usize, default_eq_d: usize, clone_trait_d: usize, eq_method_d: usize,
+    ct_embed_bytes_d: usize, ct_embed_str_d: usize, ct_static_bytes_d: usize, ct_static_str_d: usize,
+    vec_from_bytes_d: usize, string_decl: usize,
     bind_tys: HashMap<usize, usize>, call_targs: HashMap<usize, Vec<usize>>, ctors_of: HashMap<usize, Vec<usize>>,
     unit_ty: usize, int_ty: usize, bool_ty: usize, bool_decl: usize, true_tag: usize, false_tag: usize,
-    strref_decl: usize, strref_ty: usize, strref_tag: usize, ptr_mut_tag: usize,
+    strref_decl: usize, strref_ty: usize, strref_tag: usize,
+    sliceref_decl: usize, slice_u8_ty: usize, sliceref_tag: usize, ptr_mut_tag: usize, ptr_mut_u8_ty: usize,
     lib_files_resolved: HashMap<usize, Bool>, lib_items_checked: HashMap<usize, Bool>,
     pending_refs: Vec<(usize, usize, usize)>, cur_match_scrut: usize, drop_impl_fns: Vec<usize>, drop_decls: HashMap<usize, Bool>, drop_has_generic: Bool, in_drop_fn: Bool,
     drop_glue: HashMap<usize, (usize, usize)>, resump_drop_glue: HashMap<usize, (usize, usize)>,
@@ -776,7 +780,9 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } else { false }
 }
 fn classify_lower_diag(msg: &str) -> (&'static str, &'static str) {
-    if(msg.starts_with("comptime_assert") or { msg.starts_with("comptime:") } or { msg.contains("comptime ") }) {
+    if(msg.contains("embed_bytes") or { msg.contains("embed_str") } or { msg.contains("static_bytes") } or { msg.contains("static_str") }) {
+        ("E0506", "ensure the embedded file path is a compile-time `&str` constant resolved relative to the containing source file, exists, is readable, and is valid UTF-8 for `embed_str`")
+    } else if(msg.starts_with("comptime_assert") or { msg.starts_with("comptime:") } or { msg.contains("comptime ") }) {
         ("E0501", "ensure the compile-time assertion holds and all operands are compile-time constants")
     } else if(msg.contains("for_fields") or { msg.contains("for_variants") } or { msg.contains("unroll") } or { msg.contains("comptime_clone") } or { msg.contains("fixed array ") }) {
         ("E0502", "pass a concrete struct or tuple type to `for_fields`/`for_fields_of`, a concrete enum type to `for_variants`/`for_variants_of`, a concrete struct/tuple/enum to `comptime_clone`, a compile-time integer <= 1024 to `unroll`, or a fixed array within the supported length/size limits")
@@ -1462,6 +1468,13 @@ fn lower_static_bytes(le: &LowerEnv, anf: &mut OpenAnf, bytes: Vec<u8>) -> (Atom
     let at = anf_mem(anf, MemOp::StaticAt, vec1(Atom::Int(emit_static(bytes) as i128)), NO, emit_ty(Ty::Scalar(-64i128)));
     (anf_ctor(anf, le.strref_tag, vec2(at, Atom::Int(len as i128)), le.strref_ty), le.strref_ty)
 }
+fn lower_static_u8_slice(le: &LowerEnv, anf: &mut OpenAnf, bytes: Vec<u8>) -> (Atom, usize) / {CoreEmit} {
+    let len = bytes.len();
+    let usize_ty = emit_ty(Ty::Scalar(-64i128));
+    let at = anf_mem(anf, MemOp::StaticAt, vec1(Atom::Int(emit_static(bytes) as i128)), NO, usize_ty);
+    let ptr = anf_ctor(anf, le.ptr_mut_tag, vec1(at), le.ptr_mut_u8_ty);
+    (anf_ctor(anf, le.sliceref_tag, vec2(ptr, Atom::Int(len as i128)), le.slice_u8_ty), le.slice_u8_ty)
+}
 fn lower_str_lit(le: &LowerEnv, anf: &mut OpenAnf, raw: &str) -> (Atom, usize) / {CoreEmit} {
     lower_static_bytes(le, anf, unescape_str(raw))
 }
@@ -1649,6 +1662,7 @@ fn is_ct_query_decl(le: &LowerEnv, d: usize) -> Bool {
         or { d == le.ct_is_enum_of_d } or { d == le.ct_is_struct_of_d } or { d == le.ct_variant_count_of_d }
         or { d == le.ct_size_of_d } or { d == le.ct_align_of_d } or { d == le.ct_type_name_d } or { d == le.ct_field_count_d }
         or { d == le.ct_size_of_val_d } or { d == le.ct_align_of_val_d } or { d == le.ct_type_name_of_d } or { d == le.ct_field_count_of_d }
+        or { d == le.ct_embed_bytes_d } or { d == le.ct_embed_str_d } or { d == le.ct_static_bytes_d } or { d == le.ct_static_str_d }
     }
 }
 
@@ -1727,6 +1741,21 @@ fn materialize_ct_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut Open
                     } else { (sa, le.strref_ty) }
                 }
             } else { lower_static_bytes(le, anf, String::into_bytes(s)) },
+        CtVal::Bytes(bs) =>
+            let is_vec_u8 = rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.heads[cx.s.nodes[rst].h].name.as_str() == "Vec" } and { le.vec_from_bytes_d != NONE };
+            let is_fixed_u8 = rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.heads[cx.s.nodes[rst].h].name.as_str() == "Fixed" };
+            if(is_vec_u8) {
+                let (sa, _) = lower_static_u8_slice(le, anf, bs);
+                let (fid, fty) = ensure_fn_at(p, cx, le, le.vec_from_bytes_d, NONE);
+                let fa = anf_closure(anf, fid, Vec::new(), fty);
+                (anf_call(anf, fa, vec1(sa), fty, core_ty), core_ty)
+            } else {
+                if(is_fixed_u8) {
+                    let u8_ct = emit_ty(Ty::Scalar(-8i128));
+                    let atoms = map_n(bs.len()) { i => anf_cast(anf, Atom::Int(bs[i] as i128), -8i128, u8_ct) };
+                    (anf_ctor(anf, FIXED_BASE + bs.len(), atoms, core_ty), core_ty)
+                } else { lower_static_u8_slice(le, anf, bs) }
+            },
         CtVal::Tuple(xs) =>
             let elem_sts = if(rst != NONE and { is_k(cx, rst, T_TUPLE) }) { parts(&cx.s, rst) } else { Vec::new() };
             let (mut atoms, mut tys) = (Vec::with_capacity(xs.len()), Vec::with_capacity(xs.len()));
@@ -1739,10 +1768,31 @@ fn materialize_ct_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut Open
             let tty = emit_ty(Ty::Tuple(emit_ty_list(tys)));
             (anf_ctor(anf, 0, atoms, tty), tty),
         CtVal::Array(xs) =>
-            let el_st = if(rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.nodes[rst].n >= 1 }) { cx.s.kids[cx.s.nodes[rst].a] } else { NONE };
-            let el_ct = if(el_st != NONE) { lower_ty(p, cx, le, el_st) } else { le.int_ty };
-            let atoms = map_n(xs.len()) { i => materialize_ct_val(p, cx, le, anf, clone_ct_val(&xs[i]), el_st, el_ct).0 };
-            (anf_ctor(anf, FIXED_BASE + xs.len(), atoms, core_ty), core_ty),
+            let is_vec_u8 = rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.heads[cx.s.nodes[rst].h].name.as_str() == "Vec" } and { cx.s.nodes[rst].n >= 1 } and {
+                let el0 = resolve_deep(cx, le, cx.s.kids[cx.s.nodes[rst].a], 0);
+                el0 != NONE and { is_k(cx, el0, T_CON) } and { cx.s.heads[cx.s.nodes[el0].h].name.as_str() == "u8" }
+            } and { le.vec_from_bytes_d != NONE };
+            let is_slice_u8 = rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.heads[cx.s.nodes[rst].h].name.as_str() == "SliceRef" };
+            if(is_vec_u8 or { is_slice_u8 }) {
+                let mut bs: Vec<u8> = Vec::with_capacity(xs.len());
+                for_n(xs.len()) { i =>
+                    match(&xs[i]) {
+                        CtVal::Int(n, _) => Vec::push(&mut bs, int_and(*n, 255i128) as u8),
+                        _ => abort_lower(String::from("comptime: cannot materialize non-byte array as byte slice or Vec<u8>"))
+                    }
+                };
+                let (sa, _) = lower_static_u8_slice(le, anf, bs);
+                if(is_vec_u8) {
+                    let (fid, fty) = ensure_fn_at(p, cx, le, le.vec_from_bytes_d, NONE);
+                    let fa = anf_closure(anf, fid, Vec::new(), fty);
+                    (anf_call(anf, fa, vec1(sa), fty, core_ty), core_ty)
+                } else { (sa, le.slice_u8_ty) }
+            } else {
+                let el_st = if(rst != NONE and { is_k(cx, rst, T_CON) } and { cx.s.nodes[rst].n >= 1 }) { cx.s.kids[cx.s.nodes[rst].a] } else { NONE };
+                let el_ct = if(el_st != NONE) { lower_ty(p, cx, le, el_st) } else { le.int_ty };
+                let atoms = map_n(xs.len()) { i => materialize_ct_val(p, cx, le, anf, clone_ct_val(&xs[i]), el_st, el_ct).0 };
+                (anf_ctor(anf, FIXED_BASE + xs.len(), atoms, core_ty), core_ty)
+            },
         CtVal::Record(cd, fs) =>
             let tag = ctor_tag_of(p, le, cd);
             let ci = ctor_info(p, cx, cd);
@@ -3231,6 +3281,38 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         lower_for_variants_of(p, cx, le, fc, anf, callee, args[0], call_pos)
     } else if(cdecl != HNONE and { cdecl == le.ct_unroll_d } and { args.len() == 2 }) {
         lower_unroll(p, cx, le, fc, anf, args[0], args[1], call_pos)
+    } else if(cdecl != HNONE and { cdecl == le.ct_embed_bytes_d } and { args.len() == 1 }) {
+        let pv = eval_ct_expr_here(p, cx, le, fc, args[0], call_pos);
+        let raw_path = match(pv) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("`embed_bytes` path must be a compile-time `&str` constant"))
+        };
+        match(ct_read_embed_file(p, fc.file, raw_path.as_str(), "embed_bytes")) {
+            Ok((_, bs)) => lower_static_u8_slice(le, anf, bs),
+            Err(msg) => abort_span(fc.file, call_pos, call_end, msg)
+        }
+    } else if(cdecl != HNONE and { cdecl == le.ct_embed_str_d } and { args.len() == 1 }) {
+        let pv = eval_ct_expr_here(p, cx, le, fc, args[0], call_pos);
+        let raw_path = match(pv) {
+            CtVal::Str(s) => s,
+            _ => abort_span(fc.file, call_pos, call_end, String::from("`embed_str` path must be a compile-time `&str` constant"))
+        };
+        match(ct_read_embed_str(p, fc.file, raw_path.as_str())) {
+            Ok(s) => lower_static_bytes(le, anf, String::into_bytes(s)),
+            Err(msg) => abort_span(fc.file, call_pos, call_end, msg)
+        }
+    } else if(cdecl != HNONE and { cdecl == le.ct_static_bytes_d } and { args.len() == 1 }) {
+        let bv = eval_ct_expr_here(p, cx, le, fc, args[0], call_pos);
+        match(ct_val_to_bytes(&bv)) {
+            Some(bs) => lower_static_u8_slice(le, anf, bs),
+            None => abort_span(fc.file, call_pos, call_end, String::from("`static_bytes` expects a compile-time `Vec<u8>`, byte array, or `&[u8]`"))
+        }
+    } else if(cdecl != HNONE and { cdecl == le.ct_static_str_d } and { args.len() == 1 }) {
+        let sv = eval_ct_expr_here(p, cx, le, fc, args[0], call_pos);
+        match(sv) {
+            CtVal::Str(s) => lower_static_bytes(le, anf, String::into_bytes(s)),
+            _ => abort_span(fc.file, call_pos, call_end, String::from("`static_str` expects a compile-time `String` or `&str`"))
+        }
     } else if(cdecl != HNONE and { args.len() == 0 } and { cdecl == le.ct_size_of_d or { cdecl == le.ct_align_of_d } or { cdecl == le.ct_type_name_d } or { cdecl == le.ct_field_count_d } or { cdecl == le.ct_is_enum_d } or { cdecl == le.ct_is_struct_d } or { cdecl == le.ct_variant_count_d } }) {
         let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
         let st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
@@ -7237,9 +7319,14 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             default_eq_d: lang_fn(p, cx, "default_eq"),
             clone_trait_d: lang_trait(p, cx, "Clone"),
             eq_method_d: NONE,
+            ct_embed_bytes_d: lang_fn(p, cx, "embed_bytes"), ct_embed_str_d: lang_fn(p, cx, "embed_str"),
+            ct_static_bytes_d: lang_fn(p, cx, "ct_static_bytes"), ct_static_str_d: lang_fn(p, cx, "ct_static_str"),
+            vec_from_bytes_d: lang_fn(p, cx, "vec_from_bytes"),
             string_decl: NONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())), int_ty: emit_ty(Ty::Int), bool_ty: 0, bool_decl: NONE, true_tag: 1, false_tag: 0,
-            strref_decl: NONE, strref_ty: 0, strref_tag: 0, ptr_mut_tag: 0, lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
+            strref_decl: NONE, strref_ty: 0, strref_tag: 0,
+            sliceref_decl: NONE, slice_u8_ty: 0, sliceref_tag: 0, ptr_mut_tag: 0, ptr_mut_u8_ty: 0,
+            lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
             pending_refs: Vec::new(), cur_match_scrut: NONE, drop_impl_fns: Vec::new(), drop_decls: HashMap::new(), drop_has_generic: false, in_drop_fn: false,
             drop_glue: HashMap::new(), resump_drop_glue: HashMap::new(), fn_drop_fids: Vec::new(),
             last_expr_no_drop: false, last_expr_is_resump: false, last_expr_drop_clo: false,
@@ -7274,7 +7361,7 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             else if(dk == K_CONST) { HashMap::push_at(&mut le.consts_by_name, name_hash(p.decls[d].name.as_str()), d) }
             else if(dk == K_TYPE) {
                 let nm = p.decls[d].name.as_str();
-                if(nm == "Result") { le.bool_decl = d } else if(nm == "StrRef") { le.strref_decl = d } else if(nm == "String") { le.string_decl = d } else if(nm == "PtrMut") { ptr_mut_decl = d } else if(nm == "Ptr") { ptr_decl = d } else when(nm == "UnsafeCell") { uc_decl = d }
+                if(nm == "Result") { le.bool_decl = d } else if(nm == "StrRef") { le.strref_decl = d } else if(nm == "SliceRef") { le.sliceref_decl = d } else if(nm == "String") { le.string_decl = d } else if(nm == "PtrMut") { ptr_mut_decl = d } else if(nm == "Ptr") { ptr_decl = d } else when(nm == "UnsafeCell") { uc_decl = d }
             } else if(dk == K_TRAIT and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == "std::reflect::Reflect" }) { le.reflect_trait = d }
             else when(dk == K_FN) {
                 when(p.decls[d].own_type.len() == 0) { HashMap::push_at(&mut le.free_fns_by_name, name_hash(p.decls[d].name.as_str()), d) };
@@ -7308,6 +7395,34 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             when(sc != NONE) {
                 let stag = ctor_tag_of(p, &mut le, sc); le.strref_tag = stag; let usize_ty = emit_ty(Ty::Scalar(-64i128));
                 HashMap::insert(&mut le.datas_done, sty, true); emit_data(Data { name: stid, args: empty(), ctors: emit_ctors(vec1((stag, emit_ty_list(vec2(usize_ty, usize_ty))))) })
+            }
+        };
+        when(ptr_mut_decl != NONE) {
+            let ptid = type_id_of(&mut le, ptr_mut_decl);
+            let u8_ty = emit_ty(Ty::Scalar(-8i128));
+            let usize_ty = emit_ty(Ty::Scalar(-64i128));
+            let pargs = emit_ty_list(vec1(u8_ty));
+            let pty = emit_ty(Ty::Data(ptid, pargs));
+            le.ptr_mut_u8_ty = pty;
+            when(not(HashMap::contains_key(&le.datas_done, &pty))) {
+                HashMap::insert(&mut le.datas_done, pty, true);
+                emit_data(Data { name: ptid, args: pargs, ctors: emit_ctors(vec1((le.ptr_mut_tag, emit_ty_list(vec1(usize_ty))))) })
+            };
+            let sld = le.sliceref_decl;
+            when(sld != NONE) {
+                let sltid = type_id_of(&mut le, sld);
+                let slargs = emit_ty_list(vec1(u8_ty));
+                let slty = emit_ty(Ty::Data(sltid, slargs));
+                le.slice_u8_ty = slty;
+                let slc = first_ctor_of(&le, sld);
+                when(slc != NONE) {
+                    let sltag = ctor_tag_of(p, &mut le, slc);
+                    le.sliceref_tag = sltag;
+                    when(not(HashMap::contains_key(&le.datas_done, &slty))) {
+                        HashMap::insert(&mut le.datas_done, slty, true);
+                        emit_data(Data { name: sltid, args: slargs, ctors: emit_ctors(vec1((sltag, emit_ty_list(vec2(pty, usize_ty))))) })
+                    }
+                }
             }
         };
         for_n(c_export_decls.len()) { ei =>
