@@ -9073,7 +9073,8 @@ pub fn lower_direct_with_fs(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Dire
             (true, finish_anf_tail(&mut manf, eclo, Vec::new()), replace(&mut le.dbg_vars, Vec::new()), le.bool_decl, replace(&mut le.ctors_of, HashMap::new()), replace(&mut le.loc_entries, Vec::new()))
         } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new()), replace(&mut le.dbg_vars, Vec::new()), le.bool_decl, replace(&mut le.ctors_of, HashMap::new()), replace(&mut le.loc_entries, Vec::new())) }
     }() {
-        (hm, (m_tm, m_tys), mut dbg_vars, dbg_bool_decl, dbg_ctors_of, loc_entries) =>
+        (hm, (m_tm, m_tys), dbg_vars0, dbg_bool_decl, dbg_ctors_of, loc_entries) =>
+            let mut dbg_vars = dbg_vars0;
             prog.has_main = hm; prog.main = m_tm; prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys);
             collect_boxes(&mut prog, &cache);
             when(loc_entries.len() > 0) {
