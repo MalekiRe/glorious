@@ -6,9 +6,7 @@
 pub struct KeyCode { pub code: u16 }
 impl Use<[0, *]> for KeyCode {}
 
-impl Eq for KeyCode {
-    fn ==(a: KeyCode, b: KeyCode) -> Bool { a.code == b.code }
-}
+impl Eq for KeyCode {}
 
 impl KeyCode {
     pub const ESCAPE: KeyCode = KeyCode { code: 1u16 };
@@ -147,35 +145,7 @@ pub enum Key {
 }
 impl Use<[0, *]> for Key {}
 
-impl Eq for Key {
-    fn ==(a: Key, b: Key) -> Bool {
-        match((a, b)) {
-            (Key::Enter, Key::Enter) => true,
-            (Key::Tab, Key::Tab) => true,
-            (Key::Escape, Key::Escape) => true,
-            (Key::Backspace, Key::Backspace) => true,
-            (Key::Delete, Key::Delete) => true,
-            (Key::Insert, Key::Insert) => true,
-            (Key::Left, Key::Left) => true,
-            (Key::Right, Key::Right) => true,
-            (Key::Up, Key::Up) => true,
-            (Key::Down, Key::Down) => true,
-            (Key::Home, Key::Home) => true,
-            (Key::End, Key::End) => true,
-            (Key::PageUp, Key::PageUp) => true,
-            (Key::PageDown, Key::PageDown) => true,
-            (Key::Shift, Key::Shift) => true,
-            (Key::Control, Key::Control) => true,
-            (Key::Alt, Key::Alt) => true,
-            (Key::Super, Key::Super) => true,
-            (Key::CapsLock, Key::CapsLock) => true,
-            (Key::F(x), Key::F(y)) => x == y,
-            (Key::Char(x), Key::Char(y)) => x == y,
-            (Key::Unidentified, Key::Unidentified) => true,
-            _ => false
-        }
-    }
-}
+impl Eq for Key {}
 
 // Held modifier flags, derived directly from tracked physical keys.
 pub struct Modifiers {
@@ -192,14 +162,7 @@ impl Modifiers {
     }
 }
 
-impl Eq for Modifiers {
-    fn ==(a: Modifiers, b: Modifiers) -> Bool {
-        a.shift == b.shift
-            and { a.control == b.control }
-            and { a.alt == b.alt }
-            and { a.super_ == b.super_ }
-    }
-}
+impl Eq for Modifiers {}
 
 // A pointer button (evdev `BTN_LEFT = 0x110 = 272`).
 pub enum MouseButton {
@@ -212,19 +175,7 @@ pub enum MouseButton {
 }
 impl Use<[0, *]> for MouseButton {}
 
-impl Eq for MouseButton {
-    fn ==(a: MouseButton, b: MouseButton) -> Bool {
-        match((a, b)) {
-            (MouseButton::Left, MouseButton::Left) => true,
-            (MouseButton::Right, MouseButton::Right) => true,
-            (MouseButton::Middle, MouseButton::Middle) => true,
-            (MouseButton::Back, MouseButton::Back) => true,
-            (MouseButton::Forward, MouseButton::Forward) => true,
-            (MouseButton::Other(x), MouseButton::Other(y)) => x == y,
-            _ => false
-        }
-    }
-}
+impl Eq for MouseButton {}
 
 impl MouseButton {
     pub fn from_evdev(code: u32) -> MouseButton {

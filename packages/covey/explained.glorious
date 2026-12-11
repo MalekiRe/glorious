@@ -32,9 +32,8 @@ fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut h
 fn birds(q: &mut Query<(&Bird,), ()>) { () }
 
 fn id_of(infos: &Vec<SystemInfo>, name: &str) -> usize {
-    let mut i = 0;
     let mut found = None;
-    while({ i < len_at(infos) }) { let info = &infos[i]; if(info.name.as_str() == name) { found = Some(info.id) } else { () }; i = i + 1 };
+    for(0..len_at(infos)) { i => let info = &infos[i]; if(info.name.as_str() == name) { found = Some(info.id) }; };
     found.expect("a system of that name")
 }
 // Whether one of the reasons has a text in it.
@@ -42,8 +41,7 @@ fn any_says(reasons: &Option<std::vec::Vec<String>>, part: &str) -> Bool {
     match(reasons) {
         Some(rs) =>
             let mut found = false;
-            let mut i = 0;
-            while({ i < len_at(rs) }) { let r = &rs[i]; if(r.as_str().contains(part)) { found = true } else { () }; i = i + 1 };
+            for(0..len_at(rs)) { i => let r = &rs[i]; if(r.as_str().contains(part)) { found = true }; };
             found,
         None => false
     }
@@ -53,8 +51,7 @@ fn any_begins(reasons: &Option<std::vec::Vec<String>>, start: &str) -> Bool {
     match(reasons) {
         Some(rs) =>
             let mut found = false;
-            let mut i = 0;
-            while({ i < len_at(rs) }) { let r = &rs[i]; if(r.as_str().starts_with(start)) { found = true } else { () }; i = i + 1 };
+            for(0..len_at(rs)) { i => let r = &rs[i]; if(r.as_str().starts_with(start)) { found = true }; };
             found,
         None => false
     }

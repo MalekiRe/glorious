@@ -25,6 +25,25 @@ use raster::{Canvas, GlyphCache, paint_cmds_full};
 const APP_TAG: &str = "CoveyUiAndroid";
 const APP_LIB: &str = "libglorious_app.so";
 
+fn blit_canvas(buf: &mut LockedBuffer, canvas: &Canvas, lw: usize, lh: usize, scale: i32) {
+    let bw = buf.width();
+    let bh = buf.height();
+    for(0i32..bh) { y =>
+        let sy = (y / scale) as usize;
+        let row_y = if(sy < lh) { sy } else { lh - 1 };
+        for(0i32..bw) { x =>
+            let sx = (x / scale) as usize;
+            let col_x = if(sx < lw) { sx } else { lw - 1 };
+            let argb = Canvas::pixel_at(canvas, col_x, row_y);
+            let r = ((argb / 65536u32) % 256u32) as u8;
+            let g = ((argb / 256u32) % 256u32) as u8;
+            let b = (argb % 256u32) as u8;
+            let a = ((argb / 16777216u32) % 256u32) as u8;
+            put_pixel_rgba(buf, x, y, pack_rgba(r, g, b, a));
+        };
+    };
+}
+
 fn render_covey_ui(win: NativeWindow) / AndroidLog {
     let _ = win.set_buffers_geometry(0i32, 0i32, WINDOW_FORMAT_RGBA_8888);
     let w = win.width();
@@ -87,26 +106,7 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     match(window_lock(win)) {
         Err(rc) => log_warn(str_cat(("ANativeWindow_lock failed: ", rc as i64))),
         Ok(mut buf) =>
-            let bw = buf.width();
-            let bh = buf.height();
-            let mut y = 0i32;
-            while({ y < bh }) {
-                let sy = (y / scale) as usize;
-                let row_y = if(sy < lh) { sy } else { lh - 1 };
-                let mut x = 0i32;
-                while({ x < bw }) {
-                    let sx = (x / scale) as usize;
-                    let col_x = if(sx < lw) { sx } else { lw - 1 };
-                    let argb = Canvas::pixel_at(&canvas, col_x, row_y);
-                    let r = ((argb / 65536u32) % 256u32) as u8;
-                    let g = ((argb / 256u32) % 256u32) as u8;
-                    let b = (argb % 256u32) as u8;
-                    let a = ((argb / 16777216u32) % 256u32) as u8;
-                    put_pixel_rgba(&mut buf, x, y, pack_rgba(r, g, b, a));
-                    x = x + 1i32
-                };
-                y = y + 1i32
-            };
+            blit_canvas(&mut buf, &canvas, lw, lh, scale);
             let rc = window_unlock_and_post(buf);
             log_info(str_cat(("Covey UI posted to ANativeWindow via linear LockedBuffer (rc=", rc as i64, ")")))
     }

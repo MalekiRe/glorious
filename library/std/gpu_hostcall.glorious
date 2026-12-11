@@ -167,12 +167,10 @@ pub fn gpu_hostcall_call_ex(
     when(c0 > 0u32) {
         // Fast 4-byte-word copy for full words + exact byte-by-byte tail (never reads/writes past `c0`).
         let full_words = c0 / 4u32;
-        let mut wi = 0u32;
-        while({ wi < full_words }) {
+        for(0u32..full_words) { wi =>
             let w = unsafe { gpu_ld_global_u32(src0, wi as u64) };
             unsafe { gpu_st_global_u32(payload_ptr, wi as u64, w) };
-            wi = wi + 1u32
-        };
+};
         let mut bi = full_words * 4u32;
         while({ bi < c0 }) {
             let b = gpu_read_byte_gmem(src0, bi);
@@ -181,12 +179,10 @@ pub fn gpu_hostcall_call_ex(
         }
     };
     when(c1 > 0u32) {
-        let mut bi = 0u32;
-        while({ bi < c1 }) {
+        for(0u32..c1) { bi =>
             let b = gpu_read_byte_gmem(src1, bi);
             gpu_write_byte_gmem(payload_ptr, c0 + bi, b);
-            bi = bi + 1u32
-        }
+}
     };
 
     // 4. Write RPC header + arguments, system fence, and publish `READY` with release store.
@@ -213,12 +209,10 @@ pub fn gpu_hostcall_call_ex(
         let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
         let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
         let full_words = lim / 4u32;
-        let mut wi = 0u32;
-        while({ wi < full_words }) {
+        for(0u32..full_words) { wi =>
             let w = unsafe { gpu_ld_global_u32(payload_ptr, wi as u64) };
             unsafe { gpu_st_global_u32(dst, wi as u64, w) };
-            wi = wi + 1u32
-        };
+};
         let mut bi = full_words * 4u32;
         while({ bi < lim }) {
             let b = gpu_read_byte_gmem(payload_ptr, bi);
@@ -681,16 +675,14 @@ impl HostcallServer {
     // Poll every slot in the ring once and service all `READY` requests via Glorious effects.
     pub fn poll_once(self: &mut HostcallServer) -> u32 / {Console, FileRead, FileWrite, Clock} {
         let mut handled = 0u32;
-        let mut i = 0u32;
-        while({ i < self.num_slots }) {
+        for(0u32..self.num_slots) { i =>
             let slot_addr = hc_slot_ptr(self.host_ptr, i) as usize;
             let st = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(slot_addr)), 1) };
             when(st == HC_STATE_READY) {
                 self.dispatch_slot(i);
                 handled = handled + 1u32
             };
-            i = i + 1u32
-        };
+};
         handled
     }
 

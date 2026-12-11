@@ -34,9 +34,9 @@ pub fn fixed(x: f64, places: usize) -> String {
         while({ (String::len(&units) as i64) < places_i + 1 }) { String::insert(&mut units, 0, '0').unwrap() };
         let cut = String::len(&units) - places;
         let mut out = String::with_capacity(String::len(&units) + 2);
-        if(negative) { String::push(&mut out, '-') } else { () };
+        if(negative) { String::push(&mut out, '-') };
         String::push_str(&mut out, StrRef::slice(String::as_str(&units), 0, cut));
-        if(places > 0) { String::push(&mut out, '.'); String::push_str(&mut out, StrRef::slice(String::as_str(&units), cut, String::len(&units))) } else { () };
+        if(places > 0) { String::push(&mut out, '.'); String::push_str(&mut out, StrRef::slice(String::as_str(&units), cut, String::len(&units))) };
         out
     }
 }
@@ -120,8 +120,7 @@ fn str_char_count(s: &str) -> usize {
 }
 
 fn push_repeat_char(out: &mut String, fill: char, count: usize) {
-    let mut i: usize = 0;
-    while({ i < count }) { String::push(out, fill); i = i + 1 }
+    for(0usize..count) { _ => String::push(out, fill); }
 }
 
 // Pad on the left (right-aligning `s` to `width` chars with `fill`).
@@ -175,12 +174,12 @@ fn fmt_sci_impl(x: f64, prec: usize, upper: Bool) -> String {
         String::from(if(wide > 9218868437227405312) { "NaN" } else { if(negative) { "-inf" } else { "inf" } })
     } else if(wide == 0) {
         let mut out = String::with_capacity(prec + 6);
-        if(negative) { String::push(&mut out, '-') } else { () };
+        if(negative) { String::push(&mut out, '-') };
         String::push(&mut out, '0');
         if(prec > 0) {
             String::push(&mut out, '.');
             push_repeat_char(&mut out, '0', prec)
-        } else { () };
+        };
         String::push(&mut out, e_ch);
         String::push(&mut out, '0');
         out
@@ -195,12 +194,12 @@ fn fmt_sci_impl(x: f64, prec: usize, upper: Bool) -> String {
         while({ String::len(&dstr) < sig }) { String::push(&mut dstr, '0') };
         let ds = String::as_str(&dstr);
         let mut out = String::with_capacity(sig + 10);
-        if(negative) { String::push(&mut out, '-') } else { () };
+        if(negative) { String::push(&mut out, '-') };
         String::push_str(&mut out, StrRef::slice(ds, 0, 1));
         if(prec > 0) {
             String::push(&mut out, '.');
             String::push_str(&mut out, StrRef::slice(ds, 1, sig))
-        } else { () };
+        };
         String::push(&mut out, e_ch);
         let exp_str = to_string(&first_exp);
         String::push_string(&mut out, &exp_str);
@@ -218,7 +217,7 @@ fn fmt_sci_shortest(x: f64, upper: Bool) -> String {
         String::from(if(wide > 9218868437227405312) { "NaN" } else { if(negative) { "-inf" } else { "inf" } })
     } else if(wide == 0) {
         let mut out = String::with_capacity(4);
-        if(negative) { String::push(&mut out, '-') } else { () };
+        if(negative) { String::push(&mut out, '-') };
         String::push(&mut out, '0');
         String::push(&mut out, e_ch);
         String::push(&mut out, '0');
@@ -243,12 +242,12 @@ fn fmt_sci_shortest(x: f64, upper: Bool) -> String {
         let mut trim = dlen;
         while({ trim > 1 and { bytes[trim - 1] == 48u8 } }) { trim = trim - 1 };
         let mut out = String::with_capacity(trim + 10);
-        if(negative) { String::push(&mut out, '-') } else { () };
+        if(negative) { String::push(&mut out, '-') };
         String::push_str(&mut out, StrRef::slice(ds, 0, 1));
         if(trim > 1) {
             String::push(&mut out, '.');
             String::push_str(&mut out, StrRef::slice(ds, 1, trim))
-        } else { () };
+        };
         String::push(&mut out, e_ch);
         let exp_str = to_string(&first_exp);
         String::push_string(&mut out, &exp_str);
@@ -341,12 +340,12 @@ fn parse_spec(spec: &str) -> ParsedSpec {
     if(pos < n and { *Vec::index(&cs, pos) == '#' }) {
         alternate = true;
         pos = pos + 1
-    } else { () };
+    };
     let mut zero_pad = false;
     if(pos < n and { *Vec::index(&cs, pos) == '0' }) {
         zero_pad = true;
         pos = pos + 1
-    } else { () };
+    };
     let mut width: usize = 0;
     while({ pos < n and { is_ascii_digit_ch(*Vec::index(&cs, pos)) } }) {
         width = width * 10 + ((char_bits(*Vec::index(&cs, pos)) - 48) as usize);
@@ -361,7 +360,7 @@ fn parse_spec(spec: &str) -> ParsedSpec {
             prec = prec * 10 + ((char_bits(*Vec::index(&cs, pos)) - 48) as usize);
             pos = pos + 1
         }
-    } else { () };
+    };
     let ty = if(pos < n) { *Vec::index(&cs, pos) } else { ' ' };
     ParsedSpec {
         fill: fill,
@@ -446,16 +445,16 @@ pub fn fmt_spec<'a>(spec: &str, value: FmtArg<'a>) -> String {
             else if(ps.sign_plus) { String::push(&mut prefix, '+') }
             else { () };
             let body = if(ps.ty == 'x') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0x") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0x") };
                 fmt_mag_i64(v, 16, false)
             } else if(ps.ty == 'X') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0X") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0X") };
                 fmt_mag_i64(v, 16, true)
             } else if(ps.ty == 'b') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0b") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0b") };
                 fmt_mag_i64(v, 2, false)
             } else if(ps.ty == 'o') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0o") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0o") };
                 fmt_mag_i64(v, 8, false)
             } else {
                 fmt_mag_i64(v, 10, false)
@@ -463,18 +462,18 @@ pub fn fmt_spec<'a>(spec: &str, value: FmtArg<'a>) -> String {
             apply_spec_parts(prefix, body, true, true, &ps),
         FmtArg::Uint(v) =>
             let mut prefix = String::new();
-            if(ps.sign_plus) { String::push(&mut prefix, '+') } else { () };
+            if(ps.sign_plus) { String::push(&mut prefix, '+') };
             let body = if(ps.ty == 'x') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0x") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0x") };
                 fmt_u64_radix(v, 16u64, false)
             } else if(ps.ty == 'X') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0X") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0X") };
                 fmt_u64_radix(v, 16u64, true)
             } else if(ps.ty == 'b') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0b") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0b") };
                 fmt_u64_radix(v, 2u64, false)
             } else if(ps.ty == 'o') {
-                if(ps.alternate) { String::push_str(&mut prefix, "0o") } else { () };
+                if(ps.alternate) { String::push_str(&mut prefix, "0o") };
                 fmt_u64_radix(v, 8u64, false)
             } else {
                 fmt_u64_radix(v, 10u64, false)
@@ -569,7 +568,7 @@ pub fn fmt_template<'a>(tpl: &str, args: &[FmtArg<'a>]) -> String {
                     if(arg_idx < args.len()) {
                         let rendered = fmt_spec(spec_part, args[arg_idx]);
                         String::push_string(&mut out, &rendered)
-                    } else { () };
+                    };
                     i = end + 1
                 }
             }

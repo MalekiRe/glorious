@@ -63,8 +63,7 @@ fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>
 fn main() -> i64 {
     let mut world = App::new().register<Number>().register<Tag>().build().into_world();
     let mut batch = Vec::new();
-    let mut i = 0;
-    while({ i < 12 }) { Vec::push(&mut batch, (Number(i),)); i = i + 1 };
+    for(0..12) { i => Vec::push(&mut batch, (Number(i),)); };
     let entities = world.spawn_batch(batch);
     let mut i = 3;
     while({ i < 7 }) { discard(world.insert(entities[i], Tag(1))); i = i + 1 };
@@ -74,18 +73,14 @@ fn main() -> i64 {
 
     let mut world = App::new().register<Number>().register<Tag>().storage<Sparse<Tag>>().build().into_world();
     let mut batch = Vec::new();
-    let mut i = 0;
-    while({ i < 32 }) { Vec::push(&mut batch, (Number(i),)); i = i + 1 };
+    for(0..32) { i => Vec::push(&mut batch, (Number(i),)); };
     let entities = world.spawn_batch(batch);
     let mut kept = true;
-    let mut i = 0;
-    while({ i < 32 }) { discard(world.insert(entities[i as usize], Tag(i))); i = i + 1 };
-    let mut i = 0;
-    while({ i < 32 }) {
-        match(world.remove<Tag>(entities[i as usize])) { Some(t) => if(t.0 != i) { kept = false } else { () }, None => kept = false };
-        match(world.get<Number>(entities[i as usize])) { Some(n) => if(n.0 != i) { kept = false } else { () }, None => kept = false };
-        i = i + 1
-    };
+    for(0..32) { i => discard(world.insert(entities[i as usize], Tag(i))); };
+    for(0..32) { i =>
+        match(world.remove<Tag>(entities[i as usize])) { Some(t) => when(t.0 != i) { kept = false }, None => kept = false };
+        match(world.get<Number>(entities[i as usize])) { Some(n) => when(n.0 != i) { kept = false }, None => kept = false };
+};
     flag(kept);
     let stale = entities[7];
     flag(world.despawn(stale));
@@ -120,8 +115,7 @@ fn main() -> i64 {
         .add_systems(Update, changed_numbers)
         .build();
     let mut batch = Vec::new();
-    let mut i = 0;
-    while({ i < 6 }) { Vec::push(&mut batch, (Number(i),)); i = i + 1 };
+    for(0..6) { i => Vec::push(&mut batch, (Number(i),)); };
     let entities = app.world.spawn_batch(batch);
     app.emit(&Update);
     app.emit(&Update);
@@ -139,8 +133,7 @@ fn main() -> i64 {
         .add_systems(Update, tagged_or_changed)
         .build();
     let mut batch = Vec::new();
-    let mut i = 0;
-    while({ i < 6 }) { Vec::push(&mut batch, (Number(i),)); i = i + 1 };
+    for(0..6) { i => Vec::push(&mut batch, (Number(i),)); };
     let entities = app.world.spawn_batch(batch);
     discard(app.world.insert(entities[1], Tag(1)));
     discard(app.world.insert(entities[4], Tag(4)));

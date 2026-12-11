@@ -31,8 +31,7 @@ fn main() -> i64 {
     app.emit(&Update);
     match(app.world.get<Log>(log)) {
         Some(log) =>
-            let mut i = 0;
-            while({ i < len_at(&log.0) }) { say(log.0[i]); i = i + 1 };
+            for(0..len_at(&log.0)) { i => say(log.0[i]); };
             len_at(&log.0) as i64,
         None => 0
     }

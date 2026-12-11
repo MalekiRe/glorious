@@ -107,7 +107,7 @@ impl Use<[0, *]> for Flight {}
 // may not.)
 fn enter(flight: &Flight) {
     let now = fetch_add(&flight.now, 1) + 1;
-    if(now > load(&flight.most)) { store(&flight.most, now) } else { () };
+    if(now > load(&flight.most)) { store(&flight.most, now) };
     discard(fetch_add(&flight.now, 0 - 1))
 }
 
@@ -134,13 +134,11 @@ fn main() -> i64 {
     let mut app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
     discard(app.world.spawn_bundle((A(0), B(0))));
-    let mut case = 0;
-    while({ case < 3 }) {
+    for(0..3) { case =>
         let flight = Flight { now: (AtomicInt::new(0)), most: (AtomicInt::new(0)) };
         scope(fn(s: &Scope) / {Console, Threads} {
-            let mut side = 0;
             let mut workers = Vec::new();
-            while({ side < 2 }) {
+            for(0..2) { _ =>
                 let mine = remote.share();
                 let f = Flight { now: std::thread::share(&flight.now), most: std::thread::share(&flight.most) };
                 let k = case;
@@ -151,16 +149,14 @@ fn main() -> i64 {
                     else if(k == 1) { discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) { let h = g; enter(&h) })) }
                     else { discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) { let h = g; enter(&h) })) }
                 }));
-                side = side + 1
-            };
+};
             wait_for(&remote, 2);
             app.emit(&Update);
             let mut each = into_iter(workers);
             while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
         });
         say(load(&flight.most));
-        case = case + 1
-    };
+};
     say("--");
 
     let mut app = App::new().register<A>().register<Player>().add_systems(Update, sync_point(Net)).build();
@@ -179,8 +175,7 @@ fn main() -> i64 {
         wait_for(&remote, 1);
         app.emit(&Update);
         wait_for(&remote, 1);
-        let mut i = 0;
-        while({ i < 3 }) { app.emit(&Update); i = i + 1 };
+        for(0..3) { _ => app.emit(&Update); };
         say(load(&done));
         discard(app.world.spawn_bundle((A(9), Player)));
         while({ load(&done) == 0 }) { app.emit(&Update); yield_now() };
@@ -202,7 +197,7 @@ fn main() -> i64 {
             let mut going = true;
             while({ going }) {
                 let done = match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) -> Bool { let (r3, st3) = (r2, st2); discard(fetch_add(&r3, 1)); load(&st3) == 1 })) { Ok(d) => d, Err(_) => true };
-                if(done) { going = false } else { () }
+                when(done) { going = false }
             }
         });
         let mut emit = 1;
@@ -333,8 +328,7 @@ fn main() -> i64 {
     let right = AtomicInt::new(0);
     scope(fn(s: &Scope) / {Console, Threads} {
         let mut workers = Vec::new();
-        let mut k = 0;
-        while({ k < 4 }) {
+        for(0..4) { _ =>
             let mine = remote.share();
             let f = std::thread::share(&finished);
             let r = std::thread::share(&right);
@@ -342,18 +336,15 @@ fn main() -> i64 {
                 let m = mine;
                 let ff = f;
                 let rr = r;
-                let mut n = 0;
-                while({ n < 5 }) {
+                for(0..5) { _ =>
                     match(m.bridge(Reads, fn(q: &mut Query<(&A,), ()>) -> i64 { let mut sum = 0; q.for_each() { (a,) => sum = sum + a.0; }; sum })) {
                         Ok(1) => discard(fetch_add(&rr, 1)),
                         _ => ()
                     };
-                    n = n + 1
-                };
+};
                 discard(fetch_add(&ff, 1))
             }));
-            k = k + 1
-        };
+};
         while({ load(&finished) < 4 }) { app.emit(&Update); yield_now() };
         let mut each = into_iter(workers);
         while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }

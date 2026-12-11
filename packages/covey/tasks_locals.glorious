@@ -44,7 +44,7 @@ fn spawn_player<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<Healt
 }
 fn first_health(q: &mut Query<(Entity, &Health), ()>) -> Option<(Entity, i64)> {
     let mut found = None;
-    q.for_each() { e, h => if(ecs::none_at(&found)) { found = Some((e, h.0)) } else { () }; };
+    q.for_each() { e, h => if(ecs::none_at(&found)) { found = Some((e, h.0)) }; };
     found
 }
 fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>}
@@ -53,7 +53,7 @@ fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>}
     let spawned = match(bridge(&mut world, Update, spawn_player)) { Ok(e) => e, Err(_) => Entity::PLACEHOLDER };
     // The same emit: the spawn is done already.
     let health = match(bridge(&mut world, Update, first_health)) { Ok(h) => h, Err(_) => None };
-    match(health) { Some((e, h)) => if(if(e == spawned) { h == 10 } else { false }) { say("task") } else { () }, None => () };
+    match(health) { Some((e, h)) => when(if(e == spawned) { h == 10 } else { false }) { say("task") }, None => () };
     world
 }
 

@@ -58,7 +58,7 @@ fn every_other(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), ()>, qu
     calls.0 = calls.0 + 1;
     let on = match(enabled.get_mut()) { Some((e,)) => e.0, None => false };
     let mut any = false;
-    query.for_each() { (v,) => if(v.0 > 0) { any = true } else { () }; };
+    query.for_each() { (v,) => if(v.0 > 0) { any = true }; };
     if(calls.0 % 2 == 0) { if(on) { any } else { false } } else { false }
 }
 fn record(calls: &mut Local<i64>, log: &mut Single<(&mut Log,), ()>) {

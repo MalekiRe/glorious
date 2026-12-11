@@ -27,8 +27,7 @@ struct Health(i64)
 struct Marker
 
 fn mark<S>(trigger: &OnAdd<Health>, commands: &mut Commands<S>) where S: ecs::Get<Marker>, S: ecs::Columns, S: ecs::Unlinks<S> {
-    let mut i = 0;
-    while({ i < len_at(&trigger.entities) }) { commands.insert(trigger.entities[i], (Marker,)); i = i + 1 }
+    for(0..len_at(&trigger.entities)) { i => commands.insert(trigger.entities[i], (Marker,)); }
 }
 fn marked(trigger: &OnAdd<Marker>) / Console { say(String::from("marked ") + len_at(&trigger.entities).to_string().as_str()) }
 fn spawner<S>(commands: &mut Commands<S>) where S: ecs::Get<Health>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((Health(9),))) }

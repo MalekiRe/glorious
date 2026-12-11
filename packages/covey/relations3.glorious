@@ -102,12 +102,10 @@ fn main() -> i64 {
     flag(app.world.contains(station));
     let ships = fold(ecs::entities(&app.world), Vec::new(), fn(out: Vec<Entity>, e: Entity) -> Vec<Entity> { match(app.world.get<Name>(e)) { Some(_) => pushed(out, e), None => out } });
     say(len_at(&ships));
-    let mut i = 0;
-    while({ i < len_at(&ships) }) {
+    for(0..len_at(&ships)) { i =>
         let ship = ships[i];
         say((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 } else { 1 }).to_string() + " " + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 }).to_string().as_str());
-        i = i + 1
-    };
+};
     say("--");
 
     let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<Likes>()

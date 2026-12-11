@@ -29,8 +29,7 @@ struct Value(i64)
 struct Link(Entity)
 
 fn first<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
-    let mut i = 0;
-    while({ i < 100 }) { discard(commands.spawn((Value(i),))); i = i + 1 };
+    for(0..100) { i => discard(commands.spawn((Value(i),))); };
     commands.queue(fn(world: &mut World<S>) { say(0) })
 }
 fn second<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {

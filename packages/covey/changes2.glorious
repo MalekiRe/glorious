@@ -113,8 +113,7 @@ fn replaced() / Console {
     let mut app = App::new().register<Value>().register<Tag>().insert_resource(Count(0))
         .add_systems(Update, added_values).build();
     discard(app.world.spawn_bundle((Value(1),)));
-    let mut i = 0;
-    while({ i < 10 }) { app.emit(&Update); i = i + 1 };
+    for(0..10) { _ => app.emit(&Update); };
     let count = match(app.world.remove_resource<Count>()) { Some(c) => c.0, None => 0 };
     app.world = App::new().register<Value>().register<Tag>().insert_resource(Count(count)).build().into_world();
     // The same place now holds another set of columns.
@@ -182,8 +181,7 @@ fn joined() / Console {
         .add_systems(Update, count_after)
         .build();
     let entity = app.world.spawn_bundle((Count(0), Other(0)));
-    let mut i = 0;
-    while({ i < 50 }) { app.emit(&Update); i = i + 1 };
+    for(0..50) { _ => app.emit(&Update); };
     say(match(app.world.get<Count>(entity)) { Some(c) => c.0, None => 0 });
     match(app.world.resource<Seen>()) { Some(seen) => say(seen.before); say(seen.after), None => () }
 }

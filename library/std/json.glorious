@@ -75,7 +75,7 @@ fn json_word(bytes: &[u8], at: &mut usize, word: &str) -> Bool {
         let mut i = 0;
         let mut same = true;
         while({ same and { i < n } }) { same = bytes[*at + i] == w[i]; i = i + 1 };
-        if(same) { *at = *at + n } else { () };
+        if(same) { *at = *at + n };
         same
     }
 }
@@ -102,7 +102,7 @@ fn json_number(bytes: &[u8], at: &mut usize) -> Result<Json, JsonError> {
     let start = *at;
     let n = bytes.len();
     let mut i = start;
-    if(i < n and { int(bytes[i]) == 45 }) { i = i + 1 } else { () };
+    if(i < n and { int(bytes[i]) == 45 }) { i = i + 1 };
     let whole = json_digits(bytes, i);
     if(whole == i or { int(bytes[i]) == 48 and { whole > i + 1 } }) { json_fail(start, "not a value") } else {
         i = whole;
@@ -110,13 +110,13 @@ fn json_number(bytes: &[u8], at: &mut usize) -> Result<Json, JsonError> {
         if(i < n and { int(bytes[i]) == 46 }) {
             let after = json_digits(bytes, i + 1);
             if(after == i + 1) { ok = false } else { i = after }
-        } else { () };
+        };
         if(ok and { i < n } and { int(bytes[i]) == 101 or { int(bytes[i]) == 69 } }) {
             let mut j = i + 1;
-            if(j < n and { int(bytes[j]) == 43 or { int(bytes[j]) == 45 } }) { j = j + 1 } else { () };
+            if(j < n and { int(bytes[j]) == 43 or { int(bytes[j]) == 45 } }) { j = j + 1 };
             let after = json_digits(bytes, j);
             if(after == j) { ok = false } else { i = after }
-        } else { () };
+        };
         if(ok) {
             *at = i;
             Ok(Number(json_piece(bytes, start, i)))
@@ -270,8 +270,7 @@ fn json_write_text(text: &str, out: &mut String) {
     let b = text.as_bytes();
     String::push(out, '"');
     let mut start: usize = 0;
-    let mut i: usize = 0;
-    while({ i < b.len() }) {
+    for(0usize..b.len()) { i =>
         let c = int(b[i]);
         if(c == 34 or { c == 92 } or { c < 32 }) {
             let from = start;
@@ -283,9 +282,8 @@ fn json_write_text(text: &str, out: &mut String) {
             else { if(c == 13) { String::push_str(out, "\\r") }
             else { if(c == 9) { String::push_str(out, "\\t") }
             else { String::push_str(out, "\\u00"); String::push(out, json_hex_digit(c / 16)); String::push(out, json_hex_digit(c % 16)) } } } } }
-        } else { () };
-        i = i + 1
-    };
+        };
+};
     String::push_str(out, text.slice(start, b.len()));
     String::push(out, '"')
 }
@@ -298,24 +296,20 @@ fn json_write(value: &Json, out: &mut String) {
         Text(t) => json_write_text(String::as_str(t), out),
         Array(items) =>
             String::push(out, '[');
-            let mut i = 0;
-            while({ i < Vec::len(items) }) {
-                if(i > 0) { String::push(out, ',') } else { () };
+            for(0..Vec::len(items)) { i =>
+                if(i > 0) { String::push(out, ',') };
                 json_write(Vec::index(items, i), out);
-                i = i + 1
-            };
+};
             String::push(out, ']'),
         Object(members) =>
             String::push(out, '{');
-            let mut i = 0;
-            while({ i < Vec::len(members) }) {
-                if(i > 0) { String::push(out, ',') } else { () };
+            for(0..Vec::len(members)) { i =>
+                if(i > 0) { String::push(out, ',') };
                 let m = Vec::index(members, i);
                 json_write_text(String::as_str(&m.0), out);
                 String::push(out, ':');
                 json_write(&m.1, out);
-                i = i + 1
-            };
+};
             String::push(out, '}')
     }
 }

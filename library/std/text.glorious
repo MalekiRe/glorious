@@ -10,12 +10,10 @@ pub fn join<A, S>(parts: A, between: &str) -> String where A: Indexed<Element = 
     let held = parts;
     let mut out = Formatter::new();
     let n = size_at(&held);
-    let mut i = 0;
-    while({ i < n }) {
-        if(i > 0) { Formatter::write_str(&mut out, between) } else { () };
+    for(0..n) { i =>
+        if(i > 0) { Formatter::write_str(&mut out, between) };
         Display::fmt(element_at(&held, i), &mut out);
-        i = i + 1
-    };
+};
     match(Formatter::finish(out)) { Ok(text) => text, Err(_) => String::new() }
 }
 pub fn concat<A, S>(parts: A) -> String where A: Indexed<Element = S>, S: Display { join(parts, "") }
@@ -24,6 +22,7 @@ pub fn concat<A, S>(parts: A) -> String where A: Indexed<Element = S>, S: Displa
 // how many bytes of the first that is not are taken as one bad sequence
 // (`None` where the bytes end before it does), and what is wrong with it.
 pub enum Utf8ErrorKind { InvalidLead, InvalidContinuation, Overlong, Surrogate, OutOfRange, Truncated }
+impl Debug for Utf8ErrorKind {}
 pub struct Utf8Error { pub valid_up_to: usize, pub error_length: Option<usize>, pub kind: Utf8ErrorKind }
 impl Debug for Utf8Error {
     fn fmt(e: &Utf8Error, out: &mut Formatter) {
@@ -32,11 +31,7 @@ impl Debug for Utf8Error {
         Formatter::write_str(out, ", error_length: ");
         Debug::fmt(&e.error_length, out);
         Formatter::write_str(out, ", kind: ");
-        Formatter::write_str(out, match(&e.kind) {
-            &Utf8ErrorKind::InvalidLead => "InvalidLead", &Utf8ErrorKind::InvalidContinuation => "InvalidContinuation",
-            &Utf8ErrorKind::Overlong => "Overlong", &Utf8ErrorKind::Surrogate => "Surrogate",
-            &Utf8ErrorKind::OutOfRange => "OutOfRange", &Utf8ErrorKind::Truncated => "Truncated"
-        });
+        Debug::fmt(&e.kind, out);
         Formatter::write_str(out, " }")
     }
 }

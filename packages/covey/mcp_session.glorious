@@ -37,9 +37,9 @@ use std::thread::{Receiver, try_recv};
 pub struct Update
 impl Use<[0, *]> for Update {}
 pub struct Hp(pub i64)
-impl Clone for Hp { fn clone(h: &Hp) -> Hp { Hp(h.0) } }
+impl Clone for Hp {}
 pub struct Damage(pub i64)
-impl Clone for Damage { fn clone(d: &Damage) -> Damage { Damage(d.0) } }
+impl Clone for Damage {}
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
 fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
@@ -82,8 +82,7 @@ fn main() -> i64 {
     let tools = match(try_recv(&list)) { Some(t) => t, None => String::new() };
     let wanted = ["overview", "explain", "history", "step", "what_if", "why_not", "asm"];
     let mut all_there = true;
-    let mut k = 0;
-    while({ k < 7 }) { let named = String::from("\"name\":\"") + wanted[k] + "\""; if(tools.as_str().contains(named.as_str())) { () } else { all_there = false }; k = k + 1 };
+    for(0..7) { k => let named = String::from("\"name\":\"") + wanted[k] + "\""; if(tools.as_str().contains(named.as_str())) { () } else { all_there = false }; };
     say(all_there);
     say(match(try_recv(&none)) { Some(_) => false, None => true });
 

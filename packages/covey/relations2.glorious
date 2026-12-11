@@ -144,9 +144,8 @@ fn main() -> i64 {
     app.emit(&Update);
     let mut most = 0;
     let mut roots = Vec::new();
-    app.world.query<(Entity, &Name)>().for_each() { e, n => if(n.0 == 0) { Vec::push(&mut roots, e) } else { () }; };
-    let mut r = 0;
-    while({ r < len_at(&roots) }) { most = len_at(&app.world.sources<ChildOf>(roots[r])); r = r + 1 };
+    app.world.query<(Entity, &Name)>().for_each() { e, n => if(n.0 == 0) { Vec::push(&mut roots, e) }; };
+    for(0..len_at(&roots)) { r => most = len_at(&app.world.sources<ChildOf>(roots[r])); };
     say(most);
     say("--");
 
@@ -154,8 +153,7 @@ fn main() -> i64 {
     let alpha = world.spawn_bundle((Name(100),));
     let beta = world.spawn_bundle((Name(200),));
     let mut members = Vec::new();
-    let mut i = 0;
-    while({ i < 6 }) { let m = world.spawn_bundle((Name(i),)); discard(world.relate(m, InSquad, if(i % 2 == 0) { alpha } else { beta })); Vec::push(&mut members, m); i = i + 1 };
+    for(0..6) { i => let m = world.spawn_bundle((Name(i),)); discard(world.relate(m, InSquad, if(i % 2 == 0) { alpha } else { beta })); Vec::push(&mut members, m); };
     say_debug(names(&world, world.sources<InSquad>(alpha)));
     say_debug(names(&world, world.sources<InSquad>(beta)));
     discard(world.relate(members[0], InSquad, beta));
@@ -167,8 +165,7 @@ fn main() -> i64 {
     let red = world.spawn_bundle((Name(100),));
     let blue = world.spawn_bundle((Name(200),));
     let mut things = Vec::new();
-    let mut i = 0;
-    while({ i < 4 }) { Vec::push(&mut things, world.spawn_bundle((Name(i),))); i = i + 1 };
+    for(0..4) { i => Vec::push(&mut things, world.spawn_bundle((Name(i),))); };
     discard(world.relate(things[0], Tagged, red));
     discard(world.relate(things[1], Tagged, red));
     discard(world.relate(things[1], Tagged, blue));
@@ -183,24 +180,20 @@ fn main() -> i64 {
 
     let mut world = App::new().register<Name>().relation<ChildOf>().build().into_world();
     let mut ns = Vec::new();
-    let mut i = 0;
-    while({ i < 7 }) { Vec::push(&mut ns, world.spawn_bundle((Name(i),))); i = i + 1 };
+    for(0..7) { i => Vec::push(&mut ns, world.spawn_bundle((Name(i),))); };
     let links = Vec::from_array([(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 5)]);
-    let mut i = 0;
-    while({ i < len_at(&links) }) { let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent])); i = i + 1 };
+    for(0..len_at(&links)) { i => let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent])); };
     let order = world.descendants<ChildOf>(ns[0]);
     say(len_at(&order));
-    let at = fn(e: Entity) -> Option<usize> { let mut k = None; let mut j = 0; while({ j < len_at(&order) }) { if(order[j] == e) { k = Some(j) }; j = j + 1 }; k };
+    let at = fn(e: Entity) -> Option<usize> { let mut k = None; for(0..len_at(&order)) { j => if(order[j] == e) { k = Some(j) }; }; k };
     let mut parents_first = true;
-    let mut i = 0;
-    while({ i < len_at(&links) }) { let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false } else { () } }; i = i + 1 };
+    for(0..len_at(&links)) { i => let (child, parent) = links[i]; if(parent != 0) { when(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false } }; };
     flag(parents_first);
     say("--");
 
     let mut world = App::new().register<Name>().relation<Mount>().build().into_world();
     let mut ns = Vec::new();
-    let mut i = 0;
-    while({ i < 6 }) { Vec::push(&mut ns, world.spawn_bundle((Name(i),))); i = i + 1 };
+    for(0..6) { i => Vec::push(&mut ns, world.spawn_bundle((Name(i),))); };
     discard(world.relate(ns[1], Mount, ns[0]));
     discard(world.relate(ns[2], Mount, ns[1]));
     discard(world.relate(ns[3], Mount, ns[0]));

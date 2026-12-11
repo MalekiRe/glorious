@@ -44,7 +44,7 @@ fn watching(positions: &mut Query<(&Position,), (Changed<Position>,)>, watch: &m
 }
 fn count_stunned(q: &mut Query<(Has<Stunned>,), ()>, count: &mut Single<(&mut Count,), ()>) {
     let mut n = 0;
-    q.for_each() { (has,) => if(has) { n = n + 1 } else { () }; };
+    q.for_each() { (has,) => if(has) { n = n + 1 }; };
     match(count.get_mut()) { Some((mut c,)) => c.0 = c.0 + n;, None => () }
 }
 fn touch_stunned(q: &mut Query<(&mut Stunned,), ()>) { q.for_each() { (s,) => discard(s); } }

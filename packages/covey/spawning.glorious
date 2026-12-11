@@ -14,12 +14,10 @@ struct Grow
 
 // Each seed puts out a sprout as tall as the seed is old.
 fn sprout<S>(seeds: &Column<Seed>, sprouts: &mut Column<Sprout>, commands: &mut Commands<S>) {
-    let mut i = 0;
-    while({ i < len_at(&seeds.dense) }) {
+    for(0..len_at(&seeds.dense)) { i =>
         let made = commands.reserve();
         sprouts.give(made, Sprout(seeds.dense[i].0));
-        i = i + 1
-    }
+}
 }
 
 fn main() -> i64 {

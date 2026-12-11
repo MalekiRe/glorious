@@ -20,8 +20,7 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
         let size = size_of_at(base);
         if(n == 0) { unsafe { let _: () = transmute(a); }; ArrayIntoIter { at: base, len: 0, next: 0 } } else {
             let at = ptr_mut_at(unsafe { mem_alloc(n * size, align_of_at(base)) });
-            let mut i = 0;
-            while({ i < n }) { unsafe { overwrite(ptr_mut_ref_at(at, array_slot(at, i)), read_out(fixed_at(&a, i))) }; i = i + 1 };
+            for(0..n) { i => unsafe { overwrite(ptr_mut_ref_at(at, array_slot(at, i)), read_out(fixed_at(&a, i))) }; };
             unsafe { let _: () = transmute(a); };
             ArrayIntoIter { at: at, len: n, next: 0 }
         }
@@ -38,7 +37,7 @@ impl<T> ArrayIntoIter<T> {
         let parts = ArrayIntoIterParts { at: value.at, len: value.len, next: value.next };
         unsafe { array_into_iter_forget(value) };
         if(parts.next >= parts.len) {
-            if(parts.len > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () };
+            if(parts.len > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } };
             Ok(())
         } else {
             Err(ArrayIntoIter { at: parts.at, len: parts.len, next: parts.next })
@@ -54,7 +53,7 @@ impl<T> Iterator for ArrayIntoIter<T> where T: Use<[1, 1]> {
 impl<T> Drop for ArrayIntoIter<T> {
     fn drop(it: &mut ArrayIntoIter<T>) {
         while({ it.next < it.len }) { std::value::discard(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, it.next))) }); it.next = it.next + 1 };
-        if(it.len > 0) { unsafe { mem_free(ptr_mut_address(it.at)) } } else { () };
+        if(it.len > 0) { unsafe { mem_free(ptr_mut_address(it.at)) } };
         it.len = 0
     }
 }
@@ -859,7 +858,7 @@ impl<'a, 'b> Iterator for SplitIter<'a, 'b> {
                     let step = if(b0 < 128u8) { 1usize } else if(b0 < 224u8) { 2usize } else if(b0 < 240u8) { 3usize } else { 4usize };
                     let adv = if(step <= n) { step } else { n };
                     it.rest = unsafe { str_at(int_wrapping_add(base, adv), int_sub(n, adv)) };
-                    if(adv == n) { it.done = true } else { () };
+                    if(adv == n) { it.done = true };
                     Some(unsafe { str_at(base, adv) })
                 }
             } else if(sn == 1) {

@@ -424,11 +424,9 @@ impl<'a, F> SoaColMut<'a, F> {
 
     #[inline(always)]
     pub fn fill(self: &mut Self, val: F) where F: Use<[0, *]> {
-        let mut i = 0usize;
-        while({ i < self.slice.len }) {
+        for(0usize..self.slice.len) { i =>
             unsafe { *ptr_mut_ref(ptr_elem(self.slice.at, i)) = val };
-            i = i + 1usize
-        }
+}
     }
 }
 
@@ -806,18 +804,14 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
             let rem = n - i;
             let p = ptr_mut_at<f32>(int_wrapping_add(base, int_wrapping_mul(i, 4usize)));
             let mut tmp: [f32; 8] = [0.0f32; 8];
-            let mut j = 0usize;
-            while({ j < rem }) {
+            for(0usize..rem) { j =>
                 tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
-                j = j + 1usize
-            };
+};
             let v8 = F32x8::new(tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7]);
             let r8 = f(v8);
-            let mut k = 0usize;
-            while({ k < rem }) {
+            for(0usize..rem) { k =>
                 unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r8.get(k) };
-                k = k + 1usize
-            }
+}
         }
     }
 
@@ -840,18 +834,14 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
             let rem = n - i;
             let p = ptr_mut_at<f32>(int_wrapping_add(base, int_wrapping_mul(i, 4usize)));
             let mut tmp: [f32; 4] = [0.0f32; 4];
-            let mut j = 0usize;
-            while({ j < rem }) {
+            for(0usize..rem) { j =>
                 tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
-                j = j + 1usize
-            };
+};
             let v4 = F32x4::new(tmp[0], tmp[1], tmp[2], tmp[3]);
             let r4 = f(v4);
-            let mut k = 0usize;
-            while({ k < rem }) {
+            for(0usize..rem) { k =>
                 unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r4.get(k) };
-                k = k + 1usize
-            }
+}
         }
     }
 
@@ -887,12 +877,10 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn from_aos(items: &[T]) -> SoaVec<T> {
         let n = items.len();
         let mut out = SoaVec::with_capacity(n);
-        let mut i = 0usize;
-        while({ i < n }) {
+        for(0usize..n) { i =>
             let r = unsafe { ptr_ref(ptr_elem(items.at, i)) };
             unsafe { soa_write_row(out.slab, out.cap, SOA_CPU_ALIGN, i, r) };
-            i = i + 1usize
-        };
+};
         out.len = n;
         out
     }
@@ -904,34 +892,28 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn to_aos(v: &Self) -> Vec<T> {
         let n = v.len;
         let mut out: Vec<T> = Vec::with_capacity(n);
-        let mut i = 0usize;
-        while({ i < n }) {
+        for(0usize..n) { i =>
             Vec::push(&mut out, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
-            i = i + 1usize
-        };
+};
         out
     }
 
     pub fn for_each<F, e: EffectRow>(v: &Self, body: F) / e
     where F: Fn<(usize, T), Output = (), Effects = e>
     {
-        let mut i = 0usize;
-        while({ i < v.len }) {
+        for(0usize..v.len) { i =>
             body(i, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
-            i = i + 1usize
-        }
+}
     }
 
     pub fn for_each_mut<F, e: EffectRow>(v: &mut Self, body: F) / e
     where F: Fn<(usize, &mut T), Output = (), Effects = e>
     {
-        let mut i = 0usize;
-        while({ i < v.len }) {
+        for(0usize..v.len) { i =>
             let mut item: T = unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) };
             body(i, &mut item);
             unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, i, &item) };
-            i = i + 1usize
-        }
+}
     }
 }
 

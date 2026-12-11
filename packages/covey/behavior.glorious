@@ -69,38 +69,31 @@ fn counted(drops: &Shared<Vec<i64>>, at: usize) -> i64 { with_shared_mut(&*drops
 fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Velocity>().register<Tag>().build().into_world();
     let mut entities = Vec::new();
-    let mut i = 0;
-    while({ i < 96 }) { Vec::push(&mut entities, world.spawn_bundle(())); i = i + 1 };
-    let mut i = 0;
-    while({ i < 96 }) {
+    for(0..96) { _ => Vec::push(&mut entities, world.spawn_bundle(())); };
+    for(0..96) { i =>
         let e = entities[i as usize];
         discard(world.insert(e, Position(i)));
         if(i % 2 == 0) { discard(world.insert(e, Velocity(1000 + i))) };
         if(i % 3 == 0) { discard(world.insert(e, Tag)) };
-        i = i + 1
-    };
+};
     let mut ok = true;
-    let mut i = 0;
-    while({ i < 96 }) {
+    for(0..96) { i =>
         let e = entities[i as usize];
-        if(i % 5 == 0) { if(not_b(world.despawn(e))) { ok = false } else { () } } else {
-            if(i % 2 == 0) { match(world.remove<Velocity>(e)) { Some(v) => if(v.0 != 1000 + i) { ok = false } else { () }, None => ok = false } };
+        if(i % 5 == 0) { when(not_b(world.despawn(e))) { ok = false } } else {
+            if(i % 2 == 0) { match(world.remove<Velocity>(e)) { Some(v) => when(v.0 != 1000 + i) { ok = false }, None => ok = false } };
             discard(world.insert(e, Velocity(2000 + i)));
-            if(i % 3 == 0) { if(world.remove<Tag>(e).is_none()) { ok = false } else { () } } else { discard(world.insert(e, Tag)) };
-            match(world.insert(e, Position(10 * i))) { Some(p) => if(p.0 != i) { ok = false } else { () }, None => ok = false }
+            if(i % 3 == 0) { when(world.remove<Tag>(e).is_none()) { ok = false } } else { discard(world.insert(e, Tag)) };
+            match(world.insert(e, Position(10 * i))) { Some(p) => when(p.0 != i) { ok = false }, None => ok = false }
         };
-        i = i + 1
-    };
+};
     world.query<(Entity, &mut Position, &Velocity)>().for_each() { e, mut p, v => p.0 = p.0 + v.0; };
-    let mut i = 0;
-    while({ i < 96 }) {
+    for(0..96) { i =>
         let e = entities[i as usize];
         if(world.contains(e) != (i % 5 != 0)) { ok = false };
-        if(i % 5 == 0) { if(world.get<Position>(e).is_some()) { ok = false } else { () } } else {
-            match(world.get<Position>(e)) { Some(p) => if(p.0 != 2000 + 11 * i) { ok = false } else { () }, None => ok = false };
-            if(world.get<Tag>(e).is_some() != (i % 3 != 0)) { ok = false } else { () }
+        if(i % 5 == 0) { when(world.get<Position>(e).is_some()) { ok = false } } else {
+            match(world.get<Position>(e)) { Some(p) => when(p.0 != 2000 + 11 * i) { ok = false }, None => ok = false };
+            when(world.get<Tag>(e).is_some() != (i % 3 != 0)) { ok = false }
         };
-        i = i + 1
     };
     flag(ok);
     flag(true);
@@ -130,17 +123,13 @@ fn main() -> i64 {
     let drops = (Shared::new(fold(range(0, 65), Vec::new(), fn(out: Vec<i64>, i: i64) -> Vec<i64> { pushed(out, 0) })));
     let mut world = App::new().register<Owned>().register<Tag>().build().into_world();
     let mut owned = Vec::new();
-    let mut id = 0;
-    while({ id < 64 }) {
+    for(0..64) { id =>
         let e = world.spawn_bundle(());
         discard(world.insert(e, Owned { id: id, drops: std::thread::share(&drops) }));
         Vec::push(&mut owned, e);
-        id = id + 1
     };
-    let mut i = 0;
-    while({ i < 64 }) { discard(world.insert(owned[i as usize], Tag)); i = i + 1 };
-    let mut i = 0;
-    while({ i < 64 }) { discard(world.remove<Tag>(owned[i as usize])); i = i + 2 };
+    for(0..64) { i => discard(world.insert(owned[i as usize], Tag)); };
+    for((0..64).step(2)) { i => discard(world.remove<Tag>(owned[i as usize])); };
     let replaced: Option<Owned> = world.insert(owned[0], Owned { id: 64, drops: std::thread::share(&drops) });
     let removed = world.remove<Owned>(owned[1]);
     flag(id_of(&replaced) == 0);

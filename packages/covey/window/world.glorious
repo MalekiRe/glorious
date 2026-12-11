@@ -505,16 +505,7 @@ pub enum Flow {
 }
 impl Use<[0, *]> for Flow {}
 
-impl Eq for Flow {
-    fn ==(a: Flow, b: Flow) -> Bool {
-        match((a, b)) {
-            (Flow::Continue, Flow::Continue) => true,
-            (Flow::Done, Flow::Done) => true,
-            (Flow::Disconnected, Flow::Disconnected) => true,
-            _ => false
-        }
-    }
-}
+impl Eq for Flow {}
 
 pub struct Stats {
     pub wakeups: u64,

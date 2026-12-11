@@ -26,7 +26,7 @@ fn note(trigger: &OnInsert<Score>, score: Res<Score>, log: Option<ResMut<Log>>) 
     match(log) { Some(log) => Vec::push(&mut log.lines, String::from("score ") + score.0.to_string().as_str()), None => () }
 }
 
-fn say_all(lines: &Vec<String>) / Console { let mut i = 0; while({ i < len_at(lines) }) { say(&lines[i]); i = i + 1 } }
+fn say_all(lines: &Vec<String>) / Console { for(0..len_at(lines)) { i => say(&lines[i]); } }
 
 fn main() -> i64 {
     let app = App::new()

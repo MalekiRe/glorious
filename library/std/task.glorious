@@ -96,15 +96,15 @@ unsafe fn task_ev_create() -> usize {
 }
 
 unsafe fn task_ev_signal(ev: usize) {
-    if(ev != 0usize) { glo_abi_task_event_signal(ev) } else { () }
+    when(ev != 0usize) { glo_abi_task_event_signal(ev) }
 }
 
 unsafe fn task_ev_wait(ev: usize) {
-    if(ev != 0usize) { glo_abi_task_event_wait(ev) } else { () }
+    when(ev != 0usize) { glo_abi_task_event_wait(ev) }
 }
 
 unsafe fn task_ev_destroy(ev: usize) {
-    if(ev != 0usize) { glo_abi_task_event_destroy(ev) } else { () }
+    when(ev != 0usize) { glo_abi_task_event_destroy(ev) }
 }
 
 // ---- Pooled task join / cancel (race-free with worker completion) ----
@@ -295,7 +295,7 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                         false
                     }
             };
-            if(should_run) {
+            when(should_run) {
                 let r = work();
                 let s2 = take_lcell(slot);
                 match(s2) {
@@ -310,7 +310,7 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                         unsafe { task_ev_signal(done_ev) };
                         put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_ev: done_ev })
                 }
-            } else { () }
+            }
     }
 }
 
@@ -330,7 +330,7 @@ fn worker_loop<T>(
                 executed = executed + 1,
             None =>
                 let shutting_down = unsafe { sync_wait_if_unchanged(sync_ptr, ep) };
-                if(shutting_down) {
+                when(shutting_down) {
                     // Drain any final queued job before exiting.
                     match(try_find_job(my_id, &deques)) {
                         Some(job) =>
@@ -338,7 +338,7 @@ fn worker_loop<T>(
                             executed = executed + 1,
                         None => running = false
                     }
-                } else { () }
+                }
         }
     };
     executed
@@ -387,20 +387,15 @@ pub fn run_pool<T, R, e: EffectRow>(
     let workers_n = if(n_workers < 1) { 1 } else { n_workers };
     let sync_ptr = unsafe { sync_new() };
     let mut deques: Vec<LinearCell<VecDeque<PoolJob<T>>>> = Vec::with_capacity(workers_n);
-    let mut i = 0usize;
-    while({ i < workers_n }) {
+    for(0usize..workers_n) { _ =>
         Vec::push(&mut deques, new_lcell<VecDeque<PoolJob<T>>>(VecDeque::new()));
-        i = i + 1usize
-    };
+};
     let mut threads: Vec<OsThread<i64>> = Vec::with_capacity(workers_n);
-    let mut w = 0usize;
-    while({ w < workers_n }) {
+    for(0usize..workers_n) { w =>
         let mut copy = Vec::with_capacity(workers_n);
-        let mut k = 0usize;
-        while({ k < workers_n }) { Vec::push(&mut copy, *Vec::index(&deques, k)); k = k + 1usize };
+        for(0usize..workers_n) { k => Vec::push(&mut copy, *Vec::index(&deques, k)); };
         Vec::push(&mut threads, spawn_pool_worker(w, new_lcell(copy), sync_ptr));
-        w = w + 1usize
-    };
+};
     let rr = AtomicInt::new(0);
     let result = handle body() {
         spawn(work, k) => k(submit_pooled(&deques, &rr, sync_ptr, work)),

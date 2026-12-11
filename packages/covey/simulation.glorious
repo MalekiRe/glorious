@@ -54,14 +54,11 @@ fn main() -> i64 {
     let mut speed = 1;
     while({ speed <= 32 }) { Vec::push(&mut entities, app.world.spawn_bundle((Position(0), Velocity(speed), Health(100), Active))); speed = speed + 1 };
     let inactive = app.world.spawn_bundle((Position(50), Velocity(3), Health(100)));
-    let mut k = 0;
-    while({ k < 10 }) { app.emit(&Update); k = k + 1 };
-    let mut i = 0;
-    while({ i < len_at(&entities) }) {
+    for(0..10) { _ => app.emit(&Update); };
+    for(0..len_at(&entities)) { i =>
         if(get_int(&app.world, entities[i], 0) == 10 * ((i as i64) + 1)) { () } else { abort("position") };
         if(get_int(&app.world, entities[i], 1) == 90) { () } else { abort("health") };
-        i = i + 1
-    };
+};
     if(get_int(&app.world, inactive, 0) == 50) { () } else { abort("inactive moved") };
     if(get_int(&app.world, inactive, 1) == 100) { () } else { abort("inactive decayed") };
     if(get_int(&app.world, global, 2) == 10) { () } else { abort("ticks") };

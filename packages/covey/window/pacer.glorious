@@ -26,11 +26,7 @@ impl Paced {
     pub fn zero() -> Paced { Paced { display_ns: 0u64, dt_ns: 0u64 } }
 }
 
-impl Eq for Paced {
-    fn ==(a: Paced, b: Paced) -> Bool {
-        a.display_ns == b.display_ns and { a.dt_ns == b.dt_ns }
-    }
-}
+impl Eq for Paced {}
 
 pub struct Pacer {
     refresh_ns: u64,

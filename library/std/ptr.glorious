@@ -62,8 +62,8 @@ pub struct PtrMut<T> { at: i64 }
 impl<T> Use<[0, *]> for Ptr<T> {}
 impl<T> Use<[0, *]> for PtrMut<T> {}
 
-impl<T> Eq for Ptr<T> { fn ==(a: Ptr<T>, b: Ptr<T>) -> Bool { a.at == b.at } }
-impl<T> Eq for PtrMut<T> { fn ==(a: PtrMut<T>, b: PtrMut<T>) -> Bool { a.at == b.at } }
+impl<T> Eq for Ptr<T> {}
+impl<T> Eq for PtrMut<T> {}
 
 fn wrapping_sub_usize(a: usize, b: usize) -> usize {
     int_wrapping_add(a, int_wrapping_mul(b, 18446744073709551615usize))
@@ -212,7 +212,7 @@ pub unsafe fn volatile_write<T>(p: PtrMut<T>, val: T) where T: Use<[1, 1]> {
     let sz = size_of<T>();
     if(sz > 0) {
         glo_intr_volatile_copy_out(addr_mut(p), ptr_mut_address(fixed_ptr(&slot)), sz);
-    } else { () };
+    };
     let _: () = transmute(slot);
     ()
 }
@@ -261,7 +261,7 @@ pub unsafe fn write_unaligned<T>(p: PtrMut<T>, val: T) where T: Use<[1, 1]> {
     let sz = size_of<T>();
     if(sz > 0) {
         glo_intr_memcpy(addr_mut(p), ptr_mut_address(fixed_ptr(&slot)), sz);
-    } else { () };
+    };
     let _: () = transmute(slot);
     ()
 }

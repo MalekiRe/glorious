@@ -43,8 +43,8 @@ use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
 // that place this one is.
 // (And which world it is of: one world's entity is none of another's.)
 pub struct Entity { pub index: usize, pub generation: i64, pub world: i64 }
-impl Eq for Entity { fn ==(a: Entity, b: Entity) -> Bool { if(a.index == b.index) { if(a.generation == b.generation) { a.world == b.world } else { false } } else { false } } }
-impl Clone for Entity { fn clone(e: &Entity) -> Entity { *e } }
+impl Eq for Entity {}
+impl Clone for Entity {}
 impl Entity {
     // An entity no world has, to start with where one is needed.
     pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
@@ -94,8 +94,8 @@ fn column_remove<T>(column: &mut Column<T>, entity: Entity) -> Option<T> {
         let last = len_at(&column.dense) - 1;
         let moved = column.owners[last];
         let _ = Vec::pop(&mut column.owners);
-        match(Vec::pop(&mut column.added)) { Some(t) => if(at < last) { column.added[at] = t } else { () }, None => () };
-        match(Vec::pop(&mut column.changed)) { Some(t) => if(at < last) { column.changed[at] = t } else { () }, None => () };
+        match(Vec::pop(&mut column.added)) { Some(t) => when(at < last) { column.added[at] = t }, None => () };
+        match(Vec::pop(&mut column.changed)) { Some(t) => when(at < last) { column.changed[at] = t }, None => () };
         match(Vec::pop(&mut column.dense)) {
             None => None,
             Some(final) =>
@@ -246,10 +246,10 @@ impl<H, R> Columns for (Column<H>, R) where R: Columns, H: Cloner, H: Schedule, 
         match(<H as Cloner>::CLONER) {
             Some(copy) =>
                 let at = slot_of(&columns.0, from);
-                if(at is Some(at)) {
+                when(at is Some(at)) {
                     let value = copy(&columns.0.dense[at]);
                     column_insert(&mut columns.0, to, value)
-                } else { () },
+                },
             None => ()
         };
         <R as Columns>::copy_onto(&mut columns.1, from, to)
@@ -257,8 +257,7 @@ impl<H, R> Columns for (Column<H>, R) where R: Columns, H: Cloner, H: Schedule, 
     fn copy_all(columns: &(Column<H>, R), into: &mut (Column<H>, R)) {
         match(<H as Cloner>::CLONER) {
             Some(copy) =>
-                let mut i = 0;
-                while({ i < len_at(&columns.0.owners) }) { column_insert(&mut into.0, columns.0.owners[i], copy(&columns.0.dense[i])); i = i + 1 },
+                for(0..len_at(&columns.0.owners)) { i => column_insert(&mut into.0, columns.0.owners[i], copy(&columns.0.dense[i])); },
             None => ()
         };
         <R as Columns>::copy_all(&columns.1, &mut into.1)
@@ -372,8 +371,7 @@ pub fn despawn<S>(world: &mut World<S>, entity: Entity) where S: Columns, S: Unl
     if(alive(&*world, entity)) {
         let under = <S as Unlinks<S>>::linked_under(&world.columns, entity, Vec::new());
         despawn_one(world, entity);
-        let mut i = 0;
-        while({ i < len_at(&under) }) { despawn(world, under[i]); i = i + 1 }
+        for(0..len_at(&under)) { i => despawn(world, under[i]); }
     };
 }
 // The entity alone ended.
@@ -429,9 +427,8 @@ impl<R> PairKey for Links<R> where R: FragmentIs {
     fn pair_key(links: &Links<R>) -> String {
         let mut out = String::new();
         if(<R as FragmentIs>::FRAGMENTS) {
-            let mut i = 0;
-            while({ i < len_at(&links.list) }) { let link = &links.list[i]; out.push_str("->"); out.push_str(link.target.index.to_string().as_str()); i = i + 1 }
-        } else { () };
+            for(0..len_at(&links.list)) { i => let link = &links.list[i]; out.push_str("->"); out.push_str(link.target.index.to_string().as_str()); }
+        };
         out
     }
 }
@@ -504,26 +501,24 @@ fn replace_link<R>(list: Vec<Relates<R>>, target: Entity, value: Relates<R>) -> 
 fn move_source<R, S>(columns: &mut S, target: Entity, source: Entity, position: usize) where S: Get<Sources<R>> {
     let column = <S as Get<Sources<R>>>::column_mut(columns);
     let at = slot_of(&*column, target);
-    if(at is Some(at)) {
+    when(at is Some(at)) {
         let rest = without(&column.dense[at].list, source);
         let mut out = Vec::new();
-        let mut i = 0;
         let mut put = false;
-        while({ i < len_at(&rest) }) {
-            if(i == position) { Vec::push(&mut out, source); put = true } else { () };
+        for(0..len_at(&rest)) { i =>
+            if(i == position) { Vec::push(&mut out, source); put = true };
             Vec::push(&mut out, rest[i]);
-            i = i + 1
-        };
+};
         if(put) { () } else { Vec::push(&mut out, source) };
         column.dense[at].list = out
-    } else { () }
+    }
 }
 
 fn link<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity) -> Option<R>
     where S: Get<Links<R>>, S: Get<Sources<R>>, R: Use<[0, *]>, R: AcyclicIs {
     if(<R as AcyclicIs>::ACYCLIC) {
-        if(if(same_entity(source, target)) { true } else { reaches_many<R, S>(&world.columns, target, source) }) { abort("relate: would close a cycle") } else { () }
-    } else { () };
+        when(if(same_entity(source, target)) { true } else { reaches_many<R, S>(&world.columns, target, source) }) { abort("relate: would close a cycle") }
+    };
     let mut column = take_at<Links<R>, S>(world);
     let at = slot_of(&column, source);
     let before = if(at is Some(at)) {
@@ -566,8 +561,7 @@ fn targets_in<R, S>(columns: &S, source: Entity) -> Vec<Entity> where S: Get<Lin
     let mut out = Vec::new();
     if(at is Some(at)) {
         let list = &links.dense[at].list;
-        let mut i = 0;
-        while({ i < len_at(list) }) { Vec::push(&mut out, list[i].target); i = i + 1 }
+        for(0..len_at(list)) { i => Vec::push(&mut out, list[i].target); }
     };
     out
 }
@@ -580,13 +574,11 @@ impl<R, S> Relating<R, S> for OneToMany where S: Get<Relates<R>>, S: Get<Sources
 impl<R, S> Relating<R, S> for OneToOne where S: Get<Relates<R>>, S: Get<Sources<R>>, R: SameLink, R: AcyclicIs {
     fn relate_by(world: &mut World<S>, source: Entity, relation: R, target: Entity) -> Option<R> {
         let others = sources_in<R, S>(&world.columns, target);
-        let mut i = 0;
-        while({ i < len_at(&others) }) {
+        for(0..len_at(&others)) { i =>
             let other = others[i];
             let same = if(other.index == source.index) { other.generation == source.generation } else { false };
             if(same) { () } else { discard(unrelate<R, S>(world, other)) };
-            i = i + 1
-        };
+};
         relate<R, S>(world, source, relation, target)
     }
 }
@@ -602,24 +594,21 @@ impl<R, S> RelateBy<S> for R where R: Relation, <R as Relation>::Kind: Relating<
 // The relation of a child to its parent.
 pub struct ChildOf
 impl Relation for ChildOf { type Kind = OneToMany; }
-impl Clone for ChildOf { fn clone(c: &ChildOf) -> ChildOf { ChildOf } }
+impl Clone for ChildOf {}
 pub struct Sources<R> { pub list: Vec<Entity> }
 
 fn copied(list: &Vec<Entity>) -> Vec<Entity> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(list) }) { Vec::push(&mut out, list[i]); i = i + 1 };
+    for(0..len_at(list)) { i => Vec::push(&mut out, list[i]); };
     out
 }
 
 fn without(list: &Vec<Entity>, entity: Entity) -> Vec<Entity> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(list) }) {
+    for(0..len_at(list)) { i =>
         let same = if(list[i].index == entity.index) { list[i].generation == entity.generation } else { false };
         if(same) { () } else { Vec::push(&mut out, list[i]) };
-        i = i + 1
-    };
+};
     out
 }
 
@@ -634,7 +623,7 @@ fn drop_source<R, S>(columns: &mut S, target: Entity, source: Entity) where S: G
         column.dense[at].list = kept;
         none
     } else { false };
-    if(empty) { discard(column_remove(column, target)) } else { () }
+    when(empty) { discard(column_remove(column, target)) }
 }
 
 // Relate `source` to `target` by `relation`, in place of what it related
@@ -664,7 +653,7 @@ fn reaches_one<R, S>(columns: &S, from: Entity, to: Entity) -> Bool where S: Get
         let slot = slot_of(column, at);
         if(slot is Some(slot)) {
             at = column.dense[slot].target;
-            if(same_entity(at, to)) { found = true } else { () };
+            if(same_entity(at, to)) { found = true };
             steps = steps + 1
         } else { steps = len_at(&column.dense) + 1 }
     };
@@ -681,8 +670,7 @@ fn reaches_many<R, S>(columns: &S, from: Entity, to: Entity) -> Bool where S: Ge
                 if(has_entity(&seen, at)) { () } else {
                     Vec::push(&mut seen, at);
                     let next = targets_in<R, S>(columns, at);
-                    let mut i = 0;
-                    while({ i < len_at(&next) }) { if(same_entity(next[i], to)) { found = true } else { Vec::push(&mut left, next[i]) }; i = i + 1 }
+                    for(0..len_at(&next)) { i => if(same_entity(next[i], to)) { found = true } else { Vec::push(&mut left, next[i]) }; }
                 },
             None => ()
         }
@@ -693,8 +681,8 @@ fn reaches_many<R, S>(columns: &S, from: Entity, to: Entity) -> Bool where S: Ge
 pub fn relate<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity) -> Option<R>
     where S: Get<Relates<R>>, S: Get<Sources<R>>, R: SameLink, R: AcyclicIs {
     // (Upstream's: what a join of a row gives is then of another entity.)
-    if(same_entity(source, target)) { abort("relate: an entity cannot relate to itself through a relation with a one-side") } else { () };
-    if(<R as AcyclicIs>::ACYCLIC) { if(reaches_one<R, S>(&world.columns, target, source)) { abort("relate: would close a cycle") } else { () } } else { () };
+    if(same_entity(source, target)) { abort("relate: an entity cannot relate to itself through a relation with a one-side") };
+    if(<R as AcyclicIs>::ACYCLIC) { when(reaches_one<R, S>(&world.columns, target, source)) { abort("relate: would close a cycle") } };
     // (A link to the same target keeps its place; it changes only where
     // its value is not the same.)
     let column = <S as Get<Relates<R>>>::column(&world.columns);
@@ -790,8 +778,7 @@ impl<X, R, S> Unlinks<S> for (Column<Relates<X>>, R) where S: Get<Relates<X>>, S
 impl<X, R, S> Unlinks<S> for (Column<Links<X>>, R) where S: Get<Links<X>>, S: Get<Sources<X>>, R: Unlinks<S> {
     fn unlink(columns: &mut S, entity: Entity) {
         let list = targets_in<X, S>(&*columns, entity);
-        let mut i = 0;
-        while({ i < len_at(&list) }) { drop_source<X, S>(columns, list[i], entity); i = i + 1 };
+        for(0..len_at(&list)) { i => drop_source<X, S>(columns, list[i], entity); };
         <R as Unlinks<S>>::unlink(columns, entity)
     }
     fn linked_under(columns: &S, entity: Entity, under: Vec<Entity>) -> Vec<Entity> { <R as Unlinks<S>>::linked_under(columns, entity, under) }
@@ -818,20 +805,16 @@ impl<X, S> UnlinksSources<X, S> for OneToOne where S: Get<Relates<X>> {
 impl<X, S> UnlinksSources<X, S> for ManyToMany where S: Get<Links<X>> {
     fn unlink_sources(columns: &mut S, list: Vec<Entity>, entity: Entity) {
         let column = <S as Get<Links<X>>>::column_mut(columns);
-        let mut i = 0;
-        while({ i < len_at(&list) }) {
+        for(0..len_at(&list)) { i =>
             let at = slot_of(&*column, list[i]);
             if(at is Some(at)) { discard(take_link(&mut column.dense[at], entity)) };
-            i = i + 1
-        }
+}
     }
 }
 fn forget_links<X, S>(columns: &mut S, list: Vec<Entity>) where S: Get<Relates<X>> {
-    let mut i = 0;
-    while({ i < len_at(&list) }) {
+    for(0..len_at(&list)) { i =>
         discard(column_remove(<S as Get<Relates<X>>>::column_mut(columns), list[i]));
-        i = i + 1
-    }
+}
 }
 
 // Copies of what relates to `from` by `R`, related to `to` by copies of
@@ -839,8 +822,7 @@ fn forget_links<X, S>(columns: &mut S, list: Vec<Entity>) where S: Get<Relates<X
 fn copy_children<R, S>(world: &mut World<S>, from: Entity, to: Entity)
     where S: Columns, S: Get<Sources<R>>, S: Get<Relates<R>>, R: Clone, R: RelateBy<S> {
     let children = sources_in<R, S>(&world.columns, from);
-    let mut i = 0;
-    while({ i < len_at(&children) }) {
+    for(0..len_at(&children)) { i =>
         let child = children[i];
         let links = <S as Get<Relates<R>>>::column(&world.columns);
         let at = slot_of(links, child);
@@ -854,8 +836,7 @@ fn copy_children<R, S>(world: &mut World<S>, from: Entity, to: Entity)
                 copy_children<R, S>(world, child, copy),
             None => discard(link)
         };
-        i = i + 1
-    }
+}
 }
 
 // Take a component from an entity.
@@ -922,11 +903,9 @@ impl<H, R, S> Bringers<S> for (Resource<H>, R) where R: Bringers<S> {
 }
 // What the component named `name` requires, brought.
 fn bring_named<S>(world: &mut World<S>, name: &'static str, entity: Entity) {
-    let mut i = 0;
-    while({ i < len_at(&world.bring_names) }) {
-        if(world.bring_names[i] == name) { let b: Bringer<S> = world.bring_fns[i]; with_shared_mut(&b.run, fn(f: &mut fn(&mut World<S>, Entity) -> ()) { (*f)(world, entity) }) } else { () };
-        i = i + 1
-    }
+    for(0..len_at(&world.bring_names)) { i =>
+        if(world.bring_names[i] == name) { let b: Bringer<S> = world.bring_fns[i]; with_shared_mut(&b.run, fn(f: &mut fn(&mut World<S>, Entity) -> ()) { (*f)(world, entity) }) };
+}
 }
 // The components of a world's columns that require the one named.
 pub trait Requirers { fn requirers(&str, Vec<&'static str>) -> Vec<&'static str> }
@@ -1064,7 +1043,7 @@ impl<H, ..R, S, All> Bundle<S> for (H, ..R) where (H, ..R): PutEach<S>, (H, ..R)
     fn put_all(bundle: (H, ..R), world: &mut World<S>, entity: Entity) -> <(H, ..R) as HadOf>::Had {
         if(<(H, ..R) as RequiresClash<All>>::requires_clash()) {
             abort("put: a member of the bundle would remove a component another requires: they share a `OneOf` group")
-        } else { () };
+        };
         let had = <(H, ..R) as PutEach<S>>::put_each(bundle, world, entity);
         <(H, ..R) as BringsFor<S>>::bring_for(world, entity);
         had
@@ -1164,8 +1143,7 @@ impl<R, S> PutsBy<R, S> for ManyToMany where S: Get<Links<R>>, S: Get<Sources<R>
     fn put_by(world: &mut World<S>, entity: Entity, relation: R, target: Entity) -> Option<Relates<R>> {
         if(if(alive(&*world, entity)) { alive(&*world, target) } else { false }) {
             let had = targets_in<R, S>(&world.columns, entity);
-            let mut i = 0;
-            while({ i < len_at(&had) }) { discard(unlink_from<R, S>(world, entity, had[i])); i = i + 1 };
+            for(0..len_at(&had)) { i => discard(unlink_from<R, S>(world, entity, had[i])); };
             discard(link<R, S>(world, entity, relation, target));
             None
         } else { discard(relation); None }
@@ -1218,7 +1196,7 @@ impl<S> World<S> {
             let made = Vec::from_array([entity]);
             fire_world(world, 0, &names, &made);
             fire_world(world, 1, &names, &made)
-        } else { () };
+        };
         entity
     }
 
@@ -1235,7 +1213,7 @@ impl<S> World<S> {
                 let names = Vec::from_array([<T as Schedule>::NAME]);
                 let made = Vec::from_array([entity]);
                 let was = <T as Put<S>>::is_on(&*world, entity);
-                if(was) { fire_world(world, 2, &names, &made) } else { () };
+                if(was) { fire_world(world, 2, &names, &made) };
                 let had = <T as Put<S>>::put_value(world, entity, value);
                 bring_named(world, <T as Schedule>::NAME, entity);
                 if(was) { () } else { fire_world(world, 0, &names, &made) };
@@ -1280,7 +1258,7 @@ impl<S> World<S> {
                 let gone = Vec::from_array([entity]);
                 fire_world(world, 2, &names, &gone);
                 fire_world(world, 3, &names, &gone)
-            } else { () };
+            };
             <T as Take<S>>::take_value(world, entity)
         } else { None }
     }
@@ -1352,29 +1330,24 @@ impl<S> World<S> {
         // is ended: a cycle ends.)
         let under = sources_in<R, S>(&world.columns, entity);
         despawn(world, entity);
-        let mut i = 0;
-        while({ i < len_at(&under) }) { if(alive(&*world, under[i])) { world.despawn_linked<R>(under[i]) }; i = i + 1 }
+        for(0..len_at(&under)) { i => if(alive(&*world, under[i])) { world.despawn_linked<R>(under[i]) }; }
     }
     // Hide an entity and all under it by `R` (`Disabled` on each), upstream's
     // subtree toggle; one already hidden on its own stays so when shown.
     pub fn disable_subtree<R>(world: &mut Self, entity: Entity) where S: Get<Sources<R>>, S: Get<Disabled>, S: Get<HiddenBy> {
         let all = pushed(world.descendants<R>(entity), entity);
-        let mut i = 0;
-        while({ i < len_at(&all) }) {
+        for(0..len_at(&all)) { i =>
             let e = all[i];
             if(not_b(<S as Get<Disabled>>::has(&world.columns, e))) { discard(insert<HiddenBy, S>(world, e, HiddenBy)); discard(insert<Disabled, S>(world, e, Disabled)) };
-            i = i + 1
-        }
+}
     }
     // Show what `disable_subtree` hid.
     pub fn enable_subtree<R>(world: &mut Self, entity: Entity) where S: Get<Sources<R>>, S: Get<Disabled>, S: Get<HiddenBy> {
         let all = pushed(world.descendants<R>(entity), entity);
-        let mut i = 0;
-        while({ i < len_at(&all) }) {
+        for(0..len_at(&all)) { i =>
             let e = all[i];
             if(remove<HiddenBy, S>(world, e).is_some()) { discard(remove<Disabled, S>(world, e)) };
-            i = i + 1
-        }
+}
     }
     // What relates to an entity by `R`, and what relates to those, parents
     // before their children, each once.
@@ -1383,12 +1356,10 @@ impl<S> World<S> {
         let mut next = sources_in<R, S>(&world.columns, entity);
         while({ len_at(&next) > 0 }) {
             let mut after = Vec::new();
-            let mut i = 0;
-            while({ i < len_at(&next) }) {
+            for(0..len_at(&next)) { i =>
                 let e = next[i];
                 if(not_seen(&out, e)) { if(e != entity) { Vec::push(&mut out, e); Vec::append(&mut after, sources_in<R, S>(&world.columns, e)) } };
-                i = i + 1
-            };
+};
             next = after
         };
         out
@@ -1398,13 +1369,13 @@ impl<S> World<S> {
     pub fn despawn(world: &mut Self, entity: Entity) -> Bool / Console where S: Columns, S: Unlinks<S> {
         let was = alive(&*world, entity);
         if(was) {
-            if(world.direct) {
+            when(world.direct) {
                 let names = <S as Columns>::held(&world.columns, entity, Vec::new());
                 let gone = Vec::from_array([entity]);
                 fire_world(world, 2, &names, &gone);
                 fire_world(world, 3, &names, &gone)
-            } else { () }
-        } else { () };
+            }
+        };
         despawn(world, entity);
         was
     }
@@ -1417,15 +1388,12 @@ impl<S> World<S> {
     pub fn archetype_count(world: &Self) -> usize where S: Columns {
         let all = entities(world);
         let mut kinds: Vec<String> = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&all) }) {
+        for(0..len_at(&all)) { i =>
             let k = <S as Columns>::kind_of(&world.columns, all[i], String::new());
             let mut known = false;
-            let mut j = 0;
-            while({ j < len_at(&kinds) }) { if(kinds[j].as_str() == k.as_str()) { known = true } else { () }; j = j + 1 };
+            for(0..len_at(&kinds)) { j => if(kinds[j].as_str() == k.as_str()) { known = true }; };
             if(known) { () } else { Vec::push(&mut kinds, k) };
-            i = i + 1
-        };
+};
         len_at(&kinds)
     }
 
@@ -1504,33 +1472,27 @@ impl<S> World<S> {
 pub fn fold_all<T, S, R>(world: &mut World<S>, start: R, f: for<'a> fn(R, &'a T) -> R) -> R where S: Get<T>, R: Use<[0, *]> {
     let column = take_at<T, S>(world);
     let mut result = start;
-    let mut i = 0;
-    while({ i < len_at(&column.dense) }) {
+    for(0..len_at(&column.dense)) { i =>
         result = f(result, &column.dense[i]);
-        i = i + 1
-    };
+};
     <S as Get<T>>::put(&mut world.columns, column);
     result
 }
 
 // Every entity with an `A`, its `A` to change.
 pub fn each<A>(column: &mut Column<A>, f: for<'a> fn(Entity, &'a mut A)) {
-    let mut i = 0;
-    while({ i < len_at(&column.dense) }) {
+    for(0..len_at(&column.dense)) { i =>
         f(column.owners[i], &mut column.dense[i]);
-        i = i + 1
-    }
+}
 }
 
 // Every entity with an `A` and a `B`: its `A` to change, its `B` to read.
 pub fn each2<A, B>(first: &mut Column<A>, second: &Column<B>, f: for<'a, 'b> fn(Entity, &'a mut A, &'b B)) {
-    let mut i = 0;
-    while({ i < len_at(&first.dense) }) {
+    for(0..len_at(&first.dense)) { i =>
         let entity = first.owners[i];
         let at = slot_of(second, entity);
         if(at is Some(at)) { f(entity, &mut first.dense[i], &second.dense[at]) };
-        i = i + 1
-    }
+}
 }
 
 // A query: several columns, an entity at a time. `Query<(&mut Position,
@@ -1652,15 +1614,13 @@ impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
         let at = slot_of(links, entity);
         if(at is Some(at)) {
             let targets = targets_at<R>(links, at);
-            let mut i = 0;
-            while({ i < len_at(&targets) }) {
+            for(0..len_at(&targets)) { i =>
                 // (Each target is another entity: what is had of each is
                 // apart from the others'.)
                 if(not_b(has_entity(&hidden, targets[i]))) {
                     match(unsafe { item_through<Q>(inner, targets[i]) }) { Some(got) => Vec::push(&mut out, got), None => () }
-                } else { () };
-                i = i + 1
-            }
+                };
+}
         };
         Some(out)
     }
@@ -1668,8 +1628,7 @@ impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
 fn targets_at<R>(links: &Column<Links<R>>, at: usize) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
 fn clone_targets<R>(list: &Vec<Relates<R>>) -> Vec<Entity> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(list) }) { Vec::push(&mut out, list[i].target); i = i + 1 };
+    for(0..len_at(list)) { i => Vec::push(&mut out, list[i].target); };
     out
 }
 // Of each entity that relates to it by `R`, in the order they came to:
@@ -1688,16 +1647,14 @@ impl<R, Q> Item for From<R, Q> where Q: Item {
         let at = slot_of(sources, entity);
         if(at is Some(at)) {
             let list = copied(&sources.dense[at].list);
-            let mut i = 0;
-            while({ i < len_at(&list) }) {
+            for(0..len_at(&list)) { i =>
                 // (Each source is another entity, so what is had of each is
                 // apart from what is had of the others: the inner store is
                 // lent to each, one at a time.)
                 if(not_b(has_entity(&hidden, list[i]))) {
                     match(unsafe { item_through<Q>(inner, list[i]) }) { Some(got) => Vec::push(&mut out, got), None => () }
-                } else { () };
-                i = i + 1
-            }
+                };
+}
         };
         Some(out)
     }
@@ -1795,11 +1752,9 @@ pub trait ToFill<R, Q, S> {
 // what disables them.
 fn hidden_targets<Q, S>(columns: &S, targets: Vec<Entity>) -> Vec<Entity> where S: Hidden<Q, ()> {
     let mut hidden = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(&targets) }) {
-        if(<S as Hidden<Q, ()>>::hidden(columns, targets[i])) { Vec::push(&mut hidden, targets[i]) } else { () };
-        i = i + 1
-    };
+    for(0..len_at(&targets)) { i =>
+        if(<S as Hidden<Q, ()>>::hidden(columns, targets[i])) { Vec::push(&mut hidden, targets[i]) };
+};
     hidden
 }
 fn fill_one<R, Q, S>(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
@@ -1827,8 +1782,7 @@ impl<R, Q, S> ToFill<R, Q, S> for ManyToMany where S: Get<Links<R>>, Q: Fill<S>,
         let lent_links = lend_read<Links<R>, S>(columns, now);
         let links: &Column<Links<R>> = unsafe { lent(lent_links) };
         let mut targets = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&links.dense) }) { Vec::append(&mut targets, targets_at<R>(links, i)); i = i + 1 };
+        for(0..len_at(&links.dense)) { i => Vec::append(&mut targets, targets_at<R>(links, i)); };
         let hidden = hidden_targets<Q, S>(&*columns, targets);
         (lent_links, (<Q as Fill<S>>::fill(columns, now), hidden))
     }
@@ -1840,16 +1794,12 @@ impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: It
         let lent_sources = lend_read<Sources<R>, S>(columns, now);
         let sources: &Column<Sources<R>> = unsafe { lent(lent_sources) };
         let mut hidden = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&sources.dense) }) {
+        for(0..len_at(&sources.dense)) { i =>
             let list = &sources.dense[i].list;
-            let mut k = 0;
-            while({ k < len_at(list) }) {
-                if(<S as Hidden<Q, ()>>::hidden(&*columns, list[k])) { Vec::push(&mut hidden, list[k]) } else { () };
-                k = k + 1
-            };
-            i = i + 1
-        };
+            for(0..len_at(list)) { k =>
+                if(<S as Hidden<Q, ()>>::hidden(&*columns, list[k])) { Vec::push(&mut hidden, list[k]) };
+};
+};
         (lent_sources, (<Q as Fill<S>>::fill(columns, now), hidden))
     }
     fn unfill(columns: &mut S, store: <From<R, Q> as Item>::Store) {
@@ -1985,11 +1935,9 @@ impl<T, R, Q, N> Hidden<Q, N> for (Resource<T>, R) where R: Hidden<Q, N> {
 impl<Q, N, St> Query<Q, N, St> {
     // What the query asks for, of each entity that has it.
     pub fn for_each<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / e) / e where Q: Item<Store = St> {
-        let mut i = 0;
-        while({ i < len_at(&query.entities) }) {
+        for(0..len_at(&query.entities)) { i =>
             match(<Q as Item>::item_at(&mut query.store, query.entities[i])) { Some(got) => f(got), None => () };
-            i = i + 1
-        }
+}
     }
 
     // Each row, one at a time, each after its parent: the query leads with
@@ -2005,25 +1953,20 @@ impl<Q, N, St> Query<Q, N, St> {
         let mut grew = true;
         while({ grew }) {
             grew = false;
-            let mut i = 0;
-            while({ i < len_at(&rows) }) {
+            for(0..len_at(&rows)) { i =>
                 if(placed[i]) { () } else {
                     let ready = match(<St as Cascading>::parent_in(&query.store, rows[i])) {
                         Some(parent) => row_placed(&rows, &placed, parent),
                         None => true
                     };
-                    if(ready) { placed[i] = true; Vec::push(&mut order, rows[i]); grew = true } else { () }
+                    when(ready) { placed[i] = true; Vec::push(&mut order, rows[i]); grew = true }
                 };
-                i = i + 1
-            }
+}
         };
-        let mut k = 0;
-        while({ k < len_at(&rows) }) { if(placed[k]) { () } else { Vec::push(&mut order, rows[k]) }; k = k + 1 };
-        let mut j = 0;
-        while({ j < len_at(&order) }) {
+        for(0..len_at(&rows)) { k => if(placed[k]) { () } else { Vec::push(&mut order, rows[k]) }; };
+        for(0..len_at(&order)) { j =>
             match(<Q as Item>::item_at(&mut query.store, order[j])) { Some(got) => f(got), None => () };
-            j = j + 1
-        }
+}
     }
 
     // What it asks for of one entity, if the query is of it.
@@ -2034,31 +1977,26 @@ impl<Q, N, St> Query<Q, N, St> {
     // How many entities it is of.
     pub fn count(query: &mut Self) -> i64 where Q: Item<Store = St> {
         let mut n = 0;
-        let mut i = 0;
-        while({ i < len_at(&query.entities) }) {
+        for(0..len_at(&query.entities)) { i =>
             if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1 };
-            i = i + 1
-        };
+};
         n
     }
     // The one entity it is of, if it is of exactly one.
     pub fn only_entity(query: &mut Self) -> Option<Entity> where Q: Item<Store = St> {
         let mut found = None;
         let mut n = 0;
-        let mut i = 0;
-        while({ i < len_at(&query.entities) }) {
-            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) } else { () };
-            i = i + 1
-        };
+        for(0..len_at(&query.entities)) { i =>
+            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) };
+};
         if(n == 1) { found } else { None }
     }
 }
 
 // Whether a parent is placed: not a row, or a row placed already.
 fn row_placed(rows: &Vec<Entity>, placed: &Vec<Bool>, parent: Entity) -> Bool {
-    let mut i = 0;
     let mut out = true;
-    while({ i < len_at(rows) }) { if(same_entity(rows[i], parent)) { out = placed[i] } else { () }; i = i + 1 };
+    for(0..len_at(rows)) { i => if(same_entity(rows[i], parent)) { out = placed[i] }; };
     out
 }
 // What a query led by a join, `(To<R, P>, ..)`, keeps: the entity a row's
@@ -2072,13 +2010,11 @@ impl<R, Inner, Rest> Cascading for ((Ptr<Column<Relates<R>>>, Inner), Rest) wher
     }
 }
 fn has_entity(entities: &Vec<Entity>, entity: Entity) -> Bool {
-    let mut i = 0;
     let mut found = false;
-    while({ i < len_at(entities) }) {
+    for(0..len_at(entities)) { i =>
         // (An entity of another world is not one of these, whatever its place.)
         if(entities[i].index == entity.index) { if(entities[i].generation == entity.generation) { if(entities[i].world == entity.world) { found = true } }; };
-        i = i + 1
-    };
+};
     found
 }
 
@@ -2125,15 +2061,11 @@ impl<Q, N, St> Single<Q, N, St> {
 pub fn entities<S>(world: &World<S>) -> Vec<Entity> {
     // (Which places are free, found once: not looked for again for each.)
     let mut free = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(&world.generations) }) { Vec::push(&mut free, false); i = i + 1 };
-    let mut j = 0;
-    while({ j < len_at(&world.free) }) { free[world.free[j]] = true; j = j + 1 };
+    for(0..len_at(&world.generations)) { _ => Vec::push(&mut free, false); };
+    for(0..len_at(&world.free)) { j => free[world.free[j]] = true; };
     let mut out = Vec::new();
-    i = 0;
-    while({ i < len_at(&world.generations) }) {
+    for(0..len_at(&world.generations)) { i =>
         if(not(free[i])) { Vec::push(&mut out, Entity { index: i, generation: world.generations[i], world: world.id }) };
-        i = i + 1
     };
     out
 }
@@ -2731,13 +2663,11 @@ impl<E, S, ..G, F, O, Lc, X, Rest> Fetch<E, S, (..G), F, O, Lc> for (MaybeOwned<
 fn query_of<Q, N, S>(world: &mut World<S>) -> Query<Q, N, <Q as Item>::Store> where Q: Fill<S>, N: Only<S>, S: Hidden<Q, N> {
     let all = entities(&*world);
     let mut found = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(&all) }) {
+    for(0..len_at(&all)) { i =>
         if(<N as Only<S>>::lets(&world.columns, all[i], world.since)) {
             if(not(<S as Hidden<Q, N>>::hidden(&world.columns, all[i]))) { Vec::push(&mut found, all[i]) };
         };
-        i = i + 1
-    };
+};
     Query { store: <Q as Fill<S>>::fill(&mut world.columns, world.tick), entities: found }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> Fetch<E, S, (..G), F, O, Lc> for (Querying<Q, N, St>, Rest)
@@ -2757,11 +2687,9 @@ impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> Fetch<E, S, (..G), F, O, Lc> for (Sing
         let Query { store, entities: all } = query_of<Q, N, S>(world);
         let mut store = store;
         let mut found = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&all) }) {
+        for(0..len_at(&all)) { i =>
             if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
-            i = i + 1
-        };
+};
         if(len_at(&found) == 1) {
             let mut single = Single { query: Query { store: store, entities: found } };
                 let made = <Rest as Fetch<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::fetch(event, world, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut single), f);
@@ -2899,11 +2827,9 @@ impl<E, S, Q, N, St, Rest> Takes<E, S> for (Singling<Q, N, St>, Rest) where Q: I
         let Query { store, entities: all } = query_of<Q, N, S>(world);
         let mut store = store;
         let mut found = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&all) }) {
+        for(0..len_at(&all)) { i =>
             if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
-            i = i + 1
-        };
+};
         if(len_at(&found) == 1) {
             match(<Rest as Takes<E, S>>::take_asked(world)) {
                 Some(rest) => Some((Single { query: Query { store: store, entities: found } }, rest)),
@@ -3012,7 +2938,7 @@ impl<E, S, ..G, F, O, Tl, Lc, Rest> CallTaken<E, S, (..G), F, O, (Local<Tl>, Lc)
 // run at once.
 pub struct Touch { pub write: Bool, pub name: &'static str }
 impl Use<[0, *]> for Touch {}
-impl Clone for Touch { fn clone(t: &Touch) -> Touch { *t } }
+impl Clone for Touch {}
 fn writing(name: &'static str) -> Touch { Touch { write: true, name: name } }
 fn reading(name: &'static str) -> Touch { Touch { write: false, name: name } }
 // What a list of things asked for touches.
@@ -3040,17 +2966,13 @@ fn writes_all() -> Vec<Touch> { Vec::from_array([writing("*")]) }
 // Whether what two systems touch keeps them apart.
 fn touches_apart(a: &Vec<Touch>, b: &Vec<Touch>) -> Bool {
     let mut apart = true;
-    let mut i = 0;
-    while({ i < len_at(a) }) {
+    for(0..len_at(a)) { i =>
         let x = a[i];
-        let mut j = 0;
-        while({ j < len_at(b) }) {
+        for(0..len_at(b)) { j =>
             let y = b[j];
-            if(x.name == y.name and { x.write or { y.write } }) { apart = false } else { () };
-            j = j + 1
-        };
-        i = i + 1
-    };
+            if(x.name == y.name and { x.write or { y.write } }) { apart = false };
+};
+};
     apart
 }
 
@@ -3112,11 +3034,9 @@ impl SystemInfo {
 }
 fn touched(touches: &Vec<Touch>, write: Bool) -> Vec<&'static str> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(touches) }) {
-        if(touches[i].write == write) { Vec::push(&mut out, touches[i].name) } else { () };
-        i = i + 1
-    };
+    for(0..len_at(touches)) { i =>
+        if(touches[i].write == write) { Vec::push(&mut out, touches[i].name) };
+};
     out
 }
 fn explain_leaf(names: Vec<String>, places: Vec<String>, touches: Vec<Touch>, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
@@ -3632,15 +3552,15 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
     }
     fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) {
         if(running[at] is Some(cell)) {
-            if(unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
+            when(unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) };
                 <X as System<E, S>>::finish(&mut list.0, world, taken);
                 kept[at] = theirs;
                 done[at] = true;
                 running[at] = None;
                 touching[at] = Vec::new()
-            } else { () }
-        } else { () };
+            }
+        };
         <R as StartBranches<E, S>>::finish_branches(&mut list.1, world, done, running, touching, kept, at + 1)
     }
     fn count_branches() -> usize { 1 + <R as StartBranches<E, S>>::count_branches() }
@@ -3663,8 +3583,7 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
         let mut running = Vec::new();
         let mut touching = Vec::new();
         let mut kept = Vec::new();
-        let mut i = 0;
-        while({ i < n }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); Vec::push(&mut kept, commands_beside(&*commands)); i = i + 1 };
+        for(0..n) { _ => Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); Vec::push(&mut kept, commands_beside(&*commands)); };
         std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
@@ -3741,14 +3660,12 @@ impl<E, S, Ns> StartNodes<E, S, Ns> for () {
     fn any_finished(none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
     fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) { () }
 }
-fn none_running(running: &Vec<Option<i64>>) -> Bool { let mut i = 0; let mut none = true; while({ i < len_at(running) }) { if(running[i].is_some()) { none = false } else { () }; i = i + 1 }; none }
+fn none_running(running: &Vec<Option<i64>>) -> Bool { let mut none = true; for(0..len_at(running)) { i => if(running[i].is_some()) { none = false }; }; none }
 fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Option<i64>>, touching: &Vec<Vec<Touch>>) -> Bool {
-    let mut i = 0;
     let mut apart = true;
-    while({ i < len_at(running) }) {
-        if(running[i].is_some()) { if(touches_apart(mine, &touching[i])) { () } else { apart = false } } else { () };
-        i = i + 1
-    };
+    for(0..len_at(running)) { i =>
+        if(running[i].is_some()) { if(touches_apart(mine, &touching[i])) { () } else { apart = false } };
+};
     apart
 }
 impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: System<E, S>, D: DepsDone<Ns>, R: StartNodes<E, S, Ns> {
@@ -3789,15 +3706,15 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
     }
     fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) {
         if(running[at] is Some(cell)) {
-            if(unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
+            when(unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) };
                 <P as System<E, S>>::finish(&mut list.0.systems, world, taken);
                 join_commands(commands, theirs);
                 done[at] = true;
                 running[at] = None;
                 touching[at] = Vec::new()
-            } else { () }
-        } else { () };
+            }
+        };
         <R as StartNodes<E, S, Ns>>::finish_nodes(&mut list.1, world, commands, done, running, touching, at + 1)
     }
 }
@@ -3826,8 +3743,7 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
         let mut done = Vec::new();
         let mut running = Vec::new();
         let mut touching = Vec::new();
-        let mut i = 0;
-        while({ i < <Ns as CountNodes>::count_nodes() }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); i = i + 1 };
+        for(0..<Ns as CountNodes>::count_nodes()) { _ => Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); };
         std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
@@ -3998,35 +3914,30 @@ impl<P, C, R, S> Listed<S> for (ComputedOf<P, C>, R) where R: Listed<S> { fn exp
 impl<B, X, R, S> Listed<S> for (BehaviorsOf<B, X>, R) where R: Listed<S> { fn explained(list: &(BehaviorsOf<B, X>, R), out: Vec<SystemInfo>) -> Vec<SystemInfo> { <R as Listed<S>>::explained(&list.1, out) } fn why_listed(list: &(BehaviorsOf<B, X>, R), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <R as Listed<S>>::why_listed(&list.1, name, world, entity) } fn listed(list: &(BehaviorsOf<B, X>, R), names: Vec<String>) -> Vec<String> { <R as Listed<S>>::listed(&list.1, names) } }
 
 fn named_in(names: &Vec<&'static str>, name: &str) -> Bool {
-    let mut i = 0;
     let mut found = false;
-    while({ i < len_at(names) }) { if(names[i] == name) { found = true } else { () }; i = i + 1 };
+    for(0..len_at(names)) { i => if(names[i] == name) { found = true }; };
     found
 }
 // Run the world's hooks of `kind` for a resource named: it is no entity's.
 fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>) / Console {
     let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
-    let mut i = 0;
-    while({ i < len_at(&hooks) }) {
+    for(0..len_at(&hooks)) { i =>
         let hook: WorldHook<S> = hooks[i];
-        if(if(hook.kind == kind) { hook.name == name } else { false }) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(none, world) }) } else { () };
-        i = i + 1
-    }
+        if(if(hook.kind == kind) { hook.name == name } else { false }) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(none, world) }) };
+}
 }
 // Run the world's hooks of `kind` for the components named, where an
 // exclusive system has the world.
 fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, entities: &Vec<Entity>) / Console {
-    if(world.direct) {
+    when(world.direct) {
         let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
-        let mut i = 0;
-        while({ i < len_at(&hooks) }) {
+        for(0..len_at(&hooks)) { i =>
             let hook: WorldHook<S> = hooks[i];
             if(hook.kind == kind) {
-                if(named_in(names, hook.name)) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(entities, world) }) } else { () }
-            } else { () };
-            i = i + 1
-        }
-    } else { () }
+                when(named_in(names, hook.name)) { with_shared_mut(&hook.run, fn(run: &mut fn(&Vec<Entity>, &mut World<S>) -> ()) { (*run)(entities, world) }) }
+            };
+}
+    }
 }
 
 // Run what is registered under `E`, in the order it was registered. Of the
@@ -4147,22 +4058,16 @@ impl<H, R, S, L> ByName<S, L> for (Resource<H>, R) where R: ByName<S, L> {
 // were first brought.
 fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<String>, kind: i64) / Console where S: ByName<S, L> {
     let mut order: Vec<String> = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(names) }) {
+    for(0..len_at(names)) { i =>
         let mut seen = false;
-        let mut k = 0;
-        while({ k < len_at(&order) }) { if(order[k].as_str() == names[i].as_str()) { seen = true } else { () }; k = k + 1 };
-        if(not(seen)) { Vec::push(&mut order, clone(&names[i])) } else { () };
-        i = i + 1
-    };
-    let mut n = 0;
-    while({ n < len_at(&order) }) {
+        for(0..len_at(&order)) { k => if(order[k].as_str() == names[i].as_str()) { seen = true }; };
+        if(not(seen)) { Vec::push(&mut order, clone(&names[i])) };
+};
+    for(0..len_at(&order)) { n =>
         let mut those = Vec::new();
-        let mut j = 0;
-        while({ j < len_at(names) }) { if(names[j].as_str() == order[n].as_str()) { Vec::push(&mut those, entities[j]) } else { () }; j = j + 1 };
+        for(0..len_at(names)) { j => if(names[j].as_str() == order[n].as_str()) { Vec::push(&mut those, entities[j]) }; };
         <S as ByName<S, L>>::fire_by_name(app, kind, order[n].as_str(), those);
-        n = n + 1
-    }
+}
 }
 pub trait Hooked<S, L> { fn adds(&mut App<S, L>, Vec<Entity>) / Console fn inserts(&mut App<S, L>, Vec<Entity>) / Console }
 impl<S, L> Hooked<S, L> for () {
@@ -4172,11 +4077,11 @@ impl<S, L> Hooked<S, L> for () {
 impl<H, ..R, S, L> Hooked<S, L> for (H, ..R)
     where L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, S: Fires<S, L>, S: Requests<S, L>, (..R): Hooked<S, L> {
     fn adds(app: &mut App<S, L>, entities: Vec<Entity>) {
-        if(len_at(&entities) > 0) { app.emit<OnAdd<H>>(&OnAdd { entities: clone(&entities), none: no_elements() }) } else { () };
+        if(len_at(&entities) > 0) { app.emit<OnAdd<H>>(&OnAdd { entities: clone(&entities), none: no_elements() }) };
         <(..R) as Hooked<S, L>>::adds(app, entities)
     }
     fn inserts(app: &mut App<S, L>, entities: Vec<Entity>) {
-        if(len_at(&entities) > 0) { app.emit<OnInsert<H>>(&OnInsert { entities: clone(&entities), none: no_elements() }) } else { () };
+        if(len_at(&entities) > 0) { app.emit<OnInsert<H>>(&OnInsert { entities: clone(&entities), none: no_elements() }) };
         <(..R) as Hooked<S, L>>::inserts(app, entities)
     }
 }
@@ -4219,10 +4124,10 @@ impl<G, T, H, R, S, L> EvictIn<G, T, S, L> for (Column<H>, R)
     fn evicting_in(app: &mut App<S, L>, entity: Entity) {
         if(<H as Same<T>>::same()) { () }
         else if(<<H as OneOf>::Groups as Shares<(G,)>>::shares()) {
-            if(<S as Get<H>>::has(&app.world.columns, entity)) {
+            when(<S as Get<H>>::has(&app.world.columns, entity)) {
                 app.emit<OnReplace<H>>(&OnReplace { entities: Vec::from_array([entity]), none: no_elements() });
                 app.emit<OnRemove<H>>(&OnRemove { entities: Vec::from_array([entity]), none: no_elements() })
-            } else { () }
+            }
         } else { () };
         <R as EvictIn<G, T, S, L>>::evicting_in(app, entity)
     }
@@ -4387,7 +4292,7 @@ impl<P, Y, R, X, S, L> Links<X, S, L> for (SubOf<P, Y>, R)
     }
     fn enter_links(app: &mut App<S, L>, commands: &mut Commands<S>) {
         <R as Links<X, S, L>>::enter_links(app, commands);
-        if(<P as Same<X>>::same()) { enter_plain<Y, S, L>(app, default<Y>(), commands) } else { () }
+        when(<P as Same<X>>::same()) { enter_plain<Y, S, L>(app, default<Y>(), commands) }
     }
 }
 impl<P, C, R, X, S, L> Links<X, S, L> for (ComputedOf<P, C>, R)
@@ -4399,13 +4304,13 @@ impl<P, C, R, X, S, L> Links<X, S, L> for (ComputedOf<P, C>, R)
     }
     fn enter_links(app: &mut App<S, L>, commands: &mut Commands<S>) {
         <R as Links<X, S, L>>::enter_links(app, commands);
-        if(<P as Same<X>>::same()) {
+        when(<P as Same<X>>::same()) {
             let made = match(app.world.resource<Computer<P, C>>()) {
                 Some(computer) => match(app.world.resource<P>()) { Some(parent) => (computer.f)(parent), None => None },
                 None => None
             };
             match(made) { Some(state) => enter_plain<C, S, L>(app, state, commands), None => () }
-        } else { () }
+        }
     }
 }
 
@@ -4777,12 +4682,10 @@ impl<E> Inbox<E> {
     // How many instances of behaviors of `entity` wait for one now.
     pub fn waiters<S>(inbox: &Self, instances: &Instances, entity: Entity) -> usize {
         let mut n = 0;
-        let mut i = 0;
-        while({ i < len_at(&instances.running) }) {
+        for(0..len_at(&instances.running)) { i =>
             let (e, id) = instances.running[i];
-            if(e == entity) { if(id < len_at(&inbox.waiting)) { if(inbox.waiting[id]) { n = n + 1 } else { () } } else { () } };
-            i = i + 1
-        };
+            if(e == entity) { when(id < len_at(&inbox.waiting)) { when(inbox.waiting[id]) { n = n + 1 } } };
+};
         n
     }
 }
@@ -4798,15 +4701,13 @@ impl<S> World<S> {
         match(world.resource_mut<Inbox<E>>()) {
             Some(inbox) =>
                 let mut taken = false;
-                let mut i = 0;
-                while({ i < len_at(&ids) }) {
+                for(0..len_at(&ids)) { i =>
                     let id = ids[i];
                     inbox.reach_id(id);
                     if(inbox.listening[id]) { taken = true };
                     let queue = &mut inbox.queues[id];
                     Vec::push(queue, event);
-                    i = i + 1
-                };
+};
                 taken,
             None => false
         }
@@ -4831,7 +4732,7 @@ fn join_onto<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 }
 pub fn some_at<T>(o: &Option<T>) -> Bool { match(o) { &Some(_) => true, &None => false } }
 pub fn none_at<T>(o: &Option<T>) -> Bool { match(o) { &Some(_) => false, &None => true } }
-fn not_seen(list: &Vec<Entity>, e: Entity) -> Bool { let mut i = 0; let mut fresh = true; while({ i < len_at(list) }) { if(list[i] == e) { fresh = false }; i = i + 1 }; fresh }
+fn not_seen(list: &Vec<Entity>, e: Entity) -> Bool { let mut fresh = true; for(0..len_at(list)) { i => if(list[i] == e) { fresh = false }; }; fresh }
 
 // The next event of type `E` for this instance, if one is kept.
 fn take_event<E, S>(world: &mut World<S>, id: usize) -> Option<E> where S: Holds<Inbox<E>> {
@@ -4944,7 +4845,7 @@ impl<E, S, B, T> Dispatch<E, S> for (BehaviorsOf<B, S>, T)
     where T: Dispatch<E, S>, E: Schedule, S: Columns, S: Get<B>, S: Holds<Instances>, S: Hides, B: Behavior<S> {
     fn dispatch(list: &mut (BehaviorsOf<B, S>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
         <T as Dispatch<E, S>>::dispatch(&mut list.1, event, world, commands);
-        if(<E as Schedule>::NAME == list.0.label) { run_behaviors<B, S>(&mut list.0, world) } else { () }
+        when(<E as Schedule>::NAME == list.0.label) { run_behaviors<B, S>(&mut list.0, world) }
     }
     fn dispatch_step(list: &mut (BehaviorsOf<B, S>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { <T as Dispatch<E, S>>::dispatch_step(&mut list.1, event, world, commands, at) }
 }
@@ -4953,8 +4854,7 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
     let entities = replace(&mut behaviors.entities, Vec::new());
     let ids = replace(&mut behaviors.ids, Vec::new());
     let mut states = into_iter(replace(&mut behaviors.states, Vec::new()));
-    let mut i = 0;
-    while({ i < len_at(&entities) }) {
+    for(0..len_at(&entities)) { i =>
         match(next(&mut states)) {
             Some(state) =>
                 let e = entities[i];
@@ -4965,16 +4865,13 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
                 } else { forget_instance(world, ids[i]); drop_task(state) },
             None => ()
         };
-        i = i + 1
-    };
+};
     // Those whose entity has the marker and none running: started. (Which
     // run, marked by the entity's place: one look each.)
     let owners = clone(&<S as Get<B>>::column(&world.columns).owners);
     let mut running = std::vec::from_fn(len_at(&world.generations), fn(_i: usize) -> Bool { false });
-    let mut r = 0;
-    while({ r < len_at(&behaviors.entities) }) { running[behaviors.entities[r].index] = true; r = r + 1 };
-    let mut i = 0;
-    while({ i < len_at(&owners) }) {
+    for(0..len_at(&behaviors.entities)) { r => running[behaviors.entities[r].index] = true; };
+    for(0..len_at(&owners)) { i =>
         let e = owners[i];
         if(not_b(running[e.index])) {
             // (Numbered by the world's `Instances`: where it keeps none, none starts.)
@@ -4988,11 +4885,9 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
                 Vec::push(&mut behaviors.states, TaskState::Fresh(fn(held: (World<S>, Commands<S>)) -> TaskStep<S> / {Console} { start_task(start_behavior<B, S>(e, id), Some(held)) }))
             }
         };
-        i = i + 1
-    };
+};
     // Each one not hidden that can go on, run as far as it can.
-    let mut k = 0;
-    while({ k < len_at(&behaviors.entities) }) {
+    for(0..len_at(&behaviors.entities)) { k =>
         let e = behaviors.entities[k];
         if(not_b(<S as Hides>::hides(&world.columns, e))) {
             let slot = &mut behaviors.states[k];
@@ -5002,8 +4897,7 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
             let slot = &mut behaviors.states[k];
             *slot = state
         };
-        k = k + 1
-    }
+}
 }
 fn forget_instance<S>(world: &mut World<S>, id: usize) where S: Holds<Instances> {
     match(world.resource_mut<Instances>()) {
@@ -5146,21 +5040,17 @@ pub trait EnvTouches { fn env_touches() -> Vec<Touch> }
 impl<Q, N, St> EnvTouches for Query<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: TouchNames { fn env_touches() -> Vec<Touch> { <<Q as ItemTouches>::List as TouchNames>::touch_names(Vec::new()) } }
 // Whether each of a request's touches is among what its point's say.
 fn within(mine: &Vec<Touch>, allowed: &Vec<Touch>) -> Bool {
-    let mut i = 0;
     let mut all = true;
-    while({ i < len_at(mine) }) {
+    for(0..len_at(mine)) { i =>
         let x = mine[i];
-        let mut j = 0;
         let mut found = false;
-        while({ j < len_at(allowed) }) {
+        for(0..len_at(allowed)) { j =>
             let y = allowed[j];
             // (A write is allowed by a write; a read by either.)
-            if(x.name == y.name and { not(x.write) or { y.write } }) { found = true } else { () };
-            j = j + 1
-        };
+            if(x.name == y.name and { not(x.write) or { y.write } }) { found = true };
+};
         if(found) { () } else { all = false };
-        i = i + 1
-    };
+};
     all
 }
 impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P: PointTouches {
@@ -5274,9 +5164,8 @@ fn wave_of<S>(all: Vec<Request<S>>) -> (Vec<Request<S>>, Vec<Request<S>>) {
     (wave, left)
 }
 fn apart_from_all(mine: &Vec<Touch>, others: &Vec<Vec<Touch>>) -> Bool {
-    let mut i = 0;
     let mut apart = true;
-    while({ i < len_at(others) }) { if(touches_apart(mine, &others[i])) { () } else { apart = false }; i = i + 1 };
+    for(0..len_at(others)) { i => if(touches_apart(mine, &others[i])) { () } else { apart = false }; };
     apart
 }
 // A wave run: one alone where it is; more at once, each on a thread of its
@@ -5310,8 +5199,7 @@ fn run_wave<S>(wave: Vec<Request<S>>, world: &mut World<S>) -> Vec<Request<S>> /
                 None => false
             } }) { () };
             let mut out = Vec::new();
-            let mut i = 0;
-            while({ i < len_at(&cells) }) { Vec::push(&mut out, unsafe { std::thread::join_cell<(Option<Request<S>>, Commands<S>)>(cells[i]) }); i = i + 1 };
+            for(0..len_at(&cells)) { i => Vec::push(&mut out, unsafe { std::thread::join_cell<(Option<Request<S>>, Commands<S>)>(cells[i]) }); };
             out
         });
         let mut again = Vec::new();
@@ -5343,11 +5231,9 @@ impl<S> World<S> {
     pub fn changes_since<T>(world: &Self, since: i64) -> Vec<(Entity, Bool)> where S: Get<T> {
         let column = <S as Get<T>>::column(&world.columns);
         let mut out = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&column.owners) }) {
+        for(0..len_at(&column.owners)) { i =>
             if(column.changed[i] > since) { Vec::push(&mut out, (column.owners[i], column.added[i] > since)) };
-            i = i + 1
-        };
+};
         out
     }
     // A copy of the world: of each component that says how it is copied.
@@ -5378,8 +5264,7 @@ impl<S> World<S> {
 }
 fn place_in(es: &Vec<Entity>, entity: Entity) -> Option<usize> {
     let mut at = None;
-    let mut i = 0;
-    while({ i < len_at(es) }) { if(es[i] == entity) { at = Some(i) }; i = i + 1 };
+    for(0..len_at(es)) { i => if(es[i] == entity) { at = Some(i) }; };
     at
 }
 pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
@@ -5409,11 +5294,9 @@ impl<T> History<T> {
         let mut out = Vec::new();
         // (Where the run being gone through started, if one is.)
         let mut start = None;
-        let mut f = 0;
-        while({ f < len_at(&held) }) {
-            if(held[f]) { if(start.is_none()) { start = Some(f) } else { () } } else { if(start is Some(s)) { Vec::push(&mut out, (s, f - 1)); start = None } else { () } };
-            f = f + 1
-        };
+        for(0..len_at(&held)) { f =>
+            if(held[f]) { when(start.is_none()) { start = Some(f) } } else { when(start is Some(s)) { Vec::push(&mut out, (s, f - 1)); start = None } };
+};
         if(start is Some(s)) { Vec::push(&mut out, (s, len_at(&held) - 1)) };
         out
     }
@@ -5470,10 +5353,9 @@ fn fail_request<S>(r: Request<S>) / {Console, Threads} { let Request { point, to
 fn fail_request_now<S>(r: Request<S>) { std::thread::scope(fn(s: &std::thread::Scope) / {Console, Threads} { fail_request(r) }) }
 fn closed_mark<S>() -> Request<S> { Request { point: "%closed", touches: Vec::new(), run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} { None }, fail: fn() { () } } }
 fn is_closed<S>(queue: &Vec<Request<S>>) -> Bool {
-    let mut i = 0;
     let mut found = false;
     let closed: &'static str = "%closed";
-    while({ i < len_at(queue) }) { if(queue[i].point == closed) { found = true } else { () }; i = i + 1 };
+    for(0..len_at(queue)) { i => if(queue[i].point == closed) { found = true }; };
     found
 }
 
@@ -5612,18 +5494,15 @@ impl<S, L> App<S, L> {
     // how; none if it stores none of the name.
     pub fn why_component(app: &Self, name: &str) -> Option<Vec<String>> where L: Listed<S>, S: Requirers {
         let mut out = Vec::new();
-        if(named_in(&app.world.bring_names, name)) { Vec::push(&mut out, String::from("`register::<") + name + ">`: registered with the app") } else { () };
+        if(named_in(&app.world.bring_names, name)) { Vec::push(&mut out, String::from("`register::<") + name + ">`: registered with the app") };
         let requirers = <S as Requirers>::requirers(name, Vec::new());
-        let mut i = 0;
-        while({ i < len_at(&requirers) }) { Vec::push(&mut out, String::from("`") + requirers[i] + "` requires it"); i = i + 1 };
+        for(0..len_at(&requirers)) { i => Vec::push(&mut out, String::from("`") + requirers[i] + "` requires it"); };
         let infos = app.system_infos();
-        let mut j = 0;
-        while({ j < len_at(&infos) }) {
+        for(0..len_at(&infos)) { j =>
             let info = &infos[j];
             if(named_in(&info.writes(), name)) { Vec::push(&mut out, String::from("`") + info.name.as_str() + "` uses it: Write") }
             else if(named_in(&info.reads(), name)) { Vec::push(&mut out, String::from("`") + info.name.as_str() + "` uses it: Read") } else { () };
-            j = j + 1
-        };
+};
         if(len_at(&out) == 0) { None } else { Some(out) }
     }
     // Why the system of the name does not run on the entity: what each of its
@@ -5641,12 +5520,10 @@ impl<S, L> App<S, L> {
         // installed: each one's `OnAdd` and then its `OnInsert`.)
         let fresh = <S as FreshResources>::fresh_names(&mut app.world.columns, Vec::new());
         let none: Vec<Entity> = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&fresh) }) {
+        for(0..len_at(&fresh)) { i =>
             run_hooks(&mut app.world, 0, fresh[i], &none);
             run_hooks(&mut app.world, 1, fresh[i], &none);
-            i = i + 1
-        };
+};
         app
     }
 
@@ -5763,8 +5640,7 @@ impl<S, L> App<S, L> {
             let under = <S as Unlinks<S>>::linked_under(&app.world.columns, entity, Vec::new());
             <S as RemoveHooks<S, L>>::removing(app, entity);
             despawn_one(&mut app.world, entity);
-            let mut i = 0;
-            while({ i < len_at(&under) }) { discard(app.despawn(under[i])); i = i + 1 };
+            for(0..len_at(&under)) { i => discard(app.despawn(under[i])); };
             true
         } else { false }
     }

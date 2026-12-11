@@ -401,12 +401,10 @@ impl<P> BlockToken<P> {
 pub fn block_for<P, Q, F>(blk: BlockToken<P>, count: u32, f: F) -> BlockToken<Next<P>>
 where F: Fn<(u32, BlockToken<Phase0>), Output = BlockToken<Q>> {
     let BlockToken { _phase: _ } = blk;
-    let mut i = 0u32;
-    while({ i < count }) {
+    for(0u32..count) { i =>
         let out = f(i, BlockToken { _phase: () });
         let BlockToken { _phase: _ } = out;
-        i = i + 1u32
-    };
+};
     BlockToken { _phase: () }
 }
 
@@ -456,12 +454,10 @@ impl<P> WarpToken<P> {
 pub fn warp_for<P, Q, F>(w: WarpToken<P>, count: u32, f: F) -> WarpToken<Next<P>>
 where F: Fn<(u32, WarpToken<Phase0>), Output = WarpToken<Q>> {
     let WarpToken { _phase: _ } = w;
-    let mut i = 0u32;
-    while({ i < count }) {
+    for(0u32..count) { i =>
         let out = f(i, WarpToken { _phase: () });
         let WarpToken { _phase: _ } = out;
-        i = i + 1u32
-    };
+};
     WarpToken { _phase: () }
 }
 
@@ -1073,14 +1069,12 @@ impl SmemChannel {
     }
     // Initialize barriers from a single elected thread before warps diverge!
     pub fn init(self, producer_arrivals: u32, consumer_arrivals: u32) {
-        let mut s = 0u32;
-        while({ s < self.stages }) {
+        for(0u32..self.stages) { s =>
             unsafe {
                 gpu_mbar_init(self.full_mbar_off(s), producer_arrivals);
                 gpu_mbar_init(self.empty_mbar_off(s), consumer_arrivals)
             };
-            s = s + 1u32
-        }
+}
     }
     // Producer acquires a linear `ProducerSlot` (waiting on `empty_mbar` once the ring wraps).
     // Note: on lap 1 (`t = stages`), `ch.parity` has already flipped from 0 -> 1 on lap 0,
@@ -1137,13 +1131,9 @@ pub struct CpuSimGrid { pub grid_x: u32, pub block_x: u32 }
 impl Use<[0, *]> for CpuSimGrid {}
 
 pub fn cpu_sim_launch_1d<F>(grid_x: u32, block_x: u32, f: F) where F: Fn<(u32, u32, u32, u32), Output = ()> {
-    let mut b = 0u32;
-    while({ b < grid_x }) {
-        let mut t = 0u32;
-        while({ t < block_x }) {
+    for(0u32..grid_x) { b =>
+        for(0u32..block_x) { t =>
             f(b, t, block_x, grid_x);
-            t = t + 1u32
-        };
-        b = b + 1u32
-    }
+};
+}
 }

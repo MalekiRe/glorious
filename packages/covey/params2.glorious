@@ -70,21 +70,17 @@ fn main() -> i64 {
 
     let mut app = App::new().register<Position>().register<Velocity>().register<Tag>().add_systems(Update, grow).build();
     let mut es = Vec::new();
-    let mut i = 0;
-    while({ i < 10 }) {
+    for(0..10) { i =>
         let e = app.world.spawn_bundle((Position(i), Velocity(i * 10)));
         if(i % 2 == 0) { discard(app.world.insert(e, Tag)) };
         Vec::push(&mut es, e);
-        i = i + 1
-    };
+};
     app.emit(&Update);
     let mut right = true;
-    let mut i = 0;
-    while({ i < 10 }) {
+    for(0..10) { i =>
         if(pos(&app.world, es[i as usize]) != i + 1) { right = false };
-        match(app.world.get<Velocity>(es[i as usize])) { Some(v) => if(v.0 != i * 10 + 1) { right = false } else { () }, None => right = false };
-        i = i + 1
-    };
+        match(app.world.get<Velocity>(es[i as usize])) { Some(v) => when(v.0 != i * 10 + 1) { right = false }, None => right = false };
+};
     say(if(right) { 1 } else { 0 });
     0
 }

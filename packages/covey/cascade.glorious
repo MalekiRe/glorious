@@ -20,8 +20,8 @@ impl Relation for Attached { type Kind = OneToMany; }
 // (A query cascades only through a relation without cycles, upstream's
 // `ACYCLIC`.)
 impl Acyclic for Attached {}
-impl Eq for Attached { fn ==(a: Attached, b: Attached) -> Bool { true } }
-impl Clone for Attached { fn clone(a: &Attached) -> Attached { Attached } }
+impl Eq for Attached {}
+impl Clone for Attached {}
 
 fn propagate(tree: &mut Query<(To<Attached, (&Global,)>, (&Local, &mut Global))>) {
     tree.cascade() { (up, (local, mut global)) =>

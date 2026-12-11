@@ -21,8 +21,7 @@ fn add_two(value: &mut Single<(&mut Big,), ()>) { match(value.get_mut()) { Some(
 fn caller(seed: i64) -> String / Console {
     let mut app = App::new().register<Small>().register<Big>().add_systems(Update, parallel((add_one, add_two))).build();
     let entity = app.world.spawn_bundle((Small(seed), Big(0)));
-    let mut i = 0;
-    while({ i < 30 }) { app.emit(&Update); i = i + 1 };
+    for(0..30) { _ => app.emit(&Update); };
     let small = match(app.world.get<Small>(entity)) { Some(v) => v.0, None => 0 - 1 };
     let big = match(app.world.get<Big>(entity)) { Some(v) => v.0, None => 0 - 1 };
     small.to_string() + " " + big.to_string().as_str()

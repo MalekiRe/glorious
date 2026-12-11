@@ -83,7 +83,7 @@ fn demo(flag: Bool) / {Console} {
 EOF
 out=$(run_lint "$tmp/pos001.glorious")
 assert_contains "GLINT001 code & pos" "$out" "$tmp/pos001.glorious:2:5: warning[GLINT001]:"
-assert_contains "GLINT001 suggestion" "$out" "use \`when(flag) { ... }\` instead"
+assert_contains "GLINT001 suggestion" "$out" "use \`if(flag) { ... };\` or \`when(flag) { ... }\` instead"
 
 # GLINT002: match(...) { Some(x) => ..., None => () }
 cat > "$tmp/pos002.glorious" <<'EOF'
@@ -112,7 +112,23 @@ fn sum_to(n: i64) -> i64 {
 EOF
 out=$(run_lint "$tmp/pos003.glorious")
 assert_contains "GLINT003 code & pos" "$out" "$tmp/pos003.glorious:4:5: warning[GLINT003]:"
-assert_contains "GLINT003 suggestion" "$out" "use \`for_n(n) { i => ... }\` instead"
+assert_contains "GLINT003 suggestion" "$out" "use \`for(0..n) { i => ... }\` instead"
+
+# GLINT003 also detects compound-assignment counter loops (`i += 1`)
+cat > "$tmp/pos003_plus_eq.glorious" <<'EOF'
+fn sum_to_pe(n: i64) -> i64 {
+    let mut acc = 0;
+    let mut i = 0;
+    while({ i < n }) {
+        acc += i;
+        i += 1
+    };
+    acc
+}
+EOF
+out_pe=$(run_lint "$tmp/pos003_plus_eq.glorious")
+assert_contains "GLINT003 compound-assign += 1" "$out_pe" "$tmp/pos003_plus_eq.glorious:4:5: warning[GLINT003]:"
+assert_contains "GLINT003 compound-assign suggestion" "$out_pe" "use \`for(0..n) { i => ... }\` instead"
 
 # GLINT004: Raw unsafe gpu_ld_global_* / gpu_st_global_* inside #[gpu_kernel]
 cat > "$tmp/pos004.glorious" <<'EOF'
@@ -351,10 +367,34 @@ fn clean_logic<E: EffectRow>(
     let _single = String::from("a") + "b";
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";
-    // Idiomatic for_n loop.
-    for_n(4usize) { idx => total = total + (idx as i64) };
+    // Idiomatic for_n and unified for(0..n) / for(&xs) / compound assign / one-armed if / bitwise ops.
+    for_n(4usize) { idx => total += idx as i64 };
+    for(0usize..4usize) { idx => total += idx as i64 };
+    for(&items) { x => total += *x };
+    for(&mut items) { x => *x -= 1 };
+    if(a) { total += 1 };
+    let mut bits = 0x0fi64;
+    bits |= 0x30;
+    bits &= 0x3f;
+    bits ^= 0x05;
+    let _div_bit = total / { bits | 1 };
+    // Dynamic worklist/BFS loop whose bound grows must NOT trigger GLINT003.
+    let mut bfs: Vec<i64> = Vec::new();
+    Vec::push(&mut bfs, 1);
+    let mut bi = 0usize;
+    while({ bi < Vec::len(&bfs) }) {
+        let v = bfs[bi];
+        if(v < 2) { Vec::push(&mut bfs, v + 1) };
+        bi += 1
+    };
     total
 }
+
+struct IdiomaticItem { x: i64, y: i64 }
+impl Debug for IdiomaticItem {}
+impl Eq for IdiomaticItem {}
+impl Clone for IdiomaticItem {}
+impl Hash for IdiomaticItem {}
 EOF
 set +e
 out_clean=$(run_lint --deny-warnings "$tmp/clean.glorious")
@@ -518,6 +558,47 @@ if [ -z "$recheck_out" ]; then
     ok "re-lint after --fix produces 0 warnings"
 else
     bad "re-lint after --fix produces 0 warnings" "unexpected warnings: $recheck_out"
+fi
+
+echo "=== [7/7] Strict lint gates for packages/covey/ and library/std/ ==="
+set +e
+covey_gate_out=$(run_lint --allow GLINT002,GLINT006,GLINT007,GLINT010,GLINT011,GLINT013,GLINT014 --deny-warnings "$root/packages/covey")
+rc_covey_gate=$?
+set -e
+assert_exit "packages/covey zero GLINT001/003/004/005/008/009/012" "$rc_covey_gate" 0
+assert_not_contains "packages/covey zero GLINT001" "$covey_gate_out" "GLINT001"
+assert_not_contains "packages/covey zero GLINT003" "$covey_gate_out" "GLINT003"
+assert_not_contains "packages/covey zero GLINT009" "$covey_gate_out" "GLINT009"
+
+std_gated=()
+for f in "$root"/library/std/*.glorious; do
+    case "$(basename "$f")" in
+        collections.glorious|hash.glorious) continue ;;
+    esac
+    std_gated+=("$f")
+done
+set +e
+std_gate_out=$(run_lint --allow GLINT002,GLINT005,GLINT006,GLINT007,GLINT010,GLINT011,GLINT013,GLINT014 --deny-warnings "${std_gated[@]}")
+rc_std_gate=$?
+set -e
+assert_exit "library/std (core modules) zero GLINT001/003/004/008/009/012" "$rc_std_gate" 0
+assert_not_contains "library/std (core modules) zero GLINT001" "$std_gate_out" "GLINT001"
+assert_not_contains "library/std (core modules) zero GLINT003" "$std_gate_out" "GLINT003"
+assert_not_contains "library/std (core modules) zero GLINT009" "$std_gate_out" "GLINT009"
+
+# Also gate library/std/collections.glorious and library/std/hash.glorious with tight ceilings.
+set +e
+coll_zero_out=$(run_lint --allow GLINT001,GLINT002,GLINT003,GLINT005,GLINT006,GLINT007,GLINT010,GLINT011,GLINT013,GLINT014 --deny-warnings "$root/library/std/collections.glorious" "$root/library/std/hash.glorious")
+rc_coll_zero=$?
+set -e
+assert_exit "library/std collections+hash zero GLINT004/008/009/012" "$rc_coll_zero" 0
+if command -v python3 >/dev/null 2>&1; then
+    coll_json=$(run_lint --json "$root/library/std/collections.glorious" "$root/library/std/hash.glorious")
+    if printf '%s\n' "$coll_json" | python3 -c 'import json,sys,collections; d=json.load(sys.stdin); c=collections.Counter(x["code"] for x in d); assert c["GLINT001"]<=58 and c["GLINT003"]<=11, dict(c)'; then
+        ok "library/std collections+hash GLINT001<=58 & GLINT003<=11 ceiling"
+    else
+        bad "library/std collections+hash ceiling" "exceeded GLINT001/GLINT003 ceiling"
+    fi
 fi
 
 echo ""

@@ -23,11 +23,7 @@ pub enum CursorIcon {
 }
 impl Use<[0, *]> for CursorIcon {}
 
-impl Eq for CursorIcon {
-    fn ==(a: CursorIcon, b: CursorIcon) -> Bool {
-        CursorIcon::tag(a) == CursorIcon::tag(b)
-    }
-}
+impl Eq for CursorIcon {}
 
 impl CursorIcon {
     pub fn tag(c: CursorIcon) -> u32 {

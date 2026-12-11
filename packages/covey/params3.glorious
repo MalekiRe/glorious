@@ -52,14 +52,12 @@ fn tagged(query: &mut Query<(&mut Position,), (With<Tag>,)>) { query.for_each() 
 
 fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Tag>().register<Other>().register<Global>().build().into_world();
-    let mut mask = 0;
-    while({ mask < 8 }) {
+    for(0..8) { mask =>
         let entity = world.spawn_bundle((Position(mask),));
         if(mask % 2 == 1) { discard(world.insert(entity, Tag)) };
         if((mask / 2) % 2 == 1) { discard(world.insert(entity, Other)) };
         if(mask >= 4) { discard(world.insert(entity, Global)) };
-        mask = mask + 1
-    };
+};
     discard(world.spawn_bundle((Tag,)));
     say(values<(With<Tag>,), _>(&mut world));
     say(values<(Without<Tag>,), _>(&mut world));
@@ -85,11 +83,9 @@ fn main() -> i64 {
         .add_systems(Update, (exclusive(toggle), tagged).chain())
         .build();
     let entity = app.world.spawn_bundle((Position(1),));
-    let mut i = 0;
-    while({ i < 3 }) {
+    for(0..3) { _ =>
         app.emit(&Update);
         say(match(app.world.get<Position>(entity)) { Some(p) => p.0, None => 0 });
-        i = i + 1
-    };
+};
     0
 }

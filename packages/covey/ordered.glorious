@@ -20,13 +20,12 @@ struct Ordered
 impl Relation for Ordered { type Kind = ManyToMany; }
 impl Use<[0, *]> for Ordered {}
 
-fn has(list: &Vec<usize>, x: usize) -> Bool { let mut i = 0; let mut found = false; while({ i < len_at(list) }) { if(list[i] == x) { found = true } else { () }; i = i + 1 }; found }
+fn has(list: &Vec<usize>, x: usize) -> Bool { let mut found = false; for(0..len_at(list)) { i => if(list[i] == x) { found = true }; }; found }
 fn without_one(list: &Vec<usize>, x: usize) -> Vec<usize> { fold(clone(list), Vec::new(), fn(out: Vec<usize>, y: usize) -> Vec<usize> { if(y == x) { out } else { pushed(out, y) } }) }
 fn insert_at(list: Vec<usize>, at: usize, x: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut i = 0;
     let mut put = false;
-    while({ i < len_at(&list) }) { if(i == at) { Vec::push(&mut out, x); put = true } else { () }; Vec::push(&mut out, list[i]); i = i + 1 };
+    for(0..len_at(&list)) { i => if(i == at) { Vec::push(&mut out, x); put = true }; Vec::push(&mut out, list[i]); };
     if(put) { () } else { Vec::push(&mut out, x) };
     out
 }
@@ -37,12 +36,10 @@ fn main() -> i64 {
     let mut alive = Vec::new();
     let mut targets = Vec::new();
     let mut sources = Vec::new();
-    let mut i = 0;
-    while({ i < 24 }) { Vec::push(&mut es, world.spawn_bundle((Name(i),))); Vec::push(&mut alive, i as usize); Vec::push(&mut targets, Vec::new()); Vec::push(&mut sources, Vec::new()); i = i + 1 };
+    for(0..24) { i => Vec::push(&mut es, world.spawn_bundle((Name(i),))); Vec::push(&mut alive, i as usize); Vec::push(&mut targets, Vec::new()); Vec::push(&mut sources, Vec::new()); };
     let mut seed: i64 = 88172645;
     let mut wrong = 0;
-    let mut step = 0;
-    while({ step < 250 }) {
+    for(0..250) { _ =>
         seed = (seed * 1103515245 + 12345) % 2147483648;
         let a = alive[((seed / 7) as usize) % len_at(&alive)];
         seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -62,17 +59,15 @@ fn main() -> i64 {
             let existed = has(&targets[a], b);
             let was = match(world.unlink<Ordered>(es[a], es[b])) { Some(_) => true, None => false };
             if(was == existed) { () } else { wrong = wrong + 1 };
-            if(existed) { targets[a] = without_one(&targets[a], b); sources[b] = without_one(&sources[b], a) } else { () }
+            when(existed) { targets[a] = without_one(&targets[a], b); sources[b] = without_one(&sources[b], a) }
         } else if(len_at(&alive) > 8) {
             discard(world.despawn(es[a]));
             alive = without_one(&alive, a);
-            let mut k = 0;
-            while({ k < 24 }) { targets[k] = without_one(&targets[k], a); sources[k] = without_one(&sources[k], a); k = k + 1 };
+            for(0..24) { k => targets[k] = without_one(&targets[k], a); sources[k] = without_one(&sources[k], a); };
             targets[a] = Vec::new();
             sources[a] = Vec::new()
         } else { () };
-        let mut k = 0;
-        while({ k < len_at(&alive) }) {
+        for(0..len_at(&alive)) { k =>
             let e = alive[k];
             let got = fold(world.targets<Ordered>(es[e]), Vec::new(), fn(out: Vec<usize>, t: Entity) -> Vec<usize> { pushed(out, t.index) });
             let want = fold(clone(&targets[e]), Vec::new(), fn(out: Vec<usize>, t: usize) -> Vec<usize> { pushed(out, es[t].index) });
@@ -80,10 +75,8 @@ fn main() -> i64 {
             let got_s = fold(world.sources<Ordered>(es[e]), Vec::new(), fn(out: Vec<usize>, t: Entity) -> Vec<usize> { pushed(out, t.index) });
             let want_s = fold(clone(&sources[e]), Vec::new(), fn(out: Vec<usize>, t: usize) -> Vec<usize> { pushed(out, es[t].index) });
             if(got_s == want_s) { () } else { wrong = wrong + 1 };
-            k = k + 1
-        };
-        step = step + 1
-    };
+};
+};
     say(wrong);
     0
 }

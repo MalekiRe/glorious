@@ -190,6 +190,7 @@ jobs:
           bash tests/ci/test-dot-try.sh
           bash tests/ci/test-bitwise-assign.sh
           bash tests/ci/test-unified-for.sh
+          bash tests/ci/test-index-slicing.sh
           bash tests/ci/test-patterns.sh
           bash tests/ci/test-soundness-holes.sh
           bash tests/ci/test-redteam-types.sh

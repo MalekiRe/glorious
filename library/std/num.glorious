@@ -33,7 +33,7 @@ impl Sub for FastF32 { fn -(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: 
 impl Mul for FastF32 { fn *(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_mul(a.val, b.val) } } }
 impl Div for FastF32 { fn /(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_div(a.val, b.val) } } }
 impl Neg for FastF32 { fn negate(a: FastF32) -> FastF32 { FastF32 { val: fast_f32_sub(0.0f32, a.val) } } }
-impl Eq for FastF32 { fn ==(a: FastF32, b: FastF32) -> Bool { a.val == b.val } }
+impl Eq for FastF32 {}
 impl Ord for FastF32 { fn <(a: FastF32, b: FastF32) -> Bool { a.val < b.val } }
 
 pub struct FastF64 { pub val: f64 }
@@ -50,5 +50,5 @@ impl Sub for FastF64 { fn -(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: 
 impl Mul for FastF64 { fn *(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_mul(a.val, b.val) } } }
 impl Div for FastF64 { fn /(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_div(a.val, b.val) } } }
 impl Neg for FastF64 { fn negate(a: FastF64) -> FastF64 { FastF64 { val: fast_f64_sub(0.0, a.val) } } }
-impl Eq for FastF64 { fn ==(a: FastF64, b: FastF64) -> Bool { a.val == b.val } }
+impl Eq for FastF64 {}
 impl Ord for FastF64 { fn <(a: FastF64, b: FastF64) -> Bool { a.val < b.val } }

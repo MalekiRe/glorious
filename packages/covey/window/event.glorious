@@ -13,11 +13,7 @@ pub struct Entity {
 }
 impl Use<[0, *]> for Entity {}
 
-impl Eq for Entity {
-    fn ==(a: Entity, b: Entity) -> Bool {
-        a.index == b.index and { a.generation == b.generation } and { a.world == b.world }
-    }
-}
+impl Eq for Entity {}
 
 impl Entity {
     pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
@@ -182,16 +178,7 @@ pub enum WindowMode {
 }
 impl Use<[0, *]> for WindowMode {}
 
-impl Eq for WindowMode {
-    fn ==(a: WindowMode, b: WindowMode) -> Bool {
-        match((a, b)) {
-            (WindowMode::Windowed, WindowMode::Windowed) => true,
-            (WindowMode::Maximized, WindowMode::Maximized) => true,
-            (WindowMode::Fullscreen, WindowMode::Fullscreen) => true,
-            _ => false
-        }
-    }
-}
+impl Eq for WindowMode {}
 
 // Insert to request minimizing once; removed automatically after sending.
 pub struct Minimize
@@ -217,11 +204,7 @@ impl Surface {
     }
 }
 
-impl Eq for Surface {
-    fn ==(a: Surface, b: Surface) -> Bool {
-        a.width == b.width and { a.height == b.height } and { a.scale == b.scale }
-    }
-}
+impl Eq for Surface {}
 
 // Live compositor-granted window state (`Immutable`).
 pub struct WindowState {
@@ -246,15 +229,7 @@ impl WindowState {
     }
 }
 
-impl Eq for WindowState {
-    fn ==(a: WindowState, b: WindowState) -> Bool {
-        a.maximized == b.maximized
-            and { a.fullscreen == b.fullscreen }
-            and { a.activated == b.activated }
-            and { a.resizing == b.resizing }
-            and { a.suspended == b.suspended }
-    }
-}
+impl Eq for WindowState {}
 
 // Focus / hover / animation marker components.
 pub struct KeyboardFocus

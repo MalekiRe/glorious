@@ -132,9 +132,9 @@ fn entries_onto(path: &str, deep: Bool, out: &mut Vec<DirEntry>) -> Result<(), I
                     Ok(m) =>
                         let kind = Metadata::file_type(m);
                         Vec::push(out, DirEntry { path: clone(&inner), name: name, file_type: kind });
-                        if(deep and { FileType::is_dir(kind) }) {
+                        when(deep and { FileType::is_dir(kind) }) {
                             match(entries_onto(String::as_str(&inner), true, out)) { Err(e) => failed = Some(e), Ok(_) => () }
-                        } else { () }
+                        }
                 };
                 i = i + 1
             };

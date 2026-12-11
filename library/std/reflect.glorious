@@ -290,8 +290,7 @@ impl<T> Reflect for Vec<T> where T: Reflect {
 // Each element described, in order.
 fn described_each<A, T>(v: &A, all: Bool, token: Unchecked) -> Vec<Described> where A: Indexed<Element = T>, T: Reflect {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < size_at(v) }) { Vec::push(&mut out, reflect_describe(element_at(v, i), all, token)); i = i + 1 };
+    for(0..size_at(v)) { i => Vec::push(&mut out, reflect_describe(element_at(v, i), all, token)); };
     out
 }
 impl Reflect for f64 {
