@@ -29,13 +29,18 @@ use front::names::{load};
 use collect::{Docs, collect, load_library};
 use render::{module_page, index_page, all_page, source_page, search_index, style, search_script};
 
-fn usage() -> &'static str { "usage: glorious-doc [--markdown] [--library LIB] [--library-docs URL] DIR|FILE OUT_DIR" }
+fn usage() -> &'static str {
+    "usage: glorious-doc [--markdown] [--library LIB] [--library-docs URL] [-h|--help] [-V|--version] DIR|FILE OUT_DIR"
+}
 
 fn dir_of(path: &str) -> String {
     let b = path.as_bytes();
     let mut k = b.len();
     let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; when(int(b[k]) == 47) { found = Some(k) } };
+    while({ found.is_none() and { k > 0 } }) {
+        k = k - 1;
+        when(int(b[k]) == 47) { found = Some(k) }
+    };
     match(found) { Some(at) => String::from(path.slice(0, at)), None => String::from(".") }
 }
 
@@ -47,7 +52,10 @@ fn base_of(path: &str) -> &str {
     let mut k = b.len();
     let mut from = 0;
     let mut going = true;
-    while({ going and { k > 0 } }) { k = k - 1; when(int(b[k]) == 47) { from = k + 1; going = false } };
+    while({ going and { k > 0 } }) {
+        k = k - 1;
+        when(int(b[k]) == 47) { from = k + 1; going = false }
+    };
     t.slice(from, t.len())
 }
 
@@ -62,30 +70,42 @@ fn library_for(file: &str) -> String / {std::host::FileRead} {
     while({ found.len() == 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
         let candidate = clone(&dir) + "/library";
-        when(readable((clone(&candidate) + "/prelude/core.glorious").as_str())) { found = candidate };
+        when(readable((clone(&candidate) + "/prelude/core.glorious").as_str())) {
+            found = candidate
+        };
         dir.push_str("/..")
     };
     found
 }
 
 fn put(out: &str, name: &str, text: &str) -> Bool / {std::host::FileWrite, std::host::Console} {
-    let path = String::from(out) + "/" + name;
+    let path = str_cat((out, "/", name));
     match(write_text(path.as_str(), text)) {
         Ok(_) => true,
-        Err(e) => eprintln((String::from("glorious-doc: ") + path.as_str() + ": could not be written (error " + e.code.to_string().as_str() + ")").as_str()); false
+        Err(e) =>
+            eprintln(str_cat((
+                "glorious-doc: ",
+                path.as_str(),
+                ": could not be written (error ",
+                e.code,
+                ")"
+            )).as_str());
+            false
     }
 }
 
 // Every file of the documentation into `out`; whether all were written.
-fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::FileWrite, std::host::FileChange, std::host::Console} {
+fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::FileWrite,
+    std::host::FileChange, std::host::Console} {
     let ext = if(md) { ".md" } else { ".html" };
     let mut ok = true;
-    for_n(d.pages.len()) { i =>
-        when(not(d.pages[i].external)) {
-            let name = clone(&d.pages[i].file) + ext;
-            let page = module_page(d, i, md);
-            when(not(put(out, name.as_str(), page.as_str()))) { ok = false }
-        }
+    for_n(d.pages.len()) {
+        i =>
+            when(not(d.pages[i].external)) {
+                let name = clone(&d.pages[i].file) + ext;
+                let page = module_page(d, i, md);
+                when(not(put(out, name.as_str(), page.as_str()))) { ok = false }
+            }
     };
     let index = index_page(d, title, md);
     when(not(put(out, (String::from("index") + ext).as_str(), index.as_str()))) { ok = false };
@@ -98,15 +118,22 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
         for_n(d.src_slugs.len()) { f => when(d.src_slugs[f].len() > 0) { any_src = true } };
         when(any_src) {
             match(make_dir(String::from(out) + "/src")) { _ => () };
-            for_n(d.src_slugs.len()) { f =>
-                when(d.src_slugs[f].len() > 0) {
-                    let sname = String::from("src/") + d.src_slugs[f].as_str() + ".html";
-                    let spage = source_page(d, f);
-                    when(not(put(out, sname.as_str(), spage.as_str()))) { ok = false }
-                }
+            for_n(d.src_slugs.len()) {
+                f =>
+                    when(d.src_slugs[f].len() > 0) {
+                        let sname = str_cat(("src/", d.src_slugs[f].as_str(), ".html"));
+                        let spage = source_page(d, f);
+                        when(not(put(out, sname.as_str(), spage.as_str()))) { ok = false }
+                    }
             }
         };
-        when(not(put(out, "search-index.js", (String::from("var SEARCH_INDEX = ") + search.as_str().trim_end() + ";\n").as_str()))) { ok = false };
+        when(
+            not(put(
+                out,
+                "search-index.js",
+                str_cat(("var SEARCH_INDEX = ", search.as_str().trim_end(), ";\n")).as_str()
+            ))
+        ) { ok = false };
         when(not(put(out, "search.js", search_script().as_str()))) { ok = false };
         when(not(put(out, "style.css", style().as_str()))) { ok = false }
     };
@@ -117,47 +144,86 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
 fn counts(d: &Docs) -> (usize, usize) {
     let mut pages = 0;
     let mut items = 0;
-    for_n(d.pages.len()) { i =>
-        when(not(d.pages[i].external)) { pages = pages + 1; items = items + d.pages[i].entries.len() }
+    for_n(d.pages.len()) {
+        i =>
+            when(not(d.pages[i].external)) {
+                pages = pages + 1;
+                items = items + d.pages[i].entries.len()
+            }
     };
     (pages, items)
 }
 
 fn main() -> i64 {
     run_host({
-        let a = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
+        let a = args() else { Vec::new() };
         let mut md = false;
-        let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
+        let mut show_help = false;
+        let mut show_version = false;
+        let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) {
+            Ok(Some(l)) => l,
+            _ => String::new()
+        };
         let mut docs_at = String::new();
         let mut plain: Vec<String> = Vec::new();
         let mut k = 1;
         while({ k < a.len() }) {
             let s = a[k].as_str();
             if(s == "--markdown") { md = true }
-            else if(s == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 }
-            else if(s == "--library-docs" and { k + 1 < a.len() }) { docs_at = clone(&a[k + 1]); k = k + 1 }
+            else if(s == "-h" or { s == "--help" }) { show_help = true }
+            else if(s == "-V" or { s == "--version" }) { show_version = true }
+            else if(s == "--library" and { k + 1 < a.len() }) {
+                library = clone(&a[k + 1]);
+                k = k + 1
+            }
+            else if(s == "--library-docs" and { k + 1 < a.len() }) {
+                docs_at = clone(&a[k + 1]);
+                k = k + 1
+            }
             else { Vec::push(&mut plain, clone(&a[k])) };
             k = k + 1
         };
-        let code = if(plain.len() != 2) { eprintln(usage()); 2 } else {
+        let code = if(show_help) {
+            println(usage());
+            0
+        } else if(show_version) {
+            println("glorious-doc 0.1.0");
+            0
+        } else if(plain.len() != 2) { eprintln(usage()); 2 } else {
             let what = plain[0].as_str();
             let out = plain[1].as_str();
             let is_library = readable((String::from(what) + "/prelude/core.glorious").as_str());
             let file = if(is_library or { what.ends_with(".glorious") }) { String::from(what) }
-                else { String::from(what) + "/" + base_of(what) + ".glorious" };
+            else { str_cat((what, "/", base_of(what), ".glorious")) };
             if(not(is_library) and { not(readable(file.as_str())) }) {
-                eprintln((String::from("glorious-doc: ") + what + ": neither the library nor a program").as_str()); 1
+                eprintln(str_cat((
+                    "glorious-doc: ",
+                    what,
+                    ": neither the library nor a program"
+                )).as_str());
+                1
             } else {
-                let lib = if(is_library) { String::from(what) } else if(library.len() > 0) { library } else { library_for(file.as_str()) };
+                let lib = if(is_library) { String::from(what) }
+                else if(library.len() > 0) { library } else { library_for(file.as_str()) };
                 let base = base_of(file.as_str());
-                let stem = if(base.ends_with(".glorious")) { base.slice(0, base.len() - 9) } else { base };
+                let stem = if(base.ends_with(".glorious")) { base.slice(0, base.len() - 9) }
+                else { base };
                 let d = if(is_library) { collect(load_library(lib.as_str()), true, "", "") }
-                    else { collect(load(file.as_str(), lib.as_str()), false, stem, docs_at.as_str()) };
-                let title = if(is_library) { String::from("The library") } else { String::from("Program ") + stem };
+                else { collect(load(file.as_str(), lib.as_str()), false, stem, docs_at.as_str()) };
+                let title = if(is_library) { String::from("The library") } else {
+                    String::from("Program ") + stem
+                };
                 match(make_dir(String::from(out))) { _ => () };
                 if(write_all(&d, out, title.as_str(), md)) {
                     let (pages, items) = counts(&d);
-                    println((String::from("glorious-doc: ") + pages.to_string().as_str() + " modules, " + items.to_string().as_str() + " items, in " + out).as_str());
+                    println(str_cat((
+                        "glorious-doc: ",
+                        pages,
+                        " modules, ",
+                        items,
+                        " items, in ",
+                        out
+                    )).as_str());
                     0
                 } else { 1 }
             }

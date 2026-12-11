@@ -7,10 +7,12 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $BootDir  = Join-Path $RepoRoot "build\bootstrap"
 $Glorious = if ($env:GLORIOUS) { $env:GLORIOUS } else { Join-Path $BootDir "glorious2.exe" }
-$GloriousBuild = if ($env:GLORIOUS_BUILD) { $env:GLORIOUS_BUILD } else { Join-Path $BootDir "glorious-build.exe" }
-$GloriousLsp   = if ($env:GLORIOUS_LSP) { $env:GLORIOUS_LSP } else { Join-Path $BootDir "glorious-lsp.exe" }
-$GloriousFmt   = if ($env:GLORIOUS_FMT) { $env:GLORIOUS_FMT } else { Join-Path $BootDir "glorious-fmt.exe" }
-$GloriousLint  = if ($env:GLORIOUS_LINT) { $env:GLORIOUS_LINT } else { Join-Path $BootDir "glorious-lint.exe" }
+$GloriousBuild  = if ($env:GLORIOUS_BUILD) { $env:GLORIOUS_BUILD } else { Join-Path $BootDir "glorious-build.exe" }
+$GloriousLsp    = if ($env:GLORIOUS_LSP) { $env:GLORIOUS_LSP } else { Join-Path $BootDir "glorious-lsp.exe" }
+$GloriousFmt    = if ($env:GLORIOUS_FMT) { $env:GLORIOUS_FMT } else { Join-Path $BootDir "glorious-fmt.exe" }
+$GloriousLint   = if ($env:GLORIOUS_LINT) { $env:GLORIOUS_LINT } else { Join-Path $BootDir "glorious-lint.exe" }
+$GloriousDoc    = if ($env:GLORIOUS_DOC) { $env:GLORIOUS_DOC } else { Join-Path $BootDir "glorious-doc.exe" }
+$GloriousVerify = if ($env:GLORIOUS_VERIFY) { $env:GLORIOUS_VERIFY } else { Join-Path $BootDir "glorious-verify.exe" }
 $LibDir   = if ($env:GLORIOUS_LIBRARY) { $env:GLORIOUS_LIBRARY } else { Join-Path $RepoRoot "library" }
 $RtPath   = if ($env:GLORIOUS_RT) { $env:GLORIOUS_RT } else { Join-Path $BootDir "libglorious_rt_win64.a" }
 
@@ -65,11 +67,13 @@ try {
     Write-Host "`n--- [0] Stage-2 Windows toolchain binaries (--help & --version) ---"
 
     $toolEntries = @(
-        @{ Name = "glorious2.exe";      Path = $Glorious },
-        @{ Name = "glorious-build.exe"; Path = $GloriousBuild },
-        @{ Name = "glorious-lsp.exe";   Path = $GloriousLsp },
-        @{ Name = "glorious-fmt.exe";   Path = $GloriousFmt },
-        @{ Name = "glorious-lint.exe";  Path = $GloriousLint }
+        @{ Name = "glorious2.exe";       Path = $Glorious },
+        @{ Name = "glorious-build.exe";  Path = $GloriousBuild },
+        @{ Name = "glorious-lsp.exe";    Path = $GloriousLsp },
+        @{ Name = "glorious-fmt.exe";    Path = $GloriousFmt },
+        @{ Name = "glorious-lint.exe";   Path = $GloriousLint },
+        @{ Name = "glorious-doc.exe";    Path = $GloriousDoc },
+        @{ Name = "glorious-verify.exe"; Path = $GloriousVerify }
     )
     foreach ($tool in $toolEntries) {
         Run-Check "$($tool.Name) --help & --version" {
@@ -86,6 +90,22 @@ try {
             }
             Pass "$($tool.Name) launched cleanly ($verOut)"
         }
+    }
+
+    Run-Check "glorious-doc.exe --help usage check" {
+        $docHelp = (& $GloriousDoc --help 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $docHelp -notmatch "glorious-doc") {
+            throw "glorious-doc.exe --help failed (exit=$LASTEXITCODE, out='$docHelp')"
+        }
+        Pass "glorious-doc.exe --help -> $docHelp"
+    }
+
+    Run-Check "glorious-verify.exe selftest (20/20 pure-Glorious CIC kernel checks)" {
+        $stOut = (& $GloriousVerify selftest 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $stOut -notmatch "10/10 PASSED" -or $stOut -notmatch "10/10 v2 kernel checks") {
+            throw "glorious-verify.exe selftest failed (exit=$LASTEXITCODE, out='$stOut')"
+        }
+        Pass "glorious-verify.exe selftest -> 20/20 CIC kernel checks passed"
     }
 
     Write-Host "`n--- [1] Frontend & IR backends (check, core, wasm, wgsl, ptx) ---"
@@ -502,7 +522,7 @@ fn main() {
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($cmdVer)) {
             throw "installed glorious.cmd --version failed (exit=$LASTEXITCODE, out='$cmdVer')"
         }
-        Pass "install.ps1 syntax, -DryRun, -FromLocal (all 5 .exe + glorious.cmd -> $cmdVer)"
+        Pass "install.ps1 syntax, -DryRun, -FromLocal (all 7 .exe + glorious.cmd -> $cmdVer)"
     }
 
 } finally {

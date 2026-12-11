@@ -24,7 +24,7 @@
   "activationEvents": [
     "onLanguage:glorious"
   ],
-  "main": "./out/extension.js",
+  "main": "./extension.js",
   "contributes": {
     "languages": [
       {
@@ -80,11 +80,9 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --no-dependencies"
+    "package": "sh ./package-vsix.sh"
   },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",

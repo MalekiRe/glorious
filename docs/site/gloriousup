@@ -8,6 +8,7 @@
 #   gloriousup default <toolchain>
 #   gloriousup update [toolchain]
 #   gloriousup target list
+#   gloriousup install-vscode [nightly|vX.Y.Z|--from-local <file.vsix>] [--sha256 FILE]
 #   gloriousup self update
 #   gloriousup self uninstall [-y]
 #   gloriousup --version | --help
@@ -143,7 +144,7 @@ EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
     done
     cur_tc=$(active_toolchain)
-    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
+    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify glorious-bindgen glorious-vm; do
         if [ -n "$cur_tc" ] && { [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/lib/glorious/$tool" ] || [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/bin/$tool" ]; }; then
             cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
 #!/bin/sh
@@ -269,13 +270,15 @@ cmd_show() {
         ver=$(toolchain_version "$tc_dir")
         printf '%s (version %s)\n' "$cur" "$ver"
         printf '  compiler: %s/bin/glorious2\n' "$GLORIOUS_HOME"
-        if [ -x "$GLORIOUS_HOME/bin/glorious-build" ]; then
-            printf '  build:    %s/bin/glorious-build\n' "$GLORIOUS_HOME"
-        fi
+        for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify glorious-vm; do
+            if [ -x "$GLORIOUS_HOME/bin/$tool" ]; then
+                printf '  tool:     %s/bin/%s\n' "$GLORIOUS_HOME" "$tool"
+            fi
+        done
         printf '  library:  %s/library\n' "$tc_dir"
         printf '  runtime:  %s/compiler/runtime\n' "$tc_dir"
     else
-        printf 'none (install one with `gloriousup toolchain install nightly`)\n'
+        printf "none (install one with 'gloriousup toolchain install nightly')\n"
     fi
 }
 
@@ -407,6 +410,102 @@ android-arm64 (installed — built-in)
 EOF
 }
 
+cmd_install_vscode() {
+    local_vsix=""
+    checksum_file=""
+    spec=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from-local)
+                [ $# -ge 2 ] || die "--from-local requires a .vsix path"
+                local_vsix=$2
+                shift 2
+                ;;
+            --sha256|--checksum)
+                [ $# -ge 2 ] || die "$1 requires a checksum file path"
+                checksum_file=$2
+                shift 2
+                ;;
+            -h|--help)
+                cat <<'EOF'
+usage: gloriousup install-vscode [CHANNEL|--from-local <file.vsix>] [--sha256 FILE]
+
+Downloads `glorious-vscode.vsix` from GitHub Releases (default: nightly) and
+installs it with `code --install-extension` if VS Code is on PATH, or prints
+the exact install command.
+EOF
+                return 0
+                ;;
+            -*)
+                die "unknown option for install-vscode: $1"
+                ;;
+            *)
+                spec=$1
+                shift
+                ;;
+        esac
+    done
+
+    mkdir -p "$GLORIOUS_HOME/editors"
+    vsix_dest="$GLORIOUS_HOME/editors/glorious-vscode.vsix"
+
+    if [ -n "$local_vsix" ]; then
+        [ -f "$local_vsix" ] || die "local VSIX not found: $local_vsix"
+        if [ -n "$checksum_file" ]; then
+            verify_sha256 "$local_vsix" "$checksum_file"
+        elif [ -f "${local_vsix}.sha256" ]; then
+            verify_sha256 "$local_vsix" "${local_vsix}.sha256"
+        else
+            info "warning: no .sha256 file found alongside $local_vsix; skipping checksum check"
+        fi
+        cp "$local_vsix" "$vsix_dest"
+    else
+        [ -n "$spec" ] || spec="${GLORIOUS_CHANNEL:-nightly}"
+        if [ -n "${GLORIOUS_RELEASE_URL:-}" ]; then
+            trimmed="${GLORIOUS_RELEASE_URL%/}"
+            case "$trimmed" in
+                */download) base_url="${trimmed}/${spec}" ;;
+                *)          base_url="$trimmed" ;;
+            esac
+        elif [ "$spec" = "latest" ]; then
+            base_url="https://github.com/${GLORIOUS_REPO}/releases/latest/download"
+        else
+            base_url="https://github.com/${GLORIOUS_REPO}/releases/download/${spec}"
+        fi
+
+        dl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gloriousup-vsix.XXXXXX")
+        trap 'rm -rf "$dl_tmp"' EXIT
+
+        vsix_name="glorious-vscode.vsix"
+        info "downloading ${base_url}/${vsix_name}"
+        download_file "${base_url}/${vsix_name}" "$dl_tmp/$vsix_name"
+        if command -v curl >/dev/null 2>&1; then
+            if curl -fsSL --retry 2 -o "$dl_tmp/${vsix_name}.sha256" "${base_url}/${vsix_name}.sha256" 2>/dev/null; then
+                verify_sha256 "$dl_tmp/$vsix_name" "$dl_tmp/${vsix_name}.sha256"
+            fi
+        elif command -v wget >/dev/null 2>&1; then
+            if wget -qO "$dl_tmp/${vsix_name}.sha256" "${base_url}/${vsix_name}.sha256" 2>/dev/null; then
+                verify_sha256 "$dl_tmp/$vsix_name" "$dl_tmp/${vsix_name}.sha256"
+            fi
+        fi
+        cp "$dl_tmp/$vsix_name" "$vsix_dest"
+        rm -rf "$dl_tmp"
+        trap - EXIT
+    fi
+
+    info "saved VS Code extension to $vsix_dest"
+    if command -v code >/dev/null 2>&1; then
+        info "installing into VS Code via 'code --install-extension'..."
+        code --install-extension "$vsix_dest" --force || die "code --install-extension failed; try manually: code --install-extension \"$vsix_dest\""
+        info "VS Code extension installed successfully"
+    else
+        info "VS Code CLI ('code') was not found on PATH."
+        printf 'Run this command once VS Code is installed:\n\n'
+        printf '    code --install-extension "%s"\n' "$vsix_dest"
+    fi
+}
+
 cmd_self_update() {
     mkdir -p "$GLORIOUS_HOME/bin"
     download_file "${SITE_BASE%/}/gloriousup" "$GLORIOUS_HOME/bin/gloriousup.new"
@@ -458,6 +557,7 @@ SUBCOMMANDS:
     default <TOOLCHAIN>               Set the default active toolchain
     update [TOOLCHAIN]                Update the active (or specified) toolchain from GitHub Releases
     target list                       List built-in zero-install compilation targets
+    install-vscode [SPEC] [OPTS]      Download & install the Glorious VS Code extension (.vsix)
     self update                       Update gloriousup itself
     self uninstall [-y]               Uninstall gloriousup and all Glorious toolchains
     --version                         Print gloriousup version
@@ -515,6 +615,10 @@ main() {
                 add)  info "all Glorious targets (Linux, Windows, WASM, PTX, SPIR-V, WGSL, C99, Android) are built in" ;;
                 *)    die "unknown target subcommand: $sub" ;;
             esac
+            ;;
+        install-vscode)
+            shift
+            cmd_install_vscode "$@"
             ;;
         self)
             shift

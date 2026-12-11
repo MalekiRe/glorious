@@ -157,7 +157,7 @@ exec "$bin" "$@"
 EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
     done
-    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
+    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify glorious-bindgen glorious-vm; do
         if [ -x "$TC_DIR/lib/glorious/$tool" ] || [ -x "$TC_DIR/bin/$tool" ]; then
             cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
 #!/bin/sh
@@ -335,7 +335,7 @@ VER_STR=$([ -f "$TC_DIR/VERSION" ] && head -n 1 "$TC_DIR/VERSION" || printf '%s'
 info "Glorious $VER_STR installed successfully into $GLORIOUS_HOME"
 printf '  Active toolchain: %s\n' "$TOOLCHAIN_NAME"
 printf '  Binaries:         %s/bin\n' "$GLORIOUS_HOME"
-printf '  Tools:            glorious2, glorious, glorious-build, glorious-lsp, glorious-fmt, glorious-lint, gloriousup\n'
+printf '  Tools:            glorious2, glorious, glorious-build, glorious-lsp, glorious-fmt, glorious-lint, glorious-doc, glorious-verify, glorious-vm, gloriousup\n'
 printf '  Stdlib:           %s/library\n' "$TC_DIR"
 
 if [ "$NO_MODIFY_PATH" -eq 0 ]; then

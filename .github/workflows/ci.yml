@@ -3,10 +3,12 @@
 #   - formal:     checks all Lean 4 Core soundness proofs (`compiler/proofs`, zero sorry).
 #   - vm:         builds and tests the sandboxed bytecode VM (`compiler/vm/`).
 #   - bootstrap:  zero-Lean C99 bootstrap -> native runtime + Stage 1 gloriousc (bit-for-bit
-#                 Core IR identity) -> Stage 1 glorious2 -> builds glorious-build, glorious-lsp,
-#                 glorious-fmt -> runs native suite, glorious-build tests, and LSP tests ->
+#                 Core IR identity) -> Stage 1 glorious2 -> builds all 7 Stage-2 tools
+#                 (glorious2, glorious-build, glorious-lsp, glorious-fmt, glorious-lint,
+#                 glorious-doc, glorious-verify) for Linux & Windows x86-64 -> runs suites ->
 #                 publishes Stage 2 toolchain artifacts.
-#   - release:    on `v*` tags, packages and publishes the Linux x86-64 release tarball.
+#   - release:    on master / `v*` tags, packages and publishes Linux x86-64 tarball,
+#                 Windows x86-64 zip, and zero-dependency VS Code `.vsix` extension.
 name: CI
 
 on:
@@ -37,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
-        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/hooks/pre-push
+        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh docs/site/install.sh docs/site/gloriousup editors/vscode/package-vsix.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/hooks/pre-push
 
   formal:
     name: formal (Lean 4 Core soundness proofs)
@@ -118,7 +120,7 @@ jobs:
           echo "$HOME/zig-linux-x86_64-${ZIG_VER}" >> "$GITHUB_PATH"
       - name: Zero-Lean C99 bootstrap + Core IR fixed-point verification
         run: sh compiler/bootstrap/bootstrap.sh build/bootstrap
-      - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt, glorious-lint)
+      - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt, glorious-lint, glorious-doc, glorious-verify)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
@@ -130,6 +132,10 @@ jobs:
           cp build/fmt/bin/fmt build/bootstrap/glorious-fmt
           build/bootstrap/glorious-build --manifest-path packages/tools/lint --target-dir build/lint build --bin lint
           cp build/lint/bin/lint build/bootstrap/glorious-lint
+          build/bootstrap/glorious-build --manifest-path packages/tools/doc --target-dir build/doc build --bin doc
+          cp build/doc/bin/doc build/bootstrap/glorious-doc
+          build/bootstrap/glorious-build --manifest-path packages/tools/verify --target-dir build/verify build --bin verify
+          cp build/verify/bin/verify build/bootstrap/glorious-verify
           cp compiler/runtime/libglorious_rt.a build/bootstrap/libglorious_rt.a
           ls -lh build/bootstrap/
       - name: Lint & format gate (glorious-lint + glorious-fmt --check)
@@ -267,7 +273,7 @@ jobs:
           sh tests/ci/test-gpu-diag.sh
           sh tests/ci/test-gpu-os.sh
           sh tests/ci/test-gpu-inspect.sh
-      - name: Cross-compile Windows x86-64 toolchain (all 5 Stage-2 tools + libglorious_rt_win64.a)
+      - name: Cross-compile Windows x86-64 toolchain (all 7 Stage-2 tools + libglorious_rt_win64.a)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
@@ -282,10 +288,14 @@ jobs:
           cp build/fmt-win64/x86_64-windows-gnu/debug/fmt.exe build/bootstrap/glorious-fmt.exe
           build/bootstrap/glorious-build --manifest-path packages/tools/lint --target-dir build/lint-win64 build --bin lint --target x86_64-windows-gnu
           cp build/lint-win64/x86_64-windows-gnu/debug/lint.exe build/bootstrap/glorious-lint.exe
+          build/bootstrap/glorious-build --manifest-path packages/tools/doc --target-dir build/doc-win64 build --bin doc --target x86_64-windows-gnu
+          cp build/doc-win64/x86_64-windows-gnu/debug/doc.exe build/bootstrap/glorious-doc.exe
+          build/bootstrap/glorious-build --manifest-path packages/tools/verify --target-dir build/verify-win64 build --bin verify --target x86_64-windows-gnu
+          cp build/verify-win64/x86_64-windows-gnu/debug/verify.exe build/bootstrap/glorious-verify.exe
           win_rt=$(ls "$GLORIOUS_CACHE_DIR"/rt/libglorious_rt_x86_64-windows-gnu_*.a | head -n 1)
           cp "$win_rt" build/bootstrap/libglorious_rt_win64.a
-          file build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe build/bootstrap/glorious-fmt.exe build/bootstrap/glorious-lint.exe
-          ls -lh build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe build/bootstrap/glorious-fmt.exe build/bootstrap/glorious-lint.exe build/bootstrap/libglorious_rt_win64.a
+          file build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe build/bootstrap/glorious-fmt.exe build/bootstrap/glorious-lint.exe build/bootstrap/glorious-doc.exe build/bootstrap/glorious-verify.exe
+          ls -lh build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/glorious-lsp.exe build/bootstrap/glorious-fmt.exe build/bootstrap/glorious-lint.exe build/bootstrap/glorious-doc.exe build/bootstrap/glorious-verify.exe build/bootstrap/libglorious_rt_win64.a
       - name: Upload Stage 2 toolchain artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -297,6 +307,8 @@ jobs:
             build/bootstrap/glorious-lsp
             build/bootstrap/glorious-fmt
             build/bootstrap/glorious-lint
+            build/bootstrap/glorious-doc
+            build/bootstrap/glorious-verify
             build/bootstrap/libglorious_rt.a
           retention-days: 14
       - name: Upload Windows x86-64 toolchain artifact (glorious-win64)
@@ -309,6 +321,8 @@ jobs:
             build/bootstrap/glorious-lsp.exe
             build/bootstrap/glorious-fmt.exe
             build/bootstrap/glorious-lint.exe
+            build/bootstrap/glorious-doc.exe
+            build/bootstrap/glorious-verify.exe
             build/bootstrap/libglorious_rt_win64.a
           retention-days: 14
 
@@ -369,16 +383,17 @@ jobs:
         with:
           name: glorious-vm
           path: compiler/vm/target/release
-      - name: Package Linux x86-64 & Windows x86-64 release archives
+      - name: Package Linux x86-64, Windows x86-64, and VS Code (.vsix) release assets
         run: |
-          chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm docs/site/gloriousup docs/site/install.sh
+          chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm docs/site/gloriousup docs/site/install.sh editors/vscode/package-vsix.sh
           mkdir -p dist
 
-          # Linux x86-64 self-contained toolchain tarball
+          # Linux x86-64 self-contained toolchain tarball (all 7 Stage-2 tools + gloriousc + glorious-vm + gloriousup)
           LDIR="dist/stage-linux/glorious-linux-x86_64"
           mkdir -p "$LDIR/bin" "$LDIR/compiler/runtime"
           cp build/bootstrap/glorious2 build/bootstrap/gloriousc build/bootstrap/glorious-build \
              build/bootstrap/glorious-lsp build/bootstrap/glorious-fmt build/bootstrap/glorious-lint \
+             build/bootstrap/glorious-doc build/bootstrap/glorious-verify \
              compiler/vm/target/release/glorious-vm docs/site/gloriousup "$LDIR/bin/"
           cp build/bootstrap/libglorious_rt.a "$LDIR/compiler/runtime/"
           cp -R library "$LDIR/library"
@@ -386,17 +401,21 @@ jobs:
           tar -C dist/stage-linux -czf dist/glorious-linux-x86_64.tar.gz glorious-linux-x86_64
           (cd dist && sha256sum glorious-linux-x86_64.tar.gz > glorious-linux-x86_64.tar.gz.sha256)
 
-          # Windows x86-64 self-contained toolchain zip
+          # Windows x86-64 self-contained toolchain zip (all 7 Stage-2 tools)
           WDIR="dist/stage-win/glorious-windows-x86_64"
           mkdir -p "$WDIR/bin" "$WDIR/compiler/runtime"
           cp build/win64/glorious2.exe build/win64/glorious-build.exe \
              build/win64/glorious-lsp.exe build/win64/glorious-fmt.exe \
-             build/win64/glorious-lint.exe "$WDIR/bin/"
+             build/win64/glorious-lint.exe build/win64/glorious-doc.exe \
+             build/win64/glorious-verify.exe "$WDIR/bin/"
           cp build/win64/libglorious_rt_win64.a "$WDIR/compiler/runtime/"
           cp -R library "$WDIR/library"
           cp README.md "$WDIR/"
           (cd dist/stage-win/glorious-windows-x86_64 && zip -rq ../../glorious-windows-x86_64.zip .)
           (cd dist && sha256sum glorious-windows-x86_64.zip > glorious-windows-x86_64.zip.sha256)
+
+          # VS Code extension (.vsix + .sha256, zero external npm dependencies)
+          sh editors/vscode/package-vsix.sh -o dist/glorious-vscode.vsix --sha256
 
           # Installer scripts
           cp docs/site/install.sh docs/site/install.ps1 docs/site/gloriousup dist/
@@ -414,7 +433,7 @@ jobs:
             gh release create "$TAG" dist/* --title "Glorious $VERSION" --notes-file notes.md --verify-tag $PRE
           else
             SHORT_SHA="${GITHUB_SHA::8}"
-            printf 'Rolling nightly prebuilt Glorious toolchains for Linux x86-64 and Windows x86-64 (commit `%s`).\n\nInstall with one command:\n- Linux / macOS: `curl -sSf https://malekire.github.io/glorious/install.sh | sh`\n- Windows (PowerShell): `irm https://malekire.github.io/glorious/install.ps1 | iex`\n' "$SHORT_SHA" > nightly-notes.md
+            printf 'Rolling nightly prebuilt Glorious toolchains (`glorious2`, `glorious-build`, `glorious-lsp`, `glorious-fmt`, `glorious-lint`, `glorious-doc`, `glorious-verify`, plus `glorious-vm` on Linux) and VS Code extension (`glorious-vscode.vsix`) for commit `%s`.\n\nInstall with one command:\n- Linux / macOS: `curl -sSf https://malekire.github.io/glorious/install.sh | sh`\n- Windows (PowerShell): `irm https://malekire.github.io/glorious/install.ps1 | iex`\n- VS Code extension: `gloriousup install-vscode` (or `code --install-extension glorious-vscode.vsix`)\n' "$SHORT_SHA" > nightly-notes.md
             if gh release view nightly >/dev/null 2>&1; then
               gh release upload nightly dist/* --clobber
               gh release edit nightly --title "Glorious Nightly ($SHORT_SHA)" --notes-file nightly-notes.md --target "$GITHUB_SHA"

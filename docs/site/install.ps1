@@ -5,9 +5,10 @@
 .DESCRIPTION
     Downloads (or installs offline via -FromLocal) the Glorious Windows x86-64 toolchain
     (`glorious2.exe`, `glorious-build.exe`, `glorious-lsp.exe`, `glorious-fmt.exe`,
-    `glorious-lint.exe`), standard library (`library\`), and runtime (`compiler\runtime\`),
-    verifies the SHA-256 checksum, installs all shipped `.exe` tools and `glorious.cmd`
-    into `$env:USERPROFILE\.glorious\bin`, and configures user environment variables.
+    `glorious-lint.exe`, `glorious-doc.exe`, `glorious-verify.exe`), standard library
+    (`library\`), and runtime (`compiler\runtime\`), verifies the SHA-256 checksum,
+    installs all shipped `.exe` tools and `glorious.cmd` into `$env:USERPROFILE\.glorious\bin`,
+    and configures user environment variables.
 
 .EXAMPLE
     irm https://malekire.github.io/glorious/install.ps1 | iex
@@ -70,7 +71,7 @@ if ($DryRun) {
     Write-Host "  Source:        $(if ($FromLocal -ne '') { $FromLocal } else { $downloadUrl })"
     Write-Host "  GloriousHome:  $GloriousHome"
     Write-Host "  BinDir:        $(Join-Path $GloriousHome 'bin')"
-    Write-Host "  Tools:         glorious2, glorious (glorious.cmd), glorious-build, glorious-lsp, glorious-fmt, glorious-lint"
+    Write-Host "  Tools:         glorious2, glorious (glorious.cmd), glorious-build, glorious-lsp, glorious-fmt, glorious-lint, glorious-doc, glorious-verify"
     return
 }
 
@@ -197,7 +198,7 @@ try {
     Write-Info "Glorious ($tcName) is installed into $GloriousHome!"
     Write-Host "  Binaries: $binDir"
     Write-Host "  Stdlib:   $libDir"
-    Write-Host "  Tools:    glorious2, glorious-build, glorious-lsp, glorious-fmt, glorious-lint"
+    Write-Host "  Tools:    glorious2, glorious-build, glorious-lsp, glorious-fmt, glorious-lint, glorious-doc, glorious-verify"
     if ($installedTools.Count -gt 0) {
         Write-Host "  Shipped:  $($installedTools -join ', ')"
     }
@@ -208,6 +209,11 @@ try {
     Write-Host "  glorious-lsp --help"
     Write-Host "  glorious-fmt --help"
     Write-Host "  glorious-lint --help"
+    Write-Host "  glorious-doc --help"
+    Write-Host "  glorious-verify selftest"
+    Write-Host ""
+    Write-Host "VS Code extension (.vsix):"
+    Write-Host "  https://github.com/$Repo/releases/download/$Channel/glorious-vscode.vsix"
 } finally {
     if (Test-Path -LiteralPath $work) {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

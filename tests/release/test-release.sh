@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # test-release.sh — End-to-end verification of:
-#   1. Shell script syntax checks (install.sh, gloriousup, package-release.sh, test-release.sh)
+#   1. Shell script syntax checks (install.sh, gloriousup, package-release.sh, package-vsix.sh, test-release.sh)
 #   2. packages/apps/glorious_grep  (multi-threaded ripgrep-style CLI vs system grep -rn)
 #   3. packages/apps/glorious_kv    (linear Use<[1,1]> KV engine + 100% byte-boundary ACID crash tests + CLI)
 #   4. packages/apps/glorious_render (CPU SIMD F32x4 + 64B SoaVec PPM renderer + zero-unsafe PTX & WGSL compile)
-#   5. package-release.sh -> reproducible tarball + .sha256
-#   6. install.sh --from-local -> clean temp GLORIOUS_HOME + tamper rejection + gloriousup CLI + compile/run fresh app
+#   5. package-release.sh -> reproducible tarball + .sha256, and package-vsix.sh -> valid VS Code .vsix + .sha256
+#   6. install.sh --from-local -> clean temp GLORIOUS_HOME + tamper rejection + gloriousup CLI (incl. install-vscode) + all 7 tools + compile/run fresh app
 #
 # CPU-only: NEVER executes CUDA/Vulkan on any GPU!
 set -euo pipefail
@@ -44,12 +44,21 @@ sh -n "$ROOT/tests/release/install.sh"
 sh -n "$ROOT/tests/release/gloriousup"
 sh -n "$ROOT/docs/site/install.sh"
 sh -n "$ROOT/docs/site/gloriousup"
+sh -n "$ROOT/editors/vscode/package-vsix.sh"
 bash -n "$ROOT/tests/release/package-release.sh"
 bash -n "$ROOT/tests/release/test-release.sh"
 diff -u "$ROOT/docs/site/install.sh" "$ROOT/tests/release/install.sh"
 diff -u "$ROOT/docs/site/install.ps1" "$ROOT/tests/release/install.ps1"
 diff -u "$ROOT/docs/site/gloriousup" "$ROOT/tests/release/gloriousup"
-ok "POSIX sh -n, bash -n, and 100% sync between docs/site and tests/release installers"
+sh "$ROOT/docs/site/install.sh" --help | grep -q "Glorious Toolchain Installer"
+for tool in glorious2 glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify; do
+    grep -q "$tool" "$ROOT/docs/site/install.sh"
+    grep -q "$tool" "$ROOT/docs/site/install.ps1"
+    grep -q "$tool" "$ROOT/docs/site/gloriousup"
+    grep -q "$tool" "$ROOT/docs/site/index.html"
+done
+grep -q "https://github.com/MalekiRe/glorious/releases/download/nightly/glorious-vscode.vsix" "$ROOT/docs/site/index.html"
+ok "POSIX sh -n, bash -n, installer/site 7-tool coverage, and 100% sync between docs/site and tests/release"
 
 # Build shared runtime archive in $TMP (never modifying $ROOT/compiler/)
 RT="$TMP/libglorious_rt.a"
@@ -222,6 +231,38 @@ grep -q '/README\.md$' "$TMP/tar_listing.txt"
 grep -q '/LICENSE$' "$TMP/tar_listing.txt"
 ok "package-release.sh produced verified reproducible tarball ($(basename "$TARBALL"))"
 
+# Package and validate zero-dependency VS Code extension (.vsix + .sha256)
+VSIX_FILE="$PKG_DIR/glorious-vscode.vsix"
+sh "$ROOT/editors/vscode/package-vsix.sh" -o "$VSIX_FILE" --sha256
+[[ -f "$VSIX_FILE" ]]
+[[ -f "${VSIX_FILE}.sha256" ]]
+(cd "$PKG_DIR" && sha256sum -c "glorious-vscode.vsix.sha256")
+python3 - "$VSIX_FILE" <<'PY'
+import json, sys, xml.etree.ElementTree as ET, zipfile
+vsix_path = sys.argv[1]
+with zipfile.ZipFile(vsix_path, "r") as zf:
+    assert zf.testzip() is None, "corrupt vsix zip"
+    names = set(zf.namelist())
+    required = [
+        "[Content_Types].xml",
+        "extension.vsixmanifest",
+        "extension/package.json",
+        "extension/extension.js",
+        "extension/language-configuration.json",
+        "extension/syntaxes/glorious.tmLanguage.json",
+    ]
+    for req in required:
+        assert req in names, f"missing {req} in vsix"
+    ET.fromstring(zf.read("[Content_Types].xml"))
+    manifest = ET.fromstring(zf.read("extension.vsixmanifest"))
+    assert manifest.tag.endswith("PackageManifest")
+    pkg = json.loads(zf.read("extension/package.json"))
+    assert pkg["main"] == "./extension.js"
+    assert pkg["name"] == "glorious-lang"
+    assert len(zf.read("extension/extension.js")) > 1000
+PY
+ok "package-vsix.sh produced verified VS Code .vsix archive ($(basename "$VSIX_FILE"))"
+
 # ----------------------------------------------------------------
 # 5. Offline Install via install.sh --from-local & gloriousup CLI
 # ----------------------------------------------------------------
@@ -248,6 +289,10 @@ GLORIOUS_HOME="$INST_HOME" sh "$ROOT/tests/release/install.sh" --from-local "$TA
 ok "install.sh --from-local installed glorious2, gloriousup, library/, and runtime into clean GLORIOUS_HOME"
 
 # Exercise gloriousup CLI subcommands
+GLORIOUS_HOME="$INST_HOME" "$INST_HOME/bin/gloriousup" --help | tee "$TMP/gup_help.log"
+grep -q "install-vscode" "$TMP/gup_help.log"
+ok "gloriousup --help reported all subcommands including install-vscode"
+
 GLORIOUS_HOME="$INST_HOME" "$INST_HOME/bin/gloriousup" show | tee "$TMP/gup_show.log"
 grep -q "nightly" "$TMP/gup_show.log"
 ok "gloriousup show reported active toolchain & paths"
@@ -260,6 +305,28 @@ for tgt in linux-x86_64 windows-x86_64 wasm32-wasi ptx-sm86 ptx-sm120a spirv wgs
     grep -q "$tgt" "$TMP/gup_targets.log"
 done
 ok "gloriousup target list reported all 9 built-in zero-install targets"
+
+# Test gloriousup install-vscode --from-local (offline + SHA-256 verification + tamper rejection)
+BAD_VSIX="$TMP/tampered.vsix"
+cp "$VSIX_FILE" "$BAD_VSIX"
+printf 'tamper' >> "$BAD_VSIX"
+cp "${VSIX_FILE}.sha256" "${BAD_VSIX}.sha256"
+if GLORIOUS_HOME="$INST_HOME" "$INST_HOME/bin/gloriousup" install-vscode --from-local "$BAD_VSIX" >/dev/null 2>&1; then
+    echo "FAIL: gloriousup install-vscode accepted a tampered .vsix!" >&2
+    exit 1
+fi
+# Run with minimal PATH (without VS Code `code` binary) so it saves .vsix and prints install command
+NO_CODE_BIN="$TMP/no_code_bin"
+mkdir -p "$NO_CODE_BIN"
+for cmd in sh awk basename cp dirname head mkdir mktemp rm sha256sum shasum openssl printf; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
+    if [[ -n "$p" ]]; then ln -sf "$p" "$NO_CODE_BIN/$cmd"; fi
+done
+vsix_out=$(PATH="$NO_CODE_BIN" GLORIOUS_HOME="$INST_HOME" "$INST_HOME/bin/gloriousup" install-vscode --from-local "$VSIX_FILE" 2>&1)
+printf '%s\n' "$vsix_out"
+[[ -f "$INST_HOME/editors/glorious-vscode.vsix" ]]
+printf '%s\n' "$vsix_out" | grep -q "code --install-extension"
+ok "gloriousup install-vscode verified SHA-256, rejected tamper, saved .vsix & printed code install command"
 
 # Install a second toolchain offline and switch default via gloriousup
 GLORIOUS_HOME="$INST_HOME" "$INST_HOME/bin/gloriousup" toolchain install --from-local "$TARBALL" --name v0.2.0
@@ -300,14 +367,21 @@ EOF
     out=$(timeout 30s "$FRESH_DIR/hello")
     echo "  fresh app output: $out"
     [[ "$out" == "HELLO_INSTALLED_GLORIOUS sum=100" ]]
-    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint; do
+    checked_tools=0
+    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify; do
         if [[ -x "$INST_HOME/bin/$tool" ]]; then
             env -u GLORIOUS -u GLORIOUS_LIBRARY -u GLORIOUS_RT -u GLORIOUS_RT_SRC \
                 GLORIOUS_HOME="$INST_HOME" timeout 30s "$INST_HOME/bin/$tool" --help >/dev/null 2>&1
             env -u GLORIOUS -u GLORIOUS_LIBRARY -u GLORIOUS_RT -u GLORIOUS_RT_SRC \
                 GLORIOUS_HOME="$INST_HOME" timeout 30s "$INST_HOME/bin/$tool" --version >/dev/null 2>&1
+            checked_tools=$((checked_tools + 1))
         fi
     done
+    if [[ -x "$INST_HOME/bin/glorious-verify" ]]; then
+        env -u GLORIOUS -u GLORIOUS_LIBRARY -u GLORIOUS_RT -u GLORIOUS_RT_SRC \
+            GLORIOUS_HOME="$INST_HOME" timeout 30s "$INST_HOME/bin/glorious-verify" selftest | grep -q "10/10 PASSED"
+    fi
+    echo "  verified $checked_tools installed Stage-2 companion tool(s) alongside glorious2"
 )
 ok "fresh Glorious program compiled & executed cleanly using installed toolchain"
 

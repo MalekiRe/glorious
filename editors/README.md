@@ -24,22 +24,23 @@ sh packages/tools/build/tool.sh packages/tools/lsp lsp build/bootstrap/glorious-
 
 ## VS Code (`editors/vscode/`)
 
-### Install from source (development or `.vsix` package)
+### One-command install (prebuilt `.vsix`)
 
 ```sh
-cd editors/vscode
-npm install
-npm run compile
+gloriousup install-vscode
 ```
 
-To package a `.vsix` and install it into VS Code:
+Or download `glorious-vscode.vsix` from GitHub Releases and run:
 
 ```sh
-cd editors/vscode
-npm install
-npm run compile
-npx @vscode/vsce package
-code --install-extension glorious-lang-0.1.0.vsix
+code --install-extension glorious-vscode.vsix
+```
+
+### Package `.vsix` from source (zero npm dependencies)
+
+```sh
+sh editors/vscode/package-vsix.sh -o glorious-vscode.vsix
+code --install-extension glorious-vscode.vsix
 ```
 
 ### Settings

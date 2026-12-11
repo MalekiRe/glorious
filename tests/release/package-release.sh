@@ -3,7 +3,7 @@
 #
 # Creates `glorious-<version>-<target>.tar.gz` and `glorious-<version>-<target>.tar.gz.sha256`
 # containing:
-#   - `lib/glorious/{glorious2,glorious-build,glorious-lsp,glorious-fmt,glorious-lint}` + relocatable `bin/` wrappers
+#   - `lib/glorious/{glorious2,glorious-build,glorious-lsp,glorious-fmt,glorious-lint,glorious-doc,glorious-verify}` + relocatable `bin/` wrappers
 #   - `bin/gloriousup` (rustup-style toolchain manager)
 #   - `library/` (full Glorious prelude & stdlib)
 #   - `compiler/runtime/` (runtime sources + prebuilt `libglorious_rt.a`)
@@ -156,7 +156,7 @@ EOF
 done
 
 COMP_DIR=$(dirname "$COMPILER")
-for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-doc glorious-verify glorious-vm; do
     tool_src=""
     if [[ -n "$TOOLS_DIR" && -x "$TOOLS_DIR/$tool" ]]; then
         tool_src="$TOOLS_DIR/$tool"
