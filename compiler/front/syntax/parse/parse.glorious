@@ -36,8 +36,12 @@ struct P {
 
 struct FnSig { generic: Bool, params: Vec<(usize, usize)>, result: (usize, usize) }
 fn no_sig() -> FnSig { FnSig { generic: false, params: Vec::new(), result: (0, 0) } }
+fn clone_fn_sig(s: &FnSig) -> FnSig { FnSig { generic: s.generic, params: clone(&s.params), result: s.result } }
 struct StructSig { generic: Bool, fields: Vec<(String, usize, usize)> }
 fn no_struct() -> StructSig { StructSig { generic: false, fields: Vec::new() } }
+fn clone_struct_sig(s: &StructSig) -> StructSig {
+    StructSig { generic: s.generic, fields: map_n(s.fields.len()) { i => (clone(&s.fields[i].0), s.fields[i].1, s.fields[i].2) } }
+}
 enum BoundKind { Other, Fn, RunsIn, Use, Known }
 impl Use<[0, *]> for BoundKind {}
 struct BoundRec { subject: String, which: BoundKind, ranked: Bool, odd: Bool }
@@ -222,12 +226,29 @@ fn skip_one(p: &mut P) { node(p, Kind::Error) { p => when(not(at_p(p, ")") or { 
 
 // Linear `Use<[1, 1]>` speculative parse transaction: every speculative parse
 // MUST explicitly call either `txn_commit` or `txn_rollback`.
-struct ParseTxn { at: usize, raw: usize, found: usize, errors: usize, blog: usize }
+struct ParseTxn {
+    at: usize, raw: usize, found: usize, errors: usize, blog: usize,
+    texts: usize, array_rest: Bool, last_name: usize,
+    want_sig: Bool, fn_sig: FnSig, extern_fns: usize, strukt: StructSig
+}
 impl Use<[1, 1]> for ParseTxn {}
-fn txn_begin(p: &P) -> ParseTxn { ParseTxn { at: p.at, raw: p.raw.len(), found: p.found.len(), errors: p.errors, blog: p.blog.len() } }
+fn txn_begin(p: &P) -> ParseTxn {
+    ParseTxn {
+        at: p.at, raw: p.raw.len(), found: p.found.len(), errors: p.errors, blog: p.blog.len(),
+        texts: p.texts, array_rest: p.array_rest, last_name: p.last_name,
+        want_sig: p.want_sig, fn_sig: clone_fn_sig(&p.fn_sig), extern_fns: p.extern_fns, strukt: clone_struct_sig(&p.strukt)
+    }
+}
 fn txn_ok(p: &P, t: &ParseTxn) -> Bool { p.errors == t.errors }
-fn txn_commit(t: ParseTxn) { let ParseTxn { at: _, raw: _, found: _, errors: _, blog: _ } = t; () }
-fn txn_rollback(p: &mut P, t: ParseTxn) { let ParseTxn { at, raw, found, errors, blog } = t; p.at = at; Vec::truncate(&mut p.raw, raw); Vec::truncate(&mut p.found, found); Vec::truncate(&mut p.blog, blog); p.errors = errors }
+fn txn_commit(t: ParseTxn) {
+    let ParseTxn { at: _, raw: _, found: _, errors: _, blog: _, texts: _, array_rest: _, last_name: _, want_sig: _, fn_sig: _, extern_fns: _, strukt: _ } = t; ()
+}
+fn txn_rollback(p: &mut P, t: ParseTxn) {
+    let ParseTxn { at, raw, found, errors, blog, texts, array_rest, last_name, want_sig, fn_sig, extern_fns, strukt } = t;
+    p.at = at; Vec::truncate(&mut p.raw, raw); Vec::truncate(&mut p.found, found); Vec::truncate(&mut p.blog, blog); p.errors = errors;
+    p.texts = texts; p.array_rest = array_rest; p.last_name = last_name;
+    p.want_sig = want_sig; p.fn_sig = fn_sig; p.extern_fns = extern_fns; p.strukt = strukt
+}
 fn push_flag(f: &mut Bool, set_true: Bool) -> FlagScope { let prev = *f; when(set_true) { *f = true }; FlagScope { prev: prev } }
 fn pop_flag(f: &mut Bool, tok: FlagScope) { let FlagScope { prev } = tok; *f = prev }
 
@@ -1585,8 +1606,9 @@ pub fn c_type(s: &str) -> Bool {
 
 fn extern_block(p: &mut P, m: Mark) -> Group { bump(p); when(cl(p, 0) == TEXT) { bump(p) }; if(at_w(p, "fn")) { extern_fn(p, m) } else { extern_fns_block(p, m) } }
 fn extern_fn(p: &mut P, m: Mark) -> Group {
-    p.want_sig = true; p.fn_sig = no_sig(); let (name, g) = (String::from(tx(p, 1)), item_group_at(p, m));
-    p.want_sig = false; p.extern_fns = p.extern_fns + 1;
+    let ws_tok = push_flag(&mut p.want_sig, true);
+    p.fn_sig = no_sig(); let (name, g) = (String::from(tx(p, 1)), item_group_at(p, m));
+    pop_flag(&mut p.want_sig, ws_tok); p.extern_fns = p.extern_fns + 1;
     let said = "an `extern \"C\" fn` takes and gives whole numbers, floats, addresses (`*const T`, `*mut T`) and `#[repr(C)]` structs";
     if(p.fn_sig.generic) { fail_string(p, str_cat(("`", &name, "`: an `extern \"C\" fn` is not generic"))) }
     else if(not(all_of(p.fn_sig.params.len()) { k => let (a, b) = p.fn_sig.params[k]; let t = sig_span_text(p, a, b); t.as_str() == "()" or { c_kind(p, t.as_str()) } })) { fail_string(p, str_cat((said, ": `", &name, "` takes another"))) }

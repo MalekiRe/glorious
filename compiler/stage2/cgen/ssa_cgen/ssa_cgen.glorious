@@ -1,5 +1,5 @@
 // Idiomatic Glorious Shared SSA IR -> Strict C99 (`-std=c99`) Backend (`stage2::cgen::ssa_cgen`).
-// Dogfoods aborting `[0, 0]` `effect C99Err` and affine `Use<[0, 1]>` `OpenCFn` typestate.
+// Dogfoods aborting `[0, 0]` `effect C99Err` and linear `Use<[1, 1]>` `OpenCFn` typestate.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -10,8 +10,9 @@ use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, st
 effect C99Err { [0, 0] fail_c99(msg: String) -> ! }
 
 struct OpenCFn { _id: usize }
-impl Use<[0, 1]> for OpenCFn {}
+impl Use<[1, 1]> for OpenCFn {}
 fn close_c_fn(out: &mut String, h: OpenCFn) { let OpenCFn { _id: _ } = h; out.push_str("}\n\n") }
+fn abort_c_fn(h: OpenCFn) { let OpenCFn { _id: _ } = h; () }
 
 fn c_ty(t: STy) -> &'static str {
     match(t) {
@@ -367,7 +368,20 @@ fn emit_c_fn(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn) / {C99Err} {
     let is_exp = f.export_kind == EXP_C;
     let is_c_main = is_exp and { f.export_sym.as_str() == "main" } and { f.params.len() == 2 };
     push_proto(out, f, is_exp); out.push_str(" {\n");
-    let (h, remat, nbuf) = (OpenCFn { _id: f.id }, compute_remat(f), f.frame_bufs.len());
+    let h = OpenCFn { _id: f.id };
+    let err = emit_c_fn_body_res(out, sp, ext, f, is_exp, is_c_main);
+    if(not(err.is_empty())) { abort_c_fn(h); fail_c99(err) } else { close_c_fn(out, h) }
+}
+
+fn emit_c_fn_body_res(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, is_exp: Bool, is_c_main: Bool) -> String {
+    handle {
+        emit_c_fn_body(out, sp, ext, f, is_exp, is_c_main);
+        String::new()
+    }() { r => r, fail_c99(msg) => msg }
+}
+
+fn emit_c_fn_body(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, is_exp: Bool, is_c_main: Bool) / {C99Err} {
+    let (remat, nbuf) = (compute_remat(f), f.frame_bufs.len());
     let mut live_buf = Vec::filled(nbuf, false);
     for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { k =>
         let inst = f.insts[f.blocks[bi].insts[k]]; when(not(inst.dead)) { match(inst.op) { SOp::StackAddr(bid) => when(bid < nbuf) { live_buf[bid] = true }, _ => () } }
@@ -416,8 +430,7 @@ fn emit_c_fn(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn) / {C99Err} {
                 for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; out.push_str("  case "); push_i64_lit(out, cv); push_parts(out, (":goto bb_", tb, ";\n")) };
                 out.push_str("  default:break;}\n"); emit_c_edge_moves(out, sp, f, &remat, &buf_off, db, dsp); push_parts(out, (" goto bb_", db, ";\n"))
         }
-    };
-    close_c_fn(out, h)
+    }
 }
 
 fn push_atomic_helpers(out: &mut String) {

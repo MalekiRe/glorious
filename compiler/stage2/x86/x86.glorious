@@ -4,7 +4,7 @@
 // Zero LLVM dependency, zero external assembler! Links directly with `cc`/`ld.lld`.
 // Idiomatic Glorious design:
 //   - Aborting `[0, 0]` `effect X86Err`
-//   - Affine `Use<[0, 1]>` `OpenX86Fn` typestate guaranteeing balanced prologue/epilogue & label patching
+//   - Linear `Use<[1, 1]>` `OpenX86Fn` typestate guaranteeing balanced prologue/epilogue & label patching
 //   - Linear-scan register allocator (`regalloc`) + unified cycle-safe parallel-move resolver
 
 pub mod enc;
@@ -44,7 +44,7 @@ use meta::{build_auto_meta_bytes};
 effect X86Err { [0, 0] fail_x86(msg: String) -> ! }
 
 struct OpenX86Fn { name: String, start_off: usize, is_global: Bool }
-impl Use<[0, 1]> for OpenX86Fn {}
+impl Use<[1, 1]> for OpenX86Fn {}
 
 struct FnCode { name: String, is_global: Bool, bytes: Vec<u8>, relocs: Vec<Reloc> }
 
@@ -54,6 +54,7 @@ fn close_x86_fn_code(c: CodeBuf, h: OpenX86Fn) -> FnCode {
     patch_labels(&mut c);
     FnCode { name: name, is_global: is_global, bytes: c.bytes, relocs: c.relocs }
 }
+fn abort_x86_fn(h: OpenX86Fn) { let OpenX86Fn { name: _, start_off: _, is_global: _ } = h; () }
 
 fn is_f64_ty(t: STy) -> Bool { match(t) { STy::F64 => true, _ => false } }
 fn is_64_ty(t: STy) -> Bool { match(t) { STy::I64 => true, STy::Ptr => true, STy::F64 => true, _ => false } }
@@ -676,19 +677,31 @@ fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {
     let is_glob = f.export_kind == EXP_C or { f.is_pub };
     let h = OpenX86Fn { name: sym_nm, start_off: 0, is_global: is_glob };
 
+    let err = emit_x86_fn_body_res(&mut c, sp, f, static_offs);
+    if(not(err.is_empty())) { abort_x86_fn(h); fail_x86(err) } else { close_x86_fn_code(c, h) }
+}
+
+fn emit_x86_fn_body_res(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> String {
+    handle {
+        emit_x86_fn_body(c, sp, f, static_offs);
+        String::new()
+    }() { r => r, fail_x86(msg) => msg }
+}
+
+fn emit_x86_fn_body(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<usize>) / {X86Err} {
     let plan = allocate_regs(f);
     let use_cnt = count_val_uses(f, &plan.rpo);
     let no_frame = not(plan.has_calls) and { plan.local_sz == 0 } and { plan.saved_gprs.len() == 0 } and { f.params.len() <= 6 };
 
     // 5-byte single-instruction NOP (`0F 1F 44 00 00`): 0-cycle live-patchable function entry!
-    nop5(&mut c);
+    nop5(c);
 
     // Compact Prologue: frameless for zero-frame leaf fns, else push rbp; mov rbp, rsp; ...
     when(not(no_frame)) {
-        push_r(&mut c, RBP);
-        mov_rr(&mut c, RBP, RSP);
-        for_n(plan.saved_gprs.len()) { i => push_r(&mut c, plan.saved_gprs[i]) };
-        when(plan.local_sz > 0) { sub_rsp_imm(&mut c, plan.local_sz as i32) }
+        push_r(c, RBP);
+        mov_rr(c, RBP, RSP);
+        for_n(plan.saved_gprs.len()) { i => push_r(c, plan.saved_gprs[i]) };
+        when(plan.local_sz > 0) { sub_rsp_imm(c, plan.local_sz as i32) }
     };
 
     // Move incoming System V AMD64 params (6 GPR + 8 XMM + extra stack args at [rbp + 16 + 8*k])!
@@ -705,12 +718,11 @@ fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {
             else { when(plan.used[pv]) { Vec::push(&mut gd, plan.locs[pv]); Vec::push(&mut gs, Loc::Spill(16i32 + (stk_i * 8) as i32)) }; stk_i = stk_i + 1 }
         }
     };
-    emit_parallel_moves(&mut c, sp, static_offs, &gd, &gs, false, RAX);
-    emit_parallel_moves(&mut c, sp, static_offs, &xd, &xs, true, XMM15);
+    emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, RAX);
+    emit_parallel_moves(c, sp, static_offs, &xd, &xs, true, XMM15);
 
-    let bb_lbls = map_n(f.blocks.len()) { _ => new_label(&mut c) };
-    emit_x86_blocks(&mut c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs, no_frame);
-    close_x86_fn_code(c, h)
+    let bb_lbls = map_n(f.blocks.len()) { _ => new_label(c) };
+    emit_x86_blocks(c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs, no_frame)
 }
 
 fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec<usize>) -> (Vec<FnCode>, String) {

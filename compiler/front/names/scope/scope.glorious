@@ -4,7 +4,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Kind, Tree, each_kid, each_own_tok, own_has_text, is_builtin_type};
-use crate::front::names::model::{Program, Module, Decl, Bound, Fixity, Item, NameError, Ref, File, each_f_kid};
+use crate::front::names::model::{Program, Module, ScopeState, Decl, Bound, Fixity, Item, NameError, Ref, File, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT, S_MODULE, space_of};
 use crate::front::names::model::{V_PRIV, V_PARENT, V_PUB, NO, P_LOAD, P_RESOLVE, P_CHECK, P_ELAB, H_USE, H_NAME, H_DECLARED, W_DECL};
@@ -43,7 +43,7 @@ fn mangle(path: &Vec<String>, name: &str, taken: &HashMap<String, Bool>) -> Stri
 fn path_plus(path: &Vec<String>, name: &str) -> Vec<String> { let mut out = copy_path(path); Vec::push(&mut out, String::from(name)); out }
 
 fn new_module(path: Vec<String>, file: usize, node: usize, parent: usize, hidden: Bool) -> Module {
-    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), fixities: Vec::new(), state: 0, named: HashMap::new(), has_prelude: false, has_lib_prelude: false }
+    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), fixities: Vec::new(), state: ScopeState::Unvisited, named: HashMap::new(), has_prelude: false, has_lib_prelude: false }
 }
 pub fn new_decl(name: String, global: String, kind: i64, home: usize, vis: i64, file: usize, start: usize, end: usize, node: usize) -> Decl {
     Decl { name: name, global: global, kind: kind, home: home, vis: vis, file: file, start: start, end: end, node: node,
@@ -253,8 +253,10 @@ pub fn note_edge(p: &mut Program, viewer: usize, target: usize) {
     }
 }
 fn each_bound_named<F, e: EffectRow>(p: &Program, m: usize, name: &str, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
-    if(p.modules[m].state == 2) { when(HashMap::get(&p.modules[m].named, &name)) { v => for_n(v.len()) { k => f(v[k]) } } }
-    else { for_n(p.modules[m].scope.len()) { k => when(bound_name(p, m, k).as_str() == name) { f(k) } } }
+    match(p.modules[m].state) {
+        ScopeState::Resolved => when(HashMap::get(&p.modules[m].named, &name)) { v => for_n(v.len()) { k => f(v[k]) } },
+        _ => for_n(p.modules[m].scope.len()) { k => when(bound_name(p, m, k).as_str() == name) { f(k) } }
+    }
 }
 fn resolve_bound(p: &Program, m: usize, space: i64, name: &str) -> (usize, usize) {
     let (mut rank, mut first, mut other) = (99, NO, NO);
@@ -447,9 +449,12 @@ fn clone_fixity(fx: &Fixity) -> Fixity {
 }
 
 pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
-    when(p.modules[m].state == 2) { return(true, @scope_asked) };
-    when(p.modules[m].state == 1) { let (at, msg) = (no_at(p.modules[m].file), cycle_msg(p, &p.busy, m)); error(p, &at, 0, 0, msg, P_RESOLVE); return(false, @scope_asked) };
-    p.modules[m].state = 1; Vec::push(&mut p.busy, m);
+    match(p.modules[m].state) {
+        ScopeState::Resolved => return(true, @scope_asked),
+        ScopeState::Resolving => let (at, msg) = (no_at(p.modules[m].file), cycle_msg(p, &p.busy, m)); error(p, &at, 0, 0, msg, P_RESOLVE); return(false, @scope_asked),
+        ScopeState::Unvisited => ()
+    };
+    p.modules[m].state = ScopeState::Resolving; Vec::push(&mut p.busy, m);
     for_n(p.modules[m].own.len()) { k => let d = p.modules[m].own[k]; let v = p.decls[d].vis; push_decl_bound(p, m, d, v, 0) };
     for_range(1, p.modules.len()) { k => when(p.modules[k].parent == m and { p.modules[k].decl != NO }) { let d = p.modules[k].decl; push_decl_bound(p, m, d, V_PUB, 0) } };
     collect_module_fixities(p, m);
@@ -478,7 +483,7 @@ pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
     };
     let mut named: HashMap<String, Vec<usize>> = HashMap::new();
     for_n(p.modules[m].scope.len()) { k => HashMap::push_at(&mut named, clone(bound_name(p, m, k)), k) };
-    p.modules[m].named = named; p.modules[m].state = 2; Vec::pop(&mut p.busy); true
+    p.modules[m].named = named; p.modules[m].state = ScopeState::Resolved; Vec::pop(&mut p.busy); true
 }
 
 pub struct Import { pub segs: Vec<Seg>, pub rename: Vec<Seg>, pub glob: Bool, pub node: usize }
@@ -786,25 +791,27 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
 }
 
 pub fn own_value(p: &Program, m: usize, name: &str) -> usize {
-    if(p.modules[m].state == 2) {
-        let mut found = NO;
-        each_bound_named(p, m, name) { idx => let b = bound_at(p, m, idx); when(found == NO and { b.rank == 0 } and { space_of(p.decls[b.decl].kind) == S_VALUE }) { found = b.decl } };
-        found
-    } else {
-        let own = mown(p, m); match(find_idx(own.len()) { k => let d = own[k]; p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE } }) { Some(k) => own[k], None => NO }
+    match(p.modules[m].state) {
+        ScopeState::Resolved =>
+            let mut found = NO;
+            each_bound_named(p, m, name) { idx => let b = bound_at(p, m, idx); when(found == NO and { b.rank == 0 } and { space_of(p.decls[b.decl].kind) == S_VALUE }) { found = b.decl } };
+            found,
+        _ =>
+            let own = mown(p, m); match(find_idx(own.len()) { k => let d = own[k]; p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE } }) { Some(k) => own[k], None => NO }
     }
 }
 fn member_of(p: &Program, m: usize, owner: usize, last: &str, name: &str) -> usize {
     let (shared, mut first, mut mine) = (str_cat((last, "::", name)), NO, NO);
-    if(p.modules[m].state == 2) {
-        each_bound_named(p, m, name) { idx =>
-            let b = bound_at(p, m, idx);
-            when(b.rank == 0 and { space_of(p.decls[b.decl].kind) == S_VALUE }) {
-                when(first == NO) { first = b.decl };
-                when(mine == NO and { p.decls[owner].kind == K_TRAIT } and { p.decls[b.decl].global.as_str().ends_with(shared.as_str()) }) { mine = b.decl }
-            }
-        }
-    } else {
+    match(p.modules[m].state) {
+        ScopeState::Resolved =>
+            each_bound_named(p, m, name) { idx =>
+                let b = bound_at(p, m, idx);
+                when(b.rank == 0 and { space_of(p.decls[b.decl].kind) == S_VALUE }) {
+                    when(first == NO) { first = b.decl };
+                    when(mine == NO and { p.decls[owner].kind == K_TRAIT } and { p.decls[b.decl].global.as_str().ends_with(shared.as_str()) }) { mine = b.decl }
+                }
+            },
+        _ =>
         let own = mown(p, m);
         for_n(own.len()) { k =>
             let d = own[k];

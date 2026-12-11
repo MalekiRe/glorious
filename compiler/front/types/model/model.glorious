@@ -22,38 +22,41 @@ pub struct Store {
     pub nodes: Vec<TNode>, pub kids: Vec<usize>, pub binds: Vec<usize>, pub lits: Vec<LitKind>,
     pub heads: Vec<Head>, pub head_of: HashMap<String, usize>, pub names: Vec<String>, pub name_of: HashMap<String, usize>,
     pub unit: usize, pub cons: usize, pub never: usize, pub spread: usize, pub unhandled: usize,
-    pub trail_binds: Vec<(usize, usize)>, pub trail_lits: Vec<(usize, LitKind)>, pub trail_depth: usize
+    pub trail_binds: Vec<(usize, usize)>, pub trail_lits: Vec<(usize, LitKind)>, pub trail_refs: Vec<(usize, usize)>, pub trail_depth: usize
 }
 
-pub struct StoreMark { nb: usize, nl: usize, tb: usize, tl: usize }
-impl Use<[0, 1]> for StoreMark {}
+pub struct StoreMark { nb: usize, nl: usize, tb: usize, tl: usize, tr: usize }
+impl Use<[1, 1]> for StoreMark {}
 
 pub fn store_mark(s: &mut Store) -> StoreMark {
-    s.trail_depth = s.trail_depth + 1; StoreMark { nb: s.binds.len(), nl: s.lits.len(), tb: s.trail_binds.len(), tl: s.trail_lits.len() }
+    s.trail_depth = s.trail_depth + 1;
+    StoreMark { nb: s.binds.len(), nl: s.lits.len(), tb: s.trail_binds.len(), tl: s.trail_lits.len(), tr: s.trail_refs.len() }
 }
 fn finish_trail(s: &mut Store) {
     when(s.trail_depth > 0) { s.trail_depth = s.trail_depth - 1 };
-    when(s.trail_depth == 0) { Vec::clear(&mut s.trail_binds); Vec::clear(&mut s.trail_lits) }
+    when(s.trail_depth == 0) { Vec::clear(&mut s.trail_binds); Vec::clear(&mut s.trail_lits); Vec::clear(&mut s.trail_refs) }
 }
-pub fn store_commit(s: &mut Store, m: StoreMark) { let StoreMark { nb: _, nl: _, tb: _, tl: _ } = m; finish_trail(s) }
+pub fn store_commit(s: &mut Store, m: StoreMark) { let StoreMark { nb: _, nl: _, tb: _, tl: _, tr: _ } = m; finish_trail(s) }
 pub fn store_rollback(s: &mut Store, m: StoreMark) {
-    let StoreMark { nb, nl, tb, tl } = m;
+    let StoreMark { nb, nl, tb, tl, tr } = m;
     while({ s.trail_binds.len() > tb }) { when(Vec::pop(&mut s.trail_binds)) { (i, old) => when(i < nb) { s.binds[i] = old } } };
     while({ s.trail_lits.len() > tl }) { when(Vec::pop(&mut s.trail_lits)) { (i, old) => when(i < nl) { s.lits[i] = old } } };
+    while({ s.trail_refs.len() > tr }) { when(Vec::pop(&mut s.trail_refs)) { (i, old) => s.nodes[i].h = old } };
     Vec::truncate(&mut s.binds, nb); Vec::truncate(&mut s.lits, nl); finish_trail(s)
 }
-pub fn try_store<'a, F, e: EffectRow>(s: &'a mut Store, body: F) -> Bool / e where F: Fn<(&'a mut Store,), Output = Bool, Effects = e>, F: Use<[0, 1]> {
+pub fn try_store<'a, F>(s: &'a mut Store, body: F) -> Bool where F: Fn<(&'a mut Store,), Output = Bool>, F: Use<[0, 1]>, F: Returns {
     let m = store_mark(s); let ok = body(s); if(ok) { store_commit(s, m) } else { store_rollback(s, m) }; ok
 }
 
 fn set_bind(s: &mut Store, i: usize, val: usize) { when(s.trail_depth > 0) { Vec::push(&mut s.trail_binds, (i, s.binds[i])) }; s.binds[i] = val }
 fn set_lit(s: &mut Store, i: usize, val: LitKind) { when(s.trail_depth > 0) { Vec::push(&mut s.trail_lits, (i, s.lits[i])) }; s.lits[i] = val }
+fn set_ref_kind(s: &mut Store, i: usize, val: usize) { when(s.trail_depth > 0) { Vec::push(&mut s.trail_refs, (i, s.nodes[i].h)) }; s.nodes[i].h = val }
 
 pub fn new_store() -> Store {
     let mut s = Store {
         nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
         head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, never: 0, spread: 0, unhandled: NONE,
-        trail_binds: Vec::new(), trail_lits: Vec::new(), trail_depth: 0
+        trail_binds: Vec::new(), trail_lits: Vec::new(), trail_refs: Vec::new(), trail_depth: 0
     };
     s.unit = tuple(&mut s, &Vec::new()); s.cons = head_id(&mut s, "%Cons", NONE); s.never = head_id(&mut s, "!", NONE); s.spread = head_id(&mut s, "%Spread", NONE); s
 }
@@ -278,7 +281,7 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
 
 fn ref_kinds(s: &mut Store, x: usize, y: usize) -> Bool {
     let (a, b) = (s.nodes[x].h, s.nodes[y].h);
-    if(a == b) { true } else if(a == 2) { s.nodes[x].h = b; true } else if(b == 2) { s.nodes[y].h = a; true } else { false }
+    if(a == b) { true } else if(a == 2) { set_ref_kind(s, x, b); true } else if(b == 2) { set_ref_kind(s, y, a); true } else { false }
 }
 fn unify_cons(s: &mut Store, c: usize, t: usize) -> Bool {
     let (rest, h, r, first) = (tuple_from(s, t, 1), kid(s, c, 0), kid(s, c, 1), kid(s, t, 0));

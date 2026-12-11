@@ -54,14 +54,15 @@ effect PtxOut {
     [1, 1] fresh_lbl() -> usize
 }
 
-// Affine handle (`Use<[0, 1]>`) enforcing every `.entry`/`.func` is closed at most once!
+// Linear handle (`Use<[1, 1]>`) enforcing every `.entry`/`.func` is closed exactly once!
 struct OpenPtxFn { is_entry: Bool }
-impl Use<[0, 1]> for OpenPtxFn {}
+impl Use<[1, 1]> for OpenPtxFn {}
 
-fn close_ptx_fn(h: OpenPtxFn) / {PtxOut} {
+fn close_ptx_fn(out: &mut String, h: OpenPtxFn) {
     let OpenPtxFn { is_entry: _ } = h;
-    ln(String::from("}\n"))
+    out.push_str("}\n\n")
 }
+fn abort_ptx_fn(h: OpenPtxFn) { let OpenPtxFn { is_entry: _ } = h; () }
 
 // ---------------------------------------------------------------- Target architecture config & diagnostics
 
@@ -1327,11 +1328,7 @@ fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
     skip
 }
 
-fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool) / {PtxOut, PtxErr} {
-    let def_i = build_def_i(f);
-    let skip_inst = build_skip_mulhi(f, &def_i);
-    let ro_vals = build_ro_vals(f);
-    let smem_sym = if(use_mod_smem) { "__glo_smem" } else { "__glo_smem_k" };
+fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool, out: &mut String, lbl: &mut usize) / {PtxErr} {
     let mut hdr = emit_ptx_fn_decl(f, is_entry);
     when(is_entry) {
         if(f.req_threads > 0) { push_parts(&mut hdr, ("\n.reqntid ", f.req_threads, ", 1, 1")) }
@@ -1339,9 +1336,30 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
         if(f.max_nreg > 0) { push_parts(&mut hdr, ("\n.maxnreg ", f.max_nreg)) }
         else when(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }
     };
-    hdr.push_str(" {");
-    ln(hdr);
+    hdr.push_str(" {\n");
+    out.push_str(hdr.as_str());
     let h = OpenPtxFn { is_entry: is_entry };
+    let ptx_err = emit_ptx_fn_body_res(sp, f, arch, is_entry, use_mod_smem, out, lbl);
+    if(not(ptx_err.is_empty())) { abort_ptx_fn(h); fail_ptx(ptx_err) } else { close_ptx_fn(out, h) }
+}
+
+fn emit_ptx_fn_body_res(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool, out: &mut String, lbl: &mut usize) -> String {
+    handle {
+        emit_ptx_fn_body(sp, f, arch, is_entry, use_mod_smem);
+        String::new()
+    }() {
+        r => r,
+        fail_ptx(msg) => msg,
+        ln(s) => out.push_str(s.as_str()); out.push('\n'),
+        fresh_lbl() => let id = *lbl; *lbl = *lbl + 1; id
+    }
+}
+
+fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool) / {PtxOut, PtxErr} {
+    let def_i = build_def_i(f);
+    let skip_inst = build_skip_mulhi(f, &def_i);
+    let ro_vals = build_ro_vals(f);
+    let smem_sym = if(use_mod_smem) { "__glo_smem" } else { "__glo_smem_k" };
     when(not(is_entry) and { f.inline_hint == INLINE_NEVER }) { ln(String::from("    .pragma \"noinline\";")) };
 
     // Static per-kernel shared memory arena if this kernel doesn't share module-wide `__glo_smem` with device helpers.
@@ -1593,8 +1611,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
                     emit_ptx_switch_core(f, &def_i, v, db, dsp, cs, nl, lid, true, true)
             }
         }
-    };
-    close_ptx_fn(h)
+    }
 }
 
 // ---------------------------------------------------------------- Top-level PTX module entry point
@@ -1902,7 +1919,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(is_spv) }) { ln(str_cat((emit_ptx_fn_decl(&sp.fns[i], false).as_str(), ";"))) }
+            when(not(is_k) and { not(is_spv) }) { out.push_str(emit_ptx_fn_decl(&sp.fns[i], false).as_str()); out.push_str(";\n") }
         };
         // Emit non-entry device helper functions first, then `.visible .entry` kernels.
         // Skip SPIR-V-only shader entry points when co-located in a mixed host+GPU program.
@@ -1910,18 +1927,16 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, true) }
+            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, true, &mut out, &mut lbl) }
         };
         for_n(nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, k_uses_mod_smem[i]) }
+            when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, k_uses_mod_smem[i], &mut out, &mut lbl) }
         }
     }() {
         _ => (),
-        fail_ptx(msg) => err = msg,
-        ln(s) => out.push_str(s.as_str()); out.push('\n'),
-        fresh_lbl() => let id = lbl; lbl = lbl + 1; id
+        fail_ptx(msg) => err = msg
     };
     if(not(err.is_empty())) { Err(err) } else { Ok(out) }
 }

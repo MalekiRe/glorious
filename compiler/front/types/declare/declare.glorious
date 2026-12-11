@@ -13,6 +13,9 @@ use crate::front::hir::{Hir, new_hir};
 use crate::front::types::model::{Store, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_PARAM, T_RIGID, T_LIFE, HRTB_LIFE};
 use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, row_node, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
+pub enum Variance { Bivariant, Covariant, Contravariant, Invariant }
+impl Use<[0, *]> for Variance {}
+
 pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
 impl Use<[0, *]> for GParam {}
 pub struct BoundI { pub subject: usize, pub trait_decl: usize, pub args: usize, pub eq_start: usize, pub eq_len: usize, pub callable: Bool }
@@ -69,7 +72,7 @@ pub struct Cx {
     pub ts_checked_pends: Vec<usize>,
     pub call_fresh_lives: Vec<usize>, pub call_pinned_lives: Vec<usize>,
     pub call_inst_lives: HashMap<usize, Vec<usize>>,
-    pub var_cache: HashMap<(usize, usize), i64>,
+    pub var_cache: HashMap<(usize, usize), Variance>,
     pub type_ctors: HashMap<usize, Vec<usize>>,
     pub local_clo: HashMap<usize, usize>, pub scope_lives: Vec<(usize, usize, usize)>,
     pub life_pends: Vec<(usize, usize, usize)>, pub const_calls: Vec<(usize, usize, Vec<usize>, usize)>,
@@ -77,7 +80,7 @@ pub struct Cx {
     pub assoc_of_var: HashMap<usize, usize>,
     pub assoc_is_gat: HashMap<usize, Bool>,
     pub assoc_resolved: HashMap<usize, usize>,
-    pub assoc_life_checks: Vec<(usize, usize, i64, usize, String, Vec<usize>)>,
+    pub assoc_life_checks: Vec<(usize, usize, Variance, usize, String, Vec<usize>)>,
     pub trait_supers: HashMap<usize, Vec<(usize, usize)>>
 }
 

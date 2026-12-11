@@ -9,7 +9,7 @@ use crate::stage2::core::{Program};
 use crate::stage2::native::opt::{PreparedBase, prepare_module_base};
 
 pub use ir::{
-    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SBlock, SSlot, SFrameBuf,
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SBlock, SSlot, SFrameBuf, MemEffect, mem_effect_eq,
     SGlobal, OpenBlock, blk_id, SFn, SProg, sty_eq, sty_bytes, sty_name, sty_tag, u64_bits, i64_bits, format_ssa,
     SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo, empty_fn_debug, empty_debug_info
 };

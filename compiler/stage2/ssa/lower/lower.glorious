@@ -4,7 +4,7 @@
 // Dogfoods Glorious's own features:
 //   - Aborting `[0, 0]` `effect SsaErr` for lexical error unwinding (zero error-flag plumbing)
 //   - Tail-resumptive `[1, 1]` `effect SsaEnv` for program/closure-capture arenas
-//   - Affine `Use<[0, 1]>` `OpenBlock` handles ensuring every block is terminated
+//   - Linear `Use<[1, 1]>` `OpenBlock` handles statically proving every block is terminated!
 //   - Recursive SROA (`ValRep::Flat` / `ValRep::CellRef`) + structured `Selection`/`Loop` hints
 
 use std::vec::{Vec};
@@ -25,7 +25,7 @@ use crate::stage2::lower::{FIXED_BASE};
 use crate::stage2::native::opt::{PreparedBase, prepare_module_base, prepare_module_base_opts};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
-    sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_block,
+    sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_set_term, sfn_block,
     sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_ranged, sfn_emit_void, sfn_slot, sfn_frame_buf
 };
 
@@ -33,15 +33,21 @@ use crate::stage2::ssa::ir::{
 
 effect SsaErr { [0, 0] fail_ssa(msg: String) -> ! }
 
-effect SsaEnv {
-    [1, 1] ensure_sfn(core_fn: usize) -> (usize, STy)
-    [1, 1] intern_ext(name: String) -> usize
-    [1, 1] save_cap(r: ValRep) -> usize
-    [1, 1] load_cap(id: usize) -> ValRep
-    [1, 1] enter_fn(core_fn: usize) -> Bool
-    [1, 1] leave_fn() -> ()
-    [1, 1] is_active_fn(core_fn: usize) -> Bool
+struct SsaEnvState {
+    sp: SProg,
+    map: HashMap<usize, usize>,
+    todo: Vec<(usize, usize)>,
+    caps: Vec<ValRep>,
+    act_stack: Vec<usize>
 }
+fn se_ensure_sfn(p: &Program, se: &mut SsaEnvState, cf: usize) -> (usize, STy) {
+    reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, cf, SNO, String::new(), false)
+}
+fn se_save_cap(se: &mut SsaEnvState, r: ValRep) -> usize { let id = se.caps.len(); Vec::push(&mut se.caps, r); id }
+fn se_load_cap(se: &SsaEnvState, id: usize) -> ValRep { rep_clone(&se.caps[id]) }
+fn se_enter_fn(se: &mut SsaEnvState, cf: usize) { Vec::push(&mut se.act_stack, cf) }
+fn se_leave_fn(se: &mut SsaEnvState) { let _ = Vec::pop(&mut se.act_stack); () }
+fn se_is_active(se: &SsaEnvState, cf: usize) -> Bool { se.act_stack.contains(&cf) }
 
 // ---------------------------------------------------------------- Layout SROA
 
@@ -868,22 +874,22 @@ fn test_pat(p: &Program, f: &mut SFn, bb: usize, pat: usize, val: &ValRep, vlay:
 struct RetDest { is_fn_ret: Bool, merge_bb: usize, ret_tys: Vec<STy>, ret_laid: Laid }
 struct LoopTarget { core_fn: usize, cont_bb: usize, merge_bb: usize, param_tys: Vec<STy>, inv_mask: Vec<Bool> }
 
-fn close_ret_dest(f: &mut SFn, blk: OpenBlock, dest: &RetDest, res: &ValRep) {
-    let vs = rep_flat_vals(f, blk_id(&blk), res, &dest.ret_tys);
-    if(dest.is_fn_ret) { close_term(f, blk, STerm::Ret(if(vs.len() > 0) { vs[0] } else { SNO })) }
-    else { let sp = sfn_push_args(f, &vs); close_term(f, blk, STerm::Br(dest.merge_bb, sp)) }
+fn close_ret_dest(f: &mut SFn, bb: usize, dest: &RetDest, res: &ValRep) {
+    let vs = rep_flat_vals(f, bb, res, &dest.ret_tys);
+    if(dest.is_fn_ret) { sfn_set_term(f, bb, STerm::Ret(if(vs.len() > 0) { vs[0] } else { SNO })) }
+    else { let sp = sfn_push_args(f, &vs); sfn_set_term(f, bb, STerm::Br(dest.merge_bb, sp)) }
 }
 
 fn is_loop_inv_rep(r: &ValRep) -> Bool { match(r) { ValRep::Clo(_, _) => true, ValRep::CellRef(_, _, _) => true, _ => false } }
-fn should_inline_core(p: &Program, core_fn: usize, caps: &Vec<ValRep>, args: &Vec<ValRep>) -> Bool / {SsaEnv} {
+fn should_inline_core(p: &Program, se: &SsaEnvState, core_fn: usize, caps: &Vec<ValRep>, args: &Vec<ValRep>) -> Bool {
     // `emit_direct_call` only passes explicit params (not closure captures), so any
     // closure with `caps.len() > 0` must always be inlined into its call site.
     let has_local = caps.len() > 0 or { any_of(args.len()) { i => is_loop_inv_rep(&args[i]) } };
     // Allow re-entering a higher-order combinator or its match-arm helper (e.g. nested `when` / `if` / `for_n`)
     // whenever either its args OR its captured environment carries a fresh closure not already on `act_stack`!
-    let has_fresh_clo = any_of(args.len()) { i => match(&args[i]) { ValRep::Clo(g, _) => not(is_active_fn(*g)), _ => false } }
-        or { any_of(caps.len()) { i => match(&caps[i]) { ValRep::Clo(g, _) => not(is_active_fn(*g)), _ => false } } };
-    when(is_active_fn(core_fn) and { not(has_fresh_clo) }) { return(false, @should_inline_core) };
+    let has_fresh_clo = any_of(args.len()) { i => match(&args[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false } }
+        or { any_of(caps.len()) { i => match(&caps[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false } } };
+    when(se_is_active(se, core_fn) and { not(has_fresh_clo) }) { return(false, @should_inline_core) };
     let hint = match(sig_of(p, core_fn)) { Some(s) => int_and(s.inline_hint, 3usize), None => 0 };
     when(hint == INLINE_NEVER and { not(has_local) }) { return(false, @should_inline_core) };
     if(has_local or { hint == INLINE_ALWAYS } or { fn_is_self_tail(p, core_fn) }) { true } else {
@@ -894,17 +900,16 @@ fn should_inline_core(p: &Program, core_fn: usize, caps: &Vec<ValRep>, args: &Ve
 }
 
 fn lower_fn_inline(
-    p: &Program, f: &mut SFn, entry: OpenBlock, core_fn: usize,
+    p: &Program, se: &mut SsaEnvState, f: &mut SFn, eid: usize, core_fn: usize,
     preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, outer_lt: Option<&LoopTarget>, depth: usize
-) / {SsaErr, SsaEnv} {
-    if(depth > 128 or { f.blocks.len() > 2048 } or { f.insts.len() > 32768 }) { close_term(f, entry, STerm::Unreachable); fail_ssa(String::from("ssa: lean inline budget exceeded")) } else {
-        let _ = enter_fn(core_fn);
-        match(sig_of(p, core_fn)) {
-            None => close_term(f, entry, STerm::Unreachable),
+) -> Result<(), String> {
+    if(depth > 128 or { f.blocks.len() > 2048 } or { f.insts.len() > 32768 }) { sfn_set_term(f, eid, STerm::Unreachable); Err(String::from("ssa: lean inline budget exceeded")) } else {
+        se_enter_fn(se, core_fn);
+        let res = match(sig_of(p, core_fn)) {
+            None => sfn_set_term(f, eid, STerm::Unreachable); Ok(()),
             Some(sg) =>
                 let already_in_loop = match(outer_lt) { Some(lt) => lt.core_fn == core_fn, None => false };
                 if(not(already_in_loop) and { outer_lt is None } and { fn_is_self_tail(p, core_fn) }) {
-                let eid = blk_id(&entry);
                 let (mut p_tys, mut slices, mut init_a, mut inv_m) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 for_n(sg.params.len) { i =>
                     let (pl, s0) = (p.laids[sg.params.start + i], p_tys.len());
@@ -923,13 +928,18 @@ fn lower_fn_inline(
                     };
                     Vec::push(&mut slices, (s0, p_tys.len()))
                 };
-                let (hdr, cont) = (open_block(f), open_block(f));
-                let (hid, cid) = (blk_id(&hdr), blk_id(&cont));
-                let loop_merge = if(dest.is_fn_ret) { sfn_block(f) } else { dest.merge_bb };
+                let (hid, cont) = (sfn_block(f), open_block(f));
+                let cid = blk_id(&cont);
                 let hdr_v = map_n(p_tys.len()) { i => sfn_block_param(f, hid, p_tys[i]) };
                 let cont_v = map_n(p_tys.len()) { i => sfn_block_param(f, cid, p_tys[i]) };
-                let init_sp = sfn_push_args(f, &init_a); close_term(f, entry, STerm::Br(hid, init_sp));
+                let init_sp = sfn_push_args(f, &init_a); sfn_set_term(f, eid, STerm::Br(hid, init_sp));
                 let cont_sp = sfn_push_args(f, &cont_v); close_term(f, cont, STerm::Br(hid, cont_sp));
+                let loop_merge = if(dest.is_fn_ret) {
+                    let lm = open_block(f); let lmid = blk_id(&lm);
+                    let mv = map_n(dest.ret_tys.len()) { i => sfn_block_param(f, lmid, dest.ret_tys[i]) };
+                    close_term(f, lm, STerm::Ret(if(mv.len() > 0) { mv[0] } else { SNO }));
+                    lmid
+                } else { dest.merge_bb };
                 f.blocks[hid].hint = StructHint::Loop(loop_merge, cid);
                 let loop_preps = map_n(sg.params.len) { i =>
                     if(inv_m[i]) { rep_clone(&preps[i]) } else {
@@ -940,61 +950,62 @@ fn lower_fn_inline(
                         }
                     }
                 };
-                when(dest.is_fn_ret) {
-                    let mv = map_n(dest.ret_tys.len()) { i => sfn_block_param(f, loop_merge, dest.ret_tys[i]) };
-                    f.blocks[loop_merge].term = STerm::Ret(if(mv.len() > 0) { mv[0] } else { SNO })
-                };
                 let ldest = RetDest { is_fn_ret: false, merge_bb: loop_merge, ret_tys: copy_ty(&dest.ret_tys), ret_laid: dest.ret_laid };
                 let lt = LoopTarget { core_fn: core_fn, cont_bb: cid, merge_bb: loop_merge, param_tys: p_tys, inv_mask: inv_m };
-                lower_clauses(p, f, hdr, core_fn, sg, &loop_preps, creps, &ldest, Some(&lt), depth)
+                lower_clauses(p, se, f, hid, core_fn, sg, &loop_preps, creps, &ldest, Some(&lt), depth)
             } else {
-                lower_clauses(p, f, entry, core_fn, sg, preps, creps, dest, outer_lt, depth)
+                lower_clauses(p, se, f, eid, core_fn, sg, preps, creps, dest, outer_lt, depth)
             }
         };
-        leave_fn()
+        se_leave_fn(se);
+        res
     }
 }
 
 fn lower_clauses_go(
-    p: &Program, f: &mut SFn, cur: OpenBlock, core_fn: usize, sg: Sig, ci: usize,
+    p: &Program, se: &mut SsaEnvState, f: &mut SFn, cid: usize, core_fn: usize, sg: Sig, ci: usize,
     preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
-) / {SsaErr, SsaEnv} {
+) -> Result<(), String> {
     let csp = p.fns[core_fn];
     if(ci + 1 < csp.len) {
-        let f_blk = {
-            let (cl, cid) = (clause_at(p, csp, ci), blk_id(&cur));
+        let res_t = {
+            let cl = clause_at(p, csp, ci);
             let (mut binds, mut cond) = (Vec::new(), k_int(f, cid, STy::I1, 1i64));
             for_n(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len }) { pi =>
                 let c2 = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds);
                 cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
             };
-            let (t_blk, fb) = (open_block(f), open_block(f));
+            let (tid, fid) = (sfn_block(f), sfn_block(f));
             let is_loop_merge = match(loop_t) { Some(lt) => dest.merge_bb == lt.merge_bb, None => false };
             when(not(dest.is_fn_ret) and { not(is_loop_merge) } and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
-            let (tid, fid) = (blk_id(&t_blk), blk_id(&fb));
-            close_term(f, cur, STerm::CondBr(cond, tid, empty(), fid, empty()));
+            sfn_set_term(f, cid, STerm::CondBr(cond, tid, empty(), fid, empty()));
             let mut env = build_clause_env(preps, creps, &binds);
-            lower_tm(p, f, t_blk, cl, cl.body, &mut env, dest, loop_t, depth);
-            fb
+            match(lower_tm(p, se, f, tid, cl, cl.body, &mut env, dest, loop_t, depth)) {
+                Ok(_) => Ok(fid),
+                Err(msg) => sfn_set_term(f, fid, STerm::Unreachable); Err(msg)
+            }
         };
-        tail lower_clauses_go(p, f, f_blk, core_fn, sg, ci + 1, preps, creps, dest, loop_t, depth)
+        match(res_t) {
+            Ok(f_bb) => tail lower_clauses_go(p, se, f, f_bb, core_fn, sg, ci + 1, preps, creps, dest, loop_t, depth),
+            Err(msg) => Err(msg)
+        }
     } else {
-        let (cl, cid) = (clause_at(p, csp, ci), blk_id(&cur));
+        let cl = clause_at(p, csp, ci);
         let mut binds: Vec<ValRep> = Vec::new();
         for_n(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len }) { pi =>
             let _ = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds); ()
         };
         let mut env = build_clause_env(preps, creps, &binds);
-        lower_tm(p, f, cur, cl, cl.body, &mut env, dest, loop_t, depth)
+        lower_tm(p, se, f, cid, cl, cl.body, &mut env, dest, loop_t, depth)
     }
 }
 
 fn lower_clauses(
-    p: &Program, f: &mut SFn, cur: OpenBlock, core_fn: usize, sg: Sig,
+    p: &Program, se: &mut SsaEnvState, f: &mut SFn, cid: usize, core_fn: usize, sg: Sig,
     preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
-) / {SsaErr, SsaEnv} {
-    if(p.fns[core_fn].len == 0) { close_term(f, cur, STerm::Unreachable) }
-    else { lower_clauses_go(p, f, cur, core_fn, sg, 0, preps, creps, dest, loop_t, depth) }
+) -> Result<(), String> {
+    if(p.fns[core_fn].len == 0) { sfn_set_term(f, cid, STerm::Unreachable); Ok(()) }
+    else { lower_clauses_go(p, se, f, cid, core_fn, sg, 0, preps, creps, dest, loop_t, depth) }
 }
 
 fn build_clause_env(preps: &Vec<ValRep>, creps: &Vec<ValRep>, binds: &Vec<ValRep>) -> Vec<ValRep> {
@@ -1005,41 +1016,64 @@ fn build_clause_env(preps: &Vec<ValRep>, creps: &Vec<ValRep>, binds: &Vec<ValRep
     env
 }
 
-fn lower_tm(
-    p: &Program, f: &mut SFn, blk: OpenBlock, cl: Clause, t: usize, env: &mut Vec<ValRep>,
-    dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
-) / {SsaErr, SsaEnv} {
-    if(t == NO) { close_term(f, blk, STerm::Unreachable) } else {
-        let bid = blk_id(&blk);
+fn run_simple_steps(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, cl: Clause, mut t: usize, env: &mut Vec<ValRep>) -> usize {
+    let mut going = t != NO;
+    while({ going }) {
         let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else { Laid { lay: 0, size: 0, align: 1 } };
-        let nx = tm_next(p, t);
         match(p.tms[t]) {
-            Tm::Ret(a) => let r = rep_for_atom(p, f, bid, env, a, dest.ret_laid); close_ret_dest(f, blk, dest, &r),
-            Tm::Let(rhs, _) =>
+            Tm::Let(rhs, nx) =>
                 let r = match(rhs) {
                     Rhs::Atom(a) => rep_for_atom(p, f, bid, env, a, dl),
                     Rhs::Prim(q, a) => lower_prim(p, f, bid, env, q, a, dl),
                     Rhs::Construct(tag, a) => lower_construct(p, f, bid, env, tag, a, dl),
                     Rhs::Place(v, path) => lower_place(p, f, bid, env, v, path, if(v < cl.lays.len) { p.laids[cl.lays.start + v].lay } else { 0 }, dl),
-                    Rhs::Closure(g, caps) => ValRep::Clo(g, map_n(caps.len) { i => save_cap(rep_for_atom(p, f, bid, env, p.atoms[caps.start + i], Laid { lay: 0, size: 8, align: 8 })) })
+                    Rhs::Closure(g, caps) => ValRep::Clo(g, map_n(caps.len) { i => se_save_cap(se, rep_for_atom(p, f, bid, env, p.atoms[caps.start + i], Laid { lay: 0, size: 8, align: 8 })) })
                 };
-                Vec::push(env, r); tail lower_tm(p, f, blk, cl, nx, env, dest, loop_t, depth),
-            Tm::Mem(op, args, _) => Vec::push(env, lower_mem(p, f, bid, env, op, args, dl)); tail lower_tm(p, f, blk, cl, nx, env, dest, loop_t, depth),
-            Tm::CellL(cl_l, init_a, th_a, _) => let (nb, res) = lower_cell_step(p, f, blk, env, cl_l, init_a, th_a, dl, depth); Vec::push(env, res); tail lower_tm(p, f, nb, cl, nx, env, dest, loop_t, depth),
-            Tm::CellTailL(cl_l, init_a, th_a) => lower_cell_tail(p, f, blk, env, cl_l, init_a, th_a, dest, depth),
-            Tm::Cell(init_a, th_a, _) => let (nb, res) = lower_cell_step(p, f, blk, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dl, depth); Vec::push(env, res); tail lower_tm(p, f, nb, cl, nx, env, dest, loop_t, depth),
-            Tm::CellTail(init_a, th_a) => lower_cell_tail(p, f, blk, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dest, depth),
+                Vec::push(env, r); t = nx; going = t != NO,
+            Tm::Mem(op, args, nx) => Vec::push(env, lower_mem(p, f, bid, env, op, args, dl)); t = nx; going = t != NO,
+            _ => going = false
+        }
+    };
+    t
+}
+
+fn lower_tm(
+    p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, cl: Clause, t0: usize, env: &mut Vec<ValRep>,
+    dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
+) -> Result<(), String> {
+    let t = run_simple_steps(p, se, f, bid, cl, t0, env);
+    if(t == NO) { sfn_set_term(f, bid, STerm::Unreachable); Ok(()) } else {
+        let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else { Laid { lay: 0, size: 0, align: 1 } };
+        let nx = tm_next(p, t);
+        match(p.tms[t]) {
+            Tm::Ret(a) => let r = rep_for_atom(p, f, bid, env, a, dest.ret_laid); close_ret_dest(f, bid, dest, &r); Ok(()),
+            Tm::CellL(cl_l, init_a, th_a, _) => match(lower_cell_step(p, se, f, bid, env, cl_l, init_a, th_a, dl, depth)) {
+                Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                Err(msg) => Err(msg)
+            },
+            Tm::Cell(init_a, th_a, _) => match(lower_cell_step(p, se, f, bid, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dl, depth)) {
+                Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                Err(msg) => Err(msg)
+            },
+            Tm::CellTailL(cl_l, init_a, th_a) => lower_cell_tail(p, se, f, bid, env, cl_l, init_a, th_a, dest, depth),
+            Tm::CellTail(init_a, th_a) => lower_cell_tail(p, se, f, bid, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dest, depth),
             Tm::Lend(_, ref_a, th_a, _, _, _) =>
                 let rr = rep_for_atom(p, f, bid, env, ref_a, Laid { lay: 0, size: 8, align: 8 });
-                let (nb, res) = lower_call_step(p, f, blk, env, th_a, &vec1(rr), dl, depth); Vec::push(env, res); tail lower_tm(p, f, nb, cl, nx, env, dest, loop_t, depth),
+                match(lower_call_step(p, se, f, bid, env, th_a, &vec1(rr), dl, depth)) {
+                    Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                    Err(msg) => Err(msg)
+                },
             Tm::Call(fn_a, args, _) =>
                 let ar = map_n(args.len) { i => rep_for_atom(p, f, bid, env, p.atoms[args.start + i], Laid { lay: 0, size: 8, align: 8 }) };
-                let (nb, res) = lower_call_step(p, f, blk, env, fn_a, &ar, dl, depth); Vec::push(env, res); tail lower_tm(p, f, nb, cl, nx, env, dest, loop_t, depth),
+                match(lower_call_step(p, se, f, bid, env, fn_a, &ar, dl, depth)) {
+                    Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                    Err(msg) => Err(msg)
+                },
             Tm::Tail(fn_a, args) =>
                 let ar = map_n(args.len) { i => rep_for_atom(p, f, bid, env, p.atoms[args.start + i], Laid { lay: 0, size: 8, align: 8 }) };
-                lower_tail(p, f, blk, env, fn_a, &ar, dest, loop_t, depth),
-            Tm::Host(id, args, _) => Vec::push(env, lower_host(p, f, bid, env, id, args, dl)); tail lower_tm(p, f, blk, cl, nx, env, dest, loop_t, depth),
-            _ => close_term(f, blk, STerm::Unreachable); fail_ssa(String::from("ssa: unsupported Core control/effect term"))
+                lower_tail(p, se, f, bid, env, fn_a, &ar, dest, loop_t, depth),
+            Tm::Host(id, _, _) => sfn_set_term(f, bid, STerm::Unreachable); Err(str_cat(("ssa: host op ", id, " requires full runtime"))),
+            _ => sfn_set_term(f, bid, STerm::Unreachable); Err(String::from("ssa: unsupported Core control/effect term"))
         }
     }
 }
@@ -1068,17 +1102,17 @@ fn make_cell_ref(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, cl_l: L
     }
 }
 
-fn lower_cell_step(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dl: Laid, depth: usize) -> (OpenBlock, ValRep) / {SsaErr, SsaEnv} {
-    let cr = make_cell_ref(p, f, blk_id(&blk), env, cl_l, init_a);
-    lower_call_step(p, f, blk, env, th_a, &vec1(cr), dl, depth)
+fn lower_cell_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dl: Laid, depth: usize) -> Result<(usize, ValRep), String> {
+    let cr = make_cell_ref(p, f, bid, env, cl_l, init_a);
+    lower_call_step(p, se, f, bid, env, th_a, &vec1(cr), dl, depth)
 }
-fn lower_cell_tail(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dest: &RetDest, depth: usize) / {SsaErr, SsaEnv} {
-    let cr = make_cell_ref(p, f, blk_id(&blk), env, cl_l, init_a);
-    lower_tail(p, f, blk, env, th_a, &vec1(cr), dest, None, depth)
+fn lower_cell_tail(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dest: &RetDest, depth: usize) -> Result<(), String> {
+    let cr = make_cell_ref(p, f, bid, env, cl_l, init_a);
+    lower_tail(p, se, f, bid, env, th_a, &vec1(cr), dest, None, depth)
 }
 
-fn emit_direct_call(f: &mut SFn, bb: usize, core_fn: usize, areps: &Vec<ValRep>) -> ValRep / {SsaEnv} {
-    let (sid, rty) = ensure_sfn(core_fn);
+fn emit_direct_call(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bb: usize, core_fn: usize, areps: &Vec<ValRep>) -> ValRep {
+    let (sid, rty) = se_ensure_sfn(p, se, core_fn);
     let mut ca: Vec<usize> = Vec::new();
     for_n(areps.len()) { i => match(&areps[i]) {
         ValRep::Flat(_, vs, _) => for_n(vs.len()) { j => Vec::push(&mut ca, vs[j]) },
@@ -1089,31 +1123,31 @@ fn emit_direct_call(f: &mut SFn, bb: usize, core_fn: usize, areps: &Vec<ValRep>)
     if(rv == SNO) { ValRep::Void } else { rep_scalar(rv, rty) }
 }
 
-fn lower_call_step(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dl: Laid, depth: usize) -> (OpenBlock, ValRep) / {SsaErr, SsaEnv} {
-    let bid = blk_id(&blk);
+fn lower_call_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dl: Laid, depth: usize) -> Result<(usize, ValRep), String> {
     let fn_r = rep_for_atom(p, f, bid, env, fn_a, Laid { lay: 0, size: 8, align: 8 });
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
-            let creps = map_n(cids.len()) { i => load_cap(cids[i]) };
-            if(should_inline_core(p, *g, &creps, areps) and { depth < 120 }) {
-                let merge = open_block(f); let mid = blk_id(&merge);
+            let creps = map_n(cids.len()) { i => se_load_cap(se, cids[i]) };
+            if(should_inline_core(p, se, *g, &creps, areps) and { depth < 120 }) {
+                let mid = sfn_block(f);
                 let (rtys, rrep) = match(flatten_lay(p, dl)) {
                     Some(ls) => let ts = map_n(ls.len()) { i => ls[i].ty }; (ts, rep_from_leaves(&ls, map_n(ls.len()) { i => sfn_block_param(f, mid, ls[i].ty) })),
                     None => (vec1(STy::Ptr), ValRep::MemPtr(sfn_block_param(f, mid, STy::Ptr), dl.lay))
                 };
                 let sdest = RetDest { is_fn_ret: false, merge_bb: mid, ret_tys: rtys, ret_laid: dl };
-                lower_fn_inline(p, f, blk, *g, areps, &creps, &sdest, None, depth + 1);
-                (merge, rrep)
-            } else { let res = emit_direct_call(f, bid, *g, areps); (blk, res) },
+                match(lower_fn_inline(p, se, f, bid, *g, areps, &creps, &sdest, None, depth + 1)) {
+                    Ok(_) => Ok((mid, rrep)),
+                    Err(msg) => sfn_set_term(f, mid, STerm::Unreachable); Err(msg)
+                }
+            } else { let res = emit_direct_call(p, se, f, bid, *g, areps); Ok((bid, res)) },
         _ =>
             let a_desc = match(fn_a) { Atom::Var(i) => str_cat(("v", i, "/env=", env.len())), Atom::Int(k) => str_cat(("#", k as i64)) };
             let r_desc = match(&fn_r) { ValRep::Void => "Void", ValRep::Flat(_, _, _) => "Flat", ValRep::MemPtr(_, _) => "MemPtr", ValRep::CellRef(_, _, _) => "CellRef", ValRep::Clo(_, _) => "Clo" };
-            close_term(f, blk, STerm::Unreachable); fail_ssa(str_cat(("ssa: indirect closure call in ", f.name.as_str(), " (", a_desc.as_str(), " = ", r_desc, ")")))
+            sfn_set_term(f, bid, STerm::Unreachable); Err(str_cat(("ssa: indirect closure call in ", f.name.as_str(), " (", a_desc.as_str(), " = ", r_desc, ")")))
     }
 }
 
-fn lower_tail(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize) / {SsaErr, SsaEnv} {
-    let bid = blk_id(&blk);
+fn lower_tail(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize) -> Result<(), String> {
     let fn_r = rep_for_atom(p, f, bid, env, fn_a, Laid { lay: 0, size: 8, align: 8 });
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
@@ -1133,21 +1167,15 @@ fn lower_tail(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, fn_a:
                             }
                         }
                     } };
-                    let sp = sfn_push_args(f, &ba); close_term(f, blk, STerm::Br(lt.cont_bb, sp)),
+                    let sp = sfn_push_args(f, &ba); sfn_set_term(f, bid, STerm::Br(lt.cont_bb, sp)); Ok(()),
                 None =>
-                    let creps = map_n(cids.len()) { i => load_cap(cids[i]) };
-                    if(should_inline_core(p, target, &creps, areps) and { depth < 120 }) {
-                        lower_fn_inline(p, f, blk, target, areps, &creps, dest, loop_t, depth + 1)
-                    } else { let res = emit_direct_call(f, bid, target, areps); close_ret_dest(f, blk, dest, &res) }
+                    let creps = map_n(cids.len()) { i => se_load_cap(se, cids[i]) };
+                    if(should_inline_core(p, se, target, &creps, areps) and { depth < 120 }) {
+                        lower_fn_inline(p, se, f, bid, target, areps, &creps, dest, loop_t, depth + 1)
+                    } else { let res = emit_direct_call(p, se, f, bid, target, areps); close_ret_dest(f, bid, dest, &res); Ok(()) }
             },
-        _ => close_term(f, blk, STerm::Unreachable); fail_ssa(String::from("ssa: indirect closure tail call"))
+        _ => sfn_set_term(f, bid, STerm::Unreachable); Err(String::from("ssa: indirect closure tail call"))
     }
-}
-
-fn lower_host(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, id: usize, args: Span, dl: Laid) -> ValRep / {SsaErr, SsaEnv} {
-    // Reject full-runtime host/effect ops in SSA until runtime descriptors are ported,
-    // so C99 `cgen` cleanly falls back to the bootstrap runtime emitter when needed!
-    fail_ssa(str_cat(("ssa: host op ", id, " requires full runtime")))
 }
 
 // ---------------------------------------------------------------- Top-level handler & driver
@@ -1249,10 +1277,11 @@ fn program_needs_full_ssa(p: &Program, pm: &PreparedBase, gpu_only: Bool) -> Boo
 
 fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gpu_only: Bool) -> Result<SProg, String> {
     when(program_needs_full_ssa(p, pm, gpu_only)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared_opts) };
-    let (mut sp, mut map, mut ext_map, mut todo, mut caps, mut act_stack): (SProg, HashMap<usize, usize>, HashMap<String, usize>, Vec<(usize, usize)>, Vec<ValRep>, Vec<usize>) =
-        (new_sprog(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut se = SsaEnvState {
+        sp: new_sprog(), map: HashMap::new(), todo: Vec::new(), caps: Vec::new(), act_stack: Vec::new()
+    };
     for_n(p.statics.len()) { i =>
-        let st = p.statics[i]; Vec::push(&mut sp.statics, map_n(st.len) { j => p.nums[st.start + j] as u8 })
+        let st = p.statics[i]; Vec::push(&mut se.sp.statics, map_n(st.len) { j => p.nums[st.start + j] as u8 })
     };
     let mut exp_by_fn: HashMap<usize, usize> = HashMap::new();
     let has_gpu_exp = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_GPU_KERNEL };
@@ -1261,38 +1290,38 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
         let want = if(gpu_only) { if(has_gpu_exp) { e.export_kind >= EXP_GPU_KERNEL } else { e.export_kind == EXP_C } }
             else { e.export_kind == EXP_C };
         when(want) {
-            let (sid, _) = reserve_sfn(p, &mut sp, &mut map, &mut todo, e.fn_id, e.export_kind, clone(&e.sym), e.is_pub);
-            sp.fns[sid].max_threads = e.max_threads;
-            sp.fns[sid].min_blocks = e.min_blocks;
-            sp.fns[sid].smem_bytes = e.smem_bytes;
-            sp.fns[sid].fast_math = e.fast_math;
-            sp.fns[sid].req_threads = e.req_threads;
-            sp.fns[sid].max_nreg = e.max_nreg;
-            sp.fns[sid].gpu_flags = e.gpu_flags;
-            sp.fns[sid].ro_mask = e.ro_mask;
-            sp.fns[sid].ptr_mask = e.ptr_mask;
+            let (sid, _) = reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, e.fn_id, e.export_kind, clone(&e.sym), e.is_pub);
+            se.sp.fns[sid].max_threads = e.max_threads;
+            se.sp.fns[sid].min_blocks = e.min_blocks;
+            se.sp.fns[sid].smem_bytes = e.smem_bytes;
+            se.sp.fns[sid].fast_math = e.fast_math;
+            se.sp.fns[sid].req_threads = e.req_threads;
+            se.sp.fns[sid].max_nreg = e.max_nreg;
+            se.sp.fns[sid].gpu_flags = e.gpu_flags;
+            se.sp.fns[sid].ro_mask = e.ro_mask;
+            se.sp.fns[sid].ptr_mask = e.ptr_mask;
             HashMap::insert(&mut exp_by_fn, e.fn_id, i);
             when(e.export_kind == EXP_C) {
-                let rt = c_kind_sty(e.ret_kind, sp.fns[sid].ret_ty);
-                sp.fns[sid].ret_ty = rt;
-                when(sp.fns[sid].ret_tys.len() == 1) { sp.fns[sid].ret_tys[0] = rt }
+                let rt = c_kind_sty(e.ret_kind, se.sp.fns[sid].ret_ty);
+                se.sp.fns[sid].ret_ty = rt;
+                when(se.sp.fns[sid].ret_tys.len() == 1) { se.sp.fns[sid].ret_tys[0] = rt }
             }
         }
     };
     when(not(lib_mode) and { not(gpu_only) } and { pm.entry != NO }) {
-        let (mid, _) = reserve_sfn(p, &mut sp, &mut map, &mut todo, pm.entry, EXP_C, String::from("glorious_main"), true);
-        sp.main_fn = mid; sp.has_main = true
+        let (mid, _) = reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, pm.entry, EXP_C, String::from("glorious_main"), true);
+        se.sp.main_fn = mid; se.sp.has_main = true
     };
     let mut err = String::new();
     handle {
-        while({ todo.len() > 0 }) {
-            when(Vec::pop(&mut todo)) { (core_fn, sid) =>
+        while({ se.todo.len() > 0 }) {
+            when(Vec::pop(&mut se.todo)) { (core_fn, sid) =>
                 let sg = match(sig_of(p, core_fn)) {
                     Some(s) => s, None => Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 1 }, ret_plain: false, attrs: empty(), inline_hint: 0 }
                 };
                 // Preserve `ret_ty` on placeholder so direct self-recursion sees the real return type!
-                let saved_rty = sp.fns[sid].ret_ty;
-                let mut sf = replace(&mut sp.fns[sid], new_sfn(sid, core_fn, String::new(), saved_rty));
+                let saved_rty = se.sp.fns[sid].ret_ty;
+                let mut sf = replace(&mut se.sp.fns[sid], new_sfn(sid, core_fn, String::new(), saved_rty));
                 when(int_and(sg.inline_hint, 4usize) != 0) { sf.fast_math = true; sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
                 when(int_and(sg.inline_hint, 8usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
                 when(int_and(sg.inline_hint, 16usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 2usize) };
@@ -1309,7 +1338,7 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
                         else when(attr.contains("noalias")) { sf.ptr_mask = int_or(sf.ptr_mask, bit) }
                     }
                 };
-                let entry = open_block(&mut sf); let eid = blk_id(&entry);
+                let eid = sfn_block(&mut sf);
                 let exp_opt = HashMap::get(&exp_by_fn, &core_fn);
                 let preps = map_n(sg.params.len) { pi =>
                     let pl = p.laids[sg.params.start + pi];
@@ -1327,25 +1356,18 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
                 };
                 let dest = RetDest { is_fn_ret: true, merge_bb: SNO, ret_tys: copy_ty(&sf.ret_tys), ret_laid: sg.ret };
                 let no_caps: Vec<ValRep> = Vec::new();
-                lower_fn_inline(p, &mut sf, entry, core_fn, &preps, &no_caps, &dest, None, 0);
-                sp.fns[sid] = sf
+                match(lower_fn_inline(p, &mut se, &mut sf, eid, core_fn, &preps, &no_caps, &dest, None, 0)) {
+                    Ok(_) => (),
+                    Err(msg) => fail_ssa(msg)
+                };
+                se.sp.fns[sid] = sf
             }
         }
     }() {
         _ => (),
-        fail_ssa(msg) => err = msg,
-        ensure_sfn(cf) => reserve_sfn(p, &mut sp, &mut map, &mut todo, cf, SNO, String::new(), false),
-        intern_ext(nm) => match(HashMap::get(&ext_map, &nm)) {
-            Some(id) => *id,
-            None => let id = sp.ext_names.len(); Vec::push(&mut sp.ext_names, clone(&nm)); HashMap::insert(&mut ext_map, nm, id); id
-        },
-        save_cap(r) => let id = caps.len(); Vec::push(&mut caps, r); id,
-        load_cap(id) => rep_clone(&caps[id]),
-        enter_fn(cf) => Vec::push(&mut act_stack, cf); true,
-        leave_fn() => let _ = Vec::pop(&mut act_stack); (),
-        is_active_fn(cf) => act_stack.contains(&cf)
+        fail_ssa(msg) => err = msg
     };
-    if(not(err.is_empty())) { Err(err) } else { Ok(sp) }
+    if(not(err.is_empty())) { Err(err) } else { Ok(se.sp) }
 }
 
 pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {

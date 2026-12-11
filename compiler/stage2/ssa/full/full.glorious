@@ -1962,7 +1962,7 @@ fn ensure_upure_slow_fn(cx: &mut FullCtx) -> usize {
     when(cx.upure_slow_fn != SNO) { return(cx.upure_slow_fn, @ensure_upure_slow_fn) };
     let (near_sid, susp_sid, sid) = (ensure_near_fn(cx), ensure_suspend_fn(cx), cx.sp.fns.len());
     let mut fc = new_helper_fc(sid, String::from("glo3_upure_slow"), STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr, STy::I64, STy::I64, STy::I8, STy::Ptr]));
-    fc.f.inline_hint = 4usize; fc.f.is_unw_ret = true;
+    fc.f.cold = true; fc.f.is_unw_ret = true;
     let (p_top, p_op, p_dst, p_dsz, p_arg, p_ha, p_ufn) = (fc.f.params[0], fc.f.params[1], fc.f.params[2], fc.f.params[3], fc.f.params[4], fc.f.params[5], fc.f.params[6]);
     let (save, out_code, pay, dummy, out_tmp) = (alloc_buf(&mut fc, 40, 8), alloc_buf(&mut fc, 8, 8), alloc_buf(&mut fc, 8, 8), alloc_buf(&mut fc, 16, 8), alloc_buf(&mut fc, 8, 8));
     zero_mem(cx, &mut fc, dummy, 16); st_i64(&mut fc, pay, p_arg);
@@ -3844,7 +3844,9 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
     let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
     let mut sf = new_sfn(sid, if(is_ps) { NO } else { fi }, if(is_ps) { str_cat(("g_ps", sid)) } else { str_cat(("f", fi)) }, fn_ret_ty);
     sf.is_unw_ret = not(is_dir);
-    sf.inline_hint = if(get_bool(&g.cold, fi)) { int_or(sg.inline_hint, 4usize) } else { sg.inline_hint };
+    sf.inline_hint = int_and(sg.inline_hint, 3usize);
+    sf.cold = get_bool(&g.cold, fi);
+    sf.fast_math = int_and(sg.inline_hint, 4usize) != 0;
     let bb0 = sfn_block(&mut sf);
     let ps_env = if(is_ps) {
         let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
@@ -4600,7 +4602,9 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
     sf.sym_name = sym_name;
     sf.has_p2i = has_p2i;
     sf.is_unw_ret = not(is_dir);
-    sf.inline_hint = if(get_bool(&g.cold, fi)) { int_or(sg.inline_hint, 4usize) } else { sg.inline_hint };
+    sf.inline_hint = int_and(sg.inline_hint, 3usize);
+    sf.cold = get_bool(&g.cold, fi);
+    sf.fast_math = int_and(sg.inline_hint, 4usize) != 0;
     let add_p = fn(f: &mut SFn, st: STy, attr: String) {
         let v = f.val_tys.len();
         Vec::push(&mut f.val_tys, st);
@@ -4671,11 +4675,12 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
     sf
 }
 
-fn add_helper_proto_sfn(cx: &mut FullCtx, name: &str, sym: &str, ret_ty: STy, ptys: &Vec<STy>, ih: usize, unw: Bool) -> usize {
+fn add_helper_proto_sfn(cx: &mut FullCtx, name: &str, sym: &str, ret_ty: STy, ptys: &Vec<STy>, ih: usize, cold: Bool, unw: Bool) -> usize {
     let sid = cx.sp.fns.len();
     let mut sf = new_sfn(sid, NO, String::from(name), ret_ty);
     sf.sym_name = String::from(sym);
     sf.inline_hint = ih;
+    sf.cold = cold;
     sf.is_unw_ret = unw;
     for_n(ptys.len()) { i =>
         let v = sf.val_tys.len();
@@ -4879,18 +4884,18 @@ pub fn lower_selective_to_ssa(
             when(cx.release_fn != SNO) { cx.sp.fns[cx.release_fn].sym_name = String::from("__glo_fn_6") };
             when(cx.drop_fn != SNO) { cx.sp.fns[cx.drop_fn].sym_name = String::from("__glo_fn_7") }
         } else {
-            cx.handlers_at_fn = add_helper_proto_sfn(&mut cx, "glo3_handlers_at", "__glo_fn_1", STy::Ptr, &Vec::new(), 0usize, false);
-            cx.near_fn = add_helper_proto_sfn(&mut cx, "glo3_near", "__glo_fn_2", STy::Ptr, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr]), INLINE_NEVER, false);
-            cx.run_fn = add_helper_proto_sfn(&mut cx, "glo3_run", "__glo_fn_3", STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
-            cx.suspend_fn = add_helper_proto_sfn(&mut cx, "glo3_suspend", "__glo_fn_4", STy::Ptr, &Vec::from_array([STy::I64, STy::Ptr]), INLINE_NEVER, false);
-            cx.upure_slow_fn = add_helper_proto_sfn(&mut cx, "glo3_upure_slow", "__glo_fn_5", STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr, STy::I64, STy::I64, STy::I8, STy::Ptr]), 4usize, true);
-            cx.release_fn = add_helper_proto_sfn(&mut cx, "glo3_release", "__glo_fn_6", STy::Void, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
-            cx.drop_fn = add_helper_proto_sfn(&mut cx, "glo3_drop_callable", "__glo_fn_7", STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
-            cx.udivmod128_fn = add_helper_proto_sfn(&mut cx, "__glo_udivmod128", "__glo_fn_8", STy::Void, &Vec::from_array([STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr, STy::Ptr]), 0usize, false);
+            cx.handlers_at_fn = add_helper_proto_sfn(&mut cx, "glo3_handlers_at", "__glo_fn_1", STy::Ptr, &Vec::new(), 0usize, false, false);
+            cx.near_fn = add_helper_proto_sfn(&mut cx, "glo3_near", "__glo_fn_2", STy::Ptr, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr]), INLINE_NEVER, false, false);
+            cx.run_fn = add_helper_proto_sfn(&mut cx, "glo3_run", "__glo_fn_3", STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false, false);
+            cx.suspend_fn = add_helper_proto_sfn(&mut cx, "glo3_suspend", "__glo_fn_4", STy::Ptr, &Vec::from_array([STy::I64, STy::Ptr]), INLINE_NEVER, false, false);
+            cx.upure_slow_fn = add_helper_proto_sfn(&mut cx, "glo3_upure_slow", "__glo_fn_5", STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr, STy::I64, STy::I64, STy::I8, STy::Ptr]), 0usize, true, true);
+            cx.release_fn = add_helper_proto_sfn(&mut cx, "glo3_release", "__glo_fn_6", STy::Void, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false, false);
+            cx.drop_fn = add_helper_proto_sfn(&mut cx, "glo3_drop_callable", "__glo_fn_7", STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false, false);
+            cx.udivmod128_fn = add_helper_proto_sfn(&mut cx, "__glo_udivmod128", "__glo_fn_8", STy::Void, &Vec::from_array([STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr, STy::Ptr]), 0usize, false, false);
             for_n(6) { k =>
                 let sym = str_cat(("__glo_fn_", 9usize + k));
                 let nm = str_cat(("glo3_adapt", k));
-                cx.adapt_fns[k] = add_helper_proto_sfn(&mut cx, nm.as_str(), sym.as_str(), STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]), 0usize, false)
+                cx.adapt_fns[k] = add_helper_proto_sfn(&mut cx, nm.as_str(), sym.as_str(), STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]), 0usize, false, false)
             }
         };
 
