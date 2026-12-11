@@ -270,23 +270,23 @@ fn frame_short_name(f: &Frame) -> String {
     match(f) {
         Frame::Padding => String::from("PADDING"),
         Frame::Ping => String::from("PING"),
-        Frame::Ack(largest, _, first_r, _) => str_cat(("ACK(#", *largest as i64, ",r=", *first_r as i64, ")")),
-        Frame::ResetStream(sid, _, _) => str_cat(("RESET_STREAM(", *sid as i64, ")")),
-        Frame::StopSending(sid, _) => str_cat(("STOP_SENDING(", *sid as i64, ")")),
-        Frame::Crypto(off, d) => str_cat(("CRYPTO(off=", *off as i64, ",len=", d.len() as i64, ")")),
+        Frame::Ack(largest, _, first_r, _) => "ACK(#" + *largest as i64 + ",r=" + *first_r as i64 + ")",
+        Frame::ResetStream(sid, _, _) => "RESET_STREAM(" + *sid as i64 + ")",
+        Frame::StopSending(sid, _) => "STOP_SENDING(" + *sid as i64 + ")",
+        Frame::Crypto(off, d) => "CRYPTO(off=" + *off as i64 + ",len=" + d.len() as i64 + ")",
         Frame::NewToken(_) => String::from("NEW_TOKEN"),
         Frame::Stream(sid, off, fin, d) =>
-            str_cat(("STREAM(id=", *sid as i64, ",off=", *off as i64, ",len=", d.len() as i64, if(*fin) { ",FIN)" } else { ")" })),
-        Frame::MaxData(m) => str_cat(("MAX_DATA(", *m as i64, ")")),
-        Frame::MaxStreamData(sid, m) => str_cat(("MAX_STREAM_DATA(", *sid as i64, ",", *m as i64, ")")),
-        Frame::MaxStreams(_, m) => str_cat(("MAX_STREAMS(", *m as i64, ")")),
-        Frame::NewConnectionId(seq, _, _, _) => str_cat(("NEW_CID(", *seq as i64, ")")),
-        Frame::RetireConnectionId(seq) => str_cat(("RETIRE_CID(", *seq as i64, ")")),
+            "STREAM(id=" + *sid as i64 + ",off=" + *off as i64 + ",len=" + d.len() as i64 + (if(*fin) { ",FIN)" } else { ")" }),
+        Frame::MaxData(m) => "MAX_DATA(" + *m as i64 + ")",
+        Frame::MaxStreamData(sid, m) => "MAX_STREAM_DATA(" + *sid as i64 + "," + *m as i64 + ")",
+        Frame::MaxStreams(_, m) => "MAX_STREAMS(" + *m as i64 + ")",
+        Frame::NewConnectionId(seq, _, _, _) => "NEW_CID(" + *seq as i64 + ")",
+        Frame::RetireConnectionId(seq) => "RETIRE_CID(" + *seq as i64 + ")",
         Frame::PathChallenge(_) => String::from("PATH_CHALLENGE"),
         Frame::PathResponse(_) => String::from("PATH_RESPONSE"),
-        Frame::ConnectionClose(_, err, _, _) => str_cat(("CONN_CLOSE(", *err as i64, ")")),
+        Frame::ConnectionClose(_, err, _, _) => "CONN_CLOSE(" + *err as i64 + ")",
         Frame::HandshakeDone => String::from("HANDSHAKE_DONE"),
-        Frame::Datagram(d) => str_cat(("DATAGRAM(", d.len() as i64, "B)"))
+        Frame::Datagram(d) => "DATAGRAM(" + d.len() as i64 + "B)"
     }
 }
 
@@ -547,26 +547,16 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
     if(tag == APP_TEXT) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"message\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"is_echo\":false,\"bytes\":", (data.len() - 1) as i64,
-            ",\"text\":\"", json_escape(txt.as_str()).as_str(), "\"}"
-        )));
+        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":false,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}");
         if(node.echo_mode) {
-            let reply = str_cat(("Echo via Live Iroh Relay: ", txt.as_str()));
+            let reply = "Echo via Live Iroh Relay: " + txt.as_str();
             let rbytes = str_bytes(reply.as_str());
             discard(send_app_stream(node, APP_ECHO_REPLY, &rbytes, now_ms))
         };
     } else if(tag == APP_ECHO_REPLY) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"message\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"is_echo\":true,\"bytes\":", (data.len() - 1) as i64,
-            ",\"text\":\"", json_escape(txt.as_str()).as_str(), "\"}"
-        )))
+        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":true,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}")
     } else if(tag == APP_BURST and { data.len() >= 33 }) {
         let expected_sha = slice_bytes(data, 1, 32);
         let body = slice_bytes(data, 33, data.len() - 33);
@@ -574,19 +564,10 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
         let ok = ct_eq(&expected_sha, &actual_sha);
         let sha_hex = to_hex(&actual_sha);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, str_cat((
-            "{\"type\":\"burst_verified\",\"from\":\"", peer_hex.as_str(),
-            "\",\"stream_id\":", sid as i64,
-            ",\"bytes\":", body.len() as i64,
-            ",\"verified\":", if(ok) { "true" } else { "false" },
-            ",\"sha256\":\"", sha_hex.as_str(), "\"}"
-        )));
+        push_event(node, "{\"type\":\"burst_verified\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"bytes\":" + body.len() as i64 + ",\"verified\":" + (if(ok) { "true" } else { "false" }) + ",\"sha256\":\"" + sha_hex.as_str() + "\"}");
         if(node.echo_mode) {
             let short_sha = to_hex(&slice_bytes(&actual_sha, 0, 8));
-            let reply = str_cat((
-                "Verified ", body.len() as i64, "B QUIC 1-RTT stream | SHA-256 ",
-                short_sha.as_str(), "... (", if(ok) { "OK" } else { "MISMATCH" }, ")"
-            ));
+            let reply = "Verified " + body.len() as i64 + "B QUIC 1-RTT stream | SHA-256 " + short_sha.as_str() + "... (" + (if(ok) { "OK" } else { "MISMATCH" }) + ")";
             let rbytes = str_bytes(reply.as_str());
             discard(send_app_stream(node, APP_ECHO_REPLY, &rbytes, now_ms))
         };
@@ -634,7 +615,7 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             node.stream_bufs = Vec::new();
             node.stream_done = Vec::new();
             let src_hex = to_hex(src_id);
-            push_event(node, str_cat(("{\"type\":\"peer_accepting\",\"peer_id\":\"", src_hex.as_str(), "\"}")))
+            push_event(node, "{\"type\":\"peer_accepting\",\"peer_id\":\"" + src_hex.as_str() + "\"}")
         };
     };
 
@@ -664,12 +645,7 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             let verified_ed = if(node.peer_conn.peer_node_id.len() == 32) {
                 ct_eq(&node.peer_conn.peer_node_id, &node.peer_id)
             } else { false };
-            push_event(node, str_cat((
-                "{\"type\":\"quic_established\",\"peer_id\":\"", phex.as_str(),
-                "\",\"alpn\":\"", json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str(),
-                "\",\"ed25519_verified\":", if(verified_ed) { "true" } else { "false" },
-                ",\"srtt_ms\":", node.peer_conn.srtt_ms, "}"
-            )))
+            push_event(node, "{\"type\":\"quic_established\",\"peer_id\":\"" + phex.as_str() + "\",\"alpn\":\"" + json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str() + "\",\"ed25519_verified\":" + (if(verified_ed) { "true" } else { "false" }) + ",\"srtt_ms\":" + node.peer_conn.srtt_ms + "}")
         };
         drain_peer_streams(node, now_ms);
         discard(flush_quic_outbound(node, now_ms))
@@ -680,10 +656,7 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             pre_kind.as_str(), pre_pn, wire_frame.len(), "rejected",
             "RFC 9001 AEAD TAG VERIFICATION FAILED — DROPPED", "[]", wire_frame
         );
-        push_event(node, str_cat((
-            "{\"type\":\"aead_rejected\",\"bytes\":", dgram.len() as i64,
-            ",\"total_rejected\":", node.aead_reject_cnt as i64, "}"
-        )))
+        push_event(node, "{\"type\":\"aead_rejected\",\"bytes\":" + dgram.len() as i64 + ",\"total_rejected\":" + node.aead_reject_cnt as i64 + "}")
     }
 }
 
@@ -792,7 +765,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "ServerChallenge (0x00)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("16B challenge: ", ch_hex.as_str())).as_str(), "[]", &frame
+            ("16B challenge: " + ch_hex.as_str()).as_str(), "[]", &frame
         );
         // Official `iroh-relay-v1`/`v2` challenge signing: BLAKE3 derive_key + Ed25519 sign!
         let digest = blake3_derive_key("iroh-relay handshake v1 challenge signature", &challenge);
@@ -815,7 +788,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             "Relay accepted Ed25519 EndpointId signature", "[]", &frame
         );
         let nid_hex = to_hex(&node.node_id);
-        push_event(node, str_cat(("{\"type\":\"relay_authed\",\"node_id\":\"", nid_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"relay_authed\",\"node_id\":\"" + nid_hex.as_str() + "\"}")
     } else if(tag == FT_SERVER_DENIES_AUTH) {
         node.relay_authed = false;
         node.relay_status = String::from("denied");
@@ -825,7 +798,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             "-", -1, frame.len(), "rejected",
             reason.as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"relay_denied\",\"reason\":\"", json_escape(reason.as_str()).as_str(), "\"}")))
+        push_event(node, "{\"type\":\"relay_denied\",\"reason\":\"" + json_escape(reason.as_str()).as_str() + "\"}")
     } else if(tag == FT_RELAY_TO_CLIENT_DGRAM and { frame.len() > 34 }) {
         let src_id = slice_bytes(&frame, 1, 32);
         let payload = slice_bytes(&frame, 34, frame.len() - 34);
@@ -853,13 +826,13 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "Ping (0x09)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &frame
+            ("token=" + tok_hex.as_str()).as_str(), "[]", &frame
         );
         let pong = encode_relay_pong(&tok);
         push_capture(
             node, now_ms, "tx", "relay", "Pong (0x0a)",
             "-", -1, pong.len(), "n/a",
-            str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &pong
+            ("token=" + tok_hex.as_str()).as_str(), "[]", &pong
         );
         queue_tx_frame(node, pong)
     } else if(tag == FT_PONG and { frame.len() >= 9 }) {
@@ -873,17 +846,17 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "Pong (0x0a)",
             "-", -1, frame.len(), "verified",
-            str_cat(("RTT=", node.relay_rtt_ms, "ms · token=", tok_hex.as_str())).as_str(), "[]", &frame
+            ("RTT=" + node.relay_rtt_ms + "ms · token=" + tok_hex.as_str()).as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"pong\",\"rtt_ms\":", node.relay_rtt_ms, ",\"token\":\"", tok_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"pong\",\"rtt_ms\":" + node.relay_rtt_ms + ",\"token\":\"" + tok_hex.as_str() + "\"}")
     } else if(tag == FT_ENDPOINT_GONE and { frame.len() >= 33 }) {
         let gone_hex = to_hex(&slice_bytes(&frame, 1, 32));
         push_capture(
             node, now_ms, "rx", "relay", "EndpointGone (0x08)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("peer=", gone_hex.as_str())).as_str(), "[]", &frame
+            ("peer=" + gone_hex.as_str()).as_str(), "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"endpoint_gone\",\"peer_id\":\"", gone_hex.as_str(), "\"}")))
+        push_event(node, "{\"type\":\"endpoint_gone\",\"peer_id\":\"" + gone_hex.as_str() + "\"}")
     } else if(tag == FT_STATUS and { frame.len() >= 2 }) {
         let code = frame[1];
         let label = if(code == 0u8) { "Healthy" }
@@ -894,7 +867,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             node, now_ms, "rx", "relay", "Status (0x0d)",
             "-", -1, frame.len(), "n/a", label, "[]", &frame
         );
-        push_event(node, str_cat(("{\"type\":\"relay_status\",\"status\":\"", label, "\"}")))
+        push_event(node, "{\"type\":\"relay_status\",\"status\":\"" + label + "\"}")
     } else if(tag == FT_HEALTH) {
         let msg = if(frame.len() > 1) { bytes_to_ascii(&frame, 1, frame.len() - 1) } else { String::from("ok") };
         push_capture(
@@ -906,7 +879,7 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
         push_capture(
             node, now_ms, "rx", "relay", "Restarting (0x0c)",
             "-", -1, frame.len(), "n/a",
-            str_cat(("reconnect_in=", rec_ms, "ms")).as_str(), "[]", &frame
+            ("reconnect_in=" + rec_ms + "ms").as_str(), "[]", &frame
         )
     } else { () };
 
@@ -926,7 +899,7 @@ pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
     push_capture(
         node, now_ms, "tx", "relay", "Ping (0x09)",
         "-", -1, wire.len(), "n/a",
-        str_cat(("token=", tok_hex.as_str())).as_str(), "[]", &wire
+        ("token=" + tok_hex.as_str()).as_str(), "[]", &wire
     );
     queue_tx_frame(node, wire);
     1i32
@@ -1133,10 +1106,6 @@ pub extern "C" fn iroh_protocol_self_check(h: i32, out_ptr: i32, out_cap: i32) -
     };
     let b3 = blake3_derive_key("iroh-relay handshake v1 challenge signature", &from_hex("00112233445566778899aabbccddeeff"));
     let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
-    let out = str_cat((
-        "{\"derp_codec\":", b(derp_ok),
-        ",\"disco_aead\":", b(disco_ok),
-        ",\"blake3_hex\":\"", to_hex(&b3).as_str(), "\"}"
-    ));
+    let out = "{\"derp_codec\":" + b(derp_ok) + ",\"disco_aead\":" + b(disco_ok) + ",\"blake3_hex\":\"" + to_hex(&b3).as_str() + "\"}";
     write_str_capped(out_ptr, out_cap, out.as_str())
 }

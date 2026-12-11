@@ -100,10 +100,10 @@ fn resolve_cache_root(cache_dir_override: &str) -> String / {ProcessEnvironment}
 
 fn resolve_front_cache_dir(cache_dir_override: &str) -> String / {ProcessEnvironment} {
     if(not(cache_dir_override.is_empty())) {
-        str_cat((cache_dir_override, "/front"))
+        "" + cache_dir_override + "/front"
     } else {
         match(env(String::from("GLORIOUS_CACHE_DIR"))) {
-            Ok(Some(v)) => if(not(v.is_empty())) { str_cat((v.as_str(), "/front-cache")) } else { default_xdg_front_cache() },
+            Ok(Some(v)) => if(not(v.is_empty())) { v.as_str() + "/front-cache" } else { default_xdg_front_cache() },
             _ => default_xdg_front_cache()
         }
     }
@@ -111,14 +111,14 @@ fn resolve_front_cache_dir(cache_dir_override: &str) -> String / {ProcessEnviron
 
 fn default_xdg_front_cache() -> String / {ProcessEnvironment} {
     match(env(String::from("XDG_CACHE_HOME"))) {
-        Ok(Some(v)) => if(not(v.is_empty())) { str_cat((v.as_str(), "/glorious/front-cache")) } else { default_home_front_cache() },
+        Ok(Some(v)) => if(not(v.is_empty())) { v.as_str() + "/glorious/front-cache" } else { default_home_front_cache() },
         _ => default_home_front_cache()
     }
 }
 
 fn default_home_front_cache() -> String / {ProcessEnvironment} {
     match(env(String::from("HOME"))) {
-        Ok(Some(v)) => if(not(v.is_empty())) { str_cat((v.as_str(), "/.cache/glorious/front-cache")) } else { String::from(".glorious-cache/front-cache") },
+        Ok(Some(v)) => if(not(v.is_empty())) { v.as_str() + "/.cache/glorious/front-cache" } else { String::from(".glorious-cache/front-cache") },
         _ => String::from(".glorious-cache/front-cache")
     }
 }
@@ -207,7 +207,7 @@ fn remove_tree(path: &str) -> Result<(), IoError> / {FileList, FileChange, FileM
                         let mut i = 0usize;
                         let mut failed: Option<IoError> = None;
                         while({ failed.is_none() and { i < names.len() } }) {
-                            let child = str_cat((path, "/", names[i].as_str()));
+                            let child = "" + path + "/" + names[i].as_str();
                             match(remove_tree(child.as_str())) {
                                 Err(e) => failed = Some(e),
                                 Ok(_) => ()
@@ -227,9 +227,9 @@ pub fn clean_cache(stats: Bool) -> Result<(), (i32, String)> / {Console, FileLis
     let root = cache_root();
     match(remove_tree(root.as_str())) {
         Ok(_) =>
-            if(stats) { eprintln(str_cat(("glorious2: cleaned ", root.as_str())).as_str()) };
+            if(stats) { eprintln(("glorious2: cleaned " + root.as_str()).as_str()) };
             Ok(()),
-        Err(_) => Err((1i32, str_cat(("glorious2: failed to clean ", root.as_str()))))
+        Err(_) => Err((1i32, "glorious2: failed to clean " + root.as_str()))
     }
 }
 
@@ -293,11 +293,7 @@ fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, sh
     let backend_s = resolve_env_or_override(extra.backend.as_str(), "GLORIOUS_BACKEND");
     let cpu_s = resolve_env_or_override(extra.cpu.as_str(), "GLORIOUS_CPU");
     let lto_s = resolve_env_or_override(extra.lto.as_str(), "GLORIOUS_LTO");
-    let mut desc = str_cat((
-        ("v5\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
-        (target_triple, "\n", if(shared) { "shared" } else { "exe" }, "\n", if(lib_mode) { "lib" } else { "bin" }, "\n", if(debug) { "dbg" } else { "nodbg" }, "\n", rt, "\n"),
-        (backend_s.as_str(), "\n", opt_flag, "\n", cpu_s.as_str(), "\n", lto_s.as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
-    ));
+    let mut desc = "v5\n" + cwd.as_str() + "\n" + path + "\n" + library + "\n" + sm + "\n" + target_triple + "\n" + (if(shared) { "shared" } else { "exe" }) + "\n" + (if(lib_mode) { "lib" } else { "bin" }) + "\n" + (if(debug) { "dbg" } else { "nodbg" }) + "\n" + rt + "\n" + backend_s.as_str() + "\n" + opt_flag + "\n" + cpu_s.as_str() + "\n" + lto_s.as_str() + "\n" + env_or("GLORIOUS_SHARDS", "").as_str();
     for(0..extra.link_search.len()) { i => push_parts(&mut desc, ("\nL:", extra.link_search[i].as_str())) };
     for(0..extra.link_libs.len()) { i => push_parts(&mut desc, ("\nl:", extra.link_libs[i].as_str())) };
     for(0..extra.link_args.len()) { i => push_parts(&mut desc, ("\na:", extra.link_args[i].as_str())) };
@@ -305,8 +301,8 @@ fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, sh
 }
 
 fn try_cached_build(root: &str, key: &str, rt: &str, target: &str) -> Bool / {FileRead, FileMetadata} {
-    let man_path = str_cat((root, "/bins/", key, ".manifest"));
-    let bin_path = str_cat((root, "/bins/", key, ".bin"));
+    let man_path = "" + root + "/bins/" + key + ".manifest";
+    let bin_path = "" + root + "/bins/" + key + ".bin";
     let raw = match(read_file(man_path)) { Ok(b) => b, Err(_) => return(false, @try_cached_build) };
     let text = match(String::from_utf8(raw)) { Ok(s) => s, Err(_) => return(false, @try_cached_build) };
     let self_exe = self_exe_path();
@@ -359,10 +355,10 @@ fn try_cached_build(root: &str, key: &str, rt: &str, target: &str) -> Bool / {Fi
 fn save_cached_build(root: &str, key: &str, rt: &str, target: &str, files: &Vec<(String, String)>, run_tag: &str)
     / {FileWrite, FileList, FileChange, FileMetadata, FileRename}
 {
-    let bins_dir = str_cat((root, "/bins"));
+    let bins_dir = "" + root + "/bins";
     ensure_dir(bins_dir.as_str());
-    let bin_path = str_cat((bins_dir.as_str(), "/", key, ".bin"));
-    let tmp_bin = str_cat((bin_path.as_str(), ".tmp.", run_tag));
+    let bin_path = bins_dir.as_str() + "/" + key + ".bin";
+    let tmp_bin = bin_path.as_str() + ".tmp." + run_tag;
     if(not(copy_file_native(target, tmp_bin.as_str()))) { return((), @save_cached_build) };
     match(rename_path(tmp_bin, clone(&bin_path))) {
         Ok(_) => (),
@@ -390,7 +386,7 @@ fn save_cached_build(root: &str, key: &str, rt: &str, target: &str, files: &Vec<
                     };
                 };
             };
-            let man_path = str_cat((bins_dir.as_str(), "/", key, ".manifest"));
+            let man_path = bins_dir.as_str() + "/" + key + ".manifest";
             let _ = write_file_atomic(man_path, String::into_bytes(out)); (),
         _ => ()
     }
@@ -465,7 +461,7 @@ fn locate_mingw_gcc(arch: &str) -> Option<String> / {FileList, Process, ProcessE
     let env_cc = env_or("GLORIOUS_WIN_CC", "");
     if(not(env_cc.is_empty())) { return(Some(env_cc), @locate_mingw_gcc) };
     let name = if(arch == "aarch64") { "aarch64-w64-mingw32-gcc" } else { "x86_64-w64-mingw32-gcc" };
-    let sys_p = str_cat(("/usr/bin/", name));
+    let sys_p = "/usr/bin/" + name;
     match(file_kind(clone(&sys_p))) {
         Ok(_) => Some(sys_p),
         Err(_) =>
@@ -685,9 +681,9 @@ fn normalize_target(raw: &str) -> Result<TargetSpec, String> / {ProcessEnvironme
                 if(arch.as_str() == "armv7a") {
                     return(Err(String::from("glorious-build: 32-bit `armv7a-linux-androideabi` is not supported by the 64-bit Stage-2 IR; use `aarch64-linux-android` (arm64-v8a) or `x86_64-linux-android` (x86_64)")), @normalize_target)
                 };
-                let canon = str_cat((arch.as_str(), "-linux-android", api.as_str()));
-                let llvm = str_cat((arch.as_str(), "-unknown-linux-android", api.as_str()));
-                let zigt = str_cat((arch.as_str(), "-linux-android"));
+                let canon = arch.as_str() + "-linux-android" + api.as_str();
+                let llvm = arch.as_str() + "-unknown-linux-android" + api.as_str();
+                let zigt = arch.as_str() + "-linux-android";
                 Ok(TargetSpec {
                     canonical: canon,
                     llvm_triple: llvm,
@@ -697,7 +693,7 @@ fn normalize_target(raw: &str) -> Result<TargetSpec, String> / {ProcessEnvironme
                     is_host: false, is_android: true, is_musl: false, is_windows: false, is_macos: false, is_wasm: false
                 }),
             None =>
-                Err(str_cat(("glorious-build: unsupported target `", t, "` (supported: x86_64-linux-gnu, x86_64-linux-musl, aarch64-linux-gnu, aarch64-linux-musl, x86_64-windows-gnu, aarch64-macos, x86_64-macos, aarch64-linux-android[API], x86_64-linux-android[API], wasm32-wasi, wasm32-unknown-unknown)")))
+                Err("glorious-build: unsupported target `" + t + "` (supported: x86_64-linux-gnu, x86_64-linux-musl, aarch64-linux-gnu, aarch64-linux-musl, x86_64-windows-gnu, aarch64-macos, x86_64-macos, aarch64-linux-android[API], x86_64-linux-android[API], wasm32-wasi, wasm32-unknown-unknown)")
         }
     }
 }
@@ -752,19 +748,19 @@ fn locate_android_clang(arch: &str, api: &str) -> Result<String, String> / {File
     match(locate_android_ndk()) {
         None => Err(String::from("glorious-build: Android NDK not found (searched ANDROID_NDK_HOME, ANDROID_NDK_ROOT, ANDROID_HOME/ndk, ~/Android/Sdk/ndk, /opt/android-sdk/ndk — install via `sdkmanager \"ndk;27.0.12077973\"` or set ANDROID_NDK_HOME)")),
         Some(ndk) =>
-            let cc = str_cat((ndk.as_str(), "/toolchains/llvm/prebuilt/linux-x86_64/bin/", arch, "-linux-android", api, "-clang"));
+            let cc = ndk.as_str() + "/toolchains/llvm/prebuilt/linux-x86_64/bin/" + arch + "-linux-android" + api + "-clang";
             match(file_kind(clone(&cc))) {
                 Ok(_) => Ok(cc),
                 Err(_) =>
                     // Fallback to nearest supported API level in NDK (e.g. 35 or 24)
-                    let fb35 = str_cat((ndk.as_str(), "/toolchains/llvm/prebuilt/linux-x86_64/bin/", arch, "-linux-android35-clang"));
+                    let fb35 = ndk.as_str() + "/toolchains/llvm/prebuilt/linux-x86_64/bin/" + arch + "-linux-android35-clang";
                     match(file_kind(clone(&fb35))) {
                         Ok(_) => Ok(fb35),
                         Err(_) =>
-                            let fb24 = str_cat((ndk.as_str(), "/toolchains/llvm/prebuilt/linux-x86_64/bin/", arch, "-linux-android24-clang"));
+                            let fb24 = ndk.as_str() + "/toolchains/llvm/prebuilt/linux-x86_64/bin/" + arch + "-linux-android24-clang";
                             match(file_kind(clone(&fb24))) {
                                 Ok(_) => Ok(fb24),
-                                Err(_) => Err(str_cat(("glorious-build: Android NDK compiler not found at ", cc.as_str())))
+                                Err(_) => Err("glorious-build: Android NDK compiler not found at " + cc.as_str())
                             }
                     }
             }
@@ -817,7 +813,7 @@ fn locate_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
                 for(0..entries.len()) { ei =>
                     let e = entries[ei].as_str();
                     if(e.starts_with("zig-")) {
-                        let cand = str_cat((home.as_str(), "/", e, "/zig"));
+                        let cand = home.as_str() + "/" + e + "/zig";
                         if(zig_has_lib(cand.as_str())) {
                             if(best.is_empty() or { str_gt(cand.as_str(), best.as_str()) }) { best = cand };
                         };
@@ -1250,7 +1246,7 @@ fn compute_rt_key(rt_dir: &str, spec: &TargetSpec) -> String / {FileRead} {
         "/abi_shims.c"
     ];
     for(0..rels.len()) { i =>
-        let p = str_cat((rt_dir, rels[i]));
+        let p = "" + rt_dir + rels[i];
         let h = hash_file_or_empty(p.as_str());
         push_parts(&mut acc, (rels[i], "=", h.as_str(), "|"))
     };
@@ -1282,7 +1278,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
         if(not(env_art.is_empty())) {
             match(file_kind(clone(&env_art))) { Ok(_) => return(Ok(env_art), @ensure_runtime_for), Err(_) => () }
         };
-        let suffix = str_cat(("/libglorious_rt_android_", spec.arch.as_str(), ".a"));
+        let suffix = "/libglorious_rt_android_" + spec.arch.as_str() + ".a";
         let host_rt = env_or("GLORIOUS_RT", "");
         if(host_rt.as_str().ends_with("/libglorious_rt.a")) {
             let dir = host_rt.as_str().slice(0, host_rt.len() - 17);
@@ -1296,7 +1292,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
     };
     let rt_dir = match(locate_runtime_src_dir(library)) {
         Some(d) => d,
-        None => return(Err(str_cat(("glorious-build: cannot find runtime/rt.glorious to cross-compile runtime for ", spec.canonical.as_str(), " (set GLORIOUS_RT_SRC or GLORIOUS_LIBRARY)"))), @ensure_runtime_for)
+        None => return(Err("glorious-build: cannot find runtime/rt.glorious to cross-compile runtime for " + spec.canonical.as_str() + " (set GLORIOUS_RT_SRC or GLORIOUS_LIBRARY)"), @ensure_runtime_for)
     };
     let rt_glorious = clone(&rt_dir) + "/rt.glorious";
     let switch_s = clone(&rt_dir) + "/switch.S";
@@ -1305,7 +1301,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
     let rt_cache_dir = String::from(root) + "/rt";
     ensure_dir(rt_cache_dir.as_str());
     let rt_key = compute_rt_key(rt_dir.as_str(), spec);
-    let rt_archive = str_cat((rt_cache_dir.as_str(), "/libglorious_rt_", spec.canonical.as_str(), "_", rt_key.as_str(), ".a"));
+    let rt_archive = rt_cache_dir.as_str() + "/libglorious_rt_" + spec.canonical.as_str() + "_" + rt_key.as_str() + ".a";
     if(not(no_cache) and { match(file_kind(clone(&rt_archive))) { Ok(_) => true, Err(_) => false } }) {
         return(Ok(clone(&rt_archive)), @ensure_runtime_for)
     };
@@ -1316,19 +1312,19 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
     let front_dir = if(no_cache) { String::new() } else { let d = String::from(root) + "/front"; ensure_dir(d.as_str()); d };
     let mut rt_compiled = match(compile_core_cached_debug(rt_glorious.as_str(), lib_eff.as_str(), true, "sm_86", front_dir.as_str(), false)) {
         Ok(c) => c,
-        Err((_, msg)) => return(Err(str_cat(("glorious-build: failed to compile runtime for ", spec.canonical.as_str(), ": ", msg.as_str()))), @ensure_runtime_for)
+        Err((_, msg)) => return(Err("glorious-build: failed to compile runtime for " + spec.canonical.as_str() + ": " + msg.as_str()), @ensure_runtime_for)
     };
     let mut rt_shards = match(emit_ssa_bc_shards_debug(&mut rt_compiled, 1, true, true, spec.llvm_triple.as_str())) {
         Ok(s) => s,
-        Err(why) => return(Err(str_cat(("glorious-build: failed to emit runtime bitcode for ", spec.canonical.as_str(), ": ", why.as_str()))), @ensure_runtime_for)
+        Err(why) => return(Err("glorious-build: failed to emit runtime bitcode for " + spec.canonical.as_str() + ": " + why.as_str()), @ensure_runtime_for)
     };
     let rt_bc = if(rt_shards.len() > 0) { replace(&mut rt_shards[0], Vec::new()) } else { Vec::new() };
-    let bc_p = str_cat((rt_cache_dir.as_str(), "/rt_", spec.canonical.as_str(), "_", tag.as_str(), ".bc"));
-    let rt_o = str_cat((rt_cache_dir.as_str(), "/rt_", spec.canonical.as_str(), "_", tag.as_str(), ".o"));
-    let sw_o = str_cat((rt_cache_dir.as_str(), "/sw_", spec.canonical.as_str(), "_", tag.as_str(), ".o"));
-    let intr_o = str_cat((rt_cache_dir.as_str(), "/intr_", spec.canonical.as_str(), "_", tag.as_str(), ".o"));
-    let abi_o = str_cat((rt_cache_dir.as_str(), "/abi_", spec.canonical.as_str(), "_", tag.as_str(), ".o"));
-    let tmp_a = str_cat((rt_archive.as_str(), ".tmp.", tag.as_str()));
+    let bc_p = rt_cache_dir.as_str() + "/rt_" + spec.canonical.as_str() + "_" + tag.as_str() + ".bc";
+    let rt_o = rt_cache_dir.as_str() + "/rt_" + spec.canonical.as_str() + "_" + tag.as_str() + ".o";
+    let sw_o = rt_cache_dir.as_str() + "/sw_" + spec.canonical.as_str() + "_" + tag.as_str() + ".o";
+    let intr_o = rt_cache_dir.as_str() + "/intr_" + spec.canonical.as_str() + "_" + tag.as_str() + ".o";
+    let abi_o = rt_cache_dir.as_str() + "/abi_" + spec.canonical.as_str() + "_" + tag.as_str() + ".o";
+    let tmp_a = rt_archive.as_str() + ".tmp." + tag.as_str();
     match(write_file(clone(&bc_p), rt_bc)) {
         Ok(_) => (),
         Err(_) => return(Err(String::from("glorious-build: cannot write temporary runtime .bc")), @ensure_runtime_for)
@@ -1349,7 +1345,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
     match(run_process(clone(&clang_bin), c_rt, Vec::new())) {
         Ok(r) => if(r.code != 0i32) {
             let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang rt.bc failed") };
-            return(Err(str_cat(("glorious-build: cross runtime compile failed for ", spec.canonical.as_str(), ":\n", e.as_str()))), @ensure_runtime_for)
+            return(Err("glorious-build: cross runtime compile failed for " + spec.canonical.as_str() + ":\n" + e.as_str()), @ensure_runtime_for)
         };,
         Err(_) => return(Err(String::from("glorious-build: cannot run clang for cross runtime")), @ensure_runtime_for)
     };
@@ -1365,7 +1361,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
         match(run_process(oc, oc_args, Vec::new())) {
             Ok(r) => if(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("objcopy failed") };
-                return(Err(str_cat(("glorious-build: failed to rewrite Windows runtime allocator symbols:\n", e.as_str()))), @ensure_runtime_for)
+                return(Err("glorious-build: failed to rewrite Windows runtime allocator symbols:\n" + e.as_str()), @ensure_runtime_for)
             };,
             Err(_) => return(Err(String::from("glorious-build: cannot run llvm-objcopy/objcopy for Windows runtime")), @ensure_runtime_for)
         }
@@ -1386,7 +1382,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
         match(run_process(clone(&ndk_cc), sw_args, Vec::new())) {
             Ok(r) => if(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("NDK switch.S failed") };
-                return(Err(str_cat(("glorious-build: Android switch.S compile failed:\n", e.as_str()))), @ensure_runtime_for)
+                return(Err("glorious-build: Android switch.S compile failed:\n" + e.as_str()), @ensure_runtime_for)
             };,
             Err(_) => return(Err(String::from("glorious-build: cannot run Android NDK clang for switch.S")), @ensure_runtime_for)
         };
@@ -1395,7 +1391,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             match(run_process(clone(&ndk_cc), ia, Vec::new())) {
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("NDK intrinsics.c failed") };
-                    return(Err(str_cat(("glorious-build: Android intrinsics.c compile failed:\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: Android intrinsics.c compile failed:\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => return(Err(String::from("glorious-build: cannot run Android NDK clang for intrinsics.c")), @ensure_runtime_for)
             };
@@ -1406,7 +1402,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             match(run_process(ndk_cc, aa, Vec::new())) {
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("NDK abi_shims.c failed") };
-                    return(Err(str_cat(("glorious-build: Android abi_shims.c compile failed:\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: Android abi_shims.c compile failed:\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => return(Err(String::from("glorious-build: cannot run Android NDK clang for abi_shims.c")), @ensure_runtime_for)
             };
@@ -1421,10 +1417,10 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
                 if(spec.is_windows) {
                     match(locate_mingw_gcc(spec.arch.as_str())) {
                         Some(mg) => (mg, false),
-                        None => return(Err(str_cat(("glorious-build: neither `zig` nor `x86_64-w64-mingw32-gcc` found for cross-compiling to `", spec.canonical.as_str(), "` (install Zig 0.14+ or mingw-w64)"))), @ensure_runtime_for)
+                        None => return(Err("glorious-build: neither `zig` nor `x86_64-w64-mingw32-gcc` found for cross-compiling to `" + spec.canonical.as_str() + "` (install Zig 0.14+ or mingw-w64)"), @ensure_runtime_for)
                     }
                 } else {
-                    return(Err(str_cat(("glorious-build: `zig` toolchain not found for cross-compiling to `", spec.canonical.as_str(), "` (install Zig 0.14+ or set GLORIOUS_ZIG=/path/to/zig)"))), @ensure_runtime_for)
+                    return(Err("glorious-build: `zig` toolchain not found for cross-compiling to `" + spec.canonical.as_str() + "` (install Zig 0.14+ or set GLORIOUS_ZIG=/path/to/zig)"), @ensure_runtime_for)
                 }
         };
         if(cc_is_zig) {
@@ -1432,7 +1428,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             ar_use_zig = true
         };
         if(spec.is_windows or { spec.is_macos }) {
-            let shim_c_path = str_cat((rt_cache_dir.as_str(), "/shim_", spec.canonical.as_str(), "_", tag.as_str(), ".c"));
+            let shim_c_path = rt_cache_dir.as_str() + "/shim_" + spec.canonical.as_str() + "_" + tag.as_str() + ".c";
             let shim_src = if(spec.is_windows) { windows_rt_shim_c() } else { macos_rt_shim_c() };
             match(write_file(clone(&shim_c_path), String::into_bytes(shim_src))) {
                 Ok(_) => (),
@@ -1449,7 +1445,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("platform shim compile failed") };
                     let _ = remove_file(clone(&shim_c_path));
-                    return(Err(str_cat(("glorious-build: platform runtime shim failed for ", spec.canonical.as_str(), ":\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: platform runtime shim failed for " + spec.canonical.as_str() + ":\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => let _ = remove_file(clone(&shim_c_path)); return(Err(String::from("glorious-build: cannot run cross C compiler for platform shim")), @ensure_runtime_for)
             };
@@ -1465,7 +1461,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             match(run_process(clone(&cc_prog), sw_args, Vec::new())) {
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("switch.S compile failed") };
-                    return(Err(str_cat(("glorious-build: cross switch.S compile failed for ", spec.canonical.as_str(), ":\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: cross switch.S compile failed for " + spec.canonical.as_str() + ":\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => return(Err(String::from("glorious-build: cannot run cross C compiler for switch.S")), @ensure_runtime_for)
             }
@@ -1483,7 +1479,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             match(run_process(clone(&cc_prog), ia, Vec::new())) {
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("intrinsics.c compile failed") };
-                    return(Err(str_cat(("glorious-build: cross intrinsics.c compile failed for ", spec.canonical.as_str(), ":\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: cross intrinsics.c compile failed for " + spec.canonical.as_str() + ":\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => return(Err(String::from("glorious-build: cannot run cross C compiler for intrinsics.c")), @ensure_runtime_for)
             };
@@ -1502,7 +1498,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             match(run_process(cc_prog, aa, Vec::new())) {
                 Ok(r) => if(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("abi_shims.c compile failed") };
-                    return(Err(str_cat(("glorious-build: cross abi_shims.c compile failed for ", spec.canonical.as_str(), ":\n", e.as_str()))), @ensure_runtime_for)
+                    return(Err("glorious-build: cross abi_shims.c compile failed for " + spec.canonical.as_str() + ":\n" + e.as_str()), @ensure_runtime_for)
                 };,
                 Err(_) => return(Err(String::from("glorious-build: cannot run cross C compiler for abi_shims.c")), @ensure_runtime_for)
             };
@@ -1521,7 +1517,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
     match(run_process(ar_prog, ar_args, Vec::new())) {
         Ok(r) => if(r.code != 0i32) {
             let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("ar failed") };
-            return(Err(str_cat(("glorious-build: failed to archive cross runtime:\n", e.as_str()))), @ensure_runtime_for)
+            return(Err("glorious-build: failed to archive cross runtime:\n" + e.as_str()), @ensure_runtime_for)
         };,
         Err(_) => return(Err(String::from("glorious-build: cannot run ar for cross runtime")), @ensure_runtime_for)
     };
@@ -1535,7 +1531,7 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
         Err(_) => return(Err(String::from("glorious-build: failed to install cached cross runtime")), @ensure_runtime_for)
     };
     if(stats) {
-        eprintln(str_cat(("glorious2: built & cached runtime for ", spec.canonical.as_str(), " in ", (monotonic() - t_rt0) / 1000000, " ms")).as_str())
+        eprintln(("glorious2: built & cached runtime for " + spec.canonical.as_str() + " in " + (monotonic() - t_rt0) / 1000000 + " ms").as_str())
     };
     Ok(rt_archive)
 }
@@ -1546,7 +1542,7 @@ fn locate_runtime_for(target_triple: &str) -> String / {FileList, ProcessEnviron
         Some((arch, _)) =>
             let env_art = env_or("GLORIOUS_ANDROID_RT", "");
             if(not(env_art.is_empty())) { return(env_art, @locate_runtime_for) };
-            let suffix = str_cat(("/libglorious_rt_android_", arch.as_str(), ".a"));
+            let suffix = "/libglorious_rt_android_" + arch.as_str() + ".a";
             let host_rt = env_or("GLORIOUS_RT", "");
             if(host_rt.as_str().ends_with("/libglorious_rt.a")) {
                 let dir = host_rt.as_str().slice(0, host_rt.len() - 17);
@@ -1661,7 +1657,7 @@ fn link_compiled_with_rt(
             Err(_) => return(Err(String::from("glorious-build: cannot write .wasm")), @link_compiled_with_rt)
         };
         if(stats) {
-            eprintln(str_cat(("glorious2: wasm (", spec.canonical.as_str(), "): ", (monotonic() - t2) / 1000000, " ms")).as_str())
+            eprintln(("glorious2: wasm (" + spec.canonical.as_str() + "): " + (monotonic() - t2) / 1000000 + " ms").as_str())
         };
         return(Ok(()), @link_compiled_with_rt)
     };
@@ -1687,10 +1683,10 @@ fn link_compiled_with_rt(
                 if(spec.is_windows) {
                     match(locate_mingw_gcc(spec.arch.as_str())) {
                         Some(mg) => (mg, false, true),
-                        None => return(Err(str_cat(("glorious-build: neither `zig` nor `x86_64-w64-mingw32-gcc` found for cross-compiling to `", spec.canonical.as_str(), "` (install Zig 0.14+ or mingw-w64)"))), @link_compiled_with_rt)
+                        None => return(Err("glorious-build: neither `zig` nor `x86_64-w64-mingw32-gcc` found for cross-compiling to `" + spec.canonical.as_str() + "` (install Zig 0.14+ or mingw-w64)"), @link_compiled_with_rt)
                     }
                 } else {
-                    return(Err(str_cat(("glorious-build: `zig` toolchain not found for cross-compiling to `", spec.canonical.as_str(), "` (install Zig 0.14+ or set GLORIOUS_ZIG=/path/to/zig)"))), @link_compiled_with_rt)
+                    return(Err("glorious-build: `zig` toolchain not found for cross-compiling to `" + spec.canonical.as_str() + "` (install Zig 0.14+ or set GLORIOUS_ZIG=/path/to/zig)"), @link_compiled_with_rt)
                 }
         }
     };
@@ -1731,7 +1727,7 @@ fn link_compiled_with_rt(
             let t_cg0 = monotonic();
             let k = plan.shard_fns.len();
             total_sh = k + 1;
-            let data_path = str_cat((obj_cache_root.as_str(), "/x86-d3-", hex_i64(plan.data_hash.0).as_str(), hex_i64(plan.data_hash.1).as_str(), ".o"));
+            let data_path = obj_cache_root.as_str() + "/x86-d3-" + hex_i64(plan.data_hash.0).as_str() + hex_i64(plan.data_hash.1).as_str() + ".o";
             if(match(file_kind(clone(&data_path))) { Ok(_) => true, Err(_) => false }) {
                 hits = hits + 1
             } else {
@@ -1743,7 +1739,7 @@ fn link_compiled_with_rt(
             let mut miss_indices: Vec<usize> = Vec::new();
             for(0..k) { si =>
                 let sh = plan.shard_hashes[si];
-                let spath = str_cat((obj_cache_root.as_str(), "/x86-s3-", hex_i64(sh.0).as_str(), hex_i64(sh.1).as_str(), ".o"));
+                let spath = obj_cache_root.as_str() + "/x86-s3-" + hex_i64(sh.0).as_str() + hex_i64(sh.1).as_str() + ".o";
                 if(match(file_kind(clone(&spath))) { Ok(_) => true, Err(_) => false }) {
                     hits = hits + 1
                 } else {
@@ -1785,7 +1781,7 @@ fn link_compiled_with_rt(
         };
         let t_end = monotonic();
         if(stats) {
-            let _ = eprintln(str_cat(("glorious2: x86-64 direct: ssa ", ssa_ms, " ms, opt+cg ", cg_ms, " ms (", hits, "/", total_sh, " cached), link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
+            let _ = eprintln(("glorious2: x86-64 direct: ssa " + ssa_ms + " ms, opt+cg " + cg_ms + " ms (" + hits + "/" + total_sh + " cached), link " + (t_end - t_x86) / 1000000 + " ms").as_str()); ()
         };
         return(Ok(()), @link_compiled_with_rt)
     };
@@ -1852,8 +1848,8 @@ fn link_compiled_with_rt(
             pre_hashes = Vec::with_capacity(total_shards);
             shards = map_n(total_shards) { _ => Vec::new() };
             for(0..total_shards) { si =>
-                let h = str_cat(("core-v1-", plan.shard_hashes[si].as_str()));
-                let obj_path = str_cat((obj_cache_root.as_str(), "/", h.as_str(), ".o"));
+                let h = "core-v1-" + plan.shard_hashes[si].as_str();
+                let obj_path = obj_cache_root.as_str() + "/" + h.as_str() + ".o";
                 let hit = match(file_kind(obj_path)) { Ok(_) => true, Err(_) => false };
                 if(hit) { core_skipped = core_skipped + 1 } else { Vec::push(&mut dirty_shards, si) };
                 Vec::push(&mut pre_hashes, h)
@@ -1951,7 +1947,7 @@ fn link_compiled_with_rt(
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("cross link failed") };
                 @link_compiled_with_rt(Err(e))
             };,
-            Err(_) => @link_compiled_with_rt(Err(str_cat(("glorious-build: cannot run ", link_bin.as_str()))))
+            Err(_) => @link_compiled_with_rt(Err("glorious-build: cannot run " + link_bin.as_str()))
         }
     } else {
         let cache_dir = clone(&obj_cache_root);
@@ -1964,21 +1960,21 @@ fn link_compiled_with_rt(
             }
         };
         let run_tag = hex_i64(t2);
-        let hashes = if(used_core_cache) { replace(&mut pre_hashes, Vec::new()) } else if(no_cache) { map_n(total_shards) { si => str_cat(("nc_", run_tag.as_str(), "_", si)) } } else { hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards) };
+        let hashes = if(used_core_cache) { replace(&mut pre_hashes, Vec::new()) } else if(no_cache) { map_n(total_shards) { si => "nc_" + run_tag.as_str() + "_" + si } } else { hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards) };
         let mut obj_files: Vec<String> = Vec::with_capacity(total_shards);
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_list: Vec<(usize, String)> = Vec::new();
         for(0..total_shards) { si =>
             let bc = replace(&mut shards[si], Vec::new());
             let h = clone(&hashes[si]);
-            let obj_path = str_cat((cache_dir.as_str(), "/", h.as_str(), ".o"));
+            let obj_path = cache_dir.as_str() + "/" + h.as_str() + ".o";
             let hit = not(no_cache) and { match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false } };
             if(hit) {
                 cache_hits = cache_hits + 1
             } else { if(no_cache or { not(HashMap::contains_key(&miss_seen, &h)) }) {
                 if(not(no_cache)) { HashMap::insert(&mut miss_seen, clone(&h), true); () };
                 let sz = bc.len();
-                let bc_path = str_cat((cache_dir.as_str(), "/", h.as_str(), ".", run_tag.as_str(), ".bc"));
+                let bc_path = cache_dir.as_str() + "/" + h.as_str() + "." + run_tag.as_str() + ".bc";
                 match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled_with_rt(Err(String::from("glorious-build: cannot write shard .bc"))) };
                 let mut at = miss_list.len();
                 while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
@@ -1995,9 +1991,9 @@ fn link_compiled_with_rt(
                 // Direct process invocation: zero shell, works identically on Windows and POSIX!
                 for(0..miss_count) { mi =>
                     let h = miss_list[mi].1.as_str();
-                    let bc_p = str_cat((cache_dir.as_str(), "/", h, ".", run_tag.as_str(), ".bc"));
-                    let out_p = str_cat((cache_dir.as_str(), "/", h, ".o"));
-                    let tmp_o = if(no_cache) { clone(&out_p) } else { str_cat((out_p.as_str(), ".tmp.", run_tag.as_str())) };
+                    let bc_p = cache_dir.as_str() + "/" + h + "." + run_tag.as_str() + ".bc";
+                    let out_p = cache_dir.as_str() + "/" + h + ".o";
+                    let tmp_o = if(no_cache) { clone(&out_p) } else { out_p.as_str() + ".tmp." + run_tag.as_str() };
                     let mut c1: Vec<String> = Vec::from_array([String::from("-c"), clone(&opt_flag), String::from("-Wno-override-module")]);
                     if(not(target_c_flag.is_empty())) { Vec::push(&mut c1, clone(&target_c_flag)) };
                     if(debug) { Vec::push(&mut c1, String::from("-g")) };
@@ -2115,18 +2111,15 @@ fn link_compiled_with_rt(
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("link failed") };
                 @link_compiled_with_rt(Err(e))
             };,
-            Err(_) => @link_compiled_with_rt(Err(str_cat(("glorious-build: cannot run ", link_bin.as_str(), " link"))))
+            Err(_) => @link_compiled_with_rt(Err("glorious-build: cannot run " + link_bin.as_str() + " link"))
         }
     };
     if(stats) {
         let t_done = monotonic();
         if(used_core_cache) {
-            eprintln(str_cat((
-                ("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms (plan ", (t_plan - t2) / 1000000, " ms [prep ", p_prep_ms, ", state ", p_state_ms, ", hash ", p_hash_ms, "], dirty ", (t_ir - t_plan) / 1000000, " ms; "),
-                (core_skipped, "/", total_shards, " shards skipped via core cache), clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")
-            )).as_str())
+            eprintln(("glorious2: native breakdown: ir " + (t_ir - t2) / 1000000 + " ms (plan " + (t_plan - t2) / 1000000 + " ms [prep " + p_prep_ms + ", state " + p_state_ms + ", hash " + p_hash_ms + "], dirty " + (t_ir - t_plan) / 1000000 + " ms; " + core_skipped + "/" + total_shards + " shards skipped via core cache), clang+link " + (t_done - t_ir) / 1000000 + " ms (" + cache_hits + "/" + total_shards + " cached)").as_str())
         } else {
-            eprintln(str_cat(("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms, clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")).as_str())
+            eprintln(("glorious2: native breakdown: ir " + (t_ir - t2) / 1000000 + " ms, clang+link " + (t_done - t_ir) / 1000000 + " ms (" + cache_hits + "/" + total_shards + " cached)").as_str())
         }
     };
     Ok(())
@@ -2168,7 +2161,7 @@ pub fn build_native_target_ext(
     let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug, opt_flag.as_str(), extra) };
     if(not(no_cache) and { not(spec.is_wasm) } and { try_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target) }) {
         if(stats) {
-            eprintln(str_cat(("glorious2: cached build hit (", (monotonic() - t0) / 1000000, " ms)")).as_str())
+            eprintln(("glorious2: cached build hit (" + (monotonic() - t0) / 1000000 + " ms)").as_str())
         };
         return(Ok(()), @build_native_target_ext)
     };
@@ -2196,10 +2189,7 @@ pub fn build_native_target_ext(
             if(stats) {
                 let nat_ms = (monotonic() - t2) / 1000000;
                 let tot = compiled.timings.front_ms + compiled.timings.lower_ms + nat_ms;
-                eprintln(str_cat((
-                    ("glorious2: front ", compiled.timings.front_ms, " ms (load ", compiled.timings.load_ms, ", types ", compiled.timings.types_ms, ", uses ", compiled.timings.uses_ms, "), "),
-                    ("direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), native ", nat_ms, " ms; total ", tot, " ms")
-                )).as_str())
+                eprintln(("glorious2: front " + compiled.timings.front_ms + " ms (load " + compiled.timings.load_ms + ", types " + compiled.timings.types_ms + ", uses " + compiled.timings.uses_ms + "), " + "direct+lower " + compiled.timings.lower_ms + " ms (core_check " + compiled.timings.verify_us + " us), native " + nat_ms + " ms; total " + tot + " ms").as_str())
             };
             Ok(()),
         Err(e) => Err((1i32, e))
@@ -2253,12 +2243,12 @@ pub fn build_native_sm(path: &str, library: &str, target: &str, sm: &str, stats:
 
 fn check_config_key(path: &str, library: &str, lib_mode: Bool) -> String / {ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
-    let desc = str_cat(("chk-v1\n", cwd.as_str(), "\n", path, "\n", library, "\n", if(lib_mode) { "lib" } else { "bin" }));
+    let desc = "chk-v1\n" + cwd.as_str() + "\n" + path + "\n" + library + "\n" + (if(lib_mode) { "lib" } else { "bin" });
     hash_str_hex(desc.as_str())
 }
 
 fn try_cached_check(front_dir: &str, key: &str) -> Option<usize> / {FileRead, FileMetadata} {
-    let man_path = str_cat((front_dir, "/chk-v1-", key, ".manifest"));
+    let man_path = "" + front_dir + "/chk-v1-" + key + ".manifest";
     let raw = match(read_file(man_path)) { Ok(b) => b, Err(_) => return(None, @try_cached_check) };
     let text = match(String::from_utf8(raw)) { Ok(s) => s, Err(_) => return(None, @try_cached_check) };
     let self_exe = self_exe_path();
@@ -2309,7 +2299,7 @@ fn save_cached_check(front_dir: &str, key: &str, user_files: usize, paths: &Vec<
             };
         };
         if(ok and { paths.len() > 0 }) {
-            let man_path = str_cat((front_dir, "/chk-v1-", key, ".manifest"));
+            let man_path = "" + front_dir + "/chk-v1-" + key + ".manifest";
             let _ = write_file_atomic(man_path, out.as_bytes().to_vec()); ()
         };
     };
@@ -2332,10 +2322,7 @@ pub fn check_cached_ext(
         if(try_cached_check(front_dir.as_str(), ckey.as_str())) { uf =>
             if(stats) {
                 let tot_ms = (monotonic() - t0) / 1000000;
-                eprintln(str_cat((
-                    ("glorious2: check ", tot_ms, " ms (load 0, types 0, uses 0; "),
-                    (uf, "/", uf, " type-cached, ", uf, "/", uf, " uses-cached; front-cache hit)")
-                )).as_str())
+                eprintln(("glorious2: check " + tot_ms + " ms (load 0, types 0, uses 0; " + uf + "/" + uf + " type-cached, " + uf + "/" + uf + " uses-cached; front-cache hit)").as_str())
             };
             return(Ok(()), @check_cached_ext)
         };
@@ -2346,10 +2333,7 @@ pub fn check_cached_ext(
                 save_cached_check(front_dir.as_str(), ckey.as_str(), cs.user_files, &cs.source_paths)
             };
             if(stats) {
-                eprintln(str_cat((
-                    ("glorious2: check ", cs.total_ms, " ms (load ", cs.load_ms, ", types ", cs.types_ms, ", uses ", cs.uses_ms, "; "),
-                    (cs.type_hits, "/", cs.user_files, " type-cached, ", cs.uses_hits, "/", cs.user_files, " uses-cached)")
-                )).as_str())
+                eprintln(("glorious2: check " + cs.total_ms + " ms (load " + cs.load_ms + ", types " + cs.types_ms + ", uses " + cs.uses_ms + "; " + cs.type_hits + "/" + cs.user_files + " type-cached, " + cs.uses_hits + "/" + cs.user_files + " uses-cached)").as_str())
             };
             Ok(()),
         Err(msg) => Err((1i32, msg))

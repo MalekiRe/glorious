@@ -79,7 +79,7 @@ pub fn inspect_spirv_bytes(bs: &Vec<u8>) -> (usize, String, usize) {
         let major = int_and(int_shr(ver_word, 16usize), 255usize);
         let minor = int_and(int_shr(ver_word, 8usize), 255usize);
         let bound = le_u32(bs, 12);
-        (words, str_cat((major, ".", minor)), bound)
+        (words, "" + major + "." + minor, bound)
     }
 }
 
@@ -125,7 +125,7 @@ fn push_c(out: &mut String, color: Bool, code: &str, text: &str) {
 fn fmt_x100(v: usize) -> String {
     let whole = v / 100;
     let frac = v % 100;
-    if(frac < 10) { str_cat((whole, ".0", frac)) } else { str_cat((whole, ".", frac)) }
+    if(frac < 10) { "" + whole + ".0" + frac } else { "" + whole + "." + frac }
 }
 
 fn finding_to_rich_diag(f: &Finding) -> RichDiag {
@@ -234,9 +234,7 @@ pub fn render_text_report(
         ));
         let spill_col = if(k.has_any_spill) { C_RED } else { C_GREEN };
         out.push_str("  Local/Spills : ");
-        let spill_txt = str_cat((
-            k.eff_local_bytes, " B local, ", k.eff_spill_stores, " B spill stores, ", k.eff_spill_loads, " B spill loads"
-        ));
+        let spill_txt = "" + k.eff_local_bytes + " B local, " + k.eff_spill_stores + " B spill stores, " + k.eff_spill_loads + " B spill loads";
         push_c(&mut out, use_color, spill_col, spill_txt.as_str());
         if(k.ptxas_used and { k.ptxas_cmem > 0 }) {
             push_parts(&mut out, ("  |  cmem: ", k.ptxas_cmem, " B"))

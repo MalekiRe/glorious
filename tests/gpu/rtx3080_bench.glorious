@@ -299,7 +299,7 @@ pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
 fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
@@ -308,11 +308,11 @@ fn f32_abs(x: f32) -> f32 { if(x < 0.0f32) { 0.0f32 - x } else { x } }
 fn main() {
     run_host({
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
-        println(str_cat(("=== Glorious RTX 3080 Hardware GPU Benchmark Suite (", ctx.device_name().as_str(), ") ===")).as_str());
+        println(("=== Glorious RTX 3080 Hardware GPU Benchmark Suite (" + ctx.device_name().as_str() + ") ===").as_str());
 
         let m = match(ctx.load_embedded()) {
             Ok(md) => md,
-            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(2i32)
+            Err((rc, log)) => eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str()); exit(2i32)
         };
 
         // ---- 1. Tiled Shared-Memory SGEMM (512x512x512)
@@ -350,10 +350,10 @@ fn main() {
             let e = f32_abs(hc[r * n_gemm + c] - refv);
             if(e > max_err_sg) { max_err_sg = e };
         };
-        if(max_err_sg > 0.01f32) { eprintln(str_cat(("FAIL: sgemm_tiled max_err_milli=", (max_err_sg * 1000.0f32) as i64)).as_str()); exit(10i32) };
+        if(max_err_sg > 0.01f32) { eprintln(("FAIL: sgemm_tiled max_err_milli=" + (max_err_sg * 1000.0f32) as i64).as_str()); exit(10i32) };
         let flops_g = 2 * n_gemm * n_gemm * n_gemm * iters_g;
         let gflops_sg = if(dt_sgemm_us > 0) { (flops_g as i64) / (dt_sgemm_us * 1000) } else { 0 };
-        println(str_cat(("PASS [1/5] Tiled SGEMM 512^3 (20x): ", dt_sgemm_us / 1000, " ms, ~", gflops_sg, " GFLOP/s (max_err < 0.01)")).as_str());
+        println(("PASS [1/5] Tiled SGEMM 512^3 (20x): " + dt_sgemm_us / 1000 + " ms, ~" + gflops_sg + " GFLOP/s (max_err < 0.01)").as_str());
 
         // ---- 2. Ampere Hardware Tensor Core TF32 GEMM (512^3 verification + 1024^3 throughput!)
         let k_tc = check_rc("get gemm_tc_tf32", m.get_func("gemm_tc_tf32"));
@@ -369,7 +369,7 @@ fn main() {
             let e = f32_abs(hc[r * n_gemm + c] - refv);
             if(e > max_err_tc) { max_err_tc = e };
         };
-        if(max_err_tc > 0.05f32) { eprintln(str_cat(("FAIL: gemm_tc_tf32 max_err_milli=", (max_err_tc * 1000.0f32) as i64)).as_str()); exit(11i32) };
+        if(max_err_tc > 0.05f32) { eprintln(("FAIL: gemm_tc_tf32 max_err_milli=" + (max_err_tc * 1000.0f32) as i64).as_str()); exit(11i32) };
 
         let n_big = 1024usize;
         let nb2 = n_big * n_big;
@@ -386,7 +386,7 @@ fn main() {
         let dt_tc_us = (monotonic() - t1) / 1000;
         let flops_tc = 2 * n_big * n_big * n_big * iters_tc;
         let gflops_tc = if(dt_tc_us > 0) { (flops_tc as i64) / (dt_tc_us * 1000) } else { 0 };
-        println(str_cat(("PASS [2/5] Ampere Tensor Core TF32 GEMM 1024^3 (20x): ", dt_tc_us / 1000, " ms, ~", gflops_tc, " GFLOP/s (mma.sync.m16n8k8 verified!)")).as_str());
+        println(("PASS [2/5] Ampere Tensor Core TF32 GEMM 1024^3 (20x): " + dt_tc_us / 1000 + " ms, ~" + gflops_tc + " GFLOP/s (mma.sync.m16n8k8 verified!)").as_str());
         let _ = da.free(); let _ = db.free(); let _ = dc.free();
         let _ = da2.free(); let _ = db2.free(); let _ = dc2.free();
 
@@ -451,8 +451,8 @@ fn main() {
                 if(e > max_err_fa) { max_err_fa = e };
             }
         };
-        if(max_err_fa > 0.005f32) { eprintln(str_cat(("FAIL: flash_attn max_err_milli=", (max_err_fa * 1000.0f32) as i64)).as_str()); exit(12i32) };
-        println(str_cat(("PASS [3/5] Online-Softmax FlashAttention S=256 D=32 (100x): ", dt_fa_us, " us total (", dt_fa_us / 100, " us/iter, verified!)")).as_str());
+        if(max_err_fa > 0.005f32) { eprintln(("FAIL: flash_attn max_err_milli=" + (max_err_fa * 1000.0f32) as i64).as_str()); exit(12i32) };
+        println(("PASS [3/5] Online-Softmax FlashAttention S=256 D=32 (100x): " + dt_fa_us + " us total (" + dt_fa_us / 100 + " us/iter, verified!)").as_str());
         let _ = dq.free(); let _ = dk.free(); let _ = dv.free(); let _ = do_.free();
 
         // ---- 4. Vectorized f32x4 + Warp/Block Sum Reduction (4M f32s = 16 MB)
@@ -473,7 +473,7 @@ fn main() {
         let mut ref_sum = 0.0f64;
         for(0..n_red) { i => ref_sum = ref_sum + ((i % 7) as f64) * 0.25f64 };
         let rel_err = f32_abs(hred[0] - (ref_sum as f32)) / (ref_sum as f32);
-        if(rel_err > 0.001f32) { eprintln(str_cat(("FAIL: reduce_sum got=", hred[0] as i64, " ref=", ref_sum as i64)).as_str()); exit(13i32) };
+        if(rel_err > 0.001f32) { eprintln(("FAIL: reduce_sum got=" + hred[0] as i64 + " ref=" + ref_sum as i64).as_str()); exit(13i32) };
         let iters_r = 100usize;
         let t3 = monotonic();
         for(0..iters_r) { _ => let _ = check_rc("bench red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red)); () };
@@ -481,7 +481,7 @@ fn main() {
         let dt_red_us = (monotonic() - t3) / 1000;
         let bytes_r = (n_red * 4 * iters_r) as i64;
         let gbps = if(dt_red_us > 0) { bytes_r / (dt_red_us * 1000) } else { 0 };
-        println(str_cat(("PASS [4/5] Vectorized f32x4 Reduction 16 MB (100x): ", dt_red_us / 1000, " ms, ~", gbps, " GB/s (rel_err < 0.001)")).as_str());
+        println(("PASS [4/5] Vectorized f32x4 Reduction 16 MB (100x): " + dt_red_us / 1000 + " ms, ~" + gbps + " GB/s (rel_err < 0.001)").as_str());
         let _ = dr.free(); let _ = dout.free();
 
         // ---- 5. 512x512 GPU Raytracer
@@ -501,9 +501,9 @@ fn main() {
         let _ = check_rc("dl img", dimg.download_f32(&mut himg));
         let mut img_sum = 0.0f64;
         for(0..rw * rh) { i => img_sum = img_sum + (himg[i] as f64) };
-        if(img_sum < 10000.0f64 or { img_sum > 260000.0f64 }) { eprintln(str_cat(("FAIL: raytrace checksum out of range: ", img_sum as i64)).as_str()); exit(14i32) };
+        if(img_sum < 10000.0f64 or { img_sum > 260000.0f64 }) { eprintln(("FAIL: raytrace checksum out of range: " + img_sum as i64).as_str()); exit(14i32) };
         let mrays = if(dt_rt_us > 0) { ((rw * rh * iters_rt) as i64) / dt_rt_us } else { 0 };
-        println(str_cat(("PASS [5/5] 512x512 GPU Raytracer (200 frames): ", dt_rt_us / 1000, " ms, ~", mrays, " Mrays/s (lum_sum=", img_sum as i64, ")")).as_str());
+        println(("PASS [5/5] 512x512 GPU Raytracer (200 frames): " + dt_rt_us / 1000 + " ms, ~" + mrays + " Mrays/s (lum_sum=" + img_sum as i64 + ")").as_str());
         let _ = dimg.free();
 
         let _ = m.unload(); let _ = ctx.destroy();

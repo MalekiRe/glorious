@@ -263,7 +263,7 @@ fn main() {
     let rev_parts = collect_vec(rev(Path::new("./a//b/").components()));
     must(rev_parts.len() == 3usize, "Path rev components");
 
-    say("PATH_DAILY_OK")
+    println("PATH_DAILY_OK")
 }
 EOF
 run_case "path_daily" "PATH_DAILY_OK"
@@ -371,7 +371,7 @@ fn main() {
         must(wcode == 11i32, "child wait exit code 11");
     });
 
-    say("PROCESS_DAILY_OK")
+    println("PROCESS_DAILY_OK")
 }
 EOF
 run_case "process_daily" "PROCESS_DAILY_OK"
@@ -475,7 +475,7 @@ fn main() {
         must(epoch_dur.as_secs() > 1700000000u64, "real SystemTime epoch");
     });
 
-    say("TIME_DAILY_OK")
+    println("TIME_DAILY_OK")
 }
 EOF
 run_case "time_daily" "TIME_DAILY_OK"
@@ -664,7 +664,7 @@ fn main() {
         must(rx.recv_timeout(Duration::from_millis(100u64)) == Err(RecvTimeoutError::Disconnected), "recv_timeout disconnected")
     };
 
-    say("CHANNEL_DAILY_OK")
+    println("CHANNEL_DAILY_OK")
 }
 EOF
 run_case "channel_daily" "CHANNEL_DAILY_OK"
@@ -750,7 +750,7 @@ fn main() {
         must(not(path_exists(root.as_str())) and { not(is_dir(root.as_str())) } and { not(is_file(f1.as_str())) }, "cleaned up");
     });
 
-    say("FS_DAILY_OK")
+    println("FS_DAILY_OK")
 }
 EOF
 run_case "fs_daily" "FS_DAILY_OK"

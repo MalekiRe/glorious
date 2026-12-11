@@ -21,7 +21,7 @@ struct Rect { w: i64, h: i64 }
 impl Shape for Square { fn area(s: &Square) -> i64 { s.0 * s.0 } fn name(s: &Square) -> &'static str { "square" } }
 impl Shape for Rect { fn area(r: &Rect) -> i64 { r.w * r.h } }
 
-fn describe<S: Shape>(s: &S) -> String { str_cat((name(s), " of ", area(s))) }
+fn describe<S: Shape>(s: &S) -> String { "" + name(s) + " of " + area(s) }
 
 // A stack that says when it is asked for more than it has.
 effect Empty { empty() -> ! }
@@ -38,7 +38,7 @@ effect Log { log(String) }
 fn sum_all(s: &mut Stack<i64>, total: i64) -> i64 / {Empty, Log} {
     if(Stack::len(&*s) == 0) { total } else {
         let top = Stack::pop(s);
-        log(str_cat(("took ", top)));
+        log("took " + top);
         sum_all(s, total + top)
     }
 }
@@ -47,16 +47,16 @@ fn is_prime(n: i64, d: i64) -> Bool { if(d * d > n) { true } else { if(n % d == 
 fn primes_from(n: i64) -> () / {Yield<i64, ()>} { if(is_prime(n, 2)) { yield(n) }; primes_from(n + 1) }
 
 fn main() -> i64 {
-    say(describe(&Square(4)));
-    say(describe(&Rect { w: 2, h: 5 }));
+    println(describe(&Square(4)));
+    println(describe(&Rect { w: 2, h: 5 }));
     let mut stack = Stack::new();
     Stack::push(&mut stack, 3);
     Stack::push(&mut stack, 4);
     let mut lines = 0;
-    let total = handle (handle sum_all(&mut stack, 0) { log(text) => say(text); lines = lines + 1 }) { empty() => 0 - 1 };
-    say(total);
+    let total = handle (handle sum_all(&mut stack, 0) { log(text) => println(text); lines = lines + 1 }) { empty() => 0 - 1 };
+    println(total);
     let none = handle Stack::pop(&mut stack) { empty() => 0 - 1 };
-    say(none);
-    say_debug(collect(&mut take(iterate(generator({ primes_from(2) })), 6)));
+    println(none);
+    println(format_debug(&(collect(&mut take(iterate(generator({ primes_from(2) })), 6)))));
     lines
 }

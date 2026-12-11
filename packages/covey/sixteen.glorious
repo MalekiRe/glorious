@@ -38,7 +38,7 @@ fn sum(q: &mut Query<(&C0, &C1, &C2, &C3, &C4, &C5, &C6, &C7, &C8, &C9, &C10, &C
 fn sixteen_params(q0: &mut Query<(&C0,), ()>, q1: &mut Query<(&C1,), ()>, q2: &mut Query<(&C2,), ()>, q3: &mut Query<(&C3,), ()>, q4: &mut Query<(&C4,), ()>, q5: &mut Query<(&C5,), ()>, q6: &mut Query<(&C6,), ()>, q7: &mut Query<(&C7,), ()>, q8: &mut Query<(&C8,), ()>, q9: &mut Query<(&C9,), ()>, q10: &mut Query<(&C10,), ()>, q11: &mut Query<(&C11,), ()>, q12: &mut Query<(&C12,), ()>, q13: &mut Query<(&C13,), ()>, q14: &mut Query<(&C14,), ()>, q15: &mut Query<(&C15,), ()>) / Console {
     let mut n = 0;
     q15.for_each() { (c,) => if(c.0 == 105) { n = n + 1 }; };
-    say(n)
+    println(n)
 }
 
 fn main() -> i64 {
@@ -52,8 +52,8 @@ fn main() -> i64 {
     let tagged = app.world.spawn_bundle((C0(0), C1(1), C2(2), C3(3), C4(4), C5(5), C6(6), C7(7), C8(8), C9(9), C10(10), C11(11), C12(12), C13(13), C14(14), C15(0)));
     discard(app.world.insert(tagged, Tag));
     app.emit(&Update);
-    say(match(app.world.get<C15>(entity)) { Some(c) => c.0, None => 0 - 1 });
-    say(match(app.world.get<C15>(tagged)) { Some(c) => c.0, None => 0 - 1 });
-    say(with_shared_mut(&log, fn(v: &mut Vec<i64>) -> String { std::text::join(clone(&*v), " ") }));
+    println(match(app.world.get<C15>(entity)) { Some(c) => c.0, None => 0 - 1 });
+    println(match(app.world.get<C15>(tagged)) { Some(c) => c.0, None => 0 - 1 });
+    println(with_shared_mut(&log, fn(v: &mut Vec<i64>) -> String { std::text::join(clone(&*v), " ") }));
     0
 }

@@ -229,6 +229,74 @@ impl<'a> StrAppend for &'a String {
     #[inline(always)]
     fn str_append_to(s: &'a String, out: &mut String) { String::push_string(out, s) }
 }
+impl StrAppend for char {
+    #[inline(always)]
+    fn str_append_len(_: &char) -> usize { 4 }
+    #[inline(always)]
+    fn str_append_to(v: char, out: &mut String) { String::push(out, v) }
+}
+impl StrAppend for Result<(), ()> {
+    #[inline(always)]
+    fn str_append_len(v: &Result<(), ()>) -> usize { match(*v) { Ok(_) => 4, Err(_) => 5 } }
+    #[inline(always)]
+    fn str_append_to(v: Result<(), ()>, out: &mut String) { String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" }) }
+}
+impl StrAppend for i8 {
+    #[inline(always)] fn str_append_len(_: &i8) -> usize { 4 }
+    #[inline(always)] fn str_append_to(v: i8, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u8 {
+    #[inline(always)] fn str_append_len(_: &u8) -> usize { 3 }
+    #[inline(always)] fn str_append_to(v: u8, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i16 {
+    #[inline(always)] fn str_append_len(_: &i16) -> usize { 6 }
+    #[inline(always)] fn str_append_to(v: i16, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u16 {
+    #[inline(always)] fn str_append_len(_: &u16) -> usize { 5 }
+    #[inline(always)] fn str_append_to(v: u16, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i32 {
+    #[inline(always)] fn str_append_len(_: &i32) -> usize { 11 }
+    #[inline(always)] fn str_append_to(v: i32, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u32 {
+    #[inline(always)] fn str_append_len(_: &u32) -> usize { 10 }
+    #[inline(always)] fn str_append_to(v: u32, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i64 {
+    #[inline(always)] fn str_append_len(_: &i64) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: i64, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for u64 {
+    #[inline(always)] fn str_append_len(_: &u64) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: u64, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for isize {
+    #[inline(always)] fn str_append_len(_: &isize) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: isize, out: &mut String) { push_whole(out, v as i128) }
+}
+impl StrAppend for usize {
+    #[inline(always)] fn str_append_len(_: &usize) -> usize { 20 }
+    #[inline(always)] fn str_append_to(v: usize, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl StrAppend for i128 {
+    #[inline(always)] fn str_append_len(_: &i128) -> usize { 40 }
+    #[inline(always)] fn str_append_to(v: i128, out: &mut String) { push_whole(out, v) }
+}
+impl StrAppend for u128 {
+    #[inline(always)] fn str_append_len(_: &u128) -> usize { 39 }
+    #[inline(always)] fn str_append_to(v: u128, out: &mut String) { push_unsigned(out, v) }
+}
+impl StrAppend for f32 {
+    #[inline(always)] fn str_append_len(_: &f32) -> usize { 16 }
+    #[inline(always)] fn str_append_to(v: f32, out: &mut String) { push_f32(out, v) }
+}
+impl StrAppend for f64 {
+    #[inline(always)] fn str_append_len(_: &f64) -> usize { 24 }
+    #[inline(always)] fn str_append_to(v: f64, out: &mut String) { push_f64(out, v) }
+}
 
 // `owned + rhs` and `"lit" + rhs` across all 6 `String`/`&str`/`&String`
 // combinations: returning an owned `String`, reusing `a`'s buffer when `a` is
@@ -2175,7 +2243,6 @@ impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
 }
 
 pub fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
-pub fn str_cat<P: WritePart>(parts: P) -> String { let mut out = String::with_capacity(32); WritePart::write_part(parts, &mut out); out }
 
 // Bounds- and UTF-8 char-boundary-checked range slicing for `String` and `&str`.
 #[inline(never)]

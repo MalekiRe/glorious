@@ -15,8 +15,8 @@ fn main() -> i64 {
         let first = match(join(a)) { Ok(x) => x, Err(_) => 0 };
         first * 10
     });
-    say(n);
+    println(n);
     // Three tasks taking turns.
-    say(round_robin([worker("a", 2), worker("bb", 1), worker("ccc", 3)]));
+    println(round_robin([worker("a", 2), worker("bb", 1), worker("ccc", 3)]));
     0
 }

@@ -24,14 +24,14 @@ struct Money(i64)
 impl Add for Money { type Output = Money; fn +(a: Money, b: Money) -> Money { Money(a.0 + b.0) } }
 fn shown(m: Money) -> String {
     let pence = m.0 % 100;
-    str_cat((m.0 / 100, ".", if(pence < 10) { "0" } else { "" }, pence))
+    "" + m.0 / 100 + "." + (if(pence < 10) { "0" } else { "" }) + pence
 }
 
 // A ledger: closing it is said, once, however it is let go.
 struct Ledger { name: &'static str, lines: i64 }
-impl Drop for Ledger { fn drop(l: &mut Ledger) { std::host::console(fn() { say(str_cat(("closed ", l.name, " after ", l.lines, " lines"))) }) } }
+impl Drop for Ledger { fn drop(l: &mut Ledger) { std::host::console(fn() { println("closed " + l.name + " after " + l.lines + " lines") }) } }
 
-fn record(ledger: &mut Ledger, text: String) / Console { say(text); ledger.lines = ledger.lines + 1; }
+fn record(ledger: &mut Ledger, text: String) / Console { println(text); ledger.lines = ledger.lines + 1; }
 
 fn totals(orders: &Vec<Order>, i: usize, so_far: Map<&'static str, i64>) -> Map<&'static str, i64> {
     match(element(orders, i)) {
@@ -58,10 +58,10 @@ fn main() -> i64 {
     let mut it = std::vec::Vec::into_iter(names);
     let written = fold(&mut it, 0, { (n, name) =>
         let cents = match(std::map::get(&by_customer, name)) { Some(c) => c, None => 0 };
-        record(&mut ledger, str_cat((name, ": ", shown(Money(cents)).as_str())));
+        record(&mut ledger, "" + name + ": " + shown(Money(cents)).as_str());
         n + 1 });
     let big = collect(&mut map(filter(into_iter(Vec::from_array([120 * 3, 450, 275 * 2])), { (c) => *c >= 400 }), { (c) => shown(Money(c)) }));
-    say_debug(big);
-    say(shown(Money(largest(&orders, 0, 0)) + Money(5)));
+    println(format_debug(&big));
+    println(shown(Money(largest(&orders, 0, 0)) + Money(5)));
     written
 }

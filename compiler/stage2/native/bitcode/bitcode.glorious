@@ -230,7 +230,7 @@ fn intern_memcpy_align_attr(m: &mut BcMod, al: usize) -> usize {
     } }
 }
 pub fn intern_attr_group(m: &mut BcMod, slot: u64, attrs: Vec<BcAttrItem>) -> usize {
-    let mut k = str_cat((slot as usize, ":"));
+    let mut k = "" + slot as usize + ":";
     for(0..attrs.len()) { i => match(&attrs[i]) {
         BcAttrItem::Enum(c) => push_parts(&mut k, ("e", *c, ",")),
         BcAttrItem::Int(c, v) => push_parts(&mut k, ("i", *c, "=", *v as usize, ","))

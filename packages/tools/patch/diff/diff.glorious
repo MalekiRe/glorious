@@ -135,7 +135,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     for(0..old_meta.structs.len()) { si =>
         let os = &old_meta.structs[si];
         match(find_struct(new_meta, os.name.as_str())) {
-            None => Vec::push(&mut rejections, str_cat(("REJECT [struct-removed]: live struct `", os.name.as_str(), "` was removed"))),
+            None => Vec::push(&mut rejections, "REJECT [struct-removed]: live struct `" + os.name.as_str() + "` was removed"),
             Some(ns) =>
                 if(os.is_ffi or { ns.is_ffi }) {
                     let same = os.byte_size == ns.byte_size and { os.align == ns.align } and { os.fields.len() == ns.fields.len() }
@@ -145,7 +145,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                                 and { of.byte_offset == nf.byte_offset } and { of.byte_size == nf.byte_size }
                         } };
                     if(not(same)) {
-                        Vec::push(&mut rejections, str_cat(("REJECT [ffi-layout]: #[repr(C)] / FFI struct `", os.name.as_str(), "` layout changed incompatibly (", os.byte_size, "B -> ", ns.byte_size, "B)")))
+                        Vec::push(&mut rejections, "REJECT [ffi-layout]: #[repr(C)] / FFI struct `" + os.name.as_str() + "` layout changed incompatibly (" + os.byte_size + "B -> " + ns.byte_size + "B)")
                     } else {
                         let pfs = map_n(os.fields.len()) { fi => let f = &os.fields[fi]; (clone(&f.name), clone(&f.type_repr)) };
                         Vec::push(&mut struct_plans, StructPlan {
@@ -163,17 +163,14 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         let of = &os.fields[fi];
                         match(find_idx(ns.fields.len()) { j => ns.fields[j].name.as_str() == of.name.as_str() }) {
                             None =>
-                                let pname = str_cat(("__hot_pad_", pad_idx));
+                                let pname = "__hot_pad_" + pad_idx;
                                 pad_idx = pad_idx + 1;
                                 Vec::push(&mut removed, (clone(&of.name), clone(&of.type_repr)));
                                 Vec::push(&mut phys, (pname, clone(&of.type_repr))),
                             Some(j) =>
                                 let nf = &ns.fields[j];
                                 if(of.type_repr.as_str() != nf.type_repr.as_str() or { of.byte_size != nf.byte_size }) {
-                                    Vec::push(&mut rejections, str_cat((
-                                        "REJECT [struct-field-type]: struct `", os.name.as_str(), "` field `", of.name.as_str(),
-                                        "` changed type from `", of.type_repr.as_str(), "` (", of.byte_size, "B) to `", nf.type_repr.as_str(), "` (", nf.byte_size, "B)"
-                                    )))
+                                    Vec::push(&mut rejections, "REJECT [struct-field-type]: struct `" + os.name.as_str() + "` field `" + of.name.as_str() + "` changed type from `" + of.type_repr.as_str() + "` (" + of.byte_size + "B) to `" + nf.type_repr.as_str() + "` (" + nf.byte_size + "B)")
                                 } else {
                                     if(of.byte_offset != nf.byte_offset) { reordered = true };
                                     Vec::push(&mut phys, (clone(&of.name), clone(&of.type_repr)))
@@ -185,10 +182,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         let in_old = any_of(os.fields.len()) { fi => os.fields[fi].name.as_str() == nf.name.as_str() };
                         if(not(in_old)) {
                             if(nf.byte_size > 8) {
-                                Vec::push(&mut rejections, str_cat((
-                                    "REJECT [struct-added-field]: added field `", os.name.as_str(), ".", nf.name.as_str(),
-                                    "` (`", nf.type_repr.as_str(), "`, ", nf.byte_size, "B) exceeds 8-byte side-table extension slot"
-                                )))
+                                Vec::push(&mut rejections, "REJECT [struct-added-field]: added field `" + os.name.as_str() + "." + nf.name.as_str() + "` (`" + nf.type_repr.as_str() + "`, " + nf.byte_size + "B) exceeds 8-byte side-table extension slot")
                             } else {
                                 let fk = ext_field_key(os.name.as_str(), nf.name.as_str());
                                 Vec::push(&mut added, AddedField {
@@ -202,10 +196,10 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     if(not(unch)) {
                         needs_adapt = true;
                         push_unique_s(&mut evolved_types, clone(&os.name));
-                        if(reordered) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` reordered fields -> preserving original physical offsets"))) };
-                        if(removed.len() > 0) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` removed ", removed.len(), " field(s) -> keeping inert padding"))) };
+                        if(reordered) { Vec::push(&mut notes, "LAYOUT [zero-move]: struct `" + os.name.as_str() + "` reordered fields -> preserving original physical offsets") };
+                        if(removed.len() > 0) { Vec::push(&mut notes, "LAYOUT [zero-move]: struct `" + os.name.as_str() + "` removed " + removed.len() + " field(s) -> keeping inert padding") };
                         for(0..added.len()) { ai =>
-                            Vec::push(&mut notes, str_cat(("LAYOUT [side-table]: struct `", os.name.as_str(), "` added field `", added[ai].field_name.as_str(), ": ", added[ai].field_type.as_str(), "` -> routed via __glo_ext_get/__glo_ext_set (0-move)")))
+                            Vec::push(&mut notes, "LAYOUT [side-table]: struct `" + os.name.as_str() + "` added field `" + added[ai].field_name.as_str() + ": " + added[ai].field_type.as_str() + "` -> routed via __glo_ext_get/__glo_ext_set (0-move)")
                         }
                     };
                     Vec::push(&mut struct_plans, StructPlan {
@@ -220,7 +214,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     for(0..old_meta.enums.len()) { ei =>
         let oe = &old_meta.enums[ei];
         match(find_enum(new_meta, oe.name.as_str())) {
-            None => Vec::push(&mut rejections, str_cat(("REJECT [enum-removed]: live enum `", oe.name.as_str(), "` was removed"))),
+            None => Vec::push(&mut rejections, "REJECT [enum-removed]: live enum `" + oe.name.as_str() + "` was removed"),
             Some(ne) =>
                 if(oe.is_ffi or { ne.is_ffi }) {
                     let same = oe.byte_size == ne.byte_size and { oe.align == ne.align } and { oe.variants.len() == ne.variants.len() }
@@ -229,26 +223,23 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                             ov.name.as_str() == nv.name.as_str() and { ov.tag == nv.tag } and { ov.payload_type.as_str() == nv.payload_type.as_str() }
                         } };
                     if(not(same)) {
-                        Vec::push(&mut rejections, str_cat(("REJECT [ffi-enum]: #[repr(C)] / FFI enum `", oe.name.as_str(), "` changed incompatibly")))
+                        Vec::push(&mut rejections, "REJECT [ffi-enum]: #[repr(C)] / FFI enum `" + oe.name.as_str() + "` changed incompatibly")
                     };
                     Vec::push(&mut enum_plans, EnumPlan { name: clone(&oe.name), unchanged: same, added_variants: Vec::new(), byte_size: oe.byte_size })
                 } else if(ne.byte_size > oe.byte_size or { ne.align > oe.align }) {
-                    Vec::push(&mut rejections, str_cat((
-                        "REJECT [enum-layout]: enum `", oe.name.as_str(), "` grew incompatibly from ",
-                        oe.byte_size, "B (align ", oe.align, ") to ", ne.byte_size, "B (align ", ne.align, ")"
-                    )))
+                    Vec::push(&mut rejections, "REJECT [enum-layout]: enum `" + oe.name.as_str() + "` grew incompatibly from " + oe.byte_size + "B (align " + oe.align + ") to " + ne.byte_size + "B (align " + ne.align + ")")
                 } else {
                     let mut compat = true;
                     for(0..oe.variants.len()) { vi =>
                         let ov = &oe.variants[vi];
                         if(vi >= ne.variants.len()) {
                             compat = false;
-                            Vec::push(&mut rejections, str_cat(("REJECT [enum-variant]: enum `", oe.name.as_str(), "` removed variant `", ov.name.as_str(), "`")))
+                            Vec::push(&mut rejections, "REJECT [enum-variant]: enum `" + oe.name.as_str() + "` removed variant `" + ov.name.as_str() + "`")
                         } else {
                             let nv = &ne.variants[vi];
                             if(ov.name.as_str() != nv.name.as_str() or { ov.tag != nv.tag } or { ov.payload_type.as_str() != nv.payload_type.as_str() } or { ov.payload_offset != nv.payload_offset } or { ov.payload_size != nv.payload_size }) {
                                 compat = false;
-                                Vec::push(&mut rejections, str_cat(("REJECT [enum-variant-compat]: enum `", oe.name.as_str(), "` variant `", ov.name.as_str(), "` tag/payload changed")))
+                                Vec::push(&mut rejections, "REJECT [enum-variant-compat]: enum `" + oe.name.as_str() + "` variant `" + ov.name.as_str() + "` tag/payload changed")
                             };
                         }
                     };
@@ -260,7 +251,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     let unch = compat and { added_vs.len() == 0 };
                     if(compat and { added_vs.len() > 0 }) {
                         push_unique_s(&mut evolved_types, clone(&oe.name));
-                        Vec::push(&mut notes, str_cat(("LAYOUT [enum-in-place]: enum `", oe.name.as_str(), "` added ", added_vs.len(), " variant(s) within existing ", oe.byte_size, "B layout")))
+                        Vec::push(&mut notes, "LAYOUT [enum-in-place]: enum `" + oe.name.as_str() + "` added " + added_vs.len() + " variant(s) within existing " + oe.byte_size + "B layout")
                     };
                     Vec::push(&mut enum_plans, EnumPlan { name: clone(&oe.name), unchanged: unch, added_variants: added_vs, byte_size: oe.byte_size })
                 }
@@ -282,22 +273,16 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         any_of(old_meta.fns[fi].direct_callees.len()) { ci => old_meta.fns[fi].direct_callees[ci].as_str() == nm }
                     };
                     if(still_called) {
-                        Vec::push(&mut rejections, str_cat(("REJECT [fn-removed]: live function `", nm, "` was removed while callers remain")))
+                        Vec::push(&mut rejections, "REJECT [fn-removed]: live function `" + nm + "` was removed while callers remain")
                     };,
                 Some(nsf) =>
                     // Effect-row widening gate!
                     if(not(effects_subset(nsf.eff_row.as_str(), osf.eff_row.as_str()))) {
-                        Vec::push(&mut rejections, str_cat((
-                            "REJECT [effect-widening]: fn `", nm, "` widened effect row from ",
-                            osf.eff_row.as_str(), " to ", nsf.eff_row.as_str(), " across live caller boundary"
-                        )))
+                        Vec::push(&mut rejections, "REJECT [effect-widening]: fn `" + nm + "` widened effect row from " + osf.eff_row.as_str() + " to " + nsf.eff_row.as_str() + " across live caller boundary")
                     };
                     // Signature mismatch gate on live boundary!
                     if(osf.src_sig.as_str() != nsf.src_sig.as_str()) {
-                        Vec::push(&mut rejections, str_cat((
-                            "REJECT [abi-mismatch]: fn `", nm, "` signature changed from `",
-                            osf.src_sig.as_str(), "` to `", nsf.src_sig.as_str(), "` across live caller boundary"
-                        )))
+                        Vec::push(&mut rejections, "REJECT [abi-mismatch]: fn `" + nm + "` signature changed from `" + osf.src_sig.as_str() + "` to `" + nsf.src_sig.as_str() + "` across live caller boundary")
                     };
                     // Detect semantic source-level body change OR type-evolution dependency!
                     // (Callers whose own AST didn't change but who inlined a modified callee
@@ -341,18 +326,14 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                                 and { any_of(old_meta.fns[fj].inlined_callees.len()) { k => old_meta.fns[fj].inlined_callees[k].as_str() == target.as_str() } }
                         };
                         if(not(has_standalone) and { not(has_other_inliner) }) {
-                            Vec::push(&mut rejections, str_cat((
-                                "REJECT [inlined-into-entry]: fn `", target.as_str(),
-                                "` was inlined directly into active entry frame `", cname,
-                                "` with no standalone patchable caller (mark caller or function `#[inline(never)]` or wrap in a loop step fn)"
-                            )))
+                            Vec::push(&mut rejections, "REJECT [inlined-into-entry]: fn `" + target.as_str() + "` was inlined directly into active entry frame `" + cname + "` with no standalone patchable caller (mark caller or function `#[inline(never)]` or wrap in a loop step fn)")
                         };
                     } else {
                         if(not(any_of(closure.len()) { j => closure[j].as_str() == cname })) {
                             Vec::push(&mut closure, clone(&ofn.glorious_name));
                             Vec::push(&mut work, clone(&ofn.glorious_name));
-                            let _ = HashMap::insert(&mut reasons, clone(&ofn.glorious_name), str_cat(("inlined modified callee `", target.as_str(), "`")));
-                            Vec::push(&mut notes, str_cat(("CLOSURE [inline-expand]: adding caller `", cname, "` (inlined `", target.as_str(), "`)")))
+                            let _ = HashMap::insert(&mut reasons, clone(&ofn.glorious_name), "inlined modified callee `" + target.as_str() + "`");
+                            Vec::push(&mut notes, "CLOSURE [inline-expand]: adding caller `" + cname + "` (inlined `" + target.as_str() + "`)")
                         };
                     }
                 };
@@ -390,10 +371,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
         match((find_live_fn(old_meta, nm), find_live_fn(new_meta, nm))) {
             (Some(ofn), Some(nfn)) =>
                 if(ofn.abi_sig.as_str() != nfn.abi_sig.as_str()) {
-                    Vec::push(&mut rejections, str_cat((
-                        "REJECT [abi-mismatch]: live symbol `", nm, "` (", ofn.elf_sym.as_str(),
-                        ") SSA ABI changed from `", ofn.abi_sig.as_str(), "` to `", nfn.abi_sig.as_str(), "`"
-                    )))
+                    Vec::push(&mut rejections, "REJECT [abi-mismatch]: live symbol `" + nm + "` (" + ofn.elf_sym.as_str() + ") SSA ABI changed from `" + ofn.abi_sig.as_str() + "` to `" + nfn.abi_sig.as_str() + "`")
                 } else {
                     let kind = if(rsn.as_str().starts_with("inlined")) { String::from("inlined_caller") } else { String::from("patch") };
                     Vec::push(&mut fn_actions, FnAction { name: clone(&closure[i]), old_elf_sym: clone(&ofn.elf_sym), kind: kind, reason: rsn });
@@ -405,7 +383,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                 push_unique_s(&mut final_closure, clone(&closure[i])),
             (Some(ofn), None) =>
                 // Modified function got inlined in new_meta (e.g., into its caller which is already in closure)
-                Vec::push(&mut notes, str_cat(("NOTE: `", nm, "` (", ofn.elf_sym.as_str(), ") was inlined in new compilation"))),
+                Vec::push(&mut notes, "NOTE: `" + nm + "` (" + ofn.elf_sym.as_str() + ") was inlined in new compilation"),
             (None, None) => ()
         }
     };
@@ -456,7 +434,7 @@ fn find_matching_brace(bs: &[u8], open_idx: usize) -> Option<usize> {
 
 // Rewrite `struct <Name> { ... }` declaration to exact live physical field layout.
 fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
-    let needle = str_cat(("struct ", sp.name.as_str()));
+    let needle = "struct " + sp.name.as_str();
     let bs = src.as_bytes();
     let nb = needle.as_bytes();
     let mut i = 0usize;
@@ -475,7 +453,7 @@ fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
                         push_parts(&mut repl, ("    ", sp.physical_fields[fi].0.as_str(), ": ", sp.physical_fields[fi].1.as_str(), ",\n"))
                     };
                     repl.push('}');
-                    return(str_cat((src.slice(0, i), repl.as_str(), src.slice(close_b + 1, bs.len()))), @rewrite_struct_decl)
+                    return("" + src.slice(0, i) + repl.as_str() + src.slice(close_b + 1, bs.len()), @rewrite_struct_decl)
                 };
             };
         };
@@ -637,7 +615,7 @@ pub fn adapt_source_for_live_layouts(raw_src: &str, plan: &PatchPlan) -> String 
     };
     if(any_added and { not(cur.as_str().contains("fn __glo_ext_get")) }) {
         let hdr = "extern \"C\" {\n    fn __glo_ext_get(obj: usize, key: u64) -> i64;\n    fn __glo_ext_set(obj: usize, key: u64, val: i64);\n}\n";
-        cur = str_cat((hdr, cur.as_str()))
+        cur = "" + hdr + cur.as_str()
     };
     cur
 }

@@ -623,7 +623,7 @@ fn main() -> i64 / {Console} {
 
     // Temporaries used only within the same expression stay valid
     let slen = String::from("hello").as_str().len();
-    say(String::from("ok").as_str());
+    println(String::from("ok").as_str());
 
     // Slice param borrow-return stays valid
     let sf = *slice_first(v.as_slice());

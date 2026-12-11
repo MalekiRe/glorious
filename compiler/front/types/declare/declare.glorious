@@ -123,7 +123,7 @@ pub fn new_cx(p: &Program) -> Cx {
          trait_supers: HashMap::new() }
 }
 
-pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { str_cat((hd, "#", name)) } else { str_cat((&cx.s.heads[h].name, "#", name)) } }
+pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { "" + hd + "#" + name } else { cx.s.heads[h].name.as_str() + "#" + name } }
 pub fn inherent_lookup(cx: &Cx, h: usize, name: &str) -> usize { HashMap::get_or(&cx.inherent, &inherent_key(cx, h, name), NONE) }
 pub fn fail(cx: &mut Cx, file: usize, at: usize, msg: String) {
     fail_rich(cx, file, at, 0, msg, String::new(), String::new(), String::new(), NONE, 0, 0, String::new())
@@ -156,7 +156,7 @@ pub fn path_decl(p: &Program, file: usize, module: usize, n: usize, space: i64) 
     if(found == NONE) {
         let text = path_text(t, n);
         found = if(text.as_str().contains("::")) {
-            match(HashMap::get(&p.by_global, &str_cat((&text, "#", space)))) { Some(d) => *d, None => lookup(p, module, space, Tree::token_text(t, tok)) }
+            match(HashMap::get(&p.by_global, &("" + &text + "#" + space))) { Some(d) => *d, None => lookup(p, module, space, Tree::token_text(t, tok)) }
         } else { lookup(p, module, space, text.as_str()) }
     }; found
 }
@@ -250,7 +250,7 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
             } else if(spread == 0) {
                 let push_tr0 = lookup(p, g.module, S_TRAIT, "Push");
                 let push_tr = if(push_tr0 != NONE) { push_tr0 } else {
-                    match(HashMap::get(&p.by_global, &str_cat(("std::tuple::Push#", S_TRAIT)))) { Some(d) => *d, None => NONE }
+                    match(HashMap::get(&p.by_global, &("std::tuple::Push#" + S_TRAIT))) { Some(d) => *d, None => NONE }
                 };
                 let mut acc = resolve_or_fresh(p, cx, g, first_type_kid(t, parts[0]));
                 for(1..parts.len()) { i =>
@@ -271,7 +271,7 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
             let (e_n, l_n) = two_type_kids(t, n);
             if(l_n != NONE and { t.nodes[l_n].kind == Kind::NumberType }) {
                 let cnt = parse_int(Tree::text_of(t, l_n));
-                if(cnt > 1073741824) { let (s0, _) = Tree::span(t, n); fail(cx, file, s0, str_cat(("array length ", cnt, " exceeds maximum supported size (1073741824)"))) };
+                if(cnt > 1073741824) { let (s0, _) = Tree::span(t, n); fail(cx, file, s0, "array length " + cnt + " exceeds maximum supported size (1073741824)") };
             };
             let (e, l) = (resolve_or_fresh(p, cx, g, e_n), resolve_or_fresh(p, cx, g, l_n));
             con2(&mut cx.s, "Fixed", e, l),
@@ -387,7 +387,7 @@ fn resolve_path_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
             trait_assoc(p, cx, g, p0, g.self_ty, &args)
         } else {
             let d = path_decl(p, file, g.module, n, S_TYPE);
-            if(d == NONE) { let (s0, _) = Tree::span(ftree(p, file), n); fail(cx, file, s0, str_cat(("unknown type `", &text, "`"))); fresh(&mut cx.s) }
+            if(d == NONE) { let (s0, _) = Tree::span(ftree(p, file), n); fail(cx, file, s0, "unknown type `" + &text + "`"); fresh(&mut cx.s) }
             else { let (s0, _) = Tree::span(ftree(p, file), n); named_type_at(p, cx, d, &args, file, s0) }
         }
     }
@@ -473,7 +473,7 @@ pub fn named_type_at(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>, fil
                 let ak = cx.s.nodes[ax].k;
                 if(ak != T_PARAM and { ak != T_VAR } and { ak != T_RIGID } and { not(is_nat_ty(&cx.s, ax, 0)) }) {
                     let pname = clone(&cx.s.names[gp.name]);
-                    fail(cx, file, at, str_cat(("expected a const integer for const parameter `", &pname, "`")))
+                    fail(cx, file, at, "expected a const integer for const parameter `" + &pname + "`")
                 };
             }
         };
@@ -666,7 +666,7 @@ fn check_where_lifetimes(p: &Program, cx: &mut Cx, g: &Gx, pred: usize) {
         let txt = Tree::token_text(t, ltok);
         if(txt != "'static" and { txt != "'_" } and { scope_name(g, name_id(&mut cx.s, txt)) == NONE }) {
             let lts = String::from(txt);
-            fail(cx, g.file, t.tokens[ltok].start, str_cat(("unknown lifetime `", &lts, "`: a lifetime is declared with the type parameters, `<", &lts, ">`")))
+            fail(cx, g.file, t.tokens[ltok].start, "unknown lifetime `" + &lts + "`: a lifetime is declared with the type parameters, `<" + &lts + ">`")
         };
     };
     each_own_tok(t, pred) { ti => if(t.tokens[ti].kind == TokenKind::Lifetime) { check_lt(ti) }; };
@@ -759,7 +759,7 @@ fn read_bound(p: &Program, cx: &mut Cx, g0: &Gx, subject: usize, b: usize) {
                         let an_s = clone(&cx.s.names[an_id]);
                         let tn_s = clone(&p.decls[tr].name);
                         let (s0, _) = Tree::span(t, b);
-                        fail(cx, g.file, s0, str_cat(("`", &tn_s, "` leaves no type `", &an_s, "` to its implementations")))
+                        fail(cx, g.file, s0, "`" + &tn_s + "` leaves no type `" + &an_s + "` to its implementations")
                     };
                 }
             };
@@ -861,7 +861,7 @@ fn library_trait(p: &Program, global: &str) -> usize {
 fn written_impl(p: &Program, cx: &mut Cx, tr: usize, head: usize, kinds: &Vec<i64>, asked: &Vec<Bool>, tuple_of: Bool) {
     let gs = cx.gparams.len();
     let args = map_n(kinds.len()) { k =>
-        let nm = name_id(&mut cx.s, str_cat(("%l", k)).as_str()); Vec::push(&mut cx.gparams, GParam { name: nm, kind: kinds[k], default: NONE });
+        let nm = name_id(&mut cx.s, ("%l" + k).as_str()); Vec::push(&mut cx.gparams, GParam { name: nm, kind: kinds[k], default: NONE });
         if(kinds[k] == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) }
     };
     let (self_ty, bstart) = (if(tuple_of) { tuple(&mut cx.s, &args) } else { con(&mut cx.s, head, &args) }, cx.bounds.len());
@@ -960,14 +960,14 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                 let d = decl_at(p, file, c);
                 if(d != NONE) {
                     let mnm_s = Tree::name_text(t, c);
-                    let key = if(has_con) { inherent_key(cx, h_id, mnm_s) } else { str_cat(("#", mnm_s)) };
+                    let key = if(has_con) { inherent_key(cx, h_id, mnm_s) } else { "#" + mnm_s };
                     if(not(p.files[file].library) and { has_con }) {
                         let prev_d = HashMap::get_or(&cx.inherent, &key, NONE);
                         if(prev_d != NONE and { prev_d != d }) {
                             let mn = String::from(mnm_s);
                             let sn = clone(&cx.s.heads[h_id].name);
                             let (at_m, _) = Tree::span(t, c);
-                            fail(cx, file, at_m, str_cat(("`", &sn, "::", &mn, "`: `", &sn, "` has a function `", &mn, "` of its own already")))
+                            fail(cx, file, at_m, "`" + &sn + "::" + &mn + "`: `" + &sn + "` has a function `" + &mn + "` of its own already")
                         };
                     };
                     match(&mut inh_log) {
@@ -991,7 +991,7 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                         if(not(bd.callable) and { bd.trait_decl != NONE } and { bd.args != NONE } and { cx.s.nodes[find(&cx.s, bd.args)].n > 0 }) {
                             let (at_i, _) = Tree::span(t, n);
                             let sn = crate::front::types::model::show(&cx.s, self_ty, false);
-                            fail(cx, file, at_i, str_cat(("`impl Drop for ", &sn, "`: a `Drop` may ask its type parameters only for traits without arguments; keep what it needs in the value instead (a callable made where the trait is known)")))
+                            fail(cx, file, at_i, "`impl Drop for " + &sn + "`: a `Drop` may ask its type parameters only for traits without arguments; keep what it needs in the value instead (a callable made where the trait is known)")
                         };
                     }
                 };
@@ -1011,7 +1011,7 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                 if(not(p.files[file].library) and { tr != NONE } and { written_arg_n > ti.glen or { missing_req_arg } }) {
                     let (at_i, _) = Tree::span(t, n);
                     let tn_s = clone(&p.decls[tr].name);
-                    fail(cx, file, at_i, str_cat(("`", &tn_s, "` takes ", ti.glen, " type arguments")))
+                    fail(cx, file, at_i, "`" + &tn_s + "` takes " + ti.glen + " type arguments")
                 };
                 let (args, eq_start) = (tuple(&mut cx.s, &full), cx.eqs.len());
                 let mut impl_assoc_names: Vec<usize> = Vec::new();
@@ -1050,7 +1050,7 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                                 let (at_i, _) = Tree::span(t, n);
                                 let tn_s = clone(&p.decls[tr].name);
                                 let need_s = clone(&cx.s.names[need_id]);
-                                fail(cx, file, at_i, str_cat(("impl of `", &tn_s, "` does not say what `", &need_s, "` is: write `type ", &need_s, " = ..;`")))
+                                fail(cx, file, at_i, "impl of `" + &tn_s + "` does not say what `" + &need_s + "` is: write `type " + &need_s + " = ..;`")
                             }; }
                         };
                     }
@@ -1062,17 +1062,17 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                     let im_unsafe = node_has_unsafe_before(t, n, "impl");
                     if(tr_unsafe and { not(im_unsafe) }) {
                         let sn_s = crate::front::types::model::show(&cx.s, self_ty, false);
-                        fail(cx, file, at_i, str_cat(("`", &tn_s, "` is an `unsafe trait`: its implementation for `", &sn_s, "` is written `unsafe impl ", &tn_s, " for ", &sn_s, "`")))
+                        fail(cx, file, at_i, "`" + &tn_s + "` is an `unsafe trait`: its implementation for `" + &sn_s + "` is written `unsafe impl " + &tn_s + " for " + &sn_s + "`")
                     };
                     if(im_unsafe and { not(tr_unsafe) }) {
                         let sn_s = crate::front::types::model::show(&cx.s, self_ty, false);
-                        fail(cx, file, at_i, str_cat(("`unsafe impl ", &tn_s, " for ", &sn_s, "`: `", &tn_s, "` is not an `unsafe trait`")))
+                        fail(cx, file, at_i, "`unsafe impl " + &tn_s + " for " + &sn_s + "`: `" + &tn_s + "` is not an `unsafe trait`")
                     };
                     for(0..impl_assoc_names.len()) { ai =>
                         let got_id = impl_assoc_names[ai];
                         if(not(any_of(ti.alen) { k => cx.anames[ti.astart + k] == got_id })) {
                             let got_s = clone(&cx.s.names[got_id]);
-                            fail(cx, file, at_i, str_cat(("`", &tn_s, "` leaves no type `", &got_s, "` to its implementations")))
+                            fail(cx, file, at_i, "`" + &tn_s + "` leaves no type `" + &got_s + "` to its implementations")
                         };
                     };
                     for(0..p.decls.len()) { md =>
@@ -1082,7 +1082,7 @@ fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize,
                                 let mnm = p.decls[md].name.as_str();
                                 if(not(any_of(impl_fn_names.len()) { fi => impl_fn_names[fi].as_str() == mnm })) {
                                     let mnm_s = String::from(mnm);
-                                    fail(cx, file, at_i, str_cat(("impl of `", &tn_s, "` lacks the function `", &mnm_s, "`")))
+                                    fail(cx, file, at_i, "impl of `" + &tn_s + "` lacks the function `" + &mnm_s + "`")
                                 };
                             };
                         };

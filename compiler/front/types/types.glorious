@@ -23,7 +23,7 @@ use crate::front::types::infer::{check_fn, const_type, check_const_val, check_co
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     let im = cx.impls[ii]; let head = show(&cx.s, im.self_ty, false);
-    if(im.trait_decl != NONE) { str_cat((&p.decls[im.trait_decl].global, "::", fname, "@", &head)) } else { str_cat((&head, "::", fname)) }
+    if(im.trait_decl != NONE) { p.decls[im.trait_decl].global.as_str() + "::" + fname + "@" + &head } else { &head + "::" + fname }
 }
 
 fn finish_load(mut files: Vec<File>, cache_dir: &str) -> (Program, Vec<(String, Vec<u8>)>) / {FileRead} {
@@ -33,10 +33,10 @@ fn finish_load(mut files: Vec<File>, cache_dir: &str) -> (Program, Vec<(String, 
             let pth = files[k].path.as_str();
             let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else { String::new() };
             if(extra.len() > 0) {
-                let txt = str_cat((files[k].tree.text.as_str(), &extra));
+                let txt = files[k].tree.text.as_str() + &extra;
                 let (ckey, cbin) = if(cache_dir.is_empty()) { (String::new(), Vec::new()) } else {
                     let (h1, h2) = ast_hash_text(txt.as_str()); let key = ast_hex(h1, h2);
-                    let bytes = match(read_file(str_cat((cache_dir, "/ast-v1-", key.as_str(), ".bin")))) { Ok(b) => b, Err(_) => Vec::new() };
+                    let bytes = match(read_file("" + cache_dir + "/ast-v1-" + key.as_str() + ".bin")) { Ok(b) => b, Err(_) => Vec::new() };
                     (key, bytes)
                 };
                 let tr = if(cbin.len() > 0) {
@@ -65,7 +65,7 @@ pub fn load_cached(path: &str, library: &str, cache_dir: &str) -> Program / {Fil
     if(not(cache_dir.is_empty())) {
         Vec::reverse(&mut saves);
         while({ saves.len() > 0 }) { if(Vec::pop(&mut saves)) { (ckey, bytes) =>
-            let cpath = str_cat((cache_dir, "/ast-v1-", ckey.as_str(), ".bin"));
+            let cpath = "" + cache_dir + "/ast-v1-" + ckey.as_str() + ".bin";
             let _ = write_file_atomic(cpath, bytes); ()
         }; }
     };
@@ -73,7 +73,7 @@ pub fn load_cached(path: &str, library: &str, cache_dir: &str) -> Program / {Fil
 }
 
 fn joined(xs: &Vec<String>) -> String { let mut out = String::new(); for(0..xs.len()) { i => if(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) }; out }
-fn tuple_of(xs: &Vec<String>) -> String { str_cat(("(", joined(xs), if(xs.len() == 1) { ",)" } else { ")" })) }
+fn tuple_of(xs: &Vec<String>) -> String { "(" + joined(xs) + (if(xs.len() == 1) { ",)" } else { ")" }) }
 fn nested_of(xs: &Vec<String>) -> String {
     let mut out = String::new();
     for(0..xs.len()) { i => push_parts(&mut out, ("(", &xs[i], ", ")) };
@@ -91,7 +91,7 @@ fn tuple_text() -> String {
     let mut out = String::from("\n// Synthesized `std::tuple` impls.\n");
     for(0..17) { n =>
         let ps = map_n(n) { i => String::from(names[i]) };
-        let gen = if(n == 0) { String::new() } else { str_cat(("<", joined(&ps), ">")) };
+        let gen = if(n == 0) { String::new() } else { "<" + joined(&ps) + ">" };
         let (t, nest, jp) = (tuple_of(&ps), nested_of(&ps), joined(&ps));
         let (wr, wtx) = (joined(&with_one(&ps, "R", false)), joined(&with_one(&ps, "TX", false)));
         let (pushed, prepended) = (tuple_of(&with_one(&ps, "TX", false)), tuple_of(&with_one(&ps, "TX", true)));
@@ -130,7 +130,7 @@ fn check_default_method(p: &Program, cx: &mut Cx, decl: usize) {
     let targs = map_n(ti.glen) { k => param(&mut cx.s, k + 1) };
     let (a, subject, es, given) = (tuple(&mut cx.s, &targs), param(&mut cx.s, 0), cx.eqs.len(), cx.bounds.len());
     Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
-    let name = str_cat(("%default:", p.decls[tr].global.as_str(), "::", p.decls[decl].name.as_str()));
+    let name = "%default:" + p.decls[tr].global.as_str() + "::" + p.decls[decl].name.as_str();
     check_fn(p, cx, f, p.decls[decl].home, node, name, sig, sig.self_ty, given, 1, true)
 }
 
@@ -170,7 +170,7 @@ fn check_fn_decl(p: &Program, cx: &mut Cx, d: usize, mangle_block: Bool) {
     let (f, kind, node) = (p.decls[d].file, p.decls[d].kind, p.decls[d].node);
     if((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { Tree::kind(ftree(p, f), node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), node).is_some() }) {
         let sig = fn_sig(p, cx, d);
-        let name = if(mangle_block and { kind == K_BLOCK_FN }) { let pref = module_prefix(p, p.decls[d].home); str_cat((&pref, p.decls[d].global.as_str(), "0")) } else { clone(&p.decls[d].global) };
+        let name = if(mangle_block and { kind == K_BLOCK_FN }) { let pref = module_prefix(p, p.decls[d].home); "" + &pref + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
         check_fn(p, cx, f, p.decls[d].home, node, name, sig, sig.self_ty, 0, 0, true)
     };
 }
@@ -231,7 +231,7 @@ fn check_uninhabited_types(p: &Program, cx: &mut Cx) {
                     let (at, _) = Tree::span(ftree(p, f), p.decls[d].node);
                     let nm = clone(&p.decls[d].name);
                     cx.err_stmt = NONE;
-                    fail(cx, f, at, str_cat(("type `", &nm, "` holds a value of itself in every constructor, so no value of it can be built: give it a constructor that does not, or hold the value in an `Array` or behind a reference")))
+                    fail(cx, f, at, "type `" + &nm + "` holds a value of itself in every constructor, so no value of it can be built: give it a constructor that does not, or hold the value in an `Array` or behind a reference")
                 };
             };
         };
@@ -262,7 +262,7 @@ fn check_impl_coherence(p: &Program, cx: &mut Cx) {
                         let tn = clone(&p.decls[i1.trait_decl].name);
                         let sn = show(&cx.s, i2.self_ty, false);
                         cx.err_stmt = NONE;
-                        fail(cx, err_f, at, str_cat(("`", &tn, "` is implemented twice for `", &sn, "`")))
+                        fail(cx, err_f, at, "`" + &tn + "` is implemented twice for `" + &sn + "`")
                     } else { if(not(ab) and { not(ba) } and {
                         (head_subsumes(cx, ia, ib) and { head_subsumes(cx, ib, ia) } and { cx.s.nodes[find(&cx.s, i1.args)].n == 0 }) or {
                             i1.blen == 0 and { i2.blen == 0 } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, i1.self_ty)])) } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, i2.self_ty)])) } and { impls_overlap(cx, ia, ib) }
@@ -278,7 +278,7 @@ fn check_impl_coherence(p: &Program, cx: &mut Cx) {
                             let tn = clone(&p.decls[i1.trait_decl].name);
                             let sn = show(&cx.s, i2.self_ty, false);
                             cx.err_stmt = NONE;
-                            fail(cx, err_f, at, str_cat(("`impl ", &tn, " for ", &sn, "`: some type fits this and another implementation of `", &tn, "` both, and neither asks more of it than the other: say which is for those, with an implementation for just them")))
+                            fail(cx, err_f, at, "`impl " + &tn + " for " + &sn + "`: some type fits this and another implementation of `" + &tn + "` both, and neither asks more of it than the other: say which is for those, with an implementation for just them")
                         };
                     }; }
                 };
@@ -290,7 +290,7 @@ fn check_impl_coherence(p: &Program, cx: &mut Cx) {
                     let tn = clone(&p.decls[ima.trait_decl].name);
                     let sn = show(&cx.s, ima.self_ty, false);
                     cx.err_stmt = NONE;
-                    fail(cx, ima.file, at, str_cat(("`", &sn, "` is said not to have `", &tn, "` (`impl !", &tn, " for ", &sn, "`), and an implementation says it does")))
+                    fail(cx, ima.file, at, "`" + &sn + "` is said not to have `" + &tn + "` (`impl !" + &tn + " for " + &sn + "`), and an implementation says it does")
                 };
             }
         };
@@ -318,7 +318,7 @@ fn check_op_quantities(p: &Program, cx: &mut Cx) {
                     let (at_o, _) = Tree::span(t, node);
                     let onm = clone(&p.decls[d].name);
                     cx.err_stmt = NONE;
-                    fail(cx, f, at_o, str_cat(("the operation `", &onm, "` does not return, so its performer is gone before an arm runs: what it is given cannot borrow")))
+                    fail(cx, f, at_o, "the operation `" + &onm + "` does not return, so its performer is gone before an arm runs: what it is given cannot borrow")
                 };
             };
             if(Tree::child(t, node, Kind::Quantity)) { q =>
@@ -338,11 +338,11 @@ fn check_op_quantities(p: &Program, cx: &mut Cx) {
                 if(is_never and { hi_nonzero }) {
                     let onm = clone(&p.decls[d].name);
                     cx.err_stmt = NONE;
-                    fail(cx, f, at, str_cat(("operation `", &onm, "` does not return, so it has no resumption to say this of")))
+                    fail(cx, f, at, "operation `" + &onm + "` does not return, so it has no resumption to say this of")
                 } else { if(bad_hi) {
                     let onm = clone(&p.decls[d].name);
                     cx.err_stmt = NONE;
-                    fail(cx, f, at, str_cat(("operation `", &onm, "`: a resumption is used at most once, so write `[0, 1]` or `[1, 1]`")))
+                    fail(cx, f, at, "operation `" + &onm + "`: a resumption is used at most once, so write `[0, 1]` or `[1, 1]`")
                 }; }
             };
         };
@@ -374,7 +374,7 @@ fn check_pub_privacy(p: &Program, cx: &mut Cx) {
                     let fnm = clone(&p.decls[d].name);
                     let pnm = clone(&p.decls[priv_d].name);
                     cx.err_stmt = NONE;
-                    fail(cx, f, at, str_cat(("`", &fnm, "` is `pub`, but its type has `", &pnm, "` in it, which is private to its module")))
+                    fail(cx, f, at, "`" + &fnm + "` is `pub`, but its type has `" + &pnm + "` in it, which is private to its module")
                 };
             };
         };
@@ -827,7 +827,7 @@ fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
         let mnm = cx_get_str(b, &mut pos, &mut ok);
         let d = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
         if(ok) {
-            let key = if(hid != NONE and { hid < cx.s.heads.len() }) { inherent_key(&cx, hid, mnm.as_str()) } else { str_cat(("#", mnm.as_str())) };
+            let key = if(hid != NONE and { hid < cx.s.heads.len() }) { inherent_key(&cx, hid, mnm.as_str()) } else { "#" + mnm.as_str() };
             HashMap::insert(&mut cx.inherent, key, d); ()
         };
     };
@@ -877,7 +877,7 @@ pub fn prepare_cx_cached(p: &Program, cache_dir: &str) -> Cx / {FileRead, FileWr
     if(cache_dir.is_empty()) { return(prepare_cx(p), @prepare_cx_cached) };
     let li = build_lib_index(p);
     if(not(li.ok)) { return(prepare_cx(p), @prepare_cx_cached) };
-    let cpath = str_cat((cache_dir, "/lib-cx-v1-", li.key.as_str(), ".bin"));
+    let cpath = "" + cache_dir + "/lib-cx-v1-" + li.key.as_str() + ".bin";
     let loaded = match(read_file(clone(&cpath))) {
         Ok(bytes) => decode_lib_cx(p, &li, &bytes),
         Err(_) => None
@@ -957,7 +957,7 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
 
 pub fn module_prefix(p: &Program, m: usize) -> String {
     let path = &p.modules[m].path;
-    if(path.len() == 0) { String::new() } else { str_cat((crate::front::names::model::key_of(path), "::")) }
+    if(path.len() == 0) { String::new() } else { "" + crate::front::names::model::key_of(path) + "::" }
 }
 
 pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {

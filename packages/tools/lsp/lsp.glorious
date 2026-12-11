@@ -496,7 +496,7 @@ fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process
     };
     let glorious_home = match(env(String::from("GLORIOUS_HOME"))) {
         Ok(Some(gh)) => gh,
-        _ => if(home.len() > 0) { str_cat((home.as_str(), "/.glorious")) } else { String::new() }
+        _ => if(home.len() > 0) { home.as_str() + "/.glorious" } else { String::new() }
     };
     let glorious_registry = match(env(String::from("GLORIOUS_REGISTRY"))) { Ok(Some(r)) => r, _ => String::new() };
     let stage1 = match(env(String::from("GLORIOUS_LSP_STAGE1"))) {

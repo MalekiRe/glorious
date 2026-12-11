@@ -53,7 +53,7 @@ cat > "$tmp/fp_prog.glorious" <<'EOF'
 fn calc(a: i64, b: i64) -> i64 { a + b }
 fn main() / {Console} {
     let x = calc(10, 3);
-    say(x)
+    println(x)
 }
 EOF
 if GLORIOUS_BACKEND=x86 GLORIOUS_CACHE_DIR="$tmp/fp_cache" XDG_CACHE_HOME="$tmp/fp_cache" run_cpu "$G" native "$tmp/fp_prog.glorious" -o "$tmp/fp_bin1" >"$tmp/fp1.log" 2>&1; then
@@ -71,7 +71,7 @@ cat > "$tmp/fp_prog.glorious" <<'EOF'
 fn calc(a: i64, b: i64) -> i64 { a - b }
 fn main() / {Console} {
     let x = calc(10, 3);
-    say(x)
+    println(x)
 }
 EOF
 if GLORIOUS_BACKEND=x86 GLORIOUS_CACHE_DIR="$tmp/fp_cache" XDG_CACHE_HOME="$tmp/fp_cache" run_cpu "$G" native "$tmp/fp_prog.glorious" -o "$tmp/fp_bin2" >"$tmp/fp2.log" 2>&1; then
@@ -90,7 +90,7 @@ cat > "$tmp/hot_fnv.glorious" <<'EOF'
 use std::hot::{ext_field_key};
 fn main() / {Console} {
     let k = ext_field_key("A", "b");
-    say(k)
+    println(k)
 }
 EOF
 expected_fnv=$(python3 -c '
@@ -274,27 +274,27 @@ fn clone_d(d: &Described) -> Described {
 
 fn main() / {Console} {
     let mut a = Armor { value: 3u8, tough: false };
-    say(show_d(describe(&a)));
-    say(show_d(unsafe { describe_unchecked(&a) }));
-    say(match(set_field(&mut a, "value", "200")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(set_field(&mut a, "value", "300")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(set_field(&mut a, "tough", "true")) { Ok(d) => show_d(d), Err(e) => e });
-    say(match(unsafe { set_field_unchecked(&mut a, "tough", "true") }) { Ok(d) => show_d(d), Err(e) => e });
-    say(show_d(unsafe { describe_unchecked(&a) }));
+    println(show_d(describe(&a)));
+    println(show_d(unsafe { describe_unchecked(&a) }));
+    println(match(set_field(&mut a, "value", "200")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(set_field(&mut a, "value", "300")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(set_field(&mut a, "tough", "true")) { Ok(d) => show_d(d), Err(e) => e });
+    println(match(unsafe { set_field_unchecked(&mut a, "tough", "true") }) { Ok(d) => show_d(d), Err(e) => e });
+    println(show_d(unsafe { describe_unchecked(&a) }));
     let s = Secret { code: 7 };
-    say(show_d(describe(&s)));
-    say(show_d(unsafe { describe_unchecked(&s) }));
-    say(show_d(describe(&Shape::Line(1, 2))));
-    say(show_d(describe(&Color::Rgb(10u8, 20u8, 30u8))));
+    println(show_d(describe(&s)));
+    println(show_d(unsafe { describe_unchecked(&s) }));
+    println(show_d(describe(&Shape::Line(1, 2))));
+    println(show_d(describe(&Color::Rgb(10u8, 20u8, 30u8))));
     let info = type_info<Armor>();
-    say(info.variants[0].fields.len());
+    println(info.variants[0].fields.len());
     let all = unsafe { type_info_unchecked<Armor>() };
-    say(all.variants[0].fields[1].name);
+    println(all.variants[0].fields[1].name);
     let mut m = Metrics { big: 18446744073709551615u64, ratio: 1.5, small: 2.25f32 };
-    say(show_d(describe(&m)));
+    println(show_d(describe(&m)));
     let _ = set_field(&mut m, "ratio", "3.25");
     let _ = set_field(&mut m, "small", "4.5");
-    say(show_d(describe(&m)))
+    println(show_d(describe(&m)))
 }
 EOF
 cat > "$tmp/reflect_expect.txt" <<'EOF'
@@ -357,7 +357,7 @@ fn main() / {Console} {
     let b = wide_u64(9223372036854775808u64, 9223372036854775808u64);
     let c = wide_i128(100000000000000000000i128, 7i128);
     let d = wide_i128(-100000000000000000000i128, 7i128);
-    say(str_cat((a, "|", b, "|", c, "|", d)))
+    println("" + a + "|" + b + "|" + c + "|" + d)
 }
 EOF
 if run_cpu "$G" native "$tmp/ct_wide.glorious" -o "$tmp/ct_wide_bin" >"$tmp/ct_wide.log" 2>&1; then
@@ -407,7 +407,7 @@ fn main() / {Console} {
             glo3_callback_free(cb)
         }
     };
-    say(str_cat((max_id, "|", sum)))
+    println("" + max_id + "|" + sum)
 }
 EOF
 if run_cpu "$G" native "$tmp/rt_cells.glorious" -o "$tmp/rt_cells_bin" >"$tmp/rt_cells.log" 2>&1; then

@@ -87,29 +87,29 @@ effect Fail {
 fn run_payment_workflow(order_id: i64, amount_cents: i64) -> i64 / {Console, Clock, Random, State, Fail} {
     let t0 = now_ms();
     let start_bal = get_balance();
-    log_line(str_cat(("order=#", order_id, " t=", t0, " start_bal=$", start_bal / 100)));
+    log_line("order=#" + order_id + " t=" + t0 + " start_bal=$" + start_bal / 100);
 
     // Step 1: Risk scoring via Random effect
     let risk_raw = rand_u32();
     let risk = (risk_raw % 100u32) as i64;
-    log_line(str_cat(("risk_score=", risk, "/100")));
+    log_line("risk_score=" + risk + "/100");
     if(risk >= 92) {
-        abort_tx(str_cat(("fraud_guard: risk ", risk, " >= 92")))
+        abort_tx("fraud_guard: risk " + risk + " >= 92")
     };
 
     // Step 2: Balance check & ledger debit via State effect
     if(start_bal < amount_cents) {
-        abort_tx(str_cat(("insufficient_funds: have ", start_bal, " need ", amount_cents)))
+        abort_tx("insufficient_funds: have " + start_bal + " need " + amount_cents)
     };
     let next_bal = start_bal - amount_cents;
     set_balance(next_bal);
-    log_line(str_cat(("debited=$", amount_cents / 100, " new_bal=$", next_bal / 100)));
+    log_line("debited=$" + amount_cents / 100 + " new_bal=$" + next_bal / 100);
 
     // Step 3: Settlement gateway confirmation via Random + Clock
     let ack_tok = rand_u32();
     let t1 = now_ms();
     let receipt = (order_id * 10000) + ((ack_tok % 9973u32) as i64);
-    log_line(str_cat(("settled receipt=#", receipt, " elapsed=", t1 - t0, "ms")));
+    log_line("settled receipt=#" + receipt + " elapsed=" + (t1 - t0) + "ms");
     receipt
 }
 
@@ -208,7 +208,7 @@ fn execute_with_handler(
                         clock_ms = clock_ms + delta;
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Clock"), op: String::from("now_ms"),
-                            arg: String::from("()"), ret: str_cat((t, "ms")), bal_after: bal, ok: true
+                            arg: String::from("()"), ret: "" + t + "ms", bal_after: bal, ok: true
                         });
                         t
                     }
@@ -220,17 +220,17 @@ fn execute_with_handler(
                     if(mode == 2i32 and { chaos_fail_pct > 0i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < chaos_fail_pct }) {
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32 [CHAOS!]"),
-                            arg: str_cat(("p=", chaos_fail_pct as i64, "%")), ret: String::from("FAULT_INJECTED"), bal_after: bal, ok: false
+                            arg: "p=" + chaos_fail_pct as i64 + "%", ret: String::from("FAULT_INJECTED"), bal_after: bal, ok: false
                         });
-                        abort_tx(str_cat(("CHAOS_FAULT_INJECTED(p=", chaos_fail_pct as i64, "% at step ", step, ")")))
+                        abort_tx("CHAOS_FAULT_INJECTED(p=" + chaos_fail_pct as i64 + "% at step " + step + ")")
                     } else {
                         let raw = lcg_next(&mut rng_state);
                         // Keep non-chaos host/replay/trace mostly healthy (< 85) unless seed specifically triggers risk
                         let v = if(mode == 0i32 or { mode == 3i32 }) { raw % 80u32 } else { raw % 95u32 };
                         Vec::push(&mut events, TraceEvent {
                             step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32"),
-                            arg: if(mode == 1i32) { str_cat(("seed=", seed)) } else { String::from("()") },
-                            ret: str_cat((v as i64)), bal_after: bal, ok: true
+                            arg: if(mode == 1i32) { "seed=" + seed } else { String::from("()") },
+                            ret: "" + v as i64, bal_after: bal, ok: true
                         });
                         v
                     }
@@ -241,7 +241,7 @@ fn execute_with_handler(
                 step = step + 1;
                 Vec::push(&mut events, TraceEvent {
                     step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("get_balance"),
-                    arg: String::from("()"), ret: str_cat(("$", bal / 100)), bal_after: bal, ok: true
+                    arg: String::from("()"), ret: "$" + bal / 100, bal_after: bal, ok: true
                 });
                 bal
             },
@@ -250,14 +250,14 @@ fn execute_with_handler(
                 if(mode == 2i32 and { chaos_fail_pct >= 35i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < (chaos_fail_pct / 2i32) }) {
                     Vec::push(&mut events, TraceEvent {
                         step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance [CHAOS!]"),
-                        arg: str_cat(("$", v / 100)), ret: String::from("LEDGER_WRITE_TIMEOUT"), bal_after: bal, ok: false
+                        arg: "$" + v / 100, ret: String::from("LEDGER_WRITE_TIMEOUT"), bal_after: bal, ok: false
                     });
                     abort_tx(String::from("CHAOS_LEDGER_WRITE_TIMEOUT (rolled back)"))
                 } else {
                     bal = v;
                     Vec::push(&mut events, TraceEvent {
                         step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance"),
-                        arg: str_cat(("$", v / 100)), ret: String::from("()"), bal_after: bal, ok: true
+                        arg: "$" + v / 100, ret: String::from("()"), bal_after: bal, ok: true
                     });
                     ()
                 }

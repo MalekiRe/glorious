@@ -110,7 +110,7 @@ pub fn main() {
     vec_add_unguarded(a.as_slice(), b.as_slice(), c.as_mut_slice());
     let s4 = c[0] + c[1] + c[2] + c[3];
     let tot = (s1 + s2 + s3 + s4) as i64;
-    say(str_cat(("sum=", to_string(&tot).as_str())))
+    println("sum=" + to_string(&tot).as_str())
 }
 EOF
 
@@ -183,7 +183,7 @@ pub fn main() {
     let b = Vec::from_array([10.0, 20.0]);
     let mut c = Vec::from_array([0.0, 0.0, 0.0, 0.0]);
     vec_add_unguarded(a.as_slice(), b.as_slice(), c.as_mut_slice());
-    say(to_string(&c[0]))
+    println(to_string(&c[0]))
 }
 EOF
 
@@ -214,7 +214,7 @@ pub fn main() {
     let b = Vec::from_array([10.0, 20.0, 30.0, 40.0]);
     let mut c = Vec::from_array([0.0, 0.0]);
     vec_add_unguarded(a.as_slice(), b.as_slice(), c.as_mut_slice());
-    say(to_string(&c[0]))
+    println(to_string(&c[0]))
 }
 EOF
 

@@ -13,7 +13,7 @@ trait Summary {
     fn headline(self: &Self) -> String
 
     fn preview(self: &Self) -> String {
-        str_cat(("[", Summary::headline(self), "]"))
+        "[" + Summary::headline(self) + "]"
     }
 }
 
@@ -24,7 +24,7 @@ struct Article {
 
 impl Summary for Article {
     fn headline(self: &Article) -> String {
-        str_cat((self.title.as_str(), " (", format(&self.words), " words)"))
+        self.title.as_str() + " (" + format(&self.words) + " words)"
     }
 }
 ```

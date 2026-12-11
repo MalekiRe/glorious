@@ -334,7 +334,7 @@ pub extern "C" fn sim_rollback(sim_ptr: i32) -> i64 {
     wr(h, S_HIST_LEN, top as i64);
     let y = eval_output(rd(h, S_COUNT), rd(h, S_MULT), rd(h, S_EXT_BONUS), prev_formula);
     wr(h, S_LAST_OUT, y);
-    let msg = str_cat(("Rolled back live trampolines to v", prev_ver, " with ZERO restart — frame & State.count preserved!"));
+    let msg = "Rolled back live trampolines to v" + prev_ver + " with ZERO restart — frame & State.count preserved!";
     let sym = if(prev_formula == 1i64) { "__glo_patch_body_v2" }
         else if(prev_formula == 2i64) { "__glo_patch_ext_v3" }
         else { "__glo_x86_step_v1" };

@@ -243,7 +243,7 @@ pub fn lay_of(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize) -> Laid 
                         }
                     } else if(name == ANY_NAME) { simple(p, c, Lay::Held, 8, 8) }
                     else if(holds(t, c, ty)) {
-                        let text_id = p.texts.len(); Vec::push(&mut p.texts, str_cat(("box#", ty)));
+                        let text_id = p.texts.len(); Vec::push(&mut p.texts, "box#" + ty);
                         let b = Laid { lay: push_lay(p, Lay::Boxed(text_id)), size: 8, align: 8 }; HashMap::insert(&mut c.lays, ty, b);
                         let inner = declared(p, t, c, ty, false); HashMap::insert(&mut c.boxes, text_id, inner); b
                     } else { declared(p, t, c, ty, true) },

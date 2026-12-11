@@ -107,7 +107,7 @@ fn step_particles(dt: f32) / {Console} {
 
     // Typed column views (`SoaCol<f32>` / `SoaColMut<f32>`) and row access work seamlessly:
     let first = ps.index(0usize);
-    say(str_cat(("p0.x=", format(&first.x), " p0.y=", format(&first.y))))
+    println("p0.x=" + format(&first.x) + " p0.y=" + format(&first.y))
 }
 ```
 

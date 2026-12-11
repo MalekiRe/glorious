@@ -97,7 +97,7 @@ pub fn normalize_path(raw: &str) -> String {
 pub fn join_norm(base: &str, rel: &str) -> String {
     if(rel.starts_with("/")) { normalize_path(rel) }
     else if(base.len() == 0) { normalize_path(rel) }
-    else { normalize_path(str_cat((base, "/", rel)).as_str()) }
+    else { normalize_path(("" + base + "/" + rel).as_str()) }
 }
 
 // ---------------------------------------------------------------- git url key (matches glorious-build/fetch)
@@ -129,7 +129,7 @@ fn git_url_key(url: &str) -> String {
     let mut w = FingerprintWriter::new("glorious-build/git-url", 1u32);
     FingerprintWriter::text(&mut w, url);
     let hex = Digest256::to_hex(&FingerprintWriter::finish(w));
-    str_cat((url_slug(url), "-", hex.as_str().slice(0, 16)))
+    "" + url_slug(url) + "-" + hex.as_str().slice(0, 16)
 }
 
 // ---------------------------------------------------------------- lightweight TOML parser
@@ -392,7 +392,7 @@ fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_l
     let cands = if(prefer_lib) {
         Vec::from_array([
             String::from("src/lib.glorious"),
-            str_cat((pkg_name, ".glorious")),
+            "" + pkg_name + ".glorious",
             String::from("lib.glorious"),
             String::from("src/main.glorious"),
             String::from("main.glorious")
@@ -401,7 +401,7 @@ fn resolve_entry_file(pkg_dir: &str, pkg_name: &str, entry_field: &str, prefer_l
         Vec::from_array([
             String::from("src/main.glorious"),
             String::from("src/lib.glorious"),
-            str_cat((pkg_name, ".glorious")),
+            "" + pkg_name + ".glorious",
             String::from("main.glorious"),
             String::from("lib.glorious")
         ])
@@ -423,7 +423,7 @@ fn find_lock_entry(locks: &Vec<LockEntry>, name: &str) -> Option<usize> {
 }
 
 fn extract_git_commit(source: &str, url: &str) -> String {
-    let pref = str_cat(("git+", url));
+    let pref = "git+" + url;
     if(not(source.starts_with(pref.as_str()))) { return(String::new(), @extract_git_commit) };
     let bs = source.as_bytes();
     let mut hash = bs.len();
@@ -443,7 +443,7 @@ fn resolve_dep_dir(
         if(is_dir(d.as_str())) { Some(d) } else { None }
     } else if(dep.git.len() > 0 and { glorious_home.len() > 0 }) {
         let key = git_url_key(dep.git.as_str());
-        let checkouts = join_norm(glorious_home, str_cat(("git/checkouts/", key.as_str())).as_str());
+        let checkouts = join_norm(glorious_home, ("git/checkouts/" + key.as_str()).as_str());
         let mut commit = String::new();
         let mut locked_subdir = String::new();
         match(find_lock_entry(locks, dep.name.as_str())) {

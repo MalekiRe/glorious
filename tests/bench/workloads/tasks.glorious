@@ -188,7 +188,7 @@ fn pool(count: i64, workers: i64) -> i64 / {Yield<Op, Reply>} {
 }
 
 fn main() -> i64 {
-    say(Scheduler::run(generator({ sieve(2000) })));
-    say(Scheduler::run(generator({ ring(503, 2000000) })));
+    println(Scheduler::run(generator({ sieve(2000) })));
+    println(Scheduler::run(generator({ ring(503, 2000000) })));
     Scheduler::run(generator({ pool(300000, 8) }))
 }

@@ -477,7 +477,7 @@ fn main() {
     MutexGuard::unlock(g1);
     if(locked_twice) { abort("try_lock succeeded while locked") };
 
-    say("ARC_MUTEX_OK")
+    println("ARC_MUTEX_OK")
 }
 EOF
 run_native "rt_arc_mutex_8_threads" "$work/rt_arc_mutex.glorious" "ARC_MUTEX_OK"
@@ -557,7 +557,7 @@ fn main() {
     };
     if(*Arc::as_ref(&solo) != 55i64) { abort("get_mut write lost") };
 
-    say("ARC_WEAK_OK")
+    println("ARC_WEAK_OK")
 }
 EOF
 run_native "rt_arc_weak_upgrade_drop" "$work/rt_arc_weak.glorious" "ARC_WEAK_OK"
@@ -650,7 +650,7 @@ fn main() {
     RwLockReadGuard::unlock(g1);
     if(not(w_blocked)) { abort("try_write succeeded while read held") };
 
-    say("RWLOCK_OK")
+    println("RWLOCK_OK")
 }
 EOF
 run_native "rt_rwlock_6_threads" "$work/rt_rwlock.glorious" "RWLOCK_OK"
@@ -741,7 +741,7 @@ fn main() {
     let expected = total_items * (total_items + 1) / 2;
     if(total_sum != expected) { abort("Condvar MPMC sum mismatch") };
 
-    say("CONDVAR_OK")
+    println("CONDVAR_OK")
 }
 EOF
 run_native "rt_condvar_mpmc_4_threads" "$work/rt_condvar.glorious" "CONDVAR_OK"
@@ -823,7 +823,7 @@ fn main() {
     discard(shared);
     if(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 2i64) { abort("OnceLock drop count mismatch") };
 
-    say("ONCELOCK_OK")
+    println("ONCELOCK_OK")
 }
 EOF
 run_native "rt_oncelock_8_threads_race" "$work/rt_oncelock.glorious" "ONCELOCK_OK"
@@ -889,7 +889,7 @@ fn main() {
         abort("Barrier leader count mismatch")
     };
 
-    say("BARRIER_OK")
+    println("BARRIER_OK")
 }
 EOF
 run_native "rt_barrier_6_threads_50_phases" "$work/rt_barrier.glorious" "BARRIER_OK"
@@ -970,7 +970,7 @@ fn main() {
     let v = match(Rc::try_unwrap(solo)) { Ok(x) => x, Err(_) => abort("Rc::try_unwrap") };
     if(v != 88i64) { abort("Rc::try_unwrap val") };
 
-    say("STD_CELL_OK")
+    println("STD_CELL_OK")
 }
 EOF
 run_native "rt_std_cell_all" "$work/rt_std_cell.glorious" "STD_CELL_OK"

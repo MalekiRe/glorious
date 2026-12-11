@@ -14,6 +14,6 @@ fn main() -> i64 {
     let mut world = App::new().relation<DockedAt>().build().into_world();
     let ship = world.spawn_bundle(());
     discard(world.relate(ship, DockedAt { berth: 0 }, ship));
-    say("not refused");
+    println("not refused");
     0
 }

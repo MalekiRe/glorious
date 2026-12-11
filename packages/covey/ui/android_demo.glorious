@@ -53,7 +53,7 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     let scale = if(w >= 720i32) { 2i32 } else { 1i32 };
     let lw = (w / scale) as usize;
     let lh = (h / scale) as usize;
-    log_info(str_cat(("Covey UI laying out ", lw, "x", lh, " (scale ", scale as i64, "x -> ", w as i64, "x", h as i64, ")")));
+    log_info("Covey UI laying out " + lw + "x" + lh + " (scale " + scale as i64 + "x -> " + w as i64 + "x" + h as i64 + ")");
 
     let mut app = UiApp::new(lw as f32, lh as f32);
     defer { UiApp::close(app) };
@@ -101,14 +101,14 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     let mut canvas = Canvas::new(lw, lh);
     let mut cache = GlyphCache::new(128);
     let st = paint_cmds_full(&mut canvas, &app.world.output.cmds, &app.world.arena, None, &mut cache, bg_clear);
-    log_info(str_cat(("Covey UI painted ", st.cmds_drawn as i64, " cmds on ", lw, "x", lh, " canvas")));
+    log_info("Covey UI painted " + st.cmds_drawn as i64 + " cmds on " + lw + "x" + lh + " canvas");
 
     match(window_lock(win)) {
-        Err(rc) => log_warn(str_cat(("ANativeWindow_lock failed: ", rc as i64))),
+        Err(rc) => log_warn("ANativeWindow_lock failed: " + rc as i64),
         Ok(mut buf) =>
             blit_canvas(&mut buf, &canvas, lw, lh, scale);
             let rc = window_unlock_and_post(buf);
-            log_info(str_cat(("Covey UI posted to ANativeWindow via linear LockedBuffer (rc=", rc as i64, ")")))
+            log_info("Covey UI posted to ANativeWindow via linear LockedBuffer (rc=" + rc as i64 + ")")
     }
 }
 
@@ -154,7 +154,7 @@ pub extern "C" fn glorious_on_destroy(_activity: usize) {
 pub extern "C" fn ANativeActivity_onCreate(activity_raw: usize, _saved_state: usize, _saved_state_size: usize) {
     with_android_log(APP_TAG) {
         let act = NativeActivity::from_raw(activity_raw);
-        log_info(str_cat(("Covey UI NativeActivity started (Android SDK ", act.sdk_version() as i64, ")")));
+        log_info("Covey UI NativeActivity started (Android SDK " + act.sdk_version() as i64 + ")");
         act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
         act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
         act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));

@@ -32,7 +32,7 @@ struct Watch(Entity, Vec<i64>)
 struct Stunned
 struct Count(i64)
 
-fn flag(b: Bool) / Console { say(if(b) { 1 } else { 0 }) }
+fn flag(b: Bool) / Console { println(if(b) { 1 } else { 0 }) }
 
 fn watching(positions: &mut Query<(&Position,), (Changed<Position>,)>, watch: &mut Single<(&mut Watch,), ()>) {
     match(watch.get_mut()) {
@@ -58,7 +58,7 @@ fn through_query<S>(world: &mut World<S>, es: Vec<Entity>) / Console where S: ec
 }
 fn untagged<S>(world: &mut World<S>, moving: Entity, tagged: Entity) / Console where S: ecs::Get<Position>, S: ecs::Get<Tag>, S: ecs::Hidden<(&Position,), (Without<Tag>,)> {
     let mut untagged = world.query_filtered<(&Position,), (Without<Tag>,)>();
-    say(match(untagged.get_mut(moving)) { Some((p,)) => p.0, None => 0 });
+    println(match(untagged.get_mut(moving)) { Some((p,)) => p.0, None => 0 });
     flag(untagged.get_mut(tagged).is_some())
 }
 
@@ -72,7 +72,7 @@ fn main() -> i64 {
     let mut other = App::new().register<Position>().register<Velocity>().build().into_world();
     let elsewhere = other.spawn_bundle((Position(8), Velocity(9)));
     through_query(&mut world, Vec::from_array([tagged, still, gone, elsewhere]));
-    say(match(world.get<Position>(tagged)) { Some(p) => p.0, None => 0 });
+    println(match(world.get<Position>(tagged)) { Some(p) => p.0, None => 0 });
     untagged(&mut world, moving, tagged);
     let mut app = App::new().register<Position>().register<Watch>().add_systems(Update, watching).build();
     let watched = app.world.spawn_bundle((Position(10),));
@@ -81,14 +81,14 @@ fn main() -> i64 {
     app.emit(&Update);
     match(app.world.get_mut<Position>(watched)) { Some(mut p) => p.0 = 11;, None => () };
     app.emit(&Update);
-    say(match(app.world.get<Watch>(log)) { Some(w) => std::text::join(clone(&w.1), " "), None => String::new() });
-    say("--");
+    println(match(app.world.get<Watch>(log)) { Some(w) => std::text::join(clone(&w.1), " "), None => String::new() });
+    println("--");
 
     let mut app = App::new().register<Stunned>().register<Count>()
         .add_systems(Update, parallel((count_stunned, touch_stunned))).build();
     let counter = app.world.spawn_bundle((Count(0),));
     discard(app.world.spawn_bundle((Stunned,)));
     app.emit(&Update);
-    say(match(app.world.get<Count>(counter)) { Some(c) => c.0, None => 0 });
+    println(match(app.world.get<Count>(counter)) { Some(c) => c.0, None => 0 });
     0
 }

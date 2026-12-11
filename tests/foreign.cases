@@ -1,12 +1,12 @@
 #### case
 extern "C" { fn abs(n: i32) -> i32; fn getpid() -> i32; }
-fn main() -> Bool { unsafe { say(abs(0 - 5i32)); getpid() > 0i32 } }
+fn main() -> Bool { unsafe { println(abs(0 - 5i32)); getpid() > 0i32 } }
 #### expect
 5
 Ok(())
 #### case
 extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn strlen(s: usize) -> usize; fn puts(s: usize) -> i32; }
-fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read<i64>(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read<i64>(p, 32)); say(ptr_read<i64>(p, -32)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); println(strlen(p)); println(ptr_read<i64>(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); println(ptr_read<i64>(p, 32)); println(ptr_read<i64>(p, -32)); free(p); 0 } }
 #### expect
 Hi
 2
@@ -18,7 +18,7 @@ Hi
 use std::c::{c_string, text_at, free};
 use std::text::{from_utf8};
 extern "C" { fn puts(s: usize) -> i32; fn toupper(c: i32) -> i32; fn getenv(name: usize) -> usize; }
-fn main() -> i32 { say_debug("h\u{e9}\u{20ac}".as_bytes().to_vec()); say(match(from_utf8("h\u{e9}llo \u{1F600}".as_bytes())) { Ok(text) => text == "h\u{e9}llo \u{1F600}", Err(_) => false }); unsafe { let s = c_string("hello from C"); puts(s); say_debug(text_at(s)); free(s); let name = c_string("GLORIOUS_TEST"); say(getenv(name) == 0usize); free(name); toupper(97i32) } }
+fn main() -> i32 { println(format_debug(&("h\u{e9}\u{20ac}".as_bytes().to_vec()))); println(match(from_utf8("h\u{e9}llo \u{1F600}".as_bytes())) { Ok(text) => text == "h\u{e9}llo \u{1F600}", Err(_) => false }); unsafe { let s = c_string("hello from C"); puts(s); println(format_debug(&text_at(s))); free(s); let name = c_string("GLORIOUS_TEST"); println(getenv(name) == 0usize); free(name); toupper(97i32) } }
 #### expect
 [104, 195, 169, 226, 130, 172]
 true
@@ -29,34 +29,34 @@ true
 #### case
 #### Floats are given to C and taken from it where C keeps floats.
 extern "C" { fn sqrt(x: f64) -> f64; fn pow(x: f64, y: f64) -> f64; }
-fn main() -> i64 { unsafe { say(sqrt(2.0)); say(pow(2.0, 10.0)); 0 } }
+fn main() -> i64 { unsafe { println(sqrt(2.0)); println(pow(2.0, 10.0)); 0 } }
 #### expect
 1.4142135623730951
 1024.0
 0
 #### case
 extern "C" { fn sqrtf(x: f32) -> f32; }
-fn main() -> i64 { unsafe { say(sqrtf(9.0f32)); 0 } }
+fn main() -> i64 { unsafe { println(sqrtf(9.0f32)); 0 } }
 #### expect
 3.0
 0
 #### case
 #### Addresses: `*const T` and `*mut T`.
 extern "C" { fn strlen(s: *const u8) -> usize; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> i64 { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p), 8, 65); ptr_write(ptr_mut_address(p) + 1usize, 8, 0); let n = strlen(ptr_const(p)); free(p); say(n); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p), 8, 65); ptr_write(ptr_mut_address(p) + 1usize, 8, 0); let n = strlen(ptr_const(p)); free(p); println(n); 0 } }
 #### expect
 1
 0
 #### case
 extern "C" { fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read<i64>(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); println(ptr_read<i64>(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
 #### expect
 7
 0
 #### case
 #### C's names for its types.
 extern "C" { fn abs(n: c_int) -> c_int; }
-fn main() -> i64 { unsafe { say(abs(0i32 - 7i32)); 0 } }
+fn main() -> i64 { unsafe { println(abs(0i32 - 7i32)); 0 } }
 #### expect
 7
 0
@@ -64,7 +64,7 @@ fn main() -> i64 { unsafe { say(abs(0i32 - 7i32)); 0 } }
 use std::c::{c_int, c_long};
 extern "C" { fn labs(n: c_long) -> c_long; fn abs(n: c_int) -> c_int; }
 fn twice(n: c_int) -> c_int { n + n }
-fn main() -> i64 { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } }
+fn main() -> i64 { unsafe { println(labs(0 - 9)); println(twice(abs(0i32 - 4i32))); 0 } }
 #### expect
 9
 8
@@ -73,7 +73,7 @@ fn main() -> i64 { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } 
 #### Whole numbers and floats together, to a function that takes any number of them.
 extern "C" { fn ldexp(x: f64, e: i32) -> f64; fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, x: f64, k: i32) -> i32; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); fn puts(s: *const u8) -> i32; }
 use std::c::{c_string};
-fn main() -> i64 { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); let fmt = c_string("%.3f and %d"); let n = snprintf(buf, 64usize, ptr_at(fmt), 3.14159, 42i32); puts(ptr_const(buf)); free(buf); free(ptr_mut_at(fmt)); say(n); 0 } }
+fn main() -> i64 { unsafe { println(ldexp(1.5, 4i32)); let buf = malloc(64usize); let fmt = c_string("%.3f and %d"); let n = snprintf(buf, 64usize, ptr_at(fmt), 3.14159, 42i32); puts(ptr_const(buf)); free(buf); free(ptr_mut_at(fmt)); println(n); 0 } }
 #### expect
 24.0
 3.142 and 42
@@ -88,7 +88,7 @@ fn main() -> i64 { unsafe {
     ptr_write(p, 64, 30); ptr_write(p + 8usize, 64, 10); ptr_write(p + 16usize, 64, 50); ptr_write(p + 24usize, 64, 20); ptr_write(p + 32usize, 64, 40);
     let cmp = c_callback(order, 2);
     qsort(p, 5usize, 8usize, cmp);
-    say(ptr_read<i64>(p, 64)); say(ptr_read<i64>(p + 8usize, 64)); say(ptr_read<i64>(p + 32usize, 64));
+    println(ptr_read<i64>(p, 64)); println(ptr_read<i64>(p + 8usize, 64)); println(ptr_read<i64>(p + 32usize, 64));
     free(p); 0 } }
 #### expect
 10
@@ -103,7 +103,7 @@ fn main() -> i64 { unsafe {
     let sign = 0 - 1;
     let cmp = c_callback({ (a, b) => unsafe { sign * (ptr_read<i64>(a, 64) - ptr_read<i64>(b, 64)) } }, 2);
     qsort(p, 3usize, 8usize, cmp);
-    say(ptr_read<i64>(p, 64)); say(ptr_read<i64>(p + 16usize, 64));
+    println(ptr_read<i64>(p, 64)); println(ptr_read<i64>(p + 16usize, 64));
     free(p); 0 } }
 #### expect
 3
@@ -131,9 +131,9 @@ fn main() -> i64 {
     let mut sum = 0;
     let mut ts = threads;
     while({ ts.len() > 0 }) { sum = sum + join_os(ts.remove(0).unwrap()) };
-    say(sum);
-    say(load(&counter));
-    say(lock(&total, fn(n: &mut i64) -> i64 { *n }));
+    println(sum);
+    println(load(&counter));
+    println(lock(&total, fn(n: &mut i64) -> i64 { *n }));
     0
 }
 #### expect
@@ -181,22 +181,22 @@ fn main() -> i64 { run_host({
     let d = "/tmp/glorious-io-test";
     discard(remove_file(String::from("/tmp/glorious-io-test/a.txt")));
     discard(remove_dir(String::from(d)));
-    say_debug(make_dir(String::from(d)).is_ok());
-    say_debug(write_text("/tmp/glorious-io-test/a.txt", "hi").is_ok());
-    match(list_dir(String::from(d))) { Ok(names) => say(names.len()), Err(e) => say(e.code) };
+    println(format_debug(&(make_dir(String::from(d)).is_ok())));
+    println(format_debug(&(write_text("/tmp/glorious-io-test/a.txt", "hi").is_ok())));
+    match(list_dir(String::from(d))) { Ok(names) => println(names.len()), Err(e) => println(e.code) };
     match(file_kind(String::from(d))) { Ok(FileKind::Dir) => println("dir"), Ok(FileKind::File) => println("file"), Err(_) => println("none") };
     match(file_kind(String::from("/tmp/glorious-io-test/a.txt"))) { Ok(FileKind::Dir) => println("dir"), Ok(FileKind::File) => println("file"), Err(_) => println("none") };
-    match(file_kind(String::from("/tmp/glorious-io-test/b.txt"))) { Ok(_) => println("some"), Err(e) => say(e.code) };
+    match(file_kind(String::from("/tmp/glorious-io-test/b.txt"))) { Ok(_) => println("some"), Err(e) => println(e.code) };
     let mut args = Vec::new();
     Vec::push(&mut args, String::from("-c"));
     Vec::push(&mut args, String::from("cat; echo err >&2; exit 3"));
     match(run_process(String::from("sh"), args, String::into_bytes(String::from("piped in\n")))) {
-        Ok(f) => say(f.code); say(String::from_utf8(f.stdout).unwrap()); say(String::from_utf8(f.stderr).unwrap()),
-        Err(e) => say(e.code)
+        Ok(f) => println(f.code); println(String::from_utf8(f.stdout).unwrap()); println(String::from_utf8(f.stderr).unwrap()),
+        Err(e) => println(e.code)
     };
-    match(run_process(String::from("/no/such/program"), Vec::new(), Vec::new())) { Ok(f) => say(f.code), Err(e) => say(e.code) };
+    match(run_process(String::from("/no/such/program"), Vec::new(), Vec::new())) { Ok(f) => println(f.code), Err(e) => println(e.code) };
     discard(remove_file(String::from("/tmp/glorious-io-test/a.txt")));
-    say_debug(remove_dir(String::from(d)).is_ok());
+    println(format_debug(&(remove_dir(String::from(d)).is_ok())));
     0
 }) }
 #### expect
@@ -231,18 +231,18 @@ struct Timespec { sec: i64, nsec: i64 }
 struct Mixed { a: u8, b: i32, c: f64, d: u16 }
 extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn clock_gettime(clock: i32, at: usize) -> i32; }
 fn main() -> i64 { unsafe {
-    say(Mixed::c_size());
+    println(Mixed::c_size());
     let p = malloc(Mixed::c_size());
     Mixed::c_write(Mixed { a: 7u8, b: 0i32 - 5i32, c: 2.5, d: 65535u16 }, p);
-    say(ptr_read<i64>(p + 4usize, 32));
+    println(ptr_read<i64>(p + 4usize, 32));
     let m = Mixed::c_read(p);
-    say(m.a); say(m.b); say(m.c); say(m.d);
+    println(m.a); println(m.b); println(m.c); println(m.d);
     free(p);
     let t = malloc(Timespec::c_size());
     clock_gettime(0i32, t);
     let now = Timespec::c_read(t);
     free(t);
-    say(now.sec > 1000000000);
+    println(now.sec > 1000000000);
     0 } }
 #### expect
 24
@@ -371,17 +371,17 @@ fn main() -> i64 {
     match(CString::from_str("hello")) {
         Err(_) => 0 - 1,
         Ok(text) =>
-            say(unsafe { strlen(CString::as_ptr(&text)) });
-            say(match(unsafe { bytes_at(CString::as_ptr(&text), 100) }) { Ok(bytes) => len_at(&bytes), Err(_) => 0 - 1 });
-            say_debug(CString::into_bytes(text));
+            println(unsafe { strlen(CString::as_ptr(&text)) });
+            println(match(unsafe { bytes_at(CString::as_ptr(&text), 100) }) { Ok(bytes) => len_at(&bytes), Err(_) => 0 - 1 });
+            println(format_debug(&CString::into_bytes(text)));
             // A zero inside is refused, and says where.
-            say(match(CString::from_vec(std::vec::Vec::from_array([104u8, 0u8, 105u8]))) { Ok(made) => CString::release(made); 0 - 1, Err(Rejected { value, error }) => error.position * 10 + len_at(&value) });
+            println(match(CString::from_vec(std::vec::Vec::from_array([104u8, 0u8, 105u8]))) { Ok(made) => CString::release(made); 0 - 1, Err(Rejected { value, error }) => error.position * 10 + len_at(&value) });
             let raw = [111u8, 107u8, 0u8];
-            say(match(CStr::from_bytes_with_nul(&raw)) { Ok(view) => match(CStr::to_str(view)) { Some(s) => s, None => "?" }, Err(_) => "bad" });
+            println(match(CStr::from_bytes_with_nul(&raw)) { Ok(view) => match(CStr::to_str(view)) { Some(s) => s, None => "?" }, Err(_) => "bad" });
             let cut = [111u8, 107u8];
-            say(match(CStr::from_bytes_with_nul(&cut)) { Ok(_) => "ok", Err(CStrError::MissingTerminator) => "no zero", Err(_) => "bad" });
-            say(bool_from_c_bool(c_bool_from_bool(true)));
-            say(ptr_is_null(null()));
+            println(match(CStr::from_bytes_with_nul(&cut)) { Ok(_) => "ok", Err(CStrError::MissingTerminator) => "no zero", Err(_) => "bad" });
+            println(bool_from_c_bool(c_bool_from_bool(true)));
+            println(ptr_is_null(null()));
             // Memory filled, and copied along itself.
             match(Layout::from_size_align(8, 1)) {
                 Err(_) => 0 - 2,
@@ -392,7 +392,7 @@ fn main() -> i64 {
                         unsafe { ptr_write_bytes(at, 7u8, 8) };
                         unsafe { ptr_write_bytes(at, 1u8, 2) };
                         unsafe { ptr_copy(at, ptr_add(at, 1), 4) };
-                        say_debug(unsafe { read_bytes(at, 8) });
+                        println(format_debug(&(unsafe { read_bytes(at, 8) })));
                         Allocation::release(memory);
                         0
                 }
@@ -437,40 +437,40 @@ fn client(port: u16) -> String {
 }
 fn main() -> i64 { run_host({
     // Addresses written and read.
-    say(SocketAddr::to_string(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080u16)));
-    say(match(SocketAddr::parse("[2001:db8::7]:443")) { Ok(a) => SocketAddr::to_string(a), Err(_) => String::from("bad") });
-    say(Ipv6Addr::to_string(Ipv6Addr::new(0u16, 0u16, 0u16, 0u16, 0u16, 65535u16, 49320u16, 10753u16)));
-    say(SocketAddr::parse("256.0.0.1:80").is_err());
+    println(SocketAddr::to_string(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080u16)));
+    println(match(SocketAddr::parse("[2001:db8::7]:443")) { Ok(a) => SocketAddr::to_string(a), Err(_) => String::from("bad") });
+    println(Ipv6Addr::to_string(Ipv6Addr::new(0u16, 0u16, 0u16, 0u16, 0u16, 65535u16, 49320u16, 10753u16)));
+    println(SocketAddr::parse("256.0.0.1:80").is_err());
     match(TcpListener::bind("127.0.0.1:0")) {
-        Err(e) => say(e.code); 1,
+        Err(e) => println(e.code); 1,
         Ok(listener) =>
             let port = match(TcpListener::local_addr(&listener)) { Ok(a) => SocketAddr::port(a), Err(_) => 0u16 };
             let t = spawn_os(fn() -> String { client(port) });
             // The server: everything the client sent, sent back.
             match(TcpListener::accept(&listener)) {
-                Err(e) => say(e.code),
+                Err(e) => println(e.code),
                 Ok((conn, peer)) =>
                     let mut conn = conn;
-                    say(IpAddr::is_loopback(SocketAddr::ip(peer)));
+                    println(IpAddr::is_loopback(SocketAddr::ip(peer)));
                     match(read_to_end(&mut conn, 1000)) {
-                        Ok(bytes) => say(Vec::len(&bytes)); discard(write_all(&mut conn, bytes)),
-                        Err(e) => say(e.code)
+                        Ok(bytes) => println(Vec::len(&bytes)); discard(write_all(&mut conn, bytes)),
+                        Err(e) => println(e.code)
                     }
             };
-            say(join_os(t));
+            println(join_os(t));
             // A datagram sent to a socket's own address.
             match(UdpSocket::bind("127.0.0.1:0")) {
-                Err(e) => say(e.code),
+                Err(e) => println(e.code),
                 Ok(u) =>
                     let me = UdpSocket::local_addr(&u).unwrap();
-                    say(UdpSocket::send_to(&u, "a datagram".as_bytes(), me).unwrap());
-                    match(UdpSocket::recv_from(&u, 100)) { Ok((b, from)) => say(String::from_utf8(b).unwrap()); say(from == me), Err(e) => say(e.code) }
+                    println(UdpSocket::send_to(&u, "a datagram".as_bytes(), me).unwrap());
+                    match(UdpSocket::recv_from(&u, 100)) { Ok((b, from)) => println(String::from_utf8(b).unwrap()); println(from == me), Err(e) => println(e.code) }
             };
             // No one listening at the port the listener had, once it is let go.
             let gone = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
             discard(listener);
             let refused = TcpStream::connect_addr(gone);
-            say(match(refused) { Ok(_) => "connected", Err(e) => match(e.kind()) { ErrorKind::ConnectionRefused => "refused", _ => "other" } });
+            println(match(refused) { Ok(_) => "connected", Err(e) => match(e.kind()) { ErrorKind::ConnectionRefused => "refused", _ => "other" } });
             0
     }
 }) }
@@ -498,49 +498,49 @@ use std::io::{stdout, stderr, write_str, flush, BufferWriter};
 fn main() -> i64 { run_host({
     // Amounts of time, with Rust's names.
     let d = Duration::new(1u64, 2500000000u32);
-    say(Duration::as_secs(d)); say(Duration::subsec_millis(d)); say(Duration::as_millis(d));
-    say(Duration::as_secs_f64(Duration::from_millis(1500u64)));
-    say(Duration::checked_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)).is_none());
-    say(Duration::saturating_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)) == Duration::ZERO);
-    say(Duration::as_micros(Duration::try_from_secs_f64(0.25).unwrap()));
+    println(Duration::as_secs(d)); println(Duration::subsec_millis(d)); println(Duration::as_millis(d));
+    println(Duration::as_secs_f64(Duration::from_millis(1500u64)));
+    println(Duration::checked_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)).is_none());
+    println(Duration::saturating_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)) == Duration::ZERO);
+    println(Duration::as_micros(Duration::try_from_secs_f64(0.25).unwrap()));
     // The clocks, and waiting.
     let start = Instant::now();
     sleep(Duration::from_millis(20u64));
     let waited = Instant::elapsed(start);
-    say(Duration::as_millis(waited) >= 20u128 and { Duration::as_secs(waited) < 10u64 });
+    println(Duration::as_millis(waited) >= 20u128 and { Duration::as_secs(waited) < 10u64 });
     let since = SystemTime::duration_since(SystemTime::now(), UNIX_EPOCH).unwrap();
-    say(Duration::as_secs(since) > 1700000000u64);
-    say(SystemTime::duration_since(UNIX_EPOCH, SystemTime::now()).is_err());
+    println(Duration::as_secs(since) > 1700000000u64);
+    println(SystemTime::duration_since(UNIX_EPOCH, SystemTime::now()).is_err());
     // The environment, read and changed.
-    say(set_var("GLORIOUS_STDLIB_CASE", "set").is_ok());
-    say(var("GLORIOUS_STDLIB_CASE").unwrap());
+    println(set_var("GLORIOUS_STDLIB_CASE", "set").is_ok());
+    println(var("GLORIOUS_STDLIB_CASE").unwrap());
     let all = vars();
     let mut seen = false;
     let mut i = 0;
     while({ i < Vec::len(&all) }) { match(Vec::index(&all, i)) { (k, v) => if(k.as_str() == "GLORIOUS_STDLIB_CASE") { seen = v.as_str() == "set" } else { () } }; i = i + 1 };
-    say(seen);
-    say(remove_var("GLORIOUS_STDLIB_CASE").is_ok());
-    say(match(var("GLORIOUS_STDLIB_CASE")) { Err(VarError::NotPresent) => "not present", _ => "present" });
-    say(set_var("A=B", "x").is_err());
+    println(seen);
+    println(remove_var("GLORIOUS_STDLIB_CASE").is_ok());
+    println(match(var("GLORIOUS_STDLIB_CASE")) { Err(VarError::NotPresent) => "not present", _ => "present" });
+    println(set_var("A=B", "x").is_err());
     let before = current_dir().unwrap();
-    say(set_current_dir("/").is_ok());
-    say(current_dir().unwrap());
-    say(set_current_dir(before.as_str()).is_ok());
-    say(current_dir().unwrap() == before);
-    say(set_current_dir("/no/such/dir").is_err());
-    say(home_dir().is_some());
-    say(temp_dir().len() > 0);
-    say(Vec::len(&args().unwrap()) > 0);
+    println(set_current_dir("/").is_ok());
+    println(current_dir().unwrap());
+    println(set_current_dir(before.as_str()).is_ok());
+    println(current_dir().unwrap() == before);
+    println(set_current_dir("/no/such/dir").is_err());
+    println(home_dir().is_some());
+    println(temp_dir().len() > 0);
+    println(Vec::len(&args().unwrap()) > 0);
     // Standard output as a writer, and kept back until flushed.
     let mut out = stdout();
     discard(write_str(&mut out, "straight out\n"));
-    say(flush(&mut out).is_ok());
+    println(flush(&mut out).is_ok());
     let mut kept = BufferWriter::new(stdout(), 100);
     discard(write_str(&mut kept, "kept, "));
     discard(write_str(&mut kept, "then flushed\n"));
-    say(flush(&mut kept).is_ok());
+    println(flush(&mut kept).is_ok());
     let mut err = stderr();
-    say(flush(&mut err).is_ok());
+    println(flush(&mut err).is_ok());
     0
 }) }
 #### expect
@@ -585,38 +585,38 @@ use std::error::{ErrorKind};
 fn main() -> i64 { run_host({
     let d = "/tmp/glorious-stdlib-fs";
     discard(remove_dir_all(d));
-    say(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
-    say(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
-    say(write_text("/tmp/glorious-stdlib-fs/a/one.txt", "hello").is_ok());
-    say(append_text("/tmp/glorious-stdlib-fs/a/one.txt", ", world").is_ok());
-    say(read_to_string("/tmp/glorious-stdlib-fs/a/one.txt").unwrap());
+    println(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
+    println(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
+    println(write_text("/tmp/glorious-stdlib-fs/a/one.txt", "hello").is_ok());
+    println(append_text("/tmp/glorious-stdlib-fs/a/one.txt", ", world").is_ok());
+    println(read_to_string("/tmp/glorious-stdlib-fs/a/one.txt").unwrap());
     // What a file is, how long, when it was changed.
     let m = metadata("/tmp/glorious-stdlib-fs/a/one.txt").unwrap();
-    say(Metadata::len(m)); say(Metadata::is_file(m)); say(Metadata::is_dir(m));
-    say(Permissions::readonly(Metadata::permissions(m)));
+    println(Metadata::len(m)); println(Metadata::is_file(m)); println(Metadata::is_dir(m));
+    println(Permissions::readonly(Metadata::permissions(m)));
     let age = SystemTime::duration_since(SystemTime::now(), Metadata::modified(m).unwrap()).unwrap();
-    say(Duration::as_secs(age) < 600u64);
-    say(Metadata::is_dir(symlink_metadata("/tmp/glorious-stdlib-fs/a").unwrap()));
-    say(match(metadata("/tmp/glorious-stdlib-fs/none")) { Ok(_) => "there", Err(e) => match(e.kind()) { ErrorKind::NotFound => "not found", _ => "other" } });
+    println(Duration::as_secs(age) < 600u64);
+    println(Metadata::is_dir(symlink_metadata("/tmp/glorious-stdlib-fs/a").unwrap()));
+    println(match(metadata("/tmp/glorious-stdlib-fs/none")) { Ok(_) => "there", Err(e) => match(e.kind()) { ErrorKind::NotFound => "not found", _ => "other" } });
     // Copied, renamed.
-    say(copy("/tmp/glorious-stdlib-fs/a/one.txt", "/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
-    say(rename("/tmp/glorious-stdlib-fs/a/b/two.txt", "/tmp/glorious-stdlib-fs/three.txt").is_ok());
-    say(exists("/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
-    say(read_to_string("/tmp/glorious-stdlib-fs/three.txt").unwrap());
+    println(copy("/tmp/glorious-stdlib-fs/a/one.txt", "/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
+    println(rename("/tmp/glorious-stdlib-fs/a/b/two.txt", "/tmp/glorious-stdlib-fs/three.txt").is_ok());
+    println(exists("/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
+    println(read_to_string("/tmp/glorious-stdlib-fs/three.txt").unwrap());
     // A directory read, and read through.
-    say(Vec::len(&read_dir(d).unwrap()));
+    println(Vec::len(&read_dir(d).unwrap()));
     match(read_dir_recursive(d)) {
         Ok(all) =>
             let mut i = 0;
             while({ i < Vec::len(&all) }) {
                 let e = Vec::index(&all, i);
-                say(DirEntry::path(e) + (if(FileType::is_dir(DirEntry::file_type(e))) { "/" } else { "" }));
+                println(DirEntry::path(e) + (if(FileType::is_dir(DirEntry::file_type(e))) { "/" } else { "" }));
                 i = i + 1
             },
-        Err(e) => say(e.code)
+        Err(e) => println(e.code)
     };
-    say(remove_dir_all(d).is_ok());
-    say(exists(d).unwrap());
+    println(remove_dir_all(d).is_ok());
+    println(exists(d).unwrap());
     0
 }) }
 #### expect
@@ -651,7 +651,7 @@ false
 #### result from its cell), rather than hanging in `pthread_join`.
 use std::thread::{spawn_os, join_os, Mutex, lock, share};
 fn main() -> i64 {
-    say(1);
+    println(1);
     let m = Mutex::new(0);
     let mm = share(&m);
     lock(&m, { v => let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { w => *w }) }); join_os(t) })
@@ -675,7 +675,7 @@ fn main() -> i64 {
     let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { v => v.push(L::Cons(1, L::Cons(2, L::Nil))) }); 0 });
     discard(join_os(t));
     let got = lock(&m, { v => v.pop() });
-    say(match(got) { Some(l) => sum(&l), None => -1 });
+    println(match(got) { Some(l) => sum(&l), None => -1 });
     sum(Vec::index(&mine, 0))
 }
 #### expect
@@ -713,10 +713,10 @@ fn main() -> i64 {
     };
     let mut total = 0;
     while({ ts.len() > 0 }) { total = total + join_os(ts.remove(0).unwrap()) };
-    say(total);
-    say(load(&n));
-    say(lock(&r, { w => w.len() }));
-    lock(&r, { w => let mut all = String::new(); let mut i = 0; while({ i < w.len() }) { all.push_str(Vec::index(w, i).as_str()); i = i + 1 }; say(all.len() == 800 and { all.as_str().starts_with("vvvv") }); 0 })
+    println(total);
+    println(load(&n));
+    println(lock(&r, { w => w.len() }));
+    lock(&r, { w => let mut all = String::new(); let mut i = 0; while({ i < w.len() }) { all.push_str(Vec::index(w, i).as_str()); i = i + 1 }; println(all.len() == 800 and { all.as_str().starts_with("vvvv") }); 0 })
 }
 #### expect
 800
@@ -741,13 +741,13 @@ extern "C" {
 fn main() -> i64 {
     unsafe {
         let q = div(17i32, 5i32);
-        say(q.quot); say(q.rem);
+        println(q.quot); println(q.rem);
         let l = ldiv(0i64 - 100000000000, 7i64);
-        say(l.quot); say(l.rem);
-        say(cabs(Complex { re: 3.0, im: 4.0 }));
+        println(l.quot); println(l.rem);
+        println(cabs(Complex { re: 3.0, im: 4.0 }));
         let c = conj(Complex { re: 1.5, im: 2.5 });
-        say(c.re); say(c.im);
-        say(DivT::c_shape());
+        println(c.re); println(c.im);
+        println(DivT::c_shape());
     };
     0
 }
@@ -775,7 +775,7 @@ unsafe fn put(at: usize, keys: &[i32; 5], weights: &[f64; 5], i: usize) {
     if(i < 5usize) { repr_store(at + i * size_of<Pair>(), Pair { key: keys[i], weight: weights[i] }); put(at, keys, weights, i + 1usize) } else { () }
 }
 unsafe fn show(at: usize, i: usize) / Console {
-    if(i < 5usize) { let e: Pair = repr_load(at + i * size_of<Pair>()); say(e.key); say(e.weight); show(at, i + 1usize) } else { () }
+    if(i < 5usize) { let e: Pair = repr_load(at + i * size_of<Pair>()); println(e.key); println(e.weight); show(at, i + 1usize) } else { () }
 }
 fn main() -> i64 {
     unsafe {
@@ -814,16 +814,16 @@ extern "C" {
 fn main() -> i64 {
     unsafe {
         let t: *mut Timeval = alloc_of(1usize);
-        say(gettimeofday(t, 0usize));
+        println(gettimeofday(t, 0usize));
         let before: Timeval = ptr_load(ptr_const(t));
         let req: *mut Timespec = alloc_of(1usize);
         ptr_store(req, Timespec { sec: 0i64, nsec: 20000000i64 });
-        say(nanosleep(ptr_const(req), ptr_mut_at(0usize)));
+        println(nanosleep(ptr_const(req), ptr_mut_at(0usize)));
         gettimeofday(t, 0usize);
         let after: Timeval = ptr_load(ptr_const(t));
-        say(after.sec * 1000000 + after.usec - (before.sec * 1000000 + before.usec) >= 20000);
-        say(before.sec > 1600000000);
-        say(hypot(3.0, 4.0));
+        println(after.sec * 1000000 + after.usec - (before.sec * 1000000 + before.usec) >= 20000);
+        println(before.sec > 1600000000);
+        println(hypot(3.0, 4.0));
         free_of(t); free_of(req);
     };
     0
@@ -853,7 +853,7 @@ fn main() -> i64 {
     let mut total = 0;
     let mut j = 0usize;
     while({ j < 8usize }) { total = total + unsafe { os_thread_join(ids[j]) }; j = j + 1usize };
-    say(total);
+    println(total);
     let r = unsafe { atomic_load(ptr_const(p), 4) };
     unsafe { mem_free(at) };
     r
@@ -909,7 +909,7 @@ fn main() -> i64 {
     while({ t < 8 }) { Vec::push(&mut ids, spawn_worker(m, at + 8usize, p)); t = t + 1 };
     let mut j = 0usize;
     while({ j < 8usize }) { discard(unsafe { os_thread_join(ids[j]) }); j = j + 1usize };
-    say(unsafe { ptr_read<i64>(at + 8usize, 64) });
+    println(unsafe { ptr_read<i64>(at + 8usize, 64) });
     let r = unsafe { atomic_load(ptr_const(p), 4) };
     unsafe { mem_free(at) };
     r
@@ -960,7 +960,7 @@ fn main() -> i64 {
     let mut check = 0;
     let mut k = 0;
     while({ k < 10100 }) { check = check + unsafe { ptr_read<i64>(slots + (k as usize) * 8usize, 64) }; k = k + 1 };
-    say(check);
+    println(check);
     let r = unsafe { atomic_load(ptr_const(sum), 4) };
     unsafe { mem_free(scope); mem_free(slots); mem_free(s) };
     r
@@ -998,8 +998,8 @@ fn main() -> i64 {
     unsafe { par_join(fn() -> i64 { 0 }, zero) };
     let t = unsafe { os_thread_spawn(fn() -> i64 { sum(0, 1000000) }, 1048576usize) };
     let mut inner = 0;
-    unsafe { par_join(fn() -> i64 { inner = scoped(50); 0 }, fn() -> i64 { run_main(fn() -> i64 / {Console} { say(sum(0, 100000)); 0 }) }) };
-    say(inner);
+    unsafe { par_join(fn() -> i64 { inner = scoped(50); 0 }, fn() -> i64 { run_main(fn() -> i64 / {Console} { println(sum(0, 100000)); 0 }) }) };
+    println(inner);
     unsafe { os_thread_join(t) }
 }
 #### expect

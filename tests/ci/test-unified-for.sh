@@ -193,7 +193,7 @@ fn main() / Console {
 
     // -> () function ending in `for` without trailing semicolon
     unit_tail(5i64);
-    say("T1_RANGES_OK")
+    println("T1_RANGES_OK")
 }
 EOF
 run_llvm_and_asan "t1_ranges" "$WORK/t1_ranges.glorious" "T1_RANGES_OK"
@@ -248,7 +248,7 @@ fn main() / Console {
     assert(hit == 41i64);
     assert(defer_hits == 6i64); // iterations 0,1,2,3,4,5 all ran defer & dropped tmp!
 
-    say("T2_COLLECTIONS_OK")
+    println("T2_COLLECTIONS_OK")
 }
 EOF
 run_llvm_and_asan "t2_collections" "$WORK/t2_collections.glorious" "T2_COLLECTIONS_OK"
@@ -314,7 +314,7 @@ fn main() / Console {
     };
     assert(lres == 12i64); // 1+2+4+5
 
-    say("T3_CONTROL_OK")
+    println("T3_CONTROL_OK")
 }
 EOF
 run_llvm_and_asan "t3_control" "$WORK/t3_control.glorious" "T3_CONTROL_OK"
@@ -357,7 +357,7 @@ fn main() / Console {
     while({ c < 4i64 }) { c = c + 1i64 };
     assert(c == 4i64);
 
-    say("T4_WHILE_OK")
+    println("T4_WHILE_OK")
 }
 EOF
 run_llvm_and_asan "t4_while" "$WORK/t4_while.glorious" "T4_WHILE_OK"
@@ -407,7 +407,7 @@ fn main() / Console {
     (&xs).each { x => v_sum = v_sum + *x };
     assert(v_sum == 36i64);
 
-    say("T5_ITERATORS_OK")
+    println("T5_ITERATORS_OK")
 }
 EOF
 run_llvm_and_asan "t5_iterators" "$WORK/t5_iterators.glorious" "T5_ITERATORS_OK"
@@ -473,7 +473,7 @@ fn main() / Console {
     gen { walk_tree(&root, &mut c2) }.each { _ => cnt = cnt + 1i64 };
     assert(cnt == 7i64);
 
-    say("T6_GENERATORS_OK")
+    println("T6_GENERATORS_OK")
 }
 EOF
 run_llvm_and_asan "t6_generators" "$WORK/t6_generators.glorious" "T6_GENERATORS_OK"
@@ -497,7 +497,7 @@ fn main() / Console {
     let mut total = 0i64;
     for_all(tickets) { t => total = total + redeem(t) };
     assert(total == 60i64);
-    say("T7_LINEAR_OK")
+    println("T7_LINEAR_OK")
 }
 EOF
 run_llvm_and_asan "t7_linear_ok" "$WORK/t7_linear_ok.glorious" "T7_LINEAR_OK"
@@ -590,7 +590,7 @@ pub fn find_k(n: i64, k: i64) -> i64 {
 fn main() / Console {
     assert(find_k(20i64, 7i64) == 70i64);
     assert(find_k(5i64, 99i64) == -1i64);
-    say("T9_LLVM_OK")
+    println("T9_LLVM_OK")
 }
 EOF
 run_llvm_and_asan "t9_llvm_zero_eff" "$WORK/t9_llvm_zero_eff.glorious" "T9_LLVM_OK"

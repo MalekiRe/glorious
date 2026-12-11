@@ -39,7 +39,7 @@ pub fn sf_spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
 fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
@@ -51,12 +51,12 @@ fn main() {
         if(spv.len() < 20 or { spv[0] != 3u8 } or { spv[1] != 2u8 } or { spv[2] != 35u8 } or { spv[3] != 7u8 }) {
             eprintln("FAIL: embedded SPIR-V missing magic 0x07230203"); exit(3i32)
         };
-        println(str_cat(("Embedded GPU binaries: PTX ", ptx.len(), " B, SPIR-V ", spv.len(), " B")).as_str());
+        println(("Embedded GPU binaries: PTX " + ptx.len() + " B, SPIR-V " + spv.len() + " B").as_str());
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
         let m = match(ctx.load_embedded()) {
             Ok(md) => md,
-            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(4i32)
+            Err((rc, log)) => eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str()); exit(4i32)
         };
 
         let n = 4096usize;

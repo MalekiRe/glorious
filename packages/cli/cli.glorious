@@ -254,7 +254,7 @@ impl CliValue for Result<(), ()> {
     fn parse_cli_val(dst: &mut Result<(), ()>, text: &str) -> Result<(), String> {
         match(parse_bool_text(text)) {
             Some(b) => *dst = b; Ok(()),
-            None => Err(str_cat(("expected boolean (true/false), got '", text, "'")))
+            None => Err("expected boolean (true/false), got '" + text + "'")
         }
     }
     fn format_cli_default(v: &Result<(), ()>) -> String {
@@ -267,7 +267,7 @@ impl CliValue for i64 {
     fn parse_cli_val(dst: &mut i64, text: &str) -> Result<(), String> {
         match(<i64 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected i64 integer, got '", text, "'")))
+            Err(_) => Err("expected i64 integer, got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut i64) -> Result<(), String> { *dst += 1i64; Ok(()) }
@@ -279,7 +279,7 @@ impl CliValue for i32 {
     fn parse_cli_val(dst: &mut i32, text: &str) -> Result<(), String> {
         match(<i32 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected i32 integer, got '", text, "'")))
+            Err(_) => Err("expected i32 integer, got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut i32) -> Result<(), String> { *dst += 1i32; Ok(()) }
@@ -291,7 +291,7 @@ impl CliValue for u8 {
     fn parse_cli_val(dst: &mut u8, text: &str) -> Result<(), String> {
         match(<u8 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected u8 (0..255), got '", text, "'")))
+            Err(_) => Err("expected u8 (0..255), got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut u8) -> Result<(), String> { *dst += 1u8; Ok(()) }
@@ -303,7 +303,7 @@ impl CliValue for u16 {
     fn parse_cli_val(dst: &mut u16, text: &str) -> Result<(), String> {
         match(<u16 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected u16 (0..65535), got '", text, "'")))
+            Err(_) => Err("expected u16 (0..65535), got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut u16) -> Result<(), String> { *dst += 1u16; Ok(()) }
@@ -315,7 +315,7 @@ impl CliValue for u32 {
     fn parse_cli_val(dst: &mut u32, text: &str) -> Result<(), String> {
         match(<u32 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected u32 unsigned integer, got '", text, "'")))
+            Err(_) => Err("expected u32 unsigned integer, got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut u32) -> Result<(), String> { *dst += 1u32; Ok(()) }
@@ -327,7 +327,7 @@ impl CliValue for u64 {
     fn parse_cli_val(dst: &mut u64, text: &str) -> Result<(), String> {
         match(<u64 as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected u64 unsigned integer, got '", text, "'")))
+            Err(_) => Err("expected u64 unsigned integer, got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut u64) -> Result<(), String> { *dst += 1u64; Ok(()) }
@@ -339,7 +339,7 @@ impl CliValue for usize {
     fn parse_cli_val(dst: &mut usize, text: &str) -> Result<(), String> {
         match(<usize as FromStr>::from_str(text)) {
             Ok(n) => *dst = n; Ok(()),
-            Err(_) => Err(str_cat(("expected non-negative size, got '", text, "'")))
+            Err(_) => Err("expected non-negative size, got '" + text + "'")
         }
     }
     fn increment_cli_count(dst: &mut usize) -> Result<(), String> { *dst += 1usize; Ok(()) }
@@ -351,7 +351,7 @@ impl CliValue for f64 {
     fn parse_cli_val(dst: &mut f64, text: &str) -> Result<(), String> {
         match(<f64 as FromStr>::from_str(text)) {
             Ok(f) => *dst = f; Ok(()),
-            Err(_) => Err(str_cat(("expected floating-point number, got '", text, "'")))
+            Err(_) => Err("expected floating-point number, got '" + text + "'")
         }
     }
     fn format_cli_default(v: &f64) -> String { to_string(v) }
@@ -362,7 +362,7 @@ impl CliValue for f32 {
     fn parse_cli_val(dst: &mut f32, text: &str) -> Result<(), String> {
         match(<f32 as FromStr>::from_str(text)) {
             Ok(f) => *dst = f; Ok(()),
-            Err(_) => Err(str_cat(("expected floating-point number, got '", text, "'")))
+            Err(_) => Err("expected floating-point number, got '" + text + "'")
         }
     }
     fn format_cli_default(v: &f32) -> String { to_string(v) }
@@ -450,7 +450,7 @@ impl<T> CliValue for T where T: FromStr {
     fn parse_cli_val(dst: &mut T, text: &str) -> Result<(), String> {
         match(<T as FromStr>::from_str(text)) {
             Ok(v) => *dst = v; Ok(()),
-            Err(_) => Err(str_cat(("invalid ", type_name::<T>(), " value '", text, "'")))
+            Err(_) => Err("invalid " + (type_name::<T>()) + " value '" + text + "'")
         }
     }
 }
@@ -523,7 +523,7 @@ fn to_upper_placeholder(s: &str) -> String {
             else { Vec::push(&mut out, c) }
     };
     Vec::push(&mut out, 62u8);
-    String::from_utf8(out) else { str_cat(("<", s, ">")) }
+    String::from_utf8(out) else { "<" + s + ">" }
 }
 
 fn strip_angle_brackets(s: &str) -> String {
@@ -621,16 +621,16 @@ fn suggest_closest(needle: &str, candidates: &Vec<String>) -> Option<String> {
 fn format_unknown_option_msg(bad: &str, candidates: &Vec<String>) -> String {
     match(suggest_closest(bad, candidates)) {
         Some(best) =>
-            str_cat(("unknown option '--", bad, "' (did you mean '--", best.as_str(), "'?)")),
-        None => str_cat(("unknown option '--", bad, "'"))
+            "unknown option '--" + bad + "' (did you mean '--" + best.as_str() + "'?)",
+        None => "unknown option '--" + bad + "'"
     }
 }
 
 fn format_unknown_subcmd_msg(bad: &str, candidates: &Vec<String>) -> String {
     match(suggest_closest(bad, candidates)) {
         Some(best) =>
-            str_cat(("unknown subcommand '", bad, "' (did you mean '", best.as_str(), "'?)")),
-        None => str_cat(("unknown subcommand '", bad, "'"))
+            "unknown subcommand '" + bad + "' (did you mean '" + best.as_str() + "'?)",
+        None => "unknown subcommand '" + bad + "'"
     }
 }
 
@@ -712,8 +712,8 @@ fn make_positional_placeholder(fname: &str, vn: &str, is_vec: Bool, req: Bool) -
         let up = to_upper_placeholder(fname);
         strip_angle_brackets(up.as_str())
     };
-    let core = if(req) { str_cat(("<", base.as_str(), ">")) } else {
-        str_cat(("[", base.as_str(), "]"))
+    let core = if(req) { "<" + base.as_str() + ">" } else {
+        "[" + base.as_str() + "]"
     };
     if(is_vec) { core + "..." } else { core }
 }
@@ -732,7 +732,7 @@ fn has_any_subcommand_field<T>(cfg: &T) -> Bool {
 }
 
 fn format_reflective_usage<T>(cfg: &T, app_name: &str) -> String {
-    let mut out = str_cat(("Usage: ", app_name, " [OPTIONS]"));
+    let mut out = "Usage: " + app_name + " [OPTIONS]";
     let mut has_sub = false;
     for_fields(cfg) {
         fname, field =>
@@ -810,7 +810,7 @@ fn append_subcommands_table<C>(sample: &C, out: &mut String) where C: Subcommand
                             variant_attr::<C>(vname, "cli::alias"),
                             variant_attr::<C>(vname, "cli::aliases")
                         );
-                        let left = str_cat(("  ", cname.as_str()));
+                        let left = "  " + cname.as_str();
                         push_padded_col(out, left.as_str(), 28usize);
                         out.push_str(about);
                         if(aliases.len() > 0usize) {
@@ -862,7 +862,7 @@ fn format_reflective_help_named<T>(cfg: &T, app_name: &str, version: &str, about
                             CliValue::is_cli_vec(field),
                             has_field_attr::<T>(fname, "cli::required")
                         );
-                        let left = str_cat(("  ", ph.as_str()));
+                        let left = "  " + ph.as_str();
                         push_padded_col(&mut out, left.as_str(), 28usize);
                         let desc = pick_nonempty3(
                             field_attr::<T>(fname, "cli::help"),
@@ -982,7 +982,7 @@ pub fn help_for<T>() -> String {
                         variant_attr::<T>(vname, "cli::alias"),
                         variant_attr::<T>(vname, "cli::aliases")
                     );
-                    let left = str_cat(("  ", cname.as_str()));
+                    let left = "  " + cname.as_str();
                     push_padded_col(&mut out, left.as_str(), 28usize);
                     out.push_str(vabout);
                     if(aliases.len() > 0usize) {
@@ -1108,7 +1108,7 @@ fn collect_long_candidates<T>(cfg: &T) -> Vec<String> {
                     let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
                     Vec::push(&mut cands, clone(&lg));
                     if(CliValue::is_cli_bool(field)) {
-                        Vec::push(&mut cands, str_cat(("no-", lg.as_str())))
+                        Vec::push(&mut cands, "no-" + lg.as_str())
                     };
                 };
             };
@@ -1138,12 +1138,7 @@ fn assign_reflective_field<T>(
                         Ok(_) => Vec::push(seen, String::from(fname)),
                         Err(e) =>
                             let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
-                            fail = Some(str_cat((
-                                "invalid value for '--",
-                                lg.as_str(),
-                                "': ",
-                                e.as_str()
-                            )))
+                            fail = Some("invalid value for '--" + lg.as_str() + "': " + e.as_str())
                     }
                 };
             };
@@ -1173,12 +1168,7 @@ fn increment_reflective_field<T>(
                         Ok(_) => Vec::push(seen, String::from(fname)),
                         Err(e) =>
                             let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
-                            fail = Some(str_cat((
-                                "cannot count '--",
-                                lg.as_str(),
-                                "': ",
-                                e.as_str()
-                            )))
+                            fail = Some("cannot count '--" + lg.as_str() + "': " + e.as_str())
                     }
                 };
             };
@@ -1213,12 +1203,7 @@ fn apply_positionals_reflective<T>(
                                         true,
                                         has_field_attr::<T>(fname, "cli::required")
                                     );
-                                    fail = Some(str_cat((
-                                        "invalid value for argument '",
-                                        ph.as_str(),
-                                        "': ",
-                                        e.as_str()
-                                    )))
+                                    fail = Some("invalid value for argument '" + ph.as_str() + "': " + e.as_str())
                             }
                         }
                     } else {
@@ -1234,12 +1219,7 @@ fn apply_positionals_reflective<T>(
                                         false,
                                         has_field_attr::<T>(fname, "cli::required")
                                     );
-                                    fail = Some(str_cat((
-                                        "invalid value for argument '",
-                                        ph.as_str(),
-                                        "': ",
-                                        e.as_str()
-                                    )))
+                                    fail = Some("invalid value for argument '" + ph.as_str() + "': " + e.as_str())
                             }
                         };
                     }
@@ -1250,7 +1230,7 @@ fn apply_positionals_reflective<T>(
         Some(e) => Err(e),
         None =>
             if(cursor < pos_tokens.len()) {
-                Err(str_cat(("unexpected positional argument '", pos_tokens[cursor].as_str(), "'")))
+                Err("unexpected positional argument '" + pos_tokens[cursor].as_str() + "'")
             } else {
                 Ok(())
             }
@@ -1280,14 +1260,7 @@ fn apply_env_and_defaults_reflective<T>(
                                             fname,
                                             field_attr::<T>(fname, "cli::long")
                                         );
-                                        fail = Some(str_cat((
-                                            "invalid value for env '",
-                                            env_var,
-                                            "' (--",
-                                            lg.as_str(),
-                                            "): ",
-                                            e.as_str()
-                                        )))
+                                        fail = Some("invalid value for env '" + env_var + "' (--" + lg.as_str() + "): " + e.as_str())
                                 }
                         };
                     };
@@ -1298,12 +1271,7 @@ fn apply_env_and_defaults_reflective<T>(
                             Ok(_) => (),
                             Err(e) =>
                                 let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
-                                fail = Some(str_cat((
-                                    "invalid default value for '--",
-                                    lg.as_str(),
-                                    "': ",
-                                    e.as_str()
-                                )))
+                                fail = Some("invalid default value for '--" + lg.as_str() + "': " + e.as_str())
                         }
                     };
                 };
@@ -1329,10 +1297,10 @@ fn check_required_reflective<T>(cfg: &T, seen: &Vec<String>) -> Result<(), Strin
                             CliValue::is_cli_vec(field),
                             true
                         );
-                        fail = Some(str_cat(("missing required argument '", ph.as_str(), "'")))
+                        fail = Some("missing required argument '" + ph.as_str() + "'")
                     } else {
                         let lg = resolve_long(fname, field_attr::<T>(fname, "cli::long"));
-                        fail = Some(str_cat(("missing required option '--", lg.as_str(), "'")))
+                        fail = Some("missing required option '--" + lg.as_str() + "'")
                     }
                 };
             };
@@ -1383,7 +1351,7 @@ fn parse_struct_core<T>(
             )));
             i = n
         } else if(arg == "--version" or { arg == "-V" }) {
-            let vline = if(version.len() > 0usize) { str_cat((app_name, " ", version)) } else {
+            let vline = if(version.len() > 0usize) { "" + app_name + " " + version } else {
                 String::from(app_name)
             };
             early = Some(ParseResult::Version(vline));
@@ -1414,11 +1382,7 @@ fn parse_struct_core<T>(
                         }
                     } else if(kind == 2u8) {
                         if(i + 1usize >= n) {
-                            fail = Some(str_cat((
-                                "option '--",
-                                rest.as_str(),
-                                "' requires a value"
-                            )))
+                            fail = Some("option '--" + rest.as_str() + "' requires a value")
                         } else {
                             let next_val = argv[i + 1usize].as_str();
                             match(assign_reflective_field(
@@ -1462,12 +1426,12 @@ fn parse_struct_core<T>(
                         Ok(_) => i += 1usize,
                         Err(e) => fail = Some(e)
                     },
-                    None => fail = Some(str_cat(("unknown short option '-", ch.as_str(), "'")))
+                    None => fail = Some("unknown short option '-" + ch.as_str() + "'")
                 }
             } else if(rbs.len() == 1usize) {
                 let ch = rest.as_str();
                 match(find_reflective_short(cfg, ch)) {
-                    None => fail = Some(str_cat(("unknown short option '-", ch, "'"))),
+                    None => fail = Some("unknown short option '-" + ch + "'"),
                     Some(lname) =>
                         let kind = query_reflective_kind(cfg, lname.as_str());
                         if(kind == 1u8) {
@@ -1481,7 +1445,7 @@ fn parse_struct_core<T>(
                                 Err(e) => fail = Some(e)
                             }
                         } else if(i + 1usize >= n) {
-                            fail = Some(str_cat(("option '-", ch, "' requires a value")))
+                            fail = Some("option '-" + ch + "' requires a value")
                         } else {
                             let next_val = argv[i + 1usize].as_str();
                             match(assign_reflective_field(
@@ -1501,7 +1465,7 @@ fn parse_struct_core<T>(
                 while({ k < rbs.len() and { fail.is_none() } }) {
                     let ch = bytes_to_string(rbs, k, k + 1usize);
                     match(find_reflective_short(cfg, ch.as_str())) {
-                        None => fail = Some(str_cat(("unknown short option '-", ch.as_str(), "'"))),
+                        None => fail = Some("unknown short option '-" + ch.as_str() + "'"),
                         Some(lname) =>
                             let kind = query_reflective_kind(cfg, lname.as_str());
                             if(kind == 1u8) {
@@ -1520,11 +1484,7 @@ fn parse_struct_core<T>(
                                     Err(e) => fail = Some(e)
                                 }
                             } else {
-                                fail = Some(str_cat((
-                                    "option '-",
-                                    ch.as_str(),
-                                    "' requires a value and cannot be combined"
-                                )))
+                                fail = Some("option '-" + ch.as_str() + "' requires a value and cannot be combined")
                             }
                     }
                 };
@@ -1690,7 +1650,7 @@ where
 }
 
 fn format_command_usage(app_name: &str) -> String {
-    str_cat(("Usage: ", app_name, " <COMMAND> [ARGS...]"))
+    "Usage: " + app_name + " <COMMAND> [ARGS...]"
 }
 
 fn format_command_help_scoped<C>(sample: &C, app_name: &str, version: &str, about: &str) -> String
@@ -1723,7 +1683,7 @@ fn parse_unit_subcommand(
     about: &str,
     sub_args: &Vec<String>
 ) -> Result<ParseResult<()>, CliError> {
-    let usage = str_cat(("Usage: ", full_name, " [OPTIONS]"));
+    let usage = "Usage: " + full_name + " [OPTIONS]";
     for(0usize..sub_args.len()) {
         i =>
             let a = sub_args[i].as_str();
@@ -1738,20 +1698,14 @@ fn parse_unit_subcommand(
                 return(Ok(ParseResult::Help(h)), @parse_unit_subcommand)
             };
             if(a == "--version" or { a == "-V" }) {
-                let vline = if(version.len() > 0usize) { str_cat((full_name, " ", version)) } else {
+                let vline = if(version.len() > 0usize) { "" + full_name + " " + version } else {
                     String::from(full_name)
                 };
                 return(Ok(ParseResult::Version(vline)), @parse_unit_subcommand)
             };
             return(
                 Err(CliError {
-                    msg: str_cat((
-                        "unexpected argument '",
-                        a,
-                        "' for subcommand '",
-                        full_name,
-                        "'"
-                    )),
+                    msg: "unexpected argument '" + a + "' for subcommand '" + full_name + "'",
                     usage: clone(&usage)
                 }),
                 @parse_unit_subcommand
@@ -1864,7 +1818,7 @@ where
         )
     };
     if(first == "--version" or { first == "-V" }) {
-        let vline = if(version.len() > 0usize) { str_cat((app_name, " ", version)) } else {
+        let vline = if(version.len() > 0usize) { "" + app_name + " " + version } else {
             String::from(app_name)
         };
         return(Ok(ParseResult::Version(vline)), @parse_command_into_scoped)
@@ -1879,15 +1833,11 @@ where
         Some((idx, cname, vabout)) =>
             let mut sub_args = Vec::with_capacity(argv.len() - 1usize);
             for(1usize..argv.len()) { j => Vec::push(&mut sub_args, clone(&argv[j])) };
-            let full_name = str_cat((app_name, " ", cname.as_str()));
+            let full_name = "" + app_name + " " + cname.as_str();
             match(Vec::swap_remove(&mut vs, idx)) {
                 None =>
                     Err(CliError {
-                        msg: str_cat((
-                            "internal error selecting subcommand '",
-                            cname.as_str(),
-                            "'"
-                        )),
+                        msg: "internal error selecting subcommand '" + cname.as_str() + "'",
                         usage: usage
                     }),
                 Some(mut chosen) =>
@@ -2202,7 +2152,7 @@ fn format_bash_words(opts: &Vec<CompOpt>, subs: &Vec<CompSub>) -> String {
 }
 
 fn emit_bash_completions(sc: &CompSchema) -> String {
-    let fn_name = str_cat(("_", sanitize_ident(sc.app_name.as_str()).as_str(), "_completions"));
+    let fn_name = "_" + sanitize_ident(sc.app_name.as_str()).as_str() + "_completions";
     let top_words = format_bash_words(&sc.opts, &sc.subs);
     let mut out = String::new();
     push_parts(&mut out, ("# Bash completion for ", sc.app_name.as_str(), "\n"));
@@ -2254,7 +2204,7 @@ fn push_zsh_opt_specs(out: &mut String, opts: &Vec<CompOpt>, indent: &str) {
         i =>
             let o = &opts[i];
             let desc = escape_single_quotes(o.help.as_str());
-            let val_sfx = if(o.takes_value) { str_cat((":", o.value_name.as_str(), ":")) }
+            let val_sfx = if(o.takes_value) { ":" + o.value_name.as_str() + ":" }
             else { String::new() };
             if(o.short.len() > 0usize) {
                 push_parts(out, (
@@ -2284,7 +2234,7 @@ fn push_zsh_opt_specs(out: &mut String, opts: &Vec<CompOpt>, indent: &str) {
 }
 
 fn emit_zsh_completions(sc: &CompSchema) -> String {
-    let fn_name = str_cat(("_", sanitize_ident(sc.app_name.as_str()).as_str()));
+    let fn_name = "_" + sanitize_ident(sc.app_name.as_str()).as_str();
     let mut out = String::new();
     push_parts(&mut out, ("#compdef ", sc.app_name.as_str(), "\n\n"));
     push_parts(&mut out, (fn_name.as_str(), "() {\n"));
@@ -2356,7 +2306,7 @@ fn push_fish_opt_lines(out: &mut String, app: &str, cond: &str, opts: &Vec<CompO
 
 fn emit_fish_completions(sc: &CompSchema) -> String {
     let app = sc.app_name.as_str();
-    let mut out = str_cat(("# Fish completion for ", app, "\n"));
+    let mut out = "# Fish completion for " + app + "\n";
     let top_cond = if(sc.subs.len() > 0usize) { "__fish_use_subcommand" } else { "" };
     push_fish_opt_lines(&mut out, app, top_cond, &sc.opts);
     for(0usize..sc.subs.len()) {
@@ -2387,7 +2337,7 @@ fn emit_fish_completions(sc: &CompSchema) -> String {
                     ));
                     push_parts(&mut seen_list, (" ", al))
             };
-            let cond = str_cat(("__fish_seen_subcommand_from ", seen_list.as_str()));
+            let cond = "__fish_seen_subcommand_from " + seen_list.as_str();
             push_fish_opt_lines(&mut out, app, cond.as_str(), &s.opts)
     };
     out
@@ -2415,7 +2365,7 @@ fn push_ps_opt_items(out: &mut String, opts: &Vec<CompOpt>) {
 
 fn emit_powershell_completions(sc: &CompSchema) -> String {
     let app = sc.app_name.as_str();
-    let mut out = str_cat(("# PowerShell completion for ", app, "\n"));
+    let mut out = "# PowerShell completion for " + app + "\n";
     push_parts(
         &mut out,
         ("Register-ArgumentCompleter -Native -CommandName '", app, "' -ScriptBlock {\n")
@@ -2565,7 +2515,7 @@ fn has_subcommand(spec: &AppSpec, name: &str) -> Bool {
 }
 
 pub fn format_usage_line(spec: &AppSpec) -> String {
-    let mut out = str_cat(("Usage: ", spec.name.as_str(), " [OPTIONS]"));
+    let mut out = "Usage: " + spec.name.as_str() + " [OPTIONS]";
     if(spec.subcommands.len() > 0usize) { out.push_str(" <COMMAND> [ARGS...]") };
     if(spec.subcommands.len() == 0usize and { spec.allow_positionals }) {
         out.push_str(" [ARGS...]")
@@ -2627,7 +2577,7 @@ pub fn format_help<T>(cfg: &T, spec: &AppSpec) -> String {
         for(0usize..spec.subcommands.len()) {
             i =>
                 let sc = &spec.subcommands[i];
-                let line = str_cat(("  ", sc.name.as_str()));
+                let line = "  " + sc.name.as_str();
                 push_padded_col(&mut out, line.as_str(), 28usize);
                 push_parts(&mut out, (sc.about.as_str(), "\n"))
         }
@@ -2661,12 +2611,7 @@ fn assign_field<T>(
                 match(CliValue::parse_cli_val(field, val_str)) {
                     Ok(_) => Vec::push(seen, String::from(name)),
                     Err(e) =>
-                        fail = Some(str_cat((
-                            "invalid value for '--",
-                            to_kebab_case(name).as_str(),
-                            "': ",
-                            e.as_str()
-                        )))
+                        fail = Some("invalid value for '--" + to_kebab_case(name).as_str() + "': " + e.as_str())
                 }
             };
     };
@@ -2683,7 +2628,7 @@ fn collect_spec_long_candidates<T>(cfg: &T) -> Vec<String> {
             let kb = to_kebab_case(name);
             Vec::push(&mut cands, clone(&kb));
             if(CliValue::is_cli_bool(field)) {
-                Vec::push(&mut cands, str_cat(("no-", kb.as_str())))
+                Vec::push(&mut cands, "no-" + kb.as_str())
             };
     };
     Vec::push(&mut cands, String::from("help"));
@@ -2736,7 +2681,7 @@ pub fn parse_args<T>(
             early_outcome = Some(CliOutcome::HelpRequested(format_help(cfg, spec)));
             i = n
         } else if(arg == "--version" or { arg == "-V" }) {
-            let vline = str_cat((spec.name.as_str(), " ", spec.version.as_str()));
+            let vline = spec.name.as_str() + " " + spec.version.as_str();
             early_outcome = Some(CliOutcome::VersionRequested(vline));
             i = n
         } else if(bs.len() > 2usize and { bs[0] == 45u8 } and { bs[1] == 45u8 }) {
@@ -2766,7 +2711,7 @@ pub fn parse_args<T>(
                         if(i + 1usize >= n) {
                             fail = Some(cli_fail(
                                 spec,
-                                str_cat(("option '--", rest.as_str(), "' requires a value"))
+                                "option '--" + rest.as_str() + "' requires a value"
                             ))
                         } else {
                             let next_val = args[i + 1usize].as_str();
@@ -2810,14 +2755,14 @@ pub fn parse_args<T>(
                     None =>
                         fail = Some(cli_fail(
                             spec,
-                            str_cat(("unknown short option '-", ch.as_str(), "'"))
+                            "unknown short option '-" + ch.as_str() + "'"
                         ))
                 }
             } else if(rbs.len() == 1usize) {
                 let ch = rest.as_str();
                 match(find_field_by_short(spec, ch)) {
                     None =>
-                        fail = Some(cli_fail(spec, str_cat(("unknown short option '-", ch, "'")))),
+                        fail = Some(cli_fail(spec, "unknown short option '-" + ch + "'")),
                     Some(fname) =>
                         let kind = query_field_kind(cfg, fname);
                         if(kind == 1u8) {
@@ -2828,7 +2773,7 @@ pub fn parse_args<T>(
                         } else if(i + 1usize >= n) {
                             fail = Some(cli_fail(
                                 spec,
-                                str_cat(("option '-", ch, "' requires a value"))
+                                "option '-" + ch + "' requires a value"
                             ))
                         } else {
                             let next_val = args[i + 1usize].as_str();
@@ -2846,7 +2791,7 @@ pub fn parse_args<T>(
                         None =>
                             fail = Some(cli_fail(
                                 spec,
-                                str_cat(("unknown short option '-", ch.as_str(), "'"))
+                                "unknown short option '-" + ch.as_str() + "'"
                             )),
                         Some(fname) =>
                             if(query_field_kind(cfg, fname) == 1u8) {
@@ -2855,11 +2800,7 @@ pub fn parse_args<T>(
                                     Err(e) => fail = Some(cli_fail(spec, e))
                                 }
                             } else {
-                                fail = Some(cli_fail(spec, str_cat((
-                                    "option '-",
-                                    ch.as_str(),
-                                    "' requires a value and cannot be combined"
-                                ))))
+                                fail = Some(cli_fail(spec, "option '-" + ch.as_str() + "' requires a value and cannot be combined"))
                             }
                     }
                 };
@@ -2878,7 +2819,7 @@ pub fn parse_args<T>(
                 Vec::push(&mut positionals, String::from(arg));
                 i += 1usize
             } else {
-                fail = Some(cli_fail(spec, str_cat(("unexpected positional argument '", arg, "'"))))
+                fail = Some(cli_fail(spec, "unexpected positional argument '" + arg + "'"))
             }
         }
     };
@@ -2890,11 +2831,7 @@ pub fn parse_args<T>(
         k =>
             let m = &spec.fields[k];
             if(m.required and { not(vec_contains_str(&seen, m.field.as_str())) }) {
-                let msg = str_cat((
-                    "missing required option '--",
-                    to_kebab_case(m.field.as_str()).as_str(),
-                    "'"
-                ));
+                let msg = "missing required option '--" + to_kebab_case(m.field.as_str()).as_str() + "'";
                 return(Err(cli_fail(spec, msg)), @parse_args)
             };
     };
@@ -2929,7 +2866,7 @@ pub fn parse_subcommand<T>(
     sub_spec: &AppSpec,
     parsed: &CliParsed
 ) -> Result<CliOutcome, CliError> {
-    let full_name = str_cat((parent_name, " ", sub_name));
+    let full_name = "" + parent_name + " " + sub_name;
     let mut scoped = AppSpec {
         name: full_name,
         version: clone(&sub_spec.version),

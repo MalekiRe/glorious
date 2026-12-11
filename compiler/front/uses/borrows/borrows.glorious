@@ -215,9 +215,9 @@ fn check_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<us
             let place_s = format_place(p, &cx.hir, bx, root, path);
             let moved_s = format_place(p, &cx.hir, bx, mroot, &mpath);
             let verb = if(is_borrow) { " is borrowed after " } else { " is used after " };
-            let what = if(path_eq(&mpath, path)) { String::from("its value was moved") } else { str_cat(("`", &moved_s, "` was moved")) };
-            let msg = str_cat(("`", &place_s, "`", verb, &what));
-            let sl = str_cat(("`", &moved_s, "` was moved here"));
+            let what = if(path_eq(&mpath, path)) { String::from("its value was moved") } else { "`" + &moved_s + "` was moved" };
+            let msg = "`" + &place_s + "`" + verb + &what;
+            let sl = "`" + &moved_s + "` was moved here";
             let hp = String::from("borrow instead of moving, clone the value before moving, or re-assign it before using it again");
             refuse_rich(bx, msg, moved_at, sl, hp)
         };
@@ -233,9 +233,9 @@ fn check_prefix_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: 
         if(hit) {
             let place_s = format_place(p, &cx.hir, bx, root, path);
             let moved_s = format_place(p, &cx.hir, bx, mroot, &mpath);
-            let msg = str_cat(("`", &place_s, "` cannot be assigned after `", &moved_s, "` was moved"));
-            let sl = str_cat(("`", &moved_s, "` was moved here"));
-            let hp = str_cat(("re-assign `", &moved_s, "` as a whole before assigning to its fields"));
+            let msg = "`" + &place_s + "` cannot be assigned after `" + &moved_s + "` was moved";
+            let sl = "`" + &moved_s + "` was moved here";
+            let hp = "re-assign `" + &moved_s + "` as a whole before assigning to its fields";
             refuse_rich(bx, msg, moved_at, sl, hp)
         };
     }
@@ -352,7 +352,7 @@ fn holder(p: &Program, cx: &Cx, bx: &Bx, loan: usize) -> String {
         let l = bx.held_keys[i];
         HashMap::get_or(&bx.later_cnt, &l, 0) > 0 and { held_has(bx, l, loan) }
     }) {
-        Some(i) => str_cat(("`", local_name(p, &cx.hir, bx.held_keys[i]), "`")),
+        Some(i) => "`" + local_name(p, &cx.hir, bx.held_keys[i]) + "`",
         None => if(bx.temps.contains(&loan) or { bx.guard_pinned.contains(&loan) }) { String::from("a value this expression is still using") } else { String::new() }
     }
 }
@@ -370,13 +370,13 @@ fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: 
                 } else { holder(p, cx, bx, i) };
                 if(who.len() > 0) {
                     let xname = local_name(p, &cx.hir, x);
-                    let msg = if(through) { str_cat(("`", &xname, "` is used while ", &who, ", which borrows from it, is still in use")) }
+                    let msg = if(through) { "`" + &xname + "` is used while " + &who + ", which borrows from it, is still in use" }
                         else {
                             let verb = match(how) { UseOp::Read => " is read while ", UseOp::Move => " is given away while ", UseOp::Write => " is assigned while ", UseOp::Share => " is borrowed while ", UseOp::Lend => " is borrowed with `&mut` while " };
-                            str_cat(("`", &xname, "`", verb, &who, " holds a ", if(l.uniq) { "`&mut` reference" } else { "reference" }, " to it"))
+                            "`" + &xname + "`" + verb + &who + " holds a " + (if(l.uniq) { "`&mut` reference" } else { "reference" }) + " to it"
                         };
-                    let sl = if(l.uniq) { str_cat(("mutable borrow of `", &xname, "` created here")) } else { str_cat(("borrow of `", &xname, "` created here")) };
-                    let hp = str_cat(("finish using ", &who, " before accessing `", &xname, "` here"));
+                    let sl = if(l.uniq) { "mutable borrow of `" + &xname + "` created here" } else { "borrow of `" + &xname + "` created here" };
+                    let hp = "finish using " + &who + " before accessing `" + &xname + "` here";
                     refuse_rich(bx, msg, l.at, sl, hp)
                 };
             };
@@ -730,7 +730,7 @@ fn check_loop_newly_moved(p: &Program, h: &Hir, bx: &mut Bx, clo_e: usize, m_bef
         let was_before = any_of(m_before.len()) { j => let mb = &m_before[j]; mb.root == mroot and { path_is_prefix(&mb.path, &mpath) } };
         if(is_outer and { not(was_before) }) {
             let place_s = format_place(p, h, bx, mroot, &mpath);
-            refuse_rich_at(mat, str_cat(("`", &place_s, "` is moved in a loop iteration without being re-assigned")), mat, str_cat(("`", &place_s, "` was moved here")), String::from("borrow instead of moving, clone the value, or re-assign it before the next iteration"))
+            refuse_rich_at(mat, "`" + &place_s + "` is moved in a loop iteration without being re-assigned", mat, "`" + &place_s + "` was moved here", String::from("borrow instead of moving, clone the value, or re-assign it before the next iteration"))
         };
     }
 }
@@ -1030,9 +1030,9 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                     if(not(allow_owned_fiber_param)) {
                         if(l.cell == TEMP_CELL) { refuse_temp_escape(bx) }
                         else if(l.is_label) {
-                            refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: an effect operation handler could outlive this scope")))
+                            refuse(bx, "a callable that jumps to `" + local_name(p, h, l.cell) + "` could be called after it has ended: an effect operation handler could outlive this scope")
                         } else {
-                            refuse_rich(bx, str_cat(("`", local_name(p, h, l.cell), "` could be used after its block has ended: a closure or reference borrowing it cannot be passed to an effect operation")), l.at, str_cat(("borrow of `", local_name(p, h, l.cell), "` created here")), String::from("pass owned values instead of references or borrowing closures to effect operations"))
+                            refuse_rich(bx, "`" + local_name(p, h, l.cell) + "` could be used after its block has ended: a closure or reference borrowing it cannot be passed to an effect operation", l.at, "borrow of `" + local_name(p, h, l.cell) + "` created here", String::from("pass owned values instead of references or borrowing closures to effect operations"))
                         }
                     };
                 };
@@ -1048,7 +1048,7 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                     for(0..al.len()) { li =>
                         let l = bx.loans[al[li]];
                         if(l.is_label) {
-                            refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: it is stored in a declaration's `fn` field; give that declaration a type parameter for the field")))
+                            refuse(bx, "a callable that jumps to `" + local_name(p, h, l.cell) + "` could be called after it has ended: it is stored in a declaration's `fn` field; give that declaration a type parameter for the field")
                         };
                     }
                 };
@@ -1062,7 +1062,7 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                 for(0..al.len()) { li =>
                     let l = bx.loans[al[li]];
                     if(l.is_label) {
-                        refuse(bx, str_cat(("`", p.decls[callee_decl].name.as_str(), "` requires `Returns` for argument ", i + 1, ", but what it is given here can jump to `", local_name(p, h, l.cell), "` and not come back")))
+                        refuse(bx, "`" + p.decls[callee_decl].name.as_str() + "` requires `Returns` for argument " + (i + 1) + ", but what it is given here can jump to `" + local_name(p, h, l.cell) + "` and not come back")
                     };
                 }
             };
@@ -1146,7 +1146,7 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                 or { any_of(reserved_refs.len()) { rj => rj != ri and { reserved_refs[rj].0 == rv } and { reserved_refs[rj].2 } } };
             if(clash) {
                 let xname = local_name(p, h, rv);
-                refuse_rich(bx, str_cat(("`", &xname, "` is used while a value this expression is still using, which borrows from it, is still in use")), bx.loans[my_loan].at, str_cat(("mutable borrow of `", &xname, "` created here")), String::from("avoid passing the same mutable reference twice in one call"))
+                refuse_rich(bx, "`" + &xname + "` is used while a value this expression is still using, which borrows from it, is still in use", bx.loans[my_loan].at, "mutable borrow of `" + &xname + "` created here", String::from("avoid passing the same mutable reference twice in one call"))
             };
         };
     };
@@ -1929,14 +1929,14 @@ fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usi
             let l = bx.loans[filt[k]];
             if(l.cell == emv) {
                 let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
-                refuse_rich_at(blk_s0, str_cat(("`", local_name(p, h, emv), dot, fname, "` could be used after its block has ended: something that uses it is the block's result")), NONE, String::new(), String::from("return an owned value instead of a reference to a local binding"))
+                refuse_rich_at(blk_s0, "`" + local_name(p, h, emv) + dot + fname + "` could be used after its block has ended: something that uses it is the block's result", NONE, String::new(), String::from("return an owned value instead of a reference to a local binding"))
             };
         }
     };
     if(scope_lbl != HNONE) {
         for(0..result.len()) { ri =>
             if(bx.loans[result[ri]].cell == scope_lbl) {
-                refuse_at(blk_s0, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: it is the result of the scope")))
+                refuse_at(blk_s0, "a callable that jumps to `" + local_name(p, h, scope_lbl) + "` could be called after it has ended: it is the result of the scope")
             };
         }
     };
@@ -1965,9 +1965,9 @@ fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usi
                         if(l.cell == mine[mi].0) {
                             let (s0, _) = Tree::span(t, h.st_cst[mine[mi].1]);
                             if(scope_lbl != HNONE and { mine[mi].0 == scope_lbl }) {
-                                refuse_at(s0, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
+                                refuse_at(s0, "a callable that jumps to `" + local_name(p, h, scope_lbl) + "` could be called after it has ended: `" + local_name(p, h, hk) + "`, which outlives the scope, could hold it")
                             } else {
-                                refuse_at(s0, str_cat(("`", local_name(p, h, mine[mi].0), "` could be used after its block has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
+                                refuse_at(s0, "`" + local_name(p, h, mine[mi].0) + "` could be used after its block has ended: `" + local_name(p, h, hk) + "`, which outlives the scope, could hold it")
                             }
                         };
                     }
@@ -1987,7 +1987,7 @@ pub fn escapes(p: &Program, cx: &Cx, bx: &Bx, start: usize, len: usize, result: 
             if(l.cell == mine[j]) {
                 let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]);
                 let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
-                return((s0, str_cat(("`", local_name(p, h, mine[j]), dot, fname, "` could be used after its block has ended: something that uses it is the block's result"))), @escapes)
+                return((s0, "`" + local_name(p, h, mine[j]) + dot + fname + "` could be used after its block has ended: something that uses it is the block's result"), @escapes)
             };
         } }
     };
@@ -2108,7 +2108,7 @@ pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, 
                 let l = bx.loans[result[ri]];
                 if(l.cell == pv) {
                     let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
-                    refuse_rich_at(l.at, str_cat(("`", local_name(p, h, pv), dot, fname, "` could be used after the function returns: a reference to a parameter owned by the function cannot be returned")), NONE, String::new(), String::from(ret_help))
+                    refuse_rich_at(l.at, "`" + local_name(p, h, pv) + dot + fname + "` could be used after the function returns: a reference to a parameter owned by the function cannot be returned", NONE, String::new(), String::from(ret_help))
                 };
             }
         };
@@ -2125,21 +2125,21 @@ pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, 
                 for(0..hs.len()) { li =>
                     let l = bx.loans[hs[li]];
                     if(not(l.cap_only) and { l.cell == TEMP_CELL }) {
-                        refuse_rich_at(l.at, str_cat(("a temporary value could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it")), NONE, String::new(), String::from(ret_help))
+                        refuse_rich_at(l.at, "a temporary value could be used after the function returns: `" + local_name(p, h, ps[pi]) + "` could hold a reference to it", NONE, String::new(), String::from(ret_help))
                     } else { if(not(l.is_label) and { fn_owned.contains(&l.cell) }) {
-                        refuse_rich_at(l.at, str_cat(("`", local_name(p, h, l.cell), "` could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it")), NONE, String::new(), String::from(ret_help))
+                        refuse_rich_at(l.at, "`" + local_name(p, h, l.cell) + "` could be used after the function returns: `" + local_name(p, h, ps[pi]) + "` could hold a reference to it", NONE, String::new(), String::from(ret_help))
                     }; }
                 }
             };
         };
         if(hb.fn_lbl != HNONE) {
             if(any_of(result.len()) { ri => bx.loans[result[ri]].cell == hb.fn_lbl }) {
-                refuse_rich_at(NONE, str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: it is returned from the function")), NONE, String::new(), String::from(ret_help))
+                refuse_rich_at(NONE, "a callable that jumps to `@" + local_name(p, h, hb.fn_lbl) + "` could be called after it has ended: it is returned from the function", NONE, String::new(), String::from(ret_help))
             };
             for(0..ps.len()) { pi =>
                 if(HashMap::get(&bx.held, &ps[pi])) { hs =>
                     if(any_of(hs.len()) { li => bx.loans[hs[li]].cell == hb.fn_lbl }) {
-                        refuse_rich_at(NONE, str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: the caller could hold it through a parameter")), NONE, String::new(), String::from(ret_help))
+                        refuse_rich_at(NONE, "a callable that jumps to `@" + local_name(p, h, hb.fn_lbl) + "` could be called after it has ended: the caller could hold it through a parameter", NONE, String::new(), String::from(ret_help))
                     };
                 };
             }

@@ -34,10 +34,10 @@ struct TestStats {
 fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
     if(cond) {
         st.passed = st.passed + 1;
-        println(str_cat(("  PASS  ", name)).as_str())
+        println(("  PASS  " + name).as_str())
     } else {
         st.failed = st.failed + 1;
-        eprintln(str_cat(("  FAIL  ", name)).as_str())
+        eprintln(("  FAIL  " + name).as_str())
     }
 }
 
@@ -246,12 +246,12 @@ fn test_wal_compaction(st: &mut TestStats) / {Console} {
                 let mut i = 0;
                 while({ i < 25 }) {
                     let mut tx = WalKv::begin(&mut db);
-                    let v = str_cat(("version-", i));
+                    let v = "version-" + i;
                     Tx::put_str(&mut tx, "hot_key", String::as_str(&v));
-                    let tmp_k = str_cat(("temp:", i));
+                    let tmp_k = "temp:" + i;
                     Tx::put_str(&mut tx, String::as_str(&tmp_k), "ephemeral-data-value");
                     if(i > 0) {
-                        let prev_k = str_cat(("temp:", i - 1));
+                        let prev_k = "temp:" + (i - 1);
                         Tx::delete(&mut tx, String::as_str(&prev_k))
                     } else { () };
                     discard(Tx::commit(tx, &mut db));
@@ -474,7 +474,7 @@ fn main() / {Console} {
         test_wal_compaction(&mut st);
         test_wal_real_filesystem(&mut st);
         test_sqlite3_live(&mut st);
-        println(str_cat(("DB SUITE: ", st.passed, " passed, ", st.failed, " failed")).as_str());
+        println(("DB SUITE: " + st.passed + " passed, " + st.failed + " failed").as_str());
         if(st.failed != 0) { exit(1i32) } else { () }
     })
 }

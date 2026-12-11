@@ -801,7 +801,7 @@ pub fn from_cbor_value_into<T>(dst: &mut T, val: &CborValue) -> Result<(), CborE
                     if(CborValue::get_text(val, name)) { fv =>
                         match(CborDecode::decode_cbor_val(field, fv)) {
                             Ok(_) => (),
-                            Err(e) => fail = Some(cbor_err_owned(e.offset, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                            Err(e) => fail = Some(cbor_err_owned(e.offset, "field '" + name + "': " + e.msg.as_str()))
                         }
                     };
                 };

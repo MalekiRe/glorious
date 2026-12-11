@@ -146,6 +146,6 @@ fn main() -> i64 {
         checksum = int_and(checksum * 31 + b, 1099511627775);
         k = k + 1
     };
-    say(sum / (800 * 600 * 3));
+    println(sum / (800 * 600 * 3));
     checksum
 }

@@ -417,7 +417,7 @@ fn run_vm(code: &Vec<Op>) -> (i64, i64, usize) {
 fn main() -> i64 {
     let code = build_program();
     let (steps, result, allocs) = run_vm(&code);
-    say(steps);
-    say(allocs);
+    println(steps);
+    println(allocs);
     result
 }

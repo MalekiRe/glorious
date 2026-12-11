@@ -63,10 +63,7 @@ struct Config {
 }
 
 fn usage() -> String {
-    str_cat((
-        "usage: glorious-lint [--fix] [--dry-run] [--diff] [--json] [--deny-warnings]\n",
-        "                     [--max-line N] [--allow CODE] FILE_OR_DIR..."
-    ))
+    "usage: glorious-lint [--fix] [--dry-run] [--diff] [--json] [--deny-warnings]\n" + "                     [--max-line N] [--allow CODE] FILE_OR_DIR..."
 }
 
 fn is_allowed(cfg: &Config, code: &str) -> Bool {
@@ -194,9 +191,7 @@ fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     let ikids = Tree::children(t, kids[0]);
                     let cond = unwrap_parens(Tree::text_of(t, ikids[1]));
                     let msg = String::from("redundant `else { () }` on `if` expression");
-                    let sug = str_cat((
-                        "use `if(", cond, ") { ... };` or `when(", cond, ") { ... }` instead"
-                    ));
+                    let sug = "use `if(" + cond + ") { ... };` or `when(" + cond + ") { ... }` instead";
                     push_finding_at(t, out, "GLINT001", file, pos, msg, sug)
                 };
             };
@@ -263,13 +258,7 @@ fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                 let msg = String::from(
                                     "single-branch `match` on `Option` with `None => ()`"
                                 );
-                                let sug = str_cat((
-                                    "use `when(",
-                                    scrut,
-                                    ") { ",
-                                    inner,
-                                    " => ... }` instead"
-                                ));
+                                let sug = "use `when(" + scrut + ") { " + inner + " => ... }` instead";
                                 push_finding_at(t, out, "GLINT002", file, pos, msg, sug)
                         };
                     };
@@ -527,18 +516,8 @@ fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                             var =>
                                 if(find_while_counter_after(t, &stmts, idx + 1, var)) {
                                     (pos, bound) =>
-                                        let msg = str_cat((
-                                            "hand-rolled counter loop over `",
-                                            var,
-                                            "`"
-                                        ));
-                                        let sug = str_cat((
-                                            "use `for(0..",
-                                            bound,
-                                            ") { ",
-                                            var,
-                                            " => ... }` instead"
-                                        ));
+                                        let msg = "hand-rolled counter loop over `" + var + "`";
+                                        let sug = "use `for(0.." + bound + ") { " + var + " => ... }` instead";
                                         push_finding_at(t, out, "GLINT003", file, pos, msg, sug)
                                 };
                         };
@@ -591,10 +570,7 @@ fn check_glint004(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                     let callee = Tree::text_of(t, kids[0]).trim();
                                     if(is_raw_gpu_mem_fn(callee)) {
                                         let (pos, _) = Tree::span(t, q);
-                                        let msg = str_cat((
-                                            "raw `", last_segment(callee),
-                                            "` inside `#[gpu_kernel]`"
-                                        ));
+                                        let msg = "raw `" + last_segment(callee) + "` inside `#[gpu_kernel]`";
                                         let sug = String::from(
                                             "use safe `GpuSlice<T>` / `GpuMutSlice<T>` (`get`/`set`) instead"
                                         );
@@ -753,16 +729,8 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                         let var = mvars[mi].0.as_str();
                                         let pos = mvars[mi].1;
                                         if(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
-                                            let msg = str_cat((
-                                                "variable `",
-                                                var,
-                                                "` is declared `mut` but never mutated"
-                                            ));
-                                            let sug = str_cat((
-                                                "remove `mut`: write `let ",
-                                                var,
-                                                " = ...`"
-                                            ));
+                                            let msg = "variable `" + var + "` is declared `mut` but never mutated";
+                                            let sug = "remove `mut`: write `let " + var + " = ...`";
                                             push_finding_at(t, out, "GLINT006", file, pos, msg, sug)
                                         };
                                 }
@@ -792,14 +760,8 @@ fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding
         i =>
             let len = utf8_char_len(lines[i]);
             if(len > max_line) {
-                let msg = str_cat((
-                    "line length is ",
-                    len,
-                    " characters (exceeds maximum of ",
-                    max_line,
-                    ")"
-                ));
-                let sug = str_cat(("wrap or split this line to at most ", max_line, " characters"));
+                let msg = "line length is " + len + " characters (exceeds maximum of " + max_line + ")";
+                let sug = "wrap or split this line to at most " + max_line + " characters";
                 push_finding(out, "GLINT007", file, i + 1, max_line + 1, msg, sug)
             };
     }
@@ -880,7 +842,7 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                 let rtail = t.text.as_str().slice(bar_end, close_start).trim();
                 let modern = modern_row_from_parts(head, rtail, is_slash_brace);
                 let msg = String::from("legacy braced-pipe effect row syntax is deprecated");
-                let sug = str_cat(("use modern `", modern.as_str(), "` effect row syntax instead"));
+                let sug = "use modern `" + modern.as_str() + "` effect row syntax instead";
                 push_finding_at(t, out, "GLINT008", file, t.tokens[open_tok].start, msg, sug)
             };
         };
@@ -1063,15 +1025,8 @@ fn check_glint010(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                 )) {
                                     pos =>
                                         let fname = enclosing_fn_name(t, blk);
-                                        let msg = str_cat((
-                                            "flag-guarded search loop using `",
-                                            var,
-                                            "`"
-                                        ));
-                                        let sug = str_cat((
-                                            "use `find_idx` / `any_of` or labeled early return `@",
-                                            fname, "` instead"
-                                        ));
+                                        let msg = "flag-guarded search loop using `" + var + "`";
+                                        let sug = "use `find_idx` / `any_of` or labeled early return `@" + fname + "` instead";
                                         push_finding_at(t, out, "GLINT010", file, pos, msg, sug)
                                 };
                         };
@@ -1157,7 +1112,7 @@ fn check_glint011(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         let (pos, _) = Tree::span(t, c);
                         let scrut = unwrap_parens(Tree::text_of(t, kids[1]));
                         let msg = String::from("verbose unwrap `match` with identity arm");
-                        let sug = str_cat(("use `", scrut, " else { ... }` instead"));
+                        let sug = "use `" + scrut + " else { ... }` instead";
                         push_finding_at(t, out, "GLINT011", file, pos, msg, sug)
                     };
                 };
@@ -1181,7 +1136,7 @@ fn check_glint012(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         let base = last_segment(Tree::text_of(t, kids[0]).trim());
                         if(base == "os_thread_spawn" or { base == "os_thread_join" }) {
                             let (pos, _) = Tree::span(t, q);
-                            let msg = str_cat(("raw `", base, "` call outside `library/std/`"));
+                            let msg = "raw `" + base + "` call outside `library/std/`";
                             let sug = String::from(
                                 "use safe `std::thread::spawn` / `spawn_os` instead"
                             );
@@ -1499,7 +1454,7 @@ fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
                     let (a, b) = Tree::span(t, c);
                     let lhs_text = Tree::text_of(t, kids[0]);
                     if(lhs_text.starts_with("if")) {
-                        let repl = str_cat(("when", lhs_text.slice(2, lhs_text.len())));
+                        let repl = "when" + lhs_text.slice(2, lhs_text.len());
                         Vec::push(out, FixEdit {
                             code: String::from("GLINT001"),
                             start: a,
@@ -1624,7 +1579,7 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
                 let rtail = t.text.as_str().slice(bar_end, close_start).trim();
                 let modern = modern_row_from_parts(head, rtail, false);
                 let needs_sp = is_slash_brace and { t.tokens[words[i]].end == open_start };
-                let repl = if(needs_sp) { str_cat((" ", modern.as_str())) } else { modern };
+                let repl = if(needs_sp) { " " + modern.as_str() } else { modern };
                 Vec::push(out, FixEdit {
                     code: String::from("GLINT008"),
                     start: open_start,
@@ -1682,11 +1637,7 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
             let e = &edits[order[k]];
             if(e.start <= e.end and { e.end <= min_start }) {
                 let s = cur.as_str();
-                let next = str_cat((
-                    s.slice(0, e.start),
-                    e.replacement.as_str(),
-                    s.slice(e.end, s.len())
-                ));
+                let next = "" + s.slice(0, e.start) + e.replacement.as_str() + s.slice(e.end, s.len());
                 cur = next;
                 min_start = e.start;
                 applied = applied + 1
@@ -1717,7 +1668,7 @@ fn fix_source(text: String, cfg: &Config) -> (String, usize) {
 
 fn print_diff(file: &str, before: &str, after: &str) / {Console} {
     if(before == after) { return((), @print_diff) };
-    print(str_cat(("--- a/", file, "\n+++ b/", file, "\n")).as_str());
+    print(("--- a/" + file + "\n+++ b/" + file + "\n").as_str());
     let old_l = before.split("\n");
     let new_l = after.split("\n");
     if(old_l.len() == new_l.len()) {
@@ -1725,9 +1676,7 @@ fn print_diff(file: &str, before: &str, after: &str) / {Console} {
             i =>
                 if(old_l[i] != new_l[i]) {
                     let ln = i + 1;
-                    print(str_cat((
-                        "@@ -", ln, ",1 +", ln, ",1 @@\n-", old_l[i], "\n+", new_l[i], "\n"
-                    )).as_str())
+                    print(("@@ -" + ln + ",1 +" + ln + ",1 @@\n-" + old_l[i] + "\n+" + new_l[i] + "\n").as_str())
                 };
         }
     } else {
@@ -1741,17 +1690,15 @@ fn print_diff(file: &str, before: &str, after: &str) / {Console} {
             oe = oe - 1;
             ne = ne - 1
         };
-        print(str_cat((
-            "@@ -", p + 1, ",", oe - p, " +", p + 1, ",", ne - p, " @@\n"
-        )).as_str());
+        print(("@@ -" + (p + 1) + "," + (oe - p) + " +" + (p + 1) + "," + (ne - p) + " @@\n").as_str());
         let mut oi = p;
         while({ oi < oe }) {
-            print(str_cat(("-", old_l[oi], "\n")).as_str());
+            print(("-" + old_l[oi] + "\n").as_str());
             oi = oi + 1
         };
         let mut ni = p;
         while({ ni < ne }) {
-            print(str_cat(("+", new_l[ni], "\n")).as_str());
+            print(("+" + new_l[ni] + "\n").as_str());
             ni = ni + 1
         }
     }
@@ -1807,11 +1754,11 @@ fn lint_source(file: &str, text: String, cfg: &Config, out: &mut Vec<Finding>) {
 
 fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), String> / {FileList} {
     match(file_kind(String::from(path))) {
-        Err(e) => Err(str_cat((path, ": cannot stat (error ", e.code, ")"))),
+        Err(e) => Err("" + path + ": cannot stat (error " + e.code + ")"),
         Ok(FileKind::File) => Vec::push(out, String::from(path)); Ok(()),
         Ok(FileKind::Dir) =>
             match(list_dir(String::from(path))) {
-                Err(e) => Err(str_cat((path, ": cannot list directory (error ", e.code, ")"))),
+                Err(e) => Err("" + path + ": cannot list directory (error " + e.code + ")"),
                 Ok(mut entries) =>
                     Vec::sort(&mut entries);
                     let mut err: Option<String> = None;
@@ -1821,9 +1768,9 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
                                 let name = entries[i].as_str();
                                 if(not(name.starts_with("."))) {
                                     let child = if(path.ends_with("/")) {
-                                        str_cat((path, name))
+                                        "" + path + name
                                     } else {
-                                        str_cat((path, "/", name))
+                                        "" + path + "/" + name
                                     };
                                     match(file_kind(clone(&child))) {
                                         Ok(FileKind::Dir) =>
@@ -1867,11 +1814,8 @@ fn print_human(findings: &Vec<Finding>) / {Console} {
     for(0..findings.len()) {
         i =>
             let f = &findings[i];
-            let line1 = str_cat((
-                f.file.as_str(), ":", f.line, ":", f.col,
-                ": warning[", f.code.as_str(), "]: ", f.message.as_str(), "\n"
-            ));
-            let line2 = str_cat(("  suggestion: ", f.suggestion.as_str(), "\n"));
+            let line1 = f.file.as_str() + ":" + f.line + ":" + f.col + ": warning[" + f.code.as_str() + "]: " + f.message.as_str() + "\n";
+            let line2 = "  suggestion: " + f.suggestion.as_str() + "\n";
             print(line1.as_str());
             print(line2.as_str())
     }
@@ -1929,14 +1873,14 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                 match(parse_positive_usize(argv[k].as_str())) {
                     Some(n) => cfg.max_line = n,
                     None =>
-                        bad_flag = Some(str_cat(("invalid --max-line value: ", argv[k].as_str())))
+                        bad_flag = Some("invalid --max-line value: " + argv[k].as_str())
                 }
             } else { bad_flag = Some(String::from("--max-line requires a positive integer")) }
         } else if(s.starts_with("--max-line=")) {
             let val = s.slice(11, s.len());
             match(parse_positive_usize(val)) {
                 Some(n) => cfg.max_line = n,
-                None => bad_flag = Some(str_cat(("invalid --max-line value: ", val)))
+                None => bad_flag = Some("invalid --max-line value: " + val)
             }
         } else if(s == "--allow") {
             if(k + 1 < argv.len()) {
@@ -1951,21 +1895,21 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                 bad_flag = Some(String::from("--allow requires a lint code (e.g. GLINT014)"))
             };
         } else if(s.starts_with("-")) {
-            bad_flag = Some(str_cat(("unknown option: ", s)))
+            bad_flag = Some("unknown option: " + s)
         } else {
             Vec::push(&mut inputs, clone(&argv[k]))
         };
         k = k + 1
     };
     if(show_help) {
-        print(str_cat((usage().as_str(), "\n")).as_str());
+        print((usage().as_str() + "\n").as_str());
         0
     } else if(show_version) {
         print("glorious-lint 0.1.0\n");
         0
     } else {
         match(bad_flag) {
-            Some(why) => eprintln(str_cat(("glorious-lint: ", why.as_str())).as_str()); 2,
+            Some(why) => eprintln(("glorious-lint: " + why.as_str()).as_str()); 2,
             None =>
                 if(inputs.len() == 0) {
                     eprintln(usage().as_str());
@@ -1978,7 +1922,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                             match(collect_glorious_files(inputs[i].as_str(), &mut files)) {
                                 Ok(_) => (),
                                 Err(why) =>
-                                    eprintln(str_cat(("glorious-lint: ", why.as_str())).as_str());
+                                    eprintln(("glorious-lint: " + why.as_str()).as_str());
                                     io_err = true
                             }
                     };
@@ -1988,13 +1932,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                             let path = files[i].as_str();
                             match(read_text(path)) {
                                 Err(e) =>
-                                    eprintln(str_cat((
-                                        "glorious-lint: ",
-                                        path,
-                                        ": could not be read (error ",
-                                        e.code,
-                                        ")"
-                                    )).as_str());
+                                    eprintln(("glorious-lint: " + path + ": could not be read (error " + e.code + ")").as_str());
                                     io_err = true,
                                 Ok(text) =>
                                     if(cfg.fix or { cfg.diff }) {
@@ -2008,32 +1946,16 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                                             if(cfg.fix and { not(cfg.dry_run) }) {
                                                 match(write_text(path, fixed.as_str())) {
                                                     Err(e) =>
-                                                        eprintln(str_cat((
-                                                            "glorious-lint: ",
-                                                            path,
-                                                            ": could not write (error ",
-                                                            e.code,
-                                                            ")"
-                                                        )).as_str());
+                                                        eprintln(("glorious-lint: " + path + ": could not write (error " + e.code + ")").as_str());
                                                         io_err = true,
                                                     Ok(_) =>
                                                         if(not(cfg.json)) {
-                                                            eprintln(str_cat((
-                                                                "fixed ",
-                                                                count,
-                                                                " issue(s) in ",
-                                                                path
-                                                            )).as_str())
+                                                            eprintln(("fixed " + count + " issue(s) in " + path).as_str())
                                                         };
                                                 }
                                             } else { if(cfg.fix and { cfg.dry_run }
                                                 and { not(cfg.json) }) {
-                                                eprintln(str_cat((
-                                                    "would fix ",
-                                                    count,
-                                                    " issue(s) in ",
-                                                    path
-                                                )).as_str())
+                                                eprintln(("would fix " + count + " issue(s) in " + path).as_str())
                                             }; }
                                         };
                                         lint_source(path, fixed, &cfg, &mut findings)
@@ -2043,7 +1965,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                             }
                     };
                     if(cfg.json) {
-                        print(str_cat((format_json(&findings).as_str(), "\n")).as_str())
+                        print((format_json(&findings).as_str() + "\n").as_str())
                     } else {
                         print_human(&findings)
                     };

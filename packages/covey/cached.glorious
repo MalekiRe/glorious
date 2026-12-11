@@ -39,11 +39,11 @@ fn main() -> i64 {
     discard(app.world.spawn_bundle((Position(0), T0)));
     discard(app.world.spawn_bundle((Position(0), T1)));
     app.emit(&Update);
-    say(seen_of(&app.world, seen));
+    println(seen_of(&app.world, seen));
     discard(app.world.spawn_bundle((Position(0), T2)));
     discard(app.world.spawn_bundle((Position(0), T3)));
     app.emit(&Update);
-    say(seen_of(&app.world, seen));
+    println(seen_of(&app.world, seen));
     for(0..2) { _ =>
         discard(app.world.spawn_bundle((Position(0), T4)));
         discard(app.world.spawn_bundle((Position(0), T5)));
@@ -51,13 +51,13 @@ fn main() -> i64 {
         discard(app.world.spawn_bundle((Position(0), T0, T6)));
 };
     app.emit(&Update);
-    say(seen_of(&app.world, seen));
+    println(seen_of(&app.world, seen));
     // (A new world in the app's place.)
     let mut fresh = World::new();
     let seen = fresh.spawn_bundle((Seen(0),));
     discard(fresh.spawn_bundle((Position(0), T5)));
     app.world = fresh;
     app.emit(&Update);
-    say(seen_of(&app.world, seen));
+    println(seen_of(&app.world, seen));
     0
 }

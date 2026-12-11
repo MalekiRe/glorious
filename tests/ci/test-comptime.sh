@@ -260,7 +260,7 @@ fn main() / {Console} {
     let p5 = pow_n(5, 2);
     let s_scaled = step(4, true, 1);
     let s_plain = step(4, false, 1);
-    println(str_cat((p0, "|", p4, "|", p5, "|", s_scaled, "|", s_plain)).as_str())
+    println(("" + p0 + "|" + p4 + "|" + p5 + "|" + s_scaled + "|" + s_plain).as_str())
 }
 EOF
 
@@ -437,7 +437,7 @@ fn main() / {Console} {
     println(serialize_struct(&u).as_str());
     println(serialize_debug(&m).as_str());
     println(serialize_struct(&tup).as_str());
-    println(str_cat((sum_field_sizes(&u), "|", p.a, "|", p.b)).as_str())
+    println(("" + sum_field_sizes(&u) + "|" + p.a + "|" + p.b).as_str())
 }
 EOF
 

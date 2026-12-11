@@ -249,8 +249,8 @@ fn main() -> i64 {
         m = m + 1
     };
 
-    say(solved);
-    say(total_cost);
-    say(total_expanded);
+    println(solved);
+    println(total_cost);
+    println(total_expanded);
     checksum
 }

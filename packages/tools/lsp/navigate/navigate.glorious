@@ -317,9 +317,9 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
 const AST_CACHE_DIR: &'static str = "<lsp-ast-cache>";
 
 fn has_mod_decl(src: &str, name: &str) -> Bool {
-    let s1 = str_cat(("mod ", name, ";"));
-    let s2 = str_cat(("mod ", name, " {"));
-    let s3 = str_cat(("mod ", name, "{"));
+    let s1 = "mod " + name + ";";
+    let s2 = "mod " + name + " {";
+    let s3 = "mod " + name + "{";
     src.contains(s1.as_str()) or { src.contains(s2.as_str()) } or { src.contains(s3.as_str()) }
 }
 
@@ -337,11 +337,11 @@ fn find_virtual_real(map: &Vec<(String, String)>, vpath: &str) -> Option<String>
 fn map_dep_virtual(root_dir: &str, mounts: &Vec<DepMount>, path: &str) -> Option<Option<String>> {
     for(0..mounts.len()) { i =>
         let m = &mounts[i];
-        let flat = joined(root_dir, str_cat((m.name.as_str(), ".glorious")).as_str());
+        let flat = joined(root_dir, (m.name.as_str() + ".glorious").as_str());
         if(path == flat.as_str()) { return(Some(None), @map_dep_virtual) };
-        let vpref = str_cat((joined(root_dir, m.name.as_str()), "/"));
+        let vpref = "" + joined(root_dir, m.name.as_str()) + "/";
         if(path.starts_with(vpref.as_str())) {
-            let ventry = str_cat((vpref.as_str(), m.name.as_str(), ".glorious"));
+            let ventry = vpref.as_str() + m.name.as_str() + ".glorious";
             let real = if(path == ventry.as_str()) {
                 clone(&m.entry_file)
             } else {
@@ -798,13 +798,13 @@ fn refusal(p: &Program, t: Target) -> Option<String> {
             while({ why.is_none() and { k < g.len() } }) {
                 let x = &p.decls[g[k]];
                 let gname = x.global.as_str();
-                if(x.file == NO or { p.files[x.file].library }) { why = Some(str_cat(("`", gname, "` is the library's: it is not renamed"))) }
-                else if(x.kind == K_MODULE) { why = Some(str_cat(("`", gname, "` is a module: renaming it would rename its file, which is not done"))) }
-                else if(x.kind == K_METHOD) { why = Some(str_cat(("`", gname, "` is a trait's function: its implementations are not named by it, and would not be renamed"))) }
+                if(x.file == NO or { p.files[x.file].library }) { why = Some("`" + gname + "` is the library's: it is not renamed") }
+                else if(x.kind == K_MODULE) { why = Some("`" + gname + "` is a module: renaming it would rename its file, which is not done") }
+                else if(x.kind == K_METHOD) { why = Some("`" + gname + "` is a trait's function: its implementations are not named by it, and would not be renamed") }
                 else if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
                     let old = text_of_ref(p, x.file, x.start, x.end);
                     if(written_after_dot(p, old)) {
-                        why = Some(str_cat(("`", gname, "`: `.", old, "` is written in the program, and what that means is left to types: it is not renamed")))
+                        why = Some("`" + gname + "`: `." + old + "` is written in the program, and what that means is left to types: it is not renamed")
                     };
                 } else { () };
                 k = k + 1

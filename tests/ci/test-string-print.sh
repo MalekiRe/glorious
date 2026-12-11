@@ -277,8 +277,8 @@ fn main() / Console {
     println(Point { x: 3, y: 4 });
 
     // Backwards-compatible say & say_debug
-    say("legacy_say");
-    say_debug((1, "two"));
+    println("legacy_say");
+    println(format_debug(&((1, "two"))));
 
     // Prelude eprint & eprintln
     eprint("err:");

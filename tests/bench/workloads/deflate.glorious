@@ -345,11 +345,11 @@ fn adler32(data: &Vec<u8>) -> i64 {
 fn main() -> i64 {
     let mut rng = Rng { state: 271828 };
     let data = generate(&mut rng, 3000000);
-    say(data.len());
-    say(adler32(&data));
+    println(data.len());
+    println(adler32(&data));
     let (packed, matches) = compress(&data);
-    say(matches);
-    say(packed.len());
+    println(matches);
+    println(packed.len());
     let back = decompress(&packed);
     let same = back.len() == data.len() and { adler32(&back) == adler32(&data) } and { back == data };
     if(same) { 1 } else { 0 }

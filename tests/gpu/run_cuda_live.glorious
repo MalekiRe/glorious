@@ -17,7 +17,7 @@ fn f32_close(a: f32, b: f32) -> Bool {
 fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
@@ -33,11 +33,11 @@ fn main() {
         for(0..ptx_bytes.len()) { i => ptx.push(char(int(ptx_bytes[i])) else { ' ' }) };
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
-        println(str_cat(("GPU: ", ctx.device_name().as_str())).as_str());
+        println(("GPU: " + ctx.device_name().as_str()).as_str());
 
         let m = match(ctx.load_ptx(ptx.as_str())) {
             Ok(md) => md,
-            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(3i32)
+            Err((rc, log)) => eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str()); exit(3i32)
         };
 
         // ---- Test 1: saxpy (N = 1024)

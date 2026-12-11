@@ -69,7 +69,7 @@ fn lines(all: Vec<(i64, String)>) -> Vec<String> {
 };
     out
 }
-fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => say(&xs[i]); } }
+fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => println(&xs[i]); } }
 fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
 
 fn watch(members: &mut Query<(&Name, To<InSquad, (&Name,)>), (Related<InSquad>,)>, trees: &mut Query<(&Name, From<InSquad, From<InSquad, Entity>>)>, log: &mut Single<(&mut Log,), ()>) {
@@ -97,8 +97,8 @@ fn main() -> i64 {
     discard(app.world.relate(m1, Tagged, beta));
     discard(app.world.relate(m2, Tagged, beta));
     app.emit(&Update);
-    say(fuel(&app.world, alpha).to_string() + " " + fuel(&app.world, beta).to_string().as_str());
-    say(fuel(&app.world, m1).to_string() + " " + fuel(&app.world, m2).to_string().as_str() + " " + fuel(&app.world, m3).to_string().as_str());
+    println(fuel(&app.world, alpha).to_string() + " " + fuel(&app.world, beta).to_string().as_str());
+    println(fuel(&app.world, m1).to_string() + " " + fuel(&app.world, m2).to_string().as_str() + " " + fuel(&app.world, m3).to_string().as_str());
 
     let mut rows = Vec::new();
     app.world.query<(&Name, To<InSquad, (&Name,)>, From<InSquad, &Name>)>().for_each() { n, to, from =>
@@ -117,7 +117,7 @@ fn main() -> i64 {
         let ts = sort(ts); let fs = sort(fs); Vec::push(&mut tags, (n.0, format_debug(&ts) + " " + format_debug(&fs).as_str()));
     };
     say_all(lines(tags));
-    say("--");
+    println("--");
 
     let mut app = App::new().relation<InSquad>().register<Name>().register<Log>().add_systems(Update, watch).build();
     let top = app.world.spawn_bundle((Name(0),));
@@ -134,8 +134,8 @@ fn main() -> i64 {
             let sorted = (sort(firsts));
             let mut shown = Vec::new();
             for(0..len_at(&sorted)) { k => Vec::push(&mut shown, String::from("(") + (sorted[k] / 100).to_string().as_str() + ", " + (sorted[k] % 100).to_string().as_str() + ")"); };
-            say(String::from("[") + std::text::join(shown, ", ").as_str() + "]");
-            say(l.1),
+            println(String::from("[") + std::text::join(shown, ", ").as_str() + "]");
+            println(l.1),
         None => ()
     };
     0

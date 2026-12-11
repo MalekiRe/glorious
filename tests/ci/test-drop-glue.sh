@@ -117,7 +117,7 @@ run_case() {
 cat > "$work/01_direct_drop.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 impl Spy {
     fn new(id: i64) -> Spy { Spy { id: id } }
@@ -127,9 +127,9 @@ fn main() {
     {
         let b = Spy::new(2);
         let c = Spy::new(3);
-        say(100)
+        println(100)
     };
-    say(200)
+    println(200)
 }
 EOF
 cat > "$work/01_direct_drop.expect" << 'EOF'
@@ -145,20 +145,20 @@ run_case 01_direct_drop
 cat > "$work/02_struct_field.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy, n: i64 }
 struct Pair { a: Spy, b: Spy }
 fn main() {
     {
         let h = Holder { d: Spy { id: 10 }, n: 99 };
-        say(h.n)
+        println(h.n)
     };
     {
         let p = Pair { a: Spy { id: 20 }, b: Spy { id: 21 } };
-        say(100)
+        println(100)
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/02_struct_field.expect" << 'EOF'
@@ -175,7 +175,7 @@ run_case 02_struct_field
 cat > "$work/03_nested_struct.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Inner { d: Spy }
 struct Mid { inner: Inner, tag: Spy }
@@ -186,9 +186,9 @@ fn main() {
             mid: Mid { inner: Inner { d: Spy { id: 1 } }, tag: Spy { id: 2 } },
             tail: Spy { id: 3 }
         };
-        say(0)
+        println(0)
     };
-    say(99)
+    println(99)
 }
 EOF
 cat > "$work/03_nested_struct.expect" << 'EOF'
@@ -204,16 +204,16 @@ run_case 03_nested_struct
 cat > "$work/04_tuple_and_array.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 fn main() {
     {
         let t = (Spy { id: 1 }, Spy { id: 2 }, (Spy { id: 3 }, 42));
-        say(t.2.1)
+        println(t.2.1)
     };
     {
         let arr = [Spy { id: 10 }, Spy { id: 11 }, Spy { id: 12 }];
-        say(arr[0].id)
+        println(arr[0].id)
     };
     {
         // Array of 40 heap-allocated Strings exercises the >32 loop drop glue path + LSan check
@@ -239,9 +239,9 @@ fn main() {
             String::from("aaaaaaaaaaaaaaaaaaaaaaaaa36"), String::from("aaaaaaaaaaaaaaaaaaaaaaaaa37"),
             String::from("aaaaaaaaaaaaaaaaaaaaaaaaa38"), String::from("aaaaaaaaaaaaaaaaaaaaaaaaa39")
         ];
-        say(big[39].len())
+        println(big[39].len())
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/04_tuple_and_array.expect" << 'EOF'
@@ -262,7 +262,7 @@ run_case 04_tuple_and_array
 cat > "$work/05_enum_variants.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy }
 enum E {
@@ -278,24 +278,24 @@ fn main() {
     {
         let o1: Option<Spy> = Some(Spy { id: 1 });
         let o2: Option<Spy> = None;
-        say(100)
+        println(100)
     };
     {
         let r1: Result<Spy, Spy> = Ok(Spy { id: 2 });
         let r2: Result<Spy, Spy> = Err(Spy { id: 3 });
-        say(200)
+        println(200)
     };
     {
         let e1 = E::A(Spy { id: 10 }, Spy { id: 11 });
         let e2 = E::B(555);
         let e3 = E::C(Holder { d: Spy { id: 12 } });
-        say(300)
+        println(300)
     };
     {
         let xs = List::Cons(Spy { id: 30 }, List::Cons(Spy { id: 31 }, List::Cons(Spy { id: 32 }, List::Nil)));
-        say(400)
+        println(400)
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/05_enum_variants.expect" << 'EOF'
@@ -320,7 +320,7 @@ run_case 05_enum_variants
 cat > "$work/06_unused_params.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy, n: i64 }
 fn take_unused(s: Spy) {}
@@ -331,18 +331,18 @@ fn two_params(a: Spy, b: Spy) {}
 fn call_clo(f: fn(Spy) -> i64, s: Spy) -> i64 { f(s) }
 fn main() {
     take_unused(Spy { id: 1 });
-    say(10);
+    println(10);
     let mut v: Vec<i64> = Vec::new();
     Vec::push(&mut v, 1); Vec::push(&mut v, 2); Vec::push(&mut v, 3);
     eat_vec(v);
     take_wild(Spy { id: 2 });
-    say(20);
-    say(read_field(Holder { d: Spy { id: 3 }, n: 77 }));
+    println(20);
+    println(read_field(Holder { d: Spy { id: 3 }, n: 77 }));
     two_params(Spy { id: 4 }, Spy { id: 5 });
-    say(30);
-    say(call_clo(fn(s: Spy) -> i64 { 88 }, Spy { id: 6 }));
-    say(call_clo(fn(_: Spy) -> i64 { 89 }, Spy { id: 7 }));
-    say(999)
+    println(30);
+    println(call_clo(fn(s: Spy) -> i64 { 88 }, Spy { id: 6 }));
+    println(call_clo(fn(_: Spy) -> i64 { 89 }, Spy { id: 7 }));
+    println(999)
 }
 EOF
 cat > "$work/06_unused_params.expect" << 'EOF'
@@ -367,7 +367,7 @@ run_case 06_unused_params
 cat > "$work/07_temporaries.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy, n: i64 }
 struct Pair { a: Spy, b: Spy }
@@ -382,26 +382,26 @@ fn mk_vec() -> Vec<i64> {
 fn mk_long_str() -> String { String::from("hello-heap-allocated-string-12345") }
 fn main() {
     mk_spy(99);
-    say(1);
+    println(1);
     let _ = mk_spy(88);
-    say(2);
+    println(2);
     let n1 = mk_vec().len();
-    say(n1);
+    println(n1);
     let n2 = mk_long_str().len();
-    say(n2);
+    println(n2);
     let eq = mk_long_str().as_str() == "hello-heap-allocated-string-12345";
-    say(if(eq) { 1 } else { 0 });
+    println(if(eq) { 1 } else { 0 });
     {
-        say((&mk_spy(77)).id)
+        println((&mk_spy(77)).id)
     };
-    say(3);
+    println(3);
     let Holder { n: x, .. } = mk_holder(50, 500);
-    say(x);
+    println(x);
     {
         let Pair { a: kept, .. } = mk_pair(60, 61);
-        say(kept.id)
+        println(kept.id)
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/07_temporaries.expect" << 'EOF'
@@ -428,41 +428,41 @@ run_case 07_temporaries
 cat > "$work/08_moved_no_double_drop.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy, n: i64 }
 struct Pair { a: Spy, b: Spy }
-fn consume(s: Spy) / Console { say(1000 + s.id) }
+fn consume(s: Spy) / Console { println(1000 + s.id) }
 fn cond_move(c: Bool, id: i64) / Console {
     let s = Spy { id: id };
-    if(c) { consume(s) } else { say(0) };
-    say(50)
+    if(c) { consume(s) } else { println(0) };
+    println(50)
 }
 fn main() {
     {
         let s = Spy { id: 1 };
         consume(s);
-        say(10)
+        println(10)
     };
     {
         let h = Holder { d: Spy { id: 2 }, n: 0 };
         let d = h.d;
-        say(20)
+        println(20)
     };
     {
         let p = Pair { a: Spy { id: 3 }, b: Spy { id: 4 } };
         let x = p.a;
         consume(x);
-        say(30)
+        println(30)
     };
     cond_move(true, 5);
     cond_move(false, 6);
     {
         let s = Spy { id: 7 };
         let opt = Some(Holder { d: s, n: 0 });
-        say(40)
+        println(40)
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/08_moved_no_double_drop.expect" << 'EOF'
@@ -491,15 +491,15 @@ run_case 08_moved_no_double_drop
 cat > "$work/09_overwrite_early_custom.glorious" << 'EOF'
 struct Spy { id: i64 }
 impl Drop for Spy {
-    fn drop(self: &mut Spy) { std::host::console(fn() { say(self.id) }) }
+    fn drop(self: &mut Spy) { std::host::console(fn() { println(self.id) }) }
 }
 struct Holder { d: Spy }
 struct Pair { a: Spy, b: Spy }
 struct CustomOuter { a: Spy, b: Spy }
 impl Drop for CustomOuter {
-    fn drop(self: &mut CustomOuter) { std::host::console(fn() { say(777) }) }
+    fn drop(self: &mut CustomOuter) { std::host::console(fn() { println(777) }) }
 }
-fn consume(s: Spy) / Console { say(1000 + s.id) }
+fn consume(s: Spy) / Console { println(1000 + s.id) }
 fn early_ret(flag: Bool, p: Holder) -> i64 / Console {
     let h = Holder { d: Spy { id: 20 } };
     let t = (Spy { id: 21 }, Spy { id: 22 });
@@ -511,23 +511,23 @@ fn main() {
     {
         let mut s = Spy { id: 1 };
         s = Spy { id: 2 };
-        say(100)
+        println(100)
     };
     // Self-consuming String overwrite (ASan/LSan checks no UAF / double-free / leak)
     {
         let mut s = String::from("aaaaaaaaaaaaaaaaaaaaaaaaa");
         s = s + "bbbbbbbbbbbbbbbbbbbbbbbbb";
-        say(s.len())
+        println(s.len())
     };
     // Partial-move restore
     {
         let mut p = Pair { a: Spy { id: 10 }, b: Spy { id: 11 } };
         consume(p.a);
         p.a = Spy { id: 12 };
-        say(200)
+        println(200)
     };
     // Early return drops live aggregates + param
-    say(early_ret(true, Holder { d: Spy { id: 19 } }));
+    println(early_ret(true, Holder { d: Spy { id: 19 } }));
     // Loop break + labeled block exit drop live aggregates
     {
         let mut i = 0;
@@ -542,9 +542,9 @@ fn main() {
     // Custom impl Drop runs BEFORE field drops (which run in reverse declaration order)
     {
         let c = CustomOuter { a: Spy { id: 40 }, b: Spy { id: 41 } };
-        say(300)
+        println(300)
     };
-    say(999)
+    println(999)
 }
 EOF
 cat > "$work/09_overwrite_early_custom.expect" << 'EOF'
@@ -606,17 +606,17 @@ fn early_bag(flag: Bool) -> usize {
 fn main() {
     let mut b = mk_bag(1);
     b = mk_bag(2);
-    say(drop_unused_bag(b));
-    say(early_bag(true));
+    println(drop_unused_bag(b));
+    println(early_bag(true));
     // Statement temporary Bag + borrowing temporary
     mk_bag(3);
-    say((&mk_bag(4)).items.len());
+    println((&mk_bag(4)).items.len());
     // Vec<Vec<String>> nested heap drop
     let mut vv: Vec<Vec<String>> = Vec::new();
     let mut inner: Vec<String> = Vec::new();
     Vec::push(&mut inner, mk_str("deep", 99));
     Vec::push(&mut vv, inner);
-    say(vv.len())
+    println(vv.len())
 }
 EOF
 cat > "$work/10_heap_collections_asan.expect" << 'EOF'

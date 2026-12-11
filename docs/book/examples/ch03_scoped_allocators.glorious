@@ -35,11 +35,5 @@ fn main() / {Console} {
         s.len() as i64
     };
 
-    println(str_cat((
-        "arena_len=", arena_len,
-        " arena_live=", outer_stats.live_bytes,
-        " bump_last=", bump_len,
-        " bump_heap_allocs=", bump_outer.alloc_count,
-        " clean=", clean
-    )))
+    println("arena_len=" + arena_len + " arena_live=" + outer_stats.live_bytes + " bump_last=" + bump_len + " bump_heap_allocs=" + bump_outer.alloc_count + " clean=" + clean)
 }

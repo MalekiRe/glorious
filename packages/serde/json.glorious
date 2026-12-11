@@ -814,9 +814,9 @@ fn check_i64_range(val: &JsonValue, lo: i64, hi: i64, ty: &str) -> Result<i64, J
     match(val) {
         JsonValue::Int(n) =>
             if(*n < lo or { *n > hi }) {
-                Err(json_err_owned(0usize, str_cat(("integer ", *n, " out of range for ", ty))))
+                Err(json_err_owned(0usize, "integer " + *n + " out of range for " + ty))
             } else { Ok(*n) },
-        _ => Err(json_err_owned(0usize, str_cat(("expected integer for ", ty))))
+        _ => Err(json_err_owned(0usize, "expected integer for " + ty))
     }
 }
 
@@ -1008,7 +1008,7 @@ pub fn from_json_value_into<T>(dst: &mut T, val: &JsonValue) -> Result<(), JsonE
                     if(JsonValue::get(val, name)) { fv =>
                         match(JsonDecode::decode_json(field, fv)) {
                             Ok(_) => (),
-                            Err(e) => fail = Some(json_err_owned(e.pos, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                            Err(e) => fail = Some(json_err_owned(e.pos, "field '" + name + "': " + e.msg.as_str()))
                         }
                     };
                 };
@@ -1027,9 +1027,9 @@ pub fn from_json_value_into_strict<T>(dst: &mut T, val: &JsonValue) -> Result<()
                     match(JsonValue::get(val, name)) {
                         Some(fv) => match(JsonDecode::decode_json(field, fv)) {
                             Ok(_) => (),
-                            Err(e) => fail = Some(json_err_owned(e.pos, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                            Err(e) => fail = Some(json_err_owned(e.pos, "field '" + name + "': " + e.msg.as_str()))
                         },
-                        None => fail = Some(json_err_owned(0usize, str_cat(("missing required field '", name, "'"))))
+                        None => fail = Some(json_err_owned(0usize, "missing required field '" + name + "'"))
                     }
                 };
             };

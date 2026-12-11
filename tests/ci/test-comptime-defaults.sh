@@ -398,11 +398,7 @@ fn main() / {Console} {
     let gen_ok = (wi1 == wi2) and { ws1 == ws2 } and { cl == cl2 } and { cr == cr2 } and { cl != cr }
         and { Hash::hash(&ws1) == Hash::hash(&ws2) } and { Hash::hash(&cr) == Hash::hash(&cr2) };
 
-    println(str_cat((
-        c_v1, ",", c_v2, ",", c_miss, "|",
-        rv0.as_str(), ",", rv1.as_str(), ",", rv2.as_str(), ",", rv_miss.as_str(), "|",
-        format(&gen_ok).as_str(), ",", format(&co_ok).as_str(), ",", format(&crf_ok).as_str()
-    )).as_str())
+    println(("" + c_v1 + "," + c_v2 + "," + c_miss + "|" + rv0.as_str() + "," + rv1.as_str() + "," + rv2.as_str() + "," + rv_miss.as_str() + "|" + format(&gen_ok).as_str() + "," + format(&co_ok).as_str() + "," + format(&crf_ok).as_str()).as_str())
 }
 EOF
 

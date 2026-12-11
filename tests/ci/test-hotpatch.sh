@@ -106,7 +106,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -191,7 +191,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -242,7 +242,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -344,7 +344,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -412,7 +412,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -495,7 +495,7 @@ fn main() {
         let mut i = 0;
         while({ i < 600 }) {
             let v = compute(&mut st);
-            println(str_cat(("tick c=", st.counter, " m=", st.multiplier, " val=", v)).as_str());
+            println(("tick c=" + st.counter + " m=" + st.multiplier + " val=" + v).as_str());
             sleep(Duration::from_millis(50));
             i = i + 1
         }
@@ -544,7 +544,7 @@ fn main() {
     run_host(fn() {
         let mut st = State { counter: 0, multiplier: 10 };
         let v = compute(&mut st);
-        println(str_cat(("v=", v)).as_str())
+        println(("v=" + v).as_str())
     })
 }
 EOF
@@ -578,7 +578,7 @@ fn main() {
     run_host(fn() {
         let mut st = State { counter: 0, multiplier: 10 };
         let v = compute(&mut st, 2);
-        println(str_cat(("v=", v)).as_str())
+        println(("v=" + v).as_str())
     })
 }
 EOF
@@ -613,7 +613,7 @@ fn main() {
     run_host(fn() {
         let mut st = State { counter: 0, multiplier: 10 };
         let v = compute(&mut st);
-        println(str_cat(("v=", v)).as_str())
+        println(("v=" + v).as_str())
     })
 }
 EOF
@@ -648,7 +648,7 @@ fn main() {
     run_host(fn() {
         let mut st = State { counter: 0, multiplier: 10 };
         let v = compute(&mut st);
-        println(str_cat(("v=", v)).as_str())
+        println(("v=" + v).as_str())
     })
 }
 EOF

@@ -13,7 +13,7 @@ effect AppClock {
 }
 
 fn emit_stub(name: &str) / {Emit} {
-    emit_line(str_cat(("fn ", name, "()")));
+    emit_line("fn " + name + "()");
     emit_line(String::from("end"))
 }
 
@@ -46,7 +46,7 @@ where
 
 fn stamp_event(tag: &str) -> i64 / {AppClock, Emit} {
     let t = now_ms();
-    emit_line(str_cat((tag, "@", t)));
+    emit_line("" + tag + "@" + t);
     t
 }
 
@@ -65,10 +65,5 @@ fn main() / {Console} {
         }
     });
 
-    say(str_cat((
-        "lines=", Vec::len(&lines),
-        " first=", first_sq,
-        " ts=", ts,
-        " log=", logs[0].as_str()
-    )))
+    println("lines=" + Vec::len(&lines) + " first=" + first_sq + " ts=" + ts + " log=" + logs[0].as_str())
 }

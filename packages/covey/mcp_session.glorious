@@ -78,18 +78,18 @@ fn main() -> i64 {
     let list = client.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     let none = client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
     session.pump(&mut app);
-    say(match(try_recv(&init)) { Some(t) => t.as_str().contains("\"serverInfo\""), None => false });
+    println(match(try_recv(&init)) { Some(t) => t.as_str().contains("\"serverInfo\""), None => false });
     let tools = match(try_recv(&list)) { Some(t) => t, None => String::new() };
     let wanted = ["overview", "explain", "history", "step", "what_if", "why_not", "asm"];
     let mut all_there = true;
     for(0..7) { k => let named = String::from("\"name\":\"") + wanted[k] + "\""; if(tools.as_str().contains(named.as_str())) { () } else { all_there = false }; };
-    say(all_there);
-    say(match(try_recv(&none)) { Some(_) => false, None => true });
+    println(all_there);
+    println(match(try_recv(&none)) { Some(_) => false, None => true });
 
     let emitted = client.call("emit", object(Vec::from_array([("label", jstr("Update")), ("count", JNum(3))])));
     session.pump(&mut app);
-    say(reply_text(emitted));
-    say(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
+    println(reply_text(emitted));
+    println(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
 
     let entity_text = e.index.to_string() + "v" + e.generation.to_string().as_str();
     let entity = entity_text.as_str();
@@ -101,16 +101,16 @@ fn main() -> i64 {
     let missing = client.call("entity", args(Vec::from_array([("id", "999v0")])));
     session.pump(&mut app);
     let overview = reply_text(overview);
-    say(overview.as_str().starts_with("frame 3"));
-    say(overview.as_str().contains("labels you can emit/step: Update"));
-    say(reply_text(shown_entity).as_str().contains("Hp = Hp(44)"));
+    println(overview.as_str().starts_with("frame 3"));
+    println(overview.as_str().contains("labels you can emit/step: Update"));
+    println(reply_text(shown_entity).as_str().contains("Hp = Hp(44)"));
     let explained = reply_text(explained);
-    say(explained.as_str().contains("apply_damage") and { explained.as_str().contains("reads:") } and { explained.as_str().contains("ramp") });
+    println(explained.as_str().contains("apply_damage") and { explained.as_str().contains("reads:") } and { explained.as_str().contains("ramp") });
     let first_text = reply_text(first);
-    say(leading(first_text.as_str(), 16));
+    println(leading(first_text.as_str(), 16));
     let stepped_text = reply_text(stepped);
-    say(leading(stepped_text.as_str(), 16));
-    say(is_error(missing));
+    println(leading(stepped_text.as_str(), 16));
+    println(is_error(missing));
 
     // (With Damage raised, Hp drops further in the edited copy only.)
     let what_if = client.call("what_if", object(Vec::from_array([("label", jstr("Update")), ("frames", JNum(1)),
@@ -118,14 +118,14 @@ fn main() -> i64 {
     let before = match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 };
     session.pump(&mut app);
     let what_if = reply_text(what_if);
-    say(what_if.as_str().contains("Hp: Hp(") and { what_if.as_str().contains("Damage: Damage(") });
-    say(match(app.world.get<Hp>(e)) { Some(h) => h.0 == before, None => false });
-    say(what_if.as_str().contains("Hp: Hp(23)"));
+    println(what_if.as_str().contains("Hp: Hp(") and { what_if.as_str().contains("Damage: Damage(") });
+    println(match(app.world.get<Hp>(e)) { Some(h) => h.0 == before, None => false });
+    println(what_if.as_str().contains("Hp: Hp(23)"));
 
     let paused = client.call("pause", args(Vec::new()));
     let resumed = client.call("resume", args(Vec::new()));
     session.pump(&mut app);
-    say(reply_text(paused));
-    say(reply_text(resumed));
+    println(reply_text(paused));
+    println(reply_text(resumed));
     0
 }

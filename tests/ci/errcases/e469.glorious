@@ -10,13 +10,13 @@ fn out(b: &mut DepthBudget, permit: DepthPermit) -> i64 {
 }
 fn main() -> usize {
     let mut steps = StepBudget::new(10);
-    say(StepBudget::charge(&mut steps, 4) is Ok(_));
-    say(match(StepBudget::charge(&mut steps, 7)) { Ok(_) => 0 - 1, Err(e) => e.remaining });
+    println(StepBudget::charge(&mut steps, 4) is Ok(_));
+    println(match(StepBudget::charge(&mut steps, 7)) { Ok(_) => 0 - 1, Err(e) => e.remaining });
     let mut memory = MemoryBudget::named(100, 1);
     let mut other = MemoryBudget::named(100, 2);
     let got = match(MemoryBudget::charge(&mut memory, 60)) {
         Ok(charge) =>
-            say(MemoryBudget::remaining(&memory));
+            println(MemoryBudget::remaining(&memory));
             // Given to the wrong budget, it comes back; then to the right one.
             match(MemoryBudget::release(&mut other, charge)) {
                 Ok(_) => 0 - 1,
@@ -24,8 +24,8 @@ fn main() -> usize {
             },
         Err(_) => 0
     };
-    say(got);
-    say(MemoryBudget::remaining(&memory));
+    println(got);
+    println(MemoryBudget::remaining(&memory));
     let mut depth = DepthBudget::new(2);
     let level = match(DepthBudget::enter(&mut depth)) {
         Ok(outer) => match(DepthBudget::enter(&mut depth)) {
@@ -40,13 +40,13 @@ fn main() -> usize {
         },
         Err(_) => 0
     };
-    say(level);
-    say(DepthBudget::depth(&depth));
+    println(level);
+    println(DepthBudget::depth(&depth));
     let mut log: UndoLog<&'static str> = UndoLog::new();
     UndoLog::push(&mut log, "a");
     let mark = UndoLog::mark(&log);
     UndoLog::push(&mut log, "b");
     UndoLog::push(&mut log, "c");
-    say(match(UndoLog::rollback_take(&mut log, mark)) { Ok(records) => records, Err(_) => std::vec::Vec::new() });
+    println(match(UndoLog::rollback_take(&mut log, mark)) { Ok(records) => records, Err(_) => std::vec::Vec::new() });
     UndoLog::len(&log)
 }

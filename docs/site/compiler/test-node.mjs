@@ -106,7 +106,7 @@ pass("raw VFS populated from library-vfs.json", `${vfsCount} .glorious files`);
 {
   const validSrc = `fn add(a: i64, b: i64) -> i64 { a + b }
 fn main() / {Console} {
-    say(add(20, 22))
+    println(add(20, 22))
 }
 `;
   const s = rawWriteStr(validSrc);
@@ -145,7 +145,7 @@ fn fib(n: i64) -> i64 {
 
 fn main() / {Console} {
     println("glorious-in-wasm");
-    say(fib(12))
+    println(fib(12))
 }
 `;
   const t0 = performance.now();
@@ -185,13 +185,13 @@ const gpuKernelSrc = `use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_glob
 #[gpu_kernel]
 pub fn saxpy_kernel(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_fma(a, xv, yv))
         }
-    }
+    };
 }
 `;
 

@@ -168,7 +168,7 @@ fn main() -> i64 {
         checksum = (checksum * 31 + v) % MODULUS;
         i = i + 1
     };
-    say(text.len());
-    say(tokens.len());
+    println(text.len());
+    println(tokens.len());
     checksum
 }

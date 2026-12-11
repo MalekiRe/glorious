@@ -481,7 +481,7 @@ fn rot_ext_rt_id(nm: &str) -> usize {
 fn sfn_sym_name(f: &SFn) -> String {
     if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
     else if(not(f.sym_name.is_empty())) { clone(&f.sym_name) }
-    else { str_cat(("__glo_fn_", f.id)) }
+    else { "__glo_fn_" + f.id }
 }
 
 fn hex_u64(v: i64) -> String {
@@ -504,7 +504,7 @@ fn static_sym_name(bs: &Vec<u8>) -> String {
         h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
         h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
     };
-    str_cat(("__gs_", hex_u64(h1).as_str(), hex_u64(h2).as_str(), "_", bs.len()))
+    "__gs_" + hex_u64(h1).as_str() + hex_u64(h2).as_str() + "_" + bs.len()
 }
 
 fn is_exported_sfn(f: &SFn) -> Bool { f.export_kind == EXP_C and { not(f.export_sym.is_empty()) } }
@@ -544,7 +544,7 @@ fn ov_ir_ty(ty: STy) -> IrTy { if(ty is STy::I32) { IrTy::OvI32 } else { IrTy::O
 fn ov_fn_name(k: usize, is64: Bool) -> String {
     let op = if(k == 0) { "uadd" } else if(k == 1) { "sadd" } else if(k == 2) { "usub" }
         else if(k == 3) { "ssub" } else if(k == 4) { "umul" } else { "smul" };
-    str_cat(("llvm.", op, ".with.overflow.", if(is64) { "i64" } else { "i32" }))
+    "llvm." + op + ".with.overflow." + (if(is64) { "i64" } else { "i32" })
 }
 
 // ---------------------------------------------------------------- Per-function SProg -> IrFnBody lowering
@@ -2610,7 +2610,7 @@ fn emit_shard_bc_ex(
         let mf_f = &m.dbg_files[m.dbg_main_file];
         m.source_filename = if(mf_f.directory.is_empty() or { mf_f.directory.as_str() == "." }) {
             clone(&mf_f.filename)
-        } else { str_cat((mf_f.directory.as_str(), "/", mf_f.filename.as_str())) };
+        } else { mf_f.directory.as_str() + "/" + mf_f.filename.as_str() };
         let mut def_sp_ix: Vec<usize> = Vec::filled(def_order.len(), BC_NONE);
         for(0..def_order.len()) { di =>
             let fi = def_order[di];
@@ -2839,7 +2839,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         let fi = live_fns[li];
         if(owner_mod[fi].is_empty()) {
             owner_mod[fi] = String::from("__root");
-            owner_fn[fi] = str_cat(("__fn_", sp.fns[fi].core_id))
+            owner_fn[fi] = "__fn_" + sp.fns[fi].core_id
         };
     };
     // Measure instruction count per module and split oversized mega-modules (>8000 insts)
@@ -2869,7 +2869,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
                     let k = if(k_raw > n_shards) { n_shards } else { k_raw };
                     if(k > 1) {
                         let sub = hash_mod_key(owner_fn[fi].as_str()) % k;
-                        owner_mod[fi] = str_cat((owner_mod[fi].as_str(), "#", sub))
+                        owner_mod[fi] = owner_mod[fi].as_str() + "#" + sub
                     };
                 };
             };
@@ -3814,7 +3814,7 @@ fn stable_sym_digits(key: &str) -> String {
     ch_str(&mut h, key);
     let pos = int_and(int_xor(h.h1, int_wrapping_mul(h.h2, 1099511628211i64)), 4611686018427387903i64);
     let num = if(pos < 1000i64) { pos + 1000i64 } else { pos };
-    str_cat(("__glo_fn_", num))
+    "__glo_fn_" + num
 }
 
 pub struct CoreShardPlan {
@@ -4045,7 +4045,7 @@ pub fn plan_ssa_bc_shards(
         let fi = live_core[li];
         if(is_exp_core[fi] or { not(lib_mode) and { st_has_main } and { fi == st_entry } }) {
             owner_mod[fi] = String::from("__exp");
-            owner_fn[fi] = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { clone(&p.names[fi]) } else { str_cat(("__exp_", fi)) };
+            owner_fn[fi] = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { clone(&p.names[fi]) } else { "__exp_" + fi };
             Vec::push(&mut bfs, fi)
         } else if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) {
             let nm = p.names[fi].as_str();
@@ -4088,7 +4088,7 @@ pub fn plan_ssa_bc_shards(
         let fi = live_core[li];
         if(owner_mod[fi].is_empty()) {
             owner_mod[fi] = String::from("__root");
-            owner_fn[fi] = str_cat(("__fn_", fi))
+            owner_fn[fi] = "__fn_" + fi
         };
     };
     // Split mega-modules (>1600 Core terms) stably into ~1200-term sub-shards by owner_fn hash.
@@ -4117,7 +4117,7 @@ pub fn plan_ssa_bc_shards(
                     let k = if(k_raw > n_shards) { n_shards } else { k_raw };
                     if(k > 1) {
                         let sub = hash_mod_key(owner_fn[fi].as_str()) % k;
-                        owner_mod[fi] = str_cat((owner_mod[fi].as_str(), "#", sub))
+                        owner_mod[fi] = owner_mod[fi].as_str() + "#" + sub
                     };
                 };
             };
@@ -4276,7 +4276,7 @@ pub fn plan_ssa_bc_shards(
             clone(&p.names[fi])
         } else {
             let nm = if(fi < p.names.len()) { p.names[fi].as_str() } else { "" };
-            str_cat((owner_fn[fi].as_str(), "|", nm, "|", ch_hex(struct_hashes[fi]).as_str()))
+            owner_fn[fi].as_str() + "|" + nm + "|" + ch_hex(struct_hashes[fi]).as_str()
         };
         let c = match(HashMap::get(&base_cnt, &bk)) { Some(v) => *v + 1usize, None => 1usize };
         HashMap::insert(&mut base_cnt, clone(&bk), c);
@@ -4288,7 +4288,7 @@ pub fn plan_ssa_bc_shards(
         let fi = live_core[li];
         let dup = match(HashMap::get(&base_cnt, &base_keys[fi])) { Some(c) => *c > 1usize, None => false };
         let ukey = if(dup) {
-            str_cat((base_keys[fi].as_str(), "#", ch_hex(struct_hashes[fi]).as_str()))
+            base_keys[fi].as_str() + "#" + ch_hex(struct_hashes[fi]).as_str()
         } else { clone(&base_keys[fi]) };
         let s0 = stable_sym_digits(ukey.as_str());
         let sym = match(HashMap::get(&used_syms, &s0)) {
@@ -4296,7 +4296,7 @@ pub fn plan_ssa_bc_shards(
             Some(c) =>
                 let nxt = *c + 1usize;
                 HashMap::insert(&mut used_syms, clone(&s0), nxt);
-                str_cat((s0.as_str(), nxt))
+                s0.as_str() + nxt
         };
         core_syms[fi] = sym
     };

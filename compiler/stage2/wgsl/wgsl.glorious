@@ -27,7 +27,7 @@ use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, bu
 effect WgslErr { [0, 0] fail_wgsl(msg: String) -> ! }
 
 fn wgsl_ty(t: STy) -> &'static str { match(t) { STy::I1 => "bool", STy::F16 => "f16", STy::F32 => "f32", STy::F64 => "f32", _ => "u32" } }
-fn vname(v: usize) -> String { str_cat(("v", v)) }
+fn vname(v: usize) -> String { "v" + v }
 fn wgsl_tbl(k: usize, tbl: &[(usize, &'static str)]) -> Option<&'static str> { find_idx(tbl.len()) { i => tbl[i].0 == k } and { i => Some(tbl[i].1) } }
 
 // IEEE-754 binary64 -> binary32 round-to-nearest-even bit conversion (WGSL has no f64).
@@ -157,7 +157,7 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                         None =>
                             if(k == GPU_F16_ADD or { k == GPU_F16_SUB } or { k == GPU_F16_MUL }) { push_parts(out, ("    ", r.as_str(), " = ", ga(0).as_str(), if(k == GPU_F16_ADD) { " + " } else if(k == GPU_F16_SUB) { " - " } else { " * " }, ga(1).as_str(), ";\n")) }
                             else if(k == GPU_F16_FMA) { push_parts(out, (("    ", r.as_str(), " = fma(", ga(0).as_str(), ", "), (ga(1).as_str(), ", ", ga(2).as_str(), ");\n"))) }
-                            else { fail_wgsl(str_cat(("wgsl: unsupported gpu.prim#", k))) }
+                            else { fail_wgsl("wgsl: unsupported gpu.prim#" + k) }
                     }
                 }
             },
@@ -168,7 +168,7 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
             else if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 } or { k == GM_ST_GLOBAL_F32 } or { k == GM_ST_GLOBAL_U32 }) {
                 let pv = f.args[asp.start];
                 let bi = if(pv < buf_binding.len() and { buf_binding[pv] != SNO }) { buf_binding[pv] } else { 0 };
-                let slot = str_cat(("buf_", bi, "[", ga(1).as_str(), "]"));
+                let slot = "buf_" + bi + "[" + ga(1).as_str() + "]";
                 if(k == GM_LD_GLOBAL_F32) { push_parts(out, ("    ", r.as_str(), " = bitcast<f32>(", slot.as_str(), ");\n")) }
                 else if(k == GM_LD_GLOBAL_U32) { push_parts(out, ("    ", r.as_str(), " = ", slot.as_str(), ";\n")) }
                 else if(k == GM_ST_GLOBAL_F32) { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", ga(2).as_str(), ");\n")) }
@@ -183,21 +183,21 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                     if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
                         for(0..4) { lane => if(vs[lane] != SNO) {
-                            let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
+                            let slot = "buf_" + bi + "[(" + idx_s.as_str() + " << 2u) + " + lane + "u]";
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
                         }; }
                     };
                 } else {
                     for(0..4) { lane =>
-                        let slot = str_cat(("buf_", bi, "[(", idx_s.as_str(), " << 2u) + ", lane, "u]"));
+                        let slot = "buf_" + bi + "[(" + idx_s.as_str() + " << 2u) + " + lane + "u]";
                         let src = ga(2 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
                         else { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", src.as_str(), ");\n")) }
                     }
                 }
             } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 } or { k == GM_ST_SHARED_F32 } or { k == GM_ST_SHARED_U32 }) {
-                let slot = str_cat(("glo_smem[", ga(0).as_str(), " >> 2u]"));
+                let slot = "glo_smem[" + ga(0).as_str() + " >> 2u]";
                 if(k == GM_LD_SHARED_F32) { push_parts(out, ("    ", r.as_str(), " = bitcast<f32>(", slot.as_str(), ");\n")) }
                 else if(k == GM_LD_SHARED_U32) { push_parts(out, ("    ", r.as_str(), " = ", slot.as_str(), ";\n")) }
                 else if(k == GM_ST_SHARED_F32) { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", ga(1).as_str(), ");\n")) }
@@ -210,20 +210,20 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, v4_outs: 
                     if(find_idx(v4_outs.len()) { j => v4_outs[j].0 == inst.res }) { j =>
                         let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
                         for(0..4) { lane => if(vs[lane] != SNO) {
-                            let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
+                            let slot = "glo_smem[(" + off_s.as_str() + " >> 2u) + " + lane + "u]";
                             if(is_u32) { push_parts(out, ("    v", vs[lane], " = ", slot.as_str(), ";\n")) }
                             else { push_parts(out, ("    v", vs[lane], " = bitcast<f32>(", slot.as_str(), ");\n")) }
                         }; }
                     };
                 } else {
                     for(0..4) { lane =>
-                        let slot = str_cat(("glo_smem[(", off_s.as_str(), " >> 2u) + ", lane, "u]"));
+                        let slot = "glo_smem[(" + off_s.as_str() + " >> 2u) + " + lane + "u]";
                         let src = ga(1 + lane);
                         if(is_u32) { push_parts(out, ("    ", slot.as_str(), " = ", src.as_str(), ";\n")) }
                         else { push_parts(out, ("    ", slot.as_str(), " = bitcast<u32>(", src.as_str(), ");\n")) }
                     }
                 }
-            } else { fail_wgsl(str_cat(("wgsl: unsupported gpu.mem#", k))) },
+            } else { fail_wgsl("wgsl: unsupported gpu.mem#" + k) },
         SOp::GpuMemOut(_, _) => (),
         _ => fail_wgsl(String::from("wgsl: unsupported SSA instruction"))
     }

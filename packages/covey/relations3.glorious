@@ -50,7 +50,7 @@ impl Use<[0, *]> for Likes {}
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
 }
-fn flag(b: Bool) / Console { say(if(b) { 1 } else { 0 }) }
+fn flag(b: Bool) / Console { println(if(b) { 1 } else { 0 }) }
 fn docked<S>(world: &World<S>, ship: Entity) -> String where S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Name> {
     match(world.get<Relates<DockedAt>>(ship)) {
         Some(d) => let name = match(world.get<Name>(d.target)) { Some(n) => n.0, None => 0 - 1 }; name.to_string() + " " + d.relation.berth.to_string().as_str(),
@@ -81,18 +81,18 @@ fn main() -> i64 {
     let kestrel = world.spawn_bundle((Name(1),));
     let osprey = world.spawn_bundle((Name(2),));
     let ship = world.spawn_bundle((Name(3), DockedAt { berth: 3 }.to(kestrel)));
-    say(docked(&world, ship));
-    say_debug(names(&world, world.sources<DockedAt>(kestrel)));
+    println(docked(&world, ship));
+    println(format_debug(&(names(&world, world.sources<DockedAt>(kestrel)))));
     discard(world.insert(ship, DockedAt { berth: 5 }.to(osprey)));
-    say(docked(&world, ship));
+    println(docked(&world, ship));
     flag(world.get<Sources<DockedAt>>(kestrel).is_some());
-    say_debug(names(&world, world.sources<DockedAt>(osprey)));
+    println(format_debug(&(names(&world, world.sources<DockedAt>(osprey)))));
     discard(world.remove<Relates<DockedAt>>(ship));
     flag(world.get<Sources<DockedAt>>(osprey).is_some());
     discard(world.despawn(kestrel));
     discard(world.insert(ship, DockedAt { berth: 1 }.to(kestrel)));
     flag(world.get<Relates<DockedAt>>(ship).is_some());
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<InSquad>()
         .add_systems(Update, spawning).build();
@@ -101,12 +101,12 @@ fn main() -> i64 {
     app.emit(&Update);
     flag(app.world.contains(station));
     let ships = fold(ecs::entities(&app.world), Vec::new(), fn(out: Vec<Entity>, e: Entity) -> Vec<Entity> { match(app.world.get<Name>(e)) { Some(_) => pushed(out, e), None => out } });
-    say(len_at(&ships));
+    println(len_at(&ships));
     for(0..len_at(&ships)) { i =>
         let ship = ships[i];
-        say((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 } else { 1 }).to_string() + " " + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 }).to_string().as_str());
+        println((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 } else { 1 }).to_string() + " " + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 }).to_string().as_str());
 };
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<Likes>()
         .add_systems(Update, docking).build();
@@ -114,18 +114,18 @@ fn main() -> i64 {
     discard(app.world.spawn_bundle((Station(dock),)));
     app.emit(&Update);
     let ship = app.world.sources<DockedAt>(dock)[0];
-    say(match(app.world.get<Relates<DockedAt>>(ship)) { Some(d) => d.relation.berth, None => 0 - 1 });
+    println(match(app.world.get<Relates<DockedAt>>(ship)) { Some(d) => d.relation.berth, None => 0 - 1 });
     let station = app.world.spawn_bundle((Name(10),));
     let fan = app.world.spawn_bundle((Name(11),));
     let a = app.world.spawn_bundle((Name(12),));
     let b = app.world.spawn_bundle((Name(13),));
     discard(app.world.relate(fan, Likes, a));
     discard(app.world.relate(fan, Likes, b));
-    say(len_at(&app.world.targets<Likes>(fan)));
+    println(len_at(&app.world.targets<Likes>(fan)));
     discard(app.world.insert(fan, Likes.to(station)));
-    say_debug(names(&app.world, app.world.targets<Likes>(fan)));
+    println(format_debug(&(names(&app.world, app.world.targets<Likes>(fan)))));
     flag(app.world.get<Sources<Likes>>(a).is_some());
     discard(app.world.relate(fan, Likes, a));
-    say_debug(names(&app.world, app.world.targets<Likes>(fan)));
+    println(format_debug(&(names(&app.world, app.world.targets<Likes>(fan)))));
     0
 }

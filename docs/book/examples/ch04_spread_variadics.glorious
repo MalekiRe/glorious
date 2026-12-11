@@ -37,6 +37,6 @@ fn main() / {Console} {
     let mut rendered = String::new();
     Render::render(&c, &mut rendered);
 
-    let ir_line = str_cat(("%", 3i64, " = add i64 %", 1i64, ", %", 2i64));
-    say(str_cat((ir_line.as_str(), " | vec=", rendered.as_str())))
+    let ir_line = "%" + 3i64 + " = add i64 %" + 1i64 + ", %" + 2i64;
+    println(ir_line.as_str() + " | vec=" + rendered.as_str())
 }

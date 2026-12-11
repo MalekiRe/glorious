@@ -59,14 +59,14 @@ fn main() -> i64 {
         if(mask >= 4) { discard(world.insert(entity, Global)) };
 };
     discard(world.spawn_bundle((Tag,)));
-    say(values<(With<Tag>,), _>(&mut world));
-    say(values<(Without<Tag>,), _>(&mut world));
-    say(values<(With<Tag>, Without<Other>), _>(&mut world));
-    say(values<(With<Tag>, With<Other>, Without<Global>), _>(&mut world));
-    say(values<(Or<(With<Tag>, With<Other>)>,), _>(&mut world));
-    say(values<(Or<(With<Tag>, With<Other>)>, Without<Global>), _>(&mut world));
-    say(values<(With<Tag>, Without<Tag>), _>(&mut world));
-    say("--");
+    println(values<(With<Tag>,), _>(&mut world));
+    println(values<(Without<Tag>,), _>(&mut world));
+    println(values<(With<Tag>, Without<Other>), _>(&mut world));
+    println(values<(With<Tag>, With<Other>, Without<Global>), _>(&mut world));
+    println(values<(Or<(With<Tag>, With<Other>)>,), _>(&mut world));
+    println(values<(Or<(With<Tag>, With<Other>)>, Without<Global>), _>(&mut world));
+    println(values<(With<Tag>, Without<Tag>), _>(&mut world));
+    println("--");
 
     let mut app = App::new().register<Value>()
         .add_systems(Update, (add, multiply))
@@ -74,10 +74,10 @@ fn main() -> i64 {
         .build();
     let entity = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
-    say(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
+    println(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
     app.emit(&Update);
-    say(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Value>(entity)) { Some(v) => v.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<Position>().register<Tag>()
         .add_systems(Update, (exclusive(toggle), tagged).chain())
@@ -85,7 +85,7 @@ fn main() -> i64 {
     let entity = app.world.spawn_bundle((Position(1),));
     for(0..3) { _ =>
         app.emit(&Update);
-        say(match(app.world.get<Position>(entity)) { Some(p) => p.0, None => 0 });
+        println(match(app.world.get<Position>(entity)) { Some(p) => p.0, None => 0 });
 };
     0
 }

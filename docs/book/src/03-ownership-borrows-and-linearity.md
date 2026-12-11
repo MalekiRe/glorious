@@ -124,7 +124,7 @@ fn inspect_tx(tx: &TxToken) -> usize {
 fn audited_transfer(id: usize) -> Result<usize, &str> / {Console} {
     let tx = ledger::begin(id);
     let tid = inspect_tx(&tx); // borrow, does not consume `tx`
-    say(str_cat(("auditing tx #", format(&tid))));
+    println("auditing tx #" + format(&tid));
     ledger::commit(tx)         // `tx` is still live and MUST be consumed here
 }
 ```

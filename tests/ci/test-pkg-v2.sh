@@ -201,7 +201,7 @@ cat > "$SV/diamond_app/src/main.glorious" <<'EOF'
 use std::host::{run_host, println};
 fn main() {
     run_host({
-        println(str_cat((left_mod::left_ver(), "|", right_mod::right_ver())).as_str())
+        println(("" + left_mod::left_ver() + "|" + right_mod::right_ver()).as_str())
     })
 }
 EOF
@@ -352,7 +352,7 @@ EOF
 cat > "$WS/app_cli/src/main.glorious" <<'EOF'
 use std::host::{run_host, println};
 fn main() {
-    run_host({ println(str_cat(("app:", mid_util::mid_val() + 4)).as_str()) })
+    run_host({ println(("app:" + (mid_util::mid_val() + 4)).as_str()) })
 }
 EOF
 cat > "$WS/app_cli/tests/t_app.glorious" <<'EOF'
@@ -371,7 +371,7 @@ EOF
 cat > "$WS/tool_cli/src/main.glorious" <<'EOF'
 use std::host::{run_host, println};
 fn main() {
-    run_host({ println(str_cat(("tool:", base_core::base_val() * 2)).as_str()) })
+    run_host({ println(("tool:" + base_core::base_val() * 2).as_str()) })
 }
 EOF
 

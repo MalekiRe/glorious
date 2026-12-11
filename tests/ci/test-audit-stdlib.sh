@@ -584,7 +584,7 @@ fn main() {
     check(tag_res == 9001i64, "browser polymorphic effect row result");
     check(bstate.stdout.as_str() == "browser-poly-ok\n", "browser mock stdout");
 
-    say("AUDIT_STDLIB_LIVE_OK")
+    println("AUDIT_STDLIB_LIVE_OK")
 }
 EOF
 

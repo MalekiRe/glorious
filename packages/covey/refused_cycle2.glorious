@@ -18,6 +18,6 @@ fn main() -> i64 {
     let a = world.spawn_bundle(());
     let b = world.spawn_bundle((Carried.to(a),));
     discard(world.insert(a, Carried.to(b)));
-    say("not refused");
+    println("not refused");
     0
 }

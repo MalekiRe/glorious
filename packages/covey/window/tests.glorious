@@ -43,7 +43,7 @@ fn check(cond: Bool, label: &str, pass_count: &mut i64, fail_count: &mut i64) / 
         *pass_count = *pass_count + 1
     } else {
         *fail_count = *fail_count + 1;
-        say(String::from("FAIL: ") + label)
+        println(String::from("FAIL: ") + label)
     }
 }
 
@@ -454,17 +454,17 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
 fn test_live_wayland_smoke(pass: &mut i64, fail: &mut i64) / Console {
     match(wayland_socket_path()) {
         None =>
-            say("SKIP: WAYLAND_DISPLAY not set (no live Wayland server)"),
+            println("SKIP: WAYLAND_DISPLAY not set (no live Wayland server)"),
         Some(path) =>
-            say(String::from("Live Wayland socket detected: ") + path.as_str());
+            println(String::from("Live Wayland socket detected: ") + path.as_str());
             let res = catch_window_err({ WaylandConn::connect() });
             match(res) {
                 Err(msg) =>
-                    say(String::from("Wayland connect error: ") + msg.as_str());
+                    println(String::from("Wayland connect error: ") + msg.as_str());
                     check(false, "live Wayland connect", pass, fail),
                 Ok(conn) =>
                     let n_globals = Vec::len(&conn.globals);
-                    say(String::from("Live Wayland connected! Globals discovered: ") + n_globals.to_string().as_str());
+                    println(String::from("Live Wayland connected! Globals discovered: ") + n_globals.to_string().as_str());
                     check(n_globals > 0usize, "live Wayland discovered globals", pass, fail);
                     check(WaylandConn::has_global(&conn, "wl_compositor") and { conn.compositor_id != 0u32 }, "live Wayland bound wl_compositor", pass, fail);
                     check(WaylandConn::has_global(&conn, "wl_shm") and { conn.shm_id != 0u32 }, "live Wayland bound wl_shm", pass, fail);
@@ -487,6 +487,6 @@ fn main() -> i64 {
     test_ecs_window_loop(&mut pass, &mut fail);
     test_live_wayland_smoke(&mut pass, &mut fail);
 
-    say(String::from("COVEY WINDOW TESTS: ") + pass.to_string().as_str() + " passed, " + fail.to_string().as_str() + " failed");
+    println(String::from("COVEY WINDOW TESTS: ") + pass.to_string().as_str() + " passed, " + fail.to_string().as_str() + " failed");
     if(fail == 0i64) { 0i64 } else { 1i64 }
 }

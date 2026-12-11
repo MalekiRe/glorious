@@ -140,7 +140,7 @@ fn per_mille(part: i64, whole: i64) -> String {
 fn main() -> i64 {
     let mut rng = Rng { state: 42 };
     let text = generate(&mut rng, 300000);
-    say(text.len());
+    println(text.len());
 
     let mut routes: HashMap<String, Route> = HashMap::new();
     let mut clients: HashMap<&str, i64> = HashMap::new();
@@ -171,7 +171,7 @@ fn main() -> i64 {
         };
         i = i + 1
     };
-    say(String::from("requests ") + total.to_string().as_str() + ", bad lines " + bad.to_string().as_str()
+    println(String::from("requests ") + total.to_string().as_str() + ", bad lines " + bad.to_string().as_str()
         + ", routes " + routes.len().to_string().as_str() + ", clients " + clients.len().to_string().as_str());
 
     let mut ranked = routes.into_entries();
@@ -179,38 +179,38 @@ fn main() -> i64 {
     let mut k = 0;
     while({ k < 10 }) {
         let r = &ranked[k];
-        say(r.0.clone() + ": " + r.1.count.to_string().as_str() + " requests, " + (r.1.bytes / r.1.count).to_string().as_str() + " bytes each");
+        println(r.0.clone() + ": " + r.1.count.to_string().as_str() + " requests, " + (r.1.bytes / r.1.count).to_string().as_str() + " bytes each");
         k = k + 1
     };
     ranked.sort_by(fn(a, b) { a.1.errors > b.1.errors or { a.1.errors == b.1.errors and { a.0 < b.0 } } });
     k = 0;
     while({ k < 3 }) {
         let r = &ranked[k];
-        say(String::from("errors: ") + r.0.as_str() + " " + r.1.errors.to_string().as_str() + " of " + r.1.count.to_string().as_str());
+        println(String::from("errors: ") + r.0.as_str() + " " + r.1.errors.to_string().as_str() + " of " + r.1.count.to_string().as_str());
         k = k + 1
     };
 
     let mut busiest = clients.into_entries();
     busiest.sort_by(fn(a, b) { a.1 > b.1 or { a.1 == b.1 and { a.0 < b.0 } } });
     k = 0;
-    while({ k < 5 }) { say(String::from(busiest[k].0) + " " + busiest[k].1.to_string().as_str()); k = k + 1 };
+    while({ k < 5 }) { println(String::from(busiest[k].0) + " " + busiest[k].1.to_string().as_str()); k = k + 1 };
 
     let mut line = String::from("status");
     k = 1;
     while({ k < 6 }) { line.push(' '); push_int(&mut line, k as i64); line.push_str("xx "); line.push_str(per_mille(statuses[k], total).as_str()); k = k + 1 };
-    say(line);
+    println(line);
     let mut peak = 0;
     k = 1;
     while({ k < 24 }) { if(hours[k] > hours[peak]) { peak = k } else { () }; k = k + 1 };
-    say(String::from("peak hour ") + peak.to_string().as_str() + " with " + hours[peak].to_string().as_str());
+    println(String::from("peak hour ") + peak.to_string().as_str() + " with " + hours[peak].to_string().as_str());
     let names = ["firefox", "chrome", "safari", "curl", "bot", "other"];
     let mut shares = String::from("browsers");
     k = 0;
     while({ k < 6 }) { shares.push(' '); shares.push_str(names[k]); shares.push(' '); shares.push_str(per_mille(browsers[k], total).as_str()); k = k + 1 };
-    say(shares);
+    println(shares);
     sizes.sort();
     let n = sizes.len();
-    say(String::from("bytes p50 ") + sizes[n * 50 / 100].to_string().as_str() + " p90 " + sizes[n * 90 / 100].to_string().as_str()
+    println(String::from("bytes p50 ") + sizes[n * 50 / 100].to_string().as_str() + " p90 " + sizes[n * 90 / 100].to_string().as_str()
         + " p99 " + sizes[n * 99 / 100].to_string().as_str() + " max " + sizes[n - 1].to_string().as_str());
     total
 }

@@ -50,7 +50,7 @@ fn lines(all: Vec<(i64, String)>) -> Vec<String> {
 };
     out
 }
-fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => say(&xs[i]); } }
+fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => println(&xs[i]); } }
 fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
 
 fn main() -> i64 {
@@ -89,7 +89,7 @@ fn main() -> i64 {
     world.query<(&Fuel, To<DockedAt, (&mut Fuel,)>)>().for_each() { own, station =>
         match(station) { Some((mut station,)) => station.0 = station.0 + own.0 * 100;, None => () };
     };
-    say(fuel(&world, kestrel).to_string() + " " + fuel(&world, osprey).to_string().as_str());
+    println(fuel(&world, kestrel).to_string() + " " + fuel(&world, osprey).to_string().as_str());
 
     // One to one both ways, writing the partner (the sources' fuel first
     // made none).

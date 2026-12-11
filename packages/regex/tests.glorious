@@ -29,9 +29,9 @@ use tracing::{
 fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
     if(cond) {
         *passed = *passed + 1usize;
-        println(str_cat(("  PASS  ", name)).as_str())
+        println(("  PASS  " + name).as_str())
     } else {
-        eprintln(str_cat(("  FAIL  ", name)).as_str());
+        eprintln(("  FAIL  " + name).as_str());
         exit(1i32)
     }
 }
@@ -162,7 +162,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let patho_ok = match(m_hit) { Some(m) => m.start == 0usize and { m.end == 25usize }, None => false }
         and { m_miss.is_none() }
         and { elapsed_ms < 500 };
-    println(str_cat(("  INFO  pathological a?^25 a^25 completed in ", elapsed_ms, " ms (states=", Regex::state_count(&r_patho), ")")).as_str());
+    println(("  INFO  pathological a?^25 a^25 completed in " + elapsed_ms + " ms (states=" + Regex::state_count(&r_patho) + ")").as_str());
     check("regex_pathological_a25_linear_time", patho_ok, passed);
 
     // 4b. ReDoS proof: `(a+)+b` on 100 'a's finishes in < 5 ms!
@@ -172,7 +172,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let t_redos = monotonic();
     let m_redos = find(&r_redos, a100.as_str());
     let redos_ms = (monotonic() - t_redos) / 1000000;
-    println(str_cat(("  INFO  ReDoS (a+)+b on 100 'a's completed in ", redos_ms, " ms")).as_str());
+    println(("  INFO  ReDoS (a+)+b on 100 'a's completed in " + redos_ms + " ms").as_str());
     check("regex_redos_nested_plus_100a", m_redos.is_none() and { redos_ms < 5 }, passed);
 
     // 4c. Linear-time O(n*m) proof on 3 MB of 'x' with `x+y` (mismatch & end-match)
@@ -184,7 +184,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let t1 = monotonic();
     let m_xy = find(&r_xy, big_str.as_str());
     let xy_ms = (monotonic() - t1) / 1000000;
-    println(str_cat(("  INFO  3MB x+y mismatch completed in ", xy_ms, " ms")).as_str());
+    println(("  INFO  3MB x+y mismatch completed in " + xy_ms + " ms").as_str());
     check("regex_3mb_x_plus_y_linear_time", m_xy.is_none() and { xy_ms < 500 }, passed);
 
     // 5. Compile errors
@@ -350,7 +350,7 @@ fn main() -> i64 {
         test_regex(&mut passed);
         test_datetime(&mut passed);
         test_tracing(&mut passed);
-        println(str_cat(("REGEX_DATETIME_TRACING_TESTS_PASSED: ", passed, " checks")).as_str())
+        println(("REGEX_DATETIME_TRACING_TESTS_PASSED: " + passed + " checks").as_str())
     });
     0
 }

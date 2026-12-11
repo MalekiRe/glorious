@@ -78,7 +78,7 @@ echo "=== [2/5] Positive triggers for GLINT001..GLINT014 ==="
 # GLINT001: if(cond) { ... } else { () }
 cat > "$tmp/pos001.glorious" <<'EOF'
 fn demo(flag: Bool) / {Console} {
-    if(flag) { say("yes") } else { () }
+    if(flag) { println("yes") } else { () }
 }
 EOF
 out=$(run_lint "$tmp/pos001.glorious")
@@ -89,7 +89,7 @@ assert_contains "GLINT001 suggestion" "$out" "use \`if(flag) { ... };\` or \`whe
 cat > "$tmp/pos002.glorious" <<'EOF'
 fn demo(opt: Option<i64>) / {Console} {
     match(opt) {
-        Some(v) => say(v.to_string().as_str()),
+        Some(v) => println(v.to_string().as_str()),
         None => ()
     }
 }
@@ -278,9 +278,9 @@ assert_not_contains "GLINT012 allows library/std/" "$out_std" "GLINT012"
 # GLINT013: Redundant format(&...) in str_cat and chained String::from(...) + ... + ...
 cat > "$tmp/pos013.glorious" <<'EOF'
 fn fmt_bad(n: i64, path: &str) -> String {
-    let a = str_cat(("n=", format(&n), " sum=", format(&(2 + 2))));
+    let a = "n=" + format(&n) + " sum=" + format(&(2 + 2));
     let b = String::from(path) + ": error " + "details";
-    str_cat((a, " / ", b))
+    "" + a + " / " + b
 }
 EOF
 out=$(run_lint "$tmp/pos013.glorious")
@@ -341,7 +341,7 @@ fn clean_logic<E: EffectRow>(
 ) -> i64 / Console + E {
     // Non-unit else and else-if chain are valid.
     let mut total = if(a) { 10 } else { 20 };
-    if(a) { say("a") } else if(b) { say("b") } else { () };
+    if(a) { println("a") } else if(b) { println("b") } else { () };
     if(opt) { v => total = total + f(v) };
     // Idiomatic else unwrap and non-identity match are valid.
     let extra = opt else { 0 };
@@ -363,7 +363,7 @@ fn clean_logic<E: EffectRow>(
     let _raw = unsafe { read_unaligned_u32(ptr) };
     let _d = unsafe { *raw_ptr }; // SAFETY: non-null pointer owned by caller
     // Bool formatting in str_cat and single String::from + are not flagged by GLINT013.
-    let _bmsg = str_cat(("flag=", format(&a), " eq=", format(&(step == 0))));
+    let _bmsg = "flag=" + format(&a) + " eq=" + format(&(step == 0));
     let _single = String::from("a") + "b";
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";

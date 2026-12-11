@@ -87,7 +87,7 @@ fn main() -> i64 {
         low = low + SEG_SIZE
     };
 
-    say(count);
-    say(last_prime);
+    println(count);
+    println(last_prime);
     checksum
 }

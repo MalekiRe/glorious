@@ -139,14 +139,14 @@ fn parse_opts() -> Result<Opts, String> / {ProcessArgs, ProcessEnvironment} {
         else if(arg == "--block-size" and { more }) {
             k = k + 1;
             match(parse_uint_str(a[k].as_str())) {
-                Some(n) => if(n == 0 or { n > 1024 }) { return(Err(str_cat(("invalid `--block-size`: ", a[k].as_str(), " (must be 1..1024)"))), @parse_opts) } else { o.block_size = n },
-                None => return(Err(str_cat(("invalid `--block-size`: ", a[k].as_str()))), @parse_opts)
+                Some(n) => if(n == 0 or { n > 1024 }) { return(Err("invalid `--block-size`: " + a[k].as_str() + " (must be 1..1024)"), @parse_opts) } else { o.block_size = n },
+                None => return(Err("invalid `--block-size`: " + a[k].as_str()), @parse_opts)
             }
         } else if(arg == "--target" and { more }) {
             k = k + 1;
             let t = a[k].as_str();
             if(t == "ptx" or { t == "spirv" } or { t == "wgsl" } or { t == "all" }) { o.target = clone(&a[k]) }
-            else { return(Err(str_cat(("invalid `--target`: `", t, "` (expected ptx, spirv, wgsl, or all)"))), @parse_opts) }
+            else { return(Err("invalid `--target`: `" + t + "` (expected ptx, spirv, wgsl, or all)"), @parse_opts) }
         } else if(arg == "--json") { o.json = true }
         else if(arg == "--no-color") { o.no_color = true }
         else if(arg == "--ptxas" and { more }) { k = k + 1; o.ptxas_explicit = clone(&a[k]) }
@@ -155,11 +155,11 @@ fn parse_opts() -> Result<Opts, String> / {ProcessArgs, ProcessEnvironment} {
             k = k + 1;
             match(parse_pct_x10(a[k].as_str())) {
                 Some(v) => o.has_min_occ = true; o.min_occ_x10 = v,
-                None => return(Err(str_cat(("invalid `--min-occupancy`: ", a[k].as_str(), " (expected 0..100)"))), @parse_opts)
+                None => return(Err("invalid `--min-occupancy`: " + a[k].as_str() + " (expected 0..100)"), @parse_opts)
             }
         } else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
         else if(not(arg.starts_with("-"))) { Vec::push(&mut o.paths, clone(&a[k])) }
-        else { return(Err(str_cat(("unknown or incomplete option: `", arg, "`"))), @parse_opts) };
+        else { return(Err("unknown or incomplete option: `" + arg + "`"), @parse_opts) };
         k = k + 1
     };
     if(o.paths.len() == 0) { return(Err(String::from("missing input `.glorious` file")), @parse_opts) };
@@ -305,17 +305,17 @@ fn build_kernel_report(
         let sw = ssa_a.max_smem_stride_words;
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU002", "warning", "smem_bank_conflict",
-            str_cat((ways, "-way shared memory bank conflict detected in SSA for kernel `", ks.name.as_str(), "` (stride ", sw, " words)")),
-            str_cat((ssa_a.smem_bank_conflict_ops, " strided SMEM access(es) with ", ways, "-way bank conflict")),
+            "" + ways + "-way shared memory bank conflict detected in SSA for kernel `" + ks.name.as_str() + "` (stride " + sw + " words)",
+            "" + ssa_a.smem_bank_conflict_ops + " strided SMEM access(es) with " + ways + "-way bank conflict",
             String::from("NVIDIA shared memory has 32 banks x 4 bytes; even word strides serialize warp memory transactions"),
-            str_cat(("add +1 element padding to the SMEM row stride (", sw, " -> ", sw + 1, ") or use `smem_padded_stride`"))
+            "add +1 element padding to the SMEM row stride (" + sw + " -> " + (sw + 1) + ") or use `smem_padded_stride`"
         ))
     };
     if(ssa_a.uncoalesced_gmem_ops > 0 and { not(has_cat(&findings, "coalescing")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU003", "warning", "coalescing",
-            str_cat(("uncoalesced strided global memory access in kernel `", ks.name.as_str(), "` (max stride ", ssa_a.max_gmem_stride, " elements)")),
-            str_cat((ssa_a.uncoalesced_gmem_ops, " strided AoS global access(es) detected in SSA")),
+            "uncoalesced strided global memory access in kernel `" + ks.name.as_str() + "` (max stride " + ssa_a.max_gmem_stride + " elements)",
+            "" + ssa_a.uncoalesced_gmem_ops + " strided AoS global access(es) detected in SSA",
             String::from("strided per-thread global accesses waste DRAM cache-line bandwidth"),
             String::from("convert data layout to SoA (unit stride) or vectorize with `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
         ))
@@ -323,8 +323,8 @@ fn build_kernel_report(
     if(ssa_a.divergent_barriers > 0 and { not(has_cat(&findings, "divergent_barrier")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU004", "error", "divergent_barrier",
-            str_cat(("potential deadlock: barrier reachable inside divergent SSA control flow in kernel `", ks.name.as_str(), "`")),
-            str_cat((ssa_a.divergent_barriers, " barrier block(s) not post-dominating a thread-dependent branch")),
+            "potential deadlock: barrier reachable inside divergent SSA control flow in kernel `" + ks.name.as_str() + "`",
+            "" + ssa_a.divergent_barriers + " barrier block(s) not post-dominating a thread-dependent branch",
             String::from("divergent `bar.sync` / `gpu_syncthreads` causes undefined behavior or GPU warp deadlock"),
             String::from("hoist barriers to uniform control flow or enforce uniformity with linear `BlockToken<P>`")
         ))
@@ -334,9 +334,9 @@ fn build_kernel_report(
         let sev = if(eff_smem > spec.max_smem_per_block) { "error" } else { "warning" };
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU006", sev, "smem_budget",
-            str_cat(("shared memory usage (", eff_smem, " B) exceeds standard 48 KB static limit on ", spec.id.as_str(), " (max ", spec.max_smem_per_block, " B/block)")),
-            str_cat(("static SMEM = ", eff_smem, " B (limits SM concurrency)")),
-            str_cat(("on ", spec.id.as_str(), ", max SMEM/SM is ", spec.max_smem_per_sm, " B and max SMEM/block is ", spec.max_smem_per_block, " B")),
+            "shared memory usage (" + eff_smem + " B) exceeds standard 48 KB static limit on " + spec.id.as_str() + " (max " + spec.max_smem_per_block + " B/block)",
+            "static SMEM = " + eff_smem + " B (limits SM concurrency)",
+            "on " + spec.id.as_str() + ", max SMEM/SM is " + spec.max_smem_per_sm + " B and max SMEM/block is " + spec.max_smem_per_block + " B",
             String::from("reduce tile footprint or use dynamic shared memory with opt-in `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`")
         ))
     };
@@ -345,8 +345,8 @@ fn build_kernel_report(
         let occ_s = fmt_pct_x10(occ_pct);
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU007", "warning", "register_pressure",
-            str_cat(("high register pressure in kernel `", ks.name.as_str(), "`: ", eff_regs, " regs/thread (occupancy ", occ_s.as_str(), " on ", spec.id.as_str(), ")")),
-            str_cat((eff_regs, " registers/thread (", occ_s.as_str(), " occupancy)")),
+            "high register pressure in kernel `" + ks.name.as_str() + "`: " + eff_regs + " regs/thread (occupancy " + occ_s.as_str() + " on " + spec.id.as_str() + ")",
+            "" + eff_regs + " registers/thread (" + occ_s.as_str() + " occupancy)",
             String::from("exceeding 64 registers/thread caps occupancy below 50% on 64-warp SMs and risks register spilling"),
             String::from("shorten live ranges, split fused loops, or add `#[maxnreg(64)]` / `#[launch_bounds(256, 2)]`")
         ))
@@ -367,7 +367,7 @@ fn build_kernel_report(
 fn run_inspect(o: &Opts) -> Result<i32, String> / {FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock, Console} {
     let spec = match(arch_spec(o.arch.as_str())) {
         Some(s) => s,
-        None => return(Err(str_cat(("unsupported `--arch`: `", o.arch.as_str(), "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)"))), @run_inspect)
+        None => return(Err("unsupported `--arch`: `" + o.arch.as_str() + "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)"), @run_inspect)
     };
     if(o.paths.len() == 1) {
         let (out, code) = match(run_inspect_one(o, o.paths[0].as_str(), &spec)) {
@@ -425,13 +425,13 @@ fn run_inspect_one(o: &Opts, input_path: &str, spec: &ArchSpec) -> Result<(Strin
     // 2. Discover GPU kernels in Glorious AST with exact source spans.
     let ksources = discover_gpu_kernels(&src);
     if(ksources.len() == 0) {
-        return(Err(str_cat(("glorious-gpu-inspect: no `#[gpu_kernel]` or `#[spirv_*]` kernels found in `", input_path, "`"))), @run_inspect_one)
+        return(Err("glorious-gpu-inspect: no `#[gpu_kernel]` or `#[spirv_*]` kernels found in `" + input_path + "`"), @run_inspect_one)
     };
 
     // 3. Lower to Core IR + shared GPU SSA IR (lib_mode = true so no `main` is required).
     let mut d = lower_direct_opts(&mut src, &mut cx, true);
     if(not(d.error.is_empty())) {
-        return(Err(str_cat(("glorious-gpu-inspect: lowering failed: ", d.error.as_str()))), @run_inspect_one)
+        return(Err("glorious-gpu-inspect: lowering failed: " + d.error.as_str()), @run_inspect_one)
     };
     let ssa_res = build_ssa_gpu(&mut d.program, &d.ctors, true);
 
@@ -500,7 +500,7 @@ fn run_inspect_one(o: &Opts, input_path: &str, spec: &ArchSpec) -> Result<(Strin
     if(targets.ptx_ok and { not(ptx_text.is_empty()) }) {
         if(not(o.ptxas_explicit.is_empty())) {
             match(detect_ptxas(o.ptxas_explicit.as_str())) {
-                None => return(Err(str_cat(("glorious-gpu-inspect: `--ptxas` binary not found: `", o.ptxas_explicit.as_str(), "`"))), @run_inspect_one),
+                None => return(Err("glorious-gpu-inspect: `--ptxas` binary not found: `" + o.ptxas_explicit.as_str() + "`"), @run_inspect_one),
                 Some(bin) =>
                     match(run_ptxas_overlay(bin.as_str(), ptx_text.as_str(), spec.ptx_sm.as_str())) {
                         Ok(rep) => ptxas_used_path = clone(&rep.ptxas_path); ptxas_rep = Some(rep),
@@ -552,7 +552,7 @@ fn run_inspect_one(o: &Opts, input_path: &str, spec: &ArchSpec) -> Result<(Strin
     if(o.has_min_occ and { reports.len() > 0 } and { min_occ_seen < o.min_occ_x10 }) {
         let got_s = fmt_pct_x10(min_occ_seen);
         let req_s = fmt_pct_x10(o.min_occ_x10);
-        eprintln(str_cat(("glorious-gpu-inspect: FAIL [--min-occupancy]: kernel `", min_occ_kernel.as_str(), "` occupancy ", got_s.as_str(), " is below required ", req_s.as_str())).as_str());
+        eprintln(("glorious-gpu-inspect: FAIL [--min-occupancy]: kernel `" + min_occ_kernel.as_str() + "` occupancy " + got_s.as_str() + " is below required " + req_s.as_str()).as_str());
         if(exit_code == 0i32) { exit_code = 3i32 };
     };
     Ok((output, exit_code))
@@ -562,12 +562,12 @@ fn main() {
     run_host({
         match(parse_opts()) {
             Err(e) =>
-                eprintln(str_cat(("glorious-gpu-inspect: ", e.as_str())).as_str());
+                eprintln(("glorious-gpu-inspect: " + e.as_str()).as_str());
                 eprintln(USAGE);
                 exit(64i32),
             Ok(o) =>
                 if(o.help) {
-                    print(str_cat((USAGE, "\n")).as_str())
+                    print(("" + USAGE + "\n").as_str())
                 } else {
                     match(run_inspect(&o)) {
                         Ok(code) => if(code != 0i32) { exit(code) };,

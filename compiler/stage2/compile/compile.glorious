@@ -141,7 +141,7 @@ fn syntax_errors(p: &Source) -> Vec<String> {
                 let d = &src.tree.diags[k];
                 if(not(src.library and { is_lib_bare_self_diag(&src.tree, d.start, d.message.as_str()) })) {
                     let (l, c) = Tree::line_col_at(&src.tree, d.start);
-                    Vec::push(&mut out, str_cat((mp.as_str(), l, ":", c, ": ", d.message.as_str())))
+                    Vec::push(&mut out, mp.as_str() + l + ":" + c + ": " + d.message.as_str())
                 };
             }
         };
@@ -325,7 +325,7 @@ fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<S
             for(0..q.len()) { i =>
                 let g = q[i];
                 if(g != f and { not(p.files[g].library) }) {
-                    Vec::push(&mut dep_tags, str_cat((file_mod_key(p, g).as_str(), "=", file_hashes[g].as_str())))
+                    Vec::push(&mut dep_tags, file_mod_key(p, g).as_str() + "=" + file_hashes[g].as_str())
                 };
             };
             let nd = dep_tags.len();
@@ -420,11 +420,11 @@ fn finish_front_cached_fmt(
     for(0..nf) { f =>
         if(not(p.files[f].library)) {
             if(not(type_keys[f].is_empty())) {
-                let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
+                let tp = "" + front_cache + "/vtype-v1-" + type_keys[f].as_str() + ".ok";
                 if(match(file_kind(tp)) { Ok(_) => true, Err(_) => false }) { type_hit[f] = true };
             };
             if(not(uses_keys[f].is_empty())) {
-                let up = str_cat((front_cache, "/vuses-v1-", uses_keys[f].as_str(), ".ok"));
+                let up = "" + front_cache + "/vuses-v1-" + uses_keys[f].as_str() + ".ok";
                 if(match(file_kind(up)) { Ok(_) => true, Err(_) => false }) {
                     uses_hit[f] = true;
                     uses_hits = uses_hits + 1
@@ -452,7 +452,7 @@ fn finish_front_cached_fmt(
     // Persist verified-clean type stamps for every newly-checked file.
     for(0..nf) { f =>
         if(not(p.files[f].library) and { not(type_hit[f]) } and { not(type_keys[f].is_empty()) }) {
-            let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
+            let tp = "" + front_cache + "/vtype-v1-" + type_keys[f].as_str() + ".ok";
             let _ = write_file_atomic(tp, Vec::from_array([49u8])); ()
         };
     };
@@ -465,7 +465,7 @@ fn finish_front_cached_fmt(
     } else {
         for(0..nf) { f =>
             if(not(p.files[f].library) and { not(uses_hit[f]) } and { not(uses_keys[f].is_empty()) }) {
-                let up = str_cat((front_cache, "/vuses-v1-", uses_keys[f].as_str(), ".ok"));
+                let up = "" + front_cache + "/vuses-v1-" + uses_keys[f].as_str() + ".ok";
                 let _ = write_file_atomic(up, Vec::from_array([49u8])); ()
             };
         };
@@ -503,7 +503,7 @@ pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: B
     match(finish_front_cached_fmt(path, p, t0, front_cache, plain, true)) {
         Err(e) => Err(e),
         Ok(fr) =>
-            if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
+            if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err("" + path + ": the program has no `main` function") }
             else {
                 let mut spaths: Vec<String> = Vec::new();
                 for(0..fr.source.files.len()) { f =>
@@ -525,7 +525,7 @@ pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: B
 pub fn check_only_fmt(path: &str, library: &str, lib_mode: Bool, plain: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
     match(run_front_fmt(path, library, plain)) {
         Err(e) => Err(e),
-        Ok(fr) => if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) } else { Ok((monotonic() - fr.t0) / 1000000) }
+        Ok(fr) => if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err("" + path + ": the program has no `main` function") } else { Ok((monotonic() - fr.t0) / 1000000) }
     }
 }
 
@@ -961,7 +961,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
                                     core_fns[child].ret_line = ln;
                                     core_fns[child].ret_col = core_fns[fi].col;
                                     core_fns[child].name = if(child < prog.names.len() and { not(prog.names[child].is_empty()) }) {
-                                        str_cat((core_fns[fi].name.as_str(), "::", prog.names[child].as_str()))
+                                        core_fns[fi].name.as_str() + "::" + prog.names[child].as_str()
                                     } else { clone(&core_fns[fi].name) }
                                 };,
                             _ => ()
@@ -1008,7 +1008,7 @@ fn lower_front_result_opts(res: Result<FrontResult, String>, lib_mode: Bool, sm:
                     add_help(&mut rd, clone(&d.err_help))
                 };
                 let rendered = render_front_ariadne(&p, &Vec::from_array([rd]), false);
-                let out_msg = if(not(rendered.is_empty())) { rendered } else { str_cat(("Error[", code, "]: ", d.error.as_str())) };
+                let out_msg = if(not(rendered.is_empty())) { rendered } else { "Error[" + code + "]: " + d.error.as_str() };
                 Err((3i32, out_msg))
             }
             else {
@@ -1017,7 +1017,7 @@ fn lower_front_result_opts(res: Result<FrontResult, String>, lib_mode: Bool, sm:
                 let tv0 = monotonic();
                 if(verify_core) {
                     match(verify_stage2_core(&prog, &ctors)) {
-                        Err(ve) => return(Err((3i32, str_cat(("Error[E0590]: Core IR verification failed: ", ve.as_str())))), @lower_front_result_opts),
+                        Err(ve) => return(Err((3i32, "Error[E0590]: Core IR verification failed: " + ve.as_str())), @lower_front_result_opts),
                         Ok(_) => ()
                     }
                 };
@@ -1434,7 +1434,7 @@ fn write_text_out(tool: &str, command: &str, out: String, emitted: Result<String
     match(emitted) {
         Err(why) => Err((1i32, why)),
         Ok(text) => if(out.is_empty()) { print(text.as_str()); Ok(()) }
-            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } }
+            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, "" + tool + ": cannot write " + command)) } }
     }
 }
 
@@ -1447,10 +1447,10 @@ fn emit_text_cmd(command: &str, compiled: &mut Compiled, eff_lib: Bool, o: &CliO
 }
 
 fn write_bin_out(tool: &str, command: &str, out: String, bytes_res: Result<Vec<u8>, String>) -> Result<(), (i32, String)> / {FileWrite} {
-    if(out.is_empty()) { Err((2i32, str_cat((tool, ": `", command, "` emits binary output; pass `-o <file>`")))) }
+    if(out.is_empty()) { Err((2i32, "" + tool + ": `" + command + "` emits binary output; pass `-o <file>`")) }
     else { match(bytes_res) {
         Err(why) => Err((1i32, why)),
-        Ok(bytes) => match(write_file(out, bytes)) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) }
+        Ok(bytes) => match(write_file(out, bytes)) { Ok(_) => Ok(()), Err(_) => Err((1i32, "" + tool + ": cannot write " + command)) }
     } }
 }
 
@@ -1479,7 +1479,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
     let command = o.cmd.as_str();
     if(command == "check" or { command == "build" }) {
         match(check_only_fmt(o.path.as_str(), o.library.as_str(), o.lib_mode, o.diag_plain)) {
-            Ok(ms) => if(o.stats) { eprintln(str_cat((tool, ": check ", ms, " ms")).as_str()) }; Ok(()),
+            Ok(ms) => if(o.stats) { eprintln(("" + tool + ": check " + ms + " ms").as_str()) }; Ok(()),
             Err(msg) => Err((1i32, msg))
         }
     } else if(command == "metadata") {
@@ -1500,7 +1500,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
                 if(wr.is_ok() and { o.stats }) {
                     let emit_ms = (monotonic() - t2) / 1000000;
                     let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
-                    eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
+                    eprintln(("" + tool + ": front " + compiled.timings.front_ms + " ms, direct+lower " + compiled.timings.lower_ms + " ms (core_check " + compiled.timings.verify_us + " us), " + command + " " + emit_ms + " ms; total " + tot + " ms").as_str())
                 };
                 wr
         }

@@ -38,7 +38,7 @@ impl HttpError {
             HttpError::InvalidContentLength => String::from("invalid Content-Length"),
             HttpError::MalformedChunk => String::from("malformed chunked transfer encoding"),
             HttpError::Incomplete => String::from("incomplete HTTP message"),
-            HttpError::Io(code) => str_cat(("I/O error ", *code)),
+            HttpError::Io(code) => "I/O error " + *code,
             HttpError::Protocol(msg) => clone(msg),
             HttpError::HeaderTooLarge => String::from("HTTP headers exceed limit"),
             HttpError::BodyTooLarge => String::from("HTTP body exceeds limit")

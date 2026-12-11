@@ -377,10 +377,10 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
         Severity::Note => ("Note", C_INFO)
     };
     if(diag.code.len() > 0) {
-        let hdr = str_cat((sev_word, "[", diag.code.as_str(), "]:"));
+        let hdr = "" + sev_word + "[" + diag.code.as_str() + "]:";
         push_c(&mut out, use_color, sev_col, hdr.as_str())
     } else {
-        let hdr = str_cat((sev_word, ":"));
+        let hdr = "" + sev_word + ":";
         push_c(&mut out, use_color, sev_col, hdr.as_str())
     };
     out.push(' ');
@@ -624,7 +624,7 @@ pub fn names_rich_diags(p: &Program) -> Vec<RichDiag> {
             let ne = &p.errors[found];
             let code = if(ne.code.len() > 0) { ne.code.as_str() } else { "E0100" };
             let head = clean_headline(ne.message.as_str(), ne.help.as_str());
-            let title = if(ne.within.len() > 0) { str_cat((ne.within.as_str(), head.as_str())) } else { clone(&head) };
+            let title = if(ne.within.len() > 0) { ne.within.as_str() + head.as_str() } else { clone(&head) };
             let mut rd = rich_diag(Severity::Error, code, title);
             let f = if(ne.file != NO and { ne.file < p.files.len() }) { ne.file } else if(ne.stmt_file != NO and { ne.stmt_file < p.files.len() }) { ne.stmt_file } else { 0 };
             let (ps, pe) = if(ne.end > ne.start) { (ne.start, ne.end) } else if(ne.start > 0) { (ne.start, ne.start) } else if(ne.stmt != NO) { (ne.stmt, ne.stmt) } else { (0, 0) };
@@ -683,7 +683,7 @@ pub fn types_rich_diags(p: &Program, cx: &Cx) -> Vec<RichDiag> {
             Vec::push(&mut seen, (te.file, ps, clone(&te.message)));
             let code = if(te.code.len() > 0) { te.code.as_str() } else { "E0200" };
             let head = clean_headline(te.message.as_str(), te.help.as_str());
-            let title = if(te.within.len() > 0) { str_cat((te.within.as_str(), head.as_str())) } else { clone(&head) };
+            let title = if(te.within.len() > 0) { te.within.as_str() + head.as_str() } else { clone(&head) };
             let mut rd = rich_diag(Severity::Error, code, title);
             if(te.file != NONE and { te.file < p.files.len() }) {
                 let pe = if(te.end > ps) { te.end } else { ps };
@@ -705,7 +705,7 @@ pub fn uses_rich_diags(p: &Program, ux: &Ux) -> Vec<RichDiag> {
     for(0..ux.errors.len()) { k =>
         let ue = &ux.errors[k];
         let code = if(ue.code.len() > 0) { ue.code.as_str() } else { "E0300" };
-        let title = if(ue.within.len() > 0) { str_cat((ue.within.as_str(), ue.message.as_str())) } else { clone(&ue.message) };
+        let title = if(ue.within.len() > 0) { ue.within.as_str() + ue.message.as_str() } else { clone(&ue.message) };
         let mut rd = rich_diag(Severity::Error, code, title);
         if(ue.file != NONE and { ue.file < p.files.len() }) {
             let ps = if(ue.start > 0 or { ue.end > 0 }) { ue.start } else if(ue.stmt != NONE) { ue.stmt } else { 0 };

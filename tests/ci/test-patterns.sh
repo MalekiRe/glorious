@@ -220,7 +220,7 @@ fn main() {
     let c = either_val(Either::Left(4)) + either_val(Either::Right(6));
     let d = linear_or(LinEither::L(Token { id: 11 })) + linear_or(LinEither::R(Token { id: 22 }));
     let e = is_small(2) + is_small(5);
-    say(a + b + c + d + e)
+    println(a + b + c + d + e)
 }
 EOF
 # a = 10+20+10+7 = 47
@@ -307,7 +307,7 @@ fn main() {
           + guard_linear_fallthrough(Some(Ticket { val: 7 }))
           + guard_linear_fallthrough(None);
     let g = guard_with_is(5, Some(5)) + guard_with_is(5, Some(3)) + guard_with_is(5, None);
-    say(c + (s as i64) + l + g)
+    println(c + (s as i64) + l + g)
 }
 EOF
 # c = 3+2+1+0-1 = 5
@@ -379,7 +379,7 @@ fn main() {
     let b = classify_char('m') + classify_char('Z') + classify_char('_') + classify_char('7') + classify_char('!');
     let c = score_u8(0u8) + score_u8(127u8) + score_u8(128u8) + score_u8(255u8);
     let d = if('g' is 'a'..='z') { 1 } else { 0 };
-    say(a + b + c + d)
+    println(a + b + c + d)
 }
 EOF
 # a = 1+1+2+3+4+5+6 = 22
@@ -458,7 +458,7 @@ fn main() {
     let o = Some(9);
     let e = at_ref(&o);
     let f = if(15 is k @ 10..=20) { k } else { 0 };
-    say(a + b + c + d + e + f)
+    println(a + b + c + d + e + f)
 }
 EOF
 # a = 10+36+0 = 46
@@ -555,7 +555,7 @@ fn main() {
     let [m0, m1, m2, m3] = m;
     let r5 = m0 + m1 + m2 + m3;
     let r6 = if(a2.as_slice() is [p, q]) { *p + *q } else { 0 };
-    say(r1 + r2 + r3 + r4 + r5 + r6)
+    println(r1 + r2 + r3 + r4 + r5 + r6)
 }
 EOF
 # r1 = 0 + 7 + 34 + 209 = 250
@@ -613,7 +613,7 @@ fn main() {
           + eval_cmd(Cmd::Tag('Q', 13))
           + eval_cmd(Cmd::Num(99))
           + eval_cmd(Cmd::Empty);
-    say(r)
+    println(r)
 }
 EOF
 # 70 + 40 + 300 + 7 + 1012 + 13 + 99 + 0 = 1541

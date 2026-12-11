@@ -22,6 +22,6 @@ fn main() -> i64 {
     discard(world.relate(a, Attached, b));
     discard(world.relate(b, Attached, c));
     discard(world.relate(c, Attached, a));
-    say("not refused");
+    println("not refused");
     0
 }

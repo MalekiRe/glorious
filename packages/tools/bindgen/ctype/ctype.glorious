@@ -91,7 +91,7 @@ pub fn is_glorious_keyword(name: &str) -> Bool {
 pub fn escape_ident(name: &str) -> String {
     if(name.is_empty()) { return(String::from("_unnamed"), @escape_ident) };
     if(is_glorious_keyword(name)) {
-        str_cat((name, "_"))
+        "" + name + "_"
     } else {
         String::from(name)
     }
@@ -392,7 +392,7 @@ fn split_trailing_array(s: &str) -> Option<(String, String)> {
     let prefix = t.slice(0, open).trim();
     let dim = t.slice(open + 1, close).trim();
     let suffix = t.slice(close + 1, bs.len()).trim();
-    let elem = if(suffix.is_empty()) { String::from(prefix) } else { str_cat((prefix, suffix)) };
+    let elem = if(suffix.is_empty()) { String::from(prefix) } else { "" + prefix + suffix };
     Some((elem, String::from(dim)))
 }
 
@@ -502,7 +502,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, e_clean.as_str(), "", false, depth + 1);
                 if(inner_unsup) { return(lowered_unsupported(inner_gl.as_str()), @lower_c_type) };
                 let target = if(inner_void) { String::from("u8") } else { inner_gl };
-                let gl = if(elem_is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+                let gl = if(elem_is_const) { "*const " + target.as_str() } else { "*mut " + target.as_str() };
                 return(LoweredType {
                     gl: gl,
                     is_void: false,
@@ -521,7 +521,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                         let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, elem_s.as_str(), "", false, depth + 1);
                         if(inner_unsup or { inner_void }) { return(lowered_unsupported("unsupported array element"), @lower_c_type) };
                         return(LoweredType {
-                            gl: str_cat(("[", inner_gl.as_str(), "; ", dim_s.as_str(), "]")),
+                            gl: "[" + inner_gl.as_str() + "; " + dim_s.as_str() + "]",
                             is_void: false,
                             is_ptr: false,
                             is_const_ptr: false,
@@ -567,7 +567,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 }, @lower_c_type)
             };
             let target = if(inner_void) { String::from("u8") } else { inner_gl };
-            let gl = if(is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+            let gl = if(is_const) { "*const " + target.as_str() } else { "*mut " + target.as_str() };
             return(LoweredType {
                 gl: gl,
                 is_void: false,

@@ -25,8 +25,8 @@ pub enum DbError {
 impl DbError {
     pub fn describe(e: &Self) -> String {
         match(e) {
-            DbError::Io(code) => str_cat(("storage I/O error ", *code)),
-            DbError::CorruptRecord(off) => str_cat(("corrupt WAL record at offset ", *off)),
+            DbError::Io(code) => "storage I/O error " + *code,
+            DbError::CorruptRecord(off) => "corrupt WAL record at offset " + *off,
             DbError::InvalidUtf8 => String::from("invalid UTF-8 in WAL record")
         }
     }

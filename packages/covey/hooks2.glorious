@@ -29,10 +29,10 @@ struct Marker
 fn mark<S>(trigger: &OnAdd<Health>, commands: &mut Commands<S>) where S: ecs::Get<Marker>, S: ecs::Columns, S: ecs::Unlinks<S> {
     for(0..len_at(&trigger.entities)) { i => commands.insert(trigger.entities[i], (Marker,)); }
 }
-fn marked(trigger: &OnAdd<Marker>) / Console { say(String::from("marked ") + len_at(&trigger.entities).to_string().as_str()) }
+fn marked(trigger: &OnAdd<Marker>) / Console { println(String::from("marked ") + len_at(&trigger.entities).to_string().as_str()) }
 fn spawner<S>(commands: &mut Commands<S>) where S: ecs::Get<Health>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((Health(9),))) }
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn main() -> i64 {
     let mut app = App::new()
@@ -48,7 +48,7 @@ fn main() -> i64 {
     app.emit(&Update);
     let mut seen = Vec::new();
     app.world.query<(&Health, &Marker)>().for_each() { h, _ => Vec::push(&mut seen, h.0); };
-    say_debug(sort(seen));
+    println(format_debug(&sort(seen)));
 
     let mut world = App::new().register<Health>().register<Marker>().build().into_world();
     let entity = world.spawn_bundle((Health(1),));

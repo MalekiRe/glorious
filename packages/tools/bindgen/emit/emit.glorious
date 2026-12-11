@@ -56,15 +56,15 @@ fn lower_func_ret(hdr: &ParsedHeader, f: &CFunc) -> LoweredType {
 
 fn format_enum_const_lit_for(val: i64, is_unsigned: Bool, target_ty: &str) -> (String, String) {
     if(target_ty == "i32" and { val >= -2147483647i64 } and { val <= 2147483647i64 }) {
-        (String::from("i32"), str_cat((val, "i32")))
+        (String::from("i32"), "" + val + "i32")
     } else if(target_ty == "i32" and { val == -2147483648i64 }) {
         (String::from("i32"), String::from("(-2147483647i32 - 1i32)"))
     } else if(target_ty == "u32" and { val >= 0i64 } and { val <= 4294967295i64 }) {
-        (String::from("u32"), str_cat((val, "u32")))
+        (String::from("u32"), "" + val + "u32")
     } else if(target_ty == "u64" and { val >= 0i64 }) {
-        (String::from("u64"), str_cat((val, "u64")))
+        (String::from("u64"), "" + val + "u64")
     } else if(target_ty == "i64") {
-        (String::from("i64"), str_cat((val, "i64")))
+        (String::from("i64"), "" + val + "i64")
     } else {
         format_enum_const_lit(val, is_unsigned)
     }
@@ -73,14 +73,14 @@ fn format_enum_const_lit_for(val: i64, is_unsigned: Bool, target_ty: &str) -> (S
 fn format_enum_const_lit(val: i64, is_unsigned: Bool) -> (String, String) {
     if(is_unsigned and { val >= 0i64 }) {
         if(val <= 4294967295i64) {
-            (String::from("u32"), str_cat((val, "u32")))
+            (String::from("u32"), "" + val + "u32")
         } else {
-            (String::from("u64"), str_cat((val, "u64")))
+            (String::from("u64"), "" + val + "u64")
         }
     } else if(val >= -2147483647i64 and { val <= 2147483647i64 }) {
-        (String::from("i32"), str_cat((val, "i32")))
+        (String::from("i32"), "" + val + "i32")
     } else {
-        (String::from("i64"), str_cat((val, "i64")))
+        (String::from("i64"), "" + val + "i64")
     }
 }
 
@@ -88,13 +88,13 @@ fn opaque_storage_field(sz0: usize, al0: usize) -> String {
     let sz = if(sz0 == 0usize) { 1usize } else { sz0 };
     let al = if(al0 == 0usize) { 1usize } else { al0 };
     if(al >= 8usize and { sz % 8usize == 0usize }) {
-        str_cat(("[u64; ", sz / 8usize, "]"))
+        "[u64; " + sz / 8usize + "]"
     } else if(al == 4usize and { sz % 4usize == 0usize }) {
-        str_cat(("[u32; ", sz / 4usize, "]"))
+        "[u32; " + sz / 4usize + "]"
     } else if(al == 2usize and { sz % 2usize == 0usize }) {
-        str_cat(("[u16; ", sz / 2usize, "]"))
+        "[u16; " + sz / 2usize + "]"
     } else {
-        str_cat(("[u8; ", sz, "]"))
+        "[u8; " + sz + "]"
     }
 }
 
@@ -106,7 +106,7 @@ fn unique_param_name(used: &mut HashMap<String, Bool>, raw: &str) -> String {
     };
     let mut k = 1usize;
     while({ true }) {
-        let cand = str_cat((base.as_str(), "_", k));
+        let cand = base.as_str() + "_" + k;
         if(not(HashMap::contains_key(used, &cand))) {
             discard(HashMap::insert(used, clone(&cand), true));
             return(cand, @unique_param_name)

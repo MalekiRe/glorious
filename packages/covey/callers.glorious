@@ -33,7 +33,7 @@ fn main() -> i64 {
         let second = s.spawn({ caller(1000) });
         (join(first), join(second))
     });
-    say(a);
-    say(b);
+    println(a);
+    println(b);
     0
 }

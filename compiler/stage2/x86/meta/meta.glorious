@@ -423,8 +423,8 @@ fn extract_user_types(p: &Source, cx: &mut Cx) -> (Vec<StructMeta>, Vec<EnumMeta
                 for(0..fts.len()) { i =>
                     let fname = if(i < ci.nlen and { ci.nstart + i < cx.fnames.len() }) {
                         let nid = cx.fnames[ci.nstart + i];
-                        if(nid < cx.s.names.len()) { clone(&cx.s.names[nid]) } else { str_cat(("_", i)) }
-                    } else { str_cat(("_", i)) };
+                        if(nid < cx.s.names.len()) { clone(&cx.s.names[nid]) } else { "_" + i }
+                    } else { "_" + i };
                     let trepr = sanitize_field(show_ty(&cx.s, fts[i], false).as_str());
                     let (fsz, fal) = size_align_ty(p, cx, fts[i], 0);
                     let off = align_up(cur_off, fal);
@@ -649,7 +649,7 @@ pub fn extract_meta_from_compiled(
     };
     for(0..nf) { i =>
         let f = &sp.fns[i];
-        let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else { str_cat(("__glo_x86_", f.id)) };
+        let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else { "__glo_x86_" + f.id };
         let gname = clone(&gnames[i]);
         let lookup_name = if(gname.as_str() == "%entry") { String::from("main") } else { clone(&gname) };
         let off = if(i < fn_offs.len()) { fn_offs[i] } else { 0usize };
@@ -692,7 +692,7 @@ pub fn extract_meta_sprog_only(sp: &SProg, fn_syms: &Vec<String>, fn_offs: &Vec<
     };
     for(0..nf) { i =>
         let f = &sp.fns[i];
-        let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else { str_cat(("__glo_x86_", f.id)) };
+        let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else { "__glo_x86_" + f.id };
         let gname = clone(&gnames[i]);
         let off = if(i < fn_offs.len()) { fn_offs[i] } else { 0usize };
         let csz = if(i < fn_sizes.len()) { fn_sizes[i] } else { 0usize };

@@ -158,7 +158,7 @@ fn push_arms(cx: &mut ExtractCx, xs: &Vec<MatchArm>) -> Span {
 fn fresh_tmp(cx: &mut ExtractCx, prefix: &str) -> usize {
     let id = cx.next_tmp;
     cx.next_tmp = cx.next_tmp + 1;
-    let nm = str_cat((prefix, id));
+    let nm = "" + prefix + id;
     push_str(cx, nm.as_str())
 }
 
@@ -223,9 +223,9 @@ fn field_name_for_struct(meta: &SourceMeta, sname: &str, fidx: usize) -> String 
     match(find_struct_def(meta, sname)) {
         Some(st) =>
             if(fidx < st.fields.len()) { clone(&st.fields[fidx].name) } else {
-                str_cat(("f", fidx))
+                "f" + fidx
             },
-        None => str_cat((fidx + 1))
+        None => "" + (fidx + 1)
     }
 }
 
@@ -264,11 +264,11 @@ fn lean_ctor_name(meta: &SourceMeta, raw_ctor: &str, is_option_ctx: Bool) -> Str
     if(raw_ctor == "Some") { return(String::from("Option.some"), @lean_ctor_name) };
     if(raw_ctor == "None") { return(String::from("Option.none"), @lean_ctor_name) };
     if(find_struct_def(meta, raw_ctor).is_some()) {
-        return(str_cat((raw_ctor, ".mk")), @lean_ctor_name)
+        return("" + raw_ctor + ".mk", @lean_ctor_name)
     };
     if(find_enum_for_variant(meta, raw_ctor)) {
         en =>
-            return(str_cat((en.name.as_str(), ".", raw_ctor)), @lean_ctor_name)
+            return(en.name.as_str() + "." + raw_ctor, @lean_ctor_name)
     };
     String::from(raw_ctor)
 }
@@ -277,10 +277,10 @@ fn eval_atom(cx: &mut ExtractCx, env: &Vec<CVal>, a: Atom) -> Result<CVal, Strin
     match(a) {
         Atom::Var(vi) =>
             if(vi < env.len()) { Ok(env[vi]) }
-            else { Err(str_cat(("Core IR variable v", vi, " out of bounds"))) },
+            else { Err("Core IR variable v" + vi + " out of bounds") },
         Atom::Int(n) =>
             if(n < 0i128) {
-                Err(str_cat(("negative integer literal ", n, " unsupported in Nat model")))
+                Err("negative integer literal " + n + " unsupported in Nat model")
             }
             else { Ok(CVal::Expr(push_pe(cx, PExpr::NatLit(n as u64)))) }
     }
@@ -292,7 +292,7 @@ fn val_to_expr(cx: &mut ExtractCx, v: CVal, what: &str) -> Result<usize, String>
         CVal::BoolVal(e) => Ok(e),
         CVal::PtrVal(e) => Ok(e),
         CVal::Unit => Ok(push_pe(cx, PExpr::UnitLit)),
-        _ => Err(str_cat(("expected value expression for ", what)))
+        _ => Err("expected value expression for " + what)
     }
 }
 
@@ -585,7 +585,7 @@ fn extract_clause_tm(
                     Rhs::Place(base_vi, path_sp) =>
                         if(base_vi >= env.len()) {
                             return(
-                                Err(str_cat(("Rhs::Place variable v", base_vi, " out of bounds"))),
+                                Err("Rhs::Place variable v" + base_vi + " out of bounds"),
                                 @extract_clause_tm
                             )
                         };
@@ -599,9 +599,9 @@ fn extract_clause_tm(
                                 let fname = if(pi == 0) {
                                     match(&sname_opt) {
                                         Some(sn) => field_name_for_struct(meta, sn.as_str(), fidx),
-                                        None => str_cat((fidx + 1))
+                                        None => "" + (fidx + 1)
                                     }
-                                } else { str_cat((fidx + 1)) };
+                                } else { "" + (fidx + 1) };
                                 let fsid = push_str(cx, fname.as_str());
                                 cur = push_pe(cx, PExpr::Field(cur, fsid))
                         };
@@ -1324,7 +1324,7 @@ fn extract_call(
         // Inline small single-clause helper (transitively enforces purity!)
         if(cs.len != 1) {
             return(
-                Err(str_cat(("unsupported multi-clause callee `", child_full, "`"))),
+                Err("unsupported multi-clause callee `" + child_full + "`"),
                 @extract_call
             )
         };
@@ -1413,7 +1413,7 @@ fn extract_one_fn(
     let cs = prog.fns[fid];
     if(cs.len != 1) {
         return(
-            Err(str_cat(("function `", fn_name, "` has ", cs.len, " Core clauses; expected 1"))),
+            Err("function `" + fn_name + "` has " + cs.len + " Core clauses; expected 1"),
             @extract_one_fn
         )
     };
@@ -1449,7 +1449,7 @@ fn extract_one_fn(
         param_is_mut = Vec::with_capacity(nparams);
         for(0..nparams) {
             i =>
-                Vec::push(&mut params, str_cat(("x", i)));
+                Vec::push(&mut params, "x" + i);
                 Vec::push(&mut param_tys, String::from("Nat"));
                 Vec::push(&mut param_is_mut, false)
         }
@@ -1510,7 +1510,7 @@ pub fn compile_source_core(path: &str, library: &str) -> Result<(
         Ok(s) => s,
         Err(e) =>
             return(
-                Err(str_cat(("could not read `", path, "` (io error ", e.code, ")"))),
+                Err("could not read `" + path + "` (io error " + e.code + ")"),
                 @compile_source_core
             )
     };
@@ -1538,11 +1538,7 @@ pub fn extract_from_compiled(
         Some(id) => id,
         None =>
             return(
-                Err(str_cat((
-                    "function `",
-                    fn_name,
-                    "` not found in Core IR (ensure it is reachable from `main` or `#[export]`)"
-                ))),
+                Err("function `" + fn_name + "` not found in Core IR (ensure it is reachable from `main` or `#[export]`)"),
                 @extract_from_compiled
             )
     };
@@ -1609,7 +1605,7 @@ pub fn extract_module(
                     };,
                 None =>
                     return(
-                        Err(str_cat(("function `", target.as_str(), "` not found in Core IR"))),
+                        Err("function `" + target.as_str() + "` not found in Core IR"),
                         @extract_module
                     )
             },
@@ -1693,26 +1689,16 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
         PExpr::BoolLit(b) => String::from(if(b) { "true" } else { "false" }),
         PExpr::UnitLit => String::from("()"),
         PExpr::Not(a) =>
-            let s = str_cat(("Bool.not ", fmt_pe_lean(pf, a, true).as_str()));
-            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+            let s = "Bool.not " + fmt_pe_lean(pf, a, true).as_str();
+            if(parens) { "(" + s.as_str() + ")" } else { s },
         PExpr::Bin(op, a, b) =>
             match(op) {
                 POp::Lt =>
-                    let s = str_cat((
-                        "Nat.blt ",
-                        fmt_pe_lean(pf, a, true).as_str(),
-                        " ",
-                        fmt_pe_lean(pf, b, true).as_str()
-                    ));
-                    if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+                    let s = "Nat.blt " + fmt_pe_lean(pf, a, true).as_str() + " " + fmt_pe_lean(pf, b, true).as_str();
+                    if(parens) { "(" + s.as_str() + ")" } else { s },
                 POp::Eq =>
-                    let s = str_cat((
-                        "Nat.beq ",
-                        fmt_pe_lean(pf, a, true).as_str(),
-                        " ",
-                        fmt_pe_lean(pf, b, true).as_str()
-                    ));
-                    if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+                    let s = "Nat.beq " + fmt_pe_lean(pf, a, true).as_str() + " " + fmt_pe_lean(pf, b, true).as_str();
+                    if(parens) { "(" + s.as_str() + ")" } else { s },
                 _ =>
                     let os = match(op) {
                         POp::Add => " + ", POp::Sub => " - ", POp::Mul => " * ", POp::Div => " / ",
@@ -1720,12 +1706,8 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                         POp::BitAnd => " &&& ", POp::BitOr => " ||| ", POp::BitXor => " ^^^ ",
                         POp::Shl => " <<< ", POp::Shr => " >>> "
                     };
-                    let s = str_cat((
-                        fmt_pe_lean(pf, a, true).as_str(),
-                        os,
-                        fmt_pe_lean(pf, b, true).as_str()
-                    ));
-                    if(parens) { str_cat(("(", s.as_str(), ")")) } else { s }
+                    let s = fmt_pe_lean(pf, a, true).as_str() + os + fmt_pe_lean(pf, b, true).as_str();
+                    if(parens) { "(" + s.as_str() + ")" } else { s }
             },
         PExpr::If(c, t, e) =>
             let is_and = match(pf.exprs[e]) { PExpr::BoolLit(false) => true, _ => false };
@@ -1735,32 +1717,15 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                 _ => false
             };
             let s = if(is_not) {
-                str_cat(("Bool.not ", fmt_pe_lean(pf, c, true).as_str()))
+                "Bool.not " + fmt_pe_lean(pf, c, true).as_str()
             } else if(is_and) {
-                str_cat((
-                    "Bool.and ",
-                    fmt_pe_lean(pf, c, true).as_str(),
-                    " ",
-                    fmt_pe_lean(pf, t, true).as_str()
-                ))
+                "Bool.and " + fmt_pe_lean(pf, c, true).as_str() + " " + fmt_pe_lean(pf, t, true).as_str()
             } else if(is_or) {
-                str_cat((
-                    "Bool.or ",
-                    fmt_pe_lean(pf, c, true).as_str(),
-                    " ",
-                    fmt_pe_lean(pf, e, true).as_str()
-                ))
+                "Bool.or " + fmt_pe_lean(pf, c, true).as_str() + " " + fmt_pe_lean(pf, e, true).as_str()
             } else {
-                str_cat((
-                    "cond ",
-                    fmt_pe_lean(pf, c, true).as_str(),
-                    " ",
-                    fmt_pe_lean(pf, t, true).as_str(),
-                    " ",
-                    fmt_pe_lean(pf, e, true).as_str()
-                ))
+                "cond " + fmt_pe_lean(pf, c, true).as_str() + " " + fmt_pe_lean(pf, t, true).as_str() + " " + fmt_pe_lean(pf, e, true).as_str()
             };
-            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+            if(parens) { "(" + s.as_str() + ")" } else { s },
         PExpr::Call(cid, sp) =>
             let mut s = clone(&pf.call_names[cid]);
             for(0..sp.len) {
@@ -1768,7 +1733,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                     s.push(' ');
                     s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], true).as_str())
             };
-            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+            if(parens) { "(" + s.as_str() + ")" } else { s },
         PExpr::Ctor(sid, sp) =>
             let mut s = clone(&pf.str_pool[sid]);
             for(0..sp.len) {
@@ -1776,7 +1741,7 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                     s.push(' ');
                     s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], true).as_str())
             };
-            if(parens and { sp.len > 0 }) { str_cat(("(", s.as_str(), ")")) } else { s },
+            if(parens and { sp.len > 0 }) { "(" + s.as_str() + ")" } else { s },
         PExpr::Tuple(sp) =>
             let mut s = String::from("(");
             for(0..sp.len) {
@@ -1787,19 +1752,11 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
             s.push(')');
             s,
         PExpr::Field(tgt, fsid) =>
-            str_cat((fmt_pe_lean(pf, tgt, true).as_str(), ".", pf.str_pool[fsid].as_str())),
+            fmt_pe_lean(pf, tgt, true).as_str() + "." + pf.str_pool[fsid].as_str(),
         PExpr::StructUpdate(tgt, fsid, val) =>
-            str_cat((
-                "{ ",
-                fmt_pe_lean(pf, tgt, false).as_str(),
-                " with ",
-                pf.str_pool[fsid].as_str(),
-                " := ",
-                fmt_pe_lean(pf, val, false).as_str(),
-                " }"
-            )),
+            "{ " + fmt_pe_lean(pf, tgt, false).as_str() + " with " + pf.str_pool[fsid].as_str() + " := " + fmt_pe_lean(pf, val, false).as_str() + " }",
         PExpr::Match(scrut, arm_sp) =>
-            let mut s = str_cat(("match ", fmt_pe_lean(pf, scrut, false).as_str(), " with"));
+            let mut s = "match " + fmt_pe_lean(pf, scrut, false).as_str() + " with";
             for(0..arm_sp.len) {
                 i =>
                     let arm = pf.match_arms[arm_sp.start + i];
@@ -1822,66 +1779,24 @@ fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
                     };
                     s.push_str(fmt_pe_lean(pf, arm.body, need_p).as_str())
             };
-            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+            if(parens) { "(" + s.as_str() + ")" } else { s },
         PExpr::PtrOffset(p, d) =>
-            str_cat((
-                "(Glorious.Mem.ptrOffset ",
-                fmt_pe_lean(pf, p, true).as_str(),
-                " ",
-                fmt_pe_lean(pf, d, true).as_str(),
-                ")"
-            )),
+            "(Glorious.Mem.ptrOffset " + fmt_pe_lean(pf, p, true).as_str() + " " + fmt_pe_lean(pf, d, true).as_str() + ")",
         PExpr::MemPure(e) =>
-            str_cat(("Glorious.MemM.pure ", fmt_pe_lean(pf, e, true).as_str())),
+            "Glorious.MemM.pure " + fmt_pe_lean(pf, e, true).as_str(),
         PExpr::MemAlloc(sz, al, bnm, cont) =>
-            str_cat((
-                "Glorious.MemM.bind (Glorious.MemM.alloc ",
-                fmt_pe_lean(pf, sz, true).as_str(),
-                " ",
-                fmt_pe_lean(pf, al, true).as_str(),
-                ") fun ",
-                pf.str_pool[bnm].as_str(),
-                " =>\n  ",
-                fmt_pe_lean(pf, cont, false).as_str()
-            )),
+            "Glorious.MemM.bind (Glorious.MemM.alloc " + fmt_pe_lean(pf, sz, true).as_str() + " " + fmt_pe_lean(pf, al, true).as_str() + ") fun " + pf.str_pool[bnm].as_str() + " =>\n  " + fmt_pe_lean(pf, cont, false).as_str(),
         PExpr::MemLoad(p, sz, al, bnm, cont) =>
-            str_cat((
-                "Glorious.MemM.bind (Glorious.MemM.load ",
-                fmt_pe_lean(pf, p, true).as_str(),
-                " ",
-                sz,
-                " ",
-                al,
-                ") fun ",
-                pf.str_pool[bnm].as_str(),
-                " =>\n  ",
-                fmt_pe_lean(pf, cont, false).as_str()
-            )),
+            "Glorious.MemM.bind (Glorious.MemM.load " + fmt_pe_lean(pf, p, true).as_str() + " " + sz + " " + al + ") fun " + pf.str_pool[bnm].as_str() + " =>\n  " + fmt_pe_lean(pf, cont, false).as_str(),
         PExpr::MemStore(p, val, sz, al, cont) =>
-            str_cat((
-                "Glorious.MemM.bind (Glorious.MemM.store ",
-                fmt_pe_lean(pf, p, true).as_str(),
-                " ",
-                fmt_pe_lean(pf, val, true).as_str(),
-                " ",
-                sz,
-                " ",
-                al,
-                ") fun _ =>\n  ",
-                fmt_pe_lean(pf, cont, false).as_str()
-            )),
+            "Glorious.MemM.bind (Glorious.MemM.store " + fmt_pe_lean(pf, p, true).as_str() + " " + fmt_pe_lean(pf, val, true).as_str() + " " + sz + " " + al + ") fun _ =>\n  " + fmt_pe_lean(pf, cont, false).as_str(),
         PExpr::MemFree(p, cont) =>
-            str_cat((
-                "Glorious.MemM.bind (Glorious.MemM.free ",
-                fmt_pe_lean(pf, p, true).as_str(),
-                ") fun _ =>\n  ",
-                fmt_pe_lean(pf, cont, false).as_str()
-            ))
+            "Glorious.MemM.bind (Glorious.MemM.free " + fmt_pe_lean(pf, p, true).as_str() + ") fun _ =>\n  " + fmt_pe_lean(pf, cont, false).as_str()
     }
 }
 
 pub fn pure_to_lean(pf: &PureFn) -> String {
-    let mut out = str_cat(("def ", pf.name.as_str()));
+    let mut out = "def " + pf.name.as_str();
     for(0..pf.params.len()) {
         i =>
             out.push_str(" (");
@@ -1989,11 +1904,7 @@ fn collect_used_type_names(m: &ExtractedModule) -> Vec<String> {
 }
 
 pub fn module_to_lean(m: &ExtractedModule) -> String {
-    let mut out = str_cat((
-        "-- Auto-extracted from ",
-        m.src_path.as_str(),
-        " by glorious-verify\n"
-    ));
+    let mut out = "-- Auto-extracted from " + m.src_path.as_str() + " by glorious-verify\n";
     out.push_str("-- Source: Stage 2 Core IR (topologically ordered)\n\n");
     if(m.uses_mem) {
         out.push_str(glorious_mem_prelude().as_str());
@@ -2134,7 +2045,7 @@ fn compile_pe_cic(
             let cnm = intern_name(env, cname);
             if(lookup_decl(env, cnm).is_none()) {
                 return(
-                    Err(str_cat(("constructor `", cname, "` not declared in certificate"))),
+                    Err("constructor `" + cname + "` not declared in certificate"),
                     @compile_pe_cic
                 )
             };
@@ -2196,11 +2107,11 @@ fn compile_pe_cic(
             let cscrut = compile_pe_cic(env, pf, scrut, nparams, in_rec_step, ind_e).?(
                 @compile_pe_cic
             );
-            let rec_name_s = str_cat((name_str(env, ind_nm), ".rec"));
+            let rec_name_s = "" + name_str(env, ind_nm) + ".rec";
             let rec_nm = intern_name(env, rec_name_s.as_str());
             if(lookup_decl(env, rec_nm).is_none()) {
                 return(
-                    Err(str_cat(("recursor `", rec_name_s.as_str(), "` not found in certificate"))),
+                    Err("recursor `" + rec_name_s.as_str() + "` not found in certificate"),
                     @compile_pe_cic
                 )
             };
@@ -2367,7 +2278,7 @@ pub fn pure_to_cic(env: &mut Env, pf: &PureFn) -> Result<(usize, usize), String>
     };
     let check_nm = intern_name(
         env,
-        str_cat(("__extracted_", pf.name.as_str(), "_", env.decls.len())).as_str()
+        ("__extracted_" + pf.name.as_str() + "_" + env.decls.len()).as_str()
     );
     check_decl(
         env,

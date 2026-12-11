@@ -278,12 +278,12 @@ pub struct Config {
 
 fn inspect_and_update(cfg: &mut Config) / {Console} {
     let info = type_info<Config>();
-    say(str_cat(("type: ", info.name)));
+    println("type: " + info.name);
 
     // Safe `set_field` succeeds on `pub` fields and rejects private fields:
     let _ = set_field(cfg, "port", "9090");
     let denied = set_field(cfg, "secret_key", "0"); // Err(...)!
-    say(str_cat(("port=", format(&cfg.port), " private_denied=", format(&denied.is_err()))))
+    println("port=" + format(&cfg.port) + " private_denied=" + format(&denied.is_err()))
 }
 ```
 

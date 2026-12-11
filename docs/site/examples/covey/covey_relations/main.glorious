@@ -766,7 +766,7 @@ pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
             else if(k == KIND_FLAGSHIP) { OneToMany::count_sources(&world.docked_at, best, world.node_count) }
             else if(k == KIND_TARGET) { OneToMany::count_sources(&world.targeting, best, world.node_count) }
             else { 0i32 };
-        world.last_event = str_cat(("Selected ", kname, " #", best, " (", children, " incoming typed edges)"))
+        world.last_event = "Selected " + kname + " #" + best + " (" + children + " incoming typed edges)"
     };
     best
 }
@@ -788,12 +788,7 @@ pub extern "C" fn destroy_selected(ctx_ptr: i32) -> i32 {
         world.total_unlinks = world.total_unlinks + unlinked;
         world.selected = NONE_ID;
 
-        world.last_event = str_cat((
-            "CASCADE ", kname, " #", sel,
-            " -> despawned ", despawned,
-            " entities, auto-unlinked ", unlinked,
-            " OneToMany edges (0 dangling)"
-        ));
+        world.last_event = "CASCADE " + kname + " #" + sel + " -> despawned " + despawned + " entities, auto-unlinked " + unlinked + " OneToMany edges (0 dangling)";
 
         // Auto-select next live Flagship or Target so clicking repeatedly stays effortless
         world.selected = match(find_idx(world.node_count) { i => world.kind[i] == KIND_FLAGSHIP or { world.kind[i] == KIND_TARGET } }) {

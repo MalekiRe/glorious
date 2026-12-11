@@ -83,12 +83,8 @@ pub effect Console {
     [1, 1] write_value(write: fn())
 }
 
-// Write a value as text, and a line's end.
-pub fn say<T>(value: T) / Console where T: Display { let held = value; write_line(format(&held)) }
 // Write a value as text, and a line's end (unified prelude `println`).
 pub fn println<T>(value: T) / Console where T: Display { let held = value; write_line(format(&held)) }
-// Write a value as `Debug` has it, as Rust's `println!("{:?}", value)`.
-pub fn say_debug<T>(value: T) / Console where T: Debug { let held = value; write_line(format_debug(&held)) }
 // Write a value as the machine shows it, of any type.
 pub fn print<T>(value: T) / Console where T: Use<[1, 1]> { write_value(fn() { host_write(value) }) }
 // Write a value as text to standard error, without or with a line's end.

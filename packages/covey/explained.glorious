@@ -66,15 +66,15 @@ fn main() -> i64 {
     let apply_id = id_of(&infos, "apply_damage");
     let birds_id = id_of(&infos, "birds");
     let ramp_info = &infos[ramp_id];
-    say(&ramp_info.path);
-    say(std::text::join(ramp_info.writes(), " "));
-    say(match(app.why_order(ramp_id, apply_id)) { Some(why) => why.as_str().contains("chain"), None => false });
-    say(match(app.why_order(apply_id, birds_id)) { Some(why) => why.as_str().starts_with("no order"), None => false });
-    say(any_says(&app.why_component("Wings"), "`Bird` requires it"));
+    println(&ramp_info.path);
+    println(std::text::join(ramp_info.writes(), " "));
+    println(match(app.why_order(ramp_id, apply_id)) { Some(why) => why.as_str().contains("chain"), None => false });
+    println(match(app.why_order(apply_id, birds_id)) { Some(why) => why.as_str().starts_with("no order"), None => false });
+    println(any_says(&app.why_component("Wings"), "`Bird` requires it"));
     let bird = app.why_component("Bird");
-    say(any_begins(&bird, "`register::<Bird>`"));
-    say(any_says(&bird, "uses it: Read"));
+    println(any_begins(&bird, "`register::<Bird>`"));
+    println(any_says(&bird, "uses it: Read"));
     let hp = app.why_component("Hp");
-    say(any_says(&hp, "`apply_damage` uses it: Write"));
+    println(any_says(&hp, "`apply_damage` uses it: Write"));
     0
 }

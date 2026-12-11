@@ -89,28 +89,28 @@ struct Difficulty
 struct Hard
 impl State for Hard { type Group = Difficulty; }
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
-fn enter_menu(e: &OnEnter<Menu>) / Console { say("enter menu") }
-fn exit_menu(e: &OnExit<Menu>) / Console { say("exit menu") }
-fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { say(String::from("enter playing ") + playing.level.to_string().as_str()) }
+fn enter_menu(e: &OnEnter<Menu>) / Console { println("enter menu") }
+fn exit_menu(e: &OnExit<Menu>) / Console { println("exit menu") }
+fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { println(String::from("enter playing ") + playing.level.to_string().as_str()) }
 // (The state can still be read while it is left.)
-fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { say(String::from("exit playing ") + playing.level.to_string().as_str()) }
-fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { say("menu -> playing") }
-fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { say("playing -> playing") }
-fn enter_running(e: &OnEnter<Running>) / Console { say("enter running") }
-fn exit_running(e: &OnExit<Running>) / Console { say("exit running") }
-fn enter_paused(e: &OnEnter<Paused>) / Console { say("enter paused") }
-fn exit_paused(e: &OnExit<Paused>) / Console { say("exit paused") }
-fn enter_hard(e: &OnEnter<Hard>) / Console { say("enter hard") }
-fn exit_hard(e: &OnExit<Hard>) / Console { say("exit hard") }
+fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { println(String::from("exit playing ") + playing.level.to_string().as_str()) }
+fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { println("menu -> playing") }
+fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { println("playing -> playing") }
+fn enter_running(e: &OnEnter<Running>) / Console { println("enter running") }
+fn exit_running(e: &OnExit<Running>) / Console { println("exit running") }
+fn enter_paused(e: &OnEnter<Paused>) / Console { println("enter paused") }
+fn exit_paused(e: &OnExit<Paused>) / Console { println("exit paused") }
+fn enter_hard(e: &OnEnter<Hard>) / Console { println("enter hard") }
+fn exit_hard(e: &OnExit<Hard>) / Console { println("exit hard") }
 fn hard_of(playing: &Playing) -> Option<Hard> { if(playing.level >= 3) { Some(Hard) } else { None } }
 
-fn queue_log<S>(e: &OnEnter<Playing>, commands: &mut Commands<S>) { commands.queue(fn(world: &mut World<S>) { say("queued") }) }
+fn queue_log<S>(e: &OnEnter<Playing>, commands: &mut Commands<S>) { commands.queue(fn(world: &mut World<S>) { println("queued") }) }
 fn redirect<S>(e: &OnEnter<Running>, commands: &mut Commands<S>) where S: ecs::Holds<Next<Menu>> { commands.set_state(Menu) }
 
 fn start<S>(commands: &mut Commands<S>, menu: &Menu) where S: ecs::Holds<Next<Playing>> { commands.set_state(Playing { level: 1 }) }
-fn playing_log() / Console { say("playing") }
+fn playing_log() / Console { println("playing") }
 fn step<S>(commands: &mut Commands<S>, playing: &Playing) where S: ecs::Holds<Next<Playing>>, S: ecs::Holds<Clear<Game>> {
     if(playing.level == 2) { commands.clear_state<Game>() } else { commands.set_state(Playing { level: 2 }) }
 }
@@ -135,30 +135,30 @@ fn main() -> i64 {
         .add_computed_state(hard_of)
         .init_state(Menu)
         .build();
-    say("--");
+    println("--");
     app.set_state(Playing { level: 1 });
-    say("--");
+    println("--");
     app.set_state(Paused);
-    say("--");
+    println("--");
     // Another value is a transition: what follows is left first and entered after.
     app.set_state(Playing { level: 3 });
-    say("--");
+    println("--");
     app.set_state(Menu);
     flag(app.world.resource<Playing>().is_some());
     flag(app.world.resource<Running>().is_some() or { app.world.resource<Paused>().is_some() });
     flag(app.world.resource<Hard>().is_some());
-    say("--");
+    println("--");
     // A state of a group whose parent is not active is let be.
     app.set_state(Paused);
     flag(app.world.resource<Paused>().is_some());
-    say("--");
+    println("--");
     // Entering from nothing is no transition from `Menu`.
     app.clear_state<Game>();
     app.set_state(Playing { level: 1 });
-    say("--");
+    println("--");
     app.clear_state<Game>();
     flag(app.world.resource<Menu>().is_some() or { app.world.resource<Playing>().is_some() });
-    say("==");
+    println("==");
 
     let mut queued = App::new()
         .add_state<Menu>().add_state<Playing>().add_state<Running>()
@@ -168,7 +168,7 @@ fn main() -> i64 {
         .add_sub_state<Playing, Running>()
         .build();
     queued.set_state(Playing { level: 1 });
-    say("==");
+    println("==");
 
     let mut redirected = App::new()
         .add_state<Menu>().add_state<Playing>().add_state<Running>()
@@ -179,7 +179,7 @@ fn main() -> i64 {
         .build();
     redirected.set_state(Playing { level: 1 });
     flag(redirected.world.resource<Menu>().is_some());
-    say("==");
+    println("==");
 
     let mut gated = App::new()
         .add_state<Menu>().add_state<Playing>().add_state_group<Game>()
@@ -188,13 +188,13 @@ fn main() -> i64 {
         .build();
     // Menu, then Playing 1: what commands ask is done after the emit.
     gated.emit(&Update);
-    say("--");
+    println("--");
     gated.emit(&Update);
-    say(match(gated.world.resource<Playing>()) { Some(p) => p.level, None => 0 });
-    say("--");
+    println(match(gated.world.resource<Playing>()) { Some(p) => p.level, None => 0 });
+    println("--");
     gated.emit(&Update);
     flag(gated.world.resource<Menu>().is_some() or { gated.world.resource<Playing>().is_some() });
-    say("--");
+    println("--");
     gated.emit(&Update);
     0
 }

@@ -34,5 +34,5 @@ fn main() / {Console} {
     let b = cold_mul(3i64, 4i64);
     let c = pick(a > b, s.step(a), s.slow(b));
     let d = s.slow(b);
-    println(str_cat((a, " ", b, " ", c, " ", d)).as_str())
+    println(("" + a + " " + b + " " + c + " " + d).as_str())
 }

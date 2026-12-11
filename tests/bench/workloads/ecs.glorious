@@ -331,7 +331,7 @@ fn report(w: &World) {
         hp = hp + w.healths.dense[w.healths.slot(w.teams.owners[k])].hp;
         k = k + 1
     };
-    say(String::from("tick ") + w.tick.to_string().as_str() + ": ships " + ships[0].to_string().as_str() + "/" + ships[1].to_string().as_str()
+    println(String::from("tick ") + w.tick.to_string().as_str() + ": ships " + ships[0].to_string().as_str() + "/" + ships[1].to_string().as_str()
         + ", shots in flight " + w.shots.dense.len().to_string().as_str() + ", fired " + w.fired.to_string().as_str()
         + ", hits " + w.hits.to_string().as_str() + ", kills " + w.kills[0].to_string().as_str() + "/" + w.kills[1].to_string().as_str()
         + ", hp " + hp.to_string().as_str() + ", entities " + w.generations.len().to_string().as_str())

@@ -192,7 +192,7 @@ fn main() -> i64 {
         checksum = int_and(checksum * 31 + int(root[j]), 1099511627775);
         j = j + 1
     };
-    say(w0);
-    say(w1);
+    println(w0);
+    println(w1);
     checksum
 }

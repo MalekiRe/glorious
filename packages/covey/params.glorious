@@ -63,21 +63,21 @@ fn main() -> i64 {
     let shielded = app.world.spawn_bundle((Position(2), Shield(10)));
     let stunned = app.world.spawn_bundle((Position(3), Shield(10), Stunned));
     app.emit(&Update);
-    say(shield_of(&app, shielded));
-    say(shield_of(&app, stunned));
+    println(shield_of(&app, shielded));
+    println(shield_of(&app, stunned));
     let _ = app.world.remove<Stunned>(stunned);
     let _ = app.world.remove<Shield>(shielded);
     let _ = app.world.insert(bare, Tag);
     let _ = app.world.insert(stunned, Tag);
     // Two tagged: `lone` is not run, and the shield charges once more.
     app.emit(&Update);
-    say(shield_of(&app, stunned) - 3);
-    match(app.world.resource<Seen>()) { Some(s) => say(s.singles), None => () };
+    println(shield_of(&app, stunned) - 3);
+    match(app.world.resource<Seen>()) { Some(s) => println(s.singles), None => () };
     let _ = app.world.remove<Tag>(stunned);
     app.emit(&Update);
-    match(app.world.resource<Seen>()) { Some(s) => say(len_at(&s.at)); say(s.at[0]), None => () };
+    match(app.world.resource<Seen>()) { Some(s) => println(len_at(&s.at)); println(s.at[0]), None => () };
     let _ = app.world.despawn(shielded);
-    match(app.world.resource<Seen>()) { Some(s) => say(s.singles - 1), None => () };
-    say(app.world.count<Tag>());
+    match(app.world.resource<Seen>()) { Some(s) => println(s.singles - 1), None => () };
+    println(app.world.count<Tag>());
     shield_of(&app, stunned)
 }

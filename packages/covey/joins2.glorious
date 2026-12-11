@@ -47,13 +47,13 @@ fn main() -> i64 {
     let a = world.spawn_bundle((Name(10),));
     let b = world.spawn_bundle((Name(11),));
     let unit = world.spawn_bundle((Name(1), DockedAt { berth: 0 }.to(a), InSquad.to(a)));
-    say(read(&mut world, unit));
+    println(read(&mut world, unit));
     discard(world.insert(unit, InSquad.to(b)));
     discard(world.relate(unit, DockedAt { berth: 1 }, b));
-    say(read(&mut world, unit));
-    say(crew(&mut world, a));
-    say(crew(&mut world, b));
+    println(read(&mut world, unit));
+    println(crew(&mut world, a));
+    println(crew(&mut world, b));
     discard(world.despawn(b));
-    say(read(&mut world, unit));
+    println(read(&mut world, unit));
     0
 }

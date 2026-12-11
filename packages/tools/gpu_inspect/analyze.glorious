@@ -832,9 +832,9 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
             let top = &env.div_conds[env.div_conds.len() - 1];
             let mut fnd = make_finding(
                 t, file_idx, "GPU004", "error", "divergent_barrier",
-                str_cat(("potential deadlock: barrier `", cname, "` reachable under thread-dependent divergent branch")),
+                "potential deadlock: barrier `" + cname + "` reachable under thread-dependent divergent branch",
                 bs, be,
-                str_cat(("barrier `", cname, "` executed inside divergent branch")),
+                "barrier `" + cname + "` executed inside divergent branch",
                 String::from("all threads in a thread block (CTA) must reach `bar.sync` / `gpu_syncthreads` uniformly or execution can deadlock"),
                 String::from("hoist the barrier out of the thread-ID conditional, or use linear `BlockToken<P>` (`enter_block` / `sync_block`) to enforce uniform barriers at compile time")
             );
@@ -870,17 +870,17 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                         let padded_w = eff_words + 1;
                         let mut fnd = make_finding(
                             t, file_idx, "GPU002", "warning", "smem_bank_conflict",
-                            str_cat((ways, "-way shared memory bank conflict in `", cname, "` (thread stride = ", eff_words, " x 4B words)")),
+                            "" + ways + "-way shared memory bank conflict in `" + cname + "` (thread stride = " + eff_words + " x 4B words)",
                             ss, se,
-                            str_cat((ways, "-way 32-bank conflict (stride ", eff_words, " words)")),
-                            str_cat(("NVIDIA shared memory has 32 banks x 4 bytes; a per-thread stride of ", eff_words, " words maps ", ways, " lanes to the same bank")),
-                            str_cat(("add +1 element padding to the row stride (e.g. ", eff_words, " -> ", padded_w, " elements, or use `smem_padded_stride(", eff_words, ", 4)` / padded `SmemTile2D`)"))
+                            "" + ways + "-way 32-bank conflict (stride " + eff_words + " words)",
+                            "NVIDIA shared memory has 32 banks x 4 bytes; a per-thread stride of " + eff_words + " words maps " + ways + " lanes to the same bank",
+                            "add +1 element padding to the row stride (e.g. " + eff_words + " -> " + padded_w + " elements, or use `smem_padded_stride(" + eff_words + ", 4)` / padded `SmemTile2D`)"
                         );
                         if(as_ > ss and { ae_ <= se }) {
                             fnd.has_sec = true;
                             fnd.sec_start = as_;
                             fnd.sec_end = ae_;
-                            fnd.sec_label = str_cat(("strided SMEM offset expression (stride ", eff_words, " words)"))
+                            fnd.sec_label = "strided SMEM offset expression (stride " + eff_words + " words)"
                         };
                         Vec::push(&mut env.findings, fnd)
                     };
@@ -903,11 +903,11 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                     let (ss, se) = node_span_trimmed(t, n);
                     let fnd = make_finding(
                         t, file_idx, "GPU002", "warning", "smem_bank_conflict",
-                        str_cat(("unpadded `SmemTile2D` width ", cols, " causes ", ways, "-way SMEM bank conflicts on column access")),
+                        "unpadded `SmemTile2D` width " + cols + " causes " + ways + "-way SMEM bank conflicts on column access",
                         ss, se,
-                        str_cat(("power-of-2 / even tile stride ", cols, " (", ways, "-way bank conflict)")),
+                        "power-of-2 / even tile stride " + cols + " (" + ways + "-way bank conflict)",
                         String::from("column-major reads across a power-of-2 SMEM tile serialize up to 32-way on NVIDIA 32-bank shared memory"),
-                        str_cat(("pad the tile width by +1 element (", cols, " -> ", cols + 1, ") using padded `SmemTile2D` or `smem_padded_stride(", cols, ", 4)`"))
+                        "pad the tile width by +1 element (" + cols + " -> " + (cols + 1) + ") using padded `SmemTile2D` or `smem_padded_stride(" + cols + ", 4)`"
                     );
                     Vec::push(&mut env.findings, fnd)
                 };
@@ -926,17 +926,17 @@ fn walk_ast_node(t: &Tree, file_idx: usize, n: usize, env: &mut AstEnv) {
                     let (is_, ie_) = node_span_trimmed(t, idx_arg);
                     let mut fnd = make_finding(
                         t, file_idx, "GPU003", "warning", "coalescing",
-                        str_cat(("uncoalesced strided global memory access in `", cname, "` (thread stride = ", elem_stride, " elements)")),
+                        "uncoalesced strided global memory access in `" + cname + "` (thread stride = " + elem_stride + " elements)",
                         gs, ge,
-                        str_cat(("non-unit stride ", elem_stride, " across warp lanes (AoS pattern)")),
-                        str_cat(("adjacent threads in a warp access addresses separated by ", elem_stride, " elements instead of contiguous 128-byte cache lines")),
+                        "non-unit stride " + elem_stride + " across warp lanes (AoS pattern)",
+                        "adjacent threads in a warp access addresses separated by " + elem_stride + " elements instead of contiguous 128-byte cache lines",
                         String::from("transpose data layout to Structure-of-Arrays (SoA) for unit-stride coalescing, or load 4 floats per thread via vectorized `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
                     );
                     if(is_ > gs and { ie_ <= ge }) {
                         fnd.has_sec = true;
                         fnd.sec_start = is_;
                         fnd.sec_end = ie_;
-                        fnd.sec_label = str_cat(("thread-strided index (stride ", elem_stride, ")"))
+                        fnd.sec_label = "thread-strided index (stride " + elem_stride + ")"
                     };
                     Vec::push(&mut env.findings, fnd)
                 };
@@ -978,9 +978,9 @@ pub fn analyze_kernel_ast(p: &Source, ks: &KernelSource) -> AstAnalysis {
     if(env.max_div_depth >= 2 or { env.divergent_branch_count >= 4 }) {
         let fnd = make_finding(
             t, ks.file_idx, "GPU005", "warning", "warp_divergence",
-            str_cat(("heavy warp divergence in kernel `", ks.name.as_str(), "` (", env.divergent_branch_count, " thread-dependent branches, max nesting depth ", env.max_div_depth, ")")),
+            "heavy warp divergence in kernel `" + ks.name.as_str() + "` (" + env.divergent_branch_count + " thread-dependent branches, max nesting depth " + env.max_div_depth + ")",
             ks.start, ks.end,
-            str_cat((env.divergent_branch_count, " divergent branches (depth ", env.max_div_depth, ")")),
+            "" + env.divergent_branch_count + " divergent branches (depth " + env.max_div_depth + ")",
             String::from("divergent branches serialize warp execution across active lane masks"),
             String::from("replace simple conditional values with branchless `select`/predication (`selp`) or partition work by warp (`gpu_warp_id()`)")
         );
@@ -1006,30 +1006,30 @@ pub fn make_spill_finding(
 ) -> Finding {
     let t = &p.files[ks.file_idx].tree;
     let detail = if(from_ptxas and { spill_stores > 0 or { spill_loads > 0 } }) {
-        str_cat(("ptxas reported ", spill_stores, " B spill stores, ", spill_loads, " B spill loads (", local_bytes, " B local frame)"))
+        "ptxas reported " + spill_stores + " B spill stores, " + spill_loads + " B spill loads (" + local_bytes + " B local frame)"
     } else {
-        str_cat(("kernel allocates ", local_bytes, " bytes in `.local` memory (per-thread stack/spill frame)"))
+        "kernel allocates " + local_bytes + " bytes in `.local` memory (per-thread stack/spill frame)"
     };
     if(ast.local_buf_spans.len() > 0) {
         let item = &ast.local_buf_spans[0];
         let (vname, vs, ve) = (item.0.as_str(), item.1, item.2);
         let mut fnd = make_finding(
             t, ks.file_idx, "GPU001", "error", "spill",
-            str_cat(("local memory spill in kernel `", ks.name.as_str(), "`: ", detail.as_str())),
+            "local memory spill in kernel `" + ks.name.as_str() + "`: " + detail.as_str(),
             vs, ve,
-            str_cat(("local buffer `", vname, "` lowers to `.local` memory (", local_bytes, " B)")),
+            "local buffer `" + vname + "` lowers to `.local` memory (" + local_bytes + " B)",
             String::from("`.local` memory resides in off-chip DRAM/L1 and causes severe latency & bandwidth degradation per thread"),
             String::from("keep small tiles in registers (unrolled scalars) or shared memory (`#[smem(N)]`), or reduce live register count")
         );
         fnd.has_sec = true;
         fnd.sec_start = ks.start;
         fnd.sec_end = ks.end;
-        fnd.sec_label = str_cat(("in kernel `", ks.name.as_str(), "`"));
+        fnd.sec_label = "in kernel `" + ks.name.as_str() + "`";
         fnd
     } else {
         make_finding(
             t, ks.file_idx, "GPU001", "error", "spill",
-            str_cat(("local memory spill in kernel `", ks.name.as_str(), "`: ", detail.as_str())),
+            "local memory spill in kernel `" + ks.name.as_str() + "`: " + detail.as_str(),
             ks.start, ks.end,
             detail,
             String::from("`.local` memory spills traverse L1/L2/DRAM per thread and hurt kernel throughput"),

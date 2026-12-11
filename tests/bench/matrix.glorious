@@ -129,8 +129,8 @@ fn main() -> i64 {
     let mut i = 0;
     while({ i < n }) { if(perm[i] != i) { moved = moved + 1 }; i = i + 1 };
 
-    say(int(trace * 1000000.0));
-    say(moved);
-    say(error < 0.000001);
+    println(int(trace * 1000000.0));
+    println(moved);
+    println(error < 0.000001);
     int(error * 1000000000000000.0)
 }

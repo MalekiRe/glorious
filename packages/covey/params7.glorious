@@ -45,22 +45,22 @@ fn main() -> i64 {
     let a = app.world.spawn_bundle((Position(0), Tag));
     let b = app.world.spawn_bundle((Position(100),));
     app.emit(&Update);
-    say(pos(&app.world, a));
-    say(pos(&app.world, b));
+    println(pos(&app.world, a));
+    println(pos(&app.world, b));
     discard(app.world.remove<Tag>(a));
     discard(app.world.insert(b, Tag));
     let c = app.world.spawn_bundle((Position(200), Tag));
     app.emit(&Update);
-    say(pos(&app.world, a));
-    say(pos(&app.world, b));
-    say(pos(&app.world, c));
+    println(pos(&app.world, a));
+    println(pos(&app.world, b));
+    println(pos(&app.world, c));
     discard(app.world.remove<Position>(b));
     discard(app.world.despawn(c));
     app.emit(&Update);
-    say(pos(&app.world, a));
-    say(pos(&app.world, b));
-    say(pos(&app.world, c));
-    say("--");
+    println(pos(&app.world, a));
+    println(pos(&app.world, b));
+    println(pos(&app.world, c));
+    println("--");
 
     let mut app = App::new().register<Value>().register<Tag>().register<Other>()
         .add_systems(Update, (parallel(((either, either).chain(), (neither, neither).chain())), together).chain()).build();
@@ -68,8 +68,8 @@ fn main() -> i64 {
     let e1 = app.world.spawn_bundle((Value(0), Other));
     let e2 = app.world.spawn_bundle((Value(0),));
     app.emit(&Update);
-    say(value(&app.world, e0));
-    say(value(&app.world, e1));
-    say(value(&app.world, e2));
+    println(value(&app.world, e0));
+    println(value(&app.world, e1));
+    println(value(&app.world, e2));
     0
 }

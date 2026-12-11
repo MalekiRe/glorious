@@ -182,8 +182,8 @@ fn main() -> i64 {
         i = i + 1
     };
 
-    say(rows);
-    say(entries.len());
-    say(int(total_rev * 100.0 + 0.5));
+    println(rows);
+    println(entries.len());
+    println(int(total_rev * 100.0 + 0.5));
     checksum
 }

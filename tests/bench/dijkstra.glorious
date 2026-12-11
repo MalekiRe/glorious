@@ -76,6 +76,6 @@ fn main() -> i64 {
         };
         s = s + 1
     };
-    say(farthest);
+    println(farthest);
     total
 }

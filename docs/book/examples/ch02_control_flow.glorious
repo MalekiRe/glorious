@@ -44,9 +44,5 @@ fn main() / {Console} {
         Some((a, b)) => (a * 10usize + b) as i64,
         None => -1,
     };
-    say(str_cat((
-        "ports=", p1, ",", p2, ",", p3,
-        " sum=", sum,
-        " pair=", pair_sum
-    )))
+    println("ports=" + p1 + "," + p2 + "," + p3 + " sum=" + sum + " pair=" + pair_sum)
 }

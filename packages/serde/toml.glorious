@@ -356,7 +356,7 @@ fn parse_toml_atom(bs: &[u8], pos: &mut usize, line: usize) -> Result<TomlValue,
         if(has_float_char) {
             match(<f64 as FromStr>::from_str(clean.as_str())) {
                 Ok(f) => Ok(TomlValue::Float(f)),
-                Err(_) => Err(toml_err_owned(line, str_cat(("invalid float literal: ", ts))))
+                Err(_) => Err(toml_err_owned(line, "invalid float literal: " + ts))
             }
         } else {
             let trimmed = if(cbs.len() > 0usize and { cbs[0] == 43u8 }) {
@@ -364,7 +364,7 @@ fn parse_toml_atom(bs: &[u8], pos: &mut usize, line: usize) -> Result<TomlValue,
             } else { clean };
             match(<i64 as FromStr>::from_str(trimmed.as_str())) {
                 Ok(v) => Ok(TomlValue::Int(v)),
-                Err(_) => Err(toml_err_owned(line, str_cat(("invalid TOML value: ", ts))))
+                Err(_) => Err(toml_err_owned(line, "invalid TOML value: " + ts))
             }
         }
     }
@@ -501,7 +501,7 @@ fn ensure_table_path(entries: &mut Vec<(String, TomlValue)>, path: &Vec<String>,
                 let entry = &mut entries[idx];
                 match(&mut entry.1) {
                     TomlValue::Table(sub) => ensure_table_path(sub, path, depth + 1usize, line),
-                    _ => Err(toml_err_owned(line, str_cat(("key '", key.as_str(), "' is not a table"))))
+                    _ => Err(toml_err_owned(line, "key '" + key.as_str() + "' is not a table"))
                 },
             None =>
                 let mut sub = Vec::new();
@@ -517,7 +517,7 @@ fn insert_path(entries: &mut Vec<(String, TomlValue)>, path: &Vec<String>, depth
     if(depth + 1usize == path.len()) {
         let key = &path[depth];
         match(find_key_idx(entries, key.as_str())) {
-            Some(_) => Err(toml_err_owned(line, str_cat(("duplicate key '", key.as_str(), "'")))),
+            Some(_) => Err(toml_err_owned(line, "duplicate key '" + key.as_str() + "'")),
             None => Vec::push(entries, (clone(key), val)); Ok(())
         }
     } else {
@@ -527,7 +527,7 @@ fn insert_path(entries: &mut Vec<(String, TomlValue)>, path: &Vec<String>, depth
                 let entry = &mut entries[idx];
                 match(&mut entry.1) {
                     TomlValue::Table(sub) => insert_path(sub, path, depth + 1usize, val, line),
-                    _ => Err(toml_err_owned(line, str_cat(("key '", key.as_str(), "' is not a table"))))
+                    _ => Err(toml_err_owned(line, "key '" + key.as_str() + "' is not a table"))
                 },
             None =>
                 let mut sub = Vec::new();
@@ -957,7 +957,7 @@ pub fn from_toml_value_into<T>(dst: &mut T, val: &TomlValue) -> Result<(), TomlE
                     if(TomlValue::get(val, name)) { fv =>
                         match(TomlDecode::decode_toml(field, fv)) {
                             Ok(_) => (),
-                            Err(e) => fail = Some(toml_err_owned(e.line, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                            Err(e) => fail = Some(toml_err_owned(e.line, "field '" + name + "': " + e.msg.as_str()))
                         }
                     };
                 };

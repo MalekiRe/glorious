@@ -460,11 +460,7 @@ fn main() {
         let short_id = field_attr_kv::<User>("id", "cli::flag", "short");
         let short_name = field_attr_kv::<User>("name", "cli::flag", "short");
         let cont = type_attr::<User>("serde::container");
-        let out = str_cat((
-            j.as_str(), "|",
-            enum_tag_of(&m1), ",", enum_tag_of(&m2), ",", enum_tag_of(&m3), "|",
-            short_id, ",", short_name, "|", cont
-        ));
+        let out = j.as_str() + "|" + enum_tag_of(&m1) + "," + enum_tag_of(&m2) + "," + enum_tag_of(&m3) + "|" + short_id + "," + short_name + "|" + cont;
         println(out.as_str())
     })
 }

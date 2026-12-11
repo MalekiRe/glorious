@@ -319,10 +319,7 @@ fn emit_call_ext(
 ) / {WasmErr} {
     let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "" };
     if(not(is_supported_ext(nm))) {
-        fail_wasm(str_cat((
-            "wasm: function '", f.name.as_str(), "' calls unsupported host/OS external '", nm,
-            "' (not available on wasm32-wasi; use std::wasm or portable Glorious stdlib)"
-        )))
+        fail_wasm("wasm: function '" + f.name.as_str() + "' calls unsupported host/OS external '" + nm + "' (not available on wasm32-wasi; use std::wasm or portable Glorious stdlib)")
     };
 
     if(is_intr_ext(nm)) {
@@ -1141,9 +1138,9 @@ fn emit_wasm_inst(
             emit_store_ret(out, dst, inst.res, inst.ty, ret_vt, false),
         SOp::CallExt(eid, asp) =>
             emit_call_ext(out, sp, f, rt, local_of, eid, asp, inst.res, inst.ty, dst, tmp_i32),
-        SOp::GpuPrim(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only primitive (not supported on wasm32)"))),
-        SOp::GpuMem(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only memory op (not supported on wasm32)"))),
-        SOp::GpuMemOut(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only memory op (not supported on wasm32)")))
+        SOp::GpuPrim(_, _) => fail_wasm("wasm: function '" + f.name.as_str() + "' uses GPU-only primitive (not supported on wasm32)"),
+        SOp::GpuMem(_, _) => fail_wasm("wasm: function '" + f.name.as_str() + "' uses GPU-only memory op (not supported on wasm32)"),
+        SOp::GpuMemOut(_, _) => fail_wasm("wasm: function '" + f.name.as_str() + "' uses GPU-only memory op (not supported on wasm32)")
     }
 }
 

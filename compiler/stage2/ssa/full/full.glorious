@@ -411,7 +411,7 @@ fn ensure_core_sfn(cx: &mut FullCtx, p: &Program, fi: usize, addr_taken: Bool) -
         if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] }
         else {
             let sid = cx.sp.fns.len();
-            let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+            let mut sf = new_sfn(sid, fi, "f" + fi, STy::I32);
             let bb0 = sfn_block(&mut sf);
             let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
             let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);
@@ -744,13 +744,13 @@ fn load_scalar_atom(fc: &mut FnCtx, p: &Program, fr: &FFrame, dl: Laid, st: STy,
 // ---------------------------------------------------------------- Frame & scalar/aggregate value access
 
 fn f_slot(fr: &FFrame, i: usize) -> usize / {FullErr} {
-    if(i < fr.slots.len()) { fr.slots[i] } else { fail_full(str_cat(("ssa::full: local ", i, " has no slot"))) }
+    if(i < fr.slots.len()) { fr.slots[i] } else { fail_full("ssa::full: local " + i + " has no slot") }
 }
 fn f_lay(fr: &FFrame, i: usize) -> Laid / {FullErr} {
-    if(i < fr.lays.len()) { fr.lays[i] } else { fail_full(str_cat(("ssa::full: local ", i, " has no layout"))) }
+    if(i < fr.lays.len()) { fr.lays[i] } else { fail_full("ssa::full: local " + i + " has no layout") }
 }
 fn box_laid(cx: &FullCtx, p: &Program, k: usize) -> Laid / {FullErr} {
-    match(find_box(&cx.box_by_text, p, k)) { Some(l) => l, None => fail_full(str_cat(("ssa::full: no box ", &p.texts[k]))) }
+    match(find_box(&cx.box_by_text, p, k)) { Some(l) => l, None => fail_full("ssa::full: no box " + &p.texts[k]) }
 }
 fn box_shift_of(cx: &FullCtx, k: usize) -> usize {
     if(k < cx.box_by_text.len() and { cx.box_by_text[k] != NO } and { cx.box_by_text[k] < cx.box_shift.len() }) {
@@ -955,11 +955,11 @@ fn follow(cx: &FullCtx, fc: &mut FnCtx, p: &Program, q: usize, l: usize, steps: 
                         Lay::Tagged(cs) =>
                             if(built != NO) { match(field_of(p, ctor_fields(p, cs, built), i)) {
                                 Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, u, off - bsh), fl, steps, from + 1),
-                                None => fail_full(str_cat(("ssa::full: no field ", i, " of ", built)))
+                                None => fail_full("ssa::full: no field " + i + " of " + built)
                             } } else {
                                 let mut hs: Vec<(usize, usize)> = Vec::new();
                                 for(0..cs.len) { ck => if(field_of(p, p.lay_ctors[cs.start + ck].1, i)) { fl => Vec::push(&mut hs, fl) }; };
-                                if(hs.len() == 0) { fail_full(str_cat(("ssa::full: no field ", i))) }
+                                if(hs.len() == 0) { fail_full("ssa::full: no field " + i) }
                                 else { follow(cx, fc, p, ptr_off(fc, u, hs[0].0 - bsh), hs[0].1, steps, from + 1) }
                             },
                         _ => follow(cx, fc, p, u, bl.lay, steps, from)
@@ -967,16 +967,16 @@ fn follow(cx: &FullCtx, fc: &mut FnCtx, p: &Program, q: usize, l: usize, steps: 
                 },
             Lay::Fields(_, fs) => match(field_of(p, fs, i)) {
                 Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, q, off), fl, steps, from + 1),
-                None => fail_full(str_cat(("ssa::full: no field ", i)))
+                None => fail_full("ssa::full: no field " + i)
             },
             Lay::Tagged(cs) =>
                 if(built != NO) { match(field_of(p, ctor_fields(p, cs, built), i)) {
                     Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, q, off), fl, steps, from + 1),
-                    None => fail_full(str_cat(("ssa::full: no field ", i, " of ", built)))
+                    None => fail_full("ssa::full: no field " + i + " of " + built)
                 } } else {
                     let mut hs: Vec<(usize, usize)> = Vec::new();
                     for(0..cs.len) { k => if(field_of(p, p.lay_ctors[cs.start + k].1, i)) { fl => Vec::push(&mut hs, fl) }; };
-                    if(hs.len() == 0) { fail_full(str_cat(("ssa::full: no field ", i))) }
+                    if(hs.len() == 0) { fail_full("ssa::full: no field " + i) }
                     else { follow(cx, fc, p, ptr_off(fc, q, hs[0].0), hs[0].1, steps, from + 1) }
                 },
             _ => fail_full(String::from("ssa::full: field of non-aggregate"))
@@ -1026,7 +1026,7 @@ fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usiz
         Lay::Fields(_, fs) => put_fields(cx, fc, p, fr, q, fs, args),
         Lay::Tagged(cs) =>
             let found = find_ctor_ix(p, cs, tag);
-            if(found == NO) { fail_full(str_cat(("ssa::full: ctor ", tag, " not in layout"))) }
+            if(found == NO) { fail_full("ssa::full: ctor " + tag + " not in layout") }
             else {
                 match(niche_of_tagged(p, cs)) {
                     Niche::NullPtr(pay_ix, _, boff) =>
@@ -1045,7 +1045,7 @@ fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usiz
                 }
             },
         Lay::Nothing => (),
-        _ => fail_full(str_cat(("ssa::full: construct on non-aggregate ", tag)))
+        _ => fail_full("ssa::full: construct on non-aggregate " + tag)
     }
 }
 
@@ -1276,7 +1276,7 @@ fn emit_fixed(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &
             if(k == 2) { copy_mem(fc, dst, ptr_add_v(fc, base, off), dl.size) }
             else { copy_mem(fc, dst, base, al.size); put_field(cx, fc, p, fr, ptr_add_v(fc, dst, off), el, p.atoms[args.start + 2]) }
         }
-    } else { fail_full(str_cat(("ssa::full: unsupported Fixed prim ", k))) }
+    } else { fail_full("ssa::full: unsupported Fixed prim " + k) }
 }
 
 fn emit_sat_fp_to_int(fc: &mut FnCtx, f0: usize, s64: Bool, dw: usize, ds: Bool) -> usize {
@@ -1624,7 +1624,7 @@ fn emit_atomic(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, k: us
         (4, 1) => e_void(fc, SOp::AtomicFence),
         (5, 3) => store_int(fc, p, dst, dl.lay, call_ext(cx, fc, "glo3_futex_wait", STy::I64, &Vec::from_array([ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 32, true), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, true)])), true),
         (6, 2) => store_int(fc, p, dst, dl.lay, call_ext(cx, fc, "glo3_futex_wake", STy::I64, &Vec::from_array([ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true)])), true),
-        _ => fail_full(str_cat(("ssa::full: unsupported atomic ", k)))
+        _ => fail_full("ssa::full: unsupported atomic " + k)
     }
 }
 
@@ -1651,7 +1651,7 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
                             let kn = k_i64(fc, fs.len as i64);
                             emit_panic_oob_if(cx, fc, p, k_int(fc, STy::I1, 1i64), idx, kn);
                             k_ptr0(fc)
-                        } else { fail_full(str_cat(("ssa::full: focus no field ", j))) }
+                        } else { fail_full("ssa::full: focus no field " + j) }
                 },
                 (Lay::Fields(_, fs), Atom::Var(_)) =>
                     let stride = if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { dl.size };
@@ -1664,7 +1664,7 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
                     ptr_add_v(fc, base, off),
                 (Lay::Tagged(cs), Atom::Int(j)) => match(int_arg_at(p, args, 3, 2)) {
                     Some(built) => match(field_of(p, ctor_fields(p, cs, if(built < 0i128) { 0 } else { built as usize }), if(j < 0i128) { 0 } else { j as usize })) {
-                        Some((o, _)) => ptr_off(fc, base, o - bsh), None => fail_full(str_cat(("ssa::full: focus tagged no field ", j)))
+                        Some((o, _)) => ptr_off(fc, base, o - bsh), None => fail_full("ssa::full: focus tagged no field " + j)
                     },
                     None => fail_full(String::from("ssa::full: focus tagged without ctor"))
                 },
@@ -1750,7 +1750,7 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
 
 fn emit_foreign(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args: &Vec<Atom>, dst: usize, dl: Laid) / {FullErr} {
     let ForeignHdr { name, width, classes, from } = match(parse_foreign_hdr(&fr.consts, args)) {
-        Err(why) => fail_full(str_cat(("ssa::full: ", why))),
+        Err(why) => fail_full("ssa::full: " + why),
         Ok(h) => h
     };
     let (mut at_g, mut ret_sh, mut ret_q) = (from, NO, 0usize);
@@ -1836,7 +1836,7 @@ fn ensure_adapt_fn(cx: &mut FullCtx, n: usize) -> usize {
     if(n < 6) { cx.uses_adapt[n] = true };
     if(n < 6 and { cx.adapt_fns[n] != SNO }) { return(cx.adapt_fns[n], @ensure_adapt_fn) };
     let sid = cx.sp.fns.len();
-    let mut fc = new_helper_fc(sid, str_cat(("glo3_adapt", n)), STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]));
+    let mut fc = new_helper_fc(sid, "glo3_adapt" + n, STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]));
     let (p_code, p_env, p_unw) = (fc.f.params[0], fc.f.params[1], fc.f.params[7]);
     let rp = alloc_buf(&mut fc, 8, 8); let z0 = k_i64(&mut fc, 0i64); st_i64(&mut fc, rp, z0);
     let mut cargs = Vec::from_array([p_env, rp]);
@@ -1912,7 +1912,7 @@ fn emit_host(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &F
             let ((c, e), sc) = (once_clo(cx, fc, p, g, fr, p.atoms[a0 + 1]), ref_of(fc, fr, p.atoms[a0]));
             call_ext_v(cx, fc, "glo3_par_spawn", &Vec::from_array([sc, afp, c, e])),
         (42, 1) => let sc = ref_of(fc, fr, p.atoms[a0]); call_ext_v(cx, fc, "glo3_par_wait", &Vec::from_array([sc])),
-        _ => fail_full(str_cat(("ssa::full: unsupported host op ", id)))
+        _ => fail_full("ssa::full: unsupported host op " + id)
     }
 }
 
@@ -2288,7 +2288,7 @@ fn ensure_pure_spec_sfn(cx: &mut FullCtx, p: &Program, g: &FullProg, fun: usize,
     };
     let s_idx = cx.sp.fns.len();
     let spec_sid = cx.fn_base + s_idx;
-    Vec::push(&mut cx.sp.fns, new_sfn(spec_sid, NO, str_cat(("g_ps", spec_sid)), STy::Void));
+    Vec::push(&mut cx.sp.fns, new_sfn(spec_sid, NO, "g_ps" + spec_sid, STy::Void));
     Vec::push(&mut cx.pure_specs, (fun, copy_vec(h_ds), spec_sid));
     HashMap::insert(&mut cx.pure_spec_sids, spec_sid, true);
     let built = emit_core_fn_build_ex(cx, p, g, fun, spec_sid, sg, Some(copy_vec(h_ds)));
@@ -2636,7 +2636,7 @@ fn emit_label_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     // Slow path: escaping label -> emit dedicated label-abort closure function `g_lbl<sid>(env, out, a0) -> 1`
     cx.sp.has_tls = true;
     let lsid = cx.fn_base + cx.sp.fns.len();
-    let mut lfc = new_helper_fc(lsid, str_cat(("g_lbl", lsid)), STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr, STy::Ptr]));
+    let mut lfc = new_helper_fc(lsid, "g_lbl" + lsid, STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr, STy::Ptr]));
     let (pe, pa) = (lfc.f.params[0], lfc.f.params[2]);
     let ei = coerce(&mut lfc, pe, STy::I64, false); let m2 = k_i64(&mut lfc, -2i64);
     let masked = b64(&mut lfc, SBin::And, ei, m2); let ep = coerce(&mut lfc, masked, STy::Ptr, false);
@@ -2696,7 +2696,7 @@ fn emit_fiber_handle(
 
     // 1. Fiber body function `g_fbodyK(f: ptr) -> void`
     let bsid = cx.fn_base + cx.sp.fns.len();
-    let mut bfc = new_helper_fc(bsid, str_cat(("g_fbody", bsid)), STy::Void, &Vec::from_array([STy::Ptr]));
+    let mut bfc = new_helper_fc(bsid, "g_fbody" + bsid, STy::Void, &Vec::from_array([STy::Ptr]));
     let pf = bfc.f.params[0];
     let dp = ld_p_off(&mut bfc, pf, 40);
     let (cc, ee) = ld_clo(&mut bfc, dp);
@@ -2709,7 +2709,7 @@ fn emit_fiber_handle(
     // 2. Reserve driver function `g_driveK(f: ptr, st: i64, out: ptr) -> i32`
     let d_idx = cx.sp.fns.len();
     let dsid = cx.fn_base + d_idx;
-    let mut dfc0 = new_helper_fc(dsid, str_cat(("g_drive", dsid)), STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr]));
+    let mut dfc0 = new_helper_fc(dsid, "g_drive" + dsid, STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr]));
     let (df_f, df_st, df_out) = (dfc0.f.params[0], dfc0.f.params[1], dfc0.f.params[2]);
     Vec::push(&mut cx.sp.fns, dfc0.f);
 
@@ -2717,7 +2717,7 @@ fn emit_fiber_handle(
     let mut resume_sids: HashMap<usize, usize> = HashMap::new();
     for(0..ops.len()) { k => let (o, arm) = ops[k]; if(not(HashMap::contains_key(&g.direct, &arm))) { if(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
         let (vl, rsid) = (*vlr, cx.fn_base + cx.sp.fns.len());
-        let mut rfc = new_helper_fc(rsid, str_cat(("g_resume", dsid, "_", o)), STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr, STy::Ptr]));
+        let mut rfc = new_helper_fc(rsid, "g_resume" + dsid + "_" + o, STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr, STy::Ptr]));
         let (re, ro, ra) = (rfc.f.params[0], rfc.f.params[1], rfc.f.params[2]);
         let rei = coerce(&mut rfc, re, STy::I64, false); let rm2 = k_i64(&mut rfc, -2i64);
         let rmk = b64(&mut rfc, SBin::And, rei, rm2); let ep = coerce(&mut rfc, rmk, STy::Ptr, false);
@@ -3843,7 +3843,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
     let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
     let has_out = if(is_reg) { not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() } } else { true };
     let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-    let mut sf = new_sfn(sid, if(is_ps) { NO } else { fi }, if(is_ps) { str_cat(("g_ps", sid)) } else { str_cat(("f", fi)) }, fn_ret_ty);
+    let mut sf = new_sfn(sid, if(is_ps) { NO } else { fi }, if(is_ps) { "g_ps" + sid } else { "f" + fi }, fn_ret_ty);
     sf.is_unw_ret = not(is_dir);
     sf.inline_hint = int_and(sg.inline_hint, 3usize);
     sf.cold = get_bool(&g.cold, fi);
@@ -3858,7 +3858,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
             None => 0usize
         };
         Vec::push(&mut sf.param_attrs, if(ps_env_sz > 0) {
-            str_cat(("noalias nonnull readonly dereferenceable(", ps_env_sz, ") align(8)"))
+            "noalias nonnull readonly dereferenceable(" + ps_env_sz + ") align(8)"
         } else { String::from("noalias readonly align(8)") });
         v
     } else { SNO };
@@ -3872,7 +3872,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
                 let st = match(scalar_sty_of(p, cl)) { Some(s) => s, None => STy::I64 };
                 let ap = sfn_block_param(&mut sf, bb0, st); Vec::push(&mut sf.params, ap);
                 let attr = if(st is STy::Ptr and { np + j < sg.attrs.len } and { not(p.texts[sg.attrs.start + np + j].is_empty()) }) {
-                    str_cat((p.texts[sg.attrs.start + np + j].as_str(), " nonnull"))
+                    p.texts[sg.attrs.start + np + j].as_str() + " nonnull"
                 } else { String::new() };
                 Vec::push(&mut sf.param_attrs, attr);
                 Vec::push(&mut dir_c_vals, ap)
@@ -3887,8 +3887,8 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
     let op_param = if(has_out) {
         let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
         Vec::push(&mut sf.param_attrs, if(sg.ret.size > 0) {
-            if(sg.ret.align > 1) { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ") align(", sg.ret.align, ")")) }
-            else { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ")")) }
+            if(sg.ret.align > 1) { "noalias nonnull nocapture dereferenceable(" + sg.ret.size + ") align(" + sg.ret.align + ")" }
+            else { "noalias nonnull nocapture dereferenceable(" + sg.ret.size + ")" }
         } else { String::from("noalias nocapture") });
         v
     } else { SNO };
@@ -3903,7 +3903,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
                         let ap = sfn_block_param(&mut sf, bb0, st); Vec::push(&mut sf.params, ap);
                         let attr = if(st is STy::Ptr) {
                             let ba = if(j < sg.attrs.len) { p.texts[sg.attrs.start + j].as_str() } else { "" };
-                            if(not(ba.is_empty())) { str_cat((ba, " nonnull")) }
+                            if(not(ba.is_empty())) { "" + ba + " nonnull" }
                             else if(not(bm2_has(&g.written, fi, j))) { String::from("readonly") }
                             else { String::new() }
                         } else { String::new() };
@@ -3920,9 +3920,9 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
                             None =>
                                 let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap);
                                 let nc_a = is_cyc or { not(param_escapes_ssa(&g.esc, fi, j)) };
-                                let al_s = if(pl.align > 1) { str_cat((" align(", pl.align, ")")) } else { String::new() };
-                                let attr = if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", pl.size, ")", al_s.as_str())) }
-                                    else { str_cat(("noalias readonly nonnull dereferenceable(", pl.size, ")", al_s.as_str())) };
+                                let al_s = if(pl.align > 1) { " align(" + pl.align + ")" } else { String::new() };
+                                let attr = if(nc_a) { "noalias readonly nonnull nocapture dereferenceable(" + pl.size + ")" + al_s.as_str() }
+                                    else { "noalias readonly nonnull dereferenceable(" + pl.size + ")" + al_s.as_str() };
                                 Vec::push(&mut sf.param_attrs, attr);
                                 Vec::push(&mut dir_p_vals, (ap, SNO, 2))
                         }
@@ -3934,10 +3934,10 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
             let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap);
             let sz = params[j].size;
             let nc_a = is_cyc or { sz == 0 } or { not(param_escapes_ssa(&g.esc, fi, j)) };
-            let al_s = if(params[j].align > 1) { str_cat((" align(", params[j].align, ")")) } else { String::new() };
+            let al_s = if(params[j].align > 1) { " align(" + params[j].align + ")" } else { String::new() };
             Vec::push(&mut sf.param_attrs, if(sz > 0) {
-                if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", sz, ")", al_s.as_str())) }
-                else { str_cat(("noalias readonly nonnull dereferenceable(", sz, ")", al_s.as_str())) }
+                if(nc_a) { "noalias readonly nonnull nocapture dereferenceable(" + sz + ")" + al_s.as_str() }
+                else { "noalias readonly nonnull dereferenceable(" + sz + ")" + al_s.as_str() }
             } else { String::from("noalias readonly nocapture") })
         }
     };
@@ -4143,7 +4143,7 @@ fn c_export_sty(k: i128) -> STy {
 }
 
 fn emit_c_export_wrapper(cx: &mut FullCtx, p: &Program, exp: &CExport) / {FullErr} {
-    let sg = match(sig_of(p, exp.fn_id)) { Some(x) => x, None => fail_full(str_cat(("ssa::full: export ", &exp.sym, " has no sig"))) };
+    let sg = match(sig_of(p, exp.fn_id)) { Some(x) => x, None => fail_full("ssa::full: export " + &exp.sym + " has no sig") };
     let (target_sid, rty, eps, sid) = (ensure_core_sfn(cx, p, exp.fn_id, false), c_export_sty(exp.ret_kind), laids_vec(p, sg.params), cx.sp.fns.len());
     let ptys = map_n(eps.len()) { i => c_export_sty(exp.param_kinds[i]) };
     let mut fc = new_helper_fc(sid, clone(&exp.sym), rty, &ptys);
@@ -4306,7 +4306,7 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         _ => (),
         fail_full(msg) => err = msg
     };
-    if(err.is_empty() and { wcx.miss_fn != NO }) { err = str_cat(("ssa::full par miss f", wcx.miss_fn)) };
+    if(err.is_empty() and { wcx.miss_fn != NO }) { err = "ssa::full par miss f" + wcx.miss_fn };
     ParChunk {
         emitted: emitted,
         extra_fns: wcx.sp.fns,
@@ -4483,7 +4483,7 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
                             let mut efns = replace(&mut chunks[ci].extra_fns, Vec::new());
                             for(0..efns.len()) { j =>
                                 let (mut sf, nid) = (replace(&mut efns[j], new_sfn(0, NO, String::new(), STy::Void)), fn_off + j);
-                                sf.id = nid; sf.name = str_cat(("g_x", nid));
+                                sf.id = nid; sf.name = "g_x" + nid;
                                 remap_sfn(&mut sf, lbase, fn_off, lbase, stat_off, &ext_remap); Vec::push(&mut cx.sp.fns, sf)
                             };
                             let em = replace(&mut chunks[ci].emitted, Vec::new());
@@ -4599,7 +4599,7 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
     let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
     let has_out = if(is_reg) { not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() } } else { true };
     let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-    let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), fn_ret_ty);
+    let mut sf = new_sfn(sid, fi, "f" + fi, fn_ret_ty);
     sf.sym_name = sym_name;
     sf.has_p2i = has_p2i;
     sf.is_unw_ret = not(is_dir);
@@ -4619,7 +4619,7 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
             if(cl.size > 0) {
                 let st = match(scalar_sty_of(p, cl)) { Some(s) => s, None => STy::I64 };
                 let attr = if(st is STy::Ptr and { np + j < sg.attrs.len } and { not(p.texts[sg.attrs.start + np + j].is_empty()) }) {
-                    str_cat((p.texts[sg.attrs.start + np + j].as_str(), " nonnull"))
+                    p.texts[sg.attrs.start + np + j].as_str() + " nonnull"
                 } else { String::new() };
                 add_p(&mut sf, st, attr)
             };
@@ -4629,8 +4629,8 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
     }; };
     if(has_out) {
         add_p(&mut sf, STy::Ptr, if(sg.ret.size > 0) {
-            if(sg.ret.align > 1) { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ") align(", sg.ret.align, ")")) }
-            else { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ")")) }
+            if(sg.ret.align > 1) { "noalias nonnull nocapture dereferenceable(" + sg.ret.size + ") align(" + sg.ret.align + ")" }
+            else { "noalias nonnull nocapture dereferenceable(" + sg.ret.size + ")" }
         } else { String::from("noalias nocapture") })
     };
     if(is_reg) {
@@ -4641,7 +4641,7 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
                     Some(st) =>
                         let attr = if(st is STy::Ptr) {
                             let ba = if(j < sg.attrs.len) { p.texts[sg.attrs.start + j].as_str() } else { "" };
-                            if(not(ba.is_empty())) { str_cat((ba, " nonnull")) }
+                            if(not(ba.is_empty())) { "" + ba + " nonnull" }
                             else if(not(bm2_has(&g.written, fi, j))) { String::from("readonly") }
                             else { String::new() }
                         } else { String::new() };
@@ -4653,9 +4653,9 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
                                 add_p(&mut sf, t1, String::new()),
                             None =>
                                 let nc_a = is_cyc or { not(param_escapes_ssa(&g.esc, fi, j)) };
-                                let al_s = if(pl.align > 1) { str_cat((" align(", pl.align, ")")) } else { String::new() };
-                                let attr = if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", pl.size, ")", al_s.as_str())) }
-                                    else { str_cat(("noalias readonly nonnull dereferenceable(", pl.size, ")", al_s.as_str())) };
+                                let al_s = if(pl.align > 1) { " align(" + pl.align + ")" } else { String::new() };
+                                let attr = if(nc_a) { "noalias readonly nonnull nocapture dereferenceable(" + pl.size + ")" + al_s.as_str() }
+                                    else { "noalias readonly nonnull dereferenceable(" + pl.size + ")" + al_s.as_str() };
                                 add_p(&mut sf, STy::Ptr, attr)
                         }
                 }
@@ -4665,10 +4665,10 @@ pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg
         for(0..np) { j =>
             let sz = params[j].size;
             let nc_a = is_cyc or { sz == 0 } or { not(param_escapes_ssa(&g.esc, fi, j)) };
-            let al_s = if(params[j].align > 1) { str_cat((" align(", params[j].align, ")")) } else { String::new() };
+            let al_s = if(params[j].align > 1) { " align(" + params[j].align + ")" } else { String::new() };
             let attr = if(sz > 0) {
-                if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", sz, ")", al_s.as_str())) }
-                else { str_cat(("noalias readonly nonnull dereferenceable(", sz, ")", al_s.as_str())) }
+                if(nc_a) { "noalias readonly nonnull nocapture dereferenceable(" + sz + ")" + al_s.as_str() }
+                else { "noalias readonly nonnull dereferenceable(" + sz + ")" + al_s.as_str() }
             } else { String::from("noalias readonly nocapture") };
             add_p(&mut sf, STy::Ptr, attr)
         }
@@ -4766,7 +4766,7 @@ fn lower_sel_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g
         _ => (),
         fail_full(msg) => err = msg
     };
-    if(err.is_empty() and { wcx.miss_fn != NO }) { err = str_cat(("ssa::full sel miss f", wcx.miss_fn)) };
+    if(err.is_empty() and { wcx.miss_fn != NO }) { err = "ssa::full sel miss f" + wcx.miss_fn };
     SelChunk {
         emitted: emitted,
         extra_fns: wcx.sp.fns,
@@ -4834,7 +4834,7 @@ pub fn lower_selective_to_ssa(
             let sym = clone(&core_syms[fi]);
             let p2i = core_p2i[fi];
             if(fi < need_lower.len() and { need_lower[fi] }) {
-                let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+                let mut sf = new_sfn(sid, fi, "f" + fi, STy::I32);
                 sf.sym_name = sym; sf.has_p2i = p2i;
                 Vec::push(&mut cx.sp.fns, sf);
                 Vec::push(&mut lower_list, fi);
@@ -4842,7 +4842,7 @@ pub fn lower_selective_to_ssa(
             } else {
                 let sf = match(sig_of(p, fi)) {
                     Some(sg) => build_core_sfn_proto(p, g, fi, sid, sg, sym, p2i),
-                    None => let mut s0 = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32); s0.sym_name = sym; s0.has_p2i = p2i; s0
+                    None => let mut s0 = new_sfn(sid, fi, "f" + fi, STy::I32); s0.sym_name = sym; s0.has_p2i = p2i; s0
                 };
                 Vec::push(&mut cx.sp.fns, sf)
             }
@@ -4863,7 +4863,7 @@ pub fn lower_selective_to_ssa(
             let h8 = ensure_udivmod128_fn(&mut cx); cx.sp.fns[h8].sym_name = String::from("__glo_fn_8"); Vec::push(&mut root_helper_sids, h8);
             for(0..6) { k =>
                 let ha = ensure_adapt_fn(&mut cx, k);
-                cx.sp.fns[ha].sym_name = str_cat(("__glo_fn_", 9usize + k));
+                cx.sp.fns[ha].sym_name = "__glo_fn_" + (9usize + k);
                 Vec::push(&mut root_helper_sids, ha)
             };
             if(not(st.lib_mode) and { pm.has_main } and { pm.entry != NO }) {
@@ -4894,8 +4894,8 @@ pub fn lower_selective_to_ssa(
             cx.drop_fn = add_helper_proto_sfn(&mut cx, "glo3_drop_callable", "__glo_fn_7", STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false, false);
             cx.udivmod128_fn = add_helper_proto_sfn(&mut cx, "__glo_udivmod128", "__glo_fn_8", STy::Void, &Vec::from_array([STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr, STy::Ptr]), 0usize, false, false);
             for(0..6) { k =>
-                let sym = str_cat(("__glo_fn_", 9usize + k));
-                let nm = str_cat(("glo3_adapt", k));
+                let sym = "__glo_fn_" + (9usize + k);
+                let nm = "glo3_adapt" + k;
                 cx.adapt_fns[k] = add_helper_proto_sfn(&mut cx, nm.as_str(), sym.as_str(), STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]), 0usize, false, false)
             }
         };
@@ -4938,8 +4938,8 @@ pub fn lower_selective_to_ssa(
                     for(0..efns.len()) { j =>
                         let (mut sf, nid) = (replace(&mut efns[j], new_sfn(0, NO, String::new(), STy::Void)), fn_off + j);
                         sf.id = nid;
-                        if(not(sf.name.as_str().starts_with("g_fbody"))) { sf.name = str_cat(("g_x", nid)) };
-                        sf.sym_name = str_cat(("__glo_fn_", nid));
+                        if(not(sf.name.as_str().starts_with("g_fbody"))) { sf.name = "g_x" + nid };
+                        sf.sym_name = "__glo_fn_" + nid;
                         remap_sfn(&mut sf, lbase, fn_off, lbase, stat_off, &ext_remap);
                         Vec::push(&mut cx.sp.fns, sf);
                         if(has_lazy) { Vec::push(&mut scan_sids, nid) };

@@ -196,11 +196,11 @@ fn multi_from(fail_sub: Bool, s: &str) -> Result<i64, AppError> {
 
 fn show(r: Result<i64, AppError>) / {Console} {
     match(r) {
-        Ok(n) => say(String::from("Ok:") + n.to_string().as_str()),
-        Err(AppError::Missing(k)) => say(String::from("Missing:") + k),
-        Err(AppError::BadInt(_)) => say("BadInt"),
-        Err(AppError::Io(m)) => say(String::from("Io:") + m.as_str()),
-        Err(AppError::Sub(c)) => say(String::from("Sub:") + c.to_string().as_str())
+        Ok(n) => println(String::from("Ok:") + n.to_string().as_str()),
+        Err(AppError::Missing(k)) => println(String::from("Missing:") + k),
+        Err(AppError::BadInt(_)) => println("BadInt"),
+        Err(AppError::Io(m)) => println(String::from("Io:") + m.as_str()),
+        Err(AppError::Sub(c)) => println(String::from("Sub:") + c.to_string().as_str())
     }
 }
 
@@ -278,13 +278,13 @@ fn nested_scopes(jump_outer: Bool) -> Result<i64, E2> {
 
 fn main() {
     let xs = Vec::from_array([10, 20, 30]);
-    say(match(find_sum(&xs, 0usize, 2usize)) { Some(n) => n, None => -1 });
-    say(match(find_sum(&xs, 0usize, 9usize)) { Some(n) => n, None => -1 });
-    match(run_try_block(10)) { Ok(v) => say(v), Err(e) => say(e.msg.as_str()) };
-    match(run_try_block(-4)) { Ok(v) => say(v), Err(e) => say(e.msg.as_str()) };
-    match(run_try_block(60)) { Ok(v) => say(v), Err(e) => say(e.msg.as_str()) };
-    match(nested_scopes(false)) { Ok(v) => say(v), Err(e) => say(e.msg.as_str()) };
-    match(nested_scopes(true)) { Ok(v) => say(v), Err(e) => say(e.msg.as_str()) }
+    println(match(find_sum(&xs, 0usize, 2usize)) { Some(n) => n, None => -1 });
+    println(match(find_sum(&xs, 0usize, 9usize)) { Some(n) => n, None => -1 });
+    match(run_try_block(10)) { Ok(v) => println(v), Err(e) => println(e.msg.as_str()) };
+    match(run_try_block(-4)) { Ok(v) => println(v), Err(e) => println(e.msg.as_str()) };
+    match(run_try_block(60)) { Ok(v) => println(v), Err(e) => println(e.msg.as_str()) };
+    match(nested_scopes(false)) { Ok(v) => println(v), Err(e) => println(e.msg.as_str()) };
+    match(nested_scopes(true)) { Ok(v) => println(v), Err(e) => println(e.msg.as_str()) }
 }
 EOF
 cat << 'EOF' > "$work/t2_option_and_try_blocks.expect"
@@ -336,7 +336,7 @@ fn custom_fn_out(r: Result<i64, ErrCode>) -> Result<i64, ErrCode> {
 
 fn effectful_cont(r: Result<i64, ErrCode>) -> Result<i64, ErrCode> / {Console} {
     let v = r.?(fn(e: Result<i64, ErrCode>) -> ! / {Console} {
-        say("on_err_effect");
+        println("on_err_effect");
         return(e, @effectful_cont)
     });
     Ok(v + 100)
@@ -354,17 +354,17 @@ fn affine_mut_cont(r: Result<i64, ErrCode>, log: &mut Vec<i64>) -> Result<i64, E
 fn main() {
     let good = Vec::from_array(["10", "20", "30"]);
     let bad = Vec::from_array(["10", "nope", "30"]);
-    say(match(sum_parsed(&good)) { Ok(v) => v, Err(_) => -1 });
-    say(match(sum_parsed(&bad)) { Ok(v) => v, Err(_) => -1 });
-    say(match(custom_fn_out(Ok(7))) { Ok(v) => v, Err(e) => -e.n });
-    say(match(custom_fn_out(Err(ErrCode { n: 5 }))) { Ok(v) => v, Err(e) => -e.n });
-    say(match(effectful_cont(Ok(8))) { Ok(v) => v, Err(e) => -e.n });
-    say(match(effectful_cont(Err(ErrCode { n: 6 }))) { Ok(v) => v, Err(e) => -e.n });
+    println(match(sum_parsed(&good)) { Ok(v) => v, Err(_) => -1 });
+    println(match(sum_parsed(&bad)) { Ok(v) => v, Err(_) => -1 });
+    println(match(custom_fn_out(Ok(7))) { Ok(v) => v, Err(e) => -e.n });
+    println(match(custom_fn_out(Err(ErrCode { n: 5 }))) { Ok(v) => v, Err(e) => -e.n });
+    println(match(effectful_cont(Ok(8))) { Ok(v) => v, Err(e) => -e.n });
+    println(match(effectful_cont(Err(ErrCode { n: 6 }))) { Ok(v) => v, Err(e) => -e.n });
     let mut log = Vec::new();
-    say(match(affine_mut_cont(Ok(41), &mut log)) { Ok(v) => v, Err(e) => -e.n });
-    say(match(affine_mut_cont(Err(ErrCode { n: 9 }), &mut log)) { Ok(v) => v, Err(e) => -e.n });
-    say(log.len() as i64);
-    say(log[0] + log[1])
+    println(match(affine_mut_cont(Ok(41), &mut log)) { Ok(v) => v, Err(e) => -e.n });
+    println(match(affine_mut_cont(Err(ErrCode { n: 9 }), &mut log)) { Ok(v) => v, Err(e) => -e.n });
+    println(log.len() as i64);
+    println(log[0] + log[1])
 }
 EOF
 cat << 'EOF' > "$work/t3_control_flow_and_cont.expect"
@@ -392,7 +392,7 @@ use std::vec::{Vec};
 struct Spy { id: i64 }
 impl Drop for Spy {
     fn drop(self: &mut Spy) {
-        std::host::console(fn() { say(String::from("drop:") + self.id.to_string().as_str()) })
+        std::host::console(fn() { println(String::from("drop:") + self.id.to_string().as_str()) })
     }
 }
 
@@ -441,30 +441,30 @@ fn early_exit_scope(fail: Bool) -> Result<i64, BigErr> {
 }
 
 fn main() {
-    say("--- fn fail_at=1 ---");
+    println("--- fn fail_at=1 ---");
     match(early_exit_fn(1)) {
-        Ok(s) => say(s.as_str()),
-        Err(e) => say(e.label.as_str())
+        Ok(s) => println(s.as_str()),
+        Err(e) => println(e.label.as_str())
     };
-    say("--- fn fail_at=2 ---");
+    println("--- fn fail_at=2 ---");
     match(early_exit_fn(2)) {
-        Ok(s) => say(s.as_str()),
-        Err(e) => say(e.label.as_str())
+        Ok(s) => println(s.as_str()),
+        Err(e) => println(e.label.as_str())
     };
-    say("--- fn ok ---");
+    println("--- fn ok ---");
     match(early_exit_fn(0)) {
-        Ok(s) => say(s.len() as i64),
-        Err(e) => say(e.label.as_str())
+        Ok(s) => println(s.len() as i64),
+        Err(e) => println(e.label.as_str())
     };
-    say("--- scope fail ---");
+    println("--- scope fail ---");
     match(early_exit_scope(true)) {
-        Ok(n) => say(n),
-        Err(e) => say(e.label.as_str())
+        Ok(n) => println(n),
+        Err(e) => println(e.label.as_str())
     };
-    say("--- scope ok ---");
+    println("--- scope ok ---");
     match(early_exit_scope(false)) {
-        Ok(n) => say(n),
-        Err(e) => say(e.label.as_str())
+        Ok(n) => println(n),
+        Err(e) => println(e.label.as_str())
     }
 }
 EOF

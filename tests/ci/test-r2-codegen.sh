@@ -177,7 +177,7 @@ effect Bail { bail() -> ! }
 
 fn work(flag: Bool) -> i64 / Bail + Console {
     let s = String::from("hello-heap-0123456789-bail-drop");
-    defer { say("deferred") };
+    defer { println("deferred") };
     if(flag) { bail() };
     s.len() as i64
 }
@@ -188,10 +188,10 @@ fn main() / Console {
     let cap = 100i64;
     let r3 = handle work(true) { bail() => cap + 7 };
     let r4 = handle work(true) { bail(k) => let _ = k; cap + 23 };
-    say(r1);
-    say(r2);
-    say(r3);
-    say(r4)
+    println(r1);
+    println(r2);
+    println(r3);
+    println(r4)
 }
 EOF
 cat > "$work/r2_p0_8_bail_basic.expect" << 'EOF'
@@ -229,15 +229,15 @@ fn main() / Console {
     let a1 = handle run_abort(-7) { abort_with(v, _k) => v + bias };
     let a2 = handle run_abort(-3) { abort_with(v) => v + bias };
     let a3 = handle run_abort(2) { abort_with(v, _k) => v };
-    let b1 = handle run_abort_str(true) { abort_str(m, _k) => say(m); 11 };
-    let b2 = handle run_abort_str(true) { abort_str(m) => say(m); 22 };
-    let b3 = handle run_abort_str(false) { abort_str(m, _k) => say(m); 33 };
-    say(a1);
-    say(a2);
-    say(a3);
-    say(b1);
-    say(b2);
-    say(b3)
+    let b1 = handle run_abort_str(true) { abort_str(m, _k) => println(m); 11 };
+    let b2 = handle run_abort_str(true) { abort_str(m) => println(m); 22 };
+    let b3 = handle run_abort_str(false) { abort_str(m, _k) => println(m); 33 };
+    println(a1);
+    println(a2);
+    println(a3);
+    println(b1);
+    println(b2);
+    println(b3)
 }
 EOF
 cat > "$work/r2_p0_8_abort_args_and_str.expect" << 'EOF'
@@ -273,9 +273,9 @@ fn mixed_work() -> i64 / Ask + Bail {
 }
 
 fn main() / Console {
-    let f1 = handle compute_fail(0) { fail(e) => say(e.as_str()); -1 };
-    let f2 = handle compute_fail(0) { fail(e, _k) => say(e.as_str()); -2 };
-    let f3 = handle compute_fail(10) { fail(e, _k) => say(e.as_str()); -3 };
+    let f1 = handle compute_fail(0) { fail(e) => println(e.as_str()); -1 };
+    let f2 = handle compute_fail(0) { fail(e, _k) => println(e.as_str()); -2 };
+    let f3 = handle compute_fail(10) { fail(e, _k) => println(e.as_str()); -3 };
     let m1 = handle mixed_work() {
         ask(k) => k(4),
         bail(_k) => 777
@@ -284,11 +284,11 @@ fn main() / Console {
         ask(k) => k(2),
         bail() => 888
     };
-    say(f1);
-    say(f2);
-    say(f3);
-    say(m1);
-    say(m2)
+    println(f1);
+    println(f2);
+    println(f3);
+    println(m1);
+    println(m2)
 }
 EOF
 cat > "$work/r2_p0_8_std_fail_and_mixed_fiber.expect" << 'EOF'
@@ -308,10 +308,10 @@ run_case r2_p0_8_std_fail_and_mixed_fiber
 
 cat > "$work/r2_p0_9_f64_signed.glorious" << 'EOF'
 fn check_f64_signed(x: f64) / Console {
-    say(x as i8);
-    say(x as i16);
-    say(x as i32);
-    say(x as i64)
+    println(x as i8);
+    println(x as i16);
+    println(x as i32);
+    println(x as i64)
 }
 
 fn main() / Console {
@@ -413,11 +413,11 @@ run_case r2_p0_9_f64_signed
 
 cat > "$work/r2_p0_9_f64_unsigned.glorious" << 'EOF'
 fn check_f64_unsigned(x: f64) / Console {
-    say(x as u8);
-    say(x as u16);
-    say(x as u32);
-    say(x as u64);
-    say(x as usize)
+    println(x as u8);
+    println(x as u16);
+    println(x as u32);
+    println(x as u64);
+    println(x as usize)
 }
 
 fn main() / Console {
@@ -512,12 +512,12 @@ run_case r2_p0_9_f64_unsigned
 
 cat > "$work/r2_p0_9_f32_all.glorious" << 'EOF'
 fn check_f32(x: f32) / Console {
-    say(x as i8);
-    say(x as i32);
-    say(x as i64);
-    say(x as u8);
-    say(x as u32);
-    say(x as u64)
+    println(x as i8);
+    println(x as i32);
+    println(x as i64);
+    println(x as u8);
+    println(x as u32);
+    println(x as u64)
 }
 
 fn main() / Console {
@@ -644,8 +644,8 @@ fn scalar_const<const N: usize>() -> usize { N }
 fn make_small<const N: usize>() -> [i64; N] { [7; N] }
 fn main() / Console {
     let a = make_small::<8>();
-    say(a[0] + a[7]);
-    say(scalar_const::<999999999999>())
+    println(a[0] + a[7]);
+    println(scalar_const::<999999999999>())
 }
 EOF
 cat > "$work/r2_p0_10_valid_const.expect" << 'EOF'
@@ -691,12 +691,12 @@ fn dead_never_branches(cond: Bool) -> i64 {
 }
 
 fn main() / Console {
-    say(dead_never_branches(false));
-    say(ret_plus_one());
-    say(one_plus_ret());
-    say(neg_ret());
+    println(dead_never_branches(false));
+    println(ret_plus_one());
+    println(one_plus_ret());
+    println(neg_ret());
     let r = handle bail_in_ops() { bail(_k) => 99 };
-    say(r)
+    println(r)
 }
 EOF
 cat > "$work/r2_p1_4_never_ops.expect" << 'EOF'

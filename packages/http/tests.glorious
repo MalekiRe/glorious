@@ -49,10 +49,10 @@ struct TestStats {
 fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
     if(cond) {
         st.passed = st.passed + 1;
-        println(str_cat(("  PASS  ", name)).as_str())
+        println(("  PASS  " + name).as_str())
     } else {
         st.failed = st.failed + 1;
-        eprintln(str_cat(("  FAIL  ", name)).as_str())
+        eprintln(("  FAIL  " + name).as_str())
     }
 }
 
@@ -64,10 +64,10 @@ fn handle_user_post(ctx: &Context) -> Response {
     let fmt = match(Context::query(ctx, "fmt")) { Some(s) => s, None => "text" };
     let req_id = match(Context::header(ctx, "x-request-id")) { Some(s) => s, None => "none" };
     if(fmt == "json") {
-        let body = str_cat(("{\"user\":\"", uid, "\",\"post\":\"", pid, "\",\"req_id\":\"", req_id, "\"}"));
+        let body = "{\"user\":\"" + uid + "\",\"post\":\"" + pid + "\",\"req_id\":\"" + req_id + "\"}";
         ok_json_str(String::as_str(&body))
     } else {
-        let body = str_cat(("user=", uid, ",post=", pid));
+        let body = "user=" + uid + ",post=" + pid;
         ok_text(String::as_str(&body))
     }
 }
@@ -79,7 +79,7 @@ fn handle_echo(ctx: &Context) -> Response {
                 Some(v) => match(Json::as_str(v)) { Some(s) => s, None => "" },
                 None => ""
             };
-            let out = str_cat(("{\"echo\":\"", msg, "\"}"));
+            let out = "{\"echo\":\"" + msg + "\"}";
             Response::json(201u16, String::as_str(&out)),
         Err(_) => Response::bad_request("invalid json")
     }
@@ -280,7 +280,7 @@ fn test_in_memory_transport(st: &mut TestStats) / {Console} {
                 Err(_) => false,
                 Ok(listener) =>
                     let port = match(http_local_port(listener)) { Ok(p) => p, Err(_) => 0u16 };
-                    let addr = str_cat(("127.0.0.1:", int(port)));
+                    let addr = "127.0.0.1:" + int(port);
                     // Request 1: client connects & writes GET, server calls `serve_once`, client reads response!
                     let ok1 = match(http_connect(clone(&addr))) {
                         Err(_) => false,
@@ -453,7 +453,7 @@ fn run_loopback_server_worker(listener: i64) -> Bool / {Console} {
                                         Ok(frame) =>
                                             match(WsFrame::payload_str(&frame)) {
                                                 Some(txt) =>
-                                                    let reply_s = str_cat(("ws-echo:", String::as_str(&txt)));
+                                                    let reply_s = "ws-echo:" + String::as_str(&txt);
                                                     let reply = WsFrame::text(String::as_str(&reply_s), false, [0u8, 0u8, 0u8, 0u8]);
                                                     ws_send_frame(conn, &reply).is_ok(),
                                                 None => false
@@ -490,7 +490,7 @@ fn test_real_loopback_tcp(st: &mut TestStats) / {Console} {
             run_loopback_server_worker(listener)
         });
 
-        let addr = str_cat(("127.0.0.1:", int(port)));
+        let addr = "127.0.0.1:" + int(port);
         let (http_get_ok, http_post_ok, ws_live_ok) = run_net(fn() -> (Bool, Bool, Bool) / {std::net::Net} {
             run_http_net_tcp(fn() -> (Bool, Bool, Bool) / {HttpNet, std::net::Net} {
                 // 1. Live TCP HTTP/1.1 GET /users/42/posts/99?fmt=json
@@ -567,7 +567,7 @@ fn main() / {Console} {
         test_in_memory_transport(&mut st);
         test_websocket_rfc6455(&mut st);
         test_real_loopback_tcp(&mut st);
-        println(str_cat(("HTTP SUITE: ", st.passed, " passed, ", st.failed, " failed")).as_str());
+        println(("HTTP SUITE: " + st.passed + " passed, " + st.failed + " failed").as_str());
         if(st.failed != 0) { exit(1i32) } else { () }
     })
 }

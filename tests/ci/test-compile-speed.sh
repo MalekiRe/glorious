@@ -109,7 +109,7 @@ mlines.append("    let mut s: i64 = 1;")
 for m in range(n_mods):
     for k in range(n_fns):
         mlines.append(f"    s = i64::wrapping_add(s, m{m}::work_{m}_{k}(s, {m + k + 1}));")
-mlines.append('    say(str_cat(("sum=", to_string(&s).as_str())))')
+mlines.append('    println("sum=" + to_string(&s).as_str())')
 mlines.append("}")
 with open(os.path.join(src_dir, "main.glorious"), "w") as f:
     f.write("\n".join(mlines) + "\n")

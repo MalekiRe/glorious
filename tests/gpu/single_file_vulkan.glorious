@@ -23,14 +23,14 @@ pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
 fn check_vk<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
     match(r) {
         Ok(v) => v,
-        Err(rc) => eprintln(str_cat(("VULKAN ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+        Err(rc) => eprintln(("VULKAN ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
     }
 }
 
 fn main() {
     run_host({
         let ctx = check_vk("VkCtx::new", VkCtx::new());
-        println(str_cat(("Vulkan GPU (pure Glorious std::vulkan): ", ctx.device_name().as_str())).as_str());
+        println(("Vulkan GPU (pure Glorious std::vulkan): " + ctx.device_name().as_str()).as_str());
 
         let pipe = check_vk("create_embedded_pipeline", ctx.create_embedded_pipeline("spv_saxpy", 2, 8));
         let n = 4096usize;

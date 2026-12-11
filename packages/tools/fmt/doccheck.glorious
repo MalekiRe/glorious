@@ -210,7 +210,7 @@ fn show(d: &Docs, name: &str, x: Doc) / {std::host::Console} {
         let mut out = String::from("--- ");
         out.push_str(name); out.push_str(" at "); out.push_str(w.to_string().as_str()); out.push_str("\n");
         out.push_str(Docs::render(d, x, w).as_str());
-        say(out);
+        println(out);
         i = i + 1
     }
 }
@@ -270,6 +270,6 @@ fn main() -> i64 {
         lines.push_str(" bytes, digest "); lines.push_str(digest(out.as_str()).to_string().as_str());
         i = i + 1
     };
-    say(lines);
+    println(lines);
     0
 }

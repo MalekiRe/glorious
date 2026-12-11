@@ -49,14 +49,14 @@ fn str_bytes(s: &str) -> Vec<u8> {
 }
 
 fn assert_ok(name: &str, cond: Bool) / {std::host::Console, std::host::Process} {
-    if(cond) { println(str_cat(("PASS ", name)).as_str()) }
-    else { eprintln(str_cat(("FAIL ", name)).as_str()); exit(1i32) }
+    if(cond) { println(("PASS " + name).as_str()) }
+    else { eprintln(("FAIL " + name).as_str()); exit(1i32) }
 }
 
 fn check_hex(name: &str, got: &Vec<u8>, exp: &str) / {std::host::Console, std::host::Process} {
     let g = to_hex(got);
-    if(g.as_str() == exp) { println(str_cat(("PASS ", name)).as_str()) }
-    else { eprintln(str_cat(("FAIL ", name, "\n  got: ", g.as_str(), "\n  exp: ", exp)).as_str()); exit(1i32) }
+    if(g.as_str() == exp) { println(("PASS " + name).as_str()) }
+    else { eprintln(("FAIL " + name + "\n  got: " + g.as_str() + "\n  exp: " + exp).as_str()); exit(1i32) }
 }
 
 fn make_payload(n: usize) -> Vec<u8> {

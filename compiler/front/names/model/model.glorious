@@ -105,7 +105,7 @@ pub fn key_of(path: &Vec<String>) -> String {
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
     else if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
-    else { str_cat(("module `", key_of(path).as_str(), "`")) }
+    else { "module `" + key_of(path).as_str() + "`" }
 }
 pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }
 pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }

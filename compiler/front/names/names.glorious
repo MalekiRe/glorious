@@ -30,7 +30,7 @@ pub fn resolve(files: Vec<File>) -> Program {
     if(p.files.len() > 0) { p.bare = bare(ftree(&p, 0)) };
     gather(&mut p); declare(&mut p);
     for(0..p.decls.len()) { k =>
-        let key = str_cat((dglobal(&p, k), "#", space_of(p.decls[k].kind)));
+        let key = "" + dglobal(&p, k) + "#" + space_of(p.decls[k].kind);
         if(HashMap::get(&p.by_global, &key).is_none()) { HashMap::insert(&mut p.by_global, key, k); () };
     };
     let order = unit_order(&p);
@@ -59,11 +59,11 @@ fn declared_twice(p: &mut Program) {
         let (kind, file) = (p.decls[k].kind, p.decls[k].file);
         let what: i64 = if(kind == K_FN) { 1 } else if(kind == K_TYPE) { if(file != NO and { Tree::kind(ftree(p, file), p.decls[k].node) == Kind::TypeAlias }) { 2 } else { 3 } } else if(kind == K_TRAIT) { 4 } else { 0 };
         if(what != 0 and { file != NO }) {
-            let key = str_cat((dglobal(p, k), "#", what));
+            let key = "" + dglobal(p, k) + "#" + what;
             if(HashMap::contains_key(&seen, &key)) {
                 let (g, s, e, at) = (clone(dglobal(p, k)), p.decls[k].start, p.decls[k].end, no_at(file));
                 let (label, phase) = if(what == 1) { ("function `", P_ELAB) } else if(what == 2) { ("type alias `", P_ALIAS) } else if(what == 3) { ("type `", P_CHECK) } else { ("trait `", P_CHECK) };
-                error(p, &at, s, e, str_cat((label, &g, "` is declared twice")), phase)
+                error(p, &at, s, e, "" + label + &g + "` is declared twice", phase)
             } else { HashMap::insert(&mut seen, key, k); () }
         };
     }

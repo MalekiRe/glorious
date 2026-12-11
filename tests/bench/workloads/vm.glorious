@@ -262,10 +262,10 @@ fn source() -> String {
 fn main() -> i64 {
     let text = source();
     let program = assemble(text.as_str());
-    say(program.code.len());
+    println(program.code.len());
     let mut m = Machine { stack: Vec::new(), locals: Vec::new(), frames: Vec::new(), heap: Vec::new(), out: Vec::new(), steps: 0 };
     Machine::run(&mut m, &program);
     let mut i = 0;
-    while({ i < m.out.len() }) { say(m.out[i]); i = i + 1 };
+    while({ i < m.out.len() }) { println(m.out[i]); i = i + 1 };
     m.steps
 }

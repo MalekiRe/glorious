@@ -50,9 +50,9 @@ use std::vec::{Vec};
 struct Unhandled
 
 // `specialization_filters_types_preserving_order_and_captures`
-fn first_seen(e: &first::Event, count: &mut Local<i64>) / Console { count.0 = count.0 + 1; say(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
-fn other_seen(e: &second::Event) / Console { say(String::from("other ") + e.0.to_string().as_str()) }
-fn last_seen(e: &first::Event) / Console { say(String::from("last ") + e.0.to_string().as_str()) }
+fn first_seen(e: &first::Event, count: &mut Local<i64>) / Console { count.0 = count.0 + 1; println(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
+fn other_seen(e: &second::Event) / Console { println(String::from("other ") + e.0.to_string().as_str()) }
+fn last_seen(e: &first::Event) / Console { println(String::from("last ") + e.0.to_string().as_str()) }
 fn events<S, L>(app: App<S, L>) -> App<S, (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event) -> () / {Console} as ecs::IntoSystem<first::Event, S>>::Out>>,
         (ecs::On<second::Event, ecs::SharedSystem<<fn(&second::Event) -> () / {Console} as ecs::IntoSystem<second::Event, S>>::Out>>,
         (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event, &mut Local<i64>) -> () / {Console} as ecs::IntoSystem<first::Event, S>>::Out>>, L)))> {
@@ -88,10 +88,10 @@ fn count_tagged(q: &mut Query<(&Wide,), (With<Tag>,)>, sum: &mut Single<(&mut To
 // `plugins_run_where_they_were_added_in_tuples_of_any_shape`
 struct Tick
 struct Named(&'static str)
-fn app_first() / Console { say("app first") }
-fn between() / Console { say("between") }
-fn app_last() / Console { say("app last") }
-fn push_named(name: &'static str) -> fn() -> () / {Console} { fn() { say(name) } }
+fn app_first() / Console { println("app first") }
+fn between() / Console { println("between") }
+fn app_last() / Console { println("app last") }
+fn push_named(name: &'static str) -> fn() -> () / {Console} { fn() { println(name) } }
 
 fn main() -> i64 {
     let mut app = App::new().add_plugins(events).build();
@@ -99,7 +99,7 @@ fn main() -> i64 {
     app.emit(&Unhandled);
     app.emit(&second::Event(7));
     app.emit(&first::Event(5));
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Number>()
         .add_systems(Update, plus_one)
@@ -108,14 +108,14 @@ fn main() -> i64 {
         .build();
     let entity = app.world.spawn_bundle((Number(0),));
     app.emit(&Set(10));
-    say(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
+    println(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
     app.emit(&Update);
-    say(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
+    println(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
     app.emit(&Unhandled);
-    say(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
+    println(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
     app.emit(&Update);
-    say(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Number>(entity)) { Some(n) => n.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<Tag>().register<Marker>().register<Wide>().register<Total>()
         .storage<Sparse<Marker>>()
@@ -128,15 +128,15 @@ fn main() -> i64 {
     app.emit(&Update);
     let b = app.world.spawn_bundle((Wide(20), Marker));
     app.emit(&Update);
-    say(match(app.world.get<Wide>(a)) { Some(w) => w.0, None => 0 });
-    say(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
-    say(if(app.world.get<Tag>(a).is_some() and { app.world.get<Tag>(b).is_some() }) { 1 } else { 0 });
-    say(match(app.world.get<Total>(total)) { Some(t) => t.0, None => 0 });
+    println(match(app.world.get<Wide>(a)) { Some(w) => w.0, None => 0 });
+    println(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
+    println(if(app.world.get<Tag>(a).is_some() and { app.world.get<Tag>(b).is_some() }) { 1 } else { 0 });
+    println(match(app.world.get<Total>(total)) { Some(t) => t.0, None => 0 });
     // A sparse column's membership leaves the others' rows in place.
-    say(if(app.world.remove<Marker>(b).is_some()) { 1 } else { 0 });
-    say(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
-    say(if(app.world.stores<Marker>().sparse) { 1 } else { 0 });
-    say("--");
+    println(if(app.world.remove<Marker>(b).is_some()) { 1 } else { 0 });
+    println(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
+    println(if(app.world.stores<Marker>().sparse) { 1 } else { 0 });
+    println("--");
 
     let mut app = App::new()
         .add_systems(Tick, app_first)

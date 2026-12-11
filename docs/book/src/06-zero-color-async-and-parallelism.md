@@ -73,14 +73,14 @@ fn demo_fibers() / {Console} {
     run_reactor(fn() {
         spawn_fiber(fn() {
             sleep_ms(20u64);
-            say("worker A done")
+            println("worker A done")
         });
         spawn_fiber(fn() {
             sleep_ms(10u64);
-            say("worker B done")
+            println("worker B done")
         });
         reactor_yield();
-        say("root fiber yielded")
+        println("root fiber yielded")
     })
 }
 ```
@@ -172,7 +172,7 @@ fn main() / {Console} {
     // 2. Run the EXACT SAME function on a 4-thread work-stealing pool:
     let par = run_pool(4usize, fn() { compute_parallel() });
 
-    say(str_cat(("seq=", format(&seq), " par=", format(&par))))
+    println("seq=" + format(&seq) + " par=" + format(&par))
 }
 ```
 

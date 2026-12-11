@@ -24,12 +24,12 @@ struct Playing { level: i64 }
 impl State for Menu { type Group = Game; }
 impl State for Playing { type Group = Game; }
 
-fn enter_menu(e: &OnEnter<Menu>) / Console { say("enter menu") }
-fn exit_menu(e: &OnExit<Menu>) / Console { say("exit menu") }
-fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { say(String::from("enter playing ") + playing.level.to_string().as_str()) }
-fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { say(String::from("exit playing ") + playing.level.to_string().as_str()) }
-fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { say("menu -> playing") }
-fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { say("playing -> playing") }
+fn enter_menu(e: &OnEnter<Menu>) / Console { println("enter menu") }
+fn exit_menu(e: &OnExit<Menu>) / Console { println("exit menu") }
+fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { println(String::from("enter playing ") + playing.level.to_string().as_str()) }
+fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { println(String::from("exit playing ") + playing.level.to_string().as_str()) }
+fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { println("menu -> playing") }
+fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { println("playing -> playing") }
 
 fn main() -> i64 {
     let mut app = App::new()
@@ -46,6 +46,6 @@ fn main() -> i64 {
     app.set_state(Playing { level: 1 });
     app.set_state(Playing { level: 2 });
     app.set_state(Menu);
-    say(match(app.world.resource<Playing>()) { Some(p) => p.level, None => 0 });
+    println(match(app.world.resource<Playing>()) { Some(p) => p.level, None => 0 });
     0
 }

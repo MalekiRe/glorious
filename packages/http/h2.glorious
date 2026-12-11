@@ -1854,7 +1854,7 @@ impl H2Conn {
             Some(idx) =>
                 let st = Vec::index(&h2.streams, idx);
                 match(st.reset_code) {
-                    Some(code) => Some(Err(HttpError::Protocol(str_cat(("H2 stream reset: ", int(code)))))),
+                    Some(code) => Some(Err(HttpError::Protocol("H2 stream reset: " + int(code)))),
                     None =>
                         if(st.headers_complete and { st.end_stream_recv }) {
                             Some(Ok(build_h2_response_from_stream(st)))

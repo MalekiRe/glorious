@@ -410,7 +410,7 @@ fn main() -> i64 {
         };
         p = p + 1
     };
-    say(corpus.len());
-    say(total_matches);
+    println(corpus.len());
+    println(total_matches);
     checksum
 }

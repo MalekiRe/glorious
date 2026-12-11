@@ -51,14 +51,14 @@ struct Tag(i64)
 struct Number(i64)
 struct Label(&'static str)
 
-fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn changed_numbers(q: &mut Query<(&Number,), (Changed<Number>,)>) / Console {
     let mut out = Vec::new();
     q.for_each() { (n,) => Vec::push(&mut out, n.0); };
-    say_debug(sort(out))
+    println(format_debug(&sort(out)))
 }
-fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>,)>) / Console { say(q.count()) }
+fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>,)>) / Console { println(q.count()) }
 
 fn main() -> i64 {
     let mut world = App::new().register<Number>().register<Tag>().build().into_world();
@@ -67,9 +67,9 @@ fn main() -> i64 {
     let entities = world.spawn_batch(batch);
     let mut i = 3;
     while({ i < 7 }) { discard(world.insert(entities[i], Tag(1))); i = i + 1 };
-    say(world.query<(&Number,)>().count());
-    say(world.query_filtered<(Entity,), (Without<Tag>,)>().count());
-    say("--");
+    println(world.query<(&Number,)>().count());
+    println(world.query_filtered<(Entity,), (Without<Tag>,)>().count());
+    println("--");
 
     let mut world = App::new().register<Number>().register<Tag>().storage<Sparse<Tag>>().build().into_world();
     let mut batch = Vec::new();
@@ -87,27 +87,27 @@ fn main() -> i64 {
     let fresh = world.spawn_bundle((Number(100),));
     flag(if(fresh.index == stale.index) { fresh.generation != stale.generation } else { true });
     flag(world.contains(stale));
-    say(match(world.get<Number>(fresh)) { Some(n) => n.0, None => 0 });
+    println(match(world.get<Number>(fresh)) { Some(n) => n.0, None => 0 });
     let mut values = Vec::new();
     world.query<(&Number,)>().for_each() { (n,) => Vec::push(&mut values, n.0); };
     flag(len_at(&values) == 32);
-    say("--");
+    println("--");
 
     let mut world = App::new().register<Label>().register<Number>().register<Tag>().storage<Sparse<Tag>>().build().into_world();
     let entity = world.spawn_bundle((Label("before"), Tag(9)));
     match(world.insert_bundle(entity, (Label("after"), Number(42)))) {
-        Some((Some(l), _)) => say(l.0),
-        _ => say("none")
+        Some((Some(l), _)) => println(l.0),
+        _ => println("none")
     };
-    say(match(world.get<Tag>(entity)) { Some(t) => t.0, None => 0 });
+    println(match(world.get<Tag>(entity)) { Some(t) => t.0, None => 0 });
     match(world.remove_bundle<(Label, Number)>(entity)) {
-        (Some(l), Some(n)) => say(l.0); say(n.0),
-        _ => say("none")
+        (Some(l), Some(n)) => println(l.0); println(n.0),
+        _ => println("none")
     };
-    match(world.remove_bundle<(Label, Number)>(entity)) { (None, None) => say(0), _ => say(1) };
-    say(match(world.get<Tag>(entity)) { Some(t) => t.0, None => 0 });
+    match(world.remove_bundle<(Label, Number)>(entity)) { (None, None) => println(0), _ => println(1) };
+    println(match(world.get<Tag>(entity)) { Some(t) => t.0, None => 0 });
     flag(world.despawn(entity));
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Number>().register<Tag>()
         .storage<(Summarized<Number>, Sparse<Tag>)>()
@@ -126,7 +126,7 @@ fn main() -> i64 {
     app.world = App::new().register<Number>().register<Tag>().build().into_world();
     discard(app.world.spawn_bundle((Number(99),)));
     app.emit(&Update);
-    say("--");
+    println("--");
 
     let mut app = App::new().register<Number>().register<Tag>()
         .storage<(Summarized<Number>, Sparse<Tag>)>()

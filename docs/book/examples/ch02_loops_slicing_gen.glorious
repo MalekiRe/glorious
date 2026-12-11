@@ -57,13 +57,5 @@ fn main() / {Console} {
     let doubled = parse_and_double("21") else { _ => -1i64 };
     let mask = (~0u8) & 0x0fu8;
 
-    println(str_cat((
-        "mid=", mid_sum,
-        " str=", prefix,
-        " map=", ada_score,
-        " gen=", first_gt5,
-        " lin=", ticket_sum,
-        " try=", doubled,
-        " mask=", mask
-    )))
+    println("mid=" + mid_sum + " str=" + prefix + " map=" + ada_score + " gen=" + first_gt5 + " lin=" + ticket_sum + " try=" + doubled + " mask=" + mask)
 }

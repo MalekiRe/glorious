@@ -91,14 +91,5 @@ fn main() / {Console} {
     let short_id = field_attr_kv::<User>("id", "cli::flag", "short");
     let ev = Event::Msg(42);
 
-    println(str_cat((
-        "json=", json.as_str(),
-        " eq=", format(&same),
-        " flag=-", short_id,
-        " tag=", event_tag(&ev),
-        " cont=", type_attr::<User>("serde::container"),
-        " asset=", TAGGED_BANNER,
-        " bytes=", BANNER_BYTES.len(),
-        " raw=", BANNER
-    )))
+    println("json=" + json.as_str() + " eq=" + format(&same) + " flag=-" + short_id + " tag=" + event_tag(&ev) + " cont=" + (type_attr::<User>("serde::container")) + " asset=" + TAGGED_BANNER + " bytes=" + BANNER_BYTES.len() + " raw=" + BANNER)
 }

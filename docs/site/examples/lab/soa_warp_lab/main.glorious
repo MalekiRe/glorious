@@ -379,11 +379,11 @@ pub extern "C" fn hostcall_ring_json(tick: i32, num_slots: i32) -> i64 {
         let lane_id = ((t * 7 + i * 5) % 32);
         let opcode = if((i % 3) == 0) { "Console::println" } else if((i % 3) == 1) { "GpuArena::trace" } else { "Clock::now_ns" };
         let payload = if((i % 3) == 0) {
-            str_cat(("warp=", warp_id, " lane=", lane_id, " alloc_ok=true"))
+            "warp=" + warp_id + " lane=" + lane_id + " alloc_ok=true"
         } else if((i % 3) == 1) {
-            str_cat(("warp=", warp_id, " 1 atomic (+", 512 + (i * 64), "B)"))
+            "warp=" + warp_id + " 1 atomic (+" + (512 + (i * 64)) + "B)"
         } else {
-            str_cat(("t_ns=", 1733800000 + t * 420 + i * 17))
+            "t_ns=" + (1733800000 + t * 420 + i * 17)
         };
         out.push_str("{\"slot\":");
         out.push_str(format(&i).as_str());

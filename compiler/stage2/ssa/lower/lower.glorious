@@ -1073,7 +1073,7 @@ fn lower_tm(
             Tm::Tail(fn_a, args) =>
                 let ar = map_n(args.len) { i => rep_for_atom(p, f, bid, env, p.atoms[args.start + i], Laid { lay: 0, size: 8, align: 8 }) };
                 lower_tail(p, se, f, bid, env, fn_a, &ar, dest, loop_t, depth),
-            Tm::Host(id, _, _) => sfn_set_term(f, bid, STerm::Unreachable); Err(str_cat(("ssa: host op ", id, " requires full runtime"))),
+            Tm::Host(id, _, _) => sfn_set_term(f, bid, STerm::Unreachable); Err("ssa: host op " + id + " requires full runtime"),
             _ => sfn_set_term(f, bid, STerm::Unreachable); Err(String::from("ssa: unsupported Core control/effect term"))
         }
     }
@@ -1142,9 +1142,9 @@ fn lower_call_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, e
                 }
             } else { let res = emit_direct_call(p, se, f, bid, *g, areps); Ok((bid, res)) },
         _ =>
-            let a_desc = match(fn_a) { Atom::Var(i) => str_cat(("v", i, "/env=", env.len())), Atom::Int(k) => str_cat(("#", k as i64)) };
+            let a_desc = match(fn_a) { Atom::Var(i) => "v" + i + "/env=" + env.len(), Atom::Int(k) => "#" + k as i64 };
             let r_desc = match(&fn_r) { ValRep::Void => "Void", ValRep::Flat(_, _, _) => "Flat", ValRep::MemPtr(_, _) => "MemPtr", ValRep::CellRef(_, _, _) => "CellRef", ValRep::Clo(_, _) => "Clo" };
-            sfn_set_term(f, bid, STerm::Unreachable); Err(str_cat(("ssa: indirect closure call in ", f.name.as_str(), " (", a_desc.as_str(), " = ", r_desc, ")")))
+            sfn_set_term(f, bid, STerm::Unreachable); Err("ssa: indirect closure call in " + f.name.as_str() + " (" + a_desc.as_str() + " = " + r_desc + ")")
     }
 }
 
@@ -1191,7 +1191,7 @@ fn reserve_sfn(p: &Program, sp: &mut SProg, map: &mut HashMap<usize, usize>, tod
             let sid = sp.fns.len();
             let nm = if(not(esym.is_empty())) { clone(&esym) }
                 else if(core_fn < p.names.len() and { not(p.names[core_fn].is_empty()) }) { clone(&p.names[core_fn]) }
-                else { str_cat(("fn_", core_fn)) };
+                else { "fn_" + core_fn };
             let (rty, rtys) = match(sig_of(p, core_fn)) {
                 Some(sg) => match(flatten_lay(p, sg.ret)) {
                     Some(ls) => if(ls.len() == 0) { (STy::Void, Vec::new()) } else { (ls[0].ty, map_n(ls.len()) { i => ls[i].ty }) },

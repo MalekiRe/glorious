@@ -1263,7 +1263,7 @@ fn scan_file_list(
                     path: p,
                     matches: Vec::new(),
                     count: 0usize,
-                    err_msg: str_cat(("io error code ", e.code as i64)),
+                    err_msg: "io error code " + e.code as i64,
                     is_binary: false,
                     skipped_binary: false
                 }
@@ -1291,7 +1291,7 @@ fn collect_files(paths: &Vec<String>, recursive: Bool) -> (Vec<String>, Bool) / 
         let p = paths[i].as_str();
         match(metadata(p)) {
             Err(e) =>
-                eprintln(str_cat(("glorious_grep: ", p, ": cannot stat (errno ", e.code as i64, ")")).as_str());
+                eprintln(("glorious_grep: " + p + ": cannot stat (errno " + e.code as i64 + ")").as_str());
                 had_error = true,
             Ok(m) =>
                 if(Metadata::is_dir(m)) {
@@ -1310,11 +1310,11 @@ fn collect_files(paths: &Vec<String>, recursive: Bool) -> (Vec<String>, Bool) / 
                                     j = j + 1usize
                                 },
                             Err(e) =>
-                                eprintln(str_cat(("glorious_grep: ", p, ": read_dir failed (errno ", e.code as i64, ")")).as_str());
+                                eprintln(("glorious_grep: " + p + ": read_dir failed (errno " + e.code as i64 + ")").as_str());
                                 had_error = true
                         }
                     } else {
-                        eprintln(str_cat(("glorious_grep: ", p, ": is a directory (use -r to search recursively)")).as_str());
+                        eprintln(("glorious_grep: " + p + ": is a directory (use -r to search recursively)").as_str());
                         had_error = true
                     }
                 } else {
@@ -1351,13 +1351,13 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
     while({ i < results.len() }) {
         let r = &results[i];
         if(r.err_msg.len() > 0usize) {
-            eprintln(str_cat(("glorious_grep: ", r.path.as_str(), ": ", r.err_msg.as_str())).as_str());
+            eprintln(("glorious_grep: " + r.path.as_str() + ": " + r.err_msg.as_str()).as_str());
             had_err = true
         } else if(cfg.files_with_matches) {
             if(not(r.skipped_binary) and { r.count > 0usize }) {
                 total_matches = total_matches + r.count;
                 if(cfg.color) {
-                    println(str_cat(("\u{1b}[35m", r.path.as_str(), "\u{1b}[0m")).as_str())
+                    println(("\u{1b}[35m" + r.path.as_str() + "\u{1b}[0m").as_str())
                 } else {
                     println(r.path.as_str())
                 }
@@ -1375,12 +1375,12 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                     String::push_str(&mut line, ":")
                 }
             };
-            String::push_string(&mut line, &str_cat((r.count,)));
+            String::push_string(&mut line, &"" + r.count);
             println(line.as_str())
         } else if(r.is_binary) {
             if(not(r.skipped_binary) and { r.count > 0usize }) {
                 total_matches = total_matches + r.count;
-                println(str_cat(("Binary file ", r.path.as_str(), " matches")).as_str())
+                println(("Binary file " + r.path.as_str() + " matches").as_str())
             };
         } else {
             total_matches = total_matches + r.count;
@@ -1401,10 +1401,10 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
                 if(cfg.line_numbers) {
                     if(cfg.color) {
                         String::push_str(&mut out, "\u{1b}[32m");
-                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_string(&mut out, &"" + m.line_no);
                         String::push_str(&mut out, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
                     } else {
-                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_string(&mut out, &"" + m.line_no);
                         String::push_str(&mut out, ":")
                     }
                 };
@@ -1524,12 +1524,12 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
                 else if(b == 70u8) { fixed_strings = true }
                 else if(b == 69u8) { fixed_strings = false }
                 else {
-                    return(Err(str_cat(("unknown flag in ", a))), @parse_args)
+                    return(Err("unknown flag in " + a), @parse_args)
                 };
                 k = k + 1usize
             }
         } else if(a.starts_with("--")) {
-            return(Err(str_cat(("unknown option: ", a))), @parse_args)
+            return(Err("unknown option: " + a), @parse_args)
         } else {
             Vec::push(&mut positional, String::from(a))
         };
@@ -1639,14 +1639,14 @@ fn main() {
         let cfg = match(parse_args(&argv)) {
             Ok(c) => c,
             Err(msg) =>
-                eprintln(str_cat(("glorious_grep: ", msg.as_str())).as_str());
+                eprintln(("glorious_grep: " + msg.as_str()).as_str());
                 exit(2i32)
         };
         if(not(cfg.fixed_strings) and { has_regex_meta(cfg.pattern.as_bytes()) }) {
             match(compile_nfa(cfg.pattern.as_str(), cfg.ignore_case)) {
                 Ok(_) => (),
                 Err(msg) =>
-                    eprintln(str_cat(("glorious_grep: invalid regex: ", msg.as_str())).as_str());
+                    eprintln(("glorious_grep: invalid regex: " + msg.as_str()).as_str());
                     exit(2i32)
             }
         };

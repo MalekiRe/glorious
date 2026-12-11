@@ -134,13 +134,13 @@ pub fn min_usize(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
 pub fn fmt_pct_x10(x10: usize) -> String {
     let whole = x10 / 10;
     let frac = x10 % 10;
-    str_cat((whole, ".", frac, "%"))
+    "" + whole + "." + frac + "%"
 }
 
 pub fn fmt_pct_x10_num(x10: usize) -> String {
     let whole = x10 / 10;
     let frac = x10 % 10;
-    str_cat((whole, ".", frac))
+    "" + whole + "." + frac
 }
 
 // Compute core occupancy numbers without hints (fast, used for sweep & advisor).
@@ -249,10 +249,7 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
                 };
                 let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
                 let new_s = fmt_pct_x10(alt_pct);
-                Vec::push(&mut res.hints, str_cat((
-                    ("reducing registers from ", regs_per_thread, " -> ", best_r, " raises occupancy from ", cur_s.as_str(), " -> ", new_s.as_str()),
-                    (" (consider `#[maxnreg(", best_r, ")]` or shortening live ranges)")
-                )));
+                Vec::push(&mut res.hints, "reducing registers from " + regs_per_thread + " -> " + best_r + " raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str() + " (consider `#[maxnreg(" + best_r + ")]` or shortening live ranges)");
                 found = true
             } else {
                 r = r - 1
@@ -270,9 +267,7 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
                 if(alt_pct > res.occupancy_pct_x10) {
                     let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
                     let new_s = fmt_pct_x10(alt_pct);
-                    Vec::push(&mut res.hints, str_cat((
-                        "reducing shared memory from ", smem_bytes, " B -> ", target_smem, " B raises occupancy from ", cur_s.as_str(), " -> ", new_s.as_str()
-                    )))
+                    Vec::push(&mut res.hints, "reducing shared memory from " + smem_bytes + " B -> " + target_smem + " B raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str())
                 };
             };
         };
@@ -295,9 +290,7 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     if(best_bs != res.block_size and { best_occ > res.occupancy_pct_x10 }) {
         let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
         let new_s = fmt_pct_x10(best_occ);
-        Vec::push(&mut res.hints, str_cat((
-            "block size ", best_bs, " gives higher occupancy (", new_s.as_str(), ") than ", res.block_size, " (", cur_s.as_str(), ") on ", spec.id.as_str()
-        )))
+        Vec::push(&mut res.hints, "block size " + best_bs + " gives higher occupancy (" + new_s.as_str() + ") than " + res.block_size + " (" + cur_s.as_str() + ") on " + spec.id.as_str())
     };
 
     res

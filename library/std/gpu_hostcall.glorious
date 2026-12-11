@@ -490,7 +490,7 @@ fn format_f32_4(mut val: f32) -> String {
     let ipart = val as u64;
     let frac = ((val - (ipart as f32)) * 10000.0f32 + 0.5f32) as u64;
     let mut f4 = if(frac >= 10000u64) { 9999u64 } else { frac };
-    let ip_s = str_cat((ipart as i64, "."));
+    let ip_s = "" + ipart as i64 + ".";
     out.push_str(ip_s.as_str());
     let mut div = 1000u64;
     while({ div > 0u64 }) {
@@ -607,13 +607,13 @@ impl HostcallServer {
             ret0 = arg0
         } else if(opcode == HC_PRINTLN) {
             if(flags == 1u32) {
-                let line = str_cat(("[gpu#", arg0 as i64, "] ", arg1 as i64));
+                let line = "[gpu#" + arg0 as i64 + "] " + arg1 as i64;
                 println(line.as_str());
                 ret0 = 1u64
             } else if(flags == 2u32) {
                 let fval: f32 = unsafe { transmute(arg1 as u32) };
                 let ftxt = format_f32_4(fval);
-                let line = str_cat(("[gpu#", arg0 as i64, "] ", ftxt.as_str()));
+                let line = "[gpu#" + arg0 as i64 + "] " + ftxt.as_str();
                 println(line.as_str());
                 ret0 = 1u64
             } else {

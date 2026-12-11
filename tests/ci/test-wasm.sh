@@ -161,17 +161,17 @@ fn main() / {Console} {
     let s8: i8 = -5i8;
     let u8v: u8 = 250u8;
     let c: char = 'Z';
-    say(a / b);
-    say(a % b);
-    say(ua / ub);
-    say(if(ua > ub) { 1 } else { 0 });
-    say(x / y);
-    say(ux / uy);
-    say((s8 as i64) + (u8v as i64));
-    say(int(c));
-    say(int_and(int_shl(1i64, 10i64), 1024i64));
-    say(int_shr(1024i64, 3i64));
-    say(if(true and { not(false) }) { 1 } else { 0 })
+    println(a / b);
+    println(a % b);
+    println(ua / ub);
+    println(if(ua > ub) { 1 } else { 0 });
+    println(x / y);
+    println(ux / uy);
+    println((s8 as i64) + (u8v as i64));
+    println(int(c));
+    println(int_and(int_shl(1i64, 10i64), 1024i64));
+    println(int_shr(1024i64, 3i64));
+    println(if(true and { not(false) }) { 1 } else { 0 })
 }
 EOF
 run_wasi_expect "t01_scalars" "$tmp/t01_scalars.glorious" "-2
@@ -190,7 +190,7 @@ run_wasi_expect "t01_scalars" "$tmp/t01_scalars.glorious" "-2
 cat > "$tmp/t02_overflow.glorious" << 'EOF'
 fn bump(x: i64) -> i64 { x + 1i64 }
 fn main() / {Console} {
-    say(bump(9223372036854775807i64))
+    println(bump(9223372036854775807i64))
 }
 EOF
 if compile_and_opt "t02_overflow" "$tmp/t02_overflow.glorious"; then
@@ -207,19 +207,19 @@ use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_ceil, f64_trunc, f64_n
 fn main() / {Console} {
     let a: f64 = 3.5;
     let b: f64 = -2.25;
-    say(a + b);
-    say(f64_abs(b));
-    say(f64_min(a, b));
-    say(f64_max(a, b));
-    say(f64_floor(3.9));
-    say(f64_ceil(3.1));
-    say(f64_trunc(-3.9));
-    say(f64_nearest(2.6));
-    say(f64_sqrt(81.0));
+    println(a + b);
+    println(f64_abs(b));
+    println(f64_min(a, b));
+    println(f64_max(a, b));
+    println(f64_floor(3.9));
+    println(f64_ceil(3.1));
+    println(f64_trunc(-3.9));
+    println(f64_nearest(2.6));
+    println(f64_sqrt(81.0));
     let fa: f32 = narrow(9.0);
     let fb: f32 = narrow(-4.0);
-    say(widen(f32_sqrt(fa) + f32_abs(fb) + f32_min(fa, fb) + f32_max(fa, fb)));
-    say((f64_floor(12.9) as i64) + 30)
+    println(widen(f32_sqrt(fa) + f32_abs(fb) + f32_min(fa, fb) + f32_max(fa, fb)));
+    println((f64_floor(12.9) as i64) + 30)
 }
 EOF
 run_wasi_expect "t03_floats" "$tmp/t03_floats.glorious" "1.25
@@ -247,11 +247,11 @@ fn classify(n: i64) -> i64 {
     match(n) { 0 => 100, 1 => 200, 2 => 300, 3 => 400, _ => n * 10 }
 }
 fn main() / {Console} {
-    say(ack(3, 4));
-    say(if(is_even(42) and { is_odd(41) }) { 1 } else { 0 });
+    println(ack(3, 4));
+    println(if(is_even(42) and { is_odd(41) }) { 1 } else { 0 });
     let mut s = 0i64;
     for(0..6) { i => s = s + classify(i as i64) };
-    say(s)
+    println(s)
 }
 EOF
 run_wasi_expect "t04_control" "$tmp/t04_control.glorious" "125
@@ -279,12 +279,12 @@ fn safe_div(a: i64, b: i64) -> Option<i64> {
 fn main() / {Console} {
     let v = Vec3 { x: 2, y: 3, z: 5 };
     let pair = (v.x * v.y, v.z * 10);
-    say(pair.0 + pair.1);
-    say(eval(Expr::Num(7)) + eval(Expr::Add(10, 20)) + eval(Expr::Mul(3, 4)));
+    println(pair.0 + pair.1);
+    println(eval(Expr::Num(7)) + eval(Expr::Add(10, 20)) + eval(Expr::Mul(3, 4)));
     let r1 = match(safe_div(84, 2)) { Some(q) => q, None => -1 };
     let r2 = match(safe_div(10, 0)) { Some(q) => q, None => -99 };
-    say(r1);
-    say(r2)
+    println(r1);
+    println(r2)
 }
 EOF
 run_wasi_expect "t05_adt" "$tmp/t05_adt.glorious" "56
@@ -300,12 +300,12 @@ fn main() / {Console} {
     let arr: [i64; 5] = [10, 20, 30, 40, 50];
     let mut sum = 0i64;
     for(0..5) { i => sum = sum + arr[i] };
-    say(sum);
+    println(sum);
     let mut v: Vec<i64> = Vec::new();
     for(0..100) { i => Vec::push(&mut v, (i as i64) + 1) };
     let mut vs = 0i64;
     for(0..v.len()) { i => vs = vs + v[i] };
-    say(vs);
+    println(vs);
     let mut s = String::from("Glorious");
     s.push_str(" + ");
     s.push_str("WASM");
@@ -337,9 +337,9 @@ fn main() / {Console} {
     let sum = fold_vec(&xs, 0i64, fn(a: i64, b: i64) -> i64 { a + b * scale });
     let prod = fold_vec(&xs, 1i64, fn(a: i64, b: i64) -> i64 { a * b });
     let add7 = make_adder(7i64);
-    say(sum);
-    say(prod);
-    say(add7(35i64))
+    println(sum);
+    println(prod);
+    println(add7(35i64))
 }
 EOF
 run_wasi_expect "t07_closures" "$tmp/t07_closures.glorious" "150
@@ -368,8 +368,8 @@ fn run_case(x: i64) -> i64 {
 }
 
 fn main() / {Console} {
-    say(run_case(6));
-    say(run_case(-5))
+    println(run_case(6));
+    println(run_case(-5))
 }
 EOF
 run_wasi_expect "t08_effects" "$tmp/t08_effects.glorious" "42
@@ -454,8 +454,8 @@ fn main() / {Console} {
     let p_after = wasm_memory_pages();
     let mut chk = 0i64;
     for(0..1000) { i => chk = chk + (big[i * 1999] as i64) };
-    say(if(p_after > p_before) { 1 } else { 0 });
-    say(chk)
+    println(if(p_after > p_before) { 1 } else { 0 });
+    println(chk)
 }
 EOF
 run_wasi_expect "t11_heap_stress" "$tmp/t11_heap_stress.glorious" "1
@@ -679,7 +679,7 @@ fn spawn_child() -> i32 {
     unsafe { fork() }
 }
 fn main() / {Console} {
-    say(spawn_child())
+    println(spawn_child())
 }
 EOF
 if "$G" wasm "$tmp/t15_unsupported.glorious" -o "$tmp/t15.wasm" >"$tmp/t15.out" 2>"$tmp/t15.err"; then
@@ -740,23 +740,23 @@ fn fold_ops<F>(n: i64, f: F) -> i64 where F: Fn<(i64, i64), Output = i64> {
 
 fn main() / {Console} {
     println("=== Glorious Differential Benchmark ===");
-    say(count_primes(2000));
+    println(count_primes(2000));
     let r = Rect { w: 17, h: 23 };
-    say(r.w * r.h);
+    println(r.w * r.h);
     let mut val = 10i64;
     val = apply_op(val, Op::Add(15));
     val = apply_op(val, Op::Mul(4));
     val = apply_op(val, Op::Sub(58));
-    say(val);
+    println(val);
     let bias = 3i64;
-    say(fold_ops(6i64, fn(a: i64, b: i64) -> i64 { a + b * bias }));
+    println(fold_ops(6i64, fn(a: i64, b: i64) -> i64 { a + b * bias }));
     let mut words = String::from("wasm");
     words.push_str("-matches-");
     words.push_str("x86_64");
     println(words.as_str());
-    say(3.14159);
-    say(0.1 + 0.2);
-    say(-0.00125)
+    println(3.14159);
+    println(0.1 + 0.2);
+    println(-0.00125)
 }
 EOF
 
@@ -798,45 +798,45 @@ fn main() / {Console} {
     let _ = a32.fetch_min(-20i32, Ordering::SeqCst);
     let ab = AtomicBool::new(false);
     let _ = ab.swap(true, Ordering::SeqCst);
-    say(old);
-    say(cas_ok);
-    say(a64.load(Ordering::SeqCst));
-    say(a32.load(Ordering::SeqCst));
-    say(if(ab.load(Ordering::SeqCst)) { 1 } else { 0 });
-    say(ctz_u32(0u32));
-    say(clz_u32(1u32));
-    say(ctz_u64(0u64));
-    say(clz_u64(1u64));
-    say(popcnt_u32(0x0f0fu32));
-    say(popcnt_u64(black_box(0xff00ffu64)));
-    say(bswap_u16(0x1234u16));
-    say(bswap_u32(0x12345678u32));
-    say(bswap_u64(0x0102030405060708u64));
-    say(rotl_u32(0x80000001u32, 1u32));
-    say(rotr_u32(3u32, 1u32));
-    say(rotl_u64(1u64, 63u32));
-    say(rotr_u64(1u64, 1u32));
-    say(bit_reverse_u32(0x80000000u32));
-    say(bit_reverse_u64(1u64));
+    println(old);
+    println(cas_ok);
+    println(a64.load(Ordering::SeqCst));
+    println(a32.load(Ordering::SeqCst));
+    println(if(ab.load(Ordering::SeqCst)) { 1 } else { 0 });
+    println(ctz_u32(0u32));
+    println(clz_u32(1u32));
+    println(ctz_u64(0u64));
+    println(clz_u64(1u64));
+    println(popcnt_u32(0x0f0fu32));
+    println(popcnt_u64(black_box(0xff00ffu64)));
+    println(bswap_u16(0x1234u16));
+    println(bswap_u32(0x12345678u32));
+    println(bswap_u64(0x0102030405060708u64));
+    println(rotl_u32(0x80000001u32, 1u32));
+    println(rotr_u32(3u32, 1u32));
+    println(rotl_u64(1u64, 63u32));
+    println(rotr_u64(1u64, 1u32));
+    println(bit_reverse_u32(0x80000000u32));
+    println(bit_reverse_u64(1u64));
     let (lo, hi) = widening_mul_u64(0xffff_ffff_ffff_ffffu64, 0xffff_ffff_ffff_ffffu64);
     let (s, co) = carrying_add_u64(0xffff_ffff_ffff_ffffu64, 1u64, false);
     let (d, bo) = borrowing_sub_u64(0u64, 1u64, false);
-    say(lo);
-    say(hi);
-    say(s);
-    say(if(co and { bo }) { 1 } else { 0 });
-    say(d);
-    say(saturating_add_u64(0xffff_ffff_ffff_ffffu64, 10u64));
-    say(saturating_sub_u64(5u64, 10u64));
-    say(next_power_of_two_u64(17u64));
+    println(lo);
+    println(hi);
+    println(s);
+    println(if(co and { bo }) { 1 } else { 0 });
+    println(d);
+    println(saturating_add_u64(0xffff_ffff_ffff_ffffu64, 10u64));
+    println(saturating_sub_u64(5u64, 10u64));
+    println(next_power_of_two_u64(17u64));
     let bytes: [u8; 6] = [0u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8, 0u8];
     let unal = unsafe { read_unaligned_u32(from_addr<u32>(ptr_mut_address(fixed_ptr(&bytes)) + 1usize)) };
-    say(unal);
-    say(if(likely(true) and { not(unlikely(false)) }) { 1 } else { 0 });
+    println(unal);
+    println(if(likely(true) and { not(unlikely(false)) }) { 1 } else { 0 });
     let seed: [u8; 32] = [7u8; 32];
     let mut rng = SeededRng::from_seed(seed);
     let r = match(random_u64(&mut rng)) { Ok(v) => v, Err(_) => 0u64 };
-    say(r)
+    println(r)
 }
 EOF
 if compile_and_opt "t17_intrinsics" "$tmp/t17_intrinsics.glorious"; then
@@ -869,12 +869,12 @@ fn main() / {Console} {
     m.with_lock(fn(v: &mut i64) { *v = *v + 32 });
     let rw = RwLock::new(100i64);
     rw.with_write(fn(v: &mut i64) { *v = *v + 23 });
-    say(m.with_lock(fn(v: &mut i64) -> i64 { *v }));
-    say(rw.with_read(fn(v: &i64) -> i64 { *v }));
+    println(m.with_lock(fn(v: &mut i64) -> i64 { *v }));
+    println(rw.with_read(fn(v: &i64) -> i64 { *v }));
 
     let t = spawn_os(fn() -> i64 / {Console} { fib(14) });
     let r_thr = join_os(t);
-    say(r_thr);
+    println(r_thr);
 
     let seq = run_inline(fn() {
         let a = spawn(fn() { fib(12) });
@@ -890,8 +890,8 @@ fn main() / {Console} {
         let vb = join(b) else { _ => 0 };
         va + vb
     });
-    say(seq);
-    say(par);
+    println(seq);
+    println(par);
 
     // Regression for SOp::AtomicRmw SSA copy-prop remap & WASM stack balance
     let arena = GpuArena::new_cpu_backed(4096u32);
@@ -901,7 +901,7 @@ fn main() / {Console} {
     for(0..32usize) { _ => Vec::push(&mut reqs, 16u32) };
     let _ = adev.warp_alloc_bytes_cpu(Vec::as_slice(&reqs), 16u32);
     let _ = GpuString::new_in_arena_cpu(adev, 64u32);
-    say(arena.used_bytes())
+    println(arena.used_bytes())
 }
 EOF
 run_wasi_expect "t18_threads_sync" "$tmp/t18_threads_sync.glorious" "42
@@ -916,9 +916,9 @@ cat > "$tmp/t19_reactor.glorious" << 'EOF'
 use std::reactor::{run_reactor, spawn_fiber, sleep_ms};
 fn main() / {Console} {
     run_reactor(fn() {
-        spawn_fiber(fn() { sleep_ms(20u64); say("second") });
-        spawn_fiber(fn() { sleep_ms(5u64); say("first") });
-        say("root")
+        spawn_fiber(fn() { sleep_ms(20u64); println("second") });
+        spawn_fiber(fn() { sleep_ms(5u64); println("first") });
+        println("root")
     })
 }
 EOF

@@ -240,11 +240,7 @@ fn compute_advice(spec: &ArchSpec, res: &OccSummary, regs: usize, smem: usize) -
                 while({ best_r + 1 < regs and { calc_occ(spec, res.block_size, best_r + 1, smem).occ_x10 == alt.occ_x10 } }) {
                     best_r = best_r + 1
                 };
-                Vec::push(&mut hints, str_cat((
-                    ("Lower registers ", regs, " -> ", best_r, " (#[maxnreg(", best_r, ")]) to lift "),
-                    (spec.id, " occupancy ", res.occ_x10 / 10, ".", res.occ_x10 % 10, "% -> "),
-                    (alt.occ_x10 / 10, ".", alt.occ_x10 % 10, "%")
-                )));
+                Vec::push(&mut hints, "Lower registers " + regs + " -> " + best_r + " (#[maxnreg(" + best_r + ")]) to lift " + spec.id + " occupancy " + res.occ_x10 / 10 + "." + res.occ_x10 % 10 + "% -> " + alt.occ_x10 / 10 + "." + alt.occ_x10 % 10 + "%");
                 found = true
             } else {
                 r = r - 1
@@ -258,10 +254,7 @@ fn compute_advice(spec: &ArchSpec, res: &OccSummary, regs: usize, smem: usize) -
             if(target > 0 and { target < smem }) {
                 let alt = calc_occ(spec, res.block_size, regs, target);
                 if(alt.occ_x10 > res.occ_x10) {
-                    Vec::push(&mut hints, str_cat((
-                        ("Trim shared memory ", smem, " B -> ", target, " B to unlock "),
-                        (alt.occ_x10 / 10, ".", alt.occ_x10 % 10, "% occupancy on ", spec.id)
-                    )))
+                    Vec::push(&mut hints, "Trim shared memory " + smem + " B -> " + target + " B to unlock " + alt.occ_x10 / 10 + "." + alt.occ_x10 % 10 + "% occupancy on " + spec.id)
                 };
             };
         };
@@ -278,13 +271,10 @@ fn compute_advice(spec: &ArchSpec, res: &OccSummary, regs: usize, smem: usize) -
         };
     };
     if(best_bs != res.block_size and { best_occ > res.occ_x10 }) {
-        Vec::push(&mut hints, str_cat((
-            ("Switch block size ", res.block_size, " -> ", best_bs, " for "),
-            (best_occ / 10, ".", best_occ % 10, "% occupancy on ", spec.id)
-        )))
+        Vec::push(&mut hints, "Switch block size " + res.block_size + " -> " + best_bs + " for " + best_occ / 10 + "." + best_occ % 10 + "% occupancy on " + spec.id)
     };
     if(hints.len() == 0 and { res.occ_x10 == 1000 }) {
-        Vec::push(&mut hints, str_cat(("Peak 100.0% warp occupancy achieved on ", spec.id, "!")))
+        Vec::push(&mut hints, "Peak 100.0% warp occupancy achieved on " + spec.id + "!")
     };
     hints
 }
@@ -585,21 +575,21 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
 
     // GPU001: .local register spill
     if(local_bytes > 0 or { local_ops > 0 }) {
-        let msg = str_cat(("Local memory spill detected (", local_bytes, " B `.local` frame, ", local_ops, " ld/st.local ops) — spills to slow L1/L2/DRAM."));
+        let msg = "Local memory spill detected (" + local_bytes + " B `.local` frame, " + local_ops + " ld/st.local ops) — spills to slow L1/L2/DRAM.";
         push_diag(&mut out, &mut dcnt, "GPU001", "error", "spill", local_first_line, msg.as_str(),
             "Reduce live scalar arrays, split kernel phases, or move scratch buffers into Shared<T> / register-tiled Simd<f32, 32>.")
     };
 
     // GPU002: 32-bank shared memory conflict
     if(smem_ops > 0 and { max_way > 1 }) {
-        let msg = str_cat((max_way, "-way SMEM bank conflict across 32 banks at stride=", detected_stride, " (", max_way, "x serialized shared transactions)."));
-        let fix = str_cat(("Pad shared tile row stride from ", detected_stride, " -> ", detected_stride + 1, " (or use XOR swizzling) for 1-way conflict-free access."));
+        let msg = "" + max_way + "-way SMEM bank conflict across 32 banks at stride=" + detected_stride + " (" + max_way + "x serialized shared transactions).";
+        let fix = "Pad shared tile row stride from " + detected_stride + " -> " + (detected_stride + 1) + " (or use XOR swizzling) for 1-way conflict-free access.";
         push_diag(&mut out, &mut dcnt, "GPU002", "warning", "smem_bank_conflict", smem_first_line, msg.as_str(), fix.as_str())
     };
 
     // GPU003: Uncoalesced global memory access
     if(uncoalesced_ops > 0) {
-        let msg = str_cat((uncoalesced_ops, " uncoalesced AoS global memory access(es) — warp lanes stride across multiple 128B L2 cache sectors."));
+        let msg = "" + uncoalesced_ops + " uncoalesced AoS global memory access(es) — warp lanes stride across multiple 128B L2 cache sectors.";
         push_diag(&mut out, &mut dcnt, "GPU003", "warning", "coalescing", uncoalesced_line, msg.as_str(),
             "Switch AoS buffer to `GpuSoa<T>` (256B aligned, warp-32 padded) for 100% coalesced unit-stride transactions.")
     };
@@ -613,7 +603,7 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
 
     // GPU005: Warp branch divergence
     if(pred_branches >= 2) {
-        let msg = str_cat((pred_branches, " predicated/divergent branches detected inside hot kernel body — reduces active SIMT lane utilization."));
+        let msg = "" + pred_branches + " predicated/divergent branches detected inside hot kernel body — reduces active SIMT lane utilization.";
         push_diag(&mut out, &mut dcnt, "GPU005", "warning", "warp_divergence", branch_line, msg.as_str(),
             "Replace data-dependent branches with branchless `selp` / uniform `vote.all.sync` warp predicates.")
     };
@@ -621,17 +611,14 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
     // GPU006: Shared memory budget pressure
     if(smem_bytes > 49152) {
         let sev = if(smem_bytes > spec.max_smem_per_block) { "error" } else { "warning" };
-        let msg = str_cat(("Shared memory footprint (", smem_bytes, " B/block) exceeds 48 KiB default carveout on ", spec.id, "."));
+        let msg = "Shared memory footprint (" + smem_bytes + " B/block) exceeds 48 KiB default carveout on " + spec.id + ".";
         push_diag(&mut out, &mut dcnt, "GPU006", sev, "smem_budget", smem_first_line, msg.as_str(),
             "Reduce tile size or request opt-in extended SMEM carveout (`max_smem_per_block`).")
     };
 
     // GPU007: Register pressure limiting occupancy
     if(est_regs >= 64) {
-        let msg = str_cat((
-            ("High register pressure (~", est_regs, " regs/thread) caps ", spec.id, " occupancy at "),
-            (occ.occ_x10 / 10, ".", occ.occ_x10 % 10, "%.")
-        ));
+        let msg = "High register pressure (~" + est_regs + " regs/thread) caps " + spec.id + " occupancy at " + occ.occ_x10 / 10 + "." + occ.occ_x10 % 10 + "%.";
         push_diag(&mut out, &mut dcnt, "GPU007", "warning", "register_pressure", 1, msg.as_str(),
             "Keep loop scalars uniform (UR/SGPR), shorten live ranges, or annotate `#[maxnreg(64)]`.")
     };

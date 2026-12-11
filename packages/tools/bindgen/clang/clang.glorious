@@ -112,17 +112,17 @@ pub fn resolve_pkg_config(cfg: &mut Config) -> Result<(), String> / {Process} {
         Vec::push(&mut args, String::from("--libs"));
         Vec::push(&mut args, clone(&lib));
         match(run_process(clone(&cfg.pkg_config_path), args, Vec::new())) {
-            Err(e) => return(Err(str_cat(("failed to execute `", cfg.pkg_config_path.as_str(), "` for `--pkg-config ", lib.as_str(), "` (errno ", e.code, ")"))), @resolve_pkg_config),
+            Err(e) => return(Err("failed to execute `" + cfg.pkg_config_path.as_str() + "` for `--pkg-config " + lib.as_str() + "` (errno " + e.code + ")"), @resolve_pkg_config),
             Ok(fin) =>
                 let out_s = match(String::from_utf8(fin.stdout)) { Ok(s) => s, Err(_) => String::new() };
                 let err_s = match(String::from_utf8(fin.stderr)) { Ok(s) => s, Err(_) => String::new() };
                 if(fin.code != 0i32) {
                     let detail = if(err_s.as_str().trim().is_empty()) {
-                        str_cat(("pkg-config exited with status ", fin.code as i64))
+                        "pkg-config exited with status " + fin.code as i64
                     } else {
                         String::from(err_s.as_str().trim())
                     };
-                    return(Err(str_cat(("pkg-config failed for `", lib.as_str(), "`: ", detail.as_str()))), @resolve_pkg_config)
+                    return(Err("pkg-config failed for `" + lib.as_str() + "`: " + detail.as_str()), @resolve_pkg_config)
                 };
                 let toks = split_shell_words(out_s.as_str());
                 let mut ti = 0usize;
@@ -164,7 +164,7 @@ pub fn resolve_pkg_config(cfg: &mut Config) -> Result<(), String> / {Process} {
 fn push_common_clang_flags(args: &mut Vec<String>, cfg: &Config) {
     Vec::push(args, String::from("-x"));
     Vec::push(args, String::from("c"));
-    Vec::push(args, str_cat(("-std=", cfg.c_std.as_str())));
+    Vec::push(args, "-std=" + cfg.c_std.as_str());
     for(0..cfg.include_dirs.len()) { i =>
         Vec::push(args, String::from("-I"));
         Vec::push(args, clone(&cfg.include_dirs[i]))
@@ -181,17 +181,17 @@ fn push_common_clang_flags(args: &mut Vec<String>, cfg: &Config) {
 fn run_clang(cfg: &Config, args: Vec<String>, stdin_text: &str) -> Result<String, String> / {Process} {
     let input = if(stdin_text.is_empty()) { Vec::new() } else { String::into_bytes(String::from(stdin_text)) };
     match(run_process(clone(&cfg.clang_path), args, input)) {
-        Err(e) => Err(str_cat(("failed to execute clang `", cfg.clang_path.as_str(), "` (errno ", e.code, ")"))),
+        Err(e) => Err("failed to execute clang `" + cfg.clang_path.as_str() + "` (errno " + e.code + ")"),
         Ok(fin) =>
             let out_s = match(String::from_utf8(fin.stdout)) { Ok(s) => s, Err(_) => String::new() };
             let err_s = match(String::from_utf8(fin.stderr)) { Ok(s) => s, Err(_) => String::new() };
             if(fin.code != 0i32) {
                 let detail = if(err_s.as_str().trim().is_empty()) {
-                    str_cat(("clang exited with status ", fin.code as i64))
+                    "clang exited with status " + fin.code as i64
                 } else {
                     String::from(err_s.as_str().trim())
                 };
-                Err(str_cat(("clang failed on `", cfg.header.as_str(), "`:\n", detail.as_str())))
+                Err("clang failed on `" + cfg.header.as_str() + "`:\n" + detail.as_str())
             } else {
                 Ok(out_s)
             }
@@ -366,9 +366,9 @@ fn collect_record_fields(
                                     let anon_complete = j_bool(anon_node, "completeDefinition");
                                     if(anon_tag == "struct" and { anon_complete }) {
                                         let sname = if(not(parent_prefix.is_empty())) {
-                                            str_cat((parent_prefix, "_", fname))
+                                            "" + parent_prefix + "_" + fname
                                         } else {
-                                            str_cat(("Anon_", hdr.records.len(), "_", fname))
+                                            "Anon_" + hdr.records.len() + "_" + fname
                                         };
                                         let before_len = hdr.records.len();
                                         handle_record_decl_named(hdr, anon_node, in_target, sname.as_str());
@@ -435,7 +435,7 @@ fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool
 
     collect_record_fields(hdr, node, in_target, parent_prefix, &mut fields, &mut has_bitfields, &mut has_anon_record, &mut has_flex_array);
 
-    let tag_key = if(tag_name.is_empty()) { String::new() } else { str_cat((tag_used, " ", tag_name)) };
+    let tag_key = if(tag_name.is_empty()) { String::new() } else { "" + tag_used + " " + tag_name };
     // Check if we already saw a forward declaration of this tagged struct/union
     if(not(tag_key.is_empty())) {
         match(HashMap::get(&hdr.record_by_tag, &tag_key)) {
@@ -563,7 +563,7 @@ fn handle_enum_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
         from_target: in_target
     });
     if(not(id.is_empty())) { discard(HashMap::insert(&mut hdr.enum_by_id, String::from(id), idx)) };
-    if(not(tag_name.is_empty())) { discard(HashMap::insert(&mut hdr.enum_by_tag, str_cat(("enum ", tag_name)), idx)) };
+    if(not(tag_name.is_empty())) { discard(HashMap::insert(&mut hdr.enum_by_tag, "enum " + tag_name, idx)) };
 }
 
 fn handle_typedef_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
@@ -636,7 +636,7 @@ fn handle_func_decl(hdr: &mut ParsedHeader, func_idx_by_name: &mut HashMap<Strin
                         let pname = j_str(ch, "name");
                         let (pqt, pdt) = j_type_qual(ch);
                         let final_name = if(pname.is_empty()) {
-                            str_cat(("arg", pidx))
+                            "arg" + pidx
                         } else {
                             has_named_param = true;
                             String::from(pname)
@@ -953,7 +953,7 @@ fn parse_c_macro_literal(raw: &str) -> Option<(String, String)> {
     };
     // Char literal -> u8
     match(parse_c_char_lit(s)) {
-        Some(code) => return(Some((String::from("u8"), str_cat((code, "u8")))), @parse_c_macro_literal),
+        Some(code) => return(Some((String::from("u8"), "" + code + "u8")), @parse_c_macro_literal),
         None => ()
     };
     // Float literal
@@ -1247,7 +1247,7 @@ fn eval_c_int_expr(raw: &str) -> Option<(String, String)> {
         if(not(v.is_long) and { v.val <= 2147483647i64 }) { ("i32", "i32") }
         else { ("i64", "i64") }
     };
-    Some((String::from(ty), str_cat((v.val, suffix))))
+    Some((String::from(ty), "" + v.val + suffix))
 }
 
 fn parse_linemarker_file(line: &str) -> Option<String> {
@@ -1358,7 +1358,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
             clone(&cfg.header)
         } else {
             match(current_dir()) {
-                Ok(cwd) => str_cat((cwd.as_str(), "/", cfg.header.as_str())),
+                Ok(cwd) => cwd.as_str() + "/" + cfg.header.as_str(),
                 Err(_) => clone(&cfg.header)
             }
         };
@@ -1432,7 +1432,7 @@ pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices
         clone(&cfg.header)
     } else {
         match(current_dir()) {
-            Ok(cwd) => str_cat((cwd.as_str(), "/", cfg.header.as_str())),
+            Ok(cwd) => cwd.as_str() + "/" + cfg.header.as_str(),
             Err(_) => clone(&cfg.header)
         }
     };
@@ -1458,11 +1458,11 @@ pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices
 
     let out_json = match(run_clang(cfg, args, probe_src.as_str())) {
         Ok(s) => s,
-        Err(e) => return(Err(str_cat(("layout probe failed: ", e.as_str()))), @probe_record_layouts)
+        Err(e) => return(Err("layout probe failed: " + e.as_str()), @probe_record_layouts)
     };
     let root = match(Json::parse(out_json.as_str())) {
         Ok(j) => j,
-        Err(e) => return(Err(str_cat(("failed to parse layout probe JSON at byte ", e.at, ": ", e.what))), @probe_record_layouts)
+        Err(e) => return(Err("failed to parse layout probe JSON at byte " + e.at + ": " + e.what), @probe_record_layouts)
     };
     match(Json::get(&root, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
@@ -1520,7 +1520,7 @@ pub fn parse_c_header(cfg: &Config) -> Result<ParsedHeader, String> / {Process, 
     };
     let root = match(Json::parse(ast_text.as_str())) {
         Ok(j) => j,
-        Err(e) => return(Err(str_cat(("failed to parse Clang AST JSON at byte ", e.at, ": ", e.what))), @parse_c_header)
+        Err(e) => return(Err("failed to parse Clang AST JSON at byte " + e.at + ": " + e.what), @parse_c_header)
     };
 
     let mut hdr = empty_parsed_header();

@@ -1,4 +1,4 @@
 trait Tr { fn v() -> i64; }
 struct W<T>(T);
 impl<T> Tr for T where W<T>: Tr { fn v() -> i64 { 1 } }
-fn main() { say(<i64 as Tr>::v()) }
+fn main() { println(<i64 as Tr>::v()) }

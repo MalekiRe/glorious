@@ -222,7 +222,7 @@ fn main() {
         Err(_) => -1
     };
     let w = forward(Wrap { val: 58i64 });
-    say(to_string(&(sum + w)))
+    println(to_string(&(sum + w)))
 }
 EOF
 expect_run "assoc_and_tovec_valid" "$work/assoc_and_tovec_valid.glorious" "100"
@@ -258,16 +258,7 @@ fn main() {
         x => x,
         report(msg, k) => rlen = rlen + msg.len(); k(())
     };
-    say(str_cat((
-        "r1=", to_string(&r1).as_str(),
-        " r2=", to_string(&r2).as_str(),
-        " r3=", to_string(&r3).as_str(),
-        " r4=", to_string(&r4).as_str(),
-        " r5=", to_string(&r5).as_str(),
-        " r6=", to_string(&r6).as_str(),
-        " r7=", to_string(&r7).as_str(),
-        " rlen=", to_string(&rlen).as_str()
-    )))
+    println("r1=" + to_string(&r1).as_str() + " r2=" + to_string(&r2).as_str() + " r3=" + to_string(&r3).as_str() + " r4=" + to_string(&r4).as_str() + " r5=" + to_string(&r5).as_str() + " r6=" + to_string(&r6).as_str() + " r7=" + to_string(&r7).as_str() + " rlen=" + to_string(&rlen).as_str())
 }
 EOF
 expect_run "fail_all_payloads" "$work/fail_all_payloads.glorious" "r1=42 r2=7 r3=1 r4=1 r5=60 r6=99 r7=2 rlen=9"

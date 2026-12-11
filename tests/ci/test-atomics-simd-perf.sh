@@ -370,7 +370,7 @@ fn main() {
         chk(rwv == 2001, "rwlock final");
         chk(s > 0, "rwlock reader sum");
 
-        say("ATOMICS_AND_SYNC_OK")
+        println("ATOMICS_AND_SYNC_OK")
     })
 }
 EOF

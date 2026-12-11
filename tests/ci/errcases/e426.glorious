@@ -1,5 +1,5 @@
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { println(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 effect E { e() -> i64 }
 fn work() -> i64 { let n = Noisy(7); let f = { => e() + eat(n) }; 1 }

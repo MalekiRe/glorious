@@ -565,7 +565,7 @@ fn parse_u64(s: &str) -> Result<u64, String> {
         i =>
             let c = int(bs[i]);
             if(c < 48 or { c > 57 }) {
-                return(Err(str_cat(("invalid integer `", s, "`"))), @parse_u64)
+                return(Err("invalid integer `" + s + "`"), @parse_u64)
             };
             acc = acc * 10u64 + ((c - 48) as u64)
     };
@@ -586,15 +586,15 @@ fn decode_hex_bytes(toks: &Vec<String>, from: usize) -> Result<String, String> {
         let s = toks[k].as_str();
         let bs = s.as_bytes();
         if(bs.len() != 2) {
-            return(Err(str_cat(("invalid hex byte `", s, "` in #ELS"))), @decode_hex_bytes)
+            return(Err("invalid hex byte `" + s + "` in #ELS"), @decode_hex_bytes)
         };
         let hi = match(hex_nibble(int(bs[0]))) {
             Some(v) => v,
-            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
         let lo = match(hex_nibble(int(bs[1]))) {
             Some(v) => v,
-            None => return(Err(str_cat(("invalid hex digit in `", s, "`"))), @decode_hex_bytes)
+            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
         Vec::push(&mut bytes, hi * 16u8 + lo);
         k = k + 1
@@ -624,11 +624,11 @@ fn is_binder_info_tok(s: &str) -> Bool {
 
 fn tok_u(toks: &Vec<String>, idx: usize, ln: usize) -> Result<usize, String> {
     if(idx >= toks.len()) {
-        return(Err(str_cat(("line ", ln, ": missing argument ", idx))), @tok_u)
+        return(Err("line " + ln + ": missing argument " + idx), @tok_u)
     };
     match(parse_u64(toks[idx].as_str())) {
         Ok(v) => Ok(v as usize),
-        Err(e) => Err(str_cat(("line ", ln, ": ", e.as_str())))
+        Err(e) => Err("line " + ln + ": " + e.as_str())
     }
 }
 
@@ -642,7 +642,7 @@ fn tok_id(
     let k = tok_u(toks, idx, ln).?(@tok_id);
     match(HashMap::get(m, &k)) {
         Some(v) => Ok(*v),
-        None => Err(str_cat(("line ", ln, ": undefined ", kind, " id ", k)))
+        None => Err("line " + ln + ": undefined " + kind + " id " + k)
     }
 }
 
@@ -686,7 +686,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => (),
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -695,14 +695,14 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 4,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
                     } else if(tag == "#NS" or { tag == "#NI" }) {
                         if(toks.len() != 4) {
                             return(
-                                Err(str_cat(("line ", ln, ": ", tag, " expects 3 args"))),
+                                Err("line " + ln + ": " + tag + " expects 3 args"),
                                 @check_cert_text
                             )
                         };
@@ -712,7 +712,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         );
                         let pid = tok_id(&toks, 2, &nt, "name", ln).?(@check_cert_text);
                         let full = if(par == 0) { clone(&toks[3]) } else {
-                            str_cat((name_str(env, pid), ".", toks[3].as_str()))
+                            "" + name_str(env, pid) + "." + toks[3].as_str()
                         };
                         let nid = intern_name(env, full.as_str());
                         let _ = HashMap::insert(&mut nt, id, nid); ()
@@ -754,7 +754,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(v) => v,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         };
@@ -838,7 +838,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -866,7 +866,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -896,7 +896,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -945,7 +945,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                             Ok(_) => decl_count = decl_count + 1,
                             Err(e) =>
                                 return(
-                                    Err(str_cat(("line ", ln, ": ", e.as_str()))),
+                                    Err("line " + ln + ": " + e.as_str()),
                                     @check_cert_text
                                 )
                         }
@@ -959,7 +959,7 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         Vec::push(&mut env.bindings, Binding { fn_name: fn_s, def_name: def_s })
                     } else {
                         return(
-                            Err(str_cat(("line ", ln, ": unknown certificate tag `", tag, "`"))),
+                            Err("line " + ln + ": unknown certificate tag `" + tag + "`"),
                             @check_cert_text
                         )
                     }

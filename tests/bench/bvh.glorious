@@ -299,7 +299,7 @@ fn main() -> i64 {
         r = r + 1
     };
 
-    say(nodes.len());
-    say(hits);
+    println(nodes.len());
+    println(hits);
     checksum
 }

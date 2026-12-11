@@ -37,9 +37,9 @@ fn main() -> i64 {
     app.emit(&Update);
     app.emit(&Update);
     app.emit(&Update);
-    say(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
-    say(match(app.world.resource<Left>()) { Some(l) => l.0, None => 0 - 1 });
+    println(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
+    println(match(app.world.resource<Left>()) { Some(l) => l.0, None => 0 - 1 });
     // (The entity spawned, and none of what the system spawned and ended.)
-    say(app.world.query<(&Hp,)>().count());
+    println(app.world.query<(&Hp,)>().count());
     0
 }

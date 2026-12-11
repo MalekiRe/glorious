@@ -266,7 +266,7 @@ use std::gpu_alloc::{
 use std::gpu_hostcall::{HostcallServer, HostcallRingDev};
 
 fn fail(msg: &str) / {Console, std::host::Process} {
-    eprintln(str_cat(("FAIL: ", msg)).as_str());
+    eprintln(("FAIL: " + msg).as_str());
     exit(1i32)
 }
 
@@ -276,14 +276,14 @@ fn check(cond: Bool, msg: &str) / {Console, std::host::Process} {
 
 fn check_eq_u32(tag: &str, got: u32, want: u32) / {Console, std::host::Process} {
     if(got != want) {
-        eprintln(str_cat(("FAIL ", tag, ": got ", got as i64, ", want ", want as i64)).as_str());
+        eprintln(("FAIL " + tag + ": got " + got as i64 + ", want " + want as i64).as_str());
         exit(1i32)
     };
 }
 
 fn check_eq_str(tag: &str, got: &str, want: &str) / {Console, std::host::Process} {
     if(got != want) {
-        eprintln(str_cat(("FAIL ", tag, ": got '", got, "', want '", want, "'")).as_str());
+        eprintln(("FAIL " + tag + ": got '" + got + "', want '" + want + "'").as_str());
         exit(1i32)
     };
 }
@@ -334,7 +334,7 @@ fn test_gpu_arena() / {Console, std::host::Process} {
                     GpuString::push_byte_cpu(&mut s, 44u8);
                     GpuString::push_f32_fixed_cpu(&mut s, 3.25f32, 2u32);
                     let got = s.to_string_cpu();
-                    let want = str_cat(("T=", tid as i64, ",", 0i64 - ((tid * 100u32 + k) as i64), ",3.25"));
+                    let want = "T=" + tid as i64 + "," + (0i64 - ((tid * 100u32 + k) as i64)) + ",3.25";
                     if(got.as_str() == want.as_str()) { ok_cnt = ok_cnt + 1i64 };
                 };
                 k = k + 1u32
@@ -466,7 +466,7 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
     let mut path_lens: Vec<u32> = Vec::with_capacity(4);
     for(0..4) { i =>
         let mut ps = GpuString::new_in_arena_cpu(adev, 128u32);
-        let ptxt = str_cat((tmp_dir, "/gpu_hc_", i as i64, ".txt"));
+        let ptxt = "" + tmp_dir + "/gpu_hc_" + i as i64 + ".txt";
         GpuString::push_str_cpu(&mut ps, ptxt.as_str());
         Vec::push(&mut path_ptrs, ps.data_ptr());
         Vec::push(&mut path_lens, ps.len())
@@ -532,11 +532,11 @@ fn test_hostcall_real_os(tmp_dir: &str) / {Console, FileRead, FileWrite, Clock, 
 
     // Double-check files exist on host disk with exact contents
     for(0..4) { i =>
-        let p = str_cat((tmp_dir, "/gpu_hc_", i as i64, ".txt"));
+        let p = "" + tmp_dir + "/gpu_hc_" + i as i64 + ".txt";
         match(read_file(p)) {
             Ok(bs) =>
                 let got = match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() };
-                let want = str_cat(("hello-from-gpu-warp-", i as i64));
+                let want = "hello-from-gpu-warp-" + i as i64;
                 check_eq_str("disk_file", got.as_str(), want.as_str()),
             Err(_) => fail("expected GPU-written file on host disk")
         }

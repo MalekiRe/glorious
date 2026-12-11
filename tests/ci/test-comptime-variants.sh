@@ -488,7 +488,7 @@ fn main() / {Console} {
     println(d2.as_str());
     println(d3.as_str());
     println(dr.as_str());
-    println(str_cat((format(&h_same).as_str(), "|", format(&h_diff).as_str(), "|", format(&e_same).as_str(), "|", format(&e_diff).as_str())).as_str())
+    println((format(&h_same).as_str() + "|" + format(&h_diff).as_str() + "|" + format(&e_same).as_str() + "|" + format(&e_diff).as_str()).as_str())
 }
 EOF
 

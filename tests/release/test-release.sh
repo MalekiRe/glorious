@@ -350,7 +350,7 @@ fn main() {
         let a = F32x4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32);
         let b = F32x4::splat(10.0f32);
         let s = a.mul(b).sum();
-        println(str_cat(("HELLO_INSTALLED_GLORIOUS sum=", s as i64)).as_str())
+        println(("HELLO_INSTALLED_GLORIOUS sum=" + s as i64).as_str())
     })
 }
 EOF

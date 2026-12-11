@@ -3,7 +3,7 @@
 // are the prelude's (`prelude/string.glorious`), named here again.
 
 use std::intrinsics::{char_bits, char_of, f64_bits, f64_digits, f64_exp10, f64_of_decimal, int_and};
-pub use prelude::{Formatter, FormatError, Display, Debug, format, format_debug, to_string, WritePart, push_parts, str_cat};
+pub use prelude::{Formatter, FormatError, Display, Debug, format, format_debug, to_string, WritePart, push_parts};
 // Whole numbers in a radix and read from text are their types' own
 // (`i64::format_radix`, `"ff".parse()`, `u8::from_str_radix`); why they fail
 // is the prelude's.

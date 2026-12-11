@@ -213,7 +213,7 @@ fn main() {
     let trail_sp = "x,y,".split_iter(",").collect_vec();
     must(trail_sp.len() == 3usize and { trail_sp[2] == "" }, "trailing split_iter");
 
-    say("ITER_V2_OK dot=260 csv=60")
+    println("ITER_V2_OK dot=260 csv=60")
 }
 EOF
 run_case "iter_v2" "ITER_V2_OK"
@@ -284,7 +284,7 @@ fn main() {
     let s2 = BTreeSet::from([3, 4, 6, 7]);
     must(s1.len() == 5usize and { s1.union(&s2).len() == 7usize }, "btreeset i32");
 
-    say("BTREE_V2_OK n=5000 str=600")
+    println("BTREE_V2_OK n=5000 str=600")
 }
 EOF
 run_case "btree_v2" "BTREE_V2_OK"
@@ -394,7 +394,7 @@ fn main() {
     let out = MemoryCursor::into_inner(wcur);
     must(out.len() == 2usize and { out[1] == 75u8 }, "BufWriter");
 
-    say("COMBINATORS_V2_OK count=22")
+    println("COMBINATORS_V2_OK count=22")
 }
 EOF
 run_case "combinators_v2" "COMBINATORS_V2_OK"
@@ -413,7 +413,7 @@ fn pipeline(xs: &[i64]) -> i64 {
 }
 fn main() {
     let xs = Vec::from_array([1i64, 2, 3, 4, 5, 6]);
-    say(to_string(&pipeline(xs.as_slice())))
+    println(to_string(&pipeline(xs.as_slice())))
 }
 EOF
 if (ulimit -c 0; nice -n 19 ionice -c 3 "$G" ir --library "$LIB" "$WORK/iter_ir_check.glorious" -o "$WORK/iter_ir_check.ll" >"$WORK/ir.log" 2>&1); then

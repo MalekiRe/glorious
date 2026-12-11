@@ -123,7 +123,7 @@ impl Same for W<i64> { type Out = &'static i64; }
 fn id_cast<T>(x: T) -> <W<T> as Same>::Out { x }
 fn main() -> i64 / Console {
     let p: &'static i64 = id_cast(0x41414141i64);
-    say(*p);
+    println(*p);
     0
 }
 EOF
@@ -166,7 +166,7 @@ fn fill_dangling(c: &Cell<&'static str>) {
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("safe");
     fill_dangling(&c);
-    say(Cell::get(&c));
+    println(Cell::get(&c));
     0
 }
 EOF
@@ -247,7 +247,7 @@ fn bad(s: &mut [&'static str]) {
 }
 fn main() -> i64 / Console {
     let mut v: Vec<&'static str> = Vec::new();
-    v.push("ok"); bad(v.as_mut_slice()); say(v[0]); 0
+    v.push("ok"); bad(v.as_mut_slice()); println(v[0]); 0
 }
 EOF
 expect_reject "p0_2_slicemut_variance_uaf" "$work/p0_2_slicemut.glorious"
@@ -273,7 +273,7 @@ fn with_local<F>(f: F) where F: for<'a> Fn<(&'a str,), Output = ()>, F: Use<[1, 
 fn main() -> i64 / Console {
     let c: Cell<&'static str> = Cell::new("ok");
     with_local({ r => Cell::set(&c, r) });
-    say(Cell::get(&c));
+    println(Cell::get(&c));
     0
 }
 EOF
@@ -284,7 +284,7 @@ fn longest<'a>(x: &'a str, y: &'a str) -> &'a str { if(x.len() >= y.len()) { x }
 fn main() -> i64 / Console {
     let s = String::from("longer-local-string");
     let r = longest("hi", s.as_str());
-    say(r);
+    println(r);
     0
 }
 EOF
@@ -316,7 +316,7 @@ fn bad<'a>(out: &mut &'a i64) {
 }
 fn main() -> i64 / Console {
     let base = 1i64; let mut r: &i64 = &base;
-    bad(&mut r); say(*r); 0
+    bad(&mut r); println(*r); 0
 }
 EOF
 expect_reject "p0_6a_swap_local_into_named_life" "$work/p0_6a_swap.glorious"
@@ -371,7 +371,7 @@ fn spawn_bad() -> OsThread<i64> {
     let job = Job { run: { => *r } };
     spawn_os(fn() -> i64 / Console { (job.run)() })
 }
-fn main() -> i64 / Console { say(join_os(spawn_bad())); 0 }
+fn main() -> i64 / Console { println(join_os(spawn_bad())); 0 }
 EOF
 expect_reject "p0_7a_struct_fn_uaf" "$work/p0_7a_struct_fn_uaf.glorious" "ThreadSafe"
 
@@ -383,7 +383,7 @@ fn main() -> i64 / Console {
     let c = Cell::new(0i64);
     let job = Job { run: { => Cell::set(&c, 1); Cell::get(&c) } };
     let t = spawn_os(fn() -> i64 / Console { (job.run)() });
-    say(join_os(t)); 0
+    println(join_os(t)); 0
 }
 EOF
 expect_reject "p0_7a_struct_fn_cell_race" "$work/p0_7a_struct_fn_cell.glorious" "ThreadSafe"
@@ -408,7 +408,7 @@ fn send_rc<H: Hide>(x: H::Item) -> i64 where H: 'static {
 }
 fn main() -> i64 / Console {
     let r = Rc::new(42i64); let r2 = Rc::clone(&r);
-    say(send_rc::<Tag>(r2)); say(*Rc::as_ref(&r)); 0
+    println(send_rc::<Tag>(r2)); println(*Rc::as_ref(&r)); 0
 }
 EOF
 expect_reject "p0_7b_assoc_type_threadsafe_bypass" "$work/p0_7b_assoc_rc.glorious" "ThreadSafe"
@@ -476,7 +476,7 @@ fn main() -> i64 / Console {
             let r = Vec::index(&v, 0);
             spawn(fn() -> i64 { *r })
         };
-        match(join(h)) { Ok(x) => say(x); x, Err(_) => 0 }
+        match(join(h)) { Ok(x) => println(x); x, Err(_) => 0 }
     })
 }
 EOF
@@ -532,7 +532,7 @@ echo '=== [5] P0-11 & P1-5: `as` Cast Soundness ==='
 cat > "$work/p0_11_forge_option.glorious" <<'EOF'
 fn main() -> i64 / Console {
     let o: Option<String> = 1i64 as Option<String>;
-    match(o) { Some(s) => say(s.len()), None => say(0) };
+    match(o) { Some(s) => println(s.len()), None => println(0) };
     0
 }
 EOF
@@ -542,7 +542,7 @@ cat > "$work/p0_11_forge_payload_enum.glorious" <<'EOF'
 enum Boxed { Empty, Full(String) }
 fn main() -> i64 / Console {
     let b: Boxed = 0x41414141i64 as Boxed;
-    match(b) { Boxed::Full(s) => say(s.len()), Boxed::Empty => say(0) };
+    match(b) { Boxed::Full(s) => println(s.len()), Boxed::Empty => println(0) };
     0
 }
 EOF
@@ -630,9 +630,9 @@ fn main() -> i64 / Console {
     let ok_rc = match(RefCell::try_borrow_mut(&rc)) { Some(g) => let v = *RefMut::get(&g); RefMut::release(g); v == 88, None => false };
 
     if(ok_m1 and { ok_m2 } and { ok_m3 } and { ok_rw } and { ok_rc }) {
-        say("ALL_UNLOCKED_OK"); 0
+        println("ALL_UNLOCKED_OK"); 0
     } else {
-        say("DEADLOCK_BUG"); 1
+        println("DEADLOCK_BUG"); 1
     }
 }
 EOF

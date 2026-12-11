@@ -93,7 +93,7 @@ fn dir_of(path: &str) -> String {
     let b = path.as_bytes();
     match(find_idx(b.len()) { k => int(b[b.len() - 1 - k]) == 47 }) { Some(k) => String::from(path.slice(0, b.len() - 1 - k)), None => String::new() }
 }
-fn joined(dir: &str, rest: &str) -> String { if(dir.len() == 0) { String::from(rest) } else { str_cat((dir, "/", rest)) } }
+fn joined(dir: &str, rest: &str) -> String { if(dir.len() == 0) { String::from(rest) } else { "" + dir + "/" + rest } }
 
 fn lex_one(text: &str, cbin: &Vec<u8>) -> Vec<Token> {
     if(cbin.len() > 0) {
@@ -228,7 +228,7 @@ fn read_ast_bin(cache_dir: &str, text: &str) -> (String, Vec<u8>) / {FileRead} {
     else {
         let (h1, h2) = ast_hash_text(text);
         let key = ast_hex(h1, h2);
-        let cpath = str_cat((cache_dir, "/ast-v1-", key.as_str(), ".bin"));
+        let cpath = "" + cache_dir + "/ast-v1-" + key.as_str() + ".bin";
         let bytes = match(read_file(cpath)) { Ok(b) => b, Err(_) => Vec::new() };
         (key, bytes)
     }
@@ -607,7 +607,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                 mix_str(&mut sh1, &mut sh2, lib_raw[k].text.as_str())
             };
             std_key = ast_hex(sh1, sh2);
-            let bpath = str_cat((cache_dir, "/std-v2-", std_key.as_str(), ".bin"));
+            let bpath = "" + cache_dir + "/std-v2-" + std_key.as_str() + ".bin";
             if(read_file(bpath)) { bundle =>
                 let b_ok = bundle.len() >= 14
                     and { bundle[0] == 71u8 } and { bundle[1] == 83u8 } and { bundle[2] == 84u8 }
@@ -738,7 +738,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                         Vec::append(&mut bun, eb)
                     };
                 };
-                Vec::push(&mut lib_saves, (str_cat(("std-v2-", std_key.as_str())), bun))
+                Vec::push(&mut lib_saves, ("std-v2-" + std_key.as_str(), bun))
             } else { lib_saves = ls }
         };
     };
@@ -768,7 +768,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                 else if(w == 2) { match(replace(&mut pre2, None)) { Some(s) => s, None => written_prelude(2) } }
                 else { written_prelude(w) };
             (String::from("<the prelude, as the compiler writes it>"), Some(tx))
-        } else { let f = joined(library, str_cat(("prelude/", parts[k], ".glorious")).as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
+        } else { let f = joined(library, ("prelude/" + parts[k] + ".glorious").as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
         if(text_opt) { text => Vec::push(&mut pre_raw, (fpath, text)) };
     };
     let mut pre_hit = false;
@@ -781,7 +781,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
         mix_h(&mut ph1, &mut ph2, pre_raw.len() as i64);
         for(0..pre_raw.len()) { k => mix_str(&mut ph1, &mut ph2, pre_raw[k].1.as_str()) };
         pre_key = ast_hex(ph1, ph2);
-        let bpath = str_cat((cache_dir, "/prelude-v2-", pre_key.as_str(), ".bin"));
+        let bpath = "" + cache_dir + "/prelude-v2-" + pre_key.as_str() + ".bin";
         if(read_file(bpath)) { bundle =>
             let b_ok = bundle.len() >= 10
                 and { bundle[0] == 71u8 } and { bundle[1] == 80u8 } and { bundle[2] == 82u8 }
@@ -863,7 +863,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                     Vec::append(&mut bun, eb)
                 };
             };
-            Vec::push(&mut pre_saves, (str_cat(("prelude-v2-", pre_key.as_str())), bun))
+            Vec::push(&mut pre_saves, ("prelude-v2-" + pre_key.as_str(), bun))
         } else { pre_saves = ps }
     };
     Vec::append(&mut files, pre_files);
@@ -885,9 +885,9 @@ pub fn read_program_ext(path: &str, library: &str, cache_dir: &str, pre1: Option
         Vec::reverse(&mut saves);
         while({ saves.len() > 0 }) { if(Vec::pop(&mut saves)) { (ckey, bytes) =>
             let cpath = if(ckey.as_str().starts_with("prelude-v2-") or { ckey.as_str().starts_with("std-v2-") }) {
-                str_cat((cache_dir, "/", ckey.as_str(), ".bin"))
+                "" + cache_dir + "/" + ckey.as_str() + ".bin"
             } else {
-                str_cat((cache_dir, "/ast-v1-", ckey.as_str(), ".bin"))
+                "" + cache_dir + "/ast-v1-" + ckey.as_str() + ".bin"
             };
             let _ = write_file_atomic(cpath, bytes); ()
         }; }

@@ -217,7 +217,7 @@ pub fn format_event_json(ev: &TraceEvent) -> String {
 }
 
 pub fn format_event_pretty(ev: &TraceEvent) -> String {
-    let mut out = str_cat(("[", level_name(ev.level), "] ", ev.target.as_str()));
+    let mut out = "[" + level_name(ev.level) + "] " + ev.target.as_str();
     if(ev.span_path.len() > 0usize) {
         out.push_str(" {");
         for(0..ev.span_path.len()) { i =>

@@ -400,7 +400,7 @@ fn push_str_bytes(dst: &mut Vec<u8>, s: &str) {
 }
 
 fn encode_ppm_p6(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
-    let hdr = str_cat(("P6\n", width, " ", height, "\n255\n"));
+    let hdr = "P6\n" + width + " " + height + "\n255\n";
     let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len());
     push_str_bytes(&mut out, hdr.as_str());
     let mut i = 0usize;
@@ -412,14 +412,14 @@ fn encode_ppm_p6(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
 }
 
 fn encode_ppm_p3(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
-    let hdr = str_cat(("P3\n", width, " ", height, "\n255\n"));
+    let hdr = "P3\n" + width + " " + height + "\n255\n";
     let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len() * 4usize);
     push_str_bytes(&mut out, hdr.as_str());
     let pixels = width * height;
     let mut p = 0usize;
     while({ p < pixels }) {
         let base = p * 3usize;
-        let line = str_cat((rgb[base] as i64, " ", rgb[base + 1usize] as i64, " ", rgb[base + 2usize] as i64, "\n"));
+        let line = "" + rgb[base] as i64 + " " + rgb[base + 1usize] as i64 + " " + rgb[base + 2usize] as i64 + "\n";
         push_str_bytes(&mut out, line.as_str());
         p = p + 1usize
     };
@@ -486,7 +486,7 @@ fn main() {
                 i = i + 1usize;
                 out_path = clone(&argv[i])
             } else {
-                eprintln(str_cat(("glorious_render: unknown option: ", a)).as_str());
+                eprintln(("glorious_render: unknown option: " + a).as_str());
                 exit(2i32)
             };
             i = i + 1usize
@@ -509,7 +509,7 @@ fn main() {
         let ppm = if(ascii) { encode_ppm_p3(width, height, &rgb) } else { encode_ppm_p6(width, height, &rgb) };
         match(write(out_path.as_str(), ppm.as_slice())) {
             Ok(_) => (),
-            Err(e) => eprintln(str_cat(("FAIL: could not write PPM (errno ", e.code as i64, ")")).as_str()); exit(4i32)
+            Err(e) => eprintln(("FAIL: could not write PPM (errno " + e.code as i64 + ")").as_str()); exit(4i32)
         };
 
         // Compute image telemetry (min/max luma & non-blank verification)
@@ -531,18 +531,8 @@ fn main() {
             sum_b = sum_b + (b as u64)
         };
         let fmt_tag = if(ascii) { "P3" } else { "P6" };
-        println(str_cat((
-            "glorious_render: wrote ", out_path.as_str(),
-            " (", fmt_tag, " ", width, "x", height, ", ", spp_side * spp_side, " spp, ",
-            threads, " threads, ", ppm.len(), " bytes)"
-        )).as_str());
-        println(str_cat((
-            "  SoaVec<Sphere>: ", SoaVec::len(&check_scene), " spheres, ",
-            SoaVec::column_count<Sphere>(), " columns, 64B-aligned=true, F32x4 SIMD=active"
-        )).as_str());
-        println(str_cat((
-            "  Image stats: luma=[", min_lum, "..", max_lum, "], avg_rgb=(",
-            sum_r / (pixels as u64), ",", sum_g / (pixels as u64), ",", sum_b / (pixels as u64), ")"
-        )).as_str())
+        println(("glorious_render: wrote " + out_path.as_str() + " (" + fmt_tag + " " + width + "x" + height + ", " + spp_side * spp_side + " spp, " + threads + " threads, " + ppm.len() + " bytes)").as_str());
+        println(("  SoaVec<Sphere>: " + SoaVec::len(&check_scene) + " spheres, " + (SoaVec::column_count<Sphere>()) + " columns, 64B-aligned=true, F32x4 SIMD=active").as_str());
+        println(("  Image stats: luma=[" + min_lum + ".." + max_lum + "], avg_rgb=(" + sum_r / (pixels as u64) + "," + sum_g / (pixels as u64) + "," + sum_b / (pixels as u64) + ")").as_str())
     })
 }

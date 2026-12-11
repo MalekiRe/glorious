@@ -138,7 +138,7 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
     if(ctors.len() > 0) {
         let c0 = ctors[0].as_str();
         if(not(c0.is_empty()) and { c0 != "()" }) {
-            return(Err(str_cat(("check_ctx: constructor tag 0 must be reserved for `()`, found `", c0, "`"))), @check_ctx_stage2)
+            return(Err("check_ctx: constructor tag 0 must be reserved for `()`, found `" + c0 + "`"), @check_ctx_stage2)
         };
     };
     let nl = p.lays.len();
@@ -146,54 +146,54 @@ fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
         match(p.lays[li]) {
             Lay::Fields(_, fs) =>
                 if(not(span_ok(fs, p.lay_fields.len()))) {
-                    return(Err(str_cat(("check_ctx: Lay::Fields span out of bounds at lay ", li))), @check_ctx_stage2)
+                    return(Err("check_ctx: Lay::Fields span out of bounds at lay " + li), @check_ctx_stage2)
                 };
                 for(0..fs.len) { k =>
                     if(p.lay_fields[fs.start + k].1 >= nl) {
-                        return(Err(str_cat(("check_ctx: Lay::Fields field layout out of bounds at lay ", li))), @check_ctx_stage2)
+                        return(Err("check_ctx: Lay::Fields field layout out of bounds at lay " + li), @check_ctx_stage2)
                     };
                 },
             Lay::Tagged(cs) =>
                 if(not(span_ok(cs, p.lay_ctors.len()))) {
-                    return(Err(str_cat(("check_ctx: Lay::Tagged span out of bounds at lay ", li))), @check_ctx_stage2)
+                    return(Err("check_ctx: Lay::Tagged span out of bounds at lay " + li), @check_ctx_stage2)
                 };
                 for(0..cs.len) { ci =>
                     let (tag, fs) = p.lay_ctors[cs.start + ci];
                     if(not(span_ok(fs, p.lay_fields.len()))) {
-                        return(Err(str_cat(("check_ctx: Lay::Tagged ctor fields span out of bounds at lay ", li))), @check_ctx_stage2)
+                        return(Err("check_ctx: Lay::Tagged ctor fields span out of bounds at lay " + li), @check_ctx_stage2)
                     };
                     for(0..fs.len) { k =>
                         if(p.lay_fields[fs.start + k].1 >= nl) {
-                            return(Err(str_cat(("check_ctx: Lay::Tagged field layout out of bounds at lay ", li))), @check_ctx_stage2)
+                            return(Err("check_ctx: Lay::Tagged field layout out of bounds at lay " + li), @check_ctx_stage2)
                         };
                     };
                     for(0..ci) { pj =>
                         if(p.lay_ctors[cs.start + pj].0 == tag) {
-                            return(Err(str_cat(("check_ctx: duplicate constructor tag ", tag, " in Lay::Tagged at lay ", li))), @check_ctx_stage2)
+                            return(Err("check_ctx: duplicate constructor tag " + tag + " in Lay::Tagged at lay " + li), @check_ctx_stage2)
                         };
                     }
                 },
             Lay::Boxed(k) =>
                 if(k >= p.texts.len()) {
-                    return(Err(str_cat(("check_ctx: Lay::Boxed text index out of bounds at lay ", li))), @check_ctx_stage2)
+                    return(Err("check_ctx: Lay::Boxed text index out of bounds at lay " + li), @check_ctx_stage2)
                 };,
             _ => ()
         }
     };
     for(0..p.laids.len()) { i =>
         if(not(check_laid(p, p.laids[i]))) {
-            return(Err(str_cat(("check_ctx: invalid Laid layout index at laids[", i, "]"))), @check_ctx_stage2)
+            return(Err("check_ctx: invalid Laid layout index at laids[" + i + "]"), @check_ctx_stage2)
         };
     };
     for(0..p.boxes.len()) { i =>
         let (k, l) = p.boxes[i];
         if(k >= p.texts.len() or { not(check_laid(p, l)) }) {
-            return(Err(str_cat(("check_ctx: invalid box entry at boxes[", i, "]"))), @check_ctx_stage2)
+            return(Err("check_ctx: invalid box entry at boxes[" + i + "]"), @check_ctx_stage2)
         };
     };
     for(0..p.statics.len()) { i =>
         if(not(span_ok(p.statics[i], p.nums.len()))) {
-            return(Err(str_cat(("check_ctx: static span out of bounds at statics[", i, "]"))), @check_ctx_stage2)
+            return(Err("check_ctx: static span out of bounds at statics[" + i + "]"), @check_ctx_stage2)
         };
     };
     Ok(())
@@ -205,12 +205,12 @@ fn check_drops_stage2(p: &Program) -> Result<(), String> {
     for(0..p.drops.len()) { i =>
         let (fn_idx, d_idx) = p.drops[i];
         if(fn_idx >= nf or { d_idx >= nf }) {
-            return(Err(str_cat(("check_drops: out-of-range drop entry (", fn_idx, ", ", d_idx, ")"))), @check_drops_stage2)
+            return(Err("check_drops: out-of-range drop entry (" + fn_idx + ", " + d_idx + ")"), @check_drops_stage2)
         };
         let (fsig, dsig) = (p.sigs[fn_idx], p.sigs[d_idx]);
         if(fsig.known and { dsig.known }) {
             if(dsig.caps.len != 0 or { dsig.params.len != fsig.caps.len }) {
-                return(Err(str_cat(("check_drops: destructor fn ", d_idx, " signature mismatch for closure fn ", fn_idx))), @check_drops_stage2)
+                return(Err("check_drops: destructor fn " + d_idx + " signature mismatch for closure fn " + fn_idx), @check_drops_stage2)
             };
         };
     };
@@ -226,11 +226,11 @@ fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, 
     let max_steps = nt + 1;
     while({ cur != NO_FN }) {
         if(cur >= nt) {
-            return(Err(str_cat((label, ": term index ", cur, " out of bounds (tms.len=", nt, ")"))), @check_tm_chain)
+            return(Err("" + label + ": term index " + cur + " out of bounds (tms.len=" + nt + ")"), @check_tm_chain)
         };
         steps = steps + 1;
         if(steps > max_steps) {
-            return(Err(str_cat((label, ": cyclic ANF term chain detected at tm ", cur))), @check_tm_chain)
+            return(Err("" + label + ": cyclic ANF term chain detected at tm " + cur), @check_tm_chain)
         };
         let mut bound_fn = NO_FN;
         let mut pushes_binding = true;
@@ -238,167 +238,167 @@ fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, 
             Tm::Ret(a) =>
                 pushes_binding = false;
                 if(not(check_atom_scope(a, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Ret at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Ret at tm " + cur), @check_tm_chain)
                 };,
             Tm::Let(rhs, _) =>
                 match(rhs) {
                     Rhs::Atom(a) =>
                         if(not(check_atom_scope(a, depth))) {
-                            return(Err(str_cat((label, ": out-of-scope atom in Let::Atom at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": out-of-scope atom in Let::Atom at tm " + cur), @check_tm_chain)
                         };,
                     Rhs::Prim(pr, args) =>
                         if(not(check_atoms_scope(p, args, depth))) {
-                            return(Err(str_cat((label, ": out-of-scope atom in Let::Prim at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": out-of-scope atom in Let::Prim at tm " + cur), @check_tm_chain)
                         };
                         if(not(prim_arity_ok(pr, args.len))) {
-                            return(Err(str_cat((label, ": primitive arity mismatch (got ", args.len, ") at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": primitive arity mismatch (got " + args.len + ") at tm " + cur), @check_tm_chain)
                         };,
                     Rhs::Construct(_, args) =>
                         if(not(check_atoms_scope(p, args, depth))) {
-                            return(Err(str_cat((label, ": out-of-scope atom in Let::Construct at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": out-of-scope atom in Let::Construct at tm " + cur), @check_tm_chain)
                         };,
                     Rhs::Place(v, path) =>
                         if(v >= depth or { not(span_ok(path, p.nums.len())) }) {
-                            return(Err(str_cat((label, ": invalid Place(v", v, ") at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": invalid Place(v" + v + ") at tm " + cur), @check_tm_chain)
                         };,
                     Rhs::Closure(fn_idx, caps) =>
                         if(fn_idx >= nf) {
-                            return(Err(str_cat((label, ": closure references invalid fn ", fn_idx, " at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": closure references invalid fn " + fn_idx + " at tm " + cur), @check_tm_chain)
                         };
                         if(not(check_atoms_scope(p, caps, depth))) {
-                            return(Err(str_cat((label, ": out-of-scope capture in Closure(", fn_idx, ") at tm ", cur))), @check_tm_chain)
+                            return(Err("" + label + ": out-of-scope capture in Closure(" + fn_idx + ") at tm " + cur), @check_tm_chain)
                         };
                         if(p.sigs[fn_idx].known and { caps.len != p.sigs[fn_idx].caps.len }) {
-                            return(Err(str_cat((label, ": closure fn ", fn_idx, " expects ", p.sigs[fn_idx].caps.len, " captures, got ", caps.len))), @check_tm_chain)
+                            return(Err("" + label + ": closure fn " + fn_idx + " expects " + p.sigs[fn_idx].caps.len + " captures, got " + caps.len), @check_tm_chain)
                         };
                         bound_fn = fn_idx
                 },
             Tm::Call(f, args, _) =>
                 if(not(check_atom_scope(f, depth)) or { not(check_atoms_scope(p, args, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Call at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Call at tm " + cur), @check_tm_chain)
                 };
                 let kfn = known_clo_of(known_clo, f);
                 if(kfn != NO_FN and { p.sigs[kfn].known } and { args.len != p.sigs[kfn].params.len }) {
-                    return(Err(str_cat((label, ": direct Call to fn ", kfn, " expects ", p.sigs[kfn].params.len, " args, got ", args.len))), @check_tm_chain)
+                    return(Err("" + label + ": direct Call to fn " + kfn + " expects " + p.sigs[kfn].params.len + " args, got " + args.len), @check_tm_chain)
                 };,
             Tm::Tail(f, args) =>
                 pushes_binding = false;
                 if(not(check_atom_scope(f, depth)) or { not(check_atoms_scope(p, args, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Tail at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Tail at tm " + cur), @check_tm_chain)
                 };
                 let kfn = known_clo_of(known_clo, f);
                 if(kfn != NO_FN and { p.sigs[kfn].known } and { args.len != p.sigs[kfn].params.len }) {
-                    return(Err(str_cat((label, ": direct Tail to fn ", kfn, " expects ", p.sigs[kfn].params.len, " args, got ", args.len))), @check_tm_chain)
+                    return(Err("" + label + ": direct Tail to fn " + kfn + " expects " + p.sigs[kfn].params.len + " args, got " + args.len), @check_tm_chain)
                 };,
             Tm::Handle(rf, ops, caps, th, _) =>
                 if(rf >= nf or { not(span_ok(ops, p.pairs.len())) } or { not(check_atoms_scope(p, caps, depth)) } or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": invalid Handle at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": invalid Handle at tm " + cur), @check_tm_chain)
                 };
                 if(p.sigs[rf].known and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
-                    return(Err(str_cat((label, ": Handle return arm fn ", rf, " signature mismatch at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": Handle return arm fn " + rf + " signature mismatch at tm " + cur), @check_tm_chain)
                 };
                 for(0..ops.len) { oi =>
                     let arm = p.pairs[ops.start + oi].1;
-                    if(arm >= nf) { return(Err(str_cat((label, ": Handle op arm fn ", arm, " out of bounds at tm ", cur))), @check_tm_chain) };
+                    if(arm >= nf) { return(Err("" + label + ": Handle op arm fn " + arm + " out of bounds at tm " + cur), @check_tm_chain) };
                     if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
-                        return(Err(str_cat((label, ": Handle op arm fn ", arm, " capture count mismatch at tm ", cur))), @check_tm_chain)
+                        return(Err("" + label + ": Handle op arm fn " + arm + " capture count mismatch at tm " + cur), @check_tm_chain)
                     };
                 };
                 let tfn = known_clo_of(known_clo, th);
                 if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 0 }) {
-                    return(Err(str_cat((label, ": Handle thunk fn ", tfn, " must take 0 params at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": Handle thunk fn " + tfn + " must take 0 params at tm " + cur), @check_tm_chain)
                 };,
             Tm::HandleTail(rf, ops, caps, th) =>
                 pushes_binding = false;
                 if(rf >= nf or { not(span_ok(ops, p.pairs.len())) } or { not(check_atoms_scope(p, caps, depth)) } or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": invalid HandleTail at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": invalid HandleTail at tm " + cur), @check_tm_chain)
                 };
                 if(p.sigs[rf].known and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
-                    return(Err(str_cat((label, ": HandleTail return arm fn ", rf, " signature mismatch at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": HandleTail return arm fn " + rf + " signature mismatch at tm " + cur), @check_tm_chain)
                 };
                 for(0..ops.len) { oi =>
                     let arm = p.pairs[ops.start + oi].1;
-                    if(arm >= nf) { return(Err(str_cat((label, ": HandleTail op arm fn ", arm, " out of bounds at tm ", cur))), @check_tm_chain) };
+                    if(arm >= nf) { return(Err("" + label + ": HandleTail op arm fn " + arm + " out of bounds at tm " + cur), @check_tm_chain) };
                     if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
-                        return(Err(str_cat((label, ": HandleTail op arm fn ", arm, " capture count mismatch at tm ", cur))), @check_tm_chain)
+                        return(Err("" + label + ": HandleTail op arm fn " + arm + " capture count mismatch at tm " + cur), @check_tm_chain)
                     };
                 },
             Tm::Raise(_, args) =>
                 pushes_binding = false;
                 if(not(check_atoms_scope(p, args, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Raise at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Raise at tm " + cur), @check_tm_chain)
                 };,
             Tm::Perform(_, args, _) =>
                 if(not(check_atoms_scope(p, args, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Perform at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Perform at tm " + cur), @check_tm_chain)
                 };,
             Tm::Label(th, _) =>
                 if(not(check_atom_scope(th, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope thunk in Label at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope thunk in Label at tm " + cur), @check_tm_chain)
                 };
                 let tfn = known_clo_of(known_clo, th);
                 if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 1 }) {
-                    return(Err(str_cat((label, ": Label thunk fn ", tfn, " must take 1 param at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": Label thunk fn " + tfn + " must take 1 param at tm " + cur), @check_tm_chain)
                 };,
             Tm::LabelTail(th) =>
                 pushes_binding = false;
                 if(not(check_atom_scope(th, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope thunk in LabelTail at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope thunk in LabelTail at tm " + cur), @check_tm_chain)
                 };,
             Tm::Guard(cl_fn, th, _) =>
                 if(not(check_atom_scope(cl_fn, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Guard at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Guard at tm " + cur), @check_tm_chain)
                 };,
             Tm::GuardTail(cl_fn, th) =>
                 pushes_binding = false;
                 if(not(check_atom_scope(cl_fn, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in GuardTail at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in GuardTail at tm " + cur), @check_tm_chain)
                 };,
             Tm::Cancel(k, _) =>
                 if(not(check_atom_scope(k, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope continuation in Cancel at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope continuation in Cancel at tm " + cur), @check_tm_chain)
                 };,
             Tm::Cell(init, th, _) =>
                 if(not(check_atom_scope(init, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Cell at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Cell at tm " + cur), @check_tm_chain)
                 };,
             Tm::CellTail(init, th) =>
                 pushes_binding = false;
                 if(not(check_atom_scope(init, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in CellTail at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in CellTail at tm " + cur), @check_tm_chain)
                 };,
             Tm::CellL(laid, init, th, _) =>
                 if(not(check_laid(p, laid)) or { not(check_atom_scope(init, depth)) } or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": invalid CellL at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": invalid CellL at tm " + cur), @check_tm_chain)
                 };
                 let tfn = known_clo_of(known_clo, th);
                 if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 1 }) {
-                    return(Err(str_cat((label, ": CellL thunk fn ", tfn, " must take 1 param at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": CellL thunk fn " + tfn + " must take 1 param at tm " + cur), @check_tm_chain)
                 };,
             Tm::CellTailL(laid, init, th) =>
                 pushes_binding = false;
                 if(not(check_laid(p, laid)) or { not(check_atom_scope(init, depth)) } or { not(check_atom_scope(th, depth)) }) {
-                    return(Err(str_cat((label, ": invalid CellTailL at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": invalid CellTailL at tm " + cur), @check_tm_chain)
                 };,
             Tm::Lend(_, r, th, pre, post, _) =>
                 if(not(check_atom_scope(r, depth)) or { not(check_atom_scope(th, depth)) }
                      or { not(check_atoms_scope(p, pre, depth)) } or { not(check_atoms_scope(p, post, depth)) }) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Lend at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Lend at tm " + cur), @check_tm_chain)
                 };
                 let tfn = known_clo_of(known_clo, th);
                 if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != pre.len + 1 + post.len }) {
-                    return(Err(str_cat((label, ": Lend thunk fn ", tfn, " arity mismatch at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": Lend thunk fn " + tfn + " arity mismatch at tm " + cur), @check_tm_chain)
                 };,
             Tm::Mem(op, args, _) =>
                 if(not(check_atoms_scope(p, args, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Mem at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Mem at tm " + cur), @check_tm_chain)
                 };
                 if(not(mem_op_ok(p, op, args))) {
-                    return(Err(str_cat((label, ": invalid MemOp arity or layout at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": invalid MemOp arity or layout at tm " + cur), @check_tm_chain)
                 };,
             Tm::Host(_, args, _) =>
                 if(not(check_atoms_scope(p, args, depth))) {
-                    return(Err(str_cat((label, ": out-of-scope atom in Host at tm ", cur))), @check_tm_chain)
+                    return(Err("" + label + ": out-of-scope atom in Host at tm " + cur), @check_tm_chain)
                 };
         };
         if(pushes_binding) {
@@ -408,7 +408,7 @@ fn check_tm_chain(p: &Program, label: &str, start_tm: usize, base_depth: usize, 
         cur = tm_next(p, cur)
     };
     if(expected_lays > 0 and { depth != expected_lays }) {
-        return(Err(str_cat((label, ": local layout count mismatch (depth=", depth, ", lays=", expected_lays, ")"))), @check_tm_chain)
+        return(Err("" + label + ": local layout count mismatch (depth=" + depth + ", lays=" + expected_lays + ")"), @check_tm_chain)
     };
     Ok(())
 }
@@ -418,12 +418,12 @@ pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerify
     match(check_ctx_stage2(p, ctors)) { Err(e) => return(Err(e), @verify_stage2_core), Ok(_) => () };
     let nf = p.fns.len();
     if(p.sigs.len() != nf) {
-        return(Err(str_cat(("check_program: sigs.len (", p.sigs.len(), ") != fns.len (", nf, ")"))), @verify_stage2_core)
+        return(Err("check_program: sigs.len (" + p.sigs.len() + ") != fns.len (" + nf + ")"), @verify_stage2_core)
     };
     match(check_drops_stage2(p)) { Err(e) => return(Err(e), @verify_stage2_core), Ok(_) => () };
     for(0..p.exports.len()) { ei =>
         if(p.exports[ei].fn_id >= nf) {
-            return(Err(str_cat(("check_exports: export ", ei, " references invalid fn ", p.exports[ei].fn_id))), @verify_stage2_core)
+            return(Err("check_exports: export " + ei + " references invalid fn " + p.exports[ei].fn_id), @verify_stage2_core)
         };
     };
 
@@ -432,40 +432,40 @@ pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerify
         let sg = p.sigs[fi];
         let cs = p.fns[fi];
         if(not(span_ok(cs, p.nums.len())) or { cs.len == 0 }) {
-            return(Err(str_cat(("check_fn: fn ", fi, " has empty or out-of-bounds clause span"))), @verify_stage2_core)
+            return(Err("check_fn: fn " + fi + " has empty or out-of-bounds clause span"), @verify_stage2_core)
         };
         if(sg.known) {
             if(not(check_laids_span(p, sg.params)) or { not(check_laids_span(p, sg.caps)) }
                  or { not(check_laid(p, sg.ret)) } or { not(span_ok(sg.attrs, p.texts.len())) }) {
-                return(Err(str_cat(("check_fn: fn ", fi, " has invalid signature layouts or attrs"))), @verify_stage2_core)
+                return(Err("check_fn: fn " + fi + " has invalid signature layouts or attrs"), @verify_stage2_core)
             };
         };
         for(0..cs.len) { ci =>
             let cid = p.nums[cs.start + ci];
             if(cid >= p.clauses.len()) {
-                return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " id ", cid, " out of bounds"))), @verify_stage2_core)
+                return(Err("check_fn: fn " + fi + " clause " + ci + " id " + cid + " out of bounds"), @verify_stage2_core)
             };
             let cl = p.clauses[cid];
             if(not(span_ok(cl.pats, p.nums.len()))) {
-                return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " pats span out of bounds"))), @verify_stage2_core)
+                return(Err("check_fn: fn " + fi + " clause " + ci + " pats span out of bounds"), @verify_stage2_core)
             };
             if(sg.known and { cl.pats.len != sg.params.len }) {
-                return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " pat count ", cl.pats.len, " != param count ", sg.params.len))), @verify_stage2_core)
+                return(Err("check_fn: fn " + fi + " clause " + ci + " pat count " + cl.pats.len + " != param count " + sg.params.len), @verify_stage2_core)
             };
             let mut pat_binds = 0usize;
             for(0..cl.pats.len) { pi =>
                 if(not(check_pat_rec(p, p.nums[cl.pats.start + pi], &mut pat_binds, 64))) {
-                    return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " invalid pattern ", pi))), @verify_stage2_core)
+                    return(Err("check_fn: fn " + fi + " clause " + ci + " invalid pattern " + pi), @verify_stage2_core)
                 };
             };
             if(not(check_laids_span(p, cl.lays)) or { not(span_ok(cl.plain, p.flags.len())) } or { cl.lays.len != cl.plain.len }) {
-                return(Err(str_cat(("check_fn: fn ", fi, " clause ", ci, " invalid local lays/plain spans"))), @verify_stage2_core)
+                return(Err("check_fn: fn " + fi + " clause " + ci + " invalid local lays/plain spans"), @verify_stage2_core)
             };
             let base_depth = if(sg.known) { sg.params.len + sg.caps.len + pat_binds } else { cl.pats.len + pat_binds };
             let lbl = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) {
-                str_cat(("fn ", fi, " (`", p.names[fi].as_str(), "`) clause ", ci))
+                "fn " + fi + " (`" + p.names[fi].as_str() + "`) clause " + ci
             } else {
-                str_cat(("fn ", fi, " clause ", ci))
+                "fn " + fi + " clause " + ci
             };
             match(check_tm_chain(p, lbl.as_str(), cl.body, base_depth, if(sg.known) { cl.lays.len } else { 0 }, &mut known_clo)) {
                 Err(e) => return(Err(e), @verify_stage2_core),

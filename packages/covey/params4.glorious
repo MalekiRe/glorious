@@ -78,29 +78,29 @@ fn main() -> i64 {
     app.emit(&Update);
     let p = app.world.spawn_bundle((Position(1),));
     app.emit(&Update);
-    say(pos(&app.world, p));
+    println(pos(&app.world, p));
     let v = app.world.spawn_bundle((Velocity(2),));
     app.emit(&Update);
-    say(pos(&app.world, p));
+    println(pos(&app.world, p));
     let duplicate = app.world.spawn_bundle((Position(20),));
     app.emit(&Update);
-    say(pos(&app.world, duplicate));
-    say(pos(&app.world, p));
+    println(pos(&app.world, duplicate));
+    println(pos(&app.world, p));
     discard(app.world.remove<Position>(duplicate));
     app.emit(&Update);
     discard(app.world.insert(duplicate, Velocity(50)));
     app.emit(&Update);
-    say(pos(&app.world, p));
+    println(pos(&app.world, p));
     discard(app.world.despawn(duplicate));
     app.emit(&Update);
     discard(app.world.remove<Velocity>(v));
     app.emit(&Update);
     discard(app.world.insert(v, Velocity(2)));
     app.emit(&Update);
-    say(pos(&app.world, p));
-    say(logged(&app.world, log));
-    say(load(&siblings));
-    say("--");
+    println(pos(&app.world, p));
+    println(logged(&app.world, log));
+    println(load(&siblings));
+    println("--");
 
     let mut app = App::new().register<Log>().register<Enabled>().register<Tag>()
         .add_systems(Update, (record, record).chain().run_if(condition))
@@ -111,38 +111,38 @@ fn main() -> i64 {
     app.emit(&Update);
     discard(app.world.insert(enabled, Tag));
     app.emit(&Update);
-    say(logged(&app.world, log));
+    println(logged(&app.world, log));
     let duplicate = app.world.spawn_bundle((Enabled(true), Tag));
     app.emit(&Update);
     discard(app.world.remove<Tag>(duplicate));
     app.emit(&Update);
-    say(logged(&app.world, log));
+    println(logged(&app.world, log));
     app.emit(&Update);
-    say(logged(&app.world, log));
+    println(logged(&app.world, log));
     discard(app.world.remove<Enabled>(enabled));
     app.emit(&Update);
     discard(app.world.insert(enabled, Enabled(false)));
     app.emit(&Update);
     match(app.world.get_mut<Enabled>(enabled)) { Some(mut e) => e.0 = true;, None => () };
     app.emit(&Update);
-    say(logged(&app.world, log));
-    say("--");
+    println(logged(&app.world, log));
+    println("--");
 
     let mut app = App::new().register<Position>().register<Velocity>()
         .add_systems(Update, parallel((bump, faster)))
         .build();
     let velocity = app.world.spawn_bundle((Velocity(2),));
     app.emit(&Update);
-    say(vel(&app.world, velocity));
+    println(vel(&app.world, velocity));
     let a = app.world.spawn_bundle((Position(1),));
     let b = app.world.spawn_bundle((Position(2),));
     app.emit(&Update);
-    say(vel(&app.world, velocity));
-    say(pos(&app.world, a));
-    say(pos(&app.world, b));
+    println(vel(&app.world, velocity));
+    println(pos(&app.world, a));
+    println(pos(&app.world, b));
     discard(app.world.despawn(b));
     app.emit(&Update);
-    say(vel(&app.world, velocity));
-    say(pos(&app.world, a));
+    println(vel(&app.world, velocity));
+    println(pos(&app.world, a));
     0
 }

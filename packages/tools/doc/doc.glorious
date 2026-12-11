@@ -79,17 +79,11 @@ fn library_for(file: &str) -> String / {std::host::FileRead} {
 }
 
 fn put(out: &str, name: &str, text: &str) -> Bool / {std::host::FileWrite, std::host::Console} {
-    let path = str_cat((out, "/", name));
+    let path = "" + out + "/" + name;
     match(write_text(path.as_str(), text)) {
         Ok(_) => true,
         Err(e) =>
-            eprintln(str_cat((
-                "glorious-doc: ",
-                path.as_str(),
-                ": could not be written (error ",
-                e.code,
-                ")"
-            )).as_str());
+            eprintln(("glorious-doc: " + path.as_str() + ": could not be written (error " + e.code + ")").as_str());
             false
     }
 }
@@ -121,7 +115,7 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
             for(0..d.src_slugs.len()) {
                 f =>
                     if(d.src_slugs[f].len() > 0) {
-                        let sname = str_cat(("src/", d.src_slugs[f].as_str(), ".html"));
+                        let sname = "src/" + d.src_slugs[f].as_str() + ".html";
                         let spage = source_page(d, f);
                         if(not(put(out, sname.as_str(), spage.as_str()))) { ok = false };
                     };
@@ -131,7 +125,7 @@ fn write_all(d: &Docs, out: &str, title: &str, md: Bool) -> Bool / {std::host::F
             not(put(
                 out,
                 "search-index.js",
-                str_cat(("var SEARCH_INDEX = ", search.as_str().trim_end(), ";\n")).as_str()
+                ("var SEARCH_INDEX = " + search.as_str().trim_end() + ";\n").as_str()
             ))
         ) { ok = false };
         if(not(put(out, "search.js", search_script().as_str()))) { ok = false };
@@ -194,13 +188,9 @@ fn main() -> i64 {
             let out = plain[1].as_str();
             let is_library = readable((String::from(what) + "/prelude/core.glorious").as_str());
             let file = if(is_library or { what.ends_with(".glorious") }) { String::from(what) }
-            else { str_cat((what, "/", base_of(what), ".glorious")) };
+            else { "" + what + "/" + base_of(what) + ".glorious" };
             if(not(is_library) and { not(readable(file.as_str())) }) {
-                eprintln(str_cat((
-                    "glorious-doc: ",
-                    what,
-                    ": neither the library nor a program"
-                )).as_str());
+                eprintln(("glorious-doc: " + what + ": neither the library nor a program").as_str());
                 1
             } else {
                 let lib = if(is_library) { String::from(what) }
@@ -216,14 +206,7 @@ fn main() -> i64 {
                 match(make_dir(String::from(out))) { _ => () };
                 if(write_all(&d, out, title.as_str(), md)) {
                     let (pages, items) = counts(&d);
-                    println(str_cat((
-                        "glorious-doc: ",
-                        pages,
-                        " modules, ",
-                        items,
-                        " items, in ",
-                        out
-                    )).as_str());
+                    println(("glorious-doc: " + pages + " modules, " + items + " items, in " + out).as_str());
                     0
                 } else { 1 }
             }

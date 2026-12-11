@@ -58,11 +58,5 @@ fn main() / {Console} {
     let total = sum_fields(&cfg);
     let tname = type_name<Settings>();
 
-    say(str_cat((
-        "fact6=", FACT_6,
-        " pow=", p3,
-        " unroll=", unrolled,
-        " type=", tname,
-        " sum=", total
-    )))
+    println("fact6=" + FACT_6 + " pow=" + p3 + " unroll=" + unrolled + " type=" + tname + " sum=" + total)
 }

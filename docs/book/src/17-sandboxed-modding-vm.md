@@ -26,7 +26,7 @@ pub fn on_spell_cast(caster: u64, target: u64) / {GameWorld} {
     let hp = get_player_hp(target);
     if(hp > 0) {
         apply_damage(target, 25);
-        log_combat(str_cat(("Spell hit target #", format(&target))))
+        log_combat("Spell hit target #" + format(&target))
     };
 }
 ```

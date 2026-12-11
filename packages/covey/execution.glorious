@@ -120,8 +120,8 @@ fn main() -> i64 {
         .add_systems(Update, ready((node(A, plus_one), node(B, plus_two)))).build();
     discard(app.world.spawn_bundle((Value(0),)));
     for(0..50) { _ => pool.install(fn() { app.emit(&Update) }); };
-    say(value_of(&app.world));
-    say("--");
+    println(value_of(&app.world));
+    println("--");
 
     let mut app = App::new().register<Value>().insert_resource(Calls(0))
         .with_execution_mode(ExecutionMode::Serial)
@@ -133,16 +133,16 @@ fn main() -> i64 {
     app.emit(&Update);
     app.emit(&Update);
     app.emit(&Update);
-    say(match(app.world.resource<Calls>()) { Some(c) => c.0, None => 0 });
-    say(value_of(&app.world));
-    say("--");
+    println(match(app.world.resource<Calls>()) { Some(c) => c.0, None => 0 });
+    println(value_of(&app.world));
+    println("--");
 
     let mut app = App::new().insert_resource(Visits(std::thread::AtomicInt::new(0)))
         .with_execution_mode(ExecutionMode::Serial)
         .add_systems(Update, parallel((parallel((visit, visit)), visit)).run_if(always)).build();
     app.emit(&Update);
-    say(visits_of(&app.world));
-    say("--");
+    println(visits_of(&app.world));
+    println("--");
 
     let mut app = App::new().register<Value>()
         .add_systems(Update, ready((
@@ -151,8 +151,8 @@ fn main() -> i64 {
         ))).build();
     discard(app.world.spawn_bundle((Value(0),)));
     WorkerPool::new(1).install(fn() { app.emit(&Update) });
-    say(value_of(&app.world));
-    say("--");
+    println(value_of(&app.world));
+    println("--");
 
     let mut app = App::new().register<Value>()
         .add_systems(Update, ready((
@@ -162,8 +162,8 @@ fn main() -> i64 {
         ))).build();
     discard(app.world.spawn_bundle((Value(1),)));
     app.emit(&Update);
-    say(value_of(&app.world));
-    say("--");
+    println(value_of(&app.world));
+    println("--");
 
     let mut app = App::new().register<Value>().register<Wide>()
         .add_systems(Update, parallel((plus_one, wide_bump)))
@@ -172,9 +172,9 @@ fn main() -> i64 {
         .build();
     let e = app.world.spawn_bundle((Value(0), Wide(0)));
     for(0..200) { _ => app.emit(&Update); };
-    say(match(app.world.get<Value>(e)) { Some(v) => v.0, None => 0 });
-    say(match(app.world.get<Wide>(e)) { Some(w) => w.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Value>(e)) { Some(v) => v.0, None => 0 });
+    println(match(app.world.get<Wide>(e)) { Some(w) => w.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<Value>().register<Wide>().insert_resource(Calls(0)).insert_resource(Seen(0))
         .add_systems(Update, (local_count, parallel((plus_one, wide_bump))))
@@ -182,13 +182,13 @@ fn main() -> i64 {
         .build();
     let e = app.world.spawn_bundle((Value(0), Wide(0)));
     for(0..3) { _ => WorkerPool::new(2).install(fn() { app.emit(&Update) }); };
-    say(match(app.world.get<Wide>(e)) { Some(w) => w.0, None => 0 });
-    say(match((app.world.resource<Calls>(), app.world.resource<Seen>())) { (Some(c), Some(s)) => c.0 + s.0, _ => 0 });
-    say("--");
+    println(match(app.world.get<Wide>(e)) { Some(w) => w.0, None => 0 });
+    println(match((app.world.resource<Calls>(), app.world.resource<Seen>())) { (Some(c), Some(s)) => c.0 + s.0, _ => 0 });
+    println("--");
 
     let mut app = App::new().insert_resource(Visits(std::thread::AtomicInt::new(0))).add_systems(Update, parallel((visit, visit))).build();
     let small = WorkerPool::new(3).with_min_parallel_work(3);
     for(0..20) { _ => small.install(fn() { app.emit(&Update) }); };
-    say(visits_of(&app.world));
+    println(visits_of(&app.world));
     0
 }

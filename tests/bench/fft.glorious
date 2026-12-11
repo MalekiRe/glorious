@@ -136,7 +136,7 @@ fn main() -> i64 {
         r = r + 1
     };
 
-    say(int(spec_energy * 100.0));
-    say(roundtrip_err < 0.000001);
+    println(int(spec_energy * 100.0));
+    println(roundtrip_err < 0.000001);
     int(sample_acc * 100000.0)
 }

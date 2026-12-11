@@ -225,8 +225,8 @@ fn main() -> i64 {
         comp_hash = int_and(comp_hash * 131 + int(comp[j]), 1099511627775);
         j = j + 1
     };
-    say(input.len());
-    say(comp.len());
-    say(ok);
+    println(input.len());
+    println(comp.len());
+    println(ok);
     int_xor(checksum, comp_hash)
 }

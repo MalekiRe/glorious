@@ -27,8 +27,8 @@ pub fn read_elf_meta_bytes(elf_path: &str) -> Result<Vec<u8>, String> {
         let sz = glo_hp_read_meta(cp, 0usize, 0i64);
         if(sz < 0i64) {
             free(cp);
-            if(sz == -1i64) { return(Err(str_cat(("cannot open binary '", elf_path, "'"))), @read_elf_meta_bytes) }
-            else { return(Err(str_cat(("binary '", elf_path, "' has no .note.glorious.meta section (compile with GLORIOUS_BACKEND=x86)"))), @read_elf_meta_bytes) }
+            if(sz == -1i64) { return(Err("cannot open binary '" + elf_path + "'"), @read_elf_meta_bytes) }
+            else { return(Err("binary '" + elf_path + "' has no .note.glorious.meta section (compile with GLORIOUS_BACKEND=x86)"), @read_elf_meta_bytes) }
         };
         let mut buf: Vec<u8> = Vec::filled(sz as usize, 0u8);
         let got = glo_hp_read_meta(cp, ptr_mut_address(Vec::as_mut_ptr(&buf)), sz);
@@ -42,7 +42,7 @@ pub fn pid_exe_path(pid: i32) -> Result<String, String> {
     unsafe {
         let mut buf: Vec<u8> = Vec::filled(1024usize, 0u8);
         let r = glo_hp_pid_exe_path(pid, ptr_mut_address(Vec::as_mut_ptr(&buf)), 1024i64);
-        if(r <= 0i64) { Err(str_cat(("cannot resolve /proc/", pid as i64, "/exe (is PID running?)"))) }
+        if(r <= 0i64) { Err("cannot resolve /proc/" + pid as i64 + "/exe (is PID running?)") }
         else { Ok(cbuf_to_string(&buf)) }
     }
 }

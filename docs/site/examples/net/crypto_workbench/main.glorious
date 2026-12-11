@@ -105,7 +105,7 @@ pub extern "C" fn wb_hkdf(
     let n = if(out_bytes <= 0i32) { 32 } else if(out_bytes > 255i32) { 255 } else { out_bytes as usize };
     let prk = hkdf_extract(&salt, &ikm);
     let okm = hkdf_expand(&prk, &info, n);
-    let combined = str_cat((to_hex(&prk).as_str(), "|", to_hex(&okm).as_str()));
+    let combined = to_hex(&prk).as_str() + "|" + to_hex(&okm).as_str();
     write_str(out_ptr, combined.as_str())
 }
 
@@ -198,13 +198,7 @@ pub extern "C" fn wb_x25519(
     let sh_ab = x25519(&ask, &bpk);
     let sh_ba = x25519(&bsk, &apk);
     let eq = if(ct_eq(&sh_ab, &sh_ba)) { "1" } else { "0" };
-    let combined = str_cat((
-        to_hex(&apk).as_str(), "|",
-        to_hex(&bpk).as_str(), "|",
-        to_hex(&sh_ab).as_str(), "|",
-        to_hex(&sh_ba).as_str(), "|",
-        eq
-    ));
+    let combined = to_hex(&apk).as_str() + "|" + to_hex(&bpk).as_str() + "|" + to_hex(&sh_ab).as_str() + "|" + to_hex(&sh_ba).as_str() + "|" + eq;
     write_str(out_ptr, combined.as_str())
 }
 
@@ -219,7 +213,7 @@ pub extern "C" fn wb_ed25519_sign(
     let pk = ed25519_public(&sk);
     let sig = ed25519_sign(&sk, &msg);
     let ok = if(ed25519_verify(&pk, &msg, &sig)) { "1" } else { "0" };
-    let combined = str_cat((to_hex(&pk).as_str(), "|", to_hex(&sig).as_str(), "|", ok));
+    let combined = to_hex(&pk).as_str() + "|" + to_hex(&sig).as_str() + "|" + ok;
     write_str(out_ptr, combined.as_str())
 }
 

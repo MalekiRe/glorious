@@ -66,7 +66,7 @@ fn imm_i32(loc: Loc) -> Option<i32> {
 
 fn fn_sym_name(f: &SFn) -> String {
     if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
-    else { str_cat(("__glo_x86_", f.id)) }
+    else { "__glo_x86_" + f.id }
 }
 
 fn int_cmp_cc(cop: SCmp) -> u8 {
@@ -964,7 +964,7 @@ fn compute_static_syms(sp: &SProg) -> Vec<String> {
     map_n(sp.statics.len()) { i =>
         let (st, mut h) = (&sp.statics[i], sh_new(1469598103934665603i64));
         sh_u(&mut h, st.len()); for(0..st.len()) { j => sh_m(&mut h, int(st[j])) };
-        str_cat(("__gs_", sh_hex16(h.h1).as_str(), "_", sh_hex16(h.h2).as_str(), "_", st.len()))
+        "__gs_" + sh_hex16(h.h1).as_str() + "_" + sh_hex16(h.h2).as_str() + "_" + st.len()
     }
 }
 
@@ -1096,10 +1096,10 @@ pub fn plan_x86_shards(sp: SProg, n_shards: usize, lib_mode: Bool) -> X86ShardPl
     let (mut fn_syms, mut used_syms): (Vec<String>, HashMap<String, usize>) = (Vec::with_capacity(nf), HashMap::new());
     for(0..nf) { fi =>
         let f = &sp.fns[fi];
-        let base = if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) } else { str_cat(("__gx_", sh_hex16(h1[fi]).as_str())) };
+        let base = if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) } else { "__gx_" + sh_hex16(h1[fi]).as_str() };
         let sym = match(HashMap::get(&used_syms, &base)) {
             None => HashMap::insert(&mut used_syms, clone(&base), 1usize); base,
-            Some(c) => let next = *c + 1usize; HashMap::insert(&mut used_syms, clone(&base), next); str_cat((base.as_str(), "_", next))
+            Some(c) => let next = *c + 1usize; HashMap::insert(&mut used_syms, clone(&base), next); base.as_str() + "_" + next
         };
         Vec::push(&mut fn_syms, sym)
     };

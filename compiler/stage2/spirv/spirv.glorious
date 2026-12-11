@@ -40,7 +40,7 @@ const SPV_MAX_SMEM_BYTES: usize = 101376; // 99 KB upper bound for Vulkan workgr
 
 fn spv_fn_label(f: &SFn) -> String {
     let nm = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
-    str_cat(("in shader `", nm, "`"))
+    "in shader `" + nm + "`"
 }
 
 fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Result<(), String> {
@@ -48,9 +48,9 @@ fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Resu
     let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
     let is_fcell = hnm.starts_with("%fcell_");
     let loc = if(is_root) {
-        str_cat(("in shader `", sname, "`"))
+        "in shader `" + sname + "`"
     } else {
-        str_cat(("in shader `", sname, "` (via helper `", hnm, "`)"))
+        "in shader `" + sname + "` (via helper `" + hnm + "`)"
     };
     let csp = p.fns[fi];
     for(0..csp.len) { ci =>
@@ -73,7 +73,7 @@ fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Resu
                             crate::stage2::core::Atom::Int(k) => let ki = k as usize; if(ki < p.texts.len()) { p.texts[ki].as_str() } else { "<extern>" },
                             _ => "<extern>"
                         };
-                        msg_s = str_cat(("unsupported host/C extern call `", sym, "` — SPIR-V shaders cannot invoke host FFI functions"))
+                        msg_s = "unsupported host/C extern call `" + sym + "` — SPIR-V shaders cannot invoke host FFI functions"
                     } else if(hid == 6 or { hid == 7 }) {
                         msg_s = String::from("unsupported host heap allocation — SPIR-V shaders require StorageBuffer parameters or workgroup shared memory (`#[smem(N)]`)")
                     } else {
@@ -86,7 +86,7 @@ fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Resu
                 Tm::Mem(MemOp::Free, _, _) => msg_s = String::from("unsupported heap deallocation (`free`/`drop` of heap buffer) — SPIR-V shaders cannot manage host heap memory"),
                 _ => ()
             };
-            if(not(msg_s.is_empty())) { return(Err(str_cat(("spirv: ", loc.as_str(), ": ", msg_s.as_str()))), @check_core_fn_spv) };
+            if(not(msg_s.is_empty())) { return(Err("spirv: " + loc.as_str() + ": " + msg_s.as_str()), @check_core_fn_spv) };
             t = tm_next(p, t)
         }
     };
@@ -107,7 +107,7 @@ fn validate_spirv_core(p: &Program) -> Result<(), String> {
                 else if(e.fn_id < p.names.len() and { not(p.names[e.fn_id].is_empty()) }) { p.names[e.fn_id].as_str() }
                 else { "<shader>" };
             if(e.smem_bytes > SPV_MAX_SMEM_BYTES) {
-                return(Err(str_cat(("spirv: in shader `", sname, "`: `#[smem(", e.smem_bytes, ")]` (", e.smem_bytes, " bytes) exceeds Vulkan workgroup shared memory limit (", SPV_MAX_SMEM_BYTES, " bytes)"))), @validate_spirv_core)
+                return(Err("spirv: in shader `" + sname + "`: `#[smem(" + e.smem_bytes + ")]` (" + e.smem_bytes + " bytes) exceeds Vulkan workgroup shared memory limit (" + SPV_MAX_SMEM_BYTES + " bytes)"), @validate_spirv_core)
             };
             match(check_core_fn_spv(p, sname, e.fn_id, true)) { Err(er) => return(Err(er), @validate_spirv_core), Ok(_) => () };
             let mut reach = Vec::filled(p.fns.len(), false);
@@ -128,15 +128,15 @@ fn validate_spirv_core(p: &Program) -> Result<(), String> {
 fn enrich_ssa_spv_err(e: String) -> String {
     let s = e.as_str();
     if(s.starts_with("ssa: indirect closure")) {
-        str_cat(("spirv: unsupported closure or dynamic dispatch (", s, ") — SPIR-V shaders require statically resolved direct calls"))
+        "spirv: unsupported closure or dynamic dispatch (" + s + ") — SPIR-V shaders require statically resolved direct calls"
     } else if(s.starts_with("ssa: lean inline budget")) {
-        str_cat(("spirv: shader exceeded inline lowering budget (", s, ") — simplify control flow or reduce helper nesting"))
+        "spirv: shader exceeded inline lowering budget (" + s + ") — simplify control flow or reduce helper nesting"
     } else if(s.starts_with("ssa: host op")) {
-        str_cat(("spirv: unsupported host syscall in shader (", s, ") — SPIR-V shaders cannot perform host I/O"))
+        "spirv: unsupported host syscall in shader (" + s + ") — SPIR-V shaders cannot perform host I/O"
     } else if(s.starts_with("ssa: unsupported Core control/effect")) {
-        str_cat(("spirv: unsupported control-flow or effect construct in shader (", s, ") — SPIR-V shaders require structured control flow"))
+        "spirv: unsupported control-flow or effect construct in shader (" + s + ") — SPIR-V shaders require structured control flow"
     } else {
-        str_cat(("spirv: ", s))
+        "spirv: " + s
     }
 }
 
@@ -616,47 +616,47 @@ fn emit_spv_inst(
         SOp::Call(cid, _) =>
             let ctx = spv_fn_label(f);
             let cname = if(cid < sp.fns.len()) { sp.fns[cid].name.as_str() } else { "<fn>" };
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported non-inlined function call to `", cname, "` — mark helpers `#[inline(always)]` or avoid recursion in SPIR-V shaders"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported non-inlined function call to `" + cname + "` — mark helpers `#[inline(always)]` or avoid recursion in SPIR-V shaders"),
         SOp::CallExt(eid, _) =>
             let ctx = spv_fn_label(f);
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "host" };
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported host/C extern call `", nm, "` — SPIR-V shaders cannot invoke host FFI functions"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported host/C extern call `" + nm + "` — SPIR-V shaders cannot invoke host FFI functions"),
         SOp::CallInd(_, _) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported indirect call (closure / dynamic dispatch) — SPIR-V shaders require statically resolved calls"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported indirect call (closure / dynamic dispatch) — SPIR-V shaders require statically resolved calls"),
         SOp::FnAddr(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported function pointer / closure — SPIR-V shaders do not support indirect function references"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported function pointer / closure — SPIR-V shaders do not support indirect function references"),
         SOp::Alloc(_, _) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported heap allocation — SPIR-V shaders require StorageBuffer parameters or workgroup shared memory"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported heap allocation — SPIR-V shaders require StorageBuffer parameters or workgroup shared memory"),
         SOp::Free(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported heap deallocation (`free`) — SPIR-V shaders cannot manage host heap memory"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported heap deallocation (`free`) — SPIR-V shaders cannot manage host heap memory"),
         SOp::Realloc(_, _, _) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported heap reallocation — SPIR-V shaders cannot grow heap buffers"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported heap reallocation — SPIR-V shaders cannot grow heap buffers"),
         SOp::StaticAddr(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported host static data reference (e.g. string literal) — pass data via StorageBuffer bindings"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported host static data reference (e.g. string literal) — pass data via StorageBuffer bindings"),
         SOp::GlobalAddr(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported host global variable — pass buffers as shader parameters"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported host global variable — pass buffers as shader parameters"),
         SOp::TlsAddr(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported thread-local storage — use registers or workgroup shared memory"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported thread-local storage — use registers or workgroup shared memory"),
         SOp::StackAddr(_) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported raw stack address (`StackAddr`) — use scalar locals or workgroup shared memory in SPIR-V shaders"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported raw stack address (`StackAddr`) — use scalar locals or workgroup shared memory in SPIR-V shaders"),
         SOp::Load(_, _) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported raw pointer load — use `gpu_ld_global_*` or `gpu_ld_shared_*` intrinsics in SPIR-V shaders"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported raw pointer load — use `gpu_ld_global_*` or `gpu_ld_shared_*` intrinsics in SPIR-V shaders"),
         SOp::Store(_, _, _) =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported raw pointer store — use `gpu_st_global_*` or `gpu_st_shared_*` intrinsics in SPIR-V shaders"))),
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported raw pointer store — use `gpu_st_global_*` or `gpu_st_shared_*` intrinsics in SPIR-V shaders"),
         _ =>
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported SSA instruction in shader")))
+            fail_spv("spirv: " + ctx.as_str() + ": unsupported SSA instruction in shader")
     }
 }
 
@@ -709,7 +709,7 @@ fn emit_spv_gpu_prim(
         let v4 = fresh_id(); w3(out, 61u32, m.t_v4f32, v4, gv); w4(out, 81u32, m.t_f32, rid, v4, if(k == GPU_FRAG_COORD_X) { 0u32 } else { 1u32 })
     } else {
         let ctx = spv_fn_label(f);
-        fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported GPU primitive `gpu.prim#", k, "` in SPIR-V shader")))
+        fail_spv("spirv: " + ctx.as_str() + ": unsupported GPU primitive `gpu.prim#" + k + "` in SPIR-V shader")
     }
 }
 
@@ -725,7 +725,7 @@ fn emit_spv_gpu_mem(
         let gv = param_buf[arg_v(0)];
         if(gv == 0u32) {
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": global memory pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")))
+            fail_spv("spirv: " + ctx.as_str() + ": global memory pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")
         };
         let ptr = spv_buf_elem_ptr(m, out, gv, val_id[arg_v(1)], f.val_tys[arg_v(1)]);
         if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 }) { spv_load_u32_or_f32(m, out, k == GM_LD_GLOBAL_U32, rid, ptr) }
@@ -737,7 +737,7 @@ fn emit_spv_gpu_mem(
         let gv = param_buf[arg_v(0)];
         if(gv == 0u32) {
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": global v4 pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")))
+            fail_spv("spirv: " + ctx.as_str() + ": global v4 pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")
         };
         let idx32 = spv_u32_idx(m, out, f, val_id, arg_v(1));
         let base = fresh_id(); w4(out, 196u32, m.t_u32, base, idx32, k_u32(m, 2u32));
@@ -788,7 +788,7 @@ fn emit_spv_gpu_mem(
         let v4 = fresh_id(); wv(out, 80u32, fixed_slice(&[m.t_v4f32, v4, val_id[arg_v(0)], val_id[arg_v(1)], val_id[arg_v(2)], val_id[arg_v(3)]])); w2(out, 62u32, gv, v4)
     } else {
         let ctx = spv_fn_label(f);
-        fail_spv(str_cat(("spirv: ", ctx.as_str(), ": unsupported GPU memory op `gpu.mem#", k, "` in SPIR-V shader")))
+        fail_spv("spirv: " + ctx.as_str() + ": unsupported GPU memory op `gpu.mem#" + k + "` in SPIR-V shader")
     }
 }
 

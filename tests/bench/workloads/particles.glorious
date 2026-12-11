@@ -141,7 +141,7 @@ fn main() -> i64 {
                 height = height + p.y;
                 i = i + 1
             };
-            say(String::from("step ") + (s + 1).to_string().as_str() + ": energy " + int(energy).to_string().as_str()
+            println(String::from("step ") + (s + 1).to_string().as_str() + ": energy " + int(energy).to_string().as_str()
                 + ", mean height " + int(height / 20.0).to_string().as_str() + ", contacts " + world.contacts.to_string().as_str())
         } else { () };
         s = s + 1

@@ -466,17 +466,17 @@ fn build_web_kernel_report(
         let sw = ssa_a.max_smem_stride_words;
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU002", "warning", "smem_bank_conflict",
-            str_cat((ways, "-way shared memory bank conflict detected in SSA for kernel `", ks.name.as_str(), "` (stride ", sw, " words)")),
-            str_cat((ssa_a.smem_bank_conflict_ops, " strided SMEM access(es) with ", ways, "-way bank conflict")),
+            "" + ways + "-way shared memory bank conflict detected in SSA for kernel `" + ks.name.as_str() + "` (stride " + sw + " words)",
+            "" + ssa_a.smem_bank_conflict_ops + " strided SMEM access(es) with " + ways + "-way bank conflict",
             String::from("NVIDIA shared memory has 32 banks x 4 bytes; even word strides serialize warp memory transactions"),
-            str_cat(("add +1 element padding to the SMEM row stride (", sw, " -> ", sw + 1, ") or use `smem_padded_stride`"))
+            "add +1 element padding to the SMEM row stride (" + sw + " -> " + (sw + 1) + ") or use `smem_padded_stride`"
         ))
     };
     if(ssa_a.uncoalesced_gmem_ops > 0 and { not(has_cat(&findings, "coalescing")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU003", "warning", "coalescing",
-            str_cat(("uncoalesced strided global memory access in kernel `", ks.name.as_str(), "` (max stride ", ssa_a.max_gmem_stride, " elements)")),
-            str_cat((ssa_a.uncoalesced_gmem_ops, " strided AoS global access(es) detected in SSA")),
+            "uncoalesced strided global memory access in kernel `" + ks.name.as_str() + "` (max stride " + ssa_a.max_gmem_stride + " elements)",
+            "" + ssa_a.uncoalesced_gmem_ops + " strided AoS global access(es) detected in SSA",
             String::from("strided per-thread global accesses waste DRAM cache-line bandwidth"),
             String::from("convert data layout to SoA (unit stride) or vectorize with `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
         ))
@@ -484,8 +484,8 @@ fn build_web_kernel_report(
     if(ssa_a.divergent_barriers > 0 and { not(has_cat(&findings, "divergent_barrier")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU004", "error", "divergent_barrier",
-            str_cat(("potential deadlock: barrier reachable inside divergent SSA control flow in kernel `", ks.name.as_str(), "`")),
-            str_cat((ssa_a.divergent_barriers, " barrier block(s) not post-dominating a thread-dependent branch")),
+            "potential deadlock: barrier reachable inside divergent SSA control flow in kernel `" + ks.name.as_str() + "`",
+            "" + ssa_a.divergent_barriers + " barrier block(s) not post-dominating a thread-dependent branch",
             String::from("divergent `bar.sync` / `gpu_syncthreads` causes undefined behavior or GPU warp deadlock"),
             String::from("hoist barriers to uniform control flow or enforce uniformity with linear `BlockToken<P>`")
         ))
@@ -494,9 +494,9 @@ fn build_web_kernel_report(
         let sev = if(eff_smem > spec.max_smem_per_block) { "error" } else { "warning" };
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU006", sev, "smem_budget",
-            str_cat(("shared memory usage (", eff_smem, " B) exceeds standard 48 KB static limit on ", spec.id.as_str(), " (max ", spec.max_smem_per_block, " B/block)")),
-            str_cat(("static SMEM = ", eff_smem, " B (limits SM concurrency)")),
-            str_cat(("on ", spec.id.as_str(), ", max SMEM/SM is ", spec.max_smem_per_sm, " B and max SMEM/block is ", spec.max_smem_per_block, " B")),
+            "shared memory usage (" + eff_smem + " B) exceeds standard 48 KB static limit on " + spec.id.as_str() + " (max " + spec.max_smem_per_block + " B/block)",
+            "static SMEM = " + eff_smem + " B (limits SM concurrency)",
+            "on " + spec.id.as_str() + ", max SMEM/SM is " + spec.max_smem_per_sm + " B and max SMEM/block is " + spec.max_smem_per_block + " B",
             String::from("reduce tile footprint or use dynamic shared memory with opt-in `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`")
         ))
     };
@@ -504,8 +504,8 @@ fn build_web_kernel_report(
         let occ_s = fmt_pct_x10(occ_pct);
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU007", "warning", "register_pressure",
-            str_cat(("high register pressure in kernel `", ks.name.as_str(), "`: ", eff_regs, " regs/thread (occupancy ", occ_s.as_str(), " on ", spec.id.as_str(), ")")),
-            str_cat((eff_regs, " registers/thread (", occ_s.as_str(), " occupancy)")),
+            "high register pressure in kernel `" + ks.name.as_str() + "`: " + eff_regs + " regs/thread (occupancy " + occ_s.as_str() + " on " + spec.id.as_str() + ")",
+            "" + eff_regs + " registers/thread (" + occ_s.as_str() + " occupancy)",
             String::from("exceeding 64 registers/thread caps occupancy below 50% on 64-warp SMs and risks register spilling"),
             String::from("shorten live ranges, split fused loops, or add `#[maxnreg(64)]` / `#[launch_bounds(256, 2)]`")
         ))
@@ -635,7 +635,7 @@ pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, t
         let is_gpu = t == "wgsl" or { t == "ptx" } or { t == "ptx_sm120a" } or { t == "spirv" };
         let valid_tgt = is_gpu or { t == "core" } or { t == "ssa" } or { t == "c" };
         if(not(valid_tgt)) {
-            let msg = str_cat(("gloriousc: unsupported target `", t, "` (expected wgsl, ptx, ptx_sm120a, spirv, core, ssa, c)"));
+            let msg = "gloriousc: unsupported target `" + t + "` (expected wgsl, ptx, ptx_sm120a, spirv, core, ssa, c)";
             set_result_str(2i32, msg.as_str());
             set_json_str("[]");
             return(2i32, @web_compile_target)
@@ -696,7 +696,7 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
         let spec = match(arch_spec(arch_name)) {
             Some(s) => s,
             None =>
-                let msg = str_cat(("glorious-gpu-inspect: unsupported arch `", arch_name, "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)"));
+                let msg = "glorious-gpu-inspect: unsupported arch `" + arch_name + "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)";
                 set_result_str(2i32, msg.as_str());
                 set_json_str("");
                 return(2i32, @web_gpu_inspect)
@@ -723,7 +723,7 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                     lower_direct_with_fs(&mut src, &mut cx, true)
                 });
                 if(not(d.error.is_empty())) {
-                    let msg = str_cat(("glorious-gpu-inspect: lowering failed: ", d.error.as_str()));
+                    let msg = "glorious-gpu-inspect: lowering failed: " + d.error.as_str();
                     set_result_str(1i32, msg.as_str());
                     set_json_str("");
                     return(1i32, @web_gpu_inspect)

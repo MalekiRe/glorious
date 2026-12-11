@@ -333,7 +333,7 @@ fn test_tracking_basic() {
         let mut m: HashMap<i64, String> = HashMap::new();
         let mut k = 0i64;
         while({ k < 30i64 }) {
-            HashMap::insert(&mut m, k, str_cat(("key_", k)));
+            HashMap::insert(&mut m, k, "key_" + k);
             k = k + 1i64
         };
         let b = Box::new(1234i64);
@@ -361,7 +361,7 @@ fn test_assert_no_leaks_clean() {
         let mut v: Vec<String> = Vec::new();
         let mut i = 0i64;
         while({ i < 50i64 }) {
-            Vec::push(&mut v, str_cat(("item-", i)));
+            Vec::push(&mut v, "item-" + i);
             i = i + 1i64
         };
         let mut m: HashMap<String, i64> = HashMap::new();
@@ -627,7 +627,7 @@ fn test_multithreaded_isolation() {
             let (n, st) = with_tracking_alloc {
                 let mut v: Vec<String> = Vec::new();
                 let mut i = 0i64;
-                while({ i < 20i64 }) { Vec::push(&mut v, str_cat(("mt_", i))); i = i + 1i64 };
+                while({ i < 20i64 }) { Vec::push(&mut v, "mt_" + i); i = i + 1i64 };
                 v.len() as i64
             };
             if(n != 20i64 or { st.alloc_count == 0usize } or { st.free_count != st.alloc_count } or { st.live_bytes != 0usize }) {

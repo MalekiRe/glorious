@@ -40,7 +40,7 @@ pub fn checked(r: &mut Resolved) {
 
 // Format a diagnostic message with optional `help` and `note` suffixes.
 fn format_diag_message(within: &str, msg: &str, help: &str, note: &str) -> String {
-    let mut out = if(within.len() > 0) { str_cat((within, msg)) } else { String::from(msg) };
+    let mut out = if(within.len() > 0) { "" + within + msg } else { String::from(msg) };
     if(help.len() > 0 and { find_substr(out.as_str(), help).is_none() }) {
         out.push_str("\nhelp: ");
         out.push_str(help)
@@ -127,7 +127,7 @@ fn push_rich_diag(
                     mname.push_str(there[j].as_str());
                     j = j + 1
                 };
-                let mut said = str_cat(("module `", mname.as_str(), "`"));
+                let mut said = "module `" + mname.as_str() + "`";
                 let at_sub = if(stmt != NO and { stmt != NONE }) { stmt } else { a };
                 if(at_sub < p.files[ef].tree.text.len()) {
                     let (ln, cl) = crate::front::syntax::line_col(p.files[ef].tree.text.as_str(), at_sub);
@@ -979,7 +979,7 @@ fn shown_ownership_meta(p: &Program, cx: &Cx, shown: &str) -> String {
     if(s.len() == 0 or { s == "_" }) { String::new() }
     else if(s.starts_with("fn(")) {
         match(closure_effect_suffix(s)) {
-            Some(row) => str_cat(("*Effects:* `/ ", row.as_str(), "`")),
+            Some(row) => "*Effects:* `/ " + row.as_str() + "`",
             None => String::from("*Effects:* `/ {}` (pure)")
         }
     } else if(s.starts_with("&mut ")) {
@@ -1010,7 +1010,7 @@ fn fn_effects_meta(p: &Program, cx: &mut Cx, sig: Sig) -> String {
     if(cx.s.nodes[fx].k != T_FN) { String::new() } else {
         let row = written_row(p, &*cx, t);
         if(row.as_str() == "{}") { String::from("*Effects:* `/ {}` (pure)") }
-        else { str_cat(("*Effects:* `/ ", row.as_str(), "`")) }
+        else { "*Effects:* `/ " + row.as_str() + "`" }
     }
 }
 
@@ -1095,7 +1095,7 @@ fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Optio
                 };
                 let (cs, ce) = Tree::span(t, target_n);
                 match(span_type(&*cx, f, cs, ce)) {
-                    Some(ty) => return(Some((str_cat(("await: ", ty.as_str())), shown_ownership_meta(p, &*cx, ty.as_str()), String::new())), @hover_info),
+                    Some(ty) => return(Some(("await: " + ty.as_str(), shown_ownership_meta(p, &*cx, ty.as_str()), String::new())), @hover_info),
                     None => ()
                 }
             };
@@ -1115,7 +1115,7 @@ fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Optio
                 if(Tree::kind(t, owner[tok]) == Kind::LabelExpr) {
                     let (ls, le) = Tree::span(t, owner[tok]);
                     match(span_type(&*cx, f, ls, le)) {
-                        Some(ty) => return(Some((str_cat(("@", word, ": ", ty.as_str())), String::new(), String::new())), @hover_info),
+                        Some(ty) => return(Some(("@" + word + ": " + ty.as_str(), String::new(), String::new())), @hover_info),
                         None => ()
                     }
                 };

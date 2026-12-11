@@ -89,7 +89,7 @@ struct Speed(i64)
 struct Carrier
 struct Update
 
-fn say_all(lines: Vec<String>) / Console { for(0..len_at(&lines)) { i => say(&lines[i]); } }
+fn say_all(lines: Vec<String>) / Console { for(0..len_at(&lines)) { i => println(&lines[i]); } }
 fn list<T>(items: Vec<T>) -> String where T: Display { if(len_at(&items) == 0) { String::from("none") } else { join(items, ", ") } }
 
 // ---- Systems
@@ -130,7 +130,7 @@ fn keep_formation(convoy: &mut Query<(To<Follows, (&Pos,)>, (&Gap, &mut Pos))>) 
 fn harbor_log(moved: &mut Query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,)>), (Relinked<DockedAt>,)>) / Console {
     moved.for_each() { ship, dock, station =>
         let at: &str = match(station) { Some((s,)) => s.0, None => "?" };
-        say(String::from("  harbor: ") + ship.0 + " at " + at + ", berth " + dock.relation.berth.to_string().as_str());
+        println(String::from("  harbor: ") + ship.0 + " at " + at + ", berth " + dock.relation.berth.to_string().as_str());
     }
 }
 // Station rosters, two joins deep: docked ships, then each ship's pilot.
@@ -143,7 +143,7 @@ fn rosters(stations: &mut Query<(&Name, &Cargo, From<DockedAt, (&Name, From<Pilo
             let pilots = &entry.1;
             Vec::push(&mut shown, if(len_at(pilots) > 0) { let (p,) = pilots[0]; String::from(ship.0) + " (" + p.0 + ")" } else { String::from(ship.0) + " (no pilot)" });
 };
-        if(if(len_at(&shown) > 0) { true } else { cargo.0 > 0 }) { say(String::from("  ") + station.0 + " holds " + cargo.0.to_string().as_str() + " cargo; docked: " + list(shown).as_str()) };
+        if(if(len_at(&shown) > 0) { true } else { cargo.0 > 0 }) { println(String::from("  ") + station.0 + " holds " + cargo.0.to_string().as_str() + " cargo; docked: " + list(shown).as_str()) };
     }
 }
 // Read-only joins both ways.
@@ -178,7 +178,7 @@ fn main() -> i64 {
             if(launched.0) { () } else {
                 launched.0 = true;
                 carriers.for_each() { carrier, name =>
-                    say(String::from("  ") + name.0 + " launches 2 drones");
+                    println(String::from("  ") + name.0 + " launches 2 drones");
                     discard(commands.spawn((Name("drone-a"), Aboard.to(carrier))));
                     discard(commands.spawn((Name("drone-b"), Aboard.to(carrier))));
                 }
@@ -223,30 +223,30 @@ fn main() -> i64 {
     discard(app.world.relate(vex, Hunting, kestrel));
     discard(app.world.relate(vex, Hunting, osprey));
 
-    say("== frame 1");
+    println("== frame 1");
     app.emit(&Update);
 
-    say("== frame 2: Osprey moves to Vesta, Grace takes the Heron, Vex drops the Kestrel");
+    println("== frame 2: Osprey moves to Vesta, Grace takes the Heron, Vex drops the Kestrel");
     discard(app.world.insert(osprey, Cargo(9)));
     discard(app.world.insert(osprey, DockedAt { berth: 3 }.to(vesta)));
     discard(app.world.relate(grace, Piloting, heron));
     discard(app.world.unlink<Hunting>(vex, kestrel));
     // (The convoy cannot close on itself: relating would abort the program,
     // so it is not tried. Kestrel leads Osprey, which Heron follows.)
-    say(String::from("  (Kestrel following Heron would be refused: Follows is acyclic; ") + (len_at(&app.world.descendants<Follows>(kestrel))).to_string().as_str() + " follow Kestrel)");
+    println(String::from("  (Kestrel following Heron would be refused: Follows is acyclic; ") + (len_at(&app.world.descendants<Follows>(kestrel))).to_string().as_str() + " follow Kestrel)");
     app.emit(&Update);
 
-    say("== frame 3: Dauntless is lost; Ceres closes");
+    println("== frame 3: Dauntless is lost; Ceres closes");
     let drones = len_at(&app.world.descendants<Aboard>(dauntless));
     discard(app.world.despawn(dauntless));
     discard(app.world.despawn(ceres));
     let mut aboard = app.world.query_filtered<(Entity,), (Related<Aboard>,), _>();
     let left = aboard.count();
     discard(aboard);
-    say(String::from("  ") + drones.to_string().as_str() + " drones were aboard, " + left.to_string().as_str() + " remain");
+    println(String::from("  ") + drones.to_string().as_str() + " drones were aboard, " + left.to_string().as_str() + " remain");
     let docked = len_at(&app.world.targets<DockedAt, _>(kestrel)) > 0;
     let at_vesta = len_at(&app.world.sources<DockedAt>(vesta));
-    say(String::from("  Kestrel docked: ") + (if(docked) { "true" } else { "false" }) + ", Vesta's ships: " + at_vesta.to_string().as_str());
+    println(String::from("  Kestrel docked: ") + (if(docked) { "true" } else { "false" }) + ", Vesta's ships: " + at_vesta.to_string().as_str());
     app.emit(&Update);
     0
 }

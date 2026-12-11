@@ -56,13 +56,13 @@ Create a file called `hello.glorious` (or inspect `book/examples/ch01_hello.glor
 // book/examples/ch01_hello.glorious
 
 fn greet(target: &str) -> String {
-    str_cat(("Hello, ", target, "!"))
+    "Hello, " + target + "!"
 }
 
 fn main() / {Console} {
     let msg = greet("Glorious");
-    say(msg);
-    say(str_cat(("2 + 2 = ", format(&(2 + 2)))))
+    println(msg);
+    println("2 + 2 = " + format(&(2 + 2)))
 }
 ```
 
@@ -160,7 +160,7 @@ For example, forgetting to declare an effect on a helper function produces:
 error[E0202]: unhandled effect `Console` in `announce`
   ╭─[hello.glorious:4:5]
   │
-4 │     say("working")
+4 │     println("working")
   │     ^^^^^^^^^^^^^^ performs `Console`
   │
   ├─ help: add `/ {Console}` to the signature of `announce`

@@ -71,7 +71,7 @@ fn arr_get(a: [i64; 3], i: usize) -> i64 {
     a[i]
 }
 fn main() / Console {
-    say(arr_get([10, 20, 30], 5usize))
+    println(arr_get([10, 20, 30], 5usize))
 }
 EOF
 run_native_trap "arr_oob" "$work/arr_oob.glorious" \
@@ -84,7 +84,7 @@ fn arr_const(a: [i64; 3]) -> i64 {
     a[4usize]
 }
 fn main() / Console {
-    say(arr_const([1, 2, 3]))
+    println(arr_const([1, 2, 3]))
 }
 EOF
 run_native_trap "arr_const_oob" "$work/arr_const_oob.glorious" \
@@ -98,7 +98,7 @@ fn slice_get(s: &[i64], i: usize) -> i64 {
 }
 fn main() / Console {
     let a: [i64; 3] = [10, 20, 30];
-    say(slice_get(&a, 7usize))
+    println(slice_get(&a, 7usize))
 }
 EOF
 run_native_trap "slice_oob" "$work/slice_oob.glorious" \
@@ -113,7 +113,7 @@ fn vec_get(v: &Vec<i64>, i: usize) -> i64 {
 }
 fn main() / Console {
     let v = Vec::from_array([10, 20, 30]);
-    say(vec_get(&v, 9usize))
+    println(vec_get(&v, 9usize))
 }
 EOF
 run_native_trap "vec_oob" "$work/vec_oob.glorious" \
@@ -127,7 +127,7 @@ fn do_div(a: i64, b: i64) -> i64 {
     a / b
 }
 fn main() / Console {
-    say(do_div(42, 0))
+    println(do_div(42, 0))
 }
 EOF
 run_native_trap "div0" "$work/div0.glorious" \
@@ -140,7 +140,7 @@ fn do_rem(a: i64, b: i64) -> i64 {
     a % b
 }
 fn main() / Console {
-    say(do_rem(42, 0))
+    println(do_rem(42, 0))
 }
 EOF
 run_native_trap "rem0" "$work/rem0.glorious" \
@@ -154,7 +154,7 @@ fn do_min_div(a: i64, b: i64) -> i64 {
 }
 fn main() / Console {
     let min_v: i64 = -9223372036854775807 - 1;
-    say(do_min_div(min_v, -1))
+    println(do_min_div(min_v, -1))
 }
 EOF
 run_native_trap "div_min" "$work/div_min.glorious" \
@@ -168,7 +168,7 @@ fn bad_add(x: i64) -> i64 {
     x + 1i64
 }
 fn main() / Console {
-    say(bad_add(9223372036854775807i64))
+    println(bad_add(9223372036854775807i64))
 }
 EOF
 run_native_trap "ovf_add" "$work/ovf_add.glorious" \
@@ -181,7 +181,7 @@ fn bad_sub(x: u64) -> u64 {
     x - 1u64
 }
 fn main() / Console {
-    say(bad_sub(0u64))
+    println(bad_sub(0u64))
 }
 EOF
 run_native_trap "ovf_sub" "$work/ovf_sub.glorious" \
@@ -194,7 +194,7 @@ fn bad_mul(x: i64) -> i64 {
     x * 2i64
 }
 fn main() / Console {
-    say(bad_mul(9223372036854775807i64))
+    println(bad_mul(9223372036854775807i64))
 }
 EOF
 run_native_trap "ovf_mul" "$work/ovf_mul.glorious" \
@@ -207,7 +207,7 @@ fn bad_cast(x: i64) -> u8 {
     x as u8
 }
 fn main() / Console {
-    say(bad_cast(300i64))
+    println(bad_cast(300i64))
 }
 EOF
 run_native_trap "cast_ovf" "$work/cast_ovf.glorious" \
@@ -227,7 +227,7 @@ fn outer_caller(x: i64) -> i64 {
 }
 
 fn main() / Console {
-    say(outer_caller(1))
+    println(outer_caller(1))
 }
 EOF
 if "$G" native -g "$work/nested_bt.glorious" -o "$work/nested_bt" --library "$lib" >"$work/nb.c.out" 2>"$work/nb.c.err"; then

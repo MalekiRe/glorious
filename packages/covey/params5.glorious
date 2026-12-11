@@ -80,49 +80,49 @@ fn main() -> i64 {
     let global = app.world.spawn_bundle((Value(5), Global));
     let ordinary = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
-    say(value(&app.world, global));
-    say(value(&app.world, ordinary));
-    say("--");
+    println(value(&app.world, global));
+    println(value(&app.world, ordinary));
+    println("--");
 
     let mut app = App::new().register<Value>().register<Global>().add_systems(Update, mix).build();
     let global = app.world.spawn_bundle((Value(5), Global));
     let ordinary = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
-    say(value(&app.world, global));
-    say(value(&app.world, ordinary));
-    say("--");
+    println(value(&app.world, global));
+    println(value(&app.world, ordinary));
+    println("--");
 
     let mut app = App::new().register<Step>().register<Position>().register<Velocity>()
         .add_systems(Update, (parallel((move_by, scale_by)), integrate).chain()).build();
     let global = app.world.spawn_bundle((Step(3),));
     let entity = app.world.spawn_bundle((Position(1), Velocity(2)));
     app.emit(&Update);
-    say(match(app.world.get<Position>(entity)) { Some(p) => p.0, None => 0 });
-    say(match(app.world.get<Velocity>(entity)) { Some(v) => v.0, None => 0 });
-    say(match(app.world.get<Step>(global)) { Some(s) => s.0, None => 0 });
-    say("--");
+    println(match(app.world.get<Position>(entity)) { Some(p) => p.0, None => 0 });
+    println(match(app.world.get<Velocity>(entity)) { Some(v) => v.0, None => 0 });
+    println(match(app.world.get<Step>(global)) { Some(s) => s.0, None => 0 });
+    println("--");
 
     let mut app = App::new().register<Log>().register<Enabled>().register<Value>()
         .add_systems(Update, (record, (record, record).chain()).run_if(every_other)).build();
     let global = app.world.spawn_bundle((Log(Vec::new()), Enabled(true)));
     let entity = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     set_enabled(&mut app.world, global, false);
     app.emit(&Update);
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     set_enabled(&mut app.world, global, true);
     set_value(&mut app.world, entity, 0);
     app.emit(&Update);
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     set_value(&mut app.world, entity, 1);
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     app.emit(&Update);
-    say(logged(&app.world, global));
+    println(logged(&app.world, global));
     0
 }

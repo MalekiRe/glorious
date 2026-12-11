@@ -923,7 +923,7 @@ fn mock_canvas_rect(st: &mut BrowserMockState, sel: String, x: f64, y: f64, w: f
 }
 
 fn mock_webgpu_dispatch(st: &mut BrowserMockState, wgsl: String, entry: String, wgx: u32, in_buf: Vec<u8>, out_len: usize) -> Result<Vec<u8>, BrowserError> {
-    let desc = str_cat((entry.as_str(), "@", wgx as usize, ":", Vec::len(&in_buf), "->", out_len));
+    let desc = entry.as_str() + "@" + wgx as usize + ":" + Vec::len(&in_buf) + "->" + out_len;
     Vec::push(&mut st.webgpu_dispatches, desc);
     let _ = wgsl;
     // Default pure-CPU mock: pass through / zero-pad to `out_len` bytes.

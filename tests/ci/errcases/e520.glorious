@@ -8,4 +8,4 @@ impl<S> Wrap<S> for B { type Out = _; fn wrap(b: B, s: S) -> _ { helper(s) } }
 trait Shout<S> { type Out; fn shout(Self, S) -> Self::Out; }
 struct C
 impl<S> Shout<S> for C { type Out = _; fn shout(c: C, s: S) -> _ { format(&s) + "!" } }
-fn main() -> i64 { let (n, s) = A.make(); say(s); say(C.shout(7)); let xs = B.wrap(5); let ys = B.wrap("a"); n + len_at(&xs) + len_at(&ys) }
+fn main() -> i64 { let (n, s) = A.make(); println(s); println(C.shout(7)); let xs = B.wrap(5); let ys = B.wrap("a"); n + len_at(&xs) + len_at(&ys) }
