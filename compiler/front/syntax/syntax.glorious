@@ -2,6 +2,7 @@
 // parser that makes it (`parse`), which reads as the compiler does and goes
 // on past what is wrong.
 pub mod tree;
+pub mod checks;
 pub mod parse;
 
 pub use tree::{
@@ -10,4 +11,5 @@ pub use tree::{
     own_token_after, first_expr_kid, first_pat_kid, first_type_kid, first_kind_kid,
     ast_hash_text, ast_hash_recs, ast_hex, encode_tree, decode_tokens, decode_tree_with_toks, decode_tree, decode_tree_slice
 };
-pub use parse::{parse, parse_with, parse_lexed, records_of_toks, c_type, is_builtin_type};
+pub use checks::{c_type, is_builtin_type};
+pub use parse::{parse, parse_with, parse_lexed, records_of_toks};
