@@ -4,10 +4,11 @@
 use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 pub mod model;
 pub mod declare;
+pub mod match_tree;
 pub mod infer;
 
-pub use model::{Store, NONE, show};
-pub use declare::{Cx, TErr};
+pub use model::{Store, TrailVec, TrailMark, StoreMark, NONE, show};
+pub use declare::{Cx, CxSnapshot, TErr};
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -662,7 +663,8 @@ fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
     let mut cx = new_cx(p);
     cx.record_hover = false;
     Vec::clear(&mut cx.s.nodes); Vec::clear(&mut cx.s.kids);
-    Vec::clear(&mut cx.s.binds); Vec::clear(&mut cx.s.lits);
+    TrailVec::clear(&mut cx.s.binds); TrailVec::clear(&mut cx.s.lits);
+    Vec::clear(&mut cx.s.ref_log);
     Vec::clear(&mut cx.s.heads); HashMap::clear(&mut cx.s.head_of);
     Vec::clear(&mut cx.s.names); HashMap::clear(&mut cx.s.name_of);
     cx.s.unit = cx_get_opt(b, &mut pos, &mut ok);
@@ -684,13 +686,13 @@ fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
     Vec::reserve(&mut cx.s.kids, nk);
     for(0..nk) { _ => Vec::push(&mut cx.s.kids, cx_get_opt(b, &mut pos, &mut ok)) };
     let nb = cx_get_u32(b, &mut pos, &mut ok);
-    Vec::reserve(&mut cx.s.binds, nb);
-    for(0..nb) { _ => Vec::push(&mut cx.s.binds, cx_get_opt(b, &mut pos, &mut ok)) };
+    TrailVec::reserve(&mut cx.s.binds, nb);
+    for(0..nb) { _ => TrailVec::push(&mut cx.s.binds, cx_get_opt(b, &mut pos, &mut ok)) };
     let nl = cx_get_u32(b, &mut pos, &mut ok);
-    Vec::reserve(&mut cx.s.lits, nl);
+    TrailVec::reserve(&mut cx.s.lits, nl);
     for(0..nl) { _ =>
         let lb = cx_get_u8(b, &mut pos, &mut ok);
-        Vec::push(&mut cx.s.lits, if(lb == 1u8) { LitKind::Int } else if(lb == 2u8) { LitKind::Float } else { LitKind::Plain })
+        TrailVec::push(&mut cx.s.lits, if(lb == 1u8) { LitKind::Int } else if(lb == 2u8) { LitKind::Float } else { LitKind::Plain })
     };
     let nh = cx_get_u32(b, &mut pos, &mut ok);
     Vec::reserve(&mut cx.s.heads, nh);

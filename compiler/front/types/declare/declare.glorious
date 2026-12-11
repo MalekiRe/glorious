@@ -6,11 +6,11 @@ use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_type, each_kid, each_own_tok, own_last_ident, own_has_text, first_type_kid};
 use crate::front::names::{Program, Target, refers_at, NO};
-use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD, K_OP};
+use crate::front::names::{K_CTOR, K_CONST, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD, K_OP};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
-use crate::front::types::model::{Store, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_PARAM, T_RIGID, T_LIFE, HRTB_LIFE};
+use crate::front::types::model::{Store, TrailVec, TrailMark, StoreMark, store_mark, store_commit, store_rollback, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_PARAM, T_RIGID, T_LIFE, HRTB_LIFE};
 use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, row_node, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
 pub enum Variance { Bivariant, Covariant, Contravariant, Invariant }
@@ -53,7 +53,7 @@ pub struct Cx {
     pub errors: Vec<TErr>, pub err_stmt: usize, pub err_within: String,
     pub coercions: Vec<usize>, pub expr_coerce: HashMap<usize, (usize, usize, usize)>, pub impls_of: HashMap<usize, Vec<usize>>,
     pub file: usize, pub module: usize, pub locals: HashMap<usize, usize>,
-    pub pends: Vec<Pend>, pub peqs: Vec<(usize, usize, usize)>, pub peq_pends: HashMap<usize, Bool>, pub peq_gat: HashMap<usize, Vec<usize>>, pub solved_pends: HashMap<(usize, (usize, usize)), Bool>, pub assumed: Vec<BoundI>,
+    pub pends: TrailVec<Pend>, pub peqs: TrailVec<(usize, usize, usize)>, pub peq_pends: HashMap<usize, Bool>, pub peq_gat: HashMap<usize, Vec<usize>>, pub solved_pends: HashMap<(usize, (usize, usize)), Bool>, pub assumed: Vec<BoundI>,
     pub litvars: Vec<usize>, pub open_lits: Vec<usize>,
     pub all_bind_tys: Vec<(usize, usize, usize)>, pub all_call_targs: Vec<(usize, usize, Vec<usize>)>, pub record_hover: Bool,
     pub fn_saved: HashMap<usize, usize>, pub saved_locals: Vec<HashMap<usize, usize>>, pub saved_lits: Vec<Vec<usize>>, pub saved_quiet: Vec<Bool>,
@@ -94,7 +94,7 @@ pub fn new_cx(p: &Program) -> Cx {
          ctors: Vec::new(), ctor_of: HashMap::new(), fnames: Vec::new(), types: Vec::new(), type_of: HashMap::new(),
          traits: Vec::new(), trait_of: HashMap::new(), anames: Vec::new(), adefaults: Vec::new(), ahas_default: Vec::new(), impls: Vec::new(), impl_fns: Vec::new(),
          impl_sig: HashMap::new(), inherent: HashMap::new(), drop_decls: Vec::new(), errors: Vec::new(), err_stmt: NONE, err_within: String::new(),
-         coercions: Vec::new(), expr_coerce: HashMap::new(), impls_of: HashMap::new(), file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), peq_pends: HashMap::new(), peq_gat: HashMap::new(), solved_pends: HashMap::new(),
+         coercions: Vec::new(), expr_coerce: HashMap::new(), impls_of: HashMap::new(), file: 0, module: 0, locals: HashMap::new(), pends: TrailVec::new(), peqs: TrailVec::new(), peq_pends: HashMap::new(), peq_gat: HashMap::new(), solved_pends: HashMap::new(),
          assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(), all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
          fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(), bind_log: Vec::new(),
          self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(),
@@ -121,6 +121,77 @@ pub fn new_cx(p: &Program) -> Cx {
          assoc_resolved: HashMap::new(),
          assoc_life_checks: Vec::new(),
          trait_supers: HashMap::new() }
+}
+
+pub struct CxSnapshot {
+    store: StoreMark,
+    pends: TrailMark,
+    peqs: TrailMark,
+    prev_trial_failed: Bool
+}
+impl Use<[1, 1]> for CxSnapshot {}
+
+pub fn cx_snapshot(cx: &mut Cx) -> CxSnapshot {
+    let prev = cx.trial_failed;
+    cx.trial_failed = false;
+    CxSnapshot {
+        store: store_mark(&mut cx.s),
+        pends: TrailVec::mark(&mut cx.pends),
+        peqs: TrailVec::mark(&mut cx.peqs),
+        prev_trial_failed: prev
+    }
+}
+pub fn cx_commit(cx: &mut Cx, snap: CxSnapshot) {
+    let CxSnapshot { store, pends, peqs, prev_trial_failed } = snap;
+    store_commit(&mut cx.s, store);
+    TrailVec::commit_clear(&mut cx.pends);
+    TrailVec::commit_clear(&mut cx.peqs);
+    let _ = (pends, peqs);
+    cx.trial_failed = prev_trial_failed or { cx.trial_failed }
+}
+pub fn cx_rollback(cx: &mut Cx, snap: CxSnapshot) {
+    let CxSnapshot { store, pends, peqs, prev_trial_failed } = snap;
+    store_rollback(&mut cx.s, store);
+    TrailVec::rollback(&mut cx.pends, pends);
+    TrailVec::rollback(&mut cx.peqs, peqs);
+    cx.trial_failed = prev_trial_failed
+}
+pub fn with_cx_rollback<R, F>(cx: &mut Cx, body: F) -> R
+where F: for<'a> Fn<(&'a mut Cx,), Output = R>, F: Use<[0, 1]>, F: Returns, R: Use<[1, 1]> {
+    let snap = cx_snapshot(cx);
+    let out = body(cx);
+    cx_rollback(cx, snap);
+    out
+}
+pub fn try_cx<F>(cx: &mut Cx, body: F) -> Bool
+where F: for<'a> Fn<(&'a mut Cx,), Output = Bool>, F: Use<[0, 1]>, F: Returns {
+    let snap = cx_snapshot(cx);
+    let ok = body(cx);
+    if(ok) { cx_commit(cx, snap) } else { cx_rollback(cx, snap) };
+    ok
+}
+pub fn mark_pend_done(cx: &mut Cx, q: usize) {
+    let mut pq = cx.pends[q];
+    if(not(pq.done)) { pq.done = true; TrailVec::set(&mut cx.pends, q, pq) };
+}
+
+pub fn ctor_of_decl(p: &Program, d: usize) -> usize {
+    if(d >= p.decls.len()) { NONE }
+    else if(p.decls[d].kind == K_CTOR) { d }
+    else if(p.decls[d].kind == K_CONST and { p.decls[d].file != NO }) {
+        let (file, t, mut out) = (p.decls[d].file, ftree(p, p.decls[d].file), NONE);
+        each_kid(t, p.decls[d].node) { k => if(t.nodes[k].kind == Kind::NameExpr) { let c = path_decl(p, file, p.decls[d].home, k, S_VALUE); if(c != NONE and { p.decls[c].kind == K_CTOR }) { out = c }; }; };
+        out
+    } else { NONE }
+}
+pub fn struct_ctor(p: &Program, d: usize) -> usize {
+    let (mut found, end, mut k) = (NONE, if(d + 3 < p.decls.len()) { d + 3 } else { p.decls.len() }, d + 1);
+    while({ found == NONE and { k < end } }) { if(p.decls[k].kind == K_CTOR and { p.decls[k].owner == d }) { found = k }; k = k + 1 };
+    if(found != NONE) { found }
+    else { find_idx(p.decls.len()) { i => p.decls[i].kind == K_CTOR and { p.decls[i].owner == d } and { p.decls[i].file != NO } and { Tree::kind(ftree(p, p.decls[i].file), p.decls[i].node) == Kind::Struct } } else { NONE } }
+}
+pub fn ctor_of_head(p: &Program, d: usize) -> usize {
+    if(d >= p.decls.len()) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, d) }
 }
 
 pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { "" + hd + "#" + name } else { cx.s.heads[h].name.as_str() + "#" + name } }
