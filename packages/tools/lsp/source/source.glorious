@@ -116,10 +116,10 @@ pub fn is_keyword(word: &str) -> Bool {
     let words = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
         "mod", "pub", "use", "const", "type", "where", "for", "in", "as", "unsafe", "extern", "return", "tail", "true",
         "false", "self", "Self", "super", "crate", "dyn", "static", "coerce", "infixl", "infixr", "prefix", "loop", "break", "continue",
-        "move", "defer", "is"];
+        "move", "defer", "is", "comptime"];
     let mut found = false;
     let mut i = 0;
-    while({ not(found) and { i < 44 } }) { found = words[i] == word; i = i + 1 };
+    while({ not(found) and { i < 45 } }) { found = words[i] == word; i = i + 1 };
     found
 }
 

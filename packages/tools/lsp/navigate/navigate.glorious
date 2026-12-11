@@ -24,7 +24,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::json::{Json};
-use std::host::{read_file, read_text, list_dir, file_kind, FileKind, FileRead, FileList};
+use std::host::{read_file, read_text, write_file, write_file_atomic, list_dir, file_kind, FileKind, FileRead, FileList, IoError};
 use crate::front::syntax::{Kind, Tree};
 use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of, file_of, key_of, NO};
 use crate::front::types::{Cx};
@@ -32,13 +32,22 @@ use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_T
 use crate::text::{line_starts, position};
 use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_word_token, is_keyword, owners, parents, range, in_attr};
 use crate::highlight::{written};
+use crate::project::{DepMount, discover};
 use crate::rpc::{member};
 
 // A program resolved: the path of its first module, the URI of each of its
 // files (that of the open document where one is open; none for a text the
 // compiler writes itself), where the lines of each of its own files start,
-// and its types once found (none, or one).
-pub struct Resolved { pub root: String, pub program: Program, pub uris: Vec<String>, pub starts: Vec<Vec<usize>>, pub cx: Vec<Cx> }
+// the original byte length of the root file (before any virtual `pub mod`
+// dependency mounts), and its types once found (none, or one).
+pub struct Resolved {
+    pub root: String,
+    pub program: Program,
+    pub uris: Vec<String>,
+    pub starts: Vec<Vec<usize>>,
+    pub root_orig_len: usize,
+    pub cx: Vec<Cx>
+}
 
 // A document's path, and the first module of its program.
 struct RootOf { path: String, root: String }
@@ -47,17 +56,27 @@ fn root_at(n: &Names, j: usize) -> &String { &n.roots[j].root }
 
 // The programs resolved, the first module found for each document's path,
 // where the library is when it is neither named nor above the first module,
-// and cached bytes of unopened library files so repeated edits avoid OS I/O.
+// `GLORIOUS_HOME` / `GLORIOUS_REGISTRY` for cached git/registry deps,
+// cached bytes of unopened library/dep files, and in-memory encoded ASTs so
+// unchanged stdlib & dependency files decode in < 1 ms with zero disk writes.
 pub struct Names {
     pub resolved: Vec<Resolved>,
     roots: Vec<RootOf>,
     library: String,
     compiler_library: String,
-    lib_cache: HashMap<String, Vec<u8>>
+    glorious_home: String,
+    glorious_registry: String,
+    lib_cache: HashMap<String, Vec<u8>>,
+    ast_cache: HashMap<String, Vec<u8>>
 }
 
-pub fn names(library: String, compiler_library: String) -> Names {
-    Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library, lib_cache: HashMap::new() }
+pub fn names(library: String, compiler_library: String, glorious_home: String, glorious_registry: String) -> Names {
+    Names {
+        resolved: Vec::new(), roots: Vec::new(),
+        library: library, compiler_library: compiler_library,
+        glorious_home: glorious_home, glorious_registry: glorious_registry,
+        lib_cache: HashMap::new(), ast_cache: HashMap::new()
+    }
 }
 
 fn is_under_dir(path: &str, dir: &str) -> Bool {
@@ -96,7 +115,8 @@ pub fn forget(n: &mut Names, path: &str) {
             None => ()
         }
     };
-    n.roots = kept_roots
+    n.roots = kept_roots;
+    let _ = HashMap::remove(&mut n.lib_cache, &String::from(path)); ()
 }
 
 // What a request is answered with: a result, or an error's code and why;
@@ -293,30 +313,162 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
     at
 }
 
+// Virtual prefix for pure in-memory AST caching (`front::types::load_cached`).
+const AST_CACHE_DIR: &'static str = "<lsp-ast-cache>";
+
+fn has_mod_decl(src: &str, name: &str) -> Bool {
+    let s1 = str_cat(("mod ", name, ";"));
+    let s2 = str_cat(("mod ", name, " {"));
+    let s3 = str_cat(("mod ", name, "{"));
+    src.contains(s1.as_str()) or { src.contains(s2.as_str()) } or { src.contains(s3.as_str()) }
+}
+
+fn find_virtual_real(map: &Vec<(String, String)>, vpath: &str) -> Option<String> {
+    for_n(map.len()) { i =>
+        when(map[i].0.as_str() == vpath) { return(Some(clone(&map[i].1)), @find_virtual_real) }
+    };
+    None
+}
+
+// Check if `path` is a virtual path inside one of `mounts` under `root_dir`:
+// returns `Some(None)` if it is the flat probe `<root_dir>/<dep>.glorious`
+// (so `front::names::load` falls through to `<root_dir>/<dep>/<dep>.glorious`),
+// or `Some(Some(real_path))` if it maps to a real dependency file.
+fn map_dep_virtual(root_dir: &str, mounts: &Vec<DepMount>, path: &str) -> Option<Option<String>> {
+    for_n(mounts.len()) { i =>
+        let m = &mounts[i];
+        let flat = joined(root_dir, str_cat((m.name.as_str(), ".glorious")).as_str());
+        when(path == flat.as_str()) { return(Some(None), @map_dep_virtual) };
+        let vpref = str_cat((joined(root_dir, m.name.as_str()), "/"));
+        when(path.starts_with(vpref.as_str())) {
+            let ventry = str_cat((vpref.as_str(), m.name.as_str(), ".glorious"));
+            let real = if(path == ventry.as_str()) {
+                clone(&m.entry_file)
+            } else {
+                joined(m.entry_dir.as_str(), path.slice(vpref.len(), path.len()))
+            };
+            return(Some(Some(real)), @map_dep_virtual)
+        }
+    };
+    None
+}
+
 // The program whose first module is `root`, its names resolved, as the
 // checker of types reads it; its files that are open read as the client
-// has them, and unopened library files served from `lib_cache`.
-fn read_files(docs: &Vec<Doc>, root: &str, library: &str, lib_cache: &mut HashMap<String, Vec<u8>>) -> Program / {FileRead} {
-    handle(crate::front::types::load(root, library)) {
+// has them, `Glorious.toml` dependencies virtually mounted with zero disk
+// writes, unopened library/dep files served from `lib_cache`, and encoded
+// CSTs cached in-memory in `ast_cache`.
+fn read_files(
+    docs: &Vec<Doc>,
+    root: &str,
+    library: &str,
+    mounts: &Vec<DepMount>,
+    lib_cache: &mut HashMap<String, Vec<u8>>,
+    ast_cache: &mut HashMap<String, Vec<u8>>
+) -> (Program, usize) / {FileRead} {
+    let root_dir = dir_of(root);
+    let mut virtual_to_real: Vec<(String, String)> = Vec::new();
+    let mut orig_root_len: usize = 0;
+    let mut prog = handle(crate::front::types::load_cached(root, library, AST_CACHE_DIR)) {
         read_file(path, k) =>
-            let got = match(open_text(docs, path.as_str())) {
-                Some(t) => Ok(t.as_bytes().to_vec()),
-                None =>
-                    if(library.len() > 0 and { path.as_str().starts_with(library) }) {
-                        match(HashMap::get(lib_cache, &path)) {
-                            Some(cached) => Ok(clone(cached)),
-                            None =>
-                                let key = clone(&path);
-                                match(read_file(path)) {
-                                    Ok(bytes) => HashMap::insert(lib_cache, key, clone(&bytes)); Ok(bytes),
-                                    Err(e) => Err(e)
-                                }
+            let got = if(path.as_str().starts_with("<lsp-ast-cache>/")) {
+                match(HashMap::get(ast_cache, &path)) {
+                    Some(cached) => Ok(clone(cached)),
+                    None => Err(IoError { code: 2 })
+                }
+            } else if(path.as_str() == root) {
+                let base = match(open_text(docs, root)) {
+                    Some(t) => Ok(t.as_bytes().to_vec()),
+                    None => read_file(clone(&path))
+                };
+                match(base) {
+                    Err(e) => Err(e),
+                    Ok(bytes) =>
+                        orig_root_len = bytes.len();
+                        if(mounts.len() == 0) { Ok(bytes) } else {
+                            match(String::from_utf8(bytes)) {
+                                Err(_) => match(open_text(docs, root)) { Some(t) => Ok(t.as_bytes().to_vec()), None => Err(IoError { code: 22 }) },
+                                Ok(mut txt) =>
+                                    let mut extra = String::new();
+                                    for_n(mounts.len()) { mi =>
+                                        let m = &mounts[mi];
+                                        when(m.entry_file.as_str() != root and { not(has_mod_decl(txt.as_str(), m.name.as_str())) }) {
+                                            extra.push_str("pub mod ");
+                                            extra.push_str(m.name.as_str());
+                                            extra.push_str(";\n")
+                                        }
+                                    };
+                                    when(extra.len() > 0) {
+                                        when(txt.len() > 0 and { not(txt.as_str().ends_with("\n")) }) { txt.push_str("\n") };
+                                        txt.push_str(extra.as_str())
+                                    };
+                                    Ok(txt.as_str().as_bytes().to_vec())
+                            }
                         }
-                    } else { read_file(path) }
+                }
+            } else {
+                match(if(mounts.len() > 0) { map_dep_virtual(root_dir, mounts, path.as_str()) } else { None }) {
+                    Some(None) => Err(IoError { code: 2 }),
+                    Some(Some(real)) =>
+                        let res = match(open_text(docs, real.as_str())) {
+                            Some(t) => Ok(t.as_bytes().to_vec()),
+                            None =>
+                                match(HashMap::get(lib_cache, &real)) {
+                                    Some(cached) => Ok(clone(cached)),
+                                    None =>
+                                        let rkey = clone(&real);
+                                        match(read_file(clone(&real))) {
+                                            Ok(bytes) => HashMap::insert(lib_cache, rkey, clone(&bytes)); Ok(bytes),
+                                            Err(e) => Err(e)
+                                        }
+                                }
+                        };
+                        when(res.is_ok()) { Vec::push(&mut virtual_to_real, (clone(&path), real)) };
+                        res,
+                    None =>
+                        match(open_text(docs, path.as_str())) {
+                            Some(t) => Ok(t.as_bytes().to_vec()),
+                            None =>
+                                if(library.len() > 0 and { path.as_str().starts_with(library) }) {
+                                    match(HashMap::get(lib_cache, &path)) {
+                                        Some(cached) => Ok(clone(cached)),
+                                        None =>
+                                            let key = clone(&path);
+                                            match(read_file(clone(&path))) {
+                                                Ok(bytes) => HashMap::insert(lib_cache, key, clone(&bytes)); Ok(bytes),
+                                                Err(e) => Err(e)
+                                            }
+                                    }
+                                } else { read_file(clone(&path)) }
+                        }
+                }
             };
             k(got),
+        write_file_atomic(path, bytes, k) =>
+            when(path.as_str().starts_with("<lsp-ast-cache>/")) {
+                HashMap::insert(ast_cache, path, bytes);
+                ()
+            };
+            k(Ok(())),
+        write_file(path, bytes, k) =>
+            when(path.as_str().starts_with("<lsp-ast-cache>/")) {
+                HashMap::insert(ast_cache, path, bytes);
+                ()
+            };
+            k(Ok(())),
         x => x
-    }
+    };
+    when(virtual_to_real.len() > 0) {
+        for_n(prog.files.len()) { fi =>
+            match(find_virtual_real(&virtual_to_real, prog.files[fi].path.as_str())) {
+                Some(real) =>
+                    prog.files[fi].path = real;
+                    prog.files[fi].library = true,
+                None => ()
+            }
+        }
+    };
+    (prog, orig_root_len)
 }
 
 // The program whose first module is `root`, resolved (once).
@@ -330,9 +482,16 @@ fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, 
             let library = if(n.library.len() > 0) { clone(&n.library) } else {
                 match(library_above(dir_of(root))) { Some(l) => l, None => clone(&n.compiler_library) }
             };
-            let program = read_files(docs, root, library.as_str(), &mut n.lib_cache);
+            let mounts = match(discover(root, n.glorious_home.as_str(), n.glorious_registry.as_str())) {
+                Some(proj) => proj.deps,
+                None => Vec::new()
+            };
+            let (program, orig_root_len) = read_files(docs, root, library.as_str(), &mounts, &mut n.lib_cache, &mut n.ast_cache);
             let (uris, starts) = places(docs, &program);
-            Vec::push(&mut n.resolved, Resolved { root: String::from(root), program: program, uris: uris, starts: starts, cx: Vec::new() });
+            Vec::push(&mut n.resolved, Resolved {
+                root: String::from(root), program: program, uris: uris, starts: starts,
+                root_orig_len: orig_root_len, cx: Vec::new()
+            });
             n.resolved.len() - 1
     }
 }
@@ -557,7 +716,7 @@ fn references_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, par
                 Declared(d) =>
                     let p0 = &n.resolved[primary].program;
                     let x = &p0.decls[d];
-                    if(x.file != NO and { is_own(p0, x.file) } and { x.start < x.end }) {
+                    if(x.file != NO and { x.start < x.end } and { not(p0.files[x.file].path.as_str().starts_with("<")) }) {
                         Some((clone(&p0.files[x.file].path), x.start, x.end))
                     } else { None }
             };
@@ -867,7 +1026,8 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
         let p = &r.program;
         for_n(p.decls.len()) { d =>
             let x = &p.decls[d];
-            when(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }) {
+            when(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }
+                and { not(x.file == 0 and { r.root_orig_len > 0 } and { x.start >= r.root_orig_len }) }) {
                 let sc = symbol_match_score(x.name.as_str(), query);
                 when(sc < 99) {
                     let uri = uri_at(r, x.file).as_str();

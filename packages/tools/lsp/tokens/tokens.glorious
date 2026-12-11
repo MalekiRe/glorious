@@ -161,7 +161,11 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
     else if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) { record_path(t, n, i) }
     // (A field named, or one written alone: what it binds or reads.)
     else if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
-    else if(k == Kind::FieldExpr) { if(is_callee(t, up, n)) { METHOD } else { PROPERTY } }
+    else if(k == Kind::FieldExpr) {
+        if(word == "await" and { n > 0 } and { Tree::kind(t, up[n]) == Kind::CallExpr } and { Tree::child(t, up[n], Kind::ArgList).is_none() }) { KEYWORD }
+        else if(is_callee(t, up, n)) { METHOD } else { PROPERTY }
+    }
+    else if(k == Kind::LabelExpr or { k == Kind::LabelScope }) { TYPE_PARAMETER }
     // (`Type<A>::f`: the type's name, then what of it is named.)
     else if(k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, up[n]) == Kind::TypePathExpr } and { up[n] + 1 == n }) {
         let (segs, at) = segment(t, n, i);
@@ -253,8 +257,12 @@ fn types_of(t: &Tree) -> Vec<i64> {
             while({ j < count and { is_trivia(t.tokens[j].kind) } }) { j = j + 1 };
             let next = if(j < count) { Some(t.tokens[j]) } else { None };
             let base = by_tokens(text, tok, prev, next);
-            if(tok.kind == TokenKind::Op and { Tree::token_text(t, i) == "!" } and { Tree::kind(t, owner[i]) == Kind::Attr }) {
+            let okind = Tree::kind(t, owner[i]);
+            if(tok.kind == TokenKind::Op and { Tree::token_text(t, i) == "!" } and { okind == Kind::Attr }) {
                 NONE
+            } else if(tok.kind == TokenKind::Punct and { okind == Kind::RangeExpr or { okind == Kind::RangePat } }
+                and { let tx = Tree::token_text(t, i); tx == "." or { tx == "=" } }) {
+                OPERATOR
             } else if(base == VARIABLE or { base == FUNCTION } or { base == TYPE } or { base == NAMESPACE }
                 or { base == KEYWORD and { in_attr(t, &owner, i) } }) {
                 let refined = by_tree(t, &up, owner[i], i);

@@ -76,7 +76,7 @@ pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
 
 // The modules a source has in files of their own, `mod name;`: each name
 // and the bytes of its name.
-fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
+pub fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
     let mut out = Vec::new();
     let mut words: Vec<Token> = Vec::new();
     for_n(Vec::len(tokens)) { i =>
@@ -99,7 +99,7 @@ fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
 
 // The module named first in `in `a::b::f`: ..` or `module `a::b`..`, where
 // it is one with a file of its own: the bytes of its name in `mod a;`.
-fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> {
+pub fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> {
     let after = if(message.starts_with("in `")) { Some(4) } else if(message.starts_with("module `")) { Some(8) } else { None };
     match(after) {
         None => None,
@@ -135,7 +135,7 @@ fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
 
 // Where what is said at a byte ends: at the end of the token there; one
 // character of white space, none of a line's end.
-fn said_end(s: &Source, at: usize) -> usize {
+pub fn said_end(s: &Source, at: usize) -> usize {
     let src = crate::source::text(s).as_bytes();
     let le = line_end(src, &s.starts, crate::text::line_of(&s.starts, at));
     match(token_at(&s.tree.tokens, at)) {
@@ -146,7 +146,7 @@ fn said_end(s: &Source, at: usize) -> usize {
 
 // A message with the names the compilers give nested functions,
 // `inner%1000007` (stage 1's), `inner%?` (stage 2's), as written: `inner`.
-fn shown(message: &str) -> String {
+pub fn shown(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let mut i = 0;
     let mut kept = 0;
@@ -167,11 +167,26 @@ fn shown(message: &str) -> String {
     out
 }
 
+// A secondary location attached to a diagnostic (LSP `DiagnosticRelatedInformation`).
+pub struct Related {
+    pub uri: String,
+    pub start_line: i64, pub start_col: i64,
+    pub end_line: i64, pub end_col: i64,
+    pub message: String
+}
+
 // A diagnostic: its bytes, its severity (the protocol's: 1 an error, 3
-// information), what it says, and whether it is at the place of the
-// source it is about (not at a `mod` for its file's, nor at the start for
-// what has no place).
-pub struct Said { pub from: usize, pub to: usize, pub severity: i64, pub message: String, pub placed: Bool }
+// information), optional error code (`E0200`, `E0304`, ...), what it says,
+// related secondary spans, and whether it is at the place of the source it
+// is about (not at a `mod` for its file's, nor at the start for what has no
+// place).
+pub struct Said {
+    pub from: usize, pub to: usize, pub severity: i64,
+    pub code: String,
+    pub message: String,
+    pub related: Vec<Related>,
+    pub placed: Bool
+}
 
 // The syntax tree's errors.
 pub fn syntax(s: &Source) -> Vec<Said> {
@@ -181,7 +196,13 @@ pub fn syntax(s: &Source) -> Vec<Said> {
         let d = Vec::index(diags, i);
         // (Where something is missing, the token there.)
         let to = if(d.end > d.start) { d.end } else { said_end(s, d.start) };
-        Vec::push(&mut out, Said { from: d.start, to: to, severity: 1, message: whole_chars(d.message.as_str()), placed: true })
+        Vec::push(&mut out, Said {
+            from: d.start, to: to, severity: 1,
+            code: String::new(),
+            message: whole_chars(d.message.as_str()),
+            related: Vec::new(),
+            placed: true
+        })
     };
     out
 }
@@ -216,7 +237,13 @@ pub fn compiled(s: &Source, found: &Vec<Found>) -> Vec<Said> {
                 }
         };
         let severity = if(f.line == 0 and { message.as_str() == "the program has no `main` function" }) { 3 } else { 1 };
-        Vec::push(&mut out, Said { from: from, to: to, severity: severity, message: shown(message.as_str()), placed: placed })
+        Vec::push(&mut out, Said {
+            from: from, to: to, severity: severity,
+            code: String::new(),
+            message: shown(message.as_str()),
+            related: Vec::new(),
+            placed: placed
+        })
     };
     out
 }
@@ -251,12 +278,41 @@ pub fn to_json(s: &Source, said: &Vec<Said>) -> Json {
     let mut out = Vec::with_capacity(said.len());
     for_n(said.len()) { i =>
         let d = Vec::index(said, i);
-        Vec::push(&mut out, Json::Object(Vec::from_array([
+        let mut fields = Vec::from_array([
             member("range", range(s, d.from, d.to)),
-            member("severity", Json::from_i64(d.severity)),
-            member("source", Json::from_str("glorious")),
-            member("message", Json::from_str(d.message.as_str()))
-        ])))
+            member("severity", Json::from_i64(d.severity))
+        ]);
+        when(d.code.len() > 0) {
+            Vec::push(&mut fields, member("code", Json::from_str(d.code.as_str())))
+        };
+        Vec::push(&mut fields, member("source", Json::from_str("glorious")));
+        Vec::push(&mut fields, member("message", Json::from_str(d.message.as_str())));
+        when(d.related.len() > 0) {
+            let mut rels = Vec::with_capacity(d.related.len());
+            for_n(d.related.len()) { j =>
+                let r = &d.related[j];
+                let rrange = Json::Object(Vec::from_array([
+                    member("start", Json::Object(Vec::from_array([
+                        member("line", Json::from_i64(r.start_line)),
+                        member("character", Json::from_i64(r.start_col))
+                    ]))),
+                    member("end", Json::Object(Vec::from_array([
+                        member("line", Json::from_i64(r.end_line)),
+                        member("character", Json::from_i64(r.end_col))
+                    ])))
+                ]));
+                let loc = Json::Object(Vec::from_array([
+                    member("uri", Json::from_str(r.uri.as_str())),
+                    member("range", rrange)
+                ]));
+                Vec::push(&mut rels, Json::Object(Vec::from_array([
+                    member("location", loc),
+                    member("message", Json::from_str(r.message.as_str()))
+                ])))
+            };
+            Vec::push(&mut fields, member("relatedInformation", Json::Array(rels)))
+        };
+        Vec::push(&mut out, Json::Object(fields))
     };
     Json::Array(out)
 }

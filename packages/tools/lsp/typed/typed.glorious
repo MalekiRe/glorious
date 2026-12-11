@@ -23,12 +23,12 @@ use crate::front::names::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFEC
 use crate::front::names::model::{S_VALUE, S_TYPE, S_MODULE, is_prefix};
 use crate::front::types::{Cx, check, show, type_at, NONE};
 use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_ret, fn_row, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_RIGID};
-use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
-use crate::front::uses::{check_uses};
+use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, path_decl, type_children, Sig};
+use crate::front::uses::{check_uses, check_uses_with};
 use crate::navigate::{Names, Resolved, Place, program_of, location, uses, is_own};
 use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, is_word_token, owners, parents, range, in_attr};
-use crate::diag::{Found, parse_output};
-use crate::text::{position};
+use crate::diag::{Found, Said, Related, parse_output, said_end, shown, file_modules, module_named};
+use crate::text::{position, line_starts, line_end};
 use crate::rpc::{member};
 
 // The types of a program, found if they are not yet.
@@ -37,6 +37,179 @@ pub fn checked(r: &mut Resolved) {
 }
 
 // ---------------------------------------------------------------- what is wrong
+
+// Format a diagnostic message with optional `help` and `note` suffixes.
+fn format_diag_message(within: &str, msg: &str, help: &str, note: &str) -> String {
+    let mut out = if(within.len() > 0) { str_cat((within, msg)) } else { String::from(msg) };
+    when(help.len() > 0 and { find_substr(out.as_str(), help).is_none() }) {
+        out.push_str("\nhelp: ");
+        out.push_str(help)
+    };
+    when(note.len() > 0 and { find_substr(out.as_str(), note).is_none() }) {
+        out.push_str("\nnote: ");
+        out.push_str(note)
+    };
+    shown(out.as_str())
+}
+
+// Convert a secondary span `(sec_file, sec_start, sec_end, sec_label)` into an LSP `Related` item.
+fn make_related(r: &Resolved, sec_file: usize, sec_start: usize, sec_end: usize, sec_label: &str) -> Vec<Related> {
+    let mut out: Vec<Related> = Vec::new();
+    when(sec_file != NONE and { sec_file != NO } and { sec_file < r.uris.len() } and { sec_label.len() > 0 }) {
+        let uri = r.uris[sec_file].as_str();
+        when(uri.len() > 0) {
+            let text = r.program.files[sec_file].tree.text.as_bytes();
+            let tlen = text.len();
+            let s0 = if(sec_start <= tlen) { sec_start } else { tlen };
+            let e0 = if(sec_end > s0 and { sec_end <= tlen }) { sec_end } else { s0 };
+            let starts = if(r.starts[sec_file].len() > 0) { clone(&r.starts[sec_file]) } else { line_starts(text) };
+            let (sl, sc) = position(text, &starts, s0);
+            let (el, ec) = position(text, &starts, e0);
+            Vec::push(&mut out, Related {
+                uri: String::from(uri),
+                start_line: sl as i64, start_col: sc as i64,
+                end_line: el as i64, end_col: ec as i64,
+                message: shown(sec_label)
+            })
+        }
+    };
+    out
+}
+
+// Push one rich diagnostic (for file `ef`, byte span `a..b`, statement byte `stmt`)
+// onto `out` as seen from the open document `f`.
+fn push_rich_diag(
+    r: &Resolved,
+    src: &Source,
+    modules: &Vec<(String, crate::front::lex::Token)>,
+    f: usize,
+    ef: usize,
+    a: usize,
+    b: usize,
+    stmt: usize,
+    code: &str,
+    full_msg: String,
+    related: Vec<Related>,
+    out: &mut Vec<Said>
+) {
+    let p = &r.program;
+    let doc_text = crate::source::text(src);
+    let doc_len = doc_text.len();
+    if(ef == f or { (ef == NO or { ef == NONE }) and { f == 0 } }) {
+        let (from, to, placed) = if(a < doc_len and { b > a } and { b <= doc_len }) {
+            (a, b, true)
+        } else if(stmt != NO and { stmt != NONE } and { stmt < doc_len }) {
+            (stmt, said_end(src, stmt), true)
+        } else if(a > 0 and { a < doc_len }) {
+            (a, said_end(src, a), true)
+        } else {
+            (0, line_end(doc_text.as_bytes(), &src.starts, 0), false)
+        };
+        let dup = any_of(out.len()) { j => out[j].from == from and { out[j].to == to } and { out[j].message.as_str() == full_msg.as_str() } };
+        when(not(dup)) {
+            Vec::push(out, Said {
+                from: from, to: to, severity: 1,
+                code: String::from(code),
+                message: full_msg,
+                related: related,
+                placed: placed
+            })
+        }
+    } else {
+        when(ef != NO and { ef != NONE } and { ef < p.files.len() } and { not(p.files[ef].library) }) {
+            let here = &p.files[f].module;
+            let there = &p.files[ef].module;
+            when(there.len() > here.len() and { is_prefix(here, there) }) {
+                let mut mname = String::new();
+                let mut j = here.len();
+                while({ j < there.len() }) {
+                    when(j > here.len()) { mname.push_str("::") };
+                    mname.push_str(there[j].as_str());
+                    j = j + 1
+                };
+                let mut said = str_cat(("module `", mname.as_str(), "`"));
+                let at_sub = if(stmt != NO and { stmt != NONE }) { stmt } else { a };
+                when(at_sub < p.files[ef].tree.text.len()) {
+                    let (ln, cl) = crate::front::syntax::line_col(p.files[ef].tree.text.as_str(), at_sub);
+                    said.push_str(", ");
+                    said.push_str(ln.to_string().as_str());
+                    said.push_str(":");
+                    said.push_str(cl.to_string().as_str())
+                };
+                said.push_str(": ");
+                said.push_str(full_msg.as_str());
+                let (from, to) = match(module_named(said.as_str(), modules)) {
+                    Some(m) => (m.start, m.end),
+                    None => (0, line_end(doc_text.as_bytes(), &src.starts, 0))
+                };
+                let dup = any_of(out.len()) { q => out[q].from == from and { out[q].to == to } and { out[q].message.as_str() == said.as_str() } };
+                when(not(dup)) {
+                    Vec::push(out, Said {
+                        from: from, to: to, severity: 1,
+                        code: String::from(code),
+                        message: said,
+                        related: related,
+                        placed: false
+                    })
+                }
+            }
+        }
+    }
+}
+
+// Fast in-process diagnostics from `front::names`, `front::types`, and `front::uses`
+// with exact byte spans, error codes (`E0200`, `E0304`, ...), help/note text, and
+// secondary spans (`relatedInformation`).
+pub fn diagnostics(n: &mut Names, docs: &Vec<Doc>, k: usize) -> Vec<Said> / {FileRead, FileList} {
+    let (i, f) = program_of(n, docs, k);
+    checked(&mut n.resolved[i]);
+    let src = &docs[k].src;
+    let modules = file_modules(crate::source::text(src), &src.tree.tokens);
+    let mut out: Vec<Said> = Vec::new();
+    let names_said = crate::front::names::said(&n.resolved[i].program);
+    if(names_said.len() > 0) {
+        let r = &n.resolved[i];
+        let p = &r.program;
+        for_n(names_said.len()) { j =>
+            let mut matched: Option<usize> = None;
+            let mut e = 0;
+            while({ matched.is_none() and { e < p.errors.len() } }) {
+                when(render(p, &p.errors[e]).as_str() == names_said[j].as_str()) { matched = Some(e) };
+                e = e + 1
+            };
+            match(matched) {
+                Some(ei) =>
+                    let x = &p.errors[ei];
+                    let ef = if(x.file != NO) { x.file } else { x.stmt_file };
+                    let msg = format_diag_message(x.within.as_str(), x.message.as_str(), x.help.as_str(), x.note.as_str());
+                    let rel = make_related(r, x.sec_file, x.sec_start, x.sec_end, x.sec_label.as_str());
+                    push_rich_diag(r, src, &modules, f, ef, x.start, x.end, x.stmt, x.code.as_str(), msg, rel, &mut out),
+                None => ()
+            }
+        }
+    } else if(n.resolved[i].cx[0].errors.len() > 0) {
+        let r = &n.resolved[i];
+        let cx = &r.cx[0];
+        for_n(cx.errors.len()) { j =>
+            let x = &cx.errors[j];
+            let msg = format_diag_message(x.within.as_str(), x.message.as_str(), x.help.as_str(), x.note.as_str());
+            let rel = make_related(r, x.sec_file, x.sec_start, x.sec_end, x.sec_label.as_str());
+            push_rich_diag(r, src, &modules, f, x.file, x.at, x.end, x.stmt, x.code.as_str(), msg, rel, &mut out)
+        }
+    } else {
+        let mut cxs = replace(&mut n.resolved[i].cx, Vec::new());
+        let ux = check_uses_with(&n.resolved[i].program, &mut cxs[0]);
+        n.resolved[i].cx = cxs;
+        let r = &n.resolved[i];
+        for_n(ux.errors.len()) { j =>
+            let x = &ux.errors[j];
+            let msg = format_diag_message(x.within.as_str(), x.message.as_str(), x.help.as_str(), x.note.as_str());
+            let rel = make_related(r, x.sec_file, x.sec_start, x.sec_end, x.sec_label.as_str());
+            push_rich_diag(r, src, &modules, f, x.file, x.start, x.end, x.stmt, x.code.as_str(), msg, rel, &mut out)
+        }
+    };
+    out
+}
 
 // What stage 2 finds wrong in the program of document `k`, as stage 1
 // writes it: what names find (as the compiler says it, the first of a
@@ -372,9 +545,14 @@ fn outer_attr_node(t: &Tree, n: usize) -> usize {
 }
 
 // Leading `//` or `///` doc comment directly above node `n` (or its attributes).
-// A plain `//` run starting at token 0 is treated as a file header, not an item doc;
-// `///` lines at token 0 are always treated as item docs.
+// For module/use directives at token 0, a plain `//` run is treated as a file
+// header; for item declarations (`fn`, `struct`, `enum`, `trait`, `effect`,
+// `const`, `type`), a contiguous `//` block directly above the item is kept.
 fn doc_before_node(t: &Tree, n: usize) -> String {
+    let nk = Tree::kind(t, n);
+    let allow_top_plain = nk == Kind::Fn or { nk == Kind::Struct } or { nk == Kind::Enum }
+        or { nk == Kind::Trait } or { nk == Kind::Effect } or { nk == Kind::Const }
+        or { nk == Kind::TypeAlias };
     let first = t.nodes[outer_attr_node(t, n)].start;
     let mut lines: Vec<String> = Vec::new();
     let mut has_triple = false;
@@ -395,7 +573,7 @@ fn doc_before_node(t: &Tree, n: usize) -> String {
             } else { going = false }
         } else { going = false }
     };
-    if((going and { not(has_triple) }) or { lines.len() == 0 }) { String::new() } else {
+    if((going and { not(has_triple) } and { not(allow_top_plain) }) or { lines.len() == 0 }) { String::new() } else {
         Vec::reverse(&mut lines);
         let mut out = String::new();
         for_n(lines.len()) { k => when(k > 0) { out.push_str("\n") }; out.push_str(lines[k].as_str()) };
@@ -676,11 +854,190 @@ fn attr_completion(text: &str, ws: usize, prefix: &str) -> Option<Vec<Json>> {
     } else { None }
 }
 
+// ---------------------------------------------------------------- ownership & effects metadata
+
+// Classify `Kind::Quantity` (`[1, 1]`=1 linear, `[0, *]`=2 copy, `[1, *]`=3 relevant, `[0, 1]`=0 affine).
+fn qty_class_of(t: &Tree, q: usize) -> i64 {
+    let mut first = true;
+    let mut lo1 = false;
+    let mut hi_inf = false;
+    let own = Tree::own_tokens(t, q);
+    for_n(own.len()) { oi =>
+        let ti = own[oi];
+        let x = Tree::token_text(t, ti);
+        if(t.tokens[ti].kind == TokenKind::Int and { first }) {
+            first = false;
+            when(x == "1") { lo1 = true }
+        } else when(x == "*" or { x == "infinity" }) {
+            hi_inf = true
+        }
+    };
+    if(hi_inf) { if(lo1) { 3 } else { 2 } } else if(lo1) { 1 } else { 0 }
+}
+
+// Explicit `impl Use<[lo, hi]> for D {}` multiplicity class if declared, else `-1`.
+fn explicit_use_class(p: &Program, target_decl: usize) -> i64 {
+    for_n(p.modules.len()) { m =>
+        let items = &p.modules[m].items;
+        for_n(items.len()) { j =>
+            let it = items[j];
+            let t = &p.files[it.file].tree;
+            when(Tree::kind(t, it.node) == Kind::Impl) {
+                match(Tree::child(t, it.node, Kind::Quantity)) {
+                    Some(q) =>
+                        let tys = type_children(t, it.node);
+                        when(tys.len() > 0) {
+                            let d = path_decl(p, it.file, m, tys[tys.len() - 1], S_TYPE);
+                            when(d == target_decl) { return(qty_class_of(t, q), @explicit_use_class) }
+                        },
+                    None => ()
+                }
+            }
+        }
+    };
+    0 - 1
+}
+
+// Combine two ownership codes (linear > relevant > affine+Drop > affine > copy).
+fn join_own_code(a: i64, b: i64) -> i64 {
+    if(a == 1 or { b == 1 }) { 1 }
+    else if(a == 3 or { b == 3 }) { 3 }
+    else if(a == 4 or { b == 4 }) { 4 }
+    else if(a == 0 or { b == 0 }) { 0 }
+    else { 2 }
+}
+
+fn own_code_of_ty(p: &Program, cx: &Cx, t: usize, visiting: &mut Vec<usize>, depth: usize) -> i64 {
+    when(t == NONE or { depth > 12 }) { return(2, @own_code_of_ty) };
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_REF) {
+        if(n.h == 1) { 0 } else { 2 }
+    } else if(n.k == T_TUPLE) {
+        let mut acc = 2;
+        for_n(n.n) { i => acc = join_own_code(acc, own_code_of_ty(p, cx, kid(&cx.s, x, i), visiting, depth + 1)) };
+        acc
+    } else if(n.k == T_CON) {
+        let d = cx.s.heads[n.h].decl;
+        let mut acc = if(d != NONE) { own_code_of_decl(p, cx, d, visiting, depth + 1) } else { 2 };
+        // Also propagate type arguments (e.g., `Option<LinearHandle>` is linear).
+        when(acc == 2) {
+            for_n(n.n) { i => acc = join_own_code(acc, own_code_of_ty(p, cx, kid(&cx.s, x, i), visiting, depth + 1)) }
+        };
+        acc
+    } else { 2 }
+}
+
+// Compute ownership/linearity class for a type declaration `d`:
+// `1` = `Use<[1, 1]>` (linear), `3` = `Use<[1, *]>` (relevant),
+// `4` = `Use<[0, 1]>` (affine, `Drop`), `0` = `Use<[0, 1]>` (affine),
+// `2` = `Use<[0, *]>` (copy).
+fn own_code_of_decl(p: &Program, cx: &Cx, d: usize, visiting: &mut Vec<usize>, depth: usize) -> i64 {
+    when(d == NONE or { d >= p.decls.len() } or { depth > 12 }) { return(2, @own_code_of_decl) };
+    let exp = explicit_use_class(p, d);
+    when(exp >= 0) { return(exp, @own_code_of_decl) };
+    when(cx.drop_decls.contains(&d)) { return(4, @own_code_of_decl) };
+    when(visiting.contains(&d)) { return(2, @own_code_of_decl) };
+    Vec::push(visiting, d);
+    let mut acc = 2;
+    for_n(p.decls.len()) { c =>
+        when(p.decls[c].kind == K_CTOR and { p.decls[c].owner == d }) {
+            match(HashMap::get(&cx.ctor_of, &c)) {
+                Some(ci) =>
+                    let fields_ty = find(&cx.s, cx.ctors[*ci].fields);
+                    let fn_node = cx.s.nodes[fields_ty];
+                    if(fn_node.k == T_TUPLE) {
+                        for_n(fn_node.n) { fi =>
+                            acc = join_own_code(acc, own_code_of_ty(p, cx, kid(&cx.s, fields_ty, fi), visiting, depth + 1))
+                        }
+                    } else {
+                        acc = join_own_code(acc, own_code_of_ty(p, cx, fields_ty, visiting, depth + 1))
+                    },
+                None => ()
+            }
+        }
+    };
+    let _ = Vec::pop(visiting);
+    acc
+}
+
+fn ownership_meta(code: i64) -> String {
+    if(code == 1) { String::from("*Ownership:* `Use<[1, 1]>` (linear)") }
+    else if(code == 3) { String::from("*Ownership:* `Use<[1, *]>` (relevant)") }
+    else if(code == 4) { String::from("*Ownership:* `Use<[0, 1]>` (affine, `Drop`)") }
+    else if(code == 0) { String::from("*Ownership:* `Use<[0, 1]>` (affine)") }
+    else { String::from("*Ownership:* `Use<[0, *]>` (copy)") }
+}
+
+fn is_copy_scalar_name(s: &str) -> Bool {
+    let sc = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "Bool", "char", "()", "!"];
+    any_of(18) { i => sc[i] == s }
+}
+
+fn shown_ownership_meta(p: &Program, cx: &Cx, shown: &str) -> String {
+    let s = shown.trim();
+    if(s.len() == 0 or { s == "_" }) { String::new() }
+    else if(s.starts_with("fn(")) {
+        match(closure_effect_suffix(s)) {
+            Some(row) => str_cat(("*Effects:* `/ ", row.as_str(), "`")),
+            None => String::from("*Effects:* `/ {}` (pure)")
+        }
+    } else if(s.starts_with("&mut ")) {
+        String::from("*Ownership:* `Use<[0, 1]>` (affine, `&mut` borrow)")
+    } else if(s.starts_with("&") or { is_copy_scalar_name(s) }) {
+        String::from("*Ownership:* `Use<[0, *]>` (copy)")
+    } else {
+        let d = type_decl(p, cx, s);
+        if(d != NONE) {
+            let mut vis: Vec<usize> = Vec::new();
+            ownership_meta(own_code_of_decl(p, cx, d, &mut vis, 0))
+        } else { String::new() }
+    }
+}
+
+fn fn_effects_meta(p: &Program, cx: &mut Cx, sig: Sig) -> String {
+    let mut args = Vec::new();
+    let mut k = 0;
+    while({ k < sig.glen }) {
+        let gp = cx.gparams[sig.gstart + k];
+        let gname = clone(&cx.s.names[gp.name]);
+        if(gp.kind == 1) { let l = life(&mut cx.s); Vec::push(&mut args, l) }
+        else { let x = rigid(&mut cx.s, gname.as_str()); Vec::push(&mut args, x) };
+        k = k + 1
+    };
+    let t = if(args.len() > 0) { subst(&mut cx.s, sig.ty, &args) } else { sig.ty };
+    let fx = find(&cx.s, t);
+    if(cx.s.nodes[fx].k != T_FN) { String::new() } else {
+        let row = written_row(p, &*cx, t);
+        if(row.as_str() == "{}") { String::from("*Effects:* `/ {}` (pure)") }
+        else { str_cat(("*Effects:* `/ ", row.as_str(), "`")) }
+    }
+}
+
+fn decl_hover_meta(p: &Program, cx: &mut Cx, d: usize) -> String {
+    let x = &p.decls[d];
+    match(sig_of_decl(p, cx, d)) {
+        Some(sig) => fn_effects_meta(p, cx, sig),
+        None =>
+            if(x.kind == K_TYPE) {
+                let mut vis: Vec<usize> = Vec::new();
+                ownership_meta(own_code_of_decl(p, cx, d, &mut vis, 0))
+            } else if(x.kind == K_CTOR and { x.owner != NO }) {
+                let mut vis: Vec<usize> = Vec::new();
+                ownership_meta(own_code_of_decl(p, cx, x.owner, &mut vis, 0))
+            } else if(x.kind == K_EFFECT) {
+                String::from("*Effect*")
+            } else { String::new() }
+    }
+}
+
 // ---------------------------------------------------------------- hover
 
-// `textDocument/hover`: of a name, what it means: a function's signature,
-// a declaration's header, a binding's type (after a dot, what the type
-// before it says); of a literal, its type; of an attribute, its doc.
+// `textDocument/hover`: of a name, what it means: a function's signature
+// (with effect row), a declaration's header (with ownership/linearity for
+// types), a binding's type and ownership/effects (after a dot, what the type
+// before it says); of `.await` / `@label`; of a literal, its type; of an
+// attribute, its doc.
 pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
     match(Json::get(params, "position")) {
         None => Json::Null,
@@ -705,8 +1062,9 @@ pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / 
                             put_back(n, i, cxs);
                             match(said) {
                                 None => Json::Null,
-                                Some((text, doc)) =>
+                                Some((text, meta, doc)) =>
                                     let mut md = String::from("```glorious\n") + text.as_str() + "\n```";
+                                    when(meta.len() > 0) { md.push_str("\n\n"); md.push_str(meta.as_str()) };
                                     when(doc.len() > 0) { md.push_str("\n\n"); md.push_str(doc.as_str()) };
                                     Json::Object(Vec::from_array([
                                         member("contents", Json::Object(Vec::from_array([
@@ -721,32 +1079,70 @@ pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / 
     }
 }
 
-fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<(String, String)> {
+fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<(String, String, String)> {
     let tk = t.tokens[tok];
     if(is_word_token(t, tok)) {
+        // Postfix `.await` hover: show the awaited result type.
+        let word = Tree::token_text(t, tok);
+        when(word == "await") {
+            let owner = owners(t);
+            let node = owner[tok];
+            when(Tree::kind(t, node) == Kind::FieldExpr) {
+                match(Tree::parent(t, node)) {
+                    Some(call_n) =>
+                        when(Tree::kind(t, call_n) == Kind::CallExpr and { Tree::child(t, call_n, Kind::ArgList).is_none() }) {
+                            let (cs, ce) = Tree::span(t, call_n);
+                            match(span_type(&*cx, f, cs, ce)) {
+                                Some(ty) => return(Some((str_cat(("await: ", ty.as_str())), shown_ownership_meta(p, &*cx, ty.as_str()), String::new())), @hover_info),
+                                None => ()
+                            }
+                        },
+                    None => ()
+                }
+            }
+        };
         let target = match(refers_at(p, f, tk.start)) { Some(x) => Some(x), None => declared_at(p, f, tk.start, tk.end) };
         match(target) {
-            Some(Declared(d)) => Some((decl_text(p, cx, d), decl_doc(p, d))),
-            Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) { Some(ty) => Some((String::from(Tree::token_text(t, tok)) + ": " + ty.as_str(), String::new())), None => None },
-            None => if(is_name(t, tok)) {
-                match(member_meant(p, &*cx, t, f, tok)) {
-                    Some(m) => match(m.field_type) {
-                        Some(ty) => Some((String::from(Tree::token_text(t, tok)) + ": " + ty.as_str(), decl_doc(p, m.decl))),
-                        None =>
-                            if(m.impl_fn != NONE) {
-                                let d = impl_fn_doc(p, &*cx, m.impl_fn);
-                                let doc = if(d.len() > 0) { d } else { decl_doc(p, m.decl) };
-                                Some((impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str()), doc))
-                            } else { Some((decl_text(p, cx, m.decl), decl_doc(p, m.decl))) }
-                    },
-                    None => None
-                }
-            } else { None }
+            Some(Declared(d)) => Some((decl_text(p, cx, d), decl_hover_meta(p, cx, d), decl_doc(p, d))),
+            Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) {
+                Some(ty) =>
+                    let meta = shown_ownership_meta(p, &*cx, ty.as_str());
+                    Some((String::from(word) + ": " + ty.as_str(), meta, String::new())),
+                None => None
+            },
+            None =>
+                // Label `@name` hover.
+                let owner = owners(t);
+                when(Tree::kind(t, owner[tok]) == Kind::LabelExpr) {
+                    let (ls, le) = Tree::span(t, owner[tok]);
+                    match(span_type(&*cx, f, ls, le)) {
+                        Some(ty) => return(Some((str_cat(("@", word, ": ", ty.as_str())), String::new(), String::new())), @hover_info),
+                        None => ()
+                    }
+                };
+                if(is_name(t, tok)) {
+                    match(member_meant(p, &*cx, t, f, tok)) {
+                        Some(m) => match(m.field_type) {
+                            Some(ty) =>
+                                let meta = shown_ownership_meta(p, &*cx, ty.as_str());
+                                Some((String::from(word) + ": " + ty.as_str(), meta, decl_doc(p, m.decl))),
+                            None =>
+                                if(m.impl_fn != NONE) {
+                                    let d = impl_fn_doc(p, &*cx, m.impl_fn);
+                                    let doc = if(d.len() > 0) { d } else { decl_doc(p, m.decl) };
+                                    let sig = impl_fn_sig(p, cx, m.impl_fn);
+                                    let meta = fn_effects_meta(p, cx, sig);
+                                    Some((impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str()), meta, doc))
+                                } else { Some((decl_text(p, cx, m.decl), decl_hover_meta(p, cx, m.decl), decl_doc(p, m.decl))) }
+                        },
+                        None => None
+                    }
+                } else { None }
         }
     } else {
         let lit = tk.kind == TokenKind::Int or { tk.kind == TokenKind::Float } or { tk.kind == TokenKind::Text } or { tk.kind == TokenKind::Char }
             or { tk.kind == TokenKind::Byte } or { tk.kind == TokenKind::Bytes };
-        if(lit) { match(type_at(&*cx, f, tk.start)) { Some(ty) => Some((ty, String::new())), None => None } } else { None }
+        if(lit) { match(type_at(&*cx, f, tk.start)) { Some(ty) => Some((ty, String::new(), String::new())), None => None } } else { None }
     }
 }
 
@@ -1477,9 +1873,9 @@ fn scope_items(p: &Program, cx: &mut Cx, src: &Source, f: usize, at: usize, ws: 
     when(prefix.len() > 0) {
         let kws = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
             "mod", "pub", "use", "const", "type", "where", "for", "in", "return", "true", "false", "and", "or", "not",
-            "unsafe", "extern", "loop", "break", "continue", "move", "defer"];
+            "unsafe", "extern", "loop", "break", "continue", "move", "defer", "comptime"];
         let mut kw = 0;
-        while({ kw < 34 }) {
+        while({ kw < 35 }) {
             let w = kws[kw];
             when(w.starts_with(prefix) and { not(seen.contains(&String::from(w))) }) {
                 Vec::push(&mut out, item(w, 14, None));
@@ -1905,6 +2301,32 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
                     }
                 }
             }
+        } else if(ck == Kind::ArmBlock) {
+            // Trailing-closure block (`for(0..n) { i => ... }`, `for_n(n) { i => ... }`):
+            // single-arm `ArmBlock` that is a child of a `CallExpr` (not `match` / `handle`).
+            let arms = Tree::children_of(t, c, Kind::Arm);
+            when(arms.len() == 1) {
+                let is_closure_arg = match(Tree::parent(t, c)) {
+                    Some(par) =>
+                        Tree::kind(t, par) == Kind::CallExpr and {
+                            match(Tree::nth_child(t, par, 0)) {
+                                Some(callee) =>
+                                    let cn = Tree::text_of(t, callee);
+                                    cn != "match" and { cn != "handle" },
+                                None => false
+                            }
+                        },
+                    None => false
+                };
+                when(is_closure_arg) {
+                    let akids = Tree::children(t, arms[0]);
+                    for_n(akids.len()) { j =>
+                        when(is_pattern(Tree::kind(t, akids[j]))) {
+                            collect_untyped_pat(p, t, f, akids[j], from, to, &mut at, &mut names)
+                        }
+                    }
+                }
+            }
         } else if(ck == Kind::Fn) {
             let has_eff = match(Tree::fn_result(t, c)) {
                 Some(r) => Tree::result_effects(t, r).is_some(),
@@ -1969,8 +2391,16 @@ fn written_row(p: &Program, cx: &Cx, t: usize) -> String {
         let (effs, rtail) = fn_row(&cx.s, x);
         let mut own = NONE;
         for_n(rows.len()) { i => when(rtail != NONE and { same_tail(cx, rows[i], rtail) }) { own = i } };
+        let chosen_tail = if(own != NONE) { rows[own] }
+            else if(rtail != NONE) {
+                let tx = find(&cx.s, rtail);
+                if(cx.s.nodes[tx].k == T_RIGID) {
+                    let rname = cx.s.names[cx.s.nodes[tx].h].as_str();
+                    if(rname != "%any" and { not(rname.starts_with("%")) }) { tx } else { NONE }
+                } else { NONE }
+            } else { NONE };
         let mut out = String::new();
-        write_effs(p, cx, &effs, if(own == NONE) { NONE } else { rows[own] }, &mut vars, &mut rows, &mut out);
+        write_effs(p, cx, &effs, chosen_tail, &mut vars, &mut rows, &mut out);
         if(out.len() == 0) { String::from("{}") } else { out }
     }
 }
@@ -2019,7 +2449,17 @@ fn write_effs(p: &Program, cx: &Cx, effs: &Vec<usize>, rtail: usize, vars: &mut 
     when(rtail != NONE) {
         let tx = find(&cx.s, rtail);
         let tk = cx.s.nodes[tx].k;
-        when(tk == T_VAR or { tk == T_PARAM } or { tk == T_RIGID and { cx.s.names[cx.s.nodes[tx].h].as_str() != "%any" } }) {
+        if(tk == T_RIGID) {
+            let rname = cx.s.names[cx.s.nodes[tx].h].as_str();
+            when(rname != "%any") {
+                let at = match(find_idx(rows.len()) { i => same_tail(cx, rows[i], tx) }) { Some(i) => i, None => Vec::push(rows, tx); rows.len() - 1 };
+                if(rname.starts_with("%")) {
+                    row.push_str("e"); when(at > 0) { push_parts(&mut row, at) }
+                } else {
+                    row.push_str(rname)
+                }
+            }
+        } else when(tk == T_VAR or { tk == T_PARAM }) {
             let at = match(find_idx(rows.len()) { i => same_tail(cx, rows[i], tx) }) { Some(i) => i, None => Vec::push(rows, tx); rows.len() - 1 };
             row.push_str("e"); when(at > 0) { push_parts(&mut row, at) }
         }

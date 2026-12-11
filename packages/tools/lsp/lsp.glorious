@@ -29,12 +29,13 @@ pub mod selection;
 pub mod highlight;
 pub mod formatting;
 pub mod navigate;
+pub mod project;
 pub mod typed;
 pub mod actions;
 
-// Whether stage 1 is run on each change, its diagnostics replacing stage
-// 2's.
-const STAGE1: Bool = true;
+// Legacy external-compiler diagnostics are opt-in via `GLORIOUS_LSP_STAGE1=1`.
+// By default, `glorious-lsp` runs pure fast in-process diagnostics (`front`)
+// with zero subprocesses and zero scratch files written to disk.
 
 use std::vec::{Vec};
 use std::json::{Json};
@@ -49,8 +50,10 @@ struct Server {
     docs: Vec<Doc>,
     initialized: Bool,
     shut_down: Bool,
+    // Opt-in legacy external compiler pass (`GLORIOUS_LSP_STAGE1=1`).
+    stage1: Bool,
     // (The compiler's name or path, and where a document with no file is
-    // written to be compiled.)
+    // written to be compiled when `stage1` is enabled.)
     compiler: String,
     scratch: String,
     // (The programs of the open documents, their names resolved.)
@@ -169,21 +172,25 @@ fn publish_said(s: &mut Server, k: usize, said: &Vec<diag::Said>) / {Console} {
     d.shown = said.len()
 }
 
-// The document's diagnostics, published: stage 2's at once (unless none
-// are, nor were), the tree's where it has any; then, while `STAGE1`,
-// stage 1's in their place.
+// The document's diagnostics, published immediately from the in-process
+// `front` engine (`syntax`, `names`, `types`, `uses`). When `GLORIOUS_LSP_STAGE1=1`
+// is explicitly set, the legacy external compiler is also run on root files.
 fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     let syntax = diag::syntax(&Vec::index(&s.docs, k).src);
-    let (_, file_idx) = navigate::program_of(&mut s.names, &s.docs, k);
-    let early = if(syntax.len() > 0) { syntax } else {
-        let found = typed::found(&mut s.names, &s.docs, k);
-        diag::compiled(&Vec::index(&s.docs, k).src, &found)
-    };
-    if(file_idx > 0) {
+    if(not(s.stage1)) {
+        let early = if(syntax.len() > 0) { syntax } else {
+            typed::diagnostics(&mut s.names, &s.docs, k)
+        };
         publish_said(s, k, &early)
     } else {
-        when(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) };
-        when(STAGE1) {
+        let (_, file_idx) = navigate::program_of(&mut s.names, &s.docs, k);
+        let early = if(syntax.len() > 0) { syntax } else {
+            typed::diagnostics(&mut s.names, &s.docs, k)
+        };
+        if(file_idx > 0) {
+            publish_said(s, k, &early)
+        } else {
+            when(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) };
             let d = Vec::index(&s.docs, k);
             let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
             match(ran) {
@@ -449,12 +456,25 @@ fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process
         let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
         when(argv.len() > 0) { compiler_library = navigate::library_of_compiler(argv[0].as_str(), search.as_str()) }
     };
+    let home = match(env(String::from("HOME"))) { Ok(Some(h)) => h, _ => String::new() };
     when(compiler_library.len() == 0) {
         let xdg = match(env(String::from("XDG_DATA_HOME"))) { Ok(Some(d)) => d, _ => String::new() };
-        let home = match(env(String::from("HOME"))) { Ok(Some(h)) => h, _ => String::new() };
         compiler_library = navigate::library_installed(xdg.as_str(), home.as_str())
     };
-    let mut s = Server { docs: Vec::new(), initialized: false, shut_down: false, compiler: compiler, scratch: scratch, names: navigate::names(library, compiler_library) };
+    let glorious_home = match(env(String::from("GLORIOUS_HOME"))) {
+        Ok(Some(gh)) => gh,
+        _ => if(home.len() > 0) { str_cat((home.as_str(), "/.glorious")) } else { String::new() }
+    };
+    let glorious_registry = match(env(String::from("GLORIOUS_REGISTRY"))) { Ok(Some(r)) => r, _ => String::new() };
+    let stage1 = match(env(String::from("GLORIOUS_LSP_STAGE1"))) {
+        Ok(Some(v)) => v.as_str() == "1" or { v.as_str() == "true" },
+        _ => false
+    };
+    let mut s = Server {
+        docs: Vec::new(), initialized: false, shut_down: false, stage1: stage1,
+        compiler: compiler, scratch: scratch,
+        names: navigate::names(library, compiler_library, glorious_home, glorious_registry)
+    };
     let mut r = reader();
     let mut going = true;
     while({ going }) {

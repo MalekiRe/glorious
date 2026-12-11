@@ -22,13 +22,11 @@ Content-Length: 984
 
 {"jsonrpc":"2.0","id":10,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}}]}Content-Length: 169
 
-{"jsonrpc":"2.0","id":11,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}}]}Content-Length: 238
+{"jsonrpc":"2.0","id":11,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}}]}Content-Length: 266
 
-{"jsonrpc":"2.0","id":12,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn twice<T>(x: T, f: fn(T) -> T) -> T\n```\n\nApply `f` twice to `x`."},"range":{"start":{"line":22,"character":12},"end":{"line":22,"character":17}}}}Content-Length: 258
+{"jsonrpc":"2.0","id":12,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn twice<T>(x: T, f: fn(T) -> T) -> T\n```\n\n*Effects:* `/ {}` (pure)\n\nApply `f` twice to `x`."},"range":{"start":{"line":22,"character":12},"end":{"line":22,"character":17}}}}Content-Length: 282
 
-{"jsonrpc":"2.0","id":13,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn logged(p: &geo::Point) -> i64 / {Log}\n```\n\nLog `p.x` and return the coordinate sum."},"range":{"start":{"line":21,"character":19},"end":{"line":21,"character":25}}}}Content-Length: 312
-
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":2,"diagnostics":[{"range":{"start":{"line":19,"character":0},"end":{"line":19,"character":1}},"severity":1,"source":"glorious","message":"expected an expression, found `}`"}]}}Content-Length: 312
+{"jsonrpc":"2.0","id":13,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn logged(p: &geo::Point) -> i64 / {Log}\n```\n\n*Effects:* `/ {Log}`\n\nLog `p.x` and return the coordinate sum."},"range":{"start":{"line":21,"character":19},"end":{"line":21,"character":25}}}}Content-Length: 312
 
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":2,"diagnostics":[{"range":{"start":{"line":19,"character":0},"end":{"line":19,"character":1}},"severity":1,"source":"glorious","message":"expected an expression, found `}`"}]}}Content-Length: 200
 

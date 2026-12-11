@@ -6,8 +6,6 @@ Content-Length: 984
 
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/done.glorious","version":1,"diagnostics":[]}}Content-Length: 303
 
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/bad.glorious","version":1,"diagnostics":[{"range":{"start":{"line":1,"character":17},"end":{"line":1,"character":18}},"severity":1,"source":"glorious","message":"expected a pattern, found `=`"}]}}Content-Length: 303
-
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/bad.glorious","version":1,"diagnostics":[{"range":{"start":{"line":1,"character":17},"end":{"line":1,"character":18}},"severity":1,"source":"glorious","message":"expected a pattern, found `=`"}]}}Content-Length: 154
 
 {"jsonrpc":"2.0","id":2,"result":[{"range":{"start":{"line":1,"character":9},"end":{"line":1,"character":28}},"newText":" i64, b: i64) -> i64 { a + b "}]}Content-Length: 147
