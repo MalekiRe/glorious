@@ -417,7 +417,11 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
             a.push(native_plan.link_libs[li].clone())
         }
     } else {
-        a.push(text(how)); a.push(layout.main.clone()); a.push(text(out))
+        a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
+        when(cache_dir.len() > 0 and { variable("GLORIOUS_CACHE_DIR").is_none() }) {
+            a.push(text("--cache-dir"));
+            a.push(text(cache_dir))
+        }
     };
     let done = match(run_process(c.clone(), a, Vec::new())) {
         Ok(d) => d,
@@ -475,6 +479,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
         status("Fresh", describe(r, cwd).as_str())
     } else {
         compiling(&p, "Checking", cwd);
+        let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
         for_n(stale.len()) { j =>
             let idx = stale[j];
             let unit = if(idx < units.len()) { Some(unit_of(r, units[idx])) } else { None };
@@ -482,7 +487,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
             let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
             let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
             match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof, "", &empty_nat)) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof, cache_dir.as_str(), &empty_nat)) { Ok(_) => (), Err(e) => @check(Err(e)) };
             let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
             match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) }
         }

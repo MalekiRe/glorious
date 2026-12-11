@@ -16,7 +16,7 @@ use std::hash::{HashMap, combine};
 use crate::stage2::core::{Span, INLINE_ALWAYS, INLINE_NEVER, EXP_C, EXP_GPU_KERNEL};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SFn, SProg, SSlot, SBlock, SFrameBuf,
-    sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, sfn_block, sfn_block_param, sfn_push_args, sfn_emit
+    sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, new_sfn, sfn_block, sfn_block_param, sfn_push_args, sfn_emit
 };
 
 // ---------------------------------------------------------------- Idiomatic Operand & CFG Helpers
@@ -1705,7 +1705,13 @@ fn find_ext_id(sp: &SProg, name: &str) -> usize {
 }
 
 pub fn compute_fn_purity(sp: &mut SProg) {
-    let n = sp.fns.len(); when(n == 0) { return((), @compute_fn_purity) };
+    let empty_f: Vec<Bool> = Vec::new();
+    compute_fn_purity_with(sp, &empty_f)
+}
+
+fn compute_fn_purity_with(sp: &mut SProg, ext_fixed: &Vec<Bool>) {
+    let n = sp.fns.len(); when(n == 0) { return((), @compute_fn_purity_with) };
+    let is_ext_f = fn(i: usize) -> Bool { i < ext_fixed.len() and { ext_fixed[i] } };
     let (mut mk, mut acyc) = (Vec::filled(n, 0usize), Vec::filled(n, false));
     for_n(n) { fi =>
         let f = &sp.fns[fi];
@@ -1729,7 +1735,7 @@ pub fn compute_fn_purity(sp: &mut SProg) {
                         SOp::CallExt(eid, _) => if(eid == wrong_eid) { ac = false } else { m = 0; ac = false },
                         SOp::CallInd(_, _) => m = 0; ac = false,
                         SOp::Call(cid, _) =>
-                            if(cid >= n or { cid == fi }) { m = 0; ac = false }
+                            if(cid >= n or { cid == fi } or { is_ext_f(cid) }) { m = 0; ac = false }
                             else { let cm = mk[cid]; if(cm == 0) { m = 0 } else when(cm == 2 and { m == 1 }) { m = 2 }; when(not(acyc[cid])) { ac = false } },
                         _ => ()
                     }
@@ -1739,7 +1745,10 @@ pub fn compute_fn_purity(sp: &mut SProg) {
             when(ac != acyc[fi]) { acyc[fi] = ac; changed = true }
         } }
     };
-    for_n(n) { fi => sp.fns[fi].mem_kind = mk[fi]; sp.fns[fi].is_acyclic = acyc[fi] }
+    for_n(n) { fi =>
+        if(is_ext_f(fi)) { sp.fns[fi].mem_kind = 0; sp.fns[fi].is_acyclic = false }
+        else { sp.fns[fi].mem_kind = mk[fi]; sp.fns[fi].is_acyclic = acyc[fi] }
+    }
 }
 
 // ---------------------------------------------------------------- Pass 11: Tiny SSA Inliner (1-block & small single-Ret guard functions)
@@ -2972,10 +2981,16 @@ fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &V
 // Recover native `STy::F64`/`STy::F32` types for `I64`/`I32` SSA values, phis, selects,
 // loads, and internal function parameters/returns that flow from/to float bitcasts.
 fn pass_fp_promote(sp: &mut SProg) {
+    let empty_f: Vec<Bool> = Vec::new();
+    pass_fp_promote_with(sp, &empty_f)
+}
+
+fn pass_fp_promote_with(sp: &mut SProg, ext_fixed: &Vec<Bool>) {
     let n = sp.fns.len();
     let mut fixed = map_n(n) { fi =>
         let f = &sp.fns[fi];
-        f.blocks.len() == 0 or { f.export_kind != SNO } or { not(f.export_sym.is_empty()) }
+        f.blocks.len() == 0 or { fi < ext_fixed.len() and { ext_fixed[fi] } }
+            or { f.export_kind != SNO } or { not(f.export_sym.is_empty()) }
             or { sp.has_main and { fi == sp.main_fn } } or { f.name.as_str() == "glo3_start" } or { f.name.as_str() == "main" }
     };
     for_n(n) { fi => let f = &sp.fns[fi]; for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
@@ -3022,7 +3037,7 @@ fn pass_fp_promote(sp: &mut SProg) {
             }
         }
     };
-    when(not(any_seed)) { return((), @pass_fp_promote) };
+    when(not(any_seed)) { return((), @pass_fp_promote_with) };
     let (mut fn_ret_fp, mut iter, mut changed) = (Vec::filled(n, 0u8), 0usize, true);
     for_n(n) { fi => when(fixed[fi]) { fn_ret_fp[fi] = 3u8 } };
     while({ changed and { iter < 16 } }) {
@@ -3184,3 +3199,40 @@ pub fn pass_fp_promote_gpu(sp: &mut SProg) {
 
 pub fn opt_sprog(sp: &mut SProg) { run_opt_sprog(sp, false) }
 pub fn opt_sprog_for_llvm(sp: &mut SProg) { run_opt_sprog(sp, true) }
+
+// Selective SSA optimization for dirty multi-shard builds:
+//   - Only optimizes functions with non-empty bodies (`blocks.len() > 0`)
+//   - Preserves exact cross-shard ABI on all `ext_fixed` functions (`pass_fp_promote_with`, `compute_fn_purity_with`)
+pub fn opt_sprog_selective(sp: &mut SProg, ext_fixed: &Vec<Bool>, total_live: usize) {
+    let n = sp.fns.len();
+    let large = total_live >= 2048;
+    let (ae, aze, eae, fe, we) = (find_ext_id(sp, "glo3_alloc"), find_ext_id(sp, "glo3_alloc_zeroed"), find_ext_id(sp, "glo3_env_alloc"), find_ext_id(sp, "glo3_free"), find_ext_id(sp, "glo3_wrong"));
+    let (pa, mk): (Vec<Bool>, Vec<usize>) = (Vec::new(), Vec::new());
+    let cold_fns = map_n(n) { i => int_and(sp.fns[i].inline_hint, 4usize) != 0 };
+    let mut live_ids: Vec<usize> = Vec::new();
+    for_n(n) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_ids, fi) } };
+    if(live_ids.len() >= 32 and { os_available_parallelism() > 1i64 }) {
+        let nl = live_ids.len();
+        let nc0 = (os_available_parallelism() as usize) * 2;
+        let nc_cap = if(nc0 < 4) { 4 } else if(nc0 > 32) { 32 } else { nc0 };
+        let nc = if(nl < nc_cap) { nl } else { nc_cap };
+        let mut chunks: Vec<Vec<SFn>> = map_n(nc) { _ => Vec::with_capacity((nl + nc - 1) / nc) };
+        let mut idx = nl;
+        while({ idx > 0 }) {
+            idx = idx - 1;
+            let fi = live_ids[idx];
+            let f = replace(&mut sp.fns[fi], new_sfn(fi, SNO, String::new(), STy::Void));
+            Vec::push(&mut chunks[idx % nc], f)
+        };
+        let mut done = opt_chunks_par(chunks, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, true);
+        for_n(nl) { i =>
+            when(Vec::pop(&mut done[i % nc])) { f => sp.fns[live_ids[i]] = f }
+        }
+    } else {
+        for_n(live_ids.len()) { i =>
+            opt_sfn_llvm(&mut sp.fns[live_ids[i]], large, &cold_fns, ae, aze, eae, fe, we)
+        }
+    };
+    pass_fp_promote_with(sp, ext_fixed);
+    compute_fn_purity_with(sp, ext_fixed)
+}

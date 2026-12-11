@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use std::c::{malloc, free, c_string, text_at};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Metadata, IoError, Process, ProcessArgs, ProcessEnvironment, Clock,
     eprintln, read_file, write_file, write_file_atomic, list_dir, file_kind, make_dir, remove_file, remove_dir, file_metadata, rename_path, args, env, current_dir, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_cached_opts, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_ssa_bc_shards_opt, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
+use crate::stage2::compile::{Compiled, CoreShardPlan, CheckStats, check_only_cached_fmt, compile_core_cached_opts, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_ssa_bc_shards_opt, plan_core_ssa_bc_shards, emit_dirty_core_ssa_bc_shards, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
 
 extern "C" {
     fn glo_abi_is_windows() -> i32;
@@ -1777,11 +1777,6 @@ fn link_compiled_with_rt(
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards
     };
-    let mut shards = match(emit_ssa_bc_shards_opt(compiled, n_shards, eff_lib, false, spec.llvm_triple.as_str(), opt_level)) {
-        Ok(v) => v,
-        Err(why) => @link_compiled_with_rt(Err(why))
-    };
-    let t_ir = monotonic();
     let cpu_flag = if(is_cross) { String::new() } else {
         let v = resolve_env_or_override(extra.cpu.as_str(), "GLORIOUS_CPU");
         let bs = v.as_bytes();
@@ -1805,7 +1800,57 @@ fn link_compiled_with_rt(
     when(not(cpu_flag.is_empty())) { push_parts(&mut cache_tag, ("+", cpu_flag.as_str())) };
     if(lto_mode == 2) { cache_tag.push_str("+fulllto") } else when(lto_mode == 1) { cache_tag.push_str("+thinlto") };
     let mut cache_hits: usize = 0;
-    let total_shards = shards.len();
+    let mut core_skipped: usize = 0;
+    let mut used_core_cache = false;
+    let mut t_plan = t2;
+    let (mut p_prep_ms, mut p_state_ms, mut p_hash_ms) = (0i64, 0i64, 0i64);
+    let mut shards: Vec<Vec<u8>> = Vec::new();
+    let mut pre_hashes: Vec<String> = Vec::new();
+    let mut total_shards: usize = 0;
+    let use_core_cache = n_shards > 1 and { not(debug) } and { not(no_cache) };
+    if(use_core_cache) {
+        let mut plan = match(plan_core_ssa_bc_shards(compiled, n_shards, eff_lib, false, spec.llvm_triple.as_str(), opt_level, cache_tag.as_str())) {
+            Ok(pl) => pl,
+            Err(why) => @link_compiled_with_rt(Err(why))
+        };
+        t_plan = monotonic();
+        p_prep_ms = plan.prep_ms; p_state_ms = plan.state_ms; p_hash_ms = plan.hash_ms;
+        if(plan.single_shard) {
+            Vec::push(&mut shards, replace(&mut plan.single_bc, Vec::new()));
+            total_shards = 1
+        } else {
+            used_core_cache = true;
+            total_shards = plan.shard_hashes.len();
+            ensure_dir(obj_cache_root.as_str());
+            let mut dirty_shards: Vec<usize> = Vec::new();
+            pre_hashes = Vec::with_capacity(total_shards);
+            shards = map_n(total_shards) { _ => Vec::new() };
+            for_n(total_shards) { si =>
+                let h = str_cat(("core-v1-", plan.shard_hashes[si].as_str()));
+                let obj_path = str_cat((obj_cache_root.as_str(), "/", h.as_str(), ".o"));
+                let hit = match(file_kind(obj_path)) { Ok(_) => true, Err(_) => false };
+                if(hit) { core_skipped = core_skipped + 1 } else { Vec::push(&mut dirty_shards, si) };
+                Vec::push(&mut pre_hashes, h)
+            };
+            when(dirty_shards.len() > 0) {
+                let mut built = match(emit_dirty_core_ssa_bc_shards(compiled, &plan, &dirty_shards)) {
+                    Ok(v) => v,
+                    Err(why) => @link_compiled_with_rt(Err(why))
+                };
+                Vec::reverse(&mut built);
+                while({ built.len() > 0 }) {
+                    when(Vec::pop(&mut built)) { (si, bc) => shards[si] = bc }
+                }
+            }
+        }
+    } else {
+        shards = match(emit_ssa_bc_shards_opt(compiled, n_shards, eff_lib, false, spec.llvm_triple.as_str(), opt_level)) {
+            Ok(v) => v,
+            Err(why) => @link_compiled_with_rt(Err(why))
+        };
+        total_shards = shards.len()
+    };
+    let t_ir = monotonic();
     let links = &compiled.links;
     if(total_shards <= 1 and { is_host }) {
         // Fast host single-shard compile+link in one clang invocation.
@@ -1893,7 +1938,7 @@ fn link_compiled_with_rt(
             }
         };
         let run_tag = hex_i64(t2);
-        let hashes = if(no_cache) { map_n(total_shards) { si => str_cat(("nc_", run_tag.as_str(), "_", si)) } } else { hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards) };
+        let hashes = if(used_core_cache) { replace(&mut pre_hashes, Vec::new()) } else if(no_cache) { map_n(total_shards) { si => str_cat(("nc_", run_tag.as_str(), "_", si)) } } else { hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards) };
         let mut obj_files: Vec<String> = Vec::with_capacity(total_shards);
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_list: Vec<(usize, String)> = Vec::new();
@@ -2049,7 +2094,14 @@ fn link_compiled_with_rt(
     };
     when(stats) {
         let t_done = monotonic();
-        eprintln(str_cat(("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms, clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")).as_str())
+        if(used_core_cache) {
+            eprintln(str_cat((
+                ("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms (plan ", (t_plan - t2) / 1000000, " ms [prep ", p_prep_ms, ", state ", p_state_ms, ", hash ", p_hash_ms, "], dirty ", (t_ir - t_plan) / 1000000, " ms; "),
+                (core_skipped, "/", total_shards, " shards skipped via core cache), clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")
+            )).as_str())
+        } else {
+            eprintln(str_cat(("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms, clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")).as_str())
+        }
     };
     Ok(())
 }
@@ -2118,7 +2170,10 @@ pub fn build_native_target_ext(
             when(stats) {
                 let nat_ms = (monotonic() - t2) / 1000000;
                 let tot = compiled.timings.front_ms + compiled.timings.lower_ms + nat_ms;
-                eprintln(str_cat(("glorious2: front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), native ", nat_ms, " ms; total ", tot, " ms")).as_str())
+                eprintln(str_cat((
+                    ("glorious2: front ", compiled.timings.front_ms, " ms (load ", compiled.timings.load_ms, ", types ", compiled.timings.types_ms, ", uses ", compiled.timings.uses_ms, "), "),
+                    ("direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), native ", nat_ms, " ms; total ", tot, " ms")
+                )).as_str())
             };
             Ok(()),
         Err(e) => Err((1i32, e))
@@ -2168,6 +2223,31 @@ pub fn build_native_sm(path: &str, library: &str, target: &str, sm: &str, stats:
     / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessArgs, ProcessEnvironment, Clock}
 {
     build_native_target(path, library, target, sm, "", false, false, stats, false)
+}
+
+pub fn check_cached_ext(
+    path: &str, library: &str, lib_mode: Bool, plain: Bool, stats: Bool, no_cache_flag: Bool, cache_dir_override: &str
+) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, FileChange, ProcessEnvironment, Clock}
+{
+    let no_cache = cache_disabled(no_cache_flag);
+    let front_dir = if(no_cache) { String::new() } else {
+        let root = resolve_cache_root(cache_dir_override);
+        let d = root + "/front";
+        ensure_dir(d.as_str());
+        d
+    };
+    match(check_only_cached_fmt(path, library, lib_mode, plain, front_dir.as_str())) {
+        Ok(cs) =>
+            when(stats) {
+                eprintln(str_cat((
+                    ("glorious2: check ", cs.total_ms, " ms (load ", cs.load_ms, ", types ", cs.types_ms, ", uses ", cs.uses_ms, "; "),
+                    (cs.type_hits, "/", cs.user_files, " type-cached, ", cs.uses_hits, "/", cs.user_files, " uses-cached)")
+                )).as_str())
+            };
+            Ok(()),
+        Err(msg) => Err((1i32, msg))
+    }
 }
 
 pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Result<(), (i32, String)>

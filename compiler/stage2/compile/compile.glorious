@@ -9,19 +9,21 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, ProcessEnvironment, print, eprintln, write_file, args, env, monotonic};
+use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, ProcessEnvironment, print, eprintln, write_file, write_file_atomic, file_kind, args, env, monotonic};
 use crate::front::lex::{Kind as TokenKind, is_trivia};
-use crate::front::syntax::{Kind, Tree, TREE_NONE, each_own_tok, own_last_ident, ast_hash_text, ast_hex};
-use crate::front::names::{Program as Source, said as names_said};
-use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN, W_DECL};
-use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
-use crate::front::uses::{check_uses_with, said as uses_said};
+use crate::front::syntax::{Kind, Tree, TREE_NONE, each_own_tok, own_last_ident, own_has_text, ast_hash_text, ast_hex};
+use crate::front::names::{Program as Source, said as names_said, NO as NAMES_NO};
+use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN, K_TRAIT, K_TYPE, K_MODULE, W_DECL};
+use crate::front::types::{Cx, load, load_cached, check_fast as check_types, prepare_cx, check_bodies_skip, said as types_said};
+use crate::front::types::model::{NONE as TY_NONE, T_CON, find as ty_find};
+use crate::front::uses::{check_uses_with, check_uses_with_skip, said as uses_said};
 use crate::front::render::{Severity, rich_diag, add_label, add_help, render_front_ariadne, render_front_syntax, render_front_names, render_front_types, render_front_uses};
 use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, new_program, tm_next};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::formal::{verify_stage2_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug, module_ssa_bc_shards_opt};
+pub use crate::stage2::native::ssa_bc::{CoreShardPlan};
+use crate::stage2::native::ssa_bc::{plan_ssa_bc_shards, emit_dirty_ssa_bc_shards, module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug, module_ssa_bc_shards_opt};
 use crate::stage2::cgen::{emit_c_module};
 use crate::stage2::ssa::{SNO, SCallLoc, SFnDebug, SDebugInfo, empty_fn_debug, empty_debug_info, build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::ssa::opt::{opt_sprog};
@@ -31,8 +33,9 @@ use crate::stage2::x86::{X86ShardPlan, emit_x86_elf, emit_x86_native_elf, emit_x
 use crate::stage2::wasm::{emit_wasm_module};
 use crate::stage2::wgsl::{emit_wgsl_module};
 
-pub struct Timings { pub front_ms: i64, pub lower_ms: i64, pub verify_us: i64 }
+pub struct Timings { pub front_ms: i64, pub load_ms: i64, pub types_ms: i64, pub uses_ms: i64, pub lower_ms: i64, pub verify_us: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings, pub debug: SDebugInfo }
+pub struct FrontResult { pub source: Source, pub cx: Cx, pub t0: i64, pub load_ms: i64, pub types_ms: i64, pub uses_ms: i64, pub type_hits: usize, pub uses_hits: usize, pub user_files: usize }
 
 fn used_externs_of(prog: &Program) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -148,7 +151,206 @@ fn has_root_main(p: &Source) -> Bool {
     any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
 }
 
-fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<(Source, Cx, i64), String> {
+fn str_lt_cmp(a: &str, b: &str) -> Bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let lim = if(ab.len() < bb.len()) { ab.len() } else { bb.len() };
+    let mut i = 0usize;
+    while({ i < lim }) {
+        when(ab[i] != bb[i]) { return(ab[i] < bb[i], @str_lt_cmp) };
+        i = i + 1
+    };
+    ab.len() < bb.len()
+}
+
+fn file_mod_key(p: &Source, f: usize) -> String {
+    let src = &p.files[f];
+    let mut out = String::from(if(src.library) { "L:" } else { "U:" });
+    for_n(src.module.len()) { i => when(i > 0) { out.push_str("::") }; out.push_str(src.module[i].as_str()) };
+    push_parts(&mut out, ("#", f));
+    out
+}
+
+// Hash all non-trivia CST tokens outside non-`const` function bodies across EVERY loaded file.
+// Any change to any struct/enum/type-alias/trait/effect/op/const/`const fn`/impl-header/fn-signature/use/mod/visibility
+// changes this hash immediately!
+fn compute_prog_iface_hash(p: &Source) -> String {
+    let nf = p.files.len();
+    let mut order: Vec<(String, usize)> = map_n(nf) { f => (file_mod_key(p, f), f) };
+    let mut step = nf / 2;
+    while({ step > 0 }) {
+        for_range(step, nf) { i =>
+            let tmp = (clone(&order[i].0), order[i].1);
+            let mut j = i;
+            while({ j >= step and { str_lt_cmp(tmp.0.as_str(), order[j - step].0.as_str()) } }) {
+                let prev = (clone(&order[j - step].0), order[j - step].1);
+                order[j] = prev;
+                j = j - step
+            };
+            order[j] = tmp
+        };
+        step = step / 2
+    };
+    let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
+    fp_str(&mut h1, &mut h2, "front-iface-v1");
+    fp_usize(&mut h1, &mut h2, nf);
+    for_n(nf) { oi =>
+        let f = order[oi].1;
+        let src = &p.files[f];
+        let t = &src.tree;
+        fp_mix(&mut h1, &mut h2, if(src.library) { 1i64 } else { 0i64 });
+        fp_mix(&mut h1, &mut h2, if(src.few) { 1i64 } else { 0i64 });
+        fp_usize(&mut h1, &mut h2, src.module.len());
+        for_n(src.module.len()) { mi => fp_str(&mut h1, &mut h2, src.module[mi].as_str()) };
+        let nt = t.tokens.len();
+        let mut skip_tok = Vec::filled(nt, false);
+        let mut const_end = 0usize;
+        for_n(t.nodes.len()) { n =>
+            let nd = t.nodes[n];
+            if(nd.kind == Kind::ConstBlock or { nd.kind == Kind::Const } or { nd.kind == Kind::ImplConst }) {
+                when(nd.end > const_end) { const_end = nd.end }
+            } else when(nd.kind == Kind::Fn) {
+                if(own_has_text(t, n, "const")) {
+                    when(nd.end > const_end) { const_end = nd.end }
+                } else when(nd.start >= const_end) {
+                    when(Tree::fn_body(t, n)) { blk =>
+                        let bnd = t.nodes[blk];
+                        let s = if(bnd.start < nt) { bnd.start } else { nt };
+                        let e = if(bnd.end <= nt) { bnd.end } else { nt };
+                        for_range(s, e) { ti => skip_tok[ti] = true }
+                    }
+                }
+            }
+        };
+        for_n(nt) { ti =>
+            when(not(skip_tok[ti]) and { not(is_trivia(t.tokens[ti].kind)) }) {
+                fp_mix(&mut h1, &mut h2, 31i64);
+                fp_str(&mut h1, &mut h2, Tree::token_text(t, ti))
+            }
+        }
+    };
+    ast_hex(h1, h2)
+}
+
+fn compute_file_hashes(p: &Source) -> Vec<String> {
+    map_n(p.files.len()) { f =>
+        let (h1, h2) = ast_hash_text(p.files[f].tree.text.as_str());
+        ast_hex(h1, h2)
+    }
+}
+
+fn compute_vtype_keys(p: &Source, iface_hash: &str, file_hashes: &Vec<String>) -> Vec<String> {
+    map_n(p.files.len()) { f =>
+        if(p.files[f].library) { String::new() }
+        else {
+            let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
+            fp_str(&mut h1, &mut h2, "vtype-v1");
+            fp_str(&mut h1, &mut h2, iface_hash);
+            fp_str(&mut h1, &mut h2, file_hashes[f].as_str());
+            ast_hex(h1, h2)
+        }
+    }
+}
+
+fn compute_vuses_keys(p: &Source, cx: &Cx, iface_hash: &str, file_hashes: &Vec<String>) -> Vec<String> {
+    let nf = p.files.len();
+    let mut adj: Vec<Vec<usize>> = map_n(nf) { _ => Vec::new() };
+    let mut edge_seen: Vec<HashMap<usize, Bool>> = map_n(nf) { _ => HashMap::new() };
+    let add_edge = fn(a: usize, b: usize, adj: &mut Vec<Vec<usize>>, seen: &mut Vec<HashMap<usize, Bool>>) {
+        when(a < nf and { b < nf } and { a != b } and { not(HashMap::contains_key(&seen[a], &b)) }) {
+            HashMap::insert(&mut seen[a], b, true);
+            Vec::push(&mut adj[a], b)
+        }
+    };
+    let mut trait_impl_files: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut type_impl_files: HashMap<usize, Vec<usize>> = HashMap::new();
+    for_n(cx.impls.len()) { ii =>
+        let im = cx.impls[ii];
+        when(im.file < nf) {
+            when(im.trait_decl != TY_NONE) {
+                HashMap::push_at(&mut trait_impl_files, im.trait_decl, im.file)
+            };
+            let st = ty_find(&cx.s, im.self_ty);
+            when(st < cx.s.nodes.len() and { cx.s.nodes[st].k == T_CON }) {
+                let td = cx.s.heads[cx.s.nodes[st].h].decl;
+                when(td != TY_NONE) { HashMap::push_at(&mut type_impl_files, td, im.file) }
+            }
+        }
+    };
+    for_n(p.refs.len()) { i =>
+        let r = p.refs[i];
+        when(r.what == W_DECL and { r.file < nf } and { r.index < p.decls.len() }) {
+            let d = &p.decls[r.index];
+            when(d.kind != K_MODULE) {
+                when(d.file < nf) { add_edge(r.file, d.file, &mut adj, &mut edge_seen) };
+                if(d.kind == K_TRAIT) {
+                    when(HashMap::get(&trait_impl_files, &r.index)) { fs =>
+                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                    }
+                } else if(d.kind == K_METHOD and { d.owner != NAMES_NO }) {
+                    when(HashMap::get(&trait_impl_files, &d.owner)) { fs =>
+                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                    }
+                } else when(d.kind == K_TYPE) {
+                    when(HashMap::get(&type_impl_files, &r.index)) { fs =>
+                        for_n(fs.len()) { k => add_edge(r.file, fs[k], &mut adj, &mut edge_seen) }
+                    }
+                }
+            }
+        }
+    };
+    let mut keys: Vec<String> = Vec::with_capacity(nf);
+    for_n(nf) { f =>
+        if(p.files[f].library) {
+            Vec::push(&mut keys, String::new())
+        } else {
+            let mut vis = Vec::filled(nf, false);
+            vis[f] = true;
+            let mut q: Vec<usize> = Vec::from_array([f]);
+            let mut qi = 0usize;
+            while({ qi < q.len() }) {
+                let u = q[qi]; qi = qi + 1;
+                let es = &adj[u];
+                for_n(es.len()) { k =>
+                    let v = es[k];
+                    when(not(vis[v])) { vis[v] = true; Vec::push(&mut q, v) }
+                }
+            };
+            let mut dep_tags: Vec<String> = Vec::with_capacity(q.len());
+            for_n(q.len()) { i =>
+                let g = q[i];
+                when(g != f and { not(p.files[g].library) }) {
+                    Vec::push(&mut dep_tags, str_cat((file_mod_key(p, g).as_str(), "=", file_hashes[g].as_str())))
+                }
+            };
+            let nd = dep_tags.len();
+            let mut step = nd / 2;
+            while({ step > 0 }) {
+                for_range(step, nd) { i =>
+                    let tmp = clone(&dep_tags[i]);
+                    let mut j = i;
+                    while({ j >= step and { str_lt_cmp(tmp.as_str(), dep_tags[j - step].as_str()) } }) {
+                        let prev = clone(&dep_tags[j - step]);
+                        dep_tags[j] = prev;
+                        j = j - step
+                    };
+                    dep_tags[j] = tmp
+                };
+                step = step / 2
+            };
+            let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
+            fp_str(&mut h1, &mut h2, "vuses-v1");
+            fp_str(&mut h1, &mut h2, iface_hash);
+            fp_str(&mut h1, &mut h2, file_hashes[f].as_str());
+            fp_usize(&mut h1, &mut h2, nd);
+            for_n(nd) { i => fp_str(&mut h1, &mut h2, dep_tags[i].as_str()) };
+            Vec::push(&mut keys, ast_hex(h1, h2))
+        }
+    };
+    keys
+}
+
+fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<FrontResult, String> / {Clock} {
+    let t_load = monotonic();
     let sx = syntax_errors(&p);
     when(sx.len() > 0) {
         if(plain) { return(Err(format_errors(path, &sx)), @finish_front_fmt) }
@@ -160,41 +362,152 @@ fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<(Sour
         else { let a = render_front_names(path, &p, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ns) }), @finish_front_fmt) }
     };
     let mut cx = check_types(&p);
+    let t_ty = monotonic();
     let ts = types_said(&p, &cx);
     when(ts.len() > 0) {
         if(plain) { return(Err(format_errors(path, &ts)), @finish_front_fmt) }
         else { let a = render_front_types(path, &p, &cx, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ts) }), @finish_front_fmt) }
     };
     let ux = check_uses_with(&p, &mut cx);
+    let t_us = monotonic();
     let us = uses_said(&p, &ux);
     if(us.len() > 0) {
         if(plain) { Err(format_errors(path, &us)) }
         else { let a = render_front_uses(path, &p, &ux, false); Err(if(a.len() > 0) { a } else { format_errors(path, &us) }) }
-    } else { Ok((p, cx, t0)) }
+    } else {
+        Ok(FrontResult {
+            source: p, cx: cx, t0: t0,
+            load_ms: (t_load - t0) / 1000000, types_ms: (t_ty - t_load) / 1000000, uses_ms: (t_us - t_ty) / 1000000,
+            type_hits: 0, uses_hits: 0, user_files: 0
+        })
+    }
 }
 
-fn finish_front(path: &str, p: Source, t0: i64) -> Result<(Source, Cx, i64), String> {
-    finish_front_fmt(path, p, t0, false)
+fn finish_front_cached_fmt(
+    path: &str, p: Source, t0: i64, front_cache: &str, plain: Bool, allow_skip_types: Bool
+) -> Result<FrontResult, String> / {FileList, FileWrite, Clock} {
+    when(front_cache.is_empty()) { return(finish_front_fmt(path, p, t0, plain), @finish_front_cached_fmt) };
+    let t_load = monotonic();
+    let sx = syntax_errors(&p);
+    when(sx.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &sx)), @finish_front_cached_fmt) }
+        else { let a = render_front_syntax(path, &p, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &sx) }), @finish_front_cached_fmt) }
+    };
+    let ns = names_said(&p);
+    when(ns.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &ns)), @finish_front_cached_fmt) }
+        else { let a = render_front_names(path, &p, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ns) }), @finish_front_cached_fmt) }
+    };
+    let nf = p.files.len();
+    let mut user_files = 0usize;
+    for_n(nf) { f => when(not(p.files[f].library)) { user_files = user_files + 1 } };
+    let iface_hash = compute_prog_iface_hash(&p);
+    let file_hashes = compute_file_hashes(&p);
+    let mut cx = prepare_cx(&p);
+    let type_keys = compute_vtype_keys(&p, iface_hash.as_str(), &file_hashes);
+    let uses_keys = compute_vuses_keys(&p, &cx, iface_hash.as_str(), &file_hashes);
+    let mut type_hit = Vec::filled(nf, false);
+    let mut uses_hit = Vec::filled(nf, false);
+    let mut uses_hits = 0usize;
+    for_n(nf) { f =>
+        when(not(p.files[f].library)) {
+            when(not(type_keys[f].is_empty())) {
+                let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
+                when(match(file_kind(tp)) { Ok(_) => true, Err(_) => false }) { type_hit[f] = true }
+            };
+            when(not(uses_keys[f].is_empty())) {
+                let up = str_cat((front_cache, "/vuses-v1-", uses_keys[f].as_str(), ".ok"));
+                when(match(file_kind(up)) { Ok(_) => true, Err(_) => false }) {
+                    uses_hit[f] = true;
+                    uses_hits = uses_hits + 1
+                }
+            }
+        }
+    };
+    let mut skip_types = Vec::filled(nf, false);
+    let mut type_hits = 0usize;
+    when(allow_skip_types) {
+        for_n(nf) { f =>
+            when(type_hit[f] and { uses_hit[f] }) {
+                skip_types[f] = true;
+                type_hits = type_hits + 1
+            }
+        }
+    };
+    check_bodies_skip(&p, &mut cx, &skip_types);
+    let t_ty = monotonic();
+    let ts = types_said(&p, &cx);
+    when(ts.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &ts)), @finish_front_cached_fmt) }
+        else { let a = render_front_types(path, &p, &cx, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ts) }), @finish_front_cached_fmt) }
+    };
+    // Persist verified-clean type stamps for every newly-checked file.
+    for_n(nf) { f =>
+        when(not(p.files[f].library) and { not(type_hit[f]) } and { not(type_keys[f].is_empty()) }) {
+            let tp = str_cat((front_cache, "/vtype-v1-", type_keys[f].as_str(), ".ok"));
+            let _ = write_file_atomic(tp, Vec::from_array([49u8])); ()
+        }
+    };
+    let ux = if(uses_hits > 0) { check_uses_with_skip(&p, &mut cx, &uses_hit) } else { check_uses_with(&p, &mut cx) };
+    let t_us = monotonic();
+    let us = uses_said(&p, &ux);
+    if(us.len() > 0) {
+        if(plain) { Err(format_errors(path, &us)) }
+        else { let a = render_front_uses(path, &p, &ux, false); Err(if(a.len() > 0) { a } else { format_errors(path, &us) }) }
+    } else {
+        for_n(nf) { f =>
+            when(not(p.files[f].library) and { not(uses_hit[f]) } and { not(uses_keys[f].is_empty()) }) {
+                let up = str_cat((front_cache, "/vuses-v1-", uses_keys[f].as_str(), ".ok"));
+                let _ = write_file_atomic(up, Vec::from_array([49u8])); ()
+            }
+        };
+        Ok(FrontResult {
+            source: p, cx: cx, t0: t0,
+            load_ms: (t_load - t0) / 1000000, types_ms: (t_ty - t_load) / 1000000, uses_ms: (t_us - t_ty) / 1000000,
+            type_hits: type_hits, uses_hits: uses_hits, user_files: user_files
+        })
+    }
 }
 
-fn run_front_fmt(path: &str, library: &str, plain: Bool) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
+fn run_front_fmt(path: &str, library: &str, plain: Bool) -> Result<FrontResult, String> / {FileRead, FileList, Clock} {
     let (t0, p) = (monotonic(), load(path, library));
     finish_front_fmt(path, p, t0, plain)
 }
 
-fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
+fn run_front(path: &str, library: &str) -> Result<FrontResult, String> / {FileRead, FileList, Clock} {
     run_front_fmt(path, library, false)
 }
 
-fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileWrite, FileList, Clock} {
+fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<FrontResult, String> / {FileRead, FileWrite, FileList, Clock} {
     let (t0, p) = (monotonic(), load_cached(path, library, front_cache));
-    finish_front(path, p, t0)
+    finish_front_cached_fmt(path, p, t0, front_cache, false, false)
+}
+
+pub struct CheckStats {
+    pub total_ms: i64, pub load_ms: i64, pub types_ms: i64, pub uses_ms: i64,
+    pub type_hits: usize, pub uses_hits: usize, pub user_files: usize
+}
+
+pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: Bool, front_cache: &str) -> Result<CheckStats, String> / {FileRead, FileWrite, FileList, Clock} {
+    let (t0, p) = (monotonic(), if(front_cache.is_empty()) { load(path, library) } else { load_cached(path, library, front_cache) });
+    match(finish_front_cached_fmt(path, p, t0, front_cache, plain, true)) {
+        Err(e) => Err(e),
+        Ok(fr) =>
+            if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
+            else {
+                Ok(CheckStats {
+                    total_ms: (monotonic() - fr.t0) / 1000000,
+                    load_ms: fr.load_ms, types_ms: fr.types_ms, uses_ms: fr.uses_ms,
+                    type_hits: fr.type_hits, uses_hits: fr.uses_hits, user_files: fr.user_files
+                })
+            }
+    }
 }
 
 pub fn check_only_fmt(path: &str, library: &str, lib_mode: Bool, plain: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
     match(run_front_fmt(path, library, plain)) {
         Err(e) => Err(e),
-        Ok((p, _, t0)) => if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) } else { Ok((monotonic() - t0) / 1000000) }
+        Ok(fr) => if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) } else { Ok((monotonic() - fr.t0) / 1000000) }
     }
 }
 
@@ -419,11 +732,12 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
     SDebugInfo { enabled: true, main_file_idx: main_file_idx, files: files, core_fns: core_fns, by_name: by_name }
 }
 
-fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str, debug: Bool, verify_core: Bool) -> Result<Compiled, (i32, String)> / {Clock} {
+fn lower_front_result_opts(res: Result<FrontResult, String>, lib_mode: Bool, sm: &str, debug: Bool, verify_core: Bool) -> Result<Compiled, (i32, String)> / {Clock} {
     match(res) {
         Err(e) => Err((1i32, e)),
-        Ok((p, cx, t0)) =>
-            let (mut p, mut cx, t1) = (p, cx, monotonic());
+        Ok(fr) =>
+            let FrontResult { source, cx, t0, load_ms, types_ms, uses_ms, type_hits: _, uses_hits: _, user_files: _ } = fr;
+            let (mut p, mut cx, t1) = (source, cx, monotonic());
             let mut source_files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
             for_n(p.files.len()) { fi =>
                 let fp = &p.files[fi].path;
@@ -466,7 +780,7 @@ fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Boo
                         let t2 = monotonic();
                         Ok(Compiled {
                             program: prog, ctors: ctors, links: links, source_files: source_files,
-                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000, verify_us: verify_us },
+                            timings: Timings { front_ms: (t1 - t0) / 1000000, load_ms: load_ms, types_ms: types_ms, uses_ms: uses_ms, lower_ms: (t2 - t1) / 1000000, verify_us: verify_us },
                             debug: dbg_info
                         })
                 }
@@ -507,6 +821,8 @@ pub fn emit_ssa_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw
 pub fn emit_ssa_bc_shards_target(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_target(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target) }
 pub fn emit_ssa_bc_shards_debug(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_debug(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, &c.debug) }
 pub fn emit_ssa_bc_shards_opt(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str, opt_level: usize) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_opt(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, &c.debug, opt_level) }
+pub fn plan_core_ssa_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str, opt_level: usize, cache_tag: &str) -> Result<CoreShardPlan, String> / {Clock} { plan_ssa_bc_shards(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, opt_level, cache_tag) }
+pub fn emit_dirty_core_ssa_bc_shards(c: &Compiled, plan: &CoreShardPlan, dirty_shards: &Vec<usize>) -> Result<Vec<(usize, Vec<u8>)>, String> { emit_dirty_ssa_bc_shards(&c.program, plan, dirty_shards) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
     match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) {
