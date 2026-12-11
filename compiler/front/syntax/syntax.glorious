@@ -8,6 +8,6 @@ pub use tree::{
     Kind, Node, Diag, Tree, TREE_NONE, kind_name, kind_code, is_expr, is_type, is_pattern, line_col,
     each_child, find_child, each_kid, each_own_tok, own_first_ident, own_last_ident, own_has_text,
     own_token_after, first_expr_kid, first_pat_kid, first_type_kid, first_kind_kid,
-    ast_hash_text, ast_hash_recs, ast_hex, encode_tree, decode_tokens, decode_tree_with_toks, decode_tree
+    ast_hash_text, ast_hash_recs, ast_hex, encode_tree, decode_tokens, decode_tree_with_toks, decode_tree, decode_tree_slice
 };
 pub use parse::{parse, parse_with, parse_lexed, records_of_toks, c_type, is_builtin_type};

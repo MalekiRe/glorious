@@ -819,14 +819,37 @@ pub fn method_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
     HashMap::insert(&mut cx.sig_of, d, i); cx.sigs[i]
 }
 
-pub fn collect_impls(p: &Program, cx: &mut Cx) {
+pub fn collect_lib_impls(p: &Program, cx: &mut Cx) -> Vec<(usize, String, usize)> {
+    let mut inh_log: Vec<(usize, String, usize)> = Vec::new();
+    let before = cx.errors.len();
     for_n(p.modules.len()) { m => for_n(p.modules[m].items.len()) { i =>
-        let it = p.modules[m].items[i]; let t = ftree(p, it.file); let n = Tree::inner_item(t, it.node); let nk = t.nodes[n].kind;
-        if(nk == Kind::Impl) { read_impl(p, cx, it.file, n, m) }
-        else when(nk == Kind::Coerce) { when(Tree::name(t, n)) { tk => let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk)); when(d != NONE) { Vec::push(&mut cx.coercions, d) } } }
+        let it = p.modules[m].items[i];
+        when(p.files[it.file].library) {
+            let t = ftree(p, it.file); let n = Tree::inner_item(t, it.node); let nk = t.nodes[n].kind;
+            if(nk == Kind::Impl) { read_impl_log(p, cx, it.file, n, m, Some(&mut inh_log)) }
+            else when(nk == Kind::Coerce) { when(Tree::name(t, n)) { tk => let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk)); when(d != NONE) { Vec::push(&mut cx.coercions, d) } } }
+        }
+    } };
+    for_n_rev(cx.errors.len() - before) { off => let k = before + off; when(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) { Vec::remove(&mut cx.errors, k); () } };
+    inh_log
+}
+
+pub fn collect_user_impls(p: &Program, cx: &mut Cx) {
+    for_n(p.modules.len()) { m => for_n(p.modules[m].items.len()) { i =>
+        let it = p.modules[m].items[i];
+        when(not(p.files[it.file].library)) {
+            let t = ftree(p, it.file); let n = Tree::inner_item(t, it.node); let nk = t.nodes[n].kind;
+            if(nk == Kind::Impl) { read_impl_log(p, cx, it.file, n, m, None) }
+            else when(nk == Kind::Coerce) { when(Tree::name(t, n)) { tk => let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk)); when(d != NONE) { Vec::push(&mut cx.coercions, d) } } }
+        }
     } };
     let before = cx.errors.len(); cx.type_ctors = ctors_by_owner(p); nil_impls(p, cx); reflect_impls(p, cx);
     for_n_rev(cx.errors.len() - before) { off => let k = before + off; when(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) { Vec::remove(&mut cx.errors, k); () } }
+}
+
+pub fn collect_impls(p: &Program, cx: &mut Cx) {
+    let _ = collect_lib_impls(p, cx);
+    collect_user_impls(p, cx)
 }
 
 fn library_trait(p: &Program, global: &str) -> usize {
@@ -913,7 +936,7 @@ fn node_has_unsafe_before(t: &Tree, n: usize, kw: &str) -> Bool {
     saw
 }
 
-fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
+fn read_impl_log(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize, mut inh_log: Option<&mut Vec<(usize, String, usize)>>) {
     let t = ftree(p, file);
     if(own_has_text(t, n, "!")) {
         let (tys, mut g) = (type_children(t, n), new_gx(module, file));
@@ -932,15 +955,20 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
             each_kid(t, n) { raw_c => let c = Tree::inner_item(t, raw_c); let fk = t.nodes[c].kind; when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
                 let d = decl_at(p, file, c);
                 when(d != NONE) {
-                    let key = if(has_con) { inherent_key(cx, h_id, Tree::name_text(t, c)) } else { str_cat(("#", Tree::name_text(t, c))) };
+                    let mnm_s = Tree::name_text(t, c);
+                    let key = if(has_con) { inherent_key(cx, h_id, mnm_s) } else { str_cat(("#", mnm_s)) };
                     when(not(p.files[file].library) and { has_con }) {
                         let prev_d = HashMap::get_or(&cx.inherent, &key, NONE);
                         when(prev_d != NONE and { prev_d != d }) {
-                            let mn = String::from(Tree::name_text(t, c));
+                            let mn = String::from(mnm_s);
                             let sn = clone(&cx.s.heads[h_id].name);
                             let (at_m, _) = Tree::span(t, c);
                             fail(cx, file, at_m, str_cat(("`", &sn, "::", &mn, "`: `", &sn, "` has a function `", &mn, "` of its own already")))
                         }
+                    };
+                    match(&mut inh_log) {
+                        Some(lg) => Vec::push(*lg, (if(has_con) { h_id } else { NONE }, String::from(mnm_s), d)),
+                        None => ()
                     };
                     HashMap::insert(&mut cx.inherent, key, d); ()
                 }

@@ -15,7 +15,7 @@ use crate::front::syntax::{Kind, Tree, TREE_NONE, each_child, each_own_tok, firs
 use crate::front::attrs::{Attr, attrs_of, file_inner_attrs, mod_inner_attrs};
 use crate::front::names::{Program as Source, said as names_said, NO as NAMES_NO};
 use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN, K_TRAIT, K_TYPE, K_MODULE, W_DECL};
-use crate::front::types::{Cx, load, load_cached, check_fast as check_types, prepare_cx, check_bodies_skip, said as types_said};
+use crate::front::types::{Cx, load, load_cached, check_fast as check_types, prepare_cx, prepare_cx_cached, check_bodies_skip, said as types_said};
 use crate::front::types::model::{NONE as TY_NONE, T_CON, find as ty_find};
 use crate::front::uses::{check_uses_with, check_uses_with_skip, said as uses_said};
 use crate::front::render::{Severity, rich_diag, add_label, add_help, render_front_ariadne, render_front_syntax, render_front_names, render_front_types, render_front_uses};
@@ -174,7 +174,7 @@ fn file_mod_key(p: &Source, f: usize) -> String {
 // Hash all non-trivia CST tokens outside non-`const` function bodies across EVERY loaded file.
 // Any change to any struct/enum/type-alias/trait/effect/op/const/`const fn`/impl-header/fn-signature/use/mod/visibility
 // changes this hash immediately!
-fn compute_prog_iface_hash(p: &Source) -> String {
+fn compute_prog_iface_hash(p: &Source, file_hashes: &Vec<String>) -> String {
     let nf = p.files.len();
     let mut order: Vec<(String, usize)> = map_n(nf) { f => (file_mod_key(p, f), f) };
     let mut step = nf / 2;
@@ -192,7 +192,7 @@ fn compute_prog_iface_hash(p: &Source) -> String {
         step = step / 2
     };
     let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
-    fp_str(&mut h1, &mut h2, "front-iface-v1");
+    fp_str(&mut h1, &mut h2, "front-iface-v2");
     fp_usize(&mut h1, &mut h2, nf);
     for_n(nf) { oi =>
         let f = order[oi].1;
@@ -202,30 +202,34 @@ fn compute_prog_iface_hash(p: &Source) -> String {
         fp_mix(&mut h1, &mut h2, if(src.few) { 1i64 } else { 0i64 });
         fp_usize(&mut h1, &mut h2, src.module.len());
         for_n(src.module.len()) { mi => fp_str(&mut h1, &mut h2, src.module[mi].as_str()) };
-        let nt = t.tokens.len();
-        let mut skip_tok = Vec::filled(nt, false);
-        let mut const_end = 0usize;
-        for_n(t.nodes.len()) { n =>
-            let nd = t.nodes[n];
-            if(nd.kind == Kind::ConstBlock or { nd.kind == Kind::Const } or { nd.kind == Kind::ImplConst }) {
-                when(nd.end > const_end) { const_end = nd.end }
-            } else when(nd.kind == Kind::Fn) {
-                if(own_has_text(t, n, "const")) {
+        if(src.library) {
+            fp_str(&mut h1, &mut h2, file_hashes[f].as_str())
+        } else {
+            let nt = t.tokens.len();
+            let mut skip_tok = Vec::filled(nt, false);
+            let mut const_end = 0usize;
+            for_n(t.nodes.len()) { n =>
+                let nd = t.nodes[n];
+                if(nd.kind == Kind::ConstBlock or { nd.kind == Kind::Const } or { nd.kind == Kind::ImplConst }) {
                     when(nd.end > const_end) { const_end = nd.end }
-                } else when(nd.start >= const_end) {
-                    when(Tree::fn_body(t, n)) { blk =>
-                        let bnd = t.nodes[blk];
-                        let s = if(bnd.start < nt) { bnd.start } else { nt };
-                        let e = if(bnd.end <= nt) { bnd.end } else { nt };
-                        for_range(s, e) { ti => skip_tok[ti] = true }
+                } else when(nd.kind == Kind::Fn) {
+                    if(own_has_text(t, n, "const")) {
+                        when(nd.end > const_end) { const_end = nd.end }
+                    } else when(nd.start >= const_end) {
+                        when(Tree::fn_body(t, n)) { blk =>
+                            let bnd = t.nodes[blk];
+                            let s = if(bnd.start < nt) { bnd.start } else { nt };
+                            let e = if(bnd.end <= nt) { bnd.end } else { nt };
+                            for_range(s, e) { ti => skip_tok[ti] = true }
+                        }
                     }
                 }
-            }
-        };
-        for_n(nt) { ti =>
-            when(not(skip_tok[ti]) and { not(is_trivia(t.tokens[ti].kind)) }) {
-                fp_mix(&mut h1, &mut h2, 31i64);
-                fp_str(&mut h1, &mut h2, Tree::token_text(t, ti))
+            };
+            for_n(nt) { ti =>
+                when(not(skip_tok[ti]) and { not(is_trivia(t.tokens[ti].kind)) }) {
+                    fp_mix(&mut h1, &mut h2, 31i64);
+                    fp_str(&mut h1, &mut h2, Tree::token_text(t, ti))
+                }
             }
         }
     };
@@ -386,7 +390,7 @@ fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<Front
 
 fn finish_front_cached_fmt(
     path: &str, p: Source, t0: i64, front_cache: &str, plain: Bool, allow_skip_types: Bool
-) -> Result<FrontResult, String> / {FileList, FileWrite, Clock} {
+) -> Result<FrontResult, String> / {FileRead, FileList, FileWrite, Clock} {
     if(front_cache.is_empty()) {
         finish_front_fmt(path, p, t0, plain)
     } else {
@@ -404,9 +408,9 @@ fn finish_front_cached_fmt(
     let nf = p.files.len();
     let mut user_files = 0usize;
     for_n(nf) { f => when(not(p.files[f].library)) { user_files = user_files + 1 } };
-    let iface_hash = compute_prog_iface_hash(&p);
     let file_hashes = compute_file_hashes(&p);
-    let mut cx = prepare_cx(&p);
+    let iface_hash = compute_prog_iface_hash(&p, &file_hashes);
+    let mut cx = prepare_cx_cached(&p, front_cache);
     let type_keys = compute_vtype_keys(&p, iface_hash.as_str(), &file_hashes);
     let uses_keys = compute_vuses_keys(&p, &cx, iface_hash.as_str(), &file_hashes);
     let mut type_hit = Vec::filled(nf, false);
@@ -489,7 +493,8 @@ fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<Fron
 
 pub struct CheckStats {
     pub total_ms: i64, pub load_ms: i64, pub types_ms: i64, pub uses_ms: i64,
-    pub type_hits: usize, pub uses_hits: usize, pub user_files: usize
+    pub type_hits: usize, pub uses_hits: usize, pub user_files: usize,
+    pub source_paths: Vec<String>
 }
 
 pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: Bool, front_cache: &str) -> Result<CheckStats, String> / {FileRead, FileWrite, FileList, Clock} {
@@ -499,10 +504,18 @@ pub fn check_only_cached_fmt(path: &str, library: &str, lib_mode: Bool, plain: B
         Ok(fr) =>
             if(not(lib_mode) and { not(has_root_main(&fr.source)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
             else {
+                let mut spaths: Vec<String> = Vec::new();
+                for_n(fr.source.files.len()) { f =>
+                    let fp = fr.source.files[f].path.as_str();
+                    when(not(fp.is_empty()) and { not(fp.starts_with("<")) }) {
+                        Vec::push(&mut spaths, String::from(fp))
+                    }
+                };
                 Ok(CheckStats {
                     total_ms: (monotonic() - fr.t0) / 1000000,
                     load_ms: fr.load_ms, types_ms: fr.types_ms, uses_ms: fr.uses_ms,
-                    type_hits: fr.type_hits, uses_hits: fr.uses_hits, user_files: fr.user_files
+                    type_hits: fr.type_hits, uses_hits: fr.uses_hits, user_files: fr.user_files,
+                    source_paths: spaths
                 })
             }
     }

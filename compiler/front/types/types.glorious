@@ -9,14 +9,15 @@ pub use model::{Store, NONE, show};
 pub use declare::{Cx, TErr};
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use std::host::{FileRead, FileWrite, read_file, write_file_atomic};
 use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree, each_own_tok, each_kid, own_has_text};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
 use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST, K_TYPE, K_CTOR, K_OP};
 use crate::front::names::model::{ftree, V_PUB};
-use crate::front::types::model::{param, tuple, find, parts, is_cons, fn_params, fn_ret, fn_row, callable, subst, T_CON, T_TUPLE, T_FN, T_REF};
-use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, ctor_info, type_children, fail, BoundI};
+use crate::front::types::model::{TNode, Head, LitKind, param, tuple, find, parts, is_cons, fn_params, fn_ret, fn_row, callable, subst, T_CON, T_TUPLE, T_FN, T_REF};
+use crate::front::types::declare::{new_cx, collect_impls, collect_lib_impls, collect_user_impls, inherent_key, fn_sig, impl_fn_sig, method_sig, trait_info, ctor_info, type_children, fail, GParam, BoundI, Ctor, TypeI, TraitI, ImplI};
 use crate::front::types::infer::{check_fn, const_type, check_const_val, check_const_val_keep, impl_subsumes, head_subsumes, impls_overlap, neg_matches_ty, eval_const_decl, eval_all_const_blocks};
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
@@ -240,47 +241,55 @@ fn check_impl_coherence(p: &Program, cx: &mut Cx) {
     let n_impls = cx.impls.len();
     for_n(n_impls) { a =>
         let ima = cx.impls[a];
-        when(ima.trait_decl != NONE and { ima.node != NONE }) {
-            for_range(a + 1, n_impls) { b =>
+        when(ima.trait_decl != NONE and { ima.node != NONE } and { not(p.files[ima.file].library) }) {
+            let bucket = match(HashMap::get(&cx.impls_of, &ima.trait_decl)) {
+                Some(v) => map_n(v.len()) { i => v[i] },
+                None => Vec::new()
+            };
+            for_n(bucket.len()) { bi =>
+                let b = bucket[bi];
                 let imb = cx.impls[b];
-                when(imb.trait_decl == ima.trait_decl and { imb.node != NONE } and { not(p.files[ima.file].library) or { not(p.files[imb.file].library) } }) {
-                    let (ab, ba) = (impl_subsumes(cx, a, b), impl_subsumes(cx, b, a));
+                let should_check = b != a and { imb.node != NONE }
+                    and { p.files[imb.file].library or { a < b } };
+                when(should_check) {
+                    let (ia, ib) = if(a < b) { (a, b) } else { (b, a) };
+                    let (i1, i2) = (cx.impls[ia], cx.impls[ib]);
+                    let (ab, ba) = (impl_subsumes(cx, ia, ib), impl_subsumes(cx, ib, ia));
                     if(ab and { ba }) {
-                        let (err_f, err_n) = if(not(p.files[imb.file].library)) { (imb.file, imb.node) } else { (ima.file, ima.node) };
+                        let (err_f, err_n) = if(not(p.files[i2.file].library)) { (i2.file, i2.node) } else { (i1.file, i1.node) };
                         let (at, _) = Tree::span(ftree(p, err_f), err_n);
-                        let tn = clone(&p.decls[ima.trait_decl].name);
-                        let sn = show(&cx.s, imb.self_ty, false);
+                        let tn = clone(&p.decls[i1.trait_decl].name);
+                        let sn = show(&cx.s, i2.self_ty, false);
                         cx.err_stmt = NONE;
                         fail(cx, err_f, at, str_cat(("`", &tn, "` is implemented twice for `", &sn, "`")))
                     } else when(not(ab) and { not(ba) } and {
-                        (head_subsumes(cx, a, b) and { head_subsumes(cx, b, a) } and { cx.s.nodes[find(&cx.s, ima.args)].n == 0 }) or {
-                            ima.blen == 0 and { imb.blen == 0 } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, ima.self_ty)])) } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, imb.self_ty)])) } and { impls_overlap(cx, a, b) }
+                        (head_subsumes(cx, ia, ib) and { head_subsumes(cx, ib, ia) } and { cx.s.nodes[find(&cx.s, i1.args)].n == 0 }) or {
+                            i1.blen == 0 and { i2.blen == 0 } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, i1.self_ty)])) } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, i2.self_ty)])) } and { impls_overlap(cx, ia, ib) }
                         }
                     }) {
-                        let has_join = any_of(n_impls) { c =>
-                            c != a and { c != b } and { cx.impls[c].trait_decl == ima.trait_decl } and { cx.impls[c].node != NONE } and { impl_subsumes(cx, a, c) } and { impl_subsumes(cx, b, c) }
+                        let has_join = any_of(bucket.len()) { ci =>
+                            let c = bucket[ci];
+                            c != ia and { c != ib } and { cx.impls[c].node != NONE } and { impl_subsumes(cx, ia, c) } and { impl_subsumes(cx, ib, c) }
                         };
                         when(not(has_join)) {
-                            let (err_f, err_n) = if(not(p.files[imb.file].library)) { (imb.file, imb.node) } else { (ima.file, ima.node) };
+                            let (err_f, err_n) = if(not(p.files[i2.file].library)) { (i2.file, i2.node) } else { (i1.file, i1.node) };
                             let (at, _) = Tree::span(ftree(p, err_f), err_n);
-                            let tn = clone(&p.decls[ima.trait_decl].name);
-                            let sn = show(&cx.s, imb.self_ty, false);
+                            let tn = clone(&p.decls[i1.trait_decl].name);
+                            let sn = show(&cx.s, i2.self_ty, false);
                             cx.err_stmt = NONE;
                             fail(cx, err_f, at, str_cat(("`impl ", &tn, " for ", &sn, "`: some type fits this and another implementation of `", &tn, "` both, and neither asks more of it than the other: say which is for those, with an implementation for just them")))
                         }
                     }
                 }
             };
-            when(not(p.files[ima.file].library)) {
-                for_n(cx.neg_impls.len()) { ni =>
-                    let (ntr, nself, _, _) = cx.neg_impls[ni];
-                    when(ntr == ima.trait_decl and { ima.glen == 0 } and { neg_matches_ty(cx, nself, ima.self_ty) }) {
-                        let (at, _) = Tree::span(ftree(p, ima.file), ima.node);
-                        let tn = clone(&p.decls[ima.trait_decl].name);
-                        let sn = show(&cx.s, ima.self_ty, false);
-                        cx.err_stmt = NONE;
-                        fail(cx, ima.file, at, str_cat(("`", &sn, "` is said not to have `", &tn, "` (`impl !", &tn, " for ", &sn, "`), and an implementation says it does")))
-                    }
+            for_n(cx.neg_impls.len()) { ni =>
+                let (ntr, nself, _, _) = cx.neg_impls[ni];
+                when(ntr == ima.trait_decl and { ima.glen == 0 } and { neg_matches_ty(cx, nself, ima.self_ty) }) {
+                    let (at, _) = Tree::span(ftree(p, ima.file), ima.node);
+                    let tn = clone(&p.decls[ima.trait_decl].name);
+                    let sn = show(&cx.s, ima.self_ty, false);
+                    cx.err_stmt = NONE;
+                    fail(cx, ima.file, at, str_cat(("`", &sn, "` is said not to have `", &tn, "` (`impl !", &tn, " for ", &sn, "`), and an implementation says it does")))
                 }
             }
         }
@@ -371,8 +380,518 @@ fn check_pub_privacy(p: &Program, cx: &mut Cx) {
     }
 }
 
+const CX_NONE_U32: usize = 4294967295usize;
+
+fn cx_put_u32(o: &mut Vec<u8>, v: usize) {
+    Vec::push(o, int_and(v, 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 8usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 16usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 24usize), 255usize) as u8)
+}
+
+fn cx_put_opt(o: &mut Vec<u8>, v: usize) {
+    cx_put_u32(o, if(v == NONE) { CX_NONE_U32 } else { v })
+}
+
+fn cx_put_str(o: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes();
+    cx_put_u32(o, bs.len());
+    for_n(bs.len()) { i => Vec::push(o, bs[i]) }
+}
+
+fn cx_get_u32(b: &Vec<u8>, p: &mut usize, ok: &mut Bool) -> usize {
+    if(*ok and { *p + 4 <= b.len() }) {
+        let q = *p; *p = q + 4;
+        int_or(
+            int_or(b[q] as usize, int_shl(b[q + 1] as usize, 8usize)),
+            int_or(int_shl(b[q + 2] as usize, 16usize), int_shl(b[q + 3] as usize, 24usize))
+        )
+    } else { *ok = false; 0usize }
+}
+
+fn cx_get_opt(b: &Vec<u8>, p: &mut usize, ok: &mut Bool) -> usize {
+    let v = cx_get_u32(b, p, ok);
+    if(v == CX_NONE_U32) { NONE } else { v }
+}
+
+fn cx_get_u8(b: &Vec<u8>, p: &mut usize, ok: &mut Bool) -> u8 {
+    if(*ok and { *p < b.len() }) { let v = b[*p]; *p = *p + 1; v }
+    else { *ok = false; 0u8 }
+}
+
+fn cx_get_str(b: &Vec<u8>, p: &mut usize, ok: &mut Bool) -> String {
+    let n = cx_get_u32(b, p, ok);
+    if(*ok and { *p + n <= b.len() }) {
+        let q = *p; *p = q + n;
+        let mut bs: Vec<u8> = Vec::with_capacity(n);
+        for_n(n) { i => Vec::push(&mut bs, b[q + i]) };
+        match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => *ok = false; String::new() }
+    } else { *ok = false; String::new() }
+}
+
+fn cx_mix(h1: &mut i64, h2: &mut i64, v: i64) {
+    *h1 = int_wrapping_mul(int_xor(*h1, v), 1099511628211i64);
+    *h2 = int_wrapping_mul(int_xor(*h2, v), 6364136223846793005i64)
+}
+
+fn cx_mix_str(h1: &mut i64, h2: &mut i64, s: &str) {
+    let (a, b) = ast_hash_text(s);
+    cx_mix(h1, h2, a); cx_mix(h1, h2, b)
+}
+
+struct LibIndex {
+    ok: Bool,
+    key: String,
+    lib_files: Vec<usize>, file_to_ord: Vec<usize>,
+    lib_mods: Vec<usize>, mod_to_ord: Vec<usize>,
+    lib_decls: Vec<usize>, decl_to_ord: Vec<usize>
+}
+
+fn build_lib_index(p: &Program) -> LibIndex {
+    let (nf, nm, nd) = (p.files.len(), p.modules.len(), p.decls.len());
+    let mut lib_files: Vec<usize> = Vec::new();
+    let mut file_to_ord = Vec::filled(nf, NONE);
+    for_n(nf) { f => when(p.files[f].library) { file_to_ord[f] = lib_files.len(); Vec::push(&mut lib_files, f) } };
+    let mut lib_mods: Vec<usize> = Vec::new();
+    let mut mod_to_ord = Vec::filled(nm, NONE);
+    for_n(nm) { m =>
+        let mf = p.modules[m].file;
+        when(m == 0 or { mf != NO and { mf < nf } and { p.files[mf].library } }) {
+            mod_to_ord[m] = lib_mods.len(); Vec::push(&mut lib_mods, m)
+        }
+    };
+    let mut lib_decls: Vec<usize> = Vec::new();
+    let mut decl_to_ord = Vec::filled(nd, NONE);
+    let mut shadowed = false;
+    for_n(nd) { d =>
+        let df = p.decls[d].file;
+        when(df != NO and { df < nf } and { p.files[df].library }) {
+            when(p.decls[d].home == 0 and { p.decls[d].global.as_str().starts_with("prelude::") }) { shadowed = true };
+            decl_to_ord[d] = lib_decls.len(); Vec::push(&mut lib_decls, d)
+        }
+    };
+    if(shadowed or { lib_files.len() == 0 }) {
+        LibIndex { ok: false, key: String::new(), lib_files: lib_files, file_to_ord: file_to_ord, lib_mods: lib_mods, mod_to_ord: mod_to_ord, lib_decls: lib_decls, decl_to_ord: decl_to_ord }
+    } else {
+        let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+        cx_mix_str(&mut h1, &mut h2, "GLCX01");
+        cx_mix(&mut h1, &mut h2, if(p.bare) { 1i64 } else { 0i64 });
+        cx_mix(&mut h1, &mut h2, lib_files.len() as i64);
+        cx_mix(&mut h1, &mut h2, lib_mods.len() as i64);
+        cx_mix(&mut h1, &mut h2, lib_decls.len() as i64);
+        for_n(lib_files.len()) { i =>
+            let fl = &p.files[lib_files[i]];
+            cx_mix_str(&mut h1, &mut h2, fl.path.as_str());
+            cx_mix(&mut h1, &mut h2, if(fl.few) { 1i64 } else { 0i64 });
+            cx_mix(&mut h1, &mut h2, fl.only.len() as i64);
+            for_n(fl.only.len()) { j => cx_mix_str(&mut h1, &mut h2, fl.only[j].as_str()) };
+            cx_mix_str(&mut h1, &mut h2, fl.tree.text.as_str())
+        };
+        LibIndex { ok: true, key: ast_hex(h1, h2), lib_files: lib_files, file_to_ord: file_to_ord, lib_mods: lib_mods, mod_to_ord: mod_to_ord, lib_decls: lib_decls, decl_to_ord: decl_to_ord }
+    }
+}
+
+fn map_to_ord(tbl: &Vec<usize>, v: usize, ok: &mut Bool) -> usize {
+    if(v == NONE) { NONE }
+    else if(v < tbl.len() and { tbl[v] != NONE }) { tbl[v] }
+    else { *ok = false; NONE }
+}
+
+fn map_from_ord(tbl: &Vec<usize>, ord: usize, ok: &mut Bool) -> usize {
+    if(ord == NONE) { NONE }
+    else if(ord < tbl.len()) { tbl[ord] }
+    else { *ok = false; NONE }
+}
+
+fn encode_lib_cx(cx: &Cx, li: &LibIndex, inh_log: &Vec<(usize, String, usize)>) -> Option<Vec<u8>> {
+    let mut ok = true;
+    let mut out: Vec<u8> = Vec::with_capacity(65536);
+    Vec::push(&mut out, 71u8); Vec::push(&mut out, 76u8); Vec::push(&mut out, 67u8);
+    Vec::push(&mut out, 88u8); Vec::push(&mut out, 48u8); Vec::push(&mut out, 49u8);
+    // 1. Store
+    cx_put_opt(&mut out, cx.s.unit); cx_put_opt(&mut out, cx.s.cons);
+    cx_put_opt(&mut out, cx.s.never); cx_put_opt(&mut out, cx.s.spread);
+    cx_put_u32(&mut out, cx.s.nodes.len());
+    for_n(cx.s.nodes.len()) { i =>
+        let nd = cx.s.nodes[i];
+        cx_put_u32(&mut out, nd.k as usize); cx_put_opt(&mut out, nd.h);
+        cx_put_u32(&mut out, nd.a); cx_put_u32(&mut out, nd.n);
+        cx_put_u32(&mut out, nd.m); cx_put_opt(&mut out, nd.row)
+    };
+    cx_put_u32(&mut out, cx.s.kids.len());
+    for_n(cx.s.kids.len()) { i => cx_put_opt(&mut out, cx.s.kids[i]) };
+    cx_put_u32(&mut out, cx.s.binds.len());
+    for_n(cx.s.binds.len()) { i => cx_put_opt(&mut out, cx.s.binds[i]) };
+    cx_put_u32(&mut out, cx.s.lits.len());
+    for_n(cx.s.lits.len()) { i =>
+        let lb = match(cx.s.lits[i]) { LitKind::Plain => 0u8, LitKind::Int => 1u8, LitKind::Float => 2u8 };
+        Vec::push(&mut out, lb)
+    };
+    cx_put_u32(&mut out, cx.s.heads.len());
+    for_n(cx.s.heads.len()) { i =>
+        cx_put_str(&mut out, cx.s.heads[i].name.as_str());
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, cx.s.heads[i].decl, &mut ok))
+    };
+    cx_put_u32(&mut out, cx.s.names.len());
+    for_n(cx.s.names.len()) { i => cx_put_str(&mut out, cx.s.names[i].as_str()) };
+    // 2. gparams, bounds, eqs
+    cx_put_u32(&mut out, cx.gparams.len());
+    for_n(cx.gparams.len()) { i =>
+        let gp = cx.gparams[i];
+        cx_put_opt(&mut out, gp.name); cx_put_u32(&mut out, gp.kind as usize); cx_put_opt(&mut out, gp.default)
+    };
+    cx_put_u32(&mut out, cx.bounds.len());
+    for_n(cx.bounds.len()) { i =>
+        let bd = cx.bounds[i];
+        cx_put_opt(&mut out, bd.subject);
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, bd.trait_decl, &mut ok));
+        cx_put_opt(&mut out, bd.args); cx_put_u32(&mut out, bd.eq_start); cx_put_u32(&mut out, bd.eq_len);
+        Vec::push(&mut out, if(bd.callable) { 1u8 } else { 0u8 })
+    };
+    cx_put_u32(&mut out, cx.eqs.len());
+    for_n(cx.eqs.len()) { i => cx_put_opt(&mut out, cx.eqs[i].0); cx_put_opt(&mut out, cx.eqs[i].1) };
+    // 3. types, ctors, fnames, traits, anames/adefaults/ahas_default
+    cx_put_u32(&mut out, cx.types.len());
+    for_n(cx.types.len()) { i =>
+        let t = cx.types[i];
+        cx_put_u32(&mut out, t.gstart); cx_put_u32(&mut out, t.glen);
+        cx_put_u32(&mut out, t.bstart); cx_put_u32(&mut out, t.blen);
+        cx_put_opt(&mut out, t.alias); cx_put_opt(&mut out, t.head)
+    };
+    let mut type_entries: Vec<(usize, usize)> = Vec::new();
+    let mut ctor_entries: Vec<(usize, usize)> = Vec::new();
+    let mut trait_entries: Vec<(usize, usize)> = Vec::new();
+    let mut super_entries: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+    for_n(li.lib_decls.len()) { ord =>
+        let d = li.lib_decls[ord];
+        when(HashMap::get(&cx.type_of, &d)) { v => Vec::push(&mut type_entries, (ord, *v)) };
+        when(HashMap::get(&cx.ctor_of, &d)) { v => Vec::push(&mut ctor_entries, (ord, *v)) };
+        when(HashMap::get(&cx.trait_of, &d)) { v => Vec::push(&mut trait_entries, (ord, *v)) };
+        when(HashMap::get(&cx.trait_supers, &d)) { sv =>
+            let mapped = map_n(sv.len()) { j => (map_to_ord(&li.decl_to_ord, sv[j].0, &mut ok), sv[j].1) };
+            Vec::push(&mut super_entries, (ord, mapped))
+        }
+    };
+    cx_put_u32(&mut out, type_entries.len());
+    for_n(type_entries.len()) { i => cx_put_u32(&mut out, type_entries[i].0); cx_put_u32(&mut out, type_entries[i].1) };
+    cx_put_u32(&mut out, cx.ctors.len());
+    for_n(cx.ctors.len()) { i =>
+        let c = cx.ctors[i];
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, c.ty_decl, &mut ok));
+        cx_put_opt(&mut out, c.fields); cx_put_opt(&mut out, c.result);
+        cx_put_u32(&mut out, c.nstart); cx_put_u32(&mut out, c.nlen);
+        Vec::push(&mut out, if(c.named) { 1u8 } else { 0u8 })
+    };
+    cx_put_u32(&mut out, ctor_entries.len());
+    for_n(ctor_entries.len()) { i => cx_put_u32(&mut out, ctor_entries[i].0); cx_put_u32(&mut out, ctor_entries[i].1) };
+    cx_put_u32(&mut out, cx.fnames.len());
+    for_n(cx.fnames.len()) { i => cx_put_opt(&mut out, cx.fnames[i]) };
+    cx_put_u32(&mut out, cx.traits.len());
+    for_n(cx.traits.len()) { i =>
+        let tr = cx.traits[i];
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, tr.decl, &mut ok));
+        cx_put_u32(&mut out, tr.gstart); cx_put_u32(&mut out, tr.glen);
+        cx_put_u32(&mut out, tr.astart); cx_put_u32(&mut out, tr.alen)
+    };
+    cx_put_u32(&mut out, trait_entries.len());
+    for_n(trait_entries.len()) { i => cx_put_u32(&mut out, trait_entries[i].0); cx_put_u32(&mut out, trait_entries[i].1) };
+    cx_put_u32(&mut out, cx.anames.len());
+    for_n(cx.anames.len()) { i => cx_put_opt(&mut out, cx.anames[i]) };
+    cx_put_u32(&mut out, cx.adefaults.len());
+    for_n(cx.adefaults.len()) { i => cx_put_opt(&mut out, cx.adefaults[i]) };
+    cx_put_u32(&mut out, cx.ahas_default.len());
+    for_n(cx.ahas_default.len()) { i => Vec::push(&mut out, if(cx.ahas_default[i]) { 1u8 } else { 0u8 }) };
+    cx_put_u32(&mut out, super_entries.len());
+    for_n(super_entries.len()) { i =>
+        cx_put_u32(&mut out, super_entries[i].0);
+        let sv = &super_entries[i].1;
+        cx_put_u32(&mut out, sv.len());
+        for_n(sv.len()) { j => cx_put_opt(&mut out, sv[j].0); cx_put_opt(&mut out, sv[j].1) }
+    };
+    // 4. impls, impl_fns, inherent, coercions, drop_decls, neg_impls, const_arg_checks
+    cx_put_u32(&mut out, cx.impls.len());
+    for_n(cx.impls.len()) { i =>
+        let im = cx.impls[i];
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, im.trait_decl, &mut ok));
+        cx_put_u32(&mut out, im.gstart); cx_put_u32(&mut out, im.glen);
+        cx_put_opt(&mut out, im.self_ty); cx_put_opt(&mut out, im.args);
+        cx_put_u32(&mut out, im.eq_start); cx_put_u32(&mut out, im.eq_len);
+        cx_put_u32(&mut out, im.bstart); cx_put_u32(&mut out, im.blen);
+        cx_put_opt(&mut out, map_to_ord(&li.file_to_ord, im.file, &mut ok));
+        cx_put_opt(&mut out, im.node);
+        cx_put_opt(&mut out, map_to_ord(&li.mod_to_ord, im.module, &mut ok))
+    };
+    cx_put_u32(&mut out, cx.impl_fns.len());
+    for_n(cx.impl_fns.len()) { i => cx_put_u32(&mut out, cx.impl_fns[i].0); cx_put_u32(&mut out, cx.impl_fns[i].1) };
+    cx_put_u32(&mut out, inh_log.len());
+    for_n(inh_log.len()) { i =>
+        cx_put_opt(&mut out, inh_log[i].0);
+        cx_put_str(&mut out, inh_log[i].1.as_str());
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, inh_log[i].2, &mut ok))
+    };
+    cx_put_u32(&mut out, cx.coercions.len());
+    for_n(cx.coercions.len()) { i => cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, cx.coercions[i], &mut ok)) };
+    cx_put_u32(&mut out, cx.drop_decls.len());
+    for_n(cx.drop_decls.len()) { i => cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, cx.drop_decls[i], &mut ok)) };
+    cx_put_u32(&mut out, cx.neg_impls.len());
+    for_n(cx.neg_impls.len()) { i =>
+        let (tr, st, fl, at) = cx.neg_impls[i];
+        cx_put_opt(&mut out, map_to_ord(&li.decl_to_ord, tr, &mut ok));
+        cx_put_opt(&mut out, st);
+        cx_put_opt(&mut out, map_to_ord(&li.file_to_ord, fl, &mut ok));
+        cx_put_u32(&mut out, at)
+    };
+    cx_put_u32(&mut out, cx.neg_impl_gens.len());
+    for_n(cx.neg_impl_gens.len()) { i => cx_put_u32(&mut out, cx.neg_impl_gens[i].0); cx_put_u32(&mut out, cx.neg_impl_gens[i].1) };
+    cx_put_u32(&mut out, cx.const_arg_checks.len());
+    for_n(cx.const_arg_checks.len()) { i =>
+        let (a, b, c) = cx.const_arg_checks[i];
+        cx_put_opt(&mut out, a); cx_put_opt(&mut out, b); cx_put_u32(&mut out, c)
+    };
+    if(ok) { Some(out) } else { None }
+}
+
+fn decode_lib_cx(p: &Program, li: &LibIndex, b: &Vec<u8>) -> Option<Cx> {
+    let magic = b.len() >= 6 and { b[0] == 71u8 } and { b[1] == 76u8 } and { b[2] == 67u8 }
+        and { b[3] == 88u8 } and { b[4] == 48u8 } and { b[5] == 49u8 };
+    when(not(magic)) { return(None, @decode_lib_cx) };
+    let mut pos = 6usize;
+    let mut ok = true;
+    let mut cx = new_cx(p);
+    cx.record_hover = false;
+    Vec::clear(&mut cx.s.nodes); Vec::clear(&mut cx.s.kids);
+    Vec::clear(&mut cx.s.binds); Vec::clear(&mut cx.s.lits);
+    Vec::clear(&mut cx.s.heads); HashMap::clear(&mut cx.s.head_of);
+    Vec::clear(&mut cx.s.names); HashMap::clear(&mut cx.s.name_of);
+    cx.s.unit = cx_get_opt(b, &mut pos, &mut ok);
+    cx.s.cons = cx_get_opt(b, &mut pos, &mut ok);
+    cx.s.never = cx_get_opt(b, &mut pos, &mut ok);
+    cx.s.spread = cx_get_opt(b, &mut pos, &mut ok);
+    let nn = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.nodes, nn);
+    for_n(nn) { _ =>
+        let k = cx_get_u32(b, &mut pos, &mut ok) as i64;
+        let h = cx_get_opt(b, &mut pos, &mut ok);
+        let a = cx_get_u32(b, &mut pos, &mut ok);
+        let n = cx_get_u32(b, &mut pos, &mut ok);
+        let m = cx_get_u32(b, &mut pos, &mut ok);
+        let row = cx_get_opt(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.s.nodes, TNode { k: k, h: h, a: a, n: n, m: m, row: row })
+    };
+    let nk = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.kids, nk);
+    for_n(nk) { _ => Vec::push(&mut cx.s.kids, cx_get_opt(b, &mut pos, &mut ok)) };
+    let nb = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.binds, nb);
+    for_n(nb) { _ => Vec::push(&mut cx.s.binds, cx_get_opt(b, &mut pos, &mut ok)) };
+    let nl = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.lits, nl);
+    for_n(nl) { _ =>
+        let lb = cx_get_u8(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.s.lits, if(lb == 1u8) { LitKind::Int } else if(lb == 2u8) { LitKind::Float } else { LitKind::Plain })
+    };
+    let nh = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.heads, nh);
+    for_n(nh) { i =>
+        let nm = cx_get_str(b, &mut pos, &mut ok);
+        let d_ord = cx_get_opt(b, &mut pos, &mut ok);
+        let d = map_from_ord(&li.lib_decls, d_ord, &mut ok);
+        HashMap::insert(&mut cx.s.head_of, clone(&nm), i);
+        Vec::push(&mut cx.s.heads, Head { name: nm, decl: d })
+    };
+    let nnames = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.s.names, nnames);
+    for_n(nnames) { i =>
+        let nm = cx_get_str(b, &mut pos, &mut ok);
+        HashMap::insert(&mut cx.s.name_of, clone(&nm), i);
+        Vec::push(&mut cx.s.names, nm)
+    };
+    let ngp = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.gparams, ngp);
+    for_n(ngp) { _ =>
+        let nm = cx_get_opt(b, &mut pos, &mut ok);
+        let kd = cx_get_u32(b, &mut pos, &mut ok) as i64;
+        let df = cx_get_opt(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.gparams, GParam { name: nm, kind: kd, default: df })
+    };
+    let nbd = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.bounds, nbd);
+    for_n(nbd) { _ =>
+        let subj = cx_get_opt(b, &mut pos, &mut ok);
+        let tr = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let args = cx_get_opt(b, &mut pos, &mut ok);
+        let eqs = cx_get_u32(b, &mut pos, &mut ok);
+        let eql = cx_get_u32(b, &mut pos, &mut ok);
+        let cal = cx_get_u8(b, &mut pos, &mut ok) != 0u8;
+        Vec::push(&mut cx.bounds, BoundI { subject: subj, trait_decl: tr, args: args, eq_start: eqs, eq_len: eql, callable: cal })
+    };
+    let neq = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.eqs, neq);
+    for_n(neq) { _ =>
+        let a = cx_get_opt(b, &mut pos, &mut ok);
+        let c = cx_get_opt(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.eqs, (a, c))
+    };
+    let nty = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.types, nty);
+    for_n(nty) { _ =>
+        let gs = cx_get_u32(b, &mut pos, &mut ok); let gl = cx_get_u32(b, &mut pos, &mut ok);
+        let bs = cx_get_u32(b, &mut pos, &mut ok); let bl = cx_get_u32(b, &mut pos, &mut ok);
+        let al = cx_get_opt(b, &mut pos, &mut ok); let hd = cx_get_opt(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.types, TypeI { gstart: gs, glen: gl, bstart: bs, blen: bl, alias: al, head: hd })
+    };
+    let nte = cx_get_u32(b, &mut pos, &mut ok);
+    for_n(nte) { _ =>
+        let d = map_from_ord(&li.lib_decls, cx_get_u32(b, &mut pos, &mut ok), &mut ok);
+        let idx = cx_get_u32(b, &mut pos, &mut ok);
+        HashMap::insert(&mut cx.type_of, d, idx); ()
+    };
+    let nct = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.ctors, nct);
+    for_n(nct) { _ =>
+        let td = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let fs = cx_get_opt(b, &mut pos, &mut ok); let res = cx_get_opt(b, &mut pos, &mut ok);
+        let ns = cx_get_u32(b, &mut pos, &mut ok); let nl2 = cx_get_u32(b, &mut pos, &mut ok);
+        let nmd = cx_get_u8(b, &mut pos, &mut ok) != 0u8;
+        Vec::push(&mut cx.ctors, Ctor { ty_decl: td, fields: fs, result: res, nstart: ns, nlen: nl2, named: nmd })
+    };
+    let nce = cx_get_u32(b, &mut pos, &mut ok);
+    for_n(nce) { _ =>
+        let d = map_from_ord(&li.lib_decls, cx_get_u32(b, &mut pos, &mut ok), &mut ok);
+        let idx = cx_get_u32(b, &mut pos, &mut ok);
+        HashMap::insert(&mut cx.ctor_of, d, idx); ()
+    };
+    let nfn = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.fnames, nfn);
+    for_n(nfn) { _ => Vec::push(&mut cx.fnames, cx_get_opt(b, &mut pos, &mut ok)) };
+    let ntr = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.traits, ntr);
+    for_n(ntr) { _ =>
+        let d = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let gs = cx_get_u32(b, &mut pos, &mut ok); let gl = cx_get_u32(b, &mut pos, &mut ok);
+        let as_ = cx_get_u32(b, &mut pos, &mut ok); let al = cx_get_u32(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.traits, TraitI { decl: d, gstart: gs, glen: gl, astart: as_, alen: al })
+    };
+    let ntre = cx_get_u32(b, &mut pos, &mut ok);
+    for_n(ntre) { _ =>
+        let d = map_from_ord(&li.lib_decls, cx_get_u32(b, &mut pos, &mut ok), &mut ok);
+        let idx = cx_get_u32(b, &mut pos, &mut ok);
+        HashMap::insert(&mut cx.trait_of, d, idx); ()
+    };
+    let nan = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.anames, nan);
+    for_n(nan) { _ => Vec::push(&mut cx.anames, cx_get_opt(b, &mut pos, &mut ok)) };
+    let nad = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.adefaults, nad);
+    for_n(nad) { _ => Vec::push(&mut cx.adefaults, cx_get_opt(b, &mut pos, &mut ok)) };
+    let nah = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.ahas_default, nah);
+    for_n(nah) { _ => Vec::push(&mut cx.ahas_default, cx_get_u8(b, &mut pos, &mut ok) != 0u8) };
+    let nsup = cx_get_u32(b, &mut pos, &mut ok);
+    for_n(nsup) { _ =>
+        let d = map_from_ord(&li.lib_decls, cx_get_u32(b, &mut pos, &mut ok), &mut ok);
+        let cnt = cx_get_u32(b, &mut pos, &mut ok);
+        let mut sv: Vec<(usize, usize)> = Vec::with_capacity(cnt);
+        for_n(cnt) { _ =>
+            let sd = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+            let st = cx_get_opt(b, &mut pos, &mut ok);
+            Vec::push(&mut sv, (sd, st))
+        };
+        HashMap::insert(&mut cx.trait_supers, d, sv); ()
+    };
+    let nim = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.impls, nim);
+    for_n(nim) { idx =>
+        let tr = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let gs = cx_get_u32(b, &mut pos, &mut ok); let gl = cx_get_u32(b, &mut pos, &mut ok);
+        let sty = cx_get_opt(b, &mut pos, &mut ok); let args = cx_get_opt(b, &mut pos, &mut ok);
+        let eqs = cx_get_u32(b, &mut pos, &mut ok); let eql = cx_get_u32(b, &mut pos, &mut ok);
+        let bs = cx_get_u32(b, &mut pos, &mut ok); let bl = cx_get_u32(b, &mut pos, &mut ok);
+        let fl = map_from_ord(&li.lib_files, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let nd = cx_get_opt(b, &mut pos, &mut ok);
+        let md = map_from_ord(&li.lib_mods, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        Vec::push(&mut cx.impls, ImplI { trait_decl: tr, gstart: gs, glen: gl, self_ty: sty, args: args, eq_start: eqs, eq_len: eql, bstart: bs, blen: bl, file: fl, node: nd, module: md });
+        when(tr != NONE) { HashMap::push_at(&mut cx.impls_of, tr, idx) }
+    };
+    let nif = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.impl_fns, nif);
+    for_n(nif) { _ =>
+        let a = cx_get_u32(b, &mut pos, &mut ok);
+        let c = cx_get_u32(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.impl_fns, (a, c))
+    };
+    let ninh = cx_get_u32(b, &mut pos, &mut ok);
+    for_n(ninh) { _ =>
+        let hid = cx_get_opt(b, &mut pos, &mut ok);
+        let mnm = cx_get_str(b, &mut pos, &mut ok);
+        let d = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        when(ok) {
+            let key = if(hid != NONE and { hid < cx.s.heads.len() }) { inherent_key(&cx, hid, mnm.as_str()) } else { str_cat(("#", mnm.as_str())) };
+            HashMap::insert(&mut cx.inherent, key, d); ()
+        }
+    };
+    let nco = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.coercions, nco);
+    for_n(nco) { _ => Vec::push(&mut cx.coercions, map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok)) };
+    let ndr = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.drop_decls, ndr);
+    for_n(ndr) { _ => Vec::push(&mut cx.drop_decls, map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok)) };
+    let nneg = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.neg_impls, nneg);
+    for_n(nneg) { _ =>
+        let tr = map_from_ord(&li.lib_decls, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let st = cx_get_opt(b, &mut pos, &mut ok);
+        let fl = map_from_ord(&li.lib_files, cx_get_opt(b, &mut pos, &mut ok), &mut ok);
+        let at = cx_get_u32(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.neg_impls, (tr, st, fl, at))
+    };
+    let nng = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.neg_impl_gens, nng);
+    for_n(nng) { _ =>
+        let a = cx_get_u32(b, &mut pos, &mut ok);
+        let c = cx_get_u32(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.neg_impl_gens, (a, c))
+    };
+    let nca = cx_get_u32(b, &mut pos, &mut ok);
+    Vec::reserve(&mut cx.const_arg_checks, nca);
+    for_n(nca) { _ =>
+        let a = cx_get_opt(b, &mut pos, &mut ok);
+        let c = cx_get_opt(b, &mut pos, &mut ok);
+        let d = cx_get_u32(b, &mut pos, &mut ok);
+        Vec::push(&mut cx.const_arg_checks, (a, c, d))
+    };
+    if(ok and { pos == b.len() }) { Some(cx) } else { None }
+}
+
 pub fn prepare_cx(p: &Program) -> Cx {
     let mut cx = new_cx(p); cx.record_hover = false; collect_impls(p, &mut cx);
+    check_uninhabited_types(p, &mut cx);
+    check_impl_coherence(p, &mut cx);
+    check_op_quantities(p, &mut cx);
+    check_pub_privacy(p, &mut cx);
+    cx
+}
+
+pub fn prepare_cx_cached(p: &Program, cache_dir: &str) -> Cx / {FileRead, FileWrite} {
+    when(cache_dir.is_empty()) { return(prepare_cx(p), @prepare_cx_cached) };
+    let li = build_lib_index(p);
+    when(not(li.ok)) { return(prepare_cx(p), @prepare_cx_cached) };
+    let cpath = str_cat((cache_dir, "/lib-cx-v1-", li.key.as_str(), ".bin"));
+    let loaded = match(read_file(clone(&cpath))) {
+        Ok(bytes) => decode_lib_cx(p, &li, &bytes),
+        Err(_) => None
+    };
+    let mut cx = match(loaded) {
+        Some(c) => c,
+        None =>
+            let mut c = new_cx(p); c.record_hover = false;
+            let inh_log = collect_lib_impls(p, &mut c);
+            when(encode_lib_cx(&c, &li, &inh_log)) { enc =>
+                let _ = write_file_atomic(cpath, enc); ()
+            };
+            c
+    };
+    collect_user_impls(p, &mut cx);
     check_uninhabited_types(p, &mut cx);
     check_impl_coherence(p, &mut cx);
     check_op_quantities(p, &mut cx);

@@ -444,8 +444,52 @@ pub fn decode_tree_with_toks(text: String, toks: Vec<Token>, b: &Vec<u8>, want_h
 }
 
 pub fn decode_tree(text: String, b: &Vec<u8>, want_h1: i64, want_h2: i64) -> Result<Tree, String> {
-    match(decode_tokens(b)) {
-        None => Err(text),
-        Some(toks) => match(decode_tree_with_toks(text, toks, b, want_h1, want_h2)) { Ok(tr) => Ok(tr), Err((t, _)) => Err(t) }
+    decode_tree_slice(text, b, 0usize, b.len(), want_h1, want_h2)
+}
+
+pub fn decode_tree_slice(text: String, b: &Vec<u8>, start: usize, end: usize, want_h1: i64, want_h2: i64) -> Result<Tree, String> {
+    let blen = if(end >= start and { end <= b.len() }) { end - start } else { 0usize };
+    let magic_ok = blen >= 36 and { b[start] == 71u8 } and { b[start + 1] == 65u8 } and { b[start + 2] == 83u8 }
+        and { b[start + 3] == 84u8 } and { b[start + 4] == 48u8 } and { b[start + 5] == 49u8 };
+    let ok = magic_ok and { c_i64_eq(b, start + 8, want_h1) } and { c_i64_eq(b, start + 16, want_h2) }
+        and {
+            let (nt, nn, nl) = (c_get_u32(b, start + 24), c_get_u32(b, start + 28), c_get_u32(b, start + 32));
+            blen == 36 + nt * 9 + nl * 4 + nn * 17
+        };
+    if(not(ok)) {
+        Err(text)
+    } else {
+        let (nt, nn, nl) = (c_get_u32(b, start + 24), c_get_u32(b, start + 28), c_get_u32(b, start + 32));
+        let mut p = start + 36;
+        let mut toks: Vec<Token> = Vec::with_capacity(nt);
+        let mut i = 0usize;
+        while({ i < nt }) {
+            let k = tok_kind_from_code(b[p]);
+            let s = c_get_u32(b, p + 1);
+            let e = c_get_u32(b, p + 5);
+            Vec::push(&mut toks, Token { kind: k, start: s, end: e, why: "" });
+            p = p + 9; i = i + 1
+        };
+        let mut lines: Vec<usize> = Vec::with_capacity(nl);
+        i = 0;
+        while({ i < nl }) { Vec::push(&mut lines, c_get_u32(b, p)); p = p + 4; i = i + 1 };
+        let mut nodes: Vec<Node> = Vec::with_capacity(nn);
+        i = 0;
+        while({ i < nn }) {
+            let k = kind_from_code(b[p]);
+            let s = c_get_u32(b, p + 1);
+            let e = c_get_u32(b, p + 5);
+            let sz = c_get_u32(b, p + 9);
+            Vec::push(&mut nodes, Node { kind: k, start: s, end: e, size: sz });
+            p = p + 13; i = i + 1
+        };
+        let mut parents: Vec<usize> = Vec::with_capacity(nn);
+        i = 0;
+        while({ i < nn }) {
+            let pv = c_get_u32(b, p);
+            Vec::push(&mut parents, if(pv == 4294967295usize) { TREE_NONE } else { pv });
+            p = p + 4; i = i + 1
+        };
+        Ok(Tree { text: text, tokens: toks, nodes: nodes, parents: parents, diags: Vec::new(), lines: lines })
     }
 }
