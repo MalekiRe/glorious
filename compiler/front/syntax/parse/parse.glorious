@@ -345,18 +345,41 @@ fn escapes_wrong(src: &[u8], start: usize, end: usize, byte: Bool) -> Option<&'s
 }
 
 fn is_fixity_word(s: &str) -> Bool { s == "infixl" or { s == "infixr" } or { s == "infix" } or { s == "prefix" } }
+fn find_fix_str(p: &P, s: &str, want_prefix: Bool) -> Option<(i64, Assoc)> {
+    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; some_if(match(f.assoc) { Assoc::Prefix => true, _ => false } == want_prefix and { f.name.as_str() == s }, (f.prec, f.assoc)) }
+        or { if(want_prefix) { if(s == "-" or { s == "~" }) { Some((9, Assoc::Prefix)) } else if(s == "not") { Some((8, Assoc::Prefix)) } else { None } } else { prelude_infix(s) } }
+}
 fn find_fix(p: &P, k: usize, want_prefix: Bool) -> Option<(i64, Assoc)> {
     let c = cl(p, k); ret_if(c != OP and { c != IDENT }, None, @find_fix);
-    let s = tx(p, k);
-    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; some_if(match(f.assoc) { Assoc::Prefix => true, _ => false } == want_prefix and { f.name.as_str() == s }, (f.prec, f.assoc)) }
-        or { if(want_prefix) { if(s == "-") { Some((9, Assoc::Prefix)) } else if(s == "not") { Some((8, Assoc::Prefix)) } else { None } } else { prelude_infix(s) } }
+    find_fix_str(p, tx(p, k), want_prefix)
 }
-fn infix_of(p: &P, k: usize) -> Option<(i64, Assoc)> { find_fix(p, k, false) }
+fn toks_adjacent(p: &P, k: usize) -> Bool {
+    p.at + k + 1 < p.sig.len() and { p.toks[p.sig[p.at + k]].end == p.toks[p.sig[p.at + k + 1]].start }
+}
+fn infix_at(p: &P, k: usize) -> Option<(i64, Assoc, usize)> {
+    if(is_o(p, k, "<") and { is_o(p, k + 1, "<") } and { toks_adjacent(p, k) }) {
+        find_fix_str(p, "<<", false) and { (prec, assoc) => Some((prec, assoc, 2)) }
+    } else if(is_o(p, k, ">") and { is_o(p, k + 1, ">") } and { toks_adjacent(p, k) }) {
+        find_fix_str(p, ">>", false) and { (prec, assoc) => Some((prec, assoc, 2)) }
+    } else {
+        find_fix(p, k, false) and { (prec, assoc) => Some((prec, assoc, 1)) }
+    }
+}
 fn prefix_of(p: &P, k: usize) -> Option<i64> { find_fix(p, k, true) and { (prec, _) => Some(prec) } }
 fn prelude_infix(s: &str) -> Option<(i64, Assoc)> {
     if(s == "else") { Some((1, Assoc::Right)) } else if(s == "or") { Some((2, Assoc::Left)) } else if(s == "and") { Some((3, Assoc::Left)) }
     else if(s == "==" or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }) { Some((4, Assoc::Non)) }
-    else if(s == "+" or { s == "-" }) { Some((6, Assoc::Left)) } else if(s == "*" or { s == "/" } or { s == "%" }) { Some((7, Assoc::Left)) } else { None }
+    else if(s == "+" or { s == "-" } or { s == "|" } or { s == "^" }) { Some((6, Assoc::Left)) }
+    else if(s == "*" or { s == "/" } or { s == "%" } or { s == "&" } or { s == "<<" } or { s == ">>" }) { Some((7, Assoc::Left)) } else { None }
+}
+fn is_compound_assign(s: &str) -> Bool {
+    s == "+=" or { s == "-=" } or { s == "*=" } or { s == "/=" } or { s == "%=" }
+        or { s == "&=" } or { s == "|=" } or { s == "^=" } or { s == "<<=" } or { s == ">>=" }
+}
+fn accept_assign_op(p: &mut P) -> Bool {
+    if(accept_p(p, "=")) { true }
+    else if(cl(p, 0) == OP and { is_compound_assign(tx(p, 0)) }) { bump(p); true }
+    else { false }
 }
 fn sig_is_p(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == PUNCT } and { sig_text(p, i) == s } }
 fn sig_is_o(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == OP } and { sig_text(p, i) == s } }
@@ -887,17 +910,21 @@ fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Ass
     let (m, first) = (start(p), parse_unary(p, no_block));
     let (mut shape, mut last, mut going) = (if(no_as) { first } else { with_as(p, m, first) }, before, true);
     while({ going }) {
-        if(infix_of(p, 0)) { (prec, assoc) =>
+        if(infix_at(p, 0)) { (prec, assoc, ntok) =>
             if(prec < min) { going = false } else {
                 when(last) { (prec2, assoc2) => when(prec2 == prec) {
-                    if(assoc is Assoc::Non or { assoc2 is Assoc::Non }) { let msg = str_cat(("`", tx(p, 0), "` does not group with an operator of its own precedence: write brackets")); fail_string(p, msg) }
-                    else when(assoc_code(assoc) != assoc_code(assoc2)) { let msg = str_cat(("`", tx(p, 0), "` and the operator before it have one precedence and group opposite ways: write brackets")); fail_string(p, msg) }
+                    let op_s = if(ntok == 2) { if(tx(p, 0) == "<") { "<<" } else { ">>" } } else { tx(p, 0) };
+                    if(assoc is Assoc::Non or { assoc2 is Assoc::Non }) { let msg = str_cat(("`", op_s, "` does not group with an operator of its own precedence: write brackets")); fail_string(p, msg) }
+                    else when(assoc_code(assoc) != assoc_code(assoc2)) { let msg = str_cat(("`", op_s, "` and the operator before it have one precedence and group opposite ways: write brackets")); fail_string(p, msg) }
                 } };
-                last = Some((prec, assoc)); bump(p);
+                last = Some((prec, assoc)); if(ntok == 2) { bump2(p) } else { bump(p) };
                 parse_binary(p, if(assoc is Assoc::Right) { prec } else { prec + 1 }, no_block, Some((prec, assoc)));
                 finish(p, m, Kind::BinaryExpr); shape = S_CALL
             }
-        } else if(cl(p, 0) == OP) { let msg = no_infix(p); fail_string(p, msg); going = false }
+        } else if(cl(p, 0) == OP) {
+            if(is_compound_assign(tx(p, 0))) { going = false }
+            else { let msg = no_infix(p); fail_string(p, msg); going = false }
+        }
         else if(at_w(p, "is") and { 4 >= min }) { bump(p); pattern(p); finish(p, m, Kind::IsExpr); shape = S_CALL }
         else { going = false }
     };
@@ -1150,7 +1177,7 @@ fn stmts(p: &mut P) {
                 } else { () };
                 finish(p, m, Kind::DeferStmt)
             } else {
-                expr(p); let kind = if(accept_p(p, "=")) { expr(p); Kind::AssignStmt } else { Kind::ExprStmt };
+                expr(p); let kind = if(accept_assign_op(p)) { expr(p); Kind::AssignStmt } else { Kind::ExprStmt };
                 let semi = accept_p(p, ";"); finish(p, m, kind);
                 when(not(semi)) {
                     if(at_p(p, "}") or { at_p(p, ",") } or { at_eof(p) } or { item_at_line_start(p) }) { going = false }

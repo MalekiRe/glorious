@@ -179,9 +179,11 @@ jobs:
           sh tests/ci/test-diag.sh
           sh tests/ci/test-comptime.sh
           bash tests/ci/test-comptime-variants.sh
+          bash tests/ci/test-comptime-defaults.sh
           sh tests/ci/test-async.sh
           bash tests/ci/test-await.sh
           bash tests/ci/test-dot-try.sh
+          bash tests/ci/test-bitwise-assign.sh
           bash tests/ci/test-patterns.sh
           bash tests/ci/test-soundness-holes.sh
           bash tests/ci/test-redteam-types.sh

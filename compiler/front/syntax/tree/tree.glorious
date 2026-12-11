@@ -162,6 +162,12 @@ impl Tree {
     pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_own_tok(t, n) { i => Vec::push(&mut o, i) }; o }
     pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> { let mut r = None; each_own_tok(t, n) { i => when(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) } }; r }
     pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str { let tok = t.tokens[i]; t.text.as_str().slice(tok.start, tok.end) }
+    pub fn binary_op_text<'a>(t: &'a Tree, i: usize) -> &'a str {
+        let a = Tree::token_text(t, i);
+        if((a == "<" or { a == ">" }) and { i + 1 < t.tokens.len() } and { t.tokens[i + 1].kind == TokenKind::Op } and { Tree::token_text(t, i + 1) == a }) {
+            if(a == "<") { "<<" } else { ">>" }
+        } else { a }
+    }
     pub fn span(t: &Tree, n: usize) -> (usize, usize) {
         let node = t.nodes[n];
         if(node.start < node.end) { (t.tokens[node.start].start, t.tokens[node.end - 1].end) }

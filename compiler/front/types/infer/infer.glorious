@@ -1712,8 +1712,8 @@ impl Use<[0, *]> for CallName {}
 fn show_call_name(p: &Program, cx: &Cx, cn: CallName) -> String {
     match(cn) {
         CallName::Plain => String::from("this callable"),
-        CallName::Tok(tok) => if(tok != HNONE) { str_cat(("`", Tree::token_text(tr(p, cx), tok), "`")) } else { String::from("this callable") },
-        CallName::Unary(tok) => let op = if(tok != HNONE) { Tree::token_text(tr(p, cx), tok) } else { "" }; str_cat(("`", if(op == "-") { "negate" } else { op }, "`")),
+        CallName::Tok(tok) => if(tok != HNONE) { str_cat(("`", Tree::binary_op_text(tr(p, cx), tok), "`")) } else { String::from("this callable") },
+        CallName::Unary(tok) => let op = if(tok != HNONE) { Tree::token_text(tr(p, cx), tok) } else { "" }; str_cat(("`", if(op == "-") { "negate" } else if(op == "~") { "bit_not" } else { op }, "`")),
         CallName::Local(l) => if(l < p.locals.len()) { str_cat(("`", p.locals[l].name.as_str(), "`")) } else { String::from("this callable") },
         CallName::Decl(d) => str_cat(("`", p.decls[d].name.as_str(), "`"))
     }
@@ -2382,13 +2382,57 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
                     let wk = if(want == NONE) { T_VAR } else { cx.s.nodes[find(&cx.s, want)].k };
                     result = if(is_callable_expr(cx, e) and { wk == T_FN }) { let c = callable_of(p, cx, e, want); cx.hir.ex_ty[e] = c; c } else { infer(p, cx, e, want) }
                 } else { infer(p, cx, e, NONE); result = cx.s.unit },
-            HStmt::Assign(lhs, rhs, _, _) =>
+            HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
                 let prev = cx.index_write; cx.index_write = write_index_target(cx, lhs);
                 let target = infer(p, cx, lhs, NONE); cx.index_write = prev;
                 let lhs_at = start_of(p, cx, cx.hir.ex_cst[lhs]);
                 check_place_mutable(p, cx, lhs, lhs_at, 0);
-                let rty = check(p, cx, rhs, target, "the value assigned");
-                check_assign_scope_escape(p, cx, lhs, rty, lhs_at);
+                if(op_tok == HNONE) {
+                    let rty = check(p, cx, rhs, target, "the value assigned");
+                    check_assign_scope_escape(p, cx, lhs, rty, lhs_at)
+                } else {
+                    let op_is_add = Tree::token_text(tr(p, cx), op_tok) == "+=";
+                    let mut used_aa = false;
+                    when(op_is_add) {
+                        let aa_tr = lang_trait(p, cx, "AddAssign");
+                        let tx = find(&cx.s, target);
+                        when(aa_tr != NONE and { tx != NONE } and { cx.s.nodes[tx].k != T_VAR }) {
+                            let mut has_aa = any_of(cx.assumed.len()) { k =>
+                                let b = cx.assumed[k]; not(b.callable) and { b.trait_decl == aa_tr } and { same_ty(cx, b.subject, tx) }
+                            };
+                            when(not(has_aa)) {
+                                each_impl_of(cx, aa_tr) { ii => when(not(blanket(cx, ii)) and { could(&cx.s, cx.impls[ii].self_ty, tx) }) { has_aa = true } }
+                            };
+                            when(has_aa) {
+                                let aa_m = cache_lang(cx, String::from("method:add_assign")) {
+                                    find_idx(p.decls.len()) { d => p.decls[d].kind == K_METHOD and { p.decls[d].owner == aa_tr } and { p.decls[d].name.as_str() == "add_assign" } } else { NONE }
+                                };
+                                when(aa_m != NONE) {
+                                    used_aa = true;
+                                    let f = decl_type(p, cx, aa_m, &Vec::new(), lhs_at);
+                                    let first = reference(&mut cx.s, true, target);
+                                    let fx = find(&cx.s, f);
+                                    when(cx.s.nodes[fx].k == T_FN) { let ps = fn_params(&cx.s, fx); when(ps.len() > 0) { unify(&mut cx.s, ps[0], first); () } };
+                                    let _ = apply(p, cx, f, &Vec::from_array([rhs]), first, CallName::Tok(op_tok), lhs_at, cx.s.unit); ()
+                                }
+                            }
+                        }
+                    };
+                    when(not(used_aa)) {
+                        if(op_decl != HNONE) {
+                            let f = decl_type(p, cx, op_decl, &Vec::new(), lhs_at);
+                            let fx = find(&cx.s, f);
+                            when(cx.s.nodes[fx].k == T_FN) { let ps = fn_params(&cx.s, fx); when(ps.len() > 0) { unify(&mut cx.s, ps[0], target); () } };
+                            let res = apply(p, cx, f, &Vec::from_array([rhs]), target, CallName::Tok(op_tok), lhs_at, target);
+                            fit(p, cx, lhs_at, "the result of compound assignment", target, res);
+                            let rty = if(rhs < cx.hir.ex_ty.len() and { cx.hir.ex_ty[rhs] != NONE }) { cx.hir.ex_ty[rhs] } else { target };
+                            check_assign_scope_escape(p, cx, lhs, rty, lhs_at)
+                        } else {
+                            let rty = check(p, cx, rhs, target, "the value assigned");
+                            check_assign_scope_escape(p, cx, lhs, rty, lhs_at)
+                        }
+                    }
+                };
                 result = cx.s.unit,
             HStmt::Defer(e) => infer(p, cx, e, NONE); result = cx.s.unit,
             HStmt::ItemFn(_) => result = cx.s.unit
@@ -4989,8 +5033,8 @@ fn ce_eval_int_bin(op: &str, a: i128, b: i128, bits: i128, checked: Bool) -> CRe
     else if(op == "&" or { op == "bit_and" }) { CRes::Val(CVal::Int(ce_mask_int(int_and(a, b), bits), bits)) }
     else if(op == "|" or { op == "bit_or" }) { CRes::Val(CVal::Int(ce_mask_int(int_or(a, b), bits), bits)) }
     else if(op == "^" or { op == "bit_xor" }) { CRes::Val(CVal::Int(ce_mask_int(int_xor(a, b), bits), bits)) }
-    else if(op == "<<" or { op == "shl" }) { CRes::Val(CVal::Int(ce_mask_int(int_shl(a, b), bits), bits)) }
-    else if(op == ">>" or { op == "shr" }) { CRes::Val(CVal::Int(ce_mask_int(int_shr(a, b), bits), bits)) }
+    else if(op == "<<" or { op == "shl" } or { op == "bit_shl" }) { CRes::Val(CVal::Int(ce_mask_int(int_shl(a, b), bits), bits)) }
+    else if(op == ">>" or { op == "shr" } or { op == "bit_shr" }) { CRes::Val(CVal::Int(ce_mask_int(int_shr(a, b), bits), bits)) }
     else { CRes::Bail }
 }
 
@@ -5087,7 +5131,7 @@ fn ce_eval_stmts(p: &Program, cx: &mut Cx, env: &mut CEnv, sp: HSpan) -> CRes {
                     CRes::Val(v) => last = if(semi) { CVal::Unit } else { v },
                     other => return(other, @ce_eval_stmts)
                 },
-            HStmt::Assign(lhs, rhs, _, _) =>
+            HStmt::Assign(lhs, rhs, op_tok, _) =>
                 match(ce_eval_expr(p, cx, env, rhs)) {
                     CRes::Val(rv) =>
                         match(cx.hir.ex[lhs]) {
@@ -5098,7 +5142,27 @@ fn ce_eval_stmts(p: &Program, cx: &mut Cx, env: &mut CEnv, sp: HSpan) -> CRes {
                                 while({ k > 0 and { not(done) } }) {
                                     k = k - 1;
                                     when(env.frames[fi][k].0 == l) {
-                                        match(env.frames[fi][k].1) { CVal::Ref(cid) => env.cells[cid] = clone_cval(&rv); done = true, _ => return(CRes::Bail, @ce_eval_stmts) }
+                                        match(env.frames[fi][k].1) {
+                                            CVal::Ref(cid) =>
+                                                if(op_tok == HNONE) { env.cells[cid] = clone_cval(&rv); done = true }
+                                                else {
+                                                    let op_full = Tree::token_text(ftree(p, env.file), op_tok);
+                                                    let op_s = op_full.slice(0, op_full.len() - 1);
+                                                    let cur_v = clone_cval(&env.cells[cid]);
+                                                    match(&cur_v) {
+                                                        CVal::Int(a, ab) => match(&rv) {
+                                                            CVal::Int(b, _) =>
+                                                                match(ce_eval_int_bin(op_s, *a, *b, *ab, true)) {
+                                                                    CRes::Val(nv) => env.cells[cid] = nv; done = true,
+                                                                    other => return(other, @ce_eval_stmts)
+                                                                },
+                                                            _ => return(CRes::Bail, @ce_eval_stmts)
+                                                        },
+                                                        _ => return(CRes::Bail, @ce_eval_stmts)
+                                                    }
+                                                },
+                                            _ => return(CRes::Bail, @ce_eval_stmts)
+                                        }
                                     }
                                 };
                                 when(not(done)) { return(CRes::Bail, @ce_eval_stmts) },
@@ -5287,13 +5351,18 @@ fn ce_eval_expr(p: &Program, cx: &mut Cx, env: &mut CEnv, e: usize) -> CRes {
                                 else { CRes::Val(CVal::Int(r, *bits)) },
                             _ => CRes::Bail
                         }
+                    } else if(op == "~") {
+                        match(&v) {
+                            CVal::Int(n, bits) => CRes::Val(CVal::Int(ce_mask_int(int_xor(*n, -1i128), *bits), *bits)),
+                            _ => CRes::Bail
+                        }
                     } else if(op == "not") {
                         match(&v) { CVal::Bool(b) => CRes::Val(CVal::Bool(not(*b))), _ => CRes::Bail }
                     } else { CRes::Bail },
                 other => other
             },
         HExpr::Binary(op_tok, _, lhs, rhs) =>
-            let op = if(op_tok != HNONE) { String::from(Tree::token_text(ftree(p, env.file), op_tok)) } else { String::new() };
+            let op = if(op_tok != HNONE) { String::from(Tree::binary_op_text(ftree(p, env.file), op_tok)) } else { String::new() };
             if(op.as_str() == "and" or { op.as_str() == "or" }) {
                 match(ce_eval_expr(p, cx, env, lhs)) {
                     CRes::Val(CVal::Bool(lb)) =>

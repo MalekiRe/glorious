@@ -258,6 +258,15 @@ impl<'a, R> Add<R> for &'a String where R: StrAppend {
         out
     }
 }
+impl<'a> AddAssign<&'a str> for String {
+    fn add_assign(s: &mut String, rhs: &'a str) { String::push_str(s, rhs) }
+}
+impl AddAssign<String> for String {
+    fn add_assign(s: &mut String, rhs: String) { String::push_str(s, String::as_str(&rhs)) }
+}
+impl<'a> AddAssign<&'a String> for String {
+    fn add_assign(s: &mut String, rhs: &'a String) { String::push_string(s, rhs) }
+}
 impl Drop for String {
     fn drop(s: &mut String) {
         if(s.buf[2] < 9223372036854775808u64 and { s.buf[1] > 0u64 }) { unsafe { mem_free(s.buf[0] as usize) } } else { () };

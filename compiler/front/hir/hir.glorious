@@ -226,6 +226,10 @@ fn resolve_name_expr(p: &Program, b: &Build, t: &Tree, n: usize, tok: usize, ta:
     else { let d = lookup_val_decl(p, b.module, txt); if(d != HNONE) { HExpr::Decl(d, tok, ta) } else { HExpr::Unresolved(tok, ta) } }
 }
 
+fn binary_op_fallback(s: &str) -> &str {
+    if(s == "&") { "bit_and" } else if(s == "|") { "bit_or" } else if(s == "^") { "bit_xor" }
+    else if(s == "<<") { "bit_shl" } else if(s == ">>") { "bit_shr" } else { s }
+}
 fn resolve_decl_at(p: &Program, b: &Build, t: &Tree, tok: usize, fallback: &str) -> usize {
     when(tok != HNONE and { not(b.lib) }) { when(refers_at(p, b.file, t.tokens[tok].start)) { tgt => match(tgt) { Target::Declared(d) => return(d, @resolve_decl_at), _ => () } } };
     if(fallback.len() > 0) { lookup_val_decl(p, b.module, fallback) }
@@ -268,11 +272,11 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
         Kind::BinaryExpr =>
             let ((lhs, rhs), op_tok) = (two_expr_kids(p, h, b, t, n), own_op_tok(t, n));
             if(op_tok == HNONE or { lhs == HNONE } or { rhs == HNONE }) { push_lit_none(h, n) }
-            else { push_ex(h, HExpr::Binary(op_tok, resolve_decl_at(p, b, t, op_tok, Tree::token_text(t, op_tok)), lhs, rhs), n) },
+            else { push_ex(h, HExpr::Binary(op_tok, resolve_decl_at(p, b, t, op_tok, binary_op_fallback(Tree::binary_op_text(t, op_tok))), lhs, rhs), n) },
         Kind::PrefixExpr =>
             let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let op_tok = own_op_tok(t, n);
-            let d = if(op_tok == HNONE) { HNONE } else { let tx = Tree::token_text(t, op_tok); resolve_decl_at(p, b, t, op_tok, if(tx == "-") { "negate" } else { tx }) };
+            let d = if(op_tok == HNONE) { HNONE } else { let tx = Tree::token_text(t, op_tok); resolve_decl_at(p, b, t, op_tok, if(tx == "-") { "negate" } else if(tx == "~") { "bit_not" } else { tx }) };
             push_ex(h, HExpr::Unary(op_tok, d, e), n),
         Kind::BorrowExpr =>
             let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
@@ -397,7 +401,7 @@ fn lower_stmt_list(p: &Program, h: &mut Hir, b: &mut Build, nodes: &Vec<usize>) 
                 let (lhs, rhs) = two_expr_kids(p, h, b, t, s);
                 when(lhs != HNONE and { rhs != HNONE }) {
                     let (mut op_tok, mut op_decl) = (HNONE, HNONE);
-                    each_own_tok(t, s) { ti => let tx = Tree::token_text(t, ti); when(tx.ends_with("=") and { tx.len() >= 2 }) { op_tok = ti; op_decl = lookup_val_decl(p, b.module, tx.slice(0, tx.len() - 1)) } };
+                    each_own_tok(t, s) { ti => let tx = Tree::token_text(t, ti); when(tx.ends_with("=") and { tx.len() >= 2 }) { op_tok = ti; op_decl = lookup_val_decl(p, b.module, binary_op_fallback(tx.slice(0, tx.len() - 1))) } };
                     Vec::push(&mut out, push_st(h, HStmt::Assign(lhs, rhs, op_tok, op_decl), s))
                 },
             Kind::Fn => Vec::push(&mut out, push_st(h, HStmt::ItemFn(s), s)),

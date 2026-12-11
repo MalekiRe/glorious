@@ -322,9 +322,9 @@ for ec in e3 e59 e60 e67 e86 e124 e179 e195 e234 e235 e255 e384 e402 e417 e418 e
 done
 
 # Full sweep ceiling (baseline before soundness work: 47 accepted out of 583;
-# 3 of the remaining 33 are valid non-error programs e498/e499/e530, 23 are
-# uses-checker cases, 2 are syntax/names, and 5 are intentional/out-of-scope).
-MAX_ACCEPTED=21
+# 4 of the remaining are valid non-error programs e490/e498/e499/e530, plus
+# uses-checker, syntax/names, and intentional/out-of-scope cases).
+MAX_ACCEPTED=22
 err_total=0
 err_accepted=0
 accepted_list="$work/accepted.txt"

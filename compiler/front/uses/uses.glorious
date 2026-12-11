@@ -346,7 +346,7 @@ fn reached(p: &Program, h: &Hir, ui: &UInfo, bi: usize) -> (Vec<Bool>, Vec<Bool>
 }
 fn reach_stmts(p: &Program, h: &Hir, ui: &UInfo, file: usize, ex0: usize, sp: HSpan, live: &mut Vec<Bool>, pl: &mut Vec<Bool>) {
     for_n(sp.len) { i => match(h.st[h.ids[sp.start + i]]) {
-        HStmt::Assign(lhs, rhs, op_tok, _) => if(op_tok == HNONE) { reach_place(p, h, ui, file, ex0, lhs, live, pl) } else { reach_expr(p, h, ui, file, ex0, lhs, live, pl) }; reach_expr(p, h, ui, file, ex0, rhs, live, pl),
+        HStmt::Assign(lhs, rhs, _, _) => reach_place(p, h, ui, file, ex0, lhs, live, pl); reach_expr(p, h, ui, file, ex0, rhs, live, pl),
         st => for_hstmt_ex(st) { e => reach_expr(p, h, ui, file, ex0, e, live, pl) }
     } }
 }
@@ -438,8 +438,7 @@ fn decl_runs_in_arg1(ux: &Ux, h: &Hir, e: usize) -> Bool {
 fn flow_stmts_in(p: &Program, ux: &Ux, h: &Hir, ui: &UInfo, file: usize, x: usize, start: usize, len: usize, inside: Bool, in_defer: Bool, f: &mut Flow) {
     for_n(len) { i => match(h.st[h.ids[start + i]]) {
         HStmt::Defer(ex) => let seen = f.seen; flow_expr_in(p, ux, h, ui, file, x, ex, inside, true, false, f); f.seen = seen,
-        HStmt::Assign(lhs, rhs, op_tok, _) =>
-            when(op_tok != HNONE) { flow_expr_in(p, ux, h, ui, file, x, lhs, inside, in_defer, false, f) };
+        HStmt::Assign(lhs, rhs, _, _) =>
             flow_expr_in(p, ux, h, ui, file, x, rhs, inside, in_defer, false, f);
             if(root_of(h, lhs) == x) { flow_mark(f, 2, in_defer); when(f.seen) { f.after = true } }
             else { flow_place_in(p, ux, h, ui, file, x, lhs, inside, in_defer, false, f) },
@@ -1286,7 +1285,7 @@ fn resolve_readings_into(p: &Program, cx: &Cx, ux: &Ux, open_lits: &Vec<usize>, 
                 }
             } },
         HExpr::Binary(op_tok, _, lhs, rhs) =>
-            let op = if(op_tok != HNONE) { Tree::token_text(t, op_tok) } else { "" };
+            let op = if(op_tok != HNONE) { Tree::binary_op_text(t, op_tok) } else { "" };
             let cmp_ops = ["==", "!=", "<", ">", "<=", ">="];
             when(any_of(6) { k => cmp_ops[k] == op } and { is_borrowable_op(&cx.hir, lhs) } and { is_borrowable_op(&cx.hir, rhs) }) {
                 let (tl, tr) = (hir_ty(&cx.hir, lhs), hir_ty(&cx.hir, rhs));
