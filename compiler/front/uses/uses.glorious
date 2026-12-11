@@ -171,7 +171,7 @@ fn destroys_ls(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, visiting: &mut V
     else if(n.k != T_CON) { false }
     else {
         let (decl, nm) = (cx.s.heads[n.h].decl, cx.s.heads[n.h].name.as_str());
-        if(scalar_name(nm) or { nm == "Bool" } or { has_flag(&ux.any_number, decl) }) { false }
+        if(scalar_name(nm) or { nm == "Bool" } or { nm == "SliceRef" } or { nm == "SliceMut" } or { nm == "StrRef" } or { has_flag(&ux.any_number, decl) }) { false }
         else if(has_flag(&ux.drops, decl)) { true }
         else if(nm == "Fixed" and { n.n == 2 }) { destroys_ls(cx, ls, ux, ls_kid(&cx.s, ls, x, 0), visiting) }
         else {
@@ -214,7 +214,7 @@ fn walk_ty(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, what: TyProp, visiti
         let fixed_empty = name.as_str() == "Fixed" and { n.n == 2 } and { ls_is_zero(&cx.s, ls, ls_kid(&cx.s, ls, x, 1)) };
         if(fixed_empty or { decl == NONE and { name.as_str() != "Fixed" } }) { String::new() }
         else if(match(what) { TyProp::Once => has_flag(&ux.once, decl), TyProp::Must => has_flag(&ux.must, decl), TyProp::HasDrop => has_flag(&ux.drops, decl), TyProp::HoldsSelf => decl != NONE and { holds_itself(cx, ls, ux, decl, x) } }) { name }
-        else if(has_flag(&ux.any_number, decl)) { String::new() }
+        else if(has_flag(&ux.any_number, decl) or { name.as_str() == "SliceRef" } or { name.as_str() == "SliceMut" } or { name.as_str() == "StrRef" }) { String::new() }
         else {
             let args = ls_parts(&cx.s, ls, x); let found = walk_list(cx, ls, ux, &args, what, visiting);
             if(found.len() > 0 or { decl == NONE } or { visiting.contains(&decl) }) { found }

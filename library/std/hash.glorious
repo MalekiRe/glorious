@@ -880,3 +880,44 @@ impl<T> Debug for HashSet<T> where T: Debug {
     }
 }
 impl<T> std::value::Default for HashSet<T> where T: Use<[1, 1]> { fn default() -> HashSet<T> { HashSet::new() } }
+
+impl<'q, K, V, Q> IndexGet<&'q Q> for HashMap<K, V> where Q: Query<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get<'a>(m: &'a HashMap<K, V>, key: &'q Q) -> &'a V {
+        match(HashMap::get(m, key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in HashMap")
+        }
+    }
+}
+impl<'q, K, V, Q> IndexGetMut<&'q Q> for HashMap<K, V> where Q: Query<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get_mut<'a>(m: &'a mut HashMap<K, V>, key: &'q Q) -> &'a mut V {
+        match(HashMap::get_mut(m, key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in HashMap")
+        }
+    }
+}
+impl<'q, V> IndexGet<&'q str> for HashMap<String, V> where V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get<'a>(m: &'a HashMap<String, V>, key: &'q str) -> &'a V {
+        match(HashMap::get(m, &key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in HashMap")
+        }
+    }
+}
+impl<'q, V> IndexGetMut<&'q str> for HashMap<String, V> where V: Use<[1, 1]> {
+    type Output = V;
+    #[inline(always)]
+    fn index_get_mut<'a>(m: &'a mut HashMap<String, V>, key: &'q str) -> &'a mut V {
+        match(HashMap::get_mut(m, &key)) {
+            Some(v) => v,
+            None => abort("no entry found for key in HashMap")
+        }
+    }
+}

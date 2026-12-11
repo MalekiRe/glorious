@@ -799,7 +799,21 @@ fn candidates(cx: &mut Cx, q: usize) -> Vec<usize> {
     let mut cands = Vec::new();
     for_n(im_list.len()) { idx =>
         let i = im_list[idx];
-        let ok = sk != T_VAR or { let h = head_of(&cx.s, cx.impls[i].self_ty); h != NONE and { let nm = cx.s.heads[h].name.as_str(); match(lit) { LitKind::Int => whole_name(nm), _ => float_name(nm) } } };
+        let blanket_lit_ok = sk == T_VAR and { blanket(cx, i) } and {
+            let im_sp = cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].h;
+            let im_ax = find(&cx.s, cx.impls[i].args);
+            let pq_ax = find(&cx.s, cx.pends[q].args);
+            cx.s.nodes[im_ax].k == T_TUPLE and { cx.s.nodes[pq_ax].k == T_TUPLE } and { cx.s.nodes[im_ax].n == cx.s.nodes[pq_ax].n } and {
+                any_of(cx.s.nodes[im_ax].n) { k =>
+                    let ia = find(&cx.s, kid(&cx.s, im_ax, k));
+                    cx.s.nodes[ia].k == T_PARAM and { cx.s.nodes[ia].h == im_sp } and {
+                        let h = head_of(&cx.s, kid(&cx.s, pq_ax, k));
+                        h != NONE and { let nm = cx.s.heads[h].name.as_str(); match(lit) { LitKind::Int => whole_name(nm), LitKind::Float => float_name(nm), LitKind::Plain => true } }
+                    }
+                }
+            }
+        };
+        let ok = sk != T_VAR or { blanket_lit_ok } or { let h = head_of(&cx.s, cx.impls[i].self_ty); h != NONE and { let nm = cx.s.heads[h].name.as_str(); match(lit) { LitKind::Int => whole_name(nm), _ => float_name(nm) } } };
         when(ok and { impl_could(cx, i, q) }) { Vec::push(&mut cands, i) }
     };
     let width = cx.s.nodes[sx].n;
@@ -1383,37 +1397,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let field = if(ntok != HNONE) { String::from(Tree::token_text(tr(p, cx), ntok)) } else if(tidx != HNONE) { tidx.to_string() } else { String::new() };
             let at_f = if(ntok != HNONE) { tr(p, cx).tokens[ntok].start } else { start_of(p, cx, cst) };
             field_of(p, cx, st, field.as_str(), at_f),
-        HExpr::Index(base, idx) =>
-            let prev = cx.index_write;
-            cx.index_write = if(prev == e and { match(cx.hir.ex[base]) { HExpr::Index(_, _) => true, _ => false } }) { base } else { NONE };
-            let t = infer(p, cx, base, NONE); cx.index_write = prev;
-            when(prev == e) {
-                let mut cur = find(&cx.s, t);
-                let mut checking = true;
-                while({ checking }) {
-                    let cn = cx.s.nodes[cur];
-                    if(cn.k == T_REF) {
-                        if(cn.h == 0) {
-                            let f = cx.file; let at = start_of(p, cx, cst);
-                            fail_rich(cx, f, at, 0, String::from("cannot mutate an element through an immutable reference"), String::from("E0205"), String::from("borrow mutably (`&mut`) to mutate elements in place"), String::new(), NONE, 0, 0, String::new());
-                            checking = false
-                        } else { cur = find(&cx.s, kid(&cx.s, cur, 0)) }
-                    } else {
-                        when(cn.k == T_CON and { cx.s.heads[cn.h].name.as_str() == "SliceRef" }) {
-                            let f = cx.file; let at = start_of(p, cx, cst);
-                            fail_rich(cx, f, at, 0, String::from("cannot mutate an element of an immutable slice `&[T]`"), String::from("E0205"), String::from("use a mutable slice `&mut [T]` to mutate elements in place"), String::new(), NONE, 0, 0, String::new())
-                        };
-                        checking = false
-                    }
-                }
-            };
-            let b = strip_refs(&cx.s, t); let bn = cx.s.nodes[b];
-            let el = if(bn.k == T_CON) {
-                let nm = cx.s.heads[bn.h].name.as_str();
-                if((nm == "Vec" and { bn.n == 1 }) or { nm == "Fixed" and { bn.n == 2 } }) { kid(&cx.s, b, 0) }
-                else if((nm == "SliceRef" or { nm == "SliceMut" }) and { bn.n == 2 }) { kid(&cx.s, b, 1) } else { fresh(&mut cx.s) }
-            } else { fresh(&mut cx.s) };
-            let u = con0(&mut cx.s, "usize"); check(p, cx, idx, u, "an index"); el,
+        HExpr::Index(base, idx) => infer_index_expr(p, cx, e, base, idx, cst),
         HExpr::Binary(op_tok, op_decl, lhs, rhs) => infer_binary(p, cx, op_tok, op_decl, lhs, rhs, start_of(p, cx, cst), want),
         HExpr::Unary(op_tok, op_decl, inner) =>
             if(op_decl == HNONE) { infer(p, cx, inner, want) }
@@ -1427,21 +1411,36 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let at_br = start_of(p, cx, cst);
             when(uniq) { check_place_mutable(p, cx, inner, at_br, if(stars > 0) { 2 } else { 1 }) };
             for_n(stars) { _ => iv = deref_once(p, cx, iv, at_br) };
-            let is_loc_br = stars == 0 and { is_local_borrow_place(cx, inner) };
-            let slice_life = if(stars == 0) {
-                match(cx.hir.ex[inner]) {
-                    HExpr::Index(base, _) =>
-                        let bt = if(base < cx.hir.ex_ty.len() and { cx.hir.ex_ty[base] != NONE }) { find(&cx.s, cx.hir.ex_ty[base]) } else { NONE };
-                        if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { cx.s.nodes[bt].n == 2 } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } }) {
-                            kid(&cx.s, bt, 0)
-                        } else { NONE },
-                    _ => NONE
-                }
-            } else { NONE };
-            let r = if(slice_life != NONE) { reference_life(&mut cx.s, uniq, iv, slice_life) }
-                else if(is_loc_br) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, iv, ll) }
-                else { reference(&mut cx.s, uniq, iv) };
-            if(double) { reference(&mut cx.s, false, r) } else { r },
+            if(uniq and { stars == 0 } and { not(double) } and { expr_is_range_index(cx, inner) }) {
+                let ivx = find(&cx.s, iv);
+                let ivn = cx.s.nodes[ivx];
+                if(ivn.k == T_CON and { cx.s.heads[ivn.h].name.as_str() == "SliceRef" } and { ivn.n == 2 }) {
+                    let (sl, el) = (kid(&cx.s, ivx, 0), kid(&cx.s, ivx, 1));
+                    con2(&mut cx.s, "SliceMut", sl, el)
+                } else if(ivn.k == T_CON and { cx.s.heads[ivn.h].name.as_str() == "StrRef" }) {
+                    let f = cx.file;
+                    fail_rich(cx, f, at_br, 0, String::from("cannot mutably slice a string (`&mut str` is not supported)"), String::from("E0205"), String::from("use immutable slicing `s[lo..hi]` instead"), String::new(), NONE, 0, 0, String::new());
+                    iv
+                } else { iv }
+            } else {
+                let is_loc_br = stars == 0 and { is_local_borrow_place(cx, inner) };
+                let slice_life = if(stars == 0) {
+                    match(cx.hir.ex[inner]) {
+                        HExpr::Index(base, _) =>
+                            let bt = if(base < cx.hir.ex_ty.len() and { cx.hir.ex_ty[base] != NONE }) { find(&cx.s, cx.hir.ex_ty[base]) } else { NONE };
+                            if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { cx.s.nodes[bt].n == 2 } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } }) {
+                                kid(&cx.s, bt, 0)
+                            } else if(bt != NONE and { cx.s.nodes[bt].k == T_REF } and { cx.s.nodes[bt].row != NONE }) {
+                                cx.s.nodes[bt].row
+                            } else { NONE },
+                        _ => NONE
+                    }
+                } else { NONE };
+                let r = if(slice_life != NONE) { reference_life(&mut cx.s, uniq, iv, slice_life) }
+                    else if(is_loc_br) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, iv, ll) }
+                    else { reference(&mut cx.s, uniq, iv) };
+                if(double) { reference(&mut cx.s, false, r) } else { r }
+            },
         HExpr::Deref(inner, stars) => let at_dr = start_of(p, cx, cst); let mut out = infer(p, cx, inner, NONE); for_n(stars) { _ => out = deref_once(p, cx, out, at_dr) }; out,
         HExpr::As(inner, ty) =>
             let (xt, out, d) = (if(inner != HNONE) { infer(p, cx, inner, NONE) } else { NONE }, if(ty == HNONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) }, intrinsic_decl(p, cx, "int_as"));
@@ -1678,6 +1677,144 @@ fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usiz
 }
 
 fn write_index_target(cx: &Cx, e: usize) -> usize { match(cx.hir.ex[e]) { HExpr::Index(_, _) => e, HExpr::Field(base, _, _) => write_index_target(cx, base), _ => NONE } }
+
+fn is_range_ty(cx: &Cx, t: usize) -> Bool {
+    t != NONE and {
+        let x = find(&cx.s, t); let n = cx.s.nodes[x];
+        n.k == T_CON and { n.n == 1 } and {
+            let nm = short_con_name(cx.s.heads[n.h].name.as_str());
+            nm == "Range" or { nm == "RangeInclusive" }
+        }
+    }
+}
+
+fn expr_is_range_index(cx: &Cx, e: usize) -> Bool {
+    match(cx.hir.ex[e]) {
+        HExpr::Index(_, idx) => idx < cx.hir.ex_ty.len() and { is_range_ty(cx, cx.hir.ex_ty[idx]) },
+        _ => false
+    }
+}
+
+fn index_borrow_life(cx: &mut Cx, base_ty: usize) -> usize {
+    let tx = find(&cx.s, base_ty);
+    let tn = cx.s.nodes[tx];
+    if(tn.k == T_REF) {
+        if(tn.row != NONE) { tn.row } else { life(&mut cx.s) }
+    } else if(tn.k == T_CON and { tn.n >= 1 }) {
+        let nm = cx.s.heads[tn.h].name.as_str();
+        if(nm == "SliceRef" or { nm == "SliceMut" } or { nm == "StrRef" }) { kid(&cx.s, tx, 0) }
+        else { named_life(&mut cx.s, LOCAL_LIFE) }
+    } else {
+        named_life(&mut cx.s, LOCAL_LIFE)
+    }
+}
+
+fn infer_index_expr(p: &Program, cx: &mut Cx, e: usize, base: usize, idx: usize, cst: usize) -> usize {
+    let prev = cx.index_write;
+    cx.index_write = if(prev == e and { match(cx.hir.ex[base]) { HExpr::Index(_, _) => true, _ => false } }) { base } else { NONE };
+    let t = infer(p, cx, base, NONE); cx.index_write = prev;
+    let at = start_of(p, cx, cst);
+    when(prev == e) {
+        let mut cur = find(&cx.s, t);
+        let mut checking = true;
+        while({ checking }) {
+            let cn = cx.s.nodes[cur];
+            if(cn.k == T_REF) {
+                if(cn.h == 0) {
+                    let f = cx.file;
+                    fail_rich(cx, f, at, 0, String::from("cannot mutate an element through an immutable reference"), String::from("E0205"), String::from("borrow mutably (`&mut`) to mutate elements in place"), String::new(), NONE, 0, 0, String::new());
+                    checking = false
+                } else { cur = find(&cx.s, kid(&cx.s, cur, 0)) }
+            } else {
+                when(cn.k == T_CON and { cx.s.heads[cn.h].name.as_str() == "SliceRef" }) {
+                    let f = cx.file;
+                    fail_rich(cx, f, at, 0, String::from("cannot mutate an element of an immutable slice `&[T]`"), String::from("E0205"), String::from("use a mutable slice `&mut [T]` to mutate elements in place"), String::new(), NONE, 0, 0, String::new())
+                };
+                checking = false
+            }
+        }
+    };
+    let it = infer(p, cx, idx, NONE);
+    let idx_at = start_of(p, cx, cx.hir.ex_cst[idx]);
+    let b = strip_refs(&cx.s, t); let bn = cx.s.nodes[b];
+    if(is_range_ty(cx, it)) {
+        let ix = find(&cx.s, it);
+        let u = con0(&mut cx.s, "usize");
+        fit(p, cx, idx_at, "a slice range bound", u, kid(&cx.s, ix, 0));
+        let sl = index_borrow_life(cx, t);
+        if(bn.k == T_CON) {
+            let nm = cx.s.heads[bn.h].name.as_str();
+            if((nm == "Vec" and { bn.n == 1 }) or { nm == "Fixed" and { bn.n == 2 } }) {
+                let el = kid(&cx.s, b, 0);
+                con2(&mut cx.s, "SliceRef", sl, el)
+            } else if((nm == "SliceRef" or { nm == "SliceMut" }) and { bn.n == 2 }) {
+                let el = kid(&cx.s, b, 1);
+                con2(&mut cx.s, "SliceRef", sl, el)
+            } else if(nm == "String" or { nm == "StrRef" }) {
+                con1(&mut cx.s, "StrRef", sl)
+            } else {
+                let tr = lang_trait(p, cx, if(prev == e) { "SliceIndexMut" } else { "SliceIndex" });
+                if(tr != NONE) {
+                    let en = name_id(&mut cx.s, "Elem");
+                    let el = assoc_pend(p, cx, tr, en, b, &Vec::from_array([it]), at);
+                    solve_progress(p, cx);
+                    con2(&mut cx.s, "SliceRef", sl, el)
+                } else { fresh(&mut cx.s) }
+            }
+        } else if(bn.k == T_VAR) {
+            fresh(&mut cx.s)
+        } else {
+            let tr = lang_trait(p, cx, if(prev == e) { "SliceIndexMut" } else { "SliceIndex" });
+            if(tr != NONE) {
+                let en = name_id(&mut cx.s, "Elem");
+                let el = assoc_pend(p, cx, tr, en, b, &Vec::from_array([it]), at);
+                solve_progress(p, cx);
+                con2(&mut cx.s, "SliceRef", sl, el)
+            } else { fresh(&mut cx.s) }
+        }
+    } else if(bn.k == T_CON and {
+        let nm = cx.s.heads[bn.h].name.as_str();
+        ((nm == "Vec" and { bn.n == 1 }) or { nm == "Fixed" and { bn.n == 2 } } or { (nm == "SliceRef" or { nm == "SliceMut" }) and { bn.n == 2 } })
+    }) {
+        let nm = cx.s.heads[bn.h].name.as_str();
+        let el = if((nm == "Vec" and { bn.n == 1 }) or { nm == "Fixed" and { bn.n == 2 } }) { kid(&cx.s, b, 0) } else { kid(&cx.s, b, 1) };
+        let u = con0(&mut cx.s, "usize");
+        fit(p, cx, idx_at, "an index", u, it);
+        el
+    } else if(bn.k == T_VAR) {
+        let u = con0(&mut cx.s, "usize");
+        fit(p, cx, idx_at, "an index", u, it);
+        fresh(&mut cx.s)
+    } else {
+        let mut used_indexed = false;
+        let mut indexed_out = NONE;
+        when(bn.k == T_RIGID) {
+            let idx_tr = find_idx(p.decls.len()) { d => p.decls[d].kind == K_TRAIT and { p.decls[d].name.as_str() == "Indexed" } } else { NONE };
+            when(idx_tr != NONE and { any_of(cx.assumed.len()) { k => let ab = cx.assumed[k]; not(ab.callable) and { ab.trait_decl == idx_tr } and { same_ty(cx, ab.subject, b) } } }) {
+                used_indexed = true;
+                let u = con0(&mut cx.s, "usize");
+                fit(p, cx, idx_at, "an index", u, it);
+                let en = name_id(&mut cx.s, "Element");
+                let an = assoc_node(cx, idx_tr, en, b, &Vec::new());
+                indexed_out = open(p, cx, an, at)
+            }
+        };
+        if(used_indexed) { indexed_out }
+        else {
+            let tr = lang_trait(p, cx, if(prev == e) { "IndexGetMut" } else { "IndexGet" });
+            if(tr != NONE) {
+                let on = name_id(&mut cx.s, "Output");
+                let out_ty = assoc_pend(p, cx, tr, on, b, &Vec::from_array([it]), at);
+                solve_progress(p, cx);
+                out_ty
+            } else {
+                let u = con0(&mut cx.s, "usize");
+                fit(p, cx, idx_at, "an index", u, it);
+                fresh(&mut cx.s)
+            }
+        }
+    }
+}
 
 fn cache_lang<F>(cx: &mut Cx, tag: String, find_d: F) -> usize where F: Fn<(), Output = usize>, F: Use<[0, 1]> {
     match(find_idx(cx.langs.len()) { k => cx.langs[k].0.as_str() == tag.as_str() }) {
@@ -2413,7 +2550,12 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
                 let prev = cx.index_write; cx.index_write = write_index_target(cx, lhs);
                 let target = infer(p, cx, lhs, NONE); cx.index_write = prev;
                 let lhs_at = start_of(p, cx, cx.hir.ex_cst[lhs]);
-                check_place_mutable(p, cx, lhs, lhs_at, 0);
+                if(expr_is_range_index(cx, lhs)) {
+                    let f = cx.file;
+                    fail_rich(cx, f, lhs_at, 0, String::from("cannot assign directly to a slice"), String::from("E0205"), String::from("borrow mutably (`let s = &mut a[lo..hi]; s[0] = v`) to mutate elements in place"), String::new(), NONE, 0, 0, String::new())
+                } else {
+                    check_place_mutable(p, cx, lhs, lhs_at, 0)
+                };
                 if(op_tok == HNONE) {
                     let rty = check(p, cx, rhs, target, "the value assigned");
                     check_assign_scope_escape(p, cx, lhs, rty, lhs_at)
@@ -3456,7 +3598,7 @@ fn is_local_borrow_place(cx: &Cx, e: usize) -> Bool {
         HExpr::Field(base, _, _) => is_local_borrow_place(cx, base),
         HExpr::Index(base, _) =>
             let bt = if(base < cx.hir.ex_ty.len() and { cx.hir.ex_ty[base] != NONE }) { find(&cx.s, cx.hir.ex_ty[base]) } else { NONE };
-            if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } }) { false }
+            if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } or { bnm == "StrRef" } }) { false }
             else { is_local_borrow_place(cx, base) },
         _ => false
     }

@@ -183,6 +183,7 @@ fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell
 // no field. A `SliceMut` is used at most once, as a `&mut` is: never two.)
 #[lang(SliceRef)]
 struct SliceRef<'a, T> { at: *mut T, len: usize }
+impl<'a, T> Use<[0, *]> for SliceRef<'a, T> {}
 #[lang(SliceMut)]
 struct SliceMut<'a, T> { at: *mut T, len: usize }
 impl<'a, T> Use<[0, 1]> for SliceMut<'a, T> {}
@@ -450,13 +451,39 @@ unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) {
 // `a[i]` is `index(a, i)`, and `a[i] = v` requires `IndexMut` (`index_set(a, i, v)`).
 // A place that is not there has no meaning: the program stops.
 #[lang(Index)]
-trait Index {
+trait Index<Idx = usize> {
     type Elem;
-    #[lang(index)] fn index(Self, usize) -> Elem
+    #[lang(index)] fn index(Self, Idx) -> Elem
 }
 #[lang(IndexMut)]
-trait IndexMut: Index {
-    #[lang(index_set)] fn index_set(Self, usize, Self::Elem) -> Self
+trait IndexMut<Idx = usize>: Index {
+    #[lang(index_set)] fn index_set(Self, Idx, Self::Elem) -> Self
+}
+// Generic by-reference indexing (`a[idx]`, `&a[idx]`, `&mut a[idx]`, `a[idx] = v`).
+#[lang(IndexGet)]
+pub trait IndexGet<Idx = usize> {
+    type Output;
+    fn index_get<'a>(&'a Self, Idx) -> &'a Self::Output
+}
+#[lang(IndexGetMut)]
+pub trait IndexGetMut<Idx = usize> {
+    type Output;
+    fn index_get_mut<'a>(&'a mut Self, Idx) -> &'a mut Self::Output
+}
+// Range slicing (`xs[lo..hi]`, `xs[lo..=hi]`, `&mut xs[lo..hi]`, `s[lo..hi]`).
+#[lang(SliceIndex)]
+pub trait SliceIndex<Idx> {
+    type Elem;
+    fn slice_index<'a>(&'a Self, Idx) -> &'a [Self::Elem]
+}
+#[lang(SliceIndexMut)]
+pub trait SliceIndexMut<Idx> {
+    type Elem;
+    fn slice_index_mut<'a>(&'a mut Self, Idx) -> &'a mut [Self::Elem]
+}
+#[lang(StrIndex)]
+pub trait StrIndex<Idx> {
+    fn str_index<'a>(&'a Self, Idx) -> &'a str
 }
 trait Len { fn len(Self) -> usize }
 

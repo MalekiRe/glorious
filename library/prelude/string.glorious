@@ -2183,3 +2183,52 @@ impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
 fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
 fn fmt_cap<P: WritePart>(cap: usize, parts: P) -> String { let mut out = String::with_capacity(cap); WritePart::write_part(parts, &mut out); out }
 fn str_cat<P: WritePart>(parts: P) -> String { fmt_cap(32, parts) }
+
+// Bounds- and UTF-8 char-boundary-checked range slicing for `String` and `&str`.
+#[inline(never)]
+fn str_slice_bad(err: StringRangeError) {
+    match(err) {
+        StringRangeError::Reversed => abort("string slice index starts after it ends"),
+        StringRangeError::OutOfBounds => abort("string slice range index out of bounds"),
+        StringRangeError::NotCharBoundary => abort("string slice index is not a UTF-8 char boundary")
+    }
+}
+#[inline(always)]
+fn str_slice_checked<'a>(s: &'a str, from: usize, to: usize) -> &'a str {
+    match(str_range_check(&s, from, to)) {
+        Ok(_) => unsafe { str_at(int_wrapping_add(s.at, from), int_sub(to, from)) },
+        Err(e) => str_slice_bad(e); s
+    }
+}
+#[inline(always)]
+fn str_slice_checked_incl<'a>(s: &'a str, r: RangeInclusive<usize>) -> &'a str {
+    if(r.exhausted) { unsafe { str_at(s.at, 0) } }
+    else if(r.start > r.end) { str_slice_bad(StringRangeError::Reversed); s }
+    else if(r.end >= s.len) { str_slice_bad(StringRangeError::OutOfBounds); s }
+    else { str_slice_checked(s, r.start, int_add(r.end, 1)) }
+}
+
+impl StrIndex<Range<usize>> for String {
+    #[inline(always)]
+    fn str_index<'a>(s: &'a String, r: Range<usize>) -> &'a str {
+        str_slice_checked(String::as_str(s), r.start, r.end)
+    }
+}
+impl StrIndex<RangeInclusive<usize>> for String {
+    #[inline(always)]
+    fn str_index<'a>(s: &'a String, r: RangeInclusive<usize>) -> &'a str {
+        str_slice_checked_incl(String::as_str(s), r)
+    }
+}
+impl<'s> StrIndex<Range<usize>> for StrRef<'s> {
+    #[inline(always)]
+    fn str_index<'a>(s: &'a StrRef<'s>, r: Range<usize>) -> &'a str {
+        str_slice_checked(*s, r.start, r.end)
+    }
+}
+impl<'s> StrIndex<RangeInclusive<usize>> for StrRef<'s> {
+    #[inline(always)]
+    fn str_index<'a>(s: &'a StrRef<'s>, r: RangeInclusive<usize>) -> &'a str {
+        str_slice_checked_incl(*s, r)
+    }
+}

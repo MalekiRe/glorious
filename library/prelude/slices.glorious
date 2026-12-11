@@ -229,3 +229,179 @@ impl<'a, T> EachAll for Windows<'a, T> {
     #[inline(always)]
     fn each_all<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
 }
+
+// Bounds-checked range slicing for `Vec<T>`, `[T; N]`, `&[T]`, and `&mut [T]`.
+#[inline(never)]
+fn slice_range_oob(start: usize, end: usize, len: usize) {
+    if(start > end) { abort("slice index starts after it ends") }
+    else { abort("slice range index out of bounds") }
+}
+#[inline(always)]
+fn check_slice_range(start: usize, end: usize, len: usize) -> (usize, usize) {
+    if(start > end or { end > len }) { slice_range_oob(start, end, len) } else { () };
+    (start, int_sub(end, start))
+}
+#[inline(always)]
+fn check_slice_range_incl(r: RangeInclusive<usize>, len: usize) -> (usize, usize) {
+    if(r.exhausted) { (0, 0) }
+    else {
+        if(r.start > r.end or { r.end >= len }) { slice_range_oob(r.start, r.end, len) } else { () };
+        (r.start, int_add(int_sub(r.end, r.start), 1))
+    }
+}
+
+impl<T> SliceIndex<Range<usize>> for Vec<T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(v: &'a Vec<T>, r: Range<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range(r.start, r.end, v.len);
+        unsafe { slice_at(ptr_elem(v.at, start), n) }
+    }
+}
+impl<T> SliceIndexMut<Range<usize>> for Vec<T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(v: &'a mut Vec<T>, r: Range<usize>) -> &'a mut [T] {
+        let (start, n) = check_slice_range(r.start, r.end, v.len);
+        unsafe { slice_mut_at(ptr_elem(v.at, start), n) }
+    }
+}
+impl<T> SliceIndex<RangeInclusive<usize>> for Vec<T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(v: &'a Vec<T>, r: RangeInclusive<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range_incl(r, v.len);
+        unsafe { slice_at(ptr_elem(v.at, start), n) }
+    }
+}
+impl<T> SliceIndexMut<RangeInclusive<usize>> for Vec<T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(v: &'a mut Vec<T>, r: RangeInclusive<usize>) -> &'a mut [T] {
+        let (start, n) = check_slice_range_incl(r, v.len);
+        unsafe { slice_mut_at(ptr_elem(v.at, start), n) }
+    }
+}
+
+impl<T, N> SliceIndex<Range<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(a: &'a Fixed<T, N>, r: Range<usize>) -> &'a [T] {
+        let len = fixed_len_at(a);
+        let (start, n) = check_slice_range(r.start, r.end, len);
+        unsafe { slice_at(ptr_elem(fixed_ptr(a), start), n) }
+    }
+}
+impl<T, N> SliceIndexMut<Range<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(a: &'a mut Fixed<T, N>, r: Range<usize>) -> &'a mut [T] {
+        let len = fixed_len_at(&*a);
+        let (start, n) = check_slice_range(r.start, r.end, len);
+        unsafe { slice_mut_at(ptr_elem(fixed_ptr(&*a), start), n) }
+    }
+}
+impl<T, N> SliceIndex<RangeInclusive<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(a: &'a Fixed<T, N>, r: RangeInclusive<usize>) -> &'a [T] {
+        let len = fixed_len_at(a);
+        let (start, n) = check_slice_range_incl(r, len);
+        unsafe { slice_at(ptr_elem(fixed_ptr(a), start), n) }
+    }
+}
+impl<T, N> SliceIndexMut<RangeInclusive<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(a: &'a mut Fixed<T, N>, r: RangeInclusive<usize>) -> &'a mut [T] {
+        let len = fixed_len_at(&*a);
+        let (start, n) = check_slice_range_incl(r, len);
+        unsafe { slice_mut_at(ptr_elem(fixed_ptr(&*a), start), n) }
+    }
+}
+
+impl<'s, T> SliceIndex<Range<usize>> for SliceRef<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(s: &'a SliceRef<'s, T>, r: Range<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range(r.start, r.end, s.len);
+        unsafe { slice_at(ptr_elem(s.at, start), n) }
+    }
+}
+impl<'s, T> SliceIndex<RangeInclusive<usize>> for SliceRef<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(s: &'a SliceRef<'s, T>, r: RangeInclusive<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range_incl(r, s.len);
+        unsafe { slice_at(ptr_elem(s.at, start), n) }
+    }
+}
+
+impl<'s, T> SliceIndex<Range<usize>> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(s: &'a SliceMut<'s, T>, r: Range<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range(r.start, r.end, s.len);
+        unsafe { slice_at(ptr_elem(s.at, start), n) }
+    }
+}
+impl<'s, T> SliceIndexMut<Range<usize>> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(s: &'a mut SliceMut<'s, T>, r: Range<usize>) -> &'a mut [T] {
+        let (start, n) = check_slice_range(r.start, r.end, s.len);
+        unsafe { slice_mut_at(ptr_elem(s.at, start), n) }
+    }
+}
+impl<'s, T> SliceIndex<RangeInclusive<usize>> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index<'a>(s: &'a SliceMut<'s, T>, r: RangeInclusive<usize>) -> &'a [T] {
+        let (start, n) = check_slice_range_incl(r, s.len);
+        unsafe { slice_at(ptr_elem(s.at, start), n) }
+    }
+}
+impl<'s, T> SliceIndexMut<RangeInclusive<usize>> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Elem = T;
+    #[inline(always)]
+    fn slice_index_mut<'a>(s: &'a mut SliceMut<'s, T>, r: RangeInclusive<usize>) -> &'a mut [T] {
+        let (start, n) = check_slice_range_incl(r, s.len);
+        unsafe { slice_mut_at(ptr_elem(s.at, start), n) }
+    }
+}
+
+impl<T> IndexGet<usize> for Vec<T> where T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get<'a>(v: &'a Vec<T>, i: usize) -> &'a T { element_at(v, i) }
+}
+impl<T> IndexGetMut<usize> for Vec<T> where T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get_mut<'a>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { place_at(i, v) }
+}
+impl<T, N> IndexGet<usize> for Fixed<T, N> where N: Known, T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get<'a>(a: &'a Fixed<T, N>, i: usize) -> &'a T { element_at(a, i) }
+}
+impl<T, N> IndexGetMut<usize> for Fixed<T, N> where N: Known, T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get_mut<'a>(a: &'a mut Fixed<T, N>, i: usize) -> &'a mut T { place_at(i, a) }
+}
+impl<'s, T> IndexGet<usize> for SliceRef<'s, T> where T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get<'a>(s: &'a SliceRef<'s, T>, i: usize) -> &'a T { element_at(s, i) }
+}
+impl<'s, T> IndexGet<usize> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get<'a>(s: &'a SliceMut<'s, T>, i: usize) -> &'a T { element_at(s, i) }
+}
+impl<'s, T> IndexGetMut<usize> for SliceMut<'s, T> where T: Use<[1, 1]> {
+    type Output = T;
+    #[inline(always)]
+    fn index_get_mut<'a>(s: &'a mut SliceMut<'s, T>, i: usize) -> &'a mut T { place_at(i, s) }
+}
