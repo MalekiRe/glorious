@@ -10,13 +10,18 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
+use std::host::{Clock, monotonic};
 use crate::stage2::core::{
-    Program, Span, EXP_C, INLINE_ALWAYS, INLINE_NEVER,
+    Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, Clause, Sig, CExport,
+    EXP_C, INLINE_ALWAYS, INLINE_NEVER, tm_next,
     GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_ABS, GPU_F32_MIN, GPU_F32_MAX, GPU_POPC_U32
 };
+use crate::stage2::native::analysis::{
+    NO, bm2_has, sig_of, drop_of, clause_at, get_bool, walk_anf, fn_size, refs, laids_vec, caps_of
+};
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo, sty_eq, sty_bytes, i64_bits, build_ssa_full, build_ssa_full_prepared};
-use crate::stage2::ssa::full::{lower_full_to_ssa_debug};
-use crate::stage2::ssa::opt::{opt_sprog_for_llvm};
+use crate::stage2::ssa::full::{FullProg, FullProgState, SelectiveSsaResult, prepare_full_prog_state, lower_selective_to_ssa, lower_full_to_ssa_debug};
+use crate::stage2::ssa::opt::{opt_sprog_for_llvm, opt_sprog_selective};
 use crate::stage2::native::opt::{prepare_module_base_debug};
 use crate::stage2::native::bitcode::{
     BC_NONE, LINK_EXTERNAL, LINK_INTERNAL, LINK_AVAIL_EXT, LINK_LINKONCE_ODR, CC_C, CC_FAST,
@@ -157,14 +162,26 @@ fn param_read_in_entry(f: &SFn, pv: usize, deref_sz: usize) -> Bool {
 }
 
 fn compute_abi_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> (Vec<RetPromo>, Vec<Vec<usize>>) {
+    let empty_f: Vec<Bool> = Vec::new();
+    compute_abi_promos_ex(sp, use_fastcc, taken, &empty_f, 3usize)
+}
+
+fn compute_abi_promos_ex(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>, ext_fixed: &Vec<Bool>, opt_level: usize) -> (Vec<RetPromo>, Vec<Vec<usize>>) {
     let n = sp.fns.len();
+    when(opt_level == 0) {
+        let promos = map_n(n) { _ => RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false } };
+        let arg_promos = map_n(n) { fi => Vec::filled(sp.fns[fi].params.len(), 0usize) };
+        return((promos, arg_promos), @compute_abi_promos_ex)
+    };
+    let is_ext_f = fn(i: usize) -> Bool { i < ext_fixed.len() and { ext_fixed[i] } };
     let fp_bits = compute_param_fp_bits(sp);
     let mut promos: Vec<RetPromo> = Vec::with_capacity(n);
     let mut arg_promos: Vec<Vec<usize>> = map_n(n) { fi => Vec::filled(sp.fns[fi].params.len(), 0usize) };
     for_n(n) { fi =>
         let f = &sp.fns[fi];
         let mut rp = RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false };
-        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { f.ret_ty is STy::I32 or { f.ret_ty is STy::Void } }) {
+        let is_ext = is_ext_f(fi);
+        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { is_ext or { f.blocks.len() > 0 } } and { f.ret_ty is STy::I32 or { f.ret_ty is STy::Void } }) {
             let lim = if(f.params.len() < 2) { f.params.len() } else { 2usize };
             for_n(lim) { j =>
                 when(rp.kind == 0 and { j < f.param_attrs.len() } and { f.val_tys[f.params[j]] is STy::Ptr }) {
@@ -172,7 +189,7 @@ fn compute_abi_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
                     let is_out = int_and(pa.bits, PA_NOALIAS) != 0 and { int_and(pa.bits, PA_NONNULL) != 0 }
                         and { int_and(pa.bits, PA_NOCAPTURE) != 0 } and { int_and(pa.bits, PA_READONLY) == 0 };
                     when(is_out) {
-                        let is_fp = fp_bits[fi][j] == 1;
+                        let is_fp = not(is_ext) and { fp_bits[fi][j] == 1 };
                         if(f.ret_ty is STy::I32 and { pa.deref == 1 or { pa.deref == 2 } or { pa.deref == 4 } or { pa.deref == 8 } }) {
                             rp = RetPromo { kind: 1, out_idx: j, sz: pa.deref, is_fp: false }
                         } else if(f.ret_ty is STy::I32 and { pa.deref == 16 }) {
@@ -193,7 +210,7 @@ fn compute_abi_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
         };
         Vec::push(&mut promos, rp);
         // Scalarized read-only by-value struct parameters for fastcc internal functions.
-        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { not(sfn_has_ptr_int_cast(sp, f)) }) {
+        when(not(is_ext_f(fi)) and { fi < use_fastcc.len() } and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { not(f.has_p2i or { sfn_has_ptr_int_cast(sp, f) }) }) {
             let (mut gp_regs, mut fp_regs) = (0usize, 0usize);
             for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
                 let pt = f.val_tys[f.params[j]];
@@ -462,6 +479,7 @@ fn rot_ext_rt_id(nm: &str) -> usize {
 
 fn sfn_sym_name(f: &SFn) -> String {
     if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
+    else if(not(f.sym_name.is_empty())) { clone(&f.sym_name) }
     else { str_cat(("__glo_fn_", f.id)) }
 }
 
@@ -2332,6 +2350,14 @@ fn emit_shard_bc(
     ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
     triple: &str, datalayout: &str
 ) -> Vec<u8> {
+    emit_shard_bc_ex(sp, shard_fns, use_fastcc, promos, arg_promos, ext_ref, pure_leaf, is_data_shard, multi_shard, triple, datalayout, true, false)
+}
+
+fn emit_shard_bc_ex(
+    sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>,
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
+    triple: &str, datalayout: &str, allow_auto_ai: Bool, local_ai_only: Bool
+) -> Vec<u8> {
     let (mut m, n_fns, n_exts, n_stats, n_globs) = (new_bc_mod(), sp.fns.len(), sp.ext_names.len(), sp.statics.len(), sp.globals.len());
     m.triple = String::from(triple); m.datalayout = String::from(datalayout);
     let (mut need_fn, mut in_shard, mut need_ext, mut ext_sig_rty, mut ext_sig_set) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false), Vec::filled(n_exts, false), Vec::filled(n_exts, STy::Void), Vec::filled(n_exts, false));
@@ -2454,14 +2480,17 @@ fn emit_shard_bc(
     //   2. Single-caller internal non-recursive loop helpers (`while` bodies) so LLVM's
     //      AlwaysInliner merges them into their sole caller BEFORE LoopRotate, enabling
     //      ConstraintElimination + LoopVectorize to delete redundant slice bounds checks.
+    let (mut auto_ai_atom, mut auto_ai_loop) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false));
+    when(allow_auto_ai) {
     let (mut call_cnt, mut sole_caller, mut fn_addr_taken, mut calls_self, mut has_loop, mut has_atomic) = (
         Vec::filled(n_fns, 0usize), Vec::filled(n_fns, SNO), Vec::filled(n_fns, false),
         Vec::filled(n_fns, false), Vec::filled(n_fns, false), Vec::filled(n_fns, false)
     );
     for_n(n_fns) { fi =>
+        let scan_ok = not(local_ai_only) or { in_shard[fi] };
         let f = &sp.fns[fi];
         let nb = f.blocks.len();
-        when(nb > 0) {
+        when(scan_ok and { nb > 0 }) {
             for_n(nb) { bi =>
                 for_n(f.blocks[bi].insts.len()) { ki =>
                     let inst = f.insts[f.blocks[bi].insts[ki]];
@@ -2490,10 +2519,10 @@ fn emit_shard_bc(
             }
         }
     };
-    let (mut auto_ai_atom, mut auto_ai_loop) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false));
     for_n(n_fns) { fi =>
+        let scan_ok = not(local_ai_only) or { in_shard[fi] };
         let f = &sp.fns[fi];
-        when(f.blocks.len() > 0 and { not(is_exported_sfn(f)) } and { not(calls_self[fi]) }
+        when(scan_ok and { f.blocks.len() > 0 } and { not(is_exported_sfn(f)) } and { not(calls_self[fi]) }
              and { int_and(f.inline_hint, 4usize) == 0 } and { int_and(f.inline_hint, 3usize) != INLINE_NEVER }) {
             let mut calls_atomic_helper = false;
             let mut calls_own_caller = false;
@@ -2511,9 +2540,11 @@ fn emit_shard_bc(
                 } }
             };
             when((has_atomic[fi] or { calls_atomic_helper }) and { f.insts.len() <= 96 }) { auto_ai_atom[fi] = true };
-            when(call_cnt[fi] == 1 and { not(fn_addr_taken[fi]) } and { has_loop[fi] }
+            let loop_local_ok = not(local_ai_only) or { not(ext_ref[fi]) };
+            when(loop_local_ok and { call_cnt[fi] == 1 } and { not(fn_addr_taken[fi]) } and { has_loop[fi] }
                  and { not(calls_own_caller) } and { f.insts.len() <= 256 }) { auto_ai_loop[fi] = true }
         }
+    }
     };
     let (mut fn_vid, mut def_order): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, 0usize), Vec::with_capacity(shard_fns.len()));
     let empty_ap_s: Vec<usize> = Vec::new();
@@ -2526,7 +2557,7 @@ fn emit_shard_bc(
         let eff_rty = if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) };
         let rt = intern_ir_ty(&mut m, eff_rty);
         let is_exp = is_exported_sfn(f);
-        let has_p2i = sfn_has_ptr_int_cast(sp, f);
+        let has_p2i = f.has_p2i or { sfn_has_ptr_int_cast(sp, f) };
         let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len() + 6), Vec::with_capacity(f.params.len() + 6));
         for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
             let ac = if(j < fap.len()) { fap[j] } else { 0usize };
@@ -3117,5 +3148,1420 @@ pub fn module_ssa_bc_shards_opt(p: &mut Program, ctors: &Vec<String>, n_shards: 
                 opt_sprog_for_llvm(&mut sp);
                 Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
         }
+    }
+}
+
+// ---------------------------------------------------------------- Pre-SSA Core-IR Shard Planning & Selective Emission
+
+struct Ch { h1: i64, h2: i64 }
+impl Use<[0, *]> for Ch {}
+
+fn ch_new() -> Ch { Ch { h1: 0i64 - 3750763034362895579i64, h2: 3735928559i64 } }
+fn ch_m(h: &mut Ch, v: i64) {
+    h.h1 = int_wrapping_mul(int_xor(h.h1, v), 1099511628211i64);
+    h.h2 = int_wrapping_mul(int_xor(h.h2, v), 6364136223846793005i64)
+}
+fn ch_b(h: &mut Ch, b: Bool) { ch_m(h, if(b) { 1i64 } else { 0i64 }) }
+fn ch_u(h: &mut Ch, v: usize) {
+    ch_m(h, int_and(v, 4294967295usize) as i64);
+    ch_m(h, int_shr(v, 32usize) as i64)
+}
+fn ch_pair(h: &mut Ch, p: (i64, i64)) { ch_m(h, p.0); ch_m(h, p.1) }
+fn ch_i128(h: &mut Ch, v: i128) {
+    let m = 4294967295i128;
+    ch_m(h, if(v < 0i128) { 1i64 } else { 0i64 });
+    ch_m(h, int_and(v, m) as i64);
+    ch_m(h, int_and(int_shr(v, 32i128), m) as i64);
+    ch_m(h, int_and(int_shr(v, 64i128), m) as i64);
+    ch_m(h, int_and(int_shr(v, 96i128), m) as i64)
+}
+fn ch_str(h: &mut Ch, s: &str) {
+    let bs = s.as_bytes();
+    ch_u(h, bs.len());
+    for_n(bs.len()) { i => ch_m(h, int(bs[i])) }
+}
+fn ch_hex(p: (i64, i64)) -> String { hex_u64(p.0) + hex_u64(p.1).as_str() }
+
+fn ch_intop(op: IntOp) -> i64 {
+    match(op) {
+        IntOp::Add => 1i64, IntOp::Sub => 2i64, IntOp::Mul => 3i64, IntOp::Div => 4i64, IntOp::Rem => 5i64,
+        IntOp::Lt => 6i64, IntOp::Eq => 7i64, IntOp::And => 8i64, IntOp::Or => 9i64, IntOp::Xor => 10i64,
+        IntOp::Shl => 11i64, IntOp::Shr => 12i64, IntOp::Below => 13i64, IntOp::Wadd => 14i64, IntOp::Wmul => 15i64
+    }
+}
+
+fn ch_prim(h: &mut Ch, pr: Prim) {
+    match(pr) {
+        Prim::Int(op, w) => ch_m(h, 1i64); ch_m(h, ch_intop(op)); ch_i128(h, w),
+        Prim::Conv(a, b) => ch_m(h, 2i64); ch_i128(h, a); ch_i128(h, b),
+        Prim::FloatAs(k, a, b) => ch_m(h, 3i64); ch_u(h, k); ch_i128(h, a); ch_i128(h, b),
+        Prim::F64Add => ch_m(h, 4i64), Prim::F64Sub => ch_m(h, 5i64), Prim::F64Mul => ch_m(h, 6i64),
+        Prim::F64Div => ch_m(h, 7i64), Prim::F64Lt => ch_m(h, 8i64), Prim::F64Eq => ch_m(h, 9i64),
+        Prim::F64OfInt => ch_m(h, 10i64), Prim::F64ToInt => ch_m(h, 11i64), Prim::F64Narrow => ch_m(h, 12i64),
+        Prim::F64Widen => ch_m(h, 13i64), Prim::F64OfDecimal => ch_m(h, 14i64), Prim::F64Digits => ch_m(h, 15i64),
+        Prim::F64Exp10 => ch_m(h, 16i64), Prim::F64Sqrt => ch_m(h, 17i64), Prim::F64Round => ch_m(h, 18i64),
+        Prim::Cast(w, b) => ch_m(h, 19i64); ch_i128(h, w); ch_b(h, b),
+        Prim::Fixed(k) => ch_m(h, 20i64); ch_u(h, k),
+        Prim::Gpu(k) => ch_m(h, 21i64); ch_u(h, k),
+        Prim::FastFloat(k) => ch_m(h, 22i64); ch_u(h, k)
+    }
+}
+
+fn ch_atom(h: &mut Ch, a: Atom) {
+    match(a) {
+        Atom::Var(v) => ch_m(h, 1i64); ch_u(h, v),
+        Atom::Int(k) => ch_m(h, 2i64); ch_i128(h, k)
+    }
+}
+
+fn ch_atoms(h: &mut Ch, p: &Program, s: Span) {
+    ch_u(h, s.len);
+    for_n(s.len) { i => ch_atom(h, p.atoms[s.start + i]) }
+}
+
+fn ch_pat(h: &mut Ch, p: &Program, pid: usize) {
+    match(p.pats[pid]) {
+        Pat::Wild => ch_m(h, 1i64),
+        Pat::Bind => ch_m(h, 2i64),
+        Pat::Int(k) => ch_m(h, 3i64); ch_i128(h, k),
+        Pat::Ctor(tag, s) =>
+            ch_m(h, 4i64); ch_u(h, tag); ch_u(h, s.len);
+            for_n(s.len) { i => ch_pat(h, p, p.nums[s.start + i]) }
+    }
+}
+
+fn compute_lay_hash_rec(p: &Program, box_by_text: &Vec<usize>, box_shift: &Vec<usize>, l: usize, cache: &mut Vec<(i64, i64)>, done: &mut Vec<u8>, depth: usize) -> (i64, i64) {
+    when(l >= p.lays.len()) { return((0i64, 0i64), @compute_lay_hash_rec) };
+    when(done[l] == 2u8) { return(cache[l], @compute_lay_hash_rec) };
+    when(done[l] == 1u8 or { depth > 32 }) { return((l as i64 + 7777i64, depth as i64), @compute_lay_hash_rec) };
+    done[l] = 1u8;
+    let mut h = ch_new();
+    match(p.lays[l]) {
+        Lay::Int(bits, signed) => ch_m(&mut h, 1i64); ch_u(&mut h, bits); ch_b(&mut h, signed),
+        Lay::Fields(tag, fs) =>
+            ch_m(&mut h, 2i64); ch_u(&mut h, tag); ch_u(&mut h, fs.len);
+            for_n(fs.len) { i =>
+                let (off, fl) = p.lay_fields[fs.start + i];
+                ch_u(&mut h, off);
+                ch_pair(&mut h, compute_lay_hash_rec(p, box_by_text, box_shift, fl, cache, done, depth + 1))
+            },
+        Lay::Tagged(cs) =>
+            ch_m(&mut h, 3i64); ch_u(&mut h, cs.len);
+            for_n(cs.len) { c =>
+                let (ctag, fs) = p.lay_ctors[cs.start + c];
+                ch_u(&mut h, ctag); ch_u(&mut h, fs.len);
+                for_n(fs.len) { i =>
+                    let (off, fl) = p.lay_fields[fs.start + i];
+                    ch_u(&mut h, off);
+                    ch_pair(&mut h, compute_lay_hash_rec(p, box_by_text, box_shift, fl, cache, done, depth + 1))
+                }
+            },
+        Lay::Addr => ch_m(&mut h, 4i64),
+        Lay::Pointer => ch_m(&mut h, 5i64),
+        Lay::Boxed(k) =>
+            ch_m(&mut h, 6i64);
+            when(k < p.texts.len()) { ch_str(&mut h, p.texts[k].as_str()) };
+            when(k < box_by_text.len() and { box_by_text[k] != NO }) {
+                let bi = box_by_text[k];
+                let bsh = if(bi < box_shift.len()) { box_shift[bi] } else { 0usize };
+                ch_u(&mut h, bsh);
+                when(bi < p.boxes.len()) {
+                    let bl = p.boxes[bi].1;
+                    ch_u(&mut h, bl.size); ch_u(&mut h, bl.align);
+                    when(bl.lay < done.len() and { done[bl.lay] != 1u8 }) {
+                        ch_pair(&mut h, compute_lay_hash_rec(p, box_by_text, box_shift, bl.lay, cache, done, depth + 1))
+                    }
+                }
+            },
+        Lay::Callable => ch_m(&mut h, 7i64),
+        Lay::Held => ch_m(&mut h, 8i64),
+        Lay::Nothing => ch_m(&mut h, 9i64)
+    };
+    let out = (h.h1, h.h2);
+    cache[l] = out;
+    done[l] = 2u8;
+    out
+}
+
+fn compute_all_lay_hashes(p: &Program, box_by_text: &Vec<usize>, box_shift: &Vec<usize>) -> Vec<(i64, i64)> {
+    let nl = p.lays.len();
+    let mut cache = Vec::filled(nl, (0i64, 0i64));
+    let mut done = Vec::filled(nl, 0u8);
+    for_n(nl) { l =>
+        when(done[l] != 2u8) { let _ = compute_lay_hash_rec(p, box_by_text, box_shift, l, &mut cache, &mut done, 0); () }
+    };
+    cache
+}
+
+fn compute_all_static_hashes(p: &Program) -> Vec<(i64, i64)> {
+    map_n(p.statics.len()) { sid =>
+        let sp = p.statics[sid];
+        let mut h = ch_new();
+        ch_u(&mut h, sp.len);
+        for_n(sp.len) { j => ch_m(&mut h, p.nums[sp.start + j] as i64) };
+        (h.h1, h.h2)
+    }
+}
+
+fn ch_laid(h: &mut Ch, lay_hashes: &Vec<(i64, i64)>, l: Laid) {
+    ch_u(h, l.size); ch_u(h, l.align);
+    if(l.lay < lay_hashes.len()) { ch_pair(h, lay_hashes[l.lay]) } else { ch_u(h, l.lay) }
+}
+
+fn ch_memop(h: &mut Ch, lay_hashes: &Vec<(i64, i64)>, op: MemOp) {
+    match(op) {
+        MemOp::Load => ch_m(h, 1i64), MemOp::Store => ch_m(h, 2i64), MemOp::Swap => ch_m(h, 3i64),
+        MemOp::Tag => ch_m(h, 4i64), MemOp::Focus => ch_m(h, 5i64), MemOp::Alloc => ch_m(h, 6i64),
+        MemOp::Free => ch_m(h, 7i64), MemOp::Offset => ch_m(h, 8i64), MemOp::Realloc => ch_m(h, 9i64),
+        MemOp::ReadBits => ch_m(h, 10i64), MemOp::WriteBits => ch_m(h, 11i64), MemOp::Copy => ch_m(h, 12i64),
+        MemOp::SizeOf => ch_m(h, 13i64), MemOp::AlignOf => ch_m(h, 14i64), MemOp::Deref => ch_m(h, 15i64),
+        MemOp::StaticAt => ch_m(h, 16i64), MemOp::AddressOf => ch_m(h, 17i64), MemOp::AllocUnset => ch_m(h, 18i64),
+        MemOp::ReallocUnset => ch_m(h, 19i64), MemOp::Differ => ch_m(h, 20i64),
+        MemOp::LoadL(l) => ch_m(h, 21i64); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::StoreL(l) => ch_m(h, 22i64); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::SwapL(l) => ch_m(h, 23i64); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::TagL(l) => ch_m(h, 24i64); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::FocusL(l) => ch_m(h, 25i64); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::Atomic(k) => ch_m(h, 26i64); ch_u(h, k),
+        MemOp::AtomicL(k, l) => ch_m(h, 27i64); ch_u(h, k); when(l < lay_hashes.len()) { ch_pair(h, lay_hashes[l]) },
+        MemOp::Gpu(k) => ch_m(h, 28i64); ch_u(h, k)
+    }
+}
+
+fn core_fn_scan_flags(p: &Program, fi: usize) -> (Bool, Bool) {
+    let (mut has_p2i, mut has_hl) = (false, false);
+    when(sig_of(p, fi)) { sg =>
+        let chk_l = fn(l: usize) -> Bool { l < p.lays.len() and { match(p.lays[l]) { Lay::Addr => true, Lay::Pointer => true, _ => false } } };
+        for_n(sg.params.len) { i => when(chk_l(p.laids[sg.params.start + i].lay)) { has_p2i = true } };
+        for_n(sg.caps.len) { i => when(chk_l(p.laids[sg.caps.start + i].lay)) { has_p2i = true } };
+        when(chk_l(sg.ret.lay)) { has_p2i = true }
+    };
+    let cs = p.fns[fi];
+    for_n(cs.len) { ci =>
+        let cl = clause_at(p, cs, ci);
+        when(not(has_p2i)) {
+            for_n(cl.lays.len) { i =>
+                let l = p.laids[cl.lays.start + i].lay;
+                when(l < p.lays.len()) { match(p.lays[l]) { Lay::Addr => has_p2i = true, Lay::Pointer => has_p2i = true, _ => () } }
+            }
+        };
+        walk_anf(p, 0, cl.body) { _, t =>
+            match(p.tms[t]) {
+                Tm::Handle(_, _, _, _, _) => has_hl = true,
+                Tm::HandleTail(_, _, _, _) => has_hl = true,
+                Tm::Label(_, _) => has_hl = true,
+                Tm::LabelTail(_) => has_hl = true,
+                Tm::Mem(op, _, _) => match(op) {
+                    MemOp::AddressOf => has_p2i = true, MemOp::Offset => has_p2i = true,
+                    MemOp::ReadBits => has_p2i = true, MemOp::WriteBits => has_p2i = true,
+                    MemOp::Gpu(_) => has_p2i = true, MemOp::Atomic(_) => has_p2i = true,
+                    MemOp::AtomicL(_, _) => has_p2i = true, _ => ()
+                },
+                _ => ()
+            }
+        }
+    };
+    (has_p2i, has_hl)
+}
+
+fn hash_core_fn_struct(p: &Program, lay_hashes: &Vec<(i64, i64)>, static_hashes: &Vec<(i64, i64)>, fi: usize) -> (i64, i64) {
+    let mut h = ch_new();
+    when(fi < p.names.len()) { ch_str(&mut h, p.names[fi].as_str()) };
+    when(sig_of(p, fi)) { sg =>
+        ch_b(&mut h, sg.known);
+        ch_u(&mut h, sg.params.len); for_n(sg.params.len) { i => ch_laid(&mut h, lay_hashes, p.laids[sg.params.start + i]) };
+        ch_u(&mut h, sg.caps.len); for_n(sg.caps.len) { i => ch_laid(&mut h, lay_hashes, p.laids[sg.caps.start + i]) };
+        ch_laid(&mut h, lay_hashes, sg.ret); ch_b(&mut h, sg.ret_plain); ch_u(&mut h, sg.inline_hint)
+    };
+    let cs = p.fns[fi];
+    ch_u(&mut h, cs.len);
+    for_n(cs.len) { ci =>
+        let cl = clause_at(p, cs, ci);
+        ch_u(&mut h, cl.pats.len); for_n(cl.pats.len) { i => ch_pat(&mut h, p, p.nums[cl.pats.start + i]) };
+        ch_u(&mut h, cl.lays.len); for_n(cl.lays.len) { i => ch_laid(&mut h, lay_hashes, p.laids[cl.lays.start + i]) };
+        let mut t = cl.body;
+        while({ t != NO and { t < p.tms.len() } }) {
+            when(t < p.tm_locs.len() and { p.tm_locs[t] != NO } and { p.tm_locs[t] < p.loc_texts.len() }) {
+                ch_m(&mut h, 99i64); ch_str(&mut h, p.loc_texts[p.tm_locs[t]].as_str())
+            };
+            match(p.tms[t]) {
+                Tm::Ret(a) => ch_m(&mut h, 1i64); ch_atom(&mut h, a),
+                Tm::Let(r, _) =>
+                    ch_m(&mut h, 2i64);
+                    match(r) {
+                        Rhs::Atom(a) => ch_m(&mut h, 1i64); ch_atom(&mut h, a),
+                        Rhs::Prim(pr, s) => ch_m(&mut h, 2i64); ch_prim(&mut h, pr); ch_atoms(&mut h, p, s),
+                        Rhs::Construct(tag, s) => ch_m(&mut h, 3i64); ch_u(&mut h, tag); ch_atoms(&mut h, p, s),
+                        Rhs::Place(v, s) => ch_m(&mut h, 4i64); ch_u(&mut h, v); ch_u(&mut h, s.len); for_n(s.len) { j => ch_u(&mut h, p.nums[s.start + j]) },
+                        Rhs::Closure(cf, s) =>
+                            ch_m(&mut h, 5i64);
+                            if(cf < p.names.len() and { not(p.names[cf].is_empty()) }) { ch_str(&mut h, p.names[cf].as_str()) } else { ch_m(&mut h, 99i64) };
+                            ch_atoms(&mut h, p, s)
+                    },
+                Tm::Call(f, s, _) => ch_m(&mut h, 3i64); ch_atom(&mut h, f); ch_atoms(&mut h, p, s),
+                Tm::Tail(f, s) => ch_m(&mut h, 4i64); ch_atom(&mut h, f); ch_atoms(&mut h, p, s),
+                Tm::Handle(_, ops, cls, th, _) => ch_m(&mut h, 5i64); ch_u(&mut h, ops.len); for_n(ops.len) { j => ch_u(&mut h, p.pairs[ops.start + j].0) }; ch_atoms(&mut h, p, cls); ch_atom(&mut h, th),
+                Tm::Raise(o, s) => ch_m(&mut h, 6i64); ch_u(&mut h, o); ch_atoms(&mut h, p, s),
+                Tm::Perform(o, s, _) => ch_m(&mut h, 7i64); ch_u(&mut h, o); ch_atoms(&mut h, p, s),
+                Tm::Label(th, _) => ch_m(&mut h, 8i64); ch_atom(&mut h, th),
+                Tm::HandleTail(_, ops, cls, th) => ch_m(&mut h, 9i64); ch_u(&mut h, ops.len); for_n(ops.len) { j => ch_u(&mut h, p.pairs[ops.start + j].0) }; ch_atoms(&mut h, p, cls); ch_atom(&mut h, th),
+                Tm::LabelTail(th) => ch_m(&mut h, 10i64); ch_atom(&mut h, th),
+                Tm::Guard(c, th, _) => ch_m(&mut h, 11i64); ch_atom(&mut h, c); ch_atom(&mut h, th),
+                Tm::GuardTail(c, th) => ch_m(&mut h, 12i64); ch_atom(&mut h, c); ch_atom(&mut h, th),
+                Tm::Cancel(a, _) => ch_m(&mut h, 13i64); ch_atom(&mut h, a),
+                Tm::Cell(i, th, _) => ch_m(&mut h, 14i64); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellTail(i, th) => ch_m(&mut h, 15i64); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellL(l, i, th, _) => ch_m(&mut h, 16i64); ch_laid(&mut h, lay_hashes, l); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellTailL(l, i, th) => ch_m(&mut h, 17i64); ch_laid(&mut h, lay_hashes, l); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::Lend(u, r, th, pre, post, _) => ch_m(&mut h, 18i64); ch_b(&mut h, u); ch_atom(&mut h, r); ch_atom(&mut h, th); ch_u(&mut h, pre.len); ch_u(&mut h, post.len),
+                Tm::Mem(op, s, _) =>
+                    ch_m(&mut h, 19i64); ch_memop(&mut h, lay_hashes, op);
+                    if(op is MemOp::StaticAt and { s.len == 1 }) {
+                        match(p.atoms[s.start]) {
+                            Atom::Int(k) => let sid = k as usize; if(sid < static_hashes.len()) { ch_pair(&mut h, static_hashes[sid]) } else { ch_i128(&mut h, k) },
+                            a => ch_atom(&mut h, a)
+                        }
+                    } else { ch_atoms(&mut h, p, s) },
+                Tm::Host(id, s, _) => ch_m(&mut h, 20i64); ch_u(&mut h, id); ch_atoms(&mut h, p, s)
+            };
+            t = tm_next(p, t)
+        }
+    };
+    (h.h1, h.h2)
+}
+
+fn hash_core_fn_abi(
+    p: &Program, st: &FullProgState, lay_hashes: &Vec<(i64, i64)>, core_syms: &Vec<String>,
+    ext_ref_core: &Vec<Bool>, pure_leaf_core: &Vec<Bool>, core_p2i: &Vec<Bool>, core_addr_fns: &Vec<Bool>, fi: usize
+) -> (i64, i64) {
+    let g = &st.g;
+    let mut h = ch_new();
+    ch_str(&mut h, core_syms[fi].as_str());
+    ch_b(&mut h, ext_ref_core[fi]);
+    ch_b(&mut h, pure_leaf_core[fi]);
+    ch_b(&mut h, core_p2i[fi]);
+    ch_b(&mut h, core_addr_fns[fi]);
+    ch_b(&mut h, get_bool(&g.no_eff, fi));
+    ch_b(&mut h, get_bool(&g.no_unwind, fi));
+    ch_b(&mut h, get_bool(&g.reg_args, fi));
+    ch_b(&mut h, get_bool(&g.direct_abi, fi));
+    ch_b(&mut h, get_bool(&g.cold, fi));
+    ch_b(&mut h, get_bool(&g.cyclic, fi));
+    ch_b(&mut h, get_bool(&g.loops, fi));
+    ch_b(&mut h, get_bool(&g.labels, fi));
+    ch_b(&mut h, get_bool(&g.was_once, fi));
+    ch_u(&mut h, if(fi < g.named.len()) { g.named[fi] } else { 0usize });
+    ch_b(&mut h, get_bool(&g.rel.needs, fi));
+    ch_b(&mut h, get_bool(&g.rel.heap, fi));
+    ch_b(&mut h, get_bool(&g.rel.tagged, fi));
+    ch_b(&mut h, g.rel.on);
+    when(fi < g.outlives.len()) {
+        let ol = &g.outlives[fi];
+        ch_u(&mut h, ol.len());
+        for_n(ol.len()) { j => ch_b(&mut h, ol[j]) }
+    };
+    let df = drop_of(p, fi);
+    if(df != NO and { df < core_syms.len() }) { ch_m(&mut h, 1i64); ch_str(&mut h, core_syms[df].as_str()) } else { ch_m(&mut h, 0i64) };
+    when(sig_of(p, fi)) { sg =>
+        ch_b(&mut h, sg.known);
+        ch_u(&mut h, sg.params.len);
+        for_n(sg.params.len) { j =>
+            ch_laid(&mut h, lay_hashes, p.laids[sg.params.start + j]);
+            ch_b(&mut h, bm2_has(&g.esc.always, fi, j));
+            ch_b(&mut h, bm2_has(&g.esc.has_calls, fi, j));
+            ch_b(&mut h, bm2_has(&g.esc.back, fi, j));
+            ch_b(&mut h, bm2_has(&g.esc.has_back_if, fi, j));
+            ch_b(&mut h, bm2_has(&g.written, fi, j))
+        };
+        ch_u(&mut h, sg.caps.len);
+        for_n(sg.caps.len) { j => ch_laid(&mut h, lay_hashes, p.laids[sg.caps.start + j]) };
+        ch_laid(&mut h, lay_hashes, sg.ret);
+        ch_b(&mut h, sg.ret_plain);
+        ch_u(&mut h, sg.attrs.len);
+        for_n(sg.attrs.len) { j => ch_str(&mut h, p.texts[sg.attrs.start + j].as_str()) };
+        ch_u(&mut h, sg.inline_hint)
+    };
+    (h.h1, h.h2)
+}
+
+fn hash_core_fn_body(
+    p: &Program, st: &FullProgState, lay_hashes: &Vec<(i64, i64)>, static_hashes: &Vec<(i64, i64)>,
+    core_syms: &Vec<String>, abi_hashes: &Vec<(i64, i64)>, fi: usize
+) -> (i64, i64) {
+    let g = &st.g;
+    let mut h = ch_new();
+    let cs = p.fns[fi];
+    ch_u(&mut h, cs.len);
+    for_n(cs.len) { ci =>
+        let cl = clause_at(p, cs, ci);
+        ch_u(&mut h, cl.pats.len); for_n(cl.pats.len) { i => ch_pat(&mut h, p, p.nums[cl.pats.start + i]) };
+        ch_u(&mut h, cl.lays.len); for_n(cl.lays.len) { i => ch_laid(&mut h, lay_hashes, p.laids[cl.lays.start + i]) };
+        ch_u(&mut h, cl.plain.len); for_n(cl.plain.len) { i => ch_b(&mut h, p.flags[cl.plain.start + i]) };
+        let mut t = cl.body;
+        while({ t != NO and { t < p.tms.len() } }) {
+            when(t < p.tm_locs.len() and { p.tm_locs[t] != NO } and { p.tm_locs[t] < p.loc_texts.len() }) {
+                ch_m(&mut h, 99i64); ch_str(&mut h, p.loc_texts[p.tm_locs[t]].as_str())
+            };
+            match(p.tms[t]) {
+                Tm::Ret(a) => ch_m(&mut h, 1i64); ch_atom(&mut h, a),
+                Tm::Let(r, _) =>
+                    ch_m(&mut h, 2i64);
+                    match(r) {
+                        Rhs::Atom(a) => ch_m(&mut h, 1i64); ch_atom(&mut h, a),
+                        Rhs::Prim(pr, s) => ch_m(&mut h, 2i64); ch_prim(&mut h, pr); ch_atoms(&mut h, p, s),
+                        Rhs::Construct(tag, s) => ch_m(&mut h, 3i64); ch_u(&mut h, tag); ch_atoms(&mut h, p, s),
+                        Rhs::Place(v, s) => ch_m(&mut h, 4i64); ch_u(&mut h, v); ch_u(&mut h, s.len); for_n(s.len) { j => ch_u(&mut h, p.nums[s.start + j]) },
+                        Rhs::Closure(cf, s) =>
+                            ch_m(&mut h, 5i64);
+                            when(cf < core_syms.len()) { ch_str(&mut h, core_syms[cf].as_str()); ch_pair(&mut h, abi_hashes[cf]) };
+                            ch_atoms(&mut h, p, s)
+                    },
+                Tm::Call(f, s, _) => ch_m(&mut h, 3i64); ch_atom(&mut h, f); ch_atoms(&mut h, p, s),
+                Tm::Tail(f, s) => ch_m(&mut h, 4i64); ch_atom(&mut h, f); ch_atoms(&mut h, p, s),
+                Tm::Handle(r, ops, cls, th, _) =>
+                    ch_m(&mut h, 5i64);
+                    when(r < core_syms.len()) { ch_str(&mut h, core_syms[r].as_str()); ch_pair(&mut h, abi_hashes[r]) };
+                    ch_u(&mut h, ops.len);
+                    for_n(ops.len) { j =>
+                        let (o, arm) = p.pairs[ops.start + j];
+                        ch_u(&mut h, o);
+                        when(arm < core_syms.len()) { ch_str(&mut h, core_syms[arm].as_str()); ch_pair(&mut h, abi_hashes[arm]) };
+                        when(HashMap::get(&g.direct, &arm)) { dr =>
+                            let d = *dr; when(d < core_syms.len()) { ch_str(&mut h, core_syms[d].as_str()); ch_pair(&mut h, abi_hashes[d]) }
+                        }
+                    };
+                    ch_atoms(&mut h, p, cls); ch_atom(&mut h, th),
+                Tm::Raise(o, s) => ch_m(&mut h, 6i64); ch_u(&mut h, o); ch_atoms(&mut h, p, s),
+                Tm::Perform(o, s, _) =>
+                    ch_m(&mut h, 7i64); ch_u(&mut h, o); ch_atoms(&mut h, p, s);
+                    when(HashMap::get(&g.top, &o)) { tf => let tfi = *tf; when(tfi < core_syms.len()) { ch_m(&mut h, 11i64); ch_str(&mut h, core_syms[tfi].as_str()); ch_pair(&mut h, abi_hashes[tfi]) } };
+                    when(HashMap::get(&g.unique_direct, &o)) { uf => let ufi = *uf; when(ufi != NO and { ufi < core_syms.len() }) { ch_m(&mut h, 12i64); ch_str(&mut h, core_syms[ufi].as_str()); ch_pair(&mut h, abi_hashes[ufi]) } };
+                    when(HashMap::get(&g.effects.resumed_at, &o)) { vl => ch_laid(&mut h, lay_hashes, *vl) };
+                    when(HashMap::get(&g.effects.arity, &o)) { ar => ch_u(&mut h, *ar) },
+                Tm::Label(th, _) => ch_m(&mut h, 8i64); ch_atom(&mut h, th),
+                Tm::HandleTail(r, ops, cls, th) =>
+                    ch_m(&mut h, 9i64);
+                    when(r < core_syms.len()) { ch_str(&mut h, core_syms[r].as_str()); ch_pair(&mut h, abi_hashes[r]) };
+                    ch_u(&mut h, ops.len);
+                    for_n(ops.len) { j =>
+                        let (o, arm) = p.pairs[ops.start + j];
+                        ch_u(&mut h, o);
+                        when(arm < core_syms.len()) { ch_str(&mut h, core_syms[arm].as_str()); ch_pair(&mut h, abi_hashes[arm]) };
+                        when(HashMap::get(&g.direct, &arm)) { dr =>
+                            let d = *dr; when(d < core_syms.len()) { ch_str(&mut h, core_syms[d].as_str()); ch_pair(&mut h, abi_hashes[d]) }
+                        }
+                    };
+                    ch_atoms(&mut h, p, cls); ch_atom(&mut h, th),
+                Tm::LabelTail(th) => ch_m(&mut h, 10i64); ch_atom(&mut h, th),
+                Tm::Guard(c, th, _) => ch_m(&mut h, 11i64); ch_atom(&mut h, c); ch_atom(&mut h, th),
+                Tm::GuardTail(c, th) => ch_m(&mut h, 12i64); ch_atom(&mut h, c); ch_atom(&mut h, th),
+                Tm::Cancel(a, _) => ch_m(&mut h, 13i64); ch_atom(&mut h, a),
+                Tm::Cell(i, th, _) => ch_m(&mut h, 14i64); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellTail(i, th) => ch_m(&mut h, 15i64); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellL(l, i, th, _) => ch_m(&mut h, 16i64); ch_laid(&mut h, lay_hashes, l); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::CellTailL(l, i, th) => ch_m(&mut h, 17i64); ch_laid(&mut h, lay_hashes, l); ch_atom(&mut h, i); ch_atom(&mut h, th),
+                Tm::Lend(u, r, th, pre, post, _) =>
+                    ch_m(&mut h, 18i64); ch_b(&mut h, u); ch_atom(&mut h, r); ch_atom(&mut h, th);
+                    ch_u(&mut h, pre.len); for_n(pre.len) { j => ch_u(&mut h, p.nums[pre.start + j]) };
+                    ch_u(&mut h, post.len); for_n(post.len) { j => ch_u(&mut h, p.nums[post.start + j]) },
+                Tm::Mem(op, s, _) =>
+                    ch_m(&mut h, 19i64); ch_memop(&mut h, lay_hashes, op);
+                    if(op is MemOp::StaticAt and { s.len == 1 }) {
+                        match(p.atoms[s.start]) {
+                            Atom::Int(k) => let sid = k as usize; if(sid < static_hashes.len()) { ch_pair(&mut h, static_hashes[sid]) } else { ch_i128(&mut h, k) },
+                            a => ch_atom(&mut h, a)
+                        }
+                    } else { ch_atoms(&mut h, p, s) },
+                Tm::Host(id, s, _) => ch_m(&mut h, 20i64); ch_u(&mut h, id); ch_atoms(&mut h, p, s)
+            };
+            t = tm_next(p, t)
+        }
+    };
+    (h.h1, h.h2)
+}
+
+fn sort_core_by_sym(core_syms: &Vec<String>, fns: &mut Vec<usize>) {
+    let n = fns.len();
+    let mut step = n / 2;
+    while({ step > 0 }) {
+        for_range(step, n) { i =>
+            let tmp = fns[i];
+            let ts = core_syms[tmp].as_str();
+            let mut j = i;
+            while({ j >= step and { str_lt_bc(ts, core_syms[fns[j - step]].as_str()) } }) {
+                fns[j] = fns[j - step];
+                j = j - step
+            };
+            fns[j] = tmp
+        };
+        step = step / 2
+    }
+}
+
+fn hash_one_core_shard(
+    si: usize, p: &Program, st: &FullProgState, lay_hashes: &Vec<(i64, i64)>,
+    shard_core_fns: &Vec<usize>, core_syms: &Vec<String>, abi_hashes: &Vec<(i64, i64)>,
+    body_hashes: &Vec<(i64, i64)>, core_edges: &Vec<Vec<usize>>,
+    might_inline: &Vec<Bool>, core_has_hl: &Vec<Bool>, core_addr_fns: &Vec<Bool>,
+    triple: &str, datalayout: &str, opt_level: usize, cache_tag: &str
+) -> String {
+    let mut h = ch_new();
+    ch_str(&mut h, "core-v1");
+    ch_str(&mut h, cache_tag);
+    ch_str(&mut h, triple);
+    ch_str(&mut h, datalayout);
+    ch_u(&mut h, opt_level);
+    ch_b(&mut h, st.lib_mode);
+    ch_b(&mut h, st.raw_exports);
+    ch_b(&mut h, si == 0);
+    ch_u(&mut h, shard_core_fns.len());
+    let nf = p.fns.len();
+    let mut in_s = Vec::filled(nf, false);
+    for_n(shard_core_fns.len()) { i =>
+        let fi = shard_core_fns[i];
+        in_s[fi] = true;
+        ch_str(&mut h, core_syms[fi].as_str());
+        ch_pair(&mut h, abi_hashes[fi]);
+        ch_pair(&mut h, body_hashes[fi])
+    };
+    // Transitive external dependency closure (ABI for normal calls, full body ONLY for cross-shard inlineable callees!)
+    let mut seen_ext: Vec<u8> = Vec::filled(nf, 0u8); // 0=unseen, 1=abi-only, 2=body-included
+    let mut ext_list: Vec<usize> = Vec::new();
+    let mut q: Vec<usize> = Vec::new();
+    for_n(shard_core_fns.len()) { i =>
+        let fi = shard_core_fns[i];
+        let es = &core_edges[fi];
+        for_n(es.len()) { j =>
+            let cid = es[j];
+            when(cid < nf and { not(in_s[cid]) }) {
+                let want_body = might_inline[cid];
+                let need_st = if(want_body) { 2u8 } else { 1u8 };
+                when(seen_ext[cid] < need_st) {
+                    when(seen_ext[cid] == 0u8) { Vec::push(&mut ext_list, cid) };
+                    seen_ext[cid] = need_st;
+                    when(want_body) { Vec::push(&mut q, cid) }
+                }
+            }
+        }
+    };
+    let mut qi = 0usize;
+    while({ qi < q.len() }) {
+        let u = q[qi]; qi = qi + 1;
+        let es = &core_edges[u];
+        for_n(es.len()) { j =>
+            let cid = es[j];
+            when(cid < nf and { not(in_s[cid]) }) {
+                let want_body = might_inline[cid];
+                let need_st = if(want_body) { 2u8 } else { 1u8 };
+                when(seen_ext[cid] < need_st) {
+                    when(seen_ext[cid] == 0u8) { Vec::push(&mut ext_list, cid) };
+                    seen_ext[cid] = need_st;
+                    when(want_body) { Vec::push(&mut q, cid) }
+                }
+            }
+        }
+    };
+    sort_core_by_sym(core_syms, &mut ext_list);
+    ch_u(&mut h, ext_list.len());
+    for_n(ext_list.len()) { i =>
+        let cid = ext_list[i];
+        ch_str(&mut h, core_syms[cid].as_str());
+        ch_pair(&mut h, abi_hashes[cid]);
+        ch_m(&mut h, int(seen_ext[cid]));
+        when(seen_ext[cid] == 2u8) { ch_pair(&mut h, body_hashes[cid]) }
+    };
+    // Shard 0 also owns runtime bridge (`main`, C exports, `names`/`boxes`, `glo3_release`, `glo3_drop_callable`)!
+    when(si == 0) {
+        let pm = &st.pm;
+        let g = &st.g;
+        ch_b(&mut h, pm.has_main);
+        when(pm.has_main and { pm.entry != NO } and { pm.entry < core_syms.len() }) {
+            ch_str(&mut h, core_syms[pm.entry].as_str());
+            ch_pair(&mut h, abi_hashes[pm.entry])
+        };
+        ch_u(&mut h, pm.names.len());
+        for_n(pm.names.len()) { i => ch_m(&mut h, pm.names[i] as i64) };
+        ch_u(&mut h, pm.boxes.len());
+        for_n(pm.boxes.len()) { i => ch_m(&mut h, pm.boxes[i] as i64) };
+        ch_u(&mut h, p.exports.len());
+        for_n(p.exports.len()) { i =>
+            let ex = &p.exports[i];
+            ch_u(&mut h, ex.export_kind); ch_b(&mut h, ex.is_pub); ch_i128(&mut h, ex.ret_kind);
+            ch_str(&mut h, ex.sym.as_str());
+            ch_u(&mut h, ex.param_kinds.len());
+            for_n(ex.param_kinds.len()) { j => ch_i128(&mut h, ex.param_kinds[j]) };
+            when(ex.fn_id < core_syms.len()) { ch_str(&mut h, core_syms[ex.fn_id].as_str()); ch_pair(&mut h, abi_hashes[ex.fn_id]) }
+        };
+        ch_b(&mut h, g.rel.on);
+        for_n(g.rel.owned_list.len()) { k =>
+            let (fun, j) = g.rel.owned_list[k];
+            when(fun < core_addr_fns.len() and { core_addr_fns[fun] }) {
+                ch_m(&mut h, 31i64);
+                ch_str(&mut h, core_syms[fun].as_str());
+                ch_u(&mut h, j);
+                when(sig_of(p, fun)) { sg =>
+                    ch_u(&mut h, sg.caps.len);
+                    for_n(sg.caps.len) { c => ch_laid(&mut h, lay_hashes, p.laids[sg.caps.start + c]) }
+                }
+            }
+        };
+        for_n(p.drops.len()) { k =>
+            let (fun, d) = p.drops[k];
+            when(fun < core_addr_fns.len() and { core_addr_fns[fun] } and { d != NO } and { d < core_syms.len() }) {
+                ch_m(&mut h, 32i64);
+                ch_str(&mut h, core_syms[fun].as_str());
+                ch_str(&mut h, core_syms[d].as_str());
+                ch_pair(&mut h, abi_hashes[d]);
+                when(sig_of(p, fun)) { sg =>
+                    ch_u(&mut h, sg.caps.len);
+                    for_n(sg.caps.len) { c => ch_laid(&mut h, lay_hashes, p.laids[sg.caps.start + c]) }
+                }
+            }
+        }
+    };
+    ch_hex((h.h1, h.h2))
+}
+
+fn hash_core_shards_par(
+    lo: usize, hi: usize, p: &Program, st: &FullProgState, lay_hashes: &Vec<(i64, i64)>,
+    shard_core_fns: &Vec<Vec<usize>>, core_syms: &Vec<String>, abi_hashes: &Vec<(i64, i64)>,
+    body_hashes: &Vec<(i64, i64)>, core_edges: &Vec<Vec<usize>>,
+    might_inline: &Vec<Bool>, core_has_hl: &Vec<Bool>, core_addr_fns: &Vec<Bool>,
+    triple: &str, datalayout: &str, opt_level: usize, cache_tag: &str
+) -> Vec<String> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo == 1) {
+        Vec::from_array([hash_one_core_shard(lo, p, st, lay_hashes, &shard_core_fns[lo], core_syms, abi_hashes, body_hashes, core_edges, might_inline, core_has_hl, core_addr_fns, triple, datalayout, opt_level, cache_tag)])
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = hash_core_shards_par(lo, mid, p, st, lay_hashes, shard_core_fns, core_syms, abi_hashes, body_hashes, core_edges, might_inline, core_has_hl, core_addr_fns, triple, datalayout, opt_level, cache_tag); 0 },
+            fn() -> i64 { r = hash_core_shards_par(mid, hi, p, st, lay_hashes, shard_core_fns, core_syms, abi_hashes, body_hashes, core_edges, might_inline, core_has_hl, core_addr_fns, triple, datalayout, opt_level, cache_tag); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+fn hash_core_abis_par(
+    lo: usize, hi: usize, live_core: &Vec<usize>, p: &Program, st: &FullProgState,
+    lay_hashes: &Vec<(i64, i64)>, core_syms: &Vec<String>,
+    ext_ref_core: &Vec<Bool>, pure_leaf_core: &Vec<Bool>, core_p2i: &Vec<Bool>, core_addr_fns: &Vec<Bool>
+) -> Vec<(usize, (i64, i64))> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 64) {
+        map_n(hi - lo) { k =>
+            let fi = live_core[lo + k];
+            (fi, hash_core_fn_abi(p, st, lay_hashes, core_syms, ext_ref_core, pure_leaf_core, core_p2i, core_addr_fns, fi))
+        }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<(usize, (i64, i64))>, Vec<(usize, (i64, i64))>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = hash_core_abis_par(lo, mid, live_core, p, st, lay_hashes, core_syms, ext_ref_core, pure_leaf_core, core_p2i, core_addr_fns); 0 },
+            fn() -> i64 { r = hash_core_abis_par(mid, hi, live_core, p, st, lay_hashes, core_syms, ext_ref_core, pure_leaf_core, core_p2i, core_addr_fns); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+fn hash_core_bodies_par(
+    lo: usize, hi: usize, live_core: &Vec<usize>, p: &Program, st: &FullProgState,
+    lay_hashes: &Vec<(i64, i64)>, static_hashes: &Vec<(i64, i64)>,
+    core_syms: &Vec<String>, abi_hashes: &Vec<(i64, i64)>
+) -> Vec<(usize, (i64, i64))> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 64) {
+        map_n(hi - lo) { k =>
+            let fi = live_core[lo + k];
+            (fi, hash_core_fn_body(p, st, lay_hashes, static_hashes, core_syms, abi_hashes, fi))
+        }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<(usize, (i64, i64))>, Vec<(usize, (i64, i64))>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = hash_core_bodies_par(lo, mid, live_core, p, st, lay_hashes, static_hashes, core_syms, abi_hashes); 0 },
+            fn() -> i64 { r = hash_core_bodies_par(mid, hi, live_core, p, st, lay_hashes, static_hashes, core_syms, abi_hashes); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+fn hash_core_structs_par(
+    lo: usize, hi: usize, live_core: &Vec<usize>, p: &Program,
+    lay_hashes: &Vec<(i64, i64)>, static_hashes: &Vec<(i64, i64)>
+) -> Vec<(usize, (i64, i64))> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 64) {
+        map_n(hi - lo) { k =>
+            let fi = live_core[lo + k];
+            (fi, hash_core_fn_struct(p, lay_hashes, static_hashes, fi))
+        }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<(usize, (i64, i64))>, Vec<(usize, (i64, i64))>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = hash_core_structs_par(lo, mid, live_core, p, lay_hashes, static_hashes); 0 },
+            fn() -> i64 { r = hash_core_structs_par(mid, hi, live_core, p, lay_hashes, static_hashes); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+fn stable_sym_digits(key: &str) -> String {
+    let mut h = ch_new();
+    ch_str(&mut h, key);
+    let pos = int_and(int_xor(h.h1, int_wrapping_mul(h.h2, 1099511628211i64)), 4611686018427387903i64);
+    let num = if(pos < 1000i64) { pos + 1000i64 } else { pos };
+    str_cat(("__glo_fn_", num))
+}
+
+pub struct CoreShardPlan {
+    pub single_shard: Bool,
+    pub single_bc: Vec<u8>,
+    pub st: Option<FullProgState>,
+    pub triple: String,
+    pub datalayout: String,
+    pub opt_level: usize,
+    pub live_core: Vec<usize>,
+    pub core_edges: Vec<Vec<usize>>,
+    pub core_syms: Vec<String>,
+    pub core_p2i: Vec<Bool>,
+    pub core_addr_fns: Vec<Bool>,
+    pub ext_ref_core: Vec<Bool>,
+    pub pure_leaf_core: Vec<Bool>,
+    pub might_inline: Vec<Bool>,
+    pub shard_of_core: Vec<usize>,
+    pub shard_core_fns: Vec<Vec<usize>>,
+    pub shard_hashes: Vec<String>,
+    pub prep_ms: i64,
+    pub state_ms: i64,
+    pub hash_ms: i64
+}
+
+fn finish_single_shard_plan(
+    p: &Program, mut pm: crate::stage2::native::opt::PreparedBase, lib_mode: Bool, raw_exports: Bool,
+    inline_small: Bool, target: &str, opt_level: usize
+) -> Result<CoreShardPlan, String> {
+    match(build_ssa_full_prepared(p, &mut pm, lib_mode, raw_exports, inline_small, false)) {
+        Err(e) => Err(e),
+        Ok(mut sp) =>
+            when(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+            let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
+            let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
+            Ok(CoreShardPlan {
+                single_shard: true, single_bc: bc, st: None, triple: String::new(), datalayout: String::new(),
+                opt_level: opt_level, live_core: Vec::new(), core_edges: Vec::new(), core_syms: Vec::new(),
+                core_p2i: Vec::new(), core_addr_fns: Vec::new(), ext_ref_core: Vec::new(), pure_leaf_core: Vec::new(),
+                might_inline: Vec::new(), shard_of_core: Vec::new(), shard_core_fns: Vec::new(), shard_hashes: Vec::new(),
+                prep_ms: 0i64, state_ms: 0i64, hash_ms: 0i64
+            })
+    }
+}
+
+fn scan_one_core_fn(
+    p: &Program, st: &FullProgState, is_live: &Vec<Bool>, fi: usize
+) -> (usize, Bool, Bool, Vec<usize>, Vec<usize>) {
+    let nf = p.fns.len();
+    let (mut p2i, mut hl) = (false, false);
+    when(sig_of(p, fi)) { sg =>
+        let chk_l = fn(l: usize) -> Bool { l < p.lays.len() and { match(p.lays[l]) { Lay::Addr => true, Lay::Pointer => true, _ => false } } };
+        for_n(sg.params.len) { i => when(chk_l(p.laids[sg.params.start + i].lay)) { p2i = true } };
+        for_n(sg.caps.len) { i => when(chk_l(p.laids[sg.caps.start + i].lay)) { p2i = true } };
+        when(chk_l(sg.ret.lay)) { p2i = true }
+    };
+    let mut edges: Vec<usize> = Vec::new();
+    let mut addrs: Vec<usize> = Vec::new();
+    let add_e = fn(cid: usize, edges: &mut Vec<usize>) {
+        when(cid < nf and { cid != fi } and { is_live[cid] } and { not(edges.contains(&cid)) }) {
+            Vec::push(edges, cid)
+        }
+    };
+    let df = drop_of(p, fi);
+    when(df != NO) { add_e(df, &mut edges) };
+    let cs = p.fns[fi];
+    for_n(cs.len) { ci =>
+        let cl = clause_at(p, cs, ci);
+        when(not(p2i)) {
+            for_n(cl.lays.len) { i =>
+                let l = p.laids[cl.lays.start + i].lay;
+                when(l < p.lays.len()) { match(p.lays[l]) { Lay::Addr => p2i = true, Lay::Pointer => p2i = true, _ => () } }
+            }
+        };
+        let mut t = cl.body;
+        while({ t != NO and { t < p.tms.len() } }) {
+            match(p.tms[t]) {
+                Tm::Let(Rhs::Closure(cf, _), _) =>
+                    when(cf < nf) {
+                        add_e(cf, &mut edges);
+                        when(not(addrs.contains(&cf))) { Vec::push(&mut addrs, cf) };
+                        let cdf = drop_of(p, cf);
+                        when(cdf != NO) { add_e(cdf, &mut edges) }
+                    },
+                Tm::Handle(r, ops, _, _, _) =>
+                    hl = true;
+                    add_e(r, &mut edges);
+                    for_n(ops.len) { j =>
+                        let arm = p.pairs[ops.start + j].1;
+                        add_e(arm, &mut edges);
+                        when(HashMap::get(&st.g.direct, &arm)) { dr =>
+                            let d = *dr; when(d < nf) {
+                                when(not(addrs.contains(&d))) { Vec::push(&mut addrs, d) };
+                                add_e(d, &mut edges)
+                            }
+                        }
+                    },
+                Tm::HandleTail(r, ops, _, _) =>
+                    hl = true;
+                    add_e(r, &mut edges);
+                    for_n(ops.len) { j =>
+                        let arm = p.pairs[ops.start + j].1;
+                        add_e(arm, &mut edges);
+                        when(HashMap::get(&st.g.direct, &arm)) { dr =>
+                            let d = *dr; when(d < nf) {
+                                when(not(addrs.contains(&d))) { Vec::push(&mut addrs, d) };
+                                add_e(d, &mut edges)
+                            }
+                        }
+                    },
+                Tm::Label(_, _) => hl = true,
+                Tm::LabelTail(_) => hl = true,
+                Tm::Perform(o, _, _) =>
+                    when(HashMap::get(&st.g.top, &o)) { tf => add_e(*tf, &mut edges) };
+                    when(HashMap::get(&st.g.unique_direct, &o)) { uf =>
+                        let u = *uf; when(u != NO and { u < nf }) {
+                            when(not(addrs.contains(&u))) { Vec::push(&mut addrs, u) };
+                            add_e(u, &mut edges)
+                        }
+                    },
+                Tm::Mem(op, _, _) => match(op) {
+                    MemOp::AddressOf => p2i = true, MemOp::Offset => p2i = true,
+                    MemOp::ReadBits => p2i = true, MemOp::WriteBits => p2i = true,
+                    MemOp::Gpu(_) => p2i = true, MemOp::Atomic(_) => p2i = true,
+                    MemOp::AtomicL(_, _) => p2i = true, _ => ()
+                },
+                _ => ()
+            };
+            t = tm_next(p, t)
+        }
+    };
+    (fi, p2i, hl, edges, addrs)
+}
+
+fn scan_core_fns_par(
+    lo: usize, hi: usize, live_core: &Vec<usize>, p: &Program, st: &FullProgState, is_live: &Vec<Bool>
+) -> Vec<(usize, Bool, Bool, Vec<usize>, Vec<usize>)> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 64) {
+        map_n(hi - lo) { k => scan_one_core_fn(p, st, is_live, live_core[lo + k]) }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<(usize, Bool, Bool, Vec<usize>, Vec<usize>)>, Vec<(usize, Bool, Bool, Vec<usize>, Vec<usize>)>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = scan_core_fns_par(lo, mid, live_core, p, st, is_live); 0 },
+            fn() -> i64 { r = scan_core_fns_par(mid, hi, live_core, p, st, is_live); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+pub fn plan_ssa_bc_shards(
+    p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool,
+    target: &str, opt_level: usize, cache_tag: &str
+) -> Result<CoreShardPlan, String> / {Clock} {
+    let tp0 = monotonic();
+    let no_inline_user = (opt_level == 0) or { n_shards > 1 and { has_multi_user_mods(&p.names) } };
+    let inline_small = opt_level > 0;
+    let pm = match(prepare_module_base_debug(p, ctors, lib_mode, false, no_inline_user)) {
+        Ok(m) => m,
+        Err(e) => return(Err(e), @plan_ssa_bc_shards)
+    };
+    let tp1 = monotonic();
+    let nf = p.fns.len();
+    let mut is_live = Vec::filled(nf, false);
+    for_n(nf) { fi => when(get_bool(&pm.reach, fi)) { is_live[fi] = true } };
+    when(not(lib_mode) and { pm.has_main } and { pm.entry != NO } and { pm.entry < nf }) { is_live[pm.entry] = true };
+    let mut is_exp_core = Vec::filled(nf, false);
+    for_n(p.exports.len()) { k =>
+        when(p.exports[k].export_kind == EXP_C and { p.exports[k].fn_id < nf }) {
+            is_live[p.exports[k].fn_id] = true;
+            is_exp_core[p.exports[k].fn_id] = true
+        }
+    };
+    for_n(p.drops.len()) { k =>
+        let (fun, d) = p.drops[k];
+        when(fun < nf and { is_live[fun] } and { d != NO } and { d < nf }) { is_live[d] = true }
+    };
+    let mut live_core: Vec<usize> = Vec::with_capacity(nf);
+    let mut core_terms: Vec<usize> = Vec::filled(nf, 0usize);
+    let mut total_terms = 0usize;
+    for_n(nf) { fi =>
+        when(is_live[fi]) {
+            Vec::push(&mut live_core, fi);
+            let sz = fn_size(p, fi);
+            core_terms[fi] = sz;
+            total_terms = total_terms + sz
+        }
+    };
+    let n_live = live_core.len();
+    let multi_user = has_multi_user_mods(&p.names);
+    when(n_shards <= 1 or { n_live < 24 } or { not(multi_user) and { opt_level >= 2 } and { total_terms < 30000 } }) {
+        return(finish_single_shard_plan(p, pm, lib_mode, raw_exports, inline_small, target, opt_level), @plan_ssa_bc_shards)
+    };
+    let st = prepare_full_prog_state(p, pm, lib_mode, raw_exports, inline_small);
+    let tp2 = monotonic();
+    let st_r: &FullProgState = &st;
+    let (st_has_main, st_entry) = (st_r.pm.has_main, st_r.pm.entry);
+    let (triple, datalayout) = target_bc_meta(target);
+    // Build Core reference graph & address-taken / p2i / handle-label flags in ONE parallel pass!
+    let par = os_available_parallelism() > 1i64;
+    let scan_res = if(par and { n_live >= 128 }) {
+        scan_core_fns_par(0, n_live, &live_core, p, st_r, &is_live)
+    } else {
+        map_n(n_live) { li => scan_one_core_fn(p, st_r, &is_live, live_core[li]) }
+    };
+    let mut core_edges: Vec<Vec<usize>> = map_n(nf) { _ => Vec::new() };
+    let mut core_addr_fns = Vec::filled(nf, false);
+    let mut core_p2i = Vec::filled(nf, false);
+    let mut core_has_hl = Vec::filled(nf, false);
+    let mut scan_res = scan_res;
+    Vec::reverse(&mut scan_res);
+    while({ scan_res.len() > 0 }) {
+        when(Vec::pop(&mut scan_res)) { (fi, p2i, hl, edges, addrs) =>
+            core_p2i[fi] = p2i;
+            core_has_hl[fi] = hl;
+            core_edges[fi] = edges;
+            for_n(addrs.len()) { k => core_addr_fns[addrs[k]] = true }
+        }
+    };
+    // Classify every live Core function by module & owner function (BFS for `%` synthetic helpers).
+    let mut owner_mod: Vec<String> = map_n(nf) { _ => String::new() };
+    let mut owner_fn: Vec<String> = map_n(nf) { _ => String::new() };
+    let mut bfs: Vec<usize> = Vec::with_capacity(n_live);
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        if(is_exp_core[fi] or { not(lib_mode) and { st_has_main } and { fi == st_entry } }) {
+            owner_mod[fi] = String::from("__exp");
+            owner_fn[fi] = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { clone(&p.names[fi]) } else { str_cat(("__exp_", fi)) };
+            Vec::push(&mut bfs, fi)
+        } else if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) {
+            let nm = p.names[fi].as_str();
+            if(nm.as_bytes()[0] == 37u8) {
+                if(nm.starts_with("%drop_glue_") or { nm.starts_with("%drop_fn_") } or { nm.starts_with("%drop_arr_") } or { nm.starts_with("%drop_resump_") }) {
+                    owner_mod[fi] = String::from("__drop");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                } else if(nm.starts_with("%reflect_")) {
+                    owner_mod[fi] = String::from("__reflect");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                } else when(nm == "%entry") {
+                    owner_mod[fi] = String::from("__root");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                }
+            } else {
+                let mk = mod_key_of(nm);
+                owner_mod[fi] = if(mk.is_empty()) { String::from("__root") } else { mk };
+                owner_fn[fi] = String::from(nm);
+                Vec::push(&mut bfs, fi)
+            }
+        } else { () }
+    };
+    let mut qi = 0usize;
+    while({ qi < bfs.len() }) {
+        let u = bfs[qi]; qi = qi + 1;
+        let es = &core_edges[u];
+        for_n(es.len()) { i =>
+            let v = es[i];
+            when(owner_mod[v].is_empty() and { not(is_exp_core[v]) }) {
+                owner_mod[v] = clone(&owner_mod[u]);
+                owner_fn[v] = clone(&owner_fn[u]);
+                Vec::push(&mut bfs, v)
+            }
+        }
+    };
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(owner_mod[fi].is_empty()) {
+            owner_mod[fi] = String::from("__root");
+            owner_fn[fi] = str_cat(("__fn_", fi))
+        }
+    };
+    // Split mega-modules (>1600 Core terms) stably into ~1200-term sub-shards by owner_fn hash.
+    let mut raw_w: Vec<usize> = Vec::new();
+    let mut raw_idx: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(owner_mod[fi].as_str() != "__exp") {
+            let w = core_terms[fi] + 4;
+            match(HashMap::get(&raw_idx, &owner_mod[fi])) {
+                Some(mi) => raw_w[*mi] = raw_w[*mi] + w,
+                None =>
+                    let mi = raw_w.len();
+                    HashMap::insert(&mut raw_idx, clone(&owner_mod[fi]), mi);
+                    Vec::push(&mut raw_w, w)
+            }
+        }
+    };
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(owner_mod[fi].as_str() != "__exp") {
+            when(HashMap::get(&raw_idx, &owner_mod[fi])) { mi =>
+                let tot_m = raw_w[*mi];
+                when(tot_m > 1600) {
+                    let k_raw = (tot_m + 1199) / 1200;
+                    let k = if(k_raw > n_shards) { n_shards } else { k_raw };
+                    when(k > 1) {
+                        let sub = hash_mod_key(owner_fn[fi].as_str()) % k;
+                        owner_mod[fi] = str_cat((owner_mod[fi].as_str(), "#", sub))
+                    }
+                }
+            }
+        }
+    };
+    let mut mod_list: Vec<String> = Vec::new();
+    let mut mod_w: Vec<usize> = Vec::new();
+    let mut mod_idx: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(owner_mod[fi].as_str() != "__exp" and { owner_mod[fi].as_str() != "__root" }) {
+            let w = core_terms[fi] + 4;
+            match(HashMap::get(&mod_idx, &owner_mod[fi])) {
+                Some(mi) => mod_w[*mi] = mod_w[*mi] + w,
+                None =>
+                    let mi = mod_list.len();
+                    HashMap::insert(&mut mod_idx, clone(&owner_mod[fi]), mi);
+                    Vec::push(&mut mod_list, clone(&owner_mod[fi]));
+                    Vec::push(&mut mod_w, w)
+            }
+        }
+    };
+    let mut big_mods: Vec<String> = Vec::new();
+    let mut has_small_mod = false;
+    for_n(mod_list.len()) { mi =>
+        if(mod_w[mi] >= 25) { Vec::push(&mut big_mods, clone(&mod_list[mi])) }
+        else { has_small_mod = true }
+    };
+    let eff = if(big_mods.len() >= 2) {
+            let want_m = 1usize + (if(has_small_mod) { 1usize } else { 0usize }) + big_mods.len();
+            let cap = if(want_m < n_shards) { want_m } else { n_shards };
+            if(cap > n_live) { n_live } else { cap }
+        } else {
+            let want = total_terms / 600;
+            if(n_live < 48 or { want <= 1 }) { 1usize }
+            else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } }
+        };
+    when(eff <= 1) {
+        let all_need = clone(&is_live);
+        let no_lazy: Vec<Bool> = Vec::new();
+        let no_sh: Vec<usize> = Vec::new();
+        let dummy_syms = map_n(nf) { _ => String::new() };
+        let sel = match(lower_selective_to_ssa(p, &st, &live_core, &all_need, &no_lazy, &no_sh, &no_lazy, &dummy_syms, &core_p2i, &core_addr_fns, true)) {
+            Ok(r) => r,
+            Err(e) => return(Err(e), @plan_ssa_bc_shards)
+        };
+        let mut sp = sel.sp;
+        when(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+        let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
+        let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
+        return(Ok(CoreShardPlan {
+            single_shard: true, single_bc: bc, st: None, triple: triple, datalayout: datalayout, opt_level: opt_level,
+            live_core: Vec::new(), core_edges: Vec::new(), core_syms: Vec::new(), core_p2i: Vec::new(),
+            core_addr_fns: Vec::new(), ext_ref_core: Vec::new(), pure_leaf_core: Vec::new(),
+            might_inline: Vec::new(), shard_of_core: Vec::new(), shard_core_fns: Vec::new(), shard_hashes: Vec::new(),
+            prep_ms: 0i64, state_ms: 0i64, hash_ms: 0i64
+        }), @plan_ssa_bc_shards)
+    };
+    let mut shard_core_fns: Vec<Vec<usize>> = map_n(eff) { _ => Vec::new() };
+    let mut shard_of_core: Vec<usize> = Vec::filled(nf, 0usize);
+    if(big_mods.len() >= 2) {
+        let nm = big_mods.len();
+        let mut step = nm / 2;
+        while({ step > 0 }) {
+            for_range(step, nm) { i =>
+                let tmp = clone(&big_mods[i]);
+                let mut j = i;
+                while({ j >= step and { str_lt_bc(tmp.as_str(), big_mods[j - step].as_str()) } }) {
+                    big_mods[j] = clone(&big_mods[j - step]);
+                    j = j - step
+                };
+                big_mods[j] = tmp
+            };
+            step = step / 2
+        };
+        let small_slot = if(has_small_mod and { eff >= 3 }) { 1usize } else { 0usize };
+        let first_big = if(small_slot == 1) { 2usize } else { 1usize };
+        let n_big_slots = if(eff > first_big) { eff - first_big } else { 1usize };
+        let mut big_shard: HashMap<String, usize> = HashMap::new();
+        for_n(big_mods.len()) { bi =>
+            let s = if(big_mods.len() <= n_big_slots) {
+                first_big + bi
+            } else {
+                first_big + (hash_mod_key(big_mods[bi].as_str()) % n_big_slots)
+            };
+            HashMap::insert(&mut big_shard, clone(&big_mods[bi]), s); ()
+        };
+        for_n(n_live) { li =>
+            let fi = live_core[li];
+            let target_s = if(owner_mod[fi].as_str() == "__exp" or { owner_mod[fi].as_str() == "__root" }) {
+                0usize
+            } else {
+                match(HashMap::get(&big_shard, &owner_mod[fi])) {
+                    Some(s) => *s,
+                    None => small_slot
+                }
+            };
+            shard_of_core[fi] = target_s;
+            Vec::push(&mut shard_core_fns[target_s], fi)
+        }
+    } else {
+        let n_code_slots = eff - 1;
+        for_n(n_live) { li =>
+            let fi = live_core[li];
+            let target_s = if(owner_mod[fi].as_str() == "__exp") {
+                0usize
+            } else {
+                1usize + (hash_mod_key(owner_fn[fi].as_str()) % n_code_slots)
+            };
+            shard_of_core[fi] = target_s;
+            Vec::push(&mut shard_core_fns[target_s], fi)
+        }
+    };
+    // Drop any empty non-zero shards so eff == non-empty shard count.
+    let mut packed_shards: Vec<Vec<usize>> = Vec::with_capacity(eff);
+    for_n(eff) { si =>
+        when(si == 0 or { shard_core_fns[si].len() > 0 }) {
+            let new_si = packed_shards.len();
+            let bk = replace(&mut shard_core_fns[si], Vec::new());
+            for_n(bk.len()) { k => shard_of_core[bk[k]] = new_si };
+            Vec::push(&mut packed_shards, bk)
+        }
+    };
+    let eff2 = packed_shards.len();
+    // Compute structural layout & static hashes, and ONLY compute per-fn struct hashes for `%` synthetics or duplicate-named fns!
+    let lay_hashes = compute_all_lay_hashes(p, &st_r.pm.box_by_text, &st_r.box_shift);
+    let static_hashes = compute_all_static_hashes(p);
+    let mut name_cnt: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(fi < p.names.len() and { not(p.names[fi].is_empty()) } and { p.names[fi].as_bytes()[0] != 37u8 }) {
+            let c = match(HashMap::get(&name_cnt, &p.names[fi])) { Some(v) => *v + 1usize, None => 1usize };
+            HashMap::insert(&mut name_cnt, clone(&p.names[fi]), c); ()
+        }
+    };
+    let mut need_struct_list: Vec<usize> = Vec::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        let is_named = fi < p.names.len() and { not(p.names[fi].is_empty()) } and { p.names[fi].as_bytes()[0] != 37u8 };
+        let is_dup = is_named and { match(HashMap::get(&name_cnt, &p.names[fi])) { Some(v) => *v > 1usize, None => false } };
+        when(not(is_named) or { is_dup }) { Vec::push(&mut need_struct_list, fi) }
+    };
+    let struct_pairs = if(par and { need_struct_list.len() >= 128 }) {
+        hash_core_structs_par(0, need_struct_list.len(), &need_struct_list, p, &lay_hashes, &static_hashes)
+    } else {
+        map_n(need_struct_list.len()) { k => let fi = need_struct_list[k]; (fi, hash_core_fn_struct(p, &lay_hashes, &static_hashes, fi)) }
+    };
+    let mut struct_hashes: Vec<(i64, i64)> = Vec::filled(nf, (0i64, 0i64));
+    for_n(struct_pairs.len()) { i => struct_hashes[struct_pairs[i].0] = struct_pairs[i].1 };
+    // Assign stable decimal symbol names (`__glo_fn_<digits>`, unique & independent of `fi` index!).
+    let mut base_keys: Vec<String> = map_n(nf) { _ => String::new() };
+    let mut base_cnt: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        let bk = if(fi < p.names.len() and { not(p.names[fi].is_empty()) } and { p.names[fi].as_bytes()[0] != 37u8 }) {
+            clone(&p.names[fi])
+        } else {
+            let nm = if(fi < p.names.len()) { p.names[fi].as_str() } else { "" };
+            str_cat((owner_fn[fi].as_str(), "|", nm, "|", ch_hex(struct_hashes[fi]).as_str()))
+        };
+        let c = match(HashMap::get(&base_cnt, &bk)) { Some(v) => *v + 1usize, None => 1usize };
+        HashMap::insert(&mut base_cnt, clone(&bk), c);
+        base_keys[fi] = bk
+    };
+    let mut core_syms: Vec<String> = map_n(nf) { _ => String::new() };
+    let mut used_syms: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        let dup = match(HashMap::get(&base_cnt, &base_keys[fi])) { Some(c) => *c > 1usize, None => false };
+        let ukey = if(dup) {
+            str_cat((base_keys[fi].as_str(), "#", ch_hex(struct_hashes[fi]).as_str()))
+        } else { clone(&base_keys[fi]) };
+        let s0 = stable_sym_digits(ukey.as_str());
+        let sym = match(HashMap::get(&used_syms, &s0)) {
+            None => HashMap::insert(&mut used_syms, clone(&s0), 1usize); s0,
+            Some(c) =>
+                let nxt = *c + 1usize;
+                HashMap::insert(&mut used_syms, clone(&s0), nxt);
+                str_cat((s0.as_str(), nxt))
+        };
+        core_syms[fi] = sym
+    };
+    for_n(eff2) { si => sort_core_by_sym(&core_syms, &mut packed_shards[si]) };
+    // Compute cross-shard visibility (`ext_ref_core`), `pure_leaf_core`, and `might_inline`.
+    let mut ext_ref_core = Vec::filled(nf, false);
+    let mut pure_leaf_core = Vec::filled(nf, false);
+    let mut might_inline = Vec::filled(nf, false);
+    let mut in_deg = Vec::filled(nf, 0usize);
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        let sk = shard_of_core[fi];
+        let es = &core_edges[fi];
+        for_n(es.len()) { j =>
+            let cid = es[j];
+            in_deg[cid] = in_deg[cid] + 1;
+            when(shard_of_core[cid] != sk) { ext_ref_core[cid] = true }
+        }
+    };
+    // Root-shard references (`entry`, `exports`, `drops`, `rel.owned_list`, `addr_fns`) need external linkage if in non-zero shard.
+    when(not(lib_mode) and { st_has_main } and { st_entry != NO } and { st_entry < nf }) { ext_ref_core[st_entry] = true };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C and { p.exports[k].fn_id < nf }) { ext_ref_core[p.exports[k].fn_id] = true } };
+    for_n(p.drops.len()) { k =>
+        let (fun, d) = p.drops[k];
+        when(fun < nf and { core_addr_fns[fun] }) {
+            ext_ref_core[fun] = true;
+            when(d != NO and { d < nf }) { ext_ref_core[d] = true }
+        }
+    };
+    for_n(st_r.g.rel.owned_list.len()) { k =>
+        let fun = st_r.g.rel.owned_list[k].0;
+        when(fun < nf and { core_addr_fns[fun] }) { ext_ref_core[fun] = true }
+    };
+    let core_avail_lim = if(opt_level == 0) { 0usize } else if(eff2 <= 8) { 24usize } else { 12usize };
+    let user_leaf_lim = if(opt_level == 0) { 0usize } else if(eff2 <= 8) { 16usize } else { 8usize };
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        let ih = match(sig_of(p, fi)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => 0usize };
+        let cold = get_bool(&st_r.g.cold, fi);
+        let is_std_m = is_stdlib_mod(owner_mod[fi].as_str());
+        let sk_f = shard_of_core[fi];
+        let is_leaf_core = all_of(core_edges[fi].len()) { j =>
+            let c = core_edges[fi][j];
+            shard_of_core[c] == sk_f and { c >= p.names.len() or { p.names[c].is_empty() } or { p.names[c].as_bytes()[0] == 37u8 } }
+        };
+        let want_avail = if(opt_level == 0) {
+            ih == INLINE_ALWAYS and { core_terms[fi] <= 16 }
+        } else {
+            (is_std_m and { core_terms[fi] <= core_avail_lim })
+                or { is_leaf_core and { core_terms[fi] <= user_leaf_lim } }
+                or { is_std_m and { in_deg[fi] == 1 } and { core_terms[fi] <= 24 } }
+                or { ih == INLINE_ALWAYS and { core_terms[fi] <= 64 } }
+        };
+        when(not(is_exp_core[fi]) and { not(core_addr_fns[fi]) } and { not(core_has_hl[fi]) }
+             and { ih != INLINE_NEVER } and { not(cold) } and { want_avail }) {
+            pure_leaf_core[fi] = true
+        };
+        let has_clo_or_cap = match(sig_of(p, fi)) {
+            Some(sg) =>
+                sg.caps.len > 0 or { any_of(sg.params.len) { i =>
+                    let l = p.laids[sg.params.start + i].lay;
+                    l < p.lays.len() and { match(p.lays[l]) { Lay::Callable => true, Lay::Held => true, _ => false } }
+                } },
+            None => false
+        };
+        // Cross-shard inlining in `ssa::full` is restricted to `#[inline(always)]` and `force_lbl` (`has_clo_or_cap`),
+        // plus LLVM `available_externally` for `pure_leaf_core` — keeping intra-shard `%` helpers `LINK_INTERNAL`!
+        when(pure_leaf_core[fi] or { ih == INLINE_ALWAYS } or { has_clo_or_cap }) {
+            might_inline[fi] = true
+        }
+    };
+    // Transitively mark callees of ONLY cross-shard-visible (`ext_ref_core`) inlineable functions as `ext_ref_core`
+    // so intra-shard `%` helpers stay `LINK_INTERNAL` and can be dead-stripped / skipped cleanly!
+    let mut ext_q: Vec<usize> = Vec::new();
+    let mut ext_vis = Vec::filled(nf, false);
+    for_n(n_live) { li =>
+        let fi = live_core[li];
+        when(ext_ref_core[fi] and { might_inline[fi] or { pure_leaf_core[fi] } }) {
+            ext_vis[fi] = true;
+            Vec::push(&mut ext_q, fi)
+        }
+    };
+    let mut eqi = 0usize;
+    while({ eqi < ext_q.len() }) {
+        let u = ext_q[eqi]; eqi = eqi + 1;
+        let es = &core_edges[u];
+        for_n(es.len()) { j =>
+            let cid = es[j];
+            when(cid < nf) {
+                ext_ref_core[cid] = true;
+                when(not(ext_vis[cid]) and { might_inline[cid] or { pure_leaf_core[cid] } }) {
+                    ext_vis[cid] = true;
+                    Vec::push(&mut ext_q, cid)
+                }
+            }
+        }
+    };
+    // Compute ABI & body hashes in parallel, then parallel per-shard Core-IR fingerprints!
+    let abi_pairs = if(par and { n_live >= 128 }) {
+        hash_core_abis_par(0, n_live, &live_core, p, st_r, &lay_hashes, &core_syms, &ext_ref_core, &pure_leaf_core, &core_p2i, &core_addr_fns)
+    } else {
+        map_n(n_live) { k => let fi = live_core[k]; (fi, hash_core_fn_abi(p, st_r, &lay_hashes, &core_syms, &ext_ref_core, &pure_leaf_core, &core_p2i, &core_addr_fns, fi)) }
+    };
+    let mut abi_hashes: Vec<(i64, i64)> = Vec::filled(nf, (0i64, 0i64));
+    for_n(abi_pairs.len()) { i => abi_hashes[abi_pairs[i].0] = abi_pairs[i].1 };
+    let body_pairs = if(par and { n_live >= 128 }) {
+        hash_core_bodies_par(0, n_live, &live_core, p, st_r, &lay_hashes, &static_hashes, &core_syms, &abi_hashes)
+    } else {
+        map_n(n_live) { k => let fi = live_core[k]; (fi, hash_core_fn_body(p, st_r, &lay_hashes, &static_hashes, &core_syms, &abi_hashes, fi)) }
+    };
+    let mut body_hashes: Vec<(i64, i64)> = Vec::filled(nf, (0i64, 0i64));
+    for_n(body_pairs.len()) { i => body_hashes[body_pairs[i].0] = body_pairs[i].1 };
+    let shard_hashes = if(par and { eff2 >= 2 }) {
+        hash_core_shards_par(0, eff2, p, st_r, &lay_hashes, &packed_shards, &core_syms, &abi_hashes, &body_hashes, &core_edges, &might_inline, &core_has_hl, &core_addr_fns, triple.as_str(), datalayout.as_str(), opt_level, cache_tag)
+    } else {
+        map_n(eff2) { si => hash_one_core_shard(si, p, st_r, &lay_hashes, &packed_shards[si], &core_syms, &abi_hashes, &body_hashes, &core_edges, &might_inline, &core_has_hl, &core_addr_fns, triple.as_str(), datalayout.as_str(), opt_level, cache_tag) }
+    };
+    let tp3 = monotonic();
+    Ok(CoreShardPlan {
+        single_shard: false, single_bc: Vec::new(), st: Some(st), triple: triple, datalayout: datalayout, opt_level: opt_level,
+        live_core: live_core, core_edges: core_edges, core_syms: core_syms, core_p2i: core_p2i,
+        core_addr_fns: core_addr_fns, ext_ref_core: ext_ref_core, pure_leaf_core: pure_leaf_core,
+        might_inline: might_inline, shard_of_core: shard_of_core, shard_core_fns: packed_shards, shard_hashes: shard_hashes,
+        prep_ms: (tp1 - tp0) / 1000000, state_ms: (tp2 - tp1) / 1000000, hash_ms: (tp3 - tp2) / 1000000
+    })
+}
+
+fn emit_dirty_bc_par(
+    lo: usize, hi: usize, dirty_shards: &Vec<usize>, dirty_sfns: &Vec<Vec<usize>>, sp: &SProg,
+    use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>,
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, triple: &str, datalayout: &str, allow_auto_ai: Bool
+) -> Vec<(usize, Vec<u8>)> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo == 1) {
+        let si = dirty_shards[lo];
+        let bc = emit_shard_bc_ex(sp, &dirty_sfns[lo], use_fastcc, promos, arg_promos, ext_ref, pure_leaf, si == 0, true, triple, datalayout, allow_auto_ai, true);
+        Vec::from_array([(si, bc)])
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<(usize, Vec<u8>)>, Vec<(usize, Vec<u8>)>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = emit_dirty_bc_par(lo, mid, dirty_shards, dirty_sfns, sp, use_fastcc, promos, arg_promos, ext_ref, pure_leaf, triple, datalayout, allow_auto_ai); 0 },
+            fn() -> i64 { r = emit_dirty_bc_par(mid, hi, dirty_shards, dirty_sfns, sp, use_fastcc, promos, arg_promos, ext_ref, pure_leaf, triple, datalayout, allow_auto_ai); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+pub fn emit_dirty_ssa_bc_shards(p: &Program, plan: &CoreShardPlan, dirty_shards: &Vec<usize>) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    when(dirty_shards.len() == 0) { return(Ok(Vec::new()), @emit_dirty_ssa_bc_shards) };
+    let nf = p.fns.len();
+    let emit_root = any_of(dirty_shards.len()) { i => dirty_shards[i] == 0usize };
+    let mut need_lower = Vec::filled(nf, false);
+    let mut lazy_lower = Vec::filled(nf, false);
+    let mut q: Vec<usize> = Vec::new();
+    let mut q_vis = Vec::filled(nf, false);
+    for_n(dirty_shards.len()) { di =>
+        let si = dirty_shards[di];
+        let fs = &plan.shard_core_fns[si];
+        for_n(fs.len()) { j =>
+            let fi = fs[j];
+            let is_synth = fi >= p.names.len() or { p.names[fi].is_empty() } or { p.names[fi].as_bytes()[0] == 37u8 };
+            if(is_synth and { not(plan.ext_ref_core[fi]) } and { not(plan.pure_leaf_core[fi]) }) {
+                lazy_lower[fi] = true
+            } else {
+                need_lower[fi] = true
+            };
+            when(not(q_vis[fi])) { q_vis[fi] = true; Vec::push(&mut q, fi) }
+        }
+    };
+    // Transitively include any `pure_leaf_core` callee referenced by dirty shards so `emit_shard_bc` can emit `available_externally`!
+    let mut qi = 0usize;
+    while({ qi < q.len() }) {
+        let u = q[qi]; qi = qi + 1;
+        let es = &plan.core_edges[u];
+        for_n(es.len()) { j =>
+            let cid = es[j];
+            when(cid < nf and { plan.pure_leaf_core[cid] } and { not(need_lower[cid]) }) {
+                need_lower[cid] = true;
+                lazy_lower[cid] = false;
+                when(not(q_vis[cid])) { q_vis[cid] = true; Vec::push(&mut q, cid) }
+            }
+        }
+    };
+    let st_ref = match(&plan.st) {
+        Some(s) => s,
+        None => return(Err(String::from("ssa_bc: missing FullProgState in CoreShardPlan")), @emit_dirty_ssa_bc_shards)
+    };
+    let sel = match(lower_selective_to_ssa(p, st_ref, &plan.live_core, &need_lower, &lazy_lower, &plan.shard_of_core, &plan.might_inline, &plan.core_syms, &plan.core_p2i, &plan.core_addr_fns, emit_root)) {
+        Ok(r) => r,
+        Err(e) => return(Err(e), @emit_dirty_ssa_bc_shards)
+    };
+    let SelectiveSsaResult { sp, core_to_sfn, root_helper_sids, extra_by_core } = sel;
+    let mut sp = sp;
+    let n_sfn = sp.fns.len();
+    let mut ext_ref = Vec::filled(n_sfn, false);
+    let mut pure_leaf = Vec::filled(n_sfn, false);
+    let mut taken = Vec::filled(n_sfn, false);
+    let mut c_abi = Vec::filled(n_sfn, false);
+    for_n(plan.live_core.len()) { li =>
+        let fi = plan.live_core[li];
+        let sid = core_to_sfn[fi];
+        when(sid < n_sfn) {
+            ext_ref[sid] = plan.ext_ref_core[fi];
+            pure_leaf[sid] = plan.pure_leaf_core[fi];
+            taken[sid] = plan.core_addr_fns[fi]
+        }
+    };
+    for_n(n_sfn) { sid =>
+        let f = &sp.fns[sid];
+        let sn = f.sym_name.as_str();
+        when(is_exported_sfn(f)) { c_abi[sid] = true; ext_ref[sid] = true };
+        when(sn == "__glo_fn_1" or { sn == "__glo_fn_9" } or { sn == "__glo_fn_10" } or { sn == "__glo_fn_11" }
+             or { sn == "__glo_fn_12" } or { sn == "__glo_fn_13" } or { sn == "__glo_fn_14" } or { sn == "__glo_fn_15" }) {
+            c_abi[sid] = true; taken[sid] = true; ext_ref[sid] = true
+        };
+        when(sn == "__glo_fn_2" or { sn == "__glo_fn_3" } or { sn == "__glo_fn_4" } or { sn == "__glo_fn_5" }
+             or { sn == "__glo_fn_6" } or { sn == "__glo_fn_7" } or { sn == "__glo_fn_8" }) {
+            taken[sid] = true; ext_ref[sid] = true
+        };
+        when(f.name.as_str().starts_with("g_fbody")) { c_abi[sid] = true; taken[sid] = true }
+    };
+    for_n(extra_by_core.len()) { ei =>
+        let esid = extra_by_core[ei].1;
+        when(esid < n_sfn) {
+            ext_ref[esid] = false;
+            taken[esid] = true;
+            when(sp.fns[esid].name.as_str().starts_with("g_fbody")) { c_abi[esid] = true }
+        }
+    };
+    when(plan.opt_level > 0) {
+        opt_sprog_selective(&mut sp, &ext_ref, plan.live_core.len())
+    };
+    let use_fastcc = map_n(n_sfn) { sid => not(c_abi[sid]) };
+    let (promos, arg_promos) = compute_abi_promos_ex(&sp, &use_fastcc, &taken, &ext_ref, plan.opt_level);
+    let mut dirty_pos = Vec::filled(plan.shard_core_fns.len(), SNO);
+    let mut dirty_sfns: Vec<Vec<usize>> = Vec::with_capacity(dirty_shards.len());
+    for_n(dirty_shards.len()) { di =>
+        let si = dirty_shards[di];
+        dirty_pos[si] = di;
+        let fs = &plan.shard_core_fns[si];
+        let cap_s = fs.len() + (if(si == 0) { root_helper_sids.len() } else { 0usize });
+        let mut sids: Vec<usize> = Vec::with_capacity(cap_s);
+        for_n(fs.len()) { j =>
+            let sid = core_to_sfn[fs[j]];
+            when(sid < n_sfn and { sp.fns[sid].blocks.len() > 0 }) { Vec::push(&mut sids, sid) }
+        };
+        when(si == 0) {
+            for_n(root_helper_sids.len()) { j => Vec::push(&mut sids, root_helper_sids[j]) }
+        };
+        Vec::push(&mut dirty_sfns, sids)
+    };
+    for_n(extra_by_core.len()) { ei =>
+        let (owner_fi, esid) = extra_by_core[ei];
+        when(owner_fi < plan.shard_of_core.len()) {
+            let si = plan.shard_of_core[owner_fi];
+            when(si < dirty_pos.len() and { dirty_pos[si] != SNO }) {
+                Vec::push(&mut dirty_sfns[dirty_pos[si]], esid)
+            }
+        }
+    };
+    let allow_ai = plan.opt_level > 0;
+    if(dirty_shards.len() >= 2 and { os_available_parallelism() > 1i64 }) {
+        Ok(emit_dirty_bc_par(0, dirty_shards.len(), dirty_shards, &dirty_sfns, &sp, &use_fastcc, &promos, &arg_promos, &ext_ref, &pure_leaf, plan.triple.as_str(), plan.datalayout.as_str(), allow_ai))
+    } else {
+        Ok(map_n(dirty_shards.len()) { di =>
+            let si = dirty_shards[di];
+            (si, emit_shard_bc_ex(&sp, &dirty_sfns[di], &use_fastcc, &promos, &arg_promos, &ext_ref, &pure_leaf, si == 0, true, plan.triple.as_str(), plan.datalayout.as_str(), allow_ai, true))
+        })
     }
 }

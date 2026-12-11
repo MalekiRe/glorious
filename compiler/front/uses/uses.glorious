@@ -2198,8 +2198,9 @@ fn has_fn_body(p: &Program, d: usize, want_body: Bool) -> Bool {
     f != NO and { let t = ftree(p, f); Tree::kind(t, p.decls[d].node) == Kind::Fn and { Tree::fn_body(t, p.decls[d].node).is_some() == want_body } }
 }
 
-pub fn check_uses(p: &Program) -> Ux { let mut cx = new_cx(p); collect_impls(p, &mut cx); check_uses_inner(p, &mut cx, false) }
-pub fn check_uses_with(p: &Program, cx: &mut Cx) -> Ux { check_uses_inner(p, cx, true) }
+pub fn check_uses(p: &Program) -> Ux { let mut cx = new_cx(p); collect_impls(p, &mut cx); let empty: Vec<Bool> = Vec::new(); check_uses_inner_skip(p, &mut cx, false, &empty) }
+pub fn check_uses_with(p: &Program, cx: &mut Cx) -> Ux { let empty: Vec<Bool> = Vec::new(); check_uses_inner_skip(p, cx, true, &empty) }
+pub fn check_uses_with_skip(p: &Program, cx: &mut Cx, skip_file: &Vec<Bool>) -> Ux { check_uses_inner_skip(p, cx, true, skip_file) }
 
 fn new_ax_local() -> Ax {
     Ax { vals: Vec::new(), vl: Vec::new(), cells: Vec::new(), fuel: 0, failed: false, lower: false, handed: false, sure: Vec::new(), copy_reads: Vec::new(), sure_body: NONE, sure_ex0: 0, field_hits: Vec::new() }
@@ -2325,7 +2326,20 @@ fn analyze_range(
     }
 }
 
-fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
+fn empty_ux() -> Ux {
+    Ux {
+        errors: Vec::new(), drops: Vec::new(), any_number: Vec::new(), once: Vec::new(), must: Vec::new(),
+        ctors: HashMap::new(), ops: Ops { back: Vec::new() },
+        exact: Vec::new(), schemes: Vec::new(), scheme_of: HashMap::new(), runs_in_1: Vec::new(), borrows_recv: Vec::new()
+    }
+}
+
+fn check_uses_inner_skip(p: &Program, cx: &mut Cx, reuse_cx: Bool, skip_file: &Vec<Bool>) -> Ux {
+    let is_skip = fn(f: usize) -> Bool { f < skip_file.len() and { skip_file[f] } };
+    let all_skipped = skip_file.len() >= p.files.len() and { all_of(p.files.len()) { f => p.files[f].library or { skip_file[f] } } };
+    if(all_skipped) {
+        empty_ux()
+    } else {
     let (mut ux, mut ui, mut own, mut queue) = (new_ux(p, cx), new_uinfo(), Vec::new(), Vec::new());
     for_n(p.decls.len()) { d =>
         let (f, kind) = (p.decls[d].file, p.decls[d].kind);
@@ -2337,24 +2351,26 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
             let bm = borrows_receiver_mode(p, d);
             ux.borrows_recv[d] = if(bm == 2) { 3u8 } else if(bm == 1) { 2u8 } else { 1u8 }
         };
-        when((kind == K_FN or { kind == K_BLOCK_FN }) and { has_fn_body(p, d, true) } and { not(p.files[f].library) }) {
+        when((kind == K_FN or { kind == K_BLOCK_FN }) and { has_fn_body(p, d, true) } and { not(p.files[f].library) } and { not(is_skip(f)) }) {
             let bi = add_body(p, cx, &mut ui, f, p.decls[d].home, d, p.decls[d].node);
             Vec::push(&mut own, (d, NONE, bi)); Vec::push(&mut queue, bi)
         };
         when(kind == K_CONST and { f != NO } and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Let }) {
             let bi = ensure_value_body(p, &mut cx.hir, f, p.decls[d].home, d, p.decls[d].node, p.files[f].library);
-            mark_arg_blocks(&cx.hir, &mut ui, bi); HashMap::insert(&mut ui.alias_of, d, bi); Vec::push(&mut queue, bi)
+            mark_arg_blocks(&cx.hir, &mut ui, bi); HashMap::insert(&mut ui.alias_of, d, bi);
+            when(not(is_skip(f))) { Vec::push(&mut queue, bi) }
         }
     };
     for_n(cx.coercions.len()) { ci => fn_sig(p, cx, cx.coercions[ci]); () };
     for_n(cx.impl_fns.len()) { j =>
         let (ii, node) = cx.impl_fns[j]; let im = cx.impls[ii];
-        when(not(p.files[im.file].library) and { Tree::fn_body(ftree(p, im.file), node).is_some() }) {
+        when(not(p.files[im.file].library) and { not(is_skip(im.file)) } and { Tree::fn_body(ftree(p, im.file), node).is_some() }) {
             let d0 = decl_at(p, im.file, node); let dd = if(d0 != NONE and { p.decls[d0].node == node } and { p.decls[d0].file == im.file }) { d0 } else { NONE };
             let bi = add_body(p, cx, &mut ui, im.file, im.module, dd, node);
             Vec::push(&mut own, (NONE, j, bi)); Vec::push(&mut queue, bi)
         }
     };
+    when(own.len() > 0) {
     let (mut meta, mut saved_locals, mut saved_lits) = (Vec::with_capacity(own.len()), Vec::with_capacity(own.len()), Vec::with_capacity(own.len()));
     for_n(own.len()) { k =>
         let (d, imp, bi) = own[k];
@@ -2381,7 +2397,7 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
         let mut called = Vec::new(); collect_called_decls(p, &cx.hir, &ui, queue[k], &mut called);
         for_n(called.len()) { q =>
             let dd = called[q];
-            when(p.decls[dd].kind == K_FN and { p.decls[dd].file != NO }) { fn_sig(p, cx, dd); said_scheme_idx(p, cx, &mut ux, dd); () };
+            when((p.decls[dd].kind == K_FN or { p.decls[dd].kind == K_BLOCK_FN }) and { p.decls[dd].file != NO }) { fn_sig(p, cx, dd); said_scheme_idx(p, cx, &mut ux, dd); () };
             when(p.decls[dd].kind == K_METHOD) { method_sig(p, cx, dd); said_scheme_idx(p, cx, &mut ux, dd); () };
             if(HashMap::get(&ui.body_of, &dd).is_none() and { p.decls[dd].kind == K_FN } and { has_fn_body(p, dd, true) }) {
                 Vec::push(&mut queue, add_body(p, cx, &mut ui, p.decls[dd].file, p.decls[dd].home, dd, p.decls[dd].node))
@@ -2409,8 +2425,10 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
     let cx_ro: &Cx = cx;
     let ux_ro: &Ux = &ux;
     let errs = analyze_range(0, own.len(), par, p, cx_ro, ux_ro, &ui, &ac, &own, &meta, &saved_locals, &saved_lits);
-    Vec::append(&mut ux.errors, errs);
+    Vec::append(&mut ux.errors, errs)
+    };
     ux
+    }
 }
 
 fn new_ax_const(p: &Program, ux: &Ux) -> AxConst {

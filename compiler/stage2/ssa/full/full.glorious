@@ -54,13 +54,13 @@ fn i128_split(n: i128) -> (i64, i64) {
 }
 fn i128_to_i64_bits(n: i128) -> i64 { let (lo, _) = i128_split(n); lo }
 
-struct FullProg {
-    esc: Escapes, written: BitMap2, effects: Effects, direct: HashMap<usize, usize>, direct_takes: HashMap<usize, Span>,
-    unique_direct: HashMap<usize, usize>, top: HashMap<usize, usize>,
-    cyclic: Vec<Bool>, loops: Vec<Bool>, cold: Vec<Bool>, named: Vec<usize>, was_once: Vec<Bool>,
-    no_eff: Vec<Bool>, no_unwind: Vec<Bool>, reg_args: Vec<Bool>, direct_abi: Vec<Bool>,
-    labels: Vec<Bool>, rel: Release,
-    outlives: Vec<Vec<Bool>>, has_drop: Vec<Bool>, int8: usize, unit: usize
+pub struct FullProg {
+    pub esc: Escapes, pub written: BitMap2, pub effects: Effects, pub direct: HashMap<usize, usize>, pub direct_takes: HashMap<usize, Span>,
+    pub unique_direct: HashMap<usize, usize>, pub top: HashMap<usize, usize>,
+    pub cyclic: Vec<Bool>, pub loops: Vec<Bool>, pub cold: Vec<Bool>, pub named: Vec<usize>, pub was_once: Vec<Bool>,
+    pub no_eff: Vec<Bool>, pub no_unwind: Vec<Bool>, pub reg_args: Vec<Bool>, pub direct_abi: Vec<Bool>,
+    pub labels: Vec<Bool>, pub rel: Release,
+    pub outlives: Vec<Vec<Bool>>, pub has_drop: Vec<Bool>, pub int8: usize, pub unit: usize
 }
 
 struct CoreDbgVar { slot: usize, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, name: String }
@@ -96,7 +96,17 @@ struct FullCtx {
     pure_spec_sids: HashMap<usize, Bool>,
     dbg_enabled: Bool,
     dbg_var_eid: usize,
-    core_dbg_vars: HashMap<usize, Vec<CoreDbgVar>>
+    core_dbg_vars: HashMap<usize, Vec<CoreDbgVar>>,
+    shard_of: Vec<usize>,
+    cross_ok: Vec<Bool>
+}
+
+fn same_shard(shard_of: &Vec<usize>, a: usize, b: usize) -> Bool {
+    shard_of.len() == 0 or { a >= shard_of.len() } or { b >= shard_of.len() } or { shard_of[a] == shard_of[b] }
+}
+
+fn can_cross_inline(shard_of: &Vec<usize>, cross_ok: &Vec<Bool>, a: usize, b: usize) -> Bool {
+    same_shard(shard_of, a, b) or { get_bool(cross_ok, b) }
 }
 
 fn parse_u_range(bs: &[u8], pos: &mut usize, sep: u8) -> usize {
@@ -272,6 +282,7 @@ struct FnCtx {
     env_p: usize,
     out_p: usize,
     g_consumed_slot: usize, // SNO unless untag
+    root_fi: usize,
     self_fi: usize, self_np: usize, self_nc: usize,
     self_param_lays: Vec<Laid>, self_cap_fields: Vec<(usize, Laid)>,
     self_slots: Vec<usize>,
@@ -524,7 +535,7 @@ fn b_ret(fc: &mut FnCtx, v: usize) { fc.f.blocks[fc.cur_bb].term = STerm::Ret(v)
 fn wrap_helper_fc(sf: SFn, bb0: usize, env_p: usize, out_p: usize) -> FnCtx {
     FnCtx {
         f: sf, cur_bb: bb0, dead_bb: false, unwind_bb: SNO, wrong_bb: SNO, top_bb: bb0, ret_bb: SNO, env_p: env_p, out_p: out_p,
-        g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(),
+        g_consumed_slot: SNO, root_fi: NO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(),
         self_cap_fields: Vec::new(), self_slots: Vec::new(), self_untag: false, self_direct: false, self_ret_sty: None,
         inline_stack: Vec::new(), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO, cur_tm_loc: NO
     }
@@ -2290,7 +2301,7 @@ fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, f
         when(sig_of(p, fun)) { sg =>
             let spec_info = match(active_pure_handle(fc, g)) {
                 Some((h_env, h_ds)) =>
-                    if(can_spec_pure_handle(p, g, fun, &h_ds)) {
+                    if(same_shard(&cx.shard_of, fc.root_fi, fun) and { can_spec_pure_handle(p, g, fun, &h_ds) }) {
                         let ssid = ensure_pure_spec_sfn(cx, p, g, fun, sg, &h_ds);
                         Some((ssid, h_env))
                     } else { None },
@@ -2411,8 +2422,11 @@ fn has_known_clo_arg(fc: &FnCtx, fr: &FFrame, env: usize, av: &Vec<Atom>) -> Boo
         or { any_of(av.len()) { i => match(av[i]) { Atom::Var(v) => match(HashMap::get(&fr.known, &v)) { Some(kn) => kn.0 < LABEL_BASE, None => false }, Atom::Int(_) => false } } }
 }
 
-fn can_inline_cell(p: &Program, g: &FullProg, fc: &FnCtx, fr: &FFrame, fun: usize, env: usize, dst_lay: Laid, is_tail: Bool, allow_heur: Bool) -> Bool {
+fn can_inline_cell(p: &Program, g: &FullProg, fc: &FnCtx, fr: &FFrame, fun: usize, env: usize, dst_lay: Laid, is_tail: Bool, allow_heur: Bool, shard_of: &Vec<usize>, cross_ok: &Vec<Bool>) -> Bool {
     when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { get_bool(&g.loops, fun) } or { get_bool(&g.cold, fun) } or { p.fns[fun].len == 0 }) {
+        return(false, @can_inline_cell)
+    };
+    when(not(can_cross_inline(shard_of, cross_ok, fc.root_fi, fun)) and { match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize) != INLINE_ALWAYS, None => true } }) {
         return(false, @can_inline_cell)
     };
     let once_ok = (fun < g.named.len() and { g.named[fun] == 1 }) or { get_bool(&g.was_once, fun) };
@@ -2425,7 +2439,7 @@ fn can_inline_cell(p: &Program, g: &FullProg, fc: &FnCtx, fr: &FFrame, fun: usiz
             None => false
         }
     } else {
-        can_inline_small(p, g, fc, fun, env, allow_heur, 4)
+        can_inline_small(p, g, fc, fun, env, allow_heur, 4, shard_of, cross_ok)
     }
 }
 
@@ -2436,7 +2450,7 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
         Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
             Some(kn) =>
                 let (fun, env) = *kn;
-                if(can_inline_cell(p, g, fc, fr, fun, env, dst_lay, is_tail, cx.inline_small)) {
+                if(can_inline_cell(p, g, fc, fr, fun, env, dst_lay, is_tail, cx.inline_small, &cx.shard_of, &cx.cross_ok)) {
                     when(cx.dbg_enabled) {
                         let dbg_eid = cx.dbg_var_eid;
                         when(HashMap::get(&cx.core_dbg_vars, &fun)) { dvs =>
@@ -3351,6 +3365,7 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     let force_lbl = HashMap::contains_key(&fc.cap_labels, &env) or { has_local_label_arg(fr, av) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
     let im = int_and(sg.inline_hint, 3usize);
+    when(not(force_lbl) and { im != INLINE_ALWAYS } and { not(can_cross_inline(&cx.shard_of, &cx.cross_ok, fc.root_fi, fun)) }) { return(false, @emit_inline_tail) };
     when(not(force_lbl) and { im == INLINE_NEVER or { get_bool(&g.cold, fun) } or { get_bool(&g.loops, fun) } }) { return(false, @emit_inline_tail) };
     let (not_cyc, once_ok) = (not(get_bool(&g.cyclic, fun)), is_truly_once(g, fun) or { get_bool(&g.was_once, fun) });
     let ok_tail = if(force_lbl) { fc.inline_stack.len() <= 256 }
@@ -3369,7 +3384,7 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     let _ = Vec::pop(&mut fc.inline_stack); fc.shared_depth = sv_sh; true
 }
 
-fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usize, allow_heur: Bool, max_tms: usize) -> Bool {
+fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usize, allow_heur: Bool, max_tms: usize, shard_of: &Vec<usize>, cross_ok: &Vec<Bool>) -> Bool {
     let (once_ok, is_cyc, is_lp) = (is_truly_once(g, fun) or { get_bool(&g.was_once, fun) }, get_bool(&g.cyclic, fun), get_bool(&g.loops, fun));
     let in_sh = fc.statics.len() > 0;
     let lp_ok = (is_lp or { is_cyc }) and { not(HashMap::contains_key(&fc.cap_known, &env)) } and { match(sig_of(p, fun)) {
@@ -3388,6 +3403,7 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usiz
         } };
     let ih = match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
     let forced = ih == INLINE_ALWAYS;
+    when(not(forced) and { not(can_cross_inline(shard_of, cross_ok, fc.root_fi, fun)) }) { return(false, @can_inline_small) };
     when(not(allow_heur) and { is_plain_user }) { return(false, @can_inline_small) };
     when(ih == INLINE_NEVER or { not(forced) and { not(allow_heur) } and { not(in_sh) } }) { return(false, @can_inline_small) };
     let (max_depth, max_bb, max_in, max_cl, lim) = if(forced) { (32usize, 512usize, 6144usize, 4usize, 64usize) }
@@ -3456,12 +3472,12 @@ fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_call) };
     when(fun >= LABEL_BASE) { return(false, @emit_inline_call) };
     let force_lbl = HashMap::contains_key(&fc.cap_labels, &env) or { has_local_label_arg(fr, av) };
-    let ho_tiny = not(force_lbl) and { fun < p.fns.len() } and { not(get_bool(&g.cyclic, fun)) } and { not(get_bool(&g.loops, fun)) } and { not(get_bool(&g.cold, fun)) }
+    let ho_tiny = not(force_lbl) and { can_cross_inline(&cx.shard_of, &cx.cross_ok, fc.root_fi, fun) } and { fun < p.fns.len() } and { not(get_bool(&g.cyclic, fun)) } and { not(get_bool(&g.loops, fun)) } and { not(get_bool(&g.cold, fun)) }
         and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 }
         and { match(sig_of(p, fun)) { Some(s) => int_and(s.inline_hint, 3usize) != INLINE_NEVER, None => false } }
         and { has_known_clo_arg(fc, fr, env, av) } and { fn_size(p, fun) <= 4 };
     let ok_sz = if(force_lbl) { fun < p.fns.len() and { not(get_bool(&g.cyclic, fun)) } and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 } }
-        else if(ho_tiny) { true } else { can_inline_small(p, g, fc, fun, env, cx.inline_small, 4) };
+        else if(ho_tiny) { true } else { can_inline_small(p, g, fc, fun, env, cx.inline_small, 4, &cx.shard_of, &cx.cross_ok) };
     when(not(ok_sz)) { return(false, @emit_inline_call) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call) };
     let params = laids_vec(p, sg.params);
@@ -3926,7 +3942,7 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
     let mut fc = FnCtx {
         f: sf, cur_bb: 0, dead_bb: false, unwind_bb: SNO, wrong_bb: SNO, top_bb: SNO, ret_bb: SNO,
         env_p: ep, out_p: op_param, g_consumed_slot: SNO,
-        self_fi: fi, self_np: np, self_nc: nc,
+        root_fi: fi, self_fi: fi, self_np: np, self_nc: nc,
         self_param_lays: copy_vec(&params), self_cap_fields: copy_vec(&cap_fields),
         self_slots: Vec::with_capacity(np + nc), self_untag: untag,
         self_direct: is_dir, self_ret_sty: ret_sty,
@@ -4195,7 +4211,9 @@ struct ParShared {
     release_fn: usize, drop_fn: usize, udivmod128_fn: usize,
     adapt_fns: Vec<usize>,
     raw_exports: Bool,
-    inline_small: Bool
+    inline_small: Bool,
+    shard_of: Vec<usize>,
+    cross_ok: Vec<Bool>
 }
 
 struct ParChunk {
@@ -4262,7 +4280,9 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         pure_spec_sids: HashMap::new(),
         dbg_enabled: false,
         dbg_var_eid: SNO,
-        core_dbg_vars: HashMap::new()
+        core_dbg_vars: HashMap::new(),
+        shard_of: copy_vec(&sh.shard_of),
+        cross_ok: copy_vec(&sh.cross_ok)
     };
     let mut emitted: Vec<(usize, SFn)> = Vec::with_capacity((n_r + nc - 1) / nc);
     let mut err = String::new();
@@ -4405,7 +4425,8 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false), raw_exports: raw_exports, inline_small: inline_small,
         par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), local_loc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
-        dbg_enabled: dbg_enabled, dbg_var_eid: SNO, core_dbg_vars: if(dbg_enabled) { parse_core_dbg_vars(p) } else { HashMap::new() }
+        dbg_enabled: dbg_enabled, dbg_var_eid: SNO, core_dbg_vars: if(dbg_enabled) { parse_core_dbg_vars(p) } else { HashMap::new() },
+        shard_of: Vec::new(), cross_ok: Vec::new()
     };
     when(dbg_enabled) {
         cx.dbg_var_eid = intern_ext(&mut cx, "__glo_dbg_var");
@@ -4430,7 +4451,7 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
                 core_to_sfn: copy_vec(&cx.core_to_sfn), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text), box_shift: copy_vec(&cx.box_shift),
                 names_static: cx.names_static, names_len: cx.names_len, boxes_static: cx.boxes_static, boxes_len: cx.boxes_len, main_res_glob: cx.main_res_glob,
                 handlers_at_fn: cx.handlers_at_fn, near_fn: cx.near_fn, run_fn: cx.run_fn, suspend_fn: cx.suspend_fn, upure_slow_fn: cx.upure_slow_fn, release_fn: cx.release_fn, drop_fn: cx.drop_fn,
-                udivmod128_fn: cx.udivmod128_fn, adapt_fns: copy_vec(&cx.adapt_fns), raw_exports: cx.raw_exports, inline_small: cx.inline_small
+                udivmod128_fn: cx.udivmod128_fn, adapt_fns: copy_vec(&cx.adapt_fns), raw_exports: cx.raw_exports, inline_small: cx.inline_small, shard_of: Vec::new(), cross_ok: Vec::new()
             };
             let nc0 = os_available_parallelism() as usize;
             let (nc_max, lbase, mut fix_done) = (if(nc0 < 2) { 2 } else if(nc0 > 32) { 32 } else { nc0 }, 1000000000usize, false);
@@ -4491,4 +4512,481 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
         finalize_release_and_drop(&mut cx, p, &g)
     }() { _ => (), fail_full(msg) => err = msg };
     if(not(err.is_empty())) { Err(err) } else { Ok(cx.sp) }
+}
+
+// ---------------------------------------------------------------- Pre-SSA selective shard lowering
+
+pub struct FullProgState {
+    pub pm: PreparedBase,
+    pub g: FullProg,
+    pub box_shift: Vec<usize>,
+    pub lib_mode: Bool,
+    pub raw_exports: Bool,
+    pub inline_small: Bool
+}
+
+pub fn prepare_full_prog_state(p: &Program, mut pm: PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool) -> FullProgState {
+    let par = p.fns.len() >= 256 and { os_available_parallelism() > 1i64 };
+    let mut direct_set = Vec::filled(p.fns.len(), false);
+    for_n(pm.dr.order.len()) { k => when(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => when(*x < direct_set.len()) { direct_set[*x] = true } } };
+    let (mut esc_opt, mut rel_opt, mut written, mut outlives, mut has_drop, mut cold, mut no_eff, mut no_unwind, mut reg_args, mut direct_abi): (Option<Escapes>, Option<Release>, BitMap2, Vec<Vec<Bool>>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>) = (None, None, bm2_new(0), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut unique_direct: HashMap<usize, usize> = HashMap::new();
+    let mut bshifts: Vec<usize> = Vec::new();
+    join2(par,
+        fn() {
+            let e0 = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+            let (r0, o0) = release_of(p, &e0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+            esc_opt = Some(e0); rel_opt = Some(r0); outlives = o0
+        },
+        fn() {
+            join2(par,
+                fn() {
+                    written = written_params_with(p, &pm.callers, &pm.reach)
+                },
+                fn() {
+                    join2(par,
+                        fn() {
+                            has_drop = make_has_drop(p); cold = diverging_fns_with(p, &pm.callers, &pm.reach);
+                            let ((ef0, nu0), all_nu) = (effect_free_pair(p, &pm.callers, &pm.reach, &direct_set), Vec::filled(p.fns.len(), true));
+                            let ra0 = direct_abi_fns(p, &pm.reach, &all_nu, &direct_set, pm.entry);
+                            direct_abi = map_n(p.fns.len()) { i => get_bool(&ra0, i) and { get_bool(&nu0, i) } };
+                            reg_args = ra0; no_eff = ef0; no_unwind = nu0
+                        },
+                        fn() {
+                            when(not(lib_mode)) {
+                                let scan_h = fn(ud: &mut HashMap<usize, usize>, t0: usize) {
+                                    walk_anf(p, 0, t0) { _, t =>
+                                        let osp = match(p.tms[t]) { Tm::Handle(_, ops, _, _, _) => ops, Tm::HandleTail(_, ops, _, _) => ops, _ => empty() };
+                                        for_n(osp.len) { k => let (o, arm) = p.pairs[osp.start + k]; when(HashMap::get(&pm.dr.direct, &arm)) { dr =>
+                                            let d = *dr; match(HashMap::get(ud, &o)) { None => HashMap::insert(ud, o, d); (), Some(prev) => when(*prev != d) { HashMap::insert(ud, o, NO); () } }
+                                        } }
+                                    }
+                                };
+                                when(pm.has_main) { scan_h(&mut unique_direct, p.main) };
+                                for_n(p.fns.len()) { fi => when(get_bool(&pm.reach, fi) or { get_bool(&direct_set, fi) }) {
+                                    let cs = p.fns[fi]; for_n(cs.len) { ci => scan_h(&mut unique_direct, clause_at(p, cs, ci).body) }
+                                } }
+                            };
+                            bshifts = compute_box_shifts(p, &pm.box_by_text, lib_mode, pm.has_main, pm.entry)
+                        }
+                    )
+                }
+            )
+        }
+    );
+    let esc = match(esc_opt) { Some(v) => v, None => escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach) };
+    let rel = match(rel_opt) { Some(v) => v, None => let (r0, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic); r0 };
+    let g = FullProg {
+        esc: esc, written: written, effects: replace(&mut pm.effects, Effects { resumed_at: HashMap::new(), arity: HashMap::new(), resumptions: bm2_new(0) }),
+        direct: replace(&mut pm.dr.direct, HashMap::new()), direct_takes: replace(&mut pm.dr.takes, HashMap::new()),
+        unique_direct: unique_direct, top: replace(&mut pm.top_s.map, HashMap::new()),
+        cyclic: copy_vec(&pm.cyclic), loops: copy_vec(&pm.loops), cold: cold, named: copy_vec(&pm.named), was_once: copy_vec(&pm.was_once),
+        no_eff: no_eff, no_unwind: no_unwind, reg_args: reg_args, direct_abi: direct_abi,
+        labels: copy_vec(&pm.labels), rel: rel, outlives: outlives, has_drop: has_drop, int8: pm.int8, unit: pm.unit
+    };
+    FullProgState { pm: pm, g: g, box_shift: bshifts, lib_mode: lib_mode, raw_exports: raw_exports, inline_small: inline_small }
+}
+
+pub fn build_core_sfn_proto(p: &Program, g: &FullProg, fi: usize, sid: usize, sg: Sig, sym_name: String, has_p2i: Bool) -> SFn {
+    let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
+    let is_reg = get_bool(&g.reg_args, fi);
+    let is_dir = get_bool(&g.direct_abi, fi);
+    let flat_c = is_flat_caps_fn(p, g, fi, sg);
+    let is_cyc = get_bool(&g.cyclic, fi);
+    let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
+    let has_out = if(is_reg) { not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() } } else { true };
+    let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
+    let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), fn_ret_ty);
+    sf.sym_name = sym_name;
+    sf.has_p2i = has_p2i;
+    sf.is_unw_ret = not(is_dir);
+    sf.inline_hint = if(get_bool(&g.cold, fi)) { int_or(sg.inline_hint, 4usize) } else { sg.inline_hint };
+    let add_p = fn(f: &mut SFn, st: STy, attr: String) {
+        let v = f.val_tys.len();
+        Vec::push(&mut f.val_tys, st);
+        Vec::push(&mut f.params, v);
+        Vec::push(&mut f.param_attrs, attr)
+    };
+    let alias_caps = not(flat_c) and { nc > 0 } and { not(is_cyc) } and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) };
+    if(flat_c) {
+        for_n(nc) { j =>
+            let cl = caps[j];
+            when(cl.size > 0) {
+                let st = match(scalar_sty_of(p, cl)) { Some(s) => s, None => STy::I64 };
+                let attr = if(st is STy::Ptr and { np + j < sg.attrs.len } and { not(p.texts[sg.attrs.start + np + j].is_empty()) }) {
+                    str_cat((p.texts[sg.attrs.start + np + j].as_str(), " nonnull"))
+                } else { String::new() };
+                add_p(&mut sf, st, attr)
+            }
+        }
+    } else when(not(is_reg) or { nc > 0 }) {
+        add_p(&mut sf, STy::Ptr, if(nc == 0) { String::from("readonly nocapture") } else if(alias_caps) { String::from("readonly nonnull") } else { String::new() })
+    };
+    when(has_out) {
+        add_p(&mut sf, STy::Ptr, if(sg.ret.size > 0) {
+            if(sg.ret.align > 1) { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ") align(", sg.ret.align, ")")) }
+            else { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ")")) }
+        } else { String::from("noalias nocapture") })
+    };
+    if(is_reg) {
+        for_n(np) { j =>
+            let pl = params[j];
+            when(pl.size > 0) {
+                match(scalar_sty_of(p, pl)) {
+                    Some(st) =>
+                        let attr = if(st is STy::Ptr) {
+                            let ba = if(j < sg.attrs.len) { p.texts[sg.attrs.start + j].as_str() } else { "" };
+                            if(not(ba.is_empty())) { str_cat((ba, " nonnull")) }
+                            else if(not(bm2_has(&g.written, fi, j))) { String::from("readonly") }
+                            else { String::new() }
+                        } else { String::new() };
+                        add_p(&mut sf, st, attr),
+                    None =>
+                        match(pair_stys_of(p, pl)) {
+                            Some((t0, t1, _)) =>
+                                add_p(&mut sf, t0, String::new());
+                                add_p(&mut sf, t1, String::new()),
+                            None =>
+                                let nc_a = is_cyc or { not(param_escapes_ssa(&g.esc, fi, j)) };
+                                let al_s = if(pl.align > 1) { str_cat((" align(", pl.align, ")")) } else { String::new() };
+                                let attr = if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", pl.size, ")", al_s.as_str())) }
+                                    else { str_cat(("noalias readonly nonnull dereferenceable(", pl.size, ")", al_s.as_str())) };
+                                add_p(&mut sf, STy::Ptr, attr)
+                        }
+                }
+            }
+        }
+    } else {
+        for_n(np) { j =>
+            let sz = params[j].size;
+            let nc_a = is_cyc or { sz == 0 } or { not(param_escapes_ssa(&g.esc, fi, j)) };
+            let al_s = if(params[j].align > 1) { str_cat((" align(", params[j].align, ")")) } else { String::new() };
+            let attr = if(sz > 0) {
+                if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", sz, ")", al_s.as_str())) }
+                else { str_cat(("noalias readonly nonnull dereferenceable(", sz, ")", al_s.as_str())) }
+            } else { String::from("noalias readonly nocapture") };
+            add_p(&mut sf, STy::Ptr, attr)
+        }
+    };
+    sf
+}
+
+fn add_helper_proto_sfn(cx: &mut FullCtx, name: &str, sym: &str, ret_ty: STy, ptys: &Vec<STy>, ih: usize, unw: Bool) -> usize {
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from(name), ret_ty);
+    sf.sym_name = String::from(sym);
+    sf.inline_hint = ih;
+    sf.is_unw_ret = unw;
+    for_n(ptys.len()) { i =>
+        let v = sf.val_tys.len();
+        Vec::push(&mut sf.val_tys, ptys[i]);
+        Vec::push(&mut sf.params, v)
+    };
+    Vec::push(&mut cx.sp.fns, sf);
+    sid
+}
+
+struct SelChunk {
+    emitted: Vec<(usize, SFn)>,
+    extra_fns: Vec<SFn>,
+    extra_owners: Vec<usize>,
+    extra_statics: Vec<Vec<u8>>,
+    ext_names: Vec<String>,
+    has_tls: Bool,
+    err: String
+}
+
+fn lower_sel_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &FullProg, sh: &ParShared) -> SelChunk {
+    let lbase = 1000000000usize;
+    let n_r = fis.len();
+    let mut wcx = FullCtx {
+        sp: new_sprog(),
+        core_to_sfn: copy_vec(&sh.core_to_sfn),
+        todo_fns: Vec::new(),
+        addr_fns: Vec::new(),
+        addr_list: Vec::new(),
+        ext_map: HashMap::new(),
+        desc_static: Vec::new(),
+        loc_static: Vec::new(),
+        core_static: copy_vec(&sh.core_static),
+        box_by_text: copy_vec(&sh.box_by_text),
+        box_shift: copy_vec(&sh.box_shift),
+        names_static: sh.names_static, names_len: sh.names_len,
+        boxes_static: sh.boxes_static, boxes_len: sh.boxes_len,
+        main_res_glob: sh.main_res_glob,
+        handlers_at_fn: sh.handlers_at_fn,
+        near_fn: sh.near_fn, run_fn: sh.run_fn, suspend_fn: sh.suspend_fn, upure_slow_fn: sh.upure_slow_fn,
+        release_fn: sh.release_fn, drop_fn: sh.drop_fn, udivmod128_fn: sh.udivmod128_fn,
+        adapt_fns: copy_vec(&sh.adapt_fns),
+        uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false),
+        raw_exports: sh.raw_exports,
+        inline_small: sh.inline_small,
+        par_mode: true,
+        fn_base: lbase,
+        stat_base: lbase,
+        local_desc: HashMap::new(),
+        local_loc: HashMap::new(),
+        miss_fn: NO,
+        pure_specs: Vec::new(),
+        pure_spec_sids: HashMap::new(),
+        dbg_enabled: false,
+        dbg_var_eid: SNO,
+        core_dbg_vars: HashMap::new(),
+        shard_of: copy_vec(&sh.shard_of),
+        cross_ok: copy_vec(&sh.cross_ok)
+    };
+    let mut emitted: Vec<(usize, SFn)> = Vec::with_capacity((n_r + nc - 1) / nc);
+    let mut extra_owners: Vec<usize> = Vec::new();
+    let mut err = String::new();
+    handle {
+        let mut i = w;
+        while({ i < n_r }) {
+            let fi = fis[i];
+            when(fi < p.fns.len()) {
+                when(sig_of(p, fi)) { sg =>
+                    Vec::clear(&mut wcx.pure_specs);
+                    wcx.pure_spec_sids = HashMap::new();
+                    let e0 = wcx.sp.fns.len();
+                    let sid = wcx.core_to_sfn[fi];
+                    let sf = emit_core_fn_build(&mut wcx, p, g, fi, sid, sg);
+                    let e1 = wcx.sp.fns.len();
+                    for_range(e0, e1) { _ => Vec::push(&mut extra_owners, fi) };
+                    Vec::push(&mut emitted, (sid, sf))
+                }
+            };
+            i = i + nc
+        }
+    }() {
+        _ => (),
+        fail_full(msg) => err = msg
+    };
+    when(err.is_empty() and { wcx.miss_fn != NO }) { err = str_cat(("ssa::full sel miss f", wcx.miss_fn)) };
+    SelChunk {
+        emitted: emitted,
+        extra_fns: wcx.sp.fns,
+        extra_owners: extra_owners,
+        extra_statics: wcx.sp.statics,
+        ext_names: wcx.sp.ext_names,
+        has_tls: wcx.sp.has_tls,
+        err: err
+    }
+}
+
+fn lower_sel_workers_par(wlo: usize, whi: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &FullProg, sh: &ParShared) -> Vec<SelChunk> {
+    if(whi <= wlo) { Vec::new() }
+    else if(whi - wlo == 1) {
+        let mut v: Vec<SelChunk> = Vec::with_capacity(1);
+        Vec::push(&mut v, lower_sel_chunk_strided(wlo, nc, fis, p, g, sh));
+        v
+    } else {
+        let mid = wlo + (whi - wlo) / 2;
+        let (mut l, mut r): (Vec<SelChunk>, Vec<SelChunk>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = lower_sel_workers_par(wlo, mid, nc, fis, p, g, sh); 0 },
+            fn() -> i64 { r = lower_sel_workers_par(mid, whi, nc, fis, p, g, sh); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+pub struct SelectiveSsaResult {
+    pub sp: SProg,
+    pub core_to_sfn: Vec<usize>,
+    pub root_helper_sids: Vec<usize>,
+    pub extra_by_core: Vec<(usize, usize)>
+}
+
+pub fn lower_selective_to_ssa(
+    p: &Program, st: &FullProgState, live_core: &Vec<usize>, need_lower: &Vec<Bool>, lazy_lower: &Vec<Bool>,
+    shard_of: &Vec<usize>, cross_ok: &Vec<Bool>, core_syms: &Vec<String>, core_p2i: &Vec<Bool>, core_addr_fns: &Vec<Bool>, emit_root_helpers: Bool
+) -> Result<SelectiveSsaResult, String> {
+    let pm = &st.pm;
+    let g = &st.g;
+    let mut sp = new_sprog(); sp.has_tls = true;
+    let main_glob = if(not(st.lib_mode) and { pm.has_main }) { let gid = sp.globals.len(); Vec::push(&mut sp.globals, SGlobal { name: String::from("glo3_main_result"), size: 8, is_global: true }); gid } else { SNO };
+    let mut cx = FullCtx {
+        sp: sp, core_to_sfn: Vec::filled(p.fns.len(), SNO), todo_fns: Vec::new(), addr_fns: copy_vec(core_addr_fns), addr_list: Vec::new(),
+        ext_map: HashMap::new(), desc_static: Vec::filled(p.lays.len(), SNO), loc_static: Vec::filled(p.loc_texts.len(), SNO), core_static: Vec::with_capacity(p.statics.len()),
+        box_by_text: copy_vec(&pm.box_by_text), box_shift: copy_vec(&st.box_shift), names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
+        handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
+        uses_release: emit_root_helpers, uses_drop: emit_root_helpers, uses_adapt: Vec::filled(6, emit_root_helpers), raw_exports: st.raw_exports, inline_small: st.inline_small,
+        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), local_loc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
+        dbg_enabled: false, dbg_var_eid: SNO, core_dbg_vars: HashMap::new(), shard_of: copy_vec(shard_of), cross_ok: copy_vec(cross_ok)
+    };
+    cx.names_static = add_static_bytes(&mut cx, &pm.names); cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
+    for_n(p.statics.len()) { k => let ssp = p.statics[k]; let bs = map_n(ssp.len) { j => p.nums[ssp.start + j] }; let sid = add_static_bytes(&mut cx, &bs); Vec::push(&mut cx.core_static, sid) };
+
+    let mut root_helper_sids: Vec<usize> = Vec::new();
+    let mut lower_list: Vec<usize> = Vec::new();
+    let mut lowered_core = Vec::filled(p.fns.len(), false);
+    // 1. Reserve or build prototype SFn for every live Core function first.
+    for_n(live_core.len()) { li =>
+        let fi = live_core[li];
+        when(fi < p.fns.len() and { cx.core_to_sfn[fi] == SNO }) {
+            let sid = cx.sp.fns.len();
+            cx.core_to_sfn[fi] = sid;
+            let sym = clone(&core_syms[fi]);
+            let p2i = core_p2i[fi];
+            if(fi < need_lower.len() and { need_lower[fi] }) {
+                let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+                sf.sym_name = sym; sf.has_p2i = p2i;
+                Vec::push(&mut cx.sp.fns, sf);
+                Vec::push(&mut lower_list, fi);
+                lowered_core[fi] = true
+            } else {
+                let sf = match(sig_of(p, fi)) {
+                    Some(sg) => build_core_sfn_proto(p, g, fi, sid, sg, sym, p2i),
+                    None => let mut s0 = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32); s0.sym_name = sym; s0.has_p2i = p2i; s0
+                };
+                Vec::push(&mut cx.sp.fns, sf)
+            }
+        }
+    };
+
+    let mut extra_by_core: Vec<(usize, usize)> = Vec::new();
+    let mut err = String::new();
+    handle {
+        if(emit_root_helpers) {
+            let h1 = ensure_handlers_at_fn(&mut cx); cx.sp.fns[h1].sym_name = String::from("__glo_fn_1"); Vec::push(&mut root_helper_sids, h1);
+            let h2 = ensure_near_fn(&mut cx); cx.sp.fns[h2].sym_name = String::from("__glo_fn_2"); Vec::push(&mut root_helper_sids, h2);
+            let h3 = ensure_run_fn(&mut cx); cx.sp.fns[h3].sym_name = String::from("__glo_fn_3"); Vec::push(&mut root_helper_sids, h3);
+            let h4 = ensure_suspend_fn(&mut cx); cx.sp.fns[h4].sym_name = String::from("__glo_fn_4"); Vec::push(&mut root_helper_sids, h4);
+            let h5 = ensure_upure_slow_fn(&mut cx); cx.sp.fns[h5].sym_name = String::from("__glo_fn_5"); Vec::push(&mut root_helper_sids, h5);
+            let h6 = ensure_release_stub(&mut cx); cx.sp.fns[h6].sym_name = String::from("__glo_fn_6"); Vec::push(&mut root_helper_sids, h6);
+            let h7 = ensure_drop_stub(&mut cx); cx.sp.fns[h7].sym_name = String::from("__glo_fn_7"); Vec::push(&mut root_helper_sids, h7);
+            let h8 = ensure_udivmod128_fn(&mut cx); cx.sp.fns[h8].sym_name = String::from("__glo_fn_8"); Vec::push(&mut root_helper_sids, h8);
+            for_n(6) { k =>
+                let ha = ensure_adapt_fn(&mut cx, k);
+                cx.sp.fns[ha].sym_name = str_cat(("__glo_fn_", 9usize + k));
+                Vec::push(&mut root_helper_sids, ha)
+            };
+            when(not(st.lib_mode) and { pm.has_main } and { pm.entry != NO }) {
+                when(sig_of(p, pm.entry)) { sg =>
+                    let b0 = cx.sp.fns.len();
+                    emit_runtime_main(&mut cx, p, pm.entry, sg);
+                    when(b0 < cx.sp.fns.len()) { cx.sp.fns[b0].sym_name = String::from("__glo_fn_15") };
+                    for_range(b0, cx.sp.fns.len()) { si => Vec::push(&mut root_helper_sids, si) }
+                }
+            };
+            for_n(p.exports.len()) { k =>
+                when(p.exports[k].export_kind == EXP_C) {
+                    let b0 = cx.sp.fns.len();
+                    emit_c_export_wrapper(&mut cx, p, &p.exports[k]);
+                    for_range(b0, cx.sp.fns.len()) { si => Vec::push(&mut root_helper_sids, si) }
+                }
+            };
+            finalize_release_and_drop(&mut cx, p, g);
+            when(cx.release_fn != SNO) { cx.sp.fns[cx.release_fn].sym_name = String::from("__glo_fn_6") };
+            when(cx.drop_fn != SNO) { cx.sp.fns[cx.drop_fn].sym_name = String::from("__glo_fn_7") }
+        } else {
+            cx.handlers_at_fn = add_helper_proto_sfn(&mut cx, "glo3_handlers_at", "__glo_fn_1", STy::Ptr, &Vec::new(), 0usize, false);
+            cx.near_fn = add_helper_proto_sfn(&mut cx, "glo3_near", "__glo_fn_2", STy::Ptr, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr]), INLINE_NEVER, false);
+            cx.run_fn = add_helper_proto_sfn(&mut cx, "glo3_run", "__glo_fn_3", STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
+            cx.suspend_fn = add_helper_proto_sfn(&mut cx, "glo3_suspend", "__glo_fn_4", STy::Ptr, &Vec::from_array([STy::I64, STy::Ptr]), INLINE_NEVER, false);
+            cx.upure_slow_fn = add_helper_proto_sfn(&mut cx, "glo3_upure_slow", "__glo_fn_5", STy::I32, &Vec::from_array([STy::Ptr, STy::I64, STy::Ptr, STy::I64, STy::I64, STy::I8, STy::Ptr]), 4usize, true);
+            cx.release_fn = add_helper_proto_sfn(&mut cx, "glo3_release", "__glo_fn_6", STy::Void, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
+            cx.drop_fn = add_helper_proto_sfn(&mut cx, "glo3_drop_callable", "__glo_fn_7", STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr]), 0usize, false);
+            cx.udivmod128_fn = add_helper_proto_sfn(&mut cx, "__glo_udivmod128", "__glo_fn_8", STy::Void, &Vec::from_array([STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr, STy::Ptr]), 0usize, false);
+            for_n(6) { k =>
+                let sym = str_cat(("__glo_fn_", 9usize + k));
+                let nm = str_cat(("glo3_adapt", k));
+                cx.adapt_fns[k] = add_helper_proto_sfn(&mut cx, nm.as_str(), sym.as_str(), STy::I64, &Vec::from_array([STy::Ptr, STy::Ptr, STy::I64, STy::I64, STy::I64, STy::I64, STy::I64, STy::Ptr]), 0usize, false)
+            }
+        };
+
+        let has_lazy = any_of(lazy_lower.len()) { i => lazy_lower[i] };
+        let mut scan_sids: Vec<usize> = Vec::new();
+        when(has_lazy and { emit_root_helpers }) {
+            for_n(root_helper_sids.len()) { i => Vec::push(&mut scan_sids, root_helper_sids[i]) }
+        };
+        let sh = ParShared {
+            core_to_sfn: copy_vec(&cx.core_to_sfn), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text), box_shift: copy_vec(&cx.box_shift),
+            names_static: cx.names_static, names_len: cx.names_len, boxes_static: cx.boxes_static, boxes_len: cx.boxes_len, main_res_glob: cx.main_res_glob,
+            handlers_at_fn: cx.handlers_at_fn, near_fn: cx.near_fn, run_fn: cx.run_fn, suspend_fn: cx.suspend_fn, upure_slow_fn: cx.upure_slow_fn, release_fn: cx.release_fn, drop_fn: cx.drop_fn,
+            udivmod128_fn: cx.udivmod128_fn, adapt_fns: copy_vec(&cx.adapt_fns), raw_exports: cx.raw_exports, inline_small: cx.inline_small, shard_of: copy_vec(shard_of), cross_ok: copy_vec(cross_ok)
+        };
+        let lbase = 1000000000usize;
+        let nc0 = os_available_parallelism() as usize;
+        let nc_max = if(nc0 < 2) { 2 } else if(nc0 > 32) { 32 } else { nc0 };
+
+        // 3. Wavefront parallel lowering: lower eager dirty fns, then only lazy intra-shard `%` fns actually referenced!
+        let mut wave = lower_list;
+        while({ wave.len() > 0 or { scan_sids.len() > 0 } }) {
+            when(wave.len() > 0) {
+                let mut chunks = if(wave.len() >= 16 and { nc0 > 1 }) {
+                    let n0 = wave.len() / 8;
+                    let nc = if(n0 < 2) { 2usize } else if(n0 > nc_max) { nc_max } else { n0 };
+                    lower_sel_workers_par(0, nc, nc, &wave, p, g, &sh)
+                } else {
+                    Vec::from_array([lower_sel_chunk_strided(0, 1, &wave, p, g, &sh)])
+                };
+                let mut remap_batches: Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)> = Vec::with_capacity(chunks.len());
+                for_n(chunks.len()) { ci =>
+                    when(not(chunks[ci].err.is_empty()) and { err.is_empty() }) { let ce = &chunks[ci].err; err = clone(ce) };
+                    when(chunks[ci].has_tls) { cx.sp.has_tls = true };
+                    let (fn_off, stat_off) = (cx.sp.fns.len(), cx.sp.statics.len());
+                    let ext_remap = map_n(chunks[ci].ext_names.len()) { j => intern_ext(&mut cx, chunks[ci].ext_names[j].as_str()) };
+                    Vec::append(&mut cx.sp.statics, replace(&mut chunks[ci].extra_statics, Vec::new()));
+                    let mut efns = replace(&mut chunks[ci].extra_fns, Vec::new());
+                    let eowns = replace(&mut chunks[ci].extra_owners, Vec::new());
+                    for_n(efns.len()) { j =>
+                        let (mut sf, nid) = (replace(&mut efns[j], new_sfn(0, NO, String::new(), STy::Void)), fn_off + j);
+                        sf.id = nid;
+                        when(not(sf.name.as_str().starts_with("g_fbody"))) { sf.name = str_cat(("g_x", nid)) };
+                        sf.sym_name = str_cat(("__glo_fn_", nid));
+                        remap_sfn(&mut sf, lbase, fn_off, lbase, stat_off, &ext_remap);
+                        Vec::push(&mut cx.sp.fns, sf);
+                        when(has_lazy) { Vec::push(&mut scan_sids, nid) };
+                        when(j < eowns.len()) { Vec::push(&mut extra_by_core, (eowns[j], nid)) }
+                    };
+                    let em = replace(&mut chunks[ci].emitted, Vec::new());
+                    Vec::push(&mut remap_batches, (em, fn_off, stat_off, ext_remap))
+                };
+                let mut remapped = remap_emitted_par(remap_batches, lbase);
+                for_n(remapped.len()) { ci =>
+                    let mut em = replace(&mut remapped[ci], Vec::new());
+                    while({ em.len() > 0 }) {
+                        when(Vec::pop(&mut em)) { (sid, mut sf) =>
+                            let cfi = sf.core_id;
+                            when(cfi < core_syms.len()) { sf.sym_name = clone(&core_syms[cfi]); sf.has_p2i = core_p2i[cfi] };
+                            cx.sp.fns[sid] = sf;
+                            when(has_lazy) { Vec::push(&mut scan_sids, sid) }
+                        }
+                    }
+                };
+                Vec::clear(&mut wave)
+            };
+            when(has_lazy and { scan_sids.len() > 0 }) {
+                let to_scan = replace(&mut scan_sids, Vec::new());
+                for_n(to_scan.len()) { si =>
+                    let sid = to_scan[si];
+                    when(sid < cx.sp.fns.len()) {
+                        let insts = &cx.sp.fns[sid].insts;
+                        for_n(insts.len()) { ii =>
+                            let cid = match(insts[ii].op) {
+                                SOp::Call(c, _) => c,
+                                SOp::FnAddr(c) => c,
+                                _ => SNO
+                            };
+                            when(cid != SNO and { cid < cx.sp.fns.len() }) {
+                                let cfi = cx.sp.fns[cid].core_id;
+                                when(cfi < lazy_lower.len() and { lazy_lower[cfi] } and { not(lowered_core[cfi]) }) {
+                                    lowered_core[cfi] = true;
+                                    Vec::push(&mut wave, cfi)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }() { _ => (), fail_full(msg) => err = msg };
+    if(not(err.is_empty())) { Err(err) } else {
+        Ok(SelectiveSsaResult {
+            sp: cx.sp,
+            core_to_sfn: cx.core_to_sfn,
+            root_helper_sids: root_helper_sids,
+            extra_by_core: extra_by_core
+        })
+    }
 }

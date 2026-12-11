@@ -173,10 +173,12 @@ fn check_fn_decl(p: &Program, cx: &mut Cx, d: usize, mangle_block: Bool) {
     }
 }
 
-pub fn check(p: &Program) -> Cx { check_inner(p, true) }
-pub fn check_fast(p: &Program) -> Cx { check_inner(p, false) }
+pub fn check(p: &Program) -> Cx { let empty: Vec<Bool> = Vec::new(); check_inner_skip(p, true, &empty) }
+pub fn check_fast(p: &Program) -> Cx { let empty: Vec<Bool> = Vec::new(); check_inner_skip(p, false, &empty) }
+pub fn check_fast_skip(p: &Program, skip_file: &Vec<Bool>) -> Cx { check_inner_skip(p, false, skip_file) }
 
 fn has_const_block_cst(t: &Tree, n: usize) -> Bool {
+    when(n >= t.nodes.len()) { return(false, @has_const_block_cst) };
     let last = n + t.nodes[n].size;
     any_of(last - n + 1) { off => t.nodes[n + off].kind == Kind::ConstBlock }
 }
@@ -369,25 +371,56 @@ fn check_pub_privacy(p: &Program, cx: &mut Cx) {
     }
 }
 
-fn check_inner(p: &Program, record_hover: Bool) -> Cx {
+pub fn prepare_cx(p: &Program) -> Cx {
+    let mut cx = new_cx(p); cx.record_hover = false; collect_impls(p, &mut cx);
+    check_uninhabited_types(p, &mut cx);
+    check_impl_coherence(p, &mut cx);
+    check_op_quantities(p, &mut cx);
+    check_pub_privacy(p, &mut cx);
+    cx
+}
+
+pub fn check_bodies_skip(p: &Program, cx: &mut Cx, skip_file: &Vec<Bool>) {
+    let is_skip = fn(f: usize) -> Bool { f < skip_file.len() and { skip_file[f] } };
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(f != NO and { not(p.files[f].library) } and { not(is_skip(f)) or { has_const_block_cst(ftree(p, f), p.decls[d].node) } }) {
+            check_fn_decl(p, cx, d, true)
+        }
+    };
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) }) {
+            let ct = const_type(p, cx, d);
+            if(has_const_block_cst(ftree(p, f), p.decls[d].node)) { check_const_val_keep(p, cx, f, p.decls[d].home, d, p.decls[d].node, ct); () }
+            else { check_const_val(p, cx, f, p.decls[d].home, d, p.decls[d].node, ct); () };
+            eval_const_decl(p, cx, d)
+        }
+    };
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }
+             and { not(is_skip(f)) or { has_const_block_cst(ftree(p, f), p.decls[d].node) } }) {
+            check_default_method(p, cx, d)
+        }
+    };
+    for_n(cx.impl_fns.len()) { j =>
+        let (ii, fnode) = cx.impl_fns[j];
+        let im_f = cx.impls[ii].file;
+        when(not(p.files[im_f].library) and { not(is_skip(im_f)) or { has_const_block_cst(ftree(p, im_f), fnode) } }) {
+            check_impl_fn(p, cx, j)
+        }
+    };
+    eval_all_const_blocks(p, cx)
+}
+
+fn check_inner_skip(p: &Program, record_hover: Bool, skip_file: &Vec<Bool>) -> Cx {
     let mut cx = new_cx(p); cx.record_hover = record_hover; collect_impls(p, &mut cx);
     check_uninhabited_types(p, &mut cx);
     check_impl_coherence(p, &mut cx);
     check_op_quantities(p, &mut cx);
     check_pub_privacy(p, &mut cx);
-    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(f != NO and { not(p.files[f].library) }) { check_fn_decl(p, &mut cx, d, true) } };
-    for_n(p.decls.len()) { d =>
-        let f = p.decls[d].file;
-        when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) }) {
-            let ct = const_type(p, &mut cx, d);
-            if(has_const_block_cst(ftree(p, f), p.decls[d].node)) { check_const_val_keep(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () }
-            else { check_const_val(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () };
-            eval_const_decl(p, &mut cx, d)
-        }
-    };
-    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) { check_default_method(p, &mut cx, d) } };
-    for_n(cx.impl_fns.len()) { j => when(not(p.files[cx.impls[cx.impl_fns[j].0].file].library)) { check_impl_fn(p, &mut cx, j) } };
-    eval_all_const_blocks(p, &mut cx);
+    check_bodies_skip(p, &mut cx, skip_file);
     cx
 }
 

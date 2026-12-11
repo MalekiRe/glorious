@@ -159,7 +159,8 @@ pub struct SFn {
     pub mem_kind: usize, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>,
     pub dbg_name: String, pub dbg_file: usize, pub dbg_line: usize, pub dbg_col: usize,
     pub dbg_body_line: usize, pub dbg_ret_line: usize, pub dbg_ret_col: usize, pub dbg_calls: Vec<SCallLoc>,
-    pub dbg_vars: Vec<SDbgVar>
+    pub dbg_vars: Vec<SDbgVar>,
+    pub sym_name: String, pub has_p2i: Bool
 }
 
 pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
@@ -190,7 +191,8 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
         mem_kind: 0, is_acyclic: false, is_unw_ret: false, param_attrs: Vec::new(),
         dbg_name: String::new(), dbg_file: SNO, dbg_line: 0, dbg_col: 0,
         dbg_body_line: 0, dbg_ret_line: 0, dbg_ret_col: 0, dbg_calls: Vec::new(),
-        dbg_vars: Vec::new()
+        dbg_vars: Vec::new(),
+        sym_name: String::new(), has_p2i: false
     }
 }
 
