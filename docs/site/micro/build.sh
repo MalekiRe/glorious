@@ -270,9 +270,9 @@ SECTIONS = [
             },
             {
                 "id": "03_scoped_labels",
-                "title": "First-Class @label & Guaranteed Cleanup",
-                "subtitle": "Zero-cost scoped jumps via @search and generic L: Label<T> with deterministic defer.",
-                "badges": ["@label", "defer", "Zero-Cost Jump"],
+                "title": "First-Class @label, .?(@label) & Cleanup",
+                "subtitle": "Zero-cost scoped jumps via @search, explicit .?(@label) error propagation, and deterministic defer.",
+                "badges": ["@label", ".?(@label)", "defer"],
                 "defaultTab": "output",
             },
             {
@@ -336,9 +336,9 @@ SECTIONS = [
             },
             {
                 "id": "11_zero_color_async",
-                "title": "Zero-Color Spawn & AsyncSleep",
-                "subtitle": "Linux epoll/timerfd fibers + work-stealing linear Task<T> pool with zero async fn coloring.",
-                "badges": ["std::reactor", "std::task", "Zero Coloring"],
+                "title": "Zero-Color .await & Linear Tasks",
+                "subtitle": "Postfix .await on linear Use<[1, 1]> Task<T> + work-stealing pool with zero async fn coloring.",
+                "badges": [".await", "Linear Task<T>", "Zero Coloring"],
                 "defaultTab": "output",
             },
         ],

@@ -122,10 +122,19 @@ where F: Fn<(usize,), Output = Result<T, Err>, Effects = E> {
     body(attempts)
 }
 
+fn parse_port(raw: Option<&str>) -> Result<i64, &'static str> {
+    let text = raw.ok_or("missing port").?(@parse_port);
+    let port = text.parse_int().ok_or("not an integer").?(@parse_port);
+    if(port < 1 or { port > 65535 }) { return(Err("out of range"), @parse_port) };
+    Ok(port)
+}
+
 fn main() / {Console} {
     unless(10 < 3) {
         println("unless: condition was false, ran body")
     };
+    let port = parse_port(Some("8080")) else { _ => 0 };
+    println(str_cat(("parsed port via .?(@parse_port): ", port)));
 
     let outcome = retry(3) { attempt =>
         println(str_cat(("attempt #", attempt, "...")));
@@ -325,17 +334,17 @@ fn transfer(db: &mut Db, amount: u64) -> Result<(), DbErr> {
     otherLang: 'rust',
     otherLabel: 'Rust (async fn Coloring + Pin + Mocks)',
     takeaway: 'One Glorious function with `/ {Net, Clock}` runs synchronously in tests, concurrently on Linux epoll + work-stealing pool, inside GPU kernels via Hostcall, and in browsers via WASM — just swap the handler at the edge.',
-    glorious: `// Glorious — One function, zero coloring, zero Pin, zero mocks
-fn fetch_with_retry(url: &str) -> Result<String, NetErr> / {Net, Clock} {
-    for(1..3) { attempt =>
-        if(http_get(url)) { body => return(Ok(body), @fetch_with_retry) };
-        sleep_ms(100 * attempt)
-    };
-    http_get(url)
+    glorious: `// Glorious — One function, postfix .await, zero coloring, zero Pin
+fn fetch_pair(a: &str, b: &str) -> Result<(String, String), NetErr> / {Reactor, Net, Clock} {
+    let t1 = spawn_task { http_get(a) };
+    let t2 = spawn_task { http_get(b) };
+    let body_a = t1.await.?(@fetch_pair);
+    let body_b = t2.await.?(@fetch_pair);
+    Ok((body_a, body_b))
 }
 
 // Unit test: deterministic 0ms in-memory handler
-// Production: wrap in run_reactor_pool(...) or run_browser_host(...)`,
+// Production: wrap in run_reactor(...) or run_browser_host(...)`,
     other: `// Rust — Colored async fn, Pin, Send + Sync bounds, trait mocks
 #[async_trait] // or manual Pin<Box<dyn Future<...>>>
 trait HttpClient: Send + Sync {

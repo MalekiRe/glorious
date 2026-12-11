@@ -1,9 +1,11 @@
-// Zero-color concurrency: NO `async fn` split, NO `Pin`, NO colored call chains!
-// `AsyncSleep` + `spawn_fiber` run on Linux `epoll` + `timerfd`, while linear
-// `Task<T>` (`Spawn`) runs identically on `run_inline` or a work-stealing pool.
+// Zero-color concurrency with postfix `.await`: NO `async fn` split, NO `Pin`!
+// `spawn_task { ... }` returns a linear `Use<[1, 1]>` `Task<T>` that MUST be
+// `.await`ed or cancelled, while `Spawn` tasks run identically inline or on a pool.
 
-use std::reactor::{run_reactor, spawn_fiber, sleep_ms};
-use std::task::{Spawn, TaskControl, spawn, join, run_inline, run_pool};
+use std::reactor::{Reactor, AsyncSleep, AsyncIo, run_reactor, sleep_ms};
+use std::task::{Spawn, TaskControl, spawn, spawn_task, join, run_inline, run_pool};
+use std::time::{Sleep, Clock};
+use std::net::{Net};
 
 fn fib(n: i64) -> i64 {
     if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) }
@@ -18,19 +20,22 @@ fn compute_parallel() -> i64 / {Spawn<i64>, TaskControl<i64>} {
 }
 
 fn main() / {Console} {
-    run_reactor(fn() {
-        spawn_fiber(fn() {
+    let total = run_reactor(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        println("reactor root spawning 2 linear tasks");
+        let a = spawn_task {
             sleep_ms(25u64);
-            println("fiber A woke after 25ms")
-        });
-        spawn_fiber(fn() {
+            println("task A woke after 25ms");
+            fib(18)
+        };
+        let b = spawn_task {
             sleep_ms(10u64);
-            println("fiber B woke after 10ms")
-        });
-        println("reactor root spawned 2 fibers")
+            println("task B woke after 10ms");
+            fib(19)
+        };
+        a.await + b.await
     });
 
     let seq = run_inline(fn() { compute_parallel() });
     let par = run_pool(2usize, fn() { compute_parallel() });
-    println(str_cat(("Spawn linear tasks: inline=", seq, " pool=", par)))
+    println(str_cat((".await total=", total, " | inline=", seq, " pool=", par)))
 }

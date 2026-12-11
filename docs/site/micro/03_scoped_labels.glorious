@@ -1,6 +1,7 @@
-// First-class `@label` & zero-cost early `return(val, @label)`:
+// First-class `@label`, zero-cost `return(val, @label)`, and `.?(@label)`:
 // Every function has an implicit `@fn_name` label, `@block { ... }` creates
-// a scoped jump target, and `defer` cleanups ALWAYS run on exit.
+// a scoped jump target, `defer` ALWAYS runs on exit, and `.?(@label)`
+// propagates `Result` errors explicitly to whichever label you choose.
 
 fn guard_if<T, L>(cond: Bool, val: T, out: L)
 where L: Label<T> {
@@ -23,7 +24,17 @@ fn find_pair(limit: usize, target: usize) -> String / {Console} {
     }
 }
 
+fn parse_port(raw: Option<&str>) -> Result<i64, String> {
+    let text = raw.ok_or(String::from("missing port")).?(@parse_port);
+    let port = text.parse_int().ok_or(String::from("bad int")).?(@parse_port);
+    if(port < 1 or { port > 65535 }) { return(Err(String::from("out of range")), @parse_port) };
+    Ok(port)
+}
+
 fn main() / {Console} {
     println(find_pair(10, 42));
-    println(find_pair(5, 99))
+    println(find_pair(5, 99));
+    let p1 = parse_port(Some("8080")) else { _ => -1 };
+    let p2 = parse_port(Some("oops")) else { _ => -1 };
+    println(str_cat(("ports via .?(@parse_port): ok=", p1, " err=", p2)))
 }
