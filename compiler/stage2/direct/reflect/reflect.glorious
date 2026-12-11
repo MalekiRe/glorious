@@ -20,17 +20,20 @@ use super::anf::{
 use super::layout::{abort_lower};
 use super::env::{
     LowerEnv, ctors_of_type, ctor_tag_of, lower_bool, lower_str_val, lower_ty,
-    resolve_deep, ensure_fn_at, resolve_method_call_core, resolve_free_ufcs
+    resolve_deep, ensure_fn_at, resolve_method_call_core_ex, resolve_free_ufcs
 };
 
-pub fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
-    let (res, base) = resolve_method_call_core(p, cx, le, recv_store_ty, mname, trait_hint, call_ty_store);
-    if(res.is_some()) { return(res, @resolve_method_call) };
-    if(base == NONE) { return(None, @resolve_method_call) };
+pub fn resolve_method_call_ex(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize, explicit_targs: &Vec<usize>, trait_args: &Vec<usize>, exact_self: Bool) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
+    let (res, base) = resolve_method_call_core_ex(p, cx, le, recv_store_ty, mname, trait_hint, call_ty_store, explicit_targs, trait_args, exact_self);
+    if(res.is_some()) { return(res, @resolve_method_call_ex) };
+    if(base == NONE) { return(None, @resolve_method_call_ex) };
     if(le.reflect_trait != NONE and { trait_hint == le.reflect_trait } and { mname == "raw_info" or { mname == "describe_as" } or { mname == "set_from" } }) {
-        if(synthesize_reflect_method(p, cx, le, base, mname)) { r => return(Some(r), @resolve_method_call) };
+        if(synthesize_reflect_method(p, cx, le, base, mname)) { r => return(Some(r), @resolve_method_call_ex) };
     };
     if(trait_hint == NONE) { resolve_free_ufcs(p, cx, le, base, mname, call_ty_store) } else { None }
+}
+pub fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
+    resolve_method_call_ex(p, cx, le, recv_store_ty, mname, trait_hint, call_ty_store, &Vec::new(), &Vec::new(), false)
 }
 
 fn find_std_reflect_decl(p: &Source, kind: i64, name: &str) -> usize {

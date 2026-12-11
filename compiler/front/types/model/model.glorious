@@ -483,7 +483,7 @@ fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool { all_of(count
 
 pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
     let x = find_mut(s, t); let n = s.nodes[x];
-    if(n.k == T_PARAM) { if(n.h == NONE) { fresh(s) } else if(n.h < args.len()) { args[n.h] } else { x } }
+    if(n.k == T_PARAM) { if(n.h == NONE) { fresh(s) } else if(n.h < args.len() and { args[n.h] != NONE }) { args[n.h] } else { x } }
     else if(n.k == T_LIFE and { n.m == 1 }) { if(n.h < args.len() and { args[n.h] != NONE } and { s.nodes[find(s, args[n.h])].k == T_LIFE }) { args[n.h] } else { x } }
     else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.k != T_ROW } and { n.n == 0 } }) { x }
     else {

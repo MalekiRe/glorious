@@ -4019,6 +4019,13 @@ pub fn plan_ssa_bc_shards(
         let fun = st_r.g.rel.owned_list[k].0;
         if(fun < nf and { core_addr_fns[fun] }) { ext_ref_core[fun] = true };
     };
+    if(any_of(p.tms.len()) { ti => match(p.tms[ti]) { Tm::Host(9, _, _) => true, _ => false } }) {
+        for(0..nf) { fi =>
+            if(core_addr_fns[fi] and { fi < p.names.len() } and { not(p.names[fi].is_empty()) } and { not(p.names[fi].as_str().starts_with("%")) }) {
+                ext_ref_core[fi] = true
+            };
+        }
+    };
     let core_avail_lim = if(opt_level == 0) { 0usize } else if(eff2 <= 8) { 24usize } else { 12usize };
     let user_leaf_lim = if(opt_level == 0) { 0usize } else if(eff2 <= 8) { 16usize } else { 8usize };
     for(0..n_live) { li =>

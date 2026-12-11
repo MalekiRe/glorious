@@ -89,27 +89,39 @@ fn with_one(xs: &Vec<String>, x: &str, first: Bool) -> Vec<String> {
 
 fn tuple_text() -> String {
     let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
+    let vars = ["v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"];
     let mut out = String::from("\n// Synthesized `std::tuple` impls.\n");
     for(0..17) { n =>
         let ps = map_n(n) { i => String::from(names[i]) };
+        let vs = map_n(n) { i => String::from(vars[i]) };
         let gen = if(n == 0) { String::new() } else { "<" + joined(&ps) + ">" };
         let (t, nest, jp) = (tuple_of(&ps), nested_of(&ps), joined(&ps));
+        let (vt, vnest, jv) = (tuple_of(&vs), nested_of(&vs), joined(&vs));
         let (wr, wtx) = (joined(&with_one(&ps, "R", false)), joined(&with_one(&ps, "TX", false)));
         let (pushed, prepended) = (tuple_of(&with_one(&ps, "TX", false)), tuple_of(&with_one(&ps, "TX", true)));
+        let (vpushed, vprepended) = (tuple_of(&with_one(&vs, "x", false)), tuple_of(&with_one(&vs, "x", true)));
         let wf = joined(&with_one(&with_one(&ps, "TO", false), "TF", false));
+        let nest_body = if(n == 0) { String::from("()") } else { "let " + &vt + " = t; " + &vnest };
+        let flat_body = if(n == 0) { String::from("()") } else { "let " + &vnest + " = n; " + &vt };
+        let call_body = if(n == 0) { String::from("(*f)()") } else { "let " + &vnest + " = args; (*f)(" + &jv + ")" };
+        let push_body = if(n == 0) { String::from("(x,)") } else { "let " + &vt + " = t; " + &vpushed };
+        let prep_body = if(n == 0) { String::from("(x,)") } else { "let " + &vt + " = t; " + &vprepended };
+        let apply_body = if(n == 0) { String::from("(*f)()") } else { "let " + &vt + " = t; (*f)(" + &jv + ")" };
         push_parts(&mut out, (
-            ("impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ", &t, ") -> ", &nest, " { () } fn flat(n: ", &nest),
-            (") -> ", &t, " { () } }\nimpl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest, "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest),
-            (") -> R { () } }\nimpl<", &wtx, "> Push<TX> for ", &t, " { type Out = ", &pushed, "; fn push(t: ", &t, ", x: TX) -> ", &pushed, " { () } }\n"),
-            ("impl<", &wtx, "> Prepend<TX> for ", &t, " { type Out = ", &prepended, "; fn prepend(x: TX, t: ", &t, ") -> ", &prepended, " { () } }\n")
+            ("impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ", &t, ") -> ", &nest, " { ", &nest_body, " } fn flat(n: ", &nest),
+            (") -> ", &t, " { ", &flat_body, " } }\nimpl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest, "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest),
+            (") -> R { ", &call_body, " } }\nimpl<", &wtx, "> Push<TX> for ", &t, " { type Out = ", &pushed, "; fn push(t: ", &t, ", x: TX) -> ", &pushed, " { ", &push_body, " } }\n"),
+            ("impl<", &wtx, "> Prepend<TX> for ", &t, " { type Out = ", &prepended, "; fn prepend(x: TX, t: ", &t, ") -> ", &prepended, " { ", &prep_body, " } }\n")
         ));
         if(n > 0) {
             let rest = map_n(n - 1) { i => String::from(names[i + 1]) }; let rt = tuple_of(&rest);
-            push_parts(&mut out, ("impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt, "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { () } }\n"))
+            let vrest = map_n(n - 1) { i => String::from(vars[i + 1]) }; let vrt = tuple_of(&vrest);
+            let split_body = "let " + &vt + " = t; (v0, " + &vrt + ")";
+            push_parts(&mut out, ("impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt, "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { ", &split_body, " } }\n"))
         };
         push_parts(&mut out, (
-            ("impl<", &wf, ", TE: EffectRow> Apply<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = TE> { type Effects = TE; fn apply_parts(f: &TF, t: ", &t, ") -> TO / TE { () } }\n"),
-            ("impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ", &t, ") -> TO / {std::thread::Threads} { () } }\n")
+            ("impl<", &wf, ", TE: EffectRow> Apply<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = TE> { type Effects = TE; fn apply_parts(f: &TF, t: ", &t, ") -> TO / TE { ", &apply_body, " } }\n"),
+            ("impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ", &t, ") -> TO / {std::thread::Threads} { ", &apply_body, " } }\n")
         ))
     };
     out

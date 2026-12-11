@@ -173,7 +173,13 @@ pub fn mark_borrowed(m: &mut HashMap<usize, usize>, lid: usize, bit: usize) {
 }
 pub fn scan_borrowed_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, usize>) {
     match(cx.hir.ex[e]) {
-        HExpr::Borrow(inner, flags) => if(hir_borrow_stars(flags) == 0) { if(root_place_local(cx, inner)) { (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 }) }; };,
+        HExpr::Borrow(inner, flags) =>
+            if(hir_borrow_stars(flags) == 0) {
+                if(root_place_local(cx, inner)) { (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 }) };
+            } else {
+                if(root_place_local(cx, inner)) { (l, _) => mark_borrowed(m, l, 2) };
+            },
+        HExpr::Deref(inner, _) => if(root_place_local(cx, inner)) { (l, _) => mark_borrowed(m, l, 2) };,
         HExpr::Index(base, _) => if(root_place_local(cx, base)) { (l, _) => mark_borrowed(m, l, 2) };,
         HExpr::DotCall(recv, _, _, _, _) => if(root_place_local(cx, recv)) { (l, _) => mark_borrowed(m, l, 2) };,
         _ => ()

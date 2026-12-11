@@ -2281,6 +2281,8 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, callee_cst
             let sig = fn_sig(p, cx, d);
             let targs = fill_gparams(cx, sig.gstart, sig.glen, impl_param_count(p, d), &ex);
             record_const_arg_checks(cx, sig.gstart, sig.glen, &targs, at);
+            let ms = tr(p, cx).tokens[mtok].start;
+            push_call_targs(cx, ms, &targs);
             push_call_targs(cx, at, &targs);
             instantiate_at(p, cx, sig, &targs, at)
         } else { decl_type(p, cx, d, &ex, at) };
@@ -2918,6 +2920,20 @@ fn solve_body_pends(p: &Program, cx: &mut Cx) {
             }
         };
     };
+    for(0..cx.peqs.len()) { k =>
+        let (q, aname, v) = cx.peqs[k];
+        let vx = find(&cx.s, v);
+        if(cx.s.nodes[vx].k == T_VAR) {
+            let pq = cx.pends[q];
+            let mut aargs: Vec<usize> = Vec::new();
+            if(pq.args != NONE) {
+                let aps = parts(&cx.s, pq.args);
+                for(0..aps.len()) { ai => Vec::push(&mut aargs, find(&cx.s, aps[ai])) }
+            };
+            let an = assoc_node(cx, pq.trait_decl, aname, find(&cx.s, pq.subject), &aargs);
+            unify(&mut cx.s, vx, an); ()
+        };
+    }
 }
 
 pub fn check_const_val(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize) -> usize {

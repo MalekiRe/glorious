@@ -1879,10 +1879,58 @@ fn emit_host(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &F
             call_ext_v(cx, fc, "glo3_heap_put", &Vec::from_array([c, src, ksz])),
         (9, 2) =>
             let fv = var_of(p.atoms[a0]);
+            let idx_v = int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true);
             match(p.lays[dl.lay]) {
                 Lay::Fields(_, fs) => if(fs.len == 2) {
                     let ((o0, cl), (o1, _)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]);
-                    store_int(fc, p, ptr_off(fc, dst, o0), cl, k_i64(fc, -1i64), true);
+                    let (code_p, _) = ld_clo(fc, ensure_slot(cx, fc, p, fr, fv));
+                    let mut cands: Vec<usize> = Vec::new();
+                    let mut any_pre = false;
+                    for(0..p.fns.len()) { fi =>
+                        if(fi < cx.addr_fns.len() and { cx.addr_fns[fi] } and { fi < cx.core_to_sfn.len() } and { cx.core_to_sfn[fi] != SNO } and { not(p.names[fi].is_empty()) } and { not(p.names[fi].as_str().starts_with("%")) }) {
+                            Vec::push(&mut cands, fi); any_pre = true
+                        };
+                    };
+                    if(not(any_pre)) {
+                        let mut seen_c: Vec<Bool> = Vec::filled(p.fns.len(), false);
+                        for(0..p.tms.len()) { ti =>
+                            match(p.tms[ti]) {
+                                Tm::Let(Rhs::Closure(fi, _), _) =>
+                                    if(fi < p.fns.len() and { not(seen_c[fi]) } and { not(cx.par_mode) or { fi < cx.core_to_sfn.len() and { cx.core_to_sfn[fi] != SNO } } } and { not(p.names[fi].is_empty()) } and { not(p.names[fi].as_str().starts_with("%")) }) {
+                                        seen_c[fi] = true; Vec::push(&mut cands, fi)
+                                    };,
+                                _ => ()
+                            }
+                        }
+                    };
+                    let res_slot = alloc_buf(fc, 8, 8);
+                    st_i64(fc, res_slot, k_i64(fc, -1i64));
+                    let done_bb = sfn_block(&mut fc.f);
+                    for(0..cands.len()) { ci =>
+                        let fi = cands[ci];
+                        let fsid = ensure_core_sfn(cx, p, fi, true);
+                        let fp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(fsid));
+                        let eq = b_cmp(fc, SCmp::Eq, code_p, fp);
+                        let hit_bb = sfn_block(&mut fc.f);
+                        let next_bb = sfn_block(&mut fc.f);
+                        b_cbr(fc, eq, hit_bb, next_bb);
+                        fc.cur_bb = hit_bb;
+                        let nm = p.names[fi].as_str();
+                        let inb = b_cmp(fc, SCmp::ULt, idx_v, k_i64(fc, nm.len() as i64));
+                        let ld_bb = sfn_block(&mut fc.f);
+                        b_cbr(fc, inb, ld_bb, done_bb);
+                        fc.cur_bb = ld_bb;
+                        let sid_str = add_static_str(cx, nm);
+                        let sp_ptr = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(sid_str));
+                        let bp = e_op(fc, STy::Ptr, SOp::PtrAdd(sp_ptr, idx_v));
+                        let bval = coerce(fc, ld_u8(fc, bp), STy::I64, false);
+                        st_i64(fc, res_slot, bval);
+                        b_br(fc, done_bb);
+                        fc.cur_bb = next_bb
+                    };
+                    b_br(fc, done_bb);
+                    fc.cur_bb = done_bb;
+                    store_int(fc, p, ptr_off(fc, dst, o0), cl, ld_i64(fc, res_slot), true);
                     copy_mem(fc, ptr_off(fc, dst, o1), ensure_slot(cx, fc, p, fr, fv), f_lay(fr, fv).size)
                 } else { fail_full(String::from("ssa::full: fn_name layout")) },
                 _ => fail_full(String::from("ssa::full: fn_name layout"))
@@ -4142,6 +4190,7 @@ fn emit_runtime_main(cx: &mut FullCtx, p: &Program, entry_fi: usize, sg: Sig) {
 
 struct ParShared {
     core_to_sfn: Vec<usize>,
+    addr_fns: Vec<Bool>,
     core_static: Vec<usize>,
     box_by_text: Vec<usize>,
     box_shift: Vec<usize>,
@@ -4190,7 +4239,7 @@ fn remap_sfn(sf: &mut SFn, fn_base: usize, fn_off: usize, stat_base: usize, stat
 
 fn make_par_shared(cx: &FullCtx, shard_of: Vec<usize>, cross_ok: Vec<Bool>) -> ParShared {
     ParShared {
-        core_to_sfn: copy_vec(&cx.core_to_sfn), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text), box_shift: copy_vec(&cx.box_shift),
+        core_to_sfn: copy_vec(&cx.core_to_sfn), addr_fns: copy_vec(&cx.addr_fns), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text), box_shift: copy_vec(&cx.box_shift),
         names_static: cx.names_static, names_len: cx.names_len, boxes_static: cx.boxes_static, boxes_len: cx.boxes_len, main_res_glob: cx.main_res_glob,
         handlers_at_fn: cx.handlers_at_fn, near_fn: cx.near_fn, run_fn: cx.run_fn, suspend_fn: cx.suspend_fn, upure_slow_fn: cx.upure_slow_fn,
         release_fn: cx.release_fn, drop_fn: cx.drop_fn, udivmod128_fn: cx.udivmod128_fn, adapt_fns: copy_vec(&cx.adapt_fns),
@@ -4201,7 +4250,7 @@ fn make_par_shared(cx: &FullCtx, shard_of: Vec<usize>, cross_ok: Vec<Bool>) -> P
 fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &FullProg, sh: &ParShared, selective: Bool) -> ParChunk {
     let (lbase, n_r) = (1000000000usize, fis.len());
     let mut wcx = FullCtx {
-        sp: new_sprog(), core_to_sfn: copy_vec(&sh.core_to_sfn), todo_fns: Vec::new(), addr_fns: Vec::new(), addr_list: Vec::new(),
+        sp: new_sprog(), core_to_sfn: copy_vec(&sh.core_to_sfn), todo_fns: Vec::new(), addr_fns: copy_vec(&sh.addr_fns), addr_list: Vec::new(),
         ext_map: HashMap::new(), desc_static: Vec::new(), loc_static: Vec::new(), core_static: copy_vec(&sh.core_static),
         box_by_text: copy_vec(&sh.box_by_text), box_shift: copy_vec(&sh.box_shift),
         names_static: sh.names_static, names_len: sh.names_len, boxes_static: sh.boxes_static, boxes_len: sh.boxes_len, main_res_glob: sh.main_res_glob,
@@ -4513,6 +4562,20 @@ pub fn lower_selective_to_ssa(
                 Vec::push(&mut cx.sp.fns, sf)
             }
         };
+    };
+    let shard_has_fn_name = any_of(p.tms.len()) { ti => match(p.tms[ti]) { Tm::Host(9, _, _) => true, _ => false } };
+    if(shard_has_fn_name) {
+        for(0..p.fns.len()) { fi =>
+            if(fi < core_addr_fns.len() and { core_addr_fns[fi] } and { cx.core_to_sfn[fi] == SNO } and { not(p.names[fi].is_empty()) } and { not(p.names[fi].as_str().starts_with("%")) }) {
+                let sid = cx.sp.fns.len(); cx.core_to_sfn[fi] = sid;
+                let (sym, p2i) = (clone(&core_syms[fi]), core_p2i[fi]);
+                let sf = match(sig_of(p, fi)) {
+                    Some(sg) => build_core_sfn_proto(p, g, fi, sid, sg, sym, p2i),
+                    None => let mut s0 = new_sfn(sid, fi, "f" + fi, STy::I32); s0.sym_name = sym; s0.has_p2i = p2i; s0
+                };
+                Vec::push(&mut cx.sp.fns, sf)
+            };
+        }
     };
 
     let (mut extra_by_core, mut err): (Vec<(usize, usize)>, String) = (Vec::new(), String::new());
