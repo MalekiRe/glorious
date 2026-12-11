@@ -3,14 +3,14 @@
 #
 # Creates `glorious-<version>-<target>.tar.gz` and `glorious-<version>-<target>.tar.gz.sha256`
 # containing:
-#   - `lib/glorious/glorious2` + relocatable `bin/glorious2` & `bin/glorious` wrappers
+#   - `lib/glorious/{glorious2,glorious-build,glorious-lsp,glorious-fmt,glorious-lint}` + relocatable `bin/` wrappers
 #   - `bin/gloriousup` (rustup-style toolchain manager)
 #   - `library/` (full Glorious prelude & stdlib)
 #   - `compiler/runtime/` (runtime sources + prebuilt `libglorious_rt.a`)
 #   - `LICENSE`, `README.md`, `VERSION`
 #
 # Usage:
-#   bash tests/release/package-release.sh [--version VER] [--target TARGET] [--compiler BIN] [--rt FILE] [--out DIR]
+#   bash tests/release/package-release.sh [--version VER] [--target TARGET] [--compiler BIN] [--tools-dir DIR] [--rt FILE] [--out DIR]
 set -euo pipefail
 
 ulimit -c 0
@@ -20,6 +20,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 VERSION="0.2.0-nightly"
 TARGET=""
 COMPILER="${GLORIOUS:-}"
+TOOLS_DIR="${GLORIOUS_TOOLS_DIR:-}"
 RT_PATH="${GLORIOUS_RT:-}"
 OUT_DIR="${OUT:-$(pwd)}"
 
@@ -62,11 +63,12 @@ find_compiler() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --version)  VERSION="$2"; shift 2 ;;
-        --target)   TARGET="$2"; shift 2 ;;
-        --compiler) COMPILER="$2"; shift 2 ;;
-        --rt)       RT_PATH="$2"; shift 2 ;;
-        --out)      OUT_DIR="$2"; shift 2 ;;
+        --version)   VERSION="$2"; shift 2 ;;
+        --target)    TARGET="$2"; shift 2 ;;
+        --compiler)  COMPILER="$2"; shift 2 ;;
+        --tools-dir) TOOLS_DIR="$2"; shift 2 ;;
+        --rt)        RT_PATH="$2"; shift 2 ;;
+        --out)       OUT_DIR="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,14p' "${BASH_SOURCE[0]}"
             exit 0
@@ -154,9 +156,17 @@ EOF
 done
 
 COMP_DIR=$(dirname "$COMPILER")
-for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
-    if [[ -x "$COMP_DIR/$tool" ]]; then
-        cp "$COMP_DIR/$tool" "$STAGE/lib/glorious/$tool"
+for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+    tool_src=""
+    if [[ -n "$TOOLS_DIR" && -x "$TOOLS_DIR/$tool" ]]; then
+        tool_src="$TOOLS_DIR/$tool"
+    elif [[ -x "$COMP_DIR/$tool" ]]; then
+        tool_src="$COMP_DIR/$tool"
+    elif [[ -x "$ROOT/build/bootstrap/$tool" ]]; then
+        tool_src="$ROOT/build/bootstrap/$tool"
+    fi
+    if [[ -n "$tool_src" ]]; then
+        cp "$tool_src" "$STAGE/lib/glorious/$tool"
         chmod 755 "$STAGE/lib/glorious/$tool"
         cat > "$STAGE/bin/$tool" <<EOF
 #!/bin/sh

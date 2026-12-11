@@ -5,10 +5,16 @@
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$Glorious = if ($env:GLORIOUS) { $env:GLORIOUS } else { Join-Path $RepoRoot "build\bootstrap\glorious2.exe" }
+$BootDir  = Join-Path $RepoRoot "build\bootstrap"
+$Glorious = if ($env:GLORIOUS) { $env:GLORIOUS } else { Join-Path $BootDir "glorious2.exe" }
+$GloriousBuild = if ($env:GLORIOUS_BUILD) { $env:GLORIOUS_BUILD } else { Join-Path $BootDir "glorious-build.exe" }
+$GloriousLsp   = if ($env:GLORIOUS_LSP) { $env:GLORIOUS_LSP } else { Join-Path $BootDir "glorious-lsp.exe" }
+$GloriousFmt   = if ($env:GLORIOUS_FMT) { $env:GLORIOUS_FMT } else { Join-Path $BootDir "glorious-fmt.exe" }
+$GloriousLint  = if ($env:GLORIOUS_LINT) { $env:GLORIOUS_LINT } else { Join-Path $BootDir "glorious-lint.exe" }
 $LibDir   = if ($env:GLORIOUS_LIBRARY) { $env:GLORIOUS_LIBRARY } else { Join-Path $RepoRoot "library" }
-$RtPath   = if ($env:GLORIOUS_RT) { $env:GLORIOUS_RT } else { Join-Path $RepoRoot "build\bootstrap\libglorious_rt_win64.a" }
+$RtPath   = if ($env:GLORIOUS_RT) { $env:GLORIOUS_RT } else { Join-Path $BootDir "libglorious_rt_win64.a" }
 
+$env:GLORIOUS = $Glorious
 $env:GLORIOUS_LIBRARY = $LibDir
 $env:GLORIOUS_RT = $RtPath
 
@@ -56,6 +62,32 @@ $clangVer = (& clang --version 2>&1 | Select-Object -First 1)
 Write-Host "  Clang    : $clangVer"
 
 try {
+    Write-Host "`n--- [0] Stage-2 Windows toolchain binaries (--help & --version) ---"
+
+    $toolEntries = @(
+        @{ Name = "glorious2.exe";      Path = $Glorious },
+        @{ Name = "glorious-build.exe"; Path = $GloriousBuild },
+        @{ Name = "glorious-lsp.exe";   Path = $GloriousLsp },
+        @{ Name = "glorious-fmt.exe";   Path = $GloriousFmt },
+        @{ Name = "glorious-lint.exe";  Path = $GloriousLint }
+    )
+    foreach ($tool in $toolEntries) {
+        Run-Check "$($tool.Name) --help & --version" {
+            if (-not (Test-Path -LiteralPath $tool.Path)) {
+                throw "missing binary at $($tool.Path)"
+            }
+            $helpOut = (& $tool.Path --help 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($helpOut)) {
+                throw "--help failed (exit=$LASTEXITCODE, out='$helpOut')"
+            }
+            $verOut = (& $tool.Path --version 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($verOut)) {
+                throw "--version failed (exit=$LASTEXITCODE, out='$verOut')"
+            }
+            Pass "$($tool.Name) launched cleanly ($verOut)"
+        }
+    }
+
     Write-Host "`n--- [1] Frontend & IR backends (check, core, wasm, wgsl, ptx) ---"
 
     Run-Check "glorious2.exe check tests/formal/coerce.glorious" {
@@ -292,6 +324,185 @@ fn main() {
         $out = (& $exe2 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $out -ne "win-hello fib10=55 sum=143") { throw "cached exe output mismatch: '$out'" }
         Pass "warm cache rebuild + execute -> $out"
+    }
+
+    Write-Host "`n--- [3] End-to-end glorious-build.exe package (native C + embed + for + Debug + +=) ---"
+
+    Run-Check "glorious-build.exe run & test on multi-file native+embed package" {
+        $pkgDir = Join-Path $Work "win_pkg_smoke"
+        New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir "src"), (Join-Path $pkgDir "native"), (Join-Path $pkgDir "tests") | Out-Null
+
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+        $toml = @"
+[package]
+name = "win_pkg_smoke"
+version = "0.1.0"
+
+[native]
+sources = ["native/math.c"]
+
+[target.linux.native]
+defines = ["WIN_BONUS=999"]
+
+[target.windows.native]
+defines = ["WIN_BONUS=10"]
+"@
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "Glorious.toml"), $toml, $utf8NoBom)
+
+        $mathC = @"
+#include <stdint.h>
+#ifndef WIN_BONUS
+#define WIN_BONUS 0
+#endif
+int64_t add_native(int64_t a, int64_t b) {
+    return a + b + WIN_BONUS;
+}
+"@
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "native\math.c"), $mathC, $utf8NoBom)
+
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "src\hello.txt"), "hello-win", $utf8NoBom)
+
+        $helperGlo = @"
+extern "C" {
+    fn add_native(a: i64, b: i64) -> i64;
+}
+
+pub struct Summary {
+    pub native_val: i64,
+    pub loop_sum: i64,
+    pub byte_len: usize
+}
+impl Debug for Summary {}
+
+pub fn compute_loop() -> i64 {
+    let mut total = 0i64;
+    for(0i64..5i64) { i => total += i };
+    total
+}
+
+pub fn call_add_native(a: i64, b: i64) -> i64 {
+    unsafe { add_native(a, b) }
+}
+"@
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "src\helper.glorious"), $helperGlo, $utf8NoBom)
+
+        $mainGlo = @"
+pub mod helper;
+
+use std::host::{run_host, println};
+use std::comptime::{embed_str, embed_bytes};
+use helper::{Summary, compute_loop, call_add_native};
+
+const HELLO_STR: &str = embed_str("hello.txt");
+const HELLO_BYTES: &[u8] = embed_bytes("hello.txt");
+
+#[test]
+fn test_native_and_embed() {
+    assert(call_add_native(12, 20) == 42);
+    assert(compute_loop() == 10);
+    assert(HELLO_STR == "hello-win");
+    assert(HELLO_BYTES.len() == 9usize);
+    assert(HELLO_BYTES[0] == 104u8);
+}
+
+fn main() {
+    run_host({
+        let nv = call_add_native(12, 20);
+        let ls = compute_loop();
+        let sum = Summary { native_val: nv, loop_sum: ls, byte_len: HELLO_BYTES.len() };
+        println(str_cat(("win-pkg-ok ", HELLO_STR, " ", format_debug(&sum).as_str())).as_str())
+    })
+}
+"@
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "src\main.glorious"), $mainGlo, $utf8NoBom)
+
+        $testGlo = @"
+use std::host::{run_host, exit};
+extern "C" {
+    fn add_native(a: i64, b: i64) -> i64;
+}
+fn main() {
+    run_host({
+        let mut s = 0i64;
+        for(0i64..5i64) { i => s += i };
+        let nv = unsafe { add_native(12, 20) };
+        if(nv == 42 and { s == 10 }) { exit(0i32) } else { exit(1i32) }
+    })
+}
+"@
+        [System.IO.File]::WriteAllText((Join-Path $pkgDir "tests\pkg_test.glorious"), $testGlo, $utf8NoBom)
+
+        Push-Location $pkgDir
+        try {
+            $runOut = (& $GloriousBuild run | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "glorious-build.exe run failed (exit=$LASTEXITCODE, out='$runOut')" }
+            $expected = "win-pkg-ok hello-win helper::Summary { native_val: 42, loop_sum: 10, byte_len: 9 }"
+            if ($runOut -ne $expected) { throw "glorious-build.exe run stdout mismatch:`n  expected: '$expected'`n  got:      '$runOut'" }
+            Pass "glorious-build.exe run -> $runOut"
+
+            $testOut = (& $GloriousBuild test | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "glorious-build.exe test failed (exit=$LASTEXITCODE, out='$testOut')" }
+            if ($testOut -notmatch "2 passed; 0 failed") {
+                throw "glorious-build.exe test missing '2 passed; 0 failed': $testOut"
+            }
+            Pass "glorious-build.exe test -> 2 passed; 0 failed"
+        } finally {
+            Pop-Location
+        }
+    }
+
+    Write-Host "`n--- [4] Windows installer (install.ps1) syntax, dry-run & offline local zip E2E ---"
+
+    Run-Check "install.ps1 syntax, sync, -DryRun & offline -FromLocal" {
+        $siteInst = Join-Path $RepoRoot "docs\site\install.ps1"
+        $relInst  = Join-Path $RepoRoot "tests\release\install.ps1"
+        foreach ($ps in @($siteInst, $relInst)) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($ps, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { throw "parse error in ${ps}: $($errors -join '; ')" }
+        }
+        if ((Get-Content -LiteralPath $siteInst -Raw) -ne (Get-Content -LiteralPath $relInst -Raw)) {
+            throw "docs/site/install.ps1 and tests/release/install.ps1 are out of sync!"
+        }
+
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File $siteInst -DryRun -NoModifyPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "install.ps1 -DryRun failed (exit=$LASTEXITCODE)" }
+
+        # Build a local zip matching the CI release layout and install into an isolated GloriousHome
+        $stageDir = Join-Path $Work "win-zip-stage"
+        New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "bin"), (Join-Path $stageDir "compiler\runtime") | Out-Null
+        foreach ($tool in $toolEntries) {
+            Copy-Item -LiteralPath $tool.Path -Destination (Join-Path $stageDir "bin\$($tool.Name)") -Force
+        }
+        Copy-Item -LiteralPath $RtPath -Destination (Join-Path $stageDir "compiler\runtime\libglorious_rt_win64.a") -Force
+        Copy-Item -Path $LibDir -Destination (Join-Path $stageDir "library") -Recurse -Force
+
+        $zipFile = Join-Path $Work "glorious-windows-x86_64.zip"
+        Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipFile -Force
+        $zipHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath "$zipFile.sha256" -Value "$zipHash  glorious-windows-x86_64.zip" -Encoding ASCII
+
+        $fakeHome = Join-Path $Work "glorious-home"
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File $siteInst -FromLocal $zipFile -GloriousHome $fakeHome -NoModifyPath
+        if ($LASTEXITCODE -ne 0) { throw "install.ps1 -FromLocal failed (exit=$LASTEXITCODE)" }
+
+        foreach ($tool in $toolEntries) {
+            $installedExe = Join-Path $fakeHome "bin\$($tool.Name)"
+            if (-not (Test-Path -LiteralPath $installedExe)) {
+                throw "install.ps1 did not install $($tool.Name) into $fakeHome\bin"
+            }
+        }
+        $gCmd = Join-Path $fakeHome "bin\glorious.cmd"
+        if (-not (Test-Path -LiteralPath $gCmd)) {
+            throw "install.ps1 did not create glorious.cmd in $fakeHome\bin"
+        }
+        $cmdVer = (& cmd.exe /c "`"$gCmd`" --version" 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($cmdVer)) {
+            throw "installed glorious.cmd --version failed (exit=$LASTEXITCODE, out='$cmdVer')"
+        }
+        Pass "install.ps1 syntax, -DryRun, -FromLocal (all 5 .exe + glorious.cmd -> $cmdVer)"
     }
 
 } finally {

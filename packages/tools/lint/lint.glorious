@@ -1846,6 +1846,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
     };
     let mut inputs: Vec<String> = Vec::new();
     let mut show_help = false;
+    let mut show_version = false;
     let mut bad_flag: Option<String> = None;
     let mut k = 1usize;
     while({ bad_flag.is_none() and { k < argv.len() } }) {
@@ -1856,6 +1857,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
         else if(s == "--dry-run") { cfg.dry_run = true }
         else if(s == "--diff") { cfg.diff = true }
         else if(s == "-h" or { s == "--help" }) { show_help = true }
+        else if(s == "-V" or { s == "--version" }) { show_version = true }
         else if(s == "--max-line") {
             if(k + 1 < argv.len()) {
                 k = k + 1;
@@ -1892,6 +1894,9 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
     };
     if(show_help) {
         print(str_cat((usage().as_str(), "\n")).as_str());
+        0
+    } else if(show_version) {
+        print("glorious-lint 0.1.0\n");
         0
     } else {
         match(bad_flag) {

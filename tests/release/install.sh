@@ -2,30 +2,31 @@
 # Glorious installer (`gloriousup` style, POSIX `curl | sh` compatible).
 #
 # Online install:
-#   curl -fsSL https://github.com/MalekiRe/glorious/releases/download/nightly/install.sh | sh
+#   curl -sSf https://malekire.github.io/glorious/install.sh | sh
 #
 # Offline local tarball install:
-#   sh tests/release/install.sh --from-local path/to/glorious-VERSION-TARGET.tar.gz
+#   sh install.sh --from-local path/to/glorious-VERSION-TARGET.tar.gz
 #
 # Options:
+#   --channel <ver>         Release channel/tag to fetch (default: nightly)
+#   --version <ver>         Alias for --channel
 #   --from-local <tarball>  Install offline from a local .tar.gz release archive
 #   --sha256 <file>         Explicit SHA-256 checksum file (auto-detected at <tarball>.sha256)
 #   --toolchain <name>      Toolchain name under $GLORIOUS_HOME/toolchains/ (default: nightly or version)
-#   --version <ver>         Release tag/version to fetch (default: nightly)
 #   --home <dir>            Install root (default: $GLORIOUS_HOME or ~/.glorious)
-#   --no-modify-path        Do not print shell rc suggestions (always non-destructive)
+#   --no-modify-path        Do not print shell rc suggestions
 #   -h, --help              Show this help
 set -eu
 
 GLORIOUS_HOME="${GLORIOUS_HOME:-$HOME/.glorious}"
 GLORIOUS_REPO="${GLORIOUS_REPO:-MalekiRe/glorious}"
-DEFAULT_BASE_URL="https://github.com/${GLORIOUS_REPO}/releases/download/nightly"
+SITE_BASE="${GLORIOUS_SITE_URL:-https://malekire.github.io/glorious}"
 GLORIOUS_RELEASE_URL="${GLORIOUS_RELEASE_URL:-}"
 
 FROM_LOCAL=""
 SHA256_FILE=""
 TOOLCHAIN_NAME=""
-VERSION="nightly"
+VERSION="${GLORIOUS_CHANNEL:-nightly}"
 NO_MODIFY_PATH=0
 
 die() {
@@ -42,20 +43,22 @@ print_help() {
 Glorious Toolchain Installer (gloriousup)
 
 USAGE:
-    curl -fsSL ${DEFAULT_BASE_URL}/install.sh | sh
+    curl -sSf ${SITE_BASE}/install.sh | sh
     sh install.sh [OPTIONS]
 
 OPTIONS:
+    --channel <VER>          Release channel/tag to download (default: nightly)
+    --version <VER>          Alias for --channel
     --from-local <TARBALL>   Install offline from a local release archive
     --sha256 <FILE>          SHA-256 checksum file (defaults to <TARBALL>.sha256)
     --toolchain <NAME>       Toolchain slot name (default: nightly or version)
-    --version <VER>          Release tag to download (default: nightly)
     --home <DIR>             Installation directory (default: ~/.glorious)
     --no-modify-path         Suppress PATH export banner
     -h, --help               Show this help
 
 ENVIRONMENT:
     GLORIOUS_HOME            Installation directory (default: ~/.glorious)
+    GLORIOUS_CHANNEL         Default release channel (default: nightly)
     GLORIOUS_RELEASE_URL     Override release download base URL
 EOF
 }
@@ -66,18 +69,14 @@ detect_target() {
     case "$os" in
         Linux)  os_tag="linux" ;;
         Darwin) os_tag="macos" ;;
-        *)      die "unsupported OS '$os' (Linux x86_64/aarch64 and macOS arm64 are supported)" ;;
+        *)      die "unsupported OS '$os' (Linux x86_64/aarch64 and macOS aarch64/x86_64 are supported)" ;;
     esac
     case "$arch" in
         x86_64|amd64)   arch_tag="x86_64" ;;
         aarch64|arm64)  arch_tag="aarch64" ;;
         *)              die "unsupported architecture '$arch' (x86_64 and aarch64/arm64 are supported)" ;;
     esac
-    if [ "$os_tag" = "macos" ] && [ "$arch_tag" = "aarch64" ]; then
-        printf 'arm64-macos\n'
-    else
-        printf '%s-%s\n' "$arch_tag" "$os_tag"
-    fi
+    printf '%s-%s\n' "$os_tag" "$arch_tag"
 }
 
 sha256_file() {
@@ -158,7 +157,7 @@ exec "$bin" "$@"
 EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
     done
-    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+    for tool in gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
         if [ -x "$TC_DIR/lib/glorious/$tool" ] || [ -x "$TC_DIR/bin/$tool" ]; then
             cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
 #!/bin/sh
@@ -206,8 +205,8 @@ while [ $# -gt 0 ]; do
             TOOLCHAIN_NAME=$2
             shift 2
             ;;
-        --version)
-            [ $# -ge 2 ] || die "--version requires a version/tag"
+        --channel|--version)
+            [ $# -ge 2 ] || die "$1 requires a version/tag"
             VERSION=$2
             shift 2
             ;;
@@ -257,14 +256,15 @@ if [ -n "$FROM_LOCAL" ]; then
 else
     TARGET=$(detect_target)
     if [ -n "$GLORIOUS_RELEASE_URL" ]; then
-        BASE_URL="${GLORIOUS_RELEASE_URL%/}"
-    elif [ "$VERSION" = "nightly" ]; then
-        BASE_URL="$DEFAULT_BASE_URL"
+        trimmed="${GLORIOUS_RELEASE_URL%/}"
+        case "$trimmed" in
+            */download) BASE_URL="${trimmed}/${VERSION}" ;;
+            *)          BASE_URL="$trimmed" ;;
+        esac
     else
         BASE_URL="https://github.com/${GLORIOUS_REPO}/releases/download/${VERSION}"
     fi
-    VER_CLEAN=${VERSION#v}
-    TAR_NAME="glorious-${VER_CLEAN}-${TARGET}.tar.gz"
+    TAR_NAME="glorious-${TARGET}.tar.gz"
     ARCHIVE="$WORK/$TAR_NAME"
     CSUM="$WORK/${TAR_NAME}.sha256"
     info "downloading Glorious ($VERSION) for $TARGET from $BASE_URL"
@@ -278,13 +278,17 @@ mkdir -p "$WORK/unpack"
 tar -xzf "$ARCHIVE" -C "$WORK/unpack" || die "failed to extract $ARCHIVE"
 
 SRC_DIR=""
+entry_count=0
 for entry in "$WORK/unpack"/*; do
+    [ -e "$entry" ] || continue
+    entry_count=$((entry_count + 1))
     if [ -d "$entry" ]; then
         SRC_DIR=$entry
-        break
     fi
 done
-[ -n "$SRC_DIR" ] || SRC_DIR="$WORK/unpack"
+if [ "$entry_count" -ne 1 ] || [ -z "$SRC_DIR" ]; then
+    SRC_DIR="$WORK/unpack"
+fi
 
 if [ ! -d "$SRC_DIR/library" ]; then
     die "invalid Glorious release archive: missing library/"
@@ -306,8 +310,10 @@ mkdir -p "$GLORIOUS_HOME/toolchains" "$GLORIOUS_HOME/bin"
 rm -rf "$TC_DIR"
 mkdir -p "$TC_DIR"
 cp -R "$SRC_DIR"/. "$TC_DIR/"
+chmod 755 "$TC_DIR"/bin/* 2>/dev/null || true
+chmod 755 "$TC_DIR"/lib/glorious/* 2>/dev/null || true
 
-# Install gloriousup binary (from archive or sibling script if running from repo)
+# Install gloriousup binary (from archive, sibling script, or site fallback)
 if [ -f "$SRC_DIR/bin/gloriousup" ]; then
     cp "$SRC_DIR/bin/gloriousup" "$GLORIOUS_HOME/bin/gloriousup"
     chmod 755 "$GLORIOUS_HOME/bin/gloriousup"
@@ -315,6 +321,9 @@ else
     script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd || printf '')
     if [ -n "$script_dir" ] && [ -f "$script_dir/gloriousup" ]; then
         cp "$script_dir/gloriousup" "$GLORIOUS_HOME/bin/gloriousup"
+        chmod 755 "$GLORIOUS_HOME/bin/gloriousup"
+    elif [ -z "$FROM_LOCAL" ]; then
+        download "${SITE_BASE%/}/gloriousup" "$GLORIOUS_HOME/bin/gloriousup"
         chmod 755 "$GLORIOUS_HOME/bin/gloriousup"
     fi
 fi
@@ -325,10 +334,8 @@ write_shims
 VER_STR=$([ -f "$TC_DIR/VERSION" ] && head -n 1 "$TC_DIR/VERSION" || printf '%s' "$TOOLCHAIN_NAME")
 info "Glorious $VER_STR installed successfully into $GLORIOUS_HOME"
 printf '  Active toolchain: %s\n' "$TOOLCHAIN_NAME"
-printf '  Compiler:         %s/bin/glorious2\n' "$GLORIOUS_HOME"
-if [ -x "$GLORIOUS_HOME/bin/gloriousup" ]; then
-    printf '  Toolchain mgr:    %s/bin/gloriousup\n' "$GLORIOUS_HOME"
-fi
+printf '  Binaries:         %s/bin\n' "$GLORIOUS_HOME"
+printf '  Tools:            glorious2, glorious, glorious-build, glorious-lsp, glorious-fmt, glorious-lint, gloriousup\n'
 printf '  Stdlib:           %s/library\n' "$TC_DIR"
 
 if [ "$NO_MODIFY_PATH" -eq 0 ]; then
