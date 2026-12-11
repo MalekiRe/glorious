@@ -642,7 +642,10 @@ fn each<A, T, e: EffectRow>(a: A, f: fn(T) -> () / e) -> () / e where A: Indexed
 // A value owned anew, from one read through a reference (the library
 // specification's §3.1): of what is copied as it is read, the copy; of a
 // tuple, a `Result` or an array, each part's.
-trait Clone { fn clone(value: &Self) -> Self }
+#[lang(Clone)]
+trait Clone {
+    fn clone(value: &Self) -> Self { comptime_ops::comptime_clone(value) }
+}
 
 // What a value stands for where a field is read of it that it does not show:
 // the field is of what `deref` gives, and of what `deref_mut` gives where it
