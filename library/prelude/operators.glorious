@@ -120,22 +120,22 @@ pub trait Spread { fn spread_length() -> i64 }
 impl Spread for () { fn spread_length() -> i64 { 0 } }
 impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() } }
 #[lang(spread_split)]
-fn spread_split<A, B>(t: (A, ..B)) -> (A, B) where B: Spread { spread_split(t) }
+pub fn spread_split<A, B>(t: (A, ..B)) -> (A, B) where B: Spread { spread_split(t) }
 #[lang(spread_cons)]
-fn spread_cons<A, B>(first: A, rest: B) -> (A, ..B) where B: Spread { spread_cons(first, rest) }
+pub fn spread_cons<A, B>(first: A, rest: B) -> (A, ..B) where B: Spread { spread_cons(first, rest) }
 #[lang(spread_snoc)]
-fn spread_snoc<B, X>(rest: B, last: X) -> (..B, X) where B: Spread { spread_snoc(rest, last) }
+pub fn spread_snoc<B, X>(rest: B, last: X) -> (..B, X) where B: Spread { spread_snoc(rest, last) }
 #[lang(spread_split_as)]
-fn spread_split_as<L, A, B>(t: (A, ..B)) -> (A, B) where L: Spread { spread_split_as<L>(t) }
+pub fn spread_split_as<L, A, B>(t: (A, ..B)) -> (A, B) where L: Spread { spread_split_as<L>(t) }
 #[lang(spread_cons_as)]
-fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread { spread_cons_as<L>(first, rest) }
+pub fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread { spread_cons_as<L>(first, rest) }
 #[lang(spread_snoc_as)]
-fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { spread_snoc_as<L>(rest, last) }
+pub fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { spread_snoc_as<L>(rest, last) }
 // A callable called with a tuple's parts, `f(..t)`.
 #[lang(spread_call)]
-fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
+pub fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
 #[lang(spread_call_as)]
-fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
+pub fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
 // Scoped split of a reference to a non-empty tuple `&(H, ..R)` into `(&H, &R)`,
 // keeping the tail view strictly scoped so references cannot escape.
 #[lang(with_spread_ref)]

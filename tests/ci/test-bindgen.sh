@@ -266,6 +266,7 @@ fi
 cat > "$t1/main.glorious" <<'EOF'
 mod bindings;
 use bindings::*;
+use std::intrinsics::*;
 use std::host::{Console, println};
 
 pub extern "C" fn glorious_quadruple(x: i32) -> i32 { x * 4i32 }
@@ -422,6 +423,7 @@ if [ -f /usr/include/zlib.h ]; then
     cat > "$t2z/main.glorious" <<'EOF'
 mod zlib_ffi;
 use zlib_ffi::*;
+use std::intrinsics::*;
 use std::host::{Console, println};
 use std::c::{text_at};
 
@@ -487,6 +489,7 @@ fi
 cat > "$t2t/main.glorious" <<'EOF'
 mod time_ffi;
 use time_ffi::*;
+use std::intrinsics::*;
 use std::host::{Console, println};
 
 fn main() / {Console} {
@@ -775,6 +778,7 @@ fi
 cat > "$t4/main.glorious" <<'EOF'
 mod mathkit_ffi;
 use mathkit_ffi::*;
+use std::intrinsics::*;
 use std::host::{Console, println};
 
 pub extern "C" fn glorious_ctx_transform(v: i32, user: *mut u8) -> i32 {

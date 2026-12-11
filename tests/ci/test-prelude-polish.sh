@@ -242,6 +242,7 @@ run_ok "t3_shrink_to_fit" "$tmp/t3_shrink_to_fit.glorious"
 # 4. Exact IEEE-754 float parsing past 19 digits (f64 & f32)
 # ------------------------------------------------------------------
 cat << 'EOF' > "$tmp/t4_exact_float_parse.glorious"
+use std::intrinsics::{f64_bits, f32_bits};
 fn b64(s: &str) -> i64 {
     match(<f64 as FromStr>::from_str(s)) { Ok(x) => f64_bits(x), Err(_) => -1 }
 }

@@ -316,6 +316,7 @@ check_lacks "t1_zero_runtime_reflection_for_fields" "$work/t1_lifecycle.ssa" "fo
 # =========================================================================
 echo "--- Test 2: 64-byte alignment + AVX2 F32x8/F32x4 physics + objdump ---"
 cat > "$work/t2_avx2_physics.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::host::{Console, Process, println, eprintln, exit};
 use std::simd::{F32x4, F32x8};
 use std::soa::{SOA_CPU_ALIGN, SoaVec, SoaCol, soa_is_aligned, map_col_f32x8};
@@ -460,6 +461,7 @@ fi
 # =========================================================================
 echo "--- Test 3: GpuSoa<T> CPU-simulated VRAM (256B align, warp-32 pad, per-col DMA) ---"
 cat > "$work/t3_gpu_sim_vram.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::host::{Console, Process, println, eprintln, exit};
 use std::soa::{
     SOA_GPU_ALIGN, SOA_GPU_WARP,

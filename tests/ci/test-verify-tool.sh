@@ -150,6 +150,7 @@ assert_contains "zero-Lean check VERIFIED 2 obligations" "$chk_out" "VERIFIED: 2
 
 echo "=== [5/8] CompCert-Style Glorious.Mem Raw-Pointer Extraction & UB Verification ==="
 cat > "$tmp/raw_mem.glorious" <<'EOF'
+use std::intrinsics::*;
 #[verify::mem]
 #[verify::ensures(result == v + 1)]
 pub fn raw_rw(v: usize) -> usize {

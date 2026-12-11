@@ -59,6 +59,7 @@ check_lacks() {
 
 echo "=== 1. CPU Runtime Correctness (all SIMD types, ops, masks, loads/stores) ==="
 cat > "$work/cpu_correctness.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::simd::{
@@ -301,6 +302,7 @@ fi
 
 echo "=== 2. LLVM Bitcode Vector IR & x86-64 objdump -d Hardware Vector ISA Verification ==="
 cat > "$work/cpu_codegen.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::simd::{F32x4, F32x8, F64x4, I32x4, simd_f32x4_add, simd_f32x8_fma};
 
 #[export_name = "simd_loop_f32x4_saxpy_relu"]

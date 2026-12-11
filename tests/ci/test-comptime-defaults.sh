@@ -439,7 +439,7 @@ fn main() -> i64 {
     let d2 = format_debug(&s1);
     let h = Hash::hash(&p2) + Hash::hash(&s2);
     let ok = (p1 == p2) and { s1 == s2 };
-    if(ok) { (d1.len() + d2.len()) as i64 + int_and(h, 1) } else { -1 }
+    if(ok) { (d1.len() + d2.len()) as i64 + (h & 1) } else { -1 }
 }
 EOF
 

@@ -63,7 +63,7 @@ fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
                         } else { if(b < 128 or { b > 191 }) { ok = false; bad = i; width = k; kind = 2 } else { k = k + 1 } }
                     }
                 };
-                if(ok) { i = i + need + 1 } else { () }
+                if(ok) { i = i + need + 1 };
             }
         }
     };

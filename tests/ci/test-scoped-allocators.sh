@@ -255,6 +255,7 @@ expect_accept "Copy structs/scalars allowed from arena/bump; String allowed from
 echo "=== [2] assert_no_leaks abort test ==="
 
 cat > "$work/test_leak_abort.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::alloc::{assert_no_leaks};
 use std::hint::{black_box};
 
@@ -293,6 +294,7 @@ fi
 echo "=== [3] Full runtime test suite (LLVM native) ==="
 
 cat > "$work/test_all_runtime.glorious" <<'EOF'
+use std::intrinsics::*;
 use std::alloc::{
     with_arena, with_bump, with_bump_array, with_tracking_alloc, assert_no_leaks,
     with_system_alloc, with_custom_alloc,

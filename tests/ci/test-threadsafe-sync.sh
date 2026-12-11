@@ -119,6 +119,7 @@ run_native() {
 echo "=== [1] Compile-fail checks: ThreadSafe auto-trait ==="
 
 cat > "$work/cf_raw_ptr_mut.glorious" <<'EOF'
+use std::intrinsics::{ptr_mut_at};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let p: *mut i64 = ptr_mut_at(0usize);
@@ -129,6 +130,7 @@ EOF
 expect_reject "cf_spawn_raw_ptr_mut" "$work/cf_raw_ptr_mut.glorious" "ThreadSafe"
 
 cat > "$work/cf_raw_ptr_const.glorious" <<'EOF'
+use std::intrinsics::{ptr_at};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let p: *const i64 = ptr_at(0usize);
@@ -139,6 +141,7 @@ EOF
 expect_reject "cf_spawn_raw_ptr_const" "$work/cf_raw_ptr_const.glorious" "ThreadSafe"
 
 cat > "$work/cf_ret_raw_ptr.glorious" <<'EOF'
+use std::intrinsics::{ptr_mut_at};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let h = spawn_os(fn() -> *mut i64 / {Console} { ptr_mut_at(0usize) });
@@ -149,6 +152,7 @@ EOF
 expect_reject "cf_spawn_return_raw_ptr" "$work/cf_ret_raw_ptr.glorious" "ThreadSafe"
 
 cat > "$work/cf_unsafe_cell.glorious" <<'EOF'
+use std::intrinsics::{unsafe_cell_new};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let c = unsafe_cell_new(42i64);
@@ -289,6 +293,7 @@ expect_reject "cf_impl_threadsafe_requires_unsafe" "$work/cf_safe_impl_ts.glorio
 echo "=== [2] Compile-accept checks: ThreadSafe valid types ==="
 
 cat > "$work/ca_threadsafe_valid.glorious" <<'EOF'
+use std::intrinsics::{ptr_mut_at};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::atomic::{AtomicI64};

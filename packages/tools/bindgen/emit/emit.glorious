@@ -271,8 +271,9 @@ pub fn generate_bindings(cfg: &Config, hdr: &mut ParsedHeader) -> Result<String,
         }
     };
 
+    out.push_str("\nuse std::intrinsics::{fixed_ptr, ptr_at, ptr_mut_address, ptr_mut_at};\n");
     if(verify_records.len() > 0) {
-        out.push_str("\nuse std::comptime::{comptime_assert};\n")
+        out.push_str("use std::comptime::{comptime_assert};\n")
     };
 
     // Track emitted symbols to guarantee zero duplicate definitions

@@ -260,14 +260,14 @@ const RAW_WATERMARK: &[u8] = embed_bytes("watermark/watermark.ts");
 fn xor_encode_vec(raw: &[u8], key: u8) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(raw.len());
     for(0..raw.len()) { i =>
-        out.push(int_xor(raw[i], key))
+        out.push(raw[i] ^ key)
     };
     out
 }
 
 fn xor_first_16(raw: &[u8], key: u8) -> [u8; 16] {
     let mut out = [0u8; 16];
-    for(0..16) { i => out[i] = int_xor(raw[i], key) };
+    for(0..16) { i => out[i] = raw[i] ^ key };
     out
 }
 
@@ -283,7 +283,7 @@ const OBF_FIXED: [u8; 16] = comptime {
 
 fn decode_to_string(enc: &[u8], key: u8) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(enc.len());
-    for(0..enc.len()) { i => out.push(int_xor(enc[i], key)) };
+    for(0..enc.len()) { i => out.push(enc[i] ^ key) };
     match(String::from_utf8(out)) {
         Ok(s) => s,
         Err(_) => String::from("<bad utf8>")
@@ -299,7 +299,7 @@ fn main() / {Console} {
     let s2 = decode_to_string(obf_vec.as_slice(), XOR_KEY);
     let mut fixed_ok = true;
     for(0..16) { i =>
-        if(int_xor(OBF_FIXED[i], XOR_KEY) != s1.as_bytes()[i]) { fixed_ok = false };
+        if((OBF_FIXED[i] ^ XOR_KEY) != s1.as_bytes()[i]) { fixed_ok = false };
     };
     let same = s1.as_str() == s2.as_str();
     let mut out = String::new();

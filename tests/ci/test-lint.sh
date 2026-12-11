@@ -278,7 +278,7 @@ assert_not_contains "GLINT012 allows library/std/" "$out_std" "GLINT012"
 # GLINT013: Redundant format(&...) in str_cat and chained String::from(...) + ... + ...
 cat > "$tmp/pos013.glorious" <<'EOF'
 fn fmt_bad(n: i64, path: &str) -> String {
-    let a = "n=" + format(&n) + " sum=" + format(&(2 + 2));
+    let a = str_cat(("n=", format(&n), " sum=", format(&(2 + 2))));
     let b = String::from(path) + ": error " + "details";
     "" + a + " / " + b
 }

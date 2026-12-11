@@ -85,6 +85,7 @@ run_reject_test() {
 # 1. std::atomic — multi-threaded OS contention + CAS spinlock + all ops
 # ============================================================================
 cat > "$work/test_atomic.glorious" << 'EOF'
+use std::intrinsics::*;
 use std::atomic::{
     Ordering, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, AtomicBool,
     fence, compiler_fence,
@@ -279,6 +280,7 @@ run_test "atomic" "$work/test_atomic.glorious" "$(printf '400000\n100000')"
 # 2. std::ptr — volatile, odd-address unaligned, bulk ops, arithmetic, drop_in_place
 # ============================================================================
 cat > "$work/test_ptr.glorious" << 'EOF'
+use std::intrinsics::*;
 use std::ptr::{
     Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut, as_ref, as_mut,
     element, element_mut, read, write,
