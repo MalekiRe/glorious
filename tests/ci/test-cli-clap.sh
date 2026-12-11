@@ -322,7 +322,7 @@ if command -v "$CC" >/dev/null 2>&1; then
             -c "$ROOT/compiler/runtime/intrinsics.c" -o "$TMPDIR/intrinsics_san.o" 2>>"$TMPDIR/rt.cc.err" \
         && (ulimit -c 0; nice -n 19 ionice -c 3 timeout 60s "$G2" c \
             "$ROOT/packages/cli/tests.glorious" -o "$TMPDIR/cli_tests.c" --library "$LIB" >"$TMPDIR/cli.c.log" 2>&1) \
-        && "$CC" -O1 -std=c99 -w -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+        && "$CC" -O0 -std=c99 -w -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             "$TMPDIR/cli_tests.c" "$TMPDIR/rt_san.o" "$TMPDIR/switch.o" "$TMPDIR/abi_shims_san.o" "$TMPDIR/intrinsics_san.o" \
             -lpthread -ldl -lm -o "$TMPDIR/cli_tests_san" >"$TMPDIR/cli.san.cc.log" 2>&1; then
         if ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
