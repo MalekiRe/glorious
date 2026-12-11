@@ -639,7 +639,8 @@ impl LayoutArena {
     }
 
     // Scoped container helper using linear `OpenElem` — guaranteed balanced!
-    pub fn elem<e: EffectRow>(arena: &mut LayoutArena, cfg: ElemConfig, body: fn(&mut LayoutArena) -> () / e) -> usize / e {
+    pub fn elem<F>(arena: &mut LayoutArena, cfg: ElemConfig, body: F) -> usize
+    where F: for<'a> Fn<(&'a mut LayoutArena,), Output = (), Effects = {}>, F: Returns {
         let h = LayoutArena::open_elem(arena, cfg);
         body(arena);
         LayoutArena::close_elem(arena, h)

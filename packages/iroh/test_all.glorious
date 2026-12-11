@@ -265,6 +265,34 @@ fn test_lossy_20pct_drop_and_reordering() / {std::host::Console, std::host::Proc
     assert_ok("rfc9002_20pct_loss_retransmit_8kb_intact", ok and { sim.dropped_pkts >= 3 } and { cli.stats_retransmits >= 1 })
 }
 
+fn run_linear_relay_exchange(
+    cli_l: &mut LinearConn,
+    srv: &mut quic::QuicConn,
+    cli_nid: &Vec<u8>,
+    srv_nid: &Vec<u8>,
+    msg: &Vec<u8>
+) -> (Bool, endpoint::SimStats) {
+    run_sim_network(cli_nid, srv_nid, 0, true, fn() -> Bool / {endpoint::IrohLink} {
+        if(not(drive_handshake(&mut cli_l.inner, srv, 40))) { false } else {
+            let strm = linear_open_bidi(cli_l);
+            linear_stream_write(cli_l, &strm, msg);
+            let sid = linear_stream_finish(cli_l, strm);
+            let mut got: Vec<u8> = Vec::new();
+            let mut fin = false;
+            for_n(40) { _ =>
+                when(not(fin)) {
+                    pump_once(&mut cli_l.inner, srv);
+                    let (d, f) = quic_stream_recv(srv, sid);
+                    for_n(d.len()) { i => Vec::push(&mut got, d[i]) };
+                    when(f) { fin = true };
+                    ()
+                }
+            };
+            fin and { ct_eq(&got, msg) }
+        }
+    })
+}
+
 fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::Process} {
     let cli_sk = secret_from_seed(&derive_seed("nat-cli"));
     let srv_sk = secret_from_seed(&derive_seed("nat-srv"));
@@ -277,25 +305,7 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
     let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("nx2"), &derive_seed("nr2"), &from_hex("6666666666666666"), &from_hex("5555555555555555"), &from_hex("4444444444444444"), clone(&alpns));
     let msg = str_bytes("encrypted-quic-through-iroh-relay-zero-trust");
 
-    let (relay_ok, sim) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 0, true, fn() -> Bool / {endpoint::IrohLink} {
-        if(not(drive_handshake(&mut cli_l.inner, &mut srv, 40))) { false } else {
-            let strm = linear_open_bidi(&mut cli_l);
-            linear_stream_write(&mut cli_l, &strm, &msg);
-            let sid = linear_stream_finish(&mut cli_l, strm);
-            let mut got: Vec<u8> = Vec::new();
-            let mut fin = false;
-            for_n(40) { _ =>
-                when(not(fin)) {
-                    pump_once(&mut cli_l.inner, &mut srv);
-                    let (d, f) = quic_stream_recv(&mut srv, sid);
-                    for_n(d.len()) { i => Vec::push(&mut got, d[i]) };
-                    when(f) { fin = true };
-                    ()
-                }
-            };
-            fin and { ct_eq(&got, &msg) }
-        }
-    });
+    let (relay_ok, sim) = run_linear_relay_exchange(&mut cli_l, &mut srv, &cli_nid.bytes, &srv_nid.bytes, &msg);
     let close_pkts = linear_conn_close(cli_l, 0u64, "linear-clean-close");
     assert_ok("nat_blocked_iroh_relay_and_linear_conn_stream", relay_ok and { sim.delivered_via_relay >= 4 } and { sim.delivered_direct == 0 } and { close_pkts.len() >= 1 });
 

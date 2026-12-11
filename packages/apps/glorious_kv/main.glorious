@@ -1094,12 +1094,14 @@ fn run_tx_loop(
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Keys => {
-                    let ks = kv_keys(db);
-                    Vec::push(out, str_cat(("*KEYS ", ks.len())));
-                    let mut ki = 0usize;
-                    while({ ki < ks.len() }) {
-                        Vec::push(out, clone(&ks[ki]));
-                        ki = ki + 1usize
+                    {
+                        let ks = kv_keys(db);
+                        Vec::push(out, str_cat(("*KEYS ", ks.len())));
+                        let mut ki = 0usize;
+                        while({ ki < ks.len() }) {
+                            Vec::push(out, clone(&ks[ki]));
+                            ki = ki + 1usize
+                        }
                     };
                     flush_out();
                     tail run_tx_loop(db, tx, out)
@@ -1212,12 +1214,14 @@ fn run_idle_loop(
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Keys => {
-                    let ks = kv_keys(db);
-                    Vec::push(out, str_cat(("*KEYS ", ks.len())));
-                    let mut ki = 0usize;
-                    while({ ki < ks.len() }) {
-                        Vec::push(out, clone(&ks[ki]));
-                        ki = ki + 1usize
+                    {
+                        let ks = kv_keys(db);
+                        Vec::push(out, str_cat(("*KEYS ", ks.len())));
+                        let mut ki = 0usize;
+                        while({ ki < ks.len() }) {
+                            Vec::push(out, clone(&ks[ki]));
+                            ki = ki + 1usize
+                        }
                     };
                     flush_out();
                     tail run_idle_loop(db, out)

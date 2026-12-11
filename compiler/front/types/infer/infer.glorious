@@ -3141,7 +3141,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     check_const_args(p, cx, ex_start_idx);
     check_int_lit_ranges(p, cx);
     check_as_targets(p, cx);
-    check_tail_stmts(p, cx, root_cl.stmts, true);
+    check_tail_stmts(p, cx, root_cl.stmts, true, false, false, NONE);
     check_exhaustiveness(p, cx, bi);
     when(own_row) {
         let mut perf_assocs: Vec<(usize, usize)> = Vec::new();
@@ -3544,47 +3544,117 @@ fn check_as_targets(p: &Program, cx: &mut Cx) {
     }
 }
 
-fn check_tail_stmts(p: &Program, cx: &mut Cx, sp: HSpan, in_tail: Bool) {
+fn tail_root_local(h: &Hir, e: usize) -> usize {
+    match(h.ex[e]) {
+        HExpr::Local(v) => v,
+        HExpr::Field(b, _, _) => tail_root_local(h, b),
+        HExpr::Index(b, _) => tail_root_local(h, b),
+        _ => NONE
+    }
+}
+
+fn local_is_cell_in_expr(h: &Hir, lv: usize, e: usize) -> Bool {
+    match(h.ex[e]) {
+        HExpr::Borrow(inner, _) => tail_root_local(h, inner) == lv or { local_is_cell_in_expr(h, lv, inner) },
+        HExpr::Block(sp, _, _) => local_is_cell_in_stmts(h, lv, sp, 0),
+        HExpr::Closure(cs, _, _) => any_of(cs.len) { i =>
+            let cl = h.cl[h.ids[cs.start + i]];
+            (cl.guard != HNONE and { local_is_cell_in_expr(h, lv, cl.guard) }) or { local_is_cell_in_stmts(h, lv, cl.stmts, 0) }
+        },
+        HExpr::Handle(subj, cs) => local_is_cell_in_expr(h, lv, subj) or { any_of(cs.len) { i =>
+            let cl = h.cl[h.ids[cs.start + i]];
+            (cl.guard != HNONE and { local_is_cell_in_expr(h, lv, cl.guard) }) or { local_is_cell_in_stmts(h, lv, cl.stmts, 0) }
+        } },
+        _ =>
+            let mut hit = false;
+            for_hex_sub(h, e) { sub => when(not(hit) and { local_is_cell_in_expr(h, lv, sub) }) { hit = true } };
+            hit
+    }
+}
+
+fn local_is_cell_in_stmts(h: &Hir, lv: usize, sp: HSpan, from: usize) -> Bool {
+    let mut hit = false;
+    let mut i = from;
+    while({ not(hit) and { i < sp.len } }) {
+        let st = h.st[h.ids[sp.start + i]];
+        match(st) {
+            HStmt::Assign(lhs, rhs, _, _) =>
+                when(tail_root_local(h, lhs) == lv or { local_is_cell_in_expr(h, lv, lhs) } or { local_is_cell_in_expr(h, lv, rhs) }) { hit = true },
+            _ => for_hstmt_ex(st) { ex => when(not(hit) and { local_is_cell_in_expr(h, lv, ex) }) { hit = true } }
+        };
+        i = i + 1
+    };
+    hit
+}
+
+fn check_tail_stmts(p: &Program, cx: &mut Cx, sp: HSpan, in_tail: Bool, has_defer0: Bool, defer_out0: Bool, cell0: usize) {
+    let mut has_defer = has_defer0;
+    let mut active_cell = cell0;
     for_n(sp.len) { i =>
         let sid = cx.hir.ids[sp.start + i]; let is_last = i + 1 == sp.len;
         match(cx.hir.st[sid]) {
-            HStmt::Expr(ex, semi) => check_tail_expr(p, cx, ex, in_tail and { is_last } and { not(semi) }),
-            st => for_hstmt_ex(st) { ex => check_tail_expr(p, cx, ex, false) }
+            HStmt::Expr(ex, semi) =>
+                check_tail_expr(p, cx, ex, in_tail and { is_last } and { not(semi) }, has_defer, defer_out0, active_cell),
+            HStmt::Defer(ex) =>
+                check_tail_expr(p, cx, ex, false, false, false, NONE);
+                has_defer = true,
+            HStmt::Let(pat, _, init_e, is_mut) =>
+                when(init_e != HNONE) { check_tail_expr(p, cx, init_e, false, false, false, NONE) };
+                when(is_mut and { active_cell == NONE }) {
+                    let mut bds: Vec<usize> = Vec::new();
+                    pat_binders(&cx.hir, pat, &mut bds);
+                    when(bds.len() > 0 and { local_is_cell_in_stmts(&cx.hir, bds[0], sp, i + 1) }) {
+                        active_cell = bds[0]
+                    }
+                },
+            st => for_hstmt_ex(st) { ex => check_tail_expr(p, cx, ex, false, false, false, NONE) }
         }
     }
 }
 
-fn check_tail_expr(p: &Program, cx: &mut Cx, e: usize, in_tail: Bool) {
+fn check_tail_expr(p: &Program, cx: &mut Cx, e: usize, in_tail: Bool, has_defer: Bool, defer_out: Bool, active_cell: usize) {
     match(cx.hir.ex[e]) {
         HExpr::Tail(inner) =>
-            when(not(in_tail)) {
-                let f = cx.file; let at = start_of(p, cx, cx.hir.ex_cst[e]);
+            let f = cx.file; let at = start_of(p, cx, cx.hir.ex_cst[e]);
+            if(not(in_tail)) {
                 fail(cx, f, at, String::from("`tail` call is not in tail position"))
+            } else if(defer_out) {
+                fail(cx, f, at, String::from("`tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns"))
+            } else when(active_cell != NONE) {
+                let cname = local_name(p, &cx.hir, active_cell);
+                fail(cx, f, at, str_cat(("`tail` cannot be used here: `", &cname, "` is released after the call returns")))
             };
-            check_tail_expr(p, cx, inner, false),
-        HExpr::Block(sp, _, _) => check_tail_stmts(p, cx, sp, in_tail),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false) }; check_tail_stmts(p, cx, cl.stmts, true) },
+            check_tail_expr(p, cx, inner, false, false, false, NONE),
+        HExpr::Block(sp, _, _) => check_tail_stmts(p, cx, sp, in_tail, has_defer, defer_out, active_cell),
+        HExpr::Closure(cs, _, _) => for_n(cs.len) { i =>
+            let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
+            when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false, false, false, NONE) };
+            if(in_tail) { check_tail_stmts(p, cx, cl.stmts, true, has_defer, defer_out, active_cell) }
+            else { check_tail_stmts(p, cx, cl.stmts, true, false, false, NONE) }
+        },
         HExpr::Handle(subj, cs) =>
-            check_tail_expr(p, cx, subj, false);
-            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false) }; check_tail_stmts(p, cx, cl.stmts, true) },
+            check_tail_expr(p, cx, subj, false, false, false, NONE);
+            for_n(cs.len) { i =>
+                let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
+                when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false, false, false, NONE) };
+                check_tail_stmts(p, cx, cl.stmts, true, false, false, NONE)
+            },
         HExpr::Binary(op_tok, _, lhs, rhs) =>
             let op = if(op_tok != HNONE) { Tree::token_text(tr(p, cx), op_tok) } else { "" };
             let pass_t = in_tail and { op == "else" or { op == "and" } or { op == "or" } };
-            check_tail_expr(p, cx, lhs, pass_t);
-            check_tail_expr(p, cx, rhs, pass_t),
+            let rhs_def_out = defer_out or { pass_t and { has_defer } and { match(cx.hir.ex[rhs]) { HExpr::Block(_, _, _) => true, HExpr::Closure(_, _, _) => true, _ => false } } };
+            check_tail_expr(p, cx, lhs, pass_t, has_defer, defer_out, active_cell);
+            check_tail_expr(p, cx, rhs, pass_t, has_defer, rhs_def_out, active_cell),
         HExpr::Call(callee, args, _) =>
-            check_tail_expr(p, cx, callee, false);
+            check_tail_expr(p, cx, callee, false, false, false, NONE);
             for_n(args.len) { i =>
                 let ae = cx.hir.ids[args.start + i];
-                let arg_tail = in_tail and { match(cx.hir.ex[ae]) {
-                    HExpr::Block(_, _, _) => true,
-                    HExpr::Closure(_, _, _) => true,
-                    HExpr::Call(_, _, _) => i == 0,
-                    _ => false
-                } };
-                check_tail_expr(p, cx, ae, arg_tail)
+                let is_clo_arg = match(cx.hir.ex[ae]) { HExpr::Block(_, _, _) => true, HExpr::Closure(_, _, _) => true, _ => false };
+                let arg_tail = in_tail and { is_clo_arg or { match(cx.hir.ex[ae]) { HExpr::Call(_, _, _) => i == 0, _ => false } } };
+                let arg_def_out = defer_out or { arg_tail and { is_clo_arg } and { has_defer } };
+                check_tail_expr(p, cx, ae, arg_tail, has_defer, arg_def_out, active_cell)
             },
-        _ => for_hex_sub(&cx.hir, e) { sub => check_tail_expr(p, cx, sub, false) }
+        _ => for_hex_sub(&cx.hir, e) { sub => check_tail_expr(p, cx, sub, false, false, false, NONE) }
     }
 }
 

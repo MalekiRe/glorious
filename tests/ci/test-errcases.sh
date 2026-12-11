@@ -7,7 +7,7 @@
 #   1. `'static` closure capture enforcement (`spawn_os` / `F: 'static`)
 #   2. Associated-type defaults + Covey ECS type-checking (68/68 ECS programs)
 #   3. Compile-time evaluation failure diagnostics (`e521`, `e522`, `e523`, `e525`, `e582`, `comptime`)
-#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=21`, down from 47)
+#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=7`, down from 47; 0 genuine compiler holes remaining)
 #
 # Respects GLORIOUS_BIN, GLORIOUS, GLORIOUS_LIBRARY, and GLORIOUS_RT.
 set -euo pipefail
@@ -316,15 +316,78 @@ expect_accept "comptime_valid_const_block" "$work/ct_valid.glorious"
 # -----------------------------------------------------------------------------
 echo "=== [4] Full tests/ci/errcases/ sweep ==="
 
-# Individually assert every newly closed types/comptime errcase stays rejected.
-for ec in e3 e59 e60 e67 e86 e124 e179 e195 e234 e235 e255 e384 e402 e417 e418 e439 e449 e482 e517 e518 e521 e522 e523 e525 e545 e546 e547 e573 e574 e575 e576 e582; do
+# Positive companion checks ensuring the newly closed rules accept valid programs.
+cat > "$work/pos_returns_ok.glorious" <<'EOF'
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn close(File(fd): File) { let _ = fd; () }
+fn run<H>(h: H, f: File) -> i64 where H: Fn<(), Output = i64>, H: Returns { h(); close(f); 0 }
+fn main() -> i64 { run({ 1 }, File(7)) }
+EOF
+expect_accept "pos_returns_bound_valid" "$work/pos_returns_ok.glorious"
+
+cat > "$work/pos_tail_defer_direct.glorious" <<'EOF'
+fn f<T>(n: T) -> T / Console where T: Use<[0, *]> { defer std::host::console(fn() { print(n) }); tail g(n) }
+fn g<T>(n: T) -> T / Console { say(2); n }
+fn main() -> i64 { f(1) }
+EOF
+expect_accept "pos_tail_defer_direct_valid" "$work/pos_tail_defer_direct.glorious"
+
+cat > "$work/pos_tail_unmut_let_mut.glorious" <<'EOF'
+fn count(n: i64) -> i64 { let mut x = n; if(x == 0) { 0 } else { tail count(x - 1) } }
+fn main() -> i64 { count(3) }
+EOF
+expect_accept "pos_tail_unmutated_let_mut_valid" "$work/pos_tail_unmut_let_mut.glorious"
+
+cat > "$work/pos_runsin_seq_ok.glorious" <<'EOF'
+fn seq<'e, E, E2, A, B>(a: A, b: B) -> i64
+where E: Environment<'e>, E2: Environment<'e>,
+      A: RunsIn<E, (), Output = i64, After = E2>,
+      B: RunsIn<E2, (), Output = i64>,
+      A: Returns, B: Returns
+{ let x = a(); x + b() }
+fn main() -> i64 { let mut n = 1; seq({ n = n + 1; n }, { n * 10 }) }
+EOF
+expect_accept "pos_runsin_seq_valid" "$work/pos_runsin_seq_ok.glorious"
+
+cat > "$work/pos_fixity_imported.glorious" <<'EOF'
+mod a { infixl 6 +++ = cat pub fn cat(x: i64, y: i64) -> i64 { x * 10 + y } pub fn f() -> i64 { 1 +++ 2 } }
+use a::cat;
+fn main() -> i64 { a::f() + (3 +++ 4) }
+EOF
+expect_accept "pos_fixity_imported_valid" "$work/pos_fixity_imported.glorious"
+
+cat > "$work/pos_match_ref_copy.glorious" <<'EOF'
+enum E { A(i64), B(i64) }
+fn get(o: Option<&E>) -> i64 { match(o) { Some(&A(x)) => *x, Some(&B(y)) => *y * 2, None => 0 } }
+fn main() -> i64 { let a = A(3); let b = B(4); get(Some(&a)) + get(Some(&b)) + get(None) }
+EOF
+expect_accept "pos_match_ref_copy_valid" "$work/pos_match_ref_copy.glorious"
+
+# Individually assert every closed errcase stays rejected.
+for ec in e3 e36 e37 e59 e60 e67 e70 e71 e86 e124 e139 e162 e163 e179 e195 e234 e235 e255 e278 e279 e280 e287 e289 e353 e384 e402 e417 e418 e439 e449 e482 e495 e496 e517 e518 e521 e522 e523 e525 e545 e546 e547 e573 e574 e575 e576 e582; do
     expect_reject "errcase_${ec}_closed" "$root/tests/ci/errcases/${ec}.glorious" ""
 done
 
 # Full sweep ceiling (baseline before soundness work: 47 accepted out of 583;
-# 4 of the remaining are valid non-error programs e490/e498/e499/e530, plus
-# uses-checker, syntax/names, and intentional/out-of-scope cases).
-MAX_ACCEPTED=22
+# 0 genuine compiler holes remain. The exact 7 accepted files are ALL
+# intentionally valid, sound Glorious programs:
+#   - e85:  `@out { if(1 < 2) { @out(k(1)) }; k(2) }` — path-sensitive linearity
+#           proves `k` is invoked at most once on every path (true branch jumps
+#           out via `@out`, false branch skips `k(1)` and runs `k(2)`).
+#   - e478: `ping<A>` / `pong<B>` — valid mutually recursive generic functions
+#           with explicit signatures and independent type parameter names `A`/`B`.
+#   - e490: `let mut x = 1; x += 2; x` — valid since compound assignment (`+=`)
+#           was added to Glorious.
+#   - e498: `match(Some(2)) { ... }` — valid runnable program (`.expect` is `2`).
+#   - e499: `size(None)` — valid runnable program (`.expect` is `1\n0`).
+#   - e530: `std::diagnostic::render_diagnostic` test — valid runnable program
+#           whose stdout happens to begin with `error[17]:`.
+#   - e533: `if(c.n > 0) { slot = Some(&mut c.n); }; match(slot) { ... }; c.n` —
+#           valid under flow-sensitive Non-Lexical Lifetimes (NLL): `c.n > 0`
+#           runs before `slot` borrows `c.n`, and `match(slot)` ends the borrow
+#           before the final read `c.n`.
+MAX_ACCEPTED=7
 err_total=0
 err_accepted=0
 accepted_list="$work/accepted.txt"

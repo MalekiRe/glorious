@@ -552,7 +552,7 @@ fn seed_opt(p: &Program, st: &mut OptState, f: usize) {
     when(f < p.fns.len() and { not(get_bool(&st.visited, f)) }) { mark_bool(&mut st.visited, f); Vec::push(&mut st.todo, f) }
 }
 
-pub fn join2<FA, FB>(par: Bool, a: FA, b: FB) where FA: Fn<(), Output = ()>, FA: Use<[1, 1]>, FB: Fn<(), Output = ()>, FB: Use<[1, 1]> {
+pub fn join2<FA, FB>(par: Bool, a: FA, b: FB) where FA: Fn<(), Output = ()>, FA: Use<[1, 1]>, FA: Returns, FB: Fn<(), Output = ()>, FB: Use<[1, 1]>, FB: Returns {
     if(par) { unsafe { par_join(fn() -> i64 { a(); 0 }, fn() -> i64 { b(); 0 }) } } else { a(); b() }
 }
 

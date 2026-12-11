@@ -218,6 +218,8 @@ jobs:
           sh tests/ci/test-debug.sh
           sh tests/ci/test-gdb-pretty.sh
           sh tests/ci/test-panics.sh
+          bash tests/ci/test-panic-backtraces.sh
+          bash tests/ci/test-scoped-allocators.sh
           sh tests/ci/test-audit-stdlib.sh
           sh tests/ci/test-audit-compiler.sh
           sh tests/ci/test-bindgen.sh
@@ -230,6 +232,7 @@ jobs:
           bash tests/ci/test-compile-speed.sh
           bash tests/ci/test-libs-core.sh
           bash tests/ci/test-libs-net-db.sh
+          bash tests/ci/test-http-ws-h2.sh
           bash tests/ci/test-apps.sh
           bash tests/ci/test-covey-ui.sh
           bash tests/ci/test-fuzz-smoke.sh
