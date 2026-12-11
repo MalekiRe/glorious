@@ -381,51 +381,89 @@ pub fn fn_has_mut_params(spec: &FnSpec) -> Bool {
     any_of(spec.params.len()) { i => spec.params[i].is_mut_ref }
 }
 
+fn is_unsupported_lean_field_ty(raw: &str) -> Bool {
+    raw.contains("Vec<") or { raw.contains("HashMap<") } or { raw.contains("&mut") }
+        or { raw.contains("*") }
+}
+
+fn struct_lean_compatible(st: &StructDef) -> Bool {
+    all_of(st.fields.len()) { i => not(is_unsupported_lean_field_ty(st.fields[i].ty.as_str())) }
+}
+
+fn enum_lean_compatible(en: &EnumDef) -> Bool {
+    all_of(en.variants.len()) {
+        vi =>
+            let vr = &en.variants[vi];
+            all_of(vr.field_tys.len()) {
+                fi => not(is_unsupported_lean_field_ty(vr.field_tys[fi].as_str()))
+            }
+    }
+}
+
 // Emit Lean 4 `structure` and `inductive` definitions for user structs & enums.
-pub fn emit_lean_types(meta: &SourceMeta) -> String {
+// When `used_names` is non-empty, only emits types whose names appear in `used_names`
+// (and skips non-pure container types like `Vec<...>`).
+pub fn emit_lean_types_filtered(meta: &SourceMeta, used_names: &Vec<String>) -> String {
+    let filter_on = used_names.len() > 0;
     let mut out = String::new();
-    for_n(meta.structs.len()) {
-        i =>
-            let st = &meta.structs[i];
-            out.push_str("structure ");
-            out.push_str(st.name.as_str());
-            out.push_str(" where\n");
-            for_n(st.fields.len()) {
-                fi =>
-                    let fld = &st.fields[fi];
-                    out.push_str("  ");
-                    out.push_str(fld.name.as_str());
-                    out.push_str(" : ");
-                    out.push_str(glorious_ty_to_lean(fld.ty.as_str()).as_str());
-                    out.push('\n')
-            };
-            out.push_str("  deriving DecidableEq, Repr\n\n")
-    };
+    // Emit enums first so structs referencing enum fields (e.g. `UseClass`) always type-check.
     for_n(meta.enums.len()) {
         i =>
             let en = &meta.enums[i];
-            out.push_str("inductive ");
-            out.push_str(en.name.as_str());
-            out.push_str(" where\n");
-            for_n(en.variants.len()) {
-                vi =>
-                    let vr = &en.variants[vi];
-                    out.push_str("  | ");
-                    out.push_str(vr.name.as_str());
-                    when(vr.field_tys.len() > 0) {
-                        out.push_str(" : ");
-                        for_n(vr.field_tys.len()) {
-                            fi =>
-                                out.push_str(glorious_ty_to_lean(vr.field_tys[fi].as_str()).as_str());
-                                out.push_str(" → ")
+            let keep = enum_lean_compatible(en)
+                and { not(filter_on) or { used_names.contains(&en.name) } };
+            when(keep) {
+                out.push_str("inductive ");
+                out.push_str(en.name.as_str());
+                out.push_str(" where\n");
+                for_n(en.variants.len()) {
+                    vi =>
+                        let vr = &en.variants[vi];
+                        out.push_str("  | ");
+                        out.push_str(vr.name.as_str());
+                        when(vr.field_tys.len() > 0) {
+                            out.push_str(" : ");
+                            for_n(vr.field_tys.len()) {
+                                fi =>
+                                    out.push_str(
+                                        glorious_ty_to_lean(vr.field_tys[fi].as_str()).as_str()
+                                    );
+                                    out.push_str(" → ")
+                            };
+                            out.push_str(en.name.as_str())
                         };
-                        out.push_str(en.name.as_str())
-                    };
-                    out.push('\n')
-            };
-            out.push_str("  deriving DecidableEq, Repr\n\n")
+                        out.push('\n')
+                };
+                out.push_str("  deriving DecidableEq, Repr\n\n")
+            }
+    };
+    for_n(meta.structs.len()) {
+        i =>
+            let st = &meta.structs[i];
+            let keep = struct_lean_compatible(st)
+                and { not(filter_on) or { used_names.contains(&st.name) } };
+            when(keep) {
+                out.push_str("structure ");
+                out.push_str(st.name.as_str());
+                out.push_str(" where\n");
+                for_n(st.fields.len()) {
+                    fi =>
+                        let fld = &st.fields[fi];
+                        out.push_str("  ");
+                        out.push_str(fld.name.as_str());
+                        out.push_str(" : ");
+                        out.push_str(glorious_ty_to_lean(fld.ty.as_str()).as_str());
+                        out.push('\n')
+                };
+                out.push_str("  deriving DecidableEq, Repr\n\n")
+            }
     };
     out
+}
+
+pub fn emit_lean_types(meta: &SourceMeta) -> String {
+    let empty: Vec<String> = Vec::new();
+    emit_lean_types_filtered(meta, &empty)
 }
 
 fn is_ident_ch(c: i64) -> Bool {

@@ -10,3 +10,5 @@
 /compiler/bootstrap/*.c
 /compiler/bootstrap/*.c.gz
 /.glorious-cache/
+*.olean
+/.tools-cache/

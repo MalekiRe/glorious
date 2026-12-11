@@ -23,8 +23,10 @@ use kernel::{Env, Decl, DeclKind, RecRule, AxiomPolicy, LocalEntry, empty_span, 
     mk_bvar, mk_fvar, mk_const, mk_const0, mk_app, mk_app2, mk_app3, mk_lam, mk_forall, mk_nat_lit,
     mk_str_lit, mk_proj};
 use cert::{load_prelude, check_cert_text};
-use extract::{extract_from_file_opts, extract_module, pure_to_lean, module_to_lean, pure_to_cic};
-use extract::attrs::{parse_source_meta, find_fn_spec};
+use extract::{compile_source_core, extract_from_compiled, extract_from_file_opts, extract_module,
+    pure_to_lean, module_to_lean, pure_to_cic};
+use extract::attrs::{SourceMeta, parse_source_meta, find_fn_spec};
+use crate::stage2::compile::{Compiled};
 use extract::mem::{glorious_mem_prelude};
 
 fn usage() -> &'static str {
@@ -814,10 +816,11 @@ fn cmd_extract(
 }
 
 fn verify_one_cert(
-    src_path: &str, src_text: &str, fn_opt: &Option<String>, cert_path: &str,
+    src_path: &str, src_text: &str, compiled: &Compiled, meta: &SourceMeta,
+    fn_opt: &Option<String>, cert_path: &str,
     expected_thm: &Option<String>, span_start: usize, span_end: usize,
-    lib: &str, policy: AxiomPolicy
-) -> Result<(usize, usize, i64, i64), String> / {Console, FileRead, FileList, Clock} {
+    policy: AxiomPolicy
+) -> Result<(usize, usize, i64, i64), String> / {Console, FileRead, Clock} {
     let cert_text = match(read_text(cert_path)) {
         Ok(s) => s,
         Err(e) =>
@@ -908,7 +911,7 @@ fn verify_one_cert(
             let want = match(fn_opt) { Some(f) => f.as_str() == b_fn.as_str(), None => true };
             when(want) {
                 matched = matched + 1;
-                let pf = match(extract_from_file_opts(src_path, lib, b_fn.as_str(), false)) {
+                let pf = match(extract_from_compiled(compiled, meta, b_fn.as_str(), false)) {
                     Ok(p) => p,
                     Err(e) =>
                         let msg = str_cat((
@@ -1065,16 +1068,10 @@ fn cmd_check(
     policy: AxiomPolicy
 ) -> i32 / {Console, FileRead, FileList, Clock} {
     let t_total0 = monotonic();
-    let src_text = match(read_text(src_path)) {
-        Ok(s) => s,
+    let (src_text, compiled) = match(compile_source_core(src_path, lib)) {
+        Ok(pair) => pair,
         Err(e) =>
-            eprintln(str_cat((
-                "glorious-verify: could not read `",
-                src_path,
-                "` (io error ",
-                e.code,
-                ")"
-            )).as_str());
+            eprintln(str_cat(("glorious-verify: ", e.as_str())).as_str());
             return(1i32, @cmd_check)
     };
     let meta = parse_source_meta(src_text.as_str());
@@ -1091,12 +1088,13 @@ fn cmd_check(
             match(verify_one_cert(
                 src_path,
                 src_text.as_str(),
+                &compiled,
+                &meta,
                 fn_opt,
                 cert_path.as_str(),
                 &None,
                 ss,
                 se,
-                lib,
                 policy
             )) {
                 Ok((n_decls, matched, dt_k, dt_e)) =>
@@ -1145,12 +1143,13 @@ fn cmd_check(
                                         match(verify_one_cert(
                                             src_path,
                                             src_text.as_str(),
+                                            &compiled,
+                                            &meta,
                                             &fn_filter,
                                             cpath.as_str(),
                                             &la.theorem,
                                             la.attr_start,
                                             la.attr_end,
-                                            lib,
                                             policy
                                         )) {
                                             Ok((nd, mb, dk, de)) =>
@@ -1243,11 +1242,158 @@ fn find_lean_bin() -> Option<String> / {FileList, Process, ProcessEnvironment} {
     None
 }
 
+fn olean_path_of(lean_path: &str) -> String {
+    if(lean_path.ends_with(".lean")) {
+        str_cat((lean_path.slice(0, lean_path.len() - 5), ".olean"))
+    } else {
+        str_cat((lean_path, ".olean"))
+    }
+}
+
+fn find_export_gproof_script(argv0: &str) -> Option<String> / {FileList, ProcessEnvironment} {
+    match(get_env(String::from("GLORIOUS_EXPORT_GPROOF"))) {
+        Ok(Some(v)) => when(v.len() > 0) { return(Some(v), @find_export_gproof_script) },
+        _ => ()
+    };
+    let rel = String::from("packages/tools/verify/lean/ExportGproof.lean");
+    match(file_kind(clone(&rel))) {
+        Ok(_) => return(Some(rel), @find_export_gproof_script),
+        Err(_) => ()
+    };
+    let d1 = parent_dir(argv0);
+    let d2 = parent_dir(d1.as_str());
+    let d3 = parent_dir(d2.as_str());
+    let cands = Vec::from_array([
+        str_cat((d1.as_str(), "/lean/ExportGproof.lean")),
+        str_cat((d2.as_str(), "/packages/tools/verify/lean/ExportGproof.lean")),
+        str_cat((d3.as_str(), "/packages/tools/verify/lean/ExportGproof.lean"))
+    ]);
+    for_n(cands.len()) {
+        i =>
+            match(file_kind(clone(&cands[i]))) {
+                Ok(_) => return(Some(clone(&cands[i])), @find_export_gproof_script),
+                Err(_) => ()
+            }
+    };
+    None
+}
+
+struct ExportJobSpec {
+    thm_nm: String,
+    fn_name: String,
+    cert_path: String
+}
+
+fn export_batch_lean_certs(
+    lean_bin: &str,
+    exp_script: &str,
+    proof_path: &str,
+    jobs: &Vec<ExportJobSpec>,
+    extracted_dir: &str,
+    proof_dir: &str,
+    policy: AxiomPolicy
+) -> Result<(), String> / {Console, Clock, Process} {
+    let t1 = monotonic();
+    let mut lean_args: Vec<String> = Vec::from_array([
+        String::from("--run"),
+        String::from(exp_script),
+        String::from("--file"),
+        String::from(proof_path),
+        String::from("--search-dir"),
+        String::from(extracted_dir),
+        String::from("--search-dir"),
+        String::from(proof_dir)
+    ]);
+    for_n(jobs.len()) {
+        ji =>
+            let jb = &jobs[ji];
+            Vec::push(&mut lean_args, String::from("--export"));
+            Vec::push(&mut lean_args, clone(&jb.thm_nm));
+            Vec::push(&mut lean_args, clone(&jb.fn_name));
+            Vec::push(&mut lean_args, clone(&jb.fn_name));
+            Vec::push(&mut lean_args, clone(&jb.cert_path))
+    };
+    when(match(policy) { AxiomPolicy::StandardLean => true, _ => false }) {
+        Vec::push(&mut lean_args, String::from("--allow-standard-axioms"))
+    };
+    let r2 = match(run_process(String::from(lean_bin), lean_args, Vec::new())) {
+        Ok(r) => r,
+        Err(e) =>
+            return(
+                Err(str_cat((
+                    "failed to run ExportGproof.lean on `",
+                    proof_path,
+                    "` (io error ",
+                    e.code,
+                    ")"
+                ))),
+                @export_batch_lean_certs
+            )
+    };
+    let o2 = match(String::from_utf8(r2.stdout)) { Ok(s) => s, Err(_) => String::new() };
+    let e2 = match(String::from_utf8(r2.stderr)) { Ok(s) => s, Err(_) => String::new() };
+    when(r2.code != 0i32) {
+        return(
+            Err(str_cat((
+                "Lean 4 export failed for `",
+                proof_path,
+                "`:\n",
+                o2.as_str(),
+                e2.as_str()
+            ))),
+            @export_batch_lean_certs
+        )
+    };
+    println(str_cat((
+        "EXPORTED ",
+        jobs.len(),
+        " .gproof cert(s) from `",
+        proof_path,
+        "` in ",
+        fmt_ms(monotonic() - t1).as_str()
+    )).as_str());
+    Ok(())
+}
+
+fn check_one_lean_file(lean_bin: &str, fpath: &str) -> Result<(), String> / {Console, Clock,
+    Process} {
+    let t1 = monotonic();
+    let r2 = match(run_process(
+        String::from(lean_bin),
+        Vec::from_array([String::from(fpath)]),
+        Vec::new()
+    )) {
+        Ok(r) => r,
+        Err(e) =>
+            return(
+                Err(str_cat(("failed to run lean on `", fpath, "` (io error ", e.code, ")"))),
+                @check_one_lean_file
+            )
+    };
+    when(r2.code != 0i32) {
+        let o2 = match(String::from_utf8(r2.stdout)) { Ok(s) => s, Err(_) => String::new() };
+        let e2 = match(String::from_utf8(r2.stderr)) { Ok(s) => s, Err(_) => String::new() };
+        return(
+            Err(str_cat(("Lean 4 rejected proof file `", fpath, "`:\n", o2.as_str(), e2.as_str()))),
+            @check_one_lean_file
+        )
+    };
+    println(str_cat((
+        "PASS Lean 4 checked proof file `",
+        fpath,
+        "` in ",
+        fmt_ms(monotonic() - t1).as_str()
+    )).as_str());
+    Ok(())
+}
+
 fn cmd_update_certs(
+    argv0: &str,
     src_path: &str,
     out_opt: &Option<String>,
     allow_mem: Bool,
-    lib: &str
+    lib: &str,
+    policy: AxiomPolicy
 ) -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, ProcessEnvironment} {
     let extracted_path = match(out_opt) {
         Some(p) => clone(p),
@@ -1269,11 +1415,19 @@ fn cmd_update_certs(
             return(1i32, @cmd_update_certs)
     };
 
-    // Check Extracted.lean with live Lean 4
+    // Check & compile Extracted.lean -> Extracted.olean with live Lean 4 so proof files can `import Extracted`
+    let extracted_dir = parent_dir(extracted_path.as_str());
+    let extracted_olean = olean_path_of(extracted_path.as_str());
     let t0 = monotonic();
     let res = match(run_process(
         clone(&lean_bin),
-        Vec::from_array([clone(&extracted_path)]),
+        Vec::from_array([
+            String::from("--root"),
+            clone(&extracted_dir),
+            String::from("-o"),
+            clone(&extracted_olean),
+            clone(&extracted_path)
+        ]),
         Vec::new()
     )) {
         Ok(r) => r,
@@ -1305,74 +1459,104 @@ fn cmd_update_certs(
         fmt_ms(dt_lean).as_str()
     )).as_str());
 
-    // Also check any `file = "..."` Lean proof files referenced by #[verify::lean(...)]
+    // Check & export `.gproof` certificates for all `#[verify::lean(file = "...", theorem = "...", cert = "...")]`
+    // Group export jobs by proof file so each `.lean` file is elaborated ONCE by Lean 4!
     let src_text = match(read_text(src_path)) { Ok(s) => s, Err(_) => String::new() };
     let meta = parse_source_meta(src_text.as_str());
+    let exporter_opt = find_export_gproof_script(argv0);
+    let mut batch_files: Vec<String> = Vec::new();
+    let mut batch_jobs: Vec<Vec<ExportJobSpec>> = Vec::new();
     let mut checked_files: Vec<String> = Vec::new();
     for_n(meta.fns.len()) {
         fi =>
             let fsp = &meta.fns[fi];
             for_n(fsp.lean_attrs.len()) {
                 ai =>
-                    match(&fsp.lean_attrs[ai].file) {
+                    let la = &fsp.lean_attrs[ai];
+                    match(&la.file) {
                         Some(rel_f) =>
                             let fpath = join_rel(src_path, rel_f.as_str());
-                            when(not(checked_files.contains(&fpath))) {
+                            let has_both = la.theorem.is_some() and { la.cert.is_some() };
+                            if(has_both) {
+                                let thm_nm = match(&la.theorem) {
+                                    Some(s) => clone(s),
+                                    None => String::new()
+                                };
+                                let rel_cert = match(&la.cert) {
+                                    Some(s) => clone(s),
+                                    None => String::new()
+                                };
+                                let cpath = join_rel(src_path, rel_cert.as_str());
+                                let job = ExportJobSpec {
+                                    thm_nm: thm_nm,
+                                    fn_name: clone(&fsp.name),
+                                    cert_path: cpath
+                                };
+                                let mut found_idx: Option<usize> = None;
+                                for_n(batch_files.len()) {
+                                    bi =>
+                                        when(found_idx.is_none()
+                                            and { batch_files[bi].as_str() == fpath.as_str() }) {
+                                            found_idx = Some(bi)
+                                        }
+                                };
+                                match(found_idx) {
+                                    Some(bi) => Vec::push(&mut batch_jobs[bi], job),
+                                    None =>
+                                        Vec::push(&mut batch_files, fpath);
+                                        Vec::push(&mut batch_jobs, Vec::from_array([job]))
+                                }
+                            } else when(not(checked_files.contains(&fpath))) {
                                 Vec::push(&mut checked_files, clone(&fpath));
-                                let t1 = monotonic();
-                                let r2 = match(run_process(
-                                    clone(&lean_bin),
-                                    Vec::from_array([clone(&fpath)]),
-                                    Vec::new()
-                                )) {
-                                    Ok(r) => r,
+                                match(check_one_lean_file(lean_bin.as_str(), fpath.as_str())) {
+                                    Ok(_) => (),
                                     Err(e) =>
                                         eprintln(str_cat((
-                                            "glorious-verify: failed to run lean on `",
-                                            fpath.as_str(),
-                                            "` (io error ",
-                                            e.code,
-                                            ")"
+                                            "glorious-verify update-certs: ",
+                                            e.as_str()
                                         )).as_str());
                                         return(1i32, @cmd_update_certs)
-                                };
-                                when(r2.code != 0i32) {
-                                    let o2 = match(String::from_utf8(r2.stdout)) {
-                                        Ok(s) => s,
-                                        Err(_) => String::new()
-                                    };
-                                    let e2 = match(String::from_utf8(r2.stderr)) {
-                                        Ok(s) => s,
-                                        Err(_) => String::new()
-                                    };
-                                    eprintln(str_cat((
-                                        "glorious-verify update-certs: Lean 4 rejected proof file `",
-                                        fpath.as_str(),
-                                        "`:\n",
-                                        o2.as_str(),
-                                        e2.as_str()
-                                    )).as_str());
-                                    return(1i32, @cmd_update_certs)
-                                };
-                                println(str_cat((
-                                    "PASS Lean 4 checked proof file `",
-                                    fpath.as_str(),
-                                    "` in ",
-                                    fmt_ms(monotonic() - t1).as_str()
-                                )).as_str())
+                                }
                             },
                         None => ()
                     }
             }
     };
-    // Verify existing `.gproof` certs against the updated source if present
+    for_n(batch_files.len()) {
+        bi =>
+            let exp_script = match(&exporter_opt) {
+                Some(p) => clone(p),
+                None =>
+                    eprintln(
+                        "glorious-verify update-certs: could not locate `packages/tools/verify/lean/ExportGproof.lean` (set GLORIOUS_EXPORT_GPROOF)"
+                    );
+                    return(1i32, @cmd_update_certs)
+            };
+            let fpath = batch_files[bi].as_str();
+            let pdir = parent_dir(fpath);
+            match(export_batch_lean_certs(
+                lean_bin.as_str(),
+                exp_script.as_str(),
+                fpath,
+                &batch_jobs[bi],
+                extracted_dir.as_str(),
+                pdir.as_str(),
+                policy
+            )) {
+                Ok(_) => (),
+                Err(e) =>
+                    eprintln(str_cat(("glorious-verify update-certs: ", e.as_str())).as_str());
+                    return(1i32, @cmd_update_certs)
+            }
+    };
+    // Verify all `.gproof` certs against the live source inside our pure-Glorious CIC kernel!
     let has_certs = any_of(meta.fns.len()) {
         fi =>
             any_of(meta.fns[fi].lean_attrs.len()) {
                 ai => meta.fns[fi].lean_attrs[ai].cert.is_some()
             }
     };
-    if(has_certs) { cmd_check(src_path, &None, &None, lib, AxiomPolicy::PureCIC) }
+    if(has_certs) { cmd_check(src_path, &None, &None, lib, policy) }
     else { 0i32 }
 }
 
@@ -1439,7 +1623,8 @@ fn run_cli() -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, P
         } else if(cmd == "extract") {
             cmd_extract(sp.as_str(), &out_path, &fn_name, allow_mem, lib.as_str())
         } else if(cmd == "update-certs") {
-            cmd_update_certs(sp.as_str(), &out_path, allow_mem, lib.as_str())
+            let argv0 = if(av.len() > 0) { av[0].as_str() } else { "" };
+            cmd_update_certs(argv0, sp.as_str(), &out_path, allow_mem, lib.as_str(), policy)
         } else {
             cmd_check(sp.as_str(), &fn_name, &cert_path, lib.as_str(), policy)
         }
