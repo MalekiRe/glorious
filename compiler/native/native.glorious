@@ -97,6 +97,26 @@ fn resolve_cache_root(cache_dir_override: &str) -> String / {ProcessEnvironment}
     if(not(cache_dir_override.is_empty())) { String::from(cache_dir_override) } else { cache_root() }
 }
 
+pub struct NativeExtraOpts {
+    pub lto: String,
+    pub cpu: String,
+    pub backend: String,
+    pub link_args: Vec<String>,
+    pub link_libs: Vec<String>,
+    pub link_search: Vec<String>
+}
+
+pub fn empty_native_extra() -> NativeExtraOpts {
+    NativeExtraOpts {
+        lto: String::new(),
+        cpu: String::new(),
+        backend: String::new(),
+        link_args: Vec::new(),
+        link_libs: Vec::new(),
+        link_search: Vec::new()
+    }
+}
+
 fn resolve_opt_level(opt_override: &str, debug: Bool) -> (usize, String) / {ProcessEnvironment} {
     let raw = if(not(opt_override.is_empty())) {
         String::from(opt_override)
@@ -111,8 +131,14 @@ fn resolve_opt_level(opt_override: &str, debug: Bool) -> (usize, String) / {Proc
     else if(s == "1") { (1usize, String::from("-O1")) }
     else if(s == "2") { (2usize, String::from("-O2")) }
     else if(s == "3") { (3usize, String::from("-O3")) }
+    else if(s == "s") { (2usize, String::from("-Os")) }
+    else if(s == "z") { (2usize, String::from("-Oz")) }
     else if(debug) { (0usize, String::from("-O0")) }
     else { (3usize, String::from("-O3")) }
+}
+
+fn resolve_env_or_override(ov: &str, env_name: &str) -> String / {ProcessEnvironment} {
+    if(not(ov.is_empty())) { String::from(ov) } else { env_or(env_name, "") }
 }
 
 fn cache_disabled(no_cache: Bool) -> Bool / {ProcessEnvironment} {
@@ -236,13 +262,19 @@ fn debug_flag_active() -> Bool / {ProcessArgs, ProcessEnvironment} {
     any_of(a.len()) { i => let s = a[i].as_str(); s == "-g" or { s == "--debug" } }
 }
 
-fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, rt: &str, debug: Bool, opt_flag: &str) -> String / {ProcessEnvironment} {
+fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, rt: &str, debug: Bool, opt_flag: &str, extra: &NativeExtraOpts) -> String / {ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
-    let desc = str_cat((
-        ("v4\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
+    let backend_s = resolve_env_or_override(extra.backend.as_str(), "GLORIOUS_BACKEND");
+    let cpu_s = resolve_env_or_override(extra.cpu.as_str(), "GLORIOUS_CPU");
+    let lto_s = resolve_env_or_override(extra.lto.as_str(), "GLORIOUS_LTO");
+    let mut desc = str_cat((
+        ("v5\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
         (target_triple, "\n", if(shared) { "shared" } else { "exe" }, "\n", if(lib_mode) { "lib" } else { "bin" }, "\n", if(debug) { "dbg" } else { "nodbg" }, "\n", rt, "\n"),
-        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", opt_flag, "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
+        (backend_s.as_str(), "\n", opt_flag, "\n", cpu_s.as_str(), "\n", lto_s.as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
+    for_n(extra.link_search.len()) { i => push_parts(&mut desc, ("\nL:", extra.link_search[i].as_str())) };
+    for_n(extra.link_libs.len()) { i => push_parts(&mut desc, ("\nl:", extra.link_libs[i].as_str())) };
+    for_n(extra.link_args.len()) { i => push_parts(&mut desc, ("\na:", extra.link_args[i].as_str())) };
     hash_str_hex(desc.as_str())
 }
 
@@ -1504,7 +1536,32 @@ fn push_unique_flag(cc: &mut Vec<String>, flag: &str) {
     when(not(cc.contains(&f))) { Vec::push(cc, f) }
 }
 
-fn push_link_tail_spec(cc: &mut Vec<String>, rt: &str, target: &str, links: &Vec<String>, spec: &TargetSpec) {
+fn push_extra_link_inputs(cc: &mut Vec<String>, extra: &NativeExtraOpts) {
+    for_n(extra.link_search.len()) { si =>
+        let d = extra.link_search[si].as_str();
+        when(not(d.is_empty())) {
+            if(d.starts_with("-L")) { Vec::push(cc, String::from(d)) }
+            else { Vec::push(cc, String::from("-L") + d) }
+        }
+    };
+    for_n(extra.link_args.len()) { ai =>
+        let a = extra.link_args[ai].as_str();
+        when(not(a.is_empty())) { Vec::push(cc, String::from(a)) }
+    }
+}
+
+fn push_extra_link_libs(cc: &mut Vec<String>, extra: &NativeExtraOpts) {
+    for_n(extra.link_libs.len()) { li =>
+        let l = extra.link_libs[li].as_str();
+        when(not(l.is_empty())) {
+            if(l.starts_with("-l")) { Vec::push(cc, String::from(l)) }
+            else { Vec::push(cc, String::from("-l") + l) }
+        }
+    }
+}
+
+fn push_link_tail_spec(cc: &mut Vec<String>, rt: &str, target: &str, links: &Vec<String>, spec: &TargetSpec, extra: &NativeExtraOpts) {
+    push_extra_link_inputs(cc, extra);
     Vec::push(cc, String::from(rt));
     if(spec.is_macos) {
         Vec::push(cc, String::from("-Wl,-dead_strip"))
@@ -1513,6 +1570,7 @@ fn push_link_tail_spec(cc: &mut Vec<String>, rt: &str, target: &str, links: &Vec
     };
     Vec::push(cc, String::from("-o"));
     Vec::push(cc, String::from(target));
+    push_extra_link_libs(cc, extra);
     for_n(links.len()) { li =>
         let lf = links[li].as_str();
         let skip = (spec.is_android and { lf == "-lpthread" })
@@ -1560,7 +1618,7 @@ pub fn link_compiled_target(
 }
 
 fn link_compiled_with_rt(
-    compiled: &mut Compiled, target: &str, spec: &TargetSpec, rt_path: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, opt_override: &str, cache_dir_override: &str
+    compiled: &mut Compiled, target: &str, spec: &TargetSpec, rt_path: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, opt_override: &str, cache_dir_override: &str, extra: &NativeExtraOpts
 ) -> Result<(), String>
     / {Console, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, Clock}
 {
@@ -1610,9 +1668,10 @@ fn link_compiled_with_rt(
                 }
         }
     };
-    // Optional direct x86-64 ELF64 `.o` backend (`GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
+    // Optional direct x86-64 ELF64 `.o` backend (`--backend x86` or `GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
+    let backend_eff = resolve_env_or_override(extra.backend.as_str(), "GLORIOUS_BACKEND");
     let use_x86 = not(debug) and { is_host } and { not(win_host) } and { not(eff_lib) }
-        and { match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false } };
+        and { backend_eff.as_str() == "x86" };
     when(use_x86) {
         let rt = String::from(rt_path);
         let mut obj_files: Vec<String> = Vec::new();
@@ -1680,15 +1739,17 @@ fn link_compiled_with_rt(
         let mut cc: Vec<String> = Vec::new();
         when(has_lld()) { Vec::push(&mut cc, String::from("-fuse-ld=lld")) };
         for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
+        push_extra_link_inputs(&mut cc, extra);
         Vec::push(&mut cc, rt);
         Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
         Vec::push(&mut cc, String::from(target));
+        push_extra_link_libs(&mut cc, extra);
         let links = &compiled.links;
         for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
-        Vec::push(&mut cc, String::from("-lpthread"));
-        Vec::push(&mut cc, String::from("-ldl"));
-        Vec::push(&mut cc, String::from("-lm"));
+        push_unique_flag(&mut cc, "-lpthread");
+        push_unique_flag(&mut cc, "-ldl");
+        push_unique_flag(&mut cc, "-lm");
         match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("x86 link failed") };
@@ -1722,22 +1783,18 @@ fn link_compiled_with_rt(
     };
     let t_ir = monotonic();
     let cpu_flag = if(is_cross) { String::new() } else {
-        match(env(String::from("GLORIOUS_CPU"))) {
-            Ok(Some(v)) =>
-                let bs = v.as_bytes();
-                let ok = bs.len() > 0 and { all_of(bs.len()) { i =>
-                    let c = bs[i];
-                    (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 45u8 } or { c == 95u8 }
-                } };
-                if(ok) { String::from("-march=") + v.as_str() } else { String::new() },
-            _ => String::new()
-        }
+        let v = resolve_env_or_override(extra.cpu.as_str(), "GLORIOUS_CPU");
+        let bs = v.as_bytes();
+        let ok = bs.len() > 0 and { all_of(bs.len()) { i =>
+            let c = bs[i];
+            (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 45u8 } or { c == 95u8 }
+        } };
+        if(ok) { String::from("-march=") + v.as_str() } else { String::new() }
     };
     let lto_mode = if(is_cross) { 0usize } else {
-        match(env(String::from("GLORIOUS_LTO"))) {
-            Ok(Some(v)) => if(v.as_str() == "full") { 2usize } else if(v.as_str() == "thin" or { v.as_str() == "1" }) { 1usize } else { 0usize },
-            _ => 0usize
-        }
+        let v = resolve_env_or_override(extra.lto.as_str(), "GLORIOUS_LTO");
+        let vs = v.as_str();
+        if(vs == "full" or { vs == "fat" }) { 2usize } else if(vs == "thin" or { vs == "1" }) { 1usize } else { 0usize }
     };
     let need_pic = (is_android or { shared }) and { not(spec.is_windows) };
     let target_c_flag = if(not(spec.llvm_triple.is_empty())) { String::from("--target=") + spec.llvm_triple.as_str() } else { String::new() };
@@ -1765,7 +1822,7 @@ fn link_compiled_with_rt(
         when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
         Vec::push(&mut cc, String::from("-Wno-override-module"));
         Vec::push(&mut cc, clone(&bc_path));
-        push_link_tail_spec(&mut cc, rt_path, target, links, spec);
+        push_link_tail_spec(&mut cc, rt_path, target, links, spec, extra);
         let res = run_process(clone(&clang_bin), replace(&mut cc, Vec::new()), Vec::new());
         when(win_host) { let _ = remove_file(bc_path); () };
         match(res) {
@@ -1814,7 +1871,7 @@ fn link_compiled_with_rt(
             else { Vec::push(&mut lk, String::from("-shared")); when(need_pic) { Vec::push(&mut lk, String::from("-fPIC")) } }
         };
         Vec::push(&mut lk, clone(&obj_path));
-        push_link_tail_spec(&mut lk, rt_path, target, links, spec);
+        push_link_tail_spec(&mut lk, rt_path, target, links, spec, extra);
         let lres = run_process(clone(&link_bin), lk, Vec::new());
         let _ = remove_file(bc_path);
         let _ = remove_file(obj_path);
@@ -1977,7 +2034,7 @@ fn link_compiled_with_rt(
             Vec::push(&mut cc, String::from("-fuse-ld=lld"))
         };
         for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
-        push_link_tail_spec(&mut cc, rt_path, target, links, spec);
+        push_link_tail_spec(&mut cc, rt_path, target, links, spec, extra);
         let lres = run_process(clone(&link_bin), replace(&mut cc, Vec::new()), Vec::new());
         when(no_cache) {
             for_n(obj_files.len()) { oi => let _ = remove_file(clone(&obj_files[oi])); () }
@@ -2007,45 +2064,56 @@ pub fn link_compiled_target_debug(
         Err(e) => return(Err(e), @link_compiled_target_debug)
     };
     let rt = locate_runtime_for(spec.canonical.as_str());
-    link_compiled_with_rt(compiled, target, &spec, rt.as_str(), shared, lib_mode, stats, no_cache_flag, debug, "", "")
+    let extra = empty_native_extra();
+    link_compiled_with_rt(compiled, target, &spec, rt.as_str(), shared, lib_mode, stats, no_cache_flag, debug, "", "", &extra)
 }
 
-// End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`, `-g`/`--debug`, `--opt`, `--cache-dir`).
-pub fn build_native_target_opts(
-    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool, opt_override: &str, cache_dir_override: &str
+// End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`, `-g`/`--debug`, `--opt`, `--cache-dir`, `--lto`, `--cpu`, `--backend`, `--link-arg`, `-l`, `-L`).
+pub fn build_native_target_ext(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool, opt_override: &str, cache_dir_override: &str, extra: &NativeExtraOpts
 ) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
     let t0 = monotonic();
     let spec = match(normalize_target(target_triple)) {
         Ok(s) => s,
-        Err(e) => return(Err((1i32, e)), @build_native_target_opts)
+        Err(e) => return(Err((1i32, e)), @build_native_target_ext)
     };
     let no_cache = cache_disabled(no_cache_flag);
     let root = resolve_cache_root(cache_dir_override);
     let rt = match(ensure_runtime_for(&spec, library, root.as_str(), no_cache, stats)) {
         Ok(r) => r,
-        Err(e) => return(Err((1i32, e)), @build_native_target_opts)
+        Err(e) => return(Err((1i32, e)), @build_native_target_ext)
     };
     let eff_lib = lib_mode or { shared };
     let (_, opt_flag) = resolve_opt_level(opt_override, debug);
-    let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug, opt_flag.as_str()) };
+    let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug, opt_flag.as_str(), extra) };
     when(not(no_cache) and { not(spec.is_wasm) } and { try_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target) }) {
         when(stats) {
             eprintln(str_cat(("glorious2: cached build hit (", (monotonic() - t0) / 1000000, " ms)")).as_str())
         };
-        return(Ok(()), @build_native_target_opts)
+        return(Ok(()), @build_native_target_ext)
     };
     let front_dir = if(no_cache) { String::new() } else { let d = clone(&root) + "/front"; ensure_dir(d.as_str()); d };
     let mut compiled = match(compile_core_cached_opts(path, library, eff_lib, sm, front_dir.as_str(), debug, verify_core)) {
         Ok(c) => c,
-        Err(e) => @build_native_target_opts(Err(e))
+        Err(e) => @build_native_target_ext(Err(e))
     };
     let t2 = monotonic();
-    match(link_compiled_with_rt(&mut compiled, target, &spec, rt.as_str(), shared, eff_lib, stats, no_cache_flag, debug, opt_override, cache_dir_override)) {
+    match(link_compiled_with_rt(&mut compiled, target, &spec, rt.as_str(), shared, eff_lib, stats, no_cache_flag, debug, opt_override, cache_dir_override, extra)) {
         Ok(_) =>
             when(not(no_cache) and { not(spec.is_wasm) }) {
-                save_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target, &compiled.source_files, hex_i64(t2).as_str())
+                let mut all_files = clone(&compiled.source_files);
+                for_n(extra.link_args.len()) { ai =>
+                    let fp = extra.link_args[ai].as_str();
+                    when(not(fp.is_empty()) and { not(fp.starts_with("-")) }) {
+                        when(file_stamp(fp).is_some()) {
+                            let fh = hash_file_or_empty(fp);
+                            Vec::push(&mut all_files, (String::from(fp), fh))
+                        }
+                    }
+                };
+                save_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target, &all_files, hex_i64(t2).as_str())
             };
             when(stats) {
                 let nat_ms = (monotonic() - t2) / 1000000;
@@ -2055,6 +2123,15 @@ pub fn build_native_target_opts(
             Ok(()),
         Err(e) => Err((1i32, e))
     }
+}
+
+pub fn build_native_target_opts(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool, opt_override: &str, cache_dir_override: &str
+) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
+{
+    let extra = empty_native_extra();
+    build_native_target_ext(path, library, target, sm, target_triple, shared, lib_mode, stats, no_cache_flag, debug, verify_core, opt_override, cache_dir_override, &extra)
 }
 
 pub fn build_native_target_full(

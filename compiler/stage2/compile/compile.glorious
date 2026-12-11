@@ -790,6 +790,8 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub target: String, pub shared: Bool, pub opt: String, pub cache_dir: String,
+    pub lto: String, pub cpu: String, pub backend: String,
+    pub link_args: Vec<String>, pub link_libs: Vec<String>, pub link_search: Vec<String>,
     pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool, pub diag_plain: Bool, pub verify_core: Bool
 }
 
@@ -801,6 +803,8 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
         sm: String::from("sm_86"), target: String::new(), shared: false, opt: String::new(), cache_dir: String::new(),
+        lto: String::new(), cpu: String::new(), backend: String::new(),
+        link_args: Vec::new(), link_libs: Vec::new(), link_search: Vec::new(),
         stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false, diag_plain: plain_env, verify_core: verify_env
     };
     let (mut ok, mut k) = (true, 1);
@@ -811,15 +815,32 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--sm" and { more }) { k = k + 1; o.sm = clone(&a[k]) }
         else if(arg == "--target" and { more }) { k = k + 1; o.target = clone(&a[k]) }
         else if(arg == "--cache-dir" and { more }) { k = k + 1; o.cache_dir = clone(&a[k]) }
+        else if(arg.starts_with("--cache-dir=")) { o.cache_dir = String::from(arg.slice(12, arg.len())) }
+        else if(arg == "--lto" and { more }) { k = k + 1; o.lto = clone(&a[k]) }
+        else if(arg.starts_with("--lto=")) { o.lto = String::from(arg.slice(6, arg.len())) }
+        else if(arg == "--cpu" and { more }) { k = k + 1; o.cpu = clone(&a[k]) }
+        else if(arg.starts_with("--cpu=")) { o.cpu = String::from(arg.slice(6, arg.len())) }
+        else if(arg == "--backend" and { more }) { k = k + 1; o.backend = clone(&a[k]) }
+        else if(arg.starts_with("--backend=")) { o.backend = String::from(arg.slice(10, arg.len())) }
+        else if(arg == "--link-arg" and { more }) { k = k + 1; Vec::push(&mut o.link_args, clone(&a[k])) }
+        else if(arg.starts_with("--link-arg=")) { Vec::push(&mut o.link_args, String::from(arg.slice(11, arg.len()))) }
+        else if((arg == "-l" or { arg == "--link-lib" }) and { more }) { k = k + 1; Vec::push(&mut o.link_libs, clone(&a[k])) }
+        else if(arg.starts_with("--link-lib=")) { Vec::push(&mut o.link_libs, String::from(arg.slice(11, arg.len()))) }
+        else if(arg.starts_with("-l") and { arg.len() > 2 }) { Vec::push(&mut o.link_libs, String::from(arg.slice(2, arg.len()))) }
+        else if((arg == "-L" or { arg == "--link-search" }) and { more }) { k = k + 1; Vec::push(&mut o.link_search, clone(&a[k])) }
+        else if(arg.starts_with("--link-search=")) { Vec::push(&mut o.link_search, String::from(arg.slice(14, arg.len()))) }
+        else if(arg.starts_with("-L") and { arg.len() > 2 }) { Vec::push(&mut o.link_search, String::from(arg.slice(2, arg.len()))) }
         else if(arg == "--opt" and { more }) {
             k = k + 1;
             let ov = a[k].as_str();
-            if(ov == "0" or { ov == "1" } or { ov == "2" } or { ov == "3" }) { o.opt = String::from(ov) } else { ok = false }
+            if(ov == "0" or { ov == "1" } or { ov == "2" } or { ov == "3" } or { ov == "s" } or { ov == "z" }) { o.opt = String::from(ov) } else { ok = false }
         }
         else if(arg == "--opt=0" or { arg == "-O0" }) { o.opt = String::from("0") }
         else if(arg == "--opt=1" or { arg == "-O1" }) { o.opt = String::from("1") }
         else if(arg == "--opt=2" or { arg == "-O2" }) { o.opt = String::from("2") }
         else if(arg == "--opt=3" or { arg == "-O3" }) { o.opt = String::from("3") }
+        else if(arg == "--opt=s" or { arg == "-Os" }) { o.opt = String::from("s") }
+        else if(arg == "--opt=z" or { arg == "-Oz" }) { o.opt = String::from("z") }
         else if(arg == "--shared") { o.shared = true; o.lib_mode = true }
         else if(arg == "--stats") { o.stats = true }
         else if(arg == "--lib") { o.lib_mode = true }
