@@ -3,7 +3,7 @@
 // (`Rider` requires `Walking`; `Running` is a way to move, as walking is)
 // is refused: the program aborts.
 // expect:
-// went wrong
+// error containing: put: a member of the bundle would remove a component another requires
 mod ecs;
 
 use ecs::{App, OneOf, Requires};

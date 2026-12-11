@@ -1,6 +1,6 @@
 // Upstream's tests/ui/overlapping_or.rs, refused when compiled: writers in a parallel group, one filtered by either of two, the other by the absence of one.
 // expect:
-// error containing: ApartAcross
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

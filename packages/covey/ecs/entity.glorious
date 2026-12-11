@@ -2,6 +2,7 @@
 // world `Resource<T>` slots, mutability markers, and storage layout choices.
 
 use std::vec::{Vec};
+use std::comptime::{has_type_attr};
 
 // An entity: a place in the columns, and which of the entities that have had
 // that place this one is.
@@ -56,8 +57,8 @@ pub fn empty_column<T>() -> Column<T> {
         added: Vec::new(),
         changed: Vec::new(),
         now: 0,
-        sparse: false,
-        summary: false
+        sparse: has_type_attr<T>("covey::sparse"),
+        summary: has_type_attr<T>("covey::summarized")
     }
 }
 

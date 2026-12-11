@@ -2,7 +2,7 @@
 // an entity related to itself through a relation with a one-side aborts
 // the program (a many-to-many relation allows it: relations.glorious).
 // expect:
-// went wrong
+// error containing: relate: an entity cannot relate to itself
 mod ecs;
 
 use ecs::{App, Relation, OneToMany};

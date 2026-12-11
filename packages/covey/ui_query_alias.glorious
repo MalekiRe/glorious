@@ -1,6 +1,6 @@
 // Upstream's tests/ui/query_alias.rs, refused when compiled: a query that writes and reads one component.
 // expect:
-// error containing: SameRow
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

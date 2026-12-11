@@ -1,6 +1,6 @@
 // Upstream's tests/ui/plugin_missing_component.rs, refused when compiled: a plugin's system that reads a component the plugin does not declare.
 // expect:
-// error containing: does not implement `ecs::Get<Vel>`
+// error containing: does not implement `ecs::entity::Get<Vel>`
 mod ecs;
 use ecs::{App, Query, Plugin};
 struct Update

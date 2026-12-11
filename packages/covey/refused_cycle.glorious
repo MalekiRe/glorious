@@ -4,7 +4,7 @@
 // what would close a chain of an `Acyclic` relation into a cycle aborts
 // the program.
 // expect:
-// went wrong
+// error containing: relate: would close a cycle
 mod ecs;
 
 use ecs::{App, Relation, OneToMany, Acyclic};

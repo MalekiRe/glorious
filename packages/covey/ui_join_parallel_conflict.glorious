@@ -1,6 +1,6 @@
 // Upstream's tests/ui/join_parallel_conflict.rs, refused when compiled: a join's write beside a reader in a parallel group.
 // expect:
-// error containing: ApartAcross
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};

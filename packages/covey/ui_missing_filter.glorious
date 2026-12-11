@@ -1,6 +1,6 @@
 // Upstream's tests/ui/missing_filter.rs, refused when compiled: a filter of a component the world does not store.
 // expect:
-// error containing: does not implement `ecs::Get<Missing>`
+// error containing: does not implement `ecs::entity::Get<Missing>`
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

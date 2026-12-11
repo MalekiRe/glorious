@@ -1,0 +1,96 @@
+// Open `#[covey::...]` tool attributes + zero-overhead `std::comptime` folding:
+// - `#[covey::sparse]` and `#[covey::summarized]` configure storage without `app.storage<...>()`
+// - `#[covey::disabling]` hides entities from queries without `impl Disabling`
+// - `#[covey::linked]` cascades despawn to sources without `impl Linked`
+// - `#[covey::acyclic]` rejects cycles without `impl Acyclic`
+// - `#[covey::fragmenting]` marks fragmenting relations without `impl Fragmenting`
+// - `#[covey::one_of("stance")]` mutually excludes components without `impl OneOf`
+// - `#[covey::immutable]` enforces compile-time immutability via `comptime_assert`
+// - `component_meta<T>()` exposes all folded metadata cleanly
+// expect:
+// sparse: true summary: false
+// summarized: true sparse: false
+// visible_without_prefab: 1
+// visible_with_prefab: 2
+// one_of_evicted: true false
+// linked_despawn_child_alive: false
+// meta_level: Level imm=true sparse=false
+// meta_stance: Crouching group=stance
+// 0
+mod ecs;
+
+use ecs::{App, World, Entity, Query, Relation, OneToMany, MayHave, component_meta};
+
+#[covey::sparse]
+struct SparseTag
+
+#[covey::summarized]
+struct HotMetric(i64)
+
+#[covey::disabling]
+struct Prefab
+
+#[covey::linked]
+#[covey::acyclic]
+struct OwnedBy
+impl Relation for OwnedBy { type Kind = OneToMany; }
+
+#[covey::immutable]
+struct Level(i64)
+
+#[covey::one_of("stance")]
+struct Standing
+
+#[covey::one_of("stance")]
+struct Crouching
+
+struct Health(i64)
+
+fn main() -> i64 {
+    let mut world = App::new()
+        .register<SparseTag>()
+        .register<HotMetric>()
+        .register<Prefab>()
+        .register<Level>()
+        .register<Standing>()
+        .register<Crouching>()
+        .register<Health>()
+        .relation<OwnedBy>()
+        .build()
+        .into_world();
+
+    // 1. Storage attributes folded into `empty_column`:
+    let k_sparse = world.stores<SparseTag>();
+    println(String::from("sparse: ") + (if(k_sparse.sparse) { "true" } else { "false" }) + " summary: " + (if(k_sparse.summary) { "true" } else { "false" }));
+    let k_sum = world.stores<HotMetric>();
+    println(String::from("summarized: ") + (if(k_sum.summary) { "true" } else { "false" }) + " sparse: " + (if(k_sum.sparse) { "true" } else { "false" }));
+
+    // 2. `#[covey::disabling]` hides entities automatically:
+    let live = world.spawn_bundle((Health(10),));
+    let _tpl = world.spawn_bundle((Health(20), Prefab));
+    let c1 = world.query<(&Health,)>().count();
+    let c2 = world.query_filtered<(&Health,), (MayHave<Prefab>,)>().count();
+    println(String::from("visible_without_prefab: ") + c1.to_string().as_str());
+    println(String::from("visible_with_prefab: ") + c2.to_string().as_str());
+
+    // 3. `#[covey::one_of("stance")]` auto-eviction:
+    discard(world.insert(live, Standing));
+    discard(world.insert(live, Crouching));
+    let has_crouch = world.get<Crouching>(live).is_some();
+    let has_stand = world.get<Standing>(live).is_some();
+    println(String::from("one_of_evicted: ") + (if(has_crouch) { "true" } else { "false" }) + " " + (if(has_stand) { "true" } else { "false" }));
+
+    // 4. `#[covey::linked]` cascades despawn to sources:
+    let owner = world.spawn_bundle((Level(5),));
+    let item = world.spawn_bundle((Health(1),));
+    discard(world.relate(item, OwnedBy, owner));
+    discard(world.despawn(owner));
+    println(String::from("linked_despawn_child_alive: ") + (if(world.contains(item)) { "true" } else { "false" }));
+
+    // 5. `component_meta<T>()` comptime reflection:
+    let m_lvl = component_meta<Level>();
+    println(String::from("meta_level: ") + m_lvl.name + " imm=" + (if(m_lvl.immutable) { "true" } else { "false" }) + " sparse=" + (if(m_lvl.sparse) { "true" } else { "false" }));
+    let m_st = component_meta<Crouching>();
+    println(String::from("meta_stance: ") + m_st.name + " group=" + m_st.one_of_group);
+    0
+}

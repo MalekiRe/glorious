@@ -1,6 +1,6 @@
 // Upstream's tests/ui/required_unstored.rs, refused when compiled: a required component the world does not store.
 // expect:
-// error containing: does not implement `ecs::Get<Mass>`
+// error containing: does not implement `ecs::entity::Get<Mass>`
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

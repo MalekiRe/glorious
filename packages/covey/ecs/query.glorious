@@ -3,11 +3,12 @@
 // `Disabled` hiding, `Cascading` topological iteration, `Single`, and unified `for` (`Each`).
 
 use std::vec::{Vec};
+use std::comptime::{comptime_assert, has_type_attr};
 use std::tuple::{Prepend};
 use std::ptr::{Ptr, PtrMut, ptr_mut, as_const, dangling, dangling_mut};
 use super::entity::{Entity, Column, Resource, Get, Writable, slot_of, same_entity, copied, not_b};
 use super::markers::{
-    Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, Acyclic, Same, Disabling
+    Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, Acyclic, Same, Disabling, is_disabling
 };
 
 pub trait Item {
@@ -200,7 +201,10 @@ pub trait Fill<S>: Item {
     fn hollow() -> Self::Store
 }
 impl<A, S> Fill<S> for &mut A where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <&mut A as Item>::Store { lend_now<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <&mut A as Item>::Store {
+        comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be queried mutably");
+        lend_now<A, S>(columns, now)
+    }
     fn unfill(columns: &mut S, column: <&mut A as Item>::Store) { () }
     fn hollow() -> <&mut A as Item>::Store { dangling_mut() }
 }
@@ -225,7 +229,10 @@ impl<A, S> Fill<S> for Has<A> where S: Get<A> {
     fn hollow() -> <Has<A> as Item>::Store { dangling() }
 }
 impl<A, S> Fill<S> for Option<&mut A> where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store { lend_now<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store {
+        comptime_assert(not(has_type_attr<A>("covey::immutable")), "component marked #[covey::immutable] cannot be queried mutably");
+        lend_now<A, S>(columns, now)
+    }
     fn unfill(columns: &mut S, column: <Option<&mut A> as Item>::Store) { () }
     fn hollow() -> <Option<&mut A> as Item>::Store { dangling_mut() }
 }
@@ -392,7 +399,7 @@ pub trait Hidden<Q, N> { fn hidden(&Self, Entity) -> Bool }
 impl<Q, N> Hidden<Q, N> for () { fn hidden(columns: &(), entity: Entity) -> Bool { false } }
 impl<T, R, Q, N> Hidden<Q, N> for (Column<T>, R) where T: Disabling, Q: Mentions<T>, N: Mentions<T>, R: Hidden<Q, N> {
     fn hidden(columns: &(Column<T>, R), entity: Entity) -> Bool {
-        let here = if(<T as Disabling>::DISABLES) {
+        let here = if(is_disabling<T>()) {
             if(<Q as Mentions<T>>::mentions()) { false }
             else if(<N as Mentions<T>>::mentions()) { false }
             else { slot_of(&columns.0, entity).is_some() }

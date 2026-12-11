@@ -1,6 +1,6 @@
 // Upstream's tests/ui/one_of_unshared_parallel.rs, refused when compiled: writers in a parallel group filtered by members of different `OneOf` groups.
 // expect:
-// error containing: ApartAcross
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

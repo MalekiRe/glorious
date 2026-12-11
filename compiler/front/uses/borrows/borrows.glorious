@@ -48,6 +48,15 @@ fn holds_refs_in(cx: &Cx, t: usize, visiting: &mut Vec<usize>, depth: usize, inc
     if(t == NONE or { depth > 12 }) { return(false, @holds_refs_in) };
     let x = find(&cx.s, t); let n = cx.s.nodes[x];
     if((include_fn and { n.k == T_FN }) or { n.k == T_LIFE }) { return(true, @holds_refs_in) };
+    if(n.k == T_VAR) {
+        if(HashMap::contains_key(&cx.assoc_is_gat, &x)) { return(true, @holds_refs_in) };
+        if(HashMap::get(&cx.assoc_of_var, &x)) { an =>
+            if(holds_refs_in(cx, *an, visiting, depth + 1, include_fn, in_fields)) { return(true, @holds_refs_in) };
+        };
+        if(any_of(cx.projs.len()) { pi => find(&cx.s, cx.projs[pi].result) == x and { holds_refs_in(cx, cx.projs[pi].subject, visiting, depth + 1, include_fn, in_fields) } }) {
+            return(true, @holds_refs_in)
+        };
+    };
     if(n.k == T_REF) {
         if(in_fields and { n.h == 0 } and { is_static_life(cx, n.row) }) {
             return(n.n > 0 and { holds_refs_in(cx, cx.s.kids[n.a], visiting, depth + 1, include_fn, in_fields) }, @holds_refs_in)
@@ -347,10 +356,13 @@ fn bind_loans(cx: &Cx, locals: &HashMap<usize, usize>, bx: &mut Bx, xs: &Vec<usi
 }
 fn add_held(bx: &Bx, l: usize, out: &mut Vec<usize>) { if(HashMap::get(&bx.held, &l)) { v => add_all(out, v) }; }
 fn held_has(bx: &Bx, l: usize, loan: usize) -> Bool { match(HashMap::get(&bx.held, &l)) { Some(v) => v.contains(&loan), None => false } }
+fn is_whole_moved(bx: &Bx, l: usize) -> Bool {
+    any_of(bx.moved.len()) { mi => bx.moved[mi].root == l and { bx.moved[mi].path.len() == 0 } }
+}
 fn holder(p: &Program, cx: &Cx, bx: &Bx, loan: usize) -> String {
     match(find_idx(bx.held_keys.len()) { i =>
         let l = bx.held_keys[i];
-        HashMap::get_or(&bx.later_cnt, &l, 0) > 0 and { held_has(bx, l, loan) }
+        HashMap::get_or(&bx.later_cnt, &l, 0) > 0 and { not(is_whole_moved(bx, l)) } and { held_has(bx, l, loan) }
     }) {
         Some(i) => "`" + local_name(p, &cx.hir, bx.held_keys[i]) + "`",
         None => if(bx.temps.contains(&loan) or { bx.guard_pinned.contains(&loan) }) { String::from("a value this expression is still using") } else { String::new() }
@@ -397,11 +409,21 @@ fn check_clo_call_loans(p: &Program, cx: &Cx, bx: &mut Bx, loans: &Vec<usize>) /
 fn use_cell(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, how: UseOp, field: usize) / {BorrowErr} { check_loans(p, cx, bx, x, false, how, false, field) }
 fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: usize) / {BorrowErr} { check_loans(p, cx, bx, r, true, UseOp::Read, write, field) }
 
-fn has_own_lifetime(t: &Tree, n: usize) -> Bool { let mut hit = false; each_own_tok(t, n) { i => if(t.tokens[i].kind == TokenKind::Lifetime) { hit = true }; }; hit }
+fn has_own_lifetime(t: &Tree, n: usize) -> Bool {
+    let mut hit = false;
+    each_own_tok(t, n) { i => if(t.tokens[i].kind == TokenKind::Lifetime and { Tree::token_text(t, i) != "'_" }) { hit = true }; };
+    hit
+}
 fn scan_ret_lifetimes(t: &Tree, n: usize) -> (Bool, Bool) {
     let k = Tree::kind(t, n);
-    let mut hl = has_own_lifetime(t, n);
-    let mut he = (k == Kind::RefType and { not(hl) }) or { k == Kind::FnType };
+    let mut hl = false;
+    let mut has_anon = false;
+    each_own_tok(t, n) { i =>
+        if(t.tokens[i].kind == TokenKind::Lifetime) {
+            if(Tree::token_text(t, i) == "'_") { has_anon = true } else { hl = true }
+        };
+    };
+    let mut he = has_anon or { (k == Kind::RefType and { not(hl) }) } or { k == Kind::FnType };
     if(k == Kind::PathType) {
         let mut nm = String::new();
         each_own_tok(t, n) { i => nm = String::from(Tree::token_text(t, i)) };
@@ -593,7 +615,22 @@ fn param_is_unrelated_clo_generic(p: &Program, d: usize, target_idx: usize, src_
     let each = Tree::children_of(t, ps, Kind::Param);
     if(target_idx >= each.len() or { src_idx >= each.len() }) { return(false, @param_is_unrelated_clo_generic) };
     let (tgt_pty, src_pty) = (type_child(t, each[target_idx]), type_child(t, each[src_idx]));
-    if(tgt_pty == NONE or { src_pty == NONE } or { Tree::kind(t, src_pty) != Kind::PathType }) { return(false, @param_is_unrelated_clo_generic) };
+    if(tgt_pty == NONE or { src_pty == NONE }) { return(false, @param_is_unrelated_clo_generic) };
+    if(Tree::kind(t, src_pty) == Kind::ForType or { Tree::kind(t, src_pty) == Kind::FnType }) {
+        let mut unrelated = false;
+        if(Tree::child(t, fn_n, Kind::Generics)) { gs =>
+            each_kid(t, gs) { gp =>
+                if(not(unrelated) and { Tree::kind(t, gp) == Kind::GenericParam }) {
+                    let gname = Tree::name_text(t, gp);
+                    if(gname.len() > 0 and { tree_mentions_ident(t, src_pty, gname) } and { not(tree_mentions_ident(t, tgt_pty, gname)) }) {
+                        unrelated = true
+                    };
+                };
+            }
+        };
+        return(unrelated, @param_is_unrelated_clo_generic)
+    };
+    if(Tree::kind(t, src_pty) != Kind::PathType) { return(false, @param_is_unrelated_clo_generic) };
     let src_name = path_text(t, src_pty);
     if(src_name.len() == 0) { return(false, @param_is_unrelated_clo_generic) };
     let mut is_fn_gp = false;

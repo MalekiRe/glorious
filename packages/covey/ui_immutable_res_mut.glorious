@@ -1,6 +1,6 @@
 // Upstream's tests/ui/immutable_res_mut.rs, refused when compiled: a system that writes an immutable resource.
 // expect:
-// error containing: `ecs::Immutable` does not implement `ecs::InPlace`
+// error containing: `ecs::entity::Immutable` does not implement `ecs::entity::InPlace`
 mod ecs;
 use ecs::{App, Mutability, Immutable};
 struct Update

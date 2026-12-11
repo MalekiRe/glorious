@@ -1,6 +1,6 @@
 // Upstream's tests/ui/default_filter_conflict.rs, refused when compiled: writers in a parallel group, one that may see disabled rows, the other only those.
 // expect:
-// error containing: ApartAcross
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};

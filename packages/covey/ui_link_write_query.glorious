@@ -1,6 +1,6 @@
 // Upstream's tests/ui/link_write_query.rs, refused when compiled: a query that writes a relation's links.
 // expect:
-// error containing: `ecs::Immutable` does not implement `ecs::InPlace`
+// error containing: `ecs::entity::Immutable` does not implement `ecs::entity::InPlace`
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};

@@ -2,7 +2,7 @@
 // a fragmenting, acyclic relation put as a bundle's value that would close
 // a cycle aborts the program.
 // expect:
-// went wrong
+// error containing: relate: would close a cycle
 mod ecs;
 
 use ecs::{App, Relation, OneToMany, Acyclic, Fragmenting, to};

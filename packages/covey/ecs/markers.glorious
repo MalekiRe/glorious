@@ -2,6 +2,7 @@
 // lifecycle & state marker types, and diagnostic data types.
 
 use std::vec::{Vec};
+use std::comptime::{has_type_attr, type_attr};
 use super::entity::{Entity, Column, Mutability, Immutable};
 
 // A relation whose sources end with their target (upstream's `LINKED`):
@@ -46,22 +47,67 @@ impl<R> FragmentIs for R where R: Fragmenting { const FRAGMENTS: Bool = true; }
 impl<R> FragmentIs for R { const FRAGMENTS: Bool = false; }
 
 // Whether a component is seen as one: a fragmenting relation's link is not.
+pub fn is_fragmenting<R>() -> Bool where R: FragmentIs {
+    <R as FragmentIs>::FRAGMENTS or { has_type_attr<R>("covey::fragmenting") }
+}
+pub fn is_acyclic<R>() -> Bool where R: AcyclicIs {
+    <R as AcyclicIs>::ACYCLIC or { has_type_attr<R>("covey::acyclic") }
+}
+pub fn is_linked<R>() -> Bool where R: Linked {
+    <R as Linked>::LINKED or { has_type_attr<R>("covey::linked") }
+}
+pub fn is_disabling<T>() -> Bool where T: Disabling {
+    <T as Disabling>::DISABLES or { has_type_attr<T>("covey::disabling") }
+}
+pub fn is_attr_immutable<T>() -> Bool {
+    has_type_attr<T>("covey::immutable")
+}
+pub fn attr_one_of_group<T>() -> &'static str {
+    type_attr<T>("covey::one_of")
+}
+
+// Compile-time component/relation metadata folded from `#[covey::...]` open attributes.
+pub struct ComponentMeta {
+    pub name: &'static str,
+    pub immutable: Bool,
+    pub sparse: Bool,
+    pub summarized: Bool,
+    pub disabling: Bool,
+    pub acyclic: Bool,
+    pub linked: Bool,
+    pub fragmenting: Bool,
+    pub one_of_group: &'static str
+}
+pub fn component_meta<T>() -> ComponentMeta where T: Schedule, T: Disabling, T: AcyclicIs, T: Linked, T: FragmentIs {
+    ComponentMeta {
+        name: <T as Schedule>::NAME,
+        immutable: has_type_attr<T>("covey::immutable"),
+        sparse: has_type_attr<T>("covey::sparse"),
+        summarized: has_type_attr<T>("covey::summarized"),
+        disabling: is_disabling<T>(),
+        acyclic: is_acyclic<T>(),
+        linked: is_linked<T>(),
+        fragmenting: is_fragmenting<T>(),
+        one_of_group: type_attr<T>("covey::one_of")
+    }
+}
+
 pub trait Visible { fn visible() -> Bool }
 impl<T> Visible for T { fn visible() -> Bool { true } }
-impl<R> Visible for Relates<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
-impl<R> Visible for Links<R> where R: FragmentIs { fn visible() -> Bool { not(<R as FragmentIs>::FRAGMENTS) } }
+impl<R> Visible for Relates<R> where R: FragmentIs { fn visible() -> Bool { not(is_fragmenting<R>()) } }
+impl<R> Visible for Links<R> where R: FragmentIs { fn visible() -> Bool { not(is_fragmenting<R>()) } }
 
 // What part of what an entity is a component says, beside that it has it:
 // a fragmenting relation's target.
 pub trait PairKey { fn pair_key(&Self) -> String }
 impl<T> PairKey for T { fn pair_key(value: &T) -> String { String::new() } }
 impl<R> PairKey for Relates<R> where R: FragmentIs {
-    fn pair_key(link: &Relates<R>) -> String { if(<R as FragmentIs>::FRAGMENTS) { String::from("->") + link.target.index.to_string().as_str() } else { String::new() } }
+    fn pair_key(link: &Relates<R>) -> String { if(is_fragmenting<R>()) { String::from("->") + link.target.index.to_string().as_str() } else { String::new() } }
 }
 impl<R> PairKey for Links<R> where R: FragmentIs {
     fn pair_key(links: &Links<R>) -> String {
         let mut out = String::new();
-        if(<R as FragmentIs>::FRAGMENTS) {
+        if(is_fragmenting<R>()) {
             for(0..links.list.len()) { i => let link = &links.list[i]; out.push_str("->"); out.push_str(link.target.index.to_string().as_str()); }
         };
         out

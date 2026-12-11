@@ -1,6 +1,6 @@
 // Upstream's tests/ui/join_direct_alias.rs, refused when compiled: two joins of a one-to-one relation, each way, writing one component.
 // expect:
-// error containing: SameRow
+// error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};

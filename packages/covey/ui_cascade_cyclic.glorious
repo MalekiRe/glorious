@@ -1,6 +1,6 @@
 // Upstream's tests/ui/cascade_cyclic.rs, refused when compiled: a cascade through a relation that may have cycles.
 // expect:
-// error containing: does not implement `ecs::Acyclic`
+// error containing: does not implement `ecs::markers::Acyclic`
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};
