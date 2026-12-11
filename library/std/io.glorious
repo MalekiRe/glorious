@@ -3,7 +3,7 @@
 // with `flush`), and the streams of `std::stream`. All of it performs
 // `Console`.
 
-pub use std::host::{Console, IoError, ErrorKind, print, println, eprintln, read_line};
+pub use std::host::{Console, IoError, ErrorKind, print, println, eprint, eprintln, read_line};
 pub use std::stream::{Read, Write, Seek, SeekFrom, Stdout, Stderr, BufferReader, BufferWriter, MemoryCursor, WriteAllError, ReadExactError, read, write, flush, seek, write_all, write_str, read_to_end, read_exact, copy_stream};
 pub type BufReader<R> = BufferReader<R>;
 pub type BufWriter<W> = BufferWriter<W>;

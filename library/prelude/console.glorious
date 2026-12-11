@@ -85,10 +85,48 @@ pub effect Console {
 
 // Write a value as text, and a line's end.
 fn say<T>(value: T) / Console where T: Display { let held = value; write_line(format(&held)) }
+// Write a value as text, and a line's end (unified prelude `println`).
+fn println<T>(value: T) / Console where T: Display { let held = value; write_line(format(&held)) }
 // Write a value as `Debug` has it, as Rust's `println!("{:?}", value)`.
 fn say_debug<T>(value: T) / Console where T: Debug { let held = value; write_line(format_debug(&held)) }
 // Write a value as the machine shows it, of any type.
 fn print<T>(value: T) / Console where T: Use<[1, 1]> { write_value(fn() { host_write(value) }) }
+// Write a value as text to standard error, without or with a line's end.
+fn eprint<T>(value: T) / Console where T: Display {
+    let held = value;
+    discard(write_stderr(String::into_bytes(format(&held))))
+}
+fn eprintln<T>(value: T) / Console where T: Display {
+    let held = value;
+    let mut line = format(&held);
+    String::push_str(&mut line, "\n");
+    discard(write_stderr(String::into_bytes(line)))
+}
+// Write a value as `Debug` to standard error, and give it back (works for linear/move types too).
+fn dbg<T>(value: T) -> T / Console where T: Debug, T: Use<[1, 1]> {
+    let held = value;
+    let mut line = format_debug(&held);
+    String::push_str(&mut line, "\n");
+    discard(write_stderr(String::into_bytes(line)));
+    held
+}
+// Write a heterogeneous tuple of `WritePart` values without intermediate String allocations.
+fn print_parts<P>(parts: P) / Console where P: WritePart {
+    let mut out = String::new();
+    WritePart::write_part(parts, &mut out);
+    discard(write_stdout(String::into_bytes(out)))
+}
+fn println_parts<P>(parts: P) / Console where P: WritePart {
+    let mut out = String::new();
+    WritePart::write_part(parts, &mut out);
+    write_line(out)
+}
+fn eprintln_parts<P>(parts: P) / Console where P: WritePart {
+    let mut out = String::new();
+    WritePart::write_part(parts, &mut out);
+    String::push_str(&mut out, "\n");
+    discard(write_stderr(String::into_bytes(out)))
+}
 
 // What runs a program: `main`, with what it writes written by the machine,
 // and what it reads and writes as bytes by the operating system, through C.

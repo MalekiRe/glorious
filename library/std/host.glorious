@@ -724,10 +724,29 @@ pub fn console<T, F, e: EffectRow>(f: F) -> T / e where F: Fn<(), Output = T, Ef
     run_main(fn() -> T / Console + e { f() })
 }
 
-// A text on standard output, and the same with a line's end.
-pub fn print(text: &str) / {Console} { write_stdout(text.as_bytes().to_vec()); () }
-pub fn println(text: &str) / {Console} { write_stdout(String::into_bytes(String::from(text) + "\n")); () }
-pub fn eprintln(text: &str) / {Console} { write_stderr(String::into_bytes(String::from(text) + "\n")); () }
+// Any `Display` value on standard output or standard error, with or without a line's end.
+// Uses `String::into_bytes` so heap-formatted strings transfer directly to `Vec<u8>`
+// without intermediate `String`+`Vec` double allocation.
+pub fn print<T>(value: T) / {Console} where T: Display {
+    let held = value;
+    discard(write_stdout(String::into_bytes(format(&held))))
+}
+pub fn println<T>(value: T) / {Console} where T: Display {
+    let held = value;
+    let mut line = format(&held);
+    String::push_str(&mut line, "\n");
+    discard(write_stdout(String::into_bytes(line)))
+}
+pub fn eprint<T>(value: T) / {Console} where T: Display {
+    let held = value;
+    discard(write_stderr(String::into_bytes(format(&held))))
+}
+pub fn eprintln<T>(value: T) / {Console} where T: Display {
+    let held = value;
+    let mut line = format(&held);
+    String::push_str(&mut line, "\n");
+    discard(write_stderr(String::into_bytes(line)))
+}
 
 // A file as text, if it is UTF-8.
 pub fn read_text(path: &str) -> Result<String, IoError> / {FileRead} {
