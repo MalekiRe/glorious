@@ -2,14 +2,20 @@
 // function performs the effects of `std::host` it needs, which `run_host`
 // answers with the operating system. Paths are texts.
 
-pub use std::host::{FileRead, FileWrite, FileList, FileChange, FileKind, IoError, read_text, write_text, list_dir, file_kind, make_dir, remove_file, remove_dir};
-pub use std::host::{FileMetadata, FileAppend, FileRename, Metadata, FileType, Permissions, file_metadata, append_file, rename_path, read_file, write_file, write_file_atomic};
+pub use std::host::{FileRead, FileWrite, FileList, FileChange, FileKind, IoError, read_text,
+    write_text, list_dir, file_kind, make_dir, remove_file, remove_dir};
+pub use std::host::{FileMetadata, FileAppend, FileRename, Metadata, FileType, Permissions,
+    file_metadata, append_file, rename_path, read_file, write_file, write_file_atomic};
 use std::vec::{Vec};
 
 // What a path names, following a symbolic link to what it names.
-pub fn metadata(path: &str) -> Result<Metadata, IoError> / {FileMetadata} { file_metadata(String::from(path), true) }
+pub fn metadata(path: &str) -> Result<Metadata, IoError> / {FileMetadata} {
+    file_metadata(String::from(path), true)
+}
 // The same of a symbolic link itself.
-pub fn symlink_metadata(path: &str) -> Result<Metadata, IoError> / {FileMetadata} { file_metadata(String::from(path), false) }
+pub fn symlink_metadata(path: &str) -> Result<Metadata, IoError> / {FileMetadata} {
+    file_metadata(String::from(path), false)
+}
 // Whether a path names anything (following links): `false` where it is
 // not there, an error where that cannot be told.
 pub fn exists(path: &str) -> Result<Bool, IoError> / {FileMetadata} {
@@ -18,17 +24,45 @@ pub fn exists(path: &str) -> Result<Bool, IoError> / {FileMetadata} {
         Err(e) => if(e.code == 2 or { e.code == 20 }) { Ok(false) } else { Err(e) }
     }
 }
+// Infallible convenience predicates for daily-driver path checks.
+pub fn path_exists(path: &str) -> Bool / {FileMetadata} { exists(path) else { _ => false } }
+pub fn is_file(path: &str) -> Bool / {FileMetadata} {
+    match(file_metadata(String::from(path), true)) {
+        Ok(m) => Metadata::is_file(m),
+        Err(_) => false
+    }
+}
+pub fn is_dir(path: &str) -> Bool / {FileMetadata} {
+    match(file_metadata(String::from(path), true)) {
+        Ok(m) => Metadata::is_dir(m),
+        Err(_) => false
+    }
+}
 
 // A file's bytes, and its text where it is UTF-8 (`InvalidData` where not).
 pub fn read(path: &str) -> Result<Vec<u8>, IoError> / {FileRead} { read_file(String::from(path)) }
 pub fn read_to_string(path: &str) -> Result<String, IoError> / {FileRead} { read_text(path) }
-// A file made to hold these bytes, made if it is not there.
-pub fn write(path: &str, bytes: &[u8]) -> Result<(), IoError> / {FileWrite} { write_file(String::from(path), bytes.to_vec()) }
+// A file made to hold these bytes or UTF-8 text, made if it is not there.
+pub fn write(path: &str, bytes: &[u8]) -> Result<(), IoError> / {FileWrite} {
+    write_file(String::from(path), bytes.to_vec())
+}
+pub fn write_str(path: &str, text: &str) -> Result<(), IoError> / {FileWrite} {
+    write_text(path, text)
+}
 // Bytes, and a text, after what a file has; made if it is not there.
-pub fn append(path: &str, bytes: &[u8]) -> Result<(), IoError> / {FileAppend} { append_file(String::from(path), bytes.to_vec()) }
-pub fn append_text(path: &str, text: &str) -> Result<(), IoError> / {FileAppend} { append_file(String::from(path), text.as_bytes().to_vec()) }
+pub fn append(path: &str, bytes: &[u8]) -> Result<(), IoError> / {FileAppend} {
+    append_file(String::from(path), bytes.to_vec())
+}
+pub fn append_text(path: &str, text: &str) -> Result<(), IoError> / {FileAppend} {
+    append_file(String::from(path), text.as_bytes().to_vec())
+}
+pub fn append_str(path: &str, text: &str) -> Result<(), IoError> / {FileAppend} {
+    append_text(path, text)
+}
 // A file or directory given another name; a file that had it is replaced.
-pub fn rename(from: &str, to: &str) -> Result<(), IoError> / {FileRename} { rename_path(String::from(from), String::from(to)) }
+pub fn rename(from: &str, to: &str) -> Result<(), IoError> / {FileRename} {
+    rename_path(String::from(from), String::from(to))
+}
 // A file's bytes copied to another, made or emptied first: how many.
 pub fn copy(from: &str, dest: &str) -> Result<u64, IoError> / {FileRead, FileWrite} {
     match(read_file(String::from(from))) {
@@ -38,8 +72,13 @@ pub fn copy(from: &str, dest: &str) -> Result<u64, IoError> / {FileRead, FileWri
             match(write_file(String::from(dest), bytes)) { Ok(_) => Ok(to(n)), Err(e) => Err(e) }
     }
 }
+pub fn copy_file(from: &str, dest: &str) -> Result<u64, IoError> / {FileRead, FileWrite} {
+    copy(from, dest)
+}
 
-pub fn create_dir(path: &str) -> Result<(), IoError> / {FileChange} { make_dir(String::from(path)) }
+pub fn create_dir(path: &str) -> Result<(), IoError> / {FileChange} {
+    make_dir(String::from(path))
+}
 // A directory and every one above it that is not there yet.
 pub fn create_dir_all(path: &str) -> Result<(), IoError> / {FileChange, FileMetadata} {
     if(path.len() == 0) { Ok(()) } else { make_all(path, 1) }
@@ -47,11 +86,16 @@ pub fn create_dir_all(path: &str) -> Result<(), IoError> / {FileChange, FileMeta
 // (Each directory up to the next `/` after `from`, and then the whole.)
 fn make_all(path: &str, from: usize) -> Result<(), IoError> / {FileChange, FileMetadata} {
     let n = path.len();
-    let mut i = from;
-    while({ i < n and { int(path.byte(i)) != 47 } }) { i = i + 1 };
-    match(make_one(path.slice(0, i))) {
-        Err(e) => Err(e),
-        Ok(_) => if(i >= n) { Ok(()) } else { tail make_all(path, i + 1) }
+    let mut cur = from;
+    loop {
+        let mut i = cur;
+        while({ i < n and { int(path.byte(i)) != 47 } }) { i = i + 1 };
+        match(make_one(path.slice(0, i))) {
+            Err(e) => return(Err(e), @make_all),
+            Ok(_) =>
+                if(i >= n) { return(Ok(()), @make_all) }
+                else { cur = i + 1 }
+        }
     }
 }
 fn make_one(dir: &str) -> Result<(), IoError> / {FileChange, FileMetadata} {
@@ -70,18 +114,31 @@ pub fn remove_dir_all(path: &str) -> Result<(), IoError> / {FileList, FileChange
     match(list_dir(String::from(path))) {
         Err(e) => Err(e),
         Ok(names) =>
-            let mut i = 0;
-            let mut failed = None;
-            while({ failed.is_none() and { i < Vec::len(&names) } }) {
-                let inner = joined(path, String::as_str(Vec::index(&names, i)));
-                let done = match(file_metadata(clone(&inner), false)) {
-                    Err(e) => Err(e),
-                    Ok(m) => if(Metadata::is_dir(m)) { remove_dir_all(String::as_str(&inner)) } else { remove_file(inner) }
-                };
-                match(done) { Err(e) => failed = Some(e), Ok(_) => () };
-                i = i + 1
+            let n = Vec::len(&names);
+            for(0..n) {
+                i =>
+                    let inner = joined(path, String::as_str(Vec::index(&names, i)));
+                    let done = match(file_metadata(clone(&inner), false)) {
+                        Err(e) => Err(e),
+                        Ok(m) =>
+                            if(Metadata::is_dir(m)) { remove_dir_all(String::as_str(&inner)) }
+                            else { remove_file(inner) }
+                    };
+                    match(done) {
+                        Err(e) => return(Err(e), @remove_dir_all),
+                        Ok(_) => ()
+                    }
             };
-            match(failed) { Some(e) => Err(e), None => remove_dir(String::from(path)) }
+            remove_dir(String::from(path))
+    }
+}
+
+fn file_type_tag(ft: FileType) -> i32 {
+    match(ft) {
+        FileType::File => 0i32,
+        FileType::Dir => 1i32,
+        FileType::Symlink => 2i32,
+        FileType::Other => 3i32
     }
 }
 
@@ -91,14 +148,43 @@ pub struct DirEntry { path: String, name: String, file_type: FileType }
 
 impl DirEntry {
     pub fn path(value: &Self) -> String { clone(&value.path) }
+    pub fn path_str<'a>(value: &'a Self) -> &'a str { String::as_str(&value.path) }
     pub fn file_name(value: &Self) -> String { clone(&value.name) }
+    pub fn name<'a>(value: &'a Self) -> &'a str { String::as_str(&value.name) }
     pub fn file_type(value: &Self) -> FileType { value.file_type }
-    pub fn metadata(value: &Self) -> Result<Metadata, IoError> / {FileMetadata} { file_metadata(clone(&value.path), false) }
+    pub fn is_dir(value: &Self) -> Bool { FileType::is_dir(value.file_type) }
+    pub fn is_file(value: &Self) -> Bool { FileType::is_file(value.file_type) }
+    pub fn is_symlink(value: &Self) -> Bool { FileType::is_symlink(value.file_type) }
+    pub fn metadata(value: &Self) -> Result<Metadata, IoError> / {FileMetadata} {
+        file_metadata(clone(&value.path), false)
+    }
+}
+impl Clone for DirEntry {
+    fn clone(e: &DirEntry) -> DirEntry {
+        DirEntry { path: clone(&e.path), name: clone(&e.name), file_type: e.file_type }
+    }
+}
+impl Eq for DirEntry {
+    fn ==(a: DirEntry, b: DirEntry) -> Bool { eq(&a, &b) }
+    fn eq(a: &DirEntry, b: &DirEntry) -> Bool {
+        String::as_str(&a.path) == String::as_str(&b.path)
+            and { String::as_str(&a.name) == String::as_str(&b.name) }
+            and { file_type_tag(a.file_type) == file_type_tag(b.file_type) }
+    }
+}
+impl Debug for DirEntry {
+    fn fmt(e: &DirEntry, out: &mut Formatter) {
+        Formatter::write_str(out, "DirEntry(");
+        Debug::fmt(&String::as_str(&e.path), out);
+        Formatter::write_str(out, ")")
+    }
 }
 
 fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
-    if(dir.len() > 0 and { int(dir.byte(dir.len() - 1)) == 47 }) { () } else { String::push_str(&mut out, "/") };
+    when(not(dir.len() > 0 and { int(dir.byte(dir.len() - 1)) == 47 })) {
+        String::push_str(&mut out, "/")
+    };
     String::push_str(&mut out, name);
     out
 }
@@ -116,29 +202,38 @@ pub fn read_dir_recursive(path: &str) -> Result<Vec<DirEntry>, IoError> / {FileL
     let mut out = Vec::new();
     match(entries_onto(path, true, &mut out)) { Ok(_) => Ok(out), Err(e) => Err(e) }
 }
-fn entries_onto(path: &str, deep: Bool, out: &mut Vec<DirEntry>) -> Result<(), IoError> / {FileList, FileMetadata} {
+fn entries_onto(
+    path: &str,
+    deep: Bool,
+    out: &mut Vec<DirEntry>
+) -> Result<(), IoError> / {FileList, FileMetadata} {
     match(list_dir(String::from(path))) {
         Err(e) => Err(e),
         Ok(found) =>
             let mut names = found;
             Vec::sort(&mut names);
-            let mut i = 0;
-            let mut failed = None;
-            while({ failed.is_none() and { i < Vec::len(&names) } }) {
-                let name = clone(Vec::index(&names, i));
-                let inner = joined(path, String::as_str(&name));
-                match(file_metadata(clone(&inner), false)) {
-                    Err(e) => failed = Some(e),
-                    Ok(m) =>
-                        let kind = Metadata::file_type(m);
-                        Vec::push(out, DirEntry { path: clone(&inner), name: name, file_type: kind });
-                        when(deep and { FileType::is_dir(kind) }) {
-                            match(entries_onto(String::as_str(&inner), true, out)) { Err(e) => failed = Some(e), Ok(_) => () }
-                        }
-                };
-                i = i + 1
+            let n = Vec::len(&names);
+            for(0..n) {
+                i =>
+                    let name = clone(Vec::index(&names, i));
+                    let inner = joined(path, String::as_str(&name));
+                    match(file_metadata(clone(&inner), false)) {
+                        Err(e) => return(Err(e), @entries_onto),
+                        Ok(m) =>
+                            let kind = Metadata::file_type(m);
+                            Vec::push(
+                                out,
+                                DirEntry { path: clone(&inner), name: name, file_type: kind }
+                            );
+                            when(deep and { FileType::is_dir(kind) }) {
+                                match(entries_onto(String::as_str(&inner), true, out)) {
+                                    Err(e) => return(Err(e), @entries_onto),
+                                    Ok(_) => ()
+                                }
+                            }
+                    }
             };
-            match(failed) { Some(e) => Err(e), None => Ok(()) }
+            Ok(())
     }
 }
 
@@ -159,34 +254,53 @@ impl Use<[1, 1]> for File {}
 pub enum OpenMode { Read, WriteTruncate, ReadWrite, Append, CreateNew }
 impl Use<[0, *]> for OpenMode {}
 impl File {
-    pub fn open(path: &str) -> Result<File, IoError> / {FileHandle} { File::open_with(path, OpenMode::Read) }
-    pub fn create(path: &str) -> Result<File, IoError> / {FileHandle} { File::open_with(path, OpenMode::WriteTruncate) }
-    pub fn create_new(path: &str) -> Result<File, IoError> / {FileHandle} { File::open_with(path, OpenMode::CreateNew) }
+    pub fn open(path: &str) -> Result<File, IoError> / {FileHandle} {
+        File::open_with(path, OpenMode::Read)
+    }
+    pub fn create(path: &str) -> Result<File, IoError> / {FileHandle} {
+        File::open_with(path, OpenMode::WriteTruncate)
+    }
+    pub fn create_new(path: &str) -> Result<File, IoError> / {FileHandle} {
+        File::open_with(path, OpenMode::CreateNew)
+    }
     pub fn open_with(path: &str, mode: OpenMode) -> Result<File, IoError> / {FileHandle} {
-        let m = match(mode) { OpenMode::Read => 0i32, OpenMode::WriteTruncate => 1i32, OpenMode::ReadWrite => 2i32, OpenMode::Append => 3i32, OpenMode::CreateNew => 4i32 };
+        let m = match(mode) {
+            OpenMode::Read => 0i32,
+            OpenMode::WriteTruncate => 1i32,
+            OpenMode::ReadWrite => 2i32,
+            OpenMode::Append => 3i32,
+            OpenMode::CreateNew => 4i32
+        };
         match(file_open(String::from(path), m)) { Ok(fd) => Ok(File { fd: fd }), Err(e) => Err(e) }
     }
     // Up to so many bytes from where it is; none at its end.
-    pub fn read_some(f: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(f.fd, most) }
+    pub fn read_some(f: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(f.fd, most)
+    }
     // Everything from where it is to its end, put after `out`: how many.
     pub fn read_to_end(f: &mut Self, out: &mut Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
         let start = Vec::len(out);
-        let mut failed = None;
-        let mut going = true;
-        while({ going }) {
+        loop {
             match(file_read(f.fd, 65536)) {
-                Ok(got) => if(Vec::len(&got) == 0) { going = false } else { Vec::append(out, got) },
-                Err(e) => failed = Some(e); going = false
+                Ok(got) =>
+                    if(Vec::len(&got) == 0) {
+                        return(Ok(Vec::len(out) - start), @read_to_end)
+                    } else {
+                        Vec::append(out, got)
+                    },
+                Err(e) => return(Err(e), @read_to_end)
             }
-        };
-        match(failed) { Some(e) => Err(e), None => Ok(Vec::len(out) - start) }
+        }
     }
     // The same, as text, if it is UTF-8 (`InvalidData` where not; `out`
     // as it was).
     pub fn read_to_string(f: &mut Self, out: &mut String) -> Result<usize, IoError> / {FileHandle} {
         let mut bytes = Vec::new();
         match(File::read_to_end(f, &mut bytes)) {
-            Ok(n) => match(String::from_utf8(bytes)) { Ok(text) => String::push_string(out, &text); Ok(n), Err(_) => Err(IoError { code: 84 }) },
+            Ok(n) => match(String::from_utf8(bytes)) {
+                Ok(text) => String::push_string(out, &text); Ok(n),
+                Err(_) => Err(IoError { code: 84 })
+            },
             Err(e) => Err(e)
         }
     }
@@ -194,25 +308,37 @@ impl File {
     pub fn write_all(f: &mut Self, bytes: &[u8]) -> Result<(), IoError> / {FileHandle} {
         match(file_write(f.fd, bytes.to_vec())) { Ok(_) => Ok(()), Err(e) => Err(e) }
     }
-    pub fn write_str(f: &mut Self, text: &str) -> Result<(), IoError> / {FileHandle} { File::write_all(f, text.as_bytes()) }
+    pub fn write_str(f: &mut Self, text: &str) -> Result<(), IoError> / {FileHandle} {
+        File::write_all(f, text.as_bytes())
+    }
     // What was written made to last on the device.
     pub fn sync_all(f: &mut Self) -> Result<(), IoError> / {FileHandle} { file_sync(f.fd) }
     // Closed: the number is the system's again whether or not it says
     // something went wrong.
-    pub fn close(f: Self) -> Result<(), IoError> / {FileHandle} { match(f) { File { fd } => file_close(fd) } }
+    pub fn close(f: Self) -> Result<(), IoError> / {FileHandle} {
+        match(f) { File { fd } => file_close(fd) }
+    }
 }
 impl Read for File {
     type Effects = {FileHandle};
-    fn read(f: &mut File, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} { file_read(f.fd, most) }
+    fn read(f: &mut File, most: usize) -> Result<Vec<u8>, IoError> / {FileHandle} {
+        file_read(f.fd, most)
+    }
 }
 impl Write for File {
     type Effects = {FileHandle};
-    fn write(f: &mut File, bytes: Vec<u8>) -> Result<usize, IoError> / {FileHandle} { file_write(f.fd, bytes) }
-    fn flush(f: &mut File) -> Result<(), IoError> / {FileHandle} { Ok(()) }
+    fn write(f: &mut File, bytes: Vec<u8>) -> Result<usize, IoError> / {FileHandle} {
+        file_write(f.fd, bytes)
+    }
+    fn flush(_f: &mut File) -> Result<(), IoError> / {FileHandle} { Ok(()) }
 }
 impl Seek for File {
     type Effects = {FileHandle};
     fn seek(f: &mut File, to: SeekFrom) -> Result<u64, IoError> / {FileHandle} {
-        match(to) { SeekFrom::Start(k) => file_seek(f.fd, k as i64, 0i32), SeekFrom::Current(k) => file_seek(f.fd, k, 1i32), SeekFrom::End(k) => file_seek(f.fd, k, 2i32) }
+        match(to) {
+            SeekFrom::Start(k) => file_seek(f.fd, k as i64, 0i32),
+            SeekFrom::Current(k) => file_seek(f.fd, k, 1i32),
+            SeekFrom::End(k) => file_seek(f.fd, k, 2i32)
+        }
     }
 }

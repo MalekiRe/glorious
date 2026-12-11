@@ -1,0 +1,13 @@
+// Typed multi-producer, single-consumer (MPSC) channels backed by `std::sync`'s
+// futex `Mutex`, `Condvar`, and `Arc` (zero busy-spinning, zero memory leaks on
+// drop even with unread items in the queue).
+//
+// Also available as `std::sync::mpsc` and re-exported in `std::sync`:
+//   - `channel<T>() -> (Sender<T>, Receiver<T>)`            (unbounded)
+//   - `sync_channel<T>(cap: usize) -> (Sender<T>, Receiver<T>)` (bounded)
+//   - `Sender<T>`: `Clone`, `ThreadSafe` (when `T: ThreadSafe`), `send`, `try_send`
+//   - `Receiver<T>`: `ThreadSafe` (when `T: ThreadSafe`), `recv`, `try_recv`,
+//     `recv_timeout`, `iter`, `try_iter`, `Iterator`, `Each` (`for(rx) { ... }`)
+
+pub use std::sync::mpsc::{channel, sync_channel, Sender, Receiver, ReceiverIter, TryIter, RecvError,
+    TryRecvError, RecvTimeoutError, TrySendError};
