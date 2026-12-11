@@ -1,0 +1,14 @@
+#!/bin/sh
+# Wrapper around `gdb` that auto-loads Glorious pretty-printers (`glorious_gdb.py`).
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+pretty_py="$script_dir/glorious_gdb.py"
+
+if [ ! -f "$pretty_py" ]; then
+    echo "glorious-gdb: pretty-printer script not found: $pretty_py" >&2
+    exit 1
+fi
+
+gdb_bin="${GLORIOUS_GDB:-gdb}"
+exec "$gdb_bin" -iex "source $pretty_py" "$@"

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Wrapper around `lldb` that auto-loads Glorious summaries and synthetics (`glorious_lldb.py`).
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+pretty_py="$script_dir/glorious_lldb.py"
+
+if [ ! -f "$pretty_py" ]; then
+    echo "glorious-lldb: pretty-printer script not found: $pretty_py" >&2
+    exit 1
+fi
+
+lldb_bin="${GLORIOUS_LLDB:-lldb}"
+exec "$lldb_bin" -o "command script import $pretty_py" "$@"

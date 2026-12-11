@@ -215,6 +215,7 @@ jobs:
           bash tests/ci/test-stdlib-rust-parity.sh
           bash tests/ci/test-stdlib-v2.sh
           sh tests/ci/test-debug.sh
+          sh tests/ci/test-gdb-pretty.sh
           sh tests/ci/test-panics.sh
           sh tests/ci/test-audit-stdlib.sh
           sh tests/ci/test-audit-compiler.sh

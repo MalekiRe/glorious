@@ -25,7 +25,7 @@ use crate::stage2::native::analysis::{
 };
 use crate::stage2::native::opt::{PreparedBase, join2};
 use crate::stage2::ssa::ir::{
-    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg, SDbgVar,
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg, SDbgVar, SDbgField, SDbgType,
     sty_eq, sty_bytes, new_sprog, new_sfn, sfn_block, sfn_block_param, sfn_push_args,
     sfn_emit, sfn_emit_ranged, sfn_emit_aligned, sfn_emit_void, sfn_emit_void_aligned, sfn_frame_buf
 };
@@ -137,6 +137,60 @@ fn parse_core_dbg_vars(p: &Program) -> HashMap<usize, Vec<CoreDbgVar>> {
     out
 }
 
+fn parse_core_dbg_types(p: &Program) -> Vec<SDbgType> {
+    let mut out: Vec<SDbgType> = Vec::new();
+    for_n(p.texts.len()) { ti =>
+        let s = p.texts[ti].as_str();
+        when(s.starts_with("__glo_dt:")) {
+            let bs = s.as_bytes();
+            let mut pos = 9usize;
+            let idx = parse_u_range(bs, &mut pos, 124u8);
+            while({ out.len() <= idx }) { Vec::push(&mut out, SDbgType::Ptr(15)) };
+            when(pos < bs.len()) {
+                let tag = bs[pos];
+                pos = pos + 1;
+                when(pos < bs.len() and { bs[pos] == 124u8 }) { pos = pos + 1 };
+                if(tag == 80u8) { // 'P'
+                    let el = parse_u_range(bs, &mut pos, 124u8);
+                    out[idx] = SDbgType::Ptr(el)
+                } else if(tag == 65u8) { // 'A'
+                    let el = parse_u_range(bs, &mut pos, 124u8);
+                    let cnt = parse_u_range(bs, &mut pos, 124u8);
+                    let tbits = parse_u_range(bs, &mut pos, 124u8);
+                    out[idx] = SDbgType::Array(el, cnt, tbits)
+                } else when(tag == 83u8) { // 'S'
+                    let sbits = parse_u_range(bs, &mut pos, 124u8);
+                    let abits = parse_u_range(bs, &mut pos, 124u8);
+                    let ns = pos;
+                    while({ pos < bs.len() and { bs[pos] != 124u8 } }) { pos = pos + 1 };
+                    let nm = String::from(s.slice(ns, pos));
+                    when(pos < bs.len() and { bs[pos] == 124u8 }) { pos = pos + 1 };
+                    let mut fs: Vec<SDbgField> = Vec::new();
+                    while({ pos < bs.len() }) {
+                        let fns = pos;
+                        while({ pos < bs.len() and { bs[pos] != 44u8 } and { bs[pos] != 59u8 } }) { pos = pos + 1 };
+                        let fnm = String::from(s.slice(fns, pos));
+                        when(pos < bs.len() and { bs[pos] == 44u8 }) { pos = pos + 1 };
+                        let ftc = parse_u_range(bs, &mut pos, 44u8);
+                        let foff = parse_u_range(bs, &mut pos, 44u8);
+                        let fsz = parse_u_range(bs, &mut pos, 59u8);
+                        when(not(fnm.is_empty())) {
+                            Vec::push(&mut fs, SDbgField { name: fnm, ty_code: ftc, off_bits: foff, size_bits: fsz })
+                        }
+                    };
+                    out[idx] = SDbgType::Struct(nm, sbits, abits, fs)
+                }
+            }
+        }
+    };
+    out
+}
+
+fn is_dbg_agg_tc(dts: &Vec<SDbgType>, tc: usize) -> Bool {
+    when(tc < 32 or { tc - 32 >= dts.len() }) { return(false, @is_dbg_agg_tc) };
+    match(&dts[tc - 32]) { SDbgType::Ptr(_) => false, _ => true }
+}
+
 fn emit_dbg_var_val(dbg_eid: usize, fc: &mut FnCtx, name: &str, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, val: usize) {
     when(dbg_eid == SNO or { val == SNO } or { name.is_empty() }) { return((), @emit_dbg_var_val) };
     let mut vi = SNO;
@@ -161,6 +215,8 @@ fn emit_dbg_var_val(dbg_eid: usize, fc: &mut FnCtx, name: &str, arg_idx: usize, 
                     }
                 };
                 vi = i
+            } else if(is_cell and { fc.f.dbg_vars[i].is_cell } and { fc.f.dbg_vars[i].arg_idx > 0 } and { arg_idx == 0 } and { fc.f.dbg_vars[i].line == line }) {
+                vi = i
             } else when(fc.f.dbg_vars[i].arg_idx == arg_idx and { fc.f.dbg_vars[i].is_cell == is_cell }) {
                 vi = i
             }
@@ -175,17 +231,23 @@ fn emit_dbg_var_val(dbg_eid: usize, fc: &mut FnCtx, name: &str, arg_idx: usize, 
     let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::CallExt(dbg_eid, sp)); ()
 }
 
-fn emit_dbg_var_for_slot(dbg_eid: usize, fc: &mut FnCtx, p: &Program, dv: &CoreDbgVar, slot_ptr: usize, lay: Laid) {
+fn emit_dbg_var_for_slot(dbg_eid: usize, dts: &Vec<SDbgType>, fc: &mut FnCtx, p: &Program, dv: &CoreDbgVar, slot_ptr: usize, lay: Laid) {
     when(dbg_eid == SNO or { slot_ptr == SNO }) { return((), @emit_dbg_var_for_slot) };
-    match(scalar_sty_of(p, lay)) {
-        Some(st) =>
-            if(dv.is_cell and { dv.ty_code != 13 }) {
-                emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, true, slot_ptr)
-            } else {
-                let v = e_op(fc, st, SOp::Load(slot_ptr, sty_bytes(st)));
-                emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, v)
-            },
-        None => ()
+    if(is_dbg_agg_tc(dts, dv.ty_code)) {
+        when(lay.size > 0) {
+            emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, true, slot_ptr)
+        }
+    } else {
+        match(scalar_sty_of(p, lay)) {
+            Some(st) =>
+                if(dv.is_cell and { dv.ty_code != 13 }) {
+                    emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, true, slot_ptr)
+                } else {
+                    let v = e_op(fc, st, SOp::Load(slot_ptr, sty_bytes(st)));
+                    emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, v)
+                },
+            None => ()
+        }
     }
 }
 
@@ -2294,7 +2356,7 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
                             for_n(dvs.len()) { di =>
                                 let dv = &dvs[di];
                                 when(dv.slot == 0) {
-                                    if(dv.is_cell) { emit_dbg_var_for_slot(dbg_eid, fc, p, dv, cell, cl) }
+                                    if(dv.is_cell or { is_dbg_agg_tc(&cx.sp.dbg_types, dv.ty_code) }) { emit_dbg_var_for_slot(dbg_eid, &cx.sp.dbg_types, fc, p, dv, cell, cl) }
                                     else { emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, cell) }
                                 }
                             }
@@ -3457,7 +3519,7 @@ fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut
                     for_n(dvs.len()) { di =>
                         let dv = &dvs[di];
                         when(dv.arg_idx == 0 and { not(dv.is_cell) } and { dv.slot == slot_n }) {
-                            emit_dbg_var_for_slot(dbg_eid, fc, p, dv, fr.slots[slot_n], fr.lays[slot_n])
+                            emit_dbg_var_for_slot(dbg_eid, &cx.sp.dbg_types, fc, p, dv, fr.slots[slot_n], fr.lays[slot_n])
                         }
                     }
                 }
@@ -3603,7 +3665,7 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                         for_n(dvs.len()) { di =>
                             let dv = &dvs[di];
                             when(dv.arg_idx == 0 and { not(dv.is_cell) } and { dv.slot == bi }) {
-                                emit_dbg_var_for_slot(dbg_eid, fc, p, dv, fr.slots[bi], fr.lays[bi])
+                                emit_dbg_var_for_slot(dbg_eid, &cx.sp.dbg_types, fc, p, dv, fr.slots[bi], fr.lays[bi])
                             }
                         }
                     }
@@ -3857,10 +3919,10 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
             for_n(dvs.len()) { di =>
                 let dv = &dvs[di];
                 when(dv.arg_idx > 0 and { dv.slot < np }) {
-                    if(is_reg and { dv.slot < dir_p_vals.len() } and { dir_p_vals[dv.slot].2 == 1 }) {
+                    if(is_reg and { dv.slot < dir_p_vals.len() } and { dir_p_vals[dv.slot].2 == 1 } and { not(is_dbg_agg_tc(&cx.sp.dbg_types, dv.ty_code)) }) {
                         emit_dbg_var_val(dbg_eid, &mut fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, dir_p_vals[dv.slot].0)
                     } else when(dv.slot < fc.self_slots.len()) {
-                        emit_dbg_var_for_slot(dbg_eid, &mut fc, p, dv, fc.self_slots[dv.slot], params[dv.slot])
+                        emit_dbg_var_for_slot(dbg_eid, &cx.sp.dbg_types, &mut fc, p, dv, fc.self_slots[dv.slot], params[dv.slot])
                     }
                 }
             }
@@ -4251,7 +4313,10 @@ fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, ra
         par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
         dbg_enabled: dbg_enabled, dbg_var_eid: SNO, core_dbg_vars: if(dbg_enabled) { parse_core_dbg_vars(p) } else { HashMap::new() }
     };
-    when(dbg_enabled) { cx.dbg_var_eid = intern_ext(&mut cx, "__glo_dbg_var") };
+    when(dbg_enabled) {
+        cx.dbg_var_eid = intern_ext(&mut cx, "__glo_dbg_var");
+        cx.sp.dbg_types = parse_core_dbg_types(p)
+    };
     cx.names_static = add_static_bytes(&mut cx, &pm.names); cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
     for_n(p.statics.len()) { k => let ssp = p.statics[k]; let bs = map_n(ssp.len) { j => p.nums[ssp.start + j] }; let sid = add_static_bytes(&mut cx, &bs); Vec::push(&mut cx.core_static, sid) };
     let mut err = String::new();
