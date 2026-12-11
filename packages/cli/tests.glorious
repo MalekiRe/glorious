@@ -1,18 +1,23 @@
-// Comprehensive Verification Suite for `packages/cli`
-// Tests zero-macro struct-driven CLI parsing (`for_fields` / `for_fields_mut`),
-// flags, short flags, combined flags, positionals, `--`, `--help`, `--version`,
-// typed validation, required options, and subcommands.
+// Comprehensive Verification Suite for `packages/cli`.
+// Tests both the clap-grade `#[cli::...]` comptime attribute parser,
+// enum subcommands, `CliEnv` effect handlers, typo suggestions, and
+// 4-shell completions generator, AND the backwards-compatible `AppSpec` API.
 
 pub mod cli;
 
 use std::vec::{Vec};
+use std::value::{Default};
 use std::host::{Console, Process, run_host, println, eprintln, exit};
-use cli::{
-    AppSpec, CliOutcome, CliParsed, CliError,
-    parse_args, parse_args_simple, parse_subcommand, format_help
-};
+use cli::{AppSpec, CliOutcome, CliParsed, CliError, ParseResult, Shell, Subcommand,
+    with_mock_cli_env, with_mock_args, parse, parse_from, parse_command, parse_command_from,
+    format_help_for, help_for, format_command_help, generate_completions,
+    generate_command_completions, generate_completions_for, levenshtein, pascal_to_kebab,
+    parse_args, parse_with, parse_args_simple, parse_subcommand, format_help};
 
-// Plain Glorious config structs — ZERO macros, ZERO derive attributes!
+// ================================================================
+// 1. LEGACY `AppSpec` TEST STRUCTS (BACKWARDS COMPATIBILITY)
+// ================================================================
+
 pub struct GlobalOpts {
     pub host: String,
     pub port: u16,
@@ -35,6 +40,240 @@ pub struct SimpleCfg {
     pub dry_run: Bool,
     pub label: String
 }
+
+// ================================================================
+// 2. DECLARATIVE `#[cli::...]` TEST TYPES (ZERO MACROS!)
+// ================================================================
+
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug
+}
+impl Use<[0, *]> for LogLevel {}
+impl Debug for LogLevel {}
+impl Eq for LogLevel {}
+impl Clone for LogLevel {}
+impl Default for LogLevel {
+    fn default() -> LogLevel { LogLevel::Info }
+}
+impl FromStr for LogLevel {
+    type Err = String;
+    fn from_str(s: &str) -> Result<LogLevel, String> {
+        if(s == "error") { Ok(LogLevel::Error) }
+        else if(s == "warn") { Ok(LogLevel::Warn) }
+        else if(s == "info") { Ok(LogLevel::Info) }
+        else if(s == "debug") { Ok(LogLevel::Debug) }
+        else { Err(str_cat(("unknown log level '", s, "'"))) }
+    }
+}
+
+#[cli::app(name = "glosrv", version = "2.4.0", about = "Glorious zero-macro HTTP server")]
+pub struct ServerArgs {
+    #[cli::short("H")]
+    #[cli::long("bind-addr")]
+    #[cli::env("GLOSRV_HOST")]
+    #[cli::default("127.0.0.1")]
+    #[cli::value_name("ADDR")]
+    #[cli::help("Bind host address")]
+    pub host: String,
+
+    #[cli::short("p")]
+    #[cli::env("GLOSRV_PORT")]
+    #[cli::default("8080")]
+    #[cli::value_name("PORT")]
+    #[cli::help("Listening TCP port")]
+    pub port: u16,
+
+    #[cli::short("v")]
+    #[cli::count]
+    #[cli::help("Increase verbosity (-v, -vv, -vvv)")]
+    pub verbose: usize,
+
+    #[cli::short("d")]
+    #[cli::count]
+    #[cli::help("Debug trace level")]
+    pub debug_level: i64,
+
+    #[cli::short("q")]
+    #[cli::help("Suppress startup banner")]
+    pub quiet: Bool,
+
+    #[cli::short("l")]
+    #[cli::default("info")]
+    #[cli::value_name("LEVEL")]
+    #[cli::help("Minimum log level")]
+    pub log_level: LogLevel,
+
+    #[cli::short("t")]
+    #[cli::env("GLOSRV_TAGS")]
+    #[cli::value_name("TAG")]
+    #[cli::help("Deployment tags (repeatable or comma-delimited)")]
+    pub tags: Vec<String>,
+
+    #[cli::short("c")]
+    #[cli::value_name("FILE")]
+    #[cli::help("Optional TLS config path")]
+    pub config: Option<String>,
+
+    #[cli::long("secret-token")]
+    #[cli::hidden]
+    #[cli::help("Internal hidden diagnostic token")]
+    pub secret_token: String,
+
+    #[cli::positional]
+    #[cli::required]
+    #[cli::value_name("ROOT")]
+    #[cli::help("Document root directory")]
+    pub root_dir: String,
+
+    #[cli::positional]
+    #[cli::value_name("EXTRA")]
+    #[cli::help("Additional mounted directories")]
+    pub extra_dirs: Vec<String>
+}
+
+impl Default for ServerArgs {
+    fn default() -> ServerArgs {
+        ServerArgs {
+            host: String::new(),
+            port: 0u16,
+            verbose: 0usize,
+            debug_level: 0i64,
+            quiet: false,
+            log_level: LogLevel::Info,
+            tags: Vec::new(),
+            config: None,
+            secret_token: String::new(),
+            root_dir: String::new(),
+            extra_dirs: Vec::new()
+        }
+    }
+}
+
+#[cli::app(name = "reqapp", version = "0.1.0", about = "Required option check")]
+pub struct ReqArgs {
+    #[cli::short("k")]
+    #[cli::env("REQ_API_KEY")]
+    #[cli::required]
+    #[cli::value_name("KEY")]
+    #[cli::help("Required API key")]
+    pub api_key: String
+}
+impl Default for ReqArgs {
+    fn default() -> ReqArgs { ReqArgs { api_key: String::new() } }
+}
+
+pub struct BuildCmdArgs {
+    #[cli::short("r")]
+    #[cli::help("Enable release optimizations")]
+    pub release: Bool,
+
+    #[cli::short("j")]
+    #[cli::env("BUILD_JOBS")]
+    #[cli::default("4")]
+    #[cli::value_name("N")]
+    #[cli::help("Parallel build jobs")]
+    pub jobs: usize,
+
+    #[cli::positional]
+    #[cli::default("all")]
+    #[cli::value_name("TARGET")]
+    #[cli::help("Target package")]
+    pub target: String
+}
+impl Default for BuildCmdArgs {
+    fn default() -> BuildCmdArgs {
+        BuildCmdArgs { release: false, jobs: 0usize, target: String::new() }
+    }
+}
+
+pub struct RunCmdArgs {
+    #[cli::short("p")]
+    #[cli::default("3000")]
+    #[cli::value_name("PORT")]
+    #[cli::help("Dev server port")]
+    pub port: u16,
+
+    #[cli::positional]
+    #[cli::required]
+    #[cli::value_name("BIN")]
+    #[cli::help("Binary to execute")]
+    pub bin: String,
+
+    #[cli::positional]
+    #[cli::value_name("ARG")]
+    #[cli::help("Arguments forwarded to binary")]
+    pub pass_args: Vec<String>
+}
+impl Default for RunCmdArgs {
+    fn default() -> RunCmdArgs {
+        RunCmdArgs { port: 0u16, bin: String::new(), pass_args: Vec::new() }
+    }
+}
+
+#[cli::app(name = "glocargo", version = "0.9.0", about = "Glorious package tool")]
+#[cli::subcommand]
+pub enum CargoCmd {
+    #[cli::about("Compile project targets")]
+    #[cli::alias("b")]
+    Build(BuildCmdArgs),
+
+    #[cli::about("Run a project binary")]
+    #[cli::alias("r, exec")]
+    Run(RunCmdArgs),
+
+    #[cli::about("Remove generated build artifacts")]
+    Clean,
+
+    #[cli::about("Internal hidden command")]
+    #[cli::hidden]
+    InternalDump
+}
+
+impl Default for CargoCmd {
+    fn default() -> CargoCmd { CargoCmd::Clean }
+}
+
+impl Subcommand for CargoCmd {
+    fn cli_variants(_self: &CargoCmd) -> Vec<CargoCmd> {
+        Vec::from_array([
+            CargoCmd::Build(Default::default()),
+            CargoCmd::Run(Default::default()),
+            CargoCmd::Clean,
+            CargoCmd::InternalDump
+        ])
+    }
+}
+
+#[cli::app(name = "glotool", version = "1.5.0", about = "Hybrid global + subcommand CLI")]
+pub struct HybridApp {
+    #[cli::short("v")]
+    #[cli::count]
+    #[cli::help("Global verbosity")]
+    pub verbose: usize,
+
+    #[cli::short("C")]
+    #[cli::env("GLOTOOL_DIR")]
+    #[cli::default(".")]
+    #[cli::value_name("DIR")]
+    #[cli::help("Working directory")]
+    pub workdir: String,
+
+    #[cli::subcommand]
+    pub command: CargoCmd
+}
+
+impl Default for HybridApp {
+    fn default() -> HybridApp {
+        HybridApp { verbose: 0usize, workdir: String::new(), command: CargoCmd::Clean }
+    }
+}
+
+// ================================================================
+// 3. TEST HELPERS
+// ================================================================
 
 fn default_global() -> GlobalOpts {
     GlobalOpts {
@@ -63,29 +302,18 @@ fn make_global_spec() -> AppSpec {
 }
 
 fn str_contains(hay: &str, needle: &str) -> Bool {
-    let hb = hay.as_bytes();
-    let nb = needle.as_bytes();
-    if(nb.len() == 0usize) { true }
-    else if(nb.len() > hb.len()) { false }
-    else {
-        let mut found = false;
-        let limit = hb.len() - nb.len() + 1usize;
-        for_n(limit) { i =>
-            when(not(found)) {
-                let mut ok = true;
-                for_n(nb.len()) { j => when(hb[i + j] != nb[j]) { ok = false } };
-                when(ok) { found = true }
-            }
-        };
-        found
-    }
+    hay.contains(needle)
 }
 
 fn push_arg(xs: &mut Vec<String>, s: &str) { Vec::push(xs, String::from(s)) }
 
+fn push_env(env: &mut Vec<(String, String)>, k: &str, v: &str) {
+    Vec::push(env, (String::from(k), String::from(v)))
+}
+
 fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
     if(cond) {
-        *passed = *passed + 1usize;
+        *passed += 1usize;
         println(str_cat(("  PASS  ", name)).as_str())
     } else {
         eprintln(str_cat(("  FAIL  ", name)).as_str());
@@ -99,57 +327,67 @@ fn approx_eq(a: f64, b: f64, eps: f64) -> Bool {
     ad <= eps
 }
 
+// ================================================================
+// 4. LEGACY `AppSpec` TESTS (100% BACKWARDS COMPATIBILITY)
+// ================================================================
+
 fn test_basic_flags_and_defaults(passed: &mut usize) / Console + Process {
     let spec = make_global_spec();
 
-    // 1. Empty args keep all defaults
     let mut cfg = default_global();
     let empty: Vec<String> = Vec::new();
     let r0 = parse_args(&mut cfg, &spec, &empty);
     let ok0 = match(r0) {
         Ok(CliOutcome::Parsed(p)) =>
-            p.positionals.len() == 0usize
-            and { cfg.host.as_str() == "127.0.0.1" }
-            and { cfg.port == 8080u16 }
-            and { cfg.max_jobs == 4usize }
-            and { not(cfg.verbose) },
+            p.positionals.len() == 0usize and { cfg.host.as_str() == "127.0.0.1" }
+                and { cfg.port == 8080u16 } and { cfg.max_jobs == 4usize } and { not(cfg.verbose) },
         _ => false
     };
     check("cli_defaults_preserved", ok0, passed);
 
-    // 2. Long flags (--key=val, --key val, kebab-case, --flag, --no-flag, short flags, Vec, Option, positionals)
     let mut args = Vec::new();
     push_arg(&mut args, "--host=0.0.0.0");
-    push_arg(&mut args, "-p"); push_arg(&mut args, "9443");
-    push_arg(&mut args, "--max-jobs"); push_arg(&mut args, "16");
+    push_arg(&mut args, "-p");
+    push_arg(&mut args, "9443");
+    push_arg(&mut args, "--max-jobs");
+    push_arg(&mut args, "16");
     push_arg(&mut args, "-t=4.5");
     push_arg(&mut args, "-vq");
     push_arg(&mut args, "--no-quiet");
-    push_arg(&mut args, "--config-path"); push_arg(&mut args, "/etc/glod.toml");
-    push_arg(&mut args, "-T"); push_arg(&mut args, "canary");
+    push_arg(&mut args, "--config-path");
+    push_arg(&mut args, "/etc/glod.toml");
+    push_arg(&mut args, "-T");
+    push_arg(&mut args, "canary");
     push_arg(&mut args, "--tag=eu-west");
     push_arg(&mut args, "input1.glo");
     push_arg(&mut args, "--");
     push_arg(&mut args, "--literal-dash-file");
 
     let mut cfg2 = default_global();
-    let r2 = parse_args(&mut cfg2, &spec, &args);
+    let r2 = parse_with(&mut cfg2, &spec, &args);
     let ok2 = match(r2) {
         Ok(CliOutcome::Parsed(p)) =>
-            cfg2.host.as_str() == "0.0.0.0"
-            and { cfg2.port == 9443u16 }
-            and { cfg2.max_jobs == 16usize }
-            and { approx_eq(cfg2.timeout, 4.5, 1e-9) }
-            and { cfg2.verbose }
-            and { not(cfg2.quiet) }
-            and { match(&cfg2.config_path) { Some(s) => s.as_str() == "/etc/glod.toml", None => false } }
-            and { cfg2.tag.len() == 2usize and { cfg2.tag[0].as_str() == "canary" } and { cfg2.tag[1].as_str() == "eu-west" } }
-            and { p.positionals.len() == 2usize and { p.positionals[0].as_str() == "input1.glo" } and { p.positionals[1].as_str() == "--literal-dash-file" } },
+            cfg2.host.as_str() == "0.0.0.0" and { cfg2.port == 9443u16 }
+                and { cfg2.max_jobs == 16usize } and { approx_eq(cfg2.timeout, 4.5, 1e-9) }
+                and { cfg2.verbose } and { not(cfg2.quiet) }
+                and {
+                    match(&cfg2.config_path) {
+                        Some(s) => s.as_str() == "/etc/glod.toml",
+                        None => false
+                    }
+                }
+                and {
+                    cfg2.tag.len() == 2usize and { cfg2.tag[0].as_str() == "canary" }
+                        and { cfg2.tag[1].as_str() == "eu-west" }
+                }
+                and {
+                    p.positionals.len() == 2usize and { p.positionals[0].as_str() == "input1.glo" }
+                        and { p.positionals[1].as_str() == "--literal-dash-file" }
+                },
         _ => false
     };
     check("cli_full_flags_short_combined_vec_option_positionals", ok2, passed);
 
-    // 3. Explicit --verbose=false and snake_case --max_jobs=12
     let mut args3 = Vec::new();
     push_arg(&mut args3, "--verbose=false");
     push_arg(&mut args3, "--max_jobs=12");
@@ -161,14 +399,15 @@ fn test_basic_flags_and_defaults(passed: &mut usize) / Console + Process {
     };
     check("cli_bool_explicit_and_snake_case", ok3, passed);
 
-    // 4. Zero-boilerplate `parse_args_simple` on a plain struct
     let mut sc = SimpleCfg { count: 1, dry_run: false, label: String::from("none") };
     let mut sa = Vec::new();
     push_arg(&mut sa, "--count=42");
     push_arg(&mut sa, "--dry-run");
-    push_arg(&mut sa, "--label"); push_arg(&mut sa, "hello");
+    push_arg(&mut sa, "--label");
+    push_arg(&mut sa, "hello");
     let ok4 = match(parse_args_simple(&mut sc, "simple", &sa)) {
-        Ok(CliOutcome::Parsed(_)) => sc.count == 42 and { sc.dry_run } and { sc.label.as_str() == "hello" },
+        Ok(CliOutcome::Parsed(_)) =>
+            sc.count == 42 and { sc.dry_run } and { sc.label.as_str() == "hello" },
         _ => false
     };
     check("cli_parse_args_simple_zero_boilerplate", ok4, passed)
@@ -179,26 +418,21 @@ fn test_help_version_and_errors(passed: &mut usize) / Console + Process {
     AppSpec::add_subcommand(&mut spec, "build", "Compile project targets");
     AppSpec::add_subcommand(&mut spec, "serve", "Run HTTP development server");
 
-    // 1. Auto-generated `--help` contains struct fields, short flags, kebab-case, defaults, and subcommands
     let mut cfg = default_global();
     let mut hargs = Vec::new();
     push_arg(&mut hargs, "--help");
     let help_ok = match(parse_args(&mut cfg, &spec, &hargs)) {
         Ok(CliOutcome::HelpRequested(text)) =>
             let s = text.as_str();
-            str_contains(s, "glod 1.2.0")
-            and { str_contains(s, "-p, --port <U16>") }
-            and { str_contains(s, "[default: 8080]") }
-            and { str_contains(s, "--max-jobs <USIZE>") }
-            and { str_contains(s, "-v, --verbose") }
-            and { str_contains(s, "Commands:") }
-            and { str_contains(s, "build") }
-            and { str_contains(s, "serve") },
+            str_contains(s, "glod 1.2.0") and { str_contains(s, "-p, --port <U16>") }
+                and { str_contains(s, "[default: 8080]") }
+                and { str_contains(s, "--max-jobs <USIZE>") }
+                and { str_contains(s, "-v, --verbose") } and { str_contains(s, "Commands:") }
+                and { str_contains(s, "build") } and { str_contains(s, "serve") },
         _ => false
     };
     check("cli_auto_help_table_formatting", help_ok, passed);
 
-    // 2. `-V` / `--version`
     let mut vargs = Vec::new();
     push_arg(&mut vargs, "-V");
     let ver_ok = match(parse_args(&mut cfg, &spec, &vargs)) {
@@ -207,7 +441,6 @@ fn test_help_version_and_errors(passed: &mut usize) / Console + Process {
     };
     check("cli_version_flag", ver_ok, passed);
 
-    // 3. Required option enforcement
     let mut req_spec = AppSpec::new("reqtool", "0.1.0", "Tool with required field");
     AppSpec::add_field(&mut req_spec, "label", "l", "Required label", true);
     AppSpec::disallow_positionals(&mut req_spec);
@@ -228,29 +461,52 @@ fn test_help_version_and_errors(passed: &mut usize) / Console + Process {
     };
     check("cli_err_disallowed_positional", pos_disallowed, passed);
 
-    // 4. Error cases: unknown flag, missing value, invalid int/u16, invalid float, unknown short
     let base_spec = make_global_spec();
-    let mut a_unk = Vec::new(); push_arg(&mut a_unk, "--nonexistent");
-    check("cli_err_unknown_long", match(parse_args(&mut cfg, &base_spec, &a_unk)) { Err(e) => str_contains(e.msg.as_str(), "unknown option"), _ => false }, passed);
+    let mut a_unk = Vec::new();
+    push_arg(&mut a_unk, "--nonexistent");
+    let unk_ok = match(parse_args(&mut cfg, &base_spec, &a_unk)) {
+        Err(e) => str_contains(e.msg.as_str(), "unknown option"),
+        _ => false
+    };
+    check("cli_err_unknown_long", unk_ok, passed);
 
-    let mut a_unk_s = Vec::new(); push_arg(&mut a_unk_s, "-z");
-    check("cli_err_unknown_short", match(parse_args(&mut cfg, &base_spec, &a_unk_s)) { Err(e) => str_contains(e.msg.as_str(), "unknown short"), _ => false }, passed);
+    let mut a_unk_s = Vec::new();
+    push_arg(&mut a_unk_s, "-z");
+    let unks_ok = match(parse_args(&mut cfg, &base_spec, &a_unk_s)) {
+        Err(e) => str_contains(e.msg.as_str(), "unknown short"),
+        _ => false
+    };
+    check("cli_err_unknown_short", unks_ok, passed);
 
-    let mut a_miss = Vec::new(); push_arg(&mut a_miss, "--port");
-    check("cli_err_missing_value", match(parse_args(&mut cfg, &base_spec, &a_miss)) { Err(e) => str_contains(e.msg.as_str(), "requires a value"), _ => false }, passed);
+    let mut a_miss = Vec::new();
+    push_arg(&mut a_miss, "--port");
+    let miss_ok = match(parse_args(&mut cfg, &base_spec, &a_miss)) {
+        Err(e) => str_contains(e.msg.as_str(), "requires a value"),
+        _ => false
+    };
+    check("cli_err_missing_value", miss_ok, passed);
 
-    let mut a_bad_u16 = Vec::new(); push_arg(&mut a_bad_u16, "--port=99999");
-    check("cli_err_u16_overflow", match(parse_args(&mut cfg, &base_spec, &a_bad_u16)) { Err(e) => str_contains(e.msg.as_str(), "expected u16"), _ => false }, passed);
+    let mut a_bad_u16 = Vec::new();
+    push_arg(&mut a_bad_u16, "--port=99999");
+    let u16_ok = match(parse_args(&mut cfg, &base_spec, &a_bad_u16)) {
+        Err(e) => str_contains(e.msg.as_str(), "expected u16"),
+        _ => false
+    };
+    check("cli_err_u16_overflow", u16_ok, passed);
 
-    let mut a_bad_f64 = Vec::new(); push_arg(&mut a_bad_f64, "--timeout=not-a-num");
-    check("cli_err_invalid_float", match(parse_args(&mut cfg, &base_spec, &a_bad_f64)) { Err(e) => str_contains(e.msg.as_str(), "expected floating-point"), _ => false }, passed);
+    let mut a_bad_f64 = Vec::new();
+    push_arg(&mut a_bad_f64, "--timeout=not-a-num");
+    let f64_ok = match(parse_args(&mut cfg, &base_spec, &a_bad_f64)) {
+        Err(e) => str_contains(e.msg.as_str(), "expected floating-point"),
+        _ => false
+    };
+    check("cli_err_invalid_float", f64_ok, passed);
 
-    // Direct format_help check
     let direct_h = format_help(&sc, &req_spec);
     check("cli_format_help_shows_required", str_contains(direct_h.as_str(), "[required]"), passed)
 }
 
-fn test_subcommands(passed: &mut usize) / Console + Process {
+fn test_legacy_subcommands(passed: &mut usize) / Console + Process {
     let mut root_spec = make_global_spec();
     AppSpec::add_subcommand(&mut root_spec, "build", "Build project");
     AppSpec::add_subcommand(&mut root_spec, "serve", "Start server");
@@ -260,12 +516,12 @@ fn test_subcommands(passed: &mut usize) / Console + Process {
     AppSpec::add_field(&mut build_spec, "target", "t", "Target triple", false);
     AppSpec::add_field(&mut build_spec, "opt_level", "O", "Optimization level (0..3)", false);
 
-    // Global flag before subcommand + subcommand flags + subcommand positional
     let mut args = Vec::new();
     push_arg(&mut args, "-v");
     push_arg(&mut args, "build");
     push_arg(&mut args, "--release");
-    push_arg(&mut args, "-t"); push_arg(&mut args, "x86_64-linux-gnu");
+    push_arg(&mut args, "-t");
+    push_arg(&mut args, "x86_64-linux-gnu");
     push_arg(&mut args, "-O=3");
     push_arg(&mut args, "src/main.glorious");
 
@@ -273,44 +529,64 @@ fn test_subcommands(passed: &mut usize) / Console + Process {
     let sub_ok = match(parse_args(&mut gcfg, &root_spec, &args)) {
         Ok(CliOutcome::Parsed(parsed)) =>
             gcfg.verbose
-            and { match(&parsed.subcommand) {
-                Some(sc) =>
-                    if(sc.as_str() == "build") {
-                        let mut bcfg = BuildOpts { release: false, target: String::from("host"), opt_level: 0i32 };
-                        match(parse_subcommand(&mut bcfg, "glod", "build", &build_spec, &parsed)) {
-                            Ok(CliOutcome::Parsed(bp)) =>
-                                bcfg.release
-                                and { bcfg.target.as_str() == "x86_64-linux-gnu" }
-                                and { bcfg.opt_level == 3i32 }
-                                and { bp.positionals.len() == 1usize and { bp.positionals[0].as_str() == "src/main.glorious" } },
-                            _ => false
-                        }
-                    } else { false },
-                None => false
-            } },
+                and {
+                    match(&parsed.subcommand) {
+                        Some(sc) =>
+                            if(sc.as_str() == "build") {
+                                let mut bcfg = BuildOpts {
+                                    release: false,
+                                    target: String::from("host"),
+                                    opt_level: 0i32
+                                };
+                                match(parse_subcommand(
+                                    &mut bcfg,
+                                    "glod",
+                                    "build",
+                                    &build_spec,
+                                    &parsed
+                                )) {
+                                    Ok(CliOutcome::Parsed(bp)) =>
+                                        bcfg.release
+                                            and { bcfg.target.as_str() == "x86_64-linux-gnu" }
+                                            and { bcfg.opt_level == 3i32 }
+                                            and {
+                                                bp.positionals.len() == 1usize
+                                                    and {
+                                                        bp.positionals[0].as_str()
+                                                            == "src/main.glorious"
+                                                    }
+                                            },
+                                    _ => false
+                                }
+                            } else { false },
+                        None => false
+                    }
+                },
         _ => false
     };
     check("cli_subcommand_dispatch_and_typed_parse", sub_ok, passed);
 
-    // Subcommand `--help` renders scoped usage `Usage: glod build [OPTIONS]`
     let mut h_args = Vec::new();
     push_arg(&mut h_args, "build");
     push_arg(&mut h_args, "--help");
     let mut gcfg2 = default_global();
     let sub_help_ok = match(parse_args(&mut gcfg2, &root_spec, &h_args)) {
         Ok(CliOutcome::Parsed(parsed)) =>
-            let mut bcfg = BuildOpts { release: false, target: String::from("host"), opt_level: 0i32 };
+            let mut bcfg = BuildOpts {
+                release: false,
+                target: String::from("host"),
+                opt_level: 0i32
+            };
             match(parse_subcommand(&mut bcfg, "glod", "build", &build_spec, &parsed)) {
                 Ok(CliOutcome::HelpRequested(h)) =>
                     str_contains(h.as_str(), "Usage: glod build [OPTIONS]")
-                    and { str_contains(h.as_str(), "--opt-level <INT>") },
+                        and { str_contains(h.as_str(), "--opt-level <INT>") },
                 _ => false
             },
         _ => false
     };
     check("cli_subcommand_scoped_help", sub_help_ok, passed);
 
-    // Unknown subcommand error
     let mut bad_sub = Vec::new();
     push_arg(&mut bad_sub, "deploy");
     let mut gcfg3 = default_global();
@@ -321,13 +597,468 @@ fn test_subcommands(passed: &mut usize) / Console + Process {
     check("cli_err_unknown_subcommand", bad_sub_ok, passed)
 }
 
+// ================================================================
+// 5. DECLARATIVE `#[cli::...]` STRUCT + ENV + COUNT + FROMSTR TESTS
+// ================================================================
+
+fn test_declarative_attrs_and_env(passed: &mut usize) / Console + Process {
+    let empty_env: Vec<(String, String)> = Vec::new();
+
+    // 1. Defaults + required positional
+    let mut a1 = Vec::new();
+    push_arg(&mut a1, "/var/www");
+    let r1: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a1, &empty_env);
+    let ok1 = match(r1) {
+        Ok(ParseResult::Parsed(s)) =>
+            s.host.as_str() == "127.0.0.1" and { s.port == 8080u16 } and { s.verbose == 0usize }
+                and { s.debug_level == 0i64 } and { not(s.quiet) }
+                and { s.log_level == LogLevel::Info } and { s.root_dir.as_str() == "/var/www" }
+                and { s.extra_dirs.len() == 0usize },
+        _ => false
+    };
+    check("attr_defaults_and_required_positional", ok1, passed);
+
+    // 2. Env fallback (host, port, comma-delimited Vec tags) + CLI override precedence
+    let mut env2 = Vec::new();
+    push_env(&mut env2, "GLOSRV_HOST", "10.0.0.5");
+    push_env(&mut env2, "GLOSRV_PORT", "9090");
+    push_env(&mut env2, "GLOSRV_TAGS", "prod,us-east,canary");
+    let mut a2 = Vec::new();
+    push_arg(&mut a2, "--bind-addr");
+    push_arg(&mut a2, "0.0.0.0");
+    push_arg(&mut a2, "/srv/web");
+    let r2: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a2, &env2);
+    let ok2 = match(r2) {
+        Ok(ParseResult::Parsed(s)) =>
+            s.host.as_str() == "0.0.0.0" and { s.port == 9090u16 }
+                and {
+                    s.tags.len() == 3usize and { s.tags[0].as_str() == "prod" }
+                        and { s.tags[1].as_str() == "us-east" }
+                        and { s.tags[2].as_str() == "canary" }
+                },
+        _ => false
+    };
+    check("attr_env_fallback_and_cli_precedence", ok2, passed);
+
+    // 3. Counting flags `-vvv`, `-v`, `-ddq`, `--verbose`, custom FromStr, comma Vec, hidden flag, rest positionals
+    let mut a3 = Vec::new();
+    push_arg(&mut a3, "-vvv");
+    push_arg(&mut a3, "--verbose");
+    push_arg(&mut a3, "-ddq");
+    push_arg(&mut a3, "-l");
+    push_arg(&mut a3, "debug");
+    push_arg(&mut a3, "-t");
+    push_arg(&mut a3, "alpha,beta");
+    push_arg(&mut a3, "--tags=gamma");
+    push_arg(&mut a3, "--secret-token=xyz999");
+    push_arg(&mut a3, "-c");
+    push_arg(&mut a3, "/etc/tls.pem");
+    push_arg(&mut a3, "/srv/root");
+    push_arg(&mut a3, "/srv/static");
+    push_arg(&mut a3, "--");
+    push_arg(&mut a3, "--weird-dir");
+    let r3: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a3, &empty_env);
+    let ok3 = match(r3) {
+        Ok(ParseResult::Parsed(s)) =>
+            s.verbose == 4usize and { s.debug_level == 2i64 } and { s.quiet }
+                and { s.log_level == LogLevel::Debug } and { s.secret_token.as_str() == "xyz999" }
+                and { match(&s.config) { Some(c) => c.as_str() == "/etc/tls.pem", None => false } }
+                and {
+                    s.tags.len() == 3usize and { s.tags[0].as_str() == "alpha" }
+                        and { s.tags[1].as_str() == "beta" } and { s.tags[2].as_str() == "gamma" }
+                } and { s.root_dir.as_str() == "/srv/root" }
+                and {
+                    s.extra_dirs.len() == 2usize and { s.extra_dirs[0].as_str() == "/srv/static" }
+                        and { s.extra_dirs[1].as_str() == "--weird-dir" }
+                },
+        _ => false
+    };
+    check("attr_count_fromstr_comma_vec_hidden_rest_positionals", ok3, passed);
+
+    // 4. Required option missing vs satisfied via env
+    let empty_argv: Vec<String> = Vec::new();
+    let r_miss: Result<ParseResult<ReqArgs>, CliError> = parse_from(&empty_argv, &empty_env);
+    let ok_miss = match(r_miss) {
+        Err(e) => str_contains(e.msg.as_str(), "missing required option '--api-key'"),
+        _ => false
+    };
+    check("attr_required_option_missing_error", ok_miss, passed);
+
+    let mut env_key = Vec::new();
+    push_env(&mut env_key, "REQ_API_KEY", "sk-live-42");
+    let r_env: Result<ParseResult<ReqArgs>, CliError> = parse_from(&empty_argv, &env_key);
+    let ok_env = match(r_env) {
+        Ok(ParseResult::Parsed(req)) => req.api_key.as_str() == "sk-live-42",
+        _ => false
+    };
+    check("attr_required_option_satisfied_by_env", ok_env, passed);
+
+    // 5. Missing required positional error + invalid custom FromStr error
+    let r_pos_miss: Result<ParseResult<ServerArgs>, CliError> = parse_from(&empty_argv, &empty_env);
+    let ok_pos_miss = match(r_pos_miss) {
+        Err(e) => str_contains(e.msg.as_str(), "missing required argument '<ROOT>'"),
+        _ => false
+    };
+    check("attr_required_positional_missing_error", ok_pos_miss, passed);
+
+    let mut a_bad_lvl = Vec::new();
+    push_arg(&mut a_bad_lvl, "-l");
+    push_arg(&mut a_bad_lvl, "verbose-nope");
+    push_arg(&mut a_bad_lvl, "/srv");
+    let r_bad_lvl: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a_bad_lvl, &empty_env);
+    let ok_bad_lvl = match(r_bad_lvl) {
+        Err(e) => str_contains(e.msg.as_str(), "invalid value for '--log-level'"),
+        _ => false
+    };
+    check("attr_custom_fromstr_parse_error", ok_bad_lvl, passed);
+
+    // 6. Auto-generated `--help` and `--version` with `[default: ...]`, `[env: ...]`, `<VALUE_NAME>`, hidden omitted
+    let mut a_help = Vec::new();
+    push_arg(&mut a_help, "--help");
+    let r_help: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a_help, &empty_env);
+    let ok_help = match(r_help) {
+        Ok(ParseResult::Help(h)) =>
+            let s = h.as_str();
+            str_contains(s, "glosrv 2.4.0")
+                and { str_contains(s, "Glorious zero-macro HTTP server") }
+                and { str_contains(s, "Usage: glosrv [OPTIONS] <ROOT> [EXTRA]...") }
+                and { str_contains(s, "Arguments:") } and { str_contains(s, "<ROOT>") }
+                and { str_contains(s, "[EXTRA]...") }
+                and { str_contains(s, "-H, --bind-addr <ADDR>") }
+                and { str_contains(s, "[env: GLOSRV_HOST]") }
+                and { str_contains(s, "[default: 127.0.0.1]") }
+                and { str_contains(s, "-p, --port <PORT>") }
+                and { str_contains(s, "[env: GLOSRV_PORT]") }
+                and { str_contains(s, "[default: 8080]") } and { str_contains(s, "-v, --verbose") }
+                and { not(str_contains(s, "secret-token")) },
+        _ => false
+    };
+    check("attr_auto_help_polish_and_hidden", ok_help, passed);
+
+    let mut a_ver = Vec::new();
+    push_arg(&mut a_ver, "-V");
+    let r_ver: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a_ver, &empty_env);
+    let ok_ver = match(r_ver) {
+        Ok(ParseResult::Version(v)) => v.as_str() == "glosrv 2.4.0",
+        _ => false
+    };
+    check("attr_version_output", ok_ver, passed);
+
+    // 7. Pure `CliEnv` effect handler (`with_mock_cli_env`) — ZERO OS mutation!
+    let mut eff_argv = Vec::new();
+    push_arg(&mut eff_argv, "-vv");
+    push_arg(&mut eff_argv, "/srv/effect");
+    let mut eff_env = Vec::new();
+    push_env(&mut eff_env, "GLOSRV_PORT", "7777");
+    let eff_res: Result<ParseResult<ServerArgs>, CliError> = with_mock_cli_env(&eff_argv, &eff_env, fn() {
+        parse::<ServerArgs>()
+    });
+    let ok_eff = match(eff_res) {
+        Ok(ParseResult::Parsed(s)) =>
+            s.verbose == 2usize and { s.port == 7777u16 }
+                and { s.root_dir.as_str() == "/srv/effect" },
+        _ => false
+    };
+    check("attr_clienv_effect_handler_pure_mock", ok_eff, passed)
+}
+
+// ================================================================
+// 6. ENUM SUBCOMMANDS, ALIASES, HYBRID APP & SCOPED HELP TESTS
+// ================================================================
+
+fn test_enum_subcommands_and_hybrid(passed: &mut usize) / Console + Process {
+    let empty_env: Vec<(String, String)> = Vec::new();
+
+    // 1. Canonical enum subcommand `build` with env fallback + typed flags + positional
+    let mut b_argv = Vec::new();
+    push_arg(&mut b_argv, "build");
+    push_arg(&mut b_argv, "--release");
+    push_arg(&mut b_argv, "core-lib");
+    let mut b_env = Vec::new();
+    push_env(&mut b_env, "BUILD_JOBS", "12");
+    let rb: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&b_argv, &b_env);
+    let ok_b = match(rb) {
+        Ok(ParseResult::Parsed(CargoCmd::Build(ba))) =>
+            ba.release and { ba.jobs == 12usize } and { ba.target.as_str() == "core-lib" },
+        _ => false
+    };
+    check("enum_subcmd_build_with_env_and_positional", ok_b, passed);
+
+    // 2. Subcommand alias `b` with default target & default jobs via `CliEnv` effect!
+    let mut al_argv = Vec::new();
+    push_arg(&mut al_argv, "b");
+    let ral: Result<ParseResult<CargoCmd>, CliError> = with_mock_args(&al_argv, fn() {
+        parse_command::<CargoCmd>()
+    });
+    let ok_al = match(ral) {
+        Ok(ParseResult::Parsed(CargoCmd::Build(ba))) =>
+            not(ba.release) and { ba.jobs == 4usize } and { ba.target.as_str() == "all" },
+        _ => false
+    };
+    check("enum_subcmd_alias_via_clienv", ok_al, passed);
+
+    // 3. Multi-alias `exec` for `Run` with rest positionals
+    let mut r_argv = Vec::new();
+    push_arg(&mut r_argv, "exec");
+    push_arg(&mut r_argv, "-p");
+    push_arg(&mut r_argv, "4000");
+    push_arg(&mut r_argv, "server");
+    push_arg(&mut r_argv, "--");
+    push_arg(&mut r_argv, "--fast");
+    push_arg(&mut r_argv, "arg2");
+    let rr: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&r_argv, &empty_env);
+    let ok_r = match(rr) {
+        Ok(ParseResult::Parsed(CargoCmd::Run(ra))) =>
+            ra.port == 4000u16 and { ra.bin.as_str() == "server" }
+                and {
+                    ra.pass_args.len() == 2usize and { ra.pass_args[0].as_str() == "--fast" }
+                        and { ra.pass_args[1].as_str() == "arg2" }
+                },
+        _ => false
+    };
+    check("enum_subcmd_multi_alias_and_rest_positionals", ok_r, passed);
+
+    // 4. Unit subcommand `clean`
+    let mut c_argv = Vec::new();
+    push_arg(&mut c_argv, "clean");
+    let rc: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&c_argv, &empty_env);
+    let ok_c = match(rc) {
+        Ok(ParseResult::Parsed(CargoCmd::Clean)) => true,
+        _ => false
+    };
+    check("enum_subcmd_unit_variant", ok_c, passed);
+
+    // 5. Top-level enum `--help` shows aliases and hides `#[cli::hidden]` variant
+    let mut h_top = Vec::new();
+    push_arg(&mut h_top, "--help");
+    let rht: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&h_top, &empty_env);
+    let ok_ht = match(rht) {
+        Ok(ParseResult::Help(h)) =>
+            let s = h.as_str();
+            str_contains(s, "glocargo 0.9.0")
+                and { str_contains(s, "Usage: glocargo <COMMAND> [ARGS...]") }
+                and { str_contains(s, "build") } and { str_contains(s, "[aliases: b]") }
+                and { str_contains(s, "[aliases: r, exec]") } and { str_contains(s, "clean") }
+                and { not(str_contains(s, "internal-dump")) },
+        _ => false
+    };
+    check("enum_subcmd_top_help_aliases_and_hidden", ok_ht, passed);
+
+    // 6. Per-subcommand `glocargo build --help` (and via alias `b --help`)
+    let mut h_sub = Vec::new();
+    push_arg(&mut h_sub, "b");
+    push_arg(&mut h_sub, "--help");
+    let rhs: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&h_sub, &empty_env);
+    let ok_hs = match(rhs) {
+        Ok(ParseResult::Help(h)) =>
+            let s = h.as_str();
+            str_contains(s, "glocargo build 0.9.0")
+                and { str_contains(s, "Usage: glocargo build [OPTIONS] [TARGET]") }
+                and { str_contains(s, "-j, --jobs <N>") }
+                and { str_contains(s, "[env: BUILD_JOBS]") }
+                and { str_contains(s, "[default: 4]") },
+        _ => false
+    };
+    check("enum_subcmd_scoped_help", ok_hs, passed);
+
+    // 7. Hybrid struct (`HybridApp`) with global flags + `#[cli::subcommand]` enum field
+    let mut hy_argv = Vec::new();
+    push_arg(&mut hy_argv, "-vv");
+    push_arg(&mut hy_argv, "build");
+    push_arg(&mut hy_argv, "-r");
+    let mut hy_env = Vec::new();
+    push_env(&mut hy_env, "GLOTOOL_DIR", "/opt/proj");
+    let rhy: Result<ParseResult<HybridApp>, CliError> = with_mock_cli_env(&hy_argv, &hy_env, fn() {
+        parse::<HybridApp>()
+    });
+    let ok_hy = match(rhy) {
+        Ok(ParseResult::Parsed(app)) =>
+            app.verbose == 2usize and { app.workdir.as_str() == "/opt/proj" }
+                and {
+                    match(&app.command) {
+                        CargoCmd::Build(ba) => ba.release and { ba.jobs == 4usize },
+                        _ => false
+                    }
+                },
+        _ => false
+    };
+    check("hybrid_global_flags_plus_enum_subcommand", ok_hy, passed);
+
+    // 8. Hybrid `glotool --help` shows both global Options and Commands
+    let sample_hy = Default::default();
+    let hy_help = format_help_for::<HybridApp>(&sample_hy);
+    let ok_hy_h = str_contains(hy_help.as_str(), "Usage: glotool [OPTIONS] <COMMAND> [ARGS...]")
+        and { str_contains(hy_help.as_str(), "-C, --workdir <DIR>") }
+        and { str_contains(hy_help.as_str(), "Commands:") }
+        and { str_contains(hy_help.as_str(), "[aliases: b]") };
+    check("hybrid_help_shows_options_and_commands", ok_hy_h, passed)
+}
+
+// ================================================================
+// 7. LEVENSHTEIN TYPO SUGGESTIONS & NAME CONVERSION TESTS
+// ================================================================
+
+fn test_typo_suggestions(passed: &mut usize) / Console + Process {
+    let empty_env: Vec<(String, String)> = Vec::new();
+
+    // 1. Levenshtein & pascal_to_kebab unit checks
+    let lev_ok = levenshtein("port", "port") == 0usize and { levenshtein("prot", "port") == 2usize }
+        and { levenshtein("biuld", "build") == 2usize }
+        and { levenshtein("kitten", "sitting") == 3usize }
+        and { pascal_to_kebab("RunServer").as_str() == "run-server" };
+    check("levenshtein_and_pascal_to_kebab", lev_ok, passed);
+
+    // 2. Unknown long flag typo -> suggests `--port`
+    let mut a1 = Vec::new();
+    push_arg(&mut a1, "--prot");
+    push_arg(&mut a1, "80");
+    let r1: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a1, &empty_env);
+    let ok1 = match(r1) {
+        Err(e) => str_contains(e.msg.as_str(), "did you mean '--port'?"),
+        _ => false
+    };
+    check("typo_suggest_long_option", ok1, passed);
+
+    // 3. Unknown `--key=val` typo -> suggests `--bind-addr`
+    let mut a2 = Vec::new();
+    push_arg(&mut a2, "--bind-adr=0.0.0.0");
+    let r2: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a2, &empty_env);
+    let ok2 = match(r2) {
+        Err(e) => str_contains(e.msg.as_str(), "did you mean '--bind-addr'?"),
+        _ => false
+    };
+    check("typo_suggest_long_eq_option", ok2, passed);
+
+    // 4. Unknown negated bool `--no-quie` -> suggests `--no-quiet`
+    let mut a3 = Vec::new();
+    push_arg(&mut a3, "--no-quie");
+    let r3: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a3, &empty_env);
+    let ok3 = match(r3) {
+        Err(e) => str_contains(e.msg.as_str(), "did you mean '--no-quiet'?"),
+        _ => false
+    };
+    check("typo_suggest_negated_bool", ok3, passed);
+
+    // 5. Unknown subcommand `biuld` -> suggests `'build'`
+    let mut a4 = Vec::new();
+    push_arg(&mut a4, "biuld");
+    let r4: Result<ParseResult<CargoCmd>, CliError> = parse_command_from(&a4, &empty_env);
+    let ok4 = match(r4) {
+        Err(e) => str_contains(e.msg.as_str(), "did you mean 'build'?"),
+        _ => false
+    };
+    check("typo_suggest_subcommand", ok4, passed);
+
+    // 6. Hidden flag is NEVER leaked in typo suggestions
+    let mut a5 = Vec::new();
+    push_arg(&mut a5, "--secret-tokn");
+    let r5: Result<ParseResult<ServerArgs>, CliError> = parse_from(&a5, &empty_env);
+    let ok5 = match(r5) {
+        Err(e) => not(str_contains(e.msg.as_str(), "secret-token")),
+        _ => false
+    };
+    check("typo_hidden_flag_not_suggested", ok5, passed)
+}
+
+// ================================================================
+// 8. SHELL COMPLETIONS GENERATOR TESTS (ALL 4 SHELLS)
+// ================================================================
+
+fn test_shell_completions(passed: &mut usize) / Console + Process {
+    // 1. Struct completions via `generate_completions::<ServerArgs>(shell)`
+    let bash_s = generate_completions::<ServerArgs>(Shell::Bash);
+    let zsh_s = generate_completions::<ServerArgs>(Shell::Zsh);
+    let fish_s = generate_completions::<ServerArgs>(Shell::Fish);
+    let ps_s = generate_completions::<ServerArgs>(Shell::PowerShell);
+
+    let bash_ok = str_contains(bash_s.as_str(), "_glosrv_completions()")
+        and { str_contains(bash_s.as_str(), "--bind-addr") }
+        and { str_contains(bash_s.as_str(), "-p") }
+        and { str_contains(bash_s.as_str(), "complete -F _glosrv_completions glosrv") }
+        and { not(str_contains(bash_s.as_str(), "secret-token")) };
+    check("completions_struct_bash", bash_ok, passed);
+
+    let zsh_ok = str_contains(zsh_s.as_str(), "#compdef glosrv")
+        and { str_contains(zsh_s.as_str(), "'--bind-addr=[Bind host address]:ADDR:'") }
+        and { str_contains(zsh_s.as_str(), "'-v[Increase verbosity (-v, -vv, -vvv)]'") }
+        and { not(str_contains(zsh_s.as_str(), "secret-token")) };
+    check("completions_struct_zsh", zsh_ok, passed);
+
+    let fish_ok = str_contains(
+        fish_s.as_str(),
+        "complete -c glosrv -s p -l port -r -d 'Listening TCP port'"
+    ) and { str_contains(fish_s.as_str(), "complete -c glosrv -s v -l verbose -d '") }
+        and { not(str_contains(fish_s.as_str(), "secret-token")) };
+    check("completions_struct_fish", fish_ok, passed);
+
+    let ps_ok = str_contains(
+        ps_s.as_str(),
+        "Register-ArgumentCompleter -Native -CommandName 'glosrv'"
+    ) and { str_contains(ps_s.as_str(), "CompletionResult]::new('--port'") }
+        and { not(str_contains(ps_s.as_str(), "secret-token")) };
+    check("completions_struct_powershell", ps_ok, passed);
+
+    // 2. Enum subcommand completions (both type-only and full per-subcommand flags)
+    let cmd_sample = CargoCmd::Clean;
+    let c_bash = generate_command_completions(&cmd_sample, Shell::Bash);
+    let c_zsh = generate_command_completions(&cmd_sample, Shell::Zsh);
+    let c_fish = generate_command_completions(&cmd_sample, Shell::Fish);
+    let c_ps = generate_command_completions(&cmd_sample, Shell::PowerShell);
+    let c_type_bash = generate_completions::<CargoCmd>(Shell::Bash);
+
+    let pat_build = "build|b)";
+    let pat_run = "run|r|exec)";
+    let cmd_bash_ok = str_contains(c_bash.as_str(), pat_build)
+        and { str_contains(c_bash.as_str(), "--release") }
+        and { str_contains(c_bash.as_str(), "--jobs") }
+        and { str_contains(c_bash.as_str(), pat_run) }
+        and { not(str_contains(c_bash.as_str(), "internal-dump")) }
+        and { str_contains(c_type_bash.as_str(), "build b run r exec clean") };
+    check("completions_subcommand_bash", cmd_bash_ok, passed);
+
+    let cmd_zsh_ok = str_contains(c_zsh.as_str(), "#compdef glocargo")
+        and { str_contains(c_zsh.as_str(), "'build:Compile project targets'") }
+        and { str_contains(c_zsh.as_str(), "'--jobs=[Parallel build jobs]:N:'") }
+        and { not(str_contains(c_zsh.as_str(), "internal-dump")) };
+    check("completions_subcommand_zsh", cmd_zsh_ok, passed);
+
+    let cmd_fish_ok = str_contains(c_fish.as_str(), "__fish_use_subcommand")
+        and { str_contains(c_fish.as_str(), "__fish_seen_subcommand_from build b") }
+        and { str_contains(c_fish.as_str(), "-s r -l release") }
+        and { not(str_contains(c_fish.as_str(), "internal-dump")) };
+    check("completions_subcommand_fish", cmd_fish_ok, passed);
+
+    let cmd_ps_ok = str_contains(
+        c_ps.as_str(),
+        "Register-ArgumentCompleter -Native -CommandName 'glocargo'"
+    ) and { str_contains(c_ps.as_str(), "CompletionResult]::new('build'") }
+        and { str_contains(c_ps.as_str(), "CompletionResult]::new('--release'") }
+        and { not(str_contains(c_ps.as_str(), "internal-dump")) };
+    check("completions_subcommand_powershell", cmd_ps_ok, passed);
+
+    // 3. Hybrid struct+subcommand completions & type-only `help_for`
+    let hy_sample: HybridApp = Default::default();
+    let hy_bash = generate_completions_for(&hy_sample, Shell::Bash);
+    let h_enum = help_for::<CargoCmd>();
+    let h_cmd = format_command_help(&cmd_sample);
+    let hy_comp_ok = str_contains(hy_bash.as_str(), "--workdir")
+        and { str_contains(hy_bash.as_str(), pat_build) }
+        and { str_contains(h_enum.as_str(), "glocargo 0.9.0") }
+        and { str_contains(h_cmd.as_str(), "[aliases: b]") };
+    check("completions_hybrid_and_help_for", hy_comp_ok, passed)
+}
+
 fn main() -> i64 {
     run_host(fn() {
         let mut passed = 0usize;
         println("=== packages/cli Verification Suite ===");
         test_basic_flags_and_defaults(&mut passed);
         test_help_version_and_errors(&mut passed);
-        test_subcommands(&mut passed);
+        test_legacy_subcommands(&mut passed);
+        test_declarative_attrs_and_env(&mut passed);
+        test_enum_subcommands_and_hybrid(&mut passed);
+        test_typo_suggestions(&mut passed);
+        test_shell_completions(&mut passed);
         println(str_cat(("CLI_TESTS_PASSED: ", passed, " checks")).as_str())
     });
     0
