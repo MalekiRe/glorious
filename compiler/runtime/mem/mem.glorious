@@ -28,6 +28,13 @@ pub extern "C" {
     fn glo_abi_print_backtrace();
     fn glo_abi_panic(msg: usize, len: usize);
 
+    fn glo_scoped_alloc(size: i64, align: i64) -> usize;
+    fn glo_scoped_alloc_zeroed(size: i64, align: i64) -> usize;
+    fn glo_scoped_realloc(at: usize, size: i64, align: i64) -> usize;
+    fn glo_scoped_realloc_unset(at: usize, size: i64, align: i64) -> usize;
+    fn glo_scoped_free(at: usize);
+    fn glo_alloc_detach_scoped(at: usize) -> usize;
+
     fn malloc(size: usize) -> usize;
     fn calloc(nmemb: usize, size: usize) -> usize;
     fn realloc(at: usize, size: usize) -> usize;
@@ -379,78 +386,33 @@ pub unsafe fn rt_free(at: usize) {
     when(at != 0) { free(at) }
 }
 
+pub unsafe fn rt_scoped_free(at: usize) {
+    when(at != 0) { glo_scoped_free(at) }
+}
+
 #[export_name = "glo3_alloc"]
 pub extern "C" fn glo3_alloc_exp(size: i64, align: i64) -> *mut u8 {
-    unsafe { ptr_mut_at(rt_alloc(size, align)) }
+    unsafe { ptr_mut_at(glo_scoped_alloc(size, align)) }
 }
 
 #[export_name = "glo3_alloc_zeroed"]
 pub extern "C" fn glo3_alloc_zeroed_exp(size: i64, align: i64) -> *mut u8 {
-    unsafe {
-        let sz = if(size < 1) { 1usize } else { size as usize };
-        let al = if(align < 1) { 1usize } else { align as usize };
-        let p = if(al <= 16) {
-            let q = calloc(1, sz);
-            when(q == 0) { abort() };
-            q
-        } else {
-            let q = rt_alloc(size, align);
-            let _ = memset(q, 0i32, sz);
-            q
-        };
-        ptr_mut_at(p)
-    }
+    unsafe { ptr_mut_at(glo_scoped_alloc_zeroed(size, align)) }
 }
 
 #[export_name = "glo3_realloc"]
 pub extern "C" fn glo3_realloc_exp(at: *mut u8, size: i64, align: i64) -> *mut u8 {
-    unsafe {
-        let p0 = ptr_mut_address(at);
-        let sz = if(size < 1) { 1usize } else { size as usize };
-        let al = if(align < 1) { 1usize } else { align as usize };
-        let old = malloc_usable_size(p0);
-        let p = if(al <= 16) {
-            let np = realloc(p0, sz);
-            when(np == 0) { abort() };
-            np
-        } else {
-            let to = rt_alloc(size, align);
-            let n = if(old < sz) { old } else { sz };
-            let _ = memcpy(to, p0, n);
-            free(p0);
-            to
-        };
-        let kept = if(old < sz) { old } else { sz };
-        let room = malloc_usable_size(p);
-        when(room > kept) { let _ = memset(p + kept, 0i32, room - kept); () };
-        ptr_mut_at(p)
-    }
+    unsafe { ptr_mut_at(glo_scoped_realloc(ptr_mut_address(at), size, align)) }
 }
 
 #[export_name = "glo3_realloc_unset"]
 pub extern "C" fn glo3_realloc_unset_exp(at: *mut u8, size: i64, align: i64) -> *mut u8 {
-    unsafe {
-        let p0 = ptr_mut_address(at);
-        let sz = if(size < 1) { 1usize } else { size as usize };
-        let al = if(align < 1) { 1usize } else { align as usize };
-        if(al <= 16) {
-            let np = realloc(p0, sz);
-            when(np == 0) { abort() };
-            ptr_mut_at(np)
-        } else {
-            let old = malloc_usable_size(p0);
-            let to = rt_alloc(size, align);
-            let n = if(old < sz) { old } else { sz };
-            let _ = memcpy(to, p0, n);
-            free(p0);
-            ptr_mut_at(to)
-        }
-    }
+    unsafe { ptr_mut_at(glo_scoped_realloc_unset(ptr_mut_address(at), size, align)) }
 }
 
 #[export_name = "glo3_free"]
 pub extern "C" fn glo3_free_exp(at: *mut u8) {
-    unsafe { rt_free(ptr_mut_address(at)) }
+    unsafe { glo_scoped_free(ptr_mut_address(at)) }
 }
 
 #[export_name = "glo3_env_alloc"]
