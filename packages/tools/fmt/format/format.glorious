@@ -150,6 +150,7 @@ fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
                 // (`, ..R`, `; ..`; but `(a,)`.)
                 if((x == "," or { x == ";" }) and { y != ")" } and { y != "]" } and { y != "," }
                     and { y != ";" } and { not(angled(p) and { y == ">" }) }) { true }
+                else if(p == Kind::Fixity and { x == "postfix" } and { y == "." }) { true }
                 else if(y == "," or { y == ";" } or { y == "." } or { y == ")" } or { y == "]" }
                     or { y == "::" } or { y == ":" } or { y == "?" }) { false }
                 else if(x == "(" or { x == "[" } or { x == "." } or { x == "::" } or { x == "#" }

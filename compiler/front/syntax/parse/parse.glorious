@@ -10,7 +10,7 @@ impl Use<[0, *]> for Raw {}
 struct Mark { node: usize, at: usize }
 impl Use<[0, *]> for Mark {}
 struct Found { start: usize, end: usize, message: String, order: usize }
-enum Assoc { Left, Right, Non, Prefix }
+enum Assoc { Left, Right, Non, Prefix, Postfix }
 impl Use<[0, *]> for Assoc {}
 struct Fix { name: String, prec: i64, assoc: Assoc }
 enum ParsePhase { Prepass, Parsing }
@@ -345,8 +345,11 @@ fn escapes_wrong(src: &[u8], start: usize, end: usize, byte: Bool) -> Option<&'s
 }
 
 fn is_fixity_word(s: &str) -> Bool { s == "infixl" or { s == "infixr" } or { s == "infix" } or { s == "prefix" } }
+fn is_postfix_dot(p: &P, s: &str) -> Bool {
+    any_of(p.fixes.len()) { j => let f = &p.fixes[j]; match(f.assoc) { Assoc::Postfix => f.name.as_str() == s, _ => false } }
+}
 fn find_fix_str(p: &P, s: &str, want_prefix: Bool) -> Option<(i64, Assoc)> {
-    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; some_if(match(f.assoc) { Assoc::Prefix => true, _ => false } == want_prefix and { f.name.as_str() == s }, (f.prec, f.assoc)) }
+    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; some_if(match(f.assoc) { Assoc::Prefix => want_prefix, Assoc::Postfix => false, _ => not(want_prefix) } and { f.name.as_str() == s }, (f.prec, f.assoc)) }
         or { if(want_prefix) { if(s == "-" or { s == "~" }) { Some((9, Assoc::Prefix)) } else if(s == "not") { Some((8, Assoc::Prefix)) } else { None } } else { prelude_infix(s) } }
 }
 fn find_fix(p: &P, k: usize, want_prefix: Bool) -> Option<(i64, Assoc)> {
@@ -425,12 +428,17 @@ fn prepass(p: &mut P) {
     let (mut fix_stop, mut pack_until, mut refused): (Bool, usize, Option<(usize, String)>) = (false, 0, None);
     for_n(n) { i => when(p.cls[i] == IDENT) {
         let len = { let t = p.toks[p.sig[i]]; t.end - t.start };
-        when(len >= 4 and { len <= 6 }) {
+        when(len >= 4 and { len <= 7 }) {
             let w = sig_text(p, i);
             let is_rec_kw = (len == 6 and { w == "struct" }) or { len == 4 and { w == "enum" } };
             let is_fix_kw = is_fixity_word(w);
+            let is_post_kw = len == 7 and { w == "postfix" };
             let is_impl_kw = len == 4 and { w == "impl" };
             when(is_rec_kw) { scan_record_at(p.text.as_str(), &p.toks, &p.sig, i, &mut recs, &mut reprs, true) };
+            when(not(fix_stop) and { is_post_kw } and { i + 2 < n } and { sig_is_p(p, i + 1, ".") } and { p.cls[i + 2] == IDENT }) {
+                let name = String::from(sig_text(p, i + 2));
+                Vec::push(&mut p.fixes, Fix { name: name, prec: 10, assoc: Assoc::Postfix })
+            };
             when(not(fix_stop) and { i + 1 < n } and { p.cls[i + 1] == INT } and { is_fix_kw }) {
                 p.at = i;
                 if(cl(p, 2) != IDENT and { cl(p, 2) != OP }) { fail_plain(p, String::from("a fixity declaration needs an operator name")); fix_stop = true }
@@ -903,7 +911,7 @@ fn arg_one(p: &mut P) { if(spread_here(p)) { node(p, Kind::SpreadExpr) { p => bu
 fn trailing_blocks(p: &mut P) { while({ at_p(p, "{") }) { parse_braces(p); () } }
 fn call_args(p: &mut P, no_block: Bool) { node(p, Kind::ArgList) { p => bump(p); comma_until_p(p, ")") { p => arg_one(p) }; close(p, ")") }; when(not(no_block)) { trailing_blocks(p) } }
 fn with_as(p: &mut P, m: Mark, mut s: i64) -> i64 { while({ eat_w(p, "as") }) { parse_type(p); finish(p, m, Kind::AsExpr); s = S_CALL }; s }
-fn assoc_code(a: Assoc) -> i64 { match(a) { Assoc::Left => 0, Assoc::Right => 1, Assoc::Non => 2, Assoc::Prefix => 3 } }
+fn assoc_code(a: Assoc) -> i64 { match(a) { Assoc::Left => 0, Assoc::Right => 1, Assoc::Non => 2, Assoc::Prefix => 3, Assoc::Postfix => 4 } }
 fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Assoc)>) -> i64 { parse_binary_as(p, min, no_block, before, false) }
 
 fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Assoc)>, no_as: Bool) -> i64 {
@@ -1005,12 +1013,12 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
         else if(at_p(p, ".") and { not(at_dots(p)) }) {
             let c1 = cl(p, 1);
             if(c1 == INT or { c1 == IDENT }) {
-                let is_await = c1 == IDENT and { tx(p, 1) == "await" } and { not(is_p(p, 2, "(")) };
+                let is_post = c1 == IDENT and { is_postfix_dot(p, tx(p, 1)) } and { not(is_p(p, 2, "(")) };
                 bump2(p); finish(p, m, Kind::FieldExpr);
-                if(is_await) { finish(p, m, Kind::CallExpr); shape = S_CALL }
+                if(is_post) { finish(p, m, Kind::CallExpr); shape = S_CALL }
                 else { shape = if(c1 == IDENT or { shape == S_NAME } or { shape == S_CALL }) { S_FIELD } else { S_OTHER } }
             }
-            else if(c1 == OP and { tx(p, 1) == "?" } and { is_p(p, 2, "(") }) {
+            else if(c1 == OP and { is_p(p, 2, "(") }) {
                 bump2(p); finish(p, m, Kind::FieldExpr); shape = S_FIELD
             }
             else { fail(p, "expected a field after `.`"); bump(p); finish(p, m, Kind::FieldExpr); going = false }
@@ -1657,6 +1665,17 @@ fn item(p: &mut P, m: Mark) -> Group {
     else if(at_w(p, "const")) { parse_const_decl(p, m, Kind::Const, false, true); grp(GroupKind::Other, true) }
     else if(at_w(p, "impl")) { impl_decl(p, m) }
     else if(at_w(p, "coerce")) { bump(p); if(cl(p, 0) == IDENT or { cl(p, 0) == OP }) { bump(p) } else { fail(p, "expected the name of a function") }; accept_p(p, ";"); done(p, m, Kind::Coerce, grp(GroupKind::Other, false)) }
+    else if(at_w(p, "postfix")) {
+        bump(p);
+        if(accept_p(p, ".")) {
+            if(cl(p, 0) == IDENT or { cl(p, 0) == OP }) { bump(p) } else { fail(p, "expected a name after `postfix .`") }
+        } else {
+            fail(p, "expected `.` after `postfix`, e.g. `postfix .await`")
+        };
+        when(accept_p(p, "=")) { expect_path(p); () };
+        accept_p(p, ";");
+        done(p, m, Kind::Fixity, grp(GroupKind::Other, false))
+    }
     else if(cl(p, 0) == IDENT and { is_fixity_word(tx(p, 0)) }) { bump2(p); bump(p); when(accept_p(p, "=")) { expect_path(p); () }; when(eat_w(p, "ref")) { expect_path(p); () }; accept_p(p, ";"); done(p, m, Kind::Fixity, grp(GroupKind::Other, false)) }
     else { fail(p, "expected a declaration"); when(p.at > m.at) { finish(p, m, Kind::Error) }; grp(GroupKind::None, false) }
 }

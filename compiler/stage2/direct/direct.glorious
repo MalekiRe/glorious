@@ -3169,7 +3169,7 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                 (anf_prim(anf, prim, vec1(va), rty), rty)
             },
         HExpr::Call(callee, args_sp, call_ta) => lower_call(p, cx, le, fc, anf, e, callee, args_sp, call_ta),
-        HExpr::DotCall(recv, mtok, _, args_sp, _) => lower_dot_call(p, cx, le, fc, anf, e, recv, mtok, args_sp),
+        HExpr::DotCall(recv, mtok, dot_d, args_sp, _) => lower_dot_call(p, cx, le, fc, anf, e, recv, mtok, dot_d, args_sp),
         HExpr::Block(stmts, lbl, bkind) =>
             if(bkind == BLK_LABEL) { lower_label_scope(p, cx, le, fc, anf, e, stmts, lbl) }
             else if(bkind == BLK_CONST) {
@@ -3825,7 +3825,7 @@ fn build_call_store_ty(cx: &mut Cx, le: &LowerEnv, callee: usize, recv_st: usize
         make_call_st(cx, le, &fps, expr_store_ty(cx, call_e))
     }
 }
-fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, recv_e: usize, mtok: usize, args_sp: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
+fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, recv_e: usize, mtok: usize, dot_d: usize, args_sp: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
     when(mtok == HNONE) { abort_lower(String::from("malformed dot-method call")) };
     let (t, args, rty, recv_st) = (ftree(p, fc.file), hir_ids(cx, args_sp), expr_ty(p, cx, le, e), expr_store_ty(cx, recv_e));
     let recv_res = resolve_store_ty(cx, le, recv_st);
@@ -3882,7 +3882,15 @@ fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
         }
     };
     let call_st = build_call_store_ty(cx, le, HNONE, recv_st, &args, e);
-    match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
+    let resolved = match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
+        Some(r) => Some(r),
+        None =>
+            if(dot_d != HNONE and { p.decls[dot_d].kind == K_FN or { p.decls[dot_d].kind == K_BLOCK_FN } }) {
+                let sig = fn_sig(p, cx, dot_d);
+                method_res(cx, ensure_fn_at(p, cx, le, dot_d, call_st), sig.ty)
+            } else { None }
+    };
+    match(resolved) {
         Some((fid, fty, want_refs)) => let mut full = vec1(recv_e); append_vec(&mut full, &args); lower_fn_call(p, cx, le, fc, anf, fid, fty, &full, want_refs, rty),
         None => abort_at(p, fc.file, t.tokens[mtok].start, String::from("direct: unresolved method ") + mname)
     }

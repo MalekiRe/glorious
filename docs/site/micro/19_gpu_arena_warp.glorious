@@ -34,6 +34,6 @@ fn main() / {Console} {
     let served = run_host(fn() { server.serve_until_stop() });
     let echo = join_os(gpu_thread);
 
-    println(str_cat(("warp lanes=", Vec::len(&allocs), " used=", arena.used_bytes(), "B")));
-    println(str_cat(("hostcall RPCs served=", served, " echo=", echo)))
+    println("warp lanes=" + Vec::len(&allocs).to_string() + " used=" + arena.used_bytes().to_string() + "B");
+    println("hostcall RPCs served=" + served.to_string() + " echo=" + echo.to_string())
 }

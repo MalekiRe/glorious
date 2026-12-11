@@ -8,7 +8,7 @@ effect Audit    { [1, 1] record(entry: String) -> () }
 
 fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, Audit} {
     let ts = now_ms();
-    record(str_cat(("t=", ts, " sku=", sku, " qty=", qty)));
+    record("t=" + ts.to_string() + " sku=" + sku + " qty=" + qty.to_string());
     ts + qty
 }
 
@@ -16,7 +16,7 @@ fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Cons
     handle (handle body() {
         now_ms() => 1700000000
     }) {
-        record(msg) => println(str_cat(("[PROD AUDIT] ", msg.as_str())))
+        record(msg) => println("[PROD AUDIT] " + msg)
     }
 }
 
@@ -33,13 +33,13 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
 
 fn main() / {Console} {
     let prod_id = run_prod(fn() { place_order("gpu-node", 4) });
-    println(str_cat(("prod receipt: ", prod_id)));
+    println("prod receipt: " + prod_id.to_string());
 
     let (test_id, logs) = run_test(fn() {
         let a = place_order("widget", 2);
         let b = place_order("gadget", 5);
         a + b
     });
-    println(str_cat(("test receipt: ", test_id, ", captured=", logs.len(), " logs")));
-    for(0usize..logs.len()) { i => println(str_cat(("  captured[", i, "]: ", logs[i].as_str()))) }
+    println("test receipt: " + test_id.to_string() + ", captured=" + logs.len().to_string() + " logs");
+    for(0usize..logs.len()) { i => println("  captured[" + i.to_string() + "]: " + logs[i].as_str()) }
 }

@@ -33,12 +33,12 @@ impl Use<[1, 1]> for TxToken {}
 
 fn commit(tx: TxToken) -> String {
     let TxToken { id } = tx;
-    str_cat(("committed tx #", id))
+    "committed tx #" + id.to_string()
 }
 
 fn rollback(tx: TxToken) -> String {
     let TxToken { id } = tx;
-    str_cat(("rolled back tx #", id))
+    "rolled back tx #" + id.to_string()
 }
 
 fn transfer(id: i64, amount: i64) -> String {
@@ -68,7 +68,7 @@ effect Audit    { [1, 1] record(entry: String) -> () }
 
 fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, Audit} {
     let ts = now_ms();
-    record(str_cat(("t=", ts, " sku=", sku, " qty=", qty)));
+    record("t=" + ts.to_string() + " sku=" + sku + " qty=" + qty.to_string());
     ts + qty
 }
 
@@ -76,7 +76,7 @@ fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Cons
     handle (handle body() {
         now_ms() => 1700000000
     }) {
-        record(msg) => println(str_cat(("[PROD] ", msg.as_str())))
+        record(msg) => println("[PROD] " + msg)
     }
 }
 
@@ -93,15 +93,15 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
 
 fn main() / {Console} {
     let prod_id = run_prod(fn() { place_order("gpu-node", 4) });
-    println(str_cat(("prod receipt: ", prod_id)));
+    println("prod receipt: " + prod_id.to_string());
 
     let (test_id, logs) = run_test(fn() {
         let a = place_order("widget", 2);
         let b = place_order("gadget", 5);
         a + b
     });
-    println(str_cat(("test receipt: ", test_id, ", captured ", logs.len(), " logs")));
-    for(0usize..logs.len()) { i => println(str_cat(("  [", i, "] ", logs[i].as_str()))) }
+    println("test receipt: " + test_id.to_string() + ", captured " + logs.len().to_string() + " logs");
+    for(0usize..logs.len()) { i => println("  [" + i.to_string() + "] " + logs[i].as_str()) }
 }`,
   },
   {
@@ -123,8 +123,8 @@ where F: Fn<(usize,), Output = Result<T, Err>, Effects = E> {
 }
 
 fn parse_port(raw: Option<&str>) -> Result<i64, &'static str> {
-    let text = raw.ok_or("missing port").?(@parse_port);
-    let port = text.parse_int().ok_or("not an integer").?(@parse_port);
+    let text = (raw or { Err("missing port") }).?(@parse_port);
+    let port = (text.parse_int() or { Err("not an integer") }).?(@parse_port);
     if(port < 1 or { port > 65535 }) { return(Err("out of range"), @parse_port) };
     Ok(port)
 }
@@ -134,15 +134,15 @@ fn main() / {Console} {
         println("unless: condition was false, ran body")
     };
     let port = parse_port(Some("8080")) else { _ => 0 };
-    println(str_cat(("parsed port via .?(@parse_port): ", port)));
+    println("parsed port via .?(@parse_port): " + port.to_string());
 
     let outcome = retry(3) { attempt =>
-        println(str_cat(("attempt #", attempt, "...")));
+        println("attempt #" + attempt.to_string() + "...");
         if(attempt == 3) { Ok("connected") }
         else { Err("timeout") }
     };
     let status = outcome else { err => err };
-    println(str_cat(("result: ", status)))
+    println("result: " + status)
 }`,
   },
   {
@@ -248,8 +248,8 @@ fn to_json<T>(val: &T) -> String {
 fn main() / {Console} {
     let u1 = User { id: 42, secret: String::from("never-emitted"), name: String::from("Ada") };
     let u2 = clone(&u1);
-    println(str_cat(("json: ", to_json(&u1).as_str())));
-    println(str_cat(("eq: ", format(&(u1 == u2)))))
+    println("json: " + to_json(&u1));
+    println("eq: " + format(&(u1 == u2)))
 }`,
   },
   {
@@ -277,12 +277,12 @@ fn main() / {Console} {
     scores[&k] += 32i64;
 
     let doubled = parse_double("21") else { _ => -1i64 };
-    println(str_cat((
-        "slice_sum=", mid_sum,
-        " prefix=", title[0..8],
-        " map[ada]=", scores[&k],
-        " try=", doubled
-    )))
+    println(
+        "slice_sum=" + mid_sum.to_string()
+        + " prefix=" + title[0..8]
+        + " map[ada]=" + scores[&k].to_string()
+        + " try=" + doubled.to_string()
+    )
 }`,
   },
 ];
@@ -387,7 +387,7 @@ fn dump_fields<T>(v: &T) / {Console} {
         if(not(has_field_attr::<T>(name, "serde::skip"))) {
             let renamed = field_attr::<T>(name, "serde::rename");
             let key = if(renamed.len() > 0) { renamed } else { name };
-            println(str_cat((key, " = ", format(val).as_str())))
+            println(key + " = " + format(val))
         };
     }
 }`,

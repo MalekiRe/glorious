@@ -869,9 +869,9 @@ fn result_expect_err_at<T, E>(value: Result<T, E>, message: &str, loc: &str) -> 
     match(value) { Ok(_) => abort_at(loc, message), Err(e) => e }
 }
 // What an `Option` or a `Result` has beyond the built-in `if`, `else`, `and`,
-// `or`, `not`, and `option` coercion: predicates, reference views, aborting
-// unwraps, and Rust-parity combinators. (`Option<T>` is `Result<T, ()>`, so
-// every method here works seamlessly on both.)
+// `or`, `not`, and `option` coercion: predicates, reference views, and aborting
+// unwraps. (`Option<T>` is `Result<T, ()>`, so every method here works
+// seamlessly on both.)
 impl<T, E> Result<T, E> {
     fn is_some(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
     fn is_none(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
@@ -883,64 +883,6 @@ impl<T, E> Result<T, E> {
     fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
     fn unwrap_err(value: Self) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort("unwrap_err of Ok"), Err(e) => e } }
     fn expect_err(value: Self, message: &str) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort(message), Err(e) => e } }
-    fn unwrap_or(value: Self, default: T) -> T {
-        match(value) { Ok(x) => discard(default); x, Err(_) => default }
-    }
-    fn unwrap_or_else<F, ef: EffectRow>(value: Self, f: F) -> T / ef
-    where F: Fn<(E,), Output = T, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(value) { Ok(x) => x, Err(e) => f(e) }
-    }
-    fn map<U, F, ef: EffectRow>(value: Self, f: F) -> Result<U, E> / ef
-    where F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
-        match(value) { Ok(x) => Ok(f(x)), Err(e) => Err(e) }
-    }
-    fn map_err<D, F, ef: EffectRow>(value: Self, f: F) -> Result<T, D> / ef
-    where F: Fn<(E,), Output = D, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
-        match(value) { Ok(x) => Ok(x), Err(e) => Err(f(e)) }
-    }
-    fn map_or<U, F, ef: EffectRow>(value: Self, default: U, f: F) -> U / ef
-    where F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]> {
-        match(value) { Ok(x) => discard(default); f(x), Err(_) => default }
-    }
-    fn map_or_else<U, D, F, ed: EffectRow, ef: EffectRow>(value: Self, default: D, f: F) -> U / ed + ef
-    where D: Fn<(E,), Output = U, Effects = ed> + Use<[0, 1]>, F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
-        match(value) { Ok(x) => f(x), Err(e) => default(e) }
-    }
-    fn and_then<U, F, ef: EffectRow>(value: Self, f: F) -> Result<U, E> / ef
-    where F: Fn<(T,), Output = Result<U, E>, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
-        match(value) { Ok(x) => f(x), Err(e) => Err(e) }
-    }
-    fn or_else<D, F, ef: EffectRow>(value: Self, f: F) -> Result<T, D> / ef
-    where F: Fn<(E,), Output = Result<T, D>, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
-        match(value) { Ok(x) => Ok(x), Err(e) => f(e) }
-    }
-    fn ok(value: Self) -> Option<T> where T: Use<[1, 1]> {
-        match(value) { Ok(x) => Some(x), Err(_) => None }
-    }
-    fn err(value: Self) -> Option<E> where E: Use<[1, 1]> {
-        match(value) { Ok(_) => None, Err(e) => Some(e) }
-    }
-    fn ok_or<D>(value: Self, err: D) -> Result<T, D> where T: Use<[1, 1]> {
-        match(value) { Ok(x) => discard(err); Ok(x), Err(_) => Err(err) }
-    }
-    fn ok_or_else<D, F, ef: EffectRow>(value: Self, make_err: F) -> Result<T, D> / ef
-    where F: Fn<(E,), Output = D, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
-        match(value) { Ok(x) => Ok(x), Err(e) => Err(make_err(e)) }
-    }
-    fn filter<F, ef: EffectRow>(value: Self, pred: F) -> Option<T> / ef
-    where F: for<'a> Fn<(&'a T,), Output = Bool, Effects = ef> + Use<[0, 1]> {
-        match(value) { Ok(x) => if(pred(&x)) { Some(x) } else { discard(x); None }, Err(_) => None }
-    }
-    fn inspect<F, ef: EffectRow>(value: Self, f: F) -> Self / ef
-    where F: for<'a> Fn<(&'a T,), Output = (), Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(&value) { &Ok(x) => f(x), &Err(_) => () };
-        value
-    }
-    fn inspect_err<F, ef: EffectRow>(value: Self, f: F) -> Self / ef
-    where F: for<'a> Fn<(&'a E,), Output = (), Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(&value) { &Ok(_) => (), &Err(e) => f(e) };
-        value
-    }
 }
 impl<'a, T, E> Result<&'a T, E> {
     fn copied(value: Self) -> Result<T, E> where T: Use<[0, *]>, E: Use<[1, 1]> {

@@ -142,7 +142,7 @@ run_compile_fail_test() {
 
 # -----------------------------------------------------------------------------
 # Test 1: Method-chaining ergonomics (`load_config`), local `String` borrow
-#         through `.ok_or(...).?(@load_config).parse::<i64>().?(@load_config)`,
+#         through `(opt or { Err(...) }).?(@load_config).parse::<i64>().?(@load_config)`,
 #         multiple `impl From<E_i> for AppError`, plus identity `From<T> for T`
 # -----------------------------------------------------------------------------
 cat << 'EOF' > "$work/t1_config_chaining_from.glorious"
@@ -177,8 +177,7 @@ fn find_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 fn load_config(path: &str) -> Result<i64, AppError> {
     let text = read_to_string_mock(path).?(@load_config);
-    let port = find_key(text.as_str(), "port")
-        .ok_or(AppError::Missing("port"))
+    let port = (find_key(text.as_str(), "port") or { Err(AppError::Missing("port")) })
         .?(@load_config)
         .parse::<i64>()
         .?(@load_config);
@@ -554,7 +553,7 @@ struct MyErr { code: i64 }
 fn find_key<'a>(text: &'a str) -> Option<&'a str> { Some(text) }
 fn bad<'a>() -> Result<&'a str, MyErr> {
     let local = String::from("dangling_ok");
-    let s = find_key(local.as_str()).ok_or(MyErr { code: 1 }).?(@bad);
+    let s = (find_key(local.as_str()) or { Err(MyErr { code: 1 }) }).?(@bad);
     Ok(s)
 }
 fn main() { let _ = bad(); () }

@@ -12,7 +12,7 @@ pub use crate::front::syntax::{
 };
 use crate::front::names::{Program, Target, refers_at, NO, K_CTOR, K_CONST};
 use crate::front::names::model::{ftree, S_VALUE};
-use crate::front::names::scope::{lookup_in};
+use crate::front::names::scope::{lookup_in, has_postfix_fixity};
 
 pub const HNONE: usize = 1000000000000; pub const LIB_LOCAL_BASE: usize = 1000000000;
 pub struct HSpan { pub start: usize, pub len: usize }
@@ -274,7 +274,12 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
             let base = lower_first_ex(p, h, b, t, n); when(base == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let (mut ntok, mut idx) = (HNONE, HNONE);
             each_own_tok(t, n) { i => let tk = t.tokens[i].kind; if(tk == TokenKind::Ident) { ntok = i } else when(tk == TokenKind::Int) { idx = parse_uint(Tree::token_text(t, i)) } };
-            push_ex(h, HExpr::Field(base, ntok, idx), n),
+            if(ntok != HNONE and { has_postfix_fixity(p, b.module, Tree::token_text(t, ntok)) }) {
+                let d = resolve_decl_at(p, b, t, ntok, Tree::token_text(t, ntok));
+                push_ex(h, HExpr::DotCall(base, ntok, d, HEMPTY, n), n)
+            } else {
+                push_ex(h, HExpr::Field(base, ntok, idx), n)
+            },
         Kind::IndexExpr => let (base, idx) = two_expr_kids(p, h, b, t, n); if(base == HNONE or { idx == HNONE }) { push_lit_none(h, n) } else { push_ex(h, HExpr::Index(base, idx), n) },
         Kind::BinaryExpr =>
             let ((lhs, rhs), op_tok) = (two_expr_kids(p, h, b, t, n), own_op_tok(t, n));
@@ -378,8 +383,13 @@ fn lower_call(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
             let aft = own_token_after(t, callee_n, ".");
             if(aft != HNONE and { t.tokens[aft].kind == TokenKind::Op }) { aft } else { HNONE }
         };
-        let d = if(mtok != HNONE) { resolve_decl_at(p, b, t, mtok, Tree::token_text(t, mtok)) } else { HNONE };
-        push_ex(h, HExpr::DotCall(first, mtok, d, sp, callee_n), n)
+        let is_bare_postfix = arg_nodes.len() == 0 and { first_kind_kid(t, n, Kind::ArgList) == HNONE };
+        if(is_bare_postfix and { mtok != HNONE } and { not(has_postfix_fixity(p, b.module, Tree::token_text(t, mtok))) }) {
+            push_ex(h, HExpr::Field(first, mtok, HNONE), callee_n)
+        } else {
+            let d = if(mtok != HNONE) { resolve_decl_at(p, b, t, mtok, Tree::token_text(t, mtok)) } else { HNONE };
+            push_ex(h, HExpr::DotCall(first, mtok, d, sp, callee_n), n)
+        }
     } else { push_ex(h, HExpr::Call(first, sp, ta_cst), n) }
 }
 

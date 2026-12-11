@@ -31,7 +31,7 @@ pub struct Decl {
 pub struct Bound { pub name: String, pub decl: usize, pub shown: i64, pub rank: i64 }
 
 pub struct Fixity {
-    pub op: String, pub assoc: String, pub prec: String, pub is_prefix: Bool,
+    pub op: String, pub assoc: String, pub prec: String, pub is_prefix: Bool, pub is_postfix: Bool, pub vis: i64,
     pub target: String, pub decl: usize, pub file: usize, pub start: usize, pub end: usize
 }
 
