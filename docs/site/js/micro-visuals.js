@@ -1211,7 +1211,7 @@ function render07PureVsEffects(ctx, w, h, t, state) {
     drawSpark(ctx, bx, by, t, C.red, 8, 12);
 
     const rx = w * 0.65;
-    drawBoxNode(ctx, rx, cy - 28, w - rx - 12, 56, 'say() FORBIDDEN', 'Console ∉ {}', C.red, true);
+    drawBoxNode(ctx, rx, cy - 28, w - rx - 12, 56, 'println() FORBIDDEN', 'Console ∉ {}', C.red, true);
     drawErrorBadge(
       ctx,
       w,

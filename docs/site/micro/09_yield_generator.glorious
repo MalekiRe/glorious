@@ -31,9 +31,9 @@ fn fold_gen<U, E: EffectRow>(
 fn main() / {Console} {
     let mut count = 0i64;
     let sum = fold_gen(fn() { fibonacci(100) }, 0i64, fn(acc, x) {
-        count = count + 1;
-        say(str_cat(("fib #", count, " = ", x)));
+        count += 1;
+        println(str_cat(("fib #", count, " = ", x)));
         acc + x
     });
-    say(str_cat(("sum of ", count, " terms = ", sum)))
+    println(str_cat(("sum of ", count, " terms = ", sum)))
 }

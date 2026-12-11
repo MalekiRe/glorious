@@ -413,7 +413,7 @@ code, pre, kbd, samp {
 }
 
 /* ==========================================================================
-   4-Feature Overview Grid (Bevy-Style Plain Text Blocks)
+   5-Feature Overview Grid (Bevy-Style Plain Text Blocks: 3 + 2 Balanced)
    ========================================================================== */
 
 .features-section {
@@ -422,21 +422,44 @@ code, pre, kbd, samp {
 
 .features-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 16px;
+}
+
+.feature-card {
+  grid-column: span 2;
+  padding: 22px 24px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.feature-card-half {
+  grid-column: span 3;
+}
+
+@media (max-width: 960px) {
+  .features-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .feature-card,
+  .feature-card-half {
+    grid-column: span 1;
+  }
+  .feature-card:nth-child(3) {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 720px) {
   .features-grid {
     grid-template-columns: 1fr;
   }
-}
-
-.feature-card {
-  padding: 22px 24px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  .feature-card,
+  .feature-card-half,
+  .feature-card:nth-child(3) {
+    grid-column: span 1;
+  }
 }
 
 .feature-card h3 {

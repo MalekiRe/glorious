@@ -14,6 +14,7 @@ pub struct User {
 }
 impl Debug for User {}
 impl Eq for User {}
+impl Clone for User {}
 
 pub struct Metric { pub tag: &'static str, pub fps: i64, pub ok: Bool }
 
@@ -43,8 +44,8 @@ fn to_json<T>(val: &T) -> String {
 
 fn main() / {Console} {
     let ada = User { id: 1, secret: "never-serialized", name: "Ada Lovelace", active: true };
-    let ada2 = User { id: 1, secret: "never-serialized", name: "Ada Lovelace", active: true };
+    let ada2 = clone(&ada);
     let gpu = Metric { tag: "render_pass", fps: 240, ok: true };
-    say(str_cat((type_name::<User>(), " (eq=", format(&(ada == ada2)), "): ", to_json(&ada).as_str())));
-    say(str_cat((type_name::<Metric>(), " (", field_count::<Metric>(), " fields): ", to_json(&gpu).as_str())))
+    println(str_cat((type_name::<User>(), " (eq=", format(&(ada == ada2)), "): ", to_json(&ada).as_str())));
+    println(str_cat((type_name::<Metric>(), " (", field_count::<Metric>(), " fields): ", to_json(&gpu).as_str())))
 }

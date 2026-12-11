@@ -7,10 +7,10 @@ effect Search {
 }
 
 fn search_triples(max_c: usize) / {Search} {
-    for_range(5, max_c + 1) { c =>
-        for_range(1, c) { a =>
-            for_range(a, c) { b =>
-                when(a * a + b * b == c * c) { found(a as i64, b as i64, c as i64) }
+    for(5usize..=max_c) { c =>
+        for(1usize..c) { a =>
+            for(a..c) { b =>
+                if(a * a + b * b == c * c) { found(a as i64, b as i64, c as i64) };
             }
         }
     }
@@ -20,9 +20,9 @@ fn main() / {Console} {
     let mut n = 0i64;
     handle search_triples(20) {
         found(a, b, c) => {
-            n = n + 1;
-            say(str_cat((a, "^2 + ", b, "^2 = ", c, "^2")))
+            n += 1;
+            println(str_cat((a, "^2 + ", b, "^2 = ", c, "^2")))
         }
     };
-    say(str_cat(("found ", n, " Pythagorean triples <= 20")))
+    println(str_cat(("found ", n, " Pythagorean triples <= 20")))
 }

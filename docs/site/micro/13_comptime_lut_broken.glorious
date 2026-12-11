@@ -15,5 +15,5 @@ fn main() / {Console} {
         size_of::<WireHeader>() == 12usize,
         "ABI layout mismatch: WireHeader must be exactly 12 bytes (actual is 16 bytes)"
     );
-    say(size_of::<WireHeader>())
+    println(size_of::<WireHeader>())
 }

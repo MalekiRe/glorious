@@ -52,8 +52,8 @@ fn transfer(id: i64, amount: i64) -> String {
 }
 
 fn main() / {Console} {
-    say(transfer(101, 500));
-    say(transfer(102, 25000))
+    println(transfer(101, 500));
+    println(transfer(102, 25000))
 }`,
   },
   {
@@ -76,7 +76,7 @@ fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Cons
     handle (handle body() {
         now_ms() => 1700000000
     }) {
-        record(msg) => say(str_cat(("[PROD] ", msg.as_str())))
+        record(msg) => println(str_cat(("[PROD] ", msg.as_str())))
     }
 }
 
@@ -84,7 +84,7 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
     let mut clock = 1000i64;
     let mut logs: Vec<String> = Vec::new();
     let res = handle (handle body() {
-        now_ms() => { let t = clock; clock = clock + 50; t }
+        now_ms() => { let t = clock; clock += 50; t }
     }) {
         record(msg) => { Vec::push(&mut logs, msg); () }
     };
@@ -93,15 +93,15 @@ fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<
 
 fn main() / {Console} {
     let prod_id = run_prod(fn() { place_order("gpu-node", 4) });
-    say(str_cat(("prod receipt: ", prod_id)));
+    println(str_cat(("prod receipt: ", prod_id)));
 
     let (test_id, logs) = run_test(fn() {
         let a = place_order("widget", 2);
         let b = place_order("gadget", 5);
         a + b
     });
-    say(str_cat(("test receipt: ", test_id, ", captured ", logs.len(), " logs")));
-    for(0usize..logs.len()) { i => say(str_cat(("  [", i, "] ", logs[i].as_str()))) }
+    println(str_cat(("test receipt: ", test_id, ", captured ", logs.len(), " logs")));
+    for(0usize..logs.len()) { i => println(str_cat(("  [", i, "] ", logs[i].as_str()))) }
 }`,
   },
   {
@@ -111,31 +111,29 @@ fn main() / {Console} {
     code: `// Custom \`unless\` and \`retry(n)\` written as ordinary functions — zero macros!
 fn unless<F, E: EffectRow>(cond: Bool, body: F) / E
 where F: Fn<(), Output = (), Effects = E> {
-    when(not(cond)) { body() }
+    if(not(cond)) { body() };
 }
 
-fn retry<T, Err, F, E: EffectRow>(attempts: i64, body: F) -> Result<T, Err> / E
-where F: Fn<(i64,), Output = Result<T, Err>, Effects = E> {
-    let mut i = 1;
-    while({ i < attempts }) {
-        when(body(i)) { v => return(Ok(v), @retry) };
-        i = i + 1
+fn retry<T, Err, F, E: EffectRow>(attempts: usize, body: F) -> Result<T, Err> / E
+where F: Fn<(usize,), Output = Result<T, Err>, Effects = E> {
+    for(1usize..attempts) { i =>
+        if(body(i)) { v => return(Ok(v), @retry) };
     };
     body(attempts)
 }
 
 fn main() / {Console} {
     unless(10 < 3) {
-        say("unless: condition was false, ran body")
+        println("unless: condition was false, ran body")
     };
 
     let outcome = retry(3) { attempt =>
-        say(str_cat(("attempt #", attempt, "...")));
+        println(str_cat(("attempt #", attempt, "...")));
         if(attempt == 3) { Ok("connected") }
         else { Err("timeout") }
     };
     let status = outcome else { err => err };
-    say(str_cat(("result: ", status)))
+    println(str_cat(("result: ", status)))
 }`,
   },
   {
@@ -151,13 +149,13 @@ pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
-    }
+    };
 }
 
 fn main() / {Console} {
-    say("Switch target tabs above to inspect WGSL, PTX, SPIR-V, or GPU Inspect!")
+    println("Switch target tabs above to inspect WGSL, PTX, SPIR-V, or GPU Inspect!")
 }`,
   },
   {
@@ -193,7 +191,7 @@ where H: Part, R: Part, R: Spread {
 fn main() / {Console} {
     let mut buf = String::new();
     Part::write_part(("%", 0, " = add i64 %", 1, ", %", 2), &mut buf);
-    say(buf.as_str())
+    println(buf.as_str())
 }`,
   },
   {
@@ -286,7 +284,7 @@ const COMPARISONS = [
     title: 'Linear if/else',
     otherLang: 'rust',
     otherLabel: 'Rust (Affine Only — Silent Leak)',
-    takeaway: 'Rust is affine ([0, 1]), so early returns silently invoke Drop (which cannot fail, take args, or do async I/O). Glorious enforces Use<[1, 1]> linearity across library if/else/when via mutually exclusive linear capture sharing.',
+    takeaway: 'Rust is affine ([0, 1]), so early returns silently invoke Drop (which cannot fail, take args, or do async I/O). Glorious enforces Use<[1, 1]> linearity across library if/else via mutually exclusive linear capture sharing.',
     glorious: `// Glorious — True Linear Ownership + Library if/else + .?(@label)
 struct TxToken { id: usize }
 impl Use<[1, 1]> for TxToken {}
@@ -329,17 +327,11 @@ fn transfer(db: &mut Db, amount: u64) -> Result<(), DbErr> {
     takeaway: 'One Glorious function with `/ {Net, Clock}` runs synchronously in tests, concurrently on Linux epoll + work-stealing pool, inside GPU kernels via Hostcall, and in browsers via WASM — just swap the handler at the edge.',
     glorious: `// Glorious — One function, zero coloring, zero Pin, zero mocks
 fn fetch_with_retry(url: &str) -> Result<String, NetErr> / {Net, Clock} {
-    let mut attempt = 0;
-    loop {
-        match(http_get(url)) {
-            Ok(body) => return(Ok(body), @fetch_with_retry),
-            Err(e) => {
-                attempt = attempt + 1;
-                when(attempt >= 3) { return(Err(e), @fetch_with_retry) };
-                sleep_ms(100 * attempt)
-            }
-        }
-    }
+    for(1..3) { attempt =>
+        if(http_get(url)) { body => return(Ok(body), @fetch_with_retry) };
+        sleep_ms(100 * attempt)
+    };
+    http_get(url)
 }
 
 // Unit test: deterministic 0ms in-memory handler
@@ -419,9 +411,9 @@ pub fn step_bodies(
     tok: BlockToken<0>
 ) -> BlockToken<1> {
     let i = gpu_global_id_x();
-    when(i < n) {
-        bodies.px[i] = bodies.px[i] + bodies.vx[i] * dt;
-        bodies.py[i] = bodies.py[i] + bodies.vy[i] * dt
+    if(i < n) {
+        bodies.px[i] += bodies.vx[i] * dt;
+        bodies.py[i] += bodies.vy[i] * dt
     };
     // Linear barrier token cannot be dropped or skipped on divergent paths!
     gpu_sync_block(tok)
@@ -453,10 +445,10 @@ use iroh::transport::{UdpSocket};
 fn ping_peer(peer: NodeAddr) -> Result<Vec<u8>, IrohErr>
     / {UdpSocket, Clock, Entropy}
 {
-    let mut ep = Endpoint::bind(EndpointConfig::default())?;
-    let mut conn = ep.connect(peer)?;
-    let mut stream = conn.open_bi()?;
-    stream.send(b"ping")?;
+    let mut ep = Endpoint::bind(EndpointConfig::default()).?(@ping_peer);
+    let mut conn = ep.connect(peer).?(@ping_peer);
+    let mut stream = conn.open_bi().?(@ping_peer);
+    stream.send(b"ping").?(@ping_peer);
     stream.recv_exact(4)
 }
 // Swap {UdpSocket, Clock, Entropy} => 100% deterministic packet loss

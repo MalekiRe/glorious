@@ -29,6 +29,6 @@ fn main() / {Console} {
     let p7 = ps.index(7usize);
     ps.free();
 
-    say(str_cat(("64B-aligned columns: ", format(&aligned))));
-    say(str_cat(("p[0].px=", p0.px as i64, " p[7].px=", p7.px as i64, " (shifted by vx*0.5 = +2)")))
+    println(str_cat(("64B-aligned columns: ", format(&aligned))));
+    println(str_cat(("p[0].px=", p0.px as i64, " p[7].px=", p7.px as i64, " (shifted by vx*0.5 = +2)")))
 }

@@ -17,5 +17,5 @@ fn bad_route(tx: Tx, is_vip: Bool) -> String {
 }
 
 fn main() / {Console} {
-    say(bad_route(Tx { id: 9 }, true))
+    println(bad_route(Tx { id: 9 }, true))
 }

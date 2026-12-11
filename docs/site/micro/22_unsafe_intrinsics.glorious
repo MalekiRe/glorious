@@ -31,7 +31,7 @@ fn main() / {Console} {
     let (lo, hi) = widening_mul_u64(0xffff_ffff_ffff_ffffu64, 2u64);
     let bits = popcnt_u64(0x0f0fu64);
 
-    say(str_cat(("atomic CAS: ", old, " -> ", now)));
-    say(str_cat(("unaligned u32: 0x12345678 == ", raw_u32)));
-    say(str_cat(("widening_mul hi=", hi, " lo_even=", format(&(lo == 0xffff_ffff_ffff_fffeu64)), " popcnt(0x0f0f)=", bits)))
+    println(str_cat(("atomic CAS: ", old, " -> ", now)));
+    println(str_cat(("unaligned u32: 0x12345678 == ", raw_u32)));
+    println(str_cat(("widening_mul hi=", hi, " lo_even=", format(&(lo == 0xffff_ffff_ffff_fffeu64)), " popcnt(0x0f0f)=", bits)))
 }
