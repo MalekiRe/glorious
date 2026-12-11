@@ -28,13 +28,15 @@ pub mod fetch;
 pub mod graph;
 pub mod lock;
 pub mod layout;
+pub mod native_build;
 
 use std::vec::{Vec};
-use std::host::{run_host, println, eprintln, Console, Clock, monotonic, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
-    run_process, child_spawn, child_wait, exit, env, current_dir, args, list_dir, write_stdout, write_stderr};
+use std::host::{run_host, println, eprintln, Console, Clock, monotonic, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ChildProcess, ProcessEnvironment, ProcessEnvironmentChange, ProcessArgs,
+    read_file, write_file, run_process, child_spawn, child_wait, exit, env, current_dir, args, list_dir, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
 use manifest::{BuildProfile, AndroidConfig};
 use layout::{Layout, lay_out, lay_out_harness, map_errors};
+use native_build::{NativeLinkPlan, empty_link_plan, prepare_native_plan, is_windows_host, exe_suffix_for_host};
 use scan::{scan_attrs};
 use fetch::{Fetch};
 use say::{status};
@@ -173,7 +175,7 @@ fn target_is_android(t: &str) -> Bool { t.find("-android").is_some() }
 
 fn target_artifact_name(base: &str, tgt: &Option<String>) -> String {
     match(tgt) {
-        None => text(base),
+        None => text(base) + exe_suffix_for_host(),
         Some(t) =>
             let ts = t.as_str();
             if(target_is_windows(ts)) { text(base) + ".exe" }
@@ -186,7 +188,10 @@ fn target_artifact_name(base: &str, tgt: &Option<String>) -> String {
 fn target_runnable_on_host(tgt: &Option<String>) -> Bool {
     match(tgt) {
         None => true,
-        Some(t) => let ts = t.as_str(); ts == "x86_64-linux-gnu" or { ts == "x86_64-linux-musl" }
+        Some(t) =>
+            let ts = t.as_str();
+            if(is_windows_host()) { target_is_windows(ts) }
+            else { ts == "x86_64-linux-gnu" or { ts == "x86_64-linux-musl" } }
     }
 }
 
@@ -195,8 +200,18 @@ fn variable(name: &str) -> Option<String> / {ProcessEnvironment} {
     match(env(text(name))) { Ok(Some(v)) => if(v.len() > 0) { Some(v) } else { None }, _ => None }
 }
 
-fn compiler() -> String / {ProcessEnvironment} {
-    match(variable("GLORIOUS")) { Some(c) => c, None => text("glorious") }
+fn compiler() -> String / {FileList, ProcessEnvironment} {
+    match(variable("GLORIOUS")) {
+        Some(c) => c,
+        None =>
+            match(find_in_path("glorious2")) {
+                Some(p) => p,
+                None => match(find_in_path("glorious")) {
+                    Some(p) => p,
+                    None => text(if(is_windows_host()) { "glorious2.exe" } else { "glorious" })
+                }
+            }
+    }
 }
 
 // Where git checkouts are kept, and the registry: `GLORIOUS_HOME` (else
@@ -204,7 +219,13 @@ fn compiler() -> String / {ProcessEnvironment} {
 fn fetch_with(cwd: &str, locked: Vec<fetch::Locked>, update: Vec<String>, update_all: Bool, offline: Bool) -> Fetch / {ProcessEnvironment} {
     let home = match(variable("GLORIOUS_HOME")) {
         Some(h) => paths::join(cwd, h.as_str()),
-        None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".glorious"), None => paths::join(cwd, ".glorious") }
+        None => match(variable("HOME")) {
+            Some(h) => paths::join(h.as_str(), ".glorious"),
+            None => match(variable("USERPROFILE")) {
+                Some(h) => paths::join(h.as_str(), ".glorious"),
+                None => paths::join(cwd, ".glorious")
+            }
+        }
     };
     let registry = match(variable("GLORIOUS_REGISTRY")) { Some(r) => paths::join(cwd, r.as_str()), None => paths::join(home.as_str(), "registry") };
     Fetch { home: home, registry: registry, locked: locked, update: update, update_all: update_all, offline: offline }
@@ -318,8 +339,14 @@ fn profile_stamp(prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> St
         + " rt=" + rt_s.as_str() + "\n"
 }
 
-fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> String / {ProcessEnvironment} {
-    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release, tgt).as_str() + p.lock.as_str();
+fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Option<String>, native_fp: &str) -> String / {FileList, ProcessEnvironment} {
+    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release, tgt).as_str();
+    when(native_fp.len() > 0) {
+        stamp_text.push_str("native ");
+        stamp_text.push_str(native_fp);
+        stamp_text.push_str("\n")
+    };
+    stamp_text.push_str(p.lock.as_str());
     let pkgs = &p.pkgs;
     for_n(pkgs.len()) { k => stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n") };
     stamp_text
@@ -327,37 +354,12 @@ fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Opti
 
 // The compiler run on a program laid out: `Ok` where it says nothing is
 // wrong; what it says, of the packages' own files, written either way.
-fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, tgt: &Option<String>, shared: Bool, cache_dir: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+// Passes profile, cache, and native link flags directly via CLI (never POSIX `env`).
+fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, tgt: &Option<String>, shared: Bool, cache_dir: &str, native_plan: &NativeLinkPlan) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
     let c = compiler();
-    let mut env_args: Vec<String> = Vec::new();
-    let add_env = fn(out_v: &mut Vec<String>, k: &str, v: &Option<String>) / {ProcessEnvironment} {
-        when(variable(k).is_none()) {
-            match(v) {
-                Some(val) =>
-                    let mapped = if(k == "GLORIOUS_LTO") {
-                        if(val.as_str() == "thin") { "1" } else if(val.as_str() == "none") { "0" } else { val.as_str() }
-                    } else { val.as_str() };
-                    out_v.push(text(k) + "=" + mapped),
-                None => ()
-            }
-        }
-    };
     let is_wasm = match(tgt) { Some(t) => target_is_wasm(t.as_str()), None => false };
     let is_android = match(tgt) { Some(t) => target_is_android(t.as_str()), None => false };
-    when(how == "native" and { not(is_wasm) }) {
-        add_env(&mut env_args, "GLORIOUS_LTO", &prof.lto);
-        add_env(&mut env_args, "GLORIOUS_OPT", &prof.opt);
-        add_env(&mut env_args, "GLORIOUS_CPU", &prof.cpu);
-        add_env(&mut env_args, "GLORIOUS_BACKEND", &prof.backend);
-        when(cache_dir.len() > 0 and { variable("GLORIOUS_CACHE_DIR").is_none() }) {
-            env_args.push(text("GLORIOUS_CACHE_DIR=") + cache_dir)
-        }
-    };
-    let (prog, mut a) = if(env_args.len() > 0) {
-        let mut v = env_args;
-        v.push(c.clone());
-        (text("env"), v)
-    } else { (c.clone(), Vec::new()) };
+    let mut a: Vec<String> = Vec::new();
     if(how == "native" and { is_wasm }) {
         a.push(text("wasm"));
         a.push(layout.main.clone());
@@ -368,16 +370,56 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
         a.push(layout.main.clone());
         a.push(text("-o"));
         a.push(text(out));
+        when(variable("GLORIOUS_OPT").is_none()) {
+            match(&prof.opt) {
+                Some(v) => a.push(text("--opt")); a.push(v.clone()),
+                None => ()
+            }
+        };
+        when(variable("GLORIOUS_LTO").is_none()) {
+            match(&prof.lto) {
+                Some(v) => a.push(text("--lto")); a.push(v.clone()),
+                None => ()
+            }
+        };
+        when(variable("GLORIOUS_CPU").is_none()) {
+            match(&prof.cpu) {
+                Some(v) => a.push(text("--cpu")); a.push(v.clone()),
+                None => ()
+            }
+        };
+        when(variable("GLORIOUS_BACKEND").is_none()) {
+            match(&prof.backend) {
+                Some(v) => a.push(text("--backend")); a.push(v.clone()),
+                None => ()
+            }
+        };
+        when(cache_dir.len() > 0 and { variable("GLORIOUS_CACHE_DIR").is_none() }) {
+            a.push(text("--cache-dir"));
+            a.push(text(cache_dir))
+        };
         match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () };
         match(tgt) {
             Some(t) => a.push(text("--target")); a.push(t.clone()),
             None => ()
         };
-        when(shared or { is_android }) { a.push(text("--shared")) }
+        when(shared or { is_android }) { a.push(text("--shared")) };
+        for_n(native_plan.link_search.len()) { si =>
+            a.push(text("-L"));
+            a.push(native_plan.link_search[si].clone())
+        };
+        for_n(native_plan.link_args.len()) { ai =>
+            a.push(text("--link-arg"));
+            a.push(native_plan.link_args[ai].clone())
+        };
+        for_n(native_plan.link_libs.len()) { li =>
+            a.push(text("-l"));
+            a.push(native_plan.link_libs[li].clone())
+        }
     } else {
         a.push(text(how)); a.push(layout.main.clone()); a.push(text(out))
     };
-    let done = match(run_process(prog, a, Vec::new())) {
+    let done = match(run_process(c.clone(), a, Vec::new())) {
         Ok(d) => d,
         Err(e) => @compile_target(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": " + fsx::why(e).as_str()))
     };
@@ -391,8 +433,8 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
     if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(root_name).as_str()) }
 }
 
-fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, cache_dir: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
-    compile_target(layout, how, out, root_name, prof, &None, false, cache_dir)
+fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, cache_dir: &str, native_plan: &NativeLinkPlan) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
+    compile_target(layout, how, out, root_name, prof, &None, false, cache_dir, native_plan)
 }
 
 fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
@@ -415,7 +457,8 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
         units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @check(Err(e)) }
     };
     let prof = effective_profile(r, o.release);
-    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target, "");
+    let empty_nat = empty_link_plan();
     let alone = not(r.lib.has_main) and { o.bin.is_none() };
     let total = units.len() + (if(alone) { 1 } else { 0 });
     let mut stale: Vec<usize> = Vec::new();
@@ -439,7 +482,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
             let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
             let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
             match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof, "")) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof, "", &empty_nat)) { Ok(_) => (), Err(e) => @check(Err(e)) };
             let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
             match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) }
         }
@@ -448,9 +491,20 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
     Ok(())
 }
 
+fn prepare_native_for(p: &Prepared, tgt: &Option<String>, release: Bool, shared: Bool, cwd: &str) -> Result<NativeLinkPlan, String>
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange}
+{
+    let comp = compiler();
+    let is_cross = match(tgt) { None => false, Some(t) => t.as_str() != native_build::host_triple().as_str() };
+    let is_android = match(tgt) { Some(t) => target_is_android(t.as_str()), None => false };
+    let zig_p = if(is_cross and { not(is_android) }) { detect_zig() } else { None };
+    let ndk_p = if(is_android) { detect_android_ndk() } else { None };
+    prepare_native_plan(&p.pkgs, p.target.as_str(), comp.as_str(), tgt, release, shared, cwd, &zig_p, &ndk_p)
+}
+
 // The programs asked for built, each where its sources or the compiler
 // changed since it last was; where they are.
-fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange} {
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @build(Err(e)) };
     let r = root_of(&p);
     let units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @build(Err(e)) };
@@ -461,8 +515,13 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
             paths::join(p.target.as_str(), (t.clone() + "/" + prof_dir).as_str())
     };
     let prof = effective_profile(r, o.release);
-    // (What a program is built from: the compiler, active profile, target, stdlib/rt, and every package's sources.)
-    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
+    let is_android_tgt = match(&o.target) { Some(t) => target_is_android(t.as_str()), None => false };
+    let native_plan = match(prepare_native_for(&p, &o.target, o.release, is_android_tgt, cwd)) {
+        Ok(np) => np,
+        Err(e) => @build(Err(e))
+    };
+    // (What a program is built from: the compiler, active profile, target, stdlib/rt, native pipeline, and every package's sources.)
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target, native_plan.fingerprint.as_str());
     let mut exes: Vec<String> = Vec::new();
     let mut stale: Vec<usize> = Vec::new();
     for_n(units.len()) { i =>
@@ -482,7 +541,7 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
             let art_name = target_artifact_name(u.name.as_str(), &o.target);
             let exe = paths::join(bin.as_str(), art_name.as_str());
             let layout = match(layout_of(&p, Some(u), cwd)) { Ok(l) => l, Err(e) => @build(Err(e)) };
-            match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false, cache_dir.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false, cache_dir.as_str(), &native_plan)) { Ok(_) => (), Err(e) => @build(Err(e)) };
             // (The LLVM IR/bitcode `glorious native` may leave beside the program.)
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
@@ -517,7 +576,7 @@ fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> 
 
 // Built, and run with these arguments: inheriting stdin/stdout/stderr so
 // interactive TTYs and live output stream directly, its exit code ours.
-fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ChildProcess, ProcessEnvironment, ProcessEnvironmentChange} {
     let which = match(to_run(root, cwd, o)) { Ok(w) => w, Err(e) => @run(Err(e)) };
     let mut one = clone_options(o);
     one.bin = match(which) { Some(w) => Some(w), None => o.bin.clone() };
@@ -835,7 +894,7 @@ fn parse_bench_marker(out_s: &str) -> Option<(i64, i64)> {
     found
 }
 
-fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange} {
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @test_pkg(Err(e)) };
     let r = root_of(&p);
     let mut groups: Vec<HarnessGroup> = Vec::new();
@@ -915,7 +974,11 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
         @test_pkg(Ok(()))
     } else { () };
     let prof = effective_profile(r, o.release);
-    let stamp_text = build_stamp_text(&p, &prof, o.release, &None);
+    let native_plan = match(prepare_native_for(&p, &None, o.release, false, cwd)) {
+        Ok(np) => np,
+        Err(e) => @test_pkg(Err(e))
+    };
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &None, native_plan.fingerprint.as_str());
     let tbin = paths::join(p.target.as_str(), "test");
     match(fsx::make_dirs(tbin.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
     // Collect unique groups required by selected tests.
@@ -928,7 +991,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
     for_n(needed_groups.len()) { ni =>
         let gi = needed_groups[ni];
         let g = &groups[gi];
-        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
         let g_stamp = stamp_text.clone() + "group " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
         let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == g_stamp.as_str(), Err(_) => false } };
         when(not(fresh)) { stale.push(gi) }
@@ -940,7 +1003,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
         for_n(stale.len()) { j =>
             let gi = stale[j];
             let g = &groups[gi];
-            let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+            let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
             let g_stamp = stamp_text.clone() + "group " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
             let src_dir = paths::join(p.target.as_str(), (text("src/test_") + r.name.as_str() + "_" + g.tag.as_str()).as_str());
             let layout = if(g.is_harness) {
@@ -954,7 +1017,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
                 match(lay_out(&p.pkgs, Some(u), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @test_pkg(Err(e)) }
             };
             let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str(), &native_plan)) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) }
@@ -966,7 +1029,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
     for_n(selected.len()) { ri =>
         let tc = &cases[selected[ri]];
         let g = &groups[tc.group_idx];
-        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
         let mut run_args: Vec<String> = Vec::new();
         when(g.is_harness) {
             run_args.push(text("--run"));
@@ -1001,7 +1064,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
     if(failed == 0) { Ok(()) } else { Err(failed.to_string() + " of " + selected.len().to_string().as_str() + " tests failed in " + tick(r.name.as_str()).as_str()) }
 }
 
-fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange} {
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @bench_pkg(Err(e)) };
     let r = root_of(&p);
     let mut groups: Vec<HarnessGroup> = Vec::new();
@@ -1090,7 +1153,11 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
         @bench_pkg(Ok(()))
     } else { () };
     let prof = effective_profile(r, o.release);
-    let stamp_text = build_stamp_text(&p, &prof, o.release, &None);
+    let native_plan = match(prepare_native_for(&p, &None, o.release, false, cwd)) {
+        Ok(np) => np,
+        Err(e) => @bench_pkg(Err(e))
+    };
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &None, native_plan.fingerprint.as_str());
     let bbin = paths::join(p.target.as_str(), "bench");
     match(fsx::make_dirs(bbin.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
     let mut needed_groups: Vec<usize> = Vec::new();
@@ -1102,7 +1169,7 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
     for_n(needed_groups.len()) { ni =>
         let gi = needed_groups[ni];
         let g = &groups[gi];
-        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
         let g_stamp = stamp_text.clone() + "bench " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
         let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == g_stamp.as_str(), Err(_) => false } };
         when(not(fresh)) { stale.push(gi) }
@@ -1114,7 +1181,7 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
         for_n(stale.len()) { j =>
             let gi = stale[j];
             let g = &groups[gi];
-            let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+            let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
             let g_stamp = stamp_text.clone() + "bench " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
             let src_dir = paths::join(p.target.as_str(), (text("src/bench_") + r.name.as_str() + "_" + g.tag.as_str()).as_str());
             let hsrc = synthesize_bench_harness(&g.calls);
@@ -1124,7 +1191,7 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
                 else { Some(&r.benches[g.unit_kind as usize]) };
             let layout = match(lay_out_harness(&p.pkgs, uopt, hsrc.as_str(), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @bench_pkg(Err(e)) };
             let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str(), &native_plan)) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) }
@@ -1138,7 +1205,7 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
     for_n(selected.len()) { ri =>
         let bc = &cases[selected[ri]];
         let g = &groups[bc.group_idx];
-        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str() + exe_suffix_for_host()).as_str());
         let mut run_args: Vec<String> = Vec::new();
         run_args.push(text("--run"));
         run_args.push(bc.fn_idx.to_string());
@@ -1312,19 +1379,26 @@ fn str_gt(a: &str, b: &str) -> Bool {
     if(i < n) { ab[i] > bb[i] } else { ab.len() > bb.len() }
 }
 
-fn find_in_path(prog: &str) -> Option<String> / {Process} {
-    let cmd = text("command -v ") + prog + " 2>/dev/null";
-    let mut a: Vec<String> = Vec::new();
-    a.push(text("-c")); a.push(cmd);
-    match(run_process(text("sh"), a, Vec::new())) {
-        Ok(r) =>
-            if(r.code == 0i32) {
-                let s = bytes_text(r.stdout);
-                let tr = s.as_str().trim();
-                if(tr.len() > 0) { Some(text(tr)) } else { None }
-            } else { None },
-        Err(_) => None
-    }
+fn find_in_path(prog: &str) -> Option<String> / {FileList, ProcessEnvironment} {
+    let win = is_windows_host();
+    let sep = if(win) { ";" } else { ":" };
+    let path_v = match(variable("PATH")) {
+        Some(v) => v,
+        None => match(variable("Path")) { Some(v) => v, None => @find_in_path(None) }
+    };
+    let dirs = path_v.as_str().split(sep);
+    for_n(dirs.len()) { i =>
+        let d = dirs[i].trim();
+        when(d.len() > 0) {
+            let cand = paths::join(d, prog);
+            when(fsx::is_file(cand.as_str())) { @find_in_path(Some(cand)) };
+            when(win and { not(prog.ends_with(".exe")) }) {
+                let cand_exe = paths::join(d, (text(prog) + ".exe").as_str());
+                when(fsx::is_file(cand_exe.as_str())) { @find_in_path(Some(cand_exe)) }
+            }
+        }
+    };
+    None
 }
 
 fn zig_has_lib(zig_bin: &str) -> Bool / {FileList} {
@@ -1674,7 +1748,7 @@ fn load_android_config(root: &str, r: &Package, cwd: &str) -> Result<AndroidConf
 }
 
 fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<String>, out_override: &Option<String>) -> Result<(String, AndroidConfig), String>
-    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange}
 {
     let sdk = match(detect_android_sdk()) {
         Some(s) => s,
@@ -1715,7 +1789,7 @@ fn android_build_with_cfg(
     root: &str, cwd: &str, o: &Options, p: &Prepared, r: &Package,
     sdk: &str, bt_dir: &str, out_override: &Option<String>, cfg: &AndroidConfig
 ) -> Result<String, String>
-    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange}
 {
     let android_jar = match(detect_android_jar(sdk, cfg.target_sdk)) {
         Some(j) => j,
@@ -1741,7 +1815,12 @@ fn android_build_with_cfg(
         let so_path = paths::join(lib_dir.as_str(), (text("lib") + cfg.lib_name.as_str() + ".so").as_str());
         status("Linking", (text(abi) + " (" + triple.as_str() + ") -> lib" + cfg.lib_name.as_str() + ".so").as_str());
         let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
-        match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true, cache_dir.as_str())) {
+        let tgt_opt = Some(triple);
+        let native_plan = match(prepare_native_for(p, &tgt_opt, o.release, true, cwd)) {
+            Ok(np) => np,
+            Err(e) => @android_build_with_cfg(Err(e))
+        };
+        match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &tgt_opt, true, cache_dir.as_str(), &native_plan)) {
             Ok(_) => (),
             Err(e) => @android_build_with_cfg(Err(e))
         }
@@ -1757,9 +1836,8 @@ fn android_build_with_cfg(
             let res_dir = paths::join(work_dir.as_str(), "res/mipmap-xxxhdpi");
             match(fsx::make_dirs(res_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
             let dst_ic = paths::join(res_dir.as_str(), "ic_launcher.png");
-            let mut cp_a: Vec<String> = Vec::new();
-            cp_a.push(ic_path); cp_a.push(dst_ic.clone());
-            match(run_process(text("cp"), cp_a, Vec::new())) { Ok(_) => (), Err(_) => @android_build_with_cfg(Err(text("failed to copy Android icon"))) };
+            let ic_bytes = match(read_file(ic_path)) { Ok(b) => b, Err(_) => @android_build_with_cfg(Err(text("failed to read Android icon"))) };
+            match(write_file(dst_ic.clone(), ic_bytes)) { Ok(_) => (), Err(_) => @android_build_with_cfg(Err(text("failed to copy Android icon"))) };
             let comp_dir = paths::join(work_dir.as_str(), "res_compiled");
             match(fsx::make_dirs(comp_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
             let aapt2 = paths::join(bt_dir, "aapt2");
@@ -1906,7 +1984,7 @@ fn android_launch(pkg: &str) -> Result<(), String> / {Console, FileList, Process
 }
 
 fn android_cmd(rest: &Vec<String>, cwd: &str, base_o: &Options) -> i32
-    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, ProcessEnvironmentChange}
 {
     when(rest.len() == 0) {
         eprintln("usage: glorious-build android <init|check|build|install|run> [OPTS]");
@@ -2115,7 +2193,7 @@ fn fail(e: String) -> i32 / {Console} { eprintln((text("error: ") + e.as_str()).
 
 fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Err(e) => fail(e) } }
 
-fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ChildProcess, ProcessEnvironment, ProcessEnvironmentChange} {
     if(c == "build") { done(match(build(root, here, o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
     else if(c == "check") { done(check(root, here, o)) }
     else if(c == "test") { done(test_pkg(root, here, o)) }
@@ -2133,7 +2211,7 @@ fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<S
     }
 }
 
-fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, FileRename, Process, ChildProcess, ProcessEnvironment, ProcessEnvironmentChange} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options {
         manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, list: false, color: None, bench_iters: 0i64, bench_warmup: 10i64, doc_out: None,

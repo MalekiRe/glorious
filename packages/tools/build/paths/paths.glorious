@@ -4,6 +4,26 @@
 
 use std::vec::{Vec};
 
+fn has_drive(p: &str) -> Bool {
+    let bs = p.as_bytes();
+    bs.len() >= 2 and { bs[1] == 58u8 } and {
+        let c = bs[0];
+        (c >= 65u8 and { c <= 90u8 }) or { c >= 97u8 and { c <= 122u8 } }
+    }
+}
+
+fn to_slashes(p: &str) -> String {
+    let bs = p.as_bytes();
+    let mut has_bs = false;
+    for_n(bs.len()) { i => when(bs[i] == 92u8) { has_bs = true } };
+    when(not(has_bs)) { @to_slashes(String::from(p)) };
+    let mut out = String::with_capacity(bs.len());
+    for_n(bs.len()) { i =>
+        if(bs[i] == 92u8) { out.push_str("/") } else { out.push_str(p.slice(i, i + 1)) }
+    };
+    out
+}
+
 fn parts(p: &str) -> Vec<String> {
     let pieces = p.split("/");
     let mut out: Vec<String> = Vec::new();
@@ -30,11 +50,26 @@ fn joined(absolute: Bool, ps: &Vec<String>, from: usize) -> String {
 }
 
 // The path made plain: `a/./b/../c//d` is `a/c/d`, `` is `.`.
-pub fn normalize(p: &str) -> String { let ps = parts(p); joined(p.starts_with("/"), &ps, 0) }
+pub fn normalize(p: &str) -> String {
+    let s = to_slashes(p);
+    let ss = s.as_str();
+    if(has_drive(ss)) {
+        let drv = ss.slice(0, 2);
+        let rest = ss.slice(2, ss.len());
+        let ps = parts(rest);
+        let body = joined(rest.starts_with("/"), &ps, 0);
+        if(body.as_str() == ".") { String::from(drv) + "/" } else { String::from(drv) + body.as_str() }
+    } else {
+        let ps = parts(ss);
+        joined(ss.starts_with("/"), &ps, 0)
+    }
+}
 
-// `rel` from `base`: itself where it starts with `/`.
+// `rel` from `base`: itself where it starts with `/` or a Windows drive letter.
 pub fn join(base: &str, rel: &str) -> String {
-    if(rel.starts_with("/")) { normalize(rel) } else { normalize((String::from(base) + "/" + rel).as_str()) }
+    let r = to_slashes(rel);
+    if(r.as_str().starts_with("/") or { has_drive(r.as_str()) }) { normalize(r.as_str()) }
+    else { normalize((String::from(base) + "/" + r.as_str()).as_str()) }
 }
 
 // The directory a path is in.

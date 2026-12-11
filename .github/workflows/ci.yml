@@ -158,6 +158,11 @@ jobs:
           GLORIOUS_LIBRARY="$PWD/library" \
           GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
             sh packages/tools/build/test/run.sh
+          GLORIOUS="$PWD/build/bootstrap/glorious2" \
+          GLORIOUS_BUILD="$PWD/build/bootstrap/glorious-build" \
+          GLORIOUS_LIBRARY="$PWD/library" \
+          GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
+            bash tests/ci/test-build-native.sh
       - name: Language server tests (packages/tools/lsp/test/run.sh)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \
