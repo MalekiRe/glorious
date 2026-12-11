@@ -910,11 +910,12 @@ fn nothing(p: &Program, cx: &mut Cx, ctors: &HashMap<usize, Vec<usize>>, t: usiz
     else if(n.k == T_CON and { cx.s.heads[n.h].decl != NONE } and { p.decls[cx.s.heads[n.h].decl].kind == K_TYPE }) {
         let d = cx.s.heads[n.h].decl; let c0 = single_ctor(ctors, d);
         c0 != NONE and { not(seen.contains(&d)) } and {
-            with_push(seen, d) { seen =>
-                let (ci, args) = (ctor_info(p, cx, c0), ty_parts(&cx.s, x));
-                let fs0 = subst(&mut cx.s, ci.fields, &args); let fs = ty_parts(&cx.s, fs0);
-                all_of(fs.len()) { i => nothing(p, cx, ctors, fs[i], seen) }
-            }
+            Vec::push(seen, d);
+            let (ci, args) = (ctor_info(p, cx, c0), ty_parts(&cx.s, x));
+            let fs0 = subst(&mut cx.s, ci.fields, &args); let fs = ty_parts(&cx.s, fs0);
+            let r = all_of(fs.len()) { i => nothing(p, cx, ctors, fs[i], seen) };
+            Vec::pop(seen);
+            r
         }
     } else { false }
 }

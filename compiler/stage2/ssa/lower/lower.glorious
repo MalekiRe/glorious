@@ -110,7 +110,7 @@ fn flatten_lay_go(p: &Program, lay: usize, base: usize, out: &mut Vec<Leaf>) -> 
 fn flatten_lay(p: &Program, l: Laid) -> Option<Vec<Leaf>> {
     if(l.size == 0) { Some(Vec::new()) }
     else if(l.size > 64) { None }
-    else { let mut out: Vec<Leaf> = Vec::new(); some_if(flatten_lay_go(p, l.lay, 0, &mut out) and { out.len() <= 16 }, out) }
+    else { let mut out: Vec<Leaf> = Vec::new(); if(flatten_lay_go(p, l.lay, 0, &mut out) and { out.len() <= 16 }) { Some(out) } else { None } }
 }
 
 // ---------------------------------------------------------------- Local value representations
@@ -1153,7 +1153,7 @@ fn lower_tail(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
             let target = *g;
-            let back_lt = match(loop_t) { Some(lt) => some_if(lt.core_fn == target, lt), None => None };
+            let back_lt = match(loop_t) { Some(lt) => if(lt.core_fn == target) { Some(lt) } else { None }, None => None };
             match(back_lt) {
                 Some(lt) =>
                     let mut ba: Vec<usize> = Vec::with_capacity(lt.param_tys.len());

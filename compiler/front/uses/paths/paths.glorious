@@ -631,7 +631,7 @@ fn first_parts(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, file: usize, x: u
 }
 
 fn check_first_ex(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, file: usize, x: usize, ex: usize) -> Option<Bool> {
-    if(is_name(h, x, ex)) { Some(true) } else { let r = first_use(p, h, ui, ac, file, x, ex); some_if(r != 0, r == 1) }
+    if(is_name(h, x, ex)) { Some(true) } else { let r = first_use(p, h, ui, ac, file, x, ex); if(r != 0) { Some(r == 1) } else { None } }
 }
 
 pub fn used_first(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, bi: usize, x: usize, start: usize, len: usize) -> Bool {

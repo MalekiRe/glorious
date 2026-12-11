@@ -1164,7 +1164,7 @@ fn is_if_like_call(cx: &Cx, ui: &UInfo, e: usize) -> Option<(usize, usize, usize
             if(sp.len == 2 and { is_result_ty(cx, hir_ty(h, e)) }) {
                 let (cnd, bdy) = (h.ids[sp.start], h.ids[sp.start + 1]);
                 let is_blk = match(h.ex[bdy]) { HExpr::Closure(cs, _, _) => cs.len == 1, _ => is_clo_block(ui, h, bdy) };
-                some_if(is_blk, (callee, cnd, bdy))
+                if(is_blk) { Some((callee, cnd, bdy)) } else { None }
             } else { None },
         _ => None
     }
@@ -1178,7 +1178,7 @@ fn is_when_call(p: &Program, cx: &Cx, ui: &UInfo, e: usize) -> Option<(usize, us
                 let is_w = match(h.ex[callee]) { HExpr::Decl(d, _, _) => d < p.decls.len() and { p.decls[d].name.as_str() == "when" }, _ => false };
                 let (cnd, bdy) = (h.ids[sp.start], h.ids[sp.start + 1]);
                 let is_blk = match(h.ex[bdy]) { HExpr::Closure(cs, _, _) => cs.len == 1, _ => is_clo_block(ui, h, bdy) };
-                some_if(is_w and { is_blk }, (callee, cnd, bdy))
+                if(is_w and { is_blk }) { Some((callee, cnd, bdy)) } else { None }
             } else { None },
         _ => None
     }
@@ -1245,7 +1245,7 @@ fn eval_result_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: 
                             bx.moved = m_fail;
                             let unwrapped = match(h.ex[rhs]) {
                                 HExpr::Block(sp, _, _) => if(is_clo_block(ui, h, rhs) and { sp.len == 1 }) {
-                                    match(h.st[h.ids[sp.start]]) { HStmt::Expr(inner, false) => some_if(is_result_ty(cx, hir_ty(h, inner)), inner), _ => None }
+                                    match(h.st[h.ids[sp.start]]) { HStmt::Expr(inner, false) => if(is_result_ty(cx, hir_ty(h, inner))) { Some(inner) } else { None }, _ => None }
                                 } else { None },
                                 _ => None
                             };

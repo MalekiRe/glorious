@@ -1,6 +1,6 @@
 // End-to-end test for general `coerce` across argument, `let`, closure,
 // match arm, `if`/`else`, and function return positions, plus prelude coercions
-// (`branch_result`, `option`, `string_as_str`).
+// (`branch_result`, `string_as_str`).
 // expect:
 // 10
 // 20
@@ -8,8 +8,6 @@
 // 40
 // 50
 // 60
-// 9
-// 7
 // 5
 // Ok(())
 // Ok(())
@@ -43,14 +41,9 @@ fn main() {
     print(apply_feet(fn(x: i64) -> Feet { Meters { n: x } }, 4));
     // 5. User coerce in match arm position
     print(match_feet(true).n);
-    // 6. User coerce in if/else position + `if` coerced via `option`
+    // 6. User coerce in if/else position
     print(if_feet(true).n);
-    let o2: Option<i64> = if(true) { 9 };
-    print(take_opt(o2));
-    // 7. Prelude `coerce option` (`Result<i64, i64>` -> `Option<i64>`)
-    let r: Result<i64, i64> = Ok(7);
-    print(take_opt(r));
-    // 8. Prelude `coerce string_as_str` (`&String` -> `&str`)
+    // 7. Prelude `coerce string_as_str` (`&String` -> `&str`)
     let s = String::from("hello");
     print(str_echo(&s).len());
     // 9. Prelude `coerce branch_result` in fn return, `or { x is ... }`, `not(x is ...)`, `let: Result`

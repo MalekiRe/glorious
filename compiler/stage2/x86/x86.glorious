@@ -279,7 +279,7 @@ fn emit_x86_inst(
                 }
             } else if(op is SBin::Shl or { op is SBin::LShr } or { op is SBin::AShr }) {
                 let (w64, ext) = (is_64_ty(inst.ty), match(op) { SBin::Shl => 4u8, SBin::LShr => 5u8, _ => 7u8 });
-                let k_opt = match(imm_i32(plan.locs[b])) { Some(k) => some_if(k >= 0i32 and { k < 64i32 }, k as u8), None => None };
+                let k_opt = match(imm_i32(plan.locs[b])) { Some(k) => if(k >= 0i32 and { k < 64i32 }) { Some(k as u8) } else { None }, None => None };
                 match(k_opt) {
                     Some(k) => with_gpr_dst(c, dloc) { c, r => emit_load_gpr(c, sp, static_offs, r, plan.locs[a]); shift_ri(c, w64, ext, r, k) },
                     None => emit_load_gpr(c, sp, static_offs, RCX, plan.locs[b]); with_gpr_dst(c, dloc) { c, r => emit_load_gpr(c, sp, static_offs, r, plan.locs[a]); shift_cl(c, w64, ext, r) }

@@ -1,5 +1,5 @@
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { println(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); let a = peek(&n); repeat_n(3, { eat(n); }); a }
+fn main() -> i64 { let n = Noisy(1); let a = peek(&n); for(0..3) { _ => eat(n); }; a }

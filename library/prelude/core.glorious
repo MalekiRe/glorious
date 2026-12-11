@@ -80,17 +80,6 @@ where
     }
 }
 
-// Any failure can be forgotten: a `Result` is an `Option` wherever one is
-// expected, and what failed is dropped.
-coerce option
-#[inline(always)]
-pub fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
-    match(value) {
-        Ok(result) => Ok(result),
-        Err(_) => None
-    }
-}
-
 // The right operands of `and` and `or` are callables, run only when needed.
 // That of `and` is given what the left one found, as the body of an `if` is.
 infixl 3 and
@@ -158,21 +147,6 @@ where
     match(condition) {
         Ok(found) => body(found),
         Err(_) => ()
-    }
-}
-
-// `Some(val)` when `cond` holds, `None` otherwise.
-#[inline(always)]
-pub fn some_if<T>(cond: Bool, val: T) -> Option<T> {
-    match(cond) { Ok(_) => Some(val), Err(_) => discard(val); None }
-}
-
-// Pair two options when both are present.
-#[inline(always)]
-pub fn opt_both<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
-    match(a) {
-        Some(x) => match(b) { Some(y) => Some((x, y)), None => discard(x); None },
-        None => discard(b); None
     }
 }
 

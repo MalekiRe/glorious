@@ -722,14 +722,6 @@ impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
     fn clone(r: &Result<T, E>) -> Result<T, E> { match(r) { &Ok(v) => Ok(clone(v)), &Err(e) => Err(clone(e)) } }
 }
 
-// Of a result: what `Ok` holds, or else leaving for the label with the error
-// (`try(r, @f)` in a function that gives a `Result`); the same with the
-// error made another first; leaving with an error unless a condition holds;
-// and of an option, what `Some` holds or else leaving with what a fallback
-// gives. (The library specification's §6. There is no `?`.)
-pub fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / e where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
-    match(value) { Ok(v) => v, Err(e) => target(Err(e)) }
-}
 #[inline(always)]
 pub fn ? <T, E, U, F, L, Eff: EffectRow>(r: Result<T, E>, out: L) -> T / Eff
 where
@@ -744,15 +736,6 @@ where
         Ok(v) => v,
         Err(e) => out(Err(<F as From<E>>::from(e)))
     }
-}
-pub fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / e) -> T / e where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
-    match(value) { Ok(v) => v, Err(e) => target(Err(map_error(e))) }
-}
-pub fn ensure<R, E, L, e: EffectRow>(condition: Result<(), ()>, target: L, make_error: fn() -> E / e) -> () / e where L: Label<Result<R, E>>, R: Use<[1, 1]>, E: Use<[1, 1]> {
-    match(condition) { Ok(_) => (), Err(_) => target(Err(make_error())) }
-}
-pub fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallback: fn() -> R / e) -> T / e where L: Label<R>, T: Use<[1, 1]>, R: Use<[1, 1]> {
-    match(value) { Ok(v) => v, Err(_) => target(fallback()) }
 }
 
 mod panic_io {
@@ -907,29 +890,6 @@ impl<T, E> Result<T, E> {
     pub fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
     pub fn unwrap_err(value: Self) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort("unwrap_err of Ok"), Err(e) => e } }
     pub fn expect_err(value: Self, message: &str) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort(message), Err(e) => e } }
-}
-impl<'a, T, E> Result<&'a T, E> {
-    pub fn copied(value: Self) -> Result<T, E> where T: Use<[0, *]>, E: Use<[1, 1]> {
-        match(value) { Ok(r) => Ok(*r), Err(e) => Err(e) }
-    }
-    pub fn cloned(value: Self) -> Result<T, E> where T: Clone, T: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(value) { Ok(r) => Ok(clone(r)), Err(e) => Err(e) }
-    }
-}
-impl<T, E> Result<Result<T, E>, E> {
-    pub fn flatten(value: Self) -> Result<T, E> where T: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(value) { Ok(inner) => inner, Err(e) => Err(e) }
-    }
-}
-impl<T, D, E> Result<Result<T, D>, E> {
-    // Swaps `Option<Result<T, D>>` <-> `Result<Option<T>, D>` (and generalizes to nested `Result`).
-    pub fn transpose(value: Self) -> Result<Result<T, E>, D> where T: Use<[1, 1]>, D: Use<[1, 1]>, E: Use<[1, 1]> {
-        match(value) {
-            Ok(Ok(x)) => Ok(Ok(x)),
-            Ok(Err(d)) => Err(d),
-            Err(e) => Ok(Err(e))
-        }
-    }
 }
 pub fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
 #[inline(always)]

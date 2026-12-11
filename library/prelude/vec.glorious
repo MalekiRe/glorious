@@ -934,8 +934,6 @@ impl<T> Vec<T> {
     // The elements as a slice: looked at where they are.
     #[inline(always)]
     pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> { unsafe { slice_at(value.at, value.len) } }
-    // Its elements, borrowed where they are.
-    pub fn as_elements<'a>(value: &'a Self) -> SliceRef<'a, T> { unsafe { slice_at(value.at, value.len) } }
     // The elements one after another, by reference.
     pub fn as_mut_slice<'a>(value: &'a mut Self) -> &'a mut [T] where T: Use<[1, 1]> { unsafe { slice_mut_at(value.at, value.len) } }
     pub fn iter<'a>(value: &'a Self) -> SliceIter<'a, T> where T: Use<[1, 1]> { Vec::as_slice(value).iter() }
@@ -959,26 +957,6 @@ impl<T> Vec<T> {
         let mut i = 0;
         while({ i < more.len() }) { Vec::push(value, clone(element_at(&more, i))); i = i + 1 }
     }
-}
-
-// Run `body(v)` and truncate `v` back to its prior length afterwards.
-pub fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / e
-where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
-{
-    let saved = Vec::len(v);
-    let out = body(v);
-    Vec::truncate(v, saved);
-    out
-}
-
-// Push `item` onto `v`, run `body(v)`, pop it back off, and return `body`'s result.
-pub fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / e
-where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
-{
-    Vec::push(v, item);
-    let out = body(v);
-    let _ = Vec::pop(v);
-    out
 }
 
 // Materialize a static `&[u8]` slice into an owned `Vec<u8>` (used by comptime lowering).

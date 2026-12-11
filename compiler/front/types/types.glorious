@@ -355,10 +355,10 @@ fn find_priv_type(p: &Program, cx: &Cx, home: usize, t: usize, depth: usize) -> 
     if(n.k == T_CON) {
         let hd = cx.s.heads[n.h].decl;
         if(hd != NONE and { p.decls[hd].kind == K_TYPE } and { p.decls[hd].home == home } and { p.decls[hd].vis != V_PUB }) { hd }
-        else { let ps = parts(&cx.s, x); find_map_n(ps.len()) { i => let r = find_priv_type(p, cx, home, ps[i], depth + 1); some_if(r != NONE, r) } else { NONE } }
+        else { let ps = parts(&cx.s, x); find_map_n(ps.len()) { i => let r = find_priv_type(p, cx, home, ps[i], depth + 1); if(r != NONE) { Some(r) } else { None } } else { NONE } }
     } else if(n.k == T_TUPLE or { n.k == T_REF } or { n.k == T_FN }) {
         let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
-        find_map_n(count) { i => let r = find_priv_type(p, cx, home, cx.s.kids[n.a + i], depth + 1); some_if(r != NONE, r) } else { NONE }
+        find_map_n(count) { i => let r = find_priv_type(p, cx, home, cx.s.kids[n.a + i], depth + 1); if(r != NONE) { Some(r) } else { None } } else { NONE }
     } else { NONE }
 }
 
@@ -963,7 +963,7 @@ pub fn module_prefix(p: &Program, m: usize) -> String {
 pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {
     let (mut best, mut width) = (NONE, NONE);
     for_n(cx.out_spans.len()) { k => let (f, a, b) = cx.out_spans[k]; when(f == file and { a <= at } and { at < b } and { b - a <= width }) { best = k; width = b - a } };
-    some_if(best != NONE, if(best != NONE) { clone(&cx.out_texts[best]) } else { String::new() })
+    if(best != NONE) { Some(if(best != NONE) { clone(&cx.out_texts[best]) } else { String::new() }) } else { None }
 }
 
 pub fn said(p: &Program, cx: &Cx) -> Vec<String> {

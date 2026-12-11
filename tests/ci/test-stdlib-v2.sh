@@ -333,7 +333,6 @@ fn main() {
     must((o_none or { Some(42) }).unwrap() == 42, "or fallback");
     must((o_some else { 5 }) == 10 and { (o_none else { 5 }) == 5 }, "else default");
     must((o_none else { 88 }) == 88, "else lazy");
-    must(o_none.unwrap_or_default() == 0 and { o_some.unwrap_or_default() == 10 }, "unwrap_or_default");
 
     // Drop String payloads (verify zero leaks under LSan when discarding default/err!)
     let s_ok: Result<String, String> = Ok(String::from("kept"));
@@ -347,8 +346,8 @@ fn main() {
     must((r_ok or { e => Err(e.len()) }).unwrap() == 7, "or map_err ok");
     must((r_err or { e => Err(e.len()) }).unwrap_err() == 4usize, "or map_err + unwrap_err");
     must(r_err.expect_err("must be err") == "boom", "expect_err");
-    must(option(r_ok).unwrap() == 7 and { option(r_err).is_none() }, "option(result)");
-    must(option(not(r_ok)).is_none() and { option(not(r_err)).unwrap() == "boom" }, "option(not(result))");
+    must((match(r_ok) { Ok(v) => Some(v), Err(_) => None }).unwrap() == 7 and { (match(r_err) { Ok(v) => Some(v), Err(_) => None }).is_none() }, "match result->option");
+    must((match(not(r_ok)) { Ok(v) => Some(v), Err(_) => None }).is_none() and { (match(not(r_err)) { Ok(v) => Some(v), Err(_) => None }).unwrap() == "boom" }, "match not(result)->option");
     must((o_some or { Err("missing") }).unwrap() == 10 and { (o_none or { Err("missing") }).unwrap_err() == "missing" }, "or Err");
     must((o_none or { Err(String::from("lazy")) }).unwrap_err().as_str() == "lazy", "or lazy Err");
 
@@ -365,28 +364,6 @@ fn main() {
     let re2: Result<i64, &str> = Err("xyz");
     when(not(re2.as_ref())) { e => log_e = e.len() };
     must(re2.unwrap_err() == "xyz" and { log_e == 3usize }, "when not as_ref");
-
-    let n = 55i64;
-    let nref: Option<&i64> = Some(&n);
-    must(nref.copied().unwrap() == 55, "copied");
-    let owned = String::from("clone_me");
-    let oref: Option<&String> = Some(&owned);
-    must(oref.cloned().unwrap().as_str() == "clone_me", "cloned");
-
-    let oo: Option<Option<i64>> = Some(Some(99));
-    must(oo.flatten().unwrap() == 99, "flatten");
-    let or1: Option<Result<i64, &str>> = Some(Ok(5));
-    let or2: Option<Result<i64, &str>> = Some(Err("e"));
-    let or3: Option<Result<i64, &str>> = None;
-    must(or1.transpose().unwrap().unwrap() == 5, "opt<res> transpose ok");
-    must(or2.transpose().unwrap_err() == "e", "opt<res> transpose err");
-    must(or3.transpose().unwrap().is_none(), "opt<res> transpose none");
-    let ro1: Result<Option<i64>, &str> = Ok(Some(6));
-    let ro2: Result<Option<i64>, &str> = Ok(None);
-    let ro3: Result<Option<i64>, &str> = Err("f");
-    must(ro1.transpose().unwrap().unwrap() == 6, "res<opt> transpose some");
-    must(ro2.transpose().is_none(), "res<opt> transpose none");
-    must(ro3.transpose().unwrap().unwrap_err() == "f", "res<opt> transpose err");
 
     // --- Into / TryFrom / TryInto / AsRef / AsMut ---
     let cm: Centimeters = Into::into(Meters { v: 4 });

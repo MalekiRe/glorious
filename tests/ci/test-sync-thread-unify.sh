@@ -375,7 +375,7 @@ expect_reject "reject_stack_thread_mutex_borrow_in_spawn_os" "$work/reject_stack
 echo "=== [5] std::iter & std::iterator Type Identity & Monomorphized Adapter Parity ==="
 
 cat > "$work/iter_iterator_identity.glorious" <<'EOF'
-use std::iter;
+use core::iter;
 use std::iterator;
 use std::vec::Vec;
 

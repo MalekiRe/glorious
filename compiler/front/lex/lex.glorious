@@ -87,7 +87,7 @@ fn comment_end(src: &[u8], mut j: usize) -> Option<usize> {
         if(a == 42 and { b == 47 }) { depth = depth - 1; j = j + 2 }
         else if(a == 47 and { b == 42 }) { depth = depth + 1; j = j + 2 } else { j = j + 1 }
     };
-    some_if(depth == 0, j)
+    if(depth == 0) { Some(j) } else { None }
 }
 
 fn tok_at(kind: Kind, start: usize, end: usize) -> Token { Token { kind: kind, start: start, end: end, why: "" } }

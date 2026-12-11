@@ -354,7 +354,7 @@ pub fn unify_row(s: &mut Store, a: &Vec<usize>, ta: usize, b: &Vec<usize>, tb: u
         let k = find_instance(s, &c2, &taken, c1[i]);
         if(k != NONE) { taken[k] = true; let (e, f) = (s.nodes[c1[i]], s.nodes[c2[k]]); unify_run(s, e.a, f.a, e.n) } else { Vec::push(&mut only1, c1[i]); true }
     };
-    let only2 = filter_map_n(c2.len()) { i => some_if(not(taken[i]), c2[i]) };
+    let only2 = filter_map_n(c2.len()) { i => if(not(taken[i])) { Some(c2[i]) } else { None } };
     let (k1, k2, none) = (if(r1 == NONE) { T_ROW } else { s.nodes[r1].k }, if(r2 == NONE) { T_ROW } else { s.nodes[r2].k }, Vec::new());
     if(not(ok)) { false }
     else if(k1 == T_ROW and { k2 == T_ROW }) { check_no_extra(s, &only1, &only2) }

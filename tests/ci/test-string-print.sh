@@ -303,9 +303,9 @@ fn main() / Console {
     let tid = consume_ticket(t1);
     assert(tid == 77);
 
-    // Multi-part zero-intermediate-String helpers
-    println_parts(("x=", 10, " y=", 20.5, " ok=", true, " s=", "abc"));
-    eprintln_parts(("eparts:", 42, ":", false))
+    // Multi-part string concatenation with `+`
+    println(String::from("x=") + 10 + " y=" + 20.5 + " ok=" + true + " s=" + "abc");
+    eprintln(String::from("eparts:") + 42 + ":" + false)
 }
 EOF
 cat > "$WORK/02_prelude_printing.out.expect" << 'EOF'
@@ -415,7 +415,7 @@ fn append_line(dst: &mut String, text: String) {
 fn emit_all() -> String / Console {
     println("line1");
     println(123);
-    println_parts(("sum=", 1 + 2));
+    println(String::from("sum=") + (1 + 2));
     std::host::print("raw:");
     std::host::println(true);
     eprint("errA:");

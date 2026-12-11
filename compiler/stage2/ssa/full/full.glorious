@@ -2757,7 +2757,7 @@ fn emit_fiber_handle(
     let (b_st3_prop, b_st3_sw, tg3) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), tls_ld_i64(cx, &mut dfc, 24));
     let is_r = b_cmp(&mut dfc, SCmp::Eq, tg3, m1); b_cbr(&mut dfc, is_r, b_st3_sw, b_st3_prop);
     dfc.cur_bb = b_st3_sw;
-    let (op3, ab_ops, sw3_s) = (tls_ld_i64(cx, &mut dfc, 32), filter_map_n(ops.len()) { k => some_if(not(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0)), ops[k]) }, dfc.f.sw_cases.len());
+    let (op3, ab_ops, sw3_s) = (tls_ld_i64(cx, &mut dfc, 32), filter_map_n(ops.len()) { k => if(not(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0))) { Some(ops[k]) } else { None } }, dfc.f.sw_cases.len());
     let ab_bbs = map_n(ab_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (ab_ops[k].0 as i64, b)); b };
     dfc.f.blocks[b_st3_sw].term = STerm::Switch(op3, b_st3_prop, empty(), Span { start: sw3_s, len: ab_ops.len() });
     for_n(ab_ops.len()) { k =>
@@ -2772,7 +2772,7 @@ fn emit_fiber_handle(
     dfc.cur_bb = b_c2; let is2 = b_cmp(&mut dfc, SCmp::Eq, cur_st, k2); b_cbr(&mut dfc, is2, b_st2, b_wr);
     dfc.cur_bb = b_st2;
     let (pop, pay2, b_fwd) = (ld_i64_off(&mut dfc, df_f, 56), ld_p_off(&mut dfc, df_f, 64), sfn_block(&mut dfc.f));
-    let (res_ops, sw2_s) = (filter_map_n(ops.len()) { k => some_if(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0), ops[k]) }, dfc.f.sw_cases.len());
+    let (res_ops, sw2_s) = (filter_map_n(ops.len()) { k => if(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0)) { Some(ops[k]) } else { None } }, dfc.f.sw_cases.len());
     let res_bbs = map_n(res_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (res_ops[k].0 as i64, b)); b };
     dfc.f.blocks[b_st2].term = STerm::Switch(pop, b_fwd, empty(), Span { start: sw2_s, len: res_ops.len() });
     for_n(res_ops.len()) { k =>
@@ -2828,7 +2828,7 @@ fn emit_fiber_handle(
     cx.sp.fns[d_idx] = dfc.f;
 
     // 5. Launch fiber from caller
-    let sv = filter_map_n(ops.len()) { k => let o = ops[k].0; some_if(HashMap::contains_key(&g.effects.resumed_at, &o), o) };
+    let sv = filter_map_n(ops.len()) { k => let o = ops[k].0; if(HashMap::contains_key(&g.effects.resumed_at, &o)) { Some(o) } else { None } };
     let (bfp, tp) = (e_op(fc, STy::Ptr, SOp::FnAddr(bsid)), e_op(fc, STy::Ptr, SOp::StaticAddr(add_static_i64s(cx, &sv))));
     let fb = call_ext(cx, fc, "glo3_fiber_new", STy::Ptr, &Vec::from_array([bfp, data, tp, k_i64(fc, sv.len() as i64)]));
     let fst = call_sfn(fc, run_sid, STy::I64, &Vec::from_array([fb, k_ptr0(fc)]));
@@ -3234,7 +3234,7 @@ fn emit_cancel(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: 
                 let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, fr.resumption == c or { p.drops.len() == 0 });
                 if(simple and { fibers or { g.rel.on } }) {
                     let (code, env) = ld_clo(fc, f_slot(fr, c));
-                    emit_release_env(cx, fc, env, fibers, some_if(g.rel.on, code))
+                    emit_release_env(cx, fc, env, fibers, if(g.rel.on) { Some(code) } else { None })
                 } else when(not(simple)) {
                     let dsid = ensure_drop_stub(cx);
                     let (code, env) = ld_clo(fc, f_slot(fr, c));

@@ -654,7 +654,7 @@ pub fn module_at(p: &mut Program, viewer: usize, segs: &Vec<Seg>, n: usize, at: 
             let named = lookup_in(p, viewer, S_MODULE, head.as_str());
             if(named != NO) { Some(p.decls[named].module) } else {
                 let one = Vec::from_array([clone(&head)]);
-                match(unit_of(p, &one)) { Some(q) => enter(p, viewer, q, at, hs, he); Some(q), None => some_if(head.as_str() == "prelude", 0) }
+                match(unit_of(p, &one)) { Some(q) => enter(p, viewer, q, at, hs, he); Some(q), None => if(head.as_str() == "prelude") { Some(0) } else { None } }
             }
         };
     start and { first =>
@@ -671,7 +671,7 @@ pub fn module_at(p: &mut Program, viewer: usize, segs: &Vec<Seg>, n: usize, at: 
             when(not(lost) and { note }) { note_module(p, at.file, segs[k].start, segs[k].end, cur) };
             k = k + 1
         };
-        some_if(not(lost), cur)
+        if(not(lost)) { Some(cur) } else { None }
     }
 }
 
@@ -879,7 +879,9 @@ fn walk(adj: &Vec<Vec<usize>>, done: &mut Vec<Bool>, trail: &mut Vec<usize>, at:
         match(find_idx(trail.len()) { k => trail[k] == at }) {
             Some(seen) => let mut out = Vec::from_array([at]); for_range(seen + 1, trail.len()) { j => Vec::push(&mut out, trail[j]) }; Vec::push(&mut out, at); Some(out),
             None =>
-                let found = with_push(trail, at) { trail => find_map_n(adj[at].len()) { i => walk(adj, done, trail, adj[at][i], fuel - 1) } };
+                Vec::push(trail, at);
+                let found = find_map_n(adj[at].len()) { i => walk(adj, done, trail, adj[at][i], fuel - 1) };
+                Vec::pop(trail);
                 when(found.is_none()) { done[at] = true }; found
         }
     }

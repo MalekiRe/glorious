@@ -938,13 +938,6 @@ impl<'a> StrRef<'a> {
     pub fn split_iter<'b>(s: Self, sep: &'b str) -> SplitIter<'a, 'b> { SplitIter { rest: s, sep: sep, done: false } }
 }
 
-// `unwrap_or_default` on `Result<T, E>` / `Option<T>` (depends on `std::value::Default`).
-impl<T, E> Result<T, E> {
-    pub fn unwrap_or_default(value: Self) -> T where T: std::value::Default {
-        match(value) { Ok(x) => x, Err(_) => std::value::default() }
-    }
-}
-
 // `Each` and `EachAll` implementations for every `std::iterator` adapter so
 // `for(it) { ... }`, `for_all(it) { ... }`, and `it.each { ... }` work seamlessly.
 impl<T> Each for ArrayIntoIter<T> {

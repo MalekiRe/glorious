@@ -34,7 +34,6 @@
 // the program runs, each of those calls is a call of a known function.
 
 use std::tuple::{Tuple, nest, Push, Prepend, SplitFirst, Apply};
-use core::option::{as_ref, as_mut};
 use core::value::{Default, default, discard};
 use core::iter::{into_iter, next};
 use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
@@ -1446,9 +1445,9 @@ impl<S> World<S> {
     }
 
     // The resource, if the world has it (none while a system has it).
-    pub fn resource<T>(world: &Self) -> Option<&T> where S: Holds<T> { as_ref(<S as Holds<T>>::slot(&world.columns)) }
+    pub fn resource<T>(world: &Self) -> Option<&T> where S: Holds<T> { match(<S as Holds<T>>::slot(&world.columns)) { &Some(x) => Some(x), &None => None } }
     pub fn resource_mut<T>(world: &mut Self) -> Option<&mut T> where S: Holds<T> {
-        as_mut(<S as Holds<T>>::slot_mut(&mut world.columns))
+        match(<S as Holds<T>>::slot_mut(&mut world.columns)) { &mut Some(x) => Some(x), &mut None => None }
     }
 
     // Give the world the resource; the one it had, if it had one.

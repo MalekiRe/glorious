@@ -84,7 +84,7 @@ pub fn let_mut_local(h: &Hir, pat: usize) -> usize {
     match(h.pt[pat]) { HPat::Bind(l, _, _) => l, HPat::Rest(inner, l, _) => if(inner != HNONE) { let_mut_local(h, inner) } else if(l != HNONE) { l } else { NONE }, _ => NONE }
 }
 pub fn is_bare_rest(h: &Hir, q: usize) -> Bool { match(h.pt[q]) { HPat::Rest(inner, lid, _) => inner == HNONE and { lid == HNONE }, _ => false } }
-pub fn pat_subs(h: &Hir, sp: HSpan) -> Vec<usize> { filter_map_n(sp.len) { i => let q = h.ids[sp.start + i]; some_if(not(is_bare_rest(h, q)), q) } }
+pub fn pat_subs(h: &Hir, sp: HSpan) -> Vec<usize> { filter_map_n(sp.len) { i => let q = h.ids[sp.start + i]; if(not(is_bare_rest(h, q))) { Some(q) } else { None } } }
 
 pub fn is_pure_builtin(s: &str) -> Bool {
     if(s.starts_with("int_")) {

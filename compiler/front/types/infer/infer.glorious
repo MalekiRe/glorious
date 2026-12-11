@@ -819,10 +819,10 @@ fn candidates(cx: &mut Cx, q: usize) -> Vec<usize> {
     };
     let width = cx.s.nodes[sx].n;
     when(sk == T_TUPLE and { width > 0 } and { any_impl_of(cx, ptr) { i => let x = cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)]; x.k == T_TUPLE and { x.n == width } } }) {
-        cands = filter_map_n(cands.len()) { k => some_if(not(cons_impl(cx, cands[k])), cands[k]) }
+        cands = filter_map_n(cands.len()) { k => if(not(cons_impl(cx, cands[k]))) { Some(cands[k]) } else { None } }
     };
     when(cands.len() > 1) {
-        let concrete = filter_map_n(cands.len()) { k => some_if(not(blanket(cx, cands[k])), cands[k]) };
+        let concrete = filter_map_n(cands.len()) { k => if(not(blanket(cx, cands[k]))) { Some(cands[k]) } else { None } };
         when(concrete.len() > 0) { cands = concrete }
     };
     when(cands.len() > 1) {
@@ -2269,7 +2269,7 @@ fn suggest_method_for(p: &Program, cx: &Cx, h: usize, name: &str) -> Option<Stri
     let mut cands: Vec<String> = Vec::new();
     let hd = cx.s.heads[h].decl;
     let hname = cx.s.heads[h].name.as_str();
-    let bare_h = match(find_map_rev(hname.len()) { k => some_if(int(hname.as_bytes()[k]) == 58, k + 1) }) { Some(i) => hname.slice(i, hname.len()), None => hname };
+    let bare_h = match(find_map_rev(hname.len()) { k => if(int(hname.as_bytes()[k]) == 58) { Some(k + 1) } else { None } }) { Some(i) => hname.slice(i, hname.len()), None => hname };
     for_n(p.decls.len()) { d =>
         when(p.decls[d].kind == K_FN and { p.decls[d].own_name.len() > 0 }) {
             let match_type = p.decls[d].own_type.as_str() == hname or { p.decls[d].own_type.as_str() == bare_h };

@@ -266,7 +266,7 @@ fn whole_value(p: &P, k: usize) -> (Option<u128>, &str) {
         let c = int(src[i]);
         when(c != 95 and { not(big) }) { let d = u128_of(digit_of(c)); if(v > (U128_MAX - d) / b128) { big = true } else { v = v * b128 + d } }
     };
-    (some_if(not(big), v), p.text.as_str().slice(end, t.end))
+    (if(not(big)) { Some(v) } else { None }, p.text.as_str().slice(end, t.end))
 }
 fn whole_number(p: &P, k: usize) -> Option<u128> { whole_value(p, k).0 }
 fn byte_code(src: &[u8], i: usize) -> i64 {
@@ -371,7 +371,7 @@ fn is_postfix_dot(p: &P, s: &str) -> Bool {
     any_of(p.fixes.len()) { j => let f = &p.fixes[j]; match(f.assoc) { Assoc::Postfix => f.name.as_str() == s, _ => false } }
 }
 fn find_fix_str(p: &P, s: &str, want_prefix: Bool) -> Option<(i64, Assoc)> {
-    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; some_if(match(f.assoc) { Assoc::Prefix => want_prefix, Assoc::Postfix => false, _ => not(want_prefix) } and { f.name.as_str() == s }, (f.prec, f.assoc)) }
+    find_map_rev(p.fixes.len()) { j => let f = &p.fixes[j]; if(match(f.assoc) { Assoc::Prefix => want_prefix, Assoc::Postfix => false, _ => not(want_prefix) } and { f.name.as_str() == s }) { Some((f.prec, f.assoc)) } else { None } }
         or { if(want_prefix) { if(s == "-" or { s == "~" }) { Some((9, Assoc::Prefix)) } else if(s == "not") { Some((8, Assoc::Prefix)) } else { None } } else { prelude_infix(s) } }
 }
 fn find_fix(p: &P, k: usize, want_prefix: Bool) -> Option<(i64, Assoc)> {
@@ -1596,7 +1596,7 @@ fn c_field(p: &P, text: &str) -> Bool {
 }
 fn last_segment(t: &str) -> &str {
     let b = t.as_bytes();
-    let i = match(find_map_rev(b.len()) { k => some_if(int(b[k]) == 58, k + 1) }) { Some(i) => i, None => 0 };
+    let i = match(find_map_rev(b.len()) { k => if(int(b[k]) == 58) { Some(k + 1) } else { None } }) { Some(i) => i, None => 0 };
     t.slice(i, t.len())
 }
 pub fn is_builtin_type(s: &str) -> Bool { whole_type(s).is_some() or { s == "f32" } or { s == "f64" } or { s == "char" } }

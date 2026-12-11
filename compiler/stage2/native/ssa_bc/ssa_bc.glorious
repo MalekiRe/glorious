@@ -2700,7 +2700,7 @@ fn is_stdlib_mod(mk: &str) -> Bool {
         or { mk == "vec" } or { mk == "string" } or { mk == "str" }
         or { mk == "slices" } or { mk == "scalars" } or { mk == "console" }
         or { mk == "floats" } or { mk == "integers" } or { mk == "operators" }
-        or { mk == "int_operators" } or { mk == "layouts" } or { mk == "intrinsics" }
+        or { mk == "layouts" } or { mk == "intrinsics" }
         or { mk == "world" }
         or { mk == "i64" } or { mk == "i32" } or { mk == "u64" } or { mk == "u32" }
         or { mk == "f64" } or { mk == "f32" } or { mk == "usize" } or { mk == "isize" }

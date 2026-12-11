@@ -106,7 +106,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
         }
     };
     for_n(sites.len()) { k => let (f, osp, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(osp.len) { j => let op = p.pairs[osp.start + j].0; HashMap::remove(&mut out, &op); () } } };
-    let kept = filter_map_n(ops_list.len()) { k => some_if(HashMap::contains_key(&out, &ops_list[k]), ops_list[k]) };
+    let kept = filter_map_n(ops_list.len()) { k => if(HashMap::contains_key(&out, &ops_list[k])) { Some(ops_list[k]) } else { None } };
     (Direct { direct: direct, takes: takes, order: order, ops: ops }, TopServed { map: out, ops: kept })
 }
 

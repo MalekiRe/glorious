@@ -135,7 +135,7 @@ pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
 
 pub fn uses_of(p: &Program, t: Target) -> Vec<usize> {
     let (what, index) = match(t) { Declared(d) => (W_DECL, d), Binding(l) => (W_LOCAL, l) };
-    filter_map_n(p.refs.len()) { k => let r = p.refs[k]; some_if(r.what == what and { r.index == index }, k) }
+    filter_map_n(p.refs.len()) { k => let r = p.refs[k]; if(r.what == what and { r.index == index }) { Some(k) } else { None } }
 }
 pub fn file_of(p: &Program, path: &str) -> Option<usize> { find_idx(p.files.len()) { k => p.files[k].path.as_str() == path } }
 

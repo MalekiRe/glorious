@@ -1235,7 +1235,7 @@ fn pass_licm(f: &mut SFn, pa: &Vec<Bool>) -> Bool {
     let mut changed = false;
     for_n(rpo.len()) { ri =>
         let h = rpo[ri];
-        let latches = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; some_if(dominates(&idom, h, p), p) };
+        let latches = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; if(dominates(&idom, h, p)) { Some(p) } else { None } };
         when(latches.len() > 0) {
             let mut in_loop = Vec::filled(nb, false);
             in_loop[h] = true;
@@ -1244,7 +1244,7 @@ fn pass_licm(f: &mut SFn, pa: &Vec<Bool>) -> Bool {
             while({ wl.len() > 0 }) { when(Vec::pop(&mut wl)) { cur =>
                 for_n(preds[cur].len()) { pi => let p = preds[cur][pi]; when(not(in_loop[p])) { in_loop[p] = true; Vec::push(&mut wl, p) } }
             } };
-            let out_preds = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; some_if(not(in_loop[p]), p) };
+            let out_preds = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; if(not(in_loop[p])) { Some(p) } else { None } };
             when(out_preds.len() == 1) {
                 let pre = out_preds[0];
                 when(match(f.blocks[pre].term) { STerm::Br(tb, _) => tb == h, _ => false }) {
@@ -1387,7 +1387,7 @@ fn pass_gvn(f: &mut SFn, pa: &Vec<Bool>) -> Bool {
 fn filter_args(f: &mut SFn, sp: Span, kb: &Vec<Bool>) -> Span {
     let n = if(sp.len < kb.len()) { sp.len } else { kb.len() };
     if(sp.len == 0 or { all_of(n) { i => kb[i] } }) { sp }
-    else { let na = filter_map_n(n) { i => some_if(kb[i], f.args[sp.start + i]) }; sfn_push_args(f, &na) }
+    else { let na = filter_map_n(n) { i => if(kb[i]) { Some(f.args[sp.start + i]) } else { None } }; sfn_push_args(f, &na) }
 }
 
 fn pass_dce_ex(f: &mut SFn, pa: &Vec<Bool>) {
@@ -1430,14 +1430,14 @@ fn pass_dce_ex(f: &mut SFn, pa: &Vec<Bool>) {
     let keep_bp = map_n(nb) { bi =>
         let np = f.blocks[bi].params.len();
         let kb = map_n(np) { pi => bi == 0 or { live[f.blocks[bi].params[pi]] } };
-        when(bi != 0) { f.blocks[bi].params = filter_map_n(np) { pi => some_if(kb[pi], f.blocks[bi].params[pi]) } };
+        when(bi != 0) { f.blocks[bi].params = filter_map_n(np) { pi => if(kb[pi]) { Some(f.blocks[bi].params[pi]) } else { None } } };
         if(not(reach[bi])) { f.blocks[bi].insts = Vec::new(); f.blocks[bi].term = STerm::Unreachable }
         else {
             f.blocks[bi].insts = filter_map_n(f.blocks[bi].insts.len()) { k =>
                 let ii = f.blocks[bi].insts[k]; let inst = f.insts[ii];
                 let has_eff = sop_has_side_effect(inst.op) and { not(call_is_pure_acyclic(inst.op, pa)) };
                 let ok = not(inst.dead) and { has_eff or { inst.res != SNO and { live[inst.res] } } };
-                when(not(ok)) { f.insts[ii].dead = true }; some_if(ok, ii)
+                when(not(ok)) { f.insts[ii].dead = true }; if(ok) { Some(ii) } else { None }
             }
         };
         kb
@@ -2898,7 +2898,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, panic_eids: &Vec<Boo
     let mut changed = false;
     for_n(rpo.len()) { ri => when(not(changed)) {
         let h = rpo[ri];
-        let latches = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; some_if(dominates(&idom, h, p), p) };
+        let latches = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; if(dominates(&idom, h, p)) { Some(p) } else { None } };
         when(latches.len() == 1) {
             let mut in_loop = Vec::filled(nb, false);
             in_loop[h] = true;
@@ -2907,7 +2907,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, panic_eids: &Vec<Boo
             while({ wl.len() > 0 }) { when(Vec::pop(&mut wl)) { cur =>
                 for_n(preds[cur].len()) { pi => let p = preds[cur][pi]; when(not(in_loop[p])) { in_loop[p] = true; Vec::push(&mut wl, p) } }
             } };
-            let out_preds = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; some_if(not(in_loop[p]), p) };
+            let out_preds = filter_map_n(preds[h].len()) { pi => let p = preds[h][pi]; if(not(in_loop[p])) { Some(p) } else { None } };
             let mut l_bbs: Vec<usize> = Vec::new();
             let mut l_insts = 0usize;
             for_n(nb) { bi => when(in_loop[bi]) { Vec::push(&mut l_bbs, bi); l_insts = l_insts + f.blocks[bi].insts.len() } };

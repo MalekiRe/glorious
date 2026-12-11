@@ -485,7 +485,7 @@ run_case "time_daily" "TIME_DAILY_OK"
 # =============================================================================
 echo "=== [4] std::channel & std::sync::mpsc (MT stress, backpressure, for(rx), 0 leaks) ==="
 cat > "$WORK/channel_daily.glorious" <<'EOF'
-use std::channel::{
+use std::sync::mpsc::{
     channel, sync_channel, Sender, Receiver, RecvError, TryRecvError,
     RecvTimeoutError, TrySendError
 };
@@ -671,7 +671,7 @@ run_case "channel_daily" "CHANNEL_DAILY_OK"
 
 echo "=== [4b] Compile-fail checks: !ThreadSafe channel rejection ==="
 cat > "$WORK/cf_channel_sender_not_threadsafe.glorious" <<'EOF'
-use std::channel::{channel};
+use std::sync::mpsc::{channel};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let (tx, _rx) = channel<*mut i64>();
@@ -682,7 +682,7 @@ EOF
 expect_reject "cf_channel_sender_not_threadsafe" "$WORK/cf_channel_sender_not_threadsafe.glorious" "ThreadSafe"
 
 cat > "$WORK/cf_channel_receiver_not_threadsafe.glorious" <<'EOF'
-use std::channel::{channel};
+use std::sync::mpsc::{channel};
 use std::thread::{spawn_os, join_os};
 fn main() -> i64 {
     let (_tx, rx) = channel<*mut i64>();

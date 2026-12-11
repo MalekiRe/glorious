@@ -154,7 +154,7 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     let (mut locs, mut spill_idx, mut n_spills, mut used_callee) = (Vec::filled(nv, Loc::Spill(0i32)), Vec::filled(nv, SNO), 0usize, Vec::filled(5, false));
     let (callee_pool, caller_pool, xmm_pool) = ([RBX, R12, R13, R14, R15], [RDI, RSI, R8, R9, R10], [XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14]);
 
-    let mut gpr_vs = filter_map_n(nv) { v => some_if(used[v] and { remat_kind[v] == 0u8 } and { not(is_fp_ty(f.val_tys[v])) }, v) };
+    let mut gpr_vs = filter_map_n(nv) { v => if(used[v] and { remat_kind[v] == 0u8 } and { not(is_fp_ty(f.val_tys[v])) }) { Some(v) } else { None } };
     sort_by_start(&mut gpr_vs, &iv_s, &iv_e);
     let (mut g_active, mut g_reg_busy): (Vec<(usize, u8)>, Vec<Bool>) = (Vec::new(), Vec::filled(16, false));
     for_n(gpr_vs.len()) { i =>
@@ -177,7 +177,7 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
         }
     };
 
-    let mut xmm_vs = filter_map_n(nv) { v => some_if(used[v] and { is_fp_ty(f.val_tys[v]) }, v) };
+    let mut xmm_vs = filter_map_n(nv) { v => if(used[v] and { is_fp_ty(f.val_tys[v]) }) { Some(v) } else { None } };
     sort_by_start(&mut xmm_vs, &iv_s, &iv_e);
     let (mut x_active, mut x_reg_busy): (Vec<(usize, u8)>, Vec<Bool>) = (Vec::new(), Vec::filled(16, false));
     for_n(xmm_vs.len()) { i =>
@@ -199,7 +199,7 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     };
 
     // 5. Compact 16-byte-aligned stack frame layout
-    let saved_gprs = filter_map_n(5) { pi => some_if(used_callee[pi], callee_pool[pi]) };
+    let saved_gprs = filter_map_n(5) { pi => if(used_callee[pi]) { Some(callee_pool[pi]) } else { None } };
     let k_saved = saved_gprs.len();
     for_n(nv) { v => when(spill_idx[v] != SNO) { locs[v] = Loc::Spill(0i32 - ((k_saved + 1 + spill_idx[v]) * 8) as i32) } };
     let mut live_buf = Vec::filled(f.frame_bufs.len(), false);
