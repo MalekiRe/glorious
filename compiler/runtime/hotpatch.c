@@ -48,6 +48,21 @@
 #ifndef PR_SET_PTRACER_ANY
 #define PR_SET_PTRACER_ANY ((unsigned long)-1)
 #endif
+#ifndef R_X86_64_GOTPCREL
+#define R_X86_64_GOTPCREL 9
+#endif
+#ifndef R_X86_64_32
+#define R_X86_64_32 10
+#endif
+#ifndef R_X86_64_32S
+#define R_X86_64_32S 11
+#endif
+#ifndef R_X86_64_GOTPCRELX
+#define R_X86_64_GOTPCRELX 41
+#endif
+#ifndef R_X86_64_REX_GOTPCRELX
+#define R_X86_64_REX_GOTPCRELX 42
+#endif
 
 /* =========================================================================
  * Part 1: In-process Side-Table Extension Storage (zero-move struct fields)
@@ -823,73 +838,149 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
         }
     }
 
-    /* 3. Parse patch ELF64 `.o` sections */
+    /* 3. Parse patch ELF64 `.o` sections (supports both x86-backend and LLVM `clang -fPIC -c` `.o`!) */
     const size_t plen = (size_t)patch_obj_len;
-    const Elf64_Shdr *p_text = elf_find_section(patch_obj, plen, ".text");
-    const Elf64_Shdr *p_rodata = elf_find_section(patch_obj, plen, ".rodata");
-    const Elf64_Shdr *p_rela = elf_find_section(patch_obj, plen, ".rela.text");
+    const Elf64_Ehdr *p_eh = (const Elf64_Ehdr *)patch_obj;
+    if (p_eh->e_shoff == 0 || p_eh->e_shnum == 0 || p_eh->e_shstrndx >= p_eh->e_shnum ||
+        p_eh->e_shoff + (size_t)p_eh->e_shnum * sizeof(Elf64_Shdr) > plen) {
+        set_err(err_buf, err_cap, "hotpatch: invalid patch .o section header table");
+        sym_map_free(&live_syms); free(maps); free(redirs);
+        return -1;
+    }
+    const Elf64_Shdr *p_shdrs = (const Elf64_Shdr *)(patch_obj + p_eh->e_shoff);
+    const size_t p_shnum = p_eh->e_shnum;
+    const Elf64_Shdr *p_shstr = &p_shdrs[p_eh->e_shstrndx];
+    if (p_shstr->sh_offset + p_shstr->sh_size > plen) {
+        set_err(err_buf, err_cap, "hotpatch: invalid patch .o shstrtab");
+        sym_map_free(&live_syms); free(maps); free(redirs);
+        return -1;
+    }
+    const char *p_shnames = (const char *)(patch_obj + p_shstr->sh_offset);
     const Elf64_Shdr *p_symtab = elf_find_section(patch_obj, plen, ".symtab");
     const Elf64_Shdr *p_strtab = elf_find_section(patch_obj, plen, ".strtab");
-    if (!p_text || !p_symtab || !p_strtab) {
-        set_err(err_buf, err_cap, "hotpatch: patch .o missing .text/.symtab/.strtab");
+    if (!p_symtab || !p_strtab) {
+        set_err(err_buf, err_cap, "hotpatch: patch .o missing .symtab/.strtab");
         sym_map_free(&live_syms); free(maps); free(redirs);
         return -1;
     }
     const Elf64_Sym *p_syms = (const Elf64_Sym *)(patch_obj + p_symtab->sh_offset);
     size_t n_psyms = p_symtab->sh_size / sizeof(Elf64_Sym);
     const char *p_strs = (const char *)(patch_obj + p_strtab->sh_offset);
-    const Elf64_Rela *p_relas = p_rela ? (const Elf64_Rela *)(patch_obj + p_rela->sh_offset) : NULL;
-    size_t n_relas = p_rela ? (p_rela->sh_size / sizeof(Elf64_Rela)) : 0;
 
-    /* Map redirect new_sym -> offset inside patch `.text` */
+    /* Classify & lay out all SHF_ALLOC sections into RX (text/rodata) + optional page-aligned RW (data/bss).
+     * Skip metadata/unwind sections (`__patchable_function_entries`, `.eh_frame`, `.note.*`). */
+    bool *sec_loaded = (bool *)calloc(p_shnum, sizeof(bool));
+    uint64_t *sec_remote_off = (uint64_t *)calloc(p_shnum, sizeof(uint64_t));
+    if (!sec_loaded || !sec_remote_off) {
+        set_err(err_buf, err_cap, "hotpatch: out of memory");
+        free(sec_loaded); free(sec_remote_off);
+        sym_map_free(&live_syms); free(maps); free(redirs);
+        return -1;
+    }
+
+    uint64_t rx_cur = 0;
+    bool has_text = false;
+    for (size_t si = 1; si < p_shnum; si++) {
+        const Elf64_Shdr *sh = &p_shdrs[si];
+        if (!(sh->sh_flags & SHF_ALLOC) || (sh->sh_flags & SHF_WRITE)) continue;
+        if (sh->sh_type != SHT_PROGBITS && sh->sh_type != SHT_NOBITS) continue;
+        const char *sname = (sh->sh_name < p_shstr->sh_size) ? (p_shnames + sh->sh_name) : "";
+        if (strcmp(sname, ".eh_frame") == 0 || strncmp(sname, ".note.", 6) == 0 ||
+            strcmp(sname, "__patchable_function_entries") == 0) continue;
+        if (sh->sh_type == SHT_PROGBITS && sh->sh_offset + sh->sh_size > plen) continue;
+        uint64_t al = sh->sh_addralign > 16 ? sh->sh_addralign : 16;
+        rx_cur = align_up_u64(rx_cur, al);
+        sec_loaded[si] = true;
+        sec_remote_off[si] = rx_cur;
+        rx_cur += sh->sh_size;
+        if (sh->sh_flags & SHF_EXECINSTR) has_text = true;
+    }
+    if (!has_text) {
+        set_err(err_buf, err_cap, "hotpatch: patch .o has no executable .text section");
+        free(sec_loaded); free(sec_remote_off);
+        sym_map_free(&live_syms); free(maps); free(redirs);
+        return -1;
+    }
+
+    /* Map redirect new_sym -> offset inside remote patch image */
     for (size_t i = 0; i < nredirs; i++) {
         bool found = false;
         for (size_t k = 0; k < n_psyms; k++) {
-            if (p_syms[k].st_shndx != 1 || p_syms[k].st_name >= p_strtab->sh_size) continue;
+            uint16_t shix = p_syms[k].st_shndx;
+            if (shix == SHN_UNDEF || shix >= p_shnum || !sec_loaded[shix]) continue;
+            if (p_syms[k].st_name >= p_strtab->sh_size) continue;
             if (strcmp(p_strs + p_syms[k].st_name, redirs[i].new_sym) == 0) {
-                redirs[i].new_off = p_syms[k].st_value;
+                redirs[i].new_off = sec_remote_off[shix] + p_syms[k].st_value;
                 found = true;
                 break;
             }
         }
         if (!found) {
             set_err(err_buf, err_cap, "hotpatch: patch symbol '%s' not found in patch .o", redirs[i].new_sym);
+            free(sec_loaded); free(sec_remote_off);
             sym_map_free(&live_syms); free(maps); free(redirs);
             return -1;
         }
     }
 
-    /* Check whether patch needs on-demand injected side-table (`__glo_ext_get`/`__glo_ext_set`) */
+    /* Count all relocations across loaded sections & check whether on-demand side-table stubs are needed */
     bool need_ext_stubs = false;
     uint64_t dummy_addr = 0;
-    for (size_t i = 0; i < n_relas; i++) {
-        uint32_t si = (uint32_t)ELF64_R_SYM(p_relas[i].r_info);
-        if (si < n_psyms && p_syms[si].st_name < p_strtab->sh_size) {
-            const char *sn = p_strs + p_syms[si].st_name;
-            if ((strcmp(sn, "__glo_ext_get") == 0 || strcmp(sn, "__glo_ext_set") == 0) &&
-                !sym_map_get(&live_syms, sn, &dummy_addr)) {
-                need_ext_stubs = true;
+    size_t total_relas = 0;
+    for (size_t si = 1; si < p_shnum; si++) {
+        const Elf64_Shdr *sh = &p_shdrs[si];
+        if (sh->sh_type != SHT_RELA || sh->sh_info >= p_shnum || !sec_loaded[sh->sh_info]) continue;
+        if (sh->sh_offset + sh->sh_size > plen) continue;
+        const Elf64_Rela *rs = (const Elf64_Rela *)(patch_obj + sh->sh_offset);
+        size_t nr = sh->sh_size / sizeof(Elf64_Rela);
+        total_relas += nr;
+        for (size_t i = 0; i < nr; i++) {
+            uint32_t sym_i = (uint32_t)ELF64_R_SYM(rs[i].r_info);
+            if (sym_i < n_psyms && p_syms[sym_i].st_name < p_strtab->sh_size) {
+                const char *sn = p_strs + p_syms[sym_i].st_name;
+                if ((strcmp(sn, "__glo_ext_get") == 0 || strcmp(sn, "__glo_ext_set") == 0) &&
+                    !sym_map_get(&live_syms, sn, &dummy_addr)) {
+                    need_ext_stubs = true;
+                }
             }
         }
     }
 
     /* Layout of remote patch image:
-     *   [0 .. text_sz]                .text
-     *   [rodata_off ..]               .rodata
+     *   [0 .. rx_cur]                 all RX/RO loaded sections (.text*, .rodata*)
      *   [ext_code_off ..]             optional 167-byte __glo_ext_get/set stubs
-     *   [got_off ..]                  8-byte local GOT slots (GOTTPOFF etc.)
-     *   [veneer_off ..]               14-byte jmp [rip+0] veneers (up to n_relas)
+     *   [got_off ..]                  8-byte local GOT slots (GOTPCREL*, GOTTPOFF)
+     *   [veneer_off ..]               14-byte jmp [rip+0] veneers
+     *   -- page boundary (4096B) --
+     *   [rw_off .. total_sz]          optional RW loaded sections (.data*, .bss*)
      */
-    uint64_t text_sz = p_text->sh_size;
-    uint64_t rodata_off = align_up_u64(text_sz, 16);
-    uint64_t rodata_sz = p_rodata ? p_rodata->sh_size : 0;
-    uint64_t ext_code_off = align_up_u64(rodata_off + rodata_sz, 16);
+    uint64_t ext_code_off = align_up_u64(rx_cur, 16);
     uint64_t ext_code_sz = need_ext_stubs ? sizeof(G_EXT_STUBS) : 0;
     uint64_t got_off = align_up_u64(ext_code_off + ext_code_sz, 8);
-    uint64_t got_cap = (n_relas + 4) * 8;
+    uint64_t got_cap = (total_relas + 8) * 8;
     uint64_t veneer_off = align_up_u64(got_off + got_cap, 16);
-    uint64_t veneer_cap = (n_relas + 4) * 16;
-    uint64_t total_sz = align_up_u64(veneer_off + veneer_cap, 4096);
+    uint64_t veneer_cap = (total_relas + 8) * 16;
+    uint64_t rx_pages_sz = align_up_u64(veneer_off + veneer_cap, 4096);
+
+    uint64_t rw_off = rx_pages_sz;
+    uint64_t rw_cur = rw_off;
+    bool has_rw = false;
+    for (size_t si = 1; si < p_shnum; si++) {
+        const Elf64_Shdr *sh = &p_shdrs[si];
+        if (!(sh->sh_flags & SHF_ALLOC) || !(sh->sh_flags & SHF_WRITE)) continue;
+        if (sh->sh_type != SHT_PROGBITS && sh->sh_type != SHT_NOBITS) continue;
+        const char *sname = (sh->sh_name < p_shstr->sh_size) ? (p_shnames + sh->sh_name) : "";
+        if (strcmp(sname, "__patchable_function_entries") == 0) continue;
+        if (sh->sh_type == SHT_PROGBITS && sh->sh_offset + sh->sh_size > plen) continue;
+        uint64_t al = sh->sh_addralign > 16 ? sh->sh_addralign : 16;
+        rw_cur = align_up_u64(rw_cur, al);
+        sec_loaded[si] = true;
+        sec_remote_off[si] = rw_cur;
+        rw_cur += sh->sh_size;
+        has_rw = true;
+    }
+    uint64_t total_sz = has_rw ? align_up_u64(rw_cur, 4096) : rx_pages_sz;
+    uint64_t rw_pages_sz = total_sz - rx_pages_sz;
 
     uint64_t near_hint = find_near_free_hint(maps, nmaps, exe_text_anchor, total_sz);
 
@@ -897,6 +988,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
     int32_t *tids = NULL;
     size_t ntids = 0;
     if (attach_all_threads(pid, &tids, &ntids, err_buf, err_cap) != 0) {
+        free(sec_loaded); free(sec_remote_off);
         sym_map_free(&live_syms); free(maps); free(redirs);
         return -1;
     }
@@ -926,6 +1018,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
     if (ptrace(PTRACE_GETREGS, main_tid, NULL, &orig_regs) != 0) {
         set_err(err_buf, err_cap, "hotpatch: GETREGS main thread failed: %s", strerror(errno));
         detach_all_threads(tids, ntids);
+        free(sec_loaded); free(sec_remote_off);
         sym_map_free(&live_syms); free(maps); free(redirs);
         return -1;
     }
@@ -943,6 +1036,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
                        MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0, &mm_ret, err_buf, err_cap) != 0) {
         ptrace(PTRACE_SETREGS, main_tid, NULL, &restore_regs);
         detach_all_threads(tids, ntids);
+        free(sec_loaded); free(sec_remote_off);
         sym_map_free(&live_syms); free(maps); free(redirs);
         return -1;
     }
@@ -955,6 +1049,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
             set_err(err_buf, err_cap, "hotpatch: remote mmap(%lu) failed: %ld", total_sz, mm_ret);
             ptrace(PTRACE_SETREGS, main_tid, NULL, &restore_regs);
             detach_all_threads(tids, ntids);
+            free(sec_loaded); free(sec_remote_off);
             sym_map_free(&live_syms); free(maps); free(redirs);
             return -1;
         }
@@ -972,6 +1067,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
             set_err(err_buf, err_cap, "hotpatch: remote side-table mmap failed");
             ptrace(PTRACE_SETREGS, main_tid, NULL, &restore_regs);
             detach_all_threads(tids, ntids);
+            free(sec_loaded); free(sec_remote_off);
             sym_map_free(&live_syms); free(maps); free(redirs);
             return -1;
         }
@@ -984,11 +1080,17 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
         set_err(err_buf, err_cap, "hotpatch: out of memory");
         ptrace(PTRACE_SETREGS, main_tid, NULL, &restore_regs);
         detach_all_threads(tids, ntids);
+        free(sec_loaded); free(sec_remote_off);
         sym_map_free(&live_syms); free(maps); free(redirs);
         return -1;
     }
-    memcpy(img, patch_obj + p_text->sh_offset, text_sz);
-    if (p_rodata && rodata_sz > 0) memcpy(img + rodata_off, patch_obj + p_rodata->sh_offset, rodata_sz);
+    for (size_t si = 1; si < p_shnum; si++) {
+        if (!sec_loaded[si]) continue;
+        const Elf64_Shdr *sh = &p_shdrs[si];
+        if (sh->sh_type == SHT_PROGBITS && sh->sh_size > 0) {
+            memcpy(img + sec_remote_off[si], patch_obj + sh->sh_offset, sh->sh_size);
+        }
+    }
     if (need_ext_stubs) {
         memcpy(img + ext_code_off, G_EXT_STUBS, sizeof(G_EXT_STUBS));
         memcpy(img + ext_code_off + EXT_GET_IMM_OFF, &ext_table_addr, 8);
@@ -998,72 +1100,105 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
     uint64_t got_cur = got_off;
     uint64_t veneer_cur = veneer_off;
     bool reloc_ok = true;
-    for (size_t i = 0; i < n_relas && reloc_ok; i++) {
-        uint64_t roff = p_relas[i].r_offset;
-        uint32_t rtype = (uint32_t)ELF64_R_TYPE(p_relas[i].r_info);
-        uint32_t si = (uint32_t)ELF64_R_SYM(p_relas[i].r_info);
-        int64_t addend = p_relas[i].r_addend;
-        size_t rel_sz = (rtype == R_X86_64_64) ? 8 : 4;
-        if (roff > text_sz || text_sz - roff < rel_sz || si >= n_psyms) {
-            set_err(err_buf, err_cap, "hotpatch: invalid relocation #%zu", i);
-            reloc_ok = false; break;
-        }
-        const Elf64_Sym *sym = &p_syms[si];
-        const char *sn = (sym->st_name < p_strtab->sh_size) ? (p_strs + sym->st_name) : "";
-        uint64_t place = remote_base + roff;
+    for (size_t rsec = 1; rsec < p_shnum && reloc_ok; rsec++) {
+        const Elf64_Shdr *rsh = &p_shdrs[rsec];
+        if (rsh->sh_type != SHT_RELA || rsh->sh_info >= p_shnum || !sec_loaded[rsh->sh_info]) continue;
+        if (rsh->sh_offset + rsh->sh_size > plen) continue;
+        const Elf64_Shdr *tsh = &p_shdrs[rsh->sh_info];
+        uint64_t t_base_off = sec_remote_off[rsh->sh_info];
+        uint64_t t_sz = tsh->sh_size;
+        const Elf64_Rela *rs = (const Elf64_Rela *)(patch_obj + rsh->sh_offset);
+        size_t nr = rsh->sh_size / sizeof(Elf64_Rela);
+        for (size_t i = 0; i < nr && reloc_ok; i++) {
+            uint64_t rel_off = rs[i].r_offset;
+            uint32_t rtype = (uint32_t)ELF64_R_TYPE(rs[i].r_info);
+            uint32_t si = (uint32_t)ELF64_R_SYM(rs[i].r_info);
+            int64_t addend = rs[i].r_addend;
+            size_t rel_sz = (rtype == R_X86_64_64) ? 8 : 4;
+            if (rel_off > t_sz || t_sz - rel_off < rel_sz || si >= n_psyms) {
+                set_err(err_buf, err_cap, "hotpatch: invalid relocation #%zu in sec %zu", i, rsec);
+                reloc_ok = false; break;
+            }
+            uint64_t roff = t_base_off + rel_off;
+            const Elf64_Sym *sym = &p_syms[si];
+            const char *sn = (sym->st_name < p_strtab->sh_size) ? (p_strs + sym->st_name) : "";
+            uint64_t place = remote_base + roff;
 
-        if (rtype == R_X86_64_GOTTPOFF) {
-            uint64_t slot_off = got_cur;
-            got_cur += 8;
-            memcpy(img + slot_off, &tls_tpoff, 8);
-            int64_t disp = (int64_t)(remote_base + slot_off) + addend - (int64_t)place;
-            int32_t d32 = (int32_t)disp;
-            memcpy(img + roff, &d32, 4);
-            continue;
-        }
-
-        uint64_t target = 0;
-        if (sym->st_shndx == 2 || strcmp(sn, ".rodata") == 0) {
-            target = remote_base + rodata_off + sym->st_value;
-        } else if (sym->st_shndx == 1) {
-            target = remote_base + sym->st_value;
-        } else if (need_ext_stubs && strcmp(sn, "__glo_ext_get") == 0) {
-            target = remote_base + ext_code_off + EXT_GET_OFF;
-        } else if (need_ext_stubs && strcmp(sn, "__glo_ext_set") == 0) {
-            target = remote_base + ext_code_off + EXT_SET_OFF;
-        } else if (!sym_map_get(&live_syms, sn, &target)) {
-            set_err(err_buf, err_cap, "hotpatch: unresolved relocation symbol '%s'", sn);
-            reloc_ok = false; break;
-        }
-
-        if (rtype == R_X86_64_64) {
-            uint64_t val = (uint64_t)((int64_t)target + addend);
-            memcpy(img + roff, &val, 8);
-        } else if (rtype == R_X86_64_PC32 || rtype == R_X86_64_PLT32) {
-            int64_t disp = (int64_t)target + addend - (int64_t)place;
-            if (disp >= INT32_MIN && disp <= INT32_MAX) {
+            if (rtype == R_X86_64_GOTTPOFF) {
+                uint64_t slot_off = got_cur;
+                got_cur += 8;
+                memcpy(img + slot_off, &tls_tpoff, 8);
+                int64_t disp = (int64_t)(remote_base + slot_off) + addend - (int64_t)place;
                 int32_t d32 = (int32_t)disp;
                 memcpy(img + roff, &d32, 4);
-            } else {
-                /* Emit 14-byte `jmp qword ptr [rip+0]; dq target` veneer inside patch buffer! */
-                uint64_t v_off = veneer_cur;
-                veneer_cur += 16;
-                static const uint8_t v_hdr[6] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };
-                memcpy(img + v_off, v_hdr, 6);
-                memcpy(img + v_off + 6, &target, 8);
-                int64_t vdisp = (int64_t)(remote_base + v_off) + addend - (int64_t)place;
-                if (vdisp < INT32_MIN || vdisp > INT32_MAX) {
-                    set_err(err_buf, err_cap, "hotpatch: veneer out of range for '%s'", sn);
+                continue;
+            }
+
+            uint64_t target = 0;
+            uint16_t sym_sh = sym->st_shndx;
+            if (sym_sh != SHN_UNDEF && sym_sh < p_shnum && sec_loaded[sym_sh]) {
+                target = remote_base + sec_remote_off[sym_sh] + sym->st_value;
+            } else if (need_ext_stubs && strcmp(sn, "__glo_ext_get") == 0) {
+                target = remote_base + ext_code_off + EXT_GET_OFF;
+            } else if (need_ext_stubs && strcmp(sn, "__glo_ext_set") == 0) {
+                target = remote_base + ext_code_off + EXT_SET_OFF;
+            } else if (!sym_map_get(&live_syms, sn, &target)) {
+                set_err(err_buf, err_cap, "hotpatch: unresolved relocation symbol '%s'", sn);
+                reloc_ok = false; break;
+            }
+
+            if (rtype == R_X86_64_GOTPCREL || rtype == R_X86_64_GOTPCRELX || rtype == R_X86_64_REX_GOTPCRELX) {
+                uint64_t slot_off = got_cur;
+                got_cur += 8;
+                memcpy(img + slot_off, &target, 8);
+                int64_t disp = (int64_t)(remote_base + slot_off) + addend - (int64_t)place;
+                if (disp < INT32_MIN || disp > INT32_MAX) {
+                    set_err(err_buf, err_cap, "hotpatch: GOT slot out of range for '%s'", sn);
                     reloc_ok = false; break;
                 }
-                int32_t d32 = (int32_t)vdisp;
+                int32_t d32 = (int32_t)disp;
                 memcpy(img + roff, &d32, 4);
+            } else if (rtype == R_X86_64_64) {
+                uint64_t val = (uint64_t)((int64_t)target + addend);
+                memcpy(img + roff, &val, 8);
+            } else if (rtype == R_X86_64_32 || rtype == R_X86_64_32S) {
+                int64_t val = (int64_t)target + addend;
+                if ((rtype == R_X86_64_32S && (val < INT32_MIN || val > INT32_MAX)) ||
+                    (rtype == R_X86_64_32 && ((uint64_t)val > UINT32_MAX))) {
+                    set_err(err_buf, err_cap, "hotpatch: 32-bit absolute reloc out of range for '%s'", sn);
+                    reloc_ok = false; break;
+                }
+                uint32_t v32 = (uint32_t)val;
+                memcpy(img + roff, &v32, 4);
+            } else if (rtype == R_X86_64_PC32 || rtype == R_X86_64_PLT32) {
+                int64_t disp = (int64_t)target + addend - (int64_t)place;
+                if (disp >= INT32_MIN && disp <= INT32_MAX) {
+                    int32_t d32 = (int32_t)disp;
+                    memcpy(img + roff, &d32, 4);
+                } else {
+                    /* Emit 14-byte `jmp qword ptr [rip+0]; dq target` veneer inside patch buffer! */
+                    uint64_t v_off = veneer_cur;
+                    veneer_cur += 16;
+                    static const uint8_t v_hdr[6] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };
+                    memcpy(img + v_off, v_hdr, 6);
+                    memcpy(img + v_off + 6, &target, 8);
+                    int64_t vdisp = (int64_t)(remote_base + v_off) + addend - (int64_t)place;
+                    if (vdisp < INT32_MIN || vdisp > INT32_MAX) {
+                        set_err(err_buf, err_cap, "hotpatch: veneer out of range for '%s'", sn);
+                        reloc_ok = false; break;
+                    }
+                    int32_t d32 = (int32_t)vdisp;
+                    memcpy(img + roff, &d32, 4);
+                }
+            } else {
+                set_err(err_buf, err_cap, "hotpatch: unsupported relocation type %u for '%s'", rtype, sn);
+                reloc_ok = false; break;
             }
-        } else {
-            set_err(err_buf, err_cap, "hotpatch: unsupported relocation type %u for '%s'", rtype, sn);
-            reloc_ok = false; break;
         }
     }
+
+    free(sec_loaded);
+    free(sec_remote_off);
 
     if (!reloc_ok) {
         free(img);
@@ -1073,7 +1208,7 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
         return -1;
     }
 
-    /* 8. Copy relocated patch buffer into target process & flip to RX (W^X) */
+    /* 8. Copy relocated patch buffer into target process & enforce strict W^X (RX + optional RW) */
     if (remote_write_mem(pid, remote_base, img, total_sz) != 0) {
         set_err(err_buf, err_cap, "hotpatch: failed to write patch image to 0x%lx: %s", remote_base, strerror(errno));
         free(img);
@@ -1086,7 +1221,11 @@ int32_t glo_hp_inject_patch(int32_t pid, const uint8_t *patch_obj, int64_t patch
 
     int64_t mp_ret = 0;
     (void)remote_syscall(main_tid, inject_ip, &orig_regs, SYS_mprotect,
-                         remote_base, total_sz, PROT_READ | PROT_EXEC, 0, 0, 0, &mp_ret, err_buf, err_cap);
+                         remote_base, rx_pages_sz, PROT_READ | PROT_EXEC, 0, 0, 0, &mp_ret, err_buf, err_cap);
+    if (has_rw && rw_pages_sz > 0) {
+        (void)remote_syscall(main_tid, inject_ip, &orig_regs, SYS_mprotect,
+                             remote_base + rw_off, rw_pages_sz, PROT_READ | PROT_WRITE, 0, 0, 0, &mp_ret, err_buf, err_cap);
+    }
 
     /* 9. Atomically patch each redirected function's 5-byte NOP entry! */
     SavedSite *saved = (SavedSite *)calloc(nredirs, sizeof(SavedSite));

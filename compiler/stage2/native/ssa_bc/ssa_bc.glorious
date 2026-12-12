@@ -12,7 +12,7 @@ use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_x
     os_available_parallelism, par_join};
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use std::host::{Clock, monotonic};
+use std::host::{Clock, monotonic, run_host, env};
 use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, Clause,
     Sig, CExport, EXP_C, INLINE_ALWAYS, INLINE_NEVER, tm_next, GPU_F32_SQRT, GPU_F32_RSQRT,
     GPU_F32_RCP, GPU_F32_ABS, GPU_F32_MIN, GPU_F32_MAX, GPU_POPC_U32};
@@ -38,8 +38,8 @@ use crate::stage2::native::bitcode::{BC_NONE, LINK_EXTERNAL, LINK_INTERNAL, LINK
     PA_WRITABLE, BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn,
     add_global, add_fn, add_mod_const, BcDbgFile, BcDbgSubprogram, BcDbgField, BcDbgType,
     IrDbgDeclare, finalize_bc_debug, IrTy, IrParamAttr, pa_none, IrSym, IrVal, IrConst, IrInst,
-    IrFnBody, new_ir_fn_body, intern_ir_ty, intern_fn_attrs, stream_fn_body,
-    encode_module_with_bodies};
+    IrFnBody, new_ir_fn_body, intern_ir_ty, intern_fn_attrs, intern_fn_attrs_patchable,
+    stream_fn_body, encode_module_with_bodies};
 
 // Return-value register promotion plan for `fastcc` functions:
 //   kind = 0: emit SProg signature as-is
@@ -483,10 +483,40 @@ fn rot_ext_rt_id(nm: &str) -> usize {
     else { SNO }
 }
 
+pub fn sfn_llvm_sym_name(f: &SFn) -> String { sfn_sym_name(f) }
+
 fn sfn_sym_name(f: &SFn) -> String {
     if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
     else if(not(f.sym_name.is_empty())) { clone(&f.sym_name) }
     else { "__glo_fn_" + f.id }
+}
+
+fn is_llvm_hotpatch_triple(triple: &str) -> Bool {
+    triple.is_empty()
+        or {
+            triple.starts_with("x86_64") and { triple.contains("linux") }
+                and { not(triple.contains("android")) }
+        }
+}
+
+fn hotpatch_active_for_count(n_fns: usize) -> Bool {
+    run_host(fn() {
+        match(env(String::from("GLORIOUS_HOTPATCH_META"))) {
+            Ok(Some(v)) =>
+                if(v.as_str() == "0") { false }
+                else if(v.as_str() == "1") { true }
+                else { n_fns < 1024usize },
+            _ => n_fns < 1024usize
+        }
+    })
+}
+
+fn is_hotpatch_boundary_fn(f: &SFn, names: &Vec<String>) -> Bool {
+    if(f.blocks.len() == 0 or { f.cold }) { return(false, @is_hotpatch_boundary_fn) };
+    if(is_exported_sfn(f)) { return(true, @is_hotpatch_boundary_fn) };
+    if(f.core_id < names.len() and { not(names[f.core_id].is_empty()) }) {
+        names[f.core_id].as_bytes()[0] != 37u8
+    } else { false }
 }
 
 fn hex_u64(v: i64) -> String {
@@ -3485,7 +3515,7 @@ fn emit_shard_bc(
     promos: &Vec<RetPromo>,
     arg_promos: &Vec<Vec<usize>>,
     ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
-    triple: &str, datalayout: &str
+    triple: &str, datalayout: &str, patchable_fns: &Vec<Bool>
 ) -> Vec<u8> {
     emit_shard_bc_ex(
         sp,
@@ -3500,7 +3530,8 @@ fn emit_shard_bc(
         triple,
         datalayout,
         true,
-        false
+        false,
+        patchable_fns
     )
 }
 
@@ -3511,7 +3542,39 @@ fn emit_shard_bc_ex(
     promos: &Vec<RetPromo>,
     arg_promos: &Vec<Vec<usize>>,
     ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
-    triple: &str, datalayout: &str, allow_auto_ai: Bool, local_ai_only: Bool
+    triple: &str, datalayout: &str, allow_auto_ai: Bool, local_ai_only: Bool,
+    patchable_fns: &Vec<Bool>
+) -> Vec<u8> {
+    let empty_ov: HashMap<usize, String> = HashMap::new();
+    emit_shard_bc_core(
+        sp,
+        shard_fns,
+        use_fastcc,
+        promos,
+        arg_promos,
+        ext_ref,
+        pure_leaf,
+        is_data_shard,
+        multi_shard,
+        triple,
+        datalayout,
+        allow_auto_ai,
+        local_ai_only,
+        patchable_fns,
+        false,
+        &empty_ov
+    )
+}
+
+fn emit_shard_bc_core(
+    sp: &SProg,
+    shard_fns: &Vec<usize>,
+    use_fastcc: &Vec<Bool>,
+    promos: &Vec<RetPromo>,
+    arg_promos: &Vec<Vec<usize>>,
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
+    triple: &str, datalayout: &str, allow_auto_ai: Bool, local_ai_only: Bool,
+    patchable_fns: &Vec<Bool>, patch_mode: Bool, sym_overrides: &HashMap<usize, String>
 ) -> Vec<u8> {
     let (mut m, n_fns, n_exts, n_stats, n_globs) = (
         new_bc_mod(),
@@ -3593,11 +3656,16 @@ fn emit_shard_bc_ex(
         0usize,
         Vec::filled(n_stats, 0usize)
     );
+    let any_hp = patchable_fns.len() > 0;
     for(0..n_globs) { gi => if(need_glob[gi]) {
         let g = &sp.globals[gi];
         let gty = intern_ir_ty(&mut m, IrTy::Bytes(if(g.size > 0) { g.size } else { 8 }));
-        let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(gty)) } else { BC_NONE };
-        let link = if(multi_shard or { g.is_global }) { LINK_EXTERNAL } else { LINK_INTERNAL };
+        let init = if(not(patch_mode) and { is_data_shard }) {
+            add_mod_const(&mut m, BcConst::Null(gty))
+        } else { BC_NONE };
+        let link = if(multi_shard or { g.is_global } or { any_hp } or { patch_mode }) {
+            LINK_EXTERNAL
+        } else { LINK_INTERNAL };
         glob_vid[gi] = add_global(
             &mut m,
             BcGlobal {
@@ -3614,7 +3682,9 @@ fn emit_shard_bc_ex(
     }; };
     if(need_tls) {
         let tty = intern_ir_ty(&mut m, IrTy::Bytes(64));
-        let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(tty)) } else { BC_NONE };
+        let init = if(not(patch_mode) and { is_data_shard }) {
+            add_mod_const(&mut m, BcConst::Null(tty))
+        } else { BC_NONE };
         tls_vid = add_global(
             &mut m,
             BcGlobal {
@@ -3622,16 +3692,17 @@ fn emit_shard_bc_ex(
                 val_ty: tty,
                 is_const: false,
                 init: init,
-                linkage: if(multi_shard) { LINK_EXTERNAL } else { LINK_INTERNAL },
+                linkage: if(multi_shard or { any_hp } or { patch_mode }) { LINK_EXTERNAL }
+                else { LINK_INTERNAL },
                 align: 8,
-                tls: 1,
+                tls: if(patch_mode) { 3 } else { 1 },
                 unnamed_addr: false
             }
         )
     };
     let (mut stat_by_name, stat_link): (HashMap<String, usize>, usize) = (
         HashMap::new(),
-        if(multi_shard) { LINK_LINKONCE_ODR } else { LINK_INTERNAL }
+        if(multi_shard and { not(patch_mode) }) { LINK_LINKONCE_ODR } else { LINK_INTERNAL }
     );
     for(0..n_stats) { sid => if(need_stat[sid]) {
         let raw = &sp.statics[sid];
@@ -4281,9 +4352,15 @@ fn emit_shard_bc_ex(
             ty_fn(&mut m, false, rt, pts),
             if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C }
         );
-        let link = if(is_avail) { LINK_AVAIL_EXT }
-        else if(not(is_def) or { is_exp } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL }
-        else { LINK_INTERNAL };
+        let is_hp = fi < patchable_fns.len() and { patchable_fns[fi] };
+        let link = if(patch_mode) {
+            if(in_shard[fi]) { LINK_EXTERNAL }
+            else if(is_def) { LINK_INTERNAL }
+            else { LINK_EXTERNAL }
+        } else if(is_avail) { LINK_AVAIL_EXT }
+        else if(not(is_def) or { is_exp } or { is_hp } or { multi_shard and { ext_ref[fi] } }) {
+            LINK_EXTERNAL
+        } else { LINK_INTERNAL };
         let is_cold = f.cold;
         let use_auto_ai = is_def
             and {
@@ -4306,18 +4383,23 @@ fn emit_shard_bc_ex(
             MemEffect::Writes => 0usize
         };
         let ret_noundef = not(is_exp) and { is_scalar_or_ptr_ir(eff_rty) };
-        let aid = intern_fn_attrs(
+        let aid = intern_fn_attrs_patchable(
             &mut m,
             if(is_def or { is_cold }) { fn_h } else { 0 },
             mk,
             ret_noundef,
-            &pa
+            &pa,
+            is_def and { is_hp }
         );
+        let bc_fn_name = match(HashMap::get(sym_overrides, &fi)) {
+            Some(ov) => clone(ov),
+            None => sfn_sym_name(f)
+        };
         fn_vid[fi] = n_globals
             + add_fn(
                 &mut m,
                 BcFn {
-                    name: sfn_sym_name(f),
+                    name: bc_fn_name,
                     fn_ty: fty,
                     ret_ty: rt,
                     n_params: n_p_eff,
@@ -4454,7 +4536,8 @@ fn emit_shards_par(
     hi: usize,
     multi: Bool,
     triple: &str,
-    datalayout: &str
+    datalayout: &str,
+    patchable_fns: &Vec<Bool>
 ) -> Vec<Vec<u8>> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
@@ -4471,7 +4554,8 @@ fn emit_shards_par(
                     lo == 0,
                     multi,
                     triple,
-                    datalayout
+                    datalayout,
+                    patchable_fns
                 )
             ])
         } else { Vec::new() }
@@ -4498,7 +4582,8 @@ fn emit_shards_par(
                         mid,
                         multi,
                         triple,
-                        datalayout
+                        datalayout,
+                        patchable_fns
                     );
                     0
                 },
@@ -4515,7 +4600,8 @@ fn emit_shards_par(
                         hi,
                         multi,
                         triple,
-                        datalayout
+                        datalayout,
+                        patchable_fns
                     );
                     0
                 }
@@ -4523,6 +4609,62 @@ fn emit_shards_par(
         };
         Vec::append(&mut l, r); l
     }
+}
+
+// Compile a minimal patch closure (`patch_fn_ids`) into a relocatable LLVM `.bc` module
+// whose exported entrypoints use `patch_sym_names` (SysV `CC_C`, 5-byte NOP entry, no
+// body-dependent ABI promotions) and whose unpatched callees resolve to `live_sym_map`.
+pub fn emit_llvm_patch_bc(
+    sp: &SProg,
+    patch_fn_ids: &Vec<usize>,
+    patch_sym_names: &Vec<String>,
+    live_sym_map: &HashMap<usize, String>,
+    target: &str
+) -> Result<Vec<u8>, String> {
+    let ((triple, datalayout), n_fns) = (target_bc_meta(target), sp.fns.len());
+    let mut patchable_fns = Vec::filled(n_fns, false);
+    let mut sym_ov: HashMap<usize, String> = HashMap::new();
+    for(0..patch_fn_ids.len()) {
+        k =>
+            let fi = patch_fn_ids[k];
+            if(fi < n_fns) {
+                patchable_fns[fi] = true;
+                if(k < patch_sym_names.len()) {
+                    HashMap::insert(&mut sym_ov, fi, clone(&patch_sym_names[k])); ()
+                };
+            };
+    };
+    for(0..n_fns) {
+        fi =>
+            if(not(HashMap::contains_key(&sym_ov, &fi))) {
+                if(HashMap::get(live_sym_map, &fi)) {
+                    lsym => HashMap::insert(&mut sym_ov, fi, clone(lsym)); ()
+                };
+            };
+    };
+    let use_fastcc = Vec::filled(n_fns, false);
+    let promos = map_n(n_fns) { _ => RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false } };
+    let arg_promos = map_n(n_fns) { fi => Vec::filled(sp.fns[fi].params.len(), 0usize) };
+    let ext_ref = Vec::filled(n_fns, false);
+    let pure_leaf = Vec::filled(n_fns, false);
+    Ok(emit_shard_bc_core(
+        sp,
+        patch_fn_ids,
+        &use_fastcc,
+        &promos,
+        &arg_promos,
+        &ext_ref,
+        &pure_leaf,
+        false,
+        false,
+        triple.as_str(),
+        datalayout.as_str(),
+        false,
+        false,
+        &patchable_fns,
+        true,
+        &sym_ov
+    ))
 }
 
 fn mod_key_of(name: &str) -> String {
@@ -4656,7 +4798,14 @@ pub fn emit_sprog_bc_shards_full(
     };
     let n_live = live_fns.len();
     let (taken, c_abi) = find_addr_taken(sp);
-    let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
+    let hp_mode = is_llvm_hotpatch_triple(triple.as_str()) and { sp.has_main }
+        and { hotpatch_active_for_count(n_fns) };
+    let patchable_fns = if(hp_mode) {
+        map_n(n_fns) { fi => is_hotpatch_boundary_fn(&sp.fns[fi], names) }
+    } else { Vec::new() };
+    let use_fastcc = map_n(n_fns) {
+        fi => not(c_abi[fi]) and { not(hp_mode and { patchable_fns[fi] }) }
+    };
     let (promos, arg_promos) = compute_abi_promos(sp, &use_fastcc, &taken);
     if(n_shards <= 1 or { n_live < 24 }) {
         let ext_ref = Vec::filled(n_fns, false);
@@ -4674,7 +4823,8 @@ pub fn emit_sprog_bc_shards_full(
                     true,
                     false,
                     triple.as_str(),
-                    datalayout.as_str()
+                    datalayout.as_str(),
+                    &patchable_fns
                 )
             ]),
             @emit_sprog_bc_shards_full
@@ -5010,7 +5160,8 @@ pub fn emit_sprog_bc_shards_full(
                             si == 0,
                             multi,
                             triple.as_str(),
-                            datalayout.as_str()
+                            datalayout.as_str(),
+                            &patchable_fns
                         )
                     )
                 };
@@ -5029,7 +5180,8 @@ pub fn emit_sprog_bc_shards_full(
             eff,
             multi,
             triple.as_str(),
-            datalayout.as_str()
+            datalayout.as_str(),
+            &patchable_fns
         )
     }
 }
@@ -5156,37 +5308,67 @@ pub fn module_ssa_bc_shards_opt(
     dbg: &SDebugInfo,
     opt_level: usize
 ) -> Result<Vec<Vec<u8>>, String> {
+    match(module_ssa_bc_shards_opt_with_sp(
+        p,
+        ctors,
+        n_shards,
+        lib_mode,
+        raw_exports,
+        target,
+        dbg,
+        opt_level,
+        false
+    )) {
+        Ok((shs, _)) => Ok(shs),
+        Err(e) => Err(e)
+    }
+}
+
+pub fn module_ssa_bc_shards_opt_with_sp(
+    p: &mut Program,
+    ctors: &Vec<String>,
+    n_shards: usize,
+    lib_mode: Bool,
+    raw_exports: Bool,
+    target: &str,
+    dbg: &SDebugInfo,
+    opt_level: usize,
+    keep_sp: Bool
+) -> Result<(Vec<Vec<u8>>, Option<SProg>), String> {
     let no_inline_user = (opt_level == 0) or { n_shards > 1 and { has_multi_user_mods(&p.names) } };
     let inline_small = opt_level > 0;
     if(not(dbg.enabled)) {
         if(no_inline_user) {
             let mut pm = prepare_module_base_debug(p, ctors, lib_mode, false, true) else {
-                e => return(Err(e), @module_ssa_bc_shards_opt)
+                e => return(Err(e), @module_ssa_bc_shards_opt_with_sp)
             };
             match(build_ssa_full_prepared(p, &mut pm, lib_mode, raw_exports, inline_small, false)) {
                 Err(e) => Err(e),
                 Ok(mut sp) =>
                     if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
-                    Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+                    let shs = emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level);
+                    Ok((shs, if(keep_sp) { Some(sp) } else { None }))
             }
         } else {
             match(build_ssa_full(p, ctors, lib_mode, raw_exports, false)) {
                 Err(e) => Err(e),
                 Ok(mut sp) =>
                     if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
-                    Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+                    let shs = emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level);
+                    Ok((shs, if(keep_sp) { Some(sp) } else { None }))
             }
         }
     } else {
         let mut pm = prepare_module_base_debug(p, ctors, lib_mode, false, true) else {
-            e => return(Err(e), @module_ssa_bc_shards_opt)
+            e => return(Err(e), @module_ssa_bc_shards_opt_with_sp)
         };
         match(lower_full_to_ssa_debug(p, &mut pm, lib_mode, raw_exports, false)) {
             Err(e) => Err(e),
             Ok(mut sp) =>
                 attach_debug_info_to_sprog(p, &mut sp, dbg);
                 opt_sprog_for_llvm(&mut sp);
-                Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+                let shs = emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level);
+                Ok((shs, if(keep_sp) { Some(sp) } else { None }))
         }
     }
 }
@@ -6323,6 +6505,7 @@ fn stable_sym_digits(key: &str) -> String {
 pub struct CoreShardPlan {
     pub single_shard: Bool,
     pub single_bc: Vec<u8>,
+    pub single_sp: Option<SProg>,
     pub st: Option<FullProgState>,
     pub triple: String,
     pub datalayout: String,
@@ -6356,9 +6539,13 @@ fn finish_single_shard_plan(
             if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
             let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
             let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
+            let (tr, _) = target_bc_meta(target);
+            let keep_sp = is_llvm_hotpatch_triple(tr.as_str()) and { sp.has_main }
+                and { hotpatch_active_for_count(sp.fns.len()) };
             Ok(CoreShardPlan {
                 single_shard: true,
                 single_bc: bc,
+                single_sp: if(keep_sp) { Some(sp) } else { None },
                 st: None,
                 triple: String::new(),
                 datalayout: String::new(),
@@ -6757,6 +6944,7 @@ pub fn plan_ssa_bc_shards(
                 Ok(CoreShardPlan {
                     single_shard: true,
                     single_bc: bc,
+                    single_sp: Some(sp),
                     st: None,
                     triple: clone(&triple),
                     datalayout: clone(&datalayout),
@@ -7194,6 +7382,7 @@ pub fn plan_ssa_bc_shards(
         Ok(CoreShardPlan {
             single_shard: false,
             single_bc: Vec::new(),
+            single_sp: None,
             st: Some(st),
             triple: triple,
             datalayout: datalayout,
@@ -7216,7 +7405,8 @@ pub fn plan_ssa_bc_shards(
 fn emit_dirty_bc_par(
     lo: usize, hi: usize, dirty_shards: &Vec<usize>, dirty_sfns: &Vec<Vec<usize>>, sp: &SProg,
     use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>,
-    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, triple: &str, datalayout: &str, allow_auto_ai: Bool
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, triple: &str, datalayout: &str, allow_auto_ai: Bool,
+    patchable_fns: &Vec<Bool>
 ) -> Vec<(usize, Vec<u8>)> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
@@ -7234,7 +7424,8 @@ fn emit_dirty_bc_par(
             triple,
             datalayout,
             allow_auto_ai,
-            true
+            true,
+            patchable_fns
         );
         Vec::from_array([(si, bc)])
     } else {
@@ -7259,7 +7450,8 @@ fn emit_dirty_bc_par(
                     pure_leaf,
                     triple,
                     datalayout,
-                    allow_auto_ai
+                    allow_auto_ai,
+                    patchable_fns
                 );
                 0
             },
@@ -7277,7 +7469,8 @@ fn emit_dirty_bc_par(
                     pure_leaf,
                     triple,
                     datalayout,
-                    allow_auto_ai
+                    allow_auto_ai,
+                    patchable_fns
                 );
                 0
             }
@@ -7394,7 +7587,14 @@ pub fn emit_dirty_ssa_bc_shards(
     if(plan.opt_level > 0) {
         opt_sprog_selective(&mut sp, &ext_ref, plan.live_core.len())
     };
-    let use_fastcc = map_n(n_sfn) { sid => not(c_abi[sid]) };
+    let hp_mode = is_llvm_hotpatch_triple(plan.triple.as_str()) and { sp.has_main }
+        and { hotpatch_active_for_count(plan.live_core.len()) };
+    let patchable_fns = if(hp_mode) {
+        map_n(n_sfn) { sid => is_hotpatch_boundary_fn(&sp.fns[sid], &p.names) }
+    } else { Vec::new() };
+    let use_fastcc = map_n(n_sfn) {
+        sid => not(c_abi[sid]) and { not(hp_mode and { patchable_fns[sid] }) }
+    };
     let (promos, arg_promos) = compute_abi_promos_ex(
         &sp,
         &use_fastcc,
@@ -7448,7 +7648,8 @@ pub fn emit_dirty_ssa_bc_shards(
             &pure_leaf,
             plan.triple.as_str(),
             plan.datalayout.as_str(),
-            allow_ai
+            allow_ai,
+            &patchable_fns
         ))
     } else {
         Ok(map_n(dirty_shards.len()) {
@@ -7469,7 +7670,8 @@ pub fn emit_dirty_ssa_bc_shards(
                         plan.triple.as_str(),
                         plan.datalayout.as_str(),
                         allow_ai,
-                        true
+                        true,
+                        &patchable_fns
                     )
                 )
         })

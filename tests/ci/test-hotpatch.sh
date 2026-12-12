@@ -1,9 +1,9 @@
 #!/bin/sh
 # End-to-end Zero-Overhead Live Binary Hotpatching CI Test Suite (`tests/ci/test-hotpatch.sh`).
 #
-# Proves live in-process patching of NORMAL Glorious binaries (compiled with
-# `GLORIOUS_BACKEND=x86`, NO `--hot` flag!) across 5 comprehensive tests:
-#   1. Zero-overhead binary checks: 5-byte NOP prologues (`0f 1f 44 00 00`) &
+# Proves live in-process patching of NORMAL Glorious binaries (both default
+# LLVM backend AND `GLORIOUS_BACKEND=x86`, NO `--hot` flag!) across 5 comprehensive tests:
+#   1. Zero-overhead binary checks: 5-byte NOP prologues (`0f 1f 44 00 00/08`) &
 #      non-loaded `.note.glorious.meta` (`sh_flags = 0`, 0 bytes RAM at runtime)
 #   2. Live PID hotpatch (`v1 -> v2`) with zero restart & live state preservation
 #   3. Multi-patch (`v2 -> v3`) with automatic inlined-callee closure expansion +
@@ -36,11 +36,14 @@ if [ ! -x "$PATCH" ]; then
 fi
 PID1=""
 PID2=""
+PID3=""
 cleanup() {
     [ -n "$PID1" ] && kill -9 "$PID1" 2>/dev/null || true
     [ -n "$PID2" ] && kill -9 "$PID2" 2>/dev/null || true
+    [ -n "$PID3" ] && kill -9 "$PID3" 2>/dev/null || true
     [ -n "$PID1" ] && rm -f "/tmp/glorious-patch-$PID1.state" "/tmp/g2-hot-adapt-$PID1.glorious" 2>/dev/null || true
     [ -n "$PID2" ] && rm -f "/tmp/glorious-patch-$PID2.state" "/tmp/g2-hot-adapt-$PID2.glorious" 2>/dev/null || true
+    [ -n "$PID3" ] && rm -f "/tmp/glorious-patch-$PID3.state" "/tmp/g2-hot-adapt-$PID3.glorious" 2>/dev/null || true
     rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
@@ -77,8 +80,12 @@ wait_for_lines() {
     return 1
 }
 
+HOTPATCH_BACKENDS=${HOTPATCH_BACKENDS:-"llvm x86"}
+for CUR_BACKEND in $HOTPATCH_BACKENDS; do
 echo "============================================================"
-echo "TEST 1: Zero-overhead normal binary (NOP5 + .note.glorious.meta)"
+echo "Running 5 live hotpatch tests for backend: $CUR_BACKEND"
+echo "============================================================"
+echo "TEST 1 [$CUR_BACKEND]: Zero-overhead normal binary (NOP5 + .note.glorious.meta)"
 echo "============================================================"
 
 cat > "$work/app.glorious" << 'EOF'
@@ -114,8 +121,13 @@ fn main() {
 }
 EOF
 
-GLORIOUS_RT="$rt" GLORIOUS_BACKEND=x86 GLORIOUS_NO_CACHE=1 \
-    "$G" native "$work/app.glorious" -o "$work/app" --library "$lib"
+if [ "$CUR_BACKEND" = "x86" ]; then
+    GLORIOUS_RT="$rt" GLORIOUS_BACKEND=x86 GLORIOUS_NO_CACHE=1 \
+        "$G" native "$work/app.glorious" -o "$work/app" --library "$lib"
+else
+    GLORIOUS_RT="$rt" GLORIOUS_NO_CACHE=1 \
+        "$G" native "$work/app.glorious" -o "$work/app" --library "$lib"
+fi
 
 # Verify .note.glorious.meta has Address=0 & sh_flags=0 (NOT loaded into RAM!)
 meta_line=$(readelf -WS "$work/app" | grep '\.note\.glorious\.meta')
@@ -126,14 +138,26 @@ if readelf -Wl "$work/app" | grep -q '\.note\.glorious\.meta'; then
     exit 1
 fi
 
-# Verify 5-byte single-instruction NOP (`0f 1f 44 00 00`) at user function entry!
-objdump -d "$work/app" | grep -A 2 "<__glo_x86_" | grep -q "0f 1f 44 00 00" || {
-    echo "FAIL: missing 5-byte NOP (0f 1f 44 00 00) at function entry" >&2
+# Verify 5-byte single-instruction NOP (`0f 1f 44 00 00` on x86, `0f 1f 44 00 08` on LLVM) at user function entry!
+if [ "$CUR_BACKEND" = "x86" ]; then
+    objdump -d "$work/app" | grep -A 2 "<__glo_x86_" | grep -q "0f 1f 44 00 00" || {
+        echo "FAIL: missing 5-byte NOP (0f 1f 44 00 00) at x86 function entry" >&2
+        exit 1
+    }
+else
+    objdump -d "$work/app" | grep -A 2 "<__glo_fn_" | grep -qE "0f 1f 44 00 (00|08)" || {
+        echo "FAIL: missing 5-byte NOP (0f 1f 44 00 08) at LLVM function entry" >&2
+        exit 1
+    }
+fi
+
+# Verify --inspect reads metadata & detects backend + inlined callee `bonus_calc` inside `compute`
+"$PATCH" --inspect "$work/app" > "$work/inspect.out"
+grep -q "backend=$CUR_BACKEND" "$work/inspect.out" || {
+    echo "FAIL: --inspect did not report backend=$CUR_BACKEND" >&2
+    cat "$work/inspect.out" >&2
     exit 1
 }
-
-# Verify --inspect reads metadata & detects inlined callee `bonus_calc` inside `compute`
-"$PATCH" --inspect "$work/app" > "$work/inspect.out"
 grep -q "fn compute .*inlined=\[bonus_calc\]" "$work/inspect.out" || {
     echo "FAIL: --inspect did not report inlined=[bonus_calc] on compute" >&2
     cat "$work/inspect.out" >&2
@@ -352,8 +376,13 @@ fn main() {
 }
 EOF
 
-GLORIOUS_RT="$rt" GLORIOUS_BACKEND=x86 GLORIOUS_NO_CACHE=1 \
-    "$G" native "$work/evol_v1.glorious" -o "$work/evol" --library "$lib"
+if [ "$CUR_BACKEND" = "x86" ]; then
+    GLORIOUS_RT="$rt" GLORIOUS_BACKEND=x86 GLORIOUS_NO_CACHE=1 \
+        "$G" native "$work/evol_v1.glorious" -o "$work/evol" --library "$lib"
+else
+    GLORIOUS_RT="$rt" GLORIOUS_NO_CACHE=1 \
+        "$G" native "$work/evol_v1.glorious" -o "$work/evol" --library "$lib"
+fi
 
 "$work/yama_exec" "$work/evol" > "$work/run2.log" 2>&1 &
 PID2=$!
@@ -667,6 +696,126 @@ wait_for_lines "$work/run2.log" $((n_now + 2))
 echo "  PID2 still alive and ticking untouched: $(tail -n 1 "$work/run2.log")"
 echo "PASS TEST 5: All 4 static safety rejections enforced with live PID untouched"
 
+# ============================================================
+# TEST 6 [llvm]: Cached default build + LLVM -O2 direct-callee inline closure
+#   A medium helper function (too large for SSA inliner, so in direct_callees
+#   only, NOT inlined_callees) gets inlined by LLVM -O2 into `compute`.
+#   Also compiled WITHOUT GLORIOUS_NO_CACHE=1 to exercise the cached shard plan.
+# ============================================================
+if [ "$CUR_BACKEND" = "llvm" ]; then
 echo "============================================================"
-echo "ALL 5 LIVE HOTPATCH TESTS PASSED!"
+echo "TEST 6 [llvm]: Cached build + LLVM -O2 direct-callee inline closure"
+echo "============================================================"
+cat > "$work/llvmi.glorious" <<'EOF'
+use std::host::{run_host, sleep, println};
+use std::time::{Duration};
+
+struct State { counter: i64, acc: i64 }
+
+fn heavy_step(x: i64, d: i64) -> i64 {
+    if(d <= 0i64) { x * 3 + 7 } else { heavy_step(x + d, d - 1i64) + d * 2 }
+}
+
+#[inline(never)]
+fn compute(s: &mut State) -> i64 {
+    s.counter = s.counter + 1;
+    let v = heavy_step(s.counter, 3i64);
+    s.acc = s.acc + v;
+    v
+}
+
+fn main() {
+    run_host(fn() {
+        let mut st = State { counter: 0, acc: 0 };
+        let mut i = 0;
+        while({ i < 600 }) {
+            let v = compute(&mut st);
+            println(("llvmi c=" + st.counter + " v=" + v).as_str());
+            sleep(Duration::from_millis(50));
+            i = i + 1
+        }
+    })
+}
+EOF
+
+# Compile with default cache enabled (NO GLORIOUS_NO_CACHE=1!)
+GLORIOUS_RT="$rt" "$G" native "$work/llvmi.glorious" -o "$work/llvmi" --library "$lib" --cache-dir "$work/cache"
+
+"$work/yama_exec" "$work/llvmi" > "$work/run3.log" 2>&1 &
+PID3=$!
+wait_for_lines "$work/run3.log" 4
+line_v1=$(tail -n 1 "$work/run3.log")
+echo "  llvmi v1 live (PID=$PID3): $line_v1"
+
+cat > "$work/llvmi_v2.glorious" <<'EOF'
+use std::host::{run_host, sleep, println};
+use std::time::{Duration};
+
+struct State { counter: i64, acc: i64 }
+
+fn heavy_step(x: i64, d: i64) -> i64 {
+    if(d <= 0i64) { x * 3 + 7 + 100000 } else { heavy_step(x + d, d - 1i64) + d * 2 }
+}
+
+#[inline(never)]
+fn compute(s: &mut State) -> i64 {
+    s.counter = s.counter + 1;
+    let v = heavy_step(s.counter, 3i64);
+    s.acc = s.acc + v;
+    v
+}
+
+fn main() {
+    run_host(fn() {
+        let mut st = State { counter: 0, acc: 0 };
+        let mut i = 0;
+        while({ i < 600 }) {
+            let v = compute(&mut st);
+            println(("llvmi c=" + st.counter + " v=" + v).as_str());
+            sleep(Duration::from_millis(50));
+            i = i + 1
+        }
+    })
+}
+EOF
+
+"$PATCH" "$PID3" "$work/llvmi_v2.glorious" --library "$lib" | tee "$work/patch6.out"
+grep -q "llvm-inlinable modified callee" "$work/patch6.out" || {
+    echo "FAIL TEST 6: expected llvm-inlinable modified callee expansion for LLVM -O2 direct-callee inline closure" >&2
+    cat "$work/patch6.out" >&2
+    kill -9 "$PID3" 2>/dev/null || true
+    exit 1
+}
+n_after3=$(wc -l < "$work/run3.log")
+wait_for_lines "$work/run3.log" $((n_after3 + 3))
+line_v2=$(tail -n 1 "$work/run3.log")
+echo "  llvmi v2 live (PID=$PID3): $line_v2"
+val_v2=$(echo "$line_v2" | sed -n 's/.*v=\([0-9]*\).*/\1/p')
+if [ -z "$val_v2" ] || [ "$val_v2" -lt 100000 ]; then
+    echo "FAIL TEST 6: expected v >= 100000 after LLVM -O2 direct-callee inline closure patch, got: $line_v2" >&2
+    cat "$work/run3.log" >&2
+    kill -9 "$PID3" 2>/dev/null || true
+    exit 1
+fi
+kill -9 "$PID3" 2>/dev/null || true
+rm -f "/tmp/glorious-patch-$PID3.state" "/tmp/g2-hot-adapt-$PID3.glorious" "$work/run3.log" "$work/llvmi" 2>/dev/null || true
+echo "PASS TEST 6: Cached build + LLVM -O2 direct-callee inline closure live patch verified"
+fi
+
+# Clean up live PIDs for this backend iteration
+[ -n "$PID1" ] && kill -9 "$PID1" 2>/dev/null || true
+[ -n "$PID2" ] && kill -9 "$PID2" 2>/dev/null || true
+[ -n "$PID1" ] && rm -f "/tmp/glorious-patch-$PID1.state" "/tmp/g2-hot-adapt-$PID1.glorious" 2>/dev/null || true
+[ -n "$PID2" ] && rm -f "/tmp/glorious-patch-$PID2.state" "/tmp/g2-hot-adapt-$PID2.glorious" 2>/dev/null || true
+PID1=""
+PID2=""
+rm -f "$work/run1.log" "$work/run2.log" "$work/app" "$work/evol"
+
+echo "============================================================"
+echo "ALL 5 LIVE HOTPATCH TESTS PASSED FOR BACKEND: $CUR_BACKEND!"
+echo "============================================================"
+done
+
+echo "============================================================"
+echo "ALL LIVE HOTPATCH TESTS PASSED (BACKENDS: $HOTPATCH_BACKENDS)!"
 echo "============================================================"
