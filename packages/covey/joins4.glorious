@@ -30,7 +30,8 @@
 // 0
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Single, Relation, OneToMany, ManyToMany, Relates, Related, To, From, to};
+use ecs::{App, World, Entity, Query, Single, Relation, OneToMany, ManyToMany, Relates, Related, To,
+    From, to};
 use std::vec::sort;
 
 use std::vec::{Vec};
@@ -50,12 +51,20 @@ impl Use<[0, *]> for Tagged {}
 struct Log(Vec<(i64, i64)>, usize)
 
 fn fill_squads(members: &mut Query<(&Name, To<InSquad, (&mut Fuel,)>)>) {
-    members.for_each() { name, squad => match(squad) { Some((mut fuel,)) => fuel.0 = fuel.0 + name.0;, None => () }; }
+    members.for_each() {
+        name, squad => if(squad) { __v => let (mut fuel,) = __v; fuel.0 = fuel.0 + name.0 };
+    }
 }
 fn fill_members(squads: &mut Query<(From<InSquad, &mut Fuel>,), (ecs::With<Name>,)>) {
-    squads.for_each() { (members,) =>
-        let mut members = members;
-        while({ match(std::vec::Vec::pop(&mut members)) { Some(mut fuel) => fuel.0 = fuel.0 + 1000; true, None => false } }) { () };
+    squads.for_each() {
+        (members,) =>
+            let mut members = members;
+            while({
+                match(std::vec::Vec::pop(&mut members)) {
+                    Some(mut fuel) => fuel.0 = fuel.0 + 1000; true,
+                    None => false
+                }
+            }) { () };
     }
 }
 
@@ -64,29 +73,52 @@ fn lines(all: Vec<(i64, String)>) -> Vec<String> {
     for(0..len_at(&all)) { i => let entry = &all[i]; Vec::push(&mut keys, entry.0); };
     let keys = sort(&keys);
     let mut out = Vec::new();
-    for(0..len_at(&keys)) { k =>
-        for(0..len_at(&all)) { j => let entry = &all[j]; if(entry.0 == keys[k]) { Vec::push(&mut out, keys[k].to_string() + " " + entry.1.as_str()) }; };
-};
+    for(0..len_at(&keys)) {
+        k =>
+            for(0..len_at(&all)) {
+                j =>
+                    let entry = &all[j];
+                    if(entry.0 == keys[k]) {
+                        Vec::push(&mut out, keys[k].to_string() + " " + entry.1.as_str())
+                    };
+            };
+    };
     out
 }
 fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => println(&xs[i]); } }
-fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
+fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> {
+    match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 }
+}
 
-fn watch(members: &mut Query<(&Name, To<InSquad, (&Name,)>), (Related<InSquad>,)>, trees: &mut Query<(&Name, From<InSquad, From<InSquad, Entity>>)>, log: &mut Single<(&mut Log,), ()>) {
+fn watch(
+    members: &mut Query<(&Name, To<InSquad, (&Name,)>), (Related<InSquad>,)>,
+    trees: &mut Query<(&Name, From<InSquad, From<InSquad, Entity>>)>,
+    log: &mut Single<(&mut Log,), ()>
+) {
     let mut seen = Vec::new();
-    members.for_each() { name, squad => Vec::push(&mut seen, (name.0, match(squad) { Some((s,)) => s.0, None => 0 - 1 })); };
-    let mut below = 0;
-    trees.for_each() { name, children =>
-        if(name.0 == 0) {
-            for(0..len_at(&children)) { i => below = below + 1 + len_at(&children[i]); }
-        };
+    members.for_each() {
+        name, squad =>
+            Vec::push(&mut seen, (name.0, match(squad) { Some((s,)) => s.0, None => 0 - 1 }));
     };
-    match(log.get_mut()) { Some((mut l,)) => l.0 = seen; l.1 = below;, None => () }
+    let mut below = 0;
+    trees.for_each() {
+        name, children =>
+            if(name.0 == 0) {
+                for(0..len_at(&children)) { i => below = below + 1 + len_at(&children[i]); }
+            };
+    };
+    if(log.get_mut()) { __v => let (mut l,) = __v; l.0 = seen; l.1 = below }; ()
 }
 
 fn main() -> i64 {
-    let mut app = App::new().relation<InSquad>().relation<Tagged>().register<Name>().register<Fuel>()
-        .add_systems(Update, fill_squads).add_systems(Update, fill_members).build();
+    let mut app = App::new()
+        .relation<InSquad>()
+        .relation<Tagged>()
+        .register<Name>()
+        .register<Fuel>()
+        .add_systems(Update, fill_squads)
+        .add_systems(Update, fill_members)
+        .build();
     let alpha = app.world.spawn_bundle((Name(10), Fuel(0)));
     let beta = app.world.spawn_bundle((Name(11), Fuel(0)));
     let m1 = app.world.spawn_bundle((Name(1), Fuel(0), InSquad.to(alpha)));
@@ -97,29 +129,47 @@ fn main() -> i64 {
     discard(app.world.relate(m1, Tagged, beta));
     discard(app.world.relate(m2, Tagged, beta));
     app.emit(&Update);
-    println(fuel(&app.world, alpha).to_string() + " " + fuel(&app.world, beta).to_string().as_str());
-    println(fuel(&app.world, m1).to_string() + " " + fuel(&app.world, m2).to_string().as_str() + " " + fuel(&app.world, m3).to_string().as_str());
+    println(fuel(&app.world, alpha).to_string() + " "
+        + fuel(&app.world, beta).to_string().as_str());
+    println(fuel(&app.world, m1).to_string() + " " + fuel(&app.world, m2).to_string().as_str() + " "
+        + fuel(&app.world, m3).to_string().as_str());
 
     let mut rows = Vec::new();
-    app.world.query<(&Name, To<InSquad, (&Name,)>, From<InSquad, &Name>)>().for_each() { n, to, from =>
-        let t = match(to) { Some((t,)) => t.0, None => 0 - 1 };
-        let mut fs = Vec::new();
-        for(0..len_at(&from)) { i => Vec::push(&mut fs, from[i].0); };
-        let sorted = sort(fs); Vec::push(&mut rows, (n.0, t.to_string() + " " + format_debug(&sorted).as_str()));
-    };
+    app
+        .world
+        .query<(&Name, To<InSquad, (&Name,)>, From<InSquad, &Name>)>()
+        .for_each() {
+            n, to, from =>
+                let t = match(to) { Some((t,)) => t.0, None => 0 - 1 };
+                let mut fs = Vec::new();
+                for(0..len_at(&from)) { i => Vec::push(&mut fs, from[i].0); };
+                let sorted = sort(fs);
+                Vec::push(&mut rows, (n.0, t.to_string() + " " + format_debug(&sorted).as_str()));
+        };
     say_all(lines(rows));
     let mut tags = Vec::new();
-    app.world.query<(&Name, To<Tagged, &Name>, From<Tagged, &Name>)>().for_each() { n, to, from =>
-        let mut ts = Vec::new();
-        for(0..len_at(&to)) { i => Vec::push(&mut ts, to[i].0); };
-        let mut fs = Vec::new();
-        for(0..len_at(&from)) { k => Vec::push(&mut fs, from[k].0); };
-        let ts = sort(ts); let fs = sort(fs); Vec::push(&mut tags, (n.0, format_debug(&ts) + " " + format_debug(&fs).as_str()));
-    };
+    app
+        .world
+        .query<(&Name, To<Tagged, &Name>, From<Tagged, &Name>)>()
+        .for_each() {
+            n, to, from =>
+                let mut ts = Vec::new();
+                for(0..len_at(&to)) { i => Vec::push(&mut ts, to[i].0); };
+                let mut fs = Vec::new();
+                for(0..len_at(&from)) { k => Vec::push(&mut fs, from[k].0); };
+                let ts = sort(ts);
+                let fs = sort(fs);
+                Vec::push(&mut tags, (n.0, format_debug(&ts) + " " + format_debug(&fs).as_str()));
+        };
     say_all(lines(tags));
     println("--");
 
-    let mut app = App::new().relation<InSquad>().register<Name>().register<Log>().add_systems(Update, watch).build();
+    let mut app = App::new()
+        .relation<InSquad>()
+        .register<Name>()
+        .register<Log>()
+        .add_systems(Update, watch)
+        .build();
     let top = app.world.spawn_bundle((Name(0),));
     let mid = app.world.spawn_bundle((Name(1),));
     let leaf = app.world.spawn_bundle((Name(2),));
@@ -127,16 +177,20 @@ fn main() -> i64 {
     discard(app.world.relate(leaf, InSquad, mid));
     let log = app.world.spawn_bundle((Log(Vec::new(), 0),));
     app.emit(&Update);
-    match(app.world.get<Log>(log)) {
-        Some(l) =>
-            let mut firsts = Vec::new();
-            for(0..len_at(&l.0)) { i => Vec::push(&mut firsts, l.0[i].0 * 100 + l.0[i].1); };
-            let sorted = (sort(firsts));
-            let mut shown = Vec::new();
-            for(0..len_at(&sorted)) { k => Vec::push(&mut shown, String::from("(") + (sorted[k] / 100).to_string().as_str() + ", " + (sorted[k] % 100).to_string().as_str() + ")"); };
-            println(String::from("[") + std::text::join(shown, ", ").as_str() + "]");
-            println(l.1),
-        None => ()
-    };
+    if(app.world.get<Log>(log)) { l =>
+        let mut firsts = Vec::new();
+        for(0..len_at(&l.0)) { i => Vec::push(&mut firsts, l.0 [i].0 * 100 + l.0 [i].1); };
+        let sorted = (sort(firsts));
+        let mut shown = Vec::new();
+        for(0..len_at(&sorted)) {
+            k =>
+                Vec::push(
+                    &mut shown,
+                    String::from("(") + (sorted[k] / 100).to_string().as_str() + ", "
+                        + (sorted[k] % 100).to_string().as_str() + ")"
+                );
+        };
+        println(String::from("[") + std::text::join(shown, ", ").as_str() + "]");
+        println(l.1) };
     0
 }

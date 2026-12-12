@@ -19,10 +19,14 @@ pub enum STy { Void, I1, I8, I16, I32, I64, F16, F32, F64, Ptr }
 impl Use<[0, *]> for STy {}
 
 pub fn u64_bits(x: i64) -> u64 {
-    if(x >= 0i64) { x as u64 } else { int_or(int_and(x, 9223372036854775807i64) as u64, 9223372036854775808u64) }
+    if(x >= 0i64) { x as u64 } else {
+        int_or(int_and(x, 9223372036854775807i64) as u64, 9223372036854775808u64)
+    }
 }
 pub fn i64_bits(x: u64) -> i64 {
-    if(x < 9223372036854775808u64) { x as i64 } else { int_or(int_and(x, 9223372036854775807u64) as i64, -9223372036854775807i64 - 1i64) }
+    if(x < 9223372036854775808u64) { x as i64 } else {
+        int_or(int_and(x, 9223372036854775807u64) as i64, -9223372036854775807i64 - 1i64)
+    }
 }
 pub fn sty_tag(t: STy) -> i64 {
     match(t) {
@@ -32,16 +36,47 @@ pub fn sty_tag(t: STy) -> i64 {
 }
 pub fn sty_eq(a: STy, b: STy) -> Bool { sty_tag(a) == sty_tag(b) }
 pub fn sty_bytes(t: STy) -> usize {
-    match(t) { STy::Void => 0, STy::I1 => 1, STy::I8 => 1, STy::I16 => 2, STy::F16 => 2, STy::I32 => 4, STy::F32 => 4, _ => 8 }
+    match(t) {
+        STy::Void => 0,
+        STy::I1 => 1,
+        STy::I8 => 1,
+        STy::I16 => 2,
+        STy::F16 => 2,
+        STy::I32 => 4,
+        STy::F32 => 4,
+        _ => 8
+    }
 }
 pub fn sty_name(t: STy) -> &'static str {
     match(t) {
         STy::Void => "void", STy::I1 => "i1", STy::I8 => "i8", STy::I16 => "i16", STy::I32 => "i32",
-        STy::I64 => "i64", STy::F16 => "f16", STy::F32 => "f32", STy::F64 => "f64", STy::Ptr => "ptr"
+        STy::I64 => "i64",
+        STy::F16 => "f16",
+        STy::F32 => "f32",
+        STy::F64 => "f64",
+        STy::Ptr => "ptr"
     }
 }
 
-pub enum SBin { Add, Sub, Mul, SDiv, UDiv, SRem, URem, And, Or, Xor, Shl, LShr, AShr, FAdd, FSub, FMul, FDiv }
+pub enum SBin {
+    Add,
+    Sub,
+    Mul,
+    SDiv,
+    UDiv,
+    SRem,
+    URem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    LShr,
+    AShr,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv
+}
 impl Use<[0, *]> for SBin {}
 
 pub enum SCmp { Eq, Ne, SLt, SLe, SGt, SGe, ULt, ULe, UGt, UGe, FOEq, FONe, FOLt, FOLe, FOGt, FOGe }
@@ -55,7 +90,10 @@ impl Use<[0, *]> for StructHint {}
 
 pub enum SOp {
     Nop, Copy(usize), ConstInt(i64), ConstF32(u32), ConstF64(u64),
-    Bin(SBin, usize, usize), CheckedBin(usize, usize, usize), Cmp(SCmp, usize, usize), Cast(SCast, usize),
+    Bin(SBin, usize, usize),
+    CheckedBin(usize, usize, usize),
+    Cmp(SCmp, usize, usize),
+    Cast(SCast, usize),
     Select(usize, usize, usize), Fma(usize, usize, usize),
     SlotLoad(usize), SlotStore(usize, usize),
     StackAddr(usize), PtrAdd(usize, usize), Load(usize, usize), Store(usize, usize, usize),
@@ -69,7 +107,16 @@ pub enum SOp {
 }
 impl Use<[0, *]> for SOp {}
 
-pub struct SInst { pub res: usize, pub ty: STy, pub op: SOp, pub dead: Bool, pub fast: Bool, pub range_hi: usize, pub align_hint: usize, pub loc_sid: usize }
+pub struct SInst {
+    pub res: usize,
+    pub ty: STy,
+    pub op: SOp,
+    pub dead: Bool,
+    pub fast: Bool,
+    pub range_hi: usize,
+    pub align_hint: usize,
+    pub loc_sid: usize
+}
 impl Use<[0, *]> for SInst {}
 
 pub enum STerm {
@@ -81,7 +128,12 @@ pub enum STerm {
 }
 impl Use<[0, *]> for STerm {}
 
-pub struct SBlock { pub params: Vec<usize>, pub insts: Vec<usize>, pub term: STerm, pub hint: StructHint }
+pub struct SBlock {
+    pub params: Vec<usize>,
+    pub insts: Vec<usize>,
+    pub term: STerm,
+    pub hint: StructHint
+}
 pub struct SSlot { pub ty: STy, pub init_zero: Bool }
 impl Use<[0, *]> for SSlot {}
 pub struct SFrameBuf { pub size: usize, pub align: usize }
@@ -167,10 +219,20 @@ pub struct SFn {
     pub args: Vec<usize>, pub sw_cases: Vec<(i64, usize)>,
     pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize,
     pub max_threads: usize, pub min_blocks: usize, pub fast_math: Bool, pub cold: Bool,
-    pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize,
-    pub mem_kind: MemEffect, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>,
+    pub req_threads: usize,
+    pub max_nreg: usize,
+    pub gpu_flags: usize,
+    pub ro_mask: usize,
+    pub ptr_mask: usize,
+    pub mem_kind: MemEffect,
+    pub is_acyclic: Bool,
+    pub is_unw_ret: Bool,
+    pub param_attrs: Vec<String>,
     pub dbg_name: String, pub dbg_file: usize, pub dbg_line: usize, pub dbg_col: usize,
-    pub dbg_body_line: usize, pub dbg_ret_line: usize, pub dbg_ret_col: usize, pub dbg_calls: Vec<SCallLoc>,
+    pub dbg_body_line: usize,
+    pub dbg_ret_line: usize,
+    pub dbg_ret_col: usize,
+    pub dbg_calls: Vec<SCallLoc>,
     pub dbg_vars: Vec<SDbgVar>,
     pub sym_name: String, pub has_p2i: Bool
 }
@@ -181,7 +243,10 @@ pub struct SProg {
     pub fns: Vec<SFn>, pub main_fn: usize, pub has_main: Bool,
     pub statics: Vec<Vec<u8>>, pub ext_names: Vec<String>,
     pub globals: Vec<SGlobal>, pub has_tls: Bool, pub raw_main: Bool,
-    pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<(String, String)>, pub dbg_types: Vec<SDbgType>
+    pub dbg_enabled: Bool,
+    pub dbg_main_file: usize,
+    pub dbg_files: Vec<(String, String)>,
+    pub dbg_types: Vec<SDbgType>
 }
 
 pub fn new_sprog() -> SProg {
@@ -194,7 +259,13 @@ pub fn new_sprog() -> SProg {
 
 pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
     SFn {
-        id: id, core_id: core_id, name: name, export_kind: SNO, export_sym: String::new(), is_pub: false, inline_hint: 0,
+        id: id,
+        core_id: core_id,
+        name: name,
+        export_kind: SNO,
+        export_sym: String::new(),
+        is_pub: false,
+        inline_hint: 0,
         params: Vec::new(), ret_ty: ret_ty, ret_tys: Vec::new(), val_tys: Vec::new(),
         insts: Vec::new(), blocks: Vec::new(), args: Vec::new(), sw_cases: Vec::new(),
         slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0,
@@ -208,65 +279,201 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
     }
 }
 
-pub fn sfn_val(f: &mut SFn, ty: STy) -> usize { let v = f.val_tys.len(); Vec::push(&mut f.val_tys, ty); v }
+pub fn sfn_val(f: &mut SFn, ty: STy) -> usize {
+    let v = f.val_tys.len();
+    Vec::push(&mut f.val_tys, ty);
+    v
+}
 pub fn sfn_block(f: &mut SFn) -> usize {
     let b = f.blocks.len();
-    Vec::push(&mut f.blocks, SBlock { params: Vec::new(), insts: Vec::new(), term: STerm::Unreachable, hint: StructHint::None });
+    Vec::push(
+        &mut f.blocks,
+        SBlock {
+            params: Vec::new(),
+            insts: Vec::new(),
+            term: STerm::Unreachable,
+            hint: StructHint::None
+        }
+    );
     b
 }
 pub fn open_block(f: &mut SFn) -> OpenBlock { OpenBlock { id: sfn_block(f) } }
 pub fn blk_id(b: &OpenBlock) -> usize { b.id }
-pub fn close_term(f: &mut SFn, b: OpenBlock, term: STerm) { let OpenBlock { id } = b; f.blocks[id].term = term }
+pub fn close_term(f: &mut SFn, b: OpenBlock, term: STerm) {
+    let OpenBlock { id } = b;
+    f.blocks[id].term = term
+}
 pub fn sfn_set_term(f: &mut SFn, bb: usize, term: STerm) { f.blocks[bb].term = term }
-pub fn sfn_block_param(f: &mut SFn, bb: usize, ty: STy) -> usize { let v = sfn_val(f, ty); Vec::push(&mut f.blocks[bb].params, v); v }
+pub fn sfn_block_param(f: &mut SFn, bb: usize, ty: STy) -> usize {
+    let v = sfn_val(f, ty);
+    Vec::push(&mut f.blocks[bb].params, v);
+    v
+}
 pub fn sfn_push_args(f: &mut SFn, xs: &Vec<usize>) -> Span {
-    let s = f.args.len(); for(0..xs.len()) { i => Vec::push(&mut f.args, xs[i]) }; Span { start: s, len: xs.len() }
+    let s = f.args.len();
+    for(0..xs.len()) { i => Vec::push(&mut f.args, xs[i]) };
+    Span { start: s, len: xs.len() }
 }
 pub fn sfn_emit(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: res,
+            ty: ty,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: 0,
+            align_hint: 0,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_loc(f: &mut SFn, bb: usize, ty: STy, op: SOp, loc_sid: usize) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: loc_sid });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: res,
+            ty: ty,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: 0,
+            align_hint: 0,
+            loc_sid: loc_sid
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_fast(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: true, range_hi: 0, align_hint: 0, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: res,
+            ty: ty,
+            op: op,
+            dead: false,
+            fast: true,
+            range_hi: 0,
+            align_hint: 0,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_ranged(f: &mut SFn, bb: usize, ty: STy, op: SOp, range_hi: usize) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: range_hi, align_hint: 0, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: res,
+            ty: ty,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: range_hi,
+            align_hint: 0,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_aligned(f: &mut SFn, bb: usize, ty: STy, op: SOp, align_hint: usize) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: res,
+            ty: ty,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: 0,
+            align_hint: align_hint,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_void(f: &mut SFn, bb: usize, op: SOp) -> usize {
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: SNO,
+            ty: STy::Void,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: 0,
+            align_hint: 0,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); idx
 }
 pub fn sfn_emit_void_aligned(f: &mut SFn, bb: usize, op: SOp, align_hint: usize) -> usize {
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0, align_hint: align_hint, loc_sid: SNO });
+    let idx = f.insts.len();
+    Vec::push(
+        &mut f.insts,
+        SInst {
+            res: SNO,
+            ty: STy::Void,
+            op: op,
+            dead: false,
+            fast: false,
+            range_hi: 0,
+            align_hint: align_hint,
+            loc_sid: SNO
+        }
+    );
     Vec::push(&mut f.blocks[bb].insts, idx); idx
 }
-pub fn sfn_slot(f: &mut SFn, ty: STy) -> usize { let id = f.slots.len(); Vec::push(&mut f.slots, SSlot { ty: ty, init_zero: true }); id }
+pub fn sfn_slot(f: &mut SFn, ty: STy) -> usize {
+    let id = f.slots.len();
+    Vec::push(&mut f.slots, SSlot { ty: ty, init_zero: true });
+    id
+}
 pub fn sfn_frame_buf(f: &mut SFn, size: usize, align: usize) -> usize {
     let id = f.frame_bufs.len();
-    Vec::push(&mut f.frame_bufs, SFrameBuf { size: if(size > 0) { size } else { 1 }, align: if(align > 0) { align } else { 1 } }); id
+    Vec::push(
+        &mut f.frame_bufs,
+        SFrameBuf {
+            size: if(size > 0) { size } else { 1 },
+            align: if(align > 0) { align } else { 1 }
+        }
+    );
+    id
 }
 
 pub fn sop_is_pure(op: SOp) -> Bool {
     match(op) {
-        SOp::Nop => true, SOp::Copy(_) => true, SOp::ConstInt(_) => true, SOp::ConstF32(_) => true, SOp::ConstF64(_) => true,
-        SOp::Bin(b, _, _) => not(b is SBin::SDiv or { b is SBin::UDiv } or { b is SBin::SRem } or { b is SBin::URem }),
-        SOp::Cmp(_, _, _) => true, SOp::Cast(_, _) => true, SOp::Select(_, _, _) => true, SOp::Fma(_, _, _) => true, SOp::Ctpop(_) => true,
-        SOp::StackAddr(_) => true, SOp::PtrAdd(_, _) => true, SOp::StaticAddr(_) => true, SOp::FnAddr(_) => true,
+        SOp::Nop => true,
+        SOp::Copy(_) => true,
+        SOp::ConstInt(_) => true,
+        SOp::ConstF32(_) => true,
+        SOp::ConstF64(_) => true,
+        SOp::Bin(b, _, _) =>
+            not(b is SBin::SDiv or { b is SBin::UDiv } or { b is SBin::SRem }
+                or { b is SBin::URem }),
+        SOp::Cmp(_, _, _) => true,
+        SOp::Cast(_, _) => true,
+        SOp::Select(_, _, _) => true,
+        SOp::Fma(_, _, _) => true,
+        SOp::Ctpop(_) => true,
+        SOp::StackAddr(_) => true,
+        SOp::PtrAdd(_, _) => true,
+        SOp::StaticAddr(_) => true,
+        SOp::FnAddr(_) => true,
         SOp::GlobalAddr(_) => true, SOp::TlsAddr(_) => true,
         SOp::GpuPrim(k, _) => k <= 14 or { k >= 26 and { k <= 57 } },
         _ => false
@@ -277,138 +484,249 @@ pub fn sop_has_side_effect(op: SOp) -> Bool {
     op is SOp::SlotStore(_, _) or { op is SOp::Store(_, _, _) } or { op is SOp::Memcpy(_, _, _) }
         or { op is SOp::Alloc(_, _) } or { op is SOp::Free(_) } or { op is SOp::Realloc(_, _, _) }
         or { op is SOp::AtomicLoad(_, _) } or { op is SOp::AtomicStore(_, _, _) }
-        or { op is SOp::AtomicCas(_, _, _, _) } or { op is SOp::AtomicRmw(_, _, _, _) } or { op is SOp::AtomicFence }
-        or { op is SOp::Call(_, _) } or { op is SOp::CallExt(_, _) } or { op is SOp::CallInd(_, _) }
-        or { op is SOp::GpuMem(_, _) }
+        or { op is SOp::AtomicCas(_, _, _, _) } or { op is SOp::AtomicRmw(_, _, _, _) }
+        or { op is SOp::AtomicFence } or { op is SOp::Call(_, _) } or { op is SOp::CallExt(_, _) }
+        or { op is SOp::CallInd(_, _) } or { op is SOp::GpuMem(_, _) }
 }
 
 // ---------------------------------------------------------------- Readable SSA text formatter (`glorious2 ssa`)
 
 fn bin_name(b: SBin) -> &'static str {
     match(b) {
-        SBin::Add => "add", SBin::Sub => "sub", SBin::Mul => "mul", SBin::SDiv => "sdiv", SBin::UDiv => "udiv",
-        SBin::SRem => "srem", SBin::URem => "urem", SBin::And => "and", SBin::Or => "or", SBin::Xor => "xor",
+        SBin::Add => "add",
+        SBin::Sub => "sub",
+        SBin::Mul => "mul",
+        SBin::SDiv => "sdiv",
+        SBin::UDiv => "udiv",
+        SBin::SRem => "srem",
+        SBin::URem => "urem",
+        SBin::And => "and",
+        SBin::Or => "or",
+        SBin::Xor => "xor",
         SBin::Shl => "shl", SBin::LShr => "lshr", SBin::AShr => "ashr",
         SBin::FAdd => "fadd", SBin::FSub => "fsub", SBin::FMul => "fmul", SBin::FDiv => "fdiv"
     }
 }
 fn cmp_name(c: SCmp) -> &'static str {
     match(c) {
-        SCmp::Eq => "eq", SCmp::Ne => "ne", SCmp::SLt => "slt", SCmp::SLe => "sle", SCmp::SGt => "sgt", SCmp::SGe => "sge",
+        SCmp::Eq => "eq",
+        SCmp::Ne => "ne",
+        SCmp::SLt => "slt",
+        SCmp::SLe => "sle",
+        SCmp::SGt => "sgt",
+        SCmp::SGe => "sge",
         SCmp::ULt => "ult", SCmp::ULe => "ule", SCmp::UGt => "ugt", SCmp::UGe => "uge",
-        SCmp::FOEq => "foeq", SCmp::FONe => "fone", SCmp::FOLt => "folt", SCmp::FOLe => "fole", SCmp::FOGt => "fogt", SCmp::FOGe => "foge"
+        SCmp::FOEq => "foeq",
+        SCmp::FONe => "fone",
+        SCmp::FOLt => "folt",
+        SCmp::FOLe => "fole",
+        SCmp::FOGt => "fogt",
+        SCmp::FOGe => "foge"
     }
 }
 fn cast_name(c: SCast) -> &'static str {
     match(c) {
-        SCast::ZExt => "zext", SCast::SExt => "sext", SCast::Trunc => "trunc", SCast::Bitcast => "bitcast",
-        SCast::SIToFP => "sitofp", SCast::UIToFP => "uitofp", SCast::FPToSI => "fptosi", SCast::FPToUI => "fptoui",
+        SCast::ZExt => "zext",
+        SCast::SExt => "sext",
+        SCast::Trunc => "trunc",
+        SCast::Bitcast => "bitcast",
+        SCast::SIToFP => "sitofp",
+        SCast::UIToFP => "uitofp",
+        SCast::FPToSI => "fptosi",
+        SCast::FPToUI => "fptoui",
         SCast::FPExt => "fpext", SCast::FPTrunc => "fptrunc"
     }
 }
 
 fn push_arg_list(out: &mut String, f: &SFn, sp: Span) {
     out.push('(');
-    for(0..sp.len) { i => if(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i])) };
+    for(0..sp.len) {
+        i => if(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i]))
+    };
     out.push(')')
 }
 
 pub fn format_ssa(sp: &SProg) -> String {
     let mut out = String::with_capacity(8192);
-    for(0..sp.fns.len()) { fi =>
-        let f = &sp.fns[fi];
-        let kind_s = if(f.export_kind == 1) { "gpu_kernel " } else if(f.export_kind == 2) { "spirv_compute " }
-            else if(f.export_kind == 3) { "spirv_vertex " } else if(f.export_kind == 4) { "spirv_fragment " }
+    for(0..sp.fns.len()) {
+        fi =>
+            let f = &sp.fns[fi];
+            let kind_s = if(f.export_kind == 1) { "gpu_kernel " }
+            else if(f.export_kind == 2) { "spirv_compute " }
+            else if(f.export_kind == 3) { "spirv_vertex " }
+            else if(f.export_kind == 4) { "spirv_fragment " }
             else if(f.export_kind == EXP_C) { "export " } else { "" };
-        push_parts(&mut out, (kind_s, "fn @", f.name.as_str(), "("));
-        for(0..f.params.len()) { i =>
-            if(i > 0) { out.push_str(", ") };
-            let v = f.params[i]; push_parts(&mut out, ("v", v, ": ", sty_name(f.val_tys[v])))
-        };
-        push_parts(&mut out, (") -> ", sty_name(f.ret_ty), " {\n"));
-        for(0..f.blocks.len()) { bi =>
-            let blk = &f.blocks[bi];
-            push_parts(&mut out, ("  bb", bi));
-            if(blk.params.len() > 0) {
-                out.push('(');
-                for(0..blk.params.len()) { pi =>
-                    if(pi > 0) { out.push_str(", ") };
-                    let pv = blk.params[pi]; push_parts(&mut out, ("v", pv, ": ", sty_name(f.val_tys[pv])))
-                };
-                out.push(')')
+            push_parts(&mut out, (kind_s, "fn @", f.name.as_str(), "("));
+            for(0..f.params.len()) {
+                i =>
+                    if(i > 0) { out.push_str(", ") };
+                    let v = f.params[i];
+                    push_parts(&mut out, ("v", v, ": ", sty_name(f.val_tys[v])))
             };
-            match(blk.hint) {
-                StructHint::Selection(m) => push_parts(&mut out, ("  ; select merge=bb", m)),
-                StructHint::Loop(m, c) => push_parts(&mut out, ("  ; loop merge=bb", m, " cont=bb", c)),
-                StructHint::None => ()
-            };
-            out.push_str(":\n");
-            for(0..blk.insts.len()) { k =>
-                let inst = f.insts[blk.insts[k]];
-                if(not(inst.dead)) {
-                    out.push_str("    ");
-                    if(inst.res != SNO) { push_parts(&mut out, ("v", inst.res, ": ", sty_name(inst.ty), " = ")) };
-                    match(inst.op) {
-                        SOp::Nop => out.push_str("nop"),
-                        SOp::Copy(a) => push_parts(&mut out, ("copy v", a)),
-                        SOp::ConstInt(n) => push_parts(&mut out, ("const ", n)),
-                        SOp::ConstF32(b) => push_parts(&mut out, ("const.f32 ", b as i64)),
-                        SOp::ConstF64(b) => push_parts(&mut out, ("const.f64 ", i64_bits(b))),
-                        SOp::Bin(op, a, b) => push_parts(&mut out, (bin_name(op), " v", a, ", v", b)),
-                        SOp::CheckedBin(k, a, b) => push_parts(&mut out, ("checked.", k, " v", a, ", v", b)),
-                        SOp::Cmp(op, a, b) => push_parts(&mut out, ("cmp.", cmp_name(op), " v", a, ", v", b)),
-                        SOp::Cast(op, a) => push_parts(&mut out, (cast_name(op), " v", a)),
-                        SOp::Select(c, t, fv) => push_parts(&mut out, ("select v", c, ", v", t, ", v", fv)),
-                        SOp::Fma(a, b, c) => push_parts(&mut out, ("fma v", a, ", v", b, ", v", c)),
-                        SOp::SlotLoad(sl) => push_parts(&mut out, ("slot.load s", sl)),
-                        SOp::SlotStore(sl, v) => push_parts(&mut out, ("slot.store s", sl, ", v", v)),
-                        SOp::StackAddr(b) => push_parts(&mut out, ("stack.addr buf", b)),
-                        SOp::PtrAdd(p, o) => push_parts(&mut out, ("ptr.add v", p, ", v", o)),
-                        SOp::Load(p, al) => push_parts(&mut out, ("load [v", p, "] align=", al)),
-                        SOp::Store(p, v, al) => push_parts(&mut out, ("store [v", p, "], v", v, " align=", al)),
-                        SOp::Memcpy(d, s, n) => push_parts(&mut out, ("memcpy v", d, ", v", s, ", v", n)),
-                        SOp::Alloc(sz, al) => push_parts(&mut out, ("alloc v", sz, ", align v", al)),
-                        SOp::Free(p) => push_parts(&mut out, ("free v", p)),
-                        SOp::Realloc(p, sz, al) => push_parts(&mut out, ("realloc v", p, ", v", sz, ", v", al)),
-                        SOp::MemDiffer(a, b, n) => push_parts(&mut out, ("memdiffer v", a, ", v", b, ", v", n)),
-                        SOp::F64Sqrt(a) => push_parts(&mut out, ("f64.sqrt v", a)),
-                        SOp::Ctpop(a) => push_parts(&mut out, ("ctpop v", a)),
-                        SOp::StaticAddr(i) => push_parts(&mut out, ("static.addr ", i)),
-                        SOp::FnAddr(i) => push_parts(&mut out, ("fn.addr @f", i)),
-                        SOp::GlobalAddr(i) => push_parts(&mut out, ("global.addr g", i)),
-                        SOp::TlsAddr(off) => push_parts(&mut out, ("tls.addr +", off)),
-                        SOp::AtomicLoad(p, sz) => push_parts(&mut out, ("atomic.load.", sz, " [v", p, "]")),
-                        SOp::AtomicStore(p, v, sz) => push_parts(&mut out, ("atomic.store.", sz, " [v", p, "], v", v)),
-                        SOp::AtomicCas(p, e, x, sz) => push_parts(&mut out, ("atomic.cas.", sz, " [v", p, "], v", e, ", v", x)),
-                        SOp::AtomicRmw(op, p, v, sz) => push_parts(&mut out, ("atomic.rmw.", sz, " v", op, ", [v", p, "], v", v)),
-                        SOp::AtomicFence => out.push_str("atomic.fence"),
-                        SOp::Call(ci, a) => push_parts(&mut out, ("call @f", ci)); push_arg_list(&mut out, f, a),
-                        SOp::CallExt(ei, a) =>
-                            let nm = if(ei < sp.ext_names.len()) { sp.ext_names[ei].as_str() } else { "?" };
-                            push_parts(&mut out, ("call_ext @", nm)); push_arg_list(&mut out, f, a),
-                        SOp::CallInd(fp, a) => push_parts(&mut out, ("call_ind v", fp)); push_arg_list(&mut out, f, a),
-                        SOp::GpuPrim(op, a) => push_parts(&mut out, ("gpu.prim#", op)); push_arg_list(&mut out, f, a),
-                        SOp::GpuMem(op, a) => push_parts(&mut out, ("gpu.mem#", op)); push_arg_list(&mut out, f, a),
-                        SOp::GpuMemOut(src, idx) => push_parts(&mut out, ("gpu.out#", idx, "(v", src, ")"))
+            push_parts(&mut out, (") -> ", sty_name(f.ret_ty), " {\n"));
+            for(0..f.blocks.len()) {
+                bi =>
+                    let blk = &f.blocks[bi];
+                    push_parts(&mut out, ("  bb", bi));
+                    if(blk.params.len() > 0) {
+                        out.push('(');
+                        for(0..blk.params.len()) {
+                            pi =>
+                                if(pi > 0) { out.push_str(", ") };
+                                let pv = blk.params[pi];
+                                push_parts(&mut out, ("v", pv, ": ", sty_name(f.val_tys[pv])))
+                        };
+                        out.push(')')
                     };
-                    out.push('\n')
-                };
+                    match(blk.hint) {
+                        StructHint::Selection(m) =>
+                            push_parts(&mut out, ("  ; select merge=bb", m)),
+                        StructHint::Loop(m, c) =>
+                            push_parts(&mut out, ("  ; loop merge=bb", m, " cont=bb", c)),
+                        StructHint::None => ()
+                    };
+                    out.push_str(":\n");
+                    for(0..blk.insts.len()) {
+                        k =>
+                            let inst = f.insts[blk.insts[k]];
+                            if(not(inst.dead)) {
+                                out.push_str("    ");
+                                if(inst.res != SNO) {
+                                    push_parts(
+                                        &mut out,
+                                        ("v", inst.res, ": ", sty_name(inst.ty), " = ")
+                                    )
+                                };
+                                match(inst.op) {
+                                    SOp::Nop => out.push_str("nop"),
+                                    SOp::Copy(a) => push_parts(&mut out, ("copy v", a)),
+                                    SOp::ConstInt(n) => push_parts(&mut out, ("const ", n)),
+                                    SOp::ConstF32(b) =>
+                                        push_parts(&mut out, ("const.f32 ", b as i64)),
+                                    SOp::ConstF64(b) =>
+                                        push_parts(&mut out, ("const.f64 ", i64_bits(b))),
+                                    SOp::Bin(op, a, b) =>
+                                        push_parts(&mut out, (bin_name(op), " v", a, ", v", b)),
+                                    SOp::CheckedBin(k, a, b) =>
+                                        push_parts(&mut out, ("checked.", k, " v", a, ", v", b)),
+                                    SOp::Cmp(op, a, b) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("cmp.", cmp_name(op), " v", a, ", v", b)
+                                        ),
+                                    SOp::Cast(op, a) =>
+                                        push_parts(&mut out, (cast_name(op), " v", a)),
+                                    SOp::Select(c, t, fv) =>
+                                        push_parts(&mut out, ("select v", c, ", v", t, ", v", fv)),
+                                    SOp::Fma(a, b, c) =>
+                                        push_parts(&mut out, ("fma v", a, ", v", b, ", v", c)),
+                                    SOp::SlotLoad(sl) => push_parts(&mut out, ("slot.load s", sl)),
+                                    SOp::SlotStore(sl, v) =>
+                                        push_parts(&mut out, ("slot.store s", sl, ", v", v)),
+                                    SOp::StackAddr(b) =>
+                                        push_parts(&mut out, ("stack.addr buf", b)),
+                                    SOp::PtrAdd(p, o) =>
+                                        push_parts(&mut out, ("ptr.add v", p, ", v", o)),
+                                    SOp::Load(p, al) =>
+                                        push_parts(&mut out, ("load [v", p, "] align=", al)),
+                                    SOp::Store(p, v, al) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("store [v", p, "], v", v, " align=", al)
+                                        ),
+                                    SOp::Memcpy(d, s, n) =>
+                                        push_parts(&mut out, ("memcpy v", d, ", v", s, ", v", n)),
+                                    SOp::Alloc(sz, al) =>
+                                        push_parts(&mut out, ("alloc v", sz, ", align v", al)),
+                                    SOp::Free(p) => push_parts(&mut out, ("free v", p)),
+                                    SOp::Realloc(p, sz, al) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("realloc v", p, ", v", sz, ", v", al)
+                                        ),
+                                    SOp::MemDiffer(a, b, n) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("memdiffer v", a, ", v", b, ", v", n)
+                                        ),
+                                    SOp::F64Sqrt(a) => push_parts(&mut out, ("f64.sqrt v", a)),
+                                    SOp::Ctpop(a) => push_parts(&mut out, ("ctpop v", a)),
+                                    SOp::StaticAddr(i) => push_parts(&mut out, ("static.addr ", i)),
+                                    SOp::FnAddr(i) => push_parts(&mut out, ("fn.addr @f", i)),
+                                    SOp::GlobalAddr(i) =>
+                                        push_parts(&mut out, ("global.addr g", i)),
+                                    SOp::TlsAddr(off) => push_parts(&mut out, ("tls.addr +", off)),
+                                    SOp::AtomicLoad(p, sz) =>
+                                        push_parts(&mut out, ("atomic.load.", sz, " [v", p, "]")),
+                                    SOp::AtomicStore(p, v, sz) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("atomic.store.", sz, " [v", p, "], v", v)
+                                        ),
+                                    SOp::AtomicCas(p, e, x, sz) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("atomic.cas.", sz, " [v", p, "], v", e, ", v", x)
+                                        ),
+                                    SOp::AtomicRmw(op, p, v, sz) =>
+                                        push_parts(
+                                            &mut out,
+                                            ("atomic.rmw.", sz, " v", op, ", [v", p, "], v", v)
+                                        ),
+                                    SOp::AtomicFence => out.push_str("atomic.fence"),
+                                    SOp::Call(ci, a) =>
+                                        push_parts(&mut out, ("call @f", ci));
+                                        push_arg_list(&mut out, f, a),
+                                    SOp::CallExt(ei, a) =>
+                                        let nm = if(ei < sp.ext_names.len()) {
+                                            sp.ext_names[ei].as_str()
+                                        } else { "?" };
+                                        push_parts(&mut out, ("call_ext @", nm));
+                                        push_arg_list(&mut out, f, a),
+                                    SOp::CallInd(fp, a) =>
+                                        push_parts(&mut out, ("call_ind v", fp));
+                                        push_arg_list(&mut out, f, a),
+                                    SOp::GpuPrim(op, a) =>
+                                        push_parts(&mut out, ("gpu.prim#", op));
+                                        push_arg_list(&mut out, f, a),
+                                    SOp::GpuMem(op, a) =>
+                                        push_parts(&mut out, ("gpu.mem#", op));
+                                        push_arg_list(&mut out, f, a),
+                                    SOp::GpuMemOut(src, idx) =>
+                                        push_parts(&mut out, ("gpu.out#", idx, "(v", src, ")"))
+                                };
+                                out.push('\n')
+                            };
+                    };
+                    out.push_str("    ");
+                    match(blk.term) {
+                        STerm::Unreachable => out.push_str("unreachable\n"),
+                        STerm::Ret(v) =>
+                            if(v == SNO) { out.push_str("ret\n") } else {
+                                push_parts(&mut out, ("ret v", v, "\n"))
+                            },
+                        STerm::Br(t, a) =>
+                            push_parts(&mut out, ("br bb", t));
+                            push_arg_list(&mut out, f, a);
+                            out.push('\n'),
+                        STerm::CondBr(c, tb, ta, fb, fa) =>
+                            push_parts(&mut out, ("cond_br v", c, ", bb", tb));
+                            push_arg_list(&mut out, f, ta);
+                            push_parts(&mut out, (", bb", fb));
+                            push_arg_list(&mut out, f, fa);
+                            out.push('\n'),
+                        STerm::Switch(v, db, da, cs) =>
+                            push_parts(&mut out, ("switch v", v, ", default bb", db));
+                            push_arg_list(&mut out, f, da);
+                            for(0..cs.len) {
+                                j =>
+                                    let (cv, tb) = f.sw_cases[cs.start + j];
+                                    push_parts(&mut out, (" [", cv, " -> bb", tb, "]"))
+                            };
+                            out.push('\n')
+                    }
             };
-            out.push_str("    ");
-            match(blk.term) {
-                STerm::Unreachable => out.push_str("unreachable\n"),
-                STerm::Ret(v) => if(v == SNO) { out.push_str("ret\n") } else { push_parts(&mut out, ("ret v", v, "\n")) },
-                STerm::Br(t, a) => push_parts(&mut out, ("br bb", t)); push_arg_list(&mut out, f, a); out.push('\n'),
-                STerm::CondBr(c, tb, ta, fb, fa) =>
-                    push_parts(&mut out, ("cond_br v", c, ", bb", tb)); push_arg_list(&mut out, f, ta);
-                    push_parts(&mut out, (", bb", fb)); push_arg_list(&mut out, f, fa); out.push('\n'),
-                STerm::Switch(v, db, da, cs) =>
-                    push_parts(&mut out, ("switch v", v, ", default bb", db)); push_arg_list(&mut out, f, da);
-                    for(0..cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; push_parts(&mut out, (" [", cv, " -> bb", tb, "]")) };
-                    out.push('\n')
-            }
-        };
-        out.push_str("}\n\n")
+            out.push_str("}\n\n")
     };
     out
 }

@@ -5,8 +5,23 @@
 // 70×70 matrices, and finds the longest Collatz chain below 30,000.
 use std::hash::{HashMap};
 
-enum Ins { Push(i64), Load(usize), Store(usize), Add, Sub, Mul, Div, Rem, Lt, Eq, Ne, Jmp(usize), Jz(usize), Jnz(usize),
-    Call(usize), Ret, Pop, Dup, NewArr, AGet, ASet, Print }
+enum Ins {
+    Push(i64),
+    Load(usize),
+    Store(usize),
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Lt,
+    Eq,
+    Ne,
+    Jmp(usize),
+    Jz(usize),
+    Jnz(usize),
+    Call(usize), Ret, Pop, Dup, NewArr, AGet, ASet, Print
+}
 
 struct Func { entry: usize, params: usize, locals: usize }
 
@@ -15,7 +30,9 @@ struct Program { code: Vec<Ins>, funcs: Vec<Func>, main: usize }
 // A jump or call whose target is not known yet: where, what kind, to what.
 struct Fixup<'a> { at: usize, kind: i64, target: &'a str }
 
-fn number(token: &str) -> i64 { match(token.parse_int()) { Some(v) => v, None => abort("a number was expected") } }
+fn number(token: &str) -> i64 {
+    token.parse_int() else { abort("a number was expected") }
+}
 
 fn assemble(text: &str) -> Program {
     let mut code = Vec::new();
@@ -25,8 +42,7 @@ fn assemble(text: &str) -> Program {
     let mut jumps: Vec<Fixup> = Vec::new();
     let mut calls: Vec<Fixup> = Vec::new();
     let lines = text.lines();
-    let mut l = 0;
-    while({ l < lines.len() }) {
+    for(0..lines.len()) { l =>
         let line = lines[l];
         let source = match(line.find(";")) { Some(i) => line.slice(0, i), None => line };
         let tokens = source.split_whitespace();
@@ -35,63 +51,91 @@ fn assemble(text: &str) -> Program {
             let op = tokens[t];
             t = t + 1;
             if(op.ends_with(":")) { labels.insert(op.slice(0, op.len() - 1), code.len()); () }
-            else { if(op == "func") {
+            else if(op == "func") {
                 func_index.insert(tokens[t], funcs.len());
-                funcs.push(Func { entry: code.len(), params: number(tokens[t + 1]) as usize, locals: number(tokens[t + 2]) as usize });
+                funcs.push(Func {
+                    entry: code.len(),
+                    params: number(tokens[t + 1]) as usize,
+                    locals: number(tokens[t + 2]) as usize
+                });
                 t = t + 3
             }
-            else { if(op == "end") {
+            else if(op == "end") {
                 // The function's jumps, to its own labels.
-                let mut j = 0;
-                while({ j < jumps.len() }) {
+                for(0..jumps.len()) { j =>
                     let f = &jumps[j];
-                    let to = match(labels.get(&f.target)) { Some(to) => *to, None => abort("no such label") };
-                    code[f.at] = if(f.kind == 0) { Ins::Jmp(to) } else { if(f.kind == 1) { Ins::Jz(to) } else { Ins::Jnz(to) } };
-                    j = j + 1
-                };
+                    let to = match(labels.get(&f.target)) {
+                        Some(to) => *to,
+                        None => abort("no such label")
+                    };
+                    code[f.at] = if(f.kind == 0) { Ins::Jmp(to) }
+                    else if(f.kind == 1) { Ins::Jz(to) } else { Ins::Jnz(to) } };
                 jumps.clear();
                 labels.clear()
             }
-            else { if(op == "jmp" or { op == "jz" } or { op == "jnz" }) {
-                jumps.push(Fixup { at: code.len(), kind: if(op == "jmp") { 0 } else { if(op == "jz") { 1 } else { 2 } }, target: tokens[t] });
+            else if(op == "jmp" or { op == "jz" } or { op == "jnz" }) {
+                jumps.push(Fixup {
+                    at: code.len(),
+                    kind: if(op == "jmp") { 0 } else if(op == "jz") { 1 } else { 2 },
+                    target: tokens[t]
+                });
                 code.push(Ins::Jmp(0));
                 t = t + 1
             }
-            else { if(op == "call") {
+            else if(op == "call") {
                 calls.push(Fixup { at: code.len(), kind: 3, target: tokens[t] });
                 code.push(Ins::Call(0));
                 t = t + 1
             }
-            else { if(op == "push") { code.push(Ins::Push(number(tokens[t]))); t = t + 1 }
-            else { if(op == "load") { code.push(Ins::Load(number(tokens[t]) as usize)); t = t + 1 }
-            else { if(op == "store") { code.push(Ins::Store(number(tokens[t]) as usize)); t = t + 1 }
+            else if(op == "push") { code.push(Ins::Push(number(tokens[t]))); t = t + 1 }
+            else if(op == "load") { code.push(Ins::Load(number(tokens[t]) as usize)); t = t + 1 }
+            else if(op == "store") { code.push(Ins::Store(number(tokens[t]) as usize)); t = t + 1 }
             else {
                 code.push(match(op) {
-                    "add" => Ins::Add, "sub" => Ins::Sub, "mul" => Ins::Mul, "div" => Ins::Div, "rem" => Ins::Rem,
-                    "lt" => Ins::Lt, "eq" => Ins::Eq, "ne" => Ins::Ne, "ret" => Ins::Ret, "pop" => Ins::Pop, "dup" => Ins::Dup,
-                    "newarr" => Ins::NewArr, "aget" => Ins::AGet, "aset" => Ins::ASet, "print" => Ins::Print,
+                    "add" => Ins::Add,
+                    "sub" => Ins::Sub,
+                    "mul" => Ins::Mul,
+                    "div" => Ins::Div,
+                    "rem" => Ins::Rem,
+                    "lt" => Ins::Lt,
+                    "eq" => Ins::Eq,
+                    "ne" => Ins::Ne,
+                    "ret" => Ins::Ret,
+                    "pop" => Ins::Pop,
+                    "dup" => Ins::Dup,
+                    "newarr" => Ins::NewArr,
+                    "aget" => Ins::AGet,
+                    "aset" => Ins::ASet,
+                    "print" => Ins::Print,
                     _ => abort("an unknown instruction")
                 })
-            } } } } } } } }
-        };
-        l = l + 1
-    };
-    let mut c = 0;
-    while({ c < calls.len() }) {
+            }
+        } };
+    for(0..calls.len()) { c =>
         let f = &calls[c];
-        code[f.at] = match(func_index.get(&f.target)) { Some(i) => Ins::Call(*i), None => abort("no such function") };
-        c = c + 1
-    };
+        code[f.at] = match(func_index.get(&f.target)) {
+            Some(i) => Ins::Call(*i),
+            None => abort("no such function")
+        } };
     let main = match(func_index.get(&"main")) { Some(i) => *i, None => abort("no main") };
     Program { code: code, funcs: funcs, main: main }
 }
 
 struct Frame { back: usize, base: usize }
 
-struct Machine { stack: Vec<i64>, locals: Vec<i64>, frames: Vec<Frame>, heap: Vec<Vec<i64>>, out: Vec<i64>, steps: i64 }
+struct Machine {
+    stack: Vec<i64>,
+    locals: Vec<i64>,
+    frames: Vec<Frame>,
+    heap: Vec<Vec<i64>>,
+    out: Vec<i64>,
+    steps: i64
+}
 
 impl Machine {
-    fn pop(m: &mut Machine) -> i64 { match(m.stack.pop()) { Some(v) => v, None => abort("the stack is empty") } }
+    fn pop(m: &mut Machine) -> i64 {
+        m.stack.pop() else { abort("the stack is empty") }
+    }
 
     fn run(m: &mut Machine, p: &Program) {
         let main = &p.funcs[p.main];
@@ -112,12 +156,21 @@ impl Machine {
                 Ins::Mul => let b = m.pop(); let a = m.pop(); m.stack.push(a * b),
                 Ins::Div => let b = m.pop(); let a = m.pop(); m.stack.push(a / b),
                 Ins::Rem => let b = m.pop(); let a = m.pop(); m.stack.push(a % b),
-                Ins::Lt => let b = m.pop(); let a = m.pop(); m.stack.push(if(a < b) { 1 } else { 0 }),
-                Ins::Eq => let b = m.pop(); let a = m.pop(); m.stack.push(if(a == b) { 1 } else { 0 }),
-                Ins::Ne => let b = m.pop(); let a = m.pop(); m.stack.push(if(a != b) { 1 } else { 0 }),
+                Ins::Lt =>
+                    let b = m.pop();
+                    let a = m.pop();
+                    m.stack.push(if(a < b) { 1 } else { 0 }),
+                Ins::Eq =>
+                    let b = m.pop();
+                    let a = m.pop();
+                    m.stack.push(if(a == b) { 1 } else { 0 }),
+                Ins::Ne =>
+                    let b = m.pop();
+                    let a = m.pop();
+                    m.stack.push(if(a != b) { 1 } else { 0 }),
                 Ins::Jmp(to) => pc = to,
-                Ins::Jz(to) => if(m.pop() == 0) { pc = to } else { () },
-                Ins::Jnz(to) => if(m.pop() != 0) { pc = to } else { () },
+                Ins::Jz(to) => if(m.pop() == 0) { pc = to };,
+                Ins::Jnz(to) => if(m.pop() != 0) { pc = to };,
                 Ins::Call(f) =>
                     let callee = &p.funcs[f];
                     m.frames.push(Frame { back: pc, base: base });
@@ -140,8 +193,16 @@ impl Machine {
                     a.resize(n as usize, 0);
                     m.heap.push(a);
                     m.stack.push((m.heap.len() - 1) as i64),
-                Ins::AGet => let i = m.pop(); let h = m.pop(); let v = m.heap[h as usize][i as usize]; m.stack.push(v),
-                Ins::ASet => let v = m.pop(); let i = m.pop(); let h = m.pop(); m.heap[h as usize][i as usize] = v,
+                Ins::AGet =>
+                    let i = m.pop();
+                    let h = m.pop();
+                    let v = m.heap[h as usize][i as usize];
+                    m.stack.push(v),
+                Ins::ASet =>
+                    let v = m.pop();
+                    let i = m.pop();
+                    let h = m.pop();
+                    m.heap[h as usize][i as usize] = v,
                 Ins::Print => let v = m.pop(); m.out.push(v)
             }
         }
@@ -254,8 +315,7 @@ fn source() -> String {
         "end"
     ];
     let mut text = String::new();
-    let mut i = 0;
-    while({ i < lines.len() }) { text.push_str(lines[i]); text.push('\n'); i = i + 1 };
+    for(0..lines.len()) { i => text.push_str(lines[i]); text.push('\n') };
     text
 }
 
@@ -263,9 +323,15 @@ fn main() -> i64 {
     let text = source();
     let program = assemble(text.as_str());
     println(program.code.len());
-    let mut m = Machine { stack: Vec::new(), locals: Vec::new(), frames: Vec::new(), heap: Vec::new(), out: Vec::new(), steps: 0 };
+    let mut m = Machine {
+        stack: Vec::new(),
+        locals: Vec::new(),
+        frames: Vec::new(),
+        heap: Vec::new(),
+        out: Vec::new(),
+        steps: 0
+    };
     Machine::run(&mut m, &program);
-    let mut i = 0;
-    while({ i < m.out.len() }) { println(m.out[i]); i = i + 1 };
+    for(0..m.out.len()) { i => println(m.out[i]) };
     m.steps
 }

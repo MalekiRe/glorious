@@ -11,8 +11,15 @@ struct Writes
 impl ecs::Enveloped for Writes { type Env = Query<(&mut A,), ()>; }
 fn touch(q: &mut Query<(&mut B,), ()>) { () }
 fn main() -> i64 {
-    let app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Writes)).build();
+    let app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(Update, sync_point(Writes))
+        .build();
     let remote = app.world.remote();
-    scope(fn(s: &Scope) / {Console, Threads} { let mine = remote.share(); discard(mine.bridge(Writes, touch)) });
+    scope(fn(s: &Scope) / {Console, Threads} {
+        let mine = remote.share();
+        discard(mine.bridge(Writes, touch))
+    });
     0
 }

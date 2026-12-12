@@ -34,7 +34,8 @@ fn main() -> i64 {
         .register<Hp>()
         .register<Disabled>()
         .register<Prefab>()
-        .build().into_world();
+        .build()
+        .into_world();
     let enabled = world.spawn_bundle((Hp(0),));
     let disabled = world.spawn_bundle((Hp(1), Disabled));
     let prefab = world.spawn_bundle((Hp(2), Prefab));
@@ -51,22 +52,34 @@ fn main() -> i64 {
     world.query<(&Hp, Has<Disabled>)>().for_each() { h, _ => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), With<Disabled>>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), With<Disabled>>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), Without<Disabled>>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), Without<Disabled>>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), MayHave<Disabled>>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), MayHave<Disabled>>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), Or<(With<Disabled>, With<Prefab>)>>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), Or<(With<Disabled>, With<Prefab>)>>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), MayHave<Prefab>>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), MayHave<Prefab>>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     seen = Vec::new();
-    world.query_filtered<(&Hp,), (MayHave<Prefab>, MayHave<Disabled>)>().for_each() { (h,) => Vec::push(&mut seen, h.0); };
+    world
+        .query_filtered<(&Hp,), (MayHave<Prefab>, MayHave<Disabled>)>()
+        .for_each() { (h,) => Vec::push(&mut seen, h.0); };
     println(format_debug(&(&seen)));
     println(match(world.query<(&Hp,)>().get_mut(disabled)) { Some(_) => 1, None => 0 });
     println(match(world.get<Hp>(disabled)) { Some(h) => h.0, None => 0 - 1 });

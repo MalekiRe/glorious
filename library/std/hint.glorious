@@ -20,6 +20,7 @@ extern "C" {
 // Signals the processor that the thread is inside a busy-wait spin loop
 // (`pause` on x86-64, `yield` on ARM64), reducing power and pipeline hazards.
 pub fn spin_loop() {
+    // SAFETY: Pure CPU pause/yield hint instruction with no memory safety requirements.
     unsafe { glo_intr_spin_loop() }
 }
 
@@ -27,6 +28,8 @@ pub fn spin_loop() {
 // compiler cannot constant-fold or dead-code-eliminate microbenchmark inputs
 // or results. Works for all types including strictly linear `Use<[1, 1]>` values.
 pub fn black_box<T>(x: T) -> T where T: Use<[1, 1]> {
+    // SAFETY: `slot` holds initialized `x`; `black_box_bytes` is an optimization
+    // barrier and `read_out` + `transmute` transfers ownership once.
     unsafe {
         let slot: [T; 1] = [x];
         let p = fixed_ptr(&slot);
@@ -39,11 +42,13 @@ pub fn black_box<T>(x: T) -> T where T: Use<[1, 1]> {
 
 // Hints to the optimizer that `cond` is usually `true`.
 pub fn likely(cond: Bool) -> Bool {
+    // SAFETY: Pure branch-prediction hint intrinsic with no memory side effects.
     unsafe { glo_intr_likely(if(cond) { 1i32 } else { 0i32 }) != 0i32 }
 }
 
 // Hints to the optimizer that `cond` is usually `false`.
 pub fn unlikely(cond: Bool) -> Bool {
+    // SAFETY: Pure branch-prediction hint intrinsic with no memory side effects.
     unsafe { glo_intr_unlikely(if(cond) { 1i32 } else { 0i32 }) != 0i32 }
 }
 
@@ -62,19 +67,23 @@ pub unsafe fn unreachable_unchecked<T>() -> T where T: Use<[1, 1]> {
 
 // Hints the CPU to prefetch the cache line containing `p` for reading.
 pub fn prefetch_read<T>(p: Ptr<T>) where T: Use<[1, 1]> {
+    // SAFETY: Software prefetch is a non-faulting architectural hint even for arbitrary addresses.
     unsafe { glo_intr_prefetch_read(addr(p)) }
 }
 
 // Hints the CPU to prefetch the cache line containing `p` for writing.
 pub fn prefetch_write<T>(p: PtrMut<T>) where T: Use<[1, 1]> {
+    // SAFETY: Software prefetch is a non-faulting architectural hint even for arbitrary addresses.
     unsafe { glo_intr_prefetch_write(addr_mut(p)) }
 }
 
 // Address-based cache prefetch hints for raw-address data structures.
 pub fn prefetch_read_addr(address: usize) {
+    // SAFETY: Software prefetch is a non-faulting architectural hint even for arbitrary addresses.
     unsafe { glo_intr_prefetch_read(address) }
 }
 
 pub fn prefetch_write_addr(address: usize) {
+    // SAFETY: Software prefetch is a non-faulting architectural hint even for arbitrary addresses.
     unsafe { glo_intr_prefetch_write(address) }
 }

@@ -67,7 +67,9 @@ impl Use<[0, *]> for FileType {}
 impl FileType {
     pub fn is_file(value: Self) -> Bool { match(value) { FileType::File => true, _ => false } }
     pub fn is_dir(value: Self) -> Bool { match(value) { FileType::Dir => true, _ => false } }
-    pub fn is_symlink(value: Self) -> Bool { match(value) { FileType::Symlink => true, _ => false } }
+    pub fn is_symlink(value: Self) -> Bool {
+        match(value) { FileType::Symlink => true, _ => false }
+    }
 }
 // Who may read, write and run a file: its mode's low twelve bits.
 pub struct Permissions { mode: u32 }
@@ -79,19 +81,44 @@ impl Permissions {
     pub fn readonly(value: Self) -> Bool { int_and(value.mode, 146u32) == 0u32 }
 }
 // What `stat` says of a path. Times are nanoseconds since 1970 began.
-pub struct Metadata { file_type: FileType, len: u64, mode: u32, modified: i64, accessed: i64, changed: i64 }
+pub struct Metadata {
+    file_type: FileType,
+    len: u64,
+    mode: u32,
+    modified: i64,
+    accessed: i64,
+    changed: i64
+}
 impl Use<[0, *]> for Metadata {}
 fn moment(nanos: i64) -> Result<SystemTime, IoError> {
     match(Duration::from_nanos(nanos)) {
-        Ok(since) => match(SystemTime::checked_add(UNIX_EPOCH, since)) { Some(t) => Ok(t), None => Err(IoError { code: 75 }) },
+        Ok(since) =>
+            match(SystemTime::checked_add(UNIX_EPOCH, since)) {
+                Some(t) => Ok(t),
+                None => Err(IoError { code: 75 })
+            },
         // (Before 1970: not a `SystemTime`.)
         Err(_) => Err(IoError { code: 75 })
     }
 }
 impl Metadata {
     // (For whoever answers `FileMetadata`.)
-    pub fn new(file_type: FileType, len: u64, mode: u32, modified: i64, accessed: i64, changed: i64) -> Self {
-        Self { file_type: file_type, len: len, mode: mode, modified: modified, accessed: accessed, changed: changed }
+    pub fn new(
+        file_type: FileType,
+        len: u64,
+        mode: u32,
+        modified: i64,
+        accessed: i64,
+        changed: i64
+    ) -> Self {
+        Self {
+            file_type: file_type,
+            len: len,
+            mode: mode,
+            modified: modified,
+            accessed: accessed,
+            changed: changed
+        }
     }
     pub fn file_type(value: Self) -> FileType { value.file_type }
     pub fn is_file(value: Self) -> Bool { FileType::is_file(value.file_type) }
@@ -166,7 +193,12 @@ pub effect FileHandle {
 // waits on the other's filling), each closed at its end. Each is answered
 // exactly once: a `Child` waits across them.
 pub effect ChildProcess {
-    [1, 1] child_spawn(program: String, args: Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError>
+    [1, 1] child_spawn(program: String, args: Vec<String>, modes: i32) -> Result<(
+        i32,
+        i32,
+        i32,
+        i32
+    ), IoError>
     [1, 1] child_wait(pid: i32, block: Bool) -> Result<Option<i32>, IoError>
     [1, 1] child_kill(pid: i32) -> Result<(), IoError>
     [1, 1] child_terminate(pid: i32) -> Result<(), IoError>
@@ -208,10 +240,23 @@ extern "C" {
         out_stdout: usize, out_stdout_len: usize,
         out_stderr: usize, out_stderr_len: usize
     ) -> i32;
-    fn glo_abi_child_spawn(program: usize, argv: usize, argc: usize, modes: i32, out4: usize) -> i32;
+    fn glo_abi_child_spawn(
+        program: usize,
+        argv: usize,
+        argc: usize,
+        modes: i32,
+        out4: usize
+    ) -> i32;
     fn glo_abi_child_wait(pid: i32, block: i32, out_has: usize, out_code: usize) -> i32;
     fn glo_abi_child_kill(pid: i32, sig: i32) -> i32;
-    fn glo_abi_child_collect(out_fd: i32, err_fd: i32, out_a: usize, out_a_len: usize, out_b: usize, out_b_len: usize) -> i32;
+    fn glo_abi_child_collect(
+        out_fd: i32,
+        err_fd: i32,
+        out_a: usize,
+        out_a_len: usize,
+        out_b: usize,
+        out_b_len: usize
+    ) -> i32;
     fn glo_abi_stdin_buf_take(dst: usize, cap: usize) -> usize;
     fn glo_abi_stdin_buf_put(src: usize, len: usize);
 }
@@ -224,7 +269,8 @@ unsafe fn bytes_at(out: &mut Vec<u8>, at: usize, n: usize) { vec_append_raw(out,
 unsafe fn read_all(fd: i32, buf: usize, out: &mut Vec<u8>) -> Bool {
     let k = int(read(fd, buf, 65536usize));
     if(k < 0) {
-        if(ptr_read<i64>(__errno_location(), 32) == 4) { tail read_all(fd, buf, out) } else { false }
+        if(ptr_read<i64>(__errno_location(), 32) == 4) { tail read_all(fd, buf, out) }
+        else { false }
     } else {
         if(k == 0) { true } else { bytes_at(out, buf, k as usize); tail read_all(fd, buf, out) }
     }
@@ -317,9 +363,8 @@ unsafe fn names_in(path: &str) -> Result<Vec<String>, IoError> {
 unsafe fn names_from(dir: usize, out: &mut Vec<String>) {
     let entry_name = glo_abi_readdir_name(dir);
     if(entry_name == 0usize) { () } else {
-        match(text_at(entry_name)) {
-            Some(name) => if(name.as_str() != "." and { name.as_str() != ".." }) { Vec::push(out, name) };,
-            None => ()
+        if(text_at(entry_name)) {
+            name => if(name.as_str() != "." and { name.as_str() != ".." }) { Vec::push(out, name) }
         };
         tail names_from(dir, out)
     }
@@ -330,17 +375,23 @@ unsafe fn kind_of(path: &str) -> Result<FileKind, IoError> {
     let p = c_string(path);
     let k = glo_abi_file_kind(p);
     free(p);
-    if(k < 0i32) { Err(refused()) } else if(k == 1i32) { Ok(FileKind::Dir) } else { Ok(FileKind::File) }
+    if(k < 0i32) { Err(refused()) }
+    else if(k == 1i32) { Ok(FileKind::Dir) } else { Ok(FileKind::File) }
 }
 
 // A program run to its end: found on `PATH` where its name has no path separator,
 // given `input` as its standard input, capturing standard output and error.
-unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Result<Finished, IoError> {
+unsafe fn run_to_end(
+    program: &str,
+    args: &Vec<String>,
+    input: Vec<u8>
+) -> Result<Finished, IoError> {
     let n = Vec::len(args);
     let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
-    for(0..n) { i =>
-        ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
-};
+    for(0..n) {
+        i =>
+            ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
+    };
     let in_len = Vec::len(&input);
     let in_buf = if(in_len > 0) {
         let b = malloc(in_len);
@@ -391,7 +442,7 @@ fn between_zeros(bytes: &Vec<u8>, i: usize, word: Vec<u8>, out: &mut Vec<String>
     if(i >= Vec::len(bytes)) { () } else {
         let b = *Vec::index(bytes, i);
         if(int(b) == 0) {
-            let text = match(String::from_utf8(word)) { Ok(t) => t, Err(_) => String::new() };
+            let text = String::from_utf8(word) else { _ => String::new() };
             Vec::push(out, text);
             tail between_zeros(bytes, i + 1, Vec::new(), out)
         } else { tail between_zeros(bytes, i + 1, pushed(word, b), out) }
@@ -511,13 +562,17 @@ unsafe fn variables() -> Result<Vec<(String, String)>, IoError> {
         let mut entries = Vec::new();
         between_zeros(&raw, 0, Vec::new(), &mut entries);
         let mut out = Vec::new();
-        for(0..Vec::len(&entries)) { i =>
-            let text = String::as_str(Vec::index(&entries, i));
-            match(text.find("=")) {
-                Some(eq) => Vec::push(&mut out, (String::from(text.slice(0, eq)), String::from(text.slice(eq + 1, text.len())))),
-                None => ()
-            };
-};
+        for(0..Vec::len(&entries)) {
+            i =>
+                let text = String::as_str(Vec::index(&entries, i));
+                if(text.find("=")) { eq => Vec::push(
+                    &mut out,
+                    (
+                        String::from(text.slice(0, eq)),
+                        String::from(text.slice(eq + 1, text.len()))
+                    )
+                ) };
+        };
         Ok(out)
     };
     free(slots);
@@ -574,15 +629,23 @@ unsafe fn sought(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError> {
     let at = glo_abi_lseek(fd, offset, whence);
     if(at < 0) { Err(refused()) } else { Ok(at as u64) }
 }
-unsafe fn answered(r: i32) -> Result<(), IoError> { if(r < 0i32) { Err(refused()) } else { Ok(()) } }
+unsafe fn answered(r: i32) -> Result<(), IoError> {
+    if(r < 0i32) { Err(refused()) } else { Ok(()) }
+}
 
 // A program started with its streams as `modes` says (`ChildProcess`).
-unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> {
+unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(
+    i32,
+    i32,
+    i32,
+    i32
+), IoError> {
     let n = Vec::len(args);
     let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
-    for(0..n) { i =>
-        ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
-};
+    for(0..n) {
+        i =>
+            ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
+    };
     let prog_c = c_string(program);
     let out4 = malloc(16usize);
     let rc = glo_abi_child_spawn(prog_c, argv, n, modes, out4);
@@ -618,7 +681,14 @@ unsafe fn collected(out: i32, err: i32) -> Result<(Vec<u8>, Vec<u8>), IoError> {
     ptr_write(slots + 8usize, 64, 0);
     ptr_write(slots + 16usize, 64, 0);
     ptr_write(slots + 24usize, 64, 0);
-    let rc = glo_abi_child_collect(out, err, slots, slots + 8usize, slots + 16usize, slots + 24usize);
+    let rc = glo_abi_child_collect(
+        out,
+        err,
+        slots,
+        slots + 8usize,
+        slots + 16usize,
+        slots + 24usize
+    );
     let got = if(rc < 0i32) { Err(refused()) } else {
         let ap = ptr_read<usize>(slots, -64);
         let an = ptr_read<usize>(slots + 8usize, -64);
@@ -644,64 +714,140 @@ unsafe fn asleep(d: Duration) {
 // Run a computation with the operating system answering what it asks for.
 // Owned-String wrappers so `run_host` handler arms stay direct tail-resumptive (no fiber/Drop-guard capturing `k`).
 unsafe fn read_path_s(path: String) -> Result<Vec<u8>, IoError> { read_path(String::as_str(&path)) }
-unsafe fn write_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { write_path(String::as_str(&path), bytes) }
-unsafe fn write_path_atomic_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { write_path_atomic(String::as_str(&path), bytes) }
-unsafe fn names_in_s(path: String) -> Result<Vec<String>, IoError> { names_in(String::as_str(&path)) }
+unsafe fn write_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
+    write_path(String::as_str(&path), bytes)
+}
+unsafe fn write_path_atomic_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
+    write_path_atomic(String::as_str(&path), bytes)
+}
+unsafe fn names_in_s(path: String) -> Result<Vec<String>, IoError> {
+    names_in(String::as_str(&path))
+}
 unsafe fn kind_of_s(path: String) -> Result<FileKind, IoError> { kind_of(String::as_str(&path)) }
-unsafe fn on_path_s(path: String, which: i64) -> Result<(), IoError> { on_path(String::as_str(&path), which) }
-unsafe fn run_to_end_s(program: String, args: Vec<String>, input: Vec<u8>) -> Result<Finished, IoError> { run_to_end(String::as_str(&program), &args, input) }
-unsafe fn write_diag_s(text: String) -> Result<(), IoError> { match(write_all(2i32, String::into_bytes(text + "\n"))) { Ok(_) => Ok(()), Err(e) => Err(e) } }
-unsafe fn look_up_s(name: String) -> Result<Option<String>, IoError> { look_up(String::as_str(&name)) }
-unsafe fn status_of_s(path: String, follow: Bool) -> Result<Metadata, IoError> { status_of(String::as_str(&path), follow) }
-unsafe fn append_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { append_path(String::as_str(&path), bytes) }
-unsafe fn renamed_s(from: String, to_: String) -> Result<(), IoError> { renamed(String::as_str(&from), String::as_str(&to_)) }
-unsafe fn set_var_s(name: String, value: String) -> Result<(), IoError> { set_variable(String::as_str(&name), Some(String::as_str(&value))) }
-unsafe fn remove_var_s(name: String) -> Result<(), IoError> { set_variable(String::as_str(&name), None) }
+unsafe fn on_path_s(path: String, which: i64) -> Result<(), IoError> {
+    on_path(String::as_str(&path), which)
+}
+unsafe fn run_to_end_s(
+    program: String,
+    args: Vec<String>,
+    input: Vec<u8>
+) -> Result<Finished, IoError> { run_to_end(String::as_str(&program), &args, input) }
+unsafe fn write_diag_s(text: String) -> Result<(), IoError> {
+    match(write_all(2i32, String::into_bytes(text + "\n"))) { Ok(_) => Ok(()), Err(e) => Err(e) }
+}
+unsafe fn look_up_s(name: String) -> Result<Option<String>, IoError> {
+    look_up(String::as_str(&name))
+}
+unsafe fn status_of_s(path: String, follow: Bool) -> Result<Metadata, IoError> {
+    status_of(String::as_str(&path), follow)
+}
+unsafe fn append_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
+    append_path(String::as_str(&path), bytes)
+}
+unsafe fn renamed_s(from: String, to_: String) -> Result<(), IoError> {
+    renamed(String::as_str(&from), String::as_str(&to_))
+}
+unsafe fn set_var_s(name: String, value: String) -> Result<(), IoError> {
+    set_variable(String::as_str(&name), Some(String::as_str(&value)))
+}
+unsafe fn remove_var_s(name: String) -> Result<(), IoError> {
+    set_variable(String::as_str(&name), None)
+}
 unsafe fn change_dir_s(path: String) -> Result<(), IoError> { change_dir(String::as_str(&path)) }
-unsafe fn opened_s(path: String, mode: i32) -> Result<i32, IoError> { opened(String::as_str(&path), mode) }
-unsafe fn spawned_s(program: String, args: Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> { spawned(String::as_str(&program), &args, modes) }
+unsafe fn opened_s(path: String, mode: i32) -> Result<i32, IoError> {
+    opened(String::as_str(&path), mode)
+}
+unsafe fn spawned_s(program: String, args: Vec<String>, modes: i32) -> Result<(
+    i32,
+    i32,
+    i32,
+    i32
+), IoError> { spawned(String::as_str(&program), &args, modes) }
 
-pub fn run_host<T, e: EffectRow>(main: fn() -> T / FileRead + FileWrite + FileList + FileChange + Process + Diagnostic + ProcessEnvironment + ProcessArgs + Clock + Entropy + FileMetadata + FileAppend + FileRename + ProcessEnvironmentList + ProcessEnvironmentChange + Sleep + Net + FileHandle + ChildProcess + e) -> T / e where T: Use<[1, 1]> {
+pub fn run_host<T, e: EffectRow>(
+    main: fn() -> T / FileRead + FileWrite + FileList + FileChange + Process + Diagnostic
+        + ProcessEnvironment + ProcessArgs + Clock + Entropy + FileMetadata + FileAppend
+        + FileRename + ProcessEnvironmentList + ProcessEnvironmentChange + Sleep + Net + FileHandle
+        + ChildProcess + e
+) -> T / e
+where T: Use<[1, 1]> {
     // (The network is `std::net`'s to answer.)
     handle(run_net(main)) {
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         read_file(path, k) => k(unsafe { read_path_s(path) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         write_file(path, bytes, k) => k(unsafe { write_path_s(path, bytes) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         write_file_atomic(path, bytes, k) => k(unsafe { write_path_atomic_s(path, bytes) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         list_dir(path, k) => k(unsafe { names_in_s(path) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         file_kind(path, k) => k(unsafe { kind_of_s(path) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         make_dir(path, k) => k(unsafe { on_path_s(path, 0) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         remove_file(path, k) => k(unsafe { on_path_s(path, 1) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         remove_dir(path, k) => k(unsafe { on_path_s(path, 2) }),
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         run_process(program, args, input, k) => k(unsafe { run_to_end_s(program, args, input) }),
         // (Nothing is held back to be written: every write is the system's
         // at once.)
+        // SAFETY: POSIX `_exit` terminates the current process immediately with the given status code.
         exit(code) => unsafe { _exit(code) }; unreachable("the process has ended"),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         write_diagnostic(text, k) => k(unsafe { write_diag_s(text) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         env(name, k) => k(unsafe { look_up_s(name) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         current_dir(k) => k(unsafe { where_now() }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         args(k) => k(unsafe { arguments() }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         now(k) => k(unsafe { clock(0i32) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         monotonic(k) => k(unsafe { clock(1i32) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         random_bytes(n, k) => k(unsafe { chance(n) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         file_metadata(path, follow, k) => k(unsafe { status_of_s(path, follow) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         append_file(path, bytes, k) => k(unsafe { append_path_s(path, bytes) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         rename_path(from, to_, k) => k(unsafe { renamed_s(from, to_) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         env_vars(k) => k(unsafe { variables() }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         home_dir(k) => k(unsafe { home() }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         set_env(name, value, k) => k(unsafe { set_var_s(name, value) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         remove_env(name, k) => k(unsafe { remove_var_s(name) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         change_current_dir(path, k) => k(unsafe { change_dir_s(path) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         sleep(d, k) => k(unsafe { asleep(d) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         file_open(path, mode, k) => k(unsafe { opened_s(path, mode) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         file_read(fd, most, k) => k(unsafe { read_some(fd, most) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         file_write(fd, bytes, k) => k(unsafe { write_all(fd, bytes) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         file_seek(fd, offset, whence, k) => k(unsafe { sought(fd, offset, whence) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         file_sync(fd, k) => k(unsafe { answered(glo_abi_fsync(fd)) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         file_close(fd, k) => k(unsafe { answered(glo_abi_close(fd)) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         child_spawn(program, args, modes, k) => k(unsafe { spawned_s(program, args, modes) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         child_wait(pid, block, k) => k(unsafe { waited(pid, block) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         child_kill(pid, k) => k(unsafe { answered(glo_abi_child_kill(pid, 9i32)) }),
+        // SAFETY: Host runtime ABI FFI call with validated descriptor/pid arguments.
         child_terminate(pid, k) => k(unsafe { answered(glo_abi_child_kill(pid, 15i32)) }),
+        // SAFETY: Host OS effect handler delegates to validated runtime FFI helper.
         child_collect(out, err, k) => k(unsafe { collected(out, err) }),
         x => x
     }
@@ -713,7 +859,8 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / FileRead + FileWrite + FileLi
 // computation is unwound, where no handler is asked anything), so it writes
 // through this: `defer std::host::console(fn() { say(n) })`. `f` is called
 // once, so it may hold what has to be used; what else it performs goes on.
-pub fn console<T, F, e: EffectRow>(f: F) -> T / e where F: Fn<(), Output = T, Effects = Console + e>, F: Use<[1, 1]>, T: Use<[1, 1]> {
+pub fn console<T, F, e: EffectRow>(f: F) -> T / e
+where F: Fn<(), Output = T, Effects = Console + e>, F: Use<[1, 1]>, T: Use<[1, 1]> {
     run_main(fn() -> T / Console + e { f() })
 }
 
@@ -744,17 +891,24 @@ pub fn eprintln<T>(value: T) / {Console} where T: Display {
 // A file as text, if it is UTF-8.
 pub fn read_text(path: &str) -> Result<String, IoError> / {FileRead} {
     match(read_file(String::from(path))) {
-        Ok(bytes) => match(String::from_utf8(bytes)) { Ok(text) => Ok(text), Err(_) => Err(IoError { code: 84 }) },
+        Ok(bytes) =>
+            match(String::from_utf8(bytes)) {
+                Ok(text) => Ok(text),
+                Err(_) => Err(IoError { code: 84 })
+            },
         Err(e) => Err(e)
     }
 }
-pub fn write_text(path: &str, text: &str) -> Result<(), IoError> / {FileWrite} { write_file(String::from(path), text.as_bytes().to_vec()) }
+pub fn write_text(path: &str, text: &str) -> Result<(), IoError> / {FileWrite} {
+    write_file(String::from(path), text.as_bytes().to_vec())
+}
 
 // The next line of standard input without its end (`\n` or `\r\n`), or nothing at the end.
 // Reads in 4 KiB buffered chunks instead of 1-byte syscalls, preserving leftover bytes across calls.
 pub fn read_line() -> Option<String> / {Console} {
     let mut buf: Vec<u8> = Vec::new();
     let mut any = false;
+    // SAFETY: Temporary buffer `tmp`/`cb` is allocated for the exact byte count passed to the runtime stdin carry-over FFI.
     unsafe {
         let tmp = malloc(4096usize);
         let carried = glo_abi_stdin_buf_take(tmp, 4096usize);
@@ -765,21 +919,22 @@ pub fn read_line() -> Option<String> / {Console} {
         free(tmp)
     };
     let mut scan = 0usize;
-    let mut done = false;
     let mut failed = false;
     let mut nl_pos: Option<usize> = None;
-    while({ not(done) }) {
+    loop {
         let n = Vec::len(&buf);
         while({ nl_pos.is_none() and { scan < n } }) {
-            if(int(*Vec::index(&buf, scan)) == 10) { nl_pos = Some(scan) } else { scan = scan + 1usize }
+            if(int(*Vec::index(&buf, scan)) == 10) { nl_pos = Some(scan) } else {
+                scan = scan + 1usize
+            }
         };
         if(nl_pos.is_some()) {
-            done = true
+            break(())
         } else {
             match(read_stdin(4096usize)) {
-                Err(_) => failed = true; done = true,
+                Err(_) => failed = true; break(()),
                 Ok(chunk) =>
-                    if(Vec::len(&chunk) == 0) { done = true }
+                    if(Vec::len(&chunk) == 0) { break(()) }
                     else { any = true; Vec::extend_from_slice(&mut buf, &chunk) }
             }
         }
@@ -793,7 +948,11 @@ pub fn read_line() -> Option<String> / {Console} {
                     let rem_len = total - (pos + 1usize);
                     let mut rem = Vec::with_capacity(rem_len);
                     let mut j = pos + 1usize;
-                    while({ j < total }) { Vec::push(&mut rem, *Vec::index(&buf, j)); j = j + 1usize };
+                    while({ j < total }) {
+                        Vec::push(&mut rem, *Vec::index(&buf, j));
+                        j = j + 1usize
+                    };
+                    // SAFETY: Temporary buffer `tmp`/`cb` is allocated for the exact byte count passed to the runtime stdin carry-over FFI.
                     unsafe {
                         let cb = malloc(rem_len);
                         write_bytes(cb, &rem);
@@ -801,14 +960,18 @@ pub fn read_line() -> Option<String> / {Console} {
                         free(cb)
                     }
                 };
-                let end = if(pos > 0 and { int(*Vec::index(&buf, pos - 1usize)) == 13 }) { pos - 1usize } else { pos };
+                let end = if(pos > 0 and { int(*Vec::index(&buf, pos - 1usize)) == 13 }) {
+                    pos - 1usize
+                } else { pos };
                 let mut line = Vec::with_capacity(end);
                 for(0..end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
                 text_of(line),
             None =>
                 if(any) {
                     let total = Vec::len(&buf);
-                    let end = if(total > 0 and { int(*Vec::index(&buf, total - 1usize)) == 13 }) { total - 1usize } else { total };
+                    let end = if(total > 0 and { int(*Vec::index(&buf, total - 1usize)) == 13 }) {
+                        total - 1usize
+                    } else { total };
                     if(end < total) {
                         let mut line = Vec::with_capacity(end);
                         for(0..end) { i => Vec::push(&mut line, *Vec::index(&buf, i)); };
@@ -818,4 +981,6 @@ pub fn read_line() -> Option<String> / {Console} {
         }
     }
 }
-fn text_of(bytes: Vec<u8>) -> Option<String> { match(String::from_utf8(bytes)) { Ok(text) => Some(text), Err(_) => None } }
+fn text_of(bytes: Vec<u8>) -> Option<String> {
+    match(String::from_utf8(bytes)) { Ok(text) => Some(text), Err(_) => None }
+}

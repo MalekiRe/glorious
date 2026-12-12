@@ -7,7 +7,10 @@ struct Vec3 { x: f64, y: f64, z: f64 }
 
 fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x: x, y: y, z: z } }
 
-impl Add for Vec3 { type Output = Vec3; fn +(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) } }
+impl Add for Vec3 {
+    type Output = Vec3;
+    fn +(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+}
 impl Sub for Vec3 { fn -(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x - b.x, a.y - b.y, a.z - b.z) } }
 
 impl Vec3 {
@@ -45,17 +48,11 @@ struct Scene { spheres: Vec<Sphere>, light: Vec3 }
 // The nearest sphere the ray meets, and how far.
 fn nearest(scene: &Scene, ray: &Ray) -> Option<(usize, f64)> {
     let mut best: Option<(usize, f64)> = None;
-    let mut i = 0;
-    while({ i < scene.spheres.len() }) {
-        match(scene.spheres[i].hit(ray)) {
-            Some(t) => match(best) {
-                Some((_, bt)) => if(t < bt) { best = Some((i, t)) } else { () },
-                None => best = Some((i, t))
-            },
-            None => ()
-        };
-        i = i + 1
-    };
+    for(0..scene.spheres.len()) { i =>
+        if(scene.spheres[i].hit(ray)) { t => match(best) {
+            Some((_, bt)) => if(t < bt) { best = Some((i, t)) };,
+            None => best = Some((i, t))
+        } }; };
     best
 }
 
@@ -72,8 +69,12 @@ fn trace(scene: &Scene, ray: Ray, depth: i64) -> Vec3 {
             let to_light = scene.light - point;
             let light_dir = to_light.normalized();
             let shadow = Ray { origin: point, dir: light_dir };
-            let lit = match(nearest(scene, &shadow)) { Some((_, st)) => st > to_light.length(), None => true };
-            let diffuse = if(lit) { let d = normal.dot(light_dir); if(d > 0.0) { d } else { 0.0 } } else { 0.0 };
+            let lit = match(nearest(scene, &shadow)) {
+                Some((_, st)) => st > to_light.length(),
+                None => true
+            };
+            let diffuse = if(lit) { let d = normal.dot(light_dir); if(d > 0.0) { d } else { 0.0 } }
+            else { 0.0 };
             let local = s.color.scale(0.1 + 0.9 * diffuse);
             if(depth < 3 and { s.reflect > 0.0 }) {
                 let bounce = ray.dir - normal.scale(2.0 * ray.dir.dot(normal));
@@ -84,7 +85,7 @@ fn trace(scene: &Scene, ray: Ray, depth: i64) -> Vec3 {
 }
 
 fn channel(x: f64) -> u8 {
-    let c = if(x < 0.0) { 0.0 } else { if(x > 1.0) { 1.0 } else { x } };
+    let c = if(x < 0.0) { 0.0 } else if(x > 1.0) { 1.0 } else { x };
     u8(int(c * 255.0 + 0.5))
 }
 
@@ -92,39 +93,34 @@ fn render(scene: &Scene, width: i64, height: i64) -> Vec<u8> {
     let mut pixels = Vec::with_capacity((width * height * 3) as usize);
     let eye = vec3(0.0, 1.0, -4.0);
     let aspect = f64(width) / f64(height);
-    let mut py = 0;
-    while({ py < height }) {
-        let mut px = 0;
-        while({ px < width }) {
-            let mut color = vec3(0.0, 0.0, 0.0);
-            let mut sy = 0;
-            while({ sy < 2 }) {
-                let mut sx = 0;
-                while({ sx < 2 }) {
-                    let u = ((f64(px) + (f64(sx) + 0.5) / 2.0) / f64(width) * 2.0 - 1.0) * aspect;
-                    let v = 1.0 - (f64(py) + (f64(sy) + 0.5) / 2.0) / f64(height) * 2.0;
-                    let ray = Ray { origin: eye, dir: vec3(u, v, 1.5).normalized() };
-                    color = color + trace(scene, ray, 0);
-                    sx = sx + 1
-                };
-                sy = sy + 1
-            };
-            let c = color.scale(0.25);
-            pixels.push(channel(c.x));
-            pixels.push(channel(c.y));
-            pixels.push(channel(c.z));
-            px = px + 1
-        };
-        py = py + 1
+    for(0..height) {
+        py =>
+            for(0..width) { px =>
+                let mut color = vec3(0.0, 0.0, 0.0);
+                for(0..2) { sy =>
+                    for(0..2) { sx =>
+                        let u = ((f64(px) + (f64(sx) + 0.5) / 2.0) / f64(width) * 2.0 - 1.0)
+                            * aspect;
+                        let v = 1.0 - (f64(py) + (f64(sy) + 0.5) / 2.0) / f64(height) * 2.0;
+                        let ray = Ray { origin: eye, dir: vec3(u, v, 1.5).normalized() };
+                        color = color + trace(scene, ray, 0) } };
+                let c = color.scale(0.25);
+                pixels.push(channel(c.x));
+                pixels.push(channel(c.y));
+                pixels.push(channel(c.z)) }
     };
     pixels
 }
 
 fn main() -> i64 {
     let mut spheres = Vec::new();
-    spheres.push(Sphere { center: vec3(0.0, -1000.0, 0.0), radius: 1000.0, color: vec3(0.6, 0.6, 0.5), reflect: 0.2 });
-    let mut i = 0;
-    while({ i < 9 }) {
+    spheres.push(Sphere {
+        center: vec3(0.0, -1000.0, 0.0),
+        radius: 1000.0,
+        color: vec3(0.6, 0.6, 0.5),
+        reflect: 0.2
+    });
+    for(0..9) { i =>
         let a = f64(i % 3) - 1.0;
         let b = f64(i / 3);
         spheres.push(Sphere {
@@ -132,20 +128,15 @@ fn main() -> i64 {
             radius: 0.5,
             color: vec3(0.3 + 0.2 * f64(i % 3), 0.4 + 0.15 * f64(i % 4), 0.9 - 0.1 * f64(i)),
             reflect: if(i % 2 == 0) { 0.5 } else { 0.0 }
-        });
-        i = i + 1
-    };
+        }) };
     let scene = Scene { spheres: spheres, light: vec3(5.0, 8.0, -6.0) };
     let pixels = render(&scene, 800, 600);
     let mut sum = 0;
     let mut checksum = 0;
-    let mut k = 0;
-    while({ k < pixels.len() }) {
+    for(0..pixels.len()) { k =>
         let b = int(pixels[k]);
         sum = sum + b;
-        checksum = int_and(checksum * 31 + b, 1099511627775);
-        k = k + 1
-    };
+        checksum = int_and(checksum * 31 + b, 1099511627775) };
     println(sum / (800 * 600 * 3));
     checksum
 }

@@ -59,61 +59,87 @@ pub fn parse_args(argv: &Vec<String>) -> Result<Config, String> {
             cfg.show_help = true;
             return(Ok(cfg), @parse_args)
         } else if(arg == "-o" or { arg == "--output" }) {
-            if(not(has_next)) { return(Err(String::from("missing value after `-o` / `--output`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing value after `-o` / `--output`")), @parse_args)
+            };
             i = i + 1;
             cfg.output = clone(&argv[i])
         } else if(arg == "-I") {
-            if(not(has_next)) { return(Err(String::from("missing directory after `-I`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing directory after `-I`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.include_dirs, clone(&argv[i]))
         } else if(arg.starts_with("-I") and { arg.len() > 2 }) {
             Vec::push(&mut cfg.include_dirs, String::from(arg.slice(2, arg.len())))
         } else if(arg == "-D") {
-            if(not(has_next)) { return(Err(String::from("missing macro after `-D`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing macro after `-D`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.defines, clone(&argv[i]))
         } else if(arg.starts_with("-D") and { arg.len() > 2 }) {
             Vec::push(&mut cfg.defines, String::from(arg.slice(2, arg.len())))
         } else if(arg == "--link" or { arg == "--link-lib" }) {
-            if(not(has_next)) { return(Err("missing library name after `" + arg + "`"), @parse_args) };
+            if(not(has_next)) {
+                return(Err("missing library name after `" + arg + "`"), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.link_libs, clone(&argv[i]))
         } else if(arg == "--pkg-config") {
-            if(not(has_next)) { return(Err(String::from("missing package name after `--pkg-config`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing package name after `--pkg-config`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.pkg_configs, clone(&argv[i]))
         } else if(arg == "--pkg-config-bin") {
-            if(not(has_next)) { return(Err(String::from("missing path after `--pkg-config-bin`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing path after `--pkg-config-bin`")), @parse_args)
+            };
             i = i + 1;
             cfg.pkg_config_path = clone(&argv[i])
         } else if(arg == "--allowlist") {
-            if(not(has_next)) { return(Err(String::from("missing prefix after `--allowlist`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing prefix after `--allowlist`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.allowlist, clone(&argv[i]))
         } else if(arg == "--blocklist") {
-            if(not(has_next)) { return(Err(String::from("missing prefix after `--blocklist`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing prefix after `--blocklist`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.blocklist, clone(&argv[i]))
         } else if(arg == "--include-header") {
-            if(not(has_next)) { return(Err(String::from("missing substring after `--include-header`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing substring after `--include-header`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.include_headers, clone(&argv[i]))
         } else if(arg == "--verify-layout") {
             cfg.verify_layout = true
         } else if(arg == "--c-std") {
-            if(not(has_next)) { return(Err(String::from("missing standard after `--c-std`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing standard after `--c-std`")), @parse_args)
+            };
             i = i + 1;
             cfg.c_std = clone(&argv[i])
         } else if(arg == "--clang") {
-            if(not(has_next)) { return(Err(String::from("missing path after `--clang`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing path after `--clang`")), @parse_args)
+            };
             i = i + 1;
             cfg.clang_path = clone(&argv[i])
         } else if(arg == "--clang-arg") {
-            if(not(has_next)) { return(Err(String::from("missing argument after `--clang-arg`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing argument after `--clang-arg`")), @parse_args)
+            };
             i = i + 1;
             Vec::push(&mut cfg.clang_args, clone(&argv[i]))
         } else if(arg == "--module-doc") {
-            if(not(has_next)) { return(Err(String::from("missing text after `--module-doc`")), @parse_args) };
+            if(not(has_next)) {
+                return(Err(String::from("missing text after `--module-doc`")), @parse_args)
+            };
             i = i + 1;
             cfg.module_doc = clone(&argv[i])
         } else if(arg.starts_with("-")) {
@@ -126,29 +152,35 @@ pub fn parse_args(argv: &Vec<String>) -> Result<Config, String> {
         i = i + 1
     };
     if(cfg.header.is_empty()) {
-        return(Err(String::from("missing input C header path (pass `--help` for usage)")), @parse_args)
+        return(
+            Err(String::from("missing input C header path (pass `--help` for usage)")),
+            @parse_args
+        )
     };
     Ok(cfg)
 }
 
 pub fn name_allowed(cfg: &Config, name: &str) -> Bool {
     let mut blocked = false;
-    for(0..cfg.blocklist.len()) { i =>
-        if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
+    for(0..cfg.blocklist.len()) {
+        i =>
+            if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
     };
     if(blocked) { return(false, @name_allowed) };
     if(cfg.allowlist.len() == 0) { return(true, @name_allowed) };
     let mut allowed = false;
-    for(0..cfg.allowlist.len()) { i =>
-        if(name.starts_with(cfg.allowlist[i].as_str())) { allowed = true };
+    for(0..cfg.allowlist.len()) {
+        i =>
+            if(name.starts_with(cfg.allowlist[i].as_str())) { allowed = true };
     };
     allowed
 }
 
 pub fn name_blocked(cfg: &Config, name: &str) -> Bool {
     let mut blocked = false;
-    for(0..cfg.blocklist.len()) { i =>
-        if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
+    for(0..cfg.blocklist.len()) {
+        i =>
+            if(name.starts_with(cfg.blocklist[i].as_str())) { blocked = true };
     };
     blocked
 }

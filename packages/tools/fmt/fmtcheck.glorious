@@ -22,9 +22,12 @@ use front::lex::{lex, Kind};
 fn significant(text: &str) -> Vec<String> {
     let toks = lex(text);
     let mut out = Vec::new();
-    for(0..toks.len()) { i =>
-        let t = toks[i];
-        if(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) };
+    for(0..toks.len()) {
+        i =>
+            let t = toks[i];
+            if(t.kind != Kind::Space) {
+                Vec::push(&mut out, String::from(text.slice(t.start, t.end)))
+            };
     };
     out
 }
@@ -38,10 +41,13 @@ fn same_tokens(a: &str, b: &str) -> Bool {
     // (The closing brace of each opening one of `x`.)
     let mut closing = Vec::new();
     let mut open = Vec::new();
-    for(0..x.len()) { i =>
-        Vec::push(&mut closing, x.len());
-        if(x[i].as_str() == "{") { Vec::push(&mut open, i) }
-        else if(x[i].as_str() == "}") { match(Vec::pop(&mut open)) { Some(o) => closing[o] = i, None => () } } else { () }
+    for(0..x.len()) {
+        i =>
+            Vec::push(&mut closing, x.len());
+            if(x[i].as_str() == "{") { Vec::push(&mut open, i) }
+            else if(x[i].as_str() == "}") {
+                if(Vec::pop(&mut open)) { o => closing[o] = i };
+            } else { () }
     };
     let mut left_out = Vec::new();
     for(0..x.len()) { k => Vec::push(&mut left_out, false) };
@@ -51,8 +57,9 @@ fn same_tokens(a: &str, b: &str) -> Bool {
     while({ same and { i < x.len() } }) {
         if(left_out[i]) { i = i + 1 }
         else if(j < y.len() and { x[i].as_str() == y[j].as_str() }) { i = i + 1; j = j + 1 }
-        else if(x[i].as_str() == "{" and { i > 0 } and { x[i - 1].as_str() == "else" } and { i + 1 < x.len() }
-            and { x[i + 1].as_str() == "if" } and { j < y.len() } and { y[j].as_str() == "if" } and { closing[i] < x.len() }) {
+        else if(x[i].as_str() == "{" and { i > 0 } and { x[i - 1].as_str() == "else" }
+            and { i + 1 < x.len() } and { x[i + 1].as_str() == "if" } and { j < y.len() }
+            and { y[j].as_str() == "if" } and { closing[i] < x.len() }) {
             left_out[closing[i]] = true;
             i = i + 1
         } else { same = false }
@@ -67,30 +74,34 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
     let mut quoted = 0;
     let mut other = 0;
     let lines = text.split("\n");
-    for(0..lines.len()) { k =>
-        let line = lines[k];
-        let bytes = line.as_bytes();
-        // (The byte of the 101st character.)
-        let mut chars = 0;
-        let mut at = bytes.len();
-        for(0..bytes.len()) { i =>
-            let b = int(bytes[i]);
-            if(b < 128 or { b >= 192 }) {
-                if(chars == 100 and { at == bytes.len() }) { at = i };
-                chars = chars + 1
+    for(0..lines.len()) {
+        k =>
+            let line = lines[k];
+            let bytes = line.as_bytes();
+            // (The byte of the 101st character.)
+            let mut chars = 0;
+            let mut at = bytes.len();
+            for(0..bytes.len()) {
+                i =>
+                    let b = int(bytes[i]);
+                    if(b < 128 or { b >= 192 }) {
+                        if(chars == 100 and { at == bytes.len() }) { at = i };
+                        chars = chars + 1
+                    };
             };
-        };
-        if(at < bytes.len()) {
-            let toks = lex(line);
-            let mut kind = Kind::Space;
-            for(0..toks.len()) { j =>
-                if(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind };
+            if(at < bytes.len()) {
+                let toks = lex(line);
+                let mut kind = Kind::Space;
+                for(0..toks.len()) {
+                    j =>
+                        if(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind };
+                };
+                if(kind == Kind::Comment) { comment = comment + 1 }
+                else if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 }
+                else {
+                    other = other + 1
+                }
             };
-            if(kind == Kind::Comment) { comment = comment + 1 }
-            else if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 } else {
-                other = other + 1
-            }
-        };
     };
     (comment, quoted, other)
 }
@@ -98,8 +109,9 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
 fn flat_name(path: &str) -> String {
     let mut out = String::new();
     let bytes = path.as_bytes();
-    for(0..bytes.len()) { i =>
-        if(int(bytes[i]) == 47) { out.push('%') } else { out.push_str(path.slice(i, i + 1)) }
+    for(0..bytes.len()) {
+        i =>
+            if(int(bytes[i]) == 47) { out.push('%') } else { out.push_str(path.slice(i, i + 1)) }
     };
     out
 }

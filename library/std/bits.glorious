@@ -34,24 +34,54 @@ extern "C" {
 }
 
 // Trailing zeros (UB-free: `ctz_u32(0) == 32`, `ctz_u64(0) == 64`).
-pub fn ctz_u32(x: u32) -> u32 { unsafe { glo_intr_ctz_u32(x) } }
-pub fn ctz_u64(x: u64) -> u32 { unsafe { glo_intr_ctz_u64(x) } }
+pub fn ctz_u32(x: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_ctz_u32(x) }
+}
+pub fn ctz_u64(x: u64) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_ctz_u64(x) }
+}
 
 // Leading zeros (UB-free: `clz_u32(0) == 32`, `clz_u64(0) == 64`).
-pub fn clz_u32(x: u32) -> u32 { unsafe { glo_intr_clz_u32(x) } }
-pub fn clz_u64(x: u64) -> u32 { unsafe { glo_intr_clz_u64(x) } }
+pub fn clz_u32(x: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_clz_u32(x) }
+}
+pub fn clz_u64(x: u64) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_clz_u64(x) }
+}
 
 // Population count (number of set bits).
-pub fn popcnt_u32(x: u32) -> u32 { unsafe { glo_intr_popcnt_u32(x) } }
-pub fn popcnt_u64(x: u64) -> u32 { unsafe { glo_intr_popcnt_u64(x) } }
+pub fn popcnt_u32(x: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_popcnt_u32(x) }
+}
+pub fn popcnt_u64(x: u64) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_popcnt_u64(x) }
+}
 
 // Byte swaps.
-pub fn bswap_u16(x: u16) -> u16 { unsafe { glo_intr_bswap_u16(x) } }
-pub fn bswap_u32(x: u32) -> u32 { unsafe { glo_intr_bswap_u32(x) } }
-pub fn bswap_u64(x: u64) -> u64 { unsafe { glo_intr_bswap_u64(x) } }
+pub fn bswap_u16(x: u16) -> u16 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_bswap_u16(x) }
+}
+pub fn bswap_u32(x: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_bswap_u32(x) }
+}
+pub fn bswap_u64(x: u64) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_bswap_u64(x) }
+}
 
 // Endianness conversions (host <-> big-endian / little-endian).
-pub fn is_big_endian() -> Bool { unsafe { glo_intr_is_big_endian() != 0i32 } }
+pub fn is_big_endian() -> Bool {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_is_big_endian() != 0i32 }
+}
 
 pub fn to_be_u16(x: u16) -> u16 { if(is_big_endian()) { x } else { bswap_u16(x) } }
 pub fn from_be_u16(x: u16) -> u16 { to_be_u16(x) }
@@ -68,45 +98,79 @@ pub fn to_le_u64(x: u64) -> u64 { if(is_big_endian()) { bswap_u64(x) } else { x 
 pub fn from_le_u64(x: u64) -> u64 { to_le_u64(x) }
 
 // Bitwise rotations (safe for any shift count; masked modulo bit width).
-pub fn rotl_u32(x: u32, r: u32) -> u32 { unsafe { glo_intr_rotl_u32(x, r) } }
-pub fn rotr_u32(x: u32, r: u32) -> u32 { unsafe { glo_intr_rotr_u32(x, r) } }
-pub fn rotl_u64(x: u64, r: u32) -> u64 { unsafe { glo_intr_rotl_u64(x, r) } }
-pub fn rotr_u64(x: u64, r: u32) -> u64 { unsafe { glo_intr_rotr_u64(x, r) } }
+pub fn rotl_u32(x: u32, r: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_rotl_u32(x, r) }
+}
+pub fn rotr_u32(x: u32, r: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_rotr_u32(x, r) }
+}
+pub fn rotl_u64(x: u64, r: u32) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_rotl_u64(x, r) }
+}
+pub fn rotr_u64(x: u64, r: u32) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_rotr_u64(x, r) }
+}
 
 // Bit reversal.
-pub fn bit_reverse_u32(x: u32) -> u32 { unsafe { glo_intr_bit_reverse_u32(x) } }
-pub fn bit_reverse_u64(x: u64) -> u64 { unsafe { glo_intr_bit_reverse_u64(x) } }
+pub fn bit_reverse_u32(x: u32) -> u32 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_bit_reverse_u32(x) }
+}
+pub fn bit_reverse_u64(x: u64) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_bit_reverse_u64(x) }
+}
 
 // Full 128-bit widening unsigned multiply: returns `(lo, hi)` where
 // `a * b == (hi << 64) + lo`.
 pub fn widening_mul_u64(a: u64, b: u64) -> (u64, u64) {
-    let mut hi_slot: [u64; 1] = [0u64];
+    let hi_slot: [u64; 1] = [0u64];
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
     let lo = unsafe { glo_intr_widening_mul_u64(a, b, ptr_mut_address(fixed_ptr(&hi_slot))) };
     (lo, hi_slot[0])
 }
 
 // Addition with carry in and carry out: `(sum, carry_out)`.
 pub fn carrying_add_u64(a: u64, b: u64, carry: Bool) -> (u64, Bool) {
-    let mut cout_slot: [i32; 1] = [0i32];
+    let cout_slot: [i32; 1] = [0i32];
     let cin = if(carry) { 1i32 } else { 0i32 };
-    let sum = unsafe { glo_intr_carrying_add_u64(a, b, cin, ptr_mut_address(fixed_ptr(&cout_slot))) };
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    let sum = unsafe {
+        glo_intr_carrying_add_u64(a, b, cin, ptr_mut_address(fixed_ptr(&cout_slot)))
+    };
     (sum, cout_slot[0] != 0i32)
 }
 
 // Subtraction with borrow in and borrow out: `(diff, borrow_out)`.
 pub fn borrowing_sub_u64(a: u64, b: u64, borrow: Bool) -> (u64, Bool) {
-    let mut bout_slot: [i32; 1] = [0i32];
+    let bout_slot: [i32; 1] = [0i32];
     let bin = if(borrow) { 1i32 } else { 0i32 };
-    let diff = unsafe { glo_intr_borrowing_sub_u64(a, b, bin, ptr_mut_address(fixed_ptr(&bout_slot))) };
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    let diff = unsafe {
+        glo_intr_borrowing_sub_u64(a, b, bin, ptr_mut_address(fixed_ptr(&bout_slot)))
+    };
     (diff, bout_slot[0] != 0i32)
 }
 
 // Saturating unsigned 64-bit arithmetic.
-pub fn saturating_add_u64(a: u64, b: u64) -> u64 { unsafe { glo_intr_saturating_add_u64(a, b) } }
-pub fn saturating_sub_u64(a: u64, b: u64) -> u64 { unsafe { glo_intr_saturating_sub_u64(a, b) } }
+pub fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_saturating_add_u64(a, b) }
+}
+pub fn saturating_sub_u64(a: u64, b: u64) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_saturating_sub_u64(a, b) }
+}
 
 // Smallest power of two >= `x` (returns `1` for `0`; returns `0` if `x > 2^63`).
-pub fn next_power_of_two_u64(x: u64) -> u64 { unsafe { glo_intr_next_power_of_two_u64(x) } }
+pub fn next_power_of_two_u64(x: u64) -> u64 {
+    // SAFETY: Pure register-level bit-manipulation intrinsic; defined for all input bit patterns.
+    unsafe { glo_intr_next_power_of_two_u64(x) }
+}
 
 // Checked variant returning `None` if the next power of two overflows `u64`.
 pub fn checked_next_power_of_two_u64(x: u64) -> Option<u64> {

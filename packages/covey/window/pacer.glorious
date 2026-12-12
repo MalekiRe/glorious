@@ -77,17 +77,20 @@ impl Pacer {
     pub fn next(p: &mut Pacer, next_seq: u64, now_ns: u64) -> Paced {
         let mut predicted = 0u64;
         if(p.has_anchor and { p.refresh_ns > 0u64 }) {
-            let commits_ahead = if(next_seq > p.anchor.seq) { next_seq - p.anchor.seq } else { 0u64 };
+            let commits_ahead = if(next_seq > p.anchor.seq) { next_seq - p.anchor.seq }
+            else { 0u64 };
             predicted = p.anchor.display_ns + commits_ahead * p.refresh_ns;
             // After a stall the anchor is stale and the next commit cannot show
             // before the refresh immediately after `now_ns`.
             if(now_ns > predicted) {
-                let elapsed = if(now_ns >= p.anchor.display_ns) { now_ns - p.anchor.display_ns } else { 0u64 };
+                let elapsed = if(now_ns >= p.anchor.display_ns) { now_ns - p.anchor.display_ns }
+                else { 0u64 };
                 predicted = now_ns + p.refresh_ns - (elapsed % p.refresh_ns);
                 p.anchor = Anchor { seq: next_seq, display_ns: predicted, floor: true }
             };
         };
-        let dt_ns = if(predicted != 0u64 and { p.predicted_ns != 0u64 } and { predicted > p.predicted_ns }) {
+        let dt_ns = if(predicted != 0u64 and { p.predicted_ns != 0u64 }
+            and { predicted > p.predicted_ns }) {
             predicted - p.predicted_ns
         } else {
             0u64

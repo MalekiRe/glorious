@@ -7,28 +7,25 @@
 //   - RFC 7748 X25519 Elliptic-Curve Diffie-Hellman (Curve25519 Montgomery ladder)
 //   - RFC 8032 Ed25519 Digital Signatures (Edwards25519 sign & verify)
 
+use std::intrinsics::{int_xor, ptr_read, ptr_write, mem_alloc, mem_free};
 pub mod crypto;
 
 use std::vec::{Vec};
-use crypto::{
-    to_hex, from_hex, ct_eq, slice_bytes,
-    sha256, sha512, hkdf_extract, hkdf_expand,
-    aes128_gcm_seal, aes128_gcm_open,
-    chacha20_poly1305_seal, chacha20_poly1305_open,
-    x25519, x25519_public,
-    ed25519_public, ed25519_sign, ed25519_verify
-};
+use crypto::{to_hex, from_hex, ct_eq, slice_bytes, sha256, sha512, hkdf_extract, hkdf_expand,
+    aes128_gcm_seal, aes128_gcm_open, chacha20_poly1305_seal, chacha20_poly1305_open, x25519,
+    x25519_public, ed25519_public, ed25519_sign, ed25519_verify};
 
 fn read_bytes(ptr: i32, len: i32) -> Vec<u8> {
     let n = if(len <= 0i32) { 0 } else { len as usize };
     let mut out = Vec::with_capacity(n);
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     for(0..n) { i => Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) }) };
     out
 }
 
 fn read_str(ptr: i32, len: i32) -> String {
     let bs = read_bytes(ptr, len);
-    match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() }
+    String::from_utf8(bs) else { _ => String::new() }
 }
 
 fn read_input(ptr: i32, len: i32, is_hex: i32) -> Vec<u8> {
@@ -41,6 +38,7 @@ fn read_input(ptr: i32, len: i32, is_hex: i32) -> Vec<u8> {
 }
 
 fn write_bytes(out_ptr: i32, bytes: &[u8]) -> i32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     for(0..bytes.len()) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bytes[i])) } };
     bytes.len() as i32
 }
@@ -51,8 +49,9 @@ fn write_str(out_ptr: i32, s: &str) -> i32 {
 
 fn pad_or_trim(src: &Vec<u8>, target: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(target);
-    for(0..target) { i =>
-        if(i < src.len()) { Vec::push(&mut out, src[i]) } else { Vec::push(&mut out, 0u8) }
+    for(0..target) {
+        i =>
+            if(i < src.len()) { Vec::push(&mut out, src[i]) } else { Vec::push(&mut out, 0u8) }
     };
     out
 }
@@ -67,12 +66,16 @@ fn str_bytes(s: &str) -> Vec<u8> {
 #[export_name = "alloc"]
 pub extern "C" fn alloc(n: i32) -> i32 {
     let sz = if(n <= 0i32) { 1 } else { n as usize };
+    // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
     unsafe { mem_alloc(sz, 16) } as i32
 }
 
 #[export_name = "dealloc"]
 pub extern "C" fn dealloc(p: i32) {
-    if(p != 0i32) { unsafe { mem_free(p as usize) } };
+    if(p != 0i32) {
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
+        unsafe { mem_free(p as usize) }
+    };
 }
 
 #[export_name = "wb_sha256"]
@@ -100,9 +103,10 @@ pub extern "C" fn wb_hkdf(
     out_ptr: i32
 ) -> i32 {
     let salt = from_hex(read_str(salt_ptr, salt_len).as_str());
-    let ikm  = from_hex(read_str(ikm_ptr, ikm_len).as_str());
+    let ikm = from_hex(read_str(ikm_ptr, ikm_len).as_str());
     let info = from_hex(read_str(info_ptr, info_len).as_str());
-    let n = if(out_bytes <= 0i32) { 32 } else if(out_bytes > 255i32) { 255 } else { out_bytes as usize };
+    let n = if(out_bytes <= 0i32) { 32 }
+    else if(out_bytes > 255i32) { 255 } else { out_bytes as usize };
     let prk = hkdf_extract(&salt, &ikm);
     let okm = hkdf_expand(&prk, &info, n);
     let combined = to_hex(&prk).as_str() + "|" + to_hex(&okm).as_str();
@@ -118,10 +122,10 @@ pub extern "C" fn wb_aes128_gcm_seal(
     out_ptr: i32
 ) -> i32 {
     let key = pad_or_trim(&from_hex(read_str(key_ptr, key_len).as_str()), 16);
-    let iv  = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
+    let iv = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
     let aad = from_hex(read_str(aad_ptr, aad_len).as_str());
-    let pt  = read_input(pt_ptr, pt_len, pt_is_hex);
-    let ct  = aes128_gcm_seal(&key, &iv, &aad, &pt);
+    let pt = read_input(pt_ptr, pt_len, pt_is_hex);
+    let ct = aes128_gcm_seal(&key, &iv, &aad, &pt);
     let hex = to_hex(&ct);
     write_str(out_ptr, hex.as_str())
 }
@@ -135,9 +139,9 @@ pub extern "C" fn wb_aes128_gcm_open(
     out_ptr: i32
 ) -> i32 {
     let key = pad_or_trim(&from_hex(read_str(key_ptr, key_len).as_str()), 16);
-    let iv  = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
+    let iv = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
     let aad = from_hex(read_str(aad_ptr, aad_len).as_str());
-    let ct  = from_hex(read_str(ct_ptr, ct_len).as_str());
+    let ct = from_hex(read_str(ct_ptr, ct_len).as_str());
     match(aes128_gcm_open(&key, &iv, &aad, &ct)) {
         None => -1i32,
         Some(pt) => {
@@ -156,10 +160,10 @@ pub extern "C" fn wb_chacha20_poly1305_seal(
     out_ptr: i32
 ) -> i32 {
     let key = pad_or_trim(&from_hex(read_str(key_ptr, key_len).as_str()), 32);
-    let iv  = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
+    let iv = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
     let aad = from_hex(read_str(aad_ptr, aad_len).as_str());
-    let pt  = read_input(pt_ptr, pt_len, pt_is_hex);
-    let ct  = chacha20_poly1305_seal(&key, &iv, &aad, &pt);
+    let pt = read_input(pt_ptr, pt_len, pt_is_hex);
+    let ct = chacha20_poly1305_seal(&key, &iv, &aad, &pt);
     let hex = to_hex(&ct);
     write_str(out_ptr, hex.as_str())
 }
@@ -173,9 +177,9 @@ pub extern "C" fn wb_chacha20_poly1305_open(
     out_ptr: i32
 ) -> i32 {
     let key = pad_or_trim(&from_hex(read_str(key_ptr, key_len).as_str()), 32);
-    let iv  = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
+    let iv = pad_or_trim(&from_hex(read_str(iv_ptr, iv_len).as_str()), 12);
     let aad = from_hex(read_str(aad_ptr, aad_len).as_str());
-    let ct  = from_hex(read_str(ct_ptr, ct_len).as_str());
+    let ct = from_hex(read_str(ct_ptr, ct_len).as_str());
     match(chacha20_poly1305_open(&key, &iv, &aad, &ct)) {
         None => -1i32,
         Some(pt) => {
@@ -198,7 +202,8 @@ pub extern "C" fn wb_x25519(
     let sh_ab = x25519(&ask, &bpk);
     let sh_ba = x25519(&bsk, &apk);
     let eq = if(ct_eq(&sh_ab, &sh_ba)) { "1" } else { "0" };
-    let combined = to_hex(&apk).as_str() + "|" + to_hex(&bpk).as_str() + "|" + to_hex(&sh_ab).as_str() + "|" + to_hex(&sh_ba).as_str() + "|" + eq;
+    let combined = to_hex(&apk).as_str() + "|" + to_hex(&bpk).as_str() + "|"
+        + to_hex(&sh_ab).as_str() + "|" + to_hex(&sh_ba).as_str() + "|" + eq;
     write_str(out_ptr, combined.as_str())
 }
 
@@ -244,14 +249,19 @@ pub extern "C" fn wb_run_rfc_suite(out_ptr: i32) -> i32 {
         == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
     if(ok_s512) { passed = passed + 1 };
 
-    let prk = hkdf_extract(&from_hex("000102030405060708090a0b0c"), &from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"));
+    let prk = hkdf_extract(
+        &from_hex("000102030405060708090a0b0c"),
+        &from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    );
     let ok_hkdf = to_hex(&hkdf_expand(&prk, &from_hex("f0f1f2f3f4f5f6f7f8f9"), 42)).as_str()
         == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
     if(ok_hkdf) { passed = passed + 1 };
 
     let gcm_k = from_hex("feffe9928665731c6d6a8f9467308308");
     let gcm_iv = from_hex("cafebabefacedbaddecaf888");
-    let gcm_pt = from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+    let gcm_pt = from_hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    );
     let gcm_aad = from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
     let gcm_ct = aes128_gcm_seal(&gcm_k, &gcm_iv, &gcm_aad, &gcm_pt);
     let mut bad_gcm = slice_bytes(&gcm_ct, 0, gcm_ct.len());
@@ -264,7 +274,9 @@ pub extern "C" fn wb_run_rfc_suite(out_ptr: i32) -> i32 {
     let cc_k = from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
     let cc_iv = from_hex("070000004041424344454647");
     let cc_aad = from_hex("50515253c0c1c2c3c4c5c6c7");
-    let cc_pt = str_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+    let cc_pt = str_bytes(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    );
     let cc_ct = chacha20_poly1305_seal(&cc_k, &cc_iv, &cc_aad, &cc_pt);
     let ok_cc = to_hex(&cc_ct).as_str()
         == "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691";
@@ -294,6 +306,9 @@ pub extern "C" fn wb_run_rfc_suite(out_ptr: i32) -> i32 {
     push_parts(&mut json, (",\"sha256\":", b(ok_s256), ",\"sha512\":", b(ok_s512)));
     push_parts(&mut json, (",\"hkdf\":", b(ok_hkdf), ",\"aes128_gcm\":", b(ok_gcm)));
     push_parts(&mut json, (",\"chacha20_poly1305\":", b(ok_cc), ",\"x25519\":", b(ok_x25519)));
-    push_parts(&mut json, (",\"ed25519_sign\":", b(ok_ed_sig), ",\"ed25519_verify\":", b(ok_ed_ver), "}"));
+    push_parts(
+        &mut json,
+        (",\"ed25519_sign\":", b(ok_ed_sig), ",\"ed25519_verify\":", b(ok_ed_ver), "}")
+    );
     write_str(out_ptr, json.as_str())
 }

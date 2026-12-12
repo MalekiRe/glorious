@@ -1,13 +1,11 @@
 // What is iterated, and what iterates: `Iterator` and `IntoIterator` are the
 // prelude's (`prelude/vec.glorious`), named here again.
-use std::intrinsics::{align_of_at, fixed_len_at, fixed_ptr, int_sub, int_wrapping_add, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref_at, ptr_read, ptr_ref_at, size_of_at, str_at};
-pub use prelude::{
-    Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back,
-    Range, RangeInclusive, RevRange, RevRangeInclusive, StepRange, StepRangeInclusive,
-    range, range_inclusive, Each, EachAll, for, each, for_all
-};
-
-
+use std::intrinsics::{align_of_at, fixed_len_at, fixed_ptr, int_sub, int_wrapping_add, mem_alloc,
+    mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref_at, ptr_read, ptr_ref_at, size_of_at,
+    str_at};
+pub use prelude::{Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back, Range,
+    RangeInclusive, RevRange, RevRangeInclusive, StepRange, StepRangeInclusive, range,
+    range_inclusive, Each, EachAll, for, each, for_all};
 
 // An array's elements given away, first to last: their bytes moved to memory
 // of their own, the array let go of without being destroyed, each element
@@ -17,17 +15,32 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
     type Iter = ArrayIntoIter<T>;
     fn into_iter(a: [T; N]) -> ArrayIntoIter<T> {
         let n = fixed_len_at(&a);
+        // SAFETY: All elements of array `a` have been moved out (or `n == 0`); forgetting `a` prevents double drop.
         let base = unsafe { fixed_ptr(&a) };
         let size = size_of_at(base);
-        if(n == 0) { unsafe { let _: () = transmute(a); }; ArrayIntoIter { at: base, len: 0, next: 0 } } else {
+        if(n == 0) {
+            // SAFETY: All elements of array `a` have been moved out (or `n == 0`); forgetting `a` prevents double drop.
+            unsafe { let _: () = transmute(a); };
+            ArrayIntoIter { at: base, len: 0, next: 0 }
+        } else {
+            // SAFETY: Allocates heap buffer of `n` elements with element alignment for `ArrayIntoIter`.
             let at = ptr_mut_at(unsafe { mem_alloc(n * size, align_of_at(base)) });
-            for(0..n) { i => unsafe { overwrite(ptr_mut_ref_at(at, array_slot(at, i)), read_out(fixed_at(&a, i))) }; };
+            for(0..n) {
+                i =>
+                    // SAFETY: Index is strictly within `[next, len)` of initialized array storage; each element is moved out once.
+                    unsafe {
+                        overwrite(ptr_mut_ref_at(at, array_slot(at, i)), read_out(fixed_at(&a, i)))
+                    };
+            };
+            // SAFETY: All elements of array `a` have been moved out (or `n == 0`); forgetting `a` prevents double drop.
             unsafe { let _: () = transmute(a); };
             ArrayIntoIter { at: at, len: n, next: 0 }
         }
     }
 }
-fn array_slot<T>(at: *mut T, i: usize) -> usize where T: Use<[1, 1]> { ptr_mut_address(at) + i * size_of_at(at) }
+fn array_slot<T>(at: *mut T, i: usize) -> usize where T: Use<[1, 1]> {
+    ptr_mut_address(at) + i * size_of_at(at)
+}
 struct ArrayIntoIterParts<T> { at: *mut T, len: usize, next: usize }
 unsafe fn array_into_iter_forget<T>(value: ArrayIntoIter<T>) where T: Use<[1, 1]> {
     let _: ArrayIntoIterParts<()> = transmute(value); ()
@@ -36,9 +49,13 @@ impl<T> ArrayIntoIter<T> {
     // Its memory let go, if nothing is left; else itself, given back.
     pub fn finish_empty(value: Self) -> Result<(), Self> where T: Use<[1, 1]> {
         let parts = ArrayIntoIterParts { at: value.at, len: value.len, next: value.next };
+        // SAFETY: Remaining elements are dropped manually in `Drop::drop`; forgetting prevents recursive drop.
         unsafe { array_into_iter_forget(value) };
         if(parts.next >= parts.len) {
-            if(parts.len > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } };
+            if(parts.len > 0) {
+                // SAFETY: `at` was allocated by `mem_alloc` with `len > 0` and is freed once after draining elements.
+                unsafe { mem_free(ptr_mut_address(parts.at)) }
+            };
             Ok(())
         } else {
             Err(ArrayIntoIter { at: parts.at, len: parts.len, next: parts.next })
@@ -48,37 +65,56 @@ impl<T> ArrayIntoIter<T> {
 impl<T> Iterator for ArrayIntoIter<T> where T: Use<[1, 1]> {
     type Item = T;
     fn next(it: &mut ArrayIntoIter<T>) -> Option<T> {
-        if(it.next < it.len) { let i = it.next; it.next = i + 1; Some(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, i))) }) } else { None }
+        if(it.next < it.len) {
+            let i = it.next;
+            it.next = i + 1;
+            // SAFETY: Index is strictly within `[next, len)` of initialized array storage; each element is moved out once.
+            Some(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, i))) })
+        } else { None }
     }
 }
 impl<T> Drop for ArrayIntoIter<T> {
     fn drop(it: &mut ArrayIntoIter<T>) {
-        while({ it.next < it.len }) { std::value::discard(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, it.next))) }); it.next = it.next + 1 };
-        if(it.len > 0) { unsafe { mem_free(ptr_mut_address(it.at)) } };
+        while({ it.next < it.len }) {
+            // SAFETY: Allocates heap buffer of `n` elements with element alignment for `ArrayIntoIter`.
+            std::value::discard(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, it.next))) });
+            it.next = it.next + 1
+        };
+        if(it.len > 0) {
+            // SAFETY: `at` was allocated by `mem_alloc` with `len > 0` and is freed once after draining elements.
+            unsafe { mem_free(ptr_mut_address(it.at)) }
+        };
         it.len = 0
     }
 }
 
 // Every value, folded into one.
 #[inline(always)]
-pub fn fold<I: Iterator, A, F, e: EffectRow>(it: &mut I, init: A, f: F) -> A / e + <I as Iterator>::Effects where F: Fn<(A, I::Item), Output = A, Effects = e>, I: Use<[1, 1]>, A: Use<[1, 1]> {
+pub fn fold<I: Iterator, A, F, e: EffectRow>(
+    it: &mut I,
+    init: A,
+    f: F
+) -> A / e + <I as Iterator>::Effects
+where F: Fn<(A, I::Item), Output = A, Effects = e>, I: Use<[1, 1]>, A: Use<[1, 1]> {
     let mut acc: Option<A> = Some(init);
     let mut going = true;
     while({ going }) {
         match(next(it)) {
             Some(x) =>
-                let cur = match(replace(&mut acc, None)) { Some(a) => a, None => unreachable("fold state") };
+                let cur = replace(&mut acc, None) else { unreachable("fold state") };
                 let next_a = f(cur, x);
+                // SAFETY: Index is strictly within `[next, len)` of initialized array storage; each element is moved out once.
                 unsafe { overwrite(&mut acc, Some(next_a)) },
             None => going = false
         }
     };
-    match(acc) { Some(a) => a, None => unreachable("fold state") }
+    acc else { unreachable("fold state") }
 }
 
 // Something done with every value.
 #[inline(always)]
-pub fn for_each<I: Iterator, F, e: EffectRow>(it: &mut I, f: F) / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = (), Effects = e>, I: Use<[1, 1]> {
+pub fn for_each<I: Iterator, F, e: EffectRow>(it: &mut I, f: F) / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = (), Effects = e>, I: Use<[1, 1]> {
     let mut going = true;
     while({ going }) {
         match(next(it)) {
@@ -89,8 +125,11 @@ pub fn for_each<I: Iterator, F, e: EffectRow>(it: &mut I, f: F) / e + <I as Iter
 }
 
 // How many values are left; they are let go.
-pub fn count<I: Iterator>(it: &mut I) -> usize / <I as Iterator>::Effects where I: Use<[1, 1]> { count_from(it, 0) }
-fn count_from<I: Iterator>(it: &mut I, n: usize) -> usize / <I as Iterator>::Effects where I: Use<[1, 1]> {
+pub fn count<I: Iterator>(it: &mut I) -> usize / <I as Iterator>::Effects where I: Use<[1, 1]> {
+    count_from(it, 0)
+}
+fn count_from<I: Iterator>(it: &mut I, n: usize) -> usize / <I as Iterator>::Effects
+where I: Use<[1, 1]> {
     match(next(it)) {
         Some(_) => tail count_from(it, n + 1),
         None => n
@@ -117,7 +156,8 @@ impl<I, F, B> Iterator for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output
     }
 }
 #[inline(always)]
-pub fn map<I: Iterator, B, F>(it: I, f: F) -> Map<I, F> where F: Fn<(I::Item,), Output = B>, I: Use<[1, 1]>, B: Use<[1, 1]> {
+pub fn map<I: Iterator, B, F>(it: I, f: F) -> Map<I, F>
+where F: Fn<(I::Item,), Output = B>, I: Use<[1, 1]>, B: Use<[1, 1]> {
     Map { inner: it, f: f }
 }
 
@@ -139,7 +179,8 @@ impl<I, F> Iterator for Filter<I, F> where I: Iterator, F: Fn<(&I::Item,), Outpu
     }
 }
 #[inline(always)]
-pub fn filter<I: Iterator, F>(it: I, keep: F) -> Filter<I, F> where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> {
+pub fn filter<I: Iterator, F>(it: I, keep: F) -> Filter<I, F>
+where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> {
     Filter { inner: it, keep: keep }
 }
 
@@ -209,7 +250,10 @@ pub struct Zip<I, J, A, B> { left: I, right: J }
 impl<I, J, A, B> Iterator for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
     type Item = (A, B);
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
-    fn next(it: &mut Zip<I, J, A, B>) -> Option<(A, B)> / <I as Iterator>::Effects + <J as Iterator>::Effects {
+    fn next(it: &mut Zip<I, J, A, B>) -> Option<(
+        A,
+        B
+    )> / <I as Iterator>::Effects + <J as Iterator>::Effects {
         match(next(&mut it.left)) {
             Some(a) => match(next(&mut it.right)) {
                 Some(b) => Some((a, b)),
@@ -219,7 +263,8 @@ impl<I, J, A, B> Iterator for Zip<I, J, A, B> where I: Iterator<Item = A>, J: It
         }
     }
 }
-pub fn zip<I: Iterator, J: Iterator>(a: I, b: J) -> Zip<I, J, I::Item, J::Item> where I: Use<[1, 1]>, J: Use<[1, 1]> {
+pub fn zip<I: Iterator, J: Iterator>(a: I, b: J) -> Zip<I, J, I::Item, J::Item>
+where I: Use<[1, 1]>, J: Use<[1, 1]> {
     Zip { left: a, right: b }
 }
 
@@ -228,7 +273,9 @@ pub struct Chain<I, J, A> { first: I, second: J }
 impl<I, J, A> Iterator for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
-    fn next(it: &mut Chain<I, J, A>) -> Option<A> / <I as Iterator>::Effects + <J as Iterator>::Effects {
+    fn next(
+        it: &mut Chain<I, J, A>
+    ) -> Option<A> / <I as Iterator>::Effects + <J as Iterator>::Effects {
         match(next(&mut it.first)) {
             Some(x) => Some(x),
             None => next(&mut it.second)
@@ -240,7 +287,11 @@ pub fn chain<I: Iterator, J: Iterator<Item = I::Item>>(a: I, b: J) -> Chain<I, J
 }
 
 // The first value a test passes, if one does; those before it are let go.
-pub fn find<I: Iterator, F, e: EffectRow>(it: &mut I, wanted: F) -> Option<I::Item> / e + <I as Iterator>::Effects where F: for<'a> Fn<(&'a I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
+pub fn find<I: Iterator, F, e: EffectRow>(
+    it: &mut I,
+    wanted: F
+) -> Option<I::Item> / e + <I as Iterator>::Effects
+where F: for<'a> Fn<(&'a I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(wanted(&x)) { Some(x) } else { tail find(it, wanted) },
         None => None
@@ -249,7 +300,11 @@ pub fn find<I: Iterator, F, e: EffectRow>(it: &mut I, wanted: F) -> Option<I::It
 
 // The first thing a function makes of a value, where it makes anything; the
 // values before that are let go.
-pub fn find_map<I: Iterator, B, F, e: EffectRow>(it: &mut I, f: F) -> Option<B> / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = Option<B>, Effects = e>, I: Use<[1, 1]>, B: Use<[1, 1]> {
+pub fn find_map<I: Iterator, B, F, e: EffectRow>(
+    it: &mut I,
+    f: F
+) -> Option<B> / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = Option<B>, Effects = e>, I: Use<[1, 1]>, B: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => match(f(x)) {
             Some(found) => Some(found),
@@ -260,7 +315,8 @@ pub fn find_map<I: Iterator, B, F, e: EffectRow>(it: &mut I, f: F) -> Option<B> 
 }
 
 // The value so many further on.
-pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> / <I as Iterator>::Effects where I: Use<[1, 1]> {
+pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> / <I as Iterator>::Effects
+where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(n <= 0) { Some(x) } else { tail nth(it, n - 1) },
         None => None
@@ -268,18 +324,24 @@ pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> / <I as Iterato
 }
 
 // The whole numbers left, added up, and multiplied.
-pub fn sum<I: Iterator<Item = i64>>(it: &mut I) -> i64 / <I as Iterator>::Effects { fold(it, 0, { (a, x) => a + x }) }
-pub fn product<I: Iterator<Item = i64>>(it: &mut I) -> i64 / <I as Iterator>::Effects { fold(it, 1, { (a, x) => a * x }) }
+pub fn sum<I: Iterator<Item = i64>>(it: &mut I) -> i64 / <I as Iterator>::Effects {
+    fold(it, 0, { (a, x) => a + x })
+}
+pub fn product<I: Iterator<Item = i64>>(it: &mut I) -> i64 / <I as Iterator>::Effects {
+    fold(it, 1, { (a, x) => a * x })
+}
 
 // Whether some value left passes a test, and whether every one does: each
 // stops at the first that settles it.
-pub fn any<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Bool / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
+pub fn any<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Bool / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { true } else { tail any(it, test) },
         None => false
     }
 }
-pub fn all<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Bool / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
+pub fn all<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Bool / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { tail all(it, test) } else { false },
         None => true
@@ -287,8 +349,17 @@ pub fn all<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Bool / e + <I a
 }
 
 // Where the first value left that passes a test is, counting from here.
-pub fn position<I: Iterator, F, e: EffectRow>(it: &mut I, test: F) -> Option<usize> / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> { position_from(it, test, 0) }
-fn position_from<I: Iterator, F, e: EffectRow>(it: &mut I, test: F, at: usize) -> Option<usize> / e + <I as Iterator>::Effects where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
+pub fn position<I: Iterator, F, e: EffectRow>(
+    it: &mut I,
+    test: F
+) -> Option<usize> / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> { position_from(it, test, 0) }
+fn position_from<I: Iterator, F, e: EffectRow>(
+    it: &mut I,
+    test: F,
+    at: usize
+) -> Option<usize> / e + <I as Iterator>::Effects
+where F: Fn<(I::Item,), Output = Bool, Effects = e>, I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { Some(at) } else { tail position_from(it, test, at + 1) },
         None => None
@@ -296,8 +367,13 @@ fn position_from<I: Iterator, F, e: EffectRow>(it: &mut I, test: F, at: usize) -
 }
 
 // The last value left.
-pub fn last<I: Iterator>(it: &mut I) -> Option<I::Item> / <I as Iterator>::Effects where I: Use<[1, 1]> { last_after(it, None) }
-fn last_after<I: Iterator>(it: &mut I, seen: Option<I::Item>) -> Option<I::Item> / <I as Iterator>::Effects where I: Use<[1, 1]> {
+pub fn last<I: Iterator>(it: &mut I) -> Option<I::Item> / <I as Iterator>::Effects
+where I: Use<[1, 1]> { last_after(it, None) }
+fn last_after<I: Iterator>(
+    it: &mut I,
+    seen: Option<I::Item>
+) -> Option<I::Item> / <I as Iterator>::Effects
+where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => tail last_after(it, Some(x)),
         None => seen
@@ -305,21 +381,29 @@ fn last_after<I: Iterator>(it: &mut I, seen: Option<I::Item>) -> Option<I::Item>
 }
 
 // The least and the greatest value left, by `<`.
-pub fn min<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / <I as Iterator>::Effects where T: Use<[0, *]> {
+pub fn min<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / <I as Iterator>::Effects
+where T: Use<[0, *]> {
     match(next(it)) { Some(x) => Some(least_after(it, x)), None => None }
 }
-fn least_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / <I as Iterator>::Effects where T: Use<[0, *]> {
+fn least_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / <I as Iterator>::Effects
+where T: Use<[0, *]> {
     match(next(it)) {
         Some(x) => if(x < best) { tail least_after(it, x) } else { tail least_after(it, best) },
         None => best
     }
 }
-pub fn max<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / <I as Iterator>::Effects where T: Use<[0, *]> {
+pub fn max<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / <I as Iterator>::Effects
+where T: Use<[0, *]> {
     match(next(it)) { Some(x) => Some(greatest_after(it, x)), None => None }
 }
-fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / <I as Iterator>::Effects where T: Use<[0, *]> {
+fn greatest_after<T: Ord, I: Iterator<Item = T>>(
+    it: &mut I,
+    best: T
+) -> T / <I as Iterator>::Effects
+where T: Use<[0, *]> {
     match(next(it)) {
-        Some(x) => if(best < x) { tail greatest_after(it, x) } else { tail greatest_after(it, best) },
+        Some(x) =>
+            if(best < x) { tail greatest_after(it, x) } else { tail greatest_after(it, best) },
         None => best
     }
 }
@@ -329,10 +413,14 @@ pub struct Rev<I> { inner: I }
 impl<I> Iterator for Rev<I> where I: DoubleEndedIterator {
     type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
-    fn next(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects { next_back(&mut it.inner) }
+    fn next(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects {
+        next_back(&mut it.inner)
+    }
 }
 impl<I> DoubleEndedIterator for Rev<I> where I: DoubleEndedIterator {
-    fn next_back(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects { next(&mut it.inner) }
+    fn next_back(it: &mut Rev<I>) -> Option<<I as Iterator>::Item> / <I as Iterator>::Effects {
+        next(&mut it.inner)
+    }
 }
 pub fn rev<I: DoubleEndedIterator>(it: I) -> Rev<I> where I: Use<[1, 1]> { Rev { inner: it } }
 impl<I> Rev<I> { pub fn into_inner(it: Self) -> I { match(it) { Rev { inner } => inner } } }
@@ -344,23 +432,34 @@ impl<I, A> Iterator for Peekable<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     fn next(it: &mut Peekable<I, A>) -> Option<A> / <I as Iterator>::Effects {
-        if(it.looked) { it.looked = false; std::option::take(&mut it.held) } else { next(&mut it.inner) }
+        if(it.looked) { it.looked = false; std::option::take(&mut it.held) } else {
+            next(&mut it.inner)
+        }
     }
 }
 impl<I, A> Peekable<I, A> {
     // The next value, by reference, left to be taken.
-    pub fn peek<'a>(it: &'a mut Self) -> Option<&'a A> / <I as Iterator>::Effects where I: Iterator<Item = A> {
+    pub fn peek<'a>(it: &'a mut Self) -> Option<&'a A> / <I as Iterator>::Effects
+    where I: Iterator<Item = A> {
         if(it.looked) { () } else { it.held = next(&mut it.inner); it.looked = true };
         match(&it.held) { &Some(x) => Some(x), &None => None }
     }
     // The next value, taken only if a test passes.
-    pub fn next_if<e: EffectRow>(it: &mut Self, wanted: for<'a> fn(&'a A) -> Bool / e) -> Option<A> / e + <I as Iterator>::Effects where I: Iterator<Item = A> {
+    pub fn next_if<e: EffectRow>(
+        it: &mut Self,
+        wanted: for<'a> fn(&'a A) -> Bool / e
+    ) -> Option<A> / e + <I as Iterator>::Effects
+    where I: Iterator<Item = A> {
         let pass = match(Peekable::peek(it)) { Some(x) => wanted(x), None => false };
         if(pass) { next(it) } else { None }
     }
-    pub fn into_parts(it: Self) -> (I, Option<A>) { match(it) { Peekable { inner, held, looked } => (inner, held) } }
+    pub fn into_parts(it: Self) -> (I, Option<A>) {
+        match(it) { Peekable { inner, held, looked } => (inner, held) }
+    }
 }
-pub fn peekable<I: Iterator>(it: I) -> Peekable<I, I::Item> where I: Use<[1, 1]> { Peekable { inner: it, held: None, looked: false } }
+pub fn peekable<I: Iterator>(it: I) -> Peekable<I, I::Item> where I: Use<[1, 1]> {
+    Peekable { inner: it, held: None, looked: false }
+}
 
 // None for ever once there has been one.
 pub struct Fuse<I> { inner: I, done: Bool }
@@ -368,7 +467,9 @@ impl<I> Iterator for Fuse<I> where I: Iterator {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     fn next(it: &mut Fuse<I>) -> Option<I::Item> / <I as Iterator>::Effects {
-        if(it.done) { None } else { match(next(&mut it.inner)) { Some(x) => Some(x), None => it.done = true; None } }
+        if(it.done) { None } else {
+            match(next(&mut it.inner)) { Some(x) => Some(x), None => it.done = true; None }
+        }
     }
 }
 pub fn fuse<I: Iterator>(it: I) -> Fuse<I> where I: Use<[1, 1]> { Fuse { inner: it, done: false } }
@@ -378,49 +479,69 @@ impl<I> Fuse<I> { pub fn into_inner(it: Self) -> I { match(it) { Fuse { inner, d
 // will (`e`): asking for the next value performs that, and what the inner
 // iterator performs.
 pub struct Inspect<I, F> { inner: I, f: F }
-impl<I, F, e: EffectRow> Iterator for Inspect<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
+impl<I, F, e: EffectRow> Iterator for Inspect<I, F>
+where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
     type Item = I::Item;
     type Effects = e + <I as Iterator>::Effects;
     #[inline(always)]
-    fn next(it: &mut Inspect<I, F>) -> Option<I::Item> / e + <I as Iterator>::Effects { match(next(&mut it.inner)) { Some(x) => (it.f)(&x); Some(x), None => None } }
+    fn next(it: &mut Inspect<I, F>) -> Option<I::Item> / e + <I as Iterator>::Effects {
+        match(next(&mut it.inner)) { Some(x) => (it.f)(&x); Some(x), None => None }
+    }
 }
 #[inline(always)]
-pub fn inspect<I: Iterator, e: EffectRow, F>(it: I, f: F) -> Inspect<I, F> where F: Fn<(&I::Item,), Output = (), Effects = e>, I: Use<[1, 1]> { Inspect { inner: it, f: f } }
+pub fn inspect<I: Iterator, e: EffectRow, F>(it: I, f: F) -> Inspect<I, F>
+where F: Fn<(&I::Item,), Output = (), Effects = e>, I: Use<[1, 1]> { Inspect { inner: it, f: f } }
 
 // What a function makes of each value, where it makes anything.
 pub struct FilterMap<I, F> { inner: I, f: F }
-impl<I, F, B> Iterator for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
+impl<I, F, B> Iterator for FilterMap<I, F>
+where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
     fn next(it: &mut FilterMap<I, F>) -> Option<B> / <I as Iterator>::Effects {
         let mut found = None;
         let mut going = true;
-        while({ going }) { match(next(&mut it.inner)) { Some(x) => match((it.f)(x)) { Some(y) => found = Some(y); going = false, None => () }, None => going = false } };
+        while({ going }) {
+            match(next(&mut it.inner)) {
+                Some(x) =>
+                    if((it.f)(x)) { y => found = Some(y); going = false },
+                None => going = false
+            }
+        };
         found
     }
 }
 #[inline(always)]
-pub fn filter_map<I: Iterator, B, F>(it: I, f: F) -> FilterMap<I, F> where F: Fn<(I::Item,), Output = Option<B>>, I: Use<[1, 1]> { FilterMap { inner: it, f: f } }
+pub fn filter_map<I: Iterator, B, F>(it: I, f: F) -> FilterMap<I, F>
+where F: Fn<(I::Item,), Output = Option<B>>, I: Use<[1, 1]> { FilterMap { inner: it, f: f } }
 
 // What a function makes of each value and a state it keeps, until it makes
 // nothing.
 pub struct Scan<I, S, F> { inner: I, state: S, f: F, done: Bool }
-impl<I, S, B, F> Iterator for Scan<I, S, F> where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
+impl<I, S, B, F> Iterator for Scan<I, S, F>
+where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
     fn next(it: &mut Scan<I, S, F>) -> Option<B> / <I as Iterator>::Effects {
         if(it.done) { None } else {
             match(next(&mut it.inner)) {
-                Some(x) => match((it.f)(&mut it.state, x)) { Some(y) => Some(y), None => it.done = true; None },
+                Some(x) =>
+                    match((it.f)(&mut it.state, x)) {
+                        Some(y) => Some(y),
+                        None => it.done = true; None
+                    },
                 None => it.done = true; None
             }
         }
     }
 }
 #[inline(always)]
-pub fn scan<I: Iterator, S, B, F>(it: I, state: S, f: F) -> Scan<I, S, F> where F: Fn<(&mut S, I::Item), Output = Option<B>>, I: Use<[1, 1]> { Scan { inner: it, state: state, f: f, done: false } }
+pub fn scan<I: Iterator, S, B, F>(it: I, state: S, f: F) -> Scan<I, S, F>
+where F: Fn<(&mut S, I::Item), Output = Option<B>>, I: Use<[1, 1]> {
+    Scan { inner: it, state: state, f: f, done: false }
+}
 
 // The values while a test passes; the one it fails let go, and none after.
 pub struct TakeWhile<I, F> { inner: I, keep: F, done: Bool }
@@ -438,7 +559,10 @@ impl<I, F> Iterator for TakeWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Ou
     }
 }
 #[inline(always)]
-pub fn take_while<I: Iterator, F>(it: I, keep: F) -> TakeWhile<I, F> where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> { TakeWhile { inner: it, keep: keep, done: false } }
+pub fn take_while<I: Iterator, F>(it: I, keep: F) -> TakeWhile<I, F>
+where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> {
+    TakeWhile { inner: it, keep: keep, done: false }
+}
 
 // The values from the first a test fails on; those before let go.
 pub struct SkipWhile<I, F> { inner: I, skip: F, started: Bool }
@@ -450,14 +574,23 @@ impl<I, F> Iterator for SkipWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Ou
         if(it.started) { next(&mut it.inner) } else {
             let mut found = None;
             let mut going = true;
-            while({ going }) { match(next(&mut it.inner)) { Some(x) => if((it.skip)(&x)) { discard(x) } else { found = Some(x); going = false }, None => going = false } };
+            while({ going }) {
+                match(next(&mut it.inner)) {
+                    Some(x) =>
+                        if((it.skip)(&x)) { discard(x) } else { found = Some(x); going = false },
+                    None => going = false
+                }
+            };
             it.started = true;
             found
         }
     }
 }
 #[inline(always)]
-pub fn skip_while<I: Iterator, F>(it: I, skip: F) -> SkipWhile<I, F> where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> { SkipWhile { inner: it, skip: skip, started: false } }
+pub fn skip_while<I: Iterator, F>(it: I, skip: F) -> SkipWhile<I, F>
+where F: Fn<(&I::Item,), Output = Bool>, I: Use<[1, 1]> {
+    SkipWhile { inner: it, skip: skip, started: false }
+}
 
 // The first value, then every `step`-th after it; those between let go.
 pub struct StepBy<I> { inner: I, step: usize, first: Bool }
@@ -466,45 +599,64 @@ impl<I> Iterator for StepBy<I> where I: Iterator {
     type Effects = <I as Iterator>::Effects;
     fn next(it: &mut StepBy<I>) -> Option<I::Item> / <I as Iterator>::Effects {
         if(it.first) { it.first = false; next(&mut it.inner) } else {
-            let mut k = 1;
-            let mut gone = false;
-            while({ k < it.step and { not gone } }) { match(next(&mut it.inner)) { Some(x) => discard(x), None => gone = true }; k = k + 1 };
-            if(gone) { None } else { next(&mut it.inner) }
+            for(1usize..it.step) {
+                _ =>
+                    match(next(&mut it.inner)) {
+                        Some(x) => discard(x),
+                        None => return(None, @next)
+                    }
+            };
+            next(&mut it.inner)
         }
     }
 }
 // (A step of 0 stops the program, as Rust's.)
 pub fn step_by<I: Iterator>(it: I, step: usize) -> StepBy<I> {
-    if(step == 0) { discard(it); abort("`step_by` of 0") } else { StepBy { inner: it, step: step, first: true } }
+    if(step == 0) { discard(it); abort("`step_by` of 0") } else {
+        StepBy { inner: it, step: step, first: true }
+    }
 }
 
 // The values of the iterators a function makes of each value, one after
 // another.
 pub struct FlatMap<I, F, J> { inner: I, f: F, current: Option<J> }
-impl<I, F, J> Iterator for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
+impl<I, F, J> Iterator for FlatMap<I, F, J>
+where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
     type Item = J::Item;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
-    fn next(it: &mut FlatMap<I, F, J>) -> Option<J::Item> / <I as Iterator>::Effects + <J as Iterator>::Effects {
+    fn next(
+        it: &mut FlatMap<I, F, J>
+    ) -> Option<J::Item> / <I as Iterator>::Effects + <J as Iterator>::Effects {
         let mut found = None;
         let mut going = true;
         while({ going }) {
             let got = match(&mut it.current) { &mut Some(j) => next(j), &mut None => None };
             match(got) {
                 Some(y) => found = Some(y); going = false,
-                None => match(next(&mut it.inner)) { Some(x) => it.current = Some((it.f)(x)), None => going = false }
+                None =>
+                    match(next(&mut it.inner)) {
+                        Some(x) => it.current = Some((it.f)(x)),
+                        None => going = false
+                    }
             }
         };
         found
     }
 }
-pub fn flat_map<I: Iterator, J: Iterator, F>(it: I, f: F) -> FlatMap<I, F, J> where F: Fn<(I::Item,), Output = J>, I: Use<[1, 1]> { FlatMap { inner: it, f: f, current: None } }
+pub fn flat_map<I: Iterator, J: Iterator, F>(it: I, f: F) -> FlatMap<I, F, J>
+where F: Fn<(I::Item,), Output = J>, I: Use<[1, 1]> { FlatMap { inner: it, f: f, current: None } }
 
 // Every value left, in a `Vec`, in order (library spec 18.4).
 pub fn collect_vec<I: Iterator>(it: I) -> std::vec::Vec<I::Item> / <I as Iterator>::Effects {
     let mut source = it;
     let mut out = std::vec::Vec::new();
     let mut going = true;
-    while({ going }) { match(next(&mut source)) { Some(x) => std::vec::Vec::push(&mut out, x), None => going = false } };
+    while({ going }) {
+        match(next(&mut source)) {
+            Some(x) => std::vec::Vec::push(&mut out, x),
+            None => going = false
+        }
+    };
     out
 }
 
@@ -514,9 +666,12 @@ pub fn collect_vec<I: Iterator>(it: I) -> std::vec::Vec<I::Item> / <I as Iterato
 // free functions over `Indexed`.
 impl<'a, T> SliceIter<'a, T> {
     #[inline(always)]
-    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F> where F: Fn<(&&'a T,), Output = Bool> { filter(it, keep) }
+    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F> where F: Fn<(&&'a T,), Output = Bool> {
+        filter(it, keep)
+    }
     #[inline(always)]
-    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F> where F: Fn<(&'a T,), Output = B>, B: Use<[1, 1]> { map(it, f) }
+    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F>
+    where F: Fn<(&'a T,), Output = B>, B: Use<[1, 1]> { map(it, f) }
     #[inline(always)]
     pub fn take(it: Self, n: usize) -> Take<Self, &'a T> { take(it, n) }
     #[inline(always)]
@@ -524,17 +679,24 @@ impl<'a, T> SliceIter<'a, T> {
     #[inline(always)]
     pub fn enumerate(it: Self) -> Enumerate<Self, &'a T> { enumerate(it) }
     #[inline(always)]
-    pub fn zip<J: Iterator>(it: Self, other: J) -> Zip<Self, J, &'a T, J::Item> where J: Use<[1, 1]> { zip(it, other) }
+    pub fn zip<J: Iterator>(it: Self, other: J) -> Zip<Self, J, &'a T, J::Item>
+    where J: Use<[1, 1]> { zip(it, other) }
     #[inline(always)]
-    pub fn chain<J: Iterator<Item = &'a T>>(it: Self, other: J) -> Chain<Self, J, &'a T> { chain(it, other) }
+    pub fn chain<J: Iterator<Item = &'a T>>(it: Self, other: J) -> Chain<Self, J, &'a T> {
+        chain(it, other)
+    }
     #[inline(always)]
-    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F> where F: Fn<(&&'a T,), Output = Bool> { take_while(it, keep) }
+    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F>
+    where F: Fn<(&&'a T,), Output = Bool> { take_while(it, keep) }
     #[inline(always)]
-    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F> where F: Fn<(&&'a T,), Output = Bool> { skip_while(it, skip) }
+    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F>
+    where F: Fn<(&&'a T,), Output = Bool> { skip_while(it, skip) }
     #[inline(always)]
-    pub fn filter_map<B, F>(it: Self, f: F) -> FilterMap<Self, F> where F: Fn<(&'a T,), Output = Option<B>> { filter_map(it, f) }
+    pub fn filter_map<B, F>(it: Self, f: F) -> FilterMap<Self, F>
+    where F: Fn<(&'a T,), Output = Option<B>> { filter_map(it, f) }
     #[inline(always)]
-    pub fn flat_map<J: Iterator, F>(it: Self, f: F) -> FlatMap<Self, F, J> where F: Fn<(&'a T,), Output = J> { flat_map(it, f) }
+    pub fn flat_map<J: Iterator, F>(it: Self, f: F) -> FlatMap<Self, F, J>
+    where F: Fn<(&'a T,), Output = J> { flat_map(it, f) }
     #[inline(always)]
     pub fn rev(it: Self) -> Rev<Self> { rev(it) }
     #[inline(always)]
@@ -542,21 +704,27 @@ impl<'a, T> SliceIter<'a, T> {
     #[inline(always)]
     pub fn collect_vec(it: Self) -> std::vec::Vec<&'a T> { collect_vec(it) }
     #[inline(always)]
-    pub fn find<F, e: EffectRow>(it: &mut Self, wanted: F) -> Option<&'a T> / e where F: for<'b> Fn<(&'b &'a T,), Output = Bool, Effects = e> { find(it, wanted) }
+    pub fn find<F, e: EffectRow>(it: &mut Self, wanted: F) -> Option<&'a T> / e
+    where F: for<'b> Fn<(&'b &'a T,), Output = Bool, Effects = e> { find(it, wanted) }
     #[inline(always)]
-    pub fn any<F, e: EffectRow>(it: &mut Self, test: F) -> Bool / e where F: Fn<(&'a T,), Output = Bool, Effects = e> { any(it, test) }
+    pub fn any<F, e: EffectRow>(it: &mut Self, test: F) -> Bool / e
+    where F: Fn<(&'a T,), Output = Bool, Effects = e> { any(it, test) }
     #[inline(always)]
-    pub fn all<F, e: EffectRow>(it: &mut Self, test: F) -> Bool / e where F: Fn<(&'a T,), Output = Bool, Effects = e> { all(it, test) }
+    pub fn all<F, e: EffectRow>(it: &mut Self, test: F) -> Bool / e
+    where F: Fn<(&'a T,), Output = Bool, Effects = e> { all(it, test) }
     #[inline(always)]
-    pub fn position<F, e: EffectRow>(it: &mut Self, test: F) -> Option<usize> / e where F: Fn<(&'a T,), Output = Bool, Effects = e> { position(it, test) }
+    pub fn position<F, e: EffectRow>(it: &mut Self, test: F) -> Option<usize> / e
+    where F: Fn<(&'a T,), Output = Bool, Effects = e> { position(it, test) }
     #[inline(always)]
     pub fn last(it: &mut Self) -> Option<&'a T> { last(it) }
 }
 impl<T> std::vec::IntoIter<T> {
     #[inline(always)]
-    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F> where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { filter(it, keep) }
+    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F>
+    where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { filter(it, keep) }
     #[inline(always)]
-    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F> where F: Fn<(T,), Output = B>, T: Use<[1, 1]>, B: Use<[1, 1]> { map(it, f) }
+    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F>
+    where F: Fn<(T,), Output = B>, T: Use<[1, 1]>, B: Use<[1, 1]> { map(it, f) }
     #[inline(always)]
     pub fn take(it: Self, n: usize) -> Take<Self, T> where T: Use<[1, 1]> { take(it, n) }
     #[inline(always)]
@@ -564,15 +732,22 @@ impl<T> std::vec::IntoIter<T> {
     #[inline(always)]
     pub fn enumerate(it: Self) -> Enumerate<Self, T> where T: Use<[1, 1]> { enumerate(it) }
     #[inline(always)]
-    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F> where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { take_while(it, keep) }
+    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F>
+    where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { take_while(it, keep) }
     #[inline(always)]
-    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F> where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { skip_while(it, skip) }
+    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F>
+    where F: Fn<(&T,), Output = Bool>, T: Use<[1, 1]> { skip_while(it, skip) }
     #[inline(always)]
-    pub fn filter_map<B, F>(it: Self, f: F) -> FilterMap<Self, F> where F: Fn<(T,), Output = Option<B>>, T: Use<[1, 1]> { filter_map(it, f) }
+    pub fn filter_map<B, F>(it: Self, f: F) -> FilterMap<Self, F>
+    where F: Fn<(T,), Output = Option<B>>, T: Use<[1, 1]> { filter_map(it, f) }
     #[inline(always)]
-    pub fn flat_map<J: Iterator, F>(it: Self, f: F) -> FlatMap<Self, F, J> where F: Fn<(T,), Output = J>, T: Use<[1, 1]> { flat_map(it, f) }
+    pub fn flat_map<J: Iterator, F>(it: Self, f: F) -> FlatMap<Self, F, J>
+    where F: Fn<(T,), Output = J>, T: Use<[1, 1]> { flat_map(it, f) }
     #[inline(always)]
-    pub fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e where F: Fn<(A, T), Output = A, Effects = e>, T: Use<[1, 1]>, A: Use<[1, 1]> { fold(it, acc, f) }
+    pub fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e
+    where F: Fn<(A, T), Output = A, Effects = e>, T: Use<[1, 1]>, A: Use<[1, 1]> {
+        fold(it, acc, f)
+    }
     #[inline(always)]
     pub fn count(it: &mut Self) -> usize where T: Use<[1, 1]> { count(it) }
     #[inline(always)]
@@ -580,19 +755,29 @@ impl<T> std::vec::IntoIter<T> {
 }
 impl<T> Range<T> {
     #[inline(always)]
-    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F> where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { filter(it, keep) }
+    pub fn filter<F>(it: Self, keep: F) -> Filter<Self, F>
+    where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { filter(it, keep) }
     #[inline(always)]
-    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F> where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(T,), Output = B>, B: Use<[1, 1]> { map(it, f) }
+    pub fn map<B, F>(it: Self, f: F) -> Map<Self, F>
+    where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(T,), Output = B>, B: Use<[1, 1]> { map(it, f) }
     #[inline(always)]
-    pub fn take(it: Self, n: usize) -> Take<Self, T> where T: Ord, T: Step, T: Use<[0, *]> { take(it, n) }
+    pub fn take(it: Self, n: usize) -> Take<Self, T> where T: Ord, T: Step, T: Use<[0, *]> {
+        take(it, n)
+    }
     #[inline(always)]
-    pub fn skip(it: Self, n: usize) -> Skip<Self, T> where T: Ord, T: Step, T: Use<[0, *]> { skip(it, n) }
+    pub fn skip(it: Self, n: usize) -> Skip<Self, T> where T: Ord, T: Step, T: Use<[0, *]> {
+        skip(it, n)
+    }
     #[inline(always)]
-    pub fn enumerate(it: Self) -> Enumerate<Self, T> where T: Ord, T: Step, T: Use<[0, *]> { enumerate(it) }
+    pub fn enumerate(it: Self) -> Enumerate<Self, T> where T: Ord, T: Step, T: Use<[0, *]> {
+        enumerate(it)
+    }
     #[inline(always)]
-    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F> where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { take_while(it, keep) }
+    pub fn take_while<F>(it: Self, keep: F) -> TakeWhile<Self, F>
+    where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { take_while(it, keep) }
     #[inline(always)]
-    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F> where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { skip_while(it, skip) }
+    pub fn skip_while<F>(it: Self, skip: F) -> SkipWhile<Self, F>
+    where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(&T,), Output = Bool> { skip_while(it, skip) }
     #[inline(always)]
     pub fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e
     where T: Ord, T: Step, T: Use<[0, *]>, F: Fn<(A, T), Output = A, Effects = e>, A: Use<[1, 1]> {
@@ -601,7 +786,9 @@ impl<T> Range<T> {
     #[inline(always)]
     pub fn count(it: &mut Self) -> usize where T: Ord, T: Step, T: Use<[0, *]> { count(it) }
     #[inline(always)]
-    pub fn collect_vec(it: Self) -> std::vec::Vec<T> where T: Ord, T: Step, T: Use<[0, *]> { collect_vec(it) }
+    pub fn collect_vec(it: Self) -> std::vec::Vec<T> where T: Ord, T: Step, T: Use<[0, *]> {
+        collect_vec(it)
+    }
 }
 impl<T> ArrayIntoIter<T> {
     #[inline(always)]
@@ -612,51 +799,92 @@ impl<T> ArrayIntoIter<T> {
 }
 impl<I, F> Map<I, F> {
     #[inline(always)]
-    pub fn filter<B, P>(it: Self, keep: P) -> Filter<Self, P> where I: Iterator, F: Fn<(I::Item,), Output = B>, P: Fn<(&B,), Output = Bool> { filter(it, keep) }
+    pub fn filter<B, P>(it: Self, keep: P) -> Filter<Self, P>
+    where I: Iterator, F: Fn<(I::Item,), Output = B>, P: Fn<(&B,), Output = Bool> {
+        filter(it, keep)
+    }
     #[inline(always)]
-    pub fn map<B, C, G>(it: Self, g: G) -> Map<Self, G> where I: Iterator, F: Fn<(I::Item,), Output = B>, G: Fn<(B,), Output = C>, C: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, C, G>(it: Self, g: G) -> Map<Self, G>
+    where I: Iterator, F: Fn<(I::Item,), Output = B>, G: Fn<(B,), Output = C>, C: Use<[1, 1]> {
+        map(it, g)
+    }
     #[inline(always)]
-    pub fn take<B>(it: Self, n: usize) -> Take<Self, B> where I: Iterator, F: Fn<(I::Item,), Output = B> { take(it, n) }
+    pub fn take<B>(it: Self, n: usize) -> Take<Self, B>
+    where I: Iterator, F: Fn<(I::Item,), Output = B> { take(it, n) }
     #[inline(always)]
-    pub fn skip<B>(it: Self, n: usize) -> Skip<Self, B> where I: Iterator, F: Fn<(I::Item,), Output = B> { skip(it, n) }
+    pub fn skip<B>(it: Self, n: usize) -> Skip<Self, B>
+    where I: Iterator, F: Fn<(I::Item,), Output = B> { skip(it, n) }
     #[inline(always)]
-    pub fn enumerate<B>(it: Self) -> Enumerate<Self, B> where I: Iterator, F: Fn<(I::Item,), Output = B> { enumerate(it) }
+    pub fn enumerate<B>(it: Self) -> Enumerate<Self, B>
+    where I: Iterator, F: Fn<(I::Item,), Output = B> { enumerate(it) }
     #[inline(always)]
-    pub fn fold<B, A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(I::Item,), Output = B>, G: Fn<(A, B), Output = A, Effects = e>, A: Use<[1, 1]> {
+    pub fn fold<B, A, G, e: EffectRow>(
+        it: &mut Self,
+        acc: A,
+        g: G
+    ) -> A / e + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(I::Item,), Output = B>,
+        G: Fn<(A, B), Output = A, Effects = e>,
+        A: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
     #[inline(always)]
-    pub fn count<B>(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator, F: Fn<(I::Item,), Output = B> { count(it) }
+    pub fn count<B>(it: &mut Self) -> usize / <I as Iterator>::Effects
+    where I: Iterator, F: Fn<(I::Item,), Output = B> { count(it) }
     #[inline(always)]
-    pub fn collect_vec<B>(it: Self) -> std::vec::Vec<B> / <I as Iterator>::Effects where I: Iterator, F: Fn<(I::Item,), Output = B> { collect_vec(it) }
+    pub fn collect_vec<B>(it: Self) -> std::vec::Vec<B> / <I as Iterator>::Effects
+    where I: Iterator, F: Fn<(I::Item,), Output = B> { collect_vec(it) }
 }
 impl<I, F> Filter<I, F> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, P: Fn<(&I::Item,), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P>
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, P: Fn<(&I::Item,), Output = Bool> {
+        filter(it, keep)
+    }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, G: Fn<(I::Item,), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where
+        I: Iterator,
+        F: Fn<(&I::Item,), Output = Bool>,
+        G: Fn<(I::Item,), Output = B>,
+        B: Use<[1, 1]>
+    { map(it, g) }
     #[inline(always)]
-    pub fn take(it: Self, n: usize) -> Take<Self, I::Item> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { take(it, n) }
+    pub fn take(it: Self, n: usize) -> Take<Self, I::Item>
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { take(it, n) }
     #[inline(always)]
-    pub fn skip(it: Self, n: usize) -> Skip<Self, I::Item> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { skip(it, n) }
+    pub fn skip(it: Self, n: usize) -> Skip<Self, I::Item>
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { skip(it, n) }
     #[inline(always)]
-    pub fn enumerate(it: Self) -> Enumerate<Self, I::Item> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { enumerate(it) }
+    pub fn enumerate(it: Self) -> Enumerate<Self, I::Item>
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { enumerate(it) }
     #[inline(always)]
     pub fn fold<A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, G: Fn<(A, I::Item), Output = A, Effects = e>, A: Use<[1, 1]> {
+    where
+        I: Iterator,
+        F: Fn<(&I::Item,), Output = Bool>,
+        G: Fn<(A, I::Item), Output = A, Effects = e>,
+        A: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
     #[inline(always)]
-    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { count(it) }
+    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { count(it) }
     #[inline(always)]
-    pub fn collect_vec(it: Self) -> std::vec::Vec<I::Item> / <I as Iterator>::Effects where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { collect_vec(it) }
+    pub fn collect_vec(it: Self) -> std::vec::Vec<I::Item> / <I as Iterator>::Effects
+    where I: Iterator, F: Fn<(&I::Item,), Output = Bool> { collect_vec(it) }
 }
 impl<I, A> Take<I, A> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where I: Iterator<Item = A>, P: Fn<(&A,), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P>
+    where I: Iterator<Item = A>, P: Fn<(&A,), Output = Bool> { filter(it, keep) }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where I: Iterator<Item = A>, G: Fn<(A,), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where I: Iterator<Item = A>, G: Fn<(A,), Output = B>, B: Use<[1, 1]> { map(it, g) }
     #[inline(always)]
     pub fn enumerate(it: Self) -> Enumerate<Self, A> where I: Iterator<Item = A> { enumerate(it) }
     #[inline(always)]
@@ -665,15 +893,20 @@ impl<I, A> Take<I, A> {
         fold(it, acc, g)
     }
     #[inline(always)]
-    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> { count(it) }
+    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> {
+        count(it)
+    }
     #[inline(always)]
-    pub fn collect_vec(it: Self) -> std::vec::Vec<A> / <I as Iterator>::Effects where I: Iterator<Item = A> { collect_vec(it) }
+    pub fn collect_vec(it: Self) -> std::vec::Vec<A> / <I as Iterator>::Effects
+    where I: Iterator<Item = A> { collect_vec(it) }
 }
 impl<I, A> Skip<I, A> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where I: Iterator<Item = A>, P: Fn<(&A,), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P>
+    where I: Iterator<Item = A>, P: Fn<(&A,), Output = Bool> { filter(it, keep) }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where I: Iterator<Item = A>, G: Fn<(A,), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where I: Iterator<Item = A>, G: Fn<(A,), Output = B>, B: Use<[1, 1]> { map(it, g) }
     #[inline(always)]
     pub fn take(it: Self, n: usize) -> Take<Self, A> where I: Iterator<Item = A> { take(it, n) }
     #[inline(always)]
@@ -684,108 +917,211 @@ impl<I, A> Skip<I, A> {
         fold(it, acc, g)
     }
     #[inline(always)]
-    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> { count(it) }
+    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> {
+        count(it)
+    }
     #[inline(always)]
-    pub fn collect_vec(it: Self) -> std::vec::Vec<A> / <I as Iterator>::Effects where I: Iterator<Item = A> { collect_vec(it) }
+    pub fn collect_vec(it: Self) -> std::vec::Vec<A> / <I as Iterator>::Effects
+    where I: Iterator<Item = A> { collect_vec(it) }
 }
 impl<I, A> Enumerate<I, A> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where I: Iterator<Item = A>, P: Fn<(&(usize, A),), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P>
+    where I: Iterator<Item = A>, P: Fn<(&(usize, A),), Output = Bool> { filter(it, keep) }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where I: Iterator<Item = A>, G: Fn<((usize, A),), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where I: Iterator<Item = A>, G: Fn<((usize, A),), Output = B>, B: Use<[1, 1]> { map(it, g) }
     #[inline(always)]
-    pub fn take(it: Self, n: usize) -> Take<Self, (usize, A)> where I: Iterator<Item = A> { take(it, n) }
+    pub fn take(it: Self, n: usize) -> Take<Self, (usize, A)> where I: Iterator<Item = A> {
+        take(it, n)
+    }
     #[inline(always)]
     pub fn fold<B, G, e: EffectRow>(it: &mut Self, acc: B, g: G) -> B / e + <I as Iterator>::Effects
     where I: Iterator<Item = A>, G: Fn<(B, (usize, A)), Output = B, Effects = e>, B: Use<[1, 1]> {
         fold(it, acc, g)
     }
     #[inline(always)]
-    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> { count(it) }
+    pub fn count(it: &mut Self) -> usize / <I as Iterator>::Effects where I: Iterator<Item = A> {
+        count(it)
+    }
     #[inline(always)]
-    pub fn collect_vec(it: Self) -> std::vec::Vec<(usize, A)> / <I as Iterator>::Effects where I: Iterator<Item = A> { collect_vec(it) }
+    pub fn collect_vec(it: Self) -> std::vec::Vec<(usize, A)> / <I as Iterator>::Effects
+    where I: Iterator<Item = A> { collect_vec(it) }
 }
 impl<I, J, A, B> Zip<I, J, A, B> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
-    where I: Iterator<Item = A>, J: Iterator<Item = B>, G: Fn<(Acc, (A, B)), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
+    where
+        I: Iterator<Item = A>,
+        J: Iterator<Item = B>,
+        G: Fn<(Acc, (A, B)), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, J, A> Chain<I, J, A> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
-    where I: Iterator<Item = A>, J: Iterator<Item = A>, G: Fn<(Acc, A), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
+    where
+        I: Iterator<Item = A>,
+        J: Iterator<Item = A>,
+        G: Fn<(Acc, A), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I> Rev<I> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: DoubleEndedIterator, G: Fn<(Acc, <I as Iterator>::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
+    where
+        I: DoubleEndedIterator,
+        G: Fn<(Acc, <I as Iterator>::Item), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, A> Peekable<I, A> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
     where I: Iterator<Item = A>, G: Fn<(Acc, A), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
         fold(it, acc, g)
     }
 }
 impl<I> Fuse<I> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
     where I: Iterator, G: Fn<(Acc, I::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
         fold(it, acc, g)
     }
 }
 impl<I, F> Inspect<I, F> {
     #[inline(always)]
-    pub fn fold<Acc, G, ef: EffectRow, eg: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / eg + ef + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = ef>, G: Fn<(Acc, I::Item), Output = Acc, Effects = eg>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, ef: EffectRow, eg: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / eg + ef + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(&I::Item,), Output = (), Effects = ef>,
+        G: Fn<(Acc, I::Item), Output = Acc, Effects = eg>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, F> FilterMap<I, F> {
     #[inline(always)]
-    pub fn fold<B, Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(I::Item,), Output = Option<B>>, G: Fn<(Acc, B), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<B, Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(I::Item,), Output = Option<B>>,
+        G: Fn<(Acc, B), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, S, F> Scan<I, S, F> {
     #[inline(always)]
-    pub fn fold<B, Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>>, G: Fn<(Acc, B), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<B, Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(&mut S, I::Item), Output = Option<B>>,
+        G: Fn<(Acc, B), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, F> TakeWhile<I, F> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, G: Fn<(Acc, I::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(&I::Item,), Output = Bool>,
+        G: Fn<(Acc, I::Item), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I, F> SkipWhile<I, F> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
-    where I: Iterator, F: Fn<(&I::Item,), Output = Bool>, G: Fn<(Acc, I::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
+    where
+        I: Iterator,
+        F: Fn<(&I::Item,), Output = Bool>,
+        G: Fn<(Acc, I::Item), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
 impl<I> StepBy<I> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects
     where I: Iterator, G: Fn<(Acc, I::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
         fold(it, acc, g)
     }
 }
 impl<I, F, J> FlatMap<I, F, J> {
     #[inline(always)]
-    pub fn fold<Acc, G, e: EffectRow>(it: &mut Self, acc: Acc, g: G) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
-    where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J>, G: Fn<(Acc, J::Item), Output = Acc, Effects = e>, Acc: Use<[1, 1]> {
+    pub fn fold<Acc, G, e: EffectRow>(
+        it: &mut Self,
+        acc: Acc,
+        g: G
+    ) -> Acc / e + <I as Iterator>::Effects + <J as Iterator>::Effects
+    where
+        I: Iterator,
+        J: Iterator,
+        F: Fn<(I::Item,), Output = J>,
+        G: Fn<(Acc, J::Item), Output = Acc, Effects = e>,
+        Acc: Use<[1, 1]>
+    {
         fold(it, acc, g)
     }
 }
@@ -802,15 +1138,25 @@ impl<'a> Iterator for LinesIter<'a> {
         if(n == 0) { None } else {
             let base = s.address();
             let mut i = 0usize;
-            while({ i < n and { unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } != 10u8 } }) {
+            while({
+                // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
+                i < n and { unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } != 10u8 }
+            }) {
                 i = int_wrapping_add(i, 1)
             };
             if(i < n) {
-                let end = if(i > 0 and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_sub(i, 1)), -8) } == 13u8 }) { int_sub(i, 1) } else { i };
+                let end = if(i > 0
+                    and {
+                        // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
+                        unsafe { ptr_read<u8>(int_wrapping_add(base, int_sub(i, 1)), -8) } == 13u8
+                    }) { int_sub(i, 1) } else { i };
                 let after = int_wrapping_add(i, 1);
+                // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                 it.rest = unsafe { str_at(int_wrapping_add(base, after), int_sub(n, after)) };
+                // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                 Some(unsafe { str_at(base, end) })
             } else {
+                // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                 it.rest = unsafe { str_at(int_wrapping_add(base, n), 0) };
                 Some(s)
             }
@@ -819,9 +1165,12 @@ impl<'a> Iterator for LinesIter<'a> {
 }
 impl<'a> LinesIter<'a> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where P: Fn<(&&'a str,), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where P: Fn<(&&'a str,), Output = Bool> {
+        filter(it, keep)
+    }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where G: Fn<(&'a str,), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where G: Fn<(&'a str,), Output = B>, B: Use<[1, 1]> { map(it, g) }
     #[inline(always)]
     pub fn take(it: Self, n: usize) -> Take<Self, &'a str> { take(it, n) }
     #[inline(always)]
@@ -829,7 +1178,8 @@ impl<'a> LinesIter<'a> {
     #[inline(always)]
     pub fn enumerate(it: Self) -> Enumerate<Self, &'a str> { enumerate(it) }
     #[inline(always)]
-    pub fn fold<A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e where G: Fn<(A, &'a str), Output = A, Effects = e>, A: Use<[1, 1]> { fold(it, acc, g) }
+    pub fn fold<A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e
+    where G: Fn<(A, &'a str), Output = A, Effects = e>, A: Use<[1, 1]> { fold(it, acc, g) }
     #[inline(always)]
     pub fn count(it: &mut Self) -> usize { count(it) }
     #[inline(always)]
@@ -855,55 +1205,84 @@ impl<'a, 'b> Iterator for SplitIter<'a, 'b> {
                     Some(s)
                 } else {
                     // Advance by one UTF-8 scalar value.
+                    // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
                     let b0 = unsafe { ptr_read<u8>(base, -8) };
-                    let step = if(b0 < 128u8) { 1usize } else if(b0 < 224u8) { 2usize } else if(b0 < 240u8) { 3usize } else { 4usize };
+                    let step = if(b0 < 128u8) { 1usize }
+                    else if(b0 < 224u8) { 2usize } else if(b0 < 240u8) { 3usize } else { 4usize };
                     let adv = if(step <= n) { step } else { n };
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     it.rest = unsafe { str_at(int_wrapping_add(base, adv), int_sub(n, adv)) };
                     if(adv == n) { it.done = true };
+                    // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
                     Some(unsafe { str_at(base, adv) })
                 }
             } else if(sn == 1) {
+                // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
                 let target = unsafe { ptr_read<u8>(sep.address(), -8) };
                 let mut i = 0usize;
-                while({ i < n and { unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } != target } }) {
+                while({
+                    // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
+                    i < n and { unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } != target }
+                }) {
                     i = int_wrapping_add(i, 1)
                 };
                 if(i < n) {
                     let after = int_wrapping_add(i, 1);
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     it.rest = unsafe { str_at(int_wrapping_add(base, after), int_sub(n, after)) };
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     Some(unsafe { str_at(base, i) })
                 } else {
                     it.done = true;
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     it.rest = unsafe { str_at(int_wrapping_add(base, n), 0) };
                     Some(s)
                 }
             } else if(sn > n) {
                 it.done = true;
+                // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                 it.rest = unsafe { str_at(int_wrapping_add(base, n), 0) };
                 Some(s)
             } else {
                 let sbase = sep.address();
+                // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
                 let first_b = unsafe { ptr_read<u8>(sbase, -8) };
                 let limit = int_sub(n, sn);
                 let mut i = 0usize;
                 let mut found = false;
-                while({ i <= limit and { not(found) } }) {
+                while({ i <= limit }) {
+                    // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
                     if(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } == first_b) {
                         let mut j = 1usize;
-                        while({ j < sn and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, j)), -8) } == unsafe { ptr_read<u8>(int_wrapping_add(sbase, j), -8) } } }) {
+                        while({
+                            j < sn
+                                and {
+                                    // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
+                                    unsafe {
+                                        ptr_read<u8>(
+                                            int_wrapping_add(base, int_wrapping_add(i, j)),
+                                            -8
+                                        )
+                                        // SAFETY: Loop condition guarantees byte offset is strictly `< n` within the valid `&str` slice.
+                                    } == unsafe { ptr_read<u8>(int_wrapping_add(sbase, j), -8) }
+                                }
+                        }) {
                             j = int_wrapping_add(j, 1)
                         };
-                        if(j == sn) { found = true } else { i = int_wrapping_add(i, 1) }
+                        if(j == sn) { found = true; break(()) } else { i = int_wrapping_add(i, 1) }
                     } else {
                         i = int_wrapping_add(i, 1)
                     }
                 };
                 if(found) {
                     let after = int_wrapping_add(i, sn);
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     it.rest = unsafe { str_at(int_wrapping_add(base, after), int_sub(n, after)) };
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     Some(unsafe { str_at(base, i) })
                 } else {
                     it.done = true;
+                    // SAFETY: Split indices lie on valid UTF-8 boundaries within `[0, n]` of the input `&str`.
                     it.rest = unsafe { str_at(int_wrapping_add(base, n), 0) };
                     Some(s)
                 }
@@ -913,9 +1292,12 @@ impl<'a, 'b> Iterator for SplitIter<'a, 'b> {
 }
 impl<'a, 'b> SplitIter<'a, 'b> {
     #[inline(always)]
-    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where P: Fn<(&&'a str,), Output = Bool> { filter(it, keep) }
+    pub fn filter<P>(it: Self, keep: P) -> Filter<Self, P> where P: Fn<(&&'a str,), Output = Bool> {
+        filter(it, keep)
+    }
     #[inline(always)]
-    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G> where G: Fn<(&'a str,), Output = B>, B: Use<[1, 1]> { map(it, g) }
+    pub fn map<B, G>(it: Self, g: G) -> Map<Self, G>
+    where G: Fn<(&'a str,), Output = B>, B: Use<[1, 1]> { map(it, g) }
     #[inline(always)]
     pub fn take(it: Self, n: usize) -> Take<Self, &'a str> { take(it, n) }
     #[inline(always)]
@@ -923,19 +1305,24 @@ impl<'a, 'b> SplitIter<'a, 'b> {
     #[inline(always)]
     pub fn enumerate(it: Self) -> Enumerate<Self, &'a str> { enumerate(it) }
     #[inline(always)]
-    pub fn fold<A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e where G: Fn<(A, &'a str), Output = A, Effects = e>, A: Use<[1, 1]> { fold(it, acc, g) }
+    pub fn fold<A, G, e: EffectRow>(it: &mut Self, acc: A, g: G) -> A / e
+    where G: Fn<(A, &'a str), Output = A, Effects = e>, A: Use<[1, 1]> { fold(it, acc, g) }
     #[inline(always)]
     pub fn count(it: &mut Self) -> usize { count(it) }
     #[inline(always)]
     pub fn collect_vec(it: Self) -> std::vec::Vec<&'a str> { collect_vec(it) }
 }
-pub fn split_iter<'a, 'b>(s: &'a str, sep: &'b str) -> SplitIter<'a, 'b> { SplitIter { rest: s, sep: sep, done: false } }
+pub fn split_iter<'a, 'b>(s: &'a str, sep: &'b str) -> SplitIter<'a, 'b> {
+    SplitIter { rest: s, sep: sep, done: false }
+}
 
 impl<'a> StrRef<'a> {
     #[inline(always)]
     pub fn lines_iter(s: Self) -> LinesIter<'a> { LinesIter { rest: s } }
     #[inline(always)]
-    pub fn split_iter<'b>(s: Self, sep: &'b str) -> SplitIter<'a, 'b> { SplitIter { rest: s, sep: sep, done: false } }
+    pub fn split_iter<'b>(s: Self, sep: &'b str) -> SplitIter<'a, 'b> {
+        SplitIter { rest: s, sep: sep, done: false }
+    }
 }
 
 // `Each` and `EachAll` implementations for every `std::iterator` adapter so
@@ -943,234 +1330,354 @@ impl<'a> StrRef<'a> {
 impl<T> Each for ArrayIntoIter<T> {
     type Item = T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<T> EachAll for ArrayIntoIter<T> {
     type Item = T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: ArrayIntoIter<T>, body: fn(T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<I, F, B> Each for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output = B> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Map<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Map<I, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F, B> EachAll for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output = B> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Map<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Map<I, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> Each for Filter<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Filter<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Filter<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> EachAll for Filter<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Filter<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Filter<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> Each for Take<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Take<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Take<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> EachAll for Take<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Take<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Take<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> Each for Skip<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Skip<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Skip<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> EachAll for Skip<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Skip<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Skip<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> Each for Enumerate<I, A> where I: Iterator<Item = A> {
     type Item = (usize, A);
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Enumerate<I, A>, body: fn((usize, A)) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Enumerate<I, A>,
+        body: fn((usize, A)) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> EachAll for Enumerate<I, A> where I: Iterator<Item = A> {
     type Item = (usize, A);
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Enumerate<I, A>, body: fn((usize, A)) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Enumerate<I, A>,
+        body: fn((usize, A)) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, J, A, B> Each for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
     type Item = (A, B);
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Zip<I, J, A, B>, body: fn((A, B)) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Zip<I, J, A, B>,
+        body: fn((A, B)) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, J, A, B> EachAll for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
     type Item = (A, B);
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Zip<I, J, A, B>, body: fn((A, B)) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Zip<I, J, A, B>,
+        body: fn((A, B)) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, J, A> Each for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Chain<I, J, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Chain<I, J, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, J, A> EachAll for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Chain<I, J, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Chain<I, J, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> Each for Rev<I> where I: DoubleEndedIterator {
     type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Rev<I>, body: fn(<I as Iterator>::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Rev<I>,
+        body: fn(<I as Iterator>::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> EachAll for Rev<I> where I: DoubleEndedIterator {
     type Item = <I as Iterator>::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Rev<I>, body: fn(<I as Iterator>::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Rev<I>,
+        body: fn(<I as Iterator>::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> Each for Peekable<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Peekable<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Peekable<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, A> EachAll for Peekable<I, A> where I: Iterator<Item = A> {
     type Item = A;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Peekable<I, A>, body: fn(A) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Peekable<I, A>,
+        body: fn(A) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> Each for Fuse<I> where I: Iterator {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Fuse<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Fuse<I>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> EachAll for Fuse<I> where I: Iterator {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Fuse<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Fuse<I>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
-impl<I, F, e: EffectRow> Each for Inspect<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
+impl<I, F, e: EffectRow> Each for Inspect<I, F>
+where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects + e;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Inspect<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Inspect<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
 }
-impl<I, F, e: EffectRow> EachAll for Inspect<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
+impl<I, F, e: EffectRow> EachAll for Inspect<I, F>
+where I: Iterator, F: Fn<(&I::Item,), Output = (), Effects = e> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects + e;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Inspect<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Inspect<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + e { iter_each(it, body) }
 }
 impl<I, F, B> Each for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: FilterMap<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: FilterMap<I, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F, B> EachAll for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: FilterMap<I, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: FilterMap<I, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
-impl<I, S, B, F> Each for Scan<I, S, F> where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
+impl<I, S, B, F> Each for Scan<I, S, F>
+where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Scan<I, S, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: Scan<I, S, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
-impl<I, S, B, F> EachAll for Scan<I, S, F> where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
+impl<I, S, B, F> EachAll for Scan<I, S, F>
+where I: Iterator, F: Fn<(&mut S, I::Item), Output = Option<B>> {
     type Item = B;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Scan<I, S, F>, body: fn(B) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: Scan<I, S, F>,
+        body: fn(B) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> Each for TakeWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: TakeWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: TakeWhile<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> EachAll for TakeWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: TakeWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: TakeWhile<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> Each for SkipWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: SkipWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: SkipWhile<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I, F> EachAll for SkipWhile<I, F> where I: Iterator, F: Fn<(&I::Item,), Output = Bool> {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: SkipWhile<I, F>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: SkipWhile<I, F>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> Each for StepBy<I> where I: Iterator {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: StepBy<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: StepBy<I>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
 impl<I> EachAll for StepBy<I> where I: Iterator {
     type Item = I::Item;
     type Effects = <I as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: StepBy<I>, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: StepBy<I>,
+        body: fn(I::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects { iter_each(it, body) }
 }
-impl<I, F, J> Each for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
+impl<I, F, J> Each for FlatMap<I, F, J>
+where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
     type Item = J::Item;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: FlatMap<I, F, J>, body: fn(J::Item) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_item<E: EffectRow>(
+        it: FlatMap<I, F, J>,
+        body: fn(J::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
-impl<I, F, J> EachAll for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
+impl<I, F, J> EachAll for FlatMap<I, F, J>
+where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
     type Item = J::Item;
     type Effects = <I as Iterator>::Effects + <J as Iterator>::Effects;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: FlatMap<I, F, J>, body: fn(J::Item) -> () / E) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
+    fn each_all<E: EffectRow>(
+        it: FlatMap<I, F, J>,
+        body: fn(J::Item) -> () / E
+    ) -> () / E + <I as Iterator>::Effects + <J as Iterator>::Effects { iter_each(it, body) }
 }
 impl<'a> Each for LinesIter<'a> {
     type Item = &'a str;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> EachAll for LinesIter<'a> {
     type Item = &'a str;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: LinesIter<'a>, body: fn(&'a str) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, 'b> Each for SplitIter<'a, 'b> {
     type Item = &'a str;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, 'b> EachAll for SplitIter<'a, 'b> {
     type Item = &'a str;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: SplitIter<'a, 'b>, body: fn(&'a str) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }

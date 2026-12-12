@@ -8,6 +8,7 @@
 //   - Renders Original (cyan) vs Forked (magenta) trajectories + ghost trails + divergence vectors
 //     straight to an RGBA8888 pixel buffer in WASM linear memory.
 
+use std::intrinsics::{int_and, int_shr, ptr_mut_address, mem_alloc, mem_free};
 use std::vec::{Vec};
 use std::ptr::{from_addr, from_addr_mut, as_mut};
 use std::wasm::{f32_abs, f32_sqrt};
@@ -93,8 +94,7 @@ fn new_sim_world(w: f32, h: f32) -> SimWorld {
     let cy = h * 0.5f32;
     // 16 orbital bodies arranged in two resonant harmonic rings
     let n = 16usize;
-    let mut i = 0usize;
-    while({ i < n }) {
+    for(0usize..n) { i =>
         let ring = i / 8;
         let idx_in_ring = i % 8;
         let ang = ((idx_in_ring as f32) / 8.0f32) * TAU + (ring as f32) * 0.39f32;
@@ -106,9 +106,7 @@ fn new_sim_world(w: f32, h: f32) -> SimWorld {
         vx[i] = (0.0f32 - fast_sin(ang)) * speed * dir;
         vy[i] = fast_cos(ang) * speed * dir * 0.85f32;
         rad[i] = if(ring == 0) { 6.0f32 } else { 5.0f32 };
-        mass[i] = if(ring == 0) { 1.4f32 } else { 1.0f32 };
-        i = i + 1
-    };
+        mass[i] = if(ring == 0) { 1.4f32 } else { 1.0f32 } };
 
     SimWorld {
         count: n,
@@ -134,8 +132,7 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
     let g_const = 420000.0f32 * sim.gravity_scale;
 
     // 1. Gravity integration
-    let mut i = 0usize;
-    while({ i < n }) {
+    for(0usize..n) { i =>
         let x = sim.px[i];
         let y = sim.py[i];
         let dx1 = gx1 - x;
@@ -174,13 +171,10 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
         sim.px[i] = nx;
         sim.py[i] = ny;
         sim.vx[i] = nvx;
-        sim.vy[i] = nvy;
-        i = i + 1
-    };
+        sim.vy[i] = nvy };
 
     // 2. Deterministic elastic sphere-sphere collisions
-    let mut a = 0usize;
-    while({ a < n }) {
+    for(0usize..n) { a =>
         let mut b = a + 1;
         while({ b < n }) {
             let dx = sim.px[b] - sim.px[a];
@@ -211,9 +205,7 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
                 };
             };
             b = b + 1
-        };
-        a = a + 1
-    };
+        } };
 
     sim.frame = sim.frame + 1;
 }
@@ -245,14 +237,11 @@ struct TimeTravelApp {
 
 fn save_snap(buf: &mut Vec<f32>, frame: usize, sim: &SimWorld) {
     let base = frame * SNAP_FLOATS;
-    let mut i = 0usize;
-    while({ i < MAX_BODIES }) {
+    for(0usize..MAX_BODIES) { i =>
         buf[base + i * 4] = sim.px[i];
         buf[base + i * 4 + 1] = sim.py[i];
         buf[base + i * 4 + 2] = sim.vx[i];
-        buf[base + i * 4 + 3] = sim.vy[i];
-        i = i + 1
-    };
+        buf[base + i * 4 + 3] = sim.vy[i] };
     buf[base + MAX_BODIES * 4] = sim.count as f32;
     buf[base + MAX_BODIES * 4 + 1] = sim.gravity_scale;
     buf[base + MAX_BODIES * 4 + 2] = sim.frame as f32;
@@ -261,14 +250,11 @@ fn save_snap(buf: &mut Vec<f32>, frame: usize, sim: &SimWorld) {
 
 fn load_snap(buf: &Vec<f32>, frame: usize, sim: &mut SimWorld) {
     let base = frame * SNAP_FLOATS;
-    let mut i = 0usize;
-    while({ i < MAX_BODIES }) {
+    for(0usize..MAX_BODIES) { i =>
         sim.px[i] = buf[base + i * 4];
         sim.py[i] = buf[base + i * 4 + 1];
         sim.vx[i] = buf[base + i * 4 + 2];
-        sim.vy[i] = buf[base + i * 4 + 3];
-        i = i + 1
-    };
+        sim.vy[i] = buf[base + i * 4 + 3] };
     sim.count = buf[base + MAX_BODIES * 4] as usize;
     sim.gravity_scale = buf[base + MAX_BODIES * 4 + 1];
     sim.frame = frame;
@@ -306,11 +292,8 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
     let mut k = 0usize;
     while({ k <= f }) {
         let base = k * SNAP_FLOATS;
-        let mut j = 0usize;
-        while({ j < SNAP_FLOATS }) {
-            app.fork_snaps[base + j] = app.orig_snaps[base + j];
-            j = j + 1
-        };
+        for(0usize..SNAP_FLOATS) { j =>
+            app.fork_snaps[base + j] = app.orig_snaps[base + j] };
         k = k + 1
     };
 
@@ -335,15 +318,12 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
         // Mode 1: Radial Impulse Shockwave from arena center!
         let cx = wf * 0.5f32;
         let cy = hf * 0.5f32;
-        let mut i = 0usize;
-        while({ i < app.fork_cur.count }) {
+        for(0usize..app.fork_cur.count) { i =>
             let dx = app.fork_cur.px[i] - cx;
             let dy = app.fork_cur.py[i] - cy;
             let d = f32_sqrt(dx * dx + dy * dy + 4.0f32);
             app.fork_cur.vx[i] = app.fork_cur.vx[i] + (dx / d) * 105.0f32;
-            app.fork_cur.vy[i] = app.fork_cur.vy[i] + (dy / d) * 105.0f32;
-            i = i + 1
-        }
+            app.fork_cur.vy[i] = app.fork_cur.vy[i] + (dy / d) * 105.0f32 }
     } else {
         // Mode 2: Gravity Surge (+85% attractor pull!)
         app.fork_cur.gravity_scale = 1.85f32
@@ -363,7 +343,19 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
 
 // ---------------------------------------------------------------- Software Renderer
 
-fn draw_line(fb: &mut Vec<u32>, w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, r: u32, g: u32, b: u32, alpha: u32) {
+fn draw_line(
+    fb: &mut Vec<u32>,
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    r: u32,
+    g: u32,
+    b: u32,
+    alpha: u32
+) {
     let dx = x1 - x0;
     let dy = y1 - y0;
     let adx = f32_abs(dx);
@@ -386,7 +378,18 @@ fn draw_line(fb: &mut Vec<u32>, w: usize, h: usize, x0: f32, y0: f32, x1: f32, y
     }
 }
 
-fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, r: u32, g: u32, b: u32, glow: i32) {
+fn draw_disc(
+    fb: &mut Vec<u32>,
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    rad: f32,
+    r: u32,
+    g: u32,
+    b: u32,
+    glow: i32
+) {
     let ir = (rad + (if(glow != 0i32) { 4.0f32 } else { 1.0f32 })) as i32;
     let icx = cx as i32;
     let icy = cy as i32;
@@ -408,7 +411,14 @@ fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, 
                         // Bright glossy core
                         let core = if(dist < rad * 0.45f32) { 1u32 } else { 0u32 };
                         if(core == 1u32) {
-                            blend_px(fb, idx, (r + 255u32) / 2u32, (g + 255u32) / 2u32, (b + 255u32) / 2u32, 245u32)
+                            blend_px(
+                                fb,
+                                idx,
+                                (r + 255u32) / 2u32,
+                                (g + 255u32) / 2u32,
+                                (b + 255u32) / 2u32,
+                                245u32
+                            )
                         } else {
                             blend_px(fb, idx, r, g, b, 235u32)
                         }
@@ -443,17 +453,11 @@ fn render_frame(app: &mut TimeTravelApp) {
     // 1. Background with subtle engineering grid
     let bg = rgba(9u32, 13u32, 24u32, 255u32);
     let grid = rgba(18u32, 26u32, 46u32, 255u32);
-    let mut y = 0usize;
-    while({ y < h }) {
+    for(0usize..h) { y =>
         let row = y * w;
         let gy = (y % 32) == 0;
-        let mut x = 0usize;
-        while({ x < w }) {
-            app.fb[row + x] = if(gy or { (x % 32) == 0 }) { grid } else { bg };
-            x = x + 1
-        };
-        y = y + 1
-    };
+        for(0usize..w) { x =>
+            app.fb[row + x] = if(gy or { (x % 32) == 0 }) { grid } else { bg } } };
 
     // 2. Draw dual gravity wells (subtle pulsing rings)
     let gx1 = (w as f32) * 0.36f32;
@@ -466,19 +470,28 @@ fn render_frame(app: &mut TimeTravelApp) {
     // 3. Draw ghost trails for Original (Cyan)
     let t_start = if(f > TRAIL_LEN) { f - TRAIL_LEN } else { 0 };
     let n_orig = app.orig_snaps[f * SNAP_FLOATS + MAX_BODIES * 4] as usize;
-    let mut i = 0usize;
-    while({ i < n_orig }) {
+    for(0usize..n_orig) { i =>
         let mut k = t_start;
         while({ k < f }) {
             let b0 = k * SNAP_FLOATS + i * 4;
             let b1 = (k + 1) * SNAP_FLOATS + i * 4;
             let age = ((k - t_start) as f32) / ((TRAIL_LEN + 1) as f32);
             let alpha = (25.0f32 + age * age * 155.0f32) as u32;
-            draw_line(&mut app.fb, w, h, app.orig_snaps[b0], app.orig_snaps[b0 + 1], app.orig_snaps[b1], app.orig_snaps[b1 + 1], 34u32, 211u32, 238u32, alpha);
+            draw_line(
+                &mut app.fb,
+                w,
+                h,
+                app.orig_snaps[b0],
+                app.orig_snaps[b0 + 1],
+                app.orig_snaps[b1],
+                app.orig_snaps[b1 + 1],
+                34u32,
+                211u32,
+                238u32,
+                alpha
+            );
             k = k + 1
-        };
-        i = i + 1
-    };
+        } };
 
     // 4. Draw Forked (Magenta) ghost trails + divergence connectors + compute divergence stats
     let show_fork = app.fork_active != 0i32 and { f >= app.fork_frame };
@@ -487,8 +500,7 @@ fn render_frame(app: &mut TimeTravelApp) {
     if(show_fork) {
         let n_fork = app.fork_snaps[f * SNAP_FLOATS + MAX_BODIES * 4] as usize;
         let f_trail_start = if(t_start > app.fork_frame) { t_start } else { app.fork_frame };
-        let mut fi = 0usize;
-        while({ fi < n_fork }) {
+        for(0usize..n_fork) { fi =>
             let mut k = f_trail_start;
             while({ k < f }) {
                 let b0 = k * SNAP_FLOATS + fi * 4;
@@ -497,20 +509,41 @@ fn render_frame(app: &mut TimeTravelApp) {
                 let alpha = (30.0f32 + age * age * 175.0f32) as u32;
                 let is_comet = fi >= n_orig;
                 if(is_comet) {
-                    draw_line(&mut app.fb, w, h, app.fork_snaps[b0], app.fork_snaps[b0 + 1], app.fork_snaps[b1], app.fork_snaps[b1 + 1], 251u32, 191u32, 36u32, alpha)
+                    draw_line(
+                        &mut app.fb,
+                        w,
+                        h,
+                        app.fork_snaps[b0],
+                        app.fork_snaps[b0 + 1],
+                        app.fork_snaps[b1],
+                        app.fork_snaps[b1 + 1],
+                        251u32,
+                        191u32,
+                        36u32,
+                        alpha
+                    )
                 } else {
-                    draw_line(&mut app.fb, w, h, app.fork_snaps[b0], app.fork_snaps[b0 + 1], app.fork_snaps[b1], app.fork_snaps[b1 + 1], 244u32, 114u32, 182u32, alpha)
+                    draw_line(
+                        &mut app.fb,
+                        w,
+                        h,
+                        app.fork_snaps[b0],
+                        app.fork_snaps[b0 + 1],
+                        app.fork_snaps[b1],
+                        app.fork_snaps[b1 + 1],
+                        244u32,
+                        114u32,
+                        182u32,
+                        alpha
+                    )
                 };
                 k = k + 1
-            };
-            fi = fi + 1
-        };
+            } };
 
         // Divergence vectors linking each Original body -> Forked twin
         let mut sum_d = 0.0f32;
         let mut mx_d = 0.0f32;
-        let mut bi = 0usize;
-        while({ bi < n_orig }) {
+        for(0usize..n_orig) { bi =>
             let ob = f * SNAP_FLOATS + bi * 4;
             let ox = app.orig_snaps[ob];
             let oy = app.orig_snaps[ob + 1];
@@ -521,36 +554,61 @@ fn render_frame(app: &mut TimeTravelApp) {
             if(d > mx_d) { mx_d = d };
             if(d > 2.5f32) {
                 draw_line(&mut app.fb, w, h, ox, oy, fx, fy, 167u32, 139u32, 250u32, 85u32)
-            };
-            bi = bi + 1
-        };
+            }; };
         app.mean_div = if(n_orig > 0) { sum_d / (n_orig as f32) } else { 0.0f32 };
         app.max_div = mx_d
     };
 
     // 5. Draw Original bodies (bright Cyan)
-    let mut oi = 0usize;
-    while({ oi < n_orig }) {
+    for(0usize..n_orig) { oi =>
         let ob = f * SNAP_FLOATS + oi * 4;
         let rad = if(oi < 8) { 5.8f32 } else { 4.8f32 };
-        draw_disc(&mut app.fb, w, h, app.orig_snaps[ob], app.orig_snaps[ob + 1], rad, 56u32, 232u32, 255u32, 1i32);
-        oi = oi + 1
-    };
+        draw_disc(
+            &mut app.fb,
+            w,
+            h,
+            app.orig_snaps[ob],
+            app.orig_snaps[ob + 1],
+            rad,
+            56u32,
+            232u32,
+            255u32,
+            1i32
+        ) };
 
     // 6. Draw Forked bodies (vibrant Magenta + Gold for Rogue Comet)
     if(show_fork) {
         let n_fork = app.fork_snaps[f * SNAP_FLOATS + MAX_BODIES * 4] as usize;
-        let mut fi = 0usize;
-        while({ fi < n_fork }) {
+        for(0usize..n_fork) { fi =>
             let fb_idx = f * SNAP_FLOATS + fi * 4;
             if(fi >= n_orig) {
-                draw_disc(&mut app.fb, w, h, app.fork_snaps[fb_idx], app.fork_snaps[fb_idx + 1], 9.0f32, 251u32, 191u32, 36u32, 1i32)
+                draw_disc(
+                    &mut app.fb,
+                    w,
+                    h,
+                    app.fork_snaps[fb_idx],
+                    app.fork_snaps[fb_idx + 1],
+                    9.0f32,
+                    251u32,
+                    191u32,
+                    36u32,
+                    1i32
+                )
             } else {
                 let rad = if(fi < 8) { 5.8f32 } else { 4.8f32 };
-                draw_disc(&mut app.fb, w, h, app.fork_snaps[fb_idx], app.fork_snaps[fb_idx + 1], rad, 244u32, 63u32, 185u32, 1i32)
-            };
-            fi = fi + 1
-        }
+                draw_disc(
+                    &mut app.fb,
+                    w,
+                    h,
+                    app.fork_snaps[fb_idx],
+                    app.fork_snaps[fb_idx + 1],
+                    rad,
+                    244u32,
+                    63u32,
+                    185u32,
+                    1i32
+                )
+            } }
     };
 }
 
@@ -590,13 +648,16 @@ pub extern "C" fn init(w: i32, h: i32) -> i32 {
     app.current_frame = 45;
     render_frame(&mut app);
 
+    // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
     let p = unsafe { mem_alloc(size_of<TimeTravelApp>(), align_of<TimeTravelApp>()) };
+    // SAFETY: `raw`/`p` was just allocated with matching size and alignment for this state struct.
     unsafe { std::ptr::write(from_addr_mut<TimeTravelApp>(p), app) };
     p as i32
 }
 
 #[inline(always)]
 fn app_mut<'a>(ctx_ptr: i32) -> &'a mut TimeTravelApp {
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) }
 }
 
@@ -686,7 +747,9 @@ pub extern "C" fn get_max_frames() -> i32 {
 #[export_name = "destroy"]
 pub extern "C" fn destroy(ctx_ptr: i32) {
     if(ctx_ptr != 0i32) {
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
         let _old = unsafe { std::ptr::read(from_addr<TimeTravelApp>(ctx_ptr as usize)) };
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
         unsafe { mem_free(ctx_ptr as usize) }
     };
 }

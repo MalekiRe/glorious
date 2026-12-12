@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
-        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh docs/site/install.sh docs/site/gloriousup editors/vscode/package-vsix.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/hooks/pre-push
+        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh docs/site/install.sh docs/site/gloriousup editors/vscode/package-vsix.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/test-repo-sweep.sh tests/ci/hooks/pre-push
 
   formal:
     name: formal (Lean 4 Core soundness proofs)
@@ -138,19 +138,21 @@ jobs:
           cp build/verify/bin/verify build/bootstrap/glorious-verify
           cp compiler/runtime/libglorious_rt.a build/bootstrap/libglorious_rt.a
           ls -lh build/bootstrap/
-      - name: Lint & format gate (glorious-lint + glorious-fmt --check)
+      - name: Repo-wide lint & format gate (all .glorious files + doccheck)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LINT="$PWD/build/bootstrap/glorious-lint"
           export GLORIOUS_FMT="$PWD/build/bootstrap/glorious-fmt"
           export GLORIOUS_LIBRARY="$PWD/library"
           export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "${{ github.base_ref }}"
-            bash tests/ci/pr-lint-fmt.sh --base "origin/${{ github.base_ref }}"
-          else
-            bash tests/ci/pr-lint-fmt.sh
-          fi
+          bash tests/ci/pr-lint-fmt.sh
+      - name: Repo-wide compile sweep (compiler, packages, apps, tools, Covey, demos, book & site)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_BUILD="$PWD/build/bootstrap/glorious-build"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          bash tests/ci/test-repo-sweep.sh
       - name: Native test suite (tests/formal, bench, examples)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \

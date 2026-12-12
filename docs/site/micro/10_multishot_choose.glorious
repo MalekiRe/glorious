@@ -7,12 +7,15 @@ effect Search {
 }
 
 fn search_triples(max_c: usize) / {Search} {
-    for(5usize..=max_c) { c =>
-        for(1usize..c) { a =>
-            for(a..c) { b =>
-                if(a * a + b * b == c * c) { found(a as i64, b as i64, c as i64) };
+    for(5usize..=max_c) {
+        c =>
+            for(1usize..c) {
+                a =>
+                    for(a..c) {
+                        b =>
+                            if(a * a + b * b == c * c) { found(a as i64, b as i64, c as i64) };
+                    }
             }
-        }
     }
 }
 

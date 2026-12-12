@@ -34,7 +34,12 @@ fn has<T, S>(world: &ecs::World<S>, e: Entity) -> i64 where S: ecs::Get<T>, T: e
 }
 
 fn main() -> i64 {
-    let mut app = App::new().register<Walking>().register<Running>().register<Dead>().register<Pos>().build();
+    let mut app = App::new()
+        .register<Walking>()
+        .register<Running>()
+        .register<Dead>()
+        .register<Pos>()
+        .build();
     // Running and dead share no group: they stay together.
     let e = app.world.spawn_bundle((Running(1), Dead, Pos(7)));
     app.world.insert(e, Walking(2));

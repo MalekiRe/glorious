@@ -381,7 +381,8 @@ fn run_selftest_in(env: &mut Env) -> Result<Vec<String>, String> {
                 Err(e2) =>
                     Vec::push(
                         &mut log,
-                        "PASS [reject 4/5] unbound BVar & escaping FVar rejected: " + e1.as_str() + " | " + e2.as_str()
+                        "PASS [reject 4/5] unbound BVar & escaping FVar rejected: " + e1.as_str()
+                            + " | " + e2.as_str()
                     )
             }
     };
@@ -670,7 +671,8 @@ fn run_selftest_in(env: &mut Env) -> Result<Vec<String>, String> {
                 Err(e2) =>
                     Vec::push(
                         &mut log,
-                        "PASS [v2 reject 5/6] trustCompiler & ofReduceBool rejected: " + e1.as_str() + " | " + e2.as_str()
+                        "PASS [v2 reject 5/6] trustCompiler & ofReduceBool rejected: " + e1.as_str()
+                            + " | " + e2.as_str()
                     )
             }
     };
@@ -709,7 +711,8 @@ fn cmd_selftest() -> i32 / {Console, Clock} {
         Ok(lines) =>
             let dt = monotonic() - t0;
             for(0..lines.len()) { i => println(lines[i].as_str()) };
-            println(("glorious-verify selftest: 10/10 PASSED (5 accept + 5 adversarial reject) + 10/10 v2 kernel checks in " + fmt_ms(dt).as_str()).as_str());
+            println(("glorious-verify selftest: 10/10 PASSED (5 accept + 5 adversarial reject) + 10/10 v2 kernel checks in "
+                + fmt_ms(dt).as_str()).as_str());
             0i32,
         Err(e) =>
             eprintln(("glorious-verify selftest FAILED: " + e.as_str()).as_str());
@@ -733,7 +736,8 @@ fn cmd_emit_lean(path: &str, fn_name: &str, lib: &str, allow_mem: Bool) -> i32 /
                 };
             };
             let dt = monotonic() - t0;
-            println(("-- Extracted from " + path + " (verified in " + fmt_ms(dt).as_str() + ")").as_str());
+            println(("-- Extracted from " + path + " (verified in " + fmt_ms(dt).as_str()
+                + ")").as_str());
             println(pure_to_lean(&pf).as_str());
             0i32
     }
@@ -747,12 +751,9 @@ fn cmd_extract(
     lib: &str
 ) -> i32 / {Console, FileRead, FileWrite, FileList, Clock} {
     let t0 = monotonic();
-    let m = match(extract_module(path, lib, fn_opt, allow_mem)) {
-        Ok(x) => x,
-        Err(e) =>
-            eprintln(("glorious-verify extract error: " + e.as_str()).as_str());
-            return(1i32, @cmd_extract)
-    };
+    let m = extract_module(path, lib, fn_opt, allow_mem) else { e =>
+        eprintln(("glorious-verify extract error: " + e.as_str()).as_str());
+        return(1i32, @cmd_extract) };
     let lean_src = module_to_lean(&m);
     let dt = monotonic() - t0;
     match(out_opt) {
@@ -760,14 +761,16 @@ fn cmd_extract(
             match(write_file(clone(out_path), String::into_bytes(lean_src))) {
                 Ok(_) => (),
                 Err(e) =>
-                    eprintln(("glorious-verify: could not write `" + out_path.as_str() + "` (io error " + e.code + ")").as_str());
+                    eprintln(("glorious-verify: could not write `" + out_path.as_str()
+                        + "` (io error " + e.code + ")").as_str());
                     return(1i32, @cmd_extract)
             };
             if(m.uses_mem) {
                 let mem_path = join_rel(out_path.as_str(), "GloriousMem.lean");
                 let _ = write_file(mem_path, String::into_bytes(glorious_mem_prelude())); ()
             };
-            println(("EXTRACTED: " + m.fns.len() + " function(s) from " + path + " -> " + out_path.as_str() + " in " + fmt_ms(dt).as_str()).as_str());
+            println(("EXTRACTED: " + m.fns.len() + " function(s) from " + path + " -> "
+                + out_path.as_str() + " in " + fmt_ms(dt).as_str()).as_str());
             0i32,
         None =>
             println(lean_src.as_str());
@@ -781,72 +784,64 @@ fn verify_one_cert(
     expected_thm: &Option<String>, span_start: usize, span_end: usize,
     policy: AxiomPolicy
 ) -> Result<(usize, usize, i64, i64), String> / {Console, FileRead, Clock} {
-    let cert_text = match(read_text(cert_path)) {
-        Ok(s) => s,
-        Err(e) =>
-            let msg = "could not read certificate `" + cert_path + "` (io error " + e.code + ")";
-            emit_ariadne_err(
-                src_path,
-                src_text,
-                span_start,
-                span_end,
-                "V0001",
-                clone(&msg),
-                String::from("certificate referenced here"),
-                String::new(),
-                String::from(
-                    "run `glorious-verify update-certs` or check the `cert = \"...\"` path"
-                )
-            );
-            return(Err(msg), @verify_one_cert)
-    };
+    let cert_text = read_text(cert_path) else { e =>
+        let msg = "could not read certificate `" + cert_path + "` (io error " + e.code + ")";
+        emit_ariadne_err(
+            src_path,
+            src_text,
+            span_start,
+            span_end,
+            "V0001",
+            clone(&msg),
+            String::from("certificate referenced here"),
+            String::new(),
+            String::from(
+                "run `glorious-verify update-certs` or check the `cert = \"...\"` path"
+            )
+        );
+        return(Err(msg), @verify_one_cert) };
     let mut env = new_env();
     set_axiom_policy(&mut env, policy);
     let t_k0 = monotonic();
-    let n_decls = match(check_cert_text(&mut env, cert_text.as_str())) {
-        Ok(n) => n,
-        Err(e) =>
-            let msg = "CERTIFICATE REJECTED by CIC kernel: " + e.as_str();
+    let n_decls = check_cert_text(&mut env, cert_text.as_str()) else { e =>
+        let msg = "CERTIFICATE REJECTED by CIC kernel: " + e.as_str();
+        emit_ariadne_err(
+            src_path,
+            src_text,
+            span_start,
+            span_end,
+            "V0002",
+            clone(&msg),
+            "certificate `" + cert_path + "` failed kernel check",
+            clone(&e),
+            String::from("re-generate the certificate from a sorry-free Lean 4 proof")
+        );
+        return(Err(msg), @verify_one_cert) };
+    let dt_kernel = monotonic() - t_k0;
+
+    // If `theorem = "..."` is requested by #[verify::lean(...)], verify it exists as a checked #THM!
+    if(expected_thm.as_ref()) { thm_name =>
+        let tnm = intern_name(&mut env, thm_name.as_str());
+        let ok_thm = match(lookup_decl(&env, tnm)) {
+            Some(d) => match(d.kind) { DeclKind::Theorem(_) => true, _ => false },
+            None => false
+        };
+        if(not(ok_thm)) {
+            let msg = "required theorem `" + thm_name.as_str() + "` not found as checked #THM in `"
+                + cert_path + "`";
             emit_ariadne_err(
                 src_path,
                 src_text,
                 span_start,
                 span_end,
-                "V0002",
+                "V0003",
                 clone(&msg),
-                "certificate `" + cert_path + "` failed kernel check",
-                clone(&e),
-                String::from("re-generate the certificate from a sorry-free Lean 4 proof")
+                "expected theorem `" + thm_name.as_str() + "`",
+                String::new(),
+                String::from("ensure the certificate exports this theorem")
             );
             return(Err(msg), @verify_one_cert)
-    };
-    let dt_kernel = monotonic() - t_k0;
-
-    // If `theorem = "..."` is requested by #[verify::lean(...)], verify it exists as a checked #THM!
-    match(expected_thm) {
-        Some(thm_name) =>
-            let tnm = intern_name(&mut env, thm_name.as_str());
-            let ok_thm = match(lookup_decl(&env, tnm)) {
-                Some(d) => match(d.kind) { DeclKind::Theorem(_) => true, _ => false },
-                None => false
-            };
-            if(not(ok_thm)) {
-                let msg = "required theorem `" + thm_name.as_str() + "` not found as checked #THM in `" + cert_path + "`";
-                emit_ariadne_err(
-                    src_path,
-                    src_text,
-                    span_start,
-                    span_end,
-                    "V0003",
-                    clone(&msg),
-                    "expected theorem `" + thm_name.as_str() + "`",
-                    String::new(),
-                    String::from("ensure the certificate exports this theorem")
-                );
-                return(Err(msg), @verify_one_cert)
-            };,
-        None => ()
-    };
+        } };
 
     let mut matched = 0usize;
     let empty: Vec<LocalEntry> = Vec::new();
@@ -859,40 +854,34 @@ fn verify_one_cert(
             let want = match(fn_opt) { Some(f) => f.as_str() == b_fn.as_str(), None => true };
             if(want) {
                 matched = matched + 1;
-                let pf = match(extract_from_compiled(compiled, meta, b_fn.as_str(), false)) {
-                    Ok(p) => p,
-                    Err(e) =>
-                        let msg = "extraction failed for `" + b_fn.as_str() + "`: " + e.as_str();
-                        emit_ariadne_err(
-                            src_path,
-                            src_text,
-                            span_start,
-                            span_end,
-                            "V0004",
-                            clone(&msg),
-                            String::from("cannot extract live Core IR"),
-                            String::new(),
-                            String::new()
-                        );
-                        return(Err(msg), @verify_one_cert)
-                };
-                let (ty_ext, val_ext) = match(pure_to_cic(&mut env, &pf)) {
-                    Ok(pair) => pair,
-                    Err(e) =>
-                        let msg = "CIC lowering failed for `" + b_fn.as_str() + "`: " + e.as_str();
-                        emit_ariadne_err(
-                            src_path,
-                            src_text,
-                            span_start,
-                            span_end,
-                            "V0005",
-                            clone(&msg),
-                            String::from("CIC lowering failed"),
-                            String::new(),
-                            String::new()
-                        );
-                        return(Err(msg), @verify_one_cert)
-                };
+                let pf = extract_from_compiled(compiled, meta, b_fn.as_str(), false) else { e =>
+                    let msg = "extraction failed for `" + b_fn.as_str() + "`: " + e.as_str();
+                    emit_ariadne_err(
+                        src_path,
+                        src_text,
+                        span_start,
+                        span_end,
+                        "V0004",
+                        clone(&msg),
+                        String::from("cannot extract live Core IR"),
+                        String::new(),
+                        String::new()
+                    );
+                    return(Err(msg), @verify_one_cert) };
+                let (ty_ext, val_ext) = pure_to_cic(&mut env, &pf) else { e =>
+                    let msg = "CIC lowering failed for `" + b_fn.as_str() + "`: " + e.as_str();
+                    emit_ariadne_err(
+                        src_path,
+                        src_text,
+                        span_start,
+                        span_end,
+                        "V0005",
+                        clone(&msg),
+                        String::from("CIC lowering failed"),
+                        String::new(),
+                        String::new()
+                    );
+                    return(Err(msg), @verify_one_cert) };
                 let d_nm = intern_name(&mut env, b_def.as_str());
                 let (ty_cert, val_cert) = match(lookup_decl(&env, d_nm)) {
                     Some(d) => match(d.kind) {
@@ -905,12 +894,14 @@ fn verify_one_cert(
                     },
                     None =>
                         return(
-                            Err("bound definition `" + b_def.as_str() + "` not found in certificate"),
+                            Err("bound definition `" + b_def.as_str()
+                                + "` not found in certificate"),
                             @verify_one_cert
                         )
                 };
                 if(not(is_def_eq(&mut env, &empty, ty_ext, ty_cert))) {
-                    let msg = "MISMATCH in type of `" + b_fn.as_str() + "` vs certificate `" + b_def.as_str() + "`";
+                    let msg = "MISMATCH in type of `" + b_fn.as_str() + "` vs certificate `"
+                        + b_def.as_str() + "`";
                     emit_ariadne_err(
                         src_path,
                         src_text,
@@ -919,7 +910,8 @@ fn verify_one_cert(
                         "V0006",
                         clone(&msg),
                         String::from("signature differs from certificate"),
-                        "extracted: " + fmt_expr(&env, ty_ext).as_str() + " | cert: " + fmt_expr(&env, ty_cert).as_str(),
+                        "extracted: " + fmt_expr(&env, ty_ext).as_str() + " | cert: "
+                            + fmt_expr(&env, ty_cert).as_str(),
                         String::from(
                             "update the Lean proof & certificate to match the function signature"
                         )
@@ -931,7 +923,8 @@ fn verify_one_cert(
                     is_def_eq(&mut env, &empty, val_ext, val_cert)
                 };
                 if(not(is_def)) {
-                    let msg = "CODE-VS-PROOF DRIFT DETECTED for `" + b_fn.as_str() + "` vs certificate `" + b_def.as_str() + "`!";
+                    let msg = "CODE-VS-PROOF DRIFT DETECTED for `" + b_fn.as_str()
+                        + "` vs certificate `" + b_def.as_str() + "`!";
                     emit_ariadne_err(
                         src_path,
                         src_text,
@@ -940,7 +933,8 @@ fn verify_one_cert(
                         "V0007",
                         clone(&msg),
                         String::from("live Core IR does not match certified definition"),
-                        "extracted:   " + fmt_expr(&env, val_ext).as_str() + "\n  certificate: " + fmt_expr(&env, val_cert).as_str(),
+                        "extracted:   " + fmt_expr(&env, val_ext).as_str() + "\n  certificate: "
+                            + fmt_expr(&env, val_cert).as_str(),
                         String::from(
                             "update the proof in Lean and run `glorious-verify update-certs`"
                         )
@@ -950,7 +944,8 @@ fn verify_one_cert(
                 let mode = if(is_struct) { "structurally identical" } else {
                     "definitionally equal"
                 };
-                println(("PASS binding `" + b_fn.as_str() + "` == certificate `" + b_def.as_str() + "` (" + mode + ")").as_str())
+                println(("PASS binding `" + b_fn.as_str() + "` == certificate `" + b_def.as_str()
+                    + "` (" + mode + ")").as_str())
             };
     };
     let dt_ext = monotonic() - t_ext0;
@@ -972,12 +967,9 @@ fn cmd_check(
     policy: AxiomPolicy
 ) -> i32 / {Console, FileRead, FileList, Clock} {
     let t_total0 = monotonic();
-    let (src_text, compiled) = match(compile_source_core(src_path, lib)) {
-        Ok(pair) => pair,
-        Err(e) =>
-            eprintln(("glorious-verify: " + e.as_str()).as_str());
-            return(1i32, @cmd_check)
-    };
+    let (src_text, compiled) = compile_source_core(src_path, lib) else { e =>
+        eprintln(("glorious-verify: " + e.as_str()).as_str());
+        return(1i32, @cmd_check) };
     let meta = parse_source_meta(src_text.as_str());
     match(cert_opt) {
         Some(cert_path) =>
@@ -1003,7 +995,11 @@ fn cmd_check(
             )) {
                 Ok((n_decls, matched, dt_k, dt_e)) =>
                     let dt_total = monotonic() - t_total0;
-                    println(("VERIFIED: " + n_decls + " certificate decls checked in " + fmt_ms(dt_k).as_str() + ", " + matched + " live Glorious binding(s) extracted & matched in " + fmt_ms(dt_e).as_str() + " (total " + fmt_ms(dt_total).as_str() + ")").as_str());
+                    println(("VERIFIED: " + n_decls + " certificate decls checked in "
+                        + fmt_ms(dt_k).as_str() + ", " + matched
+                        + " live Glorious binding(s) extracted & matched in "
+                        + fmt_ms(dt_e).as_str() + " (total " + fmt_ms(dt_total).as_str()
+                        + ")").as_str());
                     0i32,
                 Err(e) =>
                     eprintln(("glorious-verify: " + e.as_str()).as_str());
@@ -1050,7 +1046,8 @@ fn cmd_check(
                                                 total_k = total_k + dk;
                                                 total_e = total_e + de,
                                             Err(e) =>
-                                                eprintln(("glorious-verify: " + e.as_str()).as_str());
+                                                eprintln(("glorious-verify: "
+                                                    + e.as_str()).as_str());
                                                 return(1i32, @cmd_check)
                                         },
                                     None =>
@@ -1060,7 +1057,8 @@ fn cmd_check(
                                             la.attr_start,
                                             la.attr_end,
                                             "V0008",
-                                            "missing `cert = \"...\"` in #[verify::lean] on `" + fsp.name.as_str() + "`",
+                                            "missing `cert = \"...\"` in #[verify::lean] on `"
+                                                + fsp.name.as_str() + "`",
                                             String::from(
                                                 "add `cert = \"path/to/proof.gproof\"` for zero-Lean checking"
                                             ),
@@ -1075,11 +1073,15 @@ fn cmd_check(
                     };
             };
             if(checked_any == 0) {
-                eprintln(("glorious-verify: no `#[verify::lean(cert = \"...\")]` attributes found in `" + src_path + "` (or pass `--cert <file.gproof>`)").as_str());
+                eprintln(("glorious-verify: no `#[verify::lean(cert = \"...\")]` attributes found in `"
+                    + src_path + "` (or pass `--cert <file.gproof>`)").as_str());
                 return(1i32, @cmd_check)
             };
             let dt_total = monotonic() - t_total0;
-            println(("VERIFIED: " + checked_any + " #[verify::lean] obligation(s), " + total_decls + " certificate decls in " + fmt_ms(total_k).as_str() + ", " + total_binds + " live binding(s) in " + fmt_ms(total_e).as_str() + " (total " + fmt_ms(dt_total).as_str() + ")").as_str());
+            println(("VERIFIED: " + checked_any + " #[verify::lean] obligation(s), " + total_decls
+                + " certificate decls in " + fmt_ms(total_k).as_str() + ", " + total_binds
+                + " live binding(s) in " + fmt_ms(total_e).as_str() + " (total "
+                + fmt_ms(dt_total).as_str() + ")").as_str());
             0i32
     }
 }
@@ -1183,50 +1185,44 @@ fn export_batch_lean_certs(
     if(match(policy) { AxiomPolicy::StandardLean => true, _ => false }) {
         Vec::push(&mut lean_args, String::from("--allow-standard-axioms"))
     };
-    let r2 = match(run_process(String::from(lean_bin), lean_args, Vec::new())) {
-        Ok(r) => r,
-        Err(e) =>
-            return(
-                Err("failed to run ExportGproof.lean on `" + proof_path + "` (io error " + e.code + ")"),
-                @export_batch_lean_certs
-            )
-    };
-    let o2 = match(String::from_utf8(r2.stdout)) { Ok(s) => s, Err(_) => String::new() };
-    let e2 = match(String::from_utf8(r2.stderr)) { Ok(s) => s, Err(_) => String::new() };
+    let r2 = run_process(String::from(lean_bin), lean_args, Vec::new()) else { e => return(
+        Err("failed to run ExportGproof.lean on `" + proof_path + "` (io error " + e.code + ")"),
+        @export_batch_lean_certs
+    ) };
+    let o2 = String::from_utf8(r2.stdout) else { _ => String::new() };
+    let e2 = String::from_utf8(r2.stderr) else { _ => String::new() };
     if(r2.code != 0i32) {
         return(
             Err("Lean 4 export failed for `" + proof_path + "`:\n" + o2.as_str() + e2.as_str()),
             @export_batch_lean_certs
         )
     };
-    println(("EXPORTED " + jobs.len() + " .gproof cert(s) from `" + proof_path + "` in " + fmt_ms(monotonic() - t1).as_str()).as_str());
+    println(("EXPORTED " + jobs.len() + " .gproof cert(s) from `" + proof_path + "` in "
+        + fmt_ms(monotonic() - t1).as_str()).as_str());
     Ok(())
 }
 
 fn check_one_lean_file(lean_bin: &str, fpath: &str) -> Result<(), String> / {Console, Clock,
     Process} {
     let t1 = monotonic();
-    let r2 = match(run_process(
+    let r2 = run_process(
         String::from(lean_bin),
         Vec::from_array([String::from(fpath)]),
         Vec::new()
-    )) {
-        Ok(r) => r,
-        Err(e) =>
-            return(
-                Err("failed to run lean on `" + fpath + "` (io error " + e.code + ")"),
-                @check_one_lean_file
-            )
-    };
+    ) else { e => return(
+        Err("failed to run lean on `" + fpath + "` (io error " + e.code + ")"),
+        @check_one_lean_file
+    ) };
     if(r2.code != 0i32) {
-        let o2 = match(String::from_utf8(r2.stdout)) { Ok(s) => s, Err(_) => String::new() };
-        let e2 = match(String::from_utf8(r2.stderr)) { Ok(s) => s, Err(_) => String::new() };
+        let o2 = String::from_utf8(r2.stdout) else { _ => String::new() };
+        let e2 = String::from_utf8(r2.stderr) else { _ => String::new() };
         return(
             Err("Lean 4 rejected proof file `" + fpath + "`:\n" + o2.as_str() + e2.as_str()),
             @check_one_lean_file
         )
     };
-    println(("PASS Lean 4 checked proof file `" + fpath + "` in " + fmt_ms(monotonic() - t1).as_str()).as_str());
+    println(("PASS Lean 4 checked proof file `" + fpath + "` in "
+        + fmt_ms(monotonic() - t1).as_str()).as_str());
     Ok(())
 }
 
@@ -1245,24 +1241,22 @@ fn cmd_update_certs(
     let rc_ext = cmd_extract(src_path, &Some(clone(&extracted_path)), &None, allow_mem, lib);
     if(rc_ext != 0i32) { return(rc_ext, @cmd_update_certs) };
 
-    let lean_bin = match(find_lean_bin()) {
-        Some(b) => b,
-        None =>
-            eprintln(
-                "glorious-verify update-certs: `lean` / `lake` not found in PATH or ~/.elan/bin."
-            );
-            eprintln("  Note: `glorious-verify check` requires ZERO Lean installation!");
-            eprintln(
-                "  To re-check Lean proofs and update `.gproof` certificates, install Lean 4 via elan (https://lean-lang.org) or set LEAN=/path/to/lean."
-            );
-            return(1i32, @cmd_update_certs)
+    let lean_bin = find_lean_bin() else {
+        eprintln(
+            "glorious-verify update-certs: `lean` / `lake` not found in PATH or ~/.elan/bin."
+        );
+        eprintln("  Note: `glorious-verify check` requires ZERO Lean installation!");
+        eprintln(
+            "  To re-check Lean proofs and update `.gproof` certificates, install Lean 4 via elan (https://lean-lang.org) or set LEAN=/path/to/lean."
+        );
+        return(1i32, @cmd_update_certs)
     };
 
     // Check & compile Extracted.lean -> Extracted.olean with live Lean 4 so proof files can `import Extracted`
     let extracted_dir = parent_dir(extracted_path.as_str());
     let extracted_olean = olean_path_of(extracted_path.as_str());
     let t0 = monotonic();
-    let res = match(run_process(
+    let res = run_process(
         clone(&lean_bin),
         Vec::from_array([
             String::from("--root"),
@@ -1272,24 +1266,23 @@ fn cmd_update_certs(
             clone(&extracted_path)
         ]),
         Vec::new()
-    )) {
-        Ok(r) => r,
-        Err(e) =>
-            eprintln(("glorious-verify: failed to invoke lean (io error " + e.code + ")").as_str());
-            return(1i32, @cmd_update_certs)
-    };
+    ) else { e =>
+        eprintln(("glorious-verify: failed to invoke lean (io error " + e.code + ")").as_str());
+        return(1i32, @cmd_update_certs) };
     if(res.code != 0i32) {
-        let out_s = match(String::from_utf8(res.stdout)) { Ok(s) => s, Err(_) => String::new() };
-        let err_s = match(String::from_utf8(res.stderr)) { Ok(s) => s, Err(_) => String::new() };
-        eprintln(("glorious-verify update-certs: Lean 4 rejected `" + extracted_path.as_str() + "`:\n" + out_s.as_str() + err_s.as_str()).as_str());
+        let out_s = String::from_utf8(res.stdout) else { _ => String::new() };
+        let err_s = String::from_utf8(res.stderr) else { _ => String::new() };
+        eprintln(("glorious-verify update-certs: Lean 4 rejected `" + extracted_path.as_str()
+            + "`:\n" + out_s.as_str() + err_s.as_str()).as_str());
         return(1i32, @cmd_update_certs)
     };
     let dt_lean = monotonic() - t0;
-    println(("PASS Lean 4 checked `" + extracted_path.as_str() + "` in " + fmt_ms(dt_lean).as_str()).as_str());
+    println(("PASS Lean 4 checked `" + extracted_path.as_str() + "` in "
+        + fmt_ms(dt_lean).as_str()).as_str());
 
     // Check & export `.gproof` certificates for all `#[verify::lean(file = "...", theorem = "...", cert = "...")]`
     // Group export jobs by proof file so each `.lean` file is elaborated ONCE by Lean 4!
-    let src_text = match(read_text(src_path)) { Ok(s) => s, Err(_) => String::new() };
+    let src_text = read_text(src_path) else { _ => String::new() };
     let meta = parse_source_meta(src_text.as_str());
     let exporter_opt = find_export_gproof_script(argv0);
     let mut batch_files: Vec<String> = Vec::new();
@@ -1301,50 +1294,48 @@ fn cmd_update_certs(
             for(0..fsp.lean_attrs.len()) {
                 ai =>
                     let la = &fsp.lean_attrs[ai];
-                    match(&la.file) {
-                        Some(rel_f) =>
-                            let fpath = join_rel(src_path, rel_f.as_str());
-                            let has_both = la.theorem.is_some() and { la.cert.is_some() };
-                            if(has_both) {
-                                let thm_nm = match(&la.theorem) {
-                                    Some(s) => clone(s),
-                                    None => String::new()
-                                };
-                                let rel_cert = match(&la.cert) {
-                                    Some(s) => clone(s),
-                                    None => String::new()
-                                };
-                                let cpath = join_rel(src_path, rel_cert.as_str());
-                                let job = ExportJobSpec {
-                                    thm_nm: thm_nm,
-                                    fn_name: clone(&fsp.name),
-                                    cert_path: cpath
-                                };
-                                let mut found_idx: Option<usize> = None;
-                                for(0..batch_files.len()) {
-                                    bi =>
-                                        if(found_idx.is_none()
-                                            and { batch_files[bi].as_str() == fpath.as_str() }) {
-                                            found_idx = Some(bi)
-                                        };
-                                };
-                                match(found_idx) {
-                                    Some(bi) => Vec::push(&mut batch_jobs[bi], job),
-                                    None =>
-                                        Vec::push(&mut batch_files, fpath);
-                                        Vec::push(&mut batch_jobs, Vec::from_array([job]))
-                                }
-                            } else { if(not(checked_files.contains(&fpath))) {
-                                Vec::push(&mut checked_files, clone(&fpath));
-                                match(check_one_lean_file(lean_bin.as_str(), fpath.as_str())) {
-                                    Ok(_) => (),
-                                    Err(e) =>
-                                        eprintln(("glorious-verify update-certs: " + e.as_str()).as_str());
-                                        return(1i32, @cmd_update_certs)
-                                }
-                            }; },
-                        None => ()
-                    }
+                    if(la.file.as_ref()) { rel_f =>
+                        let fpath = join_rel(src_path, rel_f.as_str());
+                        let has_both = la.theorem.is_some() and { la.cert.is_some() };
+                        if(has_both) {
+                            let thm_nm = match(&la.theorem) {
+                                Some(s) => clone(s),
+                                None => String::new()
+                            };
+                            let rel_cert = match(&la.cert) {
+                                Some(s) => clone(s),
+                                None => String::new()
+                            };
+                            let cpath = join_rel(src_path, rel_cert.as_str());
+                            let job = ExportJobSpec {
+                                thm_nm: thm_nm,
+                                fn_name: clone(&fsp.name),
+                                cert_path: cpath
+                            };
+                            let mut found_idx: Option<usize> = None;
+                            for(0..batch_files.len()) {
+                                bi =>
+                                    if(found_idx.is_none()
+                                        and { batch_files[bi].as_str() == fpath.as_str() }) {
+                                        found_idx = Some(bi)
+                                    };
+                            };
+                            match(found_idx) {
+                                Some(bi) => Vec::push(&mut batch_jobs[bi], job),
+                                None =>
+                                    Vec::push(&mut batch_files, fpath);
+                                    Vec::push(&mut batch_jobs, Vec::from_array([job]))
+                            }
+                        } else { if(not(checked_files.contains(&fpath))) {
+                            Vec::push(&mut checked_files, clone(&fpath));
+                            match(check_one_lean_file(lean_bin.as_str(), fpath.as_str())) {
+                                Ok(_) => (),
+                                Err(e) =>
+                                    eprintln(("glorious-verify update-certs: "
+                                        + e.as_str()).as_str());
+                                    return(1i32, @cmd_update_certs)
+                            }
+                        }; } };
             }
     };
     for(0..batch_files.len()) {
@@ -1387,7 +1378,7 @@ fn cmd_update_certs(
 
 fn run_cli() -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, ProcessArgs,
     ProcessEnvironment} {
-    let av = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
+    let av = args() else { _ => Vec::new() };
     if(av.len() < 2) { println(usage()); return(0i32, @run_cli) };
     let cmd = av[1].as_str();
     if(cmd == "-h" or { cmd == "--help" }) { println(usage()); 0i32 }
@@ -1435,15 +1426,15 @@ fn run_cli() -> i32 / {Console, FileRead, FileWrite, FileList, Clock, Process, P
                 return(2i32, @run_cli)
             }
         };
-        let sp = match(src_path) {
-            Some(s) => s,
-            None => eprintln("error: missing <file.glorious>"); return(2i32, @run_cli)
+        let sp = src_path else {
+            eprintln("error: missing <file.glorious>");
+            return(2i32, @run_cli)
         };
         let lib = resolve_library(&lib_opt);
         if(cmd == "emit-lean") {
-            let fnm = match(fn_name) {
-                Some(f) => f,
-                None => eprintln("error: emit-lean requires --fn <name>"); return(2i32, @run_cli)
+            let fnm = fn_name else {
+                eprintln("error: emit-lean requires --fn <name>");
+                return(2i32, @run_cli)
             };
             cmd_emit_lean(sp.as_str(), fnm.as_str(), lib.as_str(), allow_mem)
         } else if(cmd == "extract") {

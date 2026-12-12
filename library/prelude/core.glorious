@@ -343,7 +343,8 @@ pub mod comptime_ops {
     }
 
     #[lang(ct_field_attr_kv)]
-    pub fn field_attr_kv<T>(field_name: &str, path: &str, key: &str) -> &'static str where T: Use<[1, 1]> {
+    pub fn field_attr_kv<T>(field_name: &str, path: &str, key: &str) -> &'static str
+    where T: Use<[1, 1]> {
         discard(field_name);
         discard(path);
         discard(key);
@@ -365,7 +366,8 @@ pub mod comptime_ops {
     }
 
     #[lang(ct_variant_attr_kv)]
-    pub fn variant_attr_kv<T>(variant_name: &str, path: &str, key: &str) -> &'static str where T: Use<[1, 1]> {
+    pub fn variant_attr_kv<T>(variant_name: &str, path: &str, key: &str) -> &'static str
+    where T: Use<[1, 1]> {
         discard(variant_name);
         discard(path);
         discard(key);

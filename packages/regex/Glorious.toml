@@ -2,4 +2,5 @@
 name = "regex"
 version = "0.1.0"
 edition = "2026"
+entry = "lib.glorious"
 description = "Linear-time Thompson NFA regex engine, Howard Hinnant Gregorian/RFC 3339 datetime, and effect-polymorphic structured tracing"

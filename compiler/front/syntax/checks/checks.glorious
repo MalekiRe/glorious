@@ -1,6 +1,7 @@
 // Post-parse syntax/ABI semantic checks extracted from `parse.glorious`:
 // - Borrow-through-computed statement checks (`check_statements` + `StmtDiag`)
-// - `#[repr(C)]` struct field and `extern "C"` ABI type checks (`repr_c_fields`, `c_kind`, `c_field`, `c_type`, `is_builtin_type`, `foreign_wrong`)
+// - `#[repr(C)]` struct field and `extern "C"` ABI type checks
+//   (`repr_c_fields`, `c_kind`, `c_field`, `c_type`, `is_builtin_type`, `foreign_wrong`)
 
 use std::vec::{Vec};
 use crate::front::lex::{Token, Kind as TokenKind, digit_of, number_digits_end};
@@ -15,7 +16,8 @@ fn ret_if<T, L>(c: Bool, v: T, out: L) where L: Label<T> {
 }
 
 fn ident_char(b: i64) -> Bool {
-    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } } or { b == 95 }
+    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } }
+        or { b == 95 }
 }
 
 fn has_name(names: &Vec<String>, s: &str) -> Bool {
@@ -26,8 +28,18 @@ fn has_name(names: &Vec<String>, s: &str) -> Bool {
 
 pub fn whole_type(s: &str) -> Option<(i64, Bool)> {
     let ts = [
-        ("i8", 8, true), ("i16", 16, true), ("i32", 32, true), ("i64", 64, true), ("isize", 64, true), ("i128", 128, true),
-        ("u8", 8, false), ("u16", 16, false), ("u32", 32, false), ("u64", 64, false), ("usize", 64, false), ("u128", 128, false)
+        ("i8", 8, true),
+        ("i16", 16, true),
+        ("i32", 32, true),
+        ("i64", 64, true),
+        ("isize", 64, true),
+        ("i128", 128, true),
+        ("u8", 8, false),
+        ("u16", 16, false),
+        ("u32", 32, false),
+        ("u64", 64, false),
+        ("usize", 64, false),
+        ("u128", 128, false)
     ];
     find_idx(12) { k => ts[k].0 == s } and { k => Some((ts[k].1, ts[k].2)) }
 }
@@ -39,14 +51,23 @@ pub fn is_builtin_type(s: &str) -> Bool {
 pub fn c_type(s: &str) -> Bool {
     let cs = [
         "c_char", "c_schar", "c_uchar", "c_short", "c_ushort", "c_int", "c_uint",
-        "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_size_t", "c_ssize_t", "c_float", "c_double"
+        "c_long",
+        "c_ulong",
+        "c_longlong",
+        "c_ulonglong",
+        "c_size_t",
+        "c_ssize_t",
+        "c_float",
+        "c_double"
     ];
     any_of(15) { k => cs[k] == s }
 }
 
 pub fn unbracketed(text: &str) -> &str {
     let mut t = text;
-    while({ t.len() > 2 and { t.starts_with("(") } and { t.ends_with(")") } and { not(t.contains(",")) } }) {
+    while({
+        t.len() > 2 and { t.starts_with("(") } and { t.ends_with(")") } and { not(t.contains(",")) }
+    }) {
         t = t.slice(1, t.len() - 1)
     };
     t
@@ -59,7 +80,8 @@ pub fn plain_path(t: &str) -> Bool {
 
 pub fn last_segment(t: &str) -> &str {
     let b = t.as_bytes();
-    let i = find_map_rev(b.len()) { k => if(int(b[k]) == 58) { Some(k + 1) } else { None } } else { 0 };
+    let i = find_map_rev(b.len()) { k => if(int(b[k]) == 58) { Some(k + 1) } else { None } }
+    else { 0 };
     t.slice(i, t.len())
 }
 
@@ -68,7 +90,8 @@ pub fn c_kind(reprs: &Vec<String>, text: &str) -> Bool {
     ret_if(t.starts_with("*const") or { t.starts_with("*mut") }, true, @c_kind);
     ret_if(not(plain_path(t)), false, @c_kind);
     let last = last_segment(t);
-    t == "f64" or { t == "f32" } or { whole_type(t).is_some() } or { t != "char" and { c_type(last) or { has_name(reprs, last) } } }
+    t == "f64" or { t == "f32" } or { whole_type(t).is_some() }
+        or { t != "char" and { c_type(last) or { has_name(reprs, last) } } }
 }
 
 pub fn c_field(reprs: &Vec<String>, text: &str) -> Bool {
@@ -77,13 +100,15 @@ pub fn c_field(reprs: &Vec<String>, text: &str) -> Bool {
         let inner = t.slice(1, t.len() - 1);
         let b = inner.as_bytes();
         let (mut depth, mut semi) = (0, b.len());
-        for(0..b.len()) { i =>
-            let c = int(b[i]);
-            if(c == 91 or { c == 40 } or { c == 60 }) { depth = depth + 1 }
-            else if(c == 93 or { c == 41 } or { c == 62 }) { depth = depth - 1 }
-            else { if(c == 59 and { depth == 0 }) { semi = i }; }
+        for(0..b.len()) {
+            i =>
+                let c = int(b[i]);
+                if(c == 91 or { c == 40 } or { c == 60 }) { depth = depth + 1 }
+                else if(c == 93 or { c == 41 } or { c == 62 }) { depth = depth - 1 }
+                else { if(c == 59 and { depth == 0 }) { semi = i }; }
         };
-        semi < b.len() and { semi + 1 < b.len() } and { digit_of(int(b[semi + 1])) < 10 } and { c_field(reprs, inner.slice(0, semi)) }
+        semi < b.len() and { semi + 1 < b.len() } and { digit_of(int(b[semi + 1])) < 10 }
+            and { c_field(reprs, inner.slice(0, semi)) }
     } else {
         t == "char" or { plain_path(t) and { last_segment(t) == "c_bool" } } or { c_kind(reprs, t) }
     }
@@ -102,11 +127,23 @@ fn span_text_of(text: &str, toks: &Vec<Token>, sig: &Vec<usize>, from: usize, to
     out
 }
 
-pub fn repr_c_fields(text: &str, toks: &Vec<Token>, sig: &Vec<usize>, fields: &Vec<(String, usize, usize)>, reprs: &Vec<String>) -> Option<String> {
-    if(find_idx(fields.len()) { k => let f = &fields[k]; not(c_field(reprs, span_text_of(text, toks, sig, f.1, f.2).as_str())) }) { k =>
-        let f = &fields[k];
-        let ft = span_text_of(text, toks, sig, f.1, f.2);
-        Some("field `" + f.0.as_str() + "` is a `" + ft.as_str() + "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs")
+pub fn repr_c_fields(
+    text: &str,
+    toks: &Vec<Token>,
+    sig: &Vec<usize>,
+    fields: &Vec<(String, usize, usize)>,
+    reprs: &Vec<String>
+) -> Option<String> {
+    if(find_idx(fields.len()) {
+        k =>
+            let f = &fields[k];
+            not(c_field(reprs, span_text_of(text, toks, sig, f.1, f.2).as_str()))
+    }) {
+        k =>
+            let f = &fields[k];
+            let ft = span_text_of(text, toks, sig, f.1, f.2);
+            Some("field `" + f.0.as_str() + "` is a `" + ft.as_str()
+                + "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs")
     } else { None }
 }
 
@@ -117,29 +154,48 @@ fn two_kids(t: &Tree, n: usize) -> Option<(usize, usize)> {
 }
 
 pub fn check_statements(t: &Tree) / {StmtDiag} {
-    for(0..t.nodes.len()) { n =>
-        let k = t.nodes[n].kind;
-        let bad = match(k) {
-            Kind::LetStmt => if(Tree::last_child(t, n)) { v => is_expr(Tree::kind(t, v)) and { hoist(t, v, false).1 } } else { false },
-            Kind::ExprStmt => if(Tree::nth_child(t, n, 0)) { e => hoist(t, e, false).1 } else { false },
-            Kind::AssignStmt => if(two_kids(t, n)) { (a, b) =>
-                let target = strip(t, a);
-                let tk = Tree::kind(t, target);
-                (if(tk == Kind::FieldExpr or { tk == Kind::IndexExpr }) { borrowed(t, target, false, true) } else { hoist(t, target, false) }).1 or { hoist(t, b, true).1 }
-            } else { false },
-            Kind::DeferStmt => if(Tree::nth_child(t, n, 0)) { e => has_through(t, e) } else { false },
-            _ => false
-        };
-        if(bad) {
-            let ((s, _), node) = (Tree::span(t, n), t.nodes[n]);
-            let order = if(k == Kind::LetStmt or { k == Kind::DeferStmt }) { node.end } else if(Tree::last_child(t, n)) { c => t.nodes[c].end } else { node.end };
-            report_stmt_diag(s, t.tokens[node.start].end, order, String::from("a field is borrowed of what an expression points to, after something else in the statement is computed: give the reference a `let` of its own first"))
-        };
+    for(0..t.nodes.len()) {
+        n =>
+            let k = t.nodes[n].kind;
+            let bad = match(k) {
+                Kind::LetStmt =>
+                    if(Tree::last_child(t, n)) {
+                        v => is_expr(Tree::kind(t, v)) and { hoist(t, v, false).1 }
+                    } else { false },
+                Kind::ExprStmt =>
+                    if(Tree::nth_child(t, n, 0)) { e => hoist(t, e, false).1 } else { false },
+                Kind::AssignStmt => if(two_kids(t, n)) {
+                    (a, b) =>
+                        let target = strip(t, a);
+                        let tk = Tree::kind(t, target);
+                        (if(tk == Kind::FieldExpr or { tk == Kind::IndexExpr }) {
+                            borrowed(t, target, false, true)
+                        } else { hoist(t, target, false) }).1 or { hoist(t, b, true).1 }
+                } else { false },
+                Kind::DeferStmt =>
+                    if(Tree::nth_child(t, n, 0)) { e => has_through(t, e) } else { false },
+                _ => false
+            };
+            if(bad) {
+                let ((s, _), node) = (Tree::span(t, n), t.nodes[n]);
+                let order = if(k == Kind::LetStmt or { k == Kind::DeferStmt }) { node.end }
+                else if(Tree::last_child(t, n)) { c => t.nodes[c].end } else { node.end };
+                report_stmt_diag(
+                    s,
+                    t.tokens[node.start].end,
+                    order,
+                    String::from(
+                        "a field is borrowed of what an expression points to, after something else in the statement is computed: give the reference a `let` of its own first"
+                    )
+                )
+            };
     }
 }
 
 fn strip(t: &Tree, n: usize) -> usize {
-    if(Tree::kind(t, n) == Kind::ParenExpr) { if(Tree::nth_child(t, n, 0)) { c => tail strip(t, c) } else { n } } else { n }
+    if(Tree::kind(t, n) == Kind::ParenExpr) {
+        if(Tree::nth_child(t, n, 0)) { c => tail strip(t, c) } else { n }
+    } else { n }
 }
 
 fn hoist_first(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
@@ -148,9 +204,18 @@ fn hoist_first(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
 
 fn is_hoist_strict(k: Kind) -> Bool {
     match(k) {
-        Kind::QualifiedExpr => true, Kind::RecordExpr => true, Kind::BinaryExpr => true, Kind::PrefixExpr => true,
-        Kind::AsExpr => true, Kind::IsExpr => true, Kind::MoveExpr => true, Kind::RepeatExpr => true,
-        Kind::IndexExpr => true, Kind::ArrayExpr => true, Kind::DerefExpr => true, Kind::MoveBlock => true,
+        Kind::QualifiedExpr => true,
+        Kind::RecordExpr => true,
+        Kind::BinaryExpr => true,
+        Kind::PrefixExpr => true,
+        Kind::AsExpr => true,
+        Kind::IsExpr => true,
+        Kind::MoveExpr => true,
+        Kind::RepeatExpr => true,
+        Kind::IndexExpr => true,
+        Kind::ArrayExpr => true,
+        Kind::DerefExpr => true,
+        Kind::MoveBlock => true,
         _ => false
     }
 }
@@ -167,30 +232,70 @@ fn hoist(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
         Kind::UnsafeBlock => (true, false),
         Kind::CallExpr =>
             let (mut s, mut bad, mut first) = (seen, false, true);
-            each_child(t, n) { c =>
-                if(first) {
-                    first = false;
-                    let callee = Tree::kind(t, strip(t, c));
-                    let named = callee == Kind::NameExpr or { callee == Kind::TypePathExpr } or { Tree::kind(t, c) == Kind::FieldExpr and { if(Tree::nth_child(t, c, 0)) { r => place_path(t, r) } else { false } } };
-                    if(not(named)) { let (s2, b2) = hoist(t, c, s); s = s2; bad = bad or { b2 } };
-                } else { if(Tree::kind(t, c) == Kind::ArgList) { let (s2, b2) = hoist_all(t, c, s); s = s2; bad = bad or { b2 } }; }
+            each_child(t, n) {
+                c =>
+                    if(first) {
+                        first = false;
+                        let callee = Tree::kind(t, strip(t, c));
+                        let named = callee == Kind::NameExpr or { callee == Kind::TypePathExpr }
+                            or {
+                                Tree::kind(t, c) == Kind::FieldExpr
+                                    and {
+                                        if(Tree::nth_child(t, c, 0)) { r => place_path(t, r) }
+                                        else { false }
+                                    }
+                            };
+                        if(not(named)) {
+                            let (s2, b2) = hoist(t, c, s);
+                            s = s2;
+                            bad = bad or { b2 }
+                        };
+                    } else {
+                        if(Tree::kind(t, c) == Kind::ArgList) {
+                            let (s2, b2) = hoist_all(t, c, s);
+                            s = s2;
+                            bad = bad or { b2 }
+                        };
+                    }
             };
             (true, bad),
-        Kind::TailExpr => (true, if(Tree::nth_child(t, n, 0)) { c => Tree::kind(t, c) == Kind::CallExpr and { hoist_all(t, c, seen).1 } } else { false }),
-        Kind::RecordField => if(Tree::nth_child(t, n, 0)) { c => hoist(t, c, seen) } else { (true, false) },
+        Kind::TailExpr =>
+            (
+                true,
+                if(Tree::nth_child(t, n, 0)) {
+                    c => Tree::kind(t, c) == Kind::CallExpr and { hoist_all(t, c, seen).1 }
+                } else { false }
+            ),
+        Kind::RecordField =>
+            if(Tree::nth_child(t, n, 0)) { c => hoist(t, c, seen) } else { (true, false) },
         Kind::TupleExpr => hoist_all(t, n, seen),
-        Kind::BorrowExpr => if(Tree::nth_child(t, n, 0)) { c =>
-            let (mut cnt, mut t0, mut t1, mut last) = (0, 0, 0, 0);
-            each_own_tok(t, n) { ti => if(cnt == 0) { t0 = ti } else { if(cnt == 1) { t1 = ti }; }; last = ti; cnt = cnt + 1 };
-            let (first, mutable) = (if(cnt > 0) { Tree::token_text(t, t0) } else { "&" }, cnt > 1 and { Tree::token_text(t, t1) == "mut" });
-            if((cnt > 1 and { Tree::token_text(t, last) == "*" }) or { first.starts_with("&*") }) {
-                let (s2, b2) = hoist(t, c, seen);
-                (s2 or { first.len() > 2 }, b2)
-            } else if(first == "&&") { (true, borrowed(t, c, seen, mutable).1) }
-            else { borrowed(t, c, seen, mutable) }
+        Kind::BorrowExpr => if(Tree::nth_child(t, n, 0)) {
+            c =>
+                let (mut cnt, mut t0, mut t1, mut last) = (0, 0, 0, 0);
+                each_own_tok(t, n) {
+                    ti =>
+                        if(cnt == 0) { t0 = ti } else { if(cnt == 1) { t1 = ti }; };
+                        last = ti;
+                        cnt = cnt + 1
+                };
+                let (first, mutable) = (
+                    if(cnt > 0) { Tree::token_text(t, t0) } else { "&" },
+                    cnt > 1 and { Tree::token_text(t, t1) == "mut" }
+                );
+                if((cnt > 1 and { Tree::token_text(t, last) == "*" })
+                    or { first.starts_with("&*") }) {
+                    let (s2, b2) = hoist(t, c, seen);
+                    (s2 or { first.len() > 2 }, b2)
+                } else if(first == "&&") { (true, borrowed(t, c, seen, mutable).1) }
+                else { borrowed(t, c, seen, mutable) }
         } else { (seen, false) },
-        Kind::HandleExpr => (true, if(Tree::nth_child(t, n, 0)) { c => has_through(t, c) } else { false }),
-        Kind::FnExpr => (seen or { Tree::child(t, n, Kind::RetType).is_some() } or { fn_expr_typed(t, n) }, false),
+        Kind::HandleExpr =>
+            (true, if(Tree::nth_child(t, n, 0)) { c => has_through(t, c) } else { false }),
+        Kind::FnExpr =>
+            (
+                seen or { Tree::child(t, n, Kind::RetType).is_some() } or { fn_expr_typed(t, n) },
+                false
+            ),
         Kind::LabelScope => (seen or { Tree::own_token(t, n, ":").is_some() }, false),
         k => if(is_hoist_strict(k)) { (true, hoist_all(t, n, seen).1) } else { (seen, false) }
     }
@@ -198,43 +303,60 @@ fn hoist(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
 
 fn hoist_all(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
     let (mut s, mut bad) = (seen, false);
-    each_child(t, n) { c =>
-        let ck = Tree::kind(t, c);
-        if(is_expr(ck) or { ck == Kind::ArgList } or { ck == Kind::RecordField }) {
-            let (s2, b2) = if(ck == Kind::ArgList) { hoist_all(t, c, s) } else { hoist(t, c, s) };
-            s = s2; bad = bad or { b2 }
-        };
+    each_child(t, n) {
+        c =>
+            let ck = Tree::kind(t, c);
+            if(is_expr(ck) or { ck == Kind::ArgList } or { ck == Kind::RecordField }) {
+                let (s2, b2) = if(ck == Kind::ArgList) { hoist_all(t, c, s) }
+                else { hoist(t, c, s) };
+                s = s2; bad = bad or { b2 }
+            };
     };
     (s, bad)
 }
 
 fn fn_expr_typed(t: &Tree, n: usize) -> Bool {
-    if(Tree::child(t, n, Kind::Params)) { ps =>
-        find_child(t, ps) { c => Tree::kind(t, c) == Kind::Param and { Tree::own_token(t, c, ":").is_some() } }.is_some()
+    if(Tree::child(t, n, Kind::Params)) {
+        ps =>
+            find_child(t, ps) {
+                c => Tree::kind(t, c) == Kind::Param and { Tree::own_token(t, c, ":").is_some() }
+            }.is_some()
     } else { false }
 }
 
 fn whole_literal(t: &Tree, n: usize) -> Bool {
     let (mut has, mut last) = (false, 0);
     each_own_tok(t, n) { ti => has = true; last = ti };
-    has and { let tok = t.tokens[last]; tok.kind == TokenKind::Int and { number_digits_end(t.text.as_bytes(), tok.start, tok.end) == tok.end } }
+    has
+        and {
+            let tok = t.tokens[last];
+            tok.kind == TokenKind::Int
+                and { number_digits_end(t.text.as_bytes(), tok.start, tok.end) == tok.end }
+        }
 }
 
 fn borrowed(t: &Tree, o0: usize, seen: Bool, mutable: Bool) -> (Bool, Bool) {
     let o = strip(t, o0);
     match(Tree::kind(t, o)) {
         Kind::NameExpr => (true, false),
-        Kind::FieldExpr => if(through_root(t, o)) { base => (seen, seen or { element_or(t, base, mutable).1 }) } else { (seen, false) },
-        Kind::IndexExpr => if(two_kids(t, o)) { (k0, k1) =>
-            let a = strip(t, k0);
-            match(Tree::kind(t, a)) {
-                Kind::FieldExpr => if(through_root(t, a)) { base =>
-                    let (inner, (s2, b2)) = (element_or(t, base, mutable).1, hoist(t, k1, seen));
-                    (true, inner or { b2 } or { if(mutable) { s2 } else { seen } })
-                } else { (true, hoist(t, k1, seen).1) },
-                Kind::NameExpr => (true, hoist(t, k1, seen).1),
-                _ => (true, hoist(t, o, seen).1)
-            }
+        Kind::FieldExpr =>
+            if(through_root(t, o)) { base => (seen, seen or { element_or(t, base, mutable).1 }) }
+            else { (seen, false) },
+        Kind::IndexExpr => if(two_kids(t, o)) {
+            (k0, k1) =>
+                let a = strip(t, k0);
+                match(Tree::kind(t, a)) {
+                    Kind::FieldExpr => if(through_root(t, a)) {
+                        base =>
+                            let (inner, (s2, b2)) = (
+                                element_or(t, base, mutable).1,
+                                hoist(t, k1, seen)
+                            );
+                            (true, inner or { b2 } or { if(mutable) { s2 } else { seen } })
+                    } else { (true, hoist(t, k1, seen).1) },
+                    Kind::NameExpr => (true, hoist(t, k1, seen).1),
+                    _ => (true, hoist(t, o, seen).1)
+                }
         } else { hoist(t, o, seen) },
         _ => (true, hoist(t, o, seen).1)
     }
@@ -242,7 +364,9 @@ fn borrowed(t: &Tree, o0: usize, seen: Bool, mutable: Bool) -> (Bool, Bool) {
 
 fn element_or(t: &Tree, base: usize, mutable: Bool) -> (Bool, Bool) {
     let b = strip(t, base);
-    if(Tree::kind(t, b) == Kind::IndexExpr) { borrowed(t, b, false, mutable) } else { hoist(t, b, false) }
+    if(Tree::kind(t, b) == Kind::IndexExpr) { borrowed(t, b, false, mutable) } else {
+        hoist(t, b, false)
+    }
 }
 
 fn is_plain_name(t: &Tree, n: usize) -> Bool {
@@ -250,28 +374,38 @@ fn is_plain_name(t: &Tree, n: usize) -> Bool {
 }
 
 fn through_root(t: &Tree, f: usize) -> Option<usize> {
-    Tree::nth_child(t, f, 0) and { b0 =>
-        let b = strip(t, b0);
-        if(is_plain_name(t, b)) { None } else { match(Tree::kind(t, b)) {
-            Kind::DerefExpr => Tree::nth_child(t, b, 0) and { i0 =>
-                let i = strip(t, i0);
-                if(is_plain_name(t, i) and { Tree::own_token(t, b, "*").is_some() }) { None } else { Some(i) }
-            },
-            Kind::FieldExpr => tail through_root(t, b),
-            _ => Some(b)
-        } }
+    Tree::nth_child(t, f, 0) and {
+        b0 =>
+            let b = strip(t, b0);
+            if(is_plain_name(t, b)) { None } else { match(Tree::kind(t, b)) {
+                Kind::DerefExpr => Tree::nth_child(t, b, 0) and {
+                    i0 =>
+                        let i = strip(t, i0);
+                        if(is_plain_name(t, i) and { Tree::own_token(t, b, "*").is_some() }) {
+                            None
+                        } else { Some(i) }
+                },
+                Kind::FieldExpr => tail through_root(t, b),
+                _ => Some(b)
+            } }
     }
 }
 
 fn place_path(t: &Tree, n0: usize) -> Bool {
     let n = strip(t, n0);
-    is_plain_name(t, n) or { Tree::kind(t, n) == Kind::FieldExpr and { if(Tree::nth_child(t, n, 0)) { b => tail place_path(t, b) } else { false } } }
+    is_plain_name(t, n)
+        or {
+            Tree::kind(t, n) == Kind::FieldExpr
+                and { if(Tree::nth_child(t, n, 0)) { b => tail place_path(t, b) } else { false } }
+        }
 }
 
 fn has_through(t: &Tree, n: usize) -> Bool {
     match(Tree::kind(t, n)) {
         Kind::Block => false, Kind::ArmBlock => false, Kind::FnExpr => false,
         Kind::LabelScope => false, Kind::UnsafeBlock => false, Kind::ConstBlock => false,
-        k => (k == Kind::BorrowExpr and { hoist(t, n, true).1 }) or { find_child(t, n) { c => has_through(t, c) }.is_some() }
+        k =>
+            (k == Kind::BorrowExpr and { hoist(t, n, true).1 })
+                or { find_child(t, n) { c => has_through(t, c) }.is_some() }
     }
 }

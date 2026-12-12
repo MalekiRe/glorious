@@ -71,11 +71,20 @@ fn pos_of(o: Option<&Pos>) -> i64 { match(o) { Some(p) => p.0, None => 0 - 1 } }
 fn add_bird(t: &OnAdd<Bird>) / Console { println("add bird") }
 fn add_pos(t: &OnAdd<Pos>) / Console { println("add pos") }
 fn insert_bird(t: &OnInsert<Bird>) / Console { println("insert bird") }
-fn insert_mass(t: &OnInsert<Mass>) / Console { if(len_at(&t.entities) == 2) { println("insert 2 mass") } else { println("insert mass") } }
+fn insert_mass(t: &OnInsert<Mass>) / Console {
+    if(len_at(&t.entities) == 2) { println("insert 2 mass") } else { println("insert mass") }
+}
 
 struct Done(Vec<Entity>)
 fn spawn_birds<S>(commands: &mut Commands<S>, done: &mut Done)
-    where S: ecs::Get<Bird>, S: ecs::Get<Vel>, S: ecs::Get<Pos>, S: ecs::Get<Mass>, S: ecs::Columns, S: ecs::Unlinks<S> {
+where
+    S: ecs::Get<Bird>,
+    S: ecs::Get<Vel>,
+    S: ecs::Get<Pos>,
+    S: ecs::Get<Mass>,
+    S: ecs::Columns,
+    S: ecs::Unlinks<S>
+{
     let spawned = commands.spawn((Bird,));
     let target = commands.spawn((Vel(3),));
     commands.insert(target, (Bird,));
@@ -88,11 +97,20 @@ struct Flock
 impl<S, L> Plugin<S, L> for Flock {
     type Components = (Bird, Pos, Vel, Mass);
     type Out = ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L>;
-    fn build(flock: Flock, app: ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L>) -> ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L> { app }
+    fn build(
+        flock: Flock,
+        app: ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L>
+    ) -> ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L> { app }
 }
 
 fn main() -> i64 {
-    let mut world = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>().build().into_world();
+    let mut world = App::new()
+        .register<Bird>()
+        .register<Pos>()
+        .register<Vel>()
+        .register<Mass>()
+        .build()
+        .into_world();
     let fresh = world.spawn_bundle((Mass(1),));
     let moving = world.spawn_bundle((Mass(2), Pos(7)));
     discard(world.insert(fresh, Bird));
@@ -116,7 +134,11 @@ fn main() -> i64 {
     flag(cycle.get<Left>(r).is_some());
     println("--");
 
-    let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>()
+    let mut app = App::new()
+        .register<Bird>()
+        .register<Pos>()
+        .register<Vel>()
+        .register<Mass>()
         .on<OnAdd<Bird>, _, _>(add_bird)
         .on<OnAdd<Pos>, _, _>(add_pos)
         .on<OnInsert<Bird>, _, _>(insert_bird)
@@ -129,9 +151,14 @@ fn main() -> i64 {
     discard(app.spawn_batch(Vec::from_array([(Bird,), (Bird,)])));
     println("--");
 
-    let mut asked = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>()
+    let mut asked = App::new()
+        .register<Bird>()
+        .register<Pos>()
+        .register<Vel>()
+        .register<Mass>()
         .insert_resource(Done(Vec::new()))
-        .add_systems(Update, spawn_birds).build();
+        .add_systems(Update, spawn_birds)
+        .build();
     asked.emit(&Update);
     let made = match(asked.world.resource<Done>()) { Some(d) => clone(&d.0), None => Vec::new() };
     println(pos_of(asked.world.get<Pos>(made[0])));

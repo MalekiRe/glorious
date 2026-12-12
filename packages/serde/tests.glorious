@@ -9,16 +9,10 @@ pub mod cbor;
 
 use std::vec::{Vec};
 use std::host::{Console, Process, run_host, println, eprintln, exit};
-use json::{
-    JsonValue, parse_json, to_json_value, to_json_pretty, json_eq,
-    to_json_struct, to_json_struct_pretty, from_json_struct, from_json_struct_strict
-};
-use toml::{
-    TomlValue, parse_toml, to_toml_string, to_toml_struct, from_toml_struct
-};
-use cbor::{
-    CborValue, encode_cbor, decode_cbor, cbor_eq, to_cbor_struct, from_cbor_struct
-};
+use json::{JsonValue, parse_json, to_json_value, to_json_pretty, json_eq, to_json_struct,
+    to_json_struct_pretty, from_json_struct, from_json_struct_strict};
+use toml::{TomlValue, parse_toml, to_toml_string, to_toml_struct, from_toml_struct};
+use cbor::{CborValue, encode_cbor, decode_cbor, cbor_eq, to_cbor_struct, from_cbor_struct};
 
 // Plain user structs with ZERO `#[derive]` macros and ZERO manual serde impls!
 pub struct TlsConfig {
@@ -70,11 +64,47 @@ fn approx_eq(a: f64, b: f64, eps: f64) -> Bool {
 
 fn test_json(passed: &mut usize) / Console + Process {
     // 1. Primitives & literals
-    check("json_null", match(parse_json("  null \n")) { Ok(v) => JsonValue::is_null(&v), Err(_) => false }, passed);
-    check("json_bool_true", match(parse_json("true")) { Ok(v) => match(JsonValue::as_bool(&v)) { Some(b) => b, None => false }, Err(_) => false }, passed);
-    check("json_bool_false", match(parse_json("false")) { Ok(v) => match(JsonValue::as_bool(&v)) { Some(b) => not(b), None => false }, Err(_) => false }, passed);
-    check("json_int_neg", match(parse_json("-9876543210")) { Ok(v) => match(JsonValue::as_i64(&v)) { Some(n) => n == -9876543210, None => false }, Err(_) => false }, passed);
-    check("json_float_sci", match(parse_json("1.25e-2")) { Ok(v) => match(JsonValue::as_f64(&v)) { Some(f) => approx_eq(f, 0.0125, 1e-12), None => false }, Err(_) => false }, passed);
+    check(
+        "json_null",
+        match(parse_json("  null \n")) { Ok(v) => JsonValue::is_null(&v), Err(_) => false },
+        passed
+    );
+    check(
+        "json_bool_true",
+        match(parse_json("true")) {
+            Ok(v) => JsonValue::as_bool(&v) else { false },
+            Err(_) => false
+        },
+        passed
+    );
+    check(
+        "json_bool_false",
+        match(parse_json("false")) {
+            Ok(v) => match(JsonValue::as_bool(&v)) { Some(b) => not(b), None => false },
+            Err(_) => false
+        },
+        passed
+    );
+    check(
+        "json_int_neg",
+        match(parse_json("-9876543210")) {
+            Ok(v) => match(JsonValue::as_i64(&v)) { Some(n) => n == -9876543210, None => false },
+            Err(_) => false
+        },
+        passed
+    );
+    check(
+        "json_float_sci",
+        match(parse_json("1.25e-2")) {
+            Ok(v) =>
+                match(JsonValue::as_f64(&v)) {
+                    Some(f) => approx_eq(f, 0.0125, 1e-12),
+                    None => false
+                },
+            Err(_) => false
+        },
+        passed
+    );
 
     // 2. String escapes & UTF-16 surrogate pair (\uD83D\uDE00 == U+1F600 grinning face)
     let esc_in = "\"line1\\nline2\\t\\\"q\\\"\\\\slash\\/\\b\\f\\r\\u0041\\uD83D\\uDE00\"";
@@ -105,7 +135,11 @@ fn test_json(passed: &mut usize) / Console + Process {
         label: Some(String::from("primary")),
         tags: tags,
         coords: (42, true, String::from("north")),
-        tls: TlsConfig { enabled: true, cert_path: String::from("/etc/ssl/cert.pem"), max_sessions: 1024u32 }
+        tls: TlsConfig {
+            enabled: true,
+            cert_path: String::from("/etc/ssl/cert.pem"),
+            max_sessions: 1024u32
+        }
     };
 
     let compact = to_json_struct(&cfg);
@@ -124,32 +158,32 @@ fn test_json(passed: &mut usize) / Console + Process {
         tls: TlsConfig { enabled: false, cert_path: String::new(), max_sessions: 0u32 }
     };
     let dec_res = from_json_struct_strict(&mut decoded, pretty.as_str());
-    let rt_ok = dec_res.is_ok()
-        and { decoded.host.as_str() == "127.0.0.1" }
-        and { decoded.port == 8443u16 }
-        and { decoded.workers == 8 }
-        and { approx_eq(decoded.timeout_sec, 2.5, 1e-9) }
-        and { not(decoded.debug) }
+    let rt_ok = dec_res.is_ok() and { decoded.host.as_str() == "127.0.0.1" }
+        and { decoded.port == 8443u16 } and { decoded.workers == 8 }
+        and { approx_eq(decoded.timeout_sec, 2.5, 1e-9) } and { not(decoded.debug) }
         and { match(&decoded.label) { Some(l) => l.as_str() == "primary", None => false } }
-        and { decoded.tags.len() == 2usize }
-        and { decoded.tags[0].as_str() == "edge" }
-        and { decoded.tags[1].as_str() == "prod\"v2" }
-        and { decoded.coords.0 == 42 }
-        and { decoded.coords.1 }
-        and { decoded.coords.2.as_str() == "north" }
-        and { decoded.tls.enabled }
-        and { decoded.tls.cert_path.as_str() == "/etc/ssl/cert.pem" }
+        and { decoded.tags.len() == 2usize } and { decoded.tags[0].as_str() == "edge" }
+        and { decoded.tags[1].as_str() == "prod\"v2" } and { decoded.coords.0 == 42 }
+        and { decoded.coords.1 } and { decoded.coords.2.as_str() == "north" }
+        and { decoded.tls.enabled } and { decoded.tls.cert_path.as_str() == "/etc/ssl/cert.pem" }
         and { decoded.tls.max_sessions == 1024u32 };
     check("json_nested_struct_zero_macro_roundtrip", rt_ok, passed);
 
     // 4. Partial update preserves existing defaults, while strict rejects missing fields
-    let mut partial = TlsConfig { enabled: true, cert_path: String::from("keep.pem"), max_sessions: 50u32 };
+    let mut partial = TlsConfig {
+        enabled: true,
+        cert_path: String::from("keep.pem"),
+        max_sessions: 50u32
+    };
     let p_ok = from_json_struct(&mut partial, "{\"max_sessions\": 99}").is_ok()
-        and { partial.enabled }
-        and { partial.cert_path.as_str() == "keep.pem" }
+        and { partial.enabled } and { partial.cert_path.as_str() == "keep.pem" }
         and { partial.max_sessions == 99u32 };
     check("json_partial_preserves_defaults", p_ok, passed);
-    check("json_strict_rejects_missing", from_json_struct_strict(&mut partial, "{\"max_sessions\": 99}").is_err(), passed);
+    check(
+        "json_strict_rejects_missing",
+        from_json_struct_strict(&mut partial, "{\"max_sessions\": 99}").is_err(),
+        passed
+    );
 
     // 5. Option::None <-> null
     let mut opt_cfg = ServerConfig {
@@ -157,7 +191,8 @@ fn test_json(passed: &mut usize) / Console + Process {
         label: Some(String::from("old")), tags: Vec::new(), coords: (1, true, String::from("x")),
         tls: TlsConfig { enabled: false, cert_path: String::new(), max_sessions: 1u32 }
     };
-    let opt_null_ok = from_json_struct(&mut opt_cfg, "{\"label\": null}").is_ok() and { opt_cfg.label.is_none() };
+    let opt_null_ok = from_json_struct(&mut opt_cfg, "{\"label\": null}").is_ok()
+        and { opt_cfg.label.is_none() };
     check("json_option_null_decode", opt_null_ok, passed);
 
     // 6. RFC 8259 error cases
@@ -168,36 +203,31 @@ fn test_json(passed: &mut usize) / Console + Process {
     check("json_err_unterminated_str", parse_json("\"hello").is_err(), passed);
     check("json_err_raw_control_char", parse_json("\"a\nb\"").is_err(), passed);
     check("json_err_lone_surrogate", parse_json("\"\\uD800\"").is_err(), passed);
-    check("json_err_type_mismatch", from_json_struct(&mut partial, "{\"max_sessions\": \"oops\"}").is_err(), passed);
+    check(
+        "json_err_type_mismatch",
+        from_json_struct(&mut partial, "{\"max_sessions\": \"oops\"}").is_err(),
+        passed
+    );
     check("json_err_empty_input", parse_json("   ").is_err(), passed);
 
     // Pretty-print empty array/object check
     let empty_obj = parse_json("{}").unwrap();
     let empty_arr = parse_json("[]").unwrap();
-    check("json_pretty_empty_containers", to_json_pretty(&empty_obj, 2usize).as_str() == "{}" and { to_json_pretty(&empty_arr, 2usize).as_str() == "[]" }, passed)
+    check(
+        "json_pretty_empty_containers",
+        to_json_pretty(&empty_obj, 2usize).as_str() == "{}"
+            and { to_json_pretty(&empty_arr, 2usize).as_str() == "[]" },
+        passed
+    )
 }
 
 fn test_toml(passed: &mut usize) / Console + Process {
-    let doc_s = "# Server manifest\n"
-        + "title = \"Glorious Service\"\n"
-        + "hex_flags = 0xFF\n"
-        + "oct_perm = 0o755\n"
-        + "bin_mask = 0b1010_0101\n"
-        + "count = 1_000_000\n"
-        + "ratio = 3.14\n"
-        + "enabled = true\n"
-        + "literal = 'C:\\raw\\path'\n"
-        + "ports = [\n"
-        + "  80,\n"
-        + "  443, # https\n"
-        + "  8080,\n"
-        + "]\n"
-        + "inline = { x = 10, y = \"ok\" }\n\n"
-        + "[tls]\n"
-        + "enabled = true\n"
-        + "cert_path = \"/srv/cert.pem\"\n"
-        + "max_sessions = 512\n\n"
-        + "[nested.deep]\n"
+    let doc_s = "# Server manifest\n" + "title = \"Glorious Service\"\n" + "hex_flags = 0xFF\n"
+        + "oct_perm = 0o755\n" + "bin_mask = 0b1010_0101\n" + "count = 1_000_000\n"
+        + "ratio = 3.14\n" + "enabled = true\n" + "literal = 'C:\\raw\\path'\n" + "ports = [\n"
+        + "  80,\n" + "  443, # https\n" + "  8080,\n" + "]\n"
+        + "inline = { x = 10, y = \"ok\" }\n\n" + "[tls]\n" + "enabled = true\n"
+        + "cert_path = \"/srv/cert.pem\"\n" + "max_sessions = 512\n\n" + "[nested.deep]\n"
         + "flag = false\n";
     let doc = doc_s.as_str();
 
@@ -205,15 +235,73 @@ fn test_toml(passed: &mut usize) / Console + Process {
     let ast_ok = match(&parsed) {
         Err(_) => false,
         Ok(root) =>
-            match(TomlValue::get(root, "title")) { Some(v) => match(TomlValue::as_str(v)) { Some(s) => s == "Glorious Service", None => false }, None => false }
-            and { match(TomlValue::get(root, "hex_flags")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 255, None => false }, None => false } }
-            and { match(TomlValue::get(root, "oct_perm")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 493, None => false }, None => false } }
-            and { match(TomlValue::get(root, "bin_mask")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 165, None => false }, None => false } }
-            and { match(TomlValue::get(root, "count")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 1000000, None => false }, None => false } }
-            and { match(TomlValue::get(root, "literal")) { Some(v) => match(TomlValue::as_str(v)) { Some(s) => s == "C:\\raw\\path", None => false }, None => false } }
-            and { match(TomlValue::get_path(root, "inline.x")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 10, None => false }, None => false } }
-            and { match(TomlValue::get_path(root, "tls.max_sessions")) { Some(v) => match(TomlValue::as_i64(v)) { Some(n) => n == 512, None => false }, None => false } }
-            and { match(TomlValue::get_path(root, "nested.deep.flag")) { Some(v) => match(TomlValue::as_bool(v)) { Some(b) => not(b), None => false }, None => false } }
+            match(TomlValue::get(root, "title")) {
+                Some(v) =>
+                    match(TomlValue::as_str(v)) {
+                        Some(s) => s == "Glorious Service",
+                        None => false
+                    },
+                None => false
+            }
+                and {
+                    match(TomlValue::get(root, "hex_flags")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 255, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get(root, "oct_perm")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 493, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get(root, "bin_mask")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 165, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get(root, "count")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 1000000, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get(root, "literal")) {
+                        Some(v) =>
+                            match(TomlValue::as_str(v)) {
+                                Some(s) => s == "C:\\raw\\path",
+                                None => false
+                            },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get_path(root, "inline.x")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 10, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get_path(root, "tls.max_sessions")) {
+                        Some(v) =>
+                            match(TomlValue::as_i64(v)) { Some(n) => n == 512, None => false },
+                        None => false
+                    }
+                }
+                and {
+                    match(TomlValue::get_path(root, "nested.deep.flag")) {
+                        Some(v) =>
+                            match(TomlValue::as_bool(v)) { Some(b) => not(b), None => false },
+                        None => false
+                    }
+                }
     };
     check("toml_full_parser_features", ast_ok, passed);
 
@@ -221,17 +309,20 @@ fn test_toml(passed: &mut usize) / Console + Process {
     let mut tags = Vec::new();
     Vec::push(&mut tags, String::from("alpha"));
     Vec::push(&mut tags, String::from("beta"));
-    let src_cfg = TlsConfig { enabled: true, cert_path: String::from("/keys/live.pem"), max_sessions: 2048u32 };
+    let src_cfg = TlsConfig {
+        enabled: true,
+        cert_path: String::from("/keys/live.pem"),
+        max_sessions: 2048u32
+    };
     let toml_out = to_toml_struct(&src_cfg);
     let mut dst_cfg = TlsConfig { enabled: false, cert_path: String::new(), max_sessions: 0u32 };
-    let t_rt = from_toml_struct(&mut dst_cfg, toml_out.as_str()).is_ok()
-        and { dst_cfg.enabled }
+    let t_rt = from_toml_struct(&mut dst_cfg, toml_out.as_str()).is_ok() and { dst_cfg.enabled }
         and { dst_cfg.cert_path.as_str() == "/keys/live.pem" }
         and { dst_cfg.max_sessions == 2048u32 };
     check("toml_struct_roundtrip", t_rt, passed);
 
     // Nested struct TOML roundtrip via [tls] section!
-    let mut srv = ServerConfig {
+    let srv = ServerConfig {
         host: String::from("0.0.0.0"),
         port: 9000u16,
         workers: 16,
@@ -240,7 +331,11 @@ fn test_toml(passed: &mut usize) / Console + Process {
         label: Some(String::from("west-1")),
         tags: tags,
         coords: (1, false, String::from("ignored")),
-        tls: TlsConfig { enabled: true, cert_path: String::from("/srv/tls.crt"), max_sessions: 4096u32 }
+        tls: TlsConfig {
+            enabled: true,
+            cert_path: String::from("/srv/tls.crt"),
+            max_sessions: 4096u32
+        }
     };
     let srv_toml = to_toml_struct(&srv);
     let mut srv2 = ServerConfig {
@@ -249,13 +344,9 @@ fn test_toml(passed: &mut usize) / Console + Process {
         tls: TlsConfig { enabled: false, cert_path: String::new(), max_sessions: 0u32 }
     };
     let nested_ok = from_toml_struct(&mut srv2, srv_toml.as_str()).is_ok()
-        and { srv2.host.as_str() == "0.0.0.0" }
-        and { srv2.port == 9000u16 }
-        and { srv2.workers == 16 }
-        and { approx_eq(srv2.timeout_sec, 5.25, 1e-9) }
-        and { srv2.debug }
-        and { srv2.tags.len() == 2usize }
-        and { srv2.tls.enabled }
+        and { srv2.host.as_str() == "0.0.0.0" } and { srv2.port == 9000u16 }
+        and { srv2.workers == 16 } and { approx_eq(srv2.timeout_sec, 5.25, 1e-9) }
+        and { srv2.debug } and { srv2.tags.len() == 2usize } and { srv2.tls.enabled }
         and { srv2.tls.cert_path.as_str() == "/srv/tls.crt" }
         and { srv2.tls.max_sessions == 4096u32 };
     check("toml_nested_struct_section_roundtrip", nested_ok, passed);
@@ -281,11 +372,18 @@ fn test_cbor(passed: &mut usize) / Console + Process {
     // 1. RFC 8949 Appendix A wire vectors
     // -1000 -> 0x39 0x03 0xE7
     let neg1000 = encode_cbor(&CborValue::Negative(-1000));
-    check("cbor_rfc8949_neg1000", neg1000.len() == 3usize and { neg1000[0] == 0x39u8 } and { neg1000[1] == 0x03u8 } and { neg1000[2] == 0xE7u8 }, passed);
+    check(
+        "cbor_rfc8949_neg1000",
+        neg1000.len() == 3usize and { neg1000[0] == 0x39u8 } and { neg1000[1] == 0x03u8 }
+            and { neg1000[2] == 0xE7u8 },
+        passed
+    );
 
     // Half-precision float16 1.5 -> 0xF9 0x3E 0x00
     let mut f16_wire = Vec::new();
-    Vec::push(&mut f16_wire, 0xF9u8); Vec::push(&mut f16_wire, 0x3Eu8); Vec::push(&mut f16_wire, 0x00u8);
+    Vec::push(&mut f16_wire, 0xF9u8);
+    Vec::push(&mut f16_wire, 0x3Eu8);
+    Vec::push(&mut f16_wire, 0x00u8);
     let f16_ok = match(decode_cbor(f16_wire.as_slice())) {
         Ok(v) => match(CborValue::as_f64(&v)) { Some(f) => approx_eq(f, 1.5, 1e-9), None => false },
         Err(_) => false
@@ -294,9 +392,14 @@ fn test_cbor(passed: &mut usize) / Console + Process {
 
     // Single-precision float32 100000.0 -> 0xFA 0x47 0xC3 0x50 0x00
     let mut f32_wire = Vec::new();
-    Vec::push(&mut f32_wire, 0xFAu8); Vec::push(&mut f32_wire, 0x47u8); Vec::push(&mut f32_wire, 0xC3u8); Vec::push(&mut f32_wire, 0x50u8); Vec::push(&mut f32_wire, 0x00u8);
+    Vec::push(&mut f32_wire, 0xFAu8);
+    Vec::push(&mut f32_wire, 0x47u8);
+    Vec::push(&mut f32_wire, 0xC3u8);
+    Vec::push(&mut f32_wire, 0x50u8);
+    Vec::push(&mut f32_wire, 0x00u8);
     let f32_ok = match(decode_cbor(f32_wire.as_slice())) {
-        Ok(v) => match(CborValue::as_f64(&v)) { Some(f) => approx_eq(f, 100000.0, 1e-6), None => false },
+        Ok(v) =>
+            match(CborValue::as_f64(&v)) { Some(f) => approx_eq(f, 100000.0, 1e-6), None => false },
         Err(_) => false
     };
     check("cbor_rfc8949_float32_100000", f32_ok, passed);
@@ -314,12 +417,18 @@ fn test_cbor(passed: &mut usize) / Console + Process {
 
     // Large 64-bit unsigned & negative integers
     let big_u = CborValue::Unsigned(1000000000000u64);
-    let big_u_ok = match(decode_cbor(encode_cbor(&big_u).as_slice())) { Ok(v) => cbor_eq(&big_u, &v), Err(_) => false };
+    let big_u_ok = match(decode_cbor(encode_cbor(&big_u).as_slice())) {
+        Ok(v) => cbor_eq(&big_u, &v),
+        Err(_) => false
+    };
     check("cbor_u64_8byte_roundtrip", big_u_ok, passed);
 
     // Zero-macro struct CBOR roundtrip (nested struct, Vec<u8> byte string, Vec<i64>, Option, Spread tuple, f64, negative i64)
     let mut raw = Vec::new();
-    Vec::push(&mut raw, 0xDEu8); Vec::push(&mut raw, 0xADu8); Vec::push(&mut raw, 0xBEu8); Vec::push(&mut raw, 0xEFu8);
+    Vec::push(&mut raw, 0xDEu8);
+    Vec::push(&mut raw, 0xADu8);
+    Vec::push(&mut raw, 0xBEu8);
+    Vec::push(&mut raw, 0xEFu8);
     let mut samples = Vec::new();
     Vec::push(&mut samples, -50); Vec::push(&mut samples, 0); Vec::push(&mut samples, 99999);
     let pkt = TelemetryPacket {
@@ -342,17 +451,19 @@ fn test_cbor(passed: &mut usize) / Console + Process {
         meta: TlsConfig { enabled: false, cert_path: String::new(), max_sessions: 0u32 }
     };
     let cbor_rt = from_cbor_struct(&mut out, wire.as_slice()).is_ok()
-        and { out.seq == 7777777777u64 }
-        and { out.delta == -424242 }
-        and { approx_eq(out.temp_c, 36.625, 1e-12) }
-        and { out.ok }
-        and { out.node.as_str() == "sensor-01" }
-        and { out.payload.len() == 4usize }
+        and { out.seq == 7777777777u64 } and { out.delta == -424242 }
+        and { approx_eq(out.temp_c, 36.625, 1e-12) } and { out.ok }
+        and { out.node.as_str() == "sensor-01" } and { out.payload.len() == 4usize }
         and { out.payload[0] == 0xDEu8 and { out.payload[3] == 0xEFu8 } }
-        and { out.samples.len() == 3usize and { out.samples[0] == -50 } and { out.samples[2] == 99999 } }
-        and { match(&out.note) { Some(n) => n.as_str() == "nominal", None => false } }
+        and {
+            out.samples.len() == 3usize and { out.samples[0] == -50 }
+                and { out.samples[2] == 99999 }
+        } and { match(&out.note) { Some(n) => n.as_str() == "nominal", None => false } }
         and { out.pair.0 == -7 and { out.pair.1.as_str() == "ok" } }
-        and { out.meta.enabled and { out.meta.cert_path.as_str() == "ca.crt" } and { out.meta.max_sessions == 64u32 } };
+        and {
+            out.meta.enabled and { out.meta.cert_path.as_str() == "ca.crt" }
+                and { out.meta.max_sessions == 64u32 }
+        };
     check("cbor_nested_struct_zero_macro_roundtrip", cbor_rt, passed);
 
     // CBOR error cases

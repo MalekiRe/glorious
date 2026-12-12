@@ -12,8 +12,8 @@ pub struct CField {
 
 pub struct CRecord {
     pub id: String,
-    pub tag_name: String,       // C struct/union tag (empty if anonymous)
-    pub emit_name: String,      // Final Glorious type name
+    pub tag_name: String, // C struct/union tag (empty if anonymous)
+    pub emit_name: String, // Final Glorious type name
     pub is_union: Bool,
     pub is_complete: Bool,
     pub has_bitfields: Bool,
@@ -21,9 +21,9 @@ pub struct CRecord {
     pub has_flex_array: Bool,
     pub fields: Vec<CField>,
     pub from_target: Bool,
-    pub c_size: usize,          // 0 if unknown/opaque
-    pub c_align: usize,         // 0 if unknown/opaque
-    pub probe_expr: String      // C type expression for sizeof/alignof probe (e.g. "struct Foo" or "Bar")
+    pub c_size: usize, // 0 if unknown/opaque
+    pub c_align: usize, // 0 if unknown/opaque
+    pub probe_expr: String // C type expression for sizeof/alignof probe (e.g. "struct Foo" or "Bar")
 }
 
 pub struct CEnumConst {
@@ -69,8 +69,8 @@ pub struct CFunc {
 
 pub struct CMacroConst {
     pub name: String,
-    pub gl_type: String,        // "i32", "u32", "i64", "u64", "f32", "f64", "u8", "&'static str"
-    pub gl_expr: String,        // Glorious literal expression
+    pub gl_type: String, // "i32", "u32", "i64", "u64", "f32", "f64", "u8", "&'static str"
+    pub gl_expr: String, // Glorious literal expression
     pub raw_value: String
 }
 
@@ -82,11 +82,11 @@ pub struct ParsedHeader {
     pub macros: Vec<CMacroConst>,
     // Lookup tables (index into vectors above)
     pub record_by_id: HashMap<String, usize>,
-    pub record_by_tag: HashMap<String, usize>,     // "struct Foo" / "union Bar" -> idx
-    pub record_by_emit: HashMap<String, usize>,    // "Foo" -> idx
+    pub record_by_tag: HashMap<String, usize>, // "struct Foo" / "union Bar" -> idx
+    pub record_by_emit: HashMap<String, usize>, // "Foo" -> idx
     pub enum_by_id: HashMap<String, usize>,
-    pub enum_by_tag: HashMap<String, usize>,       // "enum Status" -> idx
-    pub typedef_by_name: HashMap<String, usize>    // "Flags" -> idx
+    pub enum_by_tag: HashMap<String, usize>, // "enum Status" -> idx
+    pub typedef_by_name: HashMap<String, usize> // "Flags" -> idx
 }
 
 pub fn empty_parsed_header() -> ParsedHeader {

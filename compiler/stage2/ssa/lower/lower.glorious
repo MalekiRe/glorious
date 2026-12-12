@@ -10,25 +10,21 @@
 use std::intrinsics::{int_and, int_or, int_shl};
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{
-    Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Niche, niche_of_tagged, niche_unit_code,
-    EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS, INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA, GPU_F32_SQRT,
-    GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
-    GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
-    GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING, GM_MMA_M16N8K8_TF32,
-    GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16, GM_MMA_M16N8K32_S8,
-    GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS,
-    GM_LD_GLOBAL_U32X4, GM_LD_SHARED_U32X4,
-    empty, tm_next
-};
+use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause,
+    Sig, Niche, niche_of_tagged, niche_unit_code, EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS,
+    INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA, GPU_F32_SQRT,
+    GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32, GPU_F32_TO_U32,
+    GPU_F32_BITS, GPU_F32_FROM_BITS, GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING,
+    GM_MMA_M16N8K8_TF32, GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16,
+    GM_MMA_M16N8K32_S8, GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS,
+    GM_LD_GLOBAL_U32X4, GM_LD_SHARED_U32X4, empty, tm_next};
 use crate::stage2::native::analysis::{NO, sig_of, clause_at, width_abs, find_ctor_ix, int_arg_at};
 use crate::stage2::lower::{FIXED_BASE};
 use crate::stage2::native::opt::{PreparedBase, prepare_module_base, prepare_module_base_opts};
-use crate::stage2::ssa::ir::{
-    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
-    sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_set_term, sfn_block,
-    sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_ranged, sfn_emit_void, sfn_slot, sfn_frame_buf
-};
+use crate::stage2::ssa::ir::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id,
+    SFn, SProg, sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_set_term,
+    sfn_block, sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_ranged,
+    sfn_emit_void, sfn_slot, sfn_frame_buf};
 
 // ---------------------------------------------------------------- Effects
 
@@ -44,7 +40,11 @@ struct SsaEnvState {
 fn se_ensure_sfn(p: &Program, se: &mut SsaEnvState, cf: usize) -> (usize, STy) {
     reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, cf, SNO, String::new(), false)
 }
-fn se_save_cap(se: &mut SsaEnvState, r: ValRep) -> usize { let id = se.caps.len(); Vec::push(&mut se.caps, r); id }
+fn se_save_cap(se: &mut SsaEnvState, r: ValRep) -> usize {
+    let id = se.caps.len();
+    Vec::push(&mut se.caps, r);
+    id
+}
 fn se_load_cap(se: &SsaEnvState, id: usize) -> ValRep { rep_clone(&se.caps[id]) }
 fn se_enter_fn(se: &mut SsaEnvState, cf: usize) { Vec::push(&mut se.act_stack, cf) }
 fn se_leave_fn(se: &mut SsaEnvState) { let _ = Vec::pop(&mut se.act_stack); () }
@@ -56,7 +56,8 @@ struct Leaf { off: usize, lay: usize, ty: STy, signed: Bool }
 impl Use<[0, *]> for Leaf {}
 
 fn int_sty(bytes: usize) -> STy {
-    if(bytes <= 1) { STy::I8 } else if(bytes <= 2) { STy::I16 } else if(bytes <= 4) { STy::I32 } else { STy::I64 }
+    if(bytes <= 1) { STy::I8 }
+    else if(bytes <= 2) { STy::I16 } else if(bytes <= 4) { STy::I32 } else { STy::I64 }
 }
 
 fn scalar_sty_of(p: &Program, lay: usize) -> Option<(STy, Bool)> {
@@ -71,8 +72,11 @@ fn scalar_sty_of(p: &Program, lay: usize) -> Option<(STy, Bool)> {
 fn lay_size_approx(p: &Program, lay: usize) -> usize {
     match(p.lays[lay]) {
         Lay::Nothing => 0, Lay::Int(n, _) => n, Lay::Addr => 8, Lay::Pointer => 8,
-        Lay::Fields(_, fs) => fold_n(fs.len, 0) { mx, i =>
-            let (o, fl) = p.lay_fields[fs.start + i]; let e = o + lay_size_approx(p, fl); if(e > mx) { e } else { mx }
+        Lay::Fields(_, fs) => fold_n(fs.len, 0) {
+            mx, i =>
+                let (o, fl) = p.lay_fields[fs.start + i];
+                let e = o + lay_size_approx(p, fl);
+                if(e > mx) { e } else { mx }
         },
         _ => 8
     }
@@ -82,26 +86,61 @@ fn flatten_lay_go(p: &Program, lay: usize, base: usize, out: &mut Vec<Leaf>) -> 
     if(out.len() > 16) { return(false, @flatten_lay_go) };
     match(p.lays[lay]) {
         Lay::Nothing => true,
-        Lay::Int(n, sg) => Vec::push(out, Leaf { off: base, lay: lay, ty: int_sty(n), signed: sg }); true,
-        Lay::Addr => Vec::push(out, Leaf { off: base, lay: lay, ty: STy::I64, signed: false }); true,
-        Lay::Pointer => Vec::push(out, Leaf { off: base, lay: lay, ty: STy::Ptr, signed: false }); true,
-        Lay::Fields(tag, fs) => tag < FIXED_BASE and { all_of(fs.len) { i => let (o, fl) = p.lay_fields[fs.start + i]; flatten_lay_go(p, fl, base + o, out) } },
+        Lay::Int(n, sg) =>
+            Vec::push(out, Leaf { off: base, lay: lay, ty: int_sty(n), signed: sg });
+            true,
+        Lay::Addr =>
+            Vec::push(out, Leaf { off: base, lay: lay, ty: STy::I64, signed: false });
+            true,
+        Lay::Pointer =>
+            Vec::push(out, Leaf { off: base, lay: lay, ty: STy::Ptr, signed: false });
+            true,
+        Lay::Fields(tag, fs) =>
+            tag < FIXED_BASE
+                and {
+                    all_of(fs.len) {
+                        i =>
+                            let (o, fl) = p.lay_fields[fs.start + i];
+                            flatten_lay_go(p, fl, base + o, out)
+                    }
+                },
         Lay::Tagged(cs) =>
             match(niche_of_tagged(p, cs)) {
                 Niche::NullPtr(pay_ix, _, _) =>
                     let pay_fs = p.lay_ctors[cs.start + pay_ix].1;
-                    all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) },
+                    all_of(pay_fs.len) {
+                        j =>
+                            let (o, fl) = p.lay_fields[pay_fs.start + j];
+                            flatten_lay_go(p, fl, base + o, out)
+                    },
                 Niche::TagByte(pay_ix, _, _) =>
                     let pay_fs = p.lay_ctors[cs.start + pay_ix].1;
-                    all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) },
+                    all_of(pay_fs.len) {
+                        j =>
+                            let (o, fl) = p.lay_fields[pay_fs.start + j];
+                            flatten_lay_go(p, fl, base + o, out)
+                    },
                 Niche::NoNiche =>
                     Vec::push(out, Leaf { off: base, lay: lay, ty: STy::I32, signed: false });
                     let (mut n_pay, mut pay_fs) = (0usize, empty());
-                    for(0..cs.len) { ci =>
-                        let (_, cfs) = p.lay_ctors[cs.start + ci];
-                        if(any_of(cfs.len) { j => lay_size_approx(p, p.lay_fields[cfs.start + j].1) > 0 }) { n_pay = n_pay + 1; pay_fs = cfs };
+                    for(0..cs.len) {
+                        ci =>
+                            let (_, cfs) = p.lay_ctors[cs.start + ci];
+                            if(any_of(cfs.len) {
+                                j => lay_size_approx(p, p.lay_fields[cfs.start + j].1) > 0
+                            }) { n_pay = n_pay + 1; pay_fs = cfs };
                     };
-                    n_pay == 0 or { n_pay == 1 and { all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) } } }
+                    n_pay == 0
+                        or {
+                            n_pay == 1
+                                and {
+                                    all_of(pay_fs.len) {
+                                        j =>
+                                            let (o, fl) = p.lay_fields[pay_fs.start + j];
+                                            flatten_lay_go(p, fl, base + o, out)
+                                    }
+                                }
+                        }
             },
         _ => false
     }
@@ -110,7 +149,11 @@ fn flatten_lay_go(p: &Program, lay: usize, base: usize, out: &mut Vec<Leaf>) -> 
 fn flatten_lay(p: &Program, l: Laid) -> Option<Vec<Leaf>> {
     if(l.size == 0) { Some(Vec::new()) }
     else if(l.size > 64) { None }
-    else { let mut out: Vec<Leaf> = Vec::new(); if(flatten_lay_go(p, l.lay, 0, &mut out) and { out.len() <= 16 }) { Some(out) } else { None } }
+    else {
+        let mut out: Vec<Leaf> = Vec::new();
+        if(flatten_lay_go(p, l.lay, 0, &mut out) and { out.len() <= 16 }) { Some(out) }
+        else { None }
+    }
 }
 
 // ---------------------------------------------------------------- Local value representations
@@ -137,15 +180,21 @@ fn rep_clone(r: &ValRep) -> ValRep {
     }
 }
 fn rep_from_leaves(ls: &Vec<Leaf>, vals: Vec<usize>) -> ValRep {
-    if(ls.len() == 0) { ValRep::Void } else { ValRep::Flat(map_n(ls.len()) { i => ls[i].off }, vals, map_n(ls.len()) { i => ls[i].ty }) }
+    if(ls.len() == 0) { ValRep::Void } else {
+        ValRep::Flat(map_n(ls.len()) { i => ls[i].off }, vals, map_n(ls.len()) { i => ls[i].ty })
+    }
 }
 
 // ---------------------------------------------------------------- Coercions & atoms
 
 fn i128_to_i64_bits(n: i128) -> i64 {
     let lo_u = if(n >= 0i128) { (n as u128) % 18446744073709551616u128 }
-        else { 18446744073709551615u128 - (((0i128 - (n + 1i128)) as u128) % 18446744073709551616u128) };
-    if(lo_u <= 9223372036854775807u128) { lo_u as i64 } else { -1i64 - ((18446744073709551615u128 - lo_u) as i64) }
+    else {
+        18446744073709551615u128 - (((0i128 - (n + 1i128)) as u128) % 18446744073709551616u128)
+    };
+    if(lo_u <= 9223372036854775807u128) { lo_u as i64 } else {
+        -1i64 - ((18446744073709551615u128 - lo_u) as i64)
+    }
 }
 fn k_int(f: &mut SFn, bb: usize, ty: STy, v: i64) -> usize { sfn_emit(f, bb, ty, SOp::ConstInt(v)) }
 
@@ -162,20 +211,43 @@ fn coerce(f: &mut SFn, bb: usize, v: usize, dst: STy, signed: Bool) -> usize {
         (STy::Ptr, STy::I64) => sfn_emit(f, bb, STy::I64, SOp::Cast(SCast::Bitcast, v)),
         (STy::I64, STy::Ptr) => sfn_emit(f, bb, STy::Ptr, SOp::Cast(SCast::Bitcast, v)),
         _ =>
-            if(dst is STy::I1) { let z = k_int(f, bb, src, 0i64); sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Ne, v, z)) }
+            if(dst is STy::I1) {
+                let z = k_int(f, bb, src, 0i64);
+                sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Ne, v, z))
+            }
             else if(src is STy::I1 or { sty_bytes(src) < sty_bytes(dst) }) {
-                sfn_emit(f, bb, dst, SOp::Cast(if(signed and { not(src is STy::I1) }) { SCast::SExt } else { SCast::ZExt }, v))
-            } else if(sty_bytes(src) > sty_bytes(dst)) { sfn_emit(f, bb, dst, SOp::Cast(SCast::Trunc, v)) }
+                sfn_emit(
+                    f,
+                    bb,
+                    dst,
+                    SOp::Cast(
+                        if(signed and { not(src is STy::I1) }) { SCast::SExt } else { SCast::ZExt },
+                        v
+                    )
+                )
+            } else if(sty_bytes(src) > sty_bytes(dst)) {
+                sfn_emit(f, bb, dst, SOp::Cast(SCast::Trunc, v))
+            }
             else { sfn_emit(f, bb, dst, SOp::Cast(SCast::Bitcast, v)) }
     }
 }
 
-fn atom_scalar(f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom, want: STy, signed: Bool) -> usize {
+fn atom_scalar(
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    a: Atom,
+    want: STy,
+    signed: Bool
+) -> usize {
     match(a) {
         Atom::Int(n) => k_int(f, bb, want, i128_to_i64_bits(n)),
         Atom::Var(i) => if(i < env.len()) {
             match(&env[i]) {
-                ValRep::Flat(_, vs, _) => if(vs.len() > 0) { coerce(f, bb, vs[0], want, signed) } else { k_int(f, bb, want, 0i64) },
+                ValRep::Flat(_, vs, _) =>
+                    if(vs.len() > 0) { coerce(f, bb, vs[0], want, signed) } else {
+                        k_int(f, bb, want, 0i64)
+                    },
                 ValRep::MemPtr(pv, _) => coerce(f, bb, *pv, want, false),
                 _ => k_int(f, bb, want, 0i64)
             }
@@ -183,7 +255,14 @@ fn atom_scalar(f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom, want: STy, si
     }
 }
 
-fn rep_for_atom(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom, want_l: Laid) -> ValRep {
+fn rep_for_atom(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    a: Atom,
+    want_l: Laid
+) -> ValRep {
     match(a) {
         Atom::Var(i) => if(i < env.len()) { rep_clone(&env[i]) } else { ValRep::Void },
         Atom::Int(n) =>
@@ -196,19 +275,28 @@ fn rep_for_atom(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom,
 }
 
 fn rep_flat_vals(f: &mut SFn, bb: usize, r: &ValRep, want: &Vec<STy>) -> Vec<usize> {
-    map_n(want.len()) { i =>
-        match(r) {
-            ValRep::Flat(_, vs, _) => if(i < vs.len()) { coerce(f, bb, vs[i], want[i], false) } else { k_int(f, bb, want[i], 0i64) },
-            ValRep::MemPtr(pv, _) => if(i == 0) { coerce(f, bb, *pv, want[0], false) } else { k_int(f, bb, want[i], 0i64) },
-            _ => k_int(f, bb, want[i], 0i64)
-        }
+    map_n(want.len()) {
+        i =>
+            match(r) {
+                ValRep::Flat(_, vs, _) =>
+                    if(i < vs.len()) { coerce(f, bb, vs[i], want[i], false) } else {
+                        k_int(f, bb, want[i], 0i64)
+                    },
+                ValRep::MemPtr(pv, _) =>
+                    if(i == 0) { coerce(f, bb, *pv, want[0], false) } else {
+                        k_int(f, bb, want[i], 0i64)
+                    },
+                _ => k_int(f, bb, want[i], 0i64)
+            }
     }
 }
 
 fn zero_rep(p: &Program, f: &mut SFn, bb: usize, l: Laid) -> ValRep {
     match(flatten_lay(p, l)) {
         Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) { i => k_int(f, bb, ls[i].ty, 0i64) }),
-        None => let b = sfn_frame_buf(f, l.size, l.align); ValRep::MemPtr(sfn_emit(f, bb, STy::Ptr, SOp::StackAddr(b)), l.lay)
+        None =>
+            let b = sfn_frame_buf(f, l.size, l.align);
+            ValRep::MemPtr(sfn_emit(f, bb, STy::Ptr, SOp::StackAddr(b)), l.lay)
     }
 }
 
@@ -217,7 +305,8 @@ fn zero_rep(p: &Program, f: &mut SFn, bb: usize, l: Laid) -> ValRep {
 fn count_pat_binds(p: &Program, pat: usize) -> usize {
     match(p.pats[pat]) {
         Pat::Bind => 1,
-        Pat::Ctor(_, sub) => fold_n(sub.len, 0) { acc, i => acc + count_pat_binds(p, p.nums[sub.start + i]) },
+        Pat::Ctor(_, sub) =>
+            fold_n(sub.len, 0) { acc, i => acc + count_pat_binds(p, p.nums[sub.start + i]) },
         _ => 0
     }
 }
@@ -225,23 +314,31 @@ fn count_pat_binds(p: &Program, pat: usize) -> usize {
 fn tail_targets_of(p: &Program, core_fn: usize) -> Vec<usize> {
     let base_n = match(sig_of(p, core_fn)) { Some(sg) => sg.params.len + sg.caps.len, None => 0 };
     let (sp, mut out) = (p.fns[core_fn], Vec::new());
-    for(0..sp.len) { ci =>
-        let cl = clause_at(p, sp, ci);
-        let nb = fold_n(cl.pats.len, 0) { acc, pi => acc + count_pat_binds(p, p.nums[cl.pats.start + pi]) };
-        let mut clov = Vec::filled(base_n + nb, NO);
-        let mut t = cl.body;
-        while({ t != NO }) {
-            match(p.tms[t]) {
-                Tm::Let(Rhs::Closure(g, _), _) => Vec::push(&mut clov, g),
-                Tm::Let(_, _) => Vec::push(&mut clov, NO), Tm::Call(_, _, _) => Vec::push(&mut clov, NO),
-                Tm::Mem(_, _, _) => Vec::push(&mut clov, NO), Tm::Host(_, _, _) => Vec::push(&mut clov, NO),
-                Tm::Cell(_, _, _) => Vec::push(&mut clov, NO), Tm::CellL(_, _, _, _) => Vec::push(&mut clov, NO),
-                Tm::Lend(_, _, _, _, _, _) => Vec::push(&mut clov, NO),
-                Tm::Tail(Atom::Var(v), _) => if(v < clov.len() and { clov[v] != NO } and { not(out.contains(&clov[v])) }) { Vec::push(&mut out, clov[v]) };,
-                _ => ()
+    for(0..sp.len) {
+        ci =>
+            let cl = clause_at(p, sp, ci);
+            let nb = fold_n(cl.pats.len, 0) {
+                acc, pi => acc + count_pat_binds(p, p.nums[cl.pats.start + pi])
             };
-            t = tm_next(p, t)
-        }
+            let mut clov = Vec::filled(base_n + nb, NO);
+            let mut t = cl.body;
+            while({ t != NO }) {
+                match(p.tms[t]) {
+                    Tm::Let(Rhs::Closure(g, _), _) => Vec::push(&mut clov, g),
+                    Tm::Let(_, _) => Vec::push(&mut clov, NO),
+                    Tm::Call(_, _, _) => Vec::push(&mut clov, NO),
+                    Tm::Mem(_, _, _) => Vec::push(&mut clov, NO),
+                    Tm::Host(_, _, _) => Vec::push(&mut clov, NO),
+                    Tm::Cell(_, _, _) => Vec::push(&mut clov, NO),
+                    Tm::CellL(_, _, _, _) => Vec::push(&mut clov, NO),
+                    Tm::Lend(_, _, _, _, _, _) => Vec::push(&mut clov, NO),
+                    Tm::Tail(Atom::Var(v), _) =>
+                        if(v < clov.len() and { clov[v] != NO }
+                            and { not(out.contains(&clov[v])) }) { Vec::push(&mut out, clov[v]) };,
+                    _ => ()
+                };
+                t = tm_next(p, t)
+            }
     };
     out
 }
@@ -253,13 +350,14 @@ fn fn_is_self_tail(p: &Program, core_fn: usize) -> Bool {
     let (mut hit, mut steps) = (false, 0usize);
     while({ wl.len() > 0 and { not(hit) } and { steps < 16 } }) {
         steps = steps + 1;
-        if(Vec::pop(&mut wl)) { g =>
-            if(g == core_fn) { hit = true }
-            else { if(not(seen.contains(&g))) {
-                Vec::push(&mut seen, g);
-                let nxt = tail_targets_of(p, g);
-                for(0..nxt.len()) { i => Vec::push(&mut wl, nxt[i]) }
-            }; }
+        if(Vec::pop(&mut wl)) {
+            g =>
+                if(g == core_fn) { hit = true }
+                else { if(not(seen.contains(&g))) {
+                    Vec::push(&mut seen, g);
+                    let nxt = tail_targets_of(p, g);
+                    for(0..nxt.len()) { i => Vec::push(&mut wl, nxt[i]) }
+                }; }
         };
     };
     hit
@@ -268,25 +366,35 @@ fn fn_is_self_tail(p: &Program, core_fn: usize) -> Bool {
 // ---------------------------------------------------------------- Prim, Construct, Place, Mem lowering
 
 fn atom_f32(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, i: usize) -> usize {
-    coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + i], STy::I32, false), STy::F32, false)
+    coerce(
+        f,
+        bb,
+        atom_scalar(f, bb, env, p.atoms[args.start + i], STy::I32, false),
+        STy::F32,
+        false
+    )
 }
 
 fn gpu_prim_arg_ty(k: usize, i: usize) -> STy {
     if((k >= 17 and { k <= 19 }) or { k == 59 }) { if(i == 0) { STy::F32 } else { STy::I32 } }
-    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 } or { k == 67 } or { k == 68 } or { k == 70 } or { k == 71 } or { k == 78 }) { STy::F32 }
+    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 } or { k == 67 } or { k == 68 }
+        or { k == 70 } or { k == 71 } or { k == 78 }) { STy::F32 }
     else if((k >= 48 and { k <= 51 }) or { k == 53 }) { STy::F16 }
     else { STy::I32 }
 }
 fn gpu_prim_ret_ty(k: usize) -> STy {
     if(k == 16) { STy::I64 }
-    else if((k >= 17 and { k <= 19 }) or { k >= 31 and { k <= 39 } } or { k == 53 } or { k == 56 } or { k == 57 }
-            or { k == 59 } or { k == 67 } or { k == 69 } or { k == 72 } or { k == 73 } or { k == 78 }) { STy::F32 }
+    else if((k >= 17 and { k <= 19 }) or { k >= 31 and { k <= 39 } } or { k == 53 } or { k == 56 }
+        or { k == 57 } or { k == 59 } or { k == 67 } or { k == 69 } or { k == 72 } or { k == 73 }
+        or { k == 78 }) { STy::F32 }
     else if(k >= 48 and { k <= 52 }) { STy::F16 }
     else { STy::I32 }
 }
 fn gpu_mem_arg_ty(k: usize, i: usize) -> STy {
     if(k >= 6 and { k <= 15 }) {
-        if(i <= 1) { STy::I64 } else if(k == 7 or { k == 13 } or { k == 15 }) { STy::F32 } else if(k == 11) { STy::I64 } else { STy::I32 }
+        if(i <= 1) { STy::I64 }
+        else if(k == 7 or { k == 13 } or { k == 15 }) { STy::F32 }
+        else if(k == 11) { STy::I64 } else { STy::I32 }
     } else if(k == 17 or { k == 23 } or { k == 73 }) { if(i == 0) { STy::I32 } else { STy::F32 } }
     else if(k == 21) { if(i == 0) { STy::I32 } else { STy::I64 } }
     else if(k == 29 or { k == 35 }) { if(i == 1) { STy::I64 } else { STy::I32 } }
@@ -295,143 +403,415 @@ fn gpu_mem_arg_ty(k: usize, i: usize) -> STy {
     else if(k == 43) { if(i == 0) { STy::I32 } else { STy::F32 } }
     else if(k == 45 or { k == 52 } or { k == 53 }) { if(i < 6) { STy::I32 } else { STy::F32 } }
     else if(k >= 46 and { k <= 51 }) { STy::I64 }
-    else if(k == 60 or { k == 61 } or { k == 64 } or { k == 65 } or { k >= 68 and { k <= 71 } } or { k >= 76 and { k <= 80 } }) { if(i <= 1) { STy::I64 } else { STy::I32 } }
+    else if(k == 60 or { k == 61 } or { k == 64 } or { k == 65 } or { k >= 68 and { k <= 71 } }
+        or { k >= 76 and { k <= 80 } }) { if(i <= 1) { STy::I64 } else { STy::I32 } }
     else { STy::I32 }
 }
 fn gpu_mem_ret_ty(k: usize) -> STy {
     if(k == 6 or { k == 15 } or { k == 16 } or { k == 50 } or { k == 73 }) { STy::F32 }
-    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 } or { k == 45 }
-            or { k == 60 } or { k == 62 } or { k >= 68 and { k <= 72 } } or { k >= 76 and { k <= 79 } }) { STy::I32 }
+    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 }
+        or { k == 44 } or { k == 45 } or { k == 60 } or { k == 62 } or { k >= 68 and { k <= 72 } }
+        or { k >= 76 and { k <= 79 } }) { STy::I32 }
     else if(k == 10 or { k == 20 } or { k == 26 }) { STy::I64 }
     else { STy::Void }
 }
 
-fn lower_f64_bin(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, op: SBin, dst: STy) -> ValRep {
-    let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-    let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
+fn lower_f64_bin(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    args: Span,
+    op: SBin,
+    dst: STy
+) -> ValRep {
+    let a = coerce(
+        f,
+        bb,
+        atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+        STy::F64,
+        false
+    );
+    let b = coerce(
+        f,
+        bb,
+        atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+        STy::F64,
+        false
+    );
     rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::Bin(op, a, b)), dst, false), dst)
 }
-fn lower_f64_cmp(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, op: SCmp, dst: STy) -> ValRep {
-    let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-    let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
+fn lower_f64_cmp(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    args: Span,
+    op: SCmp,
+    dst: STy
+) -> ValRep {
+    let a = coerce(
+        f,
+        bb,
+        atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+        STy::F64,
+        false
+    );
+    let b = coerce(
+        f,
+        bb,
+        atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+        STy::F64,
+        false
+    );
     rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(op, a, b)), dst, false), dst)
 }
 
-fn lower_gpu_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, k: usize, args: Span, dst: STy) -> ValRep {
+fn lower_gpu_prim(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    k: usize,
+    args: Span,
+    dst: STy
+) -> ValRep {
     if(k >= GPU_F32_ADD and { k <= GPU_F32_DIV }) {
         let (a, b) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1));
-        let op = if(k == GPU_F32_ADD) { SBin::FAdd } else if(k == GPU_F32_SUB) { SBin::FSub } else if(k == GPU_F32_MUL) { SBin::FMul } else { SBin::FDiv };
+        let op = if(k == GPU_F32_ADD) { SBin::FAdd }
+        else if(k == GPU_F32_SUB) { SBin::FSub }
+        else if(k == GPU_F32_MUL) { SBin::FMul } else { SBin::FDiv };
         rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::Bin(op, a, b)), dst, false), dst)
     } else if(k == GPU_F32_FMA) {
-        let (a, b, c) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1), atom_f32(p, f, bb, env, args, 2));
+        let (a, b, c) = (
+            atom_f32(p, f, bb, env, args, 0),
+            atom_f32(p, f, bb, env, args, 1),
+            atom_f32(p, f, bb, env, args, 2)
+        );
         rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::Fma(a, b, c)), dst, false), dst)
     } else if(k == GPU_F32_LT or { k == GPU_F32_EQ }) {
         let (a, b) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1));
-        let c = sfn_emit(f, bb, STy::I1, SOp::Cmp(if(k == GPU_F32_LT) { SCmp::FOLt } else { SCmp::FOEq }, a, b));
+        let c = sfn_emit(
+            f,
+            bb,
+            STy::I1,
+            SOp::Cmp(if(k == GPU_F32_LT) { SCmp::FOLt } else { SCmp::FOEq }, a, b)
+        );
         rep_scalar(coerce(f, bb, c, dst, false), dst)
     } else if(k == GPU_F32_FROM_I32 or { k == GPU_F32_FROM_U32 }) {
         let a = atom_scalar(f, bb, env, p.atoms[args.start], STy::I32, k == GPU_F32_FROM_I32);
-        let r = sfn_emit(f, bb, STy::F32, SOp::Cast(if(k == GPU_F32_FROM_I32) { SCast::SIToFP } else { SCast::UIToFP }, a));
+        let r = sfn_emit(
+            f,
+            bb,
+            STy::F32,
+            SOp::Cast(if(k == GPU_F32_FROM_I32) { SCast::SIToFP } else { SCast::UIToFP }, a)
+        );
         rep_scalar(coerce(f, bb, r, dst, false), dst)
     } else if(k == GPU_F32_TO_I32 or { k == GPU_F32_TO_U32 }) {
         let a = atom_f32(p, f, bb, env, args, 0);
-        let r = sfn_emit(f, bb, STy::I32, SOp::Cast(if(k == GPU_F32_TO_I32) { SCast::FPToSI } else { SCast::FPToUI }, a));
+        let r = sfn_emit(
+            f,
+            bb,
+            STy::I32,
+            SOp::Cast(if(k == GPU_F32_TO_I32) { SCast::FPToSI } else { SCast::FPToUI }, a)
+        );
         rep_scalar(coerce(f, bb, r, dst, k == GPU_F32_TO_I32), dst)
     } else if(k == GPU_F32_BITS or { k == GPU_F32_FROM_BITS }) {
-        rep_scalar(coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I32, false), dst, false), dst)
+        rep_scalar(
+            coerce(
+                f,
+                bb,
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I32, false),
+                dst,
+                false
+            ),
+            dst
+        )
     } else {
-        let av = map_n(args.len) { i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_prim_arg_ty(k, i), false) };
+        let av = map_n(args.len) {
+            i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_prim_arg_ty(k, i), false)
+        };
         let sp = sfn_push_args(f, &av);
         let r = sfn_emit(f, bb, gpu_prim_ret_ty(k), SOp::GpuPrim(k, sp));
         rep_scalar(coerce(f, bb, r, dst, false), dst)
     }
 }
 
-fn lower_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, q: Prim, args: Span, dl: Laid) -> ValRep {
-    let (dst, dsg) = match(scalar_sty_of(p, dl.lay)) { Some(x) => x, None => (int_sty(if(dl.size > 0) { dl.size } else { 8 }), false) };
+fn lower_prim(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    q: Prim,
+    args: Span,
+    dl: Laid
+) -> ValRep {
+    let (dst, dsg) = scalar_sty_of(p, dl.lay) else {
+        (int_sty(if(dl.size > 0) { dl.size } else { 8 }), false)
+    };
     match(q) {
         Prim::Int(op, w) =>
             let (ty, sg) = (int_sty(width_abs(w) / 8), w >= 0i128);
-            let (a, b) = (atom_scalar(f, bb, env, p.atoms[args.start], ty, sg), atom_scalar(f, bb, env, p.atoms[args.start + 1], ty, sg));
+            let (a, b) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], ty, sg),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], ty, sg)
+            );
             let v = match(op) {
-                IntOp::Add => sfn_emit(f, bb, ty, SOp::Bin(SBin::Add, a, b)), IntOp::Wadd => sfn_emit(f, bb, ty, SOp::Bin(SBin::Add, a, b)),
+                IntOp::Add => sfn_emit(f, bb, ty, SOp::Bin(SBin::Add, a, b)),
+                IntOp::Wadd => sfn_emit(f, bb, ty, SOp::Bin(SBin::Add, a, b)),
                 IntOp::Sub => sfn_emit(f, bb, ty, SOp::Bin(SBin::Sub, a, b)),
-                IntOp::Mul => sfn_emit(f, bb, ty, SOp::Bin(SBin::Mul, a, b)), IntOp::Wmul => sfn_emit(f, bb, ty, SOp::Bin(SBin::Mul, a, b)),
-                IntOp::Div => sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::SDiv } else { SBin::UDiv }, a, b)),
-                IntOp::Rem => sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::SRem } else { SBin::URem }, a, b)),
-                IntOp::And => sfn_emit(f, bb, ty, SOp::Bin(SBin::And, a, b)), IntOp::Or => sfn_emit(f, bb, ty, SOp::Bin(SBin::Or, a, b)),
-                IntOp::Xor => sfn_emit(f, bb, ty, SOp::Bin(SBin::Xor, a, b)), IntOp::Shl => sfn_emit(f, bb, ty, SOp::Bin(SBin::Shl, a, b)),
-                IntOp::Shr => sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::AShr } else { SBin::LShr }, a, b)),
-                IntOp::Lt => coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(if(sg) { SCmp::SLt } else { SCmp::ULt }, a, b)), dst, false),
-                IntOp::Eq => coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, a, b)), dst, false),
-                IntOp::Below => coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::ULt, a, b)), dst, false)
+                IntOp::Mul => sfn_emit(f, bb, ty, SOp::Bin(SBin::Mul, a, b)),
+                IntOp::Wmul => sfn_emit(f, bb, ty, SOp::Bin(SBin::Mul, a, b)),
+                IntOp::Div =>
+                    sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::SDiv } else { SBin::UDiv }, a, b)),
+                IntOp::Rem =>
+                    sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::SRem } else { SBin::URem }, a, b)),
+                IntOp::And => sfn_emit(f, bb, ty, SOp::Bin(SBin::And, a, b)),
+                IntOp::Or => sfn_emit(f, bb, ty, SOp::Bin(SBin::Or, a, b)),
+                IntOp::Xor => sfn_emit(f, bb, ty, SOp::Bin(SBin::Xor, a, b)),
+                IntOp::Shl => sfn_emit(f, bb, ty, SOp::Bin(SBin::Shl, a, b)),
+                IntOp::Shr =>
+                    sfn_emit(f, bb, ty, SOp::Bin(if(sg) { SBin::AShr } else { SBin::LShr }, a, b)),
+                IntOp::Lt =>
+                    coerce(
+                        f,
+                        bb,
+                        sfn_emit(
+                            f,
+                            bb,
+                            STy::I1,
+                            SOp::Cmp(if(sg) { SCmp::SLt } else { SCmp::ULt }, a, b)
+                        ),
+                        dst,
+                        false
+                    ),
+                IntOp::Eq =>
+                    coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, a, b)), dst, false),
+                IntOp::Below =>
+                    coerce(f, bb, sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::ULt, a, b)), dst, false)
             };
             rep_scalar(coerce(f, bb, v, dst, sg), dst),
         Prim::Conv(sw, dw) =>
-            let a = atom_scalar(f, bb, env, p.atoms[args.start], int_sty(width_abs(sw) / 8), sw >= 0i128);
-            rep_scalar(coerce(f, bb, coerce(f, bb, a, int_sty(width_abs(dw) / 8), sw >= 0i128), dst, dsg), dst),
+            let a = atom_scalar(
+                f,
+                bb,
+                env,
+                p.atoms[args.start],
+                int_sty(width_abs(sw) / 8),
+                sw >= 0i128
+            );
+            rep_scalar(
+                coerce(f, bb, coerce(f, bb, a, int_sty(width_abs(dw) / 8), sw >= 0i128), dst, dsg),
+                dst
+            ),
         Prim::Cast(_, sg) => rep_scalar(atom_scalar(f, bb, env, p.atoms[args.start], dst, sg), dst),
         Prim::FloatAs(kind, s0, d0) =>
-            let (src, dw) = (if(s0 == 0i128) { 64i128 } else { s0 }, if(d0 == 0i128) { 64i128 } else { d0 });
+            let (src, dw) = (
+                if(s0 == 0i128) { 64i128 } else { s0 },
+                if(d0 == 0i128) { 64i128 } else { d0 }
+            );
             if(kind == 0) {
-                let a = atom_scalar(f, bb, env, p.atoms[args.start], int_sty(width_abs(src) / 8), src >= 0i128);
-                let fl = sfn_emit(f, bb, if(dw == 64i128) { STy::F64 } else { STy::F32 }, SOp::Cast(if(src >= 0i128) { SCast::SIToFP } else { SCast::UIToFP }, a));
+                let a = atom_scalar(
+                    f,
+                    bb,
+                    env,
+                    p.atoms[args.start],
+                    int_sty(width_abs(src) / 8),
+                    src >= 0i128
+                );
+                let fl = sfn_emit(
+                    f,
+                    bb,
+                    if(dw == 64i128) { STy::F64 } else { STy::F32 },
+                    SOp::Cast(if(src >= 0i128) { SCast::SIToFP } else { SCast::UIToFP }, a)
+                );
                 rep_scalar(coerce(f, bb, fl, dst, false), dst)
             } else if(kind == 1) {
-                let (ft, bt) = if(src == 64i128) { (STy::F64, STy::I64) } else { (STy::F32, STy::I32) };
-                let fl = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], bt, false), ft, false);
-                let iv = sfn_emit(f, bb, int_sty(width_abs(dw) / 8), SOp::Cast(if(dw >= 0i128) { SCast::FPToSI } else { SCast::FPToUI }, fl));
+                let (ft, bt) = if(src == 64i128) { (STy::F64, STy::I64) } else {
+                    (STy::F32, STy::I32)
+                };
+                let fl = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start], bt, false),
+                    ft,
+                    false
+                );
+                let iv = sfn_emit(
+                    f,
+                    bb,
+                    int_sty(width_abs(dw) / 8),
+                    SOp::Cast(if(dw >= 0i128) { SCast::FPToSI } else { SCast::FPToUI }, fl)
+                );
                 rep_scalar(coerce(f, bb, iv, dst, dw >= 0i128), dst)
             } else {
-                let (sft, sbt) = if(src == 64i128) { (STy::F64, STy::I64) } else { (STy::F32, STy::I32) };
+                let (sft, sbt) = if(src == 64i128) { (STy::F64, STy::I64) } else {
+                    (STy::F32, STy::I32)
+                };
                 let bits = atom_scalar(f, bb, env, p.atoms[args.start], sbt, false);
                 if(src == dw) { rep_scalar(coerce(f, bb, bits, dst, false), dst) }
                 else {
-                    let cv = sfn_emit(f, bb, if(dw == 64i128) { STy::F64 } else { STy::F32 }, SOp::Cast(if(dw == 64i128) { SCast::FPExt } else { SCast::FPTrunc }, coerce(f, bb, bits, sft, false)));
+                    let cv = sfn_emit(
+                        f,
+                        bb,
+                        if(dw == 64i128) { STy::F64 } else { STy::F32 },
+                        SOp::Cast(
+                            if(dw == 64i128) { SCast::FPExt } else { SCast::FPTrunc },
+                            coerce(f, bb, bits, sft, false)
+                        )
+                    );
                     rep_scalar(coerce(f, bb, cv, dst, false), dst)
                 }
             },
-        Prim::F64Add => lower_f64_bin(p, f, bb, env, args, SBin::FAdd, dst), Prim::F64Sub => lower_f64_bin(p, f, bb, env, args, SBin::FSub, dst),
-        Prim::F64Mul => lower_f64_bin(p, f, bb, env, args, SBin::FMul, dst), Prim::F64Div => lower_f64_bin(p, f, bb, env, args, SBin::FDiv, dst),
-        Prim::F64Lt => lower_f64_cmp(p, f, bb, env, args, SCmp::FOLt, dst), Prim::F64Eq => lower_f64_cmp(p, f, bb, env, args, SCmp::FOEq, dst),
+        Prim::F64Add => lower_f64_bin(p, f, bb, env, args, SBin::FAdd, dst),
+        Prim::F64Sub => lower_f64_bin(p, f, bb, env, args, SBin::FSub, dst),
+        Prim::F64Mul => lower_f64_bin(p, f, bb, env, args, SBin::FMul, dst),
+        Prim::F64Div => lower_f64_bin(p, f, bb, env, args, SBin::FDiv, dst),
+        Prim::F64Lt => lower_f64_cmp(p, f, bb, env, args, SCmp::FOLt, dst),
+        Prim::F64Eq => lower_f64_cmp(p, f, bb, env, args, SCmp::FOEq, dst),
         Prim::F64Widen =>
-            let fl = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I32, false), STy::F32, false);
-            rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::Cast(SCast::FPExt, fl)), dst, false), dst),
+            let fl = coerce(
+                f,
+                bb,
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I32, false),
+                STy::F32,
+                false
+            );
+            rep_scalar(
+                coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::Cast(SCast::FPExt, fl)), dst, false),
+                dst
+            ),
         Prim::F64Narrow =>
-            let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-            rep_scalar(coerce(f, bb, coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::Cast(SCast::FPTrunc, d)), STy::I32, false), dst, false), dst),
+            let d = coerce(
+                f,
+                bb,
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                STy::F64,
+                false
+            );
+            rep_scalar(
+                coerce(
+                    f,
+                    bb,
+                    coerce(
+                        f,
+                        bb,
+                        sfn_emit(f, bb, STy::F32, SOp::Cast(SCast::FPTrunc, d)),
+                        STy::I32,
+                        false
+                    ),
+                    dst,
+                    false
+                ),
+                dst
+            ),
         Prim::F64OfInt =>
             let a = atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, true);
-            rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::Cast(SCast::SIToFP, a)), dst, false), dst),
+            rep_scalar(
+                coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::Cast(SCast::SIToFP, a)), dst, false),
+                dst
+            ),
         Prim::F64ToInt =>
-            let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-            rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::I64, SOp::Cast(SCast::FPToSI, d)), dst, true), dst),
+            let d = coerce(
+                f,
+                bb,
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                STy::F64,
+                false
+            );
+            rep_scalar(
+                coerce(f, bb, sfn_emit(f, bb, STy::I64, SOp::Cast(SCast::FPToSI, d)), dst, true),
+                dst
+            ),
         Prim::F64Sqrt =>
-            let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
+            let d = coerce(
+                f,
+                bb,
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                STy::F64,
+                false
+            );
             rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::F64Sqrt(d)), dst, false), dst),
         Prim::Gpu(k) => lower_gpu_prim(p, f, bb, env, k, args, dst),
         Prim::FastFloat(k) =>
             if(k <= 3) {
                 let (a, b) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1));
-                let op = if(k == 0) { SBin::FAdd } else if(k == 1) { SBin::FSub } else if(k == 2) { SBin::FMul } else { SBin::FDiv };
-                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Bin(op, a, b)), dst, false), dst)
+                let op = if(k == 0) { SBin::FAdd }
+                else if(k == 1) { SBin::FSub } else if(k == 2) { SBin::FMul } else { SBin::FDiv };
+                rep_scalar(
+                    coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Bin(op, a, b)), dst, false),
+                    dst
+                )
             } else if(k == 4) {
-                let (a, b, c) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1), atom_f32(p, f, bb, env, args, 2));
-                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Fma(a, b, c)), dst, false), dst)
+                let (a, b, c) = (
+                    atom_f32(p, f, bb, env, args, 0),
+                    atom_f32(p, f, bb, env, args, 1),
+                    atom_f32(p, f, bb, env, args, 2)
+                );
+                rep_scalar(
+                    coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Fma(a, b, c)), dst, false),
+                    dst
+                )
             } else if(k == 5) {
                 let a = atom_f32(p, f, bb, env, args, 0);
                 let sp = sfn_push_args(f, &Vec::from_array([a]));
-                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::GpuPrim(GPU_F32_SQRT, sp)), dst, false), dst)
+                rep_scalar(
+                    coerce(
+                        f,
+                        bb,
+                        sfn_emit_fast(f, bb, STy::F32, SOp::GpuPrim(GPU_F32_SQRT, sp)),
+                        dst,
+                        false
+                    ),
+                    dst
+                )
             } else if(k <= 9) {
-                let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-                let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
-                let op = if(k == 6) { SBin::FAdd } else if(k == 7) { SBin::FSub } else if(k == 8) { SBin::FMul } else { SBin::FDiv };
-                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Bin(op, a, b)), dst, false), dst)
+                let a = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                    STy::F64,
+                    false
+                );
+                let b = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+                    STy::F64,
+                    false
+                );
+                let op = if(k == 6) { SBin::FAdd }
+                else if(k == 7) { SBin::FSub } else if(k == 8) { SBin::FMul } else { SBin::FDiv };
+                rep_scalar(
+                    coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Bin(op, a, b)), dst, false),
+                    dst
+                )
             } else {
-                let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
-                let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
-                let c = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false), STy::F64, false);
-                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Fma(a, b, c)), dst, false), dst)
+                let a = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                    STy::F64,
+                    false
+                );
+                let b = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+                    STy::F64,
+                    false
+                );
+                let c = coerce(
+                    f,
+                    bb,
+                    atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false),
+                    STy::F64,
+                    false
+                );
+                rep_scalar(
+                    coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Fma(a, b, c)), dst, false),
+                    dst
+                )
             },
         Prim::Fixed(k) => lower_fixed_prim(p, f, bb, env, k, args, dl, dst),
         _ => zero_rep(p, f, bb, dl)
@@ -442,29 +822,64 @@ fn fixed_layout_info(p: &Program, lay: usize) -> (usize, usize, usize) {
     match(p.lays[lay]) {
         Lay::Fields(_, fs) =>
             let el = if(fs.len >= 1) { p.lay_fields[fs.start].1 } else { 0 };
-            let stride = if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else if(fs.len == 1) { lay_size_approx(p, el) } else { 0 };
+            let stride = if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 }
+            else if(fs.len == 1) { lay_size_approx(p, el) } else { 0 };
             (fs.len, stride, el),
         _ => (0, 0, 0)
     }
 }
 
-fn dyn_elem_ptr(f: &mut SFn, bb: usize, env: &Vec<ValRep>, base: usize, stride: usize, idx_a: Atom) -> usize {
+fn dyn_elem_ptr(
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    base: usize,
+    stride: usize,
+    idx_a: Atom
+) -> usize {
     let idx = atom_scalar(f, bb, env, idx_a, STy::I64, false);
-    let off = if(stride == 1) { idx } else { let cs = k_int(f, bb, STy::I64, stride as i64); sfn_emit(f, bb, STy::I64, SOp::Bin(SBin::Mul, idx, cs)) };
+    let off = if(stride == 1) { idx } else {
+        let cs = k_int(f, bb, STy::I64, stride as i64);
+        sfn_emit(f, bb, STy::I64, SOp::Bin(SBin::Mul, idx, cs))
+    };
     sfn_emit(f, bb, STy::Ptr, SOp::PtrAdd(base, off))
 }
 
-fn lower_fixed_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, k: usize, args: Span, dl: Laid, dst: STy) -> ValRep {
+fn lower_fixed_prim(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    k: usize,
+    args: Span,
+    dl: Laid,
+    dst: STy
+) -> ValRep {
     if(k == 0 and { args.len == 2 }) {
         let (n, stride, el) = fixed_layout_info(p, dl.lay);
         let el_sz = lay_size_approx(p, el);
-        let vr = rep_for_atom(p, f, bb, env, p.atoms[args.start], Laid { lay: el, size: el_sz, align: 1 });
+        let vr = rep_for_atom(
+            p,
+            f,
+            bb,
+            env,
+            p.atoms[args.start],
+            Laid { lay: el, size: el_sz, align: 1 }
+        );
         let b = sfn_frame_buf(f, dl.size, dl.align);
         let ptr = sfn_emit(f, bb, STy::Ptr, SOp::StackAddr(b));
         for(0..n) { j => store_rep_ptr(p, f, bb, ptr_at(f, bb, ptr, j * stride), &vr, el, el_sz) };
         ValRep::MemPtr(ptr, dl.lay)
-    } else if((k == 2 and { args.len == 2 }) or { k == 3 and { args.len == 3 } } or { k == 4 and { args.len == 1 } }) {
-        let arr_r = rep_for_atom(p, f, bb, env, p.atoms[args.start], Laid { lay: 0, size: 8, align: 8 });
+    } else if((k == 2 and { args.len == 2 }) or { k == 3 and { args.len == 3 } }
+        or { k == 4 and { args.len == 1 } }) {
+        let arr_r = rep_for_atom(
+            p,
+            f,
+            bb,
+            env,
+            p.atoms[args.start],
+            Laid { lay: 0, size: 8, align: 8 }
+        );
         let arr_lay = match(&arr_r) { ValRep::MemPtr(_, l) => *l, _ => 0 };
         let (n, stride, el) = fixed_layout_info(p, arr_lay);
         if(k == 4) { rep_scalar(k_int(f, bb, dst, n as i64), dst) }
@@ -480,7 +895,14 @@ fn lower_fixed_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, k: u
                         if(dl.size > 0) { copy_mem_bytes(f, bb, ptr, base, dl.size) };
                         let ep = dyn_elem_ptr(f, bb, env, ptr, stride, p.atoms[args.start + 1]);
                         let el_sz = lay_size_approx(p, el);
-                        let vr = rep_for_atom(p, f, bb, env, p.atoms[args.start + 2], Laid { lay: el, size: el_sz, align: 1 });
+                        let vr = rep_for_atom(
+                            p,
+                            f,
+                            bb,
+                            env,
+                            p.atoms[args.start + 2],
+                            Laid { lay: el, size: el_sz, align: 1 }
+                        );
                         store_rep_ptr(p, f, bb, ep, &vr, el, el_sz);
                         ValRep::MemPtr(ptr, dl.lay)
                     },
@@ -490,29 +912,57 @@ fn lower_fixed_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, k: u
     } else { zero_rep(p, f, bb, dl) }
 }
 
-fn blit_rep_into(f: &mut SFn, bb: usize, dst_ls: &Vec<Leaf>, dst_vals: &mut Vec<usize>, base_off: usize, src: &ValRep) {
+fn blit_rep_into(
+    f: &mut SFn,
+    bb: usize,
+    dst_ls: &Vec<Leaf>,
+    dst_vals: &mut Vec<usize>,
+    base_off: usize,
+    src: &ValRep
+) {
     match(src) {
-        ValRep::Flat(so, sv, _) => for(0..so.len()) { si =>
-            if(find_idx(dst_ls.len()) { di => dst_ls[di].off == base_off + so[si] }) { di =>
-                dst_vals[di] = coerce(f, bb, sv[si], dst_ls[di].ty, dst_ls[di].signed)
-            };
+        ValRep::Flat(so, sv, _) => for(0..so.len()) {
+            si =>
+                if(find_idx(dst_ls.len()) { di => dst_ls[di].off == base_off + so[si] }) {
+                    di =>
+                        dst_vals[di] = coerce(f, bb, sv[si], dst_ls[di].ty, dst_ls[di].signed)
+                };
         },
-        ValRep::MemPtr(pv, _) => if(find_idx(dst_ls.len()) { di => dst_ls[di].off == base_off }) { di => dst_vals[di] = coerce(f, bb, *pv, dst_ls[di].ty, false) };,
+        ValRep::MemPtr(pv, _) =>
+            if(find_idx(dst_ls.len()) { di => dst_ls[di].off == base_off }) {
+                di => dst_vals[di] = coerce(f, bb, *pv, dst_ls[di].ty, false)
+            };,
         _ => ()
     }
 }
 
-fn lower_construct(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, tag: usize, args: Span, dl: Laid) -> ValRep {
+fn lower_construct(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    tag: usize,
+    args: Span,
+    dl: Laid
+) -> ValRep {
     match(flatten_lay(p, dl)) {
         None =>
             let b = sfn_frame_buf(f, dl.size, dl.align);
             let ptr = sfn_emit(f, bb, STy::Ptr, SOp::StackAddr(b));
             match(p.lays[dl.lay]) {
-                Lay::Fields(_, fs) => for(0..(if(fs.len < args.len) { fs.len } else { args.len })) { fi =>
-                    let (foff, fl) = p.lay_fields[fs.start + fi];
-                    let fl_sz = lay_size_approx(p, fl);
-                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: fl_sz, align: 1 });
-                    store_rep_ptr(p, f, bb, ptr_at(f, bb, ptr, foff), &ar, fl, fl_sz)
+                Lay::Fields(_, fs) => for(0..(if(fs.len < args.len) { fs.len } else { args.len })) {
+                    fi =>
+                        let (foff, fl) = p.lay_fields[fs.start + fi];
+                        let fl_sz = lay_size_approx(p, fl);
+                        let ar = rep_for_atom(
+                            p,
+                            f,
+                            bb,
+                            env,
+                            p.atoms[args.start + fi],
+                            Laid { lay: fl, size: fl_sz, align: 1 }
+                        );
+                        store_rep_ptr(p, f, bb, ptr_at(f, bb, ptr, foff), &ar, fl, fl_sz)
                 },
                 _ => ()
             };
@@ -522,10 +972,18 @@ fn lower_construct(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, tag: 
             let mut vals = map_n(ls.len()) { i => k_int(f, bb, ls[i].ty, 0i64) };
             match(p.lays[dl.lay]) {
                 Lay::Fields(_, fs) =>
-                    for(0..(if(fs.len < args.len) { fs.len } else { args.len })) { fi =>
-                        let (foff, fl) = p.lay_fields[fs.start + fi];
-                        let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                        blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                    for(0..(if(fs.len < args.len) { fs.len } else { args.len })) {
+                        fi =>
+                            let (foff, fl) = p.lay_fields[fs.start + fi];
+                            let ar = rep_for_atom(
+                                p,
+                                f,
+                                bb,
+                                env,
+                                p.atoms[args.start + fi],
+                                Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                            );
+                            blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
                     };
                     rep_from_leaves(&ls, vals),
                 Lay::Tagged(cs) =>
@@ -534,50 +992,93 @@ fn lower_construct(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, tag: 
                         Niche::NullPtr(pay_ix, _, boff) =>
                             if(found == pay_ix) {
                                 let cfs = p.lay_ctors[cs.start + found].1;
-                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) { fi =>
-                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
-                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) {
+                                    fi =>
+                                        let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                        let ar = rep_for_atom(
+                                            p,
+                                            f,
+                                            bb,
+                                            env,
+                                            p.atoms[args.start + fi],
+                                            Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                                        );
+                                        blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
                                 }
                             } else {
-                                if(find_idx(ls.len()) { di => ls[di].off == boff }) { di => vals[di] = k_int(f, bb, ls[di].ty, 0i64) };
+                                if(find_idx(ls.len()) { di => ls[di].off == boff }) {
+                                    di => vals[di] = k_int(f, bb, ls[di].ty, 0i64)
+                                };
                             },
                         Niche::TagByte(pay_ix, boff, btag) =>
                             if(found == pay_ix) {
                                 let cfs = p.lay_ctors[cs.start + found].1;
-                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) { fi =>
-                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
-                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) {
+                                    fi =>
+                                        let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                        let ar = rep_for_atom(
+                                            p,
+                                            f,
+                                            bb,
+                                            env,
+                                            p.atoms[args.start + fi],
+                                            Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                                        );
+                                        blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
                                 }
                             } else {
-                                let code = niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found);
-                                if(find_idx(ls.len()) { di => ls[di].off == boff }) { di => vals[di] = k_int(f, bb, ls[di].ty, code as i64) };
+                                let code = niche_unit_code(
+                                    Niche::TagByte(pay_ix, boff, btag),
+                                    found
+                                );
+                                if(find_idx(ls.len()) { di => ls[di].off == boff }) {
+                                    di => vals[di] = k_int(f, bb, ls[di].ty, code as i64)
+                                };
                             },
                         Niche::NoNiche =>
-                            vals[0] = k_int(f, bb, ls[0].ty, (if(found != NO) { found } else { 0 }) as i64);
+                            vals[0] = k_int(
+                                f,
+                                bb,
+                                ls[0].ty,
+                                (if(found != NO) { found } else { 0 }) as i64
+                            );
                             if(found != NO) {
                                 let cfs = p.lay_ctors[cs.start + found].1;
-                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) { fi =>
-                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
-                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                for(0..(if(cfs.len < args.len) { cfs.len } else { args.len })) {
+                                    fi =>
+                                        let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                        let ar = rep_for_atom(
+                                            p,
+                                            f,
+                                            bb,
+                                            env,
+                                            p.atoms[args.start + fi],
+                                            Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                                        );
+                                        blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
                                 }
                             };
                     };
                     rep_from_leaves(&ls, vals),
-                _ => if(args.len > 0) { rep_for_atom(p, f, bb, env, p.atoms[args.start], dl) } else { zero_rep(p, f, bb, dl) }
+                _ =>
+                    if(args.len > 0) { rep_for_atom(p, f, bb, env, p.atoms[args.start], dl) } else {
+                        zero_rep(p, f, bb, dl)
+                    }
             }
     }
 }
 
 fn ptr_at(f: &mut SFn, bb: usize, ptr: usize, off: usize) -> usize {
-    if(off == 0) { ptr } else { let co = k_int(f, bb, STy::I64, off as i64); sfn_emit(f, bb, STy::Ptr, SOp::PtrAdd(ptr, co)) }
+    if(off == 0) { ptr } else {
+        let co = k_int(f, bb, STy::I64, off as i64);
+        sfn_emit(f, bb, STy::Ptr, SOp::PtrAdd(ptr, co))
+    }
 }
 fn rep_ptr(f: &mut SFn, bb: usize, r: &ValRep) -> Option<usize> {
     match(r) {
         ValRep::MemPtr(pv, _) => Some(*pv),
-        ValRep::Flat(_, vs, _) => if(vs.len() > 0) { Some(coerce(f, bb, vs[0], STy::Ptr, false)) } else { None },
+        ValRep::Flat(_, vs, _) =>
+            if(vs.len() > 0) { Some(coerce(f, bb, vs[0], STy::Ptr, false)) } else { None },
         _ => None
     }
 }
@@ -601,25 +1102,64 @@ fn copy_mem_bytes(f: &mut SFn, bb: usize, dst: usize, src: usize, bytes: usize) 
 }
 fn load_rep_ptr(p: &Program, f: &mut SFn, bb: usize, ptr: usize, dl: Laid) -> ValRep {
     match(flatten_lay(p, dl)) {
-        Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) { i => sfn_emit(f, bb, ls[i].ty, SOp::Load(ptr_at(f, bb, ptr, ls[i].off), sty_bytes(ls[i].ty))) }),
+        Some(ls) =>
+            rep_from_leaves(
+                &ls,
+                map_n(ls.len()) {
+                    i =>
+                        sfn_emit(
+                            f,
+                            bb,
+                            ls[i].ty,
+                            SOp::Load(ptr_at(f, bb, ptr, ls[i].off), sty_bytes(ls[i].ty))
+                        )
+                }
+            ),
         None => ValRep::MemPtr(ptr, dl.lay)
     }
 }
-fn store_rep_ptr(p: &Program, f: &mut SFn, bb: usize, ptr: usize, r: &ValRep, lay: usize, bytes: usize) {
+fn store_rep_ptr(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    ptr: usize,
+    r: &ValRep,
+    lay: usize,
+    bytes: usize
+) {
     match(r) {
         ValRep::Flat(o, v, t) =>
-            let flat_dst = if(lay != 0 and { bytes > 0 }) { flatten_lay(p, Laid { lay: lay, size: bytes, align: 1 }) } else { None };
+            let flat_dst = if(lay != 0 and { bytes > 0 }) {
+                flatten_lay(p, Laid { lay: lay, size: bytes, align: 1 })
+            } else { None };
             match(flat_dst) {
                 Some(ls) => if(ls.len() > 0) {
-                    for(0..ls.len()) { i =>
-                        let val = match(find_idx(o.len()) { j => o[j] == ls[i].off }) {
-                            Some(j) => coerce(f, bb, v[j], ls[i].ty, ls[i].signed),
-                            None => if(i < v.len()) { coerce(f, bb, v[i], ls[i].ty, ls[i].signed) } else { k_int(f, bb, ls[i].ty, 0i64) }
-                        };
-                        let _ = sfn_emit_void(f, bb, SOp::Store(ptr_at(f, bb, ptr, ls[i].off), val, sty_bytes(ls[i].ty))); ()
+                    for(0..ls.len()) {
+                        i =>
+                            let val = match(find_idx(o.len()) { j => o[j] == ls[i].off }) {
+                                Some(j) => coerce(f, bb, v[j], ls[i].ty, ls[i].signed),
+                                None =>
+                                    if(i < v.len()) { coerce(f, bb, v[i], ls[i].ty, ls[i].signed) }
+                                    else { k_int(f, bb, ls[i].ty, 0i64) }
+                            };
+                            let _ = sfn_emit_void(
+                                f,
+                                bb,
+                                SOp::Store(ptr_at(f, bb, ptr, ls[i].off), val, sty_bytes(ls[i].ty))
+                            );
+                            ()
                     }
                 };,
-                None => for(0..v.len()) { i => let _ = sfn_emit_void(f, bb, SOp::Store(ptr_at(f, bb, ptr, o[i]), v[i], sty_bytes(t[i]))); () }
+                None =>
+                    for(0..v.len()) {
+                        i =>
+                            let _ = sfn_emit_void(
+                                f,
+                                bb,
+                                SOp::Store(ptr_at(f, bb, ptr, o[i]), v[i], sty_bytes(t[i]))
+                            );
+                            ()
+                    }
             },
         ValRep::MemPtr(sp, _) => if(bytes > 0) { copy_mem_bytes(f, bb, ptr, *sp, bytes) };,
         _ => ()
@@ -629,11 +1169,12 @@ fn store_rep_ptr(p: &Program, f: &mut SFn, bb: usize, ptr: usize, r: &ValRep, la
 fn slice_rep(p: &Program, f: &mut SFn, bb: usize, val: &ValRep, off: usize, dl: Laid) -> ValRep {
     match(val) {
         ValRep::Flat(offs, vals, _) => match(flatten_lay(p, dl)) {
-            Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) { i =>
-                match(find_idx(offs.len()) { j => offs[j] == off + ls[i].off }) {
-                    Some(j) => coerce(f, bb, vals[j], ls[i].ty, ls[i].signed),
-                    None => k_int(f, bb, ls[i].ty, 0i64)
-                }
+            Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) {
+                i =>
+                    match(find_idx(offs.len()) { j => offs[j] == off + ls[i].off }) {
+                        Some(j) => coerce(f, bb, vals[j], ls[i].ty, ls[i].signed),
+                        None => k_int(f, bb, ls[i].ty, 0i64)
+                    }
             }),
             None => ValRep::Void
         },
@@ -642,56 +1183,129 @@ fn slice_rep(p: &Program, f: &mut SFn, bb: usize, val: &ValRep, off: usize, dl: 
     }
 }
 
-fn lower_place(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, var: usize, path: Span, vlay: usize, dl: Laid) -> ValRep {
+fn lower_place(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    var: usize,
+    path: Span,
+    vlay: usize,
+    dl: Laid
+) -> ValRep {
     let (mut cur, mut off) = (vlay, 0usize);
-    for(0..path.len) { k =>
-        let idx = p.nums[path.start + k];
-        match(p.lays[cur]) {
-            Lay::Fields(_, fs) => if(idx < fs.len) { let (o, nl) = p.lay_fields[fs.start + idx]; off = off + o; cur = nl };,
-            Lay::Tagged(cs) => if(cs.len > 0) { let fs = p.lay_ctors[cs.start].1; if(idx < fs.len) { let (o, nl) = p.lay_fields[fs.start + idx]; off = off + o; cur = nl }; };,
-            _ => ()
-        }
+    for(0..path.len) {
+        k =>
+            let idx = p.nums[path.start + k];
+            match(p.lays[cur]) {
+                Lay::Fields(_, fs) =>
+                    if(idx < fs.len) {
+                        let (o, nl) = p.lay_fields[fs.start + idx];
+                        off = off + o;
+                        cur = nl
+                    };,
+                Lay::Tagged(cs) =>
+                    if(cs.len > 0) {
+                        let fs = p.lay_ctors[cs.start].1;
+                        if(idx < fs.len) {
+                            let (o, nl) = p.lay_fields[fs.start + idx];
+                            off = off + o;
+                            cur = nl
+                        };
+                    };,
+                _ => ()
+            }
     };
     if(var < env.len()) { slice_rep(p, f, bb, &env[var], off, dl) } else { zero_rep(p, f, bb, dl) }
 }
 
-fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, args: Span, dl: Laid) -> ValRep {
+fn lower_mem(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    op: MemOp,
+    args: Span,
+    dl: Laid
+) -> ValRep {
     match(op) {
         MemOp::LoadL(_) =>
             let rv = match(p.atoms[args.start]) { Atom::Var(v) => v, _ => SNO };
             if(rv < env.len()) {
                 match(&env[rv]) {
-                    ValRep::CellRef(o, sl, t) => ValRep::Flat(copy_u(o), map_n(sl.len()) { i => sfn_emit(f, bb, t[i], SOp::SlotLoad(sl[i])) }, copy_ty(t)),
-                    other => match(rep_ptr(f, bb, other)) { Some(pv) => load_rep_ptr(p, f, bb, pv, dl), None => zero_rep(p, f, bb, dl) }
+                    ValRep::CellRef(o, sl, t) =>
+                        ValRep::Flat(
+                            copy_u(o),
+                            map_n(sl.len()) { i => sfn_emit(f, bb, t[i], SOp::SlotLoad(sl[i])) },
+                            copy_ty(t)
+                        ),
+                    other =>
+                        match(rep_ptr(f, bb, other)) {
+                            Some(pv) => load_rep_ptr(p, f, bb, pv, dl),
+                            None => zero_rep(p, f, bb, dl)
+                        }
                 }
             } else { zero_rep(p, f, bb, dl) },
         MemOp::StoreL(fl) =>
             let rv = match(p.atoms[args.start]) { Atom::Var(v) => v, _ => SNO };
             if(rv < env.len()) {
                 let fl_sz = lay_size_approx(p, fl);
-                let vr = rep_for_atom(p, f, bb, env, p.atoms[args.start + 1], Laid { lay: fl, size: if(fl_sz > 0) { fl_sz } else { 8 }, align: 1 });
+                let vr = rep_for_atom(
+                    p,
+                    f,
+                    bb,
+                    env,
+                    p.atoms[args.start + 1],
+                    Laid { lay: fl, size: if(fl_sz > 0) { fl_sz } else { 8 }, align: 1 }
+                );
                 match(&env[rv]) {
-                    ValRep::CellRef(o, sl, t) => match(&vr) { ValRep::Flat(vo, vv, _) =>
-                        for(0..sl.len()) { i =>
-                            let v = match(find_idx(vo.len()) { j => vo[j] == o[i] }) {
-                                Some(j) => coerce(f, bb, vv[j], t[i], false),
-                                None => if(i < vv.len()) { coerce(f, bb, vv[i], t[i], false) } else { k_int(f, bb, t[i], 0i64) }
-                            };
-                            let _ = sfn_emit_void(f, bb, SOp::SlotStore(sl[i], v)); ()
-                        }, _ => () },
-                    other => if(rep_ptr(f, bb, other)) { pv => store_rep_ptr(p, f, bb, pv, &vr, fl, fl_sz) };
+                    ValRep::CellRef(o, sl, t) => match(&vr) {
+                        ValRep::Flat(vo, vv, _) =>
+                            for(0..sl.len()) {
+                                i =>
+                                    let v = match(find_idx(vo.len()) { j => vo[j] == o[i] }) {
+                                        Some(j) => coerce(f, bb, vv[j], t[i], false),
+                                        None =>
+                                            if(i < vv.len()) { coerce(f, bb, vv[i], t[i], false) }
+                                            else { k_int(f, bb, t[i], 0i64) }
+                                    };
+                                    let _ = sfn_emit_void(f, bb, SOp::SlotStore(sl[i], v)); ()
+                            },
+                        _ => ()
+                    },
+                    other =>
+                        if(rep_ptr(f, bb, other)) {
+                            pv => store_rep_ptr(p, f, bb, pv, &vr, fl, fl_sz)
+                        };
                 }
             };
             ValRep::Void,
         MemOp::SwapL(_) =>
-            let old = lower_mem(p, f, bb, env, MemOp::LoadL(dl.lay), Span { start: args.start, len: 1 }, dl);
+            let old = lower_mem(
+                p,
+                f,
+                bb,
+                env,
+                MemOp::LoadL(dl.lay),
+                Span { start: args.start, len: 1 },
+                dl
+            );
             let _ = lower_mem(p, f, bb, env, MemOp::StoreL(dl.lay), args, dl); old,
         MemOp::TagL(tl) =>
-            let rhi = match(p.lays[tl]) { Lay::Tagged(cs) => if(cs.len >= 2 and { cs.len <= 255 }) { cs.len } else { 0 }, _ => 0 };
+            let rhi = match(p.lays[tl]) {
+                Lay::Tagged(cs) => if(cs.len >= 2 and { cs.len <= 255 }) { cs.len } else { 0 },
+                _ => 0
+            };
             let rv = match(p.atoms[args.start]) { Atom::Var(v) => v, _ => SNO };
             let tv = if(rv < env.len()) { match(&env[rv]) {
-                ValRep::CellRef(_, sl, t) => if(sl.len() > 0) { sfn_emit_ranged(f, bb, t[0], SOp::SlotLoad(sl[0]), rhi) } else { k_int(f, bb, STy::I64, 0i64) },
-                other => match(rep_ptr(f, bb, other)) { Some(pv) => sfn_emit_ranged(f, bb, STy::I8, SOp::Load(pv, 1), rhi), None => k_int(f, bb, STy::I64, 0i64) }
+                ValRep::CellRef(_, sl, t) =>
+                    if(sl.len() > 0) { sfn_emit_ranged(f, bb, t[0], SOp::SlotLoad(sl[0]), rhi) }
+                    else { k_int(f, bb, STy::I64, 0i64) },
+                other =>
+                    match(rep_ptr(f, bb, other)) {
+                        Some(pv) => sfn_emit_ranged(f, bb, STy::I8, SOp::Load(pv, 1), rhi),
+                        None => k_int(f, bb, STy::I64, 0i64)
+                    }
             } } else { k_int(f, bb, STy::I64, 0i64) };
             rep_scalar(coerce(f, bb, tv, STy::I64, false), STy::I64),
         MemOp::FocusL(l) =>
@@ -701,80 +1315,148 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
                     (Lay::Fields(_, fs), Atom::Var(_)) =>
                         let (_, stride, el) = fixed_layout_info(p, l);
                         match(rep_ptr(f, bb, &env[rv])) {
-                            Some(pv) => ValRep::MemPtr(dyn_elem_ptr(f, bb, env, pv, stride, p.atoms[args.start + 1]), el),
+                            Some(pv) =>
+                                ValRep::MemPtr(
+                                    dyn_elem_ptr(f, bb, env, pv, stride, p.atoms[args.start + 1]),
+                                    el
+                                ),
                             None => ValRep::Void
                         },
                     _ =>
-                        let fi = match(int_arg_at(p, args, args.len, 1)) { Some(k) => k as usize, None => 0 };
+                        let fi = match(int_arg_at(p, args, args.len, 1)) {
+                            Some(k) => k as usize,
+                            None => 0
+                        };
                         let (foff, fsz, fl) = match(p.lays[l]) {
-                            Lay::Fields(_, fs) => if(fi < fs.len) { let (o, f_l) = p.lay_fields[fs.start + fi]; (o, lay_size_approx(p, f_l), f_l) } else { (0, 0, l) },
+                            Lay::Fields(_, fs) =>
+                                if(fi < fs.len) {
+                                    let (o, f_l) = p.lay_fields[fs.start + fi];
+                                    (o, lay_size_approx(p, f_l), f_l)
+                                } else { (0, 0, l) },
                             Lay::Tagged(cs) =>
-                                let ci = match(int_arg_at(p, args, args.len, 2)) { Some(t) => find_ctor_ix(p, cs, t as usize), None => 0 };
-                                let fs = if(ci != NO and { ci < cs.len }) { p.lay_ctors[cs.start + ci].1 } else { empty() };
-                                if(fi < fs.len) { let (o, f_l) = p.lay_fields[fs.start + fi]; (o, lay_size_approx(p, f_l), f_l) } else { (0, 0, l) },
+                                let ci = match(int_arg_at(p, args, args.len, 2)) {
+                                    Some(t) => find_ctor_ix(p, cs, t as usize),
+                                    None => 0
+                                };
+                                let fs = if(ci != NO and { ci < cs.len }) {
+                                    p.lay_ctors[cs.start + ci].1
+                                } else { empty() };
+                                if(fi < fs.len) {
+                                    let (o, f_l) = p.lay_fields[fs.start + fi];
+                                    (o, lay_size_approx(p, f_l), f_l)
+                                } else { (0, 0, l) },
                             _ => (0, 0, l)
                         };
                         match(&env[rv]) {
                             ValRep::CellRef(o, sl, t) =>
                                 let (mut no, mut ns, mut nt) = (Vec::new(), Vec::new(), Vec::new());
-                                for(0..o.len()) { i => if(o[i] >= foff and { o[i] < foff + fsz }) { Vec::push(&mut no, o[i] - foff); Vec::push(&mut ns, sl[i]); Vec::push(&mut nt, t[i]) }; };
+                                for(0..o.len()) {
+                                    i =>
+                                        if(o[i] >= foff and { o[i] < foff + fsz }) {
+                                            Vec::push(&mut no, o[i] - foff);
+                                            Vec::push(&mut ns, sl[i]);
+                                            Vec::push(&mut nt, t[i])
+                                        };
+                                };
                                 ValRep::CellRef(no, ns, nt),
-                            other => match(rep_ptr(f, bb, other)) { Some(pv) => ValRep::MemPtr(ptr_at(f, bb, pv, foff), fl), None => ValRep::Void }
+                            other =>
+                                match(rep_ptr(f, bb, other)) {
+                                    Some(pv) => ValRep::MemPtr(ptr_at(f, bb, pv, foff), fl),
+                                    None => ValRep::Void
+                                }
                         }
                 }
             } else { ValRep::Void },
         MemOp::AddressOf =>
             let rv = match(p.atoms[args.start]) { Atom::Var(v) => v, _ => SNO };
-            let pv = if(rv < env.len()) { match(rep_ptr(f, bb, &env[rv])) { Some(pv) => pv, None => k_int(f, bb, STy::Ptr, 0i64) } } else { k_int(f, bb, STy::Ptr, 0i64) };
-            let dst = match(flatten_lay(p, dl)) { Some(ls) => if(ls.len() > 0) { ls[0].ty } else { STy::I64 }, None => STy::I64 };
+            let pv = if(rv < env.len()) {
+                rep_ptr(f, bb, &env[rv]) else { k_int(f, bb, STy::Ptr, 0i64) }
+            } else { k_int(f, bb, STy::Ptr, 0i64) };
+            let dst = match(flatten_lay(p, dl)) {
+                Some(ls) => if(ls.len() > 0) { ls[0].ty } else { STy::I64 },
+                None => STy::I64
+            };
             rep_scalar(coerce(f, bb, pv, dst, false), dst),
         MemOp::Gpu(k) =>
-            let av = map_n(args.len) { i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_mem_arg_ty(k, i), false) };
+            let av = map_n(args.len) {
+                i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_mem_arg_ty(k, i), false)
+            };
             let sp = sfn_push_args(f, &av);
             let rty = gpu_mem_ret_ty(k);
-            let is_f4 = k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 } or { k == GM_GET_VARYING }
-                or { k == GM_MMA_M16N8K8_TF32 } or { k == GM_MMA_M16N8K16_F16 } or { k == GM_MMA_M16N8K16_BF16 };
-            let is_u4 = k == GM_LD_GLOBAL_U32X4 or { k == GM_LD_SHARED_U32X4 } or { k == GM_LDMATRIX_X4 }
-                or { k == GM_LDMATRIX_X4_TRANS } or { k == GM_MMA_M16N8K32_S8 };
-            let is_u2 = k == GM_LDMATRIX_X2 or { k == GM_LDMATRIX_X2_TRANS } or { k == GM_MMA_M16N8K16_F16_F16 };
+            let is_f4 = k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 }
+                or { k == GM_GET_VARYING } or { k == GM_MMA_M16N8K8_TF32 }
+                or { k == GM_MMA_M16N8K16_F16 } or { k == GM_MMA_M16N8K16_BF16 };
+            let is_u4 = k == GM_LD_GLOBAL_U32X4 or { k == GM_LD_SHARED_U32X4 }
+                or { k == GM_LDMATRIX_X4 } or { k == GM_LDMATRIX_X4_TRANS }
+                or { k == GM_MMA_M16N8K32_S8 };
+            let is_u2 = k == GM_LDMATRIX_X2 or { k == GM_LDMATRIX_X2_TRANS }
+                or { k == GM_MMA_M16N8K16_F16_F16 };
             if(is_f4 or { is_u4 } or { is_u2 }) {
                 let n = if(is_u2) { 2 } else { 4 };
                 let h = sfn_emit(f, bb, STy::I32, SOp::GpuMem(k, sp));
                 ValRep::Flat(
                     map_n(n) { lane => lane * 4 },
-                    map_n(n) { lane =>
-                        if(is_f4) { coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::GpuMemOut(h, lane)), STy::I32, false) }
-                        else { sfn_emit(f, bb, STy::I32, SOp::GpuMemOut(h, lane)) }
+                    map_n(n) {
+                        lane =>
+                            if(is_f4) {
+                                coerce(
+                                    f,
+                                    bb,
+                                    sfn_emit(f, bb, STy::F32, SOp::GpuMemOut(h, lane)),
+                                    STy::I32,
+                                    false
+                                )
+                            }
+                            else { sfn_emit(f, bb, STy::I32, SOp::GpuMemOut(h, lane)) }
                     },
                     Vec::filled(n, STy::I32)
                 )
-            } else if(rty is STy::Void) { let _ = sfn_emit_void(f, bb, SOp::GpuMem(k, sp)); ValRep::Void }
+            } else if(rty is STy::Void) {
+                let _ = sfn_emit_void(f, bb, SOp::GpuMem(k, sp));
+                ValRep::Void
+            }
             else {
                 let r = sfn_emit(f, bb, rty, SOp::GpuMem(k, sp));
                 let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => rty };
                 rep_scalar(coerce(f, bb, r, dst, false), dst)
             },
         MemOp::Offset =>
-            let (a, b) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, true));
+            let (a, b) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, true)
+            );
             rep_scalar(sfn_emit(f, bb, STy::I64, SOp::Bin(SBin::Add, a, b)), STy::I64),
         MemOp::ReadBits =>
             let addr = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
-            let w = match(int_arg_at(p, args, args.len, 1)) { Some(k) => k, None => 64i128 };
+            let w = int_arg_at(p, args, args.len, 1) else { 64i128 };
             let v = sfn_emit(f, bb, int_sty(width_abs(w) / 8), SOp::Load(addr, width_abs(w) / 8));
             let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
             rep_scalar(coerce(f, bb, v, dst, w >= 0i128), dst),
         MemOp::WriteBits =>
             let addr = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
-            let w = match(int_arg_at(p, args, args.len, 1)) { Some(k) => k, None => 64i128 };
-            let v = atom_scalar(f, bb, env, p.atoms[args.start + 2], int_sty(width_abs(w) / 8), w >= 0i128);
+            let w = int_arg_at(p, args, args.len, 1) else { 64i128 };
+            let v = atom_scalar(
+                f,
+                bb,
+                env,
+                p.atoms[args.start + 2],
+                int_sty(width_abs(w) / 8),
+                w >= 0i128
+            );
             let _ = sfn_emit_void(f, bb, SOp::Store(addr, v, width_abs(w) / 8)); ValRep::Void,
         MemOp::Alloc =>
-            let (sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false));
+            let (sz, al) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false)
+            );
             let pv = sfn_emit(f, bb, STy::Ptr, SOp::Alloc(sz, al));
             let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
             rep_scalar(coerce(f, bb, pv, dst, false), dst),
         MemOp::AllocUnset =>
-            let (sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false));
+            let (sz, al) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false)
+            );
             let pv = sfn_emit(f, bb, STy::Ptr, SOp::Alloc(sz, al));
             let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
             rep_scalar(coerce(f, bb, pv, dst, false), dst),
@@ -782,20 +1464,36 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
             let pv = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
             let _ = sfn_emit_void(f, bb, SOp::Free(pv)); ValRep::Void,
         MemOp::Realloc =>
-            let (pv, sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let (pv, sz, al) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false)
+            );
             let r = sfn_emit(f, bb, STy::Ptr, SOp::Realloc(pv, sz, al));
             let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
             rep_scalar(coerce(f, bb, r, dst, false), dst),
         MemOp::ReallocUnset =>
-            let (pv, sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let (pv, sz, al) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false)
+            );
             let r = sfn_emit(f, bb, STy::Ptr, SOp::Realloc(pv, sz, al));
             let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
             rep_scalar(coerce(f, bb, r, dst, false), dst),
         MemOp::Copy =>
-            let (d, s, n) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let (d, s, n) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false)
+            );
             let _ = sfn_emit_void(f, bb, SOp::Memcpy(d, s, n)); ValRep::Void,
         MemOp::Differ =>
-            let (a, b, n) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let (a, b, n) = (
+                atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false),
+                atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false)
+            );
             rep_scalar(sfn_emit(f, bb, STy::I64, SOp::MemDiffer(a, b, n)), STy::I64),
         MemOp::Deref =>
             let pv = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
@@ -813,58 +1511,137 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
 
 // ---------------------------------------------------------------- Pattern matching & structured CFG lowering
 
-fn test_pat(p: &Program, f: &mut SFn, bb: usize, pat: usize, val: &ValRep, vlay: usize, binds: &mut Vec<ValRep>) -> usize {
+fn test_pat(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    pat: usize,
+    val: &ValRep,
+    vlay: usize,
+    binds: &mut Vec<ValRep>
+) -> usize {
     match(p.pats[pat]) {
         Pat::Wild => k_int(f, bb, STy::I1, 1i64),
         Pat::Bind => Vec::push(binds, rep_clone(val)); k_int(f, bb, STy::I1, 1i64),
         Pat::Int(n) =>
-            let v = match(val) { ValRep::Flat(_, vs, _) => if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I64, 0i64) }, _ => k_int(f, bb, STy::I64, 0i64) };
-            let cn = k_int(f, bb, f.val_tys[v], i128_to_i64_bits(n)); sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, v, cn)),
+            let v = match(val) {
+                ValRep::Flat(_, vs, _) =>
+                    if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I64, 0i64) },
+                _ => k_int(f, bb, STy::I64, 0i64)
+            };
+            let cn = k_int(f, bb, f.val_tys[v], i128_to_i64_bits(n));
+            sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, v, cn)),
         Pat::Ctor(tag, sub) => match(p.lays[vlay]) {
             Lay::Tagged(cs) =>
                 let cix = find_ctor_ix(p, cs, tag);
                 let mut ok = match(niche_of_tagged(p, cs)) {
                     Niche::NullPtr(pay_ix, _, boff) =>
                         let tv = match(val) {
-                            ValRep::Flat(os, vs, _) => match(find_idx(os.len()) { i => os[i] == boff }) { Some(i) => vs[i], None => k_int(f, bb, STy::I64, 0i64) },
-                            ValRep::MemPtr(pv, _) => let pq = ptr_at(f, bb, *pv, boff); sfn_emit(f, bb, STy::I64, SOp::Load(pq, 8)),
+                            ValRep::Flat(os, vs, _) =>
+                                match(find_idx(os.len()) { i => os[i] == boff }) {
+                                    Some(i) => vs[i],
+                                    None => k_int(f, bb, STy::I64, 0i64)
+                                },
+                            ValRep::MemPtr(pv, _) =>
+                                let pq = ptr_at(f, bb, *pv, boff);
+                                sfn_emit(f, bb, STy::I64, SOp::Load(pq, 8)),
                             _ => k_int(f, bb, STy::I64, 0i64)
                         };
                         let z0 = k_int(f, bb, f.val_tys[tv], 0i64);
-                        sfn_emit(f, bb, STy::I1, SOp::Cmp(if(cix == pay_ix) { SCmp::Ne } else { SCmp::Eq }, tv, z0)),
+                        sfn_emit(
+                            f,
+                            bb,
+                            STy::I1,
+                            SOp::Cmp(if(cix == pay_ix) { SCmp::Ne } else { SCmp::Eq }, tv, z0)
+                        ),
                     Niche::TagByte(pay_ix, boff, btag) =>
                         let tv = match(val) {
-                            ValRep::Flat(os, vs, _) => match(find_idx(os.len()) { i => os[i] == boff }) { Some(i) => vs[i], None => k_int(f, bb, STy::I32, 0i64) },
-                            ValRep::MemPtr(pv, _) => let pq = ptr_at(f, bb, *pv, boff); let b = sfn_emit(f, bb, STy::I8, SOp::Load(pq, 1)); coerce(f, bb, b, STy::I32, false),
+                            ValRep::Flat(os, vs, _) =>
+                                match(find_idx(os.len()) { i => os[i] == boff }) {
+                                    Some(i) => vs[i],
+                                    None => k_int(f, bb, STy::I32, 0i64)
+                                },
+                            ValRep::MemPtr(pv, _) =>
+                                let pq = ptr_at(f, bb, *pv, boff);
+                                let b = sfn_emit(f, bb, STy::I8, SOp::Load(pq, 1));
+                                coerce(f, bb, b, STy::I32, false),
                             _ => k_int(f, bb, STy::I32, 0i64)
                         };
                         if(cix == pay_ix) {
                             let kb = k_int(f, bb, f.val_tys[tv], btag as i64);
                             sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::ULt, tv, kb))
                         } else {
-                            let kc = k_int(f, bb, f.val_tys[tv], niche_unit_code(Niche::TagByte(pay_ix, boff, btag), cix) as i64);
+                            let kc = k_int(
+                                f,
+                                bb,
+                                f.val_tys[tv],
+                                niche_unit_code(Niche::TagByte(pay_ix, boff, btag), cix) as i64
+                            );
                             sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, tv, kc))
                         },
                     Niche::NoNiche =>
-                        let tv = match(val) { ValRep::Flat(_, vs, _) => if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I32, 0i64) }, _ => k_int(f, bb, STy::I32, 0i64) };
-                        let ct = k_int(f, bb, f.val_tys[tv], (if(cix != NO) { cix } else { 0 }) as i64);
+                        let tv = match(val) {
+                            ValRep::Flat(_, vs, _) =>
+                                if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I32, 0i64) },
+                            _ => k_int(f, bb, STy::I32, 0i64)
+                        };
+                        let ct = k_int(
+                            f,
+                            bb,
+                            f.val_tys[tv],
+                            (if(cix != NO) { cix } else { 0 }) as i64
+                        );
                         sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, tv, ct))
                 };
                 if(cix != NO) {
                     let fs = p.lay_ctors[cs.start + cix].1;
-                    for(0..(if(sub.len < fs.len) { sub.len } else { fs.len })) { i =>
-                        let (foff, fl) = p.lay_fields[fs.start + i];
-                        let fv = slice_rep(p, f, bb, val, foff, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                        ok = sfn_emit(f, bb, STy::I1, SOp::Bin(SBin::And, ok, test_pat(p, f, bb, p.nums[sub.start + i], &fv, fl, binds)))
+                    for(0..(if(sub.len < fs.len) { sub.len } else { fs.len })) {
+                        i =>
+                            let (foff, fl) = p.lay_fields[fs.start + i];
+                            let fv = slice_rep(
+                                p,
+                                f,
+                                bb,
+                                val,
+                                foff,
+                                Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                            );
+                            ok = sfn_emit(
+                                f,
+                                bb,
+                                STy::I1,
+                                SOp::Bin(
+                                    SBin::And,
+                                    ok,
+                                    test_pat(p, f, bb, p.nums[sub.start + i], &fv, fl, binds)
+                                )
+                            )
                     }
                 };
                 ok,
             Lay::Fields(_, fs) =>
                 let mut ok = k_int(f, bb, STy::I1, 1i64);
-                for(0..(if(sub.len < fs.len) { sub.len } else { fs.len })) { i =>
-                    let (foff, fl) = p.lay_fields[fs.start + i];
-                    let fv = slice_rep(p, f, bb, val, foff, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                    ok = sfn_emit(f, bb, STy::I1, SOp::Bin(SBin::And, ok, test_pat(p, f, bb, p.nums[sub.start + i], &fv, fl, binds)))
+                for(0..(if(sub.len < fs.len) { sub.len } else { fs.len })) {
+                    i =>
+                        let (foff, fl) = p.lay_fields[fs.start + i];
+                        let fv = slice_rep(
+                            p,
+                            f,
+                            bb,
+                            val,
+                            foff,
+                            Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }
+                        );
+                        ok = sfn_emit(
+                            f,
+                            bb,
+                            STy::I1,
+                            SOp::Bin(
+                                SBin::And,
+                                ok,
+                                test_pat(p, f, bb, p.nums[sub.start + i], &fv, fl, binds)
+                            )
+                        )
                 };
                 ok,
             _ => k_int(f, bb, STy::I1, 1i64)
@@ -873,7 +1650,13 @@ fn test_pat(p: &Program, f: &mut SFn, bb: usize, pat: usize, val: &ValRep, vlay:
 }
 
 struct RetDest { is_fn_ret: Bool, merge_bb: usize, ret_tys: Vec<STy>, ret_laid: Laid }
-struct LoopTarget { core_fn: usize, cont_bb: usize, merge_bb: usize, param_tys: Vec<STy>, inv_mask: Vec<Bool> }
+struct LoopTarget {
+    core_fn: usize,
+    cont_bb: usize,
+    merge_bb: usize,
+    param_tys: Vec<STy>,
+    inv_mask: Vec<Bool>
+}
 
 fn close_ret_dest(f: &mut SFn, bb: usize, dest: &RetDest, res: &ValRep) {
     let vs = rep_flat_vals(f, bb, res, &dest.ret_tys);
@@ -881,82 +1664,156 @@ fn close_ret_dest(f: &mut SFn, bb: usize, dest: &RetDest, res: &ValRep) {
     else { let sp = sfn_push_args(f, &vs); sfn_set_term(f, bb, STerm::Br(dest.merge_bb, sp)) }
 }
 
-fn is_loop_inv_rep(r: &ValRep) -> Bool { match(r) { ValRep::Clo(_, _) => true, ValRep::CellRef(_, _, _) => true, _ => false } }
-fn should_inline_core(p: &Program, se: &SsaEnvState, core_fn: usize, caps: &Vec<ValRep>, args: &Vec<ValRep>) -> Bool {
+fn is_loop_inv_rep(r: &ValRep) -> Bool {
+    match(r) { ValRep::Clo(_, _) => true, ValRep::CellRef(_, _, _) => true, _ => false }
+}
+fn should_inline_core(
+    p: &Program,
+    se: &SsaEnvState,
+    core_fn: usize,
+    caps: &Vec<ValRep>,
+    args: &Vec<ValRep>
+) -> Bool {
     // `emit_direct_call` only passes explicit params (not closure captures), so any
     // closure with `caps.len() > 0` must always be inlined into its call site.
     let has_local = caps.len() > 0 or { any_of(args.len()) { i => is_loop_inv_rep(&args[i]) } };
     // Allow re-entering a higher-order combinator or its match-arm helper (e.g. nested `when` / `if` / `for_n`)
     // whenever either its args OR its captured environment carries a fresh closure not already on `act_stack`!
-    let has_fresh_clo = any_of(args.len()) { i => match(&args[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false } }
-        or { any_of(caps.len()) { i => match(&caps[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false } } };
+    let has_fresh_clo = any_of(args.len()) {
+        i => match(&args[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false }
+    }
+        or {
+            any_of(caps.len()) {
+                i => match(&caps[i]) { ValRep::Clo(g, _) => not(se_is_active(se, *g)), _ => false }
+            }
+        };
     if(se_is_active(se, core_fn) and { not(has_fresh_clo) }) { return(false, @should_inline_core) };
     let hint = match(sig_of(p, core_fn)) { Some(s) => int_and(s.inline_hint, 3usize), None => 0 };
     if(hint == INLINE_NEVER and { not(has_local) }) { return(false, @should_inline_core) };
     if(has_local or { hint == INLINE_ALWAYS } or { fn_is_self_tail(p, core_fn) }) { true } else {
         let (sp, mut sz) = (p.fns[core_fn], 0usize);
-        for(0..sp.len) { ci => let mut t = clause_at(p, sp, ci).body; while({ t != NO and { sz <= 48 } }) { sz = sz + 1; t = tm_next(p, t) } };
+        for(0..sp.len) {
+            ci =>
+                let mut t = clause_at(p, sp, ci).body;
+                while({ t != NO and { sz <= 48 } }) { sz = sz + 1; t = tm_next(p, t) }
+        };
         sz <= 48
     }
 }
 
 fn lower_fn_inline(
     p: &Program, se: &mut SsaEnvState, f: &mut SFn, eid: usize, core_fn: usize,
-    preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, outer_lt: Option<&LoopTarget>, depth: usize
+    preps: &Vec<ValRep>,
+    creps: &Vec<ValRep>,
+    dest: &RetDest,
+    outer_lt: Option<&LoopTarget>,
+    depth: usize
 ) -> Result<(), String> {
-    if(depth > 128 or { f.blocks.len() > 2048 } or { f.insts.len() > 32768 }) { sfn_set_term(f, eid, STerm::Unreachable); Err(String::from("ssa: lean inline budget exceeded")) } else {
+    if(depth > 128 or { f.blocks.len() > 2048 } or { f.insts.len() > 32768 }) {
+        sfn_set_term(f, eid, STerm::Unreachable);
+        Err(String::from("ssa: lean inline budget exceeded"))
+    } else {
         se_enter_fn(se, core_fn);
         let res = match(sig_of(p, core_fn)) {
             None => sfn_set_term(f, eid, STerm::Unreachable); Ok(()),
             Some(sg) =>
-                let already_in_loop = match(outer_lt) { Some(lt) => lt.core_fn == core_fn, None => false };
-                if(not(already_in_loop) and { outer_lt is None } and { fn_is_self_tail(p, core_fn) }) {
-                let (mut p_tys, mut slices, mut init_a, mut inv_m) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-                for(0..sg.params.len) { i =>
-                    let (pl, s0) = (p.laids[sg.params.start + i], p_tys.len());
-                    let is_inv = i < preps.len() and { is_loop_inv_rep(&preps[i]) };
-                    Vec::push(&mut inv_m, is_inv);
-                    if(not(is_inv)) {
-                        match(flatten_lay(p, pl)) {
-                            Some(ls) =>
-                                let ts = map_n(ls.len()) { j => ls[j].ty };
-                                let vs = if(i < preps.len()) { rep_flat_vals(f, eid, &preps[i], &ts) } else { map_n(ts.len()) { j => k_int(f, eid, ts[j], 0i64) } };
-                                for(0..ts.len()) { j => Vec::push(&mut p_tys, ts[j]); Vec::push(&mut init_a, vs[j]) },
-                            None =>
-                                let pv = if(i < preps.len()) { rep_flat_vals(f, eid, &preps[i], &vec1(STy::Ptr))[0] } else { k_int(f, eid, STy::Ptr, 0i64) };
-                                Vec::push(&mut p_tys, STy::Ptr); Vec::push(&mut init_a, pv)
-                        }
+                let already_in_loop = match(outer_lt) {
+                    Some(lt) => lt.core_fn == core_fn,
+                    None => false
+                };
+                if(not(already_in_loop) and { outer_lt is None }
+                    and { fn_is_self_tail(p, core_fn) }) {
+                    let (mut p_tys, mut slices, mut init_a, mut inv_m) = (
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new()
+                    );
+                    for(0..sg.params.len) {
+                        i =>
+                            let (pl, s0) = (p.laids[sg.params.start + i], p_tys.len());
+                            let is_inv = i < preps.len() and { is_loop_inv_rep(&preps[i]) };
+                            Vec::push(&mut inv_m, is_inv);
+                            if(not(is_inv)) {
+                                match(flatten_lay(p, pl)) {
+                                    Some(ls) =>
+                                        let ts = map_n(ls.len()) { j => ls[j].ty };
+                                        let vs = if(i < preps.len()) {
+                                            rep_flat_vals(f, eid, &preps[i], &ts)
+                                        } else {
+                                            map_n(ts.len()) { j => k_int(f, eid, ts[j], 0i64) }
+                                        };
+                                        for(0..ts.len()) {
+                                            j =>
+                                                Vec::push(&mut p_tys, ts[j]);
+                                                Vec::push(&mut init_a, vs[j])
+                                        },
+                                    None =>
+                                        let pv = if(i < preps.len()) {
+                                            rep_flat_vals(f, eid, &preps[i], &vec1(STy::Ptr))[0]
+                                        } else { k_int(f, eid, STy::Ptr, 0i64) };
+                                        Vec::push(&mut p_tys, STy::Ptr); Vec::push(&mut init_a, pv)
+                                }
+                            };
+                            Vec::push(&mut slices, (s0, p_tys.len()))
                     };
-                    Vec::push(&mut slices, (s0, p_tys.len()))
-                };
-                let (hid, cont) = (sfn_block(f), open_block(f));
-                let cid = blk_id(&cont);
-                let hdr_v = map_n(p_tys.len()) { i => sfn_block_param(f, hid, p_tys[i]) };
-                let cont_v = map_n(p_tys.len()) { i => sfn_block_param(f, cid, p_tys[i]) };
-                let init_sp = sfn_push_args(f, &init_a); sfn_set_term(f, eid, STerm::Br(hid, init_sp));
-                let cont_sp = sfn_push_args(f, &cont_v); close_term(f, cont, STerm::Br(hid, cont_sp));
-                let loop_merge = if(dest.is_fn_ret) {
-                    let lm = open_block(f); let lmid = blk_id(&lm);
-                    let mv = map_n(dest.ret_tys.len()) { i => sfn_block_param(f, lmid, dest.ret_tys[i]) };
-                    close_term(f, lm, STerm::Ret(if(mv.len() > 0) { mv[0] } else { SNO }));
-                    lmid
-                } else { dest.merge_bb };
-                f.blocks[hid].hint = StructHint::Loop(loop_merge, cid);
-                let loop_preps = map_n(sg.params.len) { i =>
-                    if(inv_m[i]) { rep_clone(&preps[i]) } else {
-                        let (pl, (s0, s1)) = (p.laids[sg.params.start + i], slices[i]);
-                        match(flatten_lay(p, pl)) {
-                            Some(ls) => rep_from_leaves(&ls, map_n(s1 - s0) { k => hdr_v[s0 + k] }),
-                            None => ValRep::MemPtr(hdr_v[s0], pl.lay)
-                        }
-                    }
-                };
-                let ldest = RetDest { is_fn_ret: false, merge_bb: loop_merge, ret_tys: copy_ty(&dest.ret_tys), ret_laid: dest.ret_laid };
-                let lt = LoopTarget { core_fn: core_fn, cont_bb: cid, merge_bb: loop_merge, param_tys: p_tys, inv_mask: inv_m };
-                lower_clauses(p, se, f, hid, core_fn, sg, &loop_preps, creps, &ldest, Some(&lt), depth)
-            } else {
-                lower_clauses(p, se, f, eid, core_fn, sg, preps, creps, dest, outer_lt, depth)
-            }
+                    let (hid, cont) = (sfn_block(f), open_block(f));
+                    let cid = blk_id(&cont);
+                    let hdr_v = map_n(p_tys.len()) { i => sfn_block_param(f, hid, p_tys[i]) };
+                    let cont_v = map_n(p_tys.len()) { i => sfn_block_param(f, cid, p_tys[i]) };
+                    let init_sp = sfn_push_args(f, &init_a);
+                    sfn_set_term(f, eid, STerm::Br(hid, init_sp));
+                    let cont_sp = sfn_push_args(f, &cont_v);
+                    close_term(f, cont, STerm::Br(hid, cont_sp));
+                    let loop_merge = if(dest.is_fn_ret) {
+                        let lm = open_block(f); let lmid = blk_id(&lm);
+                        let mv = map_n(dest.ret_tys.len()) {
+                            i => sfn_block_param(f, lmid, dest.ret_tys[i])
+                        };
+                        close_term(f, lm, STerm::Ret(if(mv.len() > 0) { mv[0] } else { SNO }));
+                        lmid
+                    } else { dest.merge_bb };
+                    f.blocks[hid].hint = StructHint::Loop(loop_merge, cid);
+                    let loop_preps = map_n(sg.params.len) {
+                        i =>
+                            if(inv_m[i]) { rep_clone(&preps[i]) } else {
+                                let (pl, (s0, s1)) = (p.laids[sg.params.start + i], slices[i]);
+                                match(flatten_lay(p, pl)) {
+                                    Some(ls) =>
+                                        rep_from_leaves(&ls, map_n(s1 - s0) { k => hdr_v[s0 + k] }),
+                                    None => ValRep::MemPtr(hdr_v[s0], pl.lay)
+                                }
+                            }
+                    };
+                    let ldest = RetDest {
+                        is_fn_ret: false,
+                        merge_bb: loop_merge,
+                        ret_tys: copy_ty(&dest.ret_tys),
+                        ret_laid: dest.ret_laid
+                    };
+                    let lt = LoopTarget {
+                        core_fn: core_fn,
+                        cont_bb: cid,
+                        merge_bb: loop_merge,
+                        param_tys: p_tys,
+                        inv_mask: inv_m
+                    };
+                    lower_clauses(
+                        p,
+                        se,
+                        f,
+                        hid,
+                        core_fn,
+                        sg,
+                        &loop_preps,
+                        creps,
+                        &ldest,
+                        Some(&lt),
+                        depth
+                    )
+                } else {
+                    lower_clauses(p, se, f, eid, core_fn, sg, preps, creps, dest, outer_lt, depth)
+                }
         };
         se_leave_fn(se);
         res
@@ -965,20 +1822,39 @@ fn lower_fn_inline(
 
 fn lower_clauses_go(
     p: &Program, se: &mut SsaEnvState, f: &mut SFn, cid: usize, core_fn: usize, sg: Sig, ci: usize,
-    preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
+    preps: &Vec<ValRep>,
+    creps: &Vec<ValRep>,
+    dest: &RetDest,
+    loop_t: Option<&LoopTarget>,
+    depth: usize
 ) -> Result<(), String> {
     let csp = p.fns[core_fn];
     if(ci + 1 < csp.len) {
         let res_t = {
             let cl = clause_at(p, csp, ci);
             let (mut binds, mut cond) = (Vec::new(), k_int(f, cid, STy::I1, 1i64));
-            for(0..(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len })) { pi =>
-                let c2 = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds);
-                cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
+            for(0..(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len })) {
+                pi =>
+                    let c2 = test_pat(
+                        p,
+                        f,
+                        cid,
+                        p.nums[cl.pats.start + pi],
+                        &preps[pi],
+                        p.laids[sg.params.start + pi].lay,
+                        &mut binds
+                    );
+                    cond = sfn_emit(f, cid, STy::I1, SOp::Bin(SBin::And, cond, c2))
             };
             let (tid, fid) = (sfn_block(f), sfn_block(f));
-            let is_loop_merge = match(loop_t) { Some(lt) => dest.merge_bb == lt.merge_bb, None => false };
-            if(not(dest.is_fn_ret) and { not(is_loop_merge) } and { f.blocks[cid].hint is StructHint::None }) { f.blocks[cid].hint = StructHint::Selection(dest.merge_bb) };
+            let is_loop_merge = match(loop_t) {
+                Some(lt) => dest.merge_bb == lt.merge_bb,
+                None => false
+            };
+            if(not(dest.is_fn_ret) and { not(is_loop_merge) }
+                and { f.blocks[cid].hint is StructHint::None }) {
+                f.blocks[cid].hint = StructHint::Selection(dest.merge_bb)
+            };
             sfn_set_term(f, cid, STerm::CondBr(cond, tid, empty(), fid, empty()));
             let mut env = build_clause_env(preps, creps, &binds);
             match(lower_tm(p, se, f, tid, cl, cl.body, &mut env, dest, loop_t, depth)) {
@@ -987,14 +1863,38 @@ fn lower_clauses_go(
             }
         };
         match(res_t) {
-            Ok(f_bb) => tail lower_clauses_go(p, se, f, f_bb, core_fn, sg, ci + 1, preps, creps, dest, loop_t, depth),
+            Ok(f_bb) =>
+                tail lower_clauses_go(
+                    p,
+                    se,
+                    f,
+                    f_bb,
+                    core_fn,
+                    sg,
+                    ci + 1,
+                    preps,
+                    creps,
+                    dest,
+                    loop_t,
+                    depth
+                ),
             Err(msg) => Err(msg)
         }
     } else {
         let cl = clause_at(p, csp, ci);
         let mut binds: Vec<ValRep> = Vec::new();
-        for(0..(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len })) { pi =>
-            let _ = test_pat(p, f, cid, p.nums[cl.pats.start + pi], &preps[pi], p.laids[sg.params.start + pi].lay, &mut binds); ()
+        for(0..(if(cl.pats.len < sg.params.len) { cl.pats.len } else { sg.params.len })) {
+            pi =>
+                let _ = test_pat(
+                    p,
+                    f,
+                    cid,
+                    p.nums[cl.pats.start + pi],
+                    &preps[pi],
+                    p.laids[sg.params.start + pi].lay,
+                    &mut binds
+                );
+                ()
         };
         let mut env = build_clause_env(preps, creps, &binds);
         lower_tm(p, se, f, cid, cl, cl.body, &mut env, dest, loop_t, depth)
@@ -1003,7 +1903,11 @@ fn lower_clauses_go(
 
 fn lower_clauses(
     p: &Program, se: &mut SsaEnvState, f: &mut SFn, cid: usize, core_fn: usize, sg: Sig,
-    preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
+    preps: &Vec<ValRep>,
+    creps: &Vec<ValRep>,
+    dest: &RetDest,
+    loop_t: Option<&LoopTarget>,
+    depth: usize
 ) -> Result<(), String> {
     if(p.fns[core_fn].len == 0) { sfn_set_term(f, cid, STerm::Unreachable); Ok(()) }
     else { lower_clauses_go(p, se, f, cid, core_fn, sg, 0, preps, creps, dest, loop_t, depth) }
@@ -1017,21 +1921,61 @@ fn build_clause_env(preps: &Vec<ValRep>, creps: &Vec<ValRep>, binds: &Vec<ValRep
     env
 }
 
-fn run_simple_steps(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, cl: Clause, mut t: usize, env: &mut Vec<ValRep>) -> usize {
+fn run_simple_steps(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    cl: Clause,
+    mut t: usize,
+    env: &mut Vec<ValRep>
+) -> usize {
     let mut going = t != NO;
     while({ going }) {
-        let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else { Laid { lay: 0, size: 0, align: 1 } };
+        let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else {
+            Laid { lay: 0, size: 0, align: 1 }
+        };
         match(p.tms[t]) {
             Tm::Let(rhs, nx) =>
                 let r = match(rhs) {
                     Rhs::Atom(a) => rep_for_atom(p, f, bid, env, a, dl),
                     Rhs::Prim(q, a) => lower_prim(p, f, bid, env, q, a, dl),
                     Rhs::Construct(tag, a) => lower_construct(p, f, bid, env, tag, a, dl),
-                    Rhs::Place(v, path) => lower_place(p, f, bid, env, v, path, if(v < cl.lays.len) { p.laids[cl.lays.start + v].lay } else { 0 }, dl),
-                    Rhs::Closure(g, caps) => ValRep::Clo(g, map_n(caps.len) { i => se_save_cap(se, rep_for_atom(p, f, bid, env, p.atoms[caps.start + i], Laid { lay: 0, size: 8, align: 8 })) })
+                    Rhs::Place(v, path) =>
+                        lower_place(
+                            p,
+                            f,
+                            bid,
+                            env,
+                            v,
+                            path,
+                            if(v < cl.lays.len) { p.laids[cl.lays.start + v].lay } else { 0 },
+                            dl
+                        ),
+                    Rhs::Closure(g, caps) =>
+                        ValRep::Clo(
+                            g,
+                            map_n(caps.len) {
+                                i =>
+                                    se_save_cap(
+                                        se,
+                                        rep_for_atom(
+                                            p,
+                                            f,
+                                            bid,
+                                            env,
+                                            p.atoms[caps.start + i],
+                                            Laid { lay: 0, size: 8, align: 8 }
+                                        )
+                                    )
+                            }
+                        )
                 };
                 Vec::push(env, r); t = nx; going = t != NO,
-            Tm::Mem(op, args, nx) => Vec::push(env, lower_mem(p, f, bid, env, op, args, dl)); t = nx; going = t != NO,
+            Tm::Mem(op, args, nx) =>
+                Vec::push(env, lower_mem(p, f, bid, env, op, args, dl));
+                t = nx;
+                going = t != NO,
             _ => going = false
         }
     };
@@ -1039,80 +1983,203 @@ fn run_simple_steps(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, 
 }
 
 fn lower_tm(
-    p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, cl: Clause, t0: usize, env: &mut Vec<ValRep>,
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    cl: Clause,
+    t0: usize,
+    env: &mut Vec<ValRep>,
     dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize
 ) -> Result<(), String> {
     let t = run_simple_steps(p, se, f, bid, cl, t0, env);
     if(t == NO) { sfn_set_term(f, bid, STerm::Unreachable); Ok(()) } else {
-        let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else { Laid { lay: 0, size: 0, align: 1 } };
+        let dl = if(env.len() < cl.lays.len) { p.laids[cl.lays.start + env.len()] } else {
+            Laid { lay: 0, size: 0, align: 1 }
+        };
         let nx = tm_next(p, t);
         match(p.tms[t]) {
-            Tm::Ret(a) => let r = rep_for_atom(p, f, bid, env, a, dest.ret_laid); close_ret_dest(f, bid, dest, &r); Ok(()),
-            Tm::CellL(cl_l, init_a, th_a, _) => match(lower_cell_step(p, se, f, bid, env, cl_l, init_a, th_a, dl, depth)) {
-                Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+            Tm::Ret(a) =>
+                let r = rep_for_atom(p, f, bid, env, a, dest.ret_laid);
+                close_ret_dest(f, bid, dest, &r);
+                Ok(()),
+            Tm::CellL(cl_l, init_a, th_a, _) => match(lower_cell_step(
+                p,
+                se,
+                f,
+                bid,
+                env,
+                cl_l,
+                init_a,
+                th_a,
+                dl,
+                depth
+            )) {
+                Ok((nb, res)) =>
+                    Vec::push(env, res);
+                    tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
                 Err(msg) => Err(msg)
             },
-            Tm::Cell(init_a, th_a, _) => match(lower_cell_step(p, se, f, bid, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dl, depth)) {
-                Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+            Tm::Cell(init_a, th_a, _) => match(lower_cell_step(
+                p,
+                se,
+                f,
+                bid,
+                env,
+                Laid { lay: 0, size: 8, align: 8 },
+                init_a,
+                th_a,
+                dl,
+                depth
+            )) {
+                Ok((nb, res)) =>
+                    Vec::push(env, res);
+                    tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
                 Err(msg) => Err(msg)
             },
-            Tm::CellTailL(cl_l, init_a, th_a) => lower_cell_tail(p, se, f, bid, env, cl_l, init_a, th_a, dest, depth),
-            Tm::CellTail(init_a, th_a) => lower_cell_tail(p, se, f, bid, env, Laid { lay: 0, size: 8, align: 8 }, init_a, th_a, dest, depth),
+            Tm::CellTailL(cl_l, init_a, th_a) =>
+                lower_cell_tail(p, se, f, bid, env, cl_l, init_a, th_a, dest, depth),
+            Tm::CellTail(init_a, th_a) =>
+                lower_cell_tail(
+                    p,
+                    se,
+                    f,
+                    bid,
+                    env,
+                    Laid { lay: 0, size: 8, align: 8 },
+                    init_a,
+                    th_a,
+                    dest,
+                    depth
+                ),
             Tm::Lend(_, ref_a, th_a, _, _, _) =>
                 let rr = rep_for_atom(p, f, bid, env, ref_a, Laid { lay: 0, size: 8, align: 8 });
                 match(lower_call_step(p, se, f, bid, env, th_a, &vec1(rr), dl, depth)) {
-                    Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                    Ok((nb, res)) =>
+                        Vec::push(env, res);
+                        tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
                     Err(msg) => Err(msg)
                 },
             Tm::Call(fn_a, args, _) =>
-                let ar = map_n(args.len) { i => rep_for_atom(p, f, bid, env, p.atoms[args.start + i], Laid { lay: 0, size: 8, align: 8 }) };
+                let ar = map_n(args.len) {
+                    i =>
+                        rep_for_atom(
+                            p,
+                            f,
+                            bid,
+                            env,
+                            p.atoms[args.start + i],
+                            Laid { lay: 0, size: 8, align: 8 }
+                        )
+                };
                 match(lower_call_step(p, se, f, bid, env, fn_a, &ar, dl, depth)) {
-                    Ok((nb, res)) => Vec::push(env, res); tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
+                    Ok((nb, res)) =>
+                        Vec::push(env, res);
+                        tail lower_tm(p, se, f, nb, cl, nx, env, dest, loop_t, depth),
                     Err(msg) => Err(msg)
                 },
             Tm::Tail(fn_a, args) =>
-                let ar = map_n(args.len) { i => rep_for_atom(p, f, bid, env, p.atoms[args.start + i], Laid { lay: 0, size: 8, align: 8 }) };
+                let ar = map_n(args.len) {
+                    i =>
+                        rep_for_atom(
+                            p,
+                            f,
+                            bid,
+                            env,
+                            p.atoms[args.start + i],
+                            Laid { lay: 0, size: 8, align: 8 }
+                        )
+                };
                 lower_tail(p, se, f, bid, env, fn_a, &ar, dest, loop_t, depth),
-            Tm::Host(id, _, _) => sfn_set_term(f, bid, STerm::Unreachable); Err("ssa: host op " + id + " requires full runtime"),
-            _ => sfn_set_term(f, bid, STerm::Unreachable); Err(String::from("ssa: unsupported Core control/effect term"))
+            Tm::Host(id, _, _) =>
+                sfn_set_term(f, bid, STerm::Unreachable);
+                Err("ssa: host op " + id + " requires full runtime"),
+            _ =>
+                sfn_set_term(f, bid, STerm::Unreachable);
+                Err(String::from("ssa: unsupported Core control/effect term"))
         }
     }
 }
 
-fn make_cell_ref(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom) -> ValRep {
+fn make_cell_ref(
+    p: &Program,
+    f: &mut SFn,
+    bb: usize,
+    env: &Vec<ValRep>,
+    cl_l: Laid,
+    init_a: Atom
+) -> ValRep {
     let init_r = rep_for_atom(p, f, bb, env, init_a, cl_l);
     match(flatten_lay(p, cl_l)) {
         Some(ls) =>
-            let (mut o, mut sl, mut t) = (Vec::with_capacity(ls.len()), Vec::with_capacity(ls.len()), Vec::with_capacity(ls.len()));
-            for(0..ls.len()) { i =>
-                let s = sfn_slot(f, ls[i].ty);
-                let iv = match(&init_r) {
-                    ValRep::Flat(io, ivs, _) => match(find_idx(io.len()) { j => io[j] == ls[i].off }) {
-                        Some(j) => coerce(f, bb, ivs[j], ls[i].ty, ls[i].signed), None => k_int(f, bb, ls[i].ty, 0i64)
-                    },
-                    _ => k_int(f, bb, ls[i].ty, 0i64)
-                };
-                let _ = sfn_emit_void(f, bb, SOp::SlotStore(s, iv));
-                Vec::push(&mut o, ls[i].off); Vec::push(&mut sl, s); Vec::push(&mut t, ls[i].ty)
+            let (mut o, mut sl, mut t) = (
+                Vec::with_capacity(ls.len()),
+                Vec::with_capacity(ls.len()),
+                Vec::with_capacity(ls.len())
+            );
+            for(0..ls.len()) {
+                i =>
+                    let s = sfn_slot(f, ls[i].ty);
+                    let iv = match(&init_r) {
+                        ValRep::Flat(io, ivs, _) => match(find_idx(io.len()) {
+                            j => io[j] == ls[i].off
+                        }) {
+                            Some(j) => coerce(f, bb, ivs[j], ls[i].ty, ls[i].signed),
+                            None => k_int(f, bb, ls[i].ty, 0i64)
+                        },
+                        _ => k_int(f, bb, ls[i].ty, 0i64)
+                    };
+                    let _ = sfn_emit_void(f, bb, SOp::SlotStore(s, iv));
+                    Vec::push(&mut o, ls[i].off); Vec::push(&mut sl, s); Vec::push(&mut t, ls[i].ty)
             };
             ValRep::CellRef(o, sl, t),
         None =>
             let b = sfn_frame_buf(f, cl_l.size, cl_l.align);
             let ptr = sfn_emit(f, bb, STy::Ptr, SOp::StackAddr(b));
-            store_rep_ptr(p, f, bb, ptr, &init_r, cl_l.lay, cl_l.size); ValRep::MemPtr(ptr, cl_l.lay)
+            store_rep_ptr(p, f, bb, ptr, &init_r, cl_l.lay, cl_l.size);
+            ValRep::MemPtr(ptr, cl_l.lay)
     }
 }
 
-fn lower_cell_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dl: Laid, depth: usize) -> Result<(usize, ValRep), String> {
+fn lower_cell_step(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    env: &Vec<ValRep>,
+    cl_l: Laid,
+    init_a: Atom,
+    th_a: Atom,
+    dl: Laid,
+    depth: usize
+) -> Result<(usize, ValRep), String> {
     let cr = make_cell_ref(p, f, bid, env, cl_l, init_a);
     lower_call_step(p, se, f, bid, env, th_a, &vec1(cr), dl, depth)
 }
-fn lower_cell_tail(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, cl_l: Laid, init_a: Atom, th_a: Atom, dest: &RetDest, depth: usize) -> Result<(), String> {
+fn lower_cell_tail(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    env: &Vec<ValRep>,
+    cl_l: Laid,
+    init_a: Atom,
+    th_a: Atom,
+    dest: &RetDest,
+    depth: usize
+) -> Result<(), String> {
     let cr = make_cell_ref(p, f, bid, env, cl_l, init_a);
     lower_tail(p, se, f, bid, env, th_a, &vec1(cr), dest, None, depth)
 }
 
-fn emit_direct_call(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bb: usize, core_fn: usize, areps: &Vec<ValRep>) -> ValRep {
+fn emit_direct_call(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bb: usize,
+    core_fn: usize,
+    areps: &Vec<ValRep>
+) -> ValRep {
     let (sid, rty) = se_ensure_sfn(p, se, core_fn);
     let mut ca: Vec<usize> = Vec::new();
     for(0..areps.len()) { i => match(&areps[i]) {
@@ -1124,7 +2191,17 @@ fn emit_direct_call(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bb: usize, c
     if(rv == SNO) { ValRep::Void } else { rep_scalar(rv, rty) }
 }
 
-fn lower_call_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dl: Laid, depth: usize) -> Result<(usize, ValRep), String> {
+fn lower_call_step(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    env: &Vec<ValRep>,
+    fn_a: Atom,
+    areps: &Vec<ValRep>,
+    dl: Laid,
+    depth: usize
+) -> Result<(usize, ValRep), String> {
     let fn_r = rep_for_atom(p, f, bid, env, fn_a, Laid { lay: 0, size: 8, align: 8 });
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
@@ -1132,76 +2209,166 @@ fn lower_call_step(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, e
             if(should_inline_core(p, se, *g, &creps, areps) and { depth < 120 }) {
                 let mid = sfn_block(f);
                 let (rtys, rrep) = match(flatten_lay(p, dl)) {
-                    Some(ls) => let ts = map_n(ls.len()) { i => ls[i].ty }; (ts, rep_from_leaves(&ls, map_n(ls.len()) { i => sfn_block_param(f, mid, ls[i].ty) })),
-                    None => (vec1(STy::Ptr), ValRep::MemPtr(sfn_block_param(f, mid, STy::Ptr), dl.lay))
+                    Some(ls) =>
+                        let ts = map_n(ls.len()) { i => ls[i].ty };
+                        (
+                            ts,
+                            rep_from_leaves(
+                                &ls,
+                                map_n(ls.len()) { i => sfn_block_param(f, mid, ls[i].ty) }
+                            )
+                        ),
+                    None =>
+                        (vec1(STy::Ptr), ValRep::MemPtr(sfn_block_param(f, mid, STy::Ptr), dl.lay))
                 };
-                let sdest = RetDest { is_fn_ret: false, merge_bb: mid, ret_tys: rtys, ret_laid: dl };
+                let sdest = RetDest {
+                    is_fn_ret: false,
+                    merge_bb: mid,
+                    ret_tys: rtys,
+                    ret_laid: dl
+                };
                 match(lower_fn_inline(p, se, f, bid, *g, areps, &creps, &sdest, None, depth + 1)) {
                     Ok(_) => Ok((mid, rrep)),
                     Err(msg) => sfn_set_term(f, mid, STerm::Unreachable); Err(msg)
                 }
             } else { let res = emit_direct_call(p, se, f, bid, *g, areps); Ok((bid, res)) },
         _ =>
-            let a_desc = match(fn_a) { Atom::Var(i) => "v" + i + "/env=" + env.len(), Atom::Int(k) => "#" + k as i64 };
-            let r_desc = match(&fn_r) { ValRep::Void => "Void", ValRep::Flat(_, _, _) => "Flat", ValRep::MemPtr(_, _) => "MemPtr", ValRep::CellRef(_, _, _) => "CellRef", ValRep::Clo(_, _) => "Clo" };
-            sfn_set_term(f, bid, STerm::Unreachable); Err("ssa: indirect closure call in " + f.name.as_str() + " (" + a_desc.as_str() + " = " + r_desc + ")")
+            let a_desc = match(fn_a) {
+                Atom::Var(i) => "v" + i + "/env=" + env.len(),
+                Atom::Int(k) => "#" + k as i64
+            };
+            let r_desc = match(&fn_r) {
+                ValRep::Void => "Void",
+                ValRep::Flat(_, _, _) => "Flat",
+                ValRep::MemPtr(_, _) => "MemPtr",
+                ValRep::CellRef(_, _, _) => "CellRef",
+                ValRep::Clo(_, _) => "Clo"
+            };
+            sfn_set_term(f, bid, STerm::Unreachable);
+            Err("ssa: indirect closure call in " + f.name.as_str() + " (" + a_desc.as_str() + " = "
+                + r_desc + ")")
     }
 }
 
-fn lower_tail(p: &Program, se: &mut SsaEnvState, f: &mut SFn, bid: usize, env: &Vec<ValRep>, fn_a: Atom, areps: &Vec<ValRep>, dest: &RetDest, loop_t: Option<&LoopTarget>, depth: usize) -> Result<(), String> {
+fn lower_tail(
+    p: &Program,
+    se: &mut SsaEnvState,
+    f: &mut SFn,
+    bid: usize,
+    env: &Vec<ValRep>,
+    fn_a: Atom,
+    areps: &Vec<ValRep>,
+    dest: &RetDest,
+    loop_t: Option<&LoopTarget>,
+    depth: usize
+) -> Result<(), String> {
     let fn_r = rep_for_atom(p, f, bid, env, fn_a, Laid { lay: 0, size: 8, align: 8 });
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
             let target = *g;
-            let back_lt = match(loop_t) { Some(lt) => if(lt.core_fn == target) { Some(lt) } else { None }, None => None };
+            let back_lt = match(loop_t) {
+                Some(lt) => if(lt.core_fn == target) { Some(lt) } else { None },
+                None => None
+            };
             match(back_lt) {
                 Some(lt) =>
                     let mut ba: Vec<usize> = Vec::with_capacity(lt.param_tys.len());
-                    if(sig_of(p, target)) { s => for(0..s.params.len) { i =>
-                        if(not(i < lt.inv_mask.len() and { lt.inv_mask[i] })) {
-                            let pl = p.laids[s.params.start + i];
-                            match(flatten_lay(p, pl)) {
-                                Some(ls) => let ts = map_n(ls.len()) { j => ls[j].ty };
-                                    let vs = if(i < areps.len()) { rep_flat_vals(f, bid, &areps[i], &ts) } else { map_n(ts.len()) { j => k_int(f, bid, ts[j], 0i64) } };
-                                    for(0..vs.len()) { j => Vec::push(&mut ba, vs[j]) },
-                                None => Vec::push(&mut ba, if(i < areps.len()) { rep_flat_vals(f, bid, &areps[i], &vec1(STy::Ptr))[0] } else { k_int(f, bid, STy::Ptr, 0i64) })
-                            }
-                        };
+                    if(sig_of(p, target)) { s => for(0..s.params.len) {
+                        i =>
+                            if(not(i < lt.inv_mask.len() and { lt.inv_mask[i] })) {
+                                let pl = p.laids[s.params.start + i];
+                                match(flatten_lay(p, pl)) {
+                                    Some(ls) =>
+                                        let ts = map_n(ls.len()) { j => ls[j].ty };
+                                        let vs = if(i < areps.len()) {
+                                            rep_flat_vals(f, bid, &areps[i], &ts)
+                                        } else {
+                                            map_n(ts.len()) { j => k_int(f, bid, ts[j], 0i64) }
+                                        };
+                                        for(0..vs.len()) { j => Vec::push(&mut ba, vs[j]) },
+                                    None =>
+                                        Vec::push(
+                                            &mut ba,
+                                            if(i < areps.len()) {
+                                                rep_flat_vals(f, bid, &areps[i], &vec1(STy::Ptr))[0]
+                                            } else { k_int(f, bid, STy::Ptr, 0i64) }
+                                        )
+                                }
+                            };
                     } };
-                    let sp = sfn_push_args(f, &ba); sfn_set_term(f, bid, STerm::Br(lt.cont_bb, sp)); Ok(()),
+                    let sp = sfn_push_args(f, &ba);
+                    sfn_set_term(f, bid, STerm::Br(lt.cont_bb, sp));
+                    Ok(()),
                 None =>
                     let creps = map_n(cids.len()) { i => se_load_cap(se, cids[i]) };
                     if(should_inline_core(p, se, target, &creps, areps) and { depth < 120 }) {
-                        lower_fn_inline(p, se, f, bid, target, areps, &creps, dest, loop_t, depth + 1)
-                    } else { let res = emit_direct_call(p, se, f, bid, target, areps); close_ret_dest(f, bid, dest, &res); Ok(()) }
+                        lower_fn_inline(
+                            p,
+                            se,
+                            f,
+                            bid,
+                            target,
+                            areps,
+                            &creps,
+                            dest,
+                            loop_t,
+                            depth + 1
+                        )
+                    } else {
+                        let res = emit_direct_call(p, se, f, bid, target, areps);
+                        close_ret_dest(f, bid, dest, &res);
+                        Ok(())
+                    }
             },
-        _ => sfn_set_term(f, bid, STerm::Unreachable); Err(String::from("ssa: indirect closure tail call"))
+        _ =>
+            sfn_set_term(f, bid, STerm::Unreachable);
+            Err(String::from("ssa: indirect closure tail call"))
     }
 }
 
 // ---------------------------------------------------------------- Top-level handler & driver
 
-fn reserve_sfn(p: &Program, sp: &mut SProg, map: &mut HashMap<usize, usize>, todo: &mut Vec<(usize, usize)>, core_fn: usize, ekind: usize, esym: String, is_pub: Bool) -> (usize, STy) {
+fn reserve_sfn(
+    p: &Program,
+    sp: &mut SProg,
+    map: &mut HashMap<usize, usize>,
+    todo: &mut Vec<(usize, usize)>,
+    core_fn: usize,
+    ekind: usize,
+    esym: String,
+    is_pub: Bool
+) -> (usize, STy) {
     match(HashMap::get(map, &core_fn)) {
         Some(sid) =>
             let id = *sid;
-            if(ekind != SNO and { sp.fns[id].export_kind == SNO }) { sp.fns[id].export_kind = ekind; sp.fns[id].export_sym = esym; sp.fns[id].is_pub = is_pub };
+            if(ekind != SNO and { sp.fns[id].export_kind == SNO }) {
+                sp.fns[id].export_kind = ekind;
+                sp.fns[id].export_sym = esym;
+                sp.fns[id].is_pub = is_pub
+            };
             (id, sp.fns[id].ret_ty),
         None =>
             let sid = sp.fns.len();
             let nm = if(not(esym.is_empty())) { clone(&esym) }
-                else if(core_fn < p.names.len() and { not(p.names[core_fn].is_empty()) }) { clone(&p.names[core_fn]) }
-                else { "fn_" + core_fn };
+            else if(core_fn < p.names.len() and { not(p.names[core_fn].is_empty()) }) {
+                clone(&p.names[core_fn])
+            }
+            else { "fn_" + core_fn };
             let (rty, rtys) = match(sig_of(p, core_fn)) {
                 Some(sg) => match(flatten_lay(p, sg.ret)) {
-                    Some(ls) => if(ls.len() == 0) { (STy::Void, Vec::new()) } else { (ls[0].ty, map_n(ls.len()) { i => ls[i].ty }) },
+                    Some(ls) =>
+                        if(ls.len() == 0) { (STy::Void, Vec::new()) } else {
+                            (ls[0].ty, map_n(ls.len()) { i => ls[i].ty })
+                        },
                     None => (STy::Ptr, vec1(STy::Ptr))
                 },
                 None => (STy::Void, Vec::new())
             };
             let mut sf = new_sfn(sid, core_fn, nm, rty);
             sf.ret_tys = rtys; sf.export_kind = ekind; sf.export_sym = esym; sf.is_pub = is_pub;
-            Vec::push(&mut sp.fns, sf); HashMap::insert(map, core_fn, sid); Vec::push(todo, (core_fn, sid));
+            Vec::push(&mut sp.fns, sf);
+            HashMap::insert(map, core_fn, sid);
+            Vec::push(todo, (core_fn, sid));
             (sid, rty)
     }
 }
@@ -1216,152 +2383,292 @@ fn lay_needs_full_ssa(p: &Program, l: Laid, depth: usize) -> Bool {
         match(p.lays[l.lay]) {
             Lay::Boxed(_) => true,
             Lay::Held => true,
-            Lay::Fields(_, fs) => any_of(fs.len) { i =>
-                let fl = p.lay_fields[fs.start + i].1;
-                lay_needs_full_ssa(p, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }, depth + 1)
+            Lay::Fields(_, fs) => any_of(fs.len) {
+                i =>
+                    let fl = p.lay_fields[fs.start + i].1;
+                    lay_needs_full_ssa(
+                        p,
+                        Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 },
+                        depth + 1
+                    )
             },
             Lay::Tagged(cs) =>
                 (depth == 0 and { flatten_lay(p, l) is None })
-                or { any_of(cs.len) { ci =>
-                    let fs = p.lay_ctors[cs.start + ci].1;
-                    any_of(fs.len) { j =>
-                        let fl = p.lay_fields[fs.start + j].1;
-                        lay_needs_full_ssa(p, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }, depth + 1)
-                    }
-                } },
+                    or { any_of(cs.len) {
+                        ci =>
+                            let fs = p.lay_ctors[cs.start + ci].1;
+                            any_of(fs.len) {
+                                j =>
+                                    let fl = p.lay_fields[fs.start + j].1;
+                                    lay_needs_full_ssa(
+                                        p,
+                                        Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 },
+                                        depth + 1
+                                    )
+                            }
+                    } },
             _ => false
         }
     }
 }
 
 fn program_needs_full_ssa(p: &Program, pm: &PreparedBase, gpu_only: Bool) -> Bool {
-    if(not(gpu_only) and { p.boxes.len() > 0 or { p.drops.len() > 0 } }) { return(true, @program_needs_full_ssa) };
-    any_of(p.fns.len()) { fi =>
-        fi < pm.reach.len() and { pm.reach[fi] } and {
-            let sig_hit = match(sig_of(p, fi)) {
-                Some(sg) => lay_needs_full_ssa(p, sg.ret, 0) or { any_of(sg.params.len) { pi => lay_needs_full_ssa(p, p.laids[sg.params.start + pi], 0) } },
-                None => false
-            };
-            sig_hit or {
-                let sp = p.fns[fi];
-                any_of(sp.len) { ci =>
-                    let cl = clause_at(p, sp, ci);
-                    let loc_hit = any_of(cl.lays.len) { li => lay_needs_full_ssa(p, p.laids[cl.lays.start + li], 0) };
-                    loc_hit or {
-                        let mut t = cl.body;
-                        let mut hit = false;
-                        while({ t != NO and { not(hit) } }) {
-                            hit = match(p.tms[t]) {
-                                Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
-                                Tm::Perform(_, _, _) => true, Tm::Raise(_, _) => true, Tm::Cancel(_, _) => true,
-                                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _, _) => true,
-                                Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
-                                Tm::Host(_, _, _) => true,
-                                Tm::Mem(op, _, _) => match(op) {
-                                    MemOp::TagL(_) => not(gpu_only),
-                                    MemOp::FocusL(l) => not(gpu_only) and { l < p.lays.len() and { p.lays[l] is Lay::Boxed(_) or { p.lays[l] is Lay::Tagged(_) } } },
-                                    MemOp::Atomic(_) => not(gpu_only),
-                                    MemOp::AtomicL(_, _) => not(gpu_only),
-                                    _ => false
-                                },
-                                _ => false
+    if(not(gpu_only) and { p.boxes.len() > 0 or { p.drops.len() > 0 } }) {
+        return(true, @program_needs_full_ssa)
+    };
+    any_of(p.fns.len()) {
+        fi =>
+            fi < pm.reach.len() and { pm.reach[fi] } and {
+                let sig_hit = match(sig_of(p, fi)) {
+                    Some(sg) =>
+                        lay_needs_full_ssa(p, sg.ret, 0)
+                            or {
+                                any_of(sg.params.len) {
+                                    pi => lay_needs_full_ssa(p, p.laids[sg.params.start + pi], 0)
+                                }
+                            },
+                    None => false
+                };
+                sig_hit or {
+                    let sp = p.fns[fi];
+                    any_of(sp.len) {
+                        ci =>
+                            let cl = clause_at(p, sp, ci);
+                            let loc_hit = any_of(cl.lays.len) {
+                                li => lay_needs_full_ssa(p, p.laids[cl.lays.start + li], 0)
                             };
-                            t = tm_next(p, t)
-                        };
-                        hit
+                            loc_hit or {
+                                let mut t = cl.body;
+                                let mut hit = false;
+                                loop {
+                                    if(t == NO) { break(()) };
+                                    hit = match(p.tms[t]) {
+                                        Tm::Handle(_, _, _, _, _) => true,
+                                        Tm::HandleTail(_, _, _, _) => true,
+                                        Tm::Perform(_, _, _) => true,
+                                        Tm::Raise(_, _) => true,
+                                        Tm::Cancel(_, _) => true,
+                                        Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _, _) => true,
+                                        Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
+                                        Tm::Host(_, _, _) => true,
+                                        Tm::Mem(op, _, _) => match(op) {
+                                            MemOp::TagL(_) => not(gpu_only),
+                                            MemOp::FocusL(l) =>
+                                                not(gpu_only)
+                                                    and {
+                                                        l < p.lays.len()
+                                                            and {
+                                                                p.lays[l] is Lay::Boxed(_)
+                                                                    or {
+                                                                        p.lays[l] is Lay::Tagged(_)
+                                                                    }
+                                                            }
+                                                    },
+                                            MemOp::Atomic(_) => not(gpu_only),
+                                            MemOp::AtomicL(_, _) => not(gpu_only),
+                                            _ => false
+                                        },
+                                        _ => false
+                                    };
+                                    if(hit) { break(()) };
+                                    t = tm_next(p, t)
+                                };
+                                hit
+                            }
                     }
                 }
             }
-        }
     }
 }
 
-fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gpu_only: Bool) -> Result<SProg, String> {
-    if(program_needs_full_ssa(p, pm, gpu_only)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared_opts) };
-    let mut se = SsaEnvState {
-        sp: new_sprog(), map: HashMap::new(), todo: Vec::new(), caps: Vec::new(), act_stack: Vec::new()
+fn lower_to_ssa_prepared_opts(
+    p: &Program,
+    pm: &PreparedBase,
+    lib_mode: Bool,
+    gpu_only: Bool
+) -> Result<SProg, String> {
+    if(program_needs_full_ssa(p, pm, gpu_only)) {
+        return(
+            Err(String::from("ssa: program requires full runtime SSA lowerer")),
+            @lower_to_ssa_prepared_opts
+        )
     };
-    for(0..p.statics.len()) { i =>
-        let st = p.statics[i]; Vec::push(&mut se.sp.statics, map_n(st.len) { j => p.nums[st.start + j] as u8 })
+    let mut se = SsaEnvState {
+        sp: new_sprog(),
+        map: HashMap::new(),
+        todo: Vec::new(),
+        caps: Vec::new(),
+        act_stack: Vec::new()
+    };
+    for(0..p.statics.len()) {
+        i =>
+            let st = p.statics[i];
+            Vec::push(&mut se.sp.statics, map_n(st.len) { j => p.nums[st.start + j] as u8 })
     };
     let mut exp_by_fn: HashMap<usize, usize> = HashMap::new();
     let has_gpu_exp = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_GPU_KERNEL };
-    for(0..p.exports.len()) { i =>
-        let e = &p.exports[i];
-        let want = if(gpu_only) { if(has_gpu_exp) { e.export_kind >= EXP_GPU_KERNEL } else { e.export_kind == EXP_C } }
+    for(0..p.exports.len()) {
+        i =>
+            let e = &p.exports[i];
+            let want = if(gpu_only) {
+                if(has_gpu_exp) { e.export_kind >= EXP_GPU_KERNEL } else { e.export_kind == EXP_C }
+            }
             else { e.export_kind == EXP_C };
-        if(want) {
-            let (sid, _) = reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, e.fn_id, e.export_kind, clone(&e.sym), e.is_pub);
-            se.sp.fns[sid].max_threads = e.max_threads;
-            se.sp.fns[sid].min_blocks = e.min_blocks;
-            se.sp.fns[sid].smem_bytes = e.smem_bytes;
-            se.sp.fns[sid].fast_math = e.fast_math;
-            se.sp.fns[sid].req_threads = e.req_threads;
-            se.sp.fns[sid].max_nreg = e.max_nreg;
-            se.sp.fns[sid].gpu_flags = e.gpu_flags;
-            se.sp.fns[sid].ro_mask = e.ro_mask;
-            se.sp.fns[sid].ptr_mask = e.ptr_mask;
-            HashMap::insert(&mut exp_by_fn, e.fn_id, i);
-            if(e.export_kind == EXP_C) {
-                let rt = c_kind_sty(e.ret_kind, se.sp.fns[sid].ret_ty);
-                se.sp.fns[sid].ret_ty = rt;
-                if(se.sp.fns[sid].ret_tys.len() == 1) { se.sp.fns[sid].ret_tys[0] = rt };
+            if(want) {
+                let (sid, _) = reserve_sfn(
+                    p,
+                    &mut se.sp,
+                    &mut se.map,
+                    &mut se.todo,
+                    e.fn_id,
+                    e.export_kind,
+                    clone(&e.sym),
+                    e.is_pub
+                );
+                se.sp.fns[sid].max_threads = e.max_threads;
+                se.sp.fns[sid].min_blocks = e.min_blocks;
+                se.sp.fns[sid].smem_bytes = e.smem_bytes;
+                se.sp.fns[sid].fast_math = e.fast_math;
+                se.sp.fns[sid].req_threads = e.req_threads;
+                se.sp.fns[sid].max_nreg = e.max_nreg;
+                se.sp.fns[sid].gpu_flags = e.gpu_flags;
+                se.sp.fns[sid].ro_mask = e.ro_mask;
+                se.sp.fns[sid].ptr_mask = e.ptr_mask;
+                HashMap::insert(&mut exp_by_fn, e.fn_id, i);
+                if(e.export_kind == EXP_C) {
+                    let rt = c_kind_sty(e.ret_kind, se.sp.fns[sid].ret_ty);
+                    se.sp.fns[sid].ret_ty = rt;
+                    if(se.sp.fns[sid].ret_tys.len() == 1) { se.sp.fns[sid].ret_tys[0] = rt };
+                };
             };
-        };
     };
     if(not(lib_mode) and { not(gpu_only) } and { pm.entry != NO }) {
-        let (mid, _) = reserve_sfn(p, &mut se.sp, &mut se.map, &mut se.todo, pm.entry, EXP_C, String::from("glorious_main"), true);
+        let (mid, _) = reserve_sfn(
+            p,
+            &mut se.sp,
+            &mut se.map,
+            &mut se.todo,
+            pm.entry,
+            EXP_C,
+            String::from("glorious_main"),
+            true
+        );
         se.sp.main_fn = mid; se.sp.has_main = true
     };
     let mut err = String::new();
     handle {
         while({ se.todo.len() > 0 }) {
-            if(Vec::pop(&mut se.todo)) { (core_fn, sid) =>
-                let sg = match(sig_of(p, core_fn)) {
-                    Some(s) => s, None => Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 1 }, ret_plain: false, attrs: empty(), inline_hint: 0 }
-                };
-                // Preserve `ret_ty` on placeholder so direct self-recursion sees the real return type!
-                let saved_rty = se.sp.fns[sid].ret_ty;
-                let mut sf = replace(&mut se.sp.fns[sid], new_sfn(sid, core_fn, String::new(), saved_rty));
-                if(int_and(sg.inline_hint, 4usize) != 0) { sf.fast_math = true; sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
-                if(int_and(sg.inline_hint, 8usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
-                if(int_and(sg.inline_hint, 16usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 2usize) };
-                if(int_and(sg.inline_hint, 32usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 4usize) };
-                if(int_and(sg.inline_hint, 64usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 8usize) };
-                if(int_and(sg.inline_hint, 128usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 16usize) };
-                // Automatically propagate Glorious `&T` (`readonly noalias`) / `&mut T` (`noalias`) borrow knowledge to GPU pointer masks!
-                let p_an = if(sg.attrs.len < sg.params.len) { sg.attrs.len } else { sg.params.len };
-                for(0..p_an) { pi =>
-                    if(pi < 60) {
-                        let attr = p.texts[sg.attrs.start + pi].as_str();
-                        let bit = int_shl(1usize, pi);
-                        if(attr.contains("readonly")) { sf.ro_mask = int_or(sf.ro_mask, bit); sf.ptr_mask = int_or(sf.ptr_mask, bit) }
-                        else { if(attr.contains("noalias")) { sf.ptr_mask = int_or(sf.ptr_mask, bit) }; }
+            if(Vec::pop(&mut se.todo)) {
+                (core_fn, sid) =>
+                    let sg = sig_of(p, core_fn) else { Sig {
+                        known: false,
+                        params: empty(),
+                        caps: empty(),
+                        ret: Laid { lay: 0, size: 0, align: 1 },
+                        ret_plain: false,
+                        attrs: empty(),
+                        inline_hint: 0
+                    } };
+                    // Preserve `ret_ty` on placeholder so direct self-recursion sees the real return type!
+                    let saved_rty = se.sp.fns[sid].ret_ty;
+                    let mut sf = replace(
+                        &mut se.sp.fns[sid],
+                        new_sfn(sid, core_fn, String::new(), saved_rty)
+                    );
+                    if(int_and(sg.inline_hint, 4usize) != 0) {
+                        sf.fast_math = true;
+                        sf.gpu_flags = int_or(sf.gpu_flags, 1usize)
                     };
-                };
-                let eid = sfn_block(&mut sf);
-                let exp_opt = HashMap::get(&exp_by_fn, &core_fn);
-                let preps = map_n(sg.params.len) { pi =>
-                    let pl = p.laids[sg.params.start + pi];
-                    let c_override = match(exp_opt) {
-                        Some(ei) => let e = &p.exports[*ei]; if(e.export_kind == EXP_C and { pi < e.param_kinds.len() }) { Some(e.param_kinds[pi]) } else { None },
-                        None => None
+                    if(int_and(sg.inline_hint, 8usize) != 0) {
+                        sf.gpu_flags = int_or(sf.gpu_flags, 1usize)
                     };
-                    match(flatten_lay(p, pl)) {
-                        Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) { j =>
-                            let pty = if(j == 0 and { ls.len() == 1 }) { match(c_override) { Some(ck) => c_kind_sty(ck, ls[j].ty), None => ls[j].ty } } else { ls[j].ty };
-                            let v = sfn_block_param(&mut sf, eid, pty); Vec::push(&mut sf.params, v); v
-                        }),
-                        None => let v = sfn_block_param(&mut sf, eid, STy::Ptr); Vec::push(&mut sf.params, v); ValRep::MemPtr(v, pl.lay)
-                    }
-                };
-                let dest = RetDest { is_fn_ret: true, merge_bb: SNO, ret_tys: copy_ty(&sf.ret_tys), ret_laid: sg.ret };
-                let no_caps: Vec<ValRep> = Vec::new();
-                match(lower_fn_inline(p, &mut se, &mut sf, eid, core_fn, &preps, &no_caps, &dest, None, 0)) {
-                    Ok(_) => (),
-                    Err(msg) => fail_ssa(msg)
-                };
-                se.sp.fns[sid] = sf
+                    if(int_and(sg.inline_hint, 16usize) != 0) {
+                        sf.gpu_flags = int_or(sf.gpu_flags, 2usize)
+                    };
+                    if(int_and(sg.inline_hint, 32usize) != 0) {
+                        sf.gpu_flags = int_or(sf.gpu_flags, 4usize)
+                    };
+                    if(int_and(sg.inline_hint, 64usize) != 0) {
+                        sf.gpu_flags = int_or(sf.gpu_flags, 8usize)
+                    };
+                    if(int_and(sg.inline_hint, 128usize) != 0) {
+                        sf.gpu_flags = int_or(sf.gpu_flags, 16usize)
+                    };
+                    // Automatically propagate Glorious `&T` (`readonly noalias`) /
+                    // `&mut T` (`noalias`) borrow knowledge to GPU pointer masks!
+                    let p_an = if(sg.attrs.len < sg.params.len) { sg.attrs.len }
+                    else { sg.params.len };
+                    for(0..p_an) {
+                        pi =>
+                            if(pi < 60) {
+                                let attr = p.texts[sg.attrs.start + pi].as_str();
+                                let bit = int_shl(1usize, pi);
+                                if(attr.contains("readonly")) {
+                                    sf.ro_mask = int_or(sf.ro_mask, bit);
+                                    sf.ptr_mask = int_or(sf.ptr_mask, bit)
+                                }
+                                else {
+                                    if(attr.contains("noalias")) {
+                                        sf.ptr_mask = int_or(sf.ptr_mask, bit)
+                                    };
+                                }
+                            };
+                    };
+                    let eid = sfn_block(&mut sf);
+                    let exp_opt = HashMap::get(&exp_by_fn, &core_fn);
+                    let preps = map_n(sg.params.len) {
+                        pi =>
+                            let pl = p.laids[sg.params.start + pi];
+                            let c_override = match(exp_opt) {
+                                Some(ei) =>
+                                    let e = &p.exports[*ei];
+                                    if(e.export_kind == EXP_C and { pi < e.param_kinds.len() }) {
+                                        Some(e.param_kinds[pi])
+                                    } else { None },
+                                None => None
+                            };
+                            match(flatten_lay(p, pl)) {
+                                Some(ls) => rep_from_leaves(&ls, map_n(ls.len()) {
+                                    j =>
+                                        let pty = if(j == 0 and { ls.len() == 1 }) {
+                                            match(c_override) {
+                                                Some(ck) => c_kind_sty(ck, ls[j].ty),
+                                                None => ls[j].ty
+                                            }
+                                        } else { ls[j].ty };
+                                        let v = sfn_block_param(&mut sf, eid, pty);
+                                        Vec::push(&mut sf.params, v);
+                                        v
+                                }),
+                                None =>
+                                    let v = sfn_block_param(&mut sf, eid, STy::Ptr);
+                                    Vec::push(&mut sf.params, v);
+                                    ValRep::MemPtr(v, pl.lay)
+                            }
+                    };
+                    let dest = RetDest {
+                        is_fn_ret: true,
+                        merge_bb: SNO,
+                        ret_tys: copy_ty(&sf.ret_tys),
+                        ret_laid: sg.ret
+                    };
+                    let no_caps: Vec<ValRep> = Vec::new();
+                    match(lower_fn_inline(
+                        p,
+                        &mut se,
+                        &mut sf,
+                        eid,
+                        core_fn,
+                        &preps,
+                        &no_caps,
+                        &dest,
+                        None,
+                        0
+                    )) {
+                        Ok(_) => (),
+                        Err(msg) => fail_ssa(msg)
+                    };
+                    se.sp.fns[sid] = sf
             };
         }
     }() {
@@ -1371,18 +2678,26 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
     if(not(err.is_empty())) { Err(err) } else { Ok(se.sp) }
 }
 
-pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {
+pub fn lower_to_ssa_prepared(
+    p: &Program,
+    pm: &PreparedBase,
+    lib_mode: Bool
+) -> Result<SProg, String> {
     lower_to_ssa_prepared_opts(p, pm, lib_mode, false)
 }
 
 pub fn lower_to_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<SProg, String> {
     let has_gpu = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_GPU_KERNEL };
     let gpu_only = lib_mode and { has_gpu };
-    let pm = match(prepare_module_base_opts(p, ctors, lib_mode, gpu_only)) { Err(e) => return(Err(e), @lower_to_ssa), Ok(x) => x };
+    let pm = prepare_module_base_opts(p, ctors, lib_mode, gpu_only) else {
+        e => return(Err(e), @lower_to_ssa)
+    };
     lower_to_ssa_prepared_opts(p, &pm, lib_mode, gpu_only)
 }
 
 pub fn lower_to_ssa_gpu(p: &mut Program, ctors: &Vec<String>) -> Result<SProg, String> {
-    let pm = match(prepare_module_base_opts(p, ctors, true, true)) { Err(e) => return(Err(e), @lower_to_ssa_gpu), Ok(x) => x };
+    let pm = prepare_module_base_opts(p, ctors, true, true) else {
+        e => return(Err(e), @lower_to_ssa_gpu)
+    };
     lower_to_ssa_prepared_opts(p, &pm, true, true)
 }

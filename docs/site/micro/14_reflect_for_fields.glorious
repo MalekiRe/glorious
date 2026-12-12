@@ -20,23 +20,28 @@ pub struct Metric { pub tag: &'static str, pub fps: i64, pub ok: Bool }
 
 trait ToJson { fn write_json(&Self, out: &mut String) }
 impl ToJson for i64 { fn write_json(n: &i64, out: &mut String) { push_parts(out, (*n,)) } }
-impl<'a> ToJson for StrRef<'a> { fn write_json(s: &StrRef<'a>, out: &mut String) { push_parts(out, ("\"", *s, "\"")) } }
+impl<'a> ToJson for StrRef<'a> {
+    fn write_json(s: &StrRef<'a>, out: &mut String) { push_parts(out, ("\"", *s, "\"")) }
+}
 impl ToJson for Result<(), ()> {
-    fn write_json(b: &Result<(), ()>, out: &mut String) { out.push_str(if(*b) { "true" } else { "false" }) }
+    fn write_json(b: &Result<(), ()>, out: &mut String) {
+        out.push_str(if(*b) { "true" } else { "false" })
+    }
 }
 
 fn to_json<T>(val: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
-    for_fields(val) { name, field =>
-        if(not(has_field_attr::<T>(name, "serde::skip"))) {
-            if(not(first)) { out += ", " };
-            first = false;
-            let renamed = field_attr::<T>(name, "serde::rename");
-            let key = if(renamed.len() > 0) { renamed } else { name };
-            push_parts(&mut out, ("\"", key, "\": "));
-            ToJson::write_json(field, &mut out)
-        };
+    for_fields(val) {
+        name, field =>
+            if(not(has_field_attr::<T>(name, "serde::skip"))) {
+                if(not(first)) { out += ", " };
+                first = false;
+                let renamed = field_attr::<T>(name, "serde::rename");
+                let key = if(renamed.len() > 0) { renamed } else { name };
+                push_parts(&mut out, ("\"", key, "\": "));
+                ToJson::write_json(field, &mut out)
+            };
     };
     out += "}";
     out
@@ -47,5 +52,6 @@ fn main() / {Console} {
     let ada2 = clone(&ada);
     let gpu = Metric { tag: "render_pass", fps: 240, ok: true };
     println(type_name::<User>() + " (eq=" + format(&(ada == ada2)) + "): " + to_json(&ada));
-    println(type_name::<Metric>() + " (" + field_count::<Metric>().to_string() + " fields): " + to_json(&gpu))
+    println(type_name::<Metric>() + " (" + field_count::<Metric>().to_string() + " fields): "
+        + to_json(&gpu))
 }

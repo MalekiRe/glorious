@@ -6,7 +6,11 @@ use std::intrinsics::{int_and};
 struct Matrix { n: usize, data: Vec<f64> }
 
 impl Matrix {
-    fn zero(n: usize) -> Matrix { let mut data = Vec::new(); data.resize(n * n, 0.0); Matrix { n: n, data: data } }
+    fn zero(n: usize) -> Matrix {
+        let mut data = Vec::new();
+        data.resize(n * n, 0.0);
+        Matrix { n: n, data: data }
+    }
     fn get(m: &Matrix, i: usize, j: usize) -> f64 { m.data[i * m.n + j] }
     fn set(m: &mut Matrix, i: usize, j: usize, x: f64) { let n = m.n; m.data[i * n + j] = x }
 }
@@ -22,25 +26,17 @@ impl Rng {
 
 fn random_matrix(n: usize, rng: &mut Rng) -> Matrix {
     let mut m = Matrix::zero(n);
-    let mut i = 0;
-    while({ i < n * n }) { m.data[i] = rng.unit(); i = i + 1 };
+    for(0..n * n) { i => m.data[i] = rng.unit() };
     m
 }
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     let n = a.n;
     let mut c = Matrix::zero(n);
-    let mut i = 0;
-    while({ i < n }) {
-        let mut k = 0;
-        while({ k < n }) {
-            let aik = a.get(i, k);
-            let mut j = 0;
-            while({ j < n }) { c.data[i * n + j] = c.data[i * n + j] + aik * b.data[k * n + j]; j = j + 1 };
-            k = k + 1
-        };
-        i = i + 1
-    };
+    for(0..n) { i => for(0..n) { k =>
+        let aik = a.get(i, k);
+        for(0..n) { j =>
+            c.data[i * n + j] = c.data[i * n + j] + aik * b.data[k * n + j] } }; };
     c
 }
 
@@ -49,17 +45,14 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
 fn lu(m: &mut Matrix) -> Vec<usize> {
     let n = m.n;
     let mut perm = Vec::with_capacity(n);
-    let mut i = 0;
-    while({ i < n }) { perm.push(i); i = i + 1 };
-    let mut k = 0;
-    while({ k < n }) {
+    for(0..n) { i => perm.push(i) };
+    for(0..n) { k =>
         let mut p = k;
         let mut best = abs(m.get(k, k));
         let mut r = k + 1;
         while({ r < n }) { let x = abs(m.get(r, k)); if(x > best) { best = x; p = r }; r = r + 1 };
         if(p != k) {
-            let mut j = 0;
-            while({ j < n }) { m.data.swap(k * n + j, p * n + j); j = j + 1 };
+            for(0..n) { j => let _ = m.data.swap(k * n + j, p * n + j); () };
             perm.swap(k, p)
         };
         let pivot = m.get(k, k);
@@ -68,24 +61,23 @@ fn lu(m: &mut Matrix) -> Vec<usize> {
             let f = m.get(r, k) / pivot;
             m.set(r, k, f);
             let mut j = k + 1;
-            while({ j < n }) { m.data[r * n + j] = m.data[r * n + j] - f * m.data[k * n + j]; j = j + 1 };
+            while({ j < n }) {
+                m.data[r * n + j] = m.data[r * n + j] - f * m.data[k * n + j];
+                j = j + 1
+            };
             r = r + 1
-        };
-        k = k + 1
-    };
+        } };
     perm
 }
 
 fn solve(f: &Matrix, perm: &Vec<usize>, b: &Vec<f64>) -> Vec<f64> {
     let n = f.n;
     let mut x: Vec<f64> = Vec::with_capacity(n);
-    let mut i = 0;
-    while({ i < n }) {
-        let mut s = b[perm[i]];
-        let mut j = 0;
-        while({ j < i }) { s = s - f.get(i, j) * x[j]; j = j + 1 };
-        x.push(s);
-        i = i + 1
+    for(0..n) {
+        i =>
+            let mut s = b[perm[i]];
+            for(0..i) { j => s = s - f.get(i, j) * x[j] };
+            x.push(s)
     };
     let mut i = n;
     while({ i > 0 }) {
@@ -106,28 +98,23 @@ fn main() -> i64 {
     let mut c = multiply(&a, &b);
 
     let mut trace = 0.0;
-    let mut i = 0;
-    while({ i < n }) { trace = trace + c.get(i, i); i = i + 1 };
+    for(0..n) { i => trace = trace + c.get(i, i) };
 
     // The right-hand side whose solution is all ones.
     let mut rhs = Vec::with_capacity(n);
-    let mut i = 0;
-    while({ i < n }) {
-        let mut s = 0.0;
-        let mut j = 0;
-        while({ j < n }) { s = s + c.get(i, j); j = j + 1 };
-        rhs.push(s);
-        i = i + 1
+    for(0..n) {
+        i =>
+            let mut s = 0.0;
+            for(0..n) { j => s = s + c.get(i, j) };
+            rhs.push(s)
     };
 
     let perm = lu(&mut c);
     let x = solve(&c, &perm, &rhs);
     let mut error = 0.0;
-    let mut i = 0;
-    while({ i < n }) { error = error + abs(x[i] - 1.0); i = i + 1 };
+    for(0..n) { i => error = error + abs(x[i] - 1.0) };
     let mut moved = 0;
-    let mut i = 0;
-    while({ i < n }) { if(perm[i] != i) { moved = moved + 1 }; i = i + 1 };
+    for(0..n) { i => if(perm[i] != i) { moved = moved + 1 }; };
 
     println(int(trace * 1000000.0));
     println(moved);

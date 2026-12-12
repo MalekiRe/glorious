@@ -9,7 +9,10 @@ use std::hash::{HashMap};
 
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
     fn below(r: &mut Rng, n: i64) -> i64 { r.next() % n }
 }
 
@@ -43,17 +46,19 @@ impl Doc {
         let a = d.arrays.len() - 1;
         d.node(Node::Array(a))
     }
-    fn table_of(d: &Doc, n: usize) -> usize { match(&d.nodes[n]) { &Node::Table(t) => *t, _ => abort("not a table") } }
+    fn table_of(d: &Doc, n: usize) -> usize {
+        match(&d.nodes[n]) { &Node::Table(t) => *t, _ => abort("not a table") }
+    }
     fn find(d: &Doc, t: usize, key: &str) -> Option<usize> {
         let tab = &d.tables[t];
-        let mut i = 0;
-        while({ i < tab.keys.len() }) {
-            if(tab.keys[i].as_str() == key) { @find(Some(tab.values[i])) } else { () };
-            i = i + 1
-        };
+        for(0..tab.keys.len()) { i =>
+            if(tab.keys[i].as_str() == key) { @find(Some(tab.values[i])) }; };
         None
     }
-    fn add(d: &mut Doc, t: usize, key: String, value: usize) { d.tables[t].keys.push(key); d.tables[t].values.push(value) }
+    fn add(d: &mut Doc, t: usize, key: String, value: usize) {
+        d.tables[t].keys.push(key);
+        d.tables[t].values.push(value)
+    }
     // The table under `key` in table `t`, made if there is none; the last of
     // an array of tables.
     fn descend(d: &mut Doc, t: usize, key: &String) -> usize {
@@ -72,7 +77,9 @@ impl Doc {
             _ => abort("a key is both a value and a table")
         }
     }
-    fn get<'a>(d: &'a Doc, t: usize, key: &str) -> Option<&'a Node> { match(d.find(t, key)) { Some(n) => Some(&d.nodes[n]), None => None } }
+    fn get<'a>(d: &'a Doc, t: usize, key: &str) -> Option<&'a Node> {
+        match(d.find(t, key)) { Some(n) => Some(&d.nodes[n]), None => None }
+    }
     fn get_str<'a>(d: &'a Doc, t: usize, key: &str) -> Option<&'a str> {
         match(d.get(t, key)) { Some(&Node::Str(s)) => Some(s.as_str()), _ => None }
     }
@@ -83,31 +90,42 @@ impl Doc {
 
 // ---- Reading.
 
-fn is_bare(b: i64) -> Bool { (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } } or { b == 95 } or { b == 45 } }
-fn hex_value(b: i64) -> i64 { if(b <= 57) { b - 48 } else { if(b <= 70) { b - 55 } else { b - 87 } } }
+fn is_bare(b: i64) -> Bool {
+    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } }
+        or { b == 95 } or { b == 45 }
+}
+fn hex_value(b: i64) -> i64 { if(b <= 57) { b - 48 } else if(b <= 70) { b - 55 } else { b - 87 } }
 
 struct Parser<'a> { text: &'a str, bytes: &'a [u8], at: usize }
 
 impl<'a> Parser<'a> {
     fn peek(p: &Parser<'a>) -> i64 { if(p.at < p.bytes.len()) { int(p.bytes[p.at]) } else { -1 } }
-    fn expect(p: &mut Parser<'a>, b: i64) { if(p.peek() == b) { p.at = p.at + 1 } else { abort("unexpected character") } }
+    fn expect(p: &mut Parser<'a>, b: i64) {
+        if(p.peek() == b) { p.at = p.at + 1 } else { abort("unexpected character") }
+    }
     // Spaces and tabs.
-    fn blank(p: &mut Parser<'a>) { while({ let b = p.peek(); b == 32 or { b == 9 } }) { p.at = p.at + 1 } }
+    fn blank(p: &mut Parser<'a>) {
+        while({ let b = p.peek(); b == 32 or { b == 9 } }) { p.at = p.at + 1 }
+    }
     // Spaces, line ends and comments.
     fn space(p: &mut Parser<'a>) {
         let mut going = true;
         while({ going }) {
             let b = p.peek();
             if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { p.at = p.at + 1 }
-            else { if(b == 35) { while({ p.peek() != 10 and { p.peek() != -1 } }) { p.at = p.at + 1 } } else { going = false } }
+            else if(b == 35) {
+                while({ p.peek() != 10 and { p.peek() != -1 } }) { p.at = p.at + 1 }
+            } else { going = false }
         }
     }
     // The rest of a line, which may hold a comment.
     fn line_end(p: &mut Parser<'a>) {
         p.blank();
-        if(p.peek() == 35) { while({ p.peek() != 10 and { p.peek() != -1 } }) { p.at = p.at + 1 } } else { () };
-        if(p.peek() == 13) { p.at = p.at + 1 } else { () };
-        if(p.peek() == 10) { p.at = p.at + 1 } else { if(p.peek() != -1) { abort("expected the end of the line") } else { () } }
+        if(p.peek() == 35) { while({ p.peek() != 10 and { p.peek() != -1 } }) { p.at = p.at + 1 } };
+        if(p.peek() == 13) { p.at = p.at + 1 };
+        if(p.peek() == 10) { p.at = p.at + 1 } else {
+            if(p.peek() != -1) { abort("expected the end of the line") };
+        }
     }
 
     fn basic_string(p: &mut Parser<'a>) -> String {
@@ -118,21 +136,30 @@ impl<'a> Parser<'a> {
         while({ going }) {
             let b = p.peek();
             if(b == 34) { out.push_str(p.text.slice(run, p.at)); p.at = p.at + 1; going = false }
-            else { if(b == 92) {
+            else if(b == 92) {
                 out.push_str(p.text.slice(run, p.at));
                 let e = int(p.bytes[p.at + 1]);
                 p.at = p.at + 2;
                 if(e == 117) {
                     let mut code = 0;
-                    let mut k = 0;
-                    while({ k < 4 }) { code = code * 16 + hex_value(int(p.bytes[p.at])); p.at = p.at + 1; k = k + 1 };
+                    for(0..4) { k =>
+                        code = code * 16 + hex_value(int(p.bytes[p.at]));
+                        p.at = p.at + 1 };
                     out.push(char_of(code))
                 } else {
-                    out.push(match(e) { 110 => '\n', 116 => '\t', 114 => '\r', 34 => '"', 92 => '\\', _ => abort("an unknown escape") })
+                    out.push(match(e) {
+                        110 => '\n',
+                        116 => '\t',
+                        114 => '\r',
+                        34 => '"',
+                        92 => '\\',
+                        _ => abort("an unknown escape")
+                    })
                 };
                 run = p.at
             }
-            else { if(b == -1 or { b == 10 }) { abort("a string is not closed") } else { p.at = p.at + 1 } } }
+            else if(b == -1 or { b == 10 }) { abort("a string is not closed") }
+            else { p.at = p.at + 1 }
         };
         out
     }
@@ -140,7 +167,10 @@ impl<'a> Parser<'a> {
     fn literal_string(p: &mut Parser<'a>) -> String {
         p.at = p.at + 1;
         let start = p.at;
-        while({ p.peek() != 39 }) { if(p.peek() == -1 or { p.peek() == 10 }) { abort("a string is not closed") } else { p.at = p.at + 1 } };
+        while({ p.peek() != 39 }) {
+            if(p.peek() == -1 or { p.peek() == 10 }) { abort("a string is not closed") }
+            else { p.at = p.at + 1 }
+        };
         let s = String::from(p.text.slice(start, p.at));
         p.at = p.at + 1;
         s
@@ -148,12 +178,13 @@ impl<'a> Parser<'a> {
 
     fn key(p: &mut Parser<'a>) -> String {
         let b = p.peek();
-        if(b == 34) { p.basic_string() } else { if(b == 39) { p.literal_string() } else {
+        if(b == 34) { p.basic_string() }
+        else if(b == 39) { p.literal_string() } else {
             let start = p.at;
             while({ is_bare(p.peek()) }) { p.at = p.at + 1 };
-            if(start == p.at) { abort("a key was expected") } else { () };
+            if(start == p.at) { abort("a key was expected") };
             String::from(p.text.slice(start, p.at))
-        } }
+        }
     }
 
     // `a.b.c`: at least one key.
@@ -173,21 +204,26 @@ impl<'a> Parser<'a> {
         while({ going }) {
             let b = p.peek();
             if(b == 46 or { b == 101 } or { b == 69 }) { float = true; p.at = p.at + 1 }
-            else { if((b >= 48 and { b <= 57 }) or { b == 95 } or { b == 43 } or { b == 45 }) { p.at = p.at + 1 } else { going = false } }
+            else if((b >= 48 and { b <= 57 }) or { b == 95 } or { b == 43 } or { b == 45 }) {
+                p.at = p.at + 1
+            } else { going = false }
         };
         let digits = p.text.slice(start, p.at).replace("_", "");
         if(float) { d.node(Node::Float(digits)) } else {
-            match(digits.as_str().parse_int()) { Some(v) => d.node(Node::Int(v)), None => abort("a bad number") }
+            match(digits.as_str().parse_int()) {
+                Some(v) => d.node(Node::Int(v)),
+                None => abort("a bad number")
+            }
         }
     }
 
     fn value(p: &mut Parser<'a>, d: &mut Doc) -> usize {
         let b = p.peek();
         if(b == 34) { let s = p.basic_string(); d.node(Node::Str(s)) }
-        else { if(b == 39) { let s = p.literal_string(); d.node(Node::Str(s)) }
-        else { if(b == 116) { p.at = p.at + 4; d.node(Node::Bool(true)) }
-        else { if(b == 102) { p.at = p.at + 5; d.node(Node::Bool(false)) }
-        else { if(b == 91) {
+        else if(b == 39) { let s = p.literal_string(); d.node(Node::Str(s)) }
+        else if(b == 116) { p.at = p.at + 4; d.node(Node::Bool(true)) }
+        else if(b == 102) { p.at = p.at + 5; d.node(Node::Bool(false)) }
+        else if(b == 91) {
             p.at = p.at + 1;
             let n = d.new_array(false);
             let a = match(&d.nodes[n]) { &Node::Array(a) => *a, _ => 0 };
@@ -196,12 +232,12 @@ impl<'a> Parser<'a> {
                 let item = p.value(d);
                 d.arrays[a].items.push(item);
                 p.space();
-                if(p.peek() == 44) { p.at = p.at + 1; p.space() } else { () }
+                if(p.peek() == 44) { p.at = p.at + 1; p.space() };
             };
             p.at = p.at + 1;
             n
         }
-        else { if(b == 123) {
+        else if(b == 123) {
             p.at = p.at + 1;
             let n = d.new_table(true);
             let t = d.table_of(n);
@@ -209,12 +245,12 @@ impl<'a> Parser<'a> {
             while({ p.peek() != 125 }) {
                 p.key_value(d, t);
                 p.blank();
-                if(p.peek() == 44) { p.at = p.at + 1; p.blank() } else { () }
+                if(p.peek() == 44) { p.at = p.at + 1; p.blank() };
             };
             p.at = p.at + 1;
             n
         }
-        else { p.number(d) } } } } } }
+        else { p.number(d) }
     }
 
     // `key = value` into table `t`.
@@ -237,17 +273,21 @@ impl<'a> Parser<'a> {
             if(p.peek() == 91) {
                 p.at = p.at + 1;
                 let many = p.peek() == 91;
-                if(many) { p.at = p.at + 1 } else { () };
+                if(many) { p.at = p.at + 1 };
                 let keys = p.dotted_key();
                 p.expect(93);
-                if(many) { p.expect(93) } else { () };
+                if(many) { p.expect(93) };
                 let mut at = 0;
                 let mut k = 0;
                 while({ k + 1 < keys.len() }) { at = d.descend(at, &keys[k]); k = k + 1 };
                 let last = &keys[keys.len() - 1];
                 current = if(many) {
                     let a = match(d.find(at, last.as_str())) {
-                        Some(n) => match(&d.nodes[n]) { &Node::Array(a) => *a, _ => abort("not an array of tables") },
+                        Some(n) =>
+                            match(&d.nodes[n]) {
+                                &Node::Array(a) => *a,
+                                _ => abort("not an array of tables")
+                            },
                         None =>
                             let n = d.new_array(true);
                             d.add(at, last.clone(), n);
@@ -275,8 +315,7 @@ fn parse(text: &str) -> Doc {
 fn write_key(key: &str, out: &mut String) {
     let bytes = key.as_bytes();
     let mut bare = bytes.len() > 0;
-    let mut i = 0;
-    while({ i < bytes.len() }) { if(not is_bare(int(bytes[i]))) { bare = false } else { () }; i = i + 1 };
+    for(0..bytes.len()) { i => if(not is_bare(int(bytes[i]))) { bare = false }; };
     if(bare) { out.push_str(key) } else { write_string(key, out) }
 }
 
@@ -284,18 +323,21 @@ fn write_string(s: &str, out: &mut String) {
     out.push('"');
     let bytes = s.as_bytes();
     let mut run = 0;
-    let mut i = 0;
-    while({ i < bytes.len() }) {
+    for(0..bytes.len()) { i =>
         let b = int(bytes[i]);
         if(b == 34 or { b == 92 } or { b < 32 }) {
             out.push_str(s.slice(run, i));
-            if(b == 34) { out.push_str("\\\"") } else { if(b == 92) { out.push_str("\\\\") }
-            else { if(b == 10) { out.push_str("\\n") } else { if(b == 9) { out.push_str("\\t") }
-            else { out.push_str("\\u00"); out.push(char_of(hex_digit(b / 16))); out.push(char_of(hex_digit(b % 16))) } } } };
+            if(b == 34) { out.push_str("\\\"") }
+            else if(b == 92) { out.push_str("\\\\") }
+            else if(b == 10) { out.push_str("\\n") }
+            else if(b == 9) { out.push_str("\\t") }
+            else {
+                out.push_str("\\u00");
+                out.push(char_of(hex_digit(b / 16)));
+                out.push(char_of(hex_digit(b % 16)))
+            };
             run = i + 1
-        } else { () };
-        i = i + 1
-    };
+        }; };
     out.push_str(s.slice(run, bytes.len()));
     out.push('"')
 }
@@ -311,21 +353,21 @@ fn write_value(d: &Doc, n: usize, out: &mut String) {
         &Node::Array(a) =>
             let items = &d.arrays[*a].items;
             out.push('[');
-            let mut i = 0;
-            while({ i < items.len() }) { if(i > 0) { out.push_str(", ") } else { () }; write_value(d, items[i], out); i = i + 1 };
+            for(0..items.len()) {
+                i =>
+                    if(i > 0) { out.push_str(", ") };
+                    write_value(d, items[i], out)
+            };
             out.push(']'),
         &Node::Table(t) =>
             let tab = &d.tables[*t];
             if(tab.keys.len() == 0) { out.push_str("{}") } else {
                 out.push_str("{ ");
-                let mut i = 0;
-                while({ i < tab.keys.len() }) {
-                    if(i > 0) { out.push_str(", ") } else { () };
+                for(0..tab.keys.len()) { i =>
+                    if(i > 0) { out.push_str(", ") };
                     write_key(tab.keys[i].as_str(), out);
                     out.push_str(" = ");
-                    write_value(d, tab.values[i], out);
-                    i = i + 1
-                };
+                    write_value(d, tab.values[i], out) };
                 out.push_str(" }")
             }
     }
@@ -343,43 +385,41 @@ fn header_kind(d: &Doc, n: usize) -> i64 {
 
 fn write_table(d: &Doc, t: usize, path: &str, out: &mut String) {
     let tab = &d.tables[t];
-    let mut i = 0;
-    while({ i < tab.keys.len() }) {
-        let v = tab.values[i];
-        if(header_kind(d, v) == 0) {
-            write_key(tab.keys[i].as_str(), out);
-            out.push_str(" = ");
-            write_value(d, v, out);
-            out.push('\n')
-        } else { () };
-        i = i + 1
+    for(0..tab.keys.len()) {
+        i =>
+            let v = tab.values[i];
+            if(header_kind(d, v) == 0) {
+                write_key(tab.keys[i].as_str(), out);
+                out.push_str(" = ");
+                write_value(d, v, out);
+                out.push('\n')
+            };
     };
-    i = 0;
-    while({ i < tab.keys.len() }) {
-        let v = tab.values[i];
-        let kind = header_kind(d, v);
-        if(kind != 0) {
-            let mut inner = String::from(path);
-            if(path.len() > 0) { inner.push('.') } else { () };
-            write_key(tab.keys[i].as_str(), &mut inner);
-            if(kind == 1) {
-                out.push_str("\n[");
-                out.push_str(inner.as_str());
-                out.push_str("]\n");
-                write_table(d, d.table_of(v), inner.as_str(), out)
-            } else {
-                let items = match(&d.nodes[v]) { &Node::Array(a) => &d.arrays[*a].items, _ => abort("not an array") };
-                let mut j = 0;
-                while({ j < items.len() }) {
-                    out.push_str("\n[[");
+    for(0..tab.keys.len()) {
+        i =>
+            let v = tab.values[i];
+            let kind = header_kind(d, v);
+            if(kind != 0) {
+                let mut inner = String::from(path);
+                if(path.len() > 0) { inner.push('.') };
+                write_key(tab.keys[i].as_str(), &mut inner);
+                if(kind == 1) {
+                    out.push_str("\n[");
                     out.push_str(inner.as_str());
-                    out.push_str("]]\n");
-                    write_table(d, d.table_of(items[j]), inner.as_str(), out);
-                    j = j + 1
+                    out.push_str("]\n");
+                    write_table(d, d.table_of(v), inner.as_str(), out)
+                } else {
+                    let items = match(&d.nodes[v]) {
+                        &Node::Array(a) => &d.arrays[*a].items,
+                        _ => abort("not an array")
+                    };
+                    for(0..items.len()) { j =>
+                        out.push_str("\n[[");
+                        out.push_str(inner.as_str());
+                        out.push_str("]]\n");
+                        write_table(d, d.table_of(items[j]), inner.as_str(), out) }
                 }
-            }
-        } else { () };
-        i = i + 1
+            };
     }
 }
 
@@ -394,13 +434,18 @@ fn write(d: &Doc) -> String {
 fn push_int(out: &mut String, v: i64) { out.push_str(v.to_string().as_str()) }
 
 fn generate(rng: &mut Rng, packages: i64) -> String {
-    let mut out = String::from("# A lock file, with the workspace's settings.\nversion = 3\ntitle = \"the \\\"generated\\\" workspace\"\n\n");
+    let mut out = String::from(
+        "# A lock file, with the workspace's settings.\nversion = 3\ntitle = \"the \\\"generated\\\" workspace\"\n\n"
+    );
     out.push_str("[workspace]\nmembers = [\n");
-    let mut m = 0;
-    while({ m < 12 }) { out.push_str("    \"crates/part-"); push_int(&mut out, m); out.push_str("\", # member\n"); m = m + 1 };
-    out.push_str("]\nresolver = '2'\n\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\ndebug = false\nbuild-override.opt-level = 0\n");
-    let mut i = 0;
-    while({ i < packages }) {
+    for(0..12) { m =>
+        out.push_str("    \"crates/part-");
+        push_int(&mut out, m);
+        out.push_str("\", # member\n") };
+    out.push_str(
+        "]\nresolver = '2'\n\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\ndebug = false\nbuild-override.opt-level = 0\n"
+    );
+    for(0..packages) { i =>
         out.push_str("\n[[package]]\nname = \"pkg-");
         push_int(&mut out, i);
         out.push_str("\"\nversion = \"");
@@ -410,57 +455,66 @@ fn generate(rng: &mut Rng, packages: i64) -> String {
         out.push('.');
         push_int(&mut out, rng.below(12));
         out.push_str("\"\n");
-        if(i % 10 != 0) { out.push_str("source = \"registry+https://github.com/rust-lang/crates.io-index\"\n") } else { () };
+        if(i % 10 != 0) {
+            out.push_str("source = \"registry+https://github.com/rust-lang/crates.io-index\"\n")
+        };
         out.push_str("checksum = \"");
-        let mut k = 0;
-        while({ k < 64 }) { out.push(char_of(hex_digit(rng.below(16)))); k = k + 1 };
+        for(0..64) { k => out.push(char_of(hex_digit(rng.below(16)))) };
         out.push_str("\"\n");
-        if(i % 7 == 0) { out.push_str("description = \"Fast \\\"zero-copy\\\" parsing\\tof d\\u00e9j\\u00e0-vu data\\n\"\n") }
-        else { out.push_str("description = 'Plain description of pkg-"); push_int(&mut out, i); out.push_str("'\n") };
+        if(i % 7 == 0) {
+            out.push_str(
+                "description = \"Fast \\\"zero-copy\\\" parsing\\tof d\\u00e9j\\u00e0-vu data\\n\"\n"
+            )
+        }
+        else {
+            out.push_str("description = 'Plain description of pkg-");
+            push_int(&mut out, i);
+            out.push_str("'\n")
+        };
         let deps = if(i == 0) { 0 } else { rng.below(7) };
         if(deps > 0) {
             out.push_str("dependencies = [\n");
-            let mut j = 0;
-            while({ j < deps }) {
+            for(0..deps) { j =>
                 let r = rng.below(100);
-                if(r < 3) { out.push_str(" \"ext-"); push_int(&mut out, rng.below(50)); out.push_str("\",\n") }
+                if(r < 3) {
+                    out.push_str(" \"ext-");
+                    push_int(&mut out, rng.below(50));
+                    out.push_str("\",\n")
+                }
                 else {
                     out.push_str(" \"pkg-");
                     push_int(&mut out, rng.below(i));
-                    if(r < 20) { out.push_str(" 1."); push_int(&mut out, rng.below(9)); out.push_str(".0") } else { () };
+                    if(r < 20) {
+                        out.push_str(" 1.");
+                        push_int(&mut out, rng.below(9));
+                        out.push_str(".0")
+                    };
                     out.push_str("\",\n")
-                };
-                j = j + 1
-            };
+                } };
             out.push_str("]\n")
-        } else { () };
+        };
         let rating = rng.below(500);
         out.push_str("metadata = { downloads = ");
         push_int(&mut out, rng.below(1000));
         out.push('_');
         let low = rng.below(1000);
-        if(low < 100) { out.push('0') } else { () };
-        if(low < 10) { out.push('0') } else { () };
+        if(low < 100) { out.push('0') };
+        if(low < 10) { out.push('0') };
         push_int(&mut out, low);
         out.push_str(", rating = ");
         push_int(&mut out, rating / 100);
         out.push('.');
-        if(rating % 100 < 10) { out.push('0') } else { () };
+        if(rating % 100 < 10) { out.push('0') };
         push_int(&mut out, rating % 100);
         out.push_str(", yanked = ");
         out.push_str(if(rng.below(50) == 0) { "true" } else { "false" });
-        out.push_str(" }\n");
-        i = i + 1
-    };
-    let mut b = 0;
-    while({ b < 40 }) {
+        out.push_str(" }\n") };
+    for(0..40) { b =>
         out.push_str("\n[[bin]]\nname = \"tool-");
         push_int(&mut out, b);
         out.push_str("\"\npath = \"src/bin/tool_");
         push_int(&mut out, b);
-        out.push_str(".rs\"\nrequired-features = [\"cli\", \"net\"]\n");
-        b = b + 1
-    };
+        out.push_str(".rs\"\nrequired-features = [\"cli\", \"net\"]\n") };
     out
 }
 
@@ -469,18 +523,19 @@ fn generate(rng: &mut Rng, packages: i64) -> String {
 fn hex_prefix(s: &str) -> i64 {
     let bytes = s.as_bytes();
     let mut v = 0;
-    let mut i = 0;
-    while({ i < 15 }) { v = v * 16 + hex_value(int(bytes[i])); i = i + 1 };
+    for(0..15) { i => v = v * 16 + hex_value(int(bytes[i])) };
     v
 }
 
-fn summarise(d: &Doc) {
-    let packages = match(d.get(0, "package")) { Some(&Node::Array(a)) => &d.arrays[*a].items, _ => abort("no packages") };
+fn summarise(d: &Doc) / {Console} {
+    let packages = match(d.get(0, "package")) {
+        Some(&Node::Array(a)) => &d.arrays[*a].items,
+        _ => abort("no packages")
+    };
     let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut i = 0;
-    while({ i < packages.len() }) {
-        match(d.get_str(d.table_of(packages[i]), "name")) { Some(name) => index.insert(name, i); (), None => () };
-        i = i + 1
+    for(0..packages.len()) {
+        i =>
+            if(d.get_str(d.table_of(packages[i]), "name")) { name => index.insert(name, i); () };
     };
     let mut used: Vec<i64> = Vec::new();
     used.resize(packages.len(), 0);
@@ -492,70 +547,79 @@ fn summarise(d: &Doc) {
     let mut checksum = 0;
     let mut described = 0;
     let mut registry = 0;
-    i = 0;
-    while({ i < packages.len() }) {
-        let t = d.table_of(packages[i]);
-        match(d.get(t, "dependencies")) {
-            Some(&Node::Array(a)) =>
-                let deps = &d.arrays[*a].items;
-                let mut j = 0;
-                while({ j < deps.len() }) {
-                    match(&d.nodes[deps[j]]) {
-                        &Node::Str(dep) =>
-                            let name = match(dep.as_str().split_once(" ")) { Some((n, _)) => n, None => dep.as_str() };
-                            edges = edges + 1;
-                            match(index.get(&name)) { Some(k) => used[*k] = used[*k] + 1, None => unresolved = unresolved + 1 },
+    for(0..packages.len()) {
+        i =>
+            let t = d.table_of(packages[i]);
+            match(d.get(t, "dependencies")) {
+                Some(&Node::Array(a)) =>
+                    let deps = &d.arrays[*a].items;
+                    for(0..deps.len()) { j =>
+                        match(&d.nodes[deps[j]]) {
+                            &Node::Str(dep) =>
+                                let name = match(dep.as_str().split_once(" ")) {
+                                    Some((n, _)) => n,
+                                    None => dep.as_str()
+                                };
+                                edges = edges + 1;
+                                match(index.get(&name)) {
+                                    Some(k) => used[*k] = used[*k] + 1,
+                                    None => unresolved = unresolved + 1
+                                },
+                            _ => ()
+                        } },
+                _ => ()
+            };
+            match(d.get(t, "metadata")) {
+                Some(&Node::Table(m)) =>
+                    downloads = downloads + d.get_int(*m, "downloads").unwrap();
+                    match(d.get(*m, "rating")) {
+                        Some(&Node::Float(text)) =>
+                            if(text.as_str().split_once(".")) {
+                                (whole, frac) =>
+                                    rating = rating + whole.parse_int().unwrap() * 100
+                                        + frac.parse_int().unwrap()
+                            };
+                            (),
                         _ => ()
                     };
-                    j = j + 1
-                },
-            _ => ()
-        };
-        match(d.get(t, "metadata")) {
-            Some(&Node::Table(m)) =>
-                downloads = downloads + d.get_int(*m, "downloads").unwrap();
-                match(d.get(*m, "rating")) {
-                    Some(&Node::Float(text)) => match(text.as_str().split_once(".")) {
-                        Some((whole, frac)) => rating = rating + whole.parse_int().unwrap() * 100 + frac.parse_int().unwrap(),
-                        None => ()
+                    match(d.get(*m, "yanked")) {
+                        Some(&Node::Bool(true)) => yanked = yanked + 1,
+                        _ => ()
                     },
-                    _ => ()
-                };
-                match(d.get(*m, "yanked")) { Some(&Node::Bool(true)) => yanked = yanked + 1, _ => () },
-            _ => ()
-        };
-        match(d.get_str(t, "checksum")) { Some(c) => checksum = int_xor(checksum, hex_prefix(c)), None => () };
-        match(d.get_str(t, "description")) { Some(s) => described = described + s.len() as i64, None => () };
-        match(d.get_str(t, "source")) { Some(_) => registry = registry + 1, None => () };
-        i = i + 1
+                _ => ()
+            };
+            if(d.get_str(t, "checksum")) { c => checksum = int_xor(checksum, hex_prefix(c)) };
+            if(d.get_str(t, "description")) { s => described = described + s.len() as i64 };
+            if(d.get_str(t, "source")) { _ => registry = registry + 1 };
     };
     let mut most = 0;
     let mut k = 1;
-    while({ k < used.len() }) { if(used[k] > used[most]) { most = k } else { () }; k = k + 1 };
+    while({ k < used.len() }) { if(used[k] > used[most]) { most = k }; k = k + 1 };
     let release = d.table_of(d.find(d.table_of(d.find(0, "profile").unwrap()), "release").unwrap());
-    let opt = d.get_int(release, "opt-level").unwrap() * 10 + d.get_int(d.table_of(d.find(release, "build-override").unwrap()), "opt-level").unwrap();
-    println(packages.len().to_string() + " packages, " + registry.to_string().as_str() + " from the registry, " + edges.to_string().as_str()
-        + " dependencies, " + unresolved.to_string().as_str() + " unresolved");
-    println(String::from("most used: ") + d.get_str(d.table_of(packages[most]), "name").unwrap() + " by " + used[most].to_string().as_str());
-    println(String::from("downloads ") + downloads.to_string().as_str() + ", rating " + rating.to_string().as_str() + ", yanked "
-        + yanked.to_string().as_str() + ", described " + described.to_string().as_str() + ", checksum " + checksum.to_string().as_str()
-        + ", opt " + opt.to_string().as_str())
+    let opt = d.get_int(release, "opt-level").unwrap() * 10
+        + d.get_int(d.table_of(d.find(release, "build-override").unwrap()), "opt-level").unwrap();
+    println(packages.len().to_string() + " packages, " + registry.to_string().as_str()
+        + " from the registry, " + edges.to_string().as_str() + " dependencies, "
+        + unresolved.to_string().as_str() + " unresolved");
+    println(String::from("most used: ") + d.get_str(d.table_of(packages[most]), "name").unwrap()
+        + " by " + used[most].to_string().as_str());
+    println(String::from("downloads ") + downloads.to_string().as_str() + ", rating "
+        + rating.to_string().as_str() + ", yanked " + yanked.to_string().as_str() + ", described "
+        + described.to_string().as_str() + ", checksum " + checksum.to_string().as_str() + ", opt "
+        + opt.to_string().as_str())
 }
 
-fn main() -> i64 {
+fn main() -> i64 / {Console} {
     let mut rng = Rng { state: 1234 };
     let text = generate(&mut rng, 30000);
     println(text.len());
     let mut agree = 0;
-    let mut round = 0;
-    while({ round < 2 }) {
+    for(0..2) { round =>
         let doc = parse(text.as_str());
         summarise(&doc);
         let once = write(&doc);
         let again = write(&parse(once.as_str()));
-        if(once.as_str() == again.as_str()) { agree = agree + 1 } else { () };
-        println(once.len());
-        round = round + 1
-    };
+        if(once.as_str() == again.as_str()) { agree = agree + 1 };
+        println(once.len()) };
     agree
 }

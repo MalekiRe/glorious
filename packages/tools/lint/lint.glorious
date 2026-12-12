@@ -761,16 +761,74 @@ fn utf8_char_len(s: &str) -> usize {
     n
 }
 
+// Effective line length for GLINT007: counts UTF-8 characters on `s`,
+// collapsing any single unbroken string literal `"..."` (outside `//` comments)
+// to 2 characters (`""`) so indivisible single-line string literals (usage text,
+// test vectors, embedded assets) do not force runtime string concatenation.
+fn effective_line_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut total = 0usize;
+    let mut max_str_chars = 0usize;
+    let mut i = 0usize;
+    let mut in_comment = false;
+    while({ i < n }) {
+        let c = int(b[i]);
+        if(not(in_comment) and { c == 47 } and { i + 1 < n } and { int(b[i + 1]) == 47 }) {
+            in_comment = true
+        };
+        if(not(in_comment) and { c == 34 }) {
+            let mut str_chars = 1usize;
+            total = total + 1;
+            i = i + 1;
+            while({ i < n }) {
+                let sc = int(b[i]);
+                if(sc == 92 and { i + 1 < n }) {
+                    total = total + 2;
+                    str_chars = str_chars + 2;
+                    i = i + 2
+                } else if(sc == 34) {
+                    total = total + 1;
+                    str_chars = str_chars + 1;
+                    i = i + 1;
+                    break(())
+                } else {
+                    if(sc != 13 and { sc < 128 or { sc >= 192 } }) {
+                        total = total + 1;
+                        str_chars = str_chars + 1
+                    };
+                    i = i + 1
+                }
+            };
+            if(str_chars > max_str_chars) { max_str_chars = str_chars };
+        } else {
+            if(c != 13 and { c < 128 or { c >= 192 } }) { total = total + 1 };
+            i = i + 1
+        }
+    };
+    if(max_str_chars > 2) { total - (max_str_chars - 2) } else { total }
+}
+
 fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding>) {
     let lines = text.split("\n");
+    let mut in_expect = false;
     for(0..lines.len()) {
         i =>
-            let len = utf8_char_len(lines[i]);
-            if(len > max_line) {
-                let msg = "line length is " + len + " characters (exceeds maximum of " + max_line
-                    + ")";
-                let sug = "wrap or split this line to at most " + max_line + " characters";
-                push_finding(out, "GLINT007", file, i + 1, max_line + 1, msg, sug)
+            let line = lines[i];
+            let trimmed = line.trim();
+            if(trimmed == "// expect:") {
+                in_expect = true
+            } else if(in_expect and { not(trimmed.starts_with("//")) }) {
+                in_expect = false
+            } else { () };
+            if(not(in_expect)) {
+                let len = utf8_char_len(line);
+                if(len > max_line and { effective_line_len(line) > max_line }) {
+                    let msg = "line length is " + len + " characters (exceeds maximum of "
+                        + max_line + ")";
+                    let sug = "wrap or split this line to at most " + max_line + " characters";
+                    push_finding(out, "GLINT007", file, i + 1, max_line + 1, msg, sug)
+                };
             };
     }
 }
@@ -1113,7 +1171,7 @@ fn check_glint011(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::ArmBlock }) {
                     let arms = Tree::children_of(t, kids[2], Kind::Arm);
-                    if(arms.len() == 2
+                    if(arms.len() == 2 and { enclosing_fn_name(t, c) != "else" }
                         and {
                             is_identity_unwrap_pair(t, arms[0], arms[1])
                                 or { is_identity_unwrap_pair(t, arms[1], arms[0]) }

@@ -82,25 +82,19 @@ pub struct KvStore {
 
 fn crc32_update(crc_in: u32, b: u8) -> u32 {
     let mut c = int_xor(crc_in, b as u32);
-    let mut bit = 0usize;
-    while({ bit < 8usize }) {
+    for(0usize..8usize) { bit =>
         let lsb = int_and(c, 1u32);
         c = int_shr(c, 1u32);
         if(lsb != 0u32) {
             c = int_xor(c, 3988292384u32) // 0xEDB88320
-        };
-        bit = bit + 1usize
-    };
+        }; };
     c
 }
 
 fn crc32_bytes(data: &[u8]) -> u32 {
     let mut c = 4294967295u32; // 0xFFFFFFFF
-    let mut i = 0usize;
-    while({ i < data.len() }) {
-        c = crc32_update(c, data[i]);
-        i = i + 1usize
-    };
+    for(0usize..data.len()) { i =>
+        c = crc32_update(c, data[i]) };
     int_xor(c, 4294967295u32)
 }
 
@@ -126,11 +120,10 @@ fn hex_digit(n: u32) -> &'static str {
 fn u32_to_hex(v: u32) -> String {
     let mut s = String::with_capacity(8usize);
     let mut shift = 28u32;
-    let mut done = false;
-    while({ not(done) }) {
+    loop {
         let nib = int_and(int_shr(v, shift), 15u32);
         String::push_str(&mut s, hex_digit(nib));
-        if(shift == 0u32) { done = true } else { shift = shift - 4u32 }
+        if(shift == 0u32) { break(()) } else { shift = shift - 4u32 }
     };
     s
 }
@@ -146,9 +139,9 @@ fn parse_u32_hex(s: &str) -> Option<u32> {
         while({ i < 8usize and { ok } }) {
             let b = bs[i];
             let d = if(b >= 48u8 and { b <= 57u8 }) { (b - 48u8) as u32 }
-                    else if(b >= 97u8 and { b <= 102u8 }) { (b - 97u8 + 10u8) as u32 }
-                    else if(b >= 65u8 and { b <= 70u8 }) { (b - 65u8 + 10u8) as u32 }
-                    else { ok = false; 0u32 };
+            else if(b >= 97u8 and { b <= 102u8 }) { (b - 97u8 + 10u8) as u32 }
+            else if(b >= 65u8 and { b <= 70u8 }) { (b - 65u8 + 10u8) as u32 }
+            else { ok = false; 0u32 };
             acc = int_or(int_shl(acc, 4u32), d);
             i = i + 1usize
         };
@@ -178,8 +171,7 @@ fn encode_tx_frame(tx_id: u64, ts_ms: u64, ops: &Vec<WalOp>) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::with_capacity(64usize + ops.len() * 32usize);
     let hdr = "TX " + tx_id + " " + ts_ms + " " + ops.len() + "\n";
     push_str_bytes(&mut body, hdr.as_str());
-    let mut i = 0usize;
-    while({ i < ops.len() }) {
+    for(0usize..ops.len()) { i =>
         match(&ops[i]) {
             &WalOp::Set(k, v) =>
                 let pre = "S " + k.len() + " " + v.len() + " ";
@@ -193,9 +185,7 @@ fn encode_tx_frame(tx_id: u64, ts_ms: u64, ops: &Vec<WalOp>) -> Vec<u8> {
                 push_str_bytes(&mut body, pre.as_str());
                 push_bytes(&mut body, k.as_bytes());
                 Vec::push(&mut body, 10u8)
-        };
-        i = i + 1usize
-    };
+        } };
     let checksum = crc32_bytes(body.as_slice());
     let hex = u32_to_hex(checksum);
     let trailer = "END " + hex.as_str() + "\n";
@@ -233,11 +223,8 @@ fn read_exact_utf8(buf: &[u8], pos: &mut usize, len: usize) -> Option<String> {
         None
     } else {
         let mut raw: Vec<u8> = Vec::with_capacity(len);
-        let mut i = 0usize;
-        while({ i < len }) {
-            Vec::push(&mut raw, buf[*pos + i]);
-            i = i + 1usize
-        };
+        for(0usize..len) { i =>
+            Vec::push(&mut raw, buf[*pos + i]) };
         *pos = *pos + len;
         match(String::from_utf8(raw)) {
             Ok(s) => Some(s),
@@ -265,54 +252,64 @@ fn parse_tx_frame(buf: &[u8], start: usize) -> Option<ParsedFrame> {
         return(None, @parse_tx_frame)
     };
     let mut p = start + 3usize;
-    let tx_id = match(parse_uint_until(buf, &mut p, 32u8)) { Some(v) => v, None => return(None, @parse_tx_frame) };
-    let ts_ms = match(parse_uint_until(buf, &mut p, 32u8)) { Some(v) => v, None => return(None, @parse_tx_frame) };
-    let op_count = match(parse_uint_until(buf, &mut p, 10u8)) { Some(v) => v as usize, None => return(None, @parse_tx_frame) };
+    let tx_id = parse_uint_until(buf, &mut p, 32u8) else { return(None, @parse_tx_frame) };
+    let ts_ms = parse_uint_until(buf, &mut p, 32u8) else { return(None, @parse_tx_frame) };
+    let op_count = match(parse_uint_until(buf, &mut p, 10u8)) {
+        Some(v) => v as usize,
+        None => return(None, @parse_tx_frame)
+    };
     if(op_count > 100000usize) {
         return(None, @parse_tx_frame)
     };
     let mut ops: Vec<WalOp> = Vec::with_capacity(op_count);
-    let mut k = 0usize;
-    while({ k < op_count }) {
+    for(0usize..op_count) { k =>
         if(p + 2usize > n) { return(None, @parse_tx_frame) };
         let tag = buf[p];
         if(buf[p + 1usize] != 32u8) { return(None, @parse_tx_frame) };
         p = p + 2usize;
         if(tag == 83u8) {
             // 'S' <klen> <vlen> <key> <val>\n
-            let klen = match(parse_uint_until(buf, &mut p, 32u8)) { Some(v) => v as usize, None => return(None, @parse_tx_frame) };
-            let vlen = match(parse_uint_until(buf, &mut p, 32u8)) { Some(v) => v as usize, None => return(None, @parse_tx_frame) };
-            let key = match(read_exact_utf8(buf, &mut p, klen)) { Some(s) => s, None => return(None, @parse_tx_frame) };
+            let klen = match(parse_uint_until(buf, &mut p, 32u8)) {
+                Some(v) => v as usize,
+                None => return(None, @parse_tx_frame)
+            };
+            let vlen = match(parse_uint_until(buf, &mut p, 32u8)) {
+                Some(v) => v as usize,
+                None => return(None, @parse_tx_frame)
+            };
+            let key = read_exact_utf8(buf, &mut p, klen) else { return(None, @parse_tx_frame) };
             if(p >= n or { buf[p] != 32u8 }) { return(None, @parse_tx_frame) };
             p = p + 1usize;
-            let val = match(read_exact_utf8(buf, &mut p, vlen)) { Some(s) => s, None => return(None, @parse_tx_frame) };
+            let val = read_exact_utf8(buf, &mut p, vlen) else { return(None, @parse_tx_frame) };
             if(p >= n or { buf[p] != 10u8 }) { return(None, @parse_tx_frame) };
             p = p + 1usize;
             Vec::push(&mut ops, WalOp::Set(key, val))
         } else if(tag == 68u8) {
             // 'D' <klen> <key>\n
-            let klen = match(parse_uint_until(buf, &mut p, 32u8)) { Some(v) => v as usize, None => return(None, @parse_tx_frame) };
-            let key = match(read_exact_utf8(buf, &mut p, klen)) { Some(s) => s, None => return(None, @parse_tx_frame) };
+            let klen = match(parse_uint_until(buf, &mut p, 32u8)) {
+                Some(v) => v as usize,
+                None => return(None, @parse_tx_frame)
+            };
+            let key = read_exact_utf8(buf, &mut p, klen) else { return(None, @parse_tx_frame) };
             if(p >= n or { buf[p] != 10u8 }) { return(None, @parse_tx_frame) };
             p = p + 1usize;
             Vec::push(&mut ops, WalOp::Del(key))
         } else {
             return(None, @parse_tx_frame)
-        };
-        k = k + 1usize
-    };
+        } };
     let body_end = p;
     // Expect "END <8-hex>\n" (13 bytes)
     if(p + 13usize > n) { return(None, @parse_tx_frame) };
-    if(buf[p] != 69u8 or { buf[p + 1usize] != 78u8 } or { buf[p + 2usize] != 68u8 } or { buf[p + 3usize] != 32u8 }) {
+    if(buf[p] != 69u8 or { buf[p + 1usize] != 78u8 } or { buf[p + 2usize] != 68u8 }
+        or { buf[p + 3usize] != 32u8 }) {
         return(None, @parse_tx_frame)
     };
     p = p + 4usize;
-    let hex_str = match(read_exact_utf8(buf, &mut p, 8usize)) { Some(s) => s, None => return(None, @parse_tx_frame) };
+    let hex_str = read_exact_utf8(buf, &mut p, 8usize) else { return(None, @parse_tx_frame) };
     if(p >= n or { buf[p] != 10u8 }) { return(None, @parse_tx_frame) };
     p = p + 1usize;
 
-    let want_crc = match(parse_u32_hex(hex_str.as_str())) { Some(c) => c, None => return(None, @parse_tx_frame) };
+    let want_crc = parse_u32_hex(hex_str.as_str()) else { return(None, @parse_tx_frame) };
     // Compute CRC32 over buf[start..body_end]
     let mut calc = 4294967295u32;
     let mut bi = start;
@@ -333,23 +330,17 @@ fn parse_tx_frame(buf: &[u8], start: usize) -> Option<ParsedFrame> {
 // ================================================================
 
 fn apply_ops(data: &mut BTreeMap<String, String>, ops: &Vec<WalOp>) {
-    let mut i = 0usize;
-    while({ i < ops.len() }) {
+    for(0usize..ops.len()) { i =>
         match(&ops[i]) {
             &WalOp::Set(k, v) =>
                 let _ = BTreeMap::insert(data, clone(k), clone(v)); (),
             &WalOp::Del(k) =>
                 let _ = BTreeMap::remove(data, k); ()
-        };
-        i = i + 1usize
-    }
+        } }
 }
 
 pub fn kv_open() -> Result<KvStore, String> / {DiskLog} {
-    let raw = match(log_read_all()) {
-        Ok(b) => b,
-        Err(e) => return(Err(e), @kv_open)
-    };
+    let raw = log_read_all() else { e => return(Err(e), @kv_open) };
     let mut data: BTreeMap<String, String> = BTreeMap::new();
     let mut pos = 0usize;
     let mut max_tx = 0u64;
@@ -435,18 +426,16 @@ pub fn tx_del(tx: LinearTx, key: String) -> LinearTx {
 pub fn tx_get_staged(db: &KvStore, tx: &LinearTx, key: &str) -> Option<String> {
     // Read-your-own-writes inside an open transaction
     let mut i = tx.ops.len();
-    let mut found_staged = false;
-    let mut staged_val: Option<String> = None;
-    while({ i > 0usize and { not(found_staged) } }) {
+    while({ i > 0usize }) {
         i = i - 1usize;
         match(&tx.ops[i]) {
             &WalOp::Set(k, v) =>
-                if(k.as_str() == key) { found_staged = true; staged_val = Some(clone(v)) };,
+                if(k.as_str() == key) { return(Some(clone(v)), @tx_get_staged) };,
             &WalOp::Del(k) =>
-                if(k.as_str() == key) { found_staged = true; staged_val = None };
+                if(k.as_str() == key) { return(None, @tx_get_staged) };
         }
     };
-    if(found_staged) { staged_val } else { kv_get(db, key) }
+    kv_get(db, key)
 }
 
 // Consumes `LinearTx` exactly once, durably writes + fsyncs the WAL frame, then applies atomically.
@@ -479,7 +468,8 @@ pub fn kv_rollback(db: &mut KvStore, tx: LinearTx) -> u64 / {Clock} {
 }
 
 // Single-command auto-committed helpers (using linear transactions internally!)
-pub fn kv_put(db: &mut KvStore, key: String, val: String) -> Result<u64, String> / {DiskLog, Clock} {
+pub fn kv_put(db: &mut KvStore, key: String, val: String) -> Result<u64, String> / {DiskLog,
+    Clock} {
     let tx = kv_begin(db);
     let tx = tx_set(tx, key, val);
     kv_commit(db, tx)
@@ -533,10 +523,13 @@ fn with_real_disk<T, F, e: EffectRow>(
     base_ms: u64,
     body: F
 ) -> T / std::host::FileHandle + e
-where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: Use<[1, 1]>
+where
+    F: Fn<(), Output = T, Effects = DiskLog + Clock + e>,
+    F: Use<[1, 1]>,
+    T: Use<[1, 1]>
 {
     let mut tick = 0u64;
-    handle (handle body() {
+    handle(handle body() {
         x => x,
         now_ms(k) =>
             tick = tick + 1u64;
@@ -628,9 +621,12 @@ fn with_sim_disk<T, F, e: EffectRow>(
     disk: &mut SimDisk,
     body: F
 ) -> T / e
-where F: Fn<(), Output = T, Effects = DiskLog + Clock + e>, F: Use<[1, 1]>, T: Use<[1, 1]>
+where
+    F: Fn<(), Output = T, Effects = DiskLog + Clock + e>,
+    F: Use<[1, 1]>,
+    T: Use<[1, 1]>
 {
-    handle (handle body() {
+    handle(handle body() {
         x => x,
         now_ms(k) =>
             disk.clock_ms = disk.clock_ms + 10u64;
@@ -681,7 +677,10 @@ fn snapshots_equal(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool
     }
 }
 
-fn find_matching_snapshot(got: &Vec<(String, String)>, snaps: &Vec<Vec<(String, String)>>) -> Option<usize> {
+fn find_matching_snapshot(
+    got: &Vec<(String, String)>,
+    snaps: &Vec<Vec<(String, String)>>
+) -> Option<usize> {
     let mut i = 0usize;
     let mut found: Option<usize> = None;
     while({ i < snaps.len() and { found.is_none() } }) {
@@ -691,7 +690,8 @@ fn find_matching_snapshot(got: &Vec<(String, String)>, snaps: &Vec<Vec<(String, 
     found
 }
 
-fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, std::host::FileChange, std::time::Clock} {
+fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle,
+    std::host::FileChange, std::time::Clock} {
     println("=== glorious_kv: Deterministic ACID Crash-Injection & Recovery Suite ===");
 
     // Phase 1: Execute multi-transaction workload on simulated disk and capture every committed snapshot.
@@ -709,11 +709,15 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
             Ok(mut db) =>
                 let mut ok = true;
                 // Tx 1: single-key SET
-                if(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) {
+                    ok = false
+                };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 2: single-key SET
-                if(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) {
+                    ok = false
+                };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 3: atomic multi-key transfer (debit alice, credit bob, record audit)
@@ -761,7 +765,9 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
 
     let full_wal = disk.bytes;
     let total_bytes = full_wal.len();
-    println(("  WAL generated: " + total_bytes + " bytes across 5 committed txs + 1 rolled-back tx (syncs=" + disk.sync_count + ")").as_str());
+    println(("  WAL generated: " + total_bytes
+        + " bytes across 5 committed txs + 1 rolled-back tx (syncs=" + disk.sync_count
+        + ")").as_str());
 
     // Phase 2: Exhaustive byte-boundary crash injection (cut = 0 .. total_bytes inclusive!)
     let mut prev_ver = 0usize;
@@ -769,35 +775,33 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
     let mut cut = 0usize;
     while({ cut <= total_bytes }) {
         let mut prefix: Vec<u8> = Vec::with_capacity(cut);
-        let mut bi = 0usize;
-        while({ bi < cut }) {
-            Vec::push(&mut prefix, full_wal[bi]);
-            bi = bi + 1usize
-        };
+        for(0usize..cut) { bi =>
+            Vec::push(&mut prefix, full_wal[bi]) };
         let mut crash_disk = SimDisk { bytes: prefix, sync_count: 0u64, clock_ms: 9000u64 };
-        let recovered = with_sim_disk(&mut crash_disk, fn() -> Result<KvStore, String> / {DiskLog, Clock} {
+        let recovered = with_sim_disk(&mut crash_disk, fn() -> Result<KvStore, String> / {DiskLog,
+            Clock} {
             kv_open()
         });
-        let rdb = match(recovered) {
-            Ok(d) => d,
-            Err(e) =>
-                eprintln(("FAIL: recovery errored at cut=" + cut + ": " + e.as_str()).as_str());
-                return(false, @run_crash_simulation)
-        };
+        let rdb = recovered else { e =>
+            eprintln(("FAIL: recovery errored at cut=" + cut + ": " + e.as_str()).as_str());
+            return(false, @run_crash_simulation) };
         let got_snap = snapshot_entries(&rdb);
         match(find_matching_snapshot(&got_snap, &snaps)) {
             None =>
-                eprintln(("FAIL: ACID VIOLATION at crash byte " + cut + " — recovered state matches NO committed snapshot!").as_str());
+                eprintln(("FAIL: ACID VIOLATION at crash byte " + cut
+                    + " — recovered state matches NO committed snapshot!").as_str());
                 return(false, @run_crash_simulation),
             Some(ver) =>
                 if(ver < prev_ver) {
-                    eprintln(("FAIL: MONOTONICITY VIOLATION at cut=" + cut + ": ver " + ver + " < prev " + prev_ver).as_str());
+                    eprintln(("FAIL: MONOTONICITY VIOLATION at cut=" + cut + ": ver " + ver
+                        + " < prev " + prev_ver).as_str());
                     return(false, @run_crash_simulation)
                 };
                 // Also assert conservation invariant on account balances when alice & bob exist!
                 if(ver == 3usize) {
                     // After tx3 transfer: alice=750, bob=750 (atomic pair!)
-                    if(kv_get(&rdb, "acct:alice") != Some(String::from("750")) or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
+                    if(kv_get(&rdb, "acct:alice") != Some(String::from("750"))
+                        or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
                         eprintln("FAIL: atomic transfer torn!");
                         return(false, @run_crash_simulation)
                     };
@@ -808,29 +812,27 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         cut = cut + 1usize
     };
     if(prev_ver != snaps.len() - 1usize) {
-        eprintln(("FAIL: durability violation — full WAL recovered ver " + prev_ver + ", expected " + (snaps.len() - 1usize)).as_str());
+        eprintln(("FAIL: durability violation — full WAL recovered ver " + prev_ver + ", expected "
+            + (snaps.len() - 1usize)).as_str());
         return(false, @run_crash_simulation)
     };
-    println(("  PASS [1/4]: Exhaustive byte-boundary crash recovery — " + crash_points_tested + "/" + (total_bytes + 1usize) + " crash points 100% ACID-valid!").as_str());
+    println(("  PASS [1/4]: Exhaustive byte-boundary crash recovery — " + crash_points_tested + "/"
+        + (total_bytes + 1usize) + " crash points 100% ACID-valid!").as_str());
 
     // Phase 3: Single-byte bit-flip corruption injection at EVERY byte offset of the WAL!
     let mut bitflips_tested = 0usize;
-    let mut pos = 0usize;
-    while({ pos < total_bytes }) {
+    for(0usize..total_bytes) { pos =>
         let mut corrupt: Vec<u8> = Vec::with_capacity(total_bytes);
-        let mut bi = 0usize;
-        while({ bi < total_bytes }) {
+        for(0usize..total_bytes) { bi =>
             let b = if(bi == pos) { int_xor(full_wal[bi], 255u8) } else { full_wal[bi] };
-            Vec::push(&mut corrupt, b);
-            bi = bi + 1usize
-        };
+            Vec::push(&mut corrupt, b) };
         let mut cdisk = SimDisk { bytes: corrupt, sync_count: 0u64, clock_ms: 9500u64 };
-        let rdb = match(with_sim_disk(&mut cdisk, fn() -> Result<KvStore, String> / {DiskLog, Clock} { kv_open() })) {
-            Ok(d) => d,
-            Err(e) =>
-                eprintln(("FAIL: corruption recovery errored at byte " + pos + ": " + e.as_str()).as_str());
-                return(false, @run_crash_simulation)
-        };
+        let rdb = with_sim_disk(&mut cdisk, fn() -> Result<KvStore, String> / {DiskLog, Clock} {
+            kv_open()
+        }) else { e =>
+            eprintln(("FAIL: corruption recovery errored at byte " + pos + ": "
+                + e.as_str()).as_str());
+            return(false, @run_crash_simulation) };
         let got_snap = snapshot_entries(&rdb);
         // Must match a strictly earlier committed snapshot (CRC32 catches the corrupted frame!)
         match(find_matching_snapshot(&got_snap, &snaps)) {
@@ -839,14 +841,14 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 return(false, @run_crash_simulation),
             Some(ver) =>
                 if(ver >= snaps.len() - 1usize) {
-                    eprintln(("FAIL: corrupted byte " + pos + " was erroneously accepted as final state!").as_str());
+                    eprintln(("FAIL: corrupted byte " + pos
+                        + " was erroneously accepted as final state!").as_str());
                     return(false, @run_crash_simulation)
                 };
         };
-        bitflips_tested = bitflips_tested + 1usize;
-        pos = pos + 1usize
-    };
-    println(("  PASS [2/4]: CRC32 bit-flip corruption rejection — " + bitflips_tested + "/" + total_bytes + " corrupted WALs safely rejected!").as_str());
+        bitflips_tested = bitflips_tested + 1usize };
+    println(("  PASS [2/4]: CRC32 bit-flip corruption rejection — " + bitflips_tested + "/"
+        + total_bytes + " corrupted WALs safely rejected!").as_str());
 
     // Phase 4: Compaction + post-compaction byte-boundary crash recovery!
     let mut compact_disk = SimDisk { bytes: full_wal, sync_count: 0u64, clock_ms: 2000u64 };
@@ -871,13 +873,11 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
     let mut ccut = 0usize;
     while({ ccut <= clen }) {
         let mut pref: Vec<u8> = Vec::with_capacity(ccut);
-        let mut j = 0usize;
-        while({ j < ccut }) { Vec::push(&mut pref, compacted_wal[j]); j = j + 1usize };
+        for(0usize..ccut) { j => Vec::push(&mut pref, compacted_wal[j]) };
         let mut cd = SimDisk { bytes: pref, sync_count: 0u64, clock_ms: 3000u64 };
-        let rdb = match(with_sim_disk(&mut cd, fn() -> Result<KvStore, String> / {DiskLog, Clock} { kv_open() })) {
-            Ok(d) => d,
-            Err(_) => return(false, @run_crash_simulation)
-        };
+        let rdb = with_sim_disk(&mut cd, fn() -> Result<KvStore, String> / {DiskLog, Clock} {
+            kv_open()
+        }) else { _ => return(false, @run_crash_simulation) };
         let got = snapshot_entries(&rdb);
         if(ccut < clen) {
             if(got.len() != 0usize) {
@@ -892,7 +892,8 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         };
         ccut = ccut + 1usize
     };
-    println(("  PASS [3/4]: Log compaction shrunk WAL " + total_bytes + "B -> " + clen + "B & verified across all " + (clen + 1usize) + " byte boundaries!").as_str());
+    println(("  PASS [3/4]: Log compaction shrunk WAL " + total_bytes + "B -> " + clen
+        + "B & verified across all " + (clen + 1usize) + " byte boundaries!").as_str());
 
     // Phase 5: Real append-only file backend roundtrip + compaction test!
     let tmp_wal = "/tmp/glorious_kv_selftest.wal";
@@ -911,7 +912,9 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx_bad = tx_set(tx_bad, String::from("lang"), String::from("corrupted"));
                 let _ = kv_rollback(&mut db, tx_bad);
                 if(kv_compact(&mut db).is_err()) { ok = false };
-                if(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) {
+                    ok = false
+                };
                 ok
         }
     });
@@ -920,9 +923,9 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
             Err(_) => false,
             Ok(db) =>
                 kv_get(&db, "lang") == Some(String::from("glorious"))
-                and { kv_get(&db, "safety") == Some(String::from("linear")) }
-                and { kv_get(&db, "version") == Some(String::from("2.0")) }
-                and { kv_len(&db) == 3usize }
+                    and { kv_get(&db, "safety") == Some(String::from("linear")) }
+                    and { kv_get(&db, "version") == Some(String::from("2.0")) }
+                    and { kv_len(&db) == 3usize }
         }
     });
     let _ = remove_file(String::from(tmp_wal));
@@ -931,7 +934,8 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         return(false, @run_crash_simulation)
     };
     println("  PASS [4/4]: Real append-only file backend (fsync + compact + reopen persistence)!");
-    println(("ALL KV ACID TESTS PASSED (" + (crash_points_tested + bitflips_tested + clen + 2usize) + " total fault-injection & persistence checks)").as_str());
+    println(("ALL KV ACID TESTS PASSED (" + (crash_points_tested + bitflips_tested + clen + 2usize)
+        + " total fault-injection & persistence checks)").as_str());
     true
 }
 
@@ -1081,12 +1085,10 @@ fn run_tx_loop(
                     tail run_tx_loop(db, tx, out)
                 },
                 CmdKind::Stats => {
-                    let stats_line = "+STATS keys=" + kv_len(db)
-                        + " committed_txs=" + db.stats.committed_txs
-                        + " rolled_back_txs=" + db.stats.rolled_back_txs
-                        + " compactions=" + db.stats.compactions
-                        + " wal_bytes=" + db.stats.wal_bytes
-                        + " recovered_txs=" + db.stats.recovered_txs
+                    let stats_line = "+STATS keys=" + kv_len(db) + " committed_txs="
+                        + db.stats.committed_txs + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions + " wal_bytes="
+                        + db.stats.wal_bytes + " recovered_txs=" + db.stats.recovered_txs
                         + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
                         + " active_tx=yes";
                     Vec::push(out, stats_line);
@@ -1203,12 +1205,10 @@ fn run_idle_loop(
                     tail run_idle_loop(db, out)
                 },
                 CmdKind::Stats => {
-                    let stats_line = "+STATS keys=" + kv_len(db)
-                        + " committed_txs=" + db.stats.committed_txs
-                        + " rolled_back_txs=" + db.stats.rolled_back_txs
-                        + " compactions=" + db.stats.compactions
-                        + " wal_bytes=" + db.stats.wal_bytes
-                        + " recovered_txs=" + db.stats.recovered_txs
+                    let stats_line = "+STATS keys=" + kv_len(db) + " committed_txs="
+                        + db.stats.committed_txs + " rolled_back_txs=" + db.stats.rolled_back_txs
+                        + " compactions=" + db.stats.compactions + " wal_bytes="
+                        + db.stats.wal_bytes + " recovered_txs=" + db.stats.recovered_txs
                         + " discarded_tail_bytes=" + db.stats.discarded_tail_bytes
                         + " active_tx=no";
                     Vec::push(out, stats_line);
@@ -1238,7 +1238,20 @@ fn run_idle_loop(
     }
 }
 
-fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {Console, std::host::FileHandle, std::time::Clock} {
+fn join_out_lines(out_buf: &Vec<String>) -> Vec<u8> {
+    let mut joined = String::new();
+    for(0usize..out_buf.len()) { oi => joined.push_str(out_buf[oi].as_str()); joined.push('\n') };
+    String::into_bytes(joined)
+}
+
+fn copy_prefix_bytes(src: &Vec<u8>, end: usize) -> Vec<u8> {
+    let mut line_bytes: Vec<u8> = Vec::with_capacity(end);
+    for(0usize..end) { i => Vec::push(&mut line_bytes, src[i]) };
+    line_bytes
+}
+
+fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {Console,
+    std::host::FileHandle, std::time::Clock} {
     let mut batch_cmds: Vec<String> = Vec::new();
     let is_batch = match(batch_script) {
         Some(script) =>
@@ -1265,12 +1278,10 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
         } {
             x => x,
             flush_out(k) =>
-                let mut oi = 0usize;
-                while({ oi < out_buf.len() }) {
-                    let _ = write_stdout(String::into_bytes(clone(&out_buf[oi]) + "\n"));
-                    oi = oi + 1usize
+                if(not(out_buf.is_empty())) {
+                    let _ = write_stdout(join_out_lines(&out_buf));
+                    out_buf = Vec::new()
                 };
-                out_buf = Vec::new();
                 k(()),
             next_cmd(k) =>
                 let next = if(is_batch) {
@@ -1283,8 +1294,8 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
                     }
                 } else {
                     let mut found_nl: Option<usize> = None;
-                    let mut eof = false;
-                    while({ found_nl.is_none() and { not(eof) } }) {
+                    let mut stream_open = 1usize;
+                    while({ found_nl.is_none() and { stream_open != 0usize } }) {
                         let mut i = 0usize;
                         while({ i < stdin_buf.len() and { found_nl.is_none() } }) {
                             if(stdin_buf[i] == 10u8) { found_nl = Some(i) };
@@ -1293,23 +1304,30 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
                         if(found_nl.is_none()) {
                             match(read_stdin(4096usize)) {
                                 Ok(chunk) =>
-                                    if(chunk.len() == 0usize) { eof = true }
+                                    if(chunk.len() == 0usize) { stream_open = 0usize }
                                     else { push_bytes(&mut stdin_buf, chunk.as_slice()) },
-                                Err(_) => eof = true
+                                Err(_) => stream_open = 0usize
                             }
                         };
                     };
                     match(found_nl) {
                         Some(nl) =>
-                            let end = if(nl > 0usize and { stdin_buf[nl - 1usize] == 13u8 }) { nl - 1usize } else { nl };
-                            let mut line_bytes: Vec<u8> = Vec::with_capacity(end);
-                            let mut i = 0usize;
-                            while({ i < end }) { Vec::push(&mut line_bytes, stdin_buf[i]); i = i + 1usize };
-                            let mut rest: Vec<u8> = Vec::with_capacity(stdin_buf.len() - nl - 1usize);
+                            let end = if(nl > 0usize and { stdin_buf[nl - 1usize] == 13u8 }) {
+                                nl - 1usize
+                            } else { nl };
+                            let line_bytes = copy_prefix_bytes(&stdin_buf, end);
+                            let mut rest: Vec<u8> = Vec::with_capacity(stdin_buf.len() - nl
+                                - 1usize);
                             let mut j = nl + 1usize;
-                            while({ j < stdin_buf.len() }) { Vec::push(&mut rest, stdin_buf[j]); j = j + 1usize };
+                            while({ j < stdin_buf.len() }) {
+                                Vec::push(&mut rest, stdin_buf[j]);
+                                j = j + 1usize
+                            };
                             stdin_buf = rest;
-                            match(String::from_utf8(line_bytes)) { Ok(s) => Some(s), Err(_) => Some(String::new()) },
+                            match(String::from_utf8(line_bytes)) {
+                                Ok(s) => Some(s),
+                                Err(_) => Some(String::new())
+                            },
                         None =>
                             if(stdin_buf.len() == 0usize) {
                                 None
@@ -1317,7 +1335,10 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
                                 let mut line_bytes: Vec<u8> = Vec::with_capacity(stdin_buf.len());
                                 push_bytes(&mut line_bytes, stdin_buf.as_slice());
                                 stdin_buf = Vec::new();
-                                match(String::from_utf8(line_bytes)) { Ok(s) => Some(s), Err(_) => Some(String::new()) }
+                                match(String::from_utf8(line_bytes)) {
+                                    Ok(s) => Some(s),
+                                    Err(_) => Some(String::new())
+                                }
                             }
                     }
                 };
@@ -1330,20 +1351,25 @@ fn print_usage() / {std::host::Console} {
     println("glorious_kv — Crash-safe linear-transaction KV engine & protocol server");
     println("");
     println("Usage:");
-    println("  glorious_kv --selftest                     Run full ACID crash-injection & recovery suite");
-    println("  glorious_kv --db <wal_path>                Interactive CLI / wire-protocol server on stdin");
-    println("  glorious_kv --db <wal_path> --exec <cmds>  Run semicolon-separated commands non-interactively");
+    println(
+        "  glorious_kv --selftest                     Run full ACID crash-injection & recovery suite"
+    );
+    println(
+        "  glorious_kv --db <wal_path>                Interactive CLI / wire-protocol server on stdin"
+    );
+    println(
+        "  glorious_kv --db <wal_path> --exec <cmds>  Run semicolon-separated commands non-interactively"
+    );
     println("");
     println("Protocol commands:");
-    println("  SET <k> <v> | GET <k> | DEL <k> | BEGIN | COMMIT | ROLLBACK | COMPACT | STATS | KEYS | PING | QUIT")
+    println(
+        "  SET <k> <v> | GET <k> | DEL <k> | BEGIN | COMMIT | ROLLBACK | COMPACT | STATS | KEYS | PING | QUIT"
+    )
 }
 
 fn main() {
     run_host({
-        let argv = match(args()) {
-            Ok(a) => a,
-            Err(_) => eprintln("glorious_kv: failed to read args"); exit(2i32)
-        };
+        let argv = args() else { _ => eprintln("glorious_kv: failed to read args"); exit(2i32) };
         if(argv.len() <= 1usize) {
             let ok = run_crash_simulation();
             if(ok) { exit(0i32) } else { exit(1i32) }
@@ -1359,11 +1385,17 @@ fn main() {
             } else if(a == "--selftest") {
                 selftest = true
             } else if(a == "--db") {
-                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --db requires a path"); exit(2i32) };
+                if(i + 1usize >= argv.len()) {
+                    eprintln("glorious_kv: --db requires a path");
+                    exit(2i32)
+                };
                 i = i + 1usize;
                 db_path = clone(&argv[i])
             } else if(a == "--exec") {
-                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --exec requires commands"); exit(2i32) };
+                if(i + 1usize >= argv.len()) {
+                    eprintln("glorious_kv: --exec requires commands");
+                    exit(2i32)
+                };
                 i = i + 1usize;
                 batch = Some(clone(&argv[i]))
             } else {

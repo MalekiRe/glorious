@@ -20,22 +20,32 @@ pub fn visit_span_uses(args: &Vec<usize>, sp: Span, visit: fn(usize)) {
 pub fn visit_op_uses(op: &SOp, args: &Vec<usize>, visit: fn(usize)) {
     match(*op) {
         SOp::Nop => (), SOp::ConstInt(_) => (), SOp::ConstF32(_) => (), SOp::ConstF64(_) => (),
-        SOp::SlotLoad(_) => (), SOp::StackAddr(_) => (), SOp::StaticAddr(_) => (), SOp::FnAddr(_) => (),
+        SOp::SlotLoad(_) => (),
+        SOp::StackAddr(_) => (),
+        SOp::StaticAddr(_) => (),
+        SOp::FnAddr(_) => (),
         SOp::GlobalAddr(_) => (), SOp::TlsAddr(_) => (), SOp::AtomicFence => (),
         SOp::Copy(a) => visit(a), SOp::Cast(_, a) => visit(a), SOp::SlotStore(_, a) => visit(a),
         SOp::Load(a, _) => visit(a), SOp::Free(a) => visit(a), SOp::F64Sqrt(a) => visit(a),
-        SOp::Ctpop(a) => visit(a), SOp::AtomicLoad(a, _) => visit(a), SOp::GpuMemOut(a, _) => visit(a),
+        SOp::Ctpop(a) => visit(a),
+        SOp::AtomicLoad(a, _) => visit(a),
+        SOp::GpuMemOut(a, _) => visit(a),
         SOp::Bin(_, a, b) => visit(a); visit(b), SOp::CheckedBin(_, a, b) => visit(a); visit(b),
         SOp::Cmp(_, a, b) => visit(a); visit(b), SOp::PtrAdd(a, b) => visit(a); visit(b),
         SOp::Store(a, b, _) => visit(a); visit(b), SOp::Alloc(a, b) => visit(a); visit(b),
         SOp::AtomicStore(a, b, _) => visit(a); visit(b),
-        SOp::Select(a, b, c) => visit(a); visit(b); visit(c), SOp::Fma(a, b, c) => visit(a); visit(b); visit(c),
-        SOp::Memcpy(a, b, c) => visit(a); visit(b); visit(c), SOp::Realloc(a, b, c) => visit(a); visit(b); visit(c),
-        SOp::MemDiffer(a, b, c) => visit(a); visit(b); visit(c), SOp::AtomicCas(a, b, c, _) => visit(a); visit(b); visit(c),
+        SOp::Select(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::Fma(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::Memcpy(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::Realloc(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::MemDiffer(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::AtomicCas(a, b, c, _) => visit(a); visit(b); visit(c),
         SOp::AtomicRmw(a, b, c, _) => visit(a); visit(b); visit(c),
-        SOp::Call(_, sp) => visit_span_uses(args, sp, visit), SOp::CallExt(_, sp) => visit_span_uses(args, sp, visit),
+        SOp::Call(_, sp) => visit_span_uses(args, sp, visit),
+        SOp::CallExt(_, sp) => visit_span_uses(args, sp, visit),
         SOp::CallInd(fp, sp) => visit(fp); visit_span_uses(args, sp, visit),
-        SOp::GpuPrim(_, sp) => visit_span_uses(args, sp, visit), SOp::GpuMem(_, sp) => visit_span_uses(args, sp, visit)
+        SOp::GpuPrim(_, sp) => visit_span_uses(args, sp, visit),
+        SOp::GpuMem(_, sp) => visit_span_uses(args, sp, visit)
     }
 }
 
@@ -44,7 +54,10 @@ pub fn visit_term_uses(term: &STerm, args: &Vec<usize>, visit: fn(usize)) {
         STerm::Unreachable => (),
         STerm::Ret(v) => if(v != SNO) { visit(v) };,
         STerm::Br(_, sp) => visit_span_uses(args, sp, visit),
-        STerm::CondBr(c, _, tsp, _, fsp) => visit(c); visit_span_uses(args, tsp, visit); visit_span_uses(args, fsp, visit),
+        STerm::CondBr(c, _, tsp, _, fsp) =>
+            visit(c);
+            visit_span_uses(args, tsp, visit);
+            visit_span_uses(args, fsp, visit),
         STerm::Switch(v, _, dsp, _) => visit(v); visit_span_uses(args, dsp, visit)
     }
 }
@@ -63,14 +76,20 @@ pub fn for_term_edge_args(term: &STerm, visit: fn(usize, Span)) {
 
 pub fn rewrite_span_uses(args: &mut Vec<usize>, sp: Span, map: fn(usize) -> usize) -> Bool {
     let mut changed = false;
-    for(0..sp.len) { i =>
-        let (cur, nxt) = (args[sp.start + i], map(args[sp.start + i]));
-        if(nxt != cur) { args[sp.start + i] = nxt; changed = true };
+    for(0..sp.len) {
+        i =>
+            let (cur, nxt) = (args[sp.start + i], map(args[sp.start + i]));
+            if(nxt != cur) { args[sp.start + i] = nxt; changed = true };
     };
     changed
 }
 
-pub fn remap_span_uses(dst: &mut SFn, src_args: &Vec<usize>, sp: Span, map: fn(usize) -> usize) -> Span {
+pub fn remap_span_uses(
+    dst: &mut SFn,
+    src_args: &Vec<usize>,
+    sp: Span,
+    map: fn(usize) -> usize
+) -> Span {
     if(sp.len == 0) { return(Span { start: 0, len: 0 }, @remap_span_uses) };
     let na = map_n(sp.len) { i => map(src_args[sp.start + i]) };
     sfn_push_args(dst, &na)
@@ -81,7 +100,10 @@ fn rewrite_op_core(op: &mut SOp, mv: fn(usize) -> usize, msp: fn(Span) -> (Span,
     let u = fn(v: usize) -> usize { let nv = mv(v); if(nv != v) { ch = true }; nv };
     match(*op) {
         SOp::Nop => (), SOp::ConstInt(_) => (), SOp::ConstF32(_) => (), SOp::ConstF64(_) => (),
-        SOp::SlotLoad(_) => (), SOp::StackAddr(_) => (), SOp::StaticAddr(_) => (), SOp::FnAddr(_) => (),
+        SOp::SlotLoad(_) => (),
+        SOp::StackAddr(_) => (),
+        SOp::StaticAddr(_) => (),
+        SOp::FnAddr(_) => (),
         SOp::GlobalAddr(_) => (), SOp::TlsAddr(_) => (), SOp::AtomicFence => (),
         SOp::Copy(a) => let na = u(a); if(ch) { *op = SOp::Copy(na) };,
         SOp::Cast(c, a) => let na = u(a); if(ch) { *op = SOp::Cast(c, na) };,
@@ -93,24 +115,60 @@ fn rewrite_op_core(op: &mut SOp, mv: fn(usize) -> usize, msp: fn(Span) -> (Span,
         SOp::AtomicLoad(a, sz) => let na = u(a); if(ch) { *op = SOp::AtomicLoad(na, sz) };,
         SOp::GpuMemOut(a, idx) => let na = u(a); if(ch) { *op = SOp::GpuMemOut(na, idx) };,
         SOp::Bin(b, a, x) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::Bin(b, na, nx) };,
-        SOp::CheckedBin(k, a, x) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::CheckedBin(k, na, nx) };,
+        SOp::CheckedBin(k, a, x) =>
+            let (na, nx) = (u(a), u(x));
+            if(ch) { *op = SOp::CheckedBin(k, na, nx) };,
         SOp::Cmp(c, a, x) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::Cmp(c, na, nx) };,
         SOp::PtrAdd(a, x) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::PtrAdd(na, nx) };,
-        SOp::Store(a, x, al) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::Store(na, nx, al) };,
+        SOp::Store(a, x, al) =>
+            let (na, nx) = (u(a), u(x));
+            if(ch) { *op = SOp::Store(na, nx, al) };,
         SOp::Alloc(a, x) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::Alloc(na, nx) };,
-        SOp::AtomicStore(a, x, sz) => let (na, nx) = (u(a), u(x)); if(ch) { *op = SOp::AtomicStore(na, nx, sz) };,
-        SOp::Select(a, b, c) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::Select(na, nb, nc) };,
-        SOp::Fma(a, b, c) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::Fma(na, nb, nc) };,
-        SOp::Memcpy(a, b, c) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::Memcpy(na, nb, nc) };,
-        SOp::Realloc(a, b, c) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::Realloc(na, nb, nc) };,
-        SOp::MemDiffer(a, b, c) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::MemDiffer(na, nb, nc) };,
-        SOp::AtomicCas(a, b, c, sz) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::AtomicCas(na, nb, nc, sz) };,
-        SOp::AtomicRmw(a, b, c, sz) => let (na, nb, nc) = (u(a), u(b), u(c)); if(ch) { *op = SOp::AtomicRmw(na, nb, nc, sz) };,
-        SOp::Call(cid, sp) => let (nsp, sch) = msp(sp); *op = SOp::Call(cid, nsp); if(sch) { ch = true };,
-        SOp::CallExt(eid, sp) => let (nsp, sch) = msp(sp); *op = SOp::CallExt(eid, nsp); if(sch) { ch = true };,
-        SOp::CallInd(fp, sp) => let nfp = u(fp); let (nsp, sch) = msp(sp); *op = SOp::CallInd(nfp, nsp); if(sch) { ch = true };,
-        SOp::GpuPrim(k, sp) => let (nsp, sch) = msp(sp); *op = SOp::GpuPrim(k, nsp); if(sch) { ch = true };,
-        SOp::GpuMem(k, sp) => let (nsp, sch) = msp(sp); *op = SOp::GpuMem(k, nsp); if(sch) { ch = true };
+        SOp::AtomicStore(a, x, sz) =>
+            let (na, nx) = (u(a), u(x));
+            if(ch) { *op = SOp::AtomicStore(na, nx, sz) };,
+        SOp::Select(a, b, c) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::Select(na, nb, nc) };,
+        SOp::Fma(a, b, c) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::Fma(na, nb, nc) };,
+        SOp::Memcpy(a, b, c) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::Memcpy(na, nb, nc) };,
+        SOp::Realloc(a, b, c) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::Realloc(na, nb, nc) };,
+        SOp::MemDiffer(a, b, c) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::MemDiffer(na, nb, nc) };,
+        SOp::AtomicCas(a, b, c, sz) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::AtomicCas(na, nb, nc, sz) };,
+        SOp::AtomicRmw(a, b, c, sz) =>
+            let (na, nb, nc) = (u(a), u(b), u(c));
+            if(ch) { *op = SOp::AtomicRmw(na, nb, nc, sz) };,
+        SOp::Call(cid, sp) =>
+            let (nsp, sch) = msp(sp);
+            *op = SOp::Call(cid, nsp);
+            if(sch) { ch = true };,
+        SOp::CallExt(eid, sp) =>
+            let (nsp, sch) = msp(sp);
+            *op = SOp::CallExt(eid, nsp);
+            if(sch) { ch = true };,
+        SOp::CallInd(fp, sp) =>
+            let nfp = u(fp);
+            let (nsp, sch) = msp(sp);
+            *op = SOp::CallInd(nfp, nsp);
+            if(sch) { ch = true };,
+        SOp::GpuPrim(k, sp) =>
+            let (nsp, sch) = msp(sp);
+            *op = SOp::GpuPrim(k, nsp);
+            if(sch) { ch = true };,
+        SOp::GpuMem(k, sp) =>
+            let (nsp, sch) = msp(sp);
+            *op = SOp::GpuMem(k, nsp);
+            if(sch) { ch = true };
     };
     ch
 }
@@ -122,18 +180,29 @@ pub fn rewrite_op_uses(op: &mut SOp, args: &mut Vec<usize>, map: fn(usize) -> us
 pub fn remap_op_uses(dst: &mut SFn, src_args: &Vec<usize>, op: SOp, vm: &Vec<usize>) -> SOp {
     let mut out = op;
     let map_v = fn(v: usize) -> usize { vm[v] };
-    let _ = rewrite_op_core(&mut out, map_v) { sp => (remap_span_uses(dst, src_args, sp, map_v), true) };
+    let _ = rewrite_op_core(&mut out, map_v) {
+        sp => (remap_span_uses(dst, src_args, sp, map_v), true)
+    };
     out
 }
 
 pub fn rewrite_term_uses(term: &mut STerm, args: &mut Vec<usize>, map: fn(usize) -> usize) -> Bool {
     match(*term) {
         STerm::Unreachable => false,
-        STerm::Ret(v) => if(v != SNO) { let nv = map(v); if(nv != v) { *term = STerm::Ret(nv); true } else { false } } else { false },
+        STerm::Ret(v) =>
+            if(v != SNO) {
+                let nv = map(v);
+                if(nv != v) { *term = STerm::Ret(nv); true } else { false }
+            } else { false },
         STerm::Br(_, sp) => rewrite_span_uses(args, sp, map),
         STerm::CondBr(c, tb, tsp, fb, fsp) =>
-            let (nc, ch1, ch2) = (map(c), rewrite_span_uses(args, tsp, map), rewrite_span_uses(args, fsp, map));
-            if(nc != c) { *term = STerm::CondBr(nc, tb, tsp, fb, fsp); true } else { ch1 or { ch2 } },
+            let (nc, ch1, ch2) = (
+                map(c),
+                rewrite_span_uses(args, tsp, map),
+                rewrite_span_uses(args, fsp, map)
+            );
+            if(nc != c) { *term = STerm::CondBr(nc, tb, tsp, fb, fsp); true }
+            else { ch1 or { ch2 } },
         STerm::Switch(v, db, dsp, cs) =>
             let (nv, ch1) = (map(v), rewrite_span_uses(args, dsp, map));
             if(nv != v) { *term = STerm::Switch(nv, db, dsp, cs); true } else { ch1 }
@@ -148,7 +217,10 @@ pub fn new_alias_table(nv: usize) -> AliasTable { AliasTable { map: Vec::filled(
 
 pub fn resolve_alias(alias: &Vec<usize>, mut v: usize) -> usize {
     let mut s = 0usize;
-    while({ v < alias.len() and { alias[v] != SNO } and { alias[v] != v } and { s < 64 } }) { v = alias[v]; s = s + 1 };
+    while({ v < alias.len() and { alias[v] != SNO } and { alias[v] != v } and { s < 64 } }) {
+        v = alias[v];
+        s = s + 1
+    };
     v
 }
 
@@ -156,7 +228,10 @@ pub fn alias_resolve(at: &AliasTable, v: usize) -> usize { resolve_alias(&at.map
 
 pub fn bind_alias(at: &mut AliasTable, from: usize, to: usize) -> Bool {
     let dst = resolve_alias(&at.map, to);
-    if(from != SNO and { from < at.map.len() } and { dst != from } and { at.map[from] != dst }) { at.map[from] = dst; true } else { false }
+    if(from != SNO and { from < at.map.len() } and { dst != from } and { at.map[from] != dst }) {
+        at.map[from] = dst;
+        true
+    } else { false }
 }
 
 pub fn kill_with_alias(f: &mut SFn, at: &mut AliasTable, ii: usize, target: usize) -> Bool {
@@ -173,7 +248,13 @@ pub fn match_const_i64(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<i64> {
 
 pub fn copy_root(f: &SFn, def_i: &Vec<usize>, v0: usize) -> usize {
     let mut cur = v0;
-    for(0..8) { _ => match(match_op(f, def_i, cur)) { Some(SOp::Copy(a)) => cur = a, _ => return(cur, @copy_root) } };
+    for(0..8) {
+        _ =>
+            match(match_op(f, def_i, cur)) {
+                Some(SOp::Copy(a)) => cur = a,
+                _ => return(cur, @copy_root)
+            }
+    };
     cur
 }
 
@@ -193,33 +274,43 @@ pub fn rewrite_block_term_uses(f: &mut SFn, bi: usize, alias: &Vec<usize>) -> Bo
 
 pub fn rewrite_sfn_uses_from(f: &mut SFn, start_bb: usize, alias: &Vec<usize>) -> Bool {
     let mut changed = false;
-    for(start_bb..f.blocks.len()) { bi =>
-        for(0..f.blocks[bi].insts.len()) { k =>
-            let ii = f.blocks[bi].insts[k];
-            if(not(f.insts[ii].dead) and { rewrite_inst_uses(f, ii, alias) }) { changed = true };
-        };
-        if(rewrite_block_term_uses(f, bi, alias)) { changed = true };
+    for(start_bb..f.blocks.len()) {
+        bi =>
+            for(0..f.blocks[bi].insts.len()) {
+                k =>
+                    let ii = f.blocks[bi].insts[k];
+                    if(not(f.insts[ii].dead) and { rewrite_inst_uses(f, ii, alias) }) {
+                        changed = true
+                    };
+            };
+            if(rewrite_block_term_uses(f, bi, alias)) { changed = true };
     };
     changed
 }
 
-pub fn rewrite_sfn_uses(f: &mut SFn, alias: &Vec<usize>) -> Bool { rewrite_sfn_uses_from(f, 0, alias) }
+pub fn rewrite_sfn_uses(f: &mut SFn, alias: &Vec<usize>) -> Bool {
+    rewrite_sfn_uses_from(f, 0, alias)
+}
 
 pub fn count_sfn_uses_reach(f: &SFn, reach: &Vec<Bool>) -> Vec<usize> {
     let nv = f.val_tys.len();
     let mut cnt = Vec::filled(nv, 0usize);
     let add = fn(v: usize) { if(v < nv) { cnt[v] = cnt[v] + 1 }; };
     for(0..f.blocks.len()) { bi => if(reach[bi]) {
-        for(0..f.blocks[bi].insts.len()) { k =>
-            let ins = f.insts[f.blocks[bi].insts[k]];
-            if(not(ins.dead)) { visit_op_uses(&ins.op, &f.args, add) };
+        for(0..f.blocks[bi].insts.len()) {
+            k =>
+                let ins = f.insts[f.blocks[bi].insts[k]];
+                if(not(ins.dead)) { visit_op_uses(&ins.op, &f.args, add) };
         };
         visit_term_uses(&f.blocks[bi].term, &f.args, add)
     }; };
     cnt
 }
 
-pub fn count_sfn_uses(f: &SFn) -> Vec<usize> { let (_, reach) = compute_rpo(f); count_sfn_uses_reach(f, &reach) }
+pub fn count_sfn_uses(f: &SFn) -> Vec<usize> {
+    let (_, reach) = compute_rpo(f);
+    count_sfn_uses_reach(f, &reach)
+}
 
 // ---------------------------------------------------------------- Shared CFG & Dominator Context (`SsaCfg`)
 
@@ -227,16 +318,21 @@ pub fn term_succs(f: &SFn, t: STerm, out: &mut Vec<usize>) {
     match(t) {
         STerm::Br(b, _) => Vec::push(out, b),
         STerm::CondBr(_, tb, _, fb, _) => Vec::push(out, tb); if(fb != tb) { Vec::push(out, fb) };,
-        STerm::Switch(_, db, _, cs) => Vec::push(out, db); for(0..cs.len) { i => Vec::push(out, f.sw_cases[cs.start + i].1) },
+        STerm::Switch(_, db, _, cs) =>
+            Vec::push(out, db);
+            for(0..cs.len) { i => Vec::push(out, f.sw_cases[cs.start + i].1) },
         _ => ()
     }
 }
 
 pub fn build_def_i(f: &SFn) -> Vec<usize> {
     let mut def_i = Vec::filled(f.val_tys.len(), SNO);
-    for(0..f.blocks.len()) { bi => for(0..f.blocks[bi].insts.len()) { k =>
-        let ii = f.blocks[bi].insts[k];
-        if(not(f.insts[ii].dead) and { f.insts[ii].res != SNO }) { def_i[f.insts[ii].res] = ii };
+    for(0..f.blocks.len()) { bi => for(0..f.blocks[bi].insts.len()) {
+        k =>
+            let ii = f.blocks[bi].insts[k];
+            if(not(f.insts[ii].dead) and { f.insts[ii].res != SNO }) {
+                def_i[f.insts[ii].res] = ii
+            };
     } };
     def_i
 }
@@ -251,7 +347,11 @@ fn rpo_from_succs(nb: usize, succs: &Vec<Vec<usize>>) -> (Vec<usize>, Vec<Bool>)
         let top = st_b.len() - 1; let (b, si) = (st_b[top], st_i[top]);
         if(si < succs[b].len()) {
             st_i[top] = si + 1; let nx = succs[b][si];
-            if(nx < nb and { not(vis[nx]) }) { vis[nx] = true; Vec::push(&mut st_b, nx); Vec::push(&mut st_i, 0) };
+            if(nx < nb and { not(vis[nx]) }) {
+                vis[nx] = true;
+                Vec::push(&mut st_b, nx);
+                Vec::push(&mut st_i, 0)
+            };
         } else { let _ = Vec::pop(&mut st_b); let _ = Vec::pop(&mut st_i); Vec::push(&mut post, b) }
     };
     let n = post.len();
@@ -262,40 +362,61 @@ pub fn compute_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
     let nb = f.blocks.len();
     if(nb == 0) { return((Vec::new(), Vec::new()), @compute_rpo) };
     if(nb == 1) { return((Vec::from_array([0usize]), Vec::from_array([true])), @compute_rpo) };
-    let succs = map_n(nb) { bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss };
+    let succs = map_n(nb) {
+        bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss
+    };
     rpo_from_succs(nb, &succs)
 }
 
 pub struct SsaCfg {
     pub rpo: Vec<usize>, pub rpo_num: Vec<usize>, pub reach: Vec<Bool>,
-    pub preds: Vec<Vec<usize>>, pub succs: Vec<Vec<usize>>, pub def_i: Vec<usize>, pub def_bb: Vec<usize>
+    pub preds: Vec<Vec<usize>>,
+    pub succs: Vec<Vec<usize>>,
+    pub def_i: Vec<usize>,
+    pub def_bb: Vec<usize>
 }
 
 pub fn compute_cfg(f: &SFn) -> SsaCfg {
     let (nb, nv) = (f.blocks.len(), f.val_tys.len());
-    let succs = map_n(nb) { bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss };
+    let succs = map_n(nb) {
+        bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss
+    };
     let (rpo, reach) = rpo_from_succs(nb, &succs);
     let mut rpo_num = Vec::filled(nb, SNO);
     for(0..rpo.len()) { ri => rpo_num[rpo[ri]] = ri };
     let mut preds = map_n(nb) { _ => Vec::new() };
     if(nb > 1) {
         for(0..nb) { bi => if(reach[bi]) {
-            for(0..succs[bi].len()) { k =>
-                let s = succs[bi][k];
-                if(s < nb and { not(preds[s].contains(&bi)) }) { Vec::push(&mut preds[s], bi) };
+            for(0..succs[bi].len()) {
+                k =>
+                    let s = succs[bi][k];
+                    if(s < nb and { not(preds[s].contains(&bi)) }) { Vec::push(&mut preds[s], bi) };
             }
         }; };
     };
     let (mut def_i, mut def_bb) = (Vec::filled(nv, SNO), Vec::filled(nv, SNO));
-    for(0..rpo.len()) { ri =>
-        let bi = rpo[ri];
-        for(0..f.blocks[bi].params.len()) { pi => def_bb[f.blocks[bi].params[pi]] = bi };
-        for(0..f.blocks[bi].insts.len()) { k =>
-            let ii = f.blocks[bi].insts[k];
-            if(not(f.insts[ii].dead) and { f.insts[ii].res != SNO }) { def_i[f.insts[ii].res] = ii; def_bb[f.insts[ii].res] = bi };
-        }
+    for(0..rpo.len()) {
+        ri =>
+            let bi = rpo[ri];
+            for(0..f.blocks[bi].params.len()) { pi => def_bb[f.blocks[bi].params[pi]] = bi };
+            for(0..f.blocks[bi].insts.len()) {
+                k =>
+                    let ii = f.blocks[bi].insts[k];
+                    if(not(f.insts[ii].dead) and { f.insts[ii].res != SNO }) {
+                        def_i[f.insts[ii].res] = ii;
+                        def_bb[f.insts[ii].res] = bi
+                    };
+            }
     };
-    SsaCfg { rpo: rpo, rpo_num: rpo_num, reach: reach, preds: preds, succs: succs, def_i: def_i, def_bb: def_bb }
+    SsaCfg {
+        rpo: rpo,
+        rpo_num: rpo_num,
+        reach: reach,
+        preds: preds,
+        succs: succs,
+        def_i: def_i,
+        def_bb: def_bb
+    }
 }
 
 pub fn compute_idom(cfg: &SsaCfg) -> Vec<usize> {
@@ -305,25 +426,34 @@ pub fn compute_idom(cfg: &SsaCfg) -> Vec<usize> {
     let mut changed = true;
     while({ changed }) {
         changed = false;
-        for(0..cfg.rpo.len()) { ri =>
-            let b = cfg.rpo[ri];
-            if(b != 0) {
-                let mut new_id = SNO;
-                for(0..cfg.preds[b].len()) { pi =>
-                    let p = cfg.preds[b][pi];
-                    if(idom[p] != SNO) {
-                        if(new_id == SNO) { new_id = p } else {
-                            let (mut f1, mut f2) = (p, new_id);
-                            while({ f1 != f2 }) {
-                                while({ cfg.rpo_num[f1] > cfg.rpo_num[f2] }) { f1 = idom[f1] };
-                                while({ cfg.rpo_num[f2] > cfg.rpo_num[f1] }) { f2 = idom[f2] }
+        for(0..cfg.rpo.len()) {
+            ri =>
+                let b = cfg.rpo[ri];
+                if(b != 0) {
+                    let mut new_id = SNO;
+                    for(0..cfg.preds[b].len()) {
+                        pi =>
+                            let p = cfg.preds[b][pi];
+                            if(idom[p] != SNO) {
+                                if(new_id == SNO) { new_id = p } else {
+                                    let (mut f1, mut f2) = (p, new_id);
+                                    while({ f1 != f2 }) {
+                                        while({ cfg.rpo_num[f1] > cfg.rpo_num[f2] }) {
+                                            f1 = idom[f1]
+                                        };
+                                        while({ cfg.rpo_num[f2] > cfg.rpo_num[f1] }) {
+                                            f2 = idom[f2]
+                                        }
+                                    };
+                                    new_id = f1
+                                }
                             };
-                            new_id = f1
-                        }
+                    };
+                    if(new_id != SNO and { new_id != idom[b] }) {
+                        idom[b] = new_id;
+                        changed = true
                     };
                 };
-                if(new_id != SNO and { new_id != idom[b] }) { idom[b] = new_id; changed = true };
-            };
         }
     };
     idom
@@ -337,27 +467,45 @@ pub fn dominates(idom: &Vec<usize>, a: usize, mut b: usize) -> Bool {
 pub fn compute_dom_kids(idom: &Vec<usize>) -> Vec<Vec<usize>> {
     let nb = idom.len();
     let mut kids = map_n(nb) { _ => Vec::new() };
-    for(0..nb) { bi => if(bi != 0 and { idom[bi] != SNO } and { idom[bi] < nb }) { Vec::push(&mut kids[idom[bi]], bi) }; };
+    for(0..nb) {
+        bi =>
+            if(bi != 0 and { idom[bi] != SNO } and { idom[bi] < nb }) {
+                Vec::push(&mut kids[idom[bi]], bi)
+            };
+    };
     kids
 }
 
-pub fn natural_loop(cfg: &SsaCfg, idom: &Vec<usize>, header: usize) -> (Vec<Bool>, Vec<usize>, Vec<usize>) {
+pub fn natural_loop(cfg: &SsaCfg, idom: &Vec<usize>, header: usize) -> (
+    Vec<Bool>,
+    Vec<usize>,
+    Vec<usize>
+) {
     let nb = cfg.reach.len();
-    let latches = filter_map_n(cfg.preds[header].len()) { pi =>
-        let p = cfg.preds[header][pi];
-        if(dominates(idom, header, p)) { Some(p) } else { None }
+    let latches = filter_map_n(cfg.preds[header].len()) {
+        pi =>
+            let p = cfg.preds[header][pi];
+            if(dominates(idom, header, p)) { Some(p) } else { None }
     };
     let mut in_loop = Vec::filled(nb, false);
     if(latches.len() == 0) { return((in_loop, latches, Vec::new()), @natural_loop) };
     in_loop[header] = true;
     let mut wl: Vec<usize> = Vec::new();
-    for(0..latches.len()) { i => let l = latches[i]; if(not(in_loop[l])) { in_loop[l] = true; Vec::push(&mut wl, l) }; };
-    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) { cur =>
-        for(0..cfg.preds[cur].len()) { pi => let p = cfg.preds[cur][pi]; if(not(in_loop[p])) { in_loop[p] = true; Vec::push(&mut wl, p) }; }
+    for(0..latches.len()) {
+        i => let l = latches[i]; if(not(in_loop[l])) { in_loop[l] = true; Vec::push(&mut wl, l) };
+    };
+    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) {
+        cur =>
+            for(0..cfg.preds[cur].len()) {
+                pi =>
+                    let p = cfg.preds[cur][pi];
+                    if(not(in_loop[p])) { in_loop[p] = true; Vec::push(&mut wl, p) };
+            }
     }; };
-    let out_preds = filter_map_n(cfg.preds[header].len()) { pi =>
-        let p = cfg.preds[header][pi];
-        if(not(in_loop[p])) { Some(p) } else { None }
+    let out_preds = filter_map_n(cfg.preds[header].len()) {
+        pi =>
+            let p = cfg.preds[header][pi];
+            if(not(in_loop[p])) { Some(p) } else { None }
     };
     (in_loop, latches, out_preds)
 }
@@ -371,7 +519,9 @@ pub trait Lattice {
 
 impl Lattice for Bool {
     fn bot() -> Bool { false }
-    fn join(dst: &mut Bool, src: &Bool) -> Bool { if(*src and { not(*dst) }) { *dst = true; true } else { false } }
+    fn join(dst: &mut Bool, src: &Bool) -> Bool {
+        if(*src and { not(*dst) }) { *dst = true; true } else { false }
+    }
 }
 
 pub struct Mask64Lat { pub bits: u64 }
@@ -410,7 +560,8 @@ impl Lattice for FlatOff {
     fn join(dst: &mut FlatOff, src: &FlatOff) -> Bool {
         let nxt = match((*dst, *src)) {
             (FlatOff::Bot, s) => s, (d, FlatOff::Bot) => d,
-            (FlatOff::At(b1, o1), FlatOff::At(b2, o2)) => if(b1 == b2 and { o1 == o2 }) { FlatOff::At(b1, o1) } else { FlatOff::Top },
+            (FlatOff::At(b1, o1), FlatOff::At(b2, o2)) =>
+                if(b1 == b2 and { o1 == o2 }) { FlatOff::At(b1, o1) } else { FlatOff::Top },
             _ => FlatOff::Top
         };
         let same = match((*dst, nxt)) {
@@ -420,7 +571,9 @@ impl Lattice for FlatOff {
         if(not(same)) { *dst = nxt; true } else { false }
     }
 }
-pub fn flat_off_of(v: FlatOff) -> (usize, i64) { match(v) { FlatOff::At(b, o) => (b, o), _ => (SNO, 0i64) } }
+pub fn flat_off_of(v: FlatOff) -> (usize, i64) {
+    match(v) { FlatOff::At(b, o) => (b, o), _ => (SNO, 0i64) }
+}
 
 // Block-level forward RPO dirty-worklist fixed-point solver (`in_state[bb]`).
 pub fn solve_forward_rpo<L: Lattice>(
@@ -436,20 +589,26 @@ pub fn solve_forward_rpo<L: Lattice>(
     let (mut min_ri, mut any_dirty) = (0usize, true);
     while({ any_dirty }) {
         any_dirty = false; let start = min_ri; min_ri = nr;
-        for(start..nr) { ri =>
-            let b = cfg.rpo[ri];
-            if(dirty[b]) {
-                dirty[b] = false;
-                let out_b = transfer(f, b, &in_st[b]);
-                for(0..cfg.succs[b].len()) { si =>
-                    let s = cfg.succs[b][si];
-                    if(s < nb and { cfg.reach[s] } and { Lattice::join(&mut in_st[s], &out_b) }) {
-                        dirty[s] = true;
-                        let sri = cfg.rpo_num[s];
-                        if(sri <= ri) { any_dirty = true; if(sri < min_ri) { min_ri = sri }; };
-                    };
-                }
-            };
+        for(start..nr) {
+            ri =>
+                let b = cfg.rpo[ri];
+                if(dirty[b]) {
+                    dirty[b] = false;
+                    let out_b = transfer(f, b, &in_st[b]);
+                    for(0..cfg.succs[b].len()) {
+                        si =>
+                            let s = cfg.succs[b][si];
+                            if(s < nb and { cfg.reach[s] }
+                                and { Lattice::join(&mut in_st[s], &out_b) }) {
+                                dirty[s] = true;
+                                let sri = cfg.rpo_num[s];
+                                if(sri <= ri) {
+                                    any_dirty = true;
+                                    if(sri < min_ri) { min_ri = sri };
+                                };
+                            };
+                    }
+                };
         }
     };
     in_st
@@ -473,13 +632,18 @@ pub fn solve_backward_worklist<L: Lattice>(
             if(dirty[b]) {
                 dirty[b] = false;
                 let in_b = transfer(f, b, &out_st[b]);
-                for(0..cfg.preds[b].len()) { pi =>
-                    let p = cfg.preds[b][pi];
-                    if(p < nb and { cfg.reach[p] } and { Lattice::join(&mut out_st[p], &in_b) }) {
-                        dirty[p] = true;
-                        let pri = cfg.rpo_num[p];
-                        if(pri >= ri) { any_dirty = true; if(pri + 1 > max_ri) { max_ri = pri + 1 }; };
-                    };
+                for(0..cfg.preds[b].len()) {
+                    pi =>
+                        let p = cfg.preds[b][pi];
+                        if(p < nb and { cfg.reach[p] }
+                            and { Lattice::join(&mut out_st[p], &in_b) }) {
+                            dirty[p] = true;
+                            let pri = cfg.rpo_num[p];
+                            if(pri >= ri) {
+                                any_dirty = true;
+                                if(pri + 1 > max_ri) { max_ri = pri + 1 };
+                            };
+                        };
                 }
             };
         }
@@ -498,57 +662,89 @@ pub fn solve_value_forward<L: Lattice>(
     let mut is_phi = Vec::filled(nv, false);
     let mut phi_in: Vec<Vec<usize>> = map_n(nv) { _ => Vec::new() };
     let mut users: Vec<Vec<usize>> = map_n(nv) { _ => Vec::new() };
-    for(0..cfg.rpo.len()) { ri =>
-        let bi = cfg.rpo[ri];
-        if(bi != 0) { for(0..f.blocks[bi].params.len()) { pi => is_phi[f.blocks[bi].params[pi]] = true } };
-        for(0..f.blocks[bi].insts.len()) { k =>
-            let ins = f.insts[f.blocks[bi].insts[k]];
-            if(not(ins.dead) and { ins.res != SNO }) {
-                let res = ins.res;
-                visit_op_uses(&ins.op, &f.args) { u => if(u < nv and { not(users[u].contains(&res)) }) { Vec::push(&mut users[u], res) }; }
+    for(0..cfg.rpo.len()) {
+        ri =>
+            let bi = cfg.rpo[ri];
+            if(bi != 0) {
+                for(0..f.blocks[bi].params.len()) { pi => is_phi[f.blocks[bi].params[pi]] = true }
             };
-        };
-        for_term_edge_args(&f.blocks[bi].term) { tb, sp =>
-            if(tb != 0 and { tb < nb } and { cfg.reach[tb] }) {
-                let np = f.blocks[tb].params.len();
-                for(0..(if(sp.len < np) { sp.len } else { np })) { pi =>
-                    let (pv, av) = (f.blocks[tb].params[pi], f.args[sp.start + pi]);
-                    if(av < nv) {
-                        if(not(phi_in[pv].contains(&av))) { Vec::push(&mut phi_in[pv], av) };
-                        if(not(users[av].contains(&pv))) { Vec::push(&mut users[av], pv) };
+            for(0..f.blocks[bi].insts.len()) {
+                k =>
+                    let ins = f.insts[f.blocks[bi].insts[k]];
+                    if(not(ins.dead) and { ins.res != SNO }) {
+                        let res = ins.res;
+                        visit_op_uses(&ins.op, &f.args) {
+                            u =>
+                                if(u < nv and { not(users[u].contains(&res)) }) {
+                                    Vec::push(&mut users[u], res)
+                                };
+                        }
                     };
-                }
             };
-        }
+            for_term_edge_args(&f.blocks[bi].term) {
+                tb, sp =>
+                    if(tb != 0 and { tb < nb } and { cfg.reach[tb] }) {
+                        let np = f.blocks[tb].params.len();
+                        for(0..(if(sp.len < np) { sp.len } else { np })) {
+                            pi =>
+                                let (pv, av) = (f.blocks[tb].params[pi], f.args[sp.start + pi]);
+                                if(av < nv) {
+                                    if(not(phi_in[pv].contains(&av))) {
+                                        Vec::push(&mut phi_in[pv], av)
+                                    };
+                                    if(not(users[av].contains(&pv))) {
+                                        Vec::push(&mut users[av], pv)
+                                    };
+                                };
+                        }
+                    };
+            }
     };
     let (mut in_wl, mut wl) = (Vec::filled(nv, false), Vec::new());
     let push_users = fn(v: usize) {
-        for(0..users[v].len()) { k => let u = users[v][k]; if(not(in_wl[u])) { in_wl[u] = true; Vec::push(&mut wl, u) }; }
+        for(0..users[v].len()) {
+            k => let u = users[v][k]; if(not(in_wl[u])) { in_wl[u] = true; Vec::push(&mut wl, u) };
+        }
     };
     let eval_phi = fn(pv: usize) -> Bool {
         let mut ch = false;
-        for(0..phi_in[pv].len()) { k => let src = vals[phi_in[pv][k]]; if(Lattice::join(&mut vals[pv], &src)) { ch = true }; };
+        for(0..phi_in[pv].len()) {
+            k =>
+                let src = vals[phi_in[pv][k]];
+                if(Lattice::join(&mut vals[pv], &src)) { ch = true };
+        };
         ch
     };
-    for(0..f.blocks[0].params.len()) { pi =>
-        let pv = f.blocks[0].params[pi]; let nv_l = transfer(f, cfg, pv, &vals);
-        if(Lattice::join(&mut vals[pv], &nv_l)) { push_users(pv) };
+    for(0..f.blocks[0].params.len()) {
+        pi =>
+            let pv = f.blocks[0].params[pi]; let nv_l = transfer(f, cfg, pv, &vals);
+            if(Lattice::join(&mut vals[pv], &nv_l)) { push_users(pv) };
     };
-    for(0..cfg.rpo.len()) { ri =>
-        let bi = cfg.rpo[ri];
-        if(bi != 0) { for(0..f.blocks[bi].params.len()) { pi => let pv = f.blocks[bi].params[pi]; if(eval_phi(pv)) { push_users(pv) }; } };
-        for(0..f.blocks[bi].insts.len()) { k =>
-            let ins = f.insts[f.blocks[bi].insts[k]];
-            if(not(ins.dead) and { ins.res != SNO }) {
-                let nv_l = transfer(f, cfg, ins.res, &vals);
-                if(Lattice::join(&mut vals[ins.res], &nv_l)) { push_users(ins.res) };
+    for(0..cfg.rpo.len()) {
+        ri =>
+            let bi = cfg.rpo[ri];
+            if(bi != 0) {
+                for(0..f.blocks[bi].params.len()) {
+                    pi => let pv = f.blocks[bi].params[pi]; if(eval_phi(pv)) { push_users(pv) };
+                }
             };
-        }
+            for(0..f.blocks[bi].insts.len()) {
+                k =>
+                    let ins = f.insts[f.blocks[bi].insts[k]];
+                    if(not(ins.dead) and { ins.res != SNO }) {
+                        let nv_l = transfer(f, cfg, ins.res, &vals);
+                        if(Lattice::join(&mut vals[ins.res], &nv_l)) { push_users(ins.res) };
+                    };
+            }
     };
-    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) { v =>
-        in_wl[v] = false;
-        let ch = if(is_phi[v]) { eval_phi(v) } else { let nv_l = transfer(f, cfg, v, &vals); Lattice::join(&mut vals[v], &nv_l) };
-        if(ch) { push_users(v) };
+    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) {
+        v =>
+            in_wl[v] = false;
+            let ch = if(is_phi[v]) { eval_phi(v) } else {
+                let nv_l = transfer(f, cfg, v, &vals);
+                Lattice::join(&mut vals[v], &nv_l)
+            };
+            if(ch) { push_users(v) };
     }; };
     vals
 }
@@ -561,25 +757,37 @@ pub fn solve_value_backward<L: Lattice>(
     if(nv == 0 or { seed_ids.len() == 0 }) { return(vals, @solve_value_backward) };
     let (mut bp_bb, mut bp_ix) = (Vec::filled(nv, SNO), Vec::filled(nv, 0usize));
     let mut in_e = map_n(nb) { _ => Vec::new() };
-    for(0..cfg.rpo.len()) { ri =>
-        let bi = cfg.rpo[ri];
-        for(0..f.blocks[bi].params.len()) { pi => let v = f.blocks[bi].params[pi]; bp_bb[v] = bi; bp_ix[v] = pi };
-        for_term_edge_args(&f.blocks[bi].term) { tb, sp => if(tb < nb) { Vec::push(&mut in_e[tb], sp) }; }
+    for(0..cfg.rpo.len()) {
+        ri =>
+            let bi = cfg.rpo[ri];
+            for(0..f.blocks[bi].params.len()) {
+                pi => let v = f.blocks[bi].params[pi]; bp_bb[v] = bi; bp_ix[v] = pi
+            };
+            for_term_edge_args(&f.blocks[bi].term) {
+                tb, sp => if(tb < nb) { Vec::push(&mut in_e[tb], sp) };
+            }
     };
     let (mut in_wl, mut wl) = (Vec::filled(nv, false), Vec::with_capacity(seed_ids.len()));
-    for(0..seed_ids.len()) { i => let v = seed_ids[i]; if(v < nv and { not(in_wl[v]) }) { in_wl[v] = true; Vec::push(&mut wl, v) }; };
-    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) { v =>
-        in_wl[v] = false; let fact = vals[v];
-        let prop = fn(u: usize) {
-            if(u < nv and { Lattice::join(&mut vals[u], &fact) } and { not(in_wl[u]) }) {
-                in_wl[u] = true; Vec::push(&mut wl, u)
+    for(0..seed_ids.len()) {
+        i =>
+            let v = seed_ids[i];
+            if(v < nv and { not(in_wl[v]) }) { in_wl[v] = true; Vec::push(&mut wl, v) };
+    };
+    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) {
+        v =>
+            in_wl[v] = false; let fact = vals[v];
+            let prop = fn(u: usize) {
+                if(u < nv and { Lattice::join(&mut vals[u], &fact) } and { not(in_wl[u]) }) {
+                    in_wl[u] = true; Vec::push(&mut wl, u)
+                };
             };
-        };
-        if(cfg.def_i[v] != SNO) { visit_op_uses(&f.insts[cfg.def_i[v]].op, &f.args, prop) }
-        else { if(bp_bb[v] != SNO and { bp_bb[v] != 0 }) {
-            let (ob, pi) = (bp_bb[v], bp_ix[v]);
-            for(0..in_e[ob].len()) { ei => let sp = in_e[ob][ei]; if(pi < sp.len) { prop(f.args[sp.start + pi]) }; }
-        }; }
+            if(cfg.def_i[v] != SNO) { visit_op_uses(&f.insts[cfg.def_i[v]].op, &f.args, prop) }
+            else { if(bp_bb[v] != SNO and { bp_bb[v] != 0 }) {
+                let (ob, pi) = (bp_bb[v], bp_ix[v]);
+                for(0..in_e[ob].len()) {
+                    ei => let sp = in_e[ob][ei]; if(pi < sp.len) { prop(f.args[sp.start + pi]) };
+                }
+            }; }
     }; };
     vals
 }
@@ -590,14 +798,19 @@ pub fn solve_graph_worklist<L: Lattice>(
 ) -> Vec<L> where L: Use<[0, *]> {
     if(n == 0) { return(state, @solve_graph_worklist) };
     let (mut in_wl, mut wl) = (Vec::filled(n, true), map_n(n) { i => n - 1 - i });
-    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) { i =>
-        in_wl[i] = false; let nxt = step(i, &state);
-        if(Lattice::join(&mut state[i], &nxt)) {
-            for(0..rev_edges[i].len()) { k =>
-                let dep = rev_edges[i][k];
-                if(dep < n and { not(in_wl[dep]) }) { in_wl[dep] = true; Vec::push(&mut wl, dep) };
-            }
-        };
+    while({ wl.len() > 0 }) { if(Vec::pop(&mut wl)) {
+        i =>
+            in_wl[i] = false; let nxt = step(i, &state);
+            if(Lattice::join(&mut state[i], &nxt)) {
+                for(0..rev_edges[i].len()) {
+                    k =>
+                        let dep = rev_edges[i][k];
+                        if(dep < n and { not(in_wl[dep]) }) {
+                            in_wl[dep] = true;
+                            Vec::push(&mut wl, dep)
+                        };
+                }
+            };
     }; };
     state
 }

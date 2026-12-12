@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Diff-aware PR lint & format CI gate for Glorious sources.
+# Repo-wide & diff-aware lint & format CI gate for Glorious sources.
 #
 # Usage:
+#   tests/ci/pr-lint-fmt.sh --all              # Repo-wide mode: lint + fmt ALL tracked .glorious files
 #   tests/ci/pr-lint-fmt.sh --base <git-ref>   # PR / diff mode: lint + fmt changed .glorious files
 #   tests/ci/pr-lint-fmt.sh --files <f...>     # Explicit file mode: lint + fmt listed files
-#   tests/ci/pr-lint-fmt.sh                    # Push/Master mode: lint clean first-party packages + doccheck
+#   tests/ci/pr-lint-fmt.sh                    # Push/Master mode: repo-wide lint + fmt + doccheck
 #
 # Environment overrides:
 #   GLORIOUS        Path to glorious2 compiler binary
@@ -18,7 +19,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 usage() {
     cat <<'EOF'
-usage: tests/ci/pr-lint-fmt.sh [--base <git-ref>] [--files <file>...] [--max-line N] [--allow CODE]
+usage: tests/ci/pr-lint-fmt.sh [--all] [--base <git-ref>] [--files <file>...] [--max-line N] [--allow CODE]
 EOF
 }
 
@@ -48,6 +49,10 @@ declare -a explicit_files=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --all)
+            mode="all"
+            shift
+            ;;
         --base)
             if [ $# -lt 2 ]; then
                 echo "pr-lint-fmt: --base requires a git ref" >&2
@@ -147,13 +152,26 @@ ensure_fmt_bin() {
 is_excluded_fixture() {
     local rel=$1
     case "$rel" in
-        tests/ci/errcases/*|*/tests/ci/errcases/*|*_broken.glorious)
+        tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|*_broken.glorious)
             return 0
             ;;
         *)
             return 1
             ;;
     esac
+}
+
+collect_all_files() {
+    local rel
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        if is_excluded_fixture "$rel"; then
+            continue
+        fi
+        if [ -f "$root/$rel" ]; then
+            printf '%s\n' "$root/$rel"
+        fi
+    done < <(git -C "$root" ls-files '*.glorious')
 }
 
 check_file_set() {
@@ -164,7 +182,7 @@ check_file_set() {
     local failed=0
 
     echo "=== [1/2] glorious-lint --deny-warnings --max-line $max_line_pr (${#files[@]} file(s)) ==="
-    local -a lint_cmd=(timeout 30s "$lint_bin" --deny-warnings --max-line "$max_line_pr")
+    local -a lint_cmd=(timeout 120s "$lint_bin" --deny-warnings --max-line "$max_line_pr")
     if [ ${#extra_allows[@]} -gt 0 ]; then
         lint_cmd+=("${extra_allows[@]}")
     fi
@@ -180,7 +198,7 @@ check_file_set() {
     local fmt_out=""
     local fmt_rc=0
     set +e
-    fmt_out=$(timeout 30s "$fmt_bin" --check "${files[@]}" 2>&1)
+    fmt_out=$(timeout 120s "$fmt_bin" --check "${files[@]}" 2>&1)
     fmt_rc=$?
     set -e
     if [ "$fmt_rc" -eq 0 ]; then
@@ -194,6 +212,29 @@ check_file_set() {
 
     return "$failed"
 }
+
+if [ "$mode" = "all" ]; then
+    echo "=== Repo-wide lint & format gate (all tracked .glorious files) ==="
+    declare -a all_files=()
+    while IFS= read -r abs; do
+        [ -n "$abs" ] || continue
+        all_files+=("$abs")
+    done < <(collect_all_files)
+
+    if [ ${#all_files[@]} -eq 0 ]; then
+        echo "pr-lint-fmt: no tracked .glorious files found" >&2
+        exit 1
+    fi
+
+    lint_bin=$(ensure_lint_bin)
+    fmt_bin=$(ensure_fmt_bin)
+    if check_file_set "$lint_bin" "$fmt_bin" "${all_files[@]}"; then
+        echo "=== Repo-wide lint & format gate: PASS (${#all_files[@]} file(s)) ==="
+        exit 0
+    else
+        exit 1
+    fi
+fi
 
 if [ "$mode" = "pr" ]; then
     echo "=== PR diff gate against base: $base_ref ==="
@@ -241,36 +282,23 @@ if [ "$mode" = "files" ]; then
     fi
 fi
 
-# Push / Master mode: gate clean first-party packages + layout doccheck.
-echo "=== Push/Master lint & format gate ==="
+# Push / Master mode: full repo-wide lint & format + layout doccheck.
+echo "=== Push/Master repo-wide lint & format gate ==="
 lint_bin=$(ensure_lint_bin)
 fmt_bin=$(ensure_fmt_bin)
 
-echo "=== [1/4] Strict lint & fmt check on packages/tools/lint ==="
-timeout 30s "$lint_bin" --deny-warnings --max-line 120 "$root/packages/tools/lint"
-timeout 30s "$fmt_bin" --check "$root/packages/tools/lint/lint.glorious"
-echo "ok   packages/tools/lint passed all 14 rules + glorious-fmt --check"
+declare -a repo_files=()
+while IFS= read -r abs; do
+    [ -n "$abs" ] || continue
+    repo_files+=("$abs")
+done < <(collect_all_files)
 
-echo "=== [2/4] Clean packages & micro-examples gate ==="
-timeout 30s "$lint_bin" --deny-warnings --max-line 200 --allow GLINT014 "$root/packages/tools/android"
-timeout 30s "$lint_bin" --deny-warnings --max-line 240 --allow GLINT014 "$root/docs/site/micro"
-echo "ok   packages/tools/android & docs/site/micro passed"
+if ! check_file_set "$lint_bin" "$fmt_bin" "${repo_files[@]}"; then
+    exit 1
+fi
 
-echo "=== [3/4] First-party packages regression gate (serde, cli, regex, apps) ==="
-# Enforce zero warnings on GLINT001, GLINT004, GLINT005, GLINT007 (<=220), GLINT008, GLINT009,
-# GLINT012, and GLINT013 across packages/serde, packages/cli, packages/regex, and packages/apps.
-# Legacy backlog rules (GLINT002/003/006/010/011/014) are allowed here until those packages are
-# cleaned up; PR mode enforces ALL 14 rules on every newly touched file.
-timeout 30s "$lint_bin" --deny-warnings --max-line 220 \
-    --allow GLINT002,GLINT003,GLINT006,GLINT010,GLINT011,GLINT014 \
-    "$root/packages/serde" \
-    "$root/packages/cli" \
-    "$root/packages/regex" \
-    "$root/packages/apps"
-echo "ok   first-party packages regression gate passed"
-
-echo "=== [4/4] Formatter layout check (tests/ci/doccheck.sh) ==="
+echo "=== [3/3] Formatter layout check (tests/ci/doccheck.sh) ==="
 sh "$root/tests/ci/doccheck.sh"
 echo "ok   doccheck.sh passed"
 
-echo "=== Push/Master lint & format gate: PASS ==="
+echo "=== Push/Master repo-wide lint & format gate: PASS (${#repo_files[@]} file(s)) ==="

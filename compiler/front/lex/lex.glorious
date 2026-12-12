@@ -4,19 +4,55 @@
 
 use std::vec::{Vec};
 
-pub enum Kind { Space, Comment, Ident, Lifetime, Int, Float, Char, Text, Bytes, Byte, Op, Punct, Bad }
+pub enum Kind {
+    Space,
+    Comment,
+    Ident,
+    Lifetime,
+    Int,
+    Float,
+    Char,
+    Text,
+    Bytes,
+    Byte,
+    Op,
+    Punct,
+    Bad
+}
 impl Use<[0, *]> for Kind {}
 impl Eq for Kind { fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) } }
 
 pub fn kind_code(k: Kind) -> i64 {
-    match(k) { Space => 0, Comment => 1, Ident => 2, Lifetime => 3, Int => 4, Float => 5, Char => 6, Text => 7, Bytes => 8, Byte => 9, Op => 10, Punct => 11, Bad => 12 }
+    match(k) {
+        Space => 0,
+        Comment => 1,
+        Ident => 2,
+        Lifetime => 3,
+        Int => 4,
+        Float => 5,
+        Char => 6,
+        Text => 7,
+        Bytes => 8,
+        Byte => 9,
+        Op => 10,
+        Punct => 11,
+        Bad => 12
+    }
 }
 
 pub fn kind_from_code(c: u8) -> Kind {
-    if(c == 0u8) { Kind::Space } else if(c == 1u8) { Kind::Comment } else if(c == 2u8) { Kind::Ident }
-    else if(c == 3u8) { Kind::Lifetime } else if(c == 4u8) { Kind::Int } else if(c == 5u8) { Kind::Float }
-    else if(c == 6u8) { Kind::Char } else if(c == 7u8) { Kind::Text } else if(c == 8u8) { Kind::Bytes }
-    else if(c == 9u8) { Kind::Byte } else if(c == 10u8) { Kind::Op } else if(c == 11u8) { Kind::Punct }
+    if(c == 0u8) { Kind::Space }
+    else if(c == 1u8) { Kind::Comment }
+    else if(c == 2u8) { Kind::Ident }
+    else if(c == 3u8) { Kind::Lifetime }
+    else if(c == 4u8) { Kind::Int }
+    else if(c == 5u8) { Kind::Float }
+    else if(c == 6u8) { Kind::Char }
+    else if(c == 7u8) { Kind::Text }
+    else if(c == 8u8) { Kind::Bytes }
+    else if(c == 9u8) { Kind::Byte }
+    else if(c == 10u8) { Kind::Op }
+    else if(c == 11u8) { Kind::Punct }
     else { Kind::Bad }
 }
 
@@ -31,33 +67,66 @@ fn ident_start(b: i64) -> Bool { is_alpha(b) or { b == 95 } }
 fn ident_rest(b: i64) -> Bool { is_alpha(b) or { is_digit(b) } or { b == 95 } }
 fn is_space(b: i64) -> Bool { b == 32 or { b == 9 } or { b == 10 } or { b == 13 } }
 fn is_blank(b: i64) -> Bool { b == 32 or { b == 9 } }
-fn is_op(b: i64) -> Bool { b == 43 or { b == 45 } or { b == 42 } or { b == 47 } or { b == 60 } or { b == 62 } or { b == 61 } or { b == 33 } or { b == 38 } or { b == 124 } or { b == 37 } or { b == 94 } or { b == 126 } or { b == 63 } }
-fn is_punct(b: i64) -> Bool { b == 40 or { b == 41 } or { b == 123 } or { b == 125 } or { b == 91 } or { b == 93 } or { b == 44 } or { b == 59 } or { b == 46 } or { b == 64 } or { b == 35 } }
-fn utf8_width(b: i64) -> usize { if(b < 128) { 1 } else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 } }
-fn scan_space(src: &[u8], mut j: usize) -> usize { let n = src.len(); while({ j < n and { is_space(int(src[j])) } }) { j = j + 1 }; j }
-fn scan_blank(src: &[u8], mut j: usize) -> usize { let n = src.len(); while({ j < n and { is_blank(int(src[j])) } }) { j = j + 1 }; j }
-fn scan_ident(src: &[u8], mut j: usize) -> usize { let n = src.len(); while({ j < n and { ident_rest(int(src[j])) } }) { j = j + 1 }; j }
-fn scan_op(src: &[u8], mut j: usize) -> usize { let n = src.len(); while({ j < n and { is_op(int(src[j])) } }) { j = j + 1 }; j }
-fn scan_to_nl(src: &[u8], mut j: usize) -> usize { let n = src.len(); while({ j < n and { int(src[j]) != 10 } }) { j = j + 1 }; j }
+fn is_op(b: i64) -> Bool {
+    b == 43 or { b == 45 } or { b == 42 } or { b == 47 } or { b == 60 } or { b == 62 }
+        or { b == 61 } or { b == 33 } or { b == 38 } or { b == 124 } or { b == 37 } or { b == 94 }
+        or { b == 126 } or { b == 63 }
+}
+fn is_punct(b: i64) -> Bool {
+    b == 40 or { b == 41 } or { b == 123 } or { b == 125 } or { b == 91 } or { b == 93 }
+        or { b == 44 } or { b == 59 } or { b == 46 } or { b == 64 } or { b == 35 }
+}
+fn utf8_width(b: i64) -> usize {
+    if(b < 128) { 1 } else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 }
+}
+fn scan_space(src: &[u8], mut j: usize) -> usize {
+    let n = src.len();
+    while({ j < n and { is_space(int(src[j])) } }) { j = j + 1 };
+    j
+}
+fn scan_blank(src: &[u8], mut j: usize) -> usize {
+    let n = src.len();
+    while({ j < n and { is_blank(int(src[j])) } }) { j = j + 1 };
+    j
+}
+fn scan_ident(src: &[u8], mut j: usize) -> usize {
+    let n = src.len();
+    while({ j < n and { ident_rest(int(src[j])) } }) { j = j + 1 };
+    j
+}
+fn scan_op(src: &[u8], mut j: usize) -> usize {
+    let n = src.len();
+    while({ j < n and { is_op(int(src[j])) } }) { j = j + 1 };
+    j
+}
+fn scan_to_nl(src: &[u8], mut j: usize) -> usize {
+    let n = src.len();
+    while({ j < n and { int(src[j]) != 10 } }) { j = j + 1 };
+    j
+}
 fn slice_eq(src: &[u8], a: usize, b: usize, pat: &str) -> Bool {
     let p = pat.as_bytes();
     let plen = p.len();
     if(b - a != plen) { return(false, @slice_eq) };
-    let mut k = 0usize;
-    while({ k < plen }) {
-        if(src[a + k] != p[k]) { return(false, @slice_eq) };
-        k = k + 1
-    };
+    for(0usize..plen) { k =>
+        if(src[a + k] != p[k]) { return(false, @slice_eq) }; };
     true
 }
-pub fn digit_of(b: i64) -> i64 { if(is_digit(b)) { b - 48 } else if(b >= 97 and { b <= 102 }) { b - 87 } else if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 } }
+pub fn digit_of(b: i64) -> i64 {
+    if(is_digit(b)) { b - 48 }
+    else if(b >= 97 and { b <= 102 }) { b - 87 }
+    else if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 }
+}
 
 // Past digits of a base up to `end`, `_` between them: where they end, and how many.
 pub fn scan_digits(src: &[u8], mut j: usize, end: usize, base: i64) -> (usize, usize) {
     let (mut count, mut going) = (0, true);
     while({ going and { j < end } }) {
         let b = int(src[j]);
-        if(b == 95) { if(count > 0 and { j + 1 < end } and { digit_of(int(src[j + 1])) < base }) { j = j + 1 } else { going = false } }
+        if(b == 95) {
+            if(count > 0 and { j + 1 < end } and { digit_of(int(src[j + 1])) < base }) { j = j + 1 }
+            else { going = false }
+        }
         else if(digit_of(b) < base) { j = j + 1; count = count + 1 } else { going = false }
     };
     (j, count)
@@ -67,11 +136,16 @@ fn ret_if<T, L>(c: Bool, v: T, out: L) where L: Label<T> { if(c) { return(v, out
 // Past an escape after `\` at `i`: where it ends, or why it is invalid.
 fn escape_end(src: &[u8], i: usize, byte: Bool) -> Result<usize, &'static str> {
     let c = byte_at(src, i);
-    if(c == 110 or { c == 114 } or { c == 116 } or { c == 48 } or { c == 92 } or { c == 39 } or { c == 34 }) { return(Ok(i + 1), @escape_end) };
+    if(c == 110 or { c == 114 } or { c == 116 } or { c == 48 } or { c == 92 } or { c == 39 }
+        or { c == 34 }) { return(Ok(i + 1), @escape_end) };
     if(c == 120) {
         let (a, b) = (digit_of(byte_at(src, i + 1)), digit_of(byte_at(src, i + 2)));
-        if(a >= 16 or { b >= 16 }) { return(Err("`\\x` is followed by two digits in base 16"), @escape_end) };
-        if(a * 16 + b < 128 or { byte }) { Ok(i + 3) } else { Err("`\\x` is for the codes below 80") }
+        if(a >= 16 or { b >= 16 }) {
+            return(Err("`\\x` is followed by two digits in base 16"), @escape_end)
+        };
+        if(a * 16 + b < 128 or { byte }) { Ok(i + 3) } else {
+            Err("`\\x` is for the codes below 80")
+        }
     } else if(c == 117) {
         let err = Err("`\\u` is followed by `{`, digits in base 16, and `}`");
         if(byte_at(src, i + 1) != 123) { return(err, @escape_end) };
@@ -87,7 +161,12 @@ fn text_end(src: &[u8], mut j: usize, byte: Bool) -> Result<usize, (usize, &'sta
         let c = int(src[j]);
         if(c == 10) { out = Some(Err((j, "this text is not closed on its line"))) }
         else if(c == 34) { out = Some(Ok(j + 1)) }
-        else if(c == 92) { match(escape_end(src, j + 1, byte)) { Ok(k) => j = k, Err(why) => out = Some(Err((j + 1, why))) } }
+        else if(c == 92) {
+            match(escape_end(src, j + 1, byte)) {
+                Ok(k) => j = k,
+                Err(why) => out = Some(Err((j + 1, why)))
+            }
+        }
         else { j = j + 1 }
     };
     out else { Err((j, "this text is not closed")) }
@@ -104,13 +183,34 @@ fn comment_end(src: &[u8], mut j: usize) -> Option<usize> {
     if(depth == 0) { Some(j) } else { None }
 }
 
-fn tok_at(kind: Kind, start: usize, end: usize) -> Token { Token { kind: kind, start: start, end: end, why: "" } }
-fn tok_bad(start: usize, end: usize, why: &'static str) -> Token { Token { kind: Kind::Bad, start: start, end: if(end > start) { end } else { start + 1 }, why: why } }
-fn lex_text(src: &[u8], i: usize, body: usize, kind: Kind, byte: Bool) -> Token {
-    match(text_end(src, body, byte)) { Ok(j) => tok_at(kind, i, j), Err((j, why)) => tok_bad(i, j, why) }
+fn tok_at(kind: Kind, start: usize, end: usize) -> Token {
+    Token { kind: kind, start: start, end: end, why: "" }
 }
-fn close_quote(src: &[u8], i: usize, kind: Kind, end: Result<usize, &'static str>, msg: &'static str) -> Token {
-    match(end) { Ok(j) => if(byte_at(src, j) == 39) { tok_at(kind, i, j + 1) } else { tok_bad(i, j, msg) }, Err(why) => tok_bad(i, i + 2, why) }
+fn tok_bad(start: usize, end: usize, why: &'static str) -> Token {
+    Token {
+        kind: Kind::Bad,
+        start: start,
+        end: if(end > start) { end } else { start + 1 },
+        why: why
+    }
+}
+fn lex_text(src: &[u8], i: usize, body: usize, kind: Kind, byte: Bool) -> Token {
+    match(text_end(src, body, byte)) {
+        Ok(j) => tok_at(kind, i, j),
+        Err((j, why)) => tok_bad(i, j, why)
+    }
+}
+fn close_quote(
+    src: &[u8],
+    i: usize,
+    kind: Kind,
+    end: Result<usize, &'static str>,
+    msg: &'static str
+) -> Token {
+    match(end) {
+        Ok(j) => if(byte_at(src, j) == 39) { tok_at(kind, i, j + 1) } else { tok_bad(i, j, msg) },
+        Err(why) => tok_bad(i, i + 2, why)
+    }
 }
 
 // The token starting at `i`, with `after_dot` true iff the last non-trivia token was `.`.
@@ -121,36 +221,83 @@ fn next_token(src: &[u8], i: usize, after_dot: Bool) -> Token {
         if(c == 98 and { c1 == 34 }) { lex_text(src, i, i + 2, Kind::Bytes, true) }
         else if(c == 98 and { c1 == 39 }) {
             let c2 = byte_at(src, i + 2);
-            if(c2 >= 128) { let k = i + 2 + utf8_width(c2); tok_bad(i, if(byte_at(src, k) == 39) { k + 1 } else { k }, "a byte is a character below 128, or `\\xNN`") }
-            else { close_quote(src, i, Kind::Byte, if(c2 == 92) { escape_end(src, i + 3, true) } else if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) }, "a byte is closed with `'`") }
+            if(c2 >= 128) {
+                let k = i + 2 + utf8_width(c2);
+                tok_bad(
+                    i,
+                    if(byte_at(src, k) == 39) { k + 1 } else { k },
+                    "a byte is a character below 128, or `\\xNN`"
+                )
+            }
+            else {
+                close_quote(
+                    src,
+                    i,
+                    Kind::Byte,
+                    if(c2 == 92) { escape_end(src, i + 3, true) }
+                    else if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) },
+                    "a byte is closed with `'`"
+                )
+            }
         } else { tok_at(Kind::Ident, i, scan_ident(src, i + 1)) }
     } else if(is_punct(c)) { tok_at(Kind::Punct, i, i + 1) }
     else if(c == 58) { tok_at(Kind::Punct, i, if(c1 == 58) { i + 2 } else { i + 1 }) }
     else if(c == 47 and { c1 == 47 }) { tok_at(Kind::Comment, i, scan_to_nl(src, i + 2)) }
-    else if(c == 47 and { c1 == 42 }) { if(comment_end(src, i + 2)) { j => tok_at(Kind::Comment, i, j) } else { tok_bad(i, n, "this comment is not closed") } }
+    else if(c == 47 and { c1 == 42 }) {
+        if(comment_end(src, i + 2)) { j => tok_at(Kind::Comment, i, j) } else {
+            tok_bad(i, n, "this comment is not closed")
+        }
+    }
     else if(is_op(c)) { operator(src, i) }
     else if(is_digit(c)) { number(src, i, after_dot) }
     else if(c == 34) { lex_text(src, i, i + 1, Kind::Text, false) }
-    else if(c == 39 and { c1 == 92 }) { close_quote(src, i, Kind::Char, escape_end(src, i + 2, false), "a character is closed with `'`") }
-    else if(c == 39 and { i + 1 < n } and { byte_at(src, i + 1 + utf8_width(c1)) == 39 }) { tok_at(Kind::Char, i, i + 2 + utf8_width(c1)) }
+    else if(c == 39 and { c1 == 92 }) {
+        close_quote(
+            src,
+            i,
+            Kind::Char,
+            escape_end(src, i + 2, false),
+            "a character is closed with `'`"
+        )
+    }
+    else if(c == 39 and { i + 1 < n } and { byte_at(src, i + 1 + utf8_width(c1)) == 39 }) {
+        tok_at(Kind::Char, i, i + 2 + utf8_width(c1))
+    }
     else if(c == 39 and { ident_start(c1) }) { tok_at(Kind::Lifetime, i, scan_ident(src, i + 2)) }
     else { tok_bad(i, i + utf8_width(c), "unexpected character") }
 }
 
 fn number(src: &[u8], i: usize, after_point: Bool) -> Token {
     let (c, next) = (int(src[i]), byte_at(src, i + 1));
-    let base = if(c == 48 and { next == 120 }) { 16 } else if(c == 48 and { next == 98 }) { 2 } else if(c == 48 and { next == 111 }) { 8 } else { 10 };
+    let base = if(c == 48 and { next == 120 }) { 16 }
+    else if(c == 48 and { next == 98 }) { 2 }
+    else if(c == 48 and { next == 111 }) { 8 } else { 10 };
     let (mut j, count) = scan_digits(src, if(base == 10) { i } else { i + 2 }, src.len(), base);
-    ret_if(count == 0, Token { kind: Kind::Bad, start: i, end: j, why: "a number needs a digit after its base" }, @number);
+    ret_if(
+        count == 0,
+        Token { kind: Kind::Bad, start: i, end: j, why: "a number needs a digit after its base" },
+        @number
+    );
     let mut floating = false;
-    if(base == 10 and { not(after_point) } and { byte_at(src, j) == 46 } and { is_digit(byte_at(src, j + 1)) }) { j = scan_digits(src, j + 1, src.len(), 10).0; floating = true };
-    if(base == 10 and { not(after_point) } and { byte_at(src, j) == 101 or { byte_at(src, j) == 69 } }) {
+    if(base == 10 and { not(after_point) } and { byte_at(src, j) == 46 }
+        and { is_digit(byte_at(src, j + 1)) }) {
+        j = scan_digits(src, j + 1, src.len(), 10).0;
+        floating = true
+    };
+    if(base == 10 and { not(after_point) }
+        and { byte_at(src, j) == 101 or { byte_at(src, j) == 69 } }) {
         let signed = byte_at(src, j + 1) == 45 or { byte_at(src, j + 1) == 43 };
         let (k, ec) = scan_digits(src, if(signed) { j + 2 } else { j + 1 }, src.len(), 10);
         if(ec > 0) { j = k; floating = true };
     };
     let k = if(ident_start(byte_at(src, j))) { scan_ident(src, j + 1) } else { j };
-    tok_at(if(floating or { slice_eq(src, j, k, "f32") } or { slice_eq(src, j, k, "f64") }) { Kind::Float } else { Kind::Int }, i, k)
+    tok_at(
+        if(floating or { slice_eq(src, j, k, "f32") } or { slice_eq(src, j, k, "f64") }) {
+            Kind::Float
+        } else { Kind::Int },
+        i,
+        k
+    )
 }
 
 // Operator run, splitting `>>`/`<<`, `<&`, `[*&!-]<`, and `<*` before `const`/`mut`.
@@ -161,21 +308,37 @@ fn operator(src: &[u8], i: usize) -> Token {
     while({ same and { k < j } }) { if(int(src[k]) != c) { same = false }; k = k + 1 };
     let one = j > i + 1 and {
         (same and { c == 62 or { c == 60 } }) or { c == 60 and { c1 == 38 } }
-            or { c == 60 and { j == i + 2 } and { c1 == 42 } and { let w = scan_blank(src, j); let e = scan_ident(src, w); slice_eq(src, w, e, "const") or { slice_eq(src, w, e, "mut") } } }
-            or { (c == 42 or { c == 38 } or { c == 33 } or { c == 45 }) and { c1 == 60 } }
+            or {
+                c == 60 and { j == i + 2 } and { c1 == 42 }
+                    and {
+                        let w = scan_blank(src, j);
+                        let e = scan_ident(src, w);
+                        slice_eq(src, w, e, "const") or { slice_eq(src, w, e, "mut") }
+                    }
+            } or { (c == 42 or { c == 38 } or { c == 33 } or { c == 45 }) and { c1 == 60 } }
     };
     let end = if(one) { i + 1 } else { j };
     let w = end - i;
-    let punct = (w == 1 and { c == 61 }) or { w == 2 and { (c == 61 or { c == 45 }) and { c1 == 62 } } };
+    let punct = (w == 1 and { c == 61 })
+        or { w == 2 and { (c == 61 or { c == 45 }) and { c1 == 62 } } };
     tok_at(if(punct) { Kind::Punct } else { Kind::Op }, i, end)
 }
 
 pub fn lex(text: &str) -> Vec<Token> {
-    let (src, mut out, mut after_dot): (&[u8], Vec<Token>, Bool) = (text.as_bytes(), Vec::with_capacity(text.len() / 3 + 16), false);
-    let mut i = if(src.len() >= 3 and { int(src[0]) == 239 } and { int(src[1]) == 187 } and { int(src[2]) == 191 }) { Vec::push(&mut out, tok_at(Kind::Space, 0, 3)); 3 } else { 0 };
+    let (src, mut out, mut after_dot): (&[u8], Vec<Token>, Bool) = (
+        text.as_bytes(),
+        Vec::with_capacity(text.len() / 3 + 16),
+        false
+    );
+    let mut i = if(src.len() >= 3 and { int(src[0]) == 239 } and { int(src[1]) == 187 }
+        and { int(src[2]) == 191 }) { Vec::push(&mut out, tok_at(Kind::Space, 0, 3)); 3 }
+    else { 0 };
     while({ i < src.len() }) {
         let t = next_token(src, i, after_dot);
-        if(not(is_trivia(t.kind))) { after_dot = t.kind == Kind::Punct and { t.end == t.start + 1 } and { int(src[t.start]) == 46 } };
+        if(not(is_trivia(t.kind))) {
+            after_dot = t.kind == Kind::Punct and { t.end == t.start + 1 }
+                and { int(src[t.start]) == 46 }
+        };
         Vec::push(&mut out, t);
         i = t.end
     };
@@ -335,9 +498,13 @@ pub const T_OP_MAX: TokTag = 141u8;
 pub fn is_ident_tag(t: TokTag) -> Bool { t >= T_IDENT_MIN and { t <= T_IDENT_MAX } }
 pub fn is_punct_tag(t: TokTag) -> Bool { t >= T_PUNCT_MIN and { t <= T_PUNCT_MAX } }
 pub fn is_op_tag(t: TokTag) -> Bool { t >= T_OP_MIN and { t <= T_OP_MAX } }
-pub fn is_item_kw_tag(t: TokTag) -> Bool { (t >= T_ITEM_KW_MIN and { t <= T_ITEM_KW_MAX }) or { t == T_HASH } }
+pub fn is_item_kw_tag(t: TokTag) -> Bool {
+    (t >= T_ITEM_KW_MIN and { t <= T_ITEM_KW_MAX }) or { t == T_HASH }
+}
 pub fn is_fixity_tag(t: TokTag) -> Bool { t >= T_FIXITY_MIN and { t <= T_FIXITY_MAX } }
-pub fn is_compound_assign_tag(t: TokTag) -> Bool { t >= T_ASSIGN_OP_MIN and { t <= T_ASSIGN_OP_MAX } }
+pub fn is_compound_assign_tag(t: TokTag) -> Bool {
+    t >= T_ASSIGN_OP_MIN and { t <= T_ASSIGN_OP_MAX }
+}
 pub fn is_open_bracket_tag(t: TokTag) -> Bool { t >= T_LPAREN and { t <= T_LBRACE } }
 pub fn is_close_bracket_tag(t: TokTag) -> Bool { t >= T_RPAREN and { t <= T_RBRACE } }
 
@@ -364,7 +531,8 @@ fn classify_ident(src: &[u8], a: usize, b: usize) -> TokTag {
     else if(len == 2) {
         let b1 = int(src[a + 1]);
         if(b0 == 105) {
-            if(b1 == 102) { T_KW_IF } else if(b1 == 110) { T_KW_IN } else if(b1 == 115) { T_KW_IS } else { T_IDENT }
+            if(b1 == 102) { T_KW_IF }
+            else if(b1 == 110) { T_KW_IN } else if(b1 == 115) { T_KW_IS } else { T_IDENT }
         } else if(b0 == 102 and { b1 == 110 }) { T_KW_FN }
         else if(b0 == 97 and { b1 == 115 }) { T_KW_AS }
         else if(b0 == 111 and { b1 == 114 }) { T_KW_OR }
@@ -387,16 +555,32 @@ fn classify_ident(src: &[u8], a: usize, b: usize) -> TokTag {
         else if(b0 == 85 and { b1 == 115 } and { b2 == 101 }) { T_KW_USE_TRAIT }
         else { T_IDENT }
     } else if(len == 4) {
-        if(b0 == 101) { if(slice_eq(src, a, b, "else")) { T_KW_ELSE } else if(slice_eq(src, a, b, "enum")) { T_KW_ENUM } else { T_IDENT } }
+        if(b0 == 101) {
+            if(slice_eq(src, a, b, "else")) { T_KW_ELSE }
+            else if(slice_eq(src, a, b, "enum")) { T_KW_ENUM } else { T_IDENT }
+        }
         else if(b0 == 105) { if(slice_eq(src, a, b, "impl")) { T_KW_IMPL } else { T_IDENT } }
-        else if(b0 == 116) { if(slice_eq(src, a, b, "type")) { T_KW_TYPE } else if(slice_eq(src, a, b, "tail")) { T_KW_TAIL } else if(slice_eq(src, a, b, "true")) { T_KW_TRUE } else { T_IDENT } }
+        else if(b0 == 116) {
+            if(slice_eq(src, a, b, "type")) { T_KW_TYPE }
+            else if(slice_eq(src, a, b, "tail")) { T_KW_TAIL }
+            else if(slice_eq(src, a, b, "true")) { T_KW_TRUE } else { T_IDENT }
+        }
         else if(b0 == 109) { if(slice_eq(src, a, b, "move")) { T_KW_MOVE } else { T_IDENT } }
-        else if(b0 == 108) { if(slice_eq(src, a, b, "loop")) { T_KW_LOOP } else if(slice_eq(src, a, b, "lang")) { T_KW_LANG } else { T_IDENT } }
+        else if(b0 == 108) {
+            if(slice_eq(src, a, b, "loop")) { T_KW_LOOP }
+            else if(slice_eq(src, a, b, "lang")) { T_KW_LANG } else { T_IDENT }
+        }
         else { T_IDENT }
     } else if(len == 5) {
-        if(b0 == 119) { if(slice_eq(src, a, b, "where")) { T_KW_WHERE } else if(slice_eq(src, a, b, "while")) { T_KW_WHILE } else { T_IDENT } }
+        if(b0 == 119) {
+            if(slice_eq(src, a, b, "where")) { T_KW_WHERE }
+            else if(slice_eq(src, a, b, "while")) { T_KW_WHILE } else { T_IDENT }
+        }
         else if(b0 == 109) { if(slice_eq(src, a, b, "match")) { T_KW_MATCH } else { T_IDENT } }
-        else if(b0 == 99) { if(slice_eq(src, a, b, "const")) { T_KW_CONST } else if(slice_eq(src, a, b, "crate")) { T_KW_CRATE } else { T_IDENT } }
+        else if(b0 == 99) {
+            if(slice_eq(src, a, b, "const")) { T_KW_CONST }
+            else if(slice_eq(src, a, b, "crate")) { T_KW_CRATE } else { T_IDENT }
+        }
         else if(b0 == 116) { if(slice_eq(src, a, b, "trait")) { T_KW_TRAIT } else { T_IDENT } }
         else if(b0 == 102) { if(slice_eq(src, a, b, "false")) { T_KW_FALSE } else { T_IDENT } }
         else if(b0 == 100) { if(slice_eq(src, a, b, "defer")) { T_KW_DEFER } else { T_IDENT } }
@@ -405,12 +589,21 @@ fn classify_ident(src: &[u8], a: usize, b: usize) -> TokTag {
         else if(b0 == 115) { if(slice_eq(src, a, b, "super")) { T_KW_SUPER } else { T_IDENT } }
         else { T_IDENT }
     } else if(len == 6) {
-        if(b0 == 115) { if(slice_eq(src, a, b, "struct")) { T_KW_STRUCT } else if(slice_eq(src, a, b, "static")) { T_KW_STATIC } else { T_IDENT } }
-        else if(b0 == 101) { if(slice_eq(src, a, b, "extern")) { T_KW_EXTERN } else if(slice_eq(src, a, b, "effect")) { T_KW_EFFECT } else { T_IDENT } }
+        if(b0 == 115) {
+            if(slice_eq(src, a, b, "struct")) { T_KW_STRUCT }
+            else if(slice_eq(src, a, b, "static")) { T_KW_STATIC } else { T_IDENT }
+        }
+        else if(b0 == 101) {
+            if(slice_eq(src, a, b, "extern")) { T_KW_EXTERN }
+            else if(slice_eq(src, a, b, "effect")) { T_KW_EFFECT } else { T_IDENT }
+        }
         else if(b0 == 114) { if(slice_eq(src, a, b, "return")) { T_KW_RETURN } else { T_IDENT } }
         else if(b0 == 117) { if(slice_eq(src, a, b, "unsafe")) { T_KW_UNSAFE } else { T_IDENT } }
         else if(b0 == 104) { if(slice_eq(src, a, b, "handle")) { T_KW_HANDLE } else { T_IDENT } }
-        else if(b0 == 105) { if(slice_eq(src, a, b, "infixl")) { T_KW_INFIXL } else if(slice_eq(src, a, b, "infixr")) { T_KW_INFIXR } else { T_IDENT } }
+        else if(b0 == 105) {
+            if(slice_eq(src, a, b, "infixl")) { T_KW_INFIXL }
+            else if(slice_eq(src, a, b, "infixr")) { T_KW_INFIXR } else { T_IDENT }
+        }
         else if(b0 == 112) { if(slice_eq(src, a, b, "prefix")) { T_KW_PREFIX } else { T_IDENT } }
         else if(b0 == 99) { if(slice_eq(src, a, b, "coerce")) { T_KW_COERCE } else { T_IDENT } }
         else if(b0 == 79) { if(slice_eq(src, a, b, "Output")) { T_KW_OUTPUT } else { T_IDENT } }
@@ -421,7 +614,10 @@ fn classify_ident(src: &[u8], a: usize, b: usize) -> TokTag {
         else if(b0 == 69 and { slice_eq(src, a, b, "Effects") }) { T_KW_EFFECTS }
         else { T_IDENT }
     } else if(len == 8) {
-        if(b0 == 99) { if(slice_eq(src, a, b, "continue")) { T_KW_CONTINUE } else if(slice_eq(src, a, b, "comptime")) { T_KW_COMPTIME } else { T_IDENT } }
+        if(b0 == 99) {
+            if(slice_eq(src, a, b, "continue")) { T_KW_CONTINUE }
+            else if(slice_eq(src, a, b, "comptime")) { T_KW_COMPTIME } else { T_IDENT }
+        }
         else if(b0 == 105 and { slice_eq(src, a, b, "infinity") }) { T_KW_INFINITY }
         else { T_IDENT }
     } else {
@@ -433,12 +629,18 @@ fn classify_punct(src: &[u8], a: usize, b: usize) -> TokTag {
     let w = b - a;
     if(w == 1) {
         let c = int(src[a]);
-        if(c == 40) { T_LPAREN } else if(c == 41) { T_RPAREN }
-        else if(c == 44) { T_COMMA } else if(c == 59) { T_SEMI }
-        else if(c == 123) { T_LBRACE } else if(c == 125) { T_RBRACE }
-        else if(c == 46) { T_DOT } else if(c == 58) { T_COLON }
-        else if(c == 61) { T_EQ } else if(c == 91) { T_LBRACKET }
-        else if(c == 93) { T_RBRACKET } else if(c == 64) { T_AT }
+        if(c == 40) { T_LPAREN }
+        else if(c == 41) { T_RPAREN }
+        else if(c == 44) { T_COMMA }
+        else if(c == 59) { T_SEMI }
+        else if(c == 123) { T_LBRACE }
+        else if(c == 125) { T_RBRACE }
+        else if(c == 46) { T_DOT }
+        else if(c == 58) { T_COLON }
+        else if(c == 61) { T_EQ }
+        else if(c == 91) { T_LBRACKET }
+        else if(c == 93) { T_RBRACKET }
+        else if(c == 64) { T_AT }
         else if(c == 35) { T_HASH } else { T_PUNCT }
     } else if(w == 2) {
         let c = int(src[a]);
@@ -453,22 +655,34 @@ fn classify_op(src: &[u8], a: usize, b: usize) -> TokTag {
     let w = b - a;
     if(w == 1) {
         let c = int(src[a]);
-        if(c == 43) { T_PLUS } else if(c == 45) { T_MINUS }
-        else if(c == 38) { T_AMP } else if(c == 42) { T_STAR }
-        else if(c == 60) { T_LT } else if(c == 62) { T_GT }
-        else if(c == 47) { T_SLASH } else if(c == 33) { T_BANG }
-        else if(c == 124) { T_PIPE } else if(c == 37) { T_PERCENT }
-        else if(c == 94) { T_CARET } else if(c == 126) { T_TILDE }
+        if(c == 43) { T_PLUS }
+        else if(c == 45) { T_MINUS }
+        else if(c == 38) { T_AMP }
+        else if(c == 42) { T_STAR }
+        else if(c == 60) { T_LT }
+        else if(c == 62) { T_GT }
+        else if(c == 47) { T_SLASH }
+        else if(c == 33) { T_BANG }
+        else if(c == 124) { T_PIPE }
+        else if(c == 37) { T_PERCENT }
+        else if(c == 94) { T_CARET }
+        else if(c == 126) { T_TILDE }
         else if(c == 63) { T_QUESTION } else { T_OP }
     } else if(w == 2) {
         let (c0, c1) = (int(src[a]), int(src[a + 1]));
         if(c1 == 61) {
-            if(c0 == 61) { T_EQ2 } else if(c0 == 33) { T_NEQ }
-            else if(c0 == 60) { T_LE } else if(c0 == 62) { T_GE }
-            else if(c0 == 43) { T_PLUS_EQ } else if(c0 == 45) { T_MINUS_EQ }
-            else if(c0 == 42) { T_STAR_EQ } else if(c0 == 47) { T_SLASH_EQ }
-            else if(c0 == 37) { T_PERCENT_EQ } else if(c0 == 38) { T_AMP_EQ }
-            else if(c0 == 124) { T_PIPE_EQ } else if(c0 == 94) { T_CARET_EQ }
+            if(c0 == 61) { T_EQ2 }
+            else if(c0 == 33) { T_NEQ }
+            else if(c0 == 60) { T_LE }
+            else if(c0 == 62) { T_GE }
+            else if(c0 == 43) { T_PLUS_EQ }
+            else if(c0 == 45) { T_MINUS_EQ }
+            else if(c0 == 42) { T_STAR_EQ }
+            else if(c0 == 47) { T_SLASH_EQ }
+            else if(c0 == 37) { T_PERCENT_EQ }
+            else if(c0 == 38) { T_AMP_EQ }
+            else if(c0 == 124) { T_PIPE_EQ }
+            else if(c0 == 94) { T_CARET_EQ }
             else { T_OP }
         } else if(c0 == 38) {
             if(c1 == 38) { T_AMP2 } else if(c1 == 42) { T_AMP_STAR } else { T_OP }
@@ -500,17 +714,29 @@ pub fn classify_token(src: &[u8], t: Token) -> TokTag {
 }
 
 pub fn tag_text(t: TokTag) -> &'static str {
-    if(t == T_LPAREN) { "(" } else if(t == T_RPAREN) { ")" }
-    else if(t == T_LBRACE) { "{" } else if(t == T_RBRACE) { "}" }
-    else if(t == T_LBRACKET) { "[" } else if(t == T_RBRACKET) { "]" }
-    else if(t == T_COMMA) { "," } else if(t == T_SEMI) { ";" }
-    else if(t == T_COLON) { ":" } else if(t == T_COLON2) { "::" }
-    else if(t == T_DOT) { "." } else if(t == T_ARROW) { "->" }
-    else if(t == T_FAT_ARROW) { "=>" } else if(t == T_EQ) { "=" }
-    else if(t == T_AT) { "@" } else if(t == T_HASH) { "#" }
-    else if(t == T_LT) { "<" } else if(t == T_GT) { ">" }
-    else if(t == T_SLASH) { "/" } else if(t == T_AMP) { "&" }
-    else if(t == T_STAR) { "*" } else if(t == T_PIPE) { "|" }
-    else if(t == T_BANG) { "!" } else if(t == T_PLUS) { "+" }
+    if(t == T_LPAREN) { "(" }
+    else if(t == T_RPAREN) { ")" }
+    else if(t == T_LBRACE) { "{" }
+    else if(t == T_RBRACE) { "}" }
+    else if(t == T_LBRACKET) { "[" }
+    else if(t == T_RBRACKET) { "]" }
+    else if(t == T_COMMA) { "," }
+    else if(t == T_SEMI) { ";" }
+    else if(t == T_COLON) { ":" }
+    else if(t == T_COLON2) { "::" }
+    else if(t == T_DOT) { "." }
+    else if(t == T_ARROW) { "->" }
+    else if(t == T_FAT_ARROW) { "=>" }
+    else if(t == T_EQ) { "=" }
+    else if(t == T_AT) { "@" }
+    else if(t == T_HASH) { "#" }
+    else if(t == T_LT) { "<" }
+    else if(t == T_GT) { ">" }
+    else if(t == T_SLASH) { "/" }
+    else if(t == T_AMP) { "&" }
+    else if(t == T_STAR) { "*" }
+    else if(t == T_PIPE) { "|" }
+    else if(t == T_BANG) { "!" }
+    else if(t == T_PLUS) { "+" }
     else if(t == T_MINUS) { "-" } else { "" }
 }

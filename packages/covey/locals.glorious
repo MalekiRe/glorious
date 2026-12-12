@@ -20,7 +20,7 @@ struct Log(Vec<i64>)
 
 fn record(local: &mut Local<i64>, log: &mut Single<(&mut Log,)>) {
     local.0 = local.0 + 1;
-    match(log.get_mut()) { Some((mut log,)) => Vec::push(&mut log.0, local.0), None => () }
+    if(log.get_mut()) { __v => let (mut log,) = __v; Vec::push(&mut log.0, local.0) }; ()
 }
 
 fn main() -> i64 {
@@ -31,7 +31,7 @@ fn main() -> i64 {
     app.emit(&Update);
     match(app.world.get<Log>(log)) {
         Some(log) =>
-            for(0..len_at(&log.0)) { i => println(log.0[i]); };
+            for(0..len_at(&log.0)) { i => println(log.0 [i]); };
             len_at(&log.0) as i64,
         None => 0
     }

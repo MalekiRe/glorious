@@ -17,8 +17,8 @@ impl DistinctComponents for (Vel, Pos) {}
 
 trait DisjointAccess {}
 impl<A, B> DisjointAccess for (Read<A>, Read<B>) {}
-impl<A, B> DisjointAccess for (Write<A>, Read<B>)  where (A, B): DistinctComponents {}
-impl<A, B> DisjointAccess for (Read<A>, Write<B>)  where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Write<A>, Read<B>) where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Read<A>, Write<B>) where (A, B): DistinctComponents {}
 impl<A, B> DisjointAccess for (Write<A>, Write<B>) where (A, B): DistinctComponents {}
 
 fn schedule_query<Q, F>(_: Q, p: &mut Pos, v: &Vel, step: F)
@@ -32,8 +32,9 @@ fn main() / {Console} {
     let wp: Write<Pos> = Write { _m: () };
     let rv: Read<Vel> = Read { _m: () };
     // Statically proven disjoint: (Write<Pos>, Read<Vel>)
-    schedule_query((wp, rv), &mut pos, &vel) { p, v =>
-        p.x += v.dx
+    schedule_query((wp, rv), &mut pos, &vel) {
+        p, v =>
+            p.x += v.dx
     };
     println("Covey static query passed! pos.x = " + pos.x.to_string())
 }

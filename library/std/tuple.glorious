@@ -47,7 +47,8 @@ pub trait Callable {
 }
 
 // A function called with a tuple of what it takes: `apply(add, (3, 4))`.
-pub fn apply<F, T, L, R>(f: F, args: T) -> R where T: Tuple<Nested = L>, F: Callable<Args = L, Output = R> {
+pub fn apply<F, T, L, R>(f: F, args: T) -> R
+where T: Tuple<Nested = L>, F: Callable<Args = L, Output = R> {
     call_with(&f, nest(args))
 }
 
@@ -69,4 +70,3 @@ impl<First, Rest, Other, J> Concat<Other> for (First, Rest) where Rest: Concat<O
 pub trait Count { const COUNT: i64; }
 impl Count for () { const COUNT: i64 = 0; }
 impl<First, Rest> Count for (First, Rest) where Rest: Count { const COUNT: i64 = 1 + Rest::COUNT; }
-

@@ -58,7 +58,9 @@ fn changed_numbers(q: &mut Query<(&Number,), (Changed<Number>,)>) / Console {
     q.for_each() { (n,) => Vec::push(&mut out, n.0); };
     println(format_debug(&sort(out)))
 }
-fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>,)>) / Console { println(q.count()) }
+fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>,)>) / Console {
+    println(q.count())
+}
 
 fn main() -> i64 {
     let mut world = App::new().register<Number>().register<Tag>().build().into_world();
@@ -71,16 +73,28 @@ fn main() -> i64 {
     println(world.query_filtered<(Entity,), (Without<Tag>,)>().count());
     println("--");
 
-    let mut world = App::new().register<Number>().register<Tag>().storage<Sparse<Tag>>().build().into_world();
+    let mut world = App::new()
+        .register<Number>()
+        .register<Tag>()
+        .storage<Sparse<Tag>>()
+        .build()
+        .into_world();
     let mut batch = Vec::new();
     for(0..32) { i => Vec::push(&mut batch, (Number(i),)); };
     let entities = world.spawn_batch(batch);
     let mut kept = true;
     for(0..32) { i => discard(world.insert(entities[i as usize], Tag(i))); };
-    for(0..32) { i =>
-        match(world.remove<Tag>(entities[i as usize])) { Some(t) => if(t.0 != i) { kept = false };, None => kept = false };
-        match(world.get<Number>(entities[i as usize])) { Some(n) => if(n.0 != i) { kept = false };, None => kept = false };
-};
+    for(0..32) {
+        i =>
+            match(world.remove<Tag>(entities[i as usize])) {
+                Some(t) => if(t.0 != i) { kept = false };,
+                None => kept = false
+            };
+            match(world.get<Number>(entities[i as usize])) {
+                Some(n) => if(n.0 != i) { kept = false };,
+                None => kept = false
+            };
+    };
     flag(kept);
     let stale = entities[7];
     flag(world.despawn(stale));
@@ -93,7 +107,13 @@ fn main() -> i64 {
     flag(len_at(&values) == 32);
     println("--");
 
-    let mut world = App::new().register<Label>().register<Number>().register<Tag>().storage<Sparse<Tag>>().build().into_world();
+    let mut world = App::new()
+        .register<Label>()
+        .register<Number>()
+        .register<Tag>()
+        .storage<Sparse<Tag>>()
+        .build()
+        .into_world();
     let entity = world.spawn_bundle((Label("before"), Tag(9)));
     match(world.insert_bundle(entity, (Label("after"), Number(42)))) {
         Some((Some(l), _)) => println(l.0),
@@ -104,12 +124,17 @@ fn main() -> i64 {
         (Some(l), Some(n)) => println(l.0); println(n.0),
         _ => println("none")
     };
-    match(world.remove_bundle<(Label, Number)>(entity)) { (None, None) => println(0), _ => println(1) };
+    match(world.remove_bundle<(Label, Number)>(entity)) {
+        (None, None) => println(0),
+        _ => println(1)
+    };
     println(match(world.get<Tag>(entity)) { Some(t) => t.0, None => 0 });
     flag(world.despawn(entity));
     println("--");
 
-    let mut app = App::new().register<Number>().register<Tag>()
+    let mut app = App::new()
+        .register<Number>()
+        .register<Tag>()
         .storage<(Summarized<Number>, Sparse<Tag>)>()
         .with_execution_mode(ExecutionMode::Serial)
         .add_systems(Update, changed_numbers)
@@ -120,7 +145,7 @@ fn main() -> i64 {
     app.emit(&Update);
     app.emit(&Update);
     discard(app.world.insert(entities[1], Tag(1)));
-    match(app.world.get_mut<Number>(entities[3])) { Some(mut n) => n.0 = 30;, None => () };
+    if(app.world.get_mut<Number>(entities[3])) { __v => let mut n = __v; n.0 = 30 };
     app.emit(&Update);
     app.emit(&Update);
     app.world = App::new().register<Number>().register<Tag>().build().into_world();
@@ -128,7 +153,9 @@ fn main() -> i64 {
     app.emit(&Update);
     println("--");
 
-    let mut app = App::new().register<Number>().register<Tag>()
+    let mut app = App::new()
+        .register<Number>()
+        .register<Tag>()
         .storage<(Summarized<Number>, Sparse<Tag>)>()
         .add_systems(Update, tagged_or_changed)
         .build();
@@ -139,7 +166,7 @@ fn main() -> i64 {
     discard(app.world.insert(entities[4], Tag(4)));
     app.emit(&Update);
     app.emit(&Update);
-    match(app.world.get_mut<Number>(entities[2])) { Some(mut n) => n.0 = 20;, None => () };
+    if(app.world.get_mut<Number>(entities[2])) { __v => let mut n = __v; n.0 = 20 };
     app.emit(&Update);
     0
 }

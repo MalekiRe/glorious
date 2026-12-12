@@ -43,7 +43,7 @@ impl Use<[0, *]> for CharRange {}
 const NO_NEXT: usize = 18446744073709551615usize;
 const DYNAMIC_CLOSURE: usize = 18446744073709551615usize;
 const MAX_UNICODE_SCALAR: u32 = 1114111u32; // U+10FFFF
-const INVALID_CP_BASE: u32 = 2097152u32;    // 0x200000 sentinel for invalid UTF-8 bytes
+const INVALID_CP_BASE: u32 = 2097152u32; // 0x200000 sentinel for invalid UTF-8 bytes
 
 const OP_LITERAL: u8 = 0u8;
 const OP_ANY: u8 = 1u8;
@@ -126,8 +126,8 @@ fn decode_utf8_slow(bs: &[u8], pos: usize, b0: u8) -> (u32, usize) {
         let b1 = bs[pos + 1usize];
         let b2 = bs[pos + 2usize];
         let b1_ok = if(b0 == 224u8) { b1 >= 160u8 and { b1 <= 191u8 } }
-                    else if(b0 == 237u8) { b1 >= 128u8 and { b1 <= 159u8 } }
-                    else { b1 >= 128u8 and { b1 <= 191u8 } };
+        else if(b0 == 237u8) { b1 >= 128u8 and { b1 <= 159u8 } }
+        else { b1 >= 128u8 and { b1 <= 191u8 } };
         if(b1_ok and { b2 >= 128u8 } and { b2 <= 191u8 }) {
             let cp = int_or(
                 int_or(
@@ -145,8 +145,8 @@ fn decode_utf8_slow(bs: &[u8], pos: usize, b0: u8) -> (u32, usize) {
         let b2 = bs[pos + 2usize];
         let b3 = bs[pos + 3usize];
         let b1_ok = if(b0 == 240u8) { b1 >= 144u8 and { b1 <= 191u8 } }
-                    else if(b0 == 244u8) { b1 >= 128u8 and { b1 <= 143u8 } }
-                    else { b1 >= 128u8 and { b1 <= 191u8 } };
+        else if(b0 == 244u8) { b1 >= 128u8 and { b1 <= 143u8 } }
+        else { b1 >= 128u8 and { b1 <= 191u8 } };
         if(b1_ok and { b2 >= 128u8 } and { b2 <= 191u8 } and { b3 >= 128u8 } and { b3 <= 191u8 }) {
             let cp = int_or(
                 int_or(
@@ -183,7 +183,10 @@ fn decode_utf8(bs: &[u8], pos: usize) -> (u32, usize) {
 
 fn push_inst(insts: &mut Vec<Inst>, op: u8, arg: u32, out1: usize, out2: usize) -> usize {
     let idx = insts.len();
-    Vec::push(insts, Inst { op: op, arg: arg, out1: out1, out2: out2, c_off: 0usize, c_len: DYNAMIC_CLOSURE });
+    Vec::push(
+        insts,
+        Inst { op: op, arg: arg, out1: out1, out2: out2, c_off: 0usize, c_len: DYNAMIC_CLOSURE }
+    );
     idx
 }
 
@@ -224,14 +227,10 @@ fn class_matches(cls: &CharClass, cp: u32, ignore_case: Bool) -> Bool {
         let rs = cls.ranges.as_slice();
         let n = rs.len();
         let alt = if(ignore_case and { cp < 128u32 }) { ascii_toggle_case_u32(cp) } else { cp };
-        let mut hit = false;
-        let mut i = 0usize;
-        while({ i < n and { not(hit) } }) {
-            let r = rs[i];
-            if((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
-                hit = true
-            };
-            i = i + 1usize
+        let hit = any_of(n) {
+            i =>
+                let r = rs[i];
+                (cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }
         };
         if(cls.negated) { not(hit) } else { hit }
     }
@@ -353,7 +352,11 @@ fn parse_escape_class_or_char(
     }
 }
 
-fn read_class_atom(bs: &[u8], pos: &mut usize, rs: &mut Vec<CharRange>) -> Result<Option<u32>, RegexError> {
+fn read_class_atom(
+    bs: &[u8],
+    pos: &mut usize,
+    rs: &mut Vec<CharRange>
+) -> Result<Option<u32>, RegexError> {
     let b = bs[*pos];
     if(b != 92u8) {
         let (cp, clen) = decode_utf8(bs, *pos);
@@ -407,7 +410,8 @@ fn parse_char_class(
                 Err(e) => fail = Some(e); going = false,
                 Ok(None) => (),
                 Ok(Some(lo)) =>
-                    if(*pos + 1usize < n and { bs[*pos] == 45u8 } and { bs[*pos + 1usize] != 93u8 }) {
+                    if(*pos + 1usize < n and { bs[*pos] == 45u8 }
+                        and { bs[*pos + 1usize] != 93u8 }) {
                         *pos = *pos + 1usize; // skip '-'
                         match(read_class_atom(bs, pos, &mut rs)) {
                             Err(e) => fail = Some(e); going = false,
@@ -608,48 +612,40 @@ fn build_closures(
     let mut closure_pool: Vec<usize> = Vec::new();
 
     if(m > 256usize) {
-        let mut i = 0usize;
-        while({ i < m }) {
+        for(0usize..m) { i =>
             Vec::push(&mut closure_off, 0usize);
-            Vec::push(&mut closure_len, DYNAMIC_CLOSURE);
-            i = i + 1usize
-        };
+            Vec::push(&mut closure_len, DYNAMIC_CLOSURE) };
         (closure_off, closure_len, closure_pool, -1i32)
     } else {
         let mut seen: Vec<u64> = Vec::with_capacity(m);
-        let mut i = 0usize;
-        while({ i < m }) { Vec::push(&mut seen, 0u64); i = i + 1usize };
+        for(0usize..m) { i => Vec::push(&mut seen, 0u64) };
         let mut stack: Vec<usize> = Vec::with_capacity(m * 2usize + 4usize);
         let mut tmp_out: Vec<usize> = Vec::with_capacity(m);
         let mut gen = 1u64;
 
-        let mut s = 0usize;
-        while({ s < m }) {
+        for(0usize..m) { s =>
             Vec::clear(&mut stack);
             Vec::clear(&mut tmp_out);
             let mut has_anchor = false;
             Vec::push(&mut stack, s);
 
-            while({ stack.len() > 0usize and { not(has_anchor) } }) {
-                match(Vec::pop(&mut stack)) {
-                    Some(cur) =>
-                        if(cur != NO_NEXT and { seen[cur] != gen }) {
-                            seen[cur] = gen;
-                            let inst = insts[cur];
-                            let op = inst.op;
-                            if(op == OP_EPSILON) {
-                                Vec::push(&mut stack, inst.out1)
-                            } else if(op == OP_SPLIT) {
-                                Vec::push(&mut stack, inst.out2);
-                                Vec::push(&mut stack, inst.out1)
-                            } else if(op == OP_ANCHOR_START or { op == OP_ANCHOR_END }) {
-                                has_anchor = true
-                            } else {
-                                Vec::push(&mut tmp_out, cur)
-                            }
-                        };,
-                    None => ()
-                }
+            while({ stack.len() > 0usize }) {
+                if(Vec::pop(&mut stack)) { cur => if(cur != NO_NEXT and { seen[cur] != gen }) {
+                    seen[cur] = gen;
+                    let inst = insts[cur];
+                    let op = inst.op;
+                    if(op == OP_EPSILON) {
+                        Vec::push(&mut stack, inst.out1)
+                    } else if(op == OP_SPLIT) {
+                        Vec::push(&mut stack, inst.out2);
+                        Vec::push(&mut stack, inst.out1)
+                    } else if(op == OP_ANCHOR_START or { op == OP_ANCHOR_END }) {
+                        has_anchor = true;
+                        break(())
+                    } else {
+                        Vec::push(&mut tmp_out, cur)
+                    }
+                }; };
             };
 
             if(has_anchor) {
@@ -658,21 +654,17 @@ fn build_closures(
             } else {
                 let off = closure_pool.len();
                 let len = tmp_out.len();
-                let mut k = 0usize;
-                while({ k < len }) {
-                    Vec::push(&mut closure_pool, tmp_out[k]);
-                    k = k + 1usize
-                };
+                for(0usize..len) { k =>
+                    Vec::push(&mut closure_pool, tmp_out[k]) };
                 Vec::push(&mut closure_off, off);
                 Vec::push(&mut closure_len, len)
             };
-            gen = gen + 1u64;
-            s = s + 1usize
-        };
+            gen = gen + 1u64 };
 
         // Detect single required ASCII start byte for fast unanchored skip when NFA is idle
         let mut start_ascii = -1i32;
-        if(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
+        if(not(ignore_case) and { start_state < m }
+            and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
             let co = closure_off[start_state];
             let cl = closure_len[start_state];
             if(cl > 0usize) {
@@ -713,32 +705,32 @@ fn compile_internal(pattern: &str, ignore_case: Bool) -> Result<Regex, RegexErro
                 let total = insts.len();
                 let mut resolved1: Vec<usize> = Vec::with_capacity(total);
                 let mut resolved2: Vec<usize> = Vec::with_capacity(total);
-                let mut i = 0usize;
-                while({ i < total }) {
-                    let o1 = resolve_epsilon_chain(insts.as_slice(), insts[i].out1);
-                    let o2 = resolve_epsilon_chain(insts.as_slice(), insts[i].out2);
-                    Vec::push(&mut resolved1, o1);
-                    Vec::push(&mut resolved2, o2);
-                    i = i + 1usize
+                for(0usize..total) {
+                    i =>
+                        let o1 = resolve_epsilon_chain(insts.as_slice(), insts[i].out1);
+                        let o2 = resolve_epsilon_chain(insts.as_slice(), insts[i].out2);
+                        Vec::push(&mut resolved1, o1);
+                        Vec::push(&mut resolved2, o2)
                 };
                 let start = resolve_epsilon_chain(insts.as_slice(), root.start);
-                i = 0usize;
-                while({ i < total }) {
-                    insts[i].out1 = resolved1[i];
-                    insts[i].out2 = resolved2[i];
-                    i = i + 1usize
+                for(0usize..total) {
+                    i =>
+                        insts[i].out1 = resolved1[i];
+                        insts[i].out2 = resolved2[i]
                 };
 
-                let (closure_off, closure_len, closure_pool, start_ascii) =
-                    build_closures(&insts, start, ignore_case);
-                i = 0usize;
-                while({ i < total }) {
-                    let o1 = insts[i].out1;
-                    if(o1 != NO_NEXT and { o1 < total }) {
-                        insts[i].c_off = closure_off[o1];
-                        insts[i].c_len = closure_len[o1]
-                    };
-                    i = i + 1usize
+                let (closure_off, closure_len, closure_pool, start_ascii) = build_closures(
+                    &insts,
+                    start,
+                    ignore_case
+                );
+                for(0usize..total) {
+                    i =>
+                        let o1 = insts[i].out1;
+                        if(o1 != NO_NEXT and { o1 < total }) {
+                            insts[i].c_off = closure_off[o1];
+                            insts[i].c_len = closure_len[o1]
+                        };
                 };
                 Ok(Regex {
                     insts: insts,
@@ -853,22 +845,17 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
         let mut cur_st: Vec<usize> = Vec::with_capacity(m);
         let mut next_st: Vec<usize> = Vec::with_capacity(m);
         let mut visited: Vec<u64> = Vec::with_capacity(m);
-        let mut zi = 0usize;
-        while({ zi < m }) {
-            Vec::push(&mut cur, 0usize);
-            Vec::push(&mut next, 0usize);
-            Vec::push(&mut cur_st, 0usize);
-            Vec::push(&mut next_st, 0usize);
-            Vec::push(&mut visited, 0u64);
-            zi = zi + 1usize
+        for(0usize..m) {
+            _ =>
+                Vec::push(&mut cur, 0usize);
+                Vec::push(&mut next, 0usize);
+                Vec::push(&mut cur_st, 0usize);
+                Vec::push(&mut next_st, 0usize);
+                Vec::push(&mut visited, 0u64)
         };
         let work_cap = m * 2usize + 4usize;
         let mut work_s: Vec<usize> = Vec::with_capacity(work_cap);
-        zi = 0usize;
-        while({ zi < work_cap }) {
-            Vec::push(&mut work_s, 0usize);
-            zi = zi + 1usize
-        };
+        for(0usize..work_cap) { _ => Vec::push(&mut work_s, 0usize) };
 
         let mut cur_len = 0usize;
         let mut cur_gen = 1u64;
@@ -917,17 +904,15 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
             };
 
             if(pos == n) {
-                let mut i = 0usize;
-                let mut hit_match = false;
-                while({ i < cur_len and { not(hit_match) } }) {
-                    let s = cur[i];
-                    if(insts[s].op == OP_MATCH) {
-                        found = true;
-                        best_start = cur_st[i];
-                        best_end = pos;
-                        hit_match = true
-                    };
-                    i = i + 1usize
+                for(0usize..cur_len) {
+                    i =>
+                        let s = cur[i];
+                        if(insts[s].op == OP_MATCH) {
+                            found = true;
+                            best_start = cur_st[i];
+                            best_end = pos;
+                            break(())
+                        };
                 };
                 going = false
             } else if(cur_len == 0usize) {
@@ -955,94 +940,107 @@ pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> 
                 let next_gen = cur_gen + 1u64;
                 let mut next_len = 0usize;
 
-                let mut i = 0usize;
-                let mut hit_match = false;
-                while({ i < cur_len and { not(hit_match) } }) {
-                    let s = cur[i];
-                    let inst = insts[s];
-                    let op = inst.op;
-                    if(op == OP_LITERAL) {
-                        if(lit_cp == inst.arg) {
-                            let tstart = cur_st[i];
-                            let cl = inst.c_len;
-                            if(cl != DYNAMIC_CLOSURE) {
-                                let co = inst.c_off;
-                                let ce = co + cl;
-                                let mut ci = co;
-                                while({ ci < ce }) {
-                                    let dst = cpool[ci];
-                                    if(visited[dst] != next_gen) {
-                                        visited[dst] = next_gen;
-                                        next[next_len] = dst;
-                                        next_st[next_len] = tstart;
-                                        next_len = next_len + 1usize
-                                    };
-                                    ci = ci + 1usize
+                for(0usize..cur_len) {
+                    i =>
+                        let s = cur[i];
+                        let inst = insts[s];
+                        let op = inst.op;
+                        if(op == OP_LITERAL) {
+                            if(lit_cp == inst.arg) {
+                                let tstart = cur_st[i];
+                                let cl = inst.c_len;
+                                if(cl != DYNAMIC_CLOSURE) {
+                                    let co = inst.c_off;
+                                    let ce = co + cl;
+                                    let mut ci = co;
+                                    while({ ci < ce }) {
+                                        let dst = cpool[ci];
+                                        if(visited[dst] != next_gen) {
+                                            visited[dst] = next_gen;
+                                            next[next_len] = dst;
+                                            next_st[next_len] = tstart;
+                                            next_len = next_len + 1usize
+                                        };
+                                        ci = ci + 1usize
+                                    }
+                                } else {
+                                    next_len = add_thread_dyn(
+                                        insts,
+                                        &mut next,
+                                        &mut next_st,
+                                        next_len,
+                                        &mut visited,
+                                        &mut work_s,
+                                        next_gen, inst.out1, tstart, next_pos, n
+                                    )
                                 }
-                            } else {
-                                next_len = add_thread_dyn(
-                                    insts, &mut next, &mut next_st, next_len, &mut visited, &mut work_s,
-                                    next_gen, inst.out1, tstart, next_pos, n
-                                )
-                            }
-                        };
-                    } else if(op == OP_ANY) {
-                        if(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
-                            let tstart = cur_st[i];
-                            let cl = inst.c_len;
-                            if(cl != DYNAMIC_CLOSURE) {
-                                let co = inst.c_off;
-                                let ce = co + cl;
-                                let mut ci = co;
-                                while({ ci < ce }) {
-                                    let dst = cpool[ci];
-                                    if(visited[dst] != next_gen) {
-                                        visited[dst] = next_gen;
-                                        next[next_len] = dst;
-                                        next_st[next_len] = tstart;
-                                        next_len = next_len + 1usize
-                                    };
-                                    ci = ci + 1usize
+                            };
+                        } else if(op == OP_ANY) {
+                            if(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
+                                let tstart = cur_st[i];
+                                let cl = inst.c_len;
+                                if(cl != DYNAMIC_CLOSURE) {
+                                    let co = inst.c_off;
+                                    let ce = co + cl;
+                                    let mut ci = co;
+                                    while({ ci < ce }) {
+                                        let dst = cpool[ci];
+                                        if(visited[dst] != next_gen) {
+                                            visited[dst] = next_gen;
+                                            next[next_len] = dst;
+                                            next_st[next_len] = tstart;
+                                            next_len = next_len + 1usize
+                                        };
+                                        ci = ci + 1usize
+                                    }
+                                } else {
+                                    next_len = add_thread_dyn(
+                                        insts,
+                                        &mut next,
+                                        &mut next_st,
+                                        next_len,
+                                        &mut visited,
+                                        &mut work_s,
+                                        next_gen, inst.out1, tstart, next_pos, n
+                                    )
                                 }
-                            } else {
-                                next_len = add_thread_dyn(
-                                    insts, &mut next, &mut next_st, next_len, &mut visited, &mut work_s,
-                                    next_gen, inst.out1, tstart, next_pos, n
-                                )
-                            }
-                        };
-                    } else if(op == OP_CLASS) {
-                        if(class_matches(&classes[inst.arg as usize], cp, ic)) {
-                            let tstart = cur_st[i];
-                            let cl = inst.c_len;
-                            if(cl != DYNAMIC_CLOSURE) {
-                                let co = inst.c_off;
-                                let ce = co + cl;
-                                let mut ci = co;
-                                while({ ci < ce }) {
-                                    let dst = cpool[ci];
-                                    if(visited[dst] != next_gen) {
-                                        visited[dst] = next_gen;
-                                        next[next_len] = dst;
-                                        next_st[next_len] = tstart;
-                                        next_len = next_len + 1usize
-                                    };
-                                    ci = ci + 1usize
+                            };
+                        } else if(op == OP_CLASS) {
+                            if(class_matches(&classes[inst.arg as usize], cp, ic)) {
+                                let tstart = cur_st[i];
+                                let cl = inst.c_len;
+                                if(cl != DYNAMIC_CLOSURE) {
+                                    let co = inst.c_off;
+                                    let ce = co + cl;
+                                    let mut ci = co;
+                                    while({ ci < ce }) {
+                                        let dst = cpool[ci];
+                                        if(visited[dst] != next_gen) {
+                                            visited[dst] = next_gen;
+                                            next[next_len] = dst;
+                                            next_st[next_len] = tstart;
+                                            next_len = next_len + 1usize
+                                        };
+                                        ci = ci + 1usize
+                                    }
+                                } else {
+                                    next_len = add_thread_dyn(
+                                        insts,
+                                        &mut next,
+                                        &mut next_st,
+                                        next_len,
+                                        &mut visited,
+                                        &mut work_s,
+                                        next_gen, inst.out1, tstart, next_pos, n
+                                    )
                                 }
-                            } else {
-                                next_len = add_thread_dyn(
-                                    insts, &mut next, &mut next_st, next_len, &mut visited, &mut work_s,
-                                    next_gen, inst.out1, tstart, next_pos, n
-                                )
-                            }
-                        };
-                    } else if(op == OP_MATCH) {
-                        found = true;
-                        best_start = cur_st[i];
-                        best_end = pos;
-                        hit_match = true
-                    } else { () };
-                    i = i + 1usize
+                            };
+                        } else if(op == OP_MATCH) {
+                            found = true;
+                            best_start = cur_st[i];
+                            best_end = pos;
+                            break(())
+                        } else { () }
                 };
 
                 swap(&mut cur, &mut next);
@@ -1113,15 +1111,12 @@ pub fn replace_all(re: &Regex, text: &str, rep: &str) -> String {
         let rbs = rep.as_bytes();
         let mut out: Vec<u8> = Vec::with_capacity(bs.len());
         let mut cursor = 0usize;
-        let mut i = 0usize;
-        while({ i < matches.len() }) {
+        for(0usize..matches.len()) { i =>
             let m = matches[i];
             push_slice_bytes(&mut out, bs, cursor, m.start);
             push_slice_bytes(&mut out, rbs, 0usize, rbs.len());
-            cursor = m.end;
-            i = i + 1usize
-        };
+            cursor = m.end };
         push_slice_bytes(&mut out, bs, cursor, bs.len());
-        match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from(text) }
+        String::from_utf8(out) else { _ => String::from(text) }
     }
 }

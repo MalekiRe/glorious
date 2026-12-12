@@ -12,19 +12,13 @@ use std::vec::{Vec};
 use std::host::{Console, Process, run_host, println, eprintln, exit};
 use std::time::{Clock, monotonic};
 use regex::{Regex, Match, is_match, find, find_all, replace_all};
-use datetime::{
-    DateTime, Weekday, is_leap_year, days_in_month, days_from_civil, civil_from_days,
+use datetime::{DateTime, Weekday, is_leap_year, days_in_month, days_from_civil, civil_from_days,
     weekday, weekday_eq, from_unix_secs, from_unix_nanos, to_unix_secs, to_utc, with_offset,
-    add_secs, add_days, add_millis, diff_secs, diff_nanos, dt_eq_instant, dt_before,
-    parse_rfc3339, format_rfc3339
-};
-use tracing::{
-    Level, Trace, TraceField, TraceEvent, FieldValue,
-    kv_str, kv_int, kv_float, kv_bool,
-    trace_debug, trace_info, trace_warn, trace_error, trace_msg, in_span,
-    with_capture_tracer, with_json_buffer_tracer, with_pretty_buffer_tracer,
-    with_json_tracer, with_pretty_tracer
-};
+    add_secs, add_days, add_millis, diff_secs, diff_nanos, dt_eq_instant, dt_before, parse_rfc3339,
+    format_rfc3339};
+use tracing::{Level, Trace, TraceField, TraceEvent, FieldValue, kv_str, kv_int, kv_float, kv_bool,
+    trace_debug, trace_info, trace_warn, trace_error, trace_msg, in_span, with_capture_tracer,
+    with_json_buffer_tracer, with_pretty_buffer_tracer, with_json_tracer, with_pretty_tracer};
 
 fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
     if(cond) {
@@ -44,97 +38,156 @@ fn str_contains(hay: &str, needle: &str) -> Bool {
     else {
         let mut found = false;
         let limit = hb.len() - nb.len() + 1usize;
-        for(0..limit) { i =>
-            if(not(found)) {
-                let mut ok = true;
-                for(0..nb.len()) { j => if(hb[i + j] != nb[j]) { ok = false }; };
-                if(ok) { found = true };
-            };
+        for(0..limit) {
+            i =>
+                if(not(found)) {
+                    let mut ok = true;
+                    for(0..nb.len()) { j => if(hb[i + j] != nb[j]) { ok = false }; };
+                    if(ok) { found = true };
+                };
         };
         found
     }
 }
 
 fn must_compile(pat: &str) -> Regex {
-    match(Regex::compile(pat)) {
-        Ok(r) => r,
-        Err(e) => abort(e.msg.as_str())
-    }
+    Regex::compile(pat) else { e => abort(e.msg.as_str()) }
 }
 
 fn test_regex(passed: &mut usize) / Console + Process + Clock {
     // 1. Literals, wildcard, alternation, grouping, quantifiers
     let r_lit = must_compile("hello");
-    check("regex_literal_match", is_match(&r_lit, "say hello world") and { not(is_match(&r_lit, "say halo")) }, passed);
+    check(
+        "regex_literal_match",
+        is_match(&r_lit, "say hello world") and { not(is_match(&r_lit, "say halo")) },
+        passed
+    );
 
     let r_dot = must_compile("a.c");
-    check("regex_dot_wildcard_no_newline", is_match(&r_dot, "abc") and { is_match(&r_dot, "a9c") } and { not(is_match(&r_dot, "a\nc")) }, passed);
+    check(
+        "regex_dot_wildcard_no_newline",
+        is_match(&r_dot, "abc") and { is_match(&r_dot, "a9c") }
+            and { not(is_match(&r_dot, "a\nc")) },
+        passed
+    );
 
     // 1b. UTF-8 scalar value matching for `.`, literals, classes, and negated classes
     let r_cafe = must_compile("caf. au");
     let m_cafe = find(&r_cafe, "café au");
-    let utf8_2b_ok = match(m_cafe) { Some(m) => m.start == 0usize and { m.end == 8usize }, None => false };
+    let utf8_2b_ok = match(m_cafe) {
+        Some(m) => m.start == 0usize and { m.end == 8usize },
+        None => false
+    };
     let utf8_3b_ok = is_match(&r_cafe, "caf€ au");
     let utf8_4b_ok = is_match(&r_cafe, "caf🦀 au");
     let r_exact = must_compile("^caf.$");
-    let utf8_exact_ok = is_match(&r_exact, "café") and { is_match(&r_exact, "caf🦀") } and { not(is_match(&r_exact, "café!")) } and { not(is_match(&r_exact, "caf\n")) };
+    let utf8_exact_ok = is_match(&r_exact, "café") and { is_match(&r_exact, "caf🦀") }
+        and { not(is_match(&r_exact, "café!")) } and { not(is_match(&r_exact, "caf\n")) };
     let r_uplus = must_compile("^café+$");
     let utf8_plus_ok = is_match(&r_uplus, "cafééé") and { not(is_match(&r_uplus, "caf")) };
-    check("regex_utf8_dot_scalar_value", utf8_2b_ok and { utf8_3b_ok } and { utf8_4b_ok } and { utf8_exact_ok } and { utf8_plus_ok }, passed);
+    check(
+        "regex_utf8_dot_scalar_value",
+        utf8_2b_ok and { utf8_3b_ok } and { utf8_4b_ok } and { utf8_exact_ok } and { utf8_plus_ok },
+        passed
+    );
 
     // 1c. UTF-8 character classes & negated classes never split multi-byte codepoints
     let r_neg_u = must_compile("^caf[^a-z] au$");
-    let neg_u_ok = is_match(&r_neg_u, "café au") and { is_match(&r_neg_u, "caf€ au") } and { is_match(&r_neg_u, "caf🦀 au") } and { not(is_match(&r_neg_u, "cafe au")) };
+    let neg_u_ok = is_match(&r_neg_u, "café au") and { is_match(&r_neg_u, "caf€ au") }
+        and { is_match(&r_neg_u, "caf🦀 au") } and { not(is_match(&r_neg_u, "cafe au")) };
     let r_neg_single = must_compile("[^a-z]");
     let m_neg_e = find(&r_neg_single, "café");
-    let neg_span_ok = match(m_neg_e) { Some(m) => m.start == 3usize and { m.end == 5usize }, None => false };
+    let neg_span_ok = match(m_neg_e) {
+        Some(m) => m.start == 3usize and { m.end == 5usize },
+        None => false
+    };
     let r_greek = must_compile("[α-ω]+");
     let m_greek = find(&r_greek, "hi αβγδ!");
-    let greek_ok = match(m_greek) { Some(m) => m.start == 3usize and { m.end == 11usize }, None => false };
+    let greek_ok = match(m_greek) {
+        Some(m) => m.start == 3usize and { m.end == 11usize },
+        None => false
+    };
     let r_nonword = must_compile("\\W");
     let m_nw = find(&r_nonword, "abc🦀def");
     let nw_ok = match(m_nw) { Some(m) => m.start == 3usize and { m.end == 7usize }, None => false };
     let r_empty_u = must_compile("z*");
     let ms_empty_u = find_all(&r_empty_u, "aé");
-    let empty_u_ok = ms_empty_u.len() == 3usize and { ms_empty_u[0].start == 0usize } and { ms_empty_u[1].start == 1usize } and { ms_empty_u[2].start == 3usize };
-    check("regex_utf8_classes_no_codepoint_split", neg_u_ok and { neg_span_ok } and { greek_ok } and { nw_ok } and { empty_u_ok }, passed);
+    let empty_u_ok = ms_empty_u.len() == 3usize and { ms_empty_u[0].start == 0usize }
+        and { ms_empty_u[1].start == 1usize } and { ms_empty_u[2].start == 3usize };
+    check(
+        "regex_utf8_classes_no_codepoint_split",
+        neg_u_ok and { neg_span_ok } and { greek_ok } and { nw_ok } and { empty_u_ok },
+        passed
+    );
 
     // 1d. Lazy quantifiers & case-insensitive compile
     let r_lazy = must_compile("a+?");
     let m_lazy = find(&r_lazy, "aaaa");
-    let lazy_ok = match(m_lazy) { Some(m) => m.start == 0usize and { m.end == 1usize }, None => false };
-    let r_ic = match(Regex::compile_case_insensitive("caf. au")) { Ok(r) => r, Err(e) => abort(e.msg.as_str()) };
+    let lazy_ok = match(m_lazy) {
+        Some(m) => m.start == 0usize and { m.end == 1usize },
+        None => false
+    };
+    let r_ic = Regex::compile_case_insensitive("caf. au") else { e => abort(e.msg.as_str()) };
     let ic_ok = is_match(&r_ic, "CAFé AU") and { is_match(&r_ic, "Caf🦀 Au") };
     check("regex_lazy_and_case_insensitive", lazy_ok and { ic_ok }, passed);
 
     let r_alt = must_compile("(cat|dog|bird)+");
     let m_alt = find(&r_alt, "xxcatdogbirdyy");
-    check("regex_group_alt_plus", match(m_alt) { Some(m) => m.start == 2usize and { m.end == 12usize }, None => false }, passed);
+    check(
+        "regex_group_alt_plus",
+        match(m_alt) { Some(m) => m.start == 2usize and { m.end == 12usize }, None => false },
+        passed
+    );
 
     let r_opt = must_compile("colou?r");
-    check("regex_optional_quest", is_match(&r_opt, "color") and { is_match(&r_opt, "colour") } and { not(is_match(&r_opt, "colouur")) }, passed);
+    check(
+        "regex_optional_quest",
+        is_match(&r_opt, "color") and { is_match(&r_opt, "colour") }
+            and { not(is_match(&r_opt, "colouur")) },
+        passed
+    );
 
     let r_star = must_compile("^ab*c$");
-    check("regex_anchors_and_star", is_match(&r_star, "ac") and { is_match(&r_star, "abbbbc") } and { not(is_match(&r_star, "xabbc")) } and { not(is_match(&r_star, "abbcy")) }, passed);
+    check(
+        "regex_anchors_and_star",
+        is_match(&r_star, "ac") and { is_match(&r_star, "abbbbc") }
+            and { not(is_match(&r_star, "xabbc")) } and { not(is_match(&r_star, "abbcy")) },
+        passed
+    );
 
     // 2. Character classes, negated classes, escapes (\d, \w, \s, \D, \W, \S, \.)
     let r_cls = must_compile("^[a-zA-Z_][a-zA-Z0-9_]*$");
-    check("regex_char_class_ident", is_match(&r_cls, "_foo_42") and { not(is_match(&r_cls, "42foo")) }, passed);
+    check(
+        "regex_char_class_ident",
+        is_match(&r_cls, "_foo_42") and { not(is_match(&r_cls, "42foo")) },
+        passed
+    );
 
     let r_neg = must_compile("^[^0-9]+$");
-    check("regex_negated_class", is_match(&r_neg, "abcXYZ!") and { not(is_match(&r_neg, "ab3c")) }, passed);
+    check(
+        "regex_negated_class",
+        is_match(&r_neg, "abcXYZ!") and { not(is_match(&r_neg, "ab3c")) },
+        passed
+    );
 
     let r_ip = must_compile("^\\d+\\.\\d+\\.\\d+\\.\\d+$");
-    check("regex_escapes_digits_dot", is_match(&r_ip, "192.168.1.42") and { not(is_match(&r_ip, "192x168.1.42")) }, passed);
+    check(
+        "regex_escapes_digits_dot",
+        is_match(&r_ip, "192.168.1.42") and { not(is_match(&r_ip, "192x168.1.42")) },
+        passed
+    );
 
     let r_ws = must_compile("\\w+\\s+\\w+");
-    check("regex_word_and_space_classes", is_match(&r_ws, "foo \t bar") and { not(is_match(&r_ws, "foobar")) }, passed);
+    check(
+        "regex_word_and_space_classes",
+        is_match(&r_ws, "foo \t bar") and { not(is_match(&r_ws, "foobar")) },
+        passed
+    );
 
     // 3. find_all and replace_all
     let r_num = must_compile("\\d+");
     let ms = find_all(&r_num, "port 80, tls 443, dev 8080!");
-    let fall_ok = ms.len() == 3usize
-        and { ms[0].start == 5usize and { ms[0].end == 7usize } }
+    let fall_ok = ms.len() == 3usize and { ms[0].start == 5usize and { ms[0].end == 7usize } }
         and { ms[1].start == 13usize and { ms[1].end == 16usize } }
         and { ms[2].start == 22usize and { ms[2].end == 26usize } };
     check("regex_find_all_numbers", fall_ok, passed);
@@ -159,10 +212,12 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let m_hit = find(&r_patho, text_match.as_str());
     let m_miss = find(&r_patho, text_miss.as_str());
     let elapsed_ms = (monotonic() - t0) / 1000000;
-    let patho_ok = match(m_hit) { Some(m) => m.start == 0usize and { m.end == 25usize }, None => false }
-        and { m_miss.is_none() }
-        and { elapsed_ms < 500 };
-    println(("  INFO  pathological a?^25 a^25 completed in " + elapsed_ms + " ms (states=" + Regex::state_count(&r_patho) + ")").as_str());
+    let patho_ok = match(m_hit) {
+        Some(m) => m.start == 0usize and { m.end == 25usize },
+        None => false
+    } and { m_miss.is_none() } and { elapsed_ms < 500 };
+    println(("  INFO  pathological a?^25 a^25 completed in " + elapsed_ms + " ms (states="
+        + Regex::state_count(&r_patho) + ")").as_str());
     check("regex_pathological_a25_linear_time", patho_ok, passed);
 
     // 4b. ReDoS proof: `(a+)+b` on 100 'a's finishes in < 5 ms!
@@ -179,7 +234,7 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let big_n = 3000000usize;
     let mut big_bytes: Vec<u8> = Vec::with_capacity(big_n);
     for(0..big_n) { _ => Vec::push(&mut big_bytes, 120u8) }; // 'x'
-    let big_str = match(String::from_utf8(big_bytes)) { Ok(s) => s, Err(_) => String::new() };
+    let big_str = String::from_utf8(big_bytes) else { _ => String::new() };
     let r_xy = must_compile("x+y");
     let t1 = monotonic();
     let m_xy = find(&r_xy, big_str.as_str());
@@ -198,25 +253,50 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
 
 fn test_datetime(passed: &mut usize) / Console + Process {
     // 1. Leap years & days_in_month
-    check("dt_leap_years", is_leap_year(2000i32) and { is_leap_year(2024i32) } and { not(is_leap_year(1900i32)) } and { not(is_leap_year(2026i32)) } and { not(is_leap_year(2100i32)) }, passed);
-    check("dt_days_in_month", days_in_month(2024i32, 2u8) == 29u8 and { days_in_month(2026i32, 2u8) == 28u8 } and { days_in_month(2026i32, 4u8) == 30u8 } and { days_in_month(2026i32, 12u8) == 31u8 }, passed);
+    check(
+        "dt_leap_years",
+        is_leap_year(2000i32) and { is_leap_year(2024i32) } and { not(is_leap_year(1900i32)) }
+            and { not(is_leap_year(2026i32)) } and { not(is_leap_year(2100i32)) },
+        passed
+    );
+    check(
+        "dt_days_in_month",
+        days_in_month(2024i32, 2u8) == 29u8 and { days_in_month(2026i32, 2u8) == 28u8 }
+            and { days_in_month(2026i32, 4u8) == 30u8 }
+            and { days_in_month(2026i32, 12u8) == 31u8 },
+        passed
+    );
 
     // 2. Unix epoch 0 -> 1970-01-01T00:00:00Z (Thursday)
     let ep = from_unix_secs(0);
-    check("dt_unix_epoch_zero", format_rfc3339(ep).as_str() == "1970-01-01T00:00:00Z" and { weekday_eq(weekday(ep), Weekday::Thursday) }, passed);
+    check(
+        "dt_unix_epoch_zero",
+        format_rfc3339(ep).as_str() == "1970-01-01T00:00:00Z"
+            and { weekday_eq(weekday(ep), Weekday::Thursday) },
+        passed
+    );
 
     // 3. Pre-1970 negative timestamps (1969-12-31T23:59:59Z == -1; Apollo 11 1969-07-20 = Sunday)
     let neg1 = from_unix_secs(-1);
-    check("dt_pre_1970_minus_one", format_rfc3339(neg1).as_str() == "1969-12-31T23:59:59Z" and { to_unix_secs(neg1) == -1 }, passed);
-    let moon = match(parse_rfc3339("1969-07-20T20:17:40Z")) { Ok(d) => d, Err(_) => ep };
-    check("dt_apollo11_weekday_sunday", weekday_eq(weekday(moon), Weekday::Sunday) and { to_unix_secs(moon) == -14182940 }, passed);
+    check(
+        "dt_pre_1970_minus_one",
+        format_rfc3339(neg1).as_str() == "1969-12-31T23:59:59Z" and { to_unix_secs(neg1) == -1 },
+        passed
+    );
+    let moon = parse_rfc3339("1969-07-20T20:17:40Z") else { _ => ep };
+    check(
+        "dt_apollo11_weekday_sunday",
+        weekday_eq(weekday(moon), Weekday::Sunday) and { to_unix_secs(moon) == -14182940 },
+        passed
+    );
 
     // 4. Exhaustive 400-year Gregorian cycle roundtrip (146,097 consecutive days!)
     let mut cycle_ok = true;
-    for(0..146097usize) { i =>
-        let z = i as i64;
-        let (y, m, d) = civil_from_days(z);
-        if(days_from_civil(y, m, d) != z) { cycle_ok = false };
+    for(0..146097usize) {
+        i =>
+            let z = i as i64;
+            let (y, m, d) = civil_from_days(z);
+            if(days_from_civil(y, m, d) != z) { cycle_ok = false };
     };
     check("dt_hinnant_400yr_146097_day_roundtrip", cycle_ok, passed);
 
@@ -226,24 +306,29 @@ fn test_datetime(passed: &mut usize) / Console + Process {
             let s = to_unix_secs(dt);
             let back = from_unix_secs(s);
             format_rfc3339(back).as_str() == "2026-12-10T01:35:00Z"
-            and { weekday_eq(weekday(dt), Weekday::Thursday) },
+                and { weekday_eq(weekday(dt), Weekday::Thursday) },
         Err(_) => false
     };
     check("dt_rfc3339_2026_12_10_roundtrip", sample_ok, passed);
 
     // 6. Fractional seconds & timezone offsets
-    let tz_ok = match((parse_rfc3339("2026-12-10T03:35:00.250+02:00"), parse_rfc3339("2026-12-10T01:35:00.25Z"))) {
+    let tz_ok = match((
+        parse_rfc3339("2026-12-10T03:35:00.250+02:00"),
+        parse_rfc3339("2026-12-10T01:35:00.25Z")
+    )) {
         (Ok(a), Ok(b)) =>
-            dt_eq_instant(a, b)
-            and { format_rfc3339(a).as_str() == "2026-12-10T03:35:00.25+02:00" }
-            and { format_rfc3339(to_utc(a)).as_str() == "2026-12-10T01:35:00.25Z" }
-            and { format_rfc3339(with_offset(b, -19800i32)).as_str() == "2026-12-09T20:05:00.25-05:30" },
+            dt_eq_instant(a, b) and { format_rfc3339(a).as_str() == "2026-12-10T03:35:00.25+02:00" }
+                and { format_rfc3339(to_utc(a)).as_str() == "2026-12-10T01:35:00.25Z" }
+                and {
+                    format_rfc3339(with_offset(b, -19800i32)).as_str()
+                        == "2026-12-09T20:05:00.25-05:30"
+                },
         _ => false
     };
     check("dt_rfc3339_fractional_and_tz_offsets", tz_ok, passed);
 
     // 7. Duration arithmetic crossing leap day 2024-02-29 & millisecond borrow/carry
-    let leap_start = match(parse_rfc3339("2024-02-28T12:00:00Z")) { Ok(d) => d, Err(_) => ep };
+    let leap_start = parse_rfc3339("2024-02-28T12:00:00Z") else { _ => ep };
     let plus1 = add_days(leap_start, 1);
     let plus2 = add_days(leap_start, 2);
     let ms_added = add_millis(add_millis(leap_start, 1500), -750);
@@ -292,8 +377,7 @@ fn handle_request() -> i64 / Trace {
 fn test_tracing(passed: &mut usize) / Console + Process {
     // 1. Pure in-memory capture handler (Info filter drops Debug, keeps Info & Warn)
     let (res1, captured) = with_capture_tracer(Level::Info, handle_request);
-    let cap_ok = res1 == 7
-        and { captured.len() == 2usize }
+    let cap_ok = res1 == 7 and { captured.len() == 2usize }
         and { captured[0].target.as_str() == "db" }
         and { captured[0].message.as_str() == "query ok" }
         and { captured[0].span_path.len() == 2usize }
@@ -307,8 +391,7 @@ fn test_tracing(passed: &mut usize) / Console + Process {
 
     // 2. JSON-lines handler (Debug level captures all 3 events!)
     let (res2, jlines) = with_json_buffer_tracer(Level::Debug, handle_request);
-    let json_ok = res2 == 7
-        and { jlines.len() == 3usize }
+    let json_ok = res2 == 7 and { jlines.len() == 3usize }
         and { str_contains(jlines[0].as_str(), "\"level\":\"DEBUG\"") }
         and { str_contains(jlines[1].as_str(), "\"spans\":[\"http_request\",\"db_query\"]") }
         and { str_contains(jlines[1].as_str(), "\"req_id\":42") }
@@ -318,8 +401,7 @@ fn test_tracing(passed: &mut usize) / Console + Process {
 
     // 3. Pretty console handler
     let (res3, plines) = with_pretty_buffer_tracer(Level::Info, handle_request);
-    let pretty_ok = res3 == 7
-        and { plines.len() == 2usize }
+    let pretty_ok = res3 == 7 and { plines.len() == 2usize }
         and { str_contains(plines[0].as_str(), "[INFO] db {http_request > db_query}: query ok") }
         and { str_contains(plines[0].as_str(), "req_id=42") }
         and { str_contains(plines[0].as_str(), "table=\"users\"") }

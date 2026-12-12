@@ -11,7 +11,14 @@ use std::vec::{Vec};
 use crate::stage2::core::{Program};
 use crate::stage2::native::opt::{prepare_module_base};
 
-pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, raw_exports: Bool) -> Result<String, String> {
-    let mut pm = match(prepare_module_base(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @emit_c_module) };
+pub fn emit_c_module(
+    p: &mut Program,
+    ctor_names: &Vec<String>,
+    lib_mode: Bool,
+    raw_exports: Bool
+) -> Result<String, String> {
+    let mut pm = prepare_module_base(p, ctor_names, lib_mode) else {
+        e => return(Err(e), @emit_c_module)
+    };
     ssa_cgen::emit_c99_prepared(p, &mut pm, lib_mode, raw_exports)
 }

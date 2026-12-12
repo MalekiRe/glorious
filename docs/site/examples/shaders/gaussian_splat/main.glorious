@@ -16,10 +16,10 @@
 //
 // Scenes: 0 = Cosmic Nebula, 1 = Iridescent Torus Knot, 2 = Spiral Galaxy Cloud.
 
-use std::gpu::{
-    global_id_x, GpuSlice, GpuMutSlice,
-    gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_abs, gpu_f32_max, gpu_f32_min, gpu_f32_exp2
-};
+use std::intrinsics::{int_and, int_or, int_xor, int_shl, int_shr, ptr_read, ptr_write, mem_alloc,
+    mem_free, int_wrapping_mul, f32_of, f32_bits};
+use std::gpu::{global_id_x, GpuSlice, GpuMutSlice, gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_abs,
+    gpu_f32_max, gpu_f32_min, gpu_f32_exp2};
 use std::soa::{SOA_GPU_ALIGN, soa_gpu_padded_cap};
 use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max, f32_floor};
 
@@ -31,7 +31,7 @@ pub struct Gaussian3D {
     pub px: f32, pub py: f32, pub pz: f32,
     pub sx: f32, pub sy: f32, pub sz: f32,
     pub ax: f32, pub ay: f32, pub az: f32,
-    pub r: f32,  pub g: f32,  pub b: f32,
+    pub r: f32, pub g: f32, pub b: f32,
     pub alpha: f32,
 }
 
@@ -75,9 +75,14 @@ fn pack_rgba8(r: f32, g: f32, b: f32) -> u32 {
 pub fn splat_project_kernel(soa_buf: u64, proj_buf: u64, params: u64, count: u32) {
     let idx = global_id_x();
     let stride = 2432u32;
-    let soa: GpuSlice<f32> = GpuSlice::new(soa_buf, 13u32 * stride);
-    let proj: GpuMutSlice<f32> = GpuMutSlice::new(proj_buf, count * 10u32);
-    let p: GpuSlice<f32> = GpuSlice::new(params, 17u32);
+    // SAFETY: Host launcher guarantees device buffers are valid for their lengths and non-aliasing.
+    let (soa, proj, p): (GpuSlice<f32>, GpuMutSlice<f32>, GpuSlice<f32>) = unsafe {
+        (
+            GpuSlice::new(soa_buf, 13u32 * stride),
+            GpuMutSlice::new(proj_buf, count * 10u32),
+            GpuSlice::new(params, 17u32)
+        )
+    };
     if(idx < count) {
         // Coalesced unit-stride GpuSoa column loads (256B aligned per column)
         let px = soa.get(0u32 * stride + idx);
@@ -193,8 +198,10 @@ pub fn splat_project_kernel(soa_buf: u64, proj_buf: u64, params: u64, count: u32
 pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32, n_splats: u32) {
     let idx = global_id_x();
     let total = width * height;
-    let out: GpuMutSlice<u32> = GpuMutSlice::new(out_rgba, total);
-    let proj: GpuSlice<f32> = GpuSlice::new(proj_buf, n_splats * 10u32);
+    // SAFETY: Host launcher guarantees device buffers are valid for their lengths and non-aliasing.
+    let (out, proj): (GpuMutSlice<u32>, GpuSlice<f32>) = unsafe {
+        (GpuMutSlice::new(out_rgba, total), GpuSlice::new(proj_buf, n_splats * 10u32))
+    };
     if(idx < total) {
         let px = (idx % width) as f32 + 0.5f32;
         let py = (idx / width) as f32 + 0.5f32;
@@ -218,7 +225,8 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
                     let inv_a = proj.get(b + 2u32);
                     let inv_b = proj.get(b + 3u32);
                     let inv_c = proj.get(b + 4u32);
-                    let power = 0.5f32 * (inv_a * dx * dx + 2.0f32 * inv_b * dx * dy + inv_c * dy * dy);
+                    let power = 0.5f32
+                        * (inv_a * dx * dx + 2.0f32 * inv_b * dx * dy + inv_c * dy * dy);
                     if(power < 4.5f32) {
                         let a0 = proj.get(b + 9u32);
                         let g = gpu_f32_exp2(0.0f32 - power * 1.442695f32);
@@ -257,21 +265,25 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
 
 #[inline(always)]
 fn buf_load_f32(base: usize, idx: usize) -> f32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { f32_of(ptr_read<u32>(base + idx * 4usize, -32) as i64) }
 }
 
 #[inline(always)]
 fn buf_store_f32(base: usize, idx: usize, v: f32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(base + idx * 4usize, 32, f32_bits(v)) }
 }
 
 #[inline(always)]
 fn buf_load_u32(base: usize, idx: usize) -> u32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<u32>(base + idx * 4usize, -32) }
 }
 
 #[inline(always)]
 fn buf_store_u32(base: usize, idx: usize, v: u32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(base + idx * 4usize, 32, v as i64) }
 }
 
@@ -320,12 +332,16 @@ fn rand01(seed: u32) -> f32 {
 #[export_name = "alloc_buf"]
 pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
     let sz = if(bytes <= 0i32) { 16usize } else { bytes as usize };
+    // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
     unsafe { mem_alloc(sz, 16usize) as i32 }
 }
 
 #[export_name = "free_buf"]
 pub extern "C" fn free_buf(ptr: i32) {
-    if(ptr != 0i32) { unsafe { mem_free(ptr as usize) } };
+    if(ptr != 0i32) {
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
+        unsafe { mem_free(ptr as usize) }
+    };
 }
 
 #[export_name = "soa_stride"]
@@ -336,178 +352,183 @@ pub extern "C" fn soa_stride() -> i32 {
 #[export_name = "soa_bytes"]
 pub extern "C" fn soa_bytes() -> i32 {
     // 13 columns * SOA_COL_STRIDE * 4 bytes, 256B aligned per column
-    let aligned_col = ((SOA_COL_STRIDE * 4usize + SOA_GPU_ALIGN - 1usize) / SOA_GPU_ALIGN) * SOA_GPU_ALIGN;
+    let aligned_col = ((SOA_COL_STRIDE * 4usize + SOA_GPU_ALIGN - 1usize) / SOA_GPU_ALIGN)
+        * SOA_GPU_ALIGN;
     (SOA_NUM_COLS * aligned_col) as i32
 }
 
 #[export_name = "init_scene"]
 pub extern "C" fn init_scene(soa_ptr: i32, count: i32, scene_id: i32) -> i32 {
-    let n = if(count > (MAX_SPLATS as i32)) { MAX_SPLATS } else if(count < 1i32) { 1usize } else { count as usize };
+    let n = if(count > (MAX_SPLATS as i32)) { MAX_SPLATS }
+    else if(count < 1i32) { 1usize } else { count as usize };
     let base = soa_ptr as usize;
     let st = SOA_COL_STRIDE;
 
-    for(0..n) { i =>
-        let fi = (i as f32) / (n as f32);
-        let s0 = (i as u32) * 7u32 + (scene_id as u32) * 99991u32 + 13u32;
-        let r0 = rand01(s0);
-        let r1 = rand01(s0 + 1u32);
-        let r2 = rand01(s0 + 2u32);
-        let r3 = rand01(s0 + 3u32);
-        let r4 = rand01(s0 + 4u32);
+    for(0..n) {
+        i =>
+            let fi = (i as f32) / (n as f32);
+            let s0 = (i as u32) * 7u32 + (scene_id as u32) * 99991u32 + 13u32;
+            let r0 = rand01(s0);
+            let r1 = rand01(s0 + 1u32);
+            let r2 = rand01(s0 + 2u32);
+            let r3 = rand01(s0 + 3u32);
+            let r4 = rand01(s0 + 4u32);
 
-        let mut px = 0.0f32; let mut py = 0.0f32; let mut pz = 0.0f32;
-        let mut sx = 0.08f32; let mut sy = 0.05f32; let mut sz = 0.05f32;
-        let mut ax = 1.0f32; let mut ay = 0.0f32; let mut az = 0.0f32;
-        let mut cr = 0.8f32; let mut cg = 0.8f32; let mut cb = 1.0f32;
-        let mut alpha = 0.65f32;
+            let mut px = 0.0f32; let mut py = 0.0f32; let mut pz = 0.0f32;
+            let mut sx = 0.08f32; let mut sy = 0.05f32; let mut sz = 0.05f32;
+            let mut ax = 1.0f32; let mut ay = 0.0f32; let mut az = 0.0f32;
+            let mut cr = 0.8f32; let mut cg = 0.8f32; let mut cb = 1.0f32;
+            let mut alpha = 0.65f32;
 
-        if(scene_id == 0i32) {
-            // Scene 0: Cosmic Nebula (swirling ionized filaments + stellar core + halo)
-            if(fi < 0.14f32) {
-                // Luminous warm-white / cyan stellar core
-                let rad = 0.42f32 * f32_sqrt(r0);
-                let th = r1 * 6.2831853f32;
-                let ph = (r2 - 0.5f32) * 3.14159f32;
-                let cp = w_cos(ph);
-                px = rad * cp * w_cos(th);
-                py = rad * w_sin(ph) * 0.72f32;
-                pz = rad * cp * w_sin(th);
-                sx = 0.11f32 + 0.09f32 * r3; sy = sx * 0.75f32; sz = sx * 0.75f32;
-                ax = 0.0f32 - w_sin(th); ay = 0.2f32; az = w_cos(th);
-                cr = 1.35f32; cg = 1.10f32; cb = 0.78f32;
-                alpha = 0.55f32
-            } else {
-                // 3 swirling anisotropic plasma arms
-                let arm = (i % 3usize) as f32;
-                let u = (fi - 0.14f32) / 0.86f32;
-                let rad = 0.28f32 + 1.85f32 * u;
-                let angle = arm * 2.094395f32 + u * 5.2f32 + (r0 - 0.5f32) * 0.75f32;
-                let spread = 0.18f32 + 0.36f32 * u;
-                let ca = w_cos(angle);
-                let sa = w_sin(angle);
-                px = rad * ca + (r1 - 0.5f32) * spread;
-                py = (r2 - 0.5f32) * spread * 1.15f32 + 0.35f32 * w_sin(angle * 2.0f32) * u;
-                pz = rad * sa + (r3 - 0.5f32) * spread;
-
-                // Orient Gaussian along spiral tangent for silky anisotropic wisps!
-                ax = 0.0f32 - sa;
-                ay = 0.25f32 * w_cos(angle * 2.0f32);
-                az = ca;
-                sx = 0.16f32 + 0.14f32 * r4;
-                sy = 0.045f32 + 0.035f32 * r0;
-                sz = 0.045f32 + 0.035f32 * r1;
-
-                // Palette transitions: golden-magenta inner -> electric cyan-violet outer
-                let pal = clamp_f(u + (r4 - 0.5f32) * 0.22f32, 0.0f32, 1.0f32);
-                cr = 0.95f32 * (1.0f32 - pal) + 0.22f32 * pal + 0.35f32 * w_sin(arm * 2.1f32 + 0.4f32);
-                cg = 0.28f32 * (1.0f32 - pal) + 0.88f32 * pal;
-                cb = 0.72f32 * (1.0f32 - pal) + 1.25f32 * pal;
-                alpha = 0.42f32 + 0.32f32 * (1.0f32 - u * 0.5f32)
-            }
-        } else if(scene_id == 1i32) {
-            // Scene 1: Iridescent (3, 5) Torus Knot Ribbon + Stardust Aura
-            let is_dust = fi > 0.86f32;
-            let t = fi * 6.2831853f32 * 5.0f32 + r0 * 0.18f32;
-            let p_ang = t * 0.6f32;
-            let q_ang = t;
-            let major = 1.12f32 + 0.42f32 * w_cos(q_ang);
-            let kx = major * w_cos(p_ang);
-            let ky = 0.46f32 * w_sin(q_ang);
-            let kz = major * w_sin(p_ang);
-
-            // Finite-difference tangent for anisotropic ribbon alignment
-            let dt = 0.04f32;
-            let major2 = 1.12f32 + 0.42f32 * w_cos(q_ang + dt);
-            let tx = major2 * w_cos(p_ang + dt * 0.6f32) - kx;
-            let ty = 0.46f32 * w_sin(q_ang + dt) - ky;
-            let tz = major2 * w_sin(p_ang + dt * 0.6f32) - kz;
-            let tinv = 1.0f32 / f32_sqrt(tx * tx + ty * ty + tz * tz + 0.00001f32);
-            ax = tx * tinv; ay = ty * tinv; az = tz * tinv;
-
-            if(is_dust) {
-                px = kx + (r1 - 0.5f32) * 1.4f32;
-                py = ky + (r2 - 0.5f32) * 1.2f32;
-                pz = kz + (r3 - 0.5f32) * 1.4f32;
-                sx = 0.06f32; sy = 0.06f32; sz = 0.06f32;
-                cr = 0.55f32; cg = 0.85f32; cb = 1.25f32;
-                alpha = 0.42f32
-            } else {
-                let tube_r = 0.14f32 * f32_sqrt(r1);
-                let phi = r2 * 6.2831853f32;
-                px = kx + tube_r * w_cos(phi);
-                py = ky + tube_r * w_sin(phi);
-                pz = kz + tube_r * (r3 - 0.5f32) * 1.3f32;
-                sx = 0.14f32 + 0.05f32 * r4;
-                sy = 0.048f32;
-                sz = 0.048f32;
-                // Iridescent rainbow spectrum along the knot
-                cr = 0.60f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 0.0f32);
-                cg = 0.60f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 2.094f32);
-                cb = 0.65f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 4.188f32);
-                alpha = 0.72f32
-            }
-        } else {
-            // Scene 2: Barred Spiral Galaxy Cloud
-            if(fi < 0.22f32) {
-                // Golden galactic bulge
-                let rad = 0.58f32 * r0 * r0;
-                let th = r1 * 6.2831853f32;
-                let ph = (r2 - 0.5f32) * 3.14159f32;
-                let cp = w_cos(ph);
-                px = rad * cp * w_cos(th) * 1.35f32;
-                py = rad * w_sin(ph) * 0.45f32;
-                pz = rad * cp * w_sin(th);
-                sx = 0.12f32 + 0.08f32 * r3; sy = 0.06f32; sz = 0.08f32;
-                ax = 0.0f32 - w_sin(th); ay = 0.0f32; az = w_cos(th);
-                cr = 1.40f32; cg = 1.02f32; cb = 0.55f32;
-                alpha = 0.52f32
-            } else {
-                // 2 primary + 2 secondary logarithmic spiral arms
-                let arm = (i % 4usize) as f32;
-                let u = (fi - 0.22f32) / 0.78f32;
-                let rad = 0.32f32 + 2.05f32 * u;
-                let angle = arm * 1.5707963f32 + rad * 2.35f32 + (r0 - 0.5f32) * (0.35f32 + 0.35f32 * u);
-                let ca = w_cos(angle);
-                let sa = w_sin(angle);
-                let disk_h = (0.06f32 + 0.12f32 * (1.0f32 - u)) * (r1 - 0.5f32) * 2.0f32;
-                px = rad * ca + (r2 - 0.5f32) * 0.22f32;
-                py = disk_h;
-                pz = rad * sa + (r3 - 0.5f32) * 0.22f32;
-
-                ax = 0.0f32 - sa; ay = 0.05f32; az = ca;
-                sx = 0.15f32 + 0.10f32 * r4;
-                sy = 0.036f32;
-                sz = 0.055f32;
-
-                // Warm core -> blue OB star clusters + rose H-II regions
-                if(r4 > 0.84f32) {
-                    cr = 1.35f32; cg = 0.32f32; cb = 0.62f32; alpha = 0.72f32
+            if(scene_id == 0i32) {
+                // Scene 0: Cosmic Nebula (swirling ionized filaments + stellar core + halo)
+                if(fi < 0.14f32) {
+                    // Luminous warm-white / cyan stellar core
+                    let rad = 0.42f32 * f32_sqrt(r0);
+                    let th = r1 * 6.2831853f32;
+                    let ph = (r2 - 0.5f32) * 3.14159f32;
+                    let cp = w_cos(ph);
+                    px = rad * cp * w_cos(th);
+                    py = rad * w_sin(ph) * 0.72f32;
+                    pz = rad * cp * w_sin(th);
+                    sx = 0.11f32 + 0.09f32 * r3; sy = sx * 0.75f32; sz = sx * 0.75f32;
+                    ax = 0.0f32 - w_sin(th); ay = 0.2f32; az = w_cos(th);
+                    cr = 1.35f32; cg = 1.10f32; cb = 0.78f32;
+                    alpha = 0.55f32
                 } else {
-                    cr = 1.15f32 * (1.0f32 - u) + 0.35f32 * u;
-                    cg = 0.88f32 * (1.0f32 - u) + 0.74f32 * u;
-                    cb = 0.52f32 * (1.0f32 - u) + 1.38f32 * u;
-                    alpha = 0.46f32 + 0.24f32 * (1.0f32 - u * 0.5f32)
+                    // 3 swirling anisotropic plasma arms
+                    let arm = (i % 3usize) as f32;
+                    let u = (fi - 0.14f32) / 0.86f32;
+                    let rad = 0.28f32 + 1.85f32 * u;
+                    let angle = arm * 2.094395f32 + u * 5.2f32 + (r0 - 0.5f32) * 0.75f32;
+                    let spread = 0.18f32 + 0.36f32 * u;
+                    let ca = w_cos(angle);
+                    let sa = w_sin(angle);
+                    px = rad * ca + (r1 - 0.5f32) * spread;
+                    py = (r2 - 0.5f32) * spread * 1.15f32 + 0.35f32 * w_sin(angle * 2.0f32) * u;
+                    pz = rad * sa + (r3 - 0.5f32) * spread;
+
+                    // Orient Gaussian along spiral tangent for silky anisotropic wisps!
+                    ax = 0.0f32 - sa;
+                    ay = 0.25f32 * w_cos(angle * 2.0f32);
+                    az = ca;
+                    sx = 0.16f32 + 0.14f32 * r4;
+                    sy = 0.045f32 + 0.035f32 * r0;
+                    sz = 0.045f32 + 0.035f32 * r1;
+
+                    // Palette transitions: golden-magenta inner -> electric cyan-violet outer
+                    let pal = clamp_f(u + (r4 - 0.5f32) * 0.22f32, 0.0f32, 1.0f32);
+                    cr = 0.95f32 * (1.0f32 - pal) + 0.22f32 * pal
+                        + 0.35f32 * w_sin(arm * 2.1f32 + 0.4f32);
+                    cg = 0.28f32 * (1.0f32 - pal) + 0.88f32 * pal;
+                    cb = 0.72f32 * (1.0f32 - pal) + 1.25f32 * pal;
+                    alpha = 0.42f32 + 0.32f32 * (1.0f32 - u * 0.5f32)
                 }
-            }
-        };
+            } else if(scene_id == 1i32) {
+                // Scene 1: Iridescent (3, 5) Torus Knot Ribbon + Stardust Aura
+                let is_dust = fi > 0.86f32;
+                let t = fi * 6.2831853f32 * 5.0f32 + r0 * 0.18f32;
+                let p_ang = t * 0.6f32;
+                let q_ang = t;
+                let major = 1.12f32 + 0.42f32 * w_cos(q_ang);
+                let kx = major * w_cos(p_ang);
+                let ky = 0.46f32 * w_sin(q_ang);
+                let kz = major * w_sin(p_ang);
 
-        // Normalize orientation axis `a`
-        let alen = 1.0f32 / f32_sqrt(ax * ax + ay * ay + az * az + 0.00001f32);
-        ax = ax * alen; ay = ay * alen; az = az * alen;
+                // Finite-difference tangent for anisotropic ribbon alignment
+                let dt = 0.04f32;
+                let major2 = 1.12f32 + 0.42f32 * w_cos(q_ang + dt);
+                let tx = major2 * w_cos(p_ang + dt * 0.6f32) - kx;
+                let ty = 0.46f32 * w_sin(q_ang + dt) - ky;
+                let tz = major2 * w_sin(p_ang + dt * 0.6f32) - kz;
+                let tinv = 1.0f32 / f32_sqrt(tx * tx + ty * ty + tz * tz + 0.00001f32);
+                ax = tx * tinv; ay = ty * tinv; az = tz * tinv;
 
-        buf_store_f32(base, 0usize * st + i, px);
-        buf_store_f32(base, 1usize * st + i, py);
-        buf_store_f32(base, 2usize * st + i, pz);
-        buf_store_f32(base, 3usize * st + i, sx);
-        buf_store_f32(base, 4usize * st + i, sy);
-        buf_store_f32(base, 5usize * st + i, sz);
-        buf_store_f32(base, 6usize * st + i, ax);
-        buf_store_f32(base, 7usize * st + i, ay);
-        buf_store_f32(base, 8usize * st + i, az);
-        buf_store_f32(base, 9usize * st + i, cr);
-        buf_store_f32(base, 10usize * st + i, cg);
-        buf_store_f32(base, 11usize * st + i, cb);
-        buf_store_f32(base, 12usize * st + i, alpha)
+                if(is_dust) {
+                    px = kx + (r1 - 0.5f32) * 1.4f32;
+                    py = ky + (r2 - 0.5f32) * 1.2f32;
+                    pz = kz + (r3 - 0.5f32) * 1.4f32;
+                    sx = 0.06f32; sy = 0.06f32; sz = 0.06f32;
+                    cr = 0.55f32; cg = 0.85f32; cb = 1.25f32;
+                    alpha = 0.42f32
+                } else {
+                    let tube_r = 0.14f32 * f32_sqrt(r1);
+                    let phi = r2 * 6.2831853f32;
+                    px = kx + tube_r * w_cos(phi);
+                    py = ky + tube_r * w_sin(phi);
+                    pz = kz + tube_r * (r3 - 0.5f32) * 1.3f32;
+                    sx = 0.14f32 + 0.05f32 * r4;
+                    sy = 0.048f32;
+                    sz = 0.048f32;
+                    // Iridescent rainbow spectrum along the knot
+                    cr = 0.60f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 0.0f32);
+                    cg = 0.60f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 2.094f32);
+                    cb = 0.65f32 + 0.55f32 * w_cos(p_ang * 2.0f32 + 4.188f32);
+                    alpha = 0.72f32
+                }
+            } else {
+                // Scene 2: Barred Spiral Galaxy Cloud
+                if(fi < 0.22f32) {
+                    // Golden galactic bulge
+                    let rad = 0.58f32 * r0 * r0;
+                    let th = r1 * 6.2831853f32;
+                    let ph = (r2 - 0.5f32) * 3.14159f32;
+                    let cp = w_cos(ph);
+                    px = rad * cp * w_cos(th) * 1.35f32;
+                    py = rad * w_sin(ph) * 0.45f32;
+                    pz = rad * cp * w_sin(th);
+                    sx = 0.12f32 + 0.08f32 * r3; sy = 0.06f32; sz = 0.08f32;
+                    ax = 0.0f32 - w_sin(th); ay = 0.0f32; az = w_cos(th);
+                    cr = 1.40f32; cg = 1.02f32; cb = 0.55f32;
+                    alpha = 0.52f32
+                } else {
+                    // 2 primary + 2 secondary logarithmic spiral arms
+                    let arm = (i % 4usize) as f32;
+                    let u = (fi - 0.22f32) / 0.78f32;
+                    let rad = 0.32f32 + 2.05f32 * u;
+                    let angle = arm * 1.5707963f32 + rad * 2.35f32
+                        + (r0 - 0.5f32) * (0.35f32 + 0.35f32 * u);
+                    let ca = w_cos(angle);
+                    let sa = w_sin(angle);
+                    let disk_h = (0.06f32 + 0.12f32 * (1.0f32 - u)) * (r1 - 0.5f32) * 2.0f32;
+                    px = rad * ca + (r2 - 0.5f32) * 0.22f32;
+                    py = disk_h;
+                    pz = rad * sa + (r3 - 0.5f32) * 0.22f32;
+
+                    ax = 0.0f32 - sa; ay = 0.05f32; az = ca;
+                    sx = 0.15f32 + 0.10f32 * r4;
+                    sy = 0.036f32;
+                    sz = 0.055f32;
+
+                    // Warm core -> blue OB star clusters + rose H-II regions
+                    if(r4 > 0.84f32) {
+                        cr = 1.35f32; cg = 0.32f32; cb = 0.62f32; alpha = 0.72f32
+                    } else {
+                        cr = 1.15f32 * (1.0f32 - u) + 0.35f32 * u;
+                        cg = 0.88f32 * (1.0f32 - u) + 0.74f32 * u;
+                        cb = 0.52f32 * (1.0f32 - u) + 1.38f32 * u;
+                        alpha = 0.46f32 + 0.24f32 * (1.0f32 - u * 0.5f32)
+                    }
+                }
+            };
+
+            // Normalize orientation axis `a`
+            let alen = 1.0f32 / f32_sqrt(ax * ax + ay * ay + az * az + 0.00001f32);
+            ax = ax * alen; ay = ay * alen; az = az * alen;
+
+            buf_store_f32(base, 0usize * st + i, px);
+            buf_store_f32(base, 1usize * st + i, py);
+            buf_store_f32(base, 2usize * st + i, pz);
+            buf_store_f32(base, 3usize * st + i, sx);
+            buf_store_f32(base, 4usize * st + i, sy);
+            buf_store_f32(base, 5usize * st + i, sz);
+            buf_store_f32(base, 6usize * st + i, ax);
+            buf_store_f32(base, 7usize * st + i, ay);
+            buf_store_f32(base, 8usize * st + i, az);
+            buf_store_f32(base, 9usize * st + i, cr);
+            buf_store_f32(base, 10usize * st + i, cg);
+            buf_store_f32(base, 11usize * st + i, cb);
+            buf_store_f32(base, 12usize * st + i, alpha)
     };
     n as i32
 }
@@ -528,72 +549,97 @@ fn raster_sorted_splats(
 ) {
     let wf = w_u as f32;
     let hf = h_u as f32;
-    for(0..vis_count) { si =>
-        let sp_idx = buf_load_u32(sorted_base, si) as usize;
-        let pb = sp_idx * PROJ_STRIDE;
-        let su = buf_load_f32(proj_base, pb + 0usize);
-        let sv = buf_load_f32(proj_base, pb + 1usize);
-        let inv_a = buf_load_f32(proj_base, pb + 2usize);
-        let inv_b = buf_load_f32(proj_base, pb + 3usize);
-        let inv_c = buf_load_f32(proj_base, pb + 4usize);
-        let rad = buf_load_f32(proj_base, pb + 5usize);
-        let cr = buf_load_f32(proj_base, pb + 6usize);
-        let cg = buf_load_f32(proj_base, pb + 7usize);
-        let cb = buf_load_f32(proj_base, pb + 8usize);
-        let a0 = buf_load_f32(proj_base, pb + 9usize);
+    for(0..vis_count) {
+        si =>
+            let sp_idx = buf_load_u32(sorted_base, si) as usize;
+            let pb = sp_idx * PROJ_STRIDE;
+            let su = buf_load_f32(proj_base, pb + 0usize);
+            let sv = buf_load_f32(proj_base, pb + 1usize);
+            let inv_a = buf_load_f32(proj_base, pb + 2usize);
+            let inv_b = buf_load_f32(proj_base, pb + 3usize);
+            let inv_c = buf_load_f32(proj_base, pb + 4usize);
+            let rad = buf_load_f32(proj_base, pb + 5usize);
+            let cr = buf_load_f32(proj_base, pb + 6usize);
+            let cg = buf_load_f32(proj_base, pb + 7usize);
+            let cb = buf_load_f32(proj_base, pb + 8usize);
+            let a0 = buf_load_f32(proj_base, pb + 9usize);
 
-        let x0 = f32_max(0.0f32, f32_floor(su - rad)) as usize;
-        let y0 = f32_max(0.0f32, f32_floor(sv - rad)) as usize;
-        let x1 = f32_min(wf - 1.0f32, f32_floor(su + rad)) as usize;
-        let y1 = f32_min(hf - 1.0f32, f32_floor(sv + rad)) as usize;
+            let x0 = f32_max(0.0f32, f32_floor(su - rad)) as usize;
+            let y0 = f32_max(0.0f32, f32_floor(sv - rad)) as usize;
+            let x1 = f32_min(wf - 1.0f32, f32_floor(su + rad)) as usize;
+            let y1 = f32_min(hf - 1.0f32, f32_floor(sv + rad)) as usize;
 
-        for(y0..y1 + 1usize) { py_i =>
-            let dy = ((py_i as f32) + 0.5f32) - sv;
-            let row_o = py_i * w_u;
-            let inv_c_dy2 = inv_c * dy * dy;
-            let two_b_dy = 2.0f32 * inv_b * dy;
-            for(x0..x1 + 1usize) { px_i =>
-                let p_off = (row_o + px_i) * 4usize;
-                let trans = buf_load_f32(acc_base, p_off + 3usize);
-                if(trans > 0.005f32) {
-                    let dx = ((px_i as f32) + 0.5f32) - su;
-                    let power = 0.5f32 * (inv_a * dx * dx + two_b_dy * dx + inv_c_dy2);
-                    if(power < 3.6f32) {
-                        let alpha = f32_min(0.98f32, a0 * w_exp_neg(power));
-                        if(alpha > 0.005f32) {
-                            let wt = trans * alpha;
-                            buf_store_f32(acc_base, p_off + 0usize, buf_load_f32(acc_base, p_off + 0usize) + wt * cr);
-                            buf_store_f32(acc_base, p_off + 1usize, buf_load_f32(acc_base, p_off + 1usize) + wt * cg);
-                            buf_store_f32(acc_base, p_off + 2usize, buf_load_f32(acc_base, p_off + 2usize) + wt * cb);
-                            buf_store_f32(acc_base, p_off + 3usize, trans * (1.0f32 - alpha))
-                        };
-                    };
-                };
+            for(y0..y1 + 1usize) {
+                py_i =>
+                    let dy = ((py_i as f32) + 0.5f32) - sv;
+                    let row_o = py_i * w_u;
+                    let inv_c_dy2 = inv_c * dy * dy;
+                    let two_b_dy = 2.0f32 * inv_b * dy;
+                    for(x0..x1 + 1usize) {
+                        px_i =>
+                            let p_off = (row_o + px_i) * 4usize;
+                            let trans = buf_load_f32(acc_base, p_off + 3usize);
+                            if(trans > 0.005f32) {
+                                let dx = ((px_i as f32) + 0.5f32) - su;
+                                let power = 0.5f32 * (inv_a * dx * dx + two_b_dy * dx + inv_c_dy2);
+                                if(power < 3.6f32) {
+                                    let alpha = f32_min(0.98f32, a0 * w_exp_neg(power));
+                                    if(alpha > 0.005f32) {
+                                        let wt = trans * alpha;
+                                        buf_store_f32(
+                                            acc_base,
+                                            p_off + 0usize,
+                                            buf_load_f32(acc_base, p_off + 0usize) + wt * cr
+                                        );
+                                        buf_store_f32(
+                                            acc_base,
+                                            p_off + 1usize,
+                                            buf_load_f32(acc_base, p_off + 1usize) + wt * cg
+                                        );
+                                        buf_store_f32(
+                                            acc_base,
+                                            p_off + 2usize,
+                                            buf_load_f32(acc_base, p_off + 2usize) + wt * cb
+                                        );
+                                        buf_store_f32(
+                                            acc_base,
+                                            p_off + 3usize,
+                                            trans * (1.0f32 - alpha)
+                                        )
+                                    };
+                                };
+                            };
+                    }
             }
-        }
     }
 }
 
 fn tonemap_backdrop(acc_base: usize, out_base: usize, w_u: usize, h_u: usize) {
     let inv_h = 1.0f32 / (h_u as f32);
-    for(0..h_u) { y =>
-        let uvy = ((y as f32) + 0.5f32) * inv_h;
-        let bg_r = 0.015f32 + 0.025f32 * (1.0f32 - uvy);
-        let bg_g = 0.020f32 + 0.045f32 * (1.0f32 - uvy);
-        let bg_b = 0.055f32 + 0.095f32 * (1.0f32 - uvy);
-        let row = y * w_u;
-        for(0..w_u) { x =>
-            let pid = row + x;
-            let o = pid * 4usize;
-            let ar = buf_load_f32(acc_base, o + 0usize);
-            let ag = buf_load_f32(acc_base, o + 1usize);
-            let ab = buf_load_f32(acc_base, o + 2usize);
-            let tr = buf_load_f32(acc_base, o + 3usize);
-            let fr = aces_ch(ar + tr * bg_r);
-            let fg = aces_ch(ag + tr * bg_g);
-            let fb = aces_ch(ab + tr * bg_b);
-            buf_store_u32(out_base, pid, pack_rgba8(f32_sqrt(fr), f32_sqrt(fg), f32_sqrt(fb)))
-        }
+    for(0..h_u) {
+        y =>
+            let uvy = ((y as f32) + 0.5f32) * inv_h;
+            let bg_r = 0.015f32 + 0.025f32 * (1.0f32 - uvy);
+            let bg_g = 0.020f32 + 0.045f32 * (1.0f32 - uvy);
+            let bg_b = 0.055f32 + 0.095f32 * (1.0f32 - uvy);
+            let row = y * w_u;
+            for(0..w_u) {
+                x =>
+                    let pid = row + x;
+                    let o = pid * 4usize;
+                    let ar = buf_load_f32(acc_base, o + 0usize);
+                    let ag = buf_load_f32(acc_base, o + 1usize);
+                    let ab = buf_load_f32(acc_base, o + 2usize);
+                    let tr = buf_load_f32(acc_base, o + 3usize);
+                    let fr = aces_ch(ar + tr * bg_r);
+                    let fg = aces_ch(ag + tr * bg_g);
+                    let fb = aces_ch(ab + tr * bg_b);
+                    buf_store_u32(
+                        out_base,
+                        pid,
+                        pack_rgba8(f32_sqrt(fr), f32_sqrt(fg), f32_sqrt(fb))
+                    )
+            }
     }
 }
 
@@ -613,7 +659,8 @@ pub extern "C" fn render_splats(
     yaw: f32, pitch: f32, cam_dist: f32,
     scale_mul: f32, opacity_mul: f32
 ) -> i32 {
-    let n = if(count > (MAX_SPLATS as i32)) { MAX_SPLATS } else if(count < 0i32) { 0usize } else { count as usize };
+    let n = if(count > (MAX_SPLATS as i32)) { MAX_SPLATS }
+    else if(count < 0i32) { 0usize } else { count as usize };
     let w_u = width as usize;
     let h_u = height as usize;
     let pix = w_u * h_u;
@@ -662,124 +709,134 @@ pub extern "C" fn render_splats(
     // Pass 1: Anisotropic 3D -> 2D Covariance Projection & Frustum Culling
     let st = SOA_COL_STRIDE;
     let mut vis_count = 0usize;
-    for(0..n) { i =>
-        let px = buf_load_f32(soa_base, 0usize * st + i);
-        let py = buf_load_f32(soa_base, 1usize * st + i);
-        let pz = buf_load_f32(soa_base, 2usize * st + i);
+    for(0..n) {
+        i =>
+            let px = buf_load_f32(soa_base, 0usize * st + i);
+            let py = buf_load_f32(soa_base, 1usize * st + i);
+            let pz = buf_load_f32(soa_base, 2usize * st + i);
 
-        let dx = px - cam_x;
-        let dy = py - cam_y;
-        let dz = pz - cam_z;
-        let cz = dx * fx + dy * fy + dz * fz;
+            let dx = px - cam_x;
+            let dy = py - cam_y;
+            let dz = pz - cam_z;
+            let cz = dx * fx + dy * fy + dz * fz;
 
-        if(cz > 0.25f32 and { cz < 18.0f32 }) {
-            let cx = dx * rx + dy * ry + dz * rz;
-            let cy_v = dx * ux + dy * uy + dz * uz;
-            let inv_z = 1.0f32 / cz;
-            let su = half_w + focal * cx * inv_z;
-            let sv = half_h - focal * cy_v * inv_z;
+            if(cz > 0.25f32 and { cz < 18.0f32 }) {
+                let cx = dx * rx + dy * ry + dz * rz;
+                let cy_v = dx * ux + dy * uy + dz * uz;
+                let inv_z = 1.0f32 / cz;
+                let su = half_w + focal * cx * inv_z;
+                let sv = half_h - focal * cy_v * inv_z;
 
-            if(su > (0.0f32 - 32.0f32) and { su < wf + 32.0f32 } and { sv > (0.0f32 - 32.0f32) } and { sv < hf + 32.0f32 }) {
-                let sx = buf_load_f32(soa_base, 3usize * st + i) * scale_mul;
-                let sy_s = buf_load_f32(soa_base, 4usize * st + i) * scale_mul;
-                let sz = buf_load_f32(soa_base, 5usize * st + i) * scale_mul;
-                let ax = buf_load_f32(soa_base, 6usize * st + i);
-                let ay = buf_load_f32(soa_base, 7usize * st + i);
-                let az = buf_load_f32(soa_base, 8usize * st + i);
+                if(su > (0.0f32 - 32.0f32) and { su < wf + 32.0f32 } and { sv > (0.0f32 - 32.0f32) }
+                    and { sv < hf + 32.0f32 }) {
+                    let sx = buf_load_f32(soa_base, 3usize * st + i) * scale_mul;
+                    let sy_s = buf_load_f32(soa_base, 4usize * st + i) * scale_mul;
+                    let sz = buf_load_f32(soa_base, 5usize * st + i) * scale_mul;
+                    let ax = buf_load_f32(soa_base, 6usize * st + i);
+                    let ay = buf_load_f32(soa_base, 7usize * st + i);
+                    let az = buf_load_f32(soa_base, 8usize * st + i);
 
-                // Orthonormal 3D frame for anisotropic covariance
-                let bx0 = if(f32_abs(ay) < 0.9f32) { 0.0f32 - az } else { 0.0f32 };
-                let by0 = if(f32_abs(ay) < 0.9f32) { 0.0f32 } else { 0.0f32 - az };
-                let bz0 = if(f32_abs(ay) < 0.9f32) { ax } else { ay };
-                let binv = 1.0f32 / f32_sqrt(bx0 * bx0 + by0 * by0 + bz0 * bz0 + 0.00001f32);
-                let b1x = bx0 * binv; let b1y = by0 * binv; let b1z = bz0 * binv;
-                let b2x = ay * b1z - az * b1y;
-                let b2y = az * b1x - ax * b1z;
-                let b2z = ax * b1y - ay * b1x;
+                    // Orthonormal 3D frame for anisotropic covariance
+                    let bx0 = if(f32_abs(ay) < 0.9f32) { 0.0f32 - az } else { 0.0f32 };
+                    let by0 = if(f32_abs(ay) < 0.9f32) { 0.0f32 } else { 0.0f32 - az };
+                    let bz0 = if(f32_abs(ay) < 0.9f32) { ax } else { ay };
+                    let binv = 1.0f32 / f32_sqrt(bx0 * bx0 + by0 * by0 + bz0 * bz0 + 0.00001f32);
+                    let b1x = bx0 * binv; let b1y = by0 * binv; let b1z = bz0 * binv;
+                    let b2x = ay * b1z - az * b1y;
+                    let b2y = az * b1x - ax * b1z;
+                    let b2z = ax * b1y - ay * b1x;
 
-                let e0x = (ax * rx + ay * ry + az * rz) * sx;
-                let e0y = (ax * ux + ay * uy + az * uz) * sx;
-                let e0z = (ax * fx + ay * fy + az * fz) * sx;
-                let e1x = (b1x * rx + b1y * ry + b1z * rz) * sy_s;
-                let e1y = (b1x * ux + b1y * uy + b1z * uz) * sy_s;
-                let e1z = (b1x * fx + b1y * fy + b1z * fz) * sy_s;
-                let e2x = (b2x * rx + b2y * ry + b2z * rz) * sz;
-                let e2y = (b2x * ux + b2y * uy + b2z * uz) * sz;
-                let e2z = (b2x * fx + b2y * fy + b2z * fz) * sz;
+                    let e0x = (ax * rx + ay * ry + az * rz) * sx;
+                    let e0y = (ax * ux + ay * uy + az * uz) * sx;
+                    let e0z = (ax * fx + ay * fy + az * fz) * sx;
+                    let e1x = (b1x * rx + b1y * ry + b1z * rz) * sy_s;
+                    let e1y = (b1x * ux + b1y * uy + b1z * uz) * sy_s;
+                    let e1z = (b1x * fx + b1y * fy + b1z * fz) * sy_s;
+                    let e2x = (b2x * rx + b2y * ry + b2z * rz) * sz;
+                    let e2y = (b2x * ux + b2y * uy + b2z * uz) * sz;
+                    let e2z = (b2x * fx + b2y * fy + b2z * fz) * sz;
 
-                let jx = focal * inv_z;
-                let jzx = (0.0f32 - focal * cx) * inv_z * inv_z;
-                let jzy = (focal * cy_v) * inv_z * inv_z;
+                    let jx = focal * inv_z;
+                    let jzx = (0.0f32 - focal * cx) * inv_z * inv_z;
+                    let jzy = (focal * cy_v) * inv_z * inv_z;
 
-                let p0x = jx * e0x + jzx * e0z; let p0y = (0.0f32 - jx) * e0y + jzy * e0z;
-                let p1x = jx * e1x + jzx * e1z; let p1y = (0.0f32 - jx) * e1y + jzy * e1z;
-                let p2x = jx * e2x + jzx * e2z; let p2y = (0.0f32 - jx) * e2y + jzy * e2z;
+                    let p0x = jx * e0x + jzx * e0z; let p0y = (0.0f32 - jx) * e0y + jzy * e0z;
+                    let p1x = jx * e1x + jzx * e1z; let p1y = (0.0f32 - jx) * e1y + jzy * e1z;
+                    let p2x = jx * e2x + jzx * e2z; let p2y = (0.0f32 - jx) * e2y + jzy * e2z;
 
-                let cov_xx = p0x * p0x + p1x * p1x + p2x * p2x + 0.35f32;
-                let cov_xy = p0x * p0y + p1x * p1y + p2x * p2y;
-                let cov_yy = p0y * p0y + p1y * p1y + p2y * p2y + 0.35f32;
-                let det = f32_max(cov_xx * cov_yy - cov_xy * cov_xy, 0.0001f32);
-                let inv_det = 1.0f32 / det;
-                let inv_a = cov_yy * inv_det;
-                let inv_b = (0.0f32 - cov_xy) * inv_det;
-                let inv_c = cov_xx * inv_det;
+                    let cov_xx = p0x * p0x + p1x * p1x + p2x * p2x + 0.35f32;
+                    let cov_xy = p0x * p0y + p1x * p1y + p2x * p2y;
+                    let cov_yy = p0y * p0y + p1y * p1y + p2y * p2y + 0.35f32;
+                    let det = f32_max(cov_xx * cov_yy - cov_xy * cov_xy, 0.0001f32);
+                    let inv_det = 1.0f32 / det;
+                    let inv_a = cov_yy * inv_det;
+                    let inv_b = (0.0f32 - cov_xy) * inv_det;
+                    let inv_c = cov_xx * inv_det;
 
-                let mid = 0.5f32 * (cov_xx + cov_yy);
-                let diff = 0.5f32 * (cov_xx - cov_yy);
-                let lmax = mid + f32_sqrt(f32_max(diff * diff + cov_xy * cov_xy, 0.0f32));
-                let rad = f32_min(18.0f32, 2.35f32 * f32_sqrt(lmax));
+                    let mid = 0.5f32 * (cov_xx + cov_yy);
+                    let diff = 0.5f32 * (cov_xx - cov_yy);
+                    let lmax = mid + f32_sqrt(f32_max(diff * diff + cov_xy * cov_xy, 0.0f32));
+                    let rad = f32_min(18.0f32, 2.35f32 * f32_sqrt(lmax));
 
-                if(su + rad >= 0.0f32 and { su - rad < wf } and { sv + rad >= 0.0f32 } and { sv - rad < hf }) {
-                    let cr = buf_load_f32(soa_base, 9usize * st + i);
-                    let cg = buf_load_f32(soa_base, 10usize * st + i);
-                    let cb = buf_load_f32(soa_base, 11usize * st + i);
-                    let a0 = clamp_f(buf_load_f32(soa_base, 12usize * st + i) * opacity_mul, 0.0f32, 0.98f32);
+                    if(su + rad >= 0.0f32 and { su - rad < wf } and { sv + rad >= 0.0f32 }
+                        and { sv - rad < hf }) {
+                        let cr = buf_load_f32(soa_base, 9usize * st + i);
+                        let cg = buf_load_f32(soa_base, 10usize * st + i);
+                        let cb = buf_load_f32(soa_base, 11usize * st + i);
+                        let a0 = clamp_f(
+                            buf_load_f32(soa_base, 12usize * st + i) * opacity_mul,
+                            0.0f32,
+                            0.98f32
+                        );
 
-                    let pb = vis_count * PROJ_STRIDE;
-                    buf_store_f32(proj_base, pb + 0usize, su);
-                    buf_store_f32(proj_base, pb + 1usize, sv);
-                    buf_store_f32(proj_base, pb + 2usize, inv_a);
-                    buf_store_f32(proj_base, pb + 3usize, inv_b);
-                    buf_store_f32(proj_base, pb + 4usize, inv_c);
-                    buf_store_f32(proj_base, pb + 5usize, rad);
-                    buf_store_f32(proj_base, pb + 6usize, cr);
-                    buf_store_f32(proj_base, pb + 7usize, cg);
-                    buf_store_f32(proj_base, pb + 8usize, cb);
-                    buf_store_f32(proj_base, pb + 9usize, a0);
+                        let pb = vis_count * PROJ_STRIDE;
+                        buf_store_f32(proj_base, pb + 0usize, su);
+                        buf_store_f32(proj_base, pb + 1usize, sv);
+                        buf_store_f32(proj_base, pb + 2usize, inv_a);
+                        buf_store_f32(proj_base, pb + 3usize, inv_b);
+                        buf_store_f32(proj_base, pb + 4usize, inv_c);
+                        buf_store_f32(proj_base, pb + 5usize, rad);
+                        buf_store_f32(proj_base, pb + 6usize, cr);
+                        buf_store_f32(proj_base, pb + 7usize, cg);
+                        buf_store_f32(proj_base, pb + 8usize, cb);
+                        buf_store_f32(proj_base, pb + 9usize, a0);
 
-                    // Quantize depth into [0..1023] for O(N) front-to-back sort
-                    let norm_z = clamp_f((cz - 0.25f32) * 0.075f32, 0.0f32, 0.999f32);
-                    let bk = (norm_z * 1023.0f32) as usize;
-                    buf_store_u32(keys_base, vis_count, bk as u32);
-                    let cur = buf_load_u32(buckets_base, bk);
-                    buf_store_u32(buckets_base, bk, cur + 1u32);
-                    vis_count = vis_count + 1usize
+                        // Quantize depth into [0..1023] for O(N) front-to-back sort
+                        let norm_z = clamp_f((cz - 0.25f32) * 0.075f32, 0.0f32, 0.999f32);
+                        let bk = (norm_z * 1023.0f32) as usize;
+                        buf_store_u32(keys_base, vis_count, bk as u32);
+                        let cur = buf_load_u32(buckets_base, bk);
+                        buf_store_u32(buckets_base, bk, cur + 1u32);
+                        vis_count = vis_count + 1usize
+                    };
                 };
             };
-        };
     };
 
     // Pass 2: Exclusive prefix sum over depth buckets & scatter into front-to-back order
     let mut sum = 0u32;
-    for(0..DEPTH_BUCKETS) { bi =>
-        let c = buf_load_u32(buckets_base, bi);
-        buf_store_u32(buckets_base, bi, sum);
-        sum = sum + c
+    for(0..DEPTH_BUCKETS) {
+        bi =>
+            let c = buf_load_u32(buckets_base, bi);
+            buf_store_u32(buckets_base, bi, sum);
+            sum = sum + c
     };
-    for(0..vis_count) { vi =>
-        let bk = buf_load_u32(keys_base, vi) as usize;
-        let dst = buf_load_u32(buckets_base, bk) as usize;
-        buf_store_u32(buckets_base, bk, (dst as u32) + 1u32);
-        buf_store_u32(sorted_base, dst, vi as u32)
+    for(0..vis_count) {
+        vi =>
+            let bk = buf_load_u32(keys_base, vi) as usize;
+            let dst = buf_load_u32(buckets_base, bk) as usize;
+            buf_store_u32(buckets_base, bk, (dst as u32) + 1u32);
+            buf_store_u32(sorted_base, dst, vi as u32)
     };
 
     // Pass 3: Clear per-pixel linear RGB + Transmittance (T = 1.0)
-    for(0..pix) { pi =>
-        let o = pi * 4usize;
-        buf_store_f32(acc_base, o + 0usize, 0.0f32);
-        buf_store_f32(acc_base, o + 1usize, 0.0f32);
-        buf_store_f32(acc_base, o + 2usize, 0.0f32);
-        buf_store_f32(acc_base, o + 3usize, 1.0f32)
+    for(0..pix) {
+        pi =>
+            let o = pi * 4usize;
+            buf_store_f32(acc_base, o + 0usize, 0.0f32);
+            buf_store_f32(acc_base, o + 1usize, 0.0f32);
+            buf_store_f32(acc_base, o + 2usize, 0.0f32);
+            buf_store_f32(acc_base, o + 3usize, 1.0f32)
     };
 
     // Pass 4: Front-to-Back Anisotropic Alpha-Blended Splat Rasterizer

@@ -34,32 +34,39 @@ pub fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
 
 // Side-table extension getters/setters keyed by live object memory address.
 pub fn ext_get<T>(obj: &T, field_key: u64) -> i64 {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_get(transmute(obj), field_key) }
 }
 
 pub fn ext_set<T>(obj: &mut T, field_key: u64, value: i64) {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_set(transmute(obj), field_key, value) }
 }
 
 pub fn ext_get_addr(obj_addr: usize, field_key: u64) -> i64 {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_get(obj_addr, field_key) }
 }
 
 pub fn ext_set_addr(obj_addr: usize, field_key: u64, value: i64) {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_set(obj_addr, field_key, value) }
 }
 
 pub fn ext_has_addr(obj_addr: usize, field_key: u64) -> Bool {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_has(obj_addr, field_key) != 0i64 }
 }
 
 pub fn ext_remove_addr(obj_addr: usize, field_key: u64) {
+    // SAFETY: Runtime side-table FFI keyed by object address and field key; no pointer dereference of invalid memory.
     unsafe { __glo_ext_remove(obj_addr, field_key) }
 }
 
 // Opt-in helper under Linux Yama `ptrace_scope = 1` allowing any same-UID
 // `glorious-patch` process (not just direct ancestors) to attach live.
 pub fn allow_live_patch() -> Bool {
+    // SAFETY: Runtime FFI toggle that enables live hotpatch attachment in this process.
     unsafe { __glo_hot_allow_attach() == 0i32 }
 }
 

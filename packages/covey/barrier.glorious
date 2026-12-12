@@ -32,12 +32,13 @@ fn meet(at: &AtomicInt) / {Threads} {
 fn main() -> i64 {
     let barrier = AtomicInt::new(0);
     let (tx, rx) = channel<i64>();
-    let mut app = App::new().register<Value>()
+    let mut app = App::new()
+        .register<Value>()
         .add_systems(Update, ready((
             node(A, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Console, Threads} {
                 let b = barrier;
                 meet(&b);
-                match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () }
+                if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 1 }; ()
             })),
             node(B, waits(fn() / {Console, Threads} {
                 let b = barrier;
@@ -47,11 +48,13 @@ fn main() -> i64 {
             })),
             node(C, fn(value: &mut Single<(&Value,), ()>) {
                 let t = tx;
-                match(value.get_mut()) { Some((v,)) => send(&t, v.0), None => () }
+                if(value.get_mut()) { __v => let (v,) = __v; send(&t, v.0) }; ()
             }).after(A),
             node(D, fn(value: &mut Single<(&mut Value,), ()>) {
-                match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 10;, None => () }
-            }).after(A).after(B)
+                    if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 10 }; ()
+                })
+                .after(A)
+                .after(B)
         )))
         .build();
     let entity = app.world.spawn_bundle((Value(0),));

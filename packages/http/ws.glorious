@@ -5,15 +5,13 @@
 //   payload length encoding
 // - Effect-polymorphic `ws_send_frame` / `ws_recv_frame` over `HttpNet`
 
-use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor};
+use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul,
+    int_xor};
 use std::vec::{Vec};
 use std::bytes::{base64_encode, Base64Options, Base64Alphabet, Padding};
-use super::http::{
-    Method, Request, Response, Headers, HttpError, HttpNet,
-    ascii_eq_ignore_case, ascii_contains_ignore_case, trim_ascii_ows,
-    http_read, http_write_all, http_read_exact,
-    http_read_request_with_leftover, http_read_response_with_leftover, http_send_response
-};
+use super::http::{Method, Request, Response, Headers, HttpError, HttpNet, ascii_eq_ignore_case,
+    ascii_contains_ignore_case, trim_ascii_ows, http_read, http_write_all, http_read_exact,
+    http_read_request_with_leftover, http_read_response_with_leftover, http_send_response};
 
 // ---- Pure-Glorious FIPS 180-4 SHA-1 ----
 
@@ -62,22 +60,19 @@ pub fn sha1(input: &[u8]) -> Vec<u8> {
     let mut h4: u32 = 0xc3d2e1f0u32;
 
     let mut w: Vec<u32> = Vec::with_capacity(80usize);
-    let mut wi = 0usize;
-    while({ wi < 80usize }) { Vec::push(&mut w, 0u32); wi = wi + 1usize };
+    for(0usize..80usize) { wi => Vec::push(&mut w, 0u32) };
 
     let nblocks = Vec::len(&msg) / 64usize;
-    let mut blk = 0usize;
-    while({ blk < nblocks }) {
+    for(0usize..nblocks) { blk =>
         let base = blk * 64usize;
-        let mut t = 0usize;
-        while({ t < 16usize }) {
-            w[t] = load_be32_vec(&msg, base + t * 4usize);
-            t = t + 1usize
-        };
-        while({ t < 80usize }) {
-            let x = int_xor(int_xor(w[t - 3usize], w[t - 8usize]), int_xor(w[t - 14usize], w[t - 16usize]));
-            w[t] = rotl32(x, 1u32);
-            t = t + 1usize
+        for(0usize..16usize) { t => w[t] = load_be32_vec(&msg, base + t * 4usize) };
+        for(16usize..80usize) {
+            t =>
+                let x = int_xor(
+                    int_xor(w[t - 3usize], w[t - 8usize]),
+                    int_xor(w[t - 14usize], w[t - 16usize])
+                );
+                w[t] = rotl32(x, 1u32)
         };
 
         let mut a = h0;
@@ -86,8 +81,7 @@ pub fn sha1(input: &[u8]) -> Vec<u8> {
         let mut d = h3;
         let mut e = h4;
 
-        let mut r = 0usize;
-        while({ r < 80usize }) {
+        for(0usize..80usize) { r =>
             let f = if(r < 20usize) {
                 int_or(int_and(b, c), int_and(not32(b), d))
             } else if(r < 40usize) {
@@ -98,26 +92,22 @@ pub fn sha1(input: &[u8]) -> Vec<u8> {
                 int_xor(int_xor(b, c), d)
             };
             let k = if(r < 20usize) { 0x5a827999u32 }
-                else if(r < 40usize) { 0x6ed9eba1u32 }
-                else if(r < 60usize) { 0x8f1bbcdcu32 }
-                else { 0xca62c1d6u32 };
+            else if(r < 40usize) { 0x6ed9eba1u32 }
+            else if(r < 60usize) { 0x8f1bbcdcu32 }
+            else { 0xca62c1d6u32 };
 
             let tmp = add32(add32(add32(rotl32(a, 5u32), f), add32(e, k)), w[r]);
             e = d;
             d = c;
             c = rotl32(b, 30u32);
             b = a;
-            a = tmp;
-            r = r + 1usize
-        };
+            a = tmp };
 
         h0 = add32(h0, a);
         h1 = add32(h1, b);
         h2 = add32(h2, c);
         h3 = add32(h3, d);
-        h4 = add32(h4, e);
-        blk = blk + 1usize
-    };
+        h4 = add32(h4, e) };
 
     let mut digest = Vec::with_capacity(20usize);
     push_be32(&mut digest, h0);
@@ -190,7 +180,9 @@ pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
         } else if(not(conn_ok)) {
             Err(WsError::InvalidHandshake(String::from("missing or invalid Connection: Upgrade")))
         } else if(not(ver_ok)) {
-            Err(WsError::InvalidHandshake(String::from("unsupported Sec-WebSocket-Version (expected 13)")))
+            Err(WsError::InvalidHandshake(String::from(
+                "unsupported Sec-WebSocket-Version (expected 13)"
+            )))
         } else {
             match(Request::header(req, "Sec-WebSocket-Key")) {
                 None => Err(WsError::InvalidHandshake(String::from("missing Sec-WebSocket-Key"))),
@@ -203,7 +195,11 @@ pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
                         let mut resp = Response::new(101u16);
                         Headers::set(&mut resp.headers, "Upgrade", "websocket");
                         Headers::set(&mut resp.headers, "Connection", "Upgrade");
-                        Headers::set(&mut resp.headers, "Sec-WebSocket-Accept", String::as_str(&accept));
+                        Headers::set(
+                            &mut resp.headers,
+                            "Sec-WebSocket-Accept",
+                            String::as_str(&accept)
+                        );
                         Ok(resp)
                     }
             }
@@ -213,21 +209,30 @@ pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
 
 pub fn ws_verify_server_response(resp: &Response, client_key: &str) -> Result<(), WsError> {
     if(resp.status != 101u16) {
-        return(Err(WsError::InvalidHandshake("expected status 101, got " + int(resp.status))), @ws_verify_server_response)
+        return(
+            Err(WsError::InvalidHandshake("expected status 101, got " + int(resp.status))),
+            @ws_verify_server_response
+        )
     };
     let upg_ok = match(Response::header(resp, "Upgrade")) {
         Some(v) => ascii_eq_ignore_case(trim_ascii_ows(v), "websocket"),
         None => false
     };
     if(not(upg_ok)) {
-        return(Err(WsError::InvalidHandshake(String::from("missing or invalid Upgrade: websocket"))), @ws_verify_server_response)
+        return(
+            Err(WsError::InvalidHandshake(String::from("missing or invalid Upgrade: websocket"))),
+            @ws_verify_server_response
+        )
     };
     let conn_ok = match(Response::header(resp, "Connection")) {
         Some(v) => ascii_contains_ignore_case(v, "upgrade"),
         None => false
     };
     if(not(conn_ok)) {
-        return(Err(WsError::InvalidHandshake(String::from("missing or invalid Connection: Upgrade"))), @ws_verify_server_response)
+        return(
+            Err(WsError::InvalidHandshake(String::from("missing or invalid Connection: Upgrade"))),
+            @ws_verify_server_response
+        )
     };
     let expected = ws_accept_key(client_key);
     match(Response::header(resp, "Sec-WebSocket-Accept")) {
@@ -314,7 +319,13 @@ impl WsFrame {
         }
     }
 
-    pub fn fragment(opcode: WsOpcode, fin: Bool, data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+    pub fn fragment(
+        opcode: WsOpcode,
+        fin: Bool,
+        data: Vec<u8>,
+        masked: Bool,
+        mask_key: [u8; 4]
+    ) -> Self {
         WsFrame {
             fin: fin,
             rsv: 0u8,
@@ -394,8 +405,7 @@ impl WsFrame {
         if(Vec::len(&f.payload) < 2usize) { None } else {
             let n = Vec::len(&f.payload) - 2usize;
             let mut v = Vec::with_capacity(n);
-            let mut i = 0usize;
-            while({ i < n }) { Vec::push(&mut v, f.payload[2usize + i]); i = i + 1usize };
+            for(0usize..n) { i => Vec::push(&mut v, f.payload[2usize + i]) };
             match(String::from_utf8(v)) { Ok(s) => Some(s), Err(_) => None }
         }
     }
@@ -432,18 +442,12 @@ impl WsFrame {
             Vec::push(&mut out, f.mask_key[1]);
             Vec::push(&mut out, f.mask_key[2]);
             Vec::push(&mut out, f.mask_key[3]);
-            let mut i = 0usize;
-            while({ i < plen }) {
+            for(0usize..plen) { i =>
                 let kb = f.mask_key[i % 4usize];
-                Vec::push(&mut out, int_xor(f.payload[i], kb));
-                i = i + 1usize
-            }
+                Vec::push(&mut out, int_xor(f.payload[i], kb)) }
         } else {
-            let mut i = 0usize;
-            while({ i < plen }) {
-                Vec::push(&mut out, f.payload[i]);
-                i = i + 1usize
-            }
+            for(0usize..plen) { i =>
+                Vec::push(&mut out, f.payload[i]) }
         };
         out
     }
@@ -464,28 +468,24 @@ impl WsFrame {
                     let masked = int_and(b1, 128u8) != 0u8;
                     let len7 = int_and(b1, 127u8) as usize;
                     let mut pos = 2usize;
-                    let len_res: Result<usize, WsError> =
-                        if(len7 <= 125usize) {
-                            Ok(len7)
-                        } else if(len7 == 126usize) {
-                            if(bytes.len() < 4usize) { Err(WsError::Incomplete) } else {
-                                pos = 4usize;
-                                Ok(((bytes[2] as usize) * 256usize) + (bytes[3] as usize))
-                            }
-                        } else {
-                            if(bytes.len() < 10usize) { Err(WsError::Incomplete) } else {
-                                pos = 10usize;
-                                let mut acc: u64 = 0u64;
-                                let mut k = 0usize;
-                                while({ k < 8usize }) {
-                                    acc = acc * 256u64 + (bytes[2usize + k] as u64);
-                                    k = k + 1usize
-                                };
-                                // RFC 6455 §5.2: MSB of 64-bit length MUST be 0
-                                if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
-                                else { Ok(acc as usize) }
-                            }
-                        };
+                    let len_res: Result<usize, WsError> = if(len7 <= 125usize) {
+                        Ok(len7)
+                    } else if(len7 == 126usize) {
+                        if(bytes.len() < 4usize) { Err(WsError::Incomplete) } else {
+                            pos = 4usize;
+                            Ok(((bytes[2] as usize) * 256usize) + (bytes[3] as usize))
+                        }
+                    } else {
+                        if(bytes.len() < 10usize) { Err(WsError::Incomplete) } else {
+                            pos = 10usize;
+                            let mut acc: u64 = 0u64;
+                            for(0usize..8usize) { k =>
+                                acc = acc * 256u64 + (bytes[2usize + k] as u64) };
+                            // RFC 6455 §5.2: MSB of 64-bit length MUST be 0
+                            if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
+                            else { Ok(acc as usize) }
+                        }
+                    };
                     match(len_res) {
                         Err(e) => Err(e),
                         Ok(plen) =>
@@ -494,28 +494,34 @@ impl WsFrame {
                                 Err(WsError::Incomplete)
                             } else {
                                 let mask_key = if(masked) {
-                                    let mk = [bytes[pos], bytes[pos + 1usize], bytes[pos + 2usize], bytes[pos + 3usize]];
+                                    let mk = [
+                                        bytes[pos],
+                                        bytes[pos + 1usize],
+                                        bytes[pos + 2usize],
+                                        bytes[pos + 3usize]
+                                    ];
                                     pos = pos + 4usize;
                                     mk
                                 } else {
                                     [0u8, 0u8, 0u8, 0u8]
                                 };
                                 let mut payload = Vec::with_capacity(plen);
-                                let mut i = 0usize;
-                                while({ i < plen }) {
+                                for(0usize..plen) { i =>
                                     let raw = bytes[pos + i];
-                                    let b = if(masked) { int_xor(raw, mask_key[i % 4usize]) } else { raw };
-                                    Vec::push(&mut payload, b);
-                                    i = i + 1usize
-                                };
-                                Ok((WsFrame {
-                                    fin: fin,
-                                    rsv: rsv,
-                                    opcode: opcode,
-                                    masked: masked,
-                                    mask_key: mask_key,
-                                    payload: payload
-                                }, pos + plen))
+                                    let b = if(masked) { int_xor(raw, mask_key[i % 4usize]) }
+                                    else { raw };
+                                    Vec::push(&mut payload, b) };
+                                Ok((
+                                    WsFrame {
+                                        fin: fin,
+                                        rsv: rsv,
+                                        opcode: opcode,
+                                        masked: masked,
+                                        mask_key: mask_key,
+                                        payload: payload
+                                    },
+                                    pos + plen
+                                ))
                             }
                     }
             }
@@ -578,29 +584,29 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
             let b1 = raw[1];
             let masked = (b1 & 128u8) != 0u8;
             let len7 = (b1 & 127u8) as usize;
-            let ext_len_res: Result<usize, WsError> =
-                if(len7 <= 125usize) {
-                    Ok(len7)
-                } else if(len7 == 126usize) {
-                    match(http_read_exact(conn, 2usize)) {
-                        Err(e) => Err(WsError::Io(e)),
-                        Ok(ext2) =>
-                            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
-                            Ok(((ext2[0] as usize) << 8usize) + (ext2[1] as usize))
-                    }
-                } else {
-                    match(http_read_exact(conn, 8usize)) {
-                        Err(e) => Err(WsError::Io(e)),
-                        Ok(ext8) =>
-                            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
-                            let mut acc: u64 = 0u64;
-                            for(0usize..8usize) { k =>
+            let ext_len_res: Result<usize, WsError> = if(len7 <= 125usize) {
+                Ok(len7)
+            } else if(len7 == 126usize) {
+                match(http_read_exact(conn, 2usize)) {
+                    Err(e) => Err(WsError::Io(e)),
+                    Ok(ext2) =>
+                        Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
+                        Ok(((ext2[0] as usize) << 8usize) + (ext2[1] as usize))
+                }
+            } else {
+                match(http_read_exact(conn, 8usize)) {
+                    Err(e) => Err(WsError::Io(e)),
+                    Ok(ext8) =>
+                        Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
+                        let mut acc: u64 = 0u64;
+                        for(0usize..8usize) {
+                            k =>
                                 acc = (acc << 8u64) + (ext8[k] as u64)
-                            };
-                            if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
-                            else { Ok(acc as usize) }
-                    }
-                };
+                        };
+                        if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
+                        else { Ok(acc as usize) }
+                }
+            };
             match(ext_len_res) {
                 Err(e) => Err(e),
                 Ok(plen) =>
@@ -608,7 +614,9 @@ pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
                     let tail_res: Result<(), WsError> = if(need > 0usize) {
                         match(http_read_exact(conn, need)) {
                             Err(e) => Err(WsError::Io(e)),
-                            Ok(rest) => Vec::extend_from_slice(&mut raw, Vec::as_slice(&rest)); Ok(())
+                            Ok(rest) =>
+                                Vec::extend_from_slice(&mut raw, Vec::as_slice(&rest));
+                                Ok(())
                         }
                     } else { Ok(()) };
                     match(tail_res) {
@@ -671,8 +679,9 @@ fn ws_conn_read_exact(ws: &mut WsConn, n: usize) -> Result<Vec<u8>, WsError> / {
         if(avail > 0usize) {
             let need = n - Vec::len(&out);
             let take = if(avail < need) { avail } else { need };
-            for(0usize..take) { i =>
-                Vec::push(&mut out, ws.rx_buf[ws.rx_pos + i])
+            for(0usize..take) {
+                i =>
+                    Vec::push(&mut out, ws.rx_buf[ws.rx_pos + i])
             };
             ws.rx_pos += take;
             if(ws.rx_pos == Vec::len(&ws.rx_buf)) {
@@ -840,10 +849,7 @@ impl WsConn {
     // Servers reject unmasked client frames per RFC 6455 §5.1 (and send Close 1002).
     // Clients reject masked server frames per RFC 6455 §5.1 (and send Close 1002).
     pub fn recv_frame(ws: &mut Self) -> Result<WsFrame, WsError> / {HttpNet} {
-        let hdr2 = match(ws_conn_read_exact(ws, 2usize)) {
-            Ok(h) => h,
-            Err(e) => return(Err(e), @recv_frame)
-        };
+        let hdr2 = ws_conn_read_exact(ws, 2usize) else { e => return(Err(e), @recv_frame) };
         let mut raw = hdr2;
         let b1 = raw[1];
         let masked = (b1 & 128u8) != 0u8;
@@ -851,21 +857,16 @@ impl WsConn {
         let plen = if(len7 <= 125usize) {
             len7
         } else if(len7 == 126usize) {
-            let ext2 = match(ws_conn_read_exact(ws, 2usize)) {
-                Ok(b) => b,
-                Err(e) => return(Err(e), @recv_frame)
-            };
+            let ext2 = ws_conn_read_exact(ws, 2usize) else { e => return(Err(e), @recv_frame) };
             Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
             ((ext2[0] as usize) << 8usize) + (ext2[1] as usize)
         } else {
-            let ext8 = match(ws_conn_read_exact(ws, 8usize)) {
-                Ok(b) => b,
-                Err(e) => return(Err(e), @recv_frame)
-            };
+            let ext8 = ws_conn_read_exact(ws, 8usize) else { e => return(Err(e), @recv_frame) };
             Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
             let mut acc: u64 = 0u64;
-            for(0usize..8usize) { k =>
-                acc = (acc << 8u64) + (ext8[k] as u64)
+            for(0usize..8usize) {
+                k =>
+                    acc = (acc << 8u64) + (ext8[k] as u64)
             };
             if(acc >= 9223372036854775808u64) {
                 return(Err(WsError::FrameTooLarge), @recv_frame)
@@ -874,10 +875,7 @@ impl WsConn {
         };
         let need = (if(masked) { 4usize } else { 0usize }) + plen;
         if(need > 0usize) {
-            let rest = match(ws_conn_read_exact(ws, need)) {
-                Ok(b) => b,
-                Err(e) => return(Err(e), @recv_frame)
-            };
+            let rest = ws_conn_read_exact(ws, need) else { e => return(Err(e), @recv_frame) };
             Vec::extend_from_slice(&mut raw, Vec::as_slice(&rest))
         };
         let frame = match(WsFrame::decode(Vec::as_slice(&raw))) {
@@ -925,19 +923,20 @@ impl WsConn {
                         WsOpcode::Close =>
                             ws.close_received = true;
                             let code = WsFrame::close_code(&frame);
-                            let reason = match(WsFrame::close_reason(&frame)) {
-                                Some(r) => r,
-                                None => String::new()
-                            };
+                            let reason = WsFrame::close_reason(&frame) else { String::new() };
                             if(not(ws.close_sent)) {
-                                let reply_code = match(code) { Some(c) => c, None => 1000u16 };
+                                let reply_code = code else { 1000u16 };
                                 discard(WsConn::send_close(ws, reply_code, String::as_str(&reason)))
                             };
                             out = Some(Ok(WsMessage::Close(code, reason))),
                         WsOpcode::Text =>
                             if(frag_active) {
                                 if(not(ws.close_sent)) {
-                                    discard(WsConn::send_close(ws, 1002u16, "expected continuation frame"))
+                                    discard(WsConn::send_close(
+                                        ws,
+                                        1002u16,
+                                        "expected continuation frame"
+                                    ))
                                 };
                                 out = Some(Err(WsError::ExpectedContinuation))
                             } else if(fin) {
@@ -953,7 +952,11 @@ impl WsConn {
                         WsOpcode::Binary =>
                             if(frag_active) {
                                 if(not(ws.close_sent)) {
-                                    discard(WsConn::send_close(ws, 1002u16, "expected continuation frame"))
+                                    discard(WsConn::send_close(
+                                        ws,
+                                        1002u16,
+                                        "expected continuation frame"
+                                    ))
                                 };
                                 out = Some(Err(WsError::ExpectedContinuation))
                             } else if(fin) {
@@ -966,11 +969,18 @@ impl WsConn {
                         WsOpcode::Continuation =>
                             if(not(frag_active)) {
                                 if(not(ws.close_sent)) {
-                                    discard(WsConn::send_close(ws, 1002u16, "unexpected continuation frame"))
+                                    discard(WsConn::send_close(
+                                        ws,
+                                        1002u16,
+                                        "unexpected continuation frame"
+                                    ))
                                 };
                                 out = Some(Err(WsError::UnexpectedContinuation))
                             } else {
-                                Vec::extend_from_slice(&mut frag_buf, Vec::as_slice(&frame.payload));
+                                Vec::extend_from_slice(
+                                    &mut frag_buf,
+                                    Vec::as_slice(&frame.payload)
+                                );
                                 if(fin) {
                                     let assembled = clone(&frag_buf);
                                     frag_buf = Vec::new();
@@ -988,7 +998,7 @@ impl WsConn {
                     }
             }
         };
-        match(out) { Some(r) => r, None => Err(WsError::Incomplete) }
+        out else { Err(WsError::Incomplete) }
     }
 
     // Initiate Close handshake and wait for the peer's Close acknowledgement.
@@ -1027,9 +1037,8 @@ pub fn ws_connect(
         Err(e) => return(Err(WsError::Io(e)), @ws_connect),
         Ok(_) => ()
     };
-    let (resp, leftover) = match(http_read_response_with_leftover(conn)) {
-        Ok(pair) => pair,
-        Err(e) => return(Err(WsError::Io(e)), @ws_connect)
+    let (resp, leftover) = http_read_response_with_leftover(conn) else {
+        e => return(Err(WsError::Io(e)), @ws_connect)
     };
     match(ws_verify_server_response(&resp, client_key)) {
         Err(e) => Err(e),
@@ -1039,14 +1048,10 @@ pub fn ws_connect(
 
 // Perform full RFC 6455 HTTP/1.1 101 server upgrade over `HttpNet`.
 pub fn ws_accept(conn: i64) -> Result<WsConn, WsError> / {HttpNet} {
-    let (req, leftover) = match(http_read_request_with_leftover(conn)) {
-        Ok(pair) => pair,
-        Err(e) => return(Err(WsError::Io(e)), @ws_accept)
+    let (req, leftover) = http_read_request_with_leftover(conn) else {
+        e => return(Err(WsError::Io(e)), @ws_accept)
     };
-    let resp = match(ws_server_handshake(&req)) {
-        Ok(r) => r,
-        Err(e) => return(Err(e), @ws_accept)
-    };
+    let resp = ws_server_handshake(&req) else { e => return(Err(e), @ws_accept) };
     match(http_send_response(conn, &resp)) {
         Err(e) => Err(WsError::Io(e)),
         Ok(_) => Ok(WsConn::with_leftover(conn, WsRole::Server, leftover))

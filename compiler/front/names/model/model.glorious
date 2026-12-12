@@ -4,34 +4,67 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Tree, line_col};
 
-pub const K_FN: i64 = 0; pub const K_CTOR: i64 = 1; pub const K_OP: i64 = 2; pub const K_CONST: i64 = 3;
-pub const K_METHOD: i64 = 4; pub const K_TYPE: i64 = 5; pub const K_EFFECT: i64 = 6; pub const K_TRAIT: i64 = 7;
-pub const K_MODULE: i64 = 8; pub const K_FIELD: i64 = 9; pub const K_BLOCK_FN: i64 = 10;
+pub const K_FN: i64 = 0;
+pub const K_CTOR: i64 = 1;
+pub const K_OP: i64 = 2;
+pub const K_CONST: i64 = 3;
+pub const K_METHOD: i64 = 4;
+pub const K_TYPE: i64 = 5;
+pub const K_EFFECT: i64 = 6;
+pub const K_TRAIT: i64 = 7;
+pub const K_MODULE: i64 = 8;
+pub const K_FIELD: i64 = 9;
+pub const K_BLOCK_FN: i64 = 10;
 
-pub const S_VALUE: i64 = 0; pub const S_TYPE: i64 = 1; pub const S_EFFECT: i64 = 2;
-pub const S_TRAIT: i64 = 3; pub const S_MODULE: i64 = 4; pub const S_NONE: i64 = 5;
+pub const S_VALUE: i64 = 0;
+pub const S_TYPE: i64 = 1;
+pub const S_EFFECT: i64 = 2;
+pub const S_TRAIT: i64 = 3;
+pub const S_MODULE: i64 = 4;
+pub const S_NONE: i64 = 5;
 
 pub fn space_of(k: i64) -> i64 {
-    if(k == K_TYPE) { S_TYPE } else if(k == K_EFFECT) { S_EFFECT } else if(k == K_TRAIT) { S_TRAIT }
-    else if(k == K_MODULE) { S_MODULE } else if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE }
+    if(k == K_TYPE) { S_TYPE }
+    else if(k == K_EFFECT) { S_EFFECT }
+    else if(k == K_TRAIT) { S_TRAIT }
+    else if(k == K_MODULE) { S_MODULE }
+    else if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE }
 }
 
-pub const V_PRIV: i64 = 0; pub const V_PARENT: i64 = 1; pub const V_PUB: i64 = 2;
+pub const V_PRIV: i64 = 0;
+pub const V_PARENT: i64 = 1;
+pub const V_PUB: i64 = 2;
 pub const NO: usize = 1000000000000;
 
-pub struct File { pub path: String, pub module: Vec<String>, pub tree: Tree, pub library: Bool, pub only: Vec<String>, pub few: Bool }
+pub struct File {
+    pub path: String,
+    pub module: Vec<String>,
+    pub tree: Tree,
+    pub library: Bool,
+    pub only: Vec<String>,
+    pub few: Bool
+}
 
 pub struct Decl {
     pub name: String, pub global: String, pub kind: i64, pub home: usize, pub vis: i64,
     pub file: usize, pub start: usize, pub end: usize, pub node: usize,
-    pub owner: usize, pub own_type: String, pub own_name: String, pub constant: Bool, pub module: usize,
+    pub owner: usize,
+    pub own_type: String,
+    pub own_name: String,
+    pub constant: Bool,
+    pub module: usize,
     pub fields: Vec<String>, pub field_count: usize, pub sealed: Bool, pub has_fields: Bool
 }
 
 pub struct Bound { pub name: String, pub decl: usize, pub shown: i64, pub rank: i64 }
 
 pub struct Fixity {
-    pub op: String, pub assoc: String, pub prec: String, pub is_prefix: Bool, pub is_postfix: Bool, pub vis: i64,
+    pub op: String,
+    pub assoc: String,
+    pub prec: String,
+    pub is_prefix: Bool,
+    pub is_postfix: Bool,
+    pub vis: i64,
     pub target: String, pub decl: usize, pub file: usize, pub start: usize, pub end: usize
 }
 
@@ -42,20 +75,47 @@ pub enum ScopeState { Unvisited, Resolving, Resolved }
 impl Use<[0, *]> for ScopeState {}
 
 pub struct Module {
-    pub path: Vec<String>, pub file: usize, pub node: usize, pub parent: usize, pub decl: usize, pub hidden: Bool,
-    pub items: Vec<Item>, pub own: Vec<usize>, pub scope: Vec<Bound>, pub fixities: Vec<Fixity>, pub state: ScopeState, pub named: HashMap<String, Vec<usize>>,
+    pub path: Vec<String>,
+    pub file: usize,
+    pub node: usize,
+    pub parent: usize,
+    pub decl: usize,
+    pub hidden: Bool,
+    pub items: Vec<Item>,
+    pub own: Vec<usize>,
+    pub scope: Vec<Bound>,
+    pub fixities: Vec<Fixity>,
+    pub state: ScopeState,
+    pub named: HashMap<String, Vec<usize>>,
     pub has_prelude: Bool, pub has_lib_prelude: Bool
 }
 
 pub enum Target { Declared(usize), Binding(usize) }
 pub struct Local { pub file: usize, pub start: usize, pub end: usize, pub name: String }
 
-pub const H_NAME: i64 = 0; pub const H_DECLARED: i64 = 1; pub const H_USE: i64 = 2; pub const H_MEMBER: i64 = 3; pub const H_UNKNOWN: i64 = 4;
-pub const W_DECL: i64 = 0; pub const W_LOCAL: i64 = 1; pub const W_NONE: i64 = 2;
-pub struct Ref { pub file: usize, pub start: usize, pub end: usize, pub what: i64, pub index: usize, pub how: i64 }
+pub const H_NAME: i64 = 0;
+pub const H_DECLARED: i64 = 1;
+pub const H_USE: i64 = 2;
+pub const H_MEMBER: i64 = 3;
+pub const H_UNKNOWN: i64 = 4;
+pub const W_DECL: i64 = 0;
+pub const W_LOCAL: i64 = 1;
+pub const W_NONE: i64 = 2;
+pub struct Ref {
+    pub file: usize,
+    pub start: usize,
+    pub end: usize,
+    pub what: i64,
+    pub index: usize,
+    pub how: i64
+}
 impl Use<[0, *]> for Ref {}
 
-pub const P_LOAD: i64 = 0; pub const P_RESOLVE: i64 = 1; pub const P_ALIAS: i64 = 2; pub const P_CHECK: i64 = 3; pub const P_ELAB: i64 = 4;
+pub const P_LOAD: i64 = 0;
+pub const P_RESOLVE: i64 = 1;
+pub const P_ALIAS: i64 = 2;
+pub const P_CHECK: i64 = 3;
+pub const P_ELAB: i64 = 4;
 
 pub struct NameError {
     pub file: usize, pub start: usize, pub end: usize, pub stmt: usize, pub stmt_file: usize,
@@ -67,7 +127,10 @@ pub struct NameError {
 pub struct Program {
     pub files: Vec<File>, pub modules: Vec<Module>, pub decls: Vec<Decl>, pub refs: Vec<Ref>,
     pub locals: Vec<Local>, pub errors: Vec<NameError>, pub oracle: Vec<(usize, usize)>,
-    pub bare: Bool, pub busy: Vec<usize>, pub edges: Vec<(usize, usize)>, pub edges_set: HashMap<usize, Bool>,
+    pub bare: Bool,
+    pub busy: Vec<usize>,
+    pub edges: Vec<(usize, usize)>,
+    pub edges_set: HashMap<usize, Bool>,
     pub prelude_bounds: Vec<(String, usize)>, pub prelude_ready: Bool,
     pub by_global: HashMap<String, usize>, pub calls: Vec<(usize, usize)>, pub root: usize
 }
@@ -79,12 +142,17 @@ pub fn dname(p: &Program, d: usize) -> &String { &p.decls[d].name }
 pub fn dglobal(p: &Program, d: usize) -> &String { &p.decls[d].global }
 pub fn ftree(p: &Program, f: usize) -> &Tree { &p.files[f].tree }
 pub fn bound_at(p: &Program, m: usize, k: usize) -> &Bound { let ms = &p.modules[m].scope; &ms[k] }
-pub fn bound_name(p: &Program, m: usize, k: usize) -> &String { let ms = &p.modules[m].scope; let b = &ms[k]; &b.name }
+pub fn bound_name(p: &Program, m: usize, k: usize) -> &String {
+    let ms = &p.modules[m].scope;
+    let b = &ms[k];
+    &b.name
+}
 pub fn item_at(p: &Program, m: usize, i: usize) -> Item { p.modules[m].items[i] }
 
 // Zero-alloc child iteration over `p.files[file].tree` while keeping `&mut Program` usable in `f`.
 pub fn each_f_kid<F, e: EffectRow>(p: &mut Program, file: usize, n: usize, f: F) / e
-where F: for<'a> Fn<(&'a mut Program, usize), Output = (), Effects = e>
+where
+    F: for<'a> Fn<(&'a mut Program, usize), Output = (), Effects = e>
 {
     let (last, mut c) = (n + p.files[file].tree.nodes[n].size, n + 1);
     while({ c <= last }) { let next = c + 1 + p.files[file].tree.nodes[c].size; f(p, c); c = next }
@@ -92,31 +160,56 @@ where F: for<'a> Fn<(&'a mut Program, usize), Output = (), Effects = e>
 
 pub fn new_program() -> Program {
     Program {
-        files: Vec::new(), modules: Vec::new(), decls: Vec::new(), refs: Vec::new(), locals: Vec::new(),
-        errors: Vec::new(), oracle: Vec::new(), bare: false, busy: Vec::new(), edges: Vec::new(), edges_set: HashMap::new(),
-        prelude_bounds: Vec::new(), prelude_ready: false, by_global: HashMap::new(), calls: Vec::new(), root: NO
+        files: Vec::new(),
+        modules: Vec::new(),
+        decls: Vec::new(),
+        refs: Vec::new(),
+        locals: Vec::new(),
+        errors: Vec::new(),
+        oracle: Vec::new(),
+        bare: false,
+        busy: Vec::new(),
+        edges: Vec::new(),
+        edges_set: HashMap::new(),
+        prelude_bounds: Vec::new(),
+        prelude_ready: false,
+        by_global: HashMap::new(),
+        calls: Vec::new(),
+        root: NO
     }
 }
 
 pub fn key_of(path: &Vec<String>) -> String {
     let mut out = String::new();
-    for(0..path.len()) { k => if(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
+    for(0..path.len()) { k => if(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) };
+    out
 }
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
     else if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
     else { "module `" + key_of(path).as_str() + "`" }
 }
-pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }
-pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }
+pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
+    a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
+}
+pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool {
+    a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
+}
 pub fn copy_path(a: &Vec<String>) -> Vec<String> { map_n(a.len()) { k => clone(&a[k]) } }
 pub fn is_prelude_path(a: &Vec<String>) -> Bool { a.len() > 0 and { a[0].as_str() == "%prelude" } }
-pub fn is_library_path(a: &Vec<String>) -> Bool { a.len() > 0 and { let h = a[0].as_str(); h == "std" or { h == "core" } or { h == "alloc" } } }
-pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) { line_col(p.files[file].tree.text.as_str(), at) }
+pub fn is_library_path(a: &Vec<String>) -> Bool {
+    a.len() > 0 and { let h = a[0].as_str(); h == "std" or { h == "core" } or { h == "alloc" } }
+}
+pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) {
+    line_col(p.files[file].tree.text.as_str(), at)
+}
 
 pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
-    if(e.stmt != NO) { let (line, col) = place_of(p, e.stmt_file, e.stmt); push_parts(&mut out, (line, ":", col, ": ")) };
+    if(e.stmt != NO) {
+        let (line, col) = place_of(p, e.stmt_file, e.stmt);
+        push_parts(&mut out, (line, ":", col, ": "))
+    };
     push_parts(&mut out, (e.within.as_str(), e.message.as_str())); out
 }
 
@@ -124,20 +217,28 @@ pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
     let (mut lo, mut hi) = (0, p.refs.len());
     while({ lo < hi }) {
         let mid = (lo + hi) / 2; let r = p.refs[mid];
-        if(r.file < file or { r.file == file and { r.start <= at } }) { lo = mid + 1 } else { hi = mid }
+        if(r.file < file or { r.file == file and { r.start <= at } }) { lo = mid + 1 }
+        else { hi = mid }
     };
     if(lo == 0) { return(None, @refers_at) };
     let r = p.refs[lo - 1];
     if(r.file == file and { r.start <= at } and { at < r.end }) {
-        if(r.what == W_DECL) { Some(Declared(r.index)) } else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
+        if(r.what == W_DECL) { Some(Declared(r.index)) }
+        else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
     } else { None }
 }
 
 pub fn uses_of(p: &Program, t: Target) -> Vec<usize> {
     let (what, index) = match(t) { Declared(d) => (W_DECL, d), Binding(l) => (W_LOCAL, l) };
-    filter_map_n(p.refs.len()) { k => let r = p.refs[k]; if(r.what == what and { r.index == index }) { Some(k) } else { None } }
+    filter_map_n(p.refs.len()) {
+        k =>
+            let r = p.refs[k];
+            if(r.what == what and { r.index == index }) { Some(k) } else { None }
+    }
 }
-pub fn file_of(p: &Program, path: &str) -> Option<usize> { find_idx(p.files.len()) { k => p.files[k].path.as_str() == path } }
+pub fn file_of(p: &Program, path: &str) -> Option<usize> {
+    find_idx(p.files.len()) { k => p.files[k].path.as_str() == path }
+}
 
 // ---------------------------------------------------------------- fuzzy suggestions
 
@@ -145,7 +246,8 @@ fn ascii_lower(b: i64) -> i64 { if(b >= 65 and { b <= 90 }) { b + 32 } else { b 
 fn is_upper_byte(b: i64) -> Bool { b >= 65 and { b <= 90 } }
 fn eq_ignore_case(a: &str, b: &str) -> Bool {
     let (ba, bb) = (a.as_bytes(), b.as_bytes());
-    ba.len() == bb.len() and { all_of(ba.len()) { i => ascii_lower(int(ba[i])) == ascii_lower(int(bb[i])) } }
+    ba.len() == bb.len()
+        and { all_of(ba.len()) { i => ascii_lower(int(ba[i])) == ascii_lower(int(bb[i])) } }
 }
 fn abs_diff_u(a: usize, b: usize) -> usize { if(a >= b) { a - b } else { b - a } }
 
@@ -159,24 +261,27 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     let mut prev1 = Vec::filled(m + 1, 0usize);
     let mut cur = Vec::filled(m + 1, 0usize);
     for(0..m + 1) { j => prev1[j] = j };
-    for(1..n + 1) { i =>
-        cur[0] = i;
-        let ca = int(ba[i - 1]);
-        for(1..m + 1) { j =>
-            let cb = int(bb[j - 1]);
-            let cost = if(ca == cb) { 0usize } else { 1usize };
-            let mut best = prev1[j] + 1;
-            let ins = cur[j - 1] + 1;
-            if(ins < best) { best = ins };
-            let sub = prev1[j - 1] + cost;
-            if(sub < best) { best = sub };
-            if(i > 1 and { j > 1 } and { ca == int(bb[j - 2]) } and { int(ba[i - 2]) == cb }) {
-                let tr = prev2[j - 2] + 1;
-                if(tr < best) { best = tr };
+    for(1..n + 1) {
+        i =>
+            cur[0] = i;
+            let ca = int(ba[i - 1]);
+            for(1..m + 1) {
+                j =>
+                    let cb = int(bb[j - 1]);
+                    let cost = if(ca == cb) { 0usize } else { 1usize };
+                    let mut best = prev1[j] + 1;
+                    let ins = cur[j - 1] + 1;
+                    if(ins < best) { best = ins };
+                    let sub = prev1[j - 1] + cost;
+                    if(sub < best) { best = sub };
+                    if(i > 1 and { j > 1 } and { ca == int(bb[j - 2]) }
+                        and { int(ba[i - 2]) == cb }) {
+                        let tr = prev2[j - 2] + 1;
+                        if(tr < best) { best = tr };
+                    };
+                    cur[j] = best
             };
-            cur[j] = best
-        };
-        for(0..m + 1) { j => prev2[j] = prev1[j]; prev1[j] = cur[j] }
+            for(0..m + 1) { j => prev2[j] = prev1[j]; prev1[j] = cur[j] }
     };
     prev1[m]
 }
@@ -185,29 +290,45 @@ pub fn max_edit_dist(len: usize) -> usize {
     if(len <= 2) { 0 } else if(len <= 4) { 1 } else if(len <= 7) { 2 } else { 3 }
 }
 
-pub fn best_suggestion_limit(needle: &str, candidates: &Vec<String>, limit: usize, allow_case_flip: Bool) -> Option<String> {
+pub fn best_suggestion_limit(
+    needle: &str,
+    candidates: &Vec<String>,
+    limit: usize,
+    allow_case_flip: Bool
+) -> Option<String> {
     let nlen = needle.len();
     if(limit == 0 or { nlen == 0 }) { return(None, @best_suggestion_limit) };
     let n_under = needle.starts_with("_");
     let n_upper = is_upper_byte(int(needle.as_bytes()[0]));
     let (mut best_idx, mut best_d, mut best_ld) = (NO, limit + 1, 1000000usize);
-    for(0..candidates.len()) { k =>
-        let c = candidates[k].as_str();
-        let clen = c.len();
-        if(clen > 0 and { c != needle } and { not(c.contains("%")) } and { n_under or { not(c.starts_with("_")) } }) {
-            let c_upper = is_upper_byte(int(c.as_bytes()[0]));
-            let case_ok = allow_case_flip or { n_upper == c_upper } or { nlen >= 5 and { eq_ignore_case(needle, c) } };
-            if(case_ok) {
-                let ld = abs_diff_u(nlen, clen);
-                if(eq_ignore_case(needle, c)) {
-                    let d = 1usize;
-                    if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld };
-                } else { if(ld <= limit and { ld < best_d or { ld == best_d } }) {
-                    let d = edit_distance(needle, c);
-                    if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld };
-                }; }
+    for(0..candidates.len()) {
+        k =>
+            let c = candidates[k].as_str();
+            let clen = c.len();
+            if(clen > 0 and { c != needle } and { not(c.contains("%")) }
+                and { n_under or { not(c.starts_with("_")) } }) {
+                let c_upper = is_upper_byte(int(c.as_bytes()[0]));
+                let case_ok = allow_case_flip or { n_upper == c_upper }
+                    or { nlen >= 5 and { eq_ignore_case(needle, c) } };
+                if(case_ok) {
+                    let ld = abs_diff_u(nlen, clen);
+                    if(eq_ignore_case(needle, c)) {
+                        let d = 1usize;
+                        if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) {
+                            best_idx = k;
+                            best_d = d;
+                            best_ld = ld
+                        };
+                    } else { if(ld <= limit and { ld < best_d or { ld == best_d } }) {
+                        let d = edit_distance(needle, c);
+                        if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) {
+                            best_idx = k;
+                            best_d = d;
+                            best_ld = ld
+                        };
+                    }; }
+                };
             };
-        };
     };
     if(best_idx != NO) { Some(clone(&candidates[best_idx])) } else { None }
 }

@@ -14,32 +14,21 @@ pub mod endpoint;
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
 use std::net::{run_net};
-use crypto::{
-    to_hex, from_hex, ct_eq, slice_bytes, sha256, sha512, hkdf_extract, hkdf_expand, hkdf_expand_label,
-    aes128_gcm_seal, aes128_gcm_open, chacha20_poly1305_seal, chacha20_poly1305_open,
-    x25519, x25519_public, ed25519_public, ed25519_sign, ed25519_verify
-};
-use wire::{
-    encode_varint, decode_varint, derive_initial_keys, protect_long_packet, unprotect_packet,
-    PKT_INITIAL, Frame, encode_frame, decode_frames
-};
-use quic::{
-    new_quic_client, new_quic_server, quic_open_bidi, quic_open_uni,
-    quic_stream_send, quic_stream_recv, quic_send_datagram, quic_recv_datagram,
-    quic_start_path_challenge, quic_close
-};
-use relay::{
-    stun_encode_request, stun_encode_response, stun_decode_response,
-    RelayFrame, encode_relay_frame, decode_relay_frame
-};
-use endpoint::{
-    NodeAddr, secret_from_seed, secret_node_id, node_id_hex, node_id_eq,
-    encode_node_ticket, decode_node_ticket,
-    LinearConn, linear_open_bidi, linear_stream_write, linear_stream_finish, linear_conn_close,
-    drive_handshake, pump_once, run_live_udp_pair, run_sim_network,
-    new_router, router_register, router_alpns, router_resolve,
-    derive_seed, perform_disco_hole_punch
-};
+use crypto::{to_hex, from_hex, ct_eq, slice_bytes, sha256, sha512, hkdf_extract, hkdf_expand,
+    hkdf_expand_label, aes128_gcm_seal, aes128_gcm_open, chacha20_poly1305_seal,
+    chacha20_poly1305_open, x25519, x25519_public, ed25519_public, ed25519_sign, ed25519_verify};
+use wire::{encode_varint, decode_varint, derive_initial_keys, protect_long_packet, unprotect_packet,
+    PKT_INITIAL, Frame, encode_frame, decode_frames};
+use quic::{new_quic_client, new_quic_server, quic_open_bidi, quic_open_uni, quic_stream_send,
+    quic_stream_recv, quic_send_datagram, quic_recv_datagram, quic_start_path_challenge,
+    quic_close};
+use relay::{stun_encode_request, stun_encode_response, stun_decode_response, RelayFrame,
+    encode_relay_frame, decode_relay_frame};
+use endpoint::{NodeAddr, secret_from_seed, secret_node_id, node_id_hex, node_id_eq,
+    encode_node_ticket, decode_node_ticket, LinearConn, linear_open_bidi, linear_stream_write,
+    linear_stream_finish, linear_conn_close, drive_handshake, pump_once, run_live_udp_pair,
+    run_sim_network, new_router, router_register, router_alpns, router_resolve, derive_seed,
+    perform_disco_hole_punch};
 
 fn str_bytes(s: &str) -> Vec<u8> {
     let bs = s.as_bytes();
@@ -56,7 +45,10 @@ fn assert_ok(name: &str, cond: Bool) / {std::host::Console, std::host::Process} 
 fn check_hex(name: &str, got: &Vec<u8>, exp: &str) / {std::host::Console, std::host::Process} {
     let g = to_hex(got);
     if(g.as_str() == exp) { println(("PASS " + name).as_str()) }
-    else { eprintln(("FAIL " + name + "\n  got: " + g.as_str() + "\n  exp: " + exp).as_str()); exit(1i32) }
+    else {
+        eprintln(("FAIL " + name + "\n  got: " + g.as_str() + "\n  exp: " + exp).as_str());
+        exit(1i32)
+    }
 }
 
 fn make_payload(n: usize) -> Vec<u8> {
@@ -66,54 +58,84 @@ fn make_payload(n: usize) -> Vec<u8> {
 }
 
 fn test_rfc_crypto_vectors() / {std::host::Console, std::host::Process} {
-    check_hex("sha256_empty", &sha256(&Vec::new()),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-    check_hex("sha256_abc", &sha256(&str_bytes("abc")),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    check_hex("sha512_abc", &sha512(&str_bytes("abc")),
-        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+    check_hex(
+        "sha256_empty", &sha256(&Vec::new()),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    check_hex(
+        "sha256_abc", &sha256(&str_bytes("abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    check_hex(
+        "sha512_abc", &sha512(&str_bytes("abc")),
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    );
 
-    let prk = hkdf_extract(&from_hex("000102030405060708090a0b0c"), &from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"));
-    check_hex("hkdf_rfc5869_tc1", &hkdf_expand(&prk, &from_hex("f0f1f2f3f4f5f6f7f8f9"), 42),
-        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865");
+    let prk = hkdf_extract(
+        &from_hex("000102030405060708090a0b0c"),
+        &from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    );
+    check_hex(
+        "hkdf_rfc5869_tc1", &hkdf_expand(&prk, &from_hex("f0f1f2f3f4f5f6f7f8f9"), 42),
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    );
 
     let gcm_k = from_hex("feffe9928665731c6d6a8f9467308308");
     let gcm_iv = from_hex("cafebabefacedbaddecaf888");
-    let gcm_pt = from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+    let gcm_pt = from_hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    );
     let gcm_aad = from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
     let gcm_ct = aes128_gcm_seal(&gcm_k, &gcm_iv, &gcm_aad, &gcm_pt);
-    check_hex("aes128_gcm_nist", &gcm_ct,
-        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47");
+    check_hex(
+        "aes128_gcm_nist", &gcm_ct,
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47"
+    );
     let mut bad = slice_bytes(&gcm_ct, 0, gcm_ct.len());
     bad[0] = int_xor(bad[0], 1u8);
-    assert_ok("aes128_gcm_tamper_reject", aes128_gcm_open(&gcm_k, &gcm_iv, &gcm_aad, &bad).is_none());
+    assert_ok(
+        "aes128_gcm_tamper_reject",
+        aes128_gcm_open(&gcm_k, &gcm_iv, &gcm_aad, &bad).is_none()
+    );
 
     let cc_k = from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
     let cc_iv = from_hex("070000004041424344454647");
     let cc_aad = from_hex("50515253c0c1c2c3c4c5c6c7");
-    let cc_pt = str_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+    let cc_pt = str_bytes(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    );
     let cc_ct = chacha20_poly1305_seal(&cc_k, &cc_iv, &cc_aad, &cc_pt);
-    check_hex("chacha20_poly1305_rfc8439", &cc_ct,
-        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691");
+    check_hex(
+        "chacha20_poly1305_rfc8439", &cc_ct,
+        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+    );
 
     let ask = from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     let bsk = from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-    check_hex("x25519_rfc7748", &x25519(&ask, &x25519_public(&bsk)),
-        "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    check_hex(
+        "x25519_rfc7748", &x25519(&ask, &x25519_public(&bsk)),
+        "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    );
 
     let ed_sk = from_hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
     let ed_pk = ed25519_public(&ed_sk);
     let ed_msg = from_hex("72");
     let ed_sig = ed25519_sign(&ed_sk, &ed_msg);
-    check_hex("ed25519_rfc8032_sig", &ed_sig,
-        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
-    assert_ok("ed25519_verify_and_reject", ed25519_verify(&ed_pk, &ed_msg, &ed_sig) and { not(ed25519_verify(&ed_pk, &from_hex("73"), &ed_sig)) });
+    check_hex(
+        "ed25519_rfc8032_sig", &ed_sig,
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    );
+    assert_ok(
+        "ed25519_verify_and_reject",
+        ed25519_verify(&ed_pk, &ed_msg, &ed_sig)
+            and { not(ed25519_verify(&ed_pk, &from_hex("73"), &ed_sig)) }
+    );
 
     // RFC 9001 Appendix A.1 QUIC v1 Initial keys
     let (cli_k, _) = derive_initial_keys(&from_hex("8394c8f03e515708"));
     check_hex("rfc9001_a1_key", &cli_k.key, "1f369613dd76d5467730efcbe3b1a22d");
-    check_hex("rfc9001_a1_iv",  &cli_k.iv,  "fa044b2f42a3fd3b46fb255c");
-    check_hex("rfc9001_a1_hp",  &cli_k.hp,  "9f50449e04a0e810283a1e9933adedd2")
+    check_hex("rfc9001_a1_iv", &cli_k.iv, "fa044b2f42a3fd3b46fb255c");
+    check_hex("rfc9001_a1_hp", &cli_k.hp, "9f50449e04a0e810283a1e9933adedd2")
 }
 
 fn test_wire_varint_and_packets() / {std::host::Console, std::host::Process} {
@@ -123,11 +145,12 @@ fn test_wire_varint_and_packets() / {std::host::Console, std::host::Process} {
     for(0..vals.len()) { i => encode_varint(&mut buf, vals[i]) };
     let mut pos = 0usize;
     let mut all_match = true;
-    for(0..vals.len()) { i =>
-        match(decode_varint(&buf, pos)) {
-            Some((v, p2)) => if(v != vals[i]) { all_match = false }; pos = p2,
-            None => all_match = false
-        }
+    for(0..vals.len()) {
+        i =>
+            match(decode_varint(&buf, pos)) {
+                Some((v, p2)) => if(v != vals[i]) { all_match = false }; pos = p2,
+                None => all_match = false
+            }
     };
     assert_ok("rfc9000_varint_roundtrip", all_match and { pos == buf.len() });
 
@@ -161,10 +184,25 @@ fn test_live_udp_quic_v1_end_to_end() / {std::host::Console, std::host::Process,
 
     let local_cid = from_hex("a1a2a3a4a5a6a7a8");
     let init_dcid = from_hex("b1b2b3b4b5b6b7b8");
-    let srv_cid   = from_hex("c1c2c3c4c5c6c7c8");
+    let srv_cid = from_hex("c1c2c3c4c5c6c7c8");
 
-    let mut cli = new_quic_client(&cli_sk.seed, &derive_seed("cli-x25519"), &derive_seed("cli-rand"), &local_cid, &init_dcid, "iroh/echo/0");
-    let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("srv-x25519"), &derive_seed("srv-rand"), &srv_cid, &init_dcid, &local_cid, router_alpns(&router));
+    let mut cli = new_quic_client(
+        &cli_sk.seed,
+        &derive_seed("cli-x25519"),
+        &derive_seed("cli-rand"),
+        &local_cid,
+        &init_dcid,
+        "iroh/echo/0"
+    );
+    let mut srv = new_quic_server(
+        &srv_sk.seed,
+        &derive_seed("srv-x25519"),
+        &derive_seed("srv-rand"),
+        &srv_cid,
+        &init_dcid,
+        &local_cid,
+        router_alpns(&router)
+    );
 
     let res = run_live_udp_pair(fn() -> Bool / {endpoint::IrohLink} {
         if(not(drive_handshake(&mut cli, &mut srv, 30))) { false } else {
@@ -173,7 +211,7 @@ fn test_live_udp_quic_v1_end_to_end() / {std::host::Console, std::host::Process,
             let s4 = quic_open_bidi(&mut cli);
             let s2 = quic_open_uni(&mut cli);
             let big16k = make_payload(16384);
-            let msg4k  = make_payload(4096);
+            let msg4k = make_payload(4096);
             let uni_msg = str_bytes("unidirectional-iroh-control-message");
             quic_stream_send(&mut cli, s0, &big16k, true);
             quic_stream_send(&mut cli, s4, &msg4k, true);
@@ -192,46 +230,62 @@ fn test_live_udp_quic_v1_end_to_end() / {std::host::Console, std::host::Process,
             let mut srv_echoed = false;
             let mut got_dgram = false;
 
-            for(0..80) { _ =>
-                if(not(fin0 and { fin4 } and { fin2 } and { echo_fin0 } and { got_dgram } and { cli.path_validated })) {
-                    pump_once(&mut cli, &mut srv);
-                    let (d0, f0) = quic_stream_recv(&mut srv, s0);
-                    for(0..d0.len()) { i => Vec::push(&mut got0, d0[i]) };
-                    if(f0) { fin0 = true };
-                    let (d4, f4) = quic_stream_recv(&mut srv, s4);
-                    for(0..d4.len()) { i => Vec::push(&mut got4, d4[i]) };
-                    if(f4) { fin4 = true };
-                    let (d2, f2) = quic_stream_recv(&mut srv, s2);
-                    for(0..d2.len()) { i => Vec::push(&mut got2, d2[i]) };
-                    if(f2) { fin2 = true };
-                    if(quic_recv_datagram(&mut srv)) { dg =>
-                        if(ct_eq(&dg, &str_bytes("rfc9221-unreliable-dgram"))) { got_dgram = true };
+            for(0..80) {
+                _ =>
+                    if(
+                        not(fin0 and { fin4 } and { fin2 } and { echo_fin0 } and { got_dgram }
+                            and { cli.path_validated })
+                    ) {
+                        pump_once(&mut cli, &mut srv);
+                        let (d0, f0) = quic_stream_recv(&mut srv, s0);
+                        for(0..d0.len()) { i => Vec::push(&mut got0, d0[i]) };
+                        if(f0) { fin0 = true };
+                        let (d4, f4) = quic_stream_recv(&mut srv, s4);
+                        for(0..d4.len()) { i => Vec::push(&mut got4, d4[i]) };
+                        if(f4) { fin4 = true };
+                        let (d2, f2) = quic_stream_recv(&mut srv, s2);
+                        for(0..d2.len()) { i => Vec::push(&mut got2, d2[i]) };
+                        if(f2) { fin2 = true };
+                        if(quic_recv_datagram(&mut srv)) {
+                            dg =>
+                                if(ct_eq(&dg, &str_bytes("rfc9221-unreliable-dgram"))) {
+                                    got_dgram = true
+                                };
+                        };
+                        if(fin0 and { not(srv_echoed) }) {
+                            // Server echoes back a SHA-256 digest of the 16 KB stream on bidi stream 0!
+                            let digest = sha256(&got0);
+                            quic_stream_send(&mut srv, s0, &digest, true);
+                            srv_echoed = true
+                        };
+                        let (ed, ef) = quic_stream_recv(&mut cli, s0);
+                        for(0..ed.len()) { i => Vec::push(&mut echoed0, ed[i]) };
+                        if(ef) { echo_fin0 = true };
+                        ()
                     };
-                    if(fin0 and { not(srv_echoed) }) {
-                        // Server echoes back a SHA-256 digest of the 16 KB stream on bidi stream 0!
-                        let digest = sha256(&got0);
-                        quic_stream_send(&mut srv, s0, &digest, true);
-                        srv_echoed = true
-                    };
-                    let (ed, ef) = quic_stream_recv(&mut cli, s0);
-                    for(0..ed.len()) { i => Vec::push(&mut echoed0, ed[i]) };
-                    if(ef) { echo_fin0 = true };
-                    ()
-                };
             };
 
             let digest_ok = ct_eq(&echoed0, &sha256(&big16k));
-            let data_ok = ct_eq(&got0, &big16k) and { ct_eq(&got4, &msg4k) } and { ct_eq(&got2, &uni_msg) };
+            let data_ok = ct_eq(&got0, &big16k) and { ct_eq(&got4, &msg4k) }
+                and { ct_eq(&got2, &uni_msg) };
             quic_close(&mut cli, 0u64, "done");
             pump_once(&mut cli, &mut srv);
-            data_ok and { digest_ok } and { got_dgram } and { cli.path_validated } and { srv.closed }
+            data_ok and { digest_ok } and { got_dgram } and { cli.path_validated }
+                and { srv.closed }
         }
     });
 
-    let udp_ok = match(res) { Ok(b) => b, Err(_) => false };
+    let udp_ok = res else { _ => false };
     assert_ok("live_udp_quic_v1_tls13_16kb_multistream", udp_ok);
-    assert_ok("mutual_ed25519_node_id_auth", ct_eq(&cli.peer_node_id, &srv_nid.bytes) and { ct_eq(&srv.peer_node_id, &cli_nid.bytes) });
-    assert_ok("alpn_router_negotiation", cli.negotiated_alpn.as_str() == "iroh/echo/0" and { router_resolve(&router, srv.negotiated_alpn.as_str()) is Some(1) })
+    assert_ok(
+        "mutual_ed25519_node_id_auth",
+        ct_eq(&cli.peer_node_id, &srv_nid.bytes) and { ct_eq(&srv.peer_node_id, &cli_nid.bytes) }
+    );
+    assert_ok(
+        "alpn_router_negotiation",
+        cli.negotiated_alpn.as_str() == "iroh/echo/0"
+            and { router_resolve(&router, srv.negotiated_alpn.as_str()) is Some(1) }
+    )
 }
 
 fn test_lossy_20pct_drop_and_reordering() / {std::host::Console, std::host::Process} {
@@ -240,30 +294,52 @@ fn test_lossy_20pct_drop_and_reordering() / {std::host::Console, std::host::Proc
     let cli_nid = secret_node_id(&cli_sk);
     let srv_nid = secret_node_id(&srv_sk);
     let mut alpns = Vec::new(); Vec::push(&mut alpns, String::from("iroh/blobs/0"));
-    let mut cli = new_quic_client(&cli_sk.seed, &derive_seed("lx1"), &derive_seed("lr1"), &from_hex("1111111111111111"), &from_hex("2222222222222222"), "iroh/blobs/0");
-    let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("lx2"), &derive_seed("lr2"), &from_hex("3333333333333333"), &from_hex("2222222222222222"), &from_hex("1111111111111111"), alpns);
+    let mut cli = new_quic_client(
+        &cli_sk.seed,
+        &derive_seed("lx1"),
+        &derive_seed("lr1"),
+        &from_hex("1111111111111111"),
+        &from_hex("2222222222222222"),
+        "iroh/blobs/0"
+    );
+    let mut srv = new_quic_server(
+        &srv_sk.seed,
+        &derive_seed("lx2"),
+        &derive_seed("lr2"),
+        &from_hex("3333333333333333"),
+        &from_hex("2222222222222222"),
+        &from_hex("1111111111111111"),
+        alpns
+    );
     let payload8k = make_payload(8192);
 
     // Drop 1 out of every 5 packets (20% loss!) + reorder queued packets
-    let (ok, sim) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 5, false, fn() -> Bool / {endpoint::IrohLink} {
+    let (
+        ok,
+        sim
+    ) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 5, false, fn() -> Bool / {endpoint::IrohLink} {
         if(not(drive_handshake(&mut cli, &mut srv, 80))) { false } else {
             let sid = quic_open_bidi(&mut cli);
             quic_stream_send(&mut cli, sid, &payload8k, true);
             let mut got: Vec<u8> = Vec::new();
             let mut fin = false;
-            for(0..200) { _ =>
-                if(not(fin)) {
-                    pump_once(&mut cli, &mut srv);
-                    let (d, f) = quic_stream_recv(&mut srv, sid);
-                    for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
-                    if(f) { fin = true };
-                    ()
-                };
+            for(0..200) {
+                _ =>
+                    if(not(fin)) {
+                        pump_once(&mut cli, &mut srv);
+                        let (d, f) = quic_stream_recv(&mut srv, sid);
+                        for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
+                        if(f) { fin = true };
+                        ()
+                    };
             };
             fin and { ct_eq(&got, &payload8k) }
         }
     });
-    assert_ok("rfc9002_20pct_loss_retransmit_8kb_intact", ok and { sim.dropped_pkts >= 3 } and { cli.stats_retransmits >= 1 })
+    assert_ok(
+        "rfc9002_20pct_loss_retransmit_8kb_intact",
+        ok and { sim.dropped_pkts >= 3 } and { cli.stats_retransmits >= 1 }
+    )
 }
 
 fn run_linear_relay_exchange(
@@ -280,14 +356,15 @@ fn run_linear_relay_exchange(
             let sid = linear_stream_finish(cli_l, strm);
             let mut got: Vec<u8> = Vec::new();
             let mut fin = false;
-            for(0..40) { _ =>
-                if(not(fin)) {
-                    pump_once(&mut cli_l.inner, srv);
-                    let (d, f) = quic_stream_recv(srv, sid);
-                    for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
-                    if(f) { fin = true };
-                    ()
-                };
+            for(0..40) {
+                _ =>
+                    if(not(fin)) {
+                        pump_once(&mut cli_l.inner, srv);
+                        let (d, f) = quic_stream_recv(srv, sid);
+                        for(0..d.len()) { i => Vec::push(&mut got, d[i]) };
+                        if(f) { fin = true };
+                        ()
+                    };
             };
             fin and { ct_eq(&got, msg) }
         }
@@ -302,13 +379,40 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
     let mut alpns = Vec::new(); Vec::push(&mut alpns, String::from("iroh/chat/0"));
 
     // 1. NAT blocks direct UDP -> full QUIC v1 + TLS 1.3 handshake + stream over Iroh RelayServer!
-    let mut cli_l = LinearConn { inner: new_quic_client(&cli_sk.seed, &derive_seed("nx1"), &derive_seed("nr1"), &from_hex("4444444444444444"), &from_hex("5555555555555555"), "iroh/chat/0") };
-    let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("nx2"), &derive_seed("nr2"), &from_hex("6666666666666666"), &from_hex("5555555555555555"), &from_hex("4444444444444444"), clone(&alpns));
+    let mut cli_l = LinearConn {
+        inner: new_quic_client(
+            &cli_sk.seed,
+            &derive_seed("nx1"),
+            &derive_seed("nr1"),
+            &from_hex("4444444444444444"),
+            &from_hex("5555555555555555"),
+            "iroh/chat/0"
+        )
+    };
+    let mut srv = new_quic_server(
+        &srv_sk.seed,
+        &derive_seed("nx2"),
+        &derive_seed("nr2"),
+        &from_hex("6666666666666666"),
+        &from_hex("5555555555555555"),
+        &from_hex("4444444444444444"),
+        clone(&alpns)
+    );
     let msg = str_bytes("encrypted-quic-through-iroh-relay-zero-trust");
 
-    let (relay_ok, sim) = run_linear_relay_exchange(&mut cli_l, &mut srv, &cli_nid.bytes, &srv_nid.bytes, &msg);
+    let (relay_ok, sim) = run_linear_relay_exchange(
+        &mut cli_l,
+        &mut srv,
+        &cli_nid.bytes,
+        &srv_nid.bytes,
+        &msg
+    );
     let close_pkts = linear_conn_close(cli_l, 0u64, "linear-clean-close");
-    assert_ok("nat_blocked_iroh_relay_and_linear_conn_stream", relay_ok and { sim.delivered_via_relay >= 4 } and { sim.delivered_direct == 0 } and { close_pkts.len() >= 1 });
+    assert_ok(
+        "nat_blocked_iroh_relay_and_linear_conn_stream",
+        relay_ok and { sim.delivered_via_relay >= 4 } and { sim.delivered_direct == 0 }
+            and { close_pkts.len() >= 1 }
+    );
 
     // 2. RFC 5389 STUN XOR-MAPPED-ADDRESS round-trip
     let tx = slice_bytes(&derive_seed("stun-tx"), 0, 12);
@@ -316,7 +420,9 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
     let resp = stun_encode_response(&tx, &Vec::from_array([203u8, 0u8, 113u8, 42u8]), 51820u16);
     let stun_ok = req.len() == 20 and {
         match(stun_decode_response(&resp)) {
-            Some((rtx, ip, port)) => ct_eq(&rtx, &tx) and { ip[0] == 203u8 } and { ip[3] == 42u8 } and { port == 51820u16 },
+            Some((rtx, ip, port)) =>
+                ct_eq(&rtx, &tx) and { ip[0] == 203u8 } and { ip[3] == 42u8 }
+                    and { port == 51820u16 },
             None => false
         }
     };
@@ -332,17 +438,44 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
 
     // 4. NodeTicket encode/decode round-trip
     let mut addrs = Vec::new(); Vec::push(&mut addrs, String::from("203.0.113.42:51820"));
-    let ticket = encode_node_ticket(&NodeAddr { node_id: secret_node_id(&srv_sk), relay_url: String::from("https://use1-1.relay.iroh.network"), direct_addrs: addrs });
+    let ticket = encode_node_ticket(
+        &NodeAddr {
+            node_id: secret_node_id(&srv_sk),
+            relay_url: String::from("https://use1-1.relay.iroh.network"),
+            direct_addrs: addrs
+        }
+    );
     let tick_ok = match(decode_node_ticket(ticket.as_str())) {
-        Some(na) => ct_eq(&na.node_id.bytes, &secret_node_id(&srv_sk).bytes) and { na.relay_url.as_str() == "https://use1-1.relay.iroh.network" } and { na.direct_addrs.len() == 1 },
+        Some(na) =>
+            ct_eq(&na.node_id.bytes, &secret_node_id(&srv_sk).bytes)
+                and { na.relay_url.as_str() == "https://use1-1.relay.iroh.network" }
+                and { na.direct_addrs.len() == 1 },
         None => false
     };
     assert_ok("iroh_node_ticket_roundtrip", tick_ok);
 
     // 5. ALPN mismatch must be rejected cleanly by server TLS 1.3
-    let mut bad_cli = new_quic_client(&cli_sk.seed, &derive_seed("bx1"), &derive_seed("br1"), &from_hex("7777777777777777"), &from_hex("8888888888888888"), "wrong/alpn/0");
-    let mut bad_srv = new_quic_server(&srv_sk.seed, &derive_seed("bx2"), &derive_seed("br2"), &from_hex("9999999999999999"), &from_hex("8888888888888888"), &from_hex("7777777777777777"), alpns);
-    let (alpn_est, _) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 0, false, fn() -> Bool / {endpoint::IrohLink} {
+    let mut bad_cli = new_quic_client(
+        &cli_sk.seed,
+        &derive_seed("bx1"),
+        &derive_seed("br1"),
+        &from_hex("7777777777777777"),
+        &from_hex("8888888888888888"),
+        "wrong/alpn/0"
+    );
+    let mut bad_srv = new_quic_server(
+        &srv_sk.seed,
+        &derive_seed("bx2"),
+        &derive_seed("br2"),
+        &from_hex("9999999999999999"),
+        &from_hex("8888888888888888"),
+        &from_hex("7777777777777777"),
+        alpns
+    );
+    let (
+        alpn_est,
+        _
+    ) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 0, false, fn() -> Bool / {endpoint::IrohLink} {
         drive_handshake(&mut bad_cli, &mut bad_srv, 20)
     });
     assert_ok("tls13_alpn_mismatch_rejected", not(alpn_est) and { bad_srv.closed })

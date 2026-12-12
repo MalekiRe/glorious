@@ -556,6 +556,28 @@ fn where_clause(o: &mut Out, n: usize) -> Doc {
     }
 }
 
+fn attr_head(o: &mut Out, n: usize, es: &Vec<El>, end: usize) -> Doc {
+    let t = o.t;
+    let open = find_tok(t, es, 0, "(");
+    if(open >= end) { run(o, n, es, 0, end) } else {
+        let mut close = end;
+        let mut k = end;
+        while({ k > open }) {
+            k = k - 1;
+            if(is_tok(t, es[k], ")")) { close = k; break(()) };
+        };
+        if(close >= end) { run(o, n, es, 0, end) } else {
+            let head = run_then(o, n, es, 0, open);
+            let l = list(o, n, es, open, close, true, PAREN, false);
+            if(close + 1 < end) {
+                let s = between(o, n, es[close], es[close + 1]);
+                let rest = run(o, n, es, close + 1, end);
+                cats(o, &Vec::from_array([head, l, s, rest]))
+            } else { cat(o, head, l) }
+        }
+    }
+}
+
 // An attribute (or a chain of stacked attributes) and the item it is
 // written before: all on one line where they fit, else each attribute on
 // its own line above the item (preserving any newline the source has).
@@ -568,7 +590,7 @@ fn attr(o: &mut Out, n: usize) -> Doc {
         let es = elems(t, cur);
         let m = es.len();
         if(m > 0 and { es[m - 1].node }) {
-            let a = run(o, cur, &es, 0, m - 1);
+            let a = attr_head(o, cur, &es, m - 1);
             let g = gap(o);
             let s = sep(o, &g, LINE, true, false);
             Vec::push(&mut parts, a);
@@ -580,13 +602,44 @@ fn attr(o: &mut Out, n: usize) -> Doc {
                 going = false
             }
         } else {
-            let a = run(o, cur, &es, 0, m);
+            let a = attr_head(o, cur, &es, m);
             Vec::push(&mut parts, a);
             going = false
         }
     };
     let d = cats(o, &parts);
     group(o, d)
+}
+
+// An effect row: legacy `{A, B | e}` uses brace-fill; modern `A + B + e`
+// fills across `+` so long host/browser rows wrap cleanly within the width.
+fn effect_row(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    let open = find_tok(t, &es, 0, "{");
+    if(open < es.len()) { bracketed(o, n, "{", "}", true, FILL, false) } else {
+        let mut pluses: Vec<usize> = Vec::new();
+        for(0..es.len()) {
+            k =>
+                if(is_tok(t, es[k], "+")) { Vec::push(&mut pluses, k) };
+        };
+        if(pluses.len() == 0) { run(o, n, &es, 0, es.len()) } else {
+            let mut parts = Vec::new();
+            Vec::push(&mut parts, run(o, n, &es, 0, pluses[0]));
+            for(0..pluses.len()) {
+                p =>
+                    let pi = pluses[p];
+                    let next_end = if(p + 1 < pluses.len()) { pluses[p + 1] } else { es.len() };
+                    let g = gap(o);
+                    let s = sep(o, &g, LINE, true, false);
+                    let chunk = run(o, n, &es, pi, next_end);
+                    let x = cat(o, s, chunk);
+                    let nx = nest(o, 4, x);
+                    Vec::push(&mut parts, group(o, nx))
+            };
+            cats(o, &parts)
+        }
+    }
 }
 
 // ---------------------------------------------------------------- expressions
@@ -995,9 +1048,8 @@ fn lay(o: &mut Out, n: usize) -> Doc {
         bracketed(o, n, "[", "]", true, PAREN, false)
     }
     else if(k == Kind::TypeArgs or { k == Kind::Generics }) { inline(o, n) }
-    else if(k == Kind::UseTree or { k == Kind::EffectRow }) {
-        bracketed(o, n, "{", "}", true, FILL, false)
-    }
+    else if(k == Kind::UseTree) { bracketed(o, n, "{", "}", true, FILL, false) }
+    else if(k == Kind::EffectRow) { effect_row(o, n) }
     else if(k == Kind::Where) { where_clause(o, n) }
     else if(k == Kind::Attr) { attr(o, n) }
     else if(k == Kind::Error) { verbatim(o, n) }

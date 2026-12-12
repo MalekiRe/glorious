@@ -9,6 +9,8 @@
 //   - Additive HDR Trail Renderer: direct linear-memory RGBA8 framebuffer with
 //     exponential trail persistence and velocity-colored particle bloom
 
+use std::intrinsics::{int_and, int_or, int_xor, int_shl, int_shr, ptr_read, ptr_write, mem_alloc,
+    int_wrapping_add, int_wrapping_mul};
 use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max};
 
 // Fixed scratch slot in WASM linear memory (below WASI reserved area at 256)
@@ -50,31 +52,37 @@ const HDR_SIZE: usize = 128usize;
 
 #[inline(always)]
 fn rd_i32(addr: usize) -> i32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<i32>(addr, 32) }
 }
 
 #[inline(always)]
 fn wr_i32(addr: usize, v: i32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, v) }
 }
 
 #[inline(always)]
 fn rd_u32(addr: usize) -> u32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<u32>(addr, -32) }
 }
 
 #[inline(always)]
 fn wr_u32(addr: usize, v: u32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, v) }
 }
 
 #[inline(always)]
 fn rd_f32(addr: usize) -> f32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<f32>(addr, -32) }
 }
 
 #[inline(always)]
 fn wr_f32(addr: usize, v: f32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, v) }
 }
 
@@ -216,7 +224,8 @@ fn seed_galaxy(st: usize) {
 
         // Circular Keplerian orbital velocity around host core
         let inv_d = 1.0f32 / f32_sqrt(r * r + soft2);
-        let speed = f32_sqrt(gm * r * r * inv_d * inv_d * inv_d) * (0.94f32 + 0.12f32 * rand_f32(st));
+        let speed = f32_sqrt(gm * r * r * inv_d * inv_d * inv_d)
+            * (0.94f32 + 0.12f32 * rand_f32(st));
         let tx = -st_s * spin;
         let ty = ct * spin;
 
@@ -268,7 +277,8 @@ fn ensure_state() -> usize {
 pub extern "C" fn init(width: i32, height: i32, count: i32, mode: i32) -> i32 {
     let w = if(width < 64i32) { 640i32 } else if(width > 1280i32) { 1280i32 } else { width };
     let h = if(height < 64i32) { 440i32 } else if(height > 960i32) { 960i32 } else { height };
-    let n = if(count < 64i32) { 64i32 } else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
+    let n = if(count < 64i32) { 64i32 }
+    else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
     let m = if(mode == 1i32) { 1i32 } else { 0i32 };
 
     let mut st = rd_u32(STATE_SLOT) as usize;
@@ -282,6 +292,7 @@ pub extern "C" fn init(width: i32, height: i32, count: i32, mode: i32) -> i32 {
         let rgba_bytes = (w as usize) * (h as usize) * 4usize;
         // Single contiguous 16-byte-aligned SoA arena allocation
         let total = HDR_SIZE + col_bytes * 6usize + head_bytes + rgba_bytes + 64usize;
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         st = unsafe { mem_alloc(total, 16usize) };
         let px_ptr = st + HDR_SIZE;
         let py_ptr = px_ptr + col_bytes;
@@ -320,7 +331,8 @@ pub extern "C" fn init(width: i32, height: i32, count: i32, mode: i32) -> i32 {
 #[export_name = "set_count"]
 pub extern "C" fn set_count(count: i32) {
     let st = ensure_state();
-    let n = if(count < 64i32) { 64i32 } else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
+    let n = if(count < 64i32) { 64i32 }
+    else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
     wr_i32(st + 8usize, n)
 }
 
@@ -520,7 +532,7 @@ pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separati
     let has_ptr = f32_abs(mstr) > 0.001f32;
 
     let percep2: f32 = 441.0f32; // radius = 21 px
-    let sep2: f32 = 100.0f32;    // radius = 10 px
+    let sep2: f32 = 100.0f32; // radius = 10 px
     let max_spd: f32 = 195.0f32;
     let min_spd: f32 = 58.0f32;
     let margin: f32 = 34.0f32;
@@ -727,9 +739,18 @@ pub extern "C" fn render_rgba() -> i32 {
     let mut k = 0i32;
     while({ k < total }) {
         let cur = col_u32_get(rgba, k);
-        let r = int_wrapping_add(int_shr(int_wrapping_mul(int_and(cur, 255u32), decay), 8u32), 1u32);
-        let g = int_wrapping_add(int_shr(int_wrapping_mul(int_and(int_shr(cur, 8u32), 255u32), decay), 8u32), 1u32);
-        let b = int_wrapping_add(int_shr(int_wrapping_mul(int_and(int_shr(cur, 16u32), 255u32), decay), 8u32), 2u32);
+        let r = int_wrapping_add(
+            int_shr(int_wrapping_mul(int_and(cur, 255u32), decay), 8u32),
+            1u32
+        );
+        let g = int_wrapping_add(
+            int_shr(int_wrapping_mul(int_and(int_shr(cur, 8u32), 255u32), decay), 8u32),
+            1u32
+        );
+        let b = int_wrapping_add(
+            int_shr(int_wrapping_mul(int_and(int_shr(cur, 16u32), 255u32), decay), 8u32),
+            2u32
+        );
         let rc = if(r < 4u32) { 4u32 } else { r };
         let gc = if(g < 7u32) { 7u32 } else { g };
         let bc = if(b < 15u32) { 15u32 } else { b };
@@ -741,7 +762,8 @@ pub extern "C" fn render_rgba() -> i32 {
     };
 
     // Adaptive glow gain so 2k, 8k, and 20k particles all look rich without blowing out
-    let gain: f32 = if(n <= 3000i32) { 1.35f32 } else if(n <= 10000i32) { 0.92f32 } else { 0.62f32 };
+    let gain: f32 = if(n <= 3000i32) { 1.35f32 }
+    else if(n <= 10000i32) { 0.92f32 } else { 0.62f32 };
 
     // 2. Additive particle splatting with soft 4-neighbor bloom halo
     let mut i = 0i32;
@@ -801,8 +823,26 @@ pub extern "C" fn render_rgba() -> i32 {
 
     // 3. Supermassive galactic core flares in Galaxy mode
     if(mode == 0i32) {
-        draw_core_flare(rgba, w, h, rd_f32(st + 32usize), rd_f32(st + 36usize), 140u32, 225u32, 255u32);
-        draw_core_flare(rgba, w, h, rd_f32(st + 48usize), rd_f32(st + 52usize), 255u32, 185u32, 120u32)
+        draw_core_flare(
+            rgba,
+            w,
+            h,
+            rd_f32(st + 32usize),
+            rd_f32(st + 36usize),
+            140u32,
+            225u32,
+            255u32
+        );
+        draw_core_flare(
+            rgba,
+            w,
+            h,
+            rd_f32(st + 48usize),
+            rd_f32(st + 52usize),
+            255u32,
+            185u32,
+            120u32
+        )
     };
 
     rgba as i32

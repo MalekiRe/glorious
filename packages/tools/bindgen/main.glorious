@@ -23,10 +23,9 @@ fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
 
 fn main() -> i64 {
     run_host({
-        let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
-        let mut cfg = match(parse_args(&argv)) {
-            Err(why) => fail(2i32, why.as_str()); cli::default_config(),
-            Ok(c) => c
+        let argv = args() else { _ => Vec::new() };
+        let mut cfg = parse_args(&argv) else {
+            why => fail(2i32, why.as_str()); cli::default_config()
         };
         if(cfg.show_help) {
             println(usage_text());
@@ -42,30 +41,33 @@ fn main() -> i64 {
             Ok(_) => (),
             Err(e) =>
                 let mut resolved = String::new();
-                for(0..cfg.include_dirs.len()) { i =>
-                    if(resolved.is_empty()) {
-                        let cand = cfg.include_dirs[i].as_str() + "/" + cfg.header.as_str();
-                        match(read_text(cand.as_str())) {
-                            Ok(_) => resolved = cand,
-                            Err(_) => ()
-                        }
-                    };
+                for(0..cfg.include_dirs.len()) {
+                    i =>
+                        if(resolved.is_empty()) {
+                            let cand = cfg.include_dirs[i].as_str() + "/" + cfg.header.as_str();
+                            match(read_text(cand.as_str())) {
+                                Ok(_) => resolved = cand,
+                                Err(_) => ()
+                            }
+                        };
                 };
                 if(not(resolved.is_empty())) {
                     cfg.header = resolved
                 } else {
-                    fail(1i32, ("cannot read header `" + cfg.header.as_str() + "` (errno " + e.code + ")").as_str())
+                    fail(
+                        1i32,
+                        ("cannot read header `" + cfg.header.as_str() + "` (errno " + e.code
+                            + ")").as_str()
+                    )
                 }
         };
 
-        let mut parsed = match(parse_c_header(&cfg)) {
-            Ok(h) => h,
-            Err(why) => fail(1i32, why.as_str()); model::empty_parsed_header()
+        let mut parsed = parse_c_header(&cfg) else {
+            why => fail(1i32, why.as_str()); model::empty_parsed_header()
         };
 
-        let code_out = match(generate_bindings(&cfg, &mut parsed)) {
-            Ok(s) => s,
-            Err(why) => fail(1i32, why.as_str()); String::new()
+        let code_out = generate_bindings(&cfg, &mut parsed) else {
+            why => fail(1i32, why.as_str()); String::new()
         };
 
         if(cfg.output.is_empty()) {
@@ -73,7 +75,12 @@ fn main() -> i64 {
         } else {
             match(write_text(cfg.output.as_str(), code_out.as_str())) {
                 Ok(_) => (),
-                Err(e) => fail(1i32, ("cannot write output `" + cfg.output.as_str() + "` (errno " + e.code + ")").as_str())
+                Err(e) =>
+                    fail(
+                        1i32,
+                        ("cannot write output `" + cfg.output.as_str() + "` (errno " + e.code
+                            + ")").as_str()
+                    )
             }
         };
         exit(0i32)

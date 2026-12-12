@@ -24,6 +24,7 @@ fn main() / {Console} {
     let now = ctr.load(Ordering::SeqCst);
 
     let bytes: [u8; 6] = [0u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8, 0u8];
+    // SAFETY: `base + 1` through `base + 5` lies within the 8-byte stack array; unaligned `u32` read is valid.
     let raw_u32 = unsafe {
         let base = ptr_mut_address(fixed_ptr(&bytes));
         read_unaligned_u32(from_addr<u32>(base + 1usize))
@@ -34,5 +35,6 @@ fn main() / {Console} {
 
     println("atomic CAS: " + old.to_string() + " -> " + now.to_string());
     println("unaligned u32: 0x12345678 == " + raw_u32.to_string());
-    println("widening_mul hi=" + hi.to_string() + " lo_even=" + format(&(lo == 0xffff_ffff_ffff_fffeu64)) + " popcnt(0x0f0f)=" + bits.to_string())
+    println("widening_mul hi=" + hi.to_string() + " lo_even="
+        + format(&(lo == 0xffff_ffff_ffff_fffeu64)) + " popcnt(0x0f0f)=" + bits.to_string())
 }

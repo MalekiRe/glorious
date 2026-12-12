@@ -47,11 +47,40 @@ fn push_cents(out: &mut String, cents: i64) {
 
 fn generate_csv(rng: &mut Rng, rows: i64) -> String {
     let mut out = String::with_capacity((rows * 34) as usize);
-    let regions = ["us-east", "us-west", "eu-west", "eu-cent", "ap-east", "ap-south", "sa-east", "ca-cent", "af-south", "me-cent", "oc-east", "uk-lon"];
-    let cats = ["books", "elec", "home", "toys", "sport", "food", "auto", "music", "tools", "cloth", "health", "garden", "office", "pet", "baby", "art"];
+    let regions = [
+        "us-east",
+        "us-west",
+        "eu-west",
+        "eu-cent",
+        "ap-east",
+        "ap-south",
+        "sa-east",
+        "ca-cent",
+        "af-south",
+        "me-cent",
+        "oc-east",
+        "uk-lon"
+    ];
+    let cats = [
+        "books",
+        "elec",
+        "home",
+        "toys",
+        "sport",
+        "food",
+        "auto",
+        "music",
+        "tools",
+        "cloth",
+        "health",
+        "garden",
+        "office",
+        "pet",
+        "baby",
+        "art"
+    ];
     out.push_str("region,category,qty,price,discount\n");
-    let mut i: i64 = 0;
-    while({ i < rows }) {
+    for(0..rows) { i =>
         out.push_str(regions[(rng.next() % 12) as usize]);
         out.push('-');
         push_int(&mut out, rng.next() % 5);
@@ -63,9 +92,7 @@ fn generate_csv(rng: &mut Rng, rows: i64) -> String {
         push_cents(&mut out, 199 + rng.next() % 50000);
         out.push(',');
         push_cents(&mut out, rng.next() % 35);
-        out.push('\n');
-        i = i + 1
-    };
+        out.push('\n') };
     out
 }
 
@@ -150,7 +177,7 @@ fn main() -> i64 {
                     st.qty = st.qty + qty;
                     st.revenue = st.revenue + rev;
                     if(price < st.min_price) { st.min_price = price };
-                    if(price > st.max_price) { st.max_price = price } else { () },
+                    if(price > st.max_price) { st.max_price = price };,
                 None =>
                     groups.insert(key_buf.clone(), Stats {
                         count: 1,
@@ -171,16 +198,16 @@ fn main() -> i64 {
 
     let mut checksum: i64 = 0;
     let mut total_rev = 0.0;
-    let mut i: usize = 0;
-    while({ i < entries.len() }) {
+    for(0..entries.len()) { i =>
         let st = &entries[i].1;
         total_rev = total_rev + st.revenue;
         let r_cents = int(st.revenue * 100.0 + 0.5);
         let mn = int(st.min_price * 100.0 + 0.5);
         let mx = int(st.max_price * 100.0 + 0.5);
-        checksum = int_and(checksum * 31 + st.count * 7 + st.qty * 13 + r_cents + mn + mx, 1099511627775);
-        i = i + 1
-    };
+        checksum = int_and(
+            checksum * 31 + st.count * 7 + st.qty * 13 + r_cents + mn + mx,
+            1099511627775
+        ) };
 
     println(rows);
     println(entries.len());

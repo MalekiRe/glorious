@@ -29,7 +29,8 @@
 // 0
 mod ecs;
 
-use ecs::{App, World, Entity, Commands, Query, Single, Relation, OneToMany, ManyToMany, Relates, Sources, to};
+use ecs::{App, World, Entity, Commands, Query, Single, Relation, OneToMany, ManyToMany, Relates,
+    Sources, to};
 use std::vec::sort;
 
 use std::vec::{Vec};
@@ -48,32 +49,59 @@ impl Relation for Likes { type Kind = ManyToMany; }
 impl Use<[0, *]> for Likes {}
 
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
-    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
+    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> {
+        match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out }
+    })))
 }
 fn flag(b: Bool) / Console { println(if(b) { 1 } else { 0 }) }
-fn docked<S>(world: &World<S>, ship: Entity) -> String where S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Name> {
+fn docked<S>(world: &World<S>, ship: Entity) -> String
+where S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Name> {
     match(world.get<Relates<DockedAt>>(ship)) {
-        Some(d) => let name = match(world.get<Name>(d.target)) { Some(n) => n.0, None => 0 - 1 }; name.to_string() + " " + d.relation.berth.to_string().as_str(),
+        Some(d) =>
+            let name = match(world.get<Name>(d.target)) { Some(n) => n.0, None => 0 - 1 };
+            name.to_string() + " " + d.relation.berth.to_string().as_str(),
         None => String::from("none")
     }
 }
 
 fn spawning<S>(s: &mut Single<(&Station,), ()>, commands: &mut Commands<S>)
-    where S: ecs::Get<Name>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Sources<DockedAt>>,
-          S: ecs::Get<Relates<InSquad>>, S: ecs::Get<Sources<InSquad>> {
-    match(s.get_mut()) {
-        Some((station,)) =>
-            let target = station.0;
-            discard(commands.spawn((Name(1), DockedAt { berth: 0 }.to(target), InSquad.to(target))));
-            commands.despawn(target);
-            discard(commands.spawn((Name(2), DockedAt { berth: 0 }.to(target), InSquad.to(target))));,
-        None => ()
-    }
+where
+    S: ecs::Get<Name>,
+    S: ecs::Columns,
+    S: ecs::Unlinks<S>,
+    S: ecs::Get<Relates<DockedAt>>,
+    S: ecs::Get<Sources<DockedAt>>,
+    S: ecs::Get<Relates<InSquad>>,
+    S: ecs::Get<Sources<InSquad>>
+{
+    if(s.get_mut()) { __v =>
+        let (station,) = __v; let target = station.0;
+        discard(commands.spawn((
+            Name(1),
+            DockedAt { berth: 0 }.to(target),
+            InSquad.to(target)
+        )));
+        commands.despawn(target);
+        discard(commands.spawn((
+            Name(2),
+            DockedAt { berth: 0 }.to(target),
+            InSquad.to(target)
+        ))) };
+    ()
 }
 
 fn docking<S>(s: &mut Single<(&Station,), ()>, commands: &mut Commands<S>)
-    where S: ecs::Get<Name>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Sources<DockedAt>> {
-    match(s.get_mut()) { Some((station,)) => let target = station.0; discard(commands.spawn((Name(20), DockedAt { berth: 7 }.to(target))));, None => () }
+where
+    S: ecs::Get<Name>,
+    S: ecs::Columns,
+    S: ecs::Unlinks<S>,
+    S: ecs::Get<Relates<DockedAt>>,
+    S: ecs::Get<Sources<DockedAt>>
+{
+    if(s.get_mut()) { __v =>
+        let (station,) = __v; let target = station.0;
+        discard(commands.spawn((Name(20), DockedAt { berth: 7 }.to(target)))) };
+    ()
 }
 
 fn main() -> i64 {
@@ -94,27 +122,48 @@ fn main() -> i64 {
     flag(world.get<Relates<DockedAt>>(ship).is_some());
     println("--");
 
-    let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<InSquad>()
-        .add_systems(Update, spawning).build();
+    let mut app = App::new()
+        .register<Name>()
+        .register<Station>()
+        .relation<DockedAt>()
+        .relation<InSquad>()
+        .add_systems(Update, spawning)
+        .build();
     let station = app.world.spawn_bundle((Name(9),));
     discard(app.world.spawn_bundle((Station(station),)));
     app.emit(&Update);
     flag(app.world.contains(station));
-    let ships = fold(ecs::entities(&app.world), Vec::new(), fn(out: Vec<Entity>, e: Entity) -> Vec<Entity> { match(app.world.get<Name>(e)) { Some(_) => pushed(out, e), None => out } });
+    let ships = fold(ecs::entities(&app.world), Vec::new(), fn(
+        out: Vec<Entity>,
+        e: Entity
+    ) -> Vec<Entity> { match(app.world.get<Name>(e)) { Some(_) => pushed(out, e), None => out } });
     println(len_at(&ships));
-    for(0..len_at(&ships)) { i =>
-        let ship = ships[i];
-        println((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 } else { 1 }).to_string() + " " + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 }).to_string().as_str());
-};
+    for(0..len_at(&ships)) {
+        i =>
+            let ship = ships[i];
+            println((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 }
+            else { 1 }).to_string() + " "
+                + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 })
+                    .to_string()
+                    .as_str());
+    };
     println("--");
 
-    let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<Likes>()
-        .add_systems(Update, docking).build();
+    let mut app = App::new()
+        .register<Name>()
+        .register<Station>()
+        .relation<DockedAt>()
+        .relation<Likes>()
+        .add_systems(Update, docking)
+        .build();
     let dock = app.world.spawn_bundle((Name(9),));
     discard(app.world.spawn_bundle((Station(dock),)));
     app.emit(&Update);
     let ship = app.world.sources<DockedAt>(dock)[0];
-    println(match(app.world.get<Relates<DockedAt>>(ship)) { Some(d) => d.relation.berth, None => 0 - 1 });
+    println(match(app.world.get<Relates<DockedAt>>(ship)) {
+        Some(d) => d.relation.berth,
+        None => 0 - 1
+    });
     let station = app.world.spawn_bundle((Name(10),));
     let fan = app.world.spawn_bundle((Name(11),));
     let a = app.world.spawn_bundle((Name(12),));

@@ -2,22 +2,19 @@
 // layout-directed value printing (`glo3_write` / `glo3_result`), CLI numeric
 // input (`glo3_read`), error termination (`glo3_wrong`), and float helpers (`glo3_float`).
 
-use std::intrinsics::{f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl, ptr_address, ptr_mut_address};
-use crate::mem::{
-    OFF_TABLES_INIT, OFF_NAMES_PTR, OFF_NAMES_LEN, OFF_BOXES_PTR, OFF_BOXES_LEN,
-    OFF_IO_MUTEX, OFF_IO_OUT_PTR, OFF_IO_OUT_LEN, OFF_IO_OUT_CAP,
-    OFF_IO_IN_PTR, OFF_IO_IN_HEAD, OFF_IO_IN_LEN,
-    TLS_LINE_PTR, TLS_LINE_LEN, TLS_LINE_CAP, TLS_THREAD_LOW,
-    st_at, tls_get, xmalloc, xcalloc,
-    r_u8, w_u8, r_u64, w_u64, r_i64, w_i64, r_usize, w_usize, r_i128, w_i128,
-    a_load_u64, a_store_u64, a_cas_u64,
-    raw_buf_reserve, raw_buf_push_byte, raw_buf_push_bytes, raw_buf_push_str, raw_buf_push_utf8,
-    write_all, write_stderr_str, io_flush_locked, rt_flush, rt_wrong, cstr_ptr,
-    glo3_switch, glo3_call_void0, glo3_addr_main_start, glo3_addr_start_thread, glo3_default_thread_stack,
-    malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield, mmap, munmap, mprotect, madvise,
-    pthread_mutex_lock, pthread_mutex_trylock, pthread_mutex_unlock,
-    strtod, snprintf, floor as c_floor, ceil as c_ceil, trunc as c_trunc, rint as c_rint
-};
+use std::intrinsics::{f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl, ptr_address,
+    ptr_mut_address};
+use crate::mem::{OFF_TABLES_INIT, OFF_NAMES_PTR, OFF_NAMES_LEN, OFF_BOXES_PTR, OFF_BOXES_LEN,
+    OFF_IO_MUTEX, OFF_IO_OUT_PTR, OFF_IO_OUT_LEN, OFF_IO_OUT_CAP, OFF_IO_IN_PTR, OFF_IO_IN_HEAD,
+    OFF_IO_IN_LEN, TLS_LINE_PTR, TLS_LINE_LEN, TLS_LINE_CAP, TLS_THREAD_LOW, st_at, tls_get,
+    xmalloc, xcalloc, r_u8, w_u8, r_u64, w_u64, r_i64, w_i64, r_usize, w_usize, r_i128, w_i128,
+    a_load_u64, a_store_u64, a_cas_u64, raw_buf_reserve, raw_buf_push_byte, raw_buf_push_bytes,
+    raw_buf_push_str, raw_buf_push_utf8, write_all, write_stderr_str, io_flush_locked, rt_flush,
+    rt_wrong, cstr_ptr, glo3_switch, glo3_call_void0, glo3_addr_main_start, glo3_addr_start_thread,
+    glo3_default_thread_stack, malloc, free, memcpy, strlen, write, _exit, exit, getenv,
+    sched_yield, mmap, munmap, mprotect, madvise, pthread_mutex_lock, pthread_mutex_trylock,
+    pthread_mutex_unlock, strtod, snprintf, floor as c_floor, ceil as c_ceil, trunc as c_trunc,
+    rint as c_rint};
 use crate::fiber::{on_overflow, note_stack, setup_altstack_with_low};
 
 // ---------------------------------------------------------------- buffered line write & error exports
@@ -46,16 +43,19 @@ unsafe fn io_write_line(buf: usize, len: usize) {
 
 #[export_name = "glo3_flush"]
 pub extern "C" fn glo3_flush_exp() {
+    // SAFETY: Runtime diagnostic flush/abort helper called with initialized runtime state.
     unsafe { rt_flush() }
 }
 
 #[export_name = "glo3_wrong"]
 pub extern "C" fn glo3_wrong_exp() {
+    // SAFETY: Runtime diagnostic flush/abort helper called with initialized runtime state.
     unsafe { rt_wrong() }
 }
 
 #[export_name = "glo3_export_unwound"]
 pub extern "C" fn glo3_export_unwound_exp() {
+    // SAFETY: Runtime diagnostic flush/abort helper called with initialized runtime state.
     unsafe {
         rt_flush();
         write_stderr_str("the program went wrong in a function C called\n");
@@ -68,25 +68,21 @@ pub extern "C" fn glo3_export_unwound_exp() {
 unsafe fn dec_nat(at: usize, pos: &mut usize) -> u64 {
     let mut res = 0u64;
     let mut sh = 0i64;
-    let mut done = false;
-    while({ not(done) }) {
+    loop {
         let b = r_u8(at + *pos);
         *pos = *pos + 1;
         let low = int_and(b as i64, 127i64);
         res = int_or(res as i64, int_shl(low, sh)) as u64;
-        if(b < 128u8) { done = true } else { sh = sh + 7 }
+        if(b < 128u8) { break(()) } else { sh = sh + 7 }
     };
     res
 }
 
 unsafe fn skip_fields(at: usize, pos: &mut usize) {
     let n = dec_nat(at, pos) as usize;
-    let mut i = 0;
-    while({ i < n }) {
+    for(0..n) { i =>
         let _ = dec_nat(at, pos);
-        skip_lay(at, pos);
-        i = i + 1
-    }
+        skip_lay(at, pos) }
 }
 
 unsafe fn skip_lay(at: usize, pos: &mut usize) {
@@ -103,12 +99,9 @@ unsafe fn skip_lay(at: usize, pos: &mut usize) {
             let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); ()
         };
         let nc = dec_nat(at, pos) as usize;
-        let mut i = 0;
-        while({ i < nc }) {
+        for(0..nc) { i =>
             let _ = dec_nat(at, pos);
-            skip_fields(at, pos);
-            i = i + 1
-        }
+            skip_fields(at, pos) }
     } else if(tag == 6u8) {
         let _ = dec_nat(at, pos); ()
     } else { () }
@@ -122,32 +115,26 @@ unsafe fn init_tables(names: usize, names_len: i64, boxes: usize, boxes_len: i64
             let mut pos = 0;
             let count = dec_nat(names, &mut pos) as usize;
             let arr = xmalloc(if(count == 0) { 16 } else { count * 16 });
-            let mut i = 0;
-            while({ i < count }) {
+            for(0..count) { i =>
                 let slen = dec_nat(names, &mut pos) as usize;
                 w_usize(arr + i * 16, names + pos);
                 w_usize(arr + i * 16 + 8, slen);
-                pos = pos + slen;
-                i = i + 1
-            };
+                pos = pos + slen };
             w_usize(st_at(OFF_NAMES_PTR), arr);
             w_usize(st_at(OFF_NAMES_LEN), count)
-        } else { () };
+        };
         if(boxes != 0 and { boxes_len > 0 }) {
             let mut pos = 0;
             let count = dec_nat(boxes, &mut pos) as usize;
             let arr = xmalloc(if(count == 0) { 8 } else { count * 8 });
-            let mut i = 0;
-            while({ i < count }) {
+            for(0..count) { i =>
                 let _ = dec_nat(boxes, &mut pos);
                 let _ = dec_nat(boxes, &mut pos);
                 w_usize(arr + i * 8, boxes + pos);
-                skip_lay(boxes, &mut pos);
-                i = i + 1
-            };
+                skip_lay(boxes, &mut pos) };
             w_usize(st_at(OFF_BOXES_PTR), arr);
             w_usize(st_at(OFF_BOXES_LEN), count)
-        } else { () };
+        };
         a_store_u64(init_at, 2u64, 2);
         true
     } else {
@@ -160,6 +147,7 @@ unsafe fn init_tables(names: usize, names_len: i64, boxes: usize, boxes_len: i64
 
 #[export_name = "glo3_start_thread_entry"]
 pub extern "C" fn glo3_start_thread_entry_exp(entry: usize) -> usize {
+    // SAFETY: Runtime fiber/thread entry trampoline invokes valid function pointer with valid context.
     unsafe {
         note_stack();
         glo3_call_void0(entry);
@@ -169,9 +157,10 @@ pub extern "C" fn glo3_start_thread_entry_exp(entry: usize) -> usize {
 
 #[export_name = "glo3_main_run"]
 pub extern "C" fn glo3_main_run_exp(ctx: usize) {
+    // SAFETY: Runtime diagnostic flush/abort helper called with initialized runtime state.
     unsafe {
         glo3_call_void0(r_usize(ctx));
-        let mut dead: [usize; 1] = [0usize];
+        let dead: [usize; 1] = [0usize];
         glo3_switch(ptr_mut_address(fixed_ptr(&dead)), r_usize(ctx + 8));
         rt_wrong()
     }
@@ -187,6 +176,7 @@ pub extern "C" fn glo3_start_exp(
     argc: i32,
     argv: *const u8
 ) -> i32 {
+    // SAFETY: Runtime entrypoint initializes descriptor tables from compiler-emitted static arrays.
     unsafe {
         let _ = init_tables(ptr_address(names), names_len, ptr_address(boxes), boxes_len);
         if(argc > 1i32 and { ptr_address(argv) != 0 }) {
@@ -204,7 +194,7 @@ pub extern "C" fn glo3_start_exp(
             let _ = mprotect(stack, 4096, 0i32);
             let _ = madvise(stack, stack_sz, 16i32);
             setup_altstack_with_low(stack);
-            let mut ctx: [usize; 2] = [ptr_address(entry), 0usize];
+            let ctx: [usize; 2] = [ptr_address(entry), 0usize];
             let ctxp = ptr_mut_address(fixed_ptr(&ctx));
             let frame = stack + stack_sz - 32;
             w_u64(frame, glo3_addr_main_start() as u64);
@@ -220,7 +210,13 @@ pub extern "C" fn glo3_start_exp(
 }
 
 #[export_name = "glo3_enter"]
-pub extern "C" fn glo3_enter_exp(names: *const u8, names_len: i64, boxes: *const u8, boxes_len: i64) {
+pub extern "C" fn glo3_enter_exp(
+    names: *const u8,
+    names_len: i64,
+    boxes: *const u8,
+    boxes_len: i64
+) {
+    // SAFETY: Runtime entrypoint initializes descriptor tables from compiler-emitted static arrays.
     unsafe {
         if(init_tables(ptr_address(names), names_len, ptr_address(boxes), boxes_len)) {
             on_overflow()
@@ -234,6 +230,7 @@ pub extern "C" fn glo3_enter_exp(names: *const u8, names_len: i64, boxes: *const
 
 #[export_name = "glo3_char"]
 pub extern "C" fn glo3_char_exp(code: i64) {
+    // SAFETY: Accesses current thread's initialized runtime TLS line buffer.
     unsafe {
         let tls = tls_get();
         let cp = if(code >= 0 and { code <= 0x10FFFF }) { code as u32 } else { 0xFFFDu32 };
@@ -243,6 +240,7 @@ pub extern "C" fn glo3_char_exp(code: i64) {
 
 #[export_name = "glo3_line"]
 pub extern "C" fn glo3_line_exp() {
+    // SAFETY: Accesses current thread's initialized runtime TLS line buffer.
     unsafe {
         let tls = tls_get();
         let base = tls + TLS_LINE_PTR;
@@ -257,7 +255,8 @@ unsafe fn parse_i64_cstr(s: usize) -> (Bool, i64) {
     let n = strlen(s);
     if(n == 0) { (false, 0) } else {
         let b0 = r_u8(s);
-        let (neg, mut i) = if(b0 == 45u8) { (true, 1) } else if(b0 == 43u8) { (false, 1) } else { (false, 0) };
+        let (neg, mut i) = if(b0 == 45u8) { (true, 1) }
+        else if(b0 == 43u8) { (false, 1) } else { (false, 0) };
         if(i >= n) { (false, 0) } else {
             let mut acc: u64 = 0u64;
             let limit: u64 = if(neg) { 9223372036854775808u64 } else { 9223372036854775807u64 };
@@ -281,6 +280,7 @@ unsafe fn parse_i64_cstr(s: usize) -> (Bool, i64) {
 
 #[export_name = "glo3_read"]
 pub extern "C" fn glo3_read_exp(out: *mut i64) {
+    // SAFETY: Synchronizes access to the shared runtime stdin queue under `OFF_IO_MUTEX`.
     unsafe {
         let m = st_at(OFF_IO_MUTEX);
         let _ = pthread_mutex_lock(m);
@@ -333,7 +333,7 @@ unsafe fn ctor_name_is(tag: u64, want: &str) -> Bool {
 
 unsafe fn push_u128(buf: usize, mut v: u128) {
     if(v == 0u128) { raw_buf_push_byte(buf, 48u8) } else {
-        let mut digs: [u8; 40] = [0u8; 40];
+        let digs: [u8; 40] = [0u8; 40];
         let dp = ptr_mut_address(fixed_ptr(&digs));
         let mut n = 0;
         while({ v > 0u128 }) {
@@ -370,8 +370,7 @@ unsafe fn read_int_val(at: usize, nbytes: usize, signed: Bool) -> i128 {
         let top = r_u8(at + nbytes - 1);
         if(top >= 128u8) {
             let mut pow = 1u128;
-            let mut k = 0;
-            while({ k < nbytes }) { pow = pow * 256u128; k = k + 1 };
+            for(0..nbytes) { k => pow = pow * 256u128 };
             (raw as i128) - (pow as i128)
         } else { raw as i128 }
     } else { raw as i128 }
@@ -380,10 +379,9 @@ unsafe fn read_int_val(at: usize, nbytes: usize, signed: Bool) -> i128 {
 // Resolve `Boxed` layers to `(real_at, real_desc_ptr, null_tag_if_null)`.
 // Returns `(val_at, desc_ptr, is_null, null_tag)`.
 unsafe fn deref_boxes(mut at: usize, mut desc: usize) -> (usize, usize, Bool, u64) {
-    let mut done = false;
     let mut is_null = false;
     let mut null_tag = 0u64;
-    while({ not(done) }) {
+    loop {
         if(r_u8(desc) == 6u8) {
             let mut pos = 1;
             let bi = dec_nat(desc, &mut pos) as usize;
@@ -393,22 +391,22 @@ unsafe fn deref_boxes(mut at: usize, mut desc: usize) -> (usize, usize, Bool, u6
                 if(r_u8(inner) == 2u8) {
                     let mut ip = 1;
                     let nc = dec_nat(inner, &mut ip) as usize;
-                    let mut ci = 0;
-                    let mut found = false;
-                    while({ not(found) and { ci < nc } }) {
-                        let tag = dec_nat(inner, &mut ip);
-                        let nf = dec_nat(inner, &mut ip) as usize;
-                        if(nf == 0) { null_tag = tag; found = true }
-                        else {
-                            let mut fi = 0;
-                            while({ fi < nf }) { let _ = dec_nat(inner, &mut ip); skip_lay(inner, &mut ip); fi = fi + 1 }
-                        };
-                        ci = ci + 1
+                    for(0..nc) {
+                        _ =>
+                            let tag = dec_nat(inner, &mut ip);
+                            let nf = dec_nat(inner, &mut ip) as usize;
+                            if(nf == 0) { null_tag = tag; break(()) }
+                            else {
+                                for(0..nf) { _ =>
+                                    let _ = dec_nat(inner, &mut ip);
+                                    skip_lay(inner, &mut ip) }
+                            }
                     };
-                    is_null = true; done = true
+                    is_null = true;
+                    break(())
                 } else { at = p; desc = inner }
             } else { at = p; desc = inner }
-        } else { done = true }
+        } else { break(()) }
     };
     (at, desc, is_null, null_tag)
 }
@@ -438,8 +436,9 @@ unsafe fn try_show_str(buf: usize, at0: usize, desc0: usize, quote: Bool) -> Boo
                 let nc = dec_nat(d1, &mut pos) as usize;
                 let k0 = r_u8(a1) as usize;
                 let k = if(k0 < nc) { k0 } else { nc - 1 };
-                let mut ci = 0;
-                while({ ci < k }) { let _ = dec_nat(d1, &mut pos); skip_fields(d1, &mut pos); ci = ci + 1 };
+                for(0..k) { ci =>
+                    let _ = dec_nat(d1, &mut pos);
+                    skip_fields(d1, &mut pos) };
                 let t = dec_nat(d1, &mut pos);
                 let n = dec_nat(d1, &mut pos) as usize;
                 (t, pos, n)
@@ -458,7 +457,8 @@ unsafe fn try_show_str(buf: usize, at0: usize, desc0: usize, quote: Bool) -> Boo
                     let nb = dec_nat(l0_start, &mut p0) as usize;
                     let sg = r_u8(l0_start + p0) != 0u8;
                     let code = read_int_val(a1 + o0, nb, sg);
-                    let cp = if(code >= 0i128 and { code <= 0x10FFFFi128 }) { code as u32 } else { 0xFFFDu32 };
+                    let cp = if(code >= 0i128 and { code <= 0x10FFFFi128 }) { code as u32 }
+                    else { 0xFFFDu32 };
                     if(quote) {
                         if(cp == 34u32) { raw_buf_push_str(buf, "\\\"") }
                         else if(cp == 92u32) { raw_buf_push_str(buf, "\\\\") }
@@ -484,28 +484,22 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
     if(tag == 0u64) {
         raw_buf_push_byte(buf, 40u8);
         let mut pos = fpos;
-        let mut i = 0;
-        while({ i < nf }) {
+        for(0..nf) { i =>
             if(i > 0) { raw_buf_push_str(buf, ", ") };
             let off = dec_nat(d, &mut pos) as usize;
             let fl = d + pos;
             skip_lay(d, &mut pos);
-            show_val(buf, at + off, fl, true);
-            i = i + 1
-        };
+            show_val(buf, at + off, fl, true) };
         raw_buf_push_byte(buf, 41u8)
     } else if(tag >= 4611686018427387904u64) {
         raw_buf_push_byte(buf, 91u8);
         let mut pos = fpos;
-        let mut i = 0;
-        while({ i < nf }) {
+        for(0..nf) { i =>
             if(i > 0) { raw_buf_push_str(buf, ", ") };
             let off = dec_nat(d, &mut pos) as usize;
             let fl = d + pos;
             skip_lay(d, &mut pos);
-            show_val(buf, at + off, fl, true);
-            i = i + 1
-        };
+            show_val(buf, at + off, fl, true) };
         raw_buf_push_byte(buf, 93u8)
     } else {
         let nlen = r_usize(st_at(OFF_NAMES_LEN));
@@ -520,15 +514,12 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
         if(nf > 0) {
             raw_buf_push_byte(buf, 40u8);
             let mut pos = fpos;
-            let mut i = 0;
-            while({ i < nf }) {
+            for(0..nf) { i =>
                 if(i > 0) { raw_buf_push_str(buf, ", ") };
                 let off = dec_nat(d, &mut pos) as usize;
                 let fl = d + pos;
                 skip_lay(d, &mut pos);
-                show_val(buf, at + off, fl, true);
-                i = i + 1
-            };
+                show_val(buf, at + off, fl, true) };
             raw_buf_push_byte(buf, 41u8)
         };
     }
@@ -563,14 +554,18 @@ unsafe fn show_val(buf: usize, at0: usize, desc0: usize, inner: Bool) {
                 let boff = dec_nat(desc, &mut pos) as usize;
                 let btag = dec_nat(desc, &mut pos) as usize;
                 let b = r_u8(at + boff) as usize;
-                if(b < btag) { pay_ix } else { let u = b - btag; if(u < pay_ix) { u } else { u + 1 } }
+                if(b < btag) { pay_ix } else {
+                    let u = b - btag;
+                    if(u < pay_ix) { u } else { u + 1 }
+                }
             } else {
                 r_u8(at) as usize
             };
             let nc = dec_nat(desc, &mut pos) as usize;
             let k = if(k0 < nc) { k0 } else { nc - 1 };
-            let mut ci = 0;
-            while({ ci < k }) { let _ = dec_nat(desc, &mut pos); skip_fields(desc, &mut pos); ci = ci + 1 };
+            for(0..k) { ci =>
+                let _ = dec_nat(desc, &mut pos);
+                skip_fields(desc, &mut pos) };
             let tag = dec_nat(desc, &mut pos);
             let nf = dec_nat(desc, &mut pos) as usize;
             show_ctor(buf, at, tag, desc, pos, nf)
@@ -588,8 +583,9 @@ unsafe fn show_val(buf: usize, at0: usize, desc0: usize, inner: Bool) {
 
 #[export_name = "glo3_write"]
 pub extern "C" fn glo3_write_exp(at: *const u8, desc: *const u8) {
+    // SAFETY: Formats value using compiler-emitted type descriptor `desc` into stack buffer `buf`.
     unsafe {
-        let mut buf: [usize; 3] = [0usize; 3];
+        let buf: [usize; 3] = [0usize; 3];
         let bp = ptr_mut_address(fixed_ptr(&buf));
         show_val(bp, ptr_address(at), ptr_address(desc), false);
         let ptr = r_usize(bp);
@@ -601,8 +597,9 @@ pub extern "C" fn glo3_write_exp(at: *const u8, desc: *const u8) {
 
 #[export_name = "glo3_result"]
 pub extern "C" fn glo3_result_exp(at: *const u8, desc: *const u8) {
+    // SAFETY: Formats value using compiler-emitted type descriptor `desc` into stack buffer `buf`.
     unsafe {
-        let mut buf: [usize; 3] = [0usize; 3];
+        let buf: [usize; 3] = [0usize; 3];
         let bp = ptr_mut_address(fixed_ptr(&buf));
         show_val(bp, ptr_address(at), ptr_address(desc), false);
         let ptr = r_usize(bp);
@@ -631,7 +628,7 @@ unsafe fn decimal_parts(a: i128, p: i128) -> (Bool, i128, i128) {
         (true, 0i128, 0i128)
     } else {
         let x = f64_of(mag);
-        let mut tmp: [u8; 64] = [0u8; 64];
+        let tmp: [u8; 64] = [0u8; 64];
         let tp = ptr_mut_address(fixed_ptr(&tmp));
         let n = snprintf(tp, 64, cstr_ptr("%.*e\0"), (p - 1i128) as i32, x);
         if(n <= 0i32 or { n >= 64i32 }) { (false, 0i128, 0i128) } else {
@@ -646,8 +643,8 @@ unsafe fn decimal_parts(a: i128, p: i128) -> (Bool, i128, i128) {
             if(i >= nl) { (false, 0i128, 0i128) } else {
                 i = i + 1;
                 let neg = if(i < nl and { r_u8(tp + i) == 45u8 }) { i = i + 1; true }
-                    else if(i < nl and { r_u8(tp + i) == 43u8 }) { i = i + 1; false }
-                    else { false };
+                else if(i < nl and { r_u8(tp + i) == 43u8 }) { i = i + 1; false }
+                else { false };
                 let mut exp = 0i128;
                 while({ i < nl }) {
                     let c = r_u8(tp + i);
@@ -668,7 +665,7 @@ unsafe fn of_decimal_val(digits: i128, exp10: i128) -> f64 {
     } else if(exp10 < -400i128) {
         if(digits < 0i128) { f64_of(-9223372036854775808i64) } else { 0.0 }
     } else {
-        let mut buf: [usize; 3] = [0usize; 3];
+        let buf: [usize; 3] = [0usize; 3];
         let bp = ptr_mut_address(fixed_ptr(&buf));
         push_i128(bp, digits);
         raw_buf_push_byte(bp, 101u8); // 'e'
@@ -683,6 +680,7 @@ unsafe fn of_decimal_val(digits: i128, exp10: i128) -> f64 {
 
 #[export_name = "glo3_float"]
 pub extern "C" fn glo3_float_exp(op: i64, at: *mut i128) {
+    // SAFETY: Low-level runtime I/O or 128-bit arithmetic helper operating on valid caller-provided storage.
     unsafe {
         let a = r_i128(ptr_mut_address(at));
         let b = r_i128(ptr_mut_address(at) + 16);
@@ -690,7 +688,8 @@ pub extern "C" fn glo3_float_exp(op: i64, at: *mut i128) {
             let x = f64_of(a as i64);
             let w = c_trunc(x);
             let mag = int_and(f64_bits(w), 9223372036854775807i64);
-            if(mag >= 9218868437227405312i64 or { w < -9223372036854775808.0 } or { w >= 9223372036854775808.0 }) {
+            if(mag >= 9218868437227405312i64 or { w < -9223372036854775808.0 }
+                or { w >= 9223372036854775808.0 }) {
                 rt_wrong()
             } else {
                 w_i128(ptr_mut_address(at), (w as i64) as i128)

@@ -32,7 +32,13 @@ pub enum Prim {
 }
 impl Use<[0, *]> for Prim {}
 
-pub enum Rhs { Atom(Atom), Prim(Prim, Span), Construct(usize, Span), Place(usize, Span), Closure(usize, Span) }
+pub enum Rhs {
+    Atom(Atom),
+    Prim(Prim, Span),
+    Construct(usize, Span),
+    Place(usize, Span),
+    Closure(usize, Span)
+}
 impl Use<[0, *]> for Rhs {}
 
 pub enum MemOp { Load, Store, Swap, Tag, Focus, UnsafeOp }
@@ -70,41 +76,87 @@ impl Use<[0, *]> for UseClass {}
 
 pub fn use_eq(a: UseClass, b: UseClass) -> Bool {
     match(a) {
-        UseClass::Dup => match(b) { UseClass::Dup => true, UseClass::Affine => false, UseClass::Linear => false },
-        UseClass::Affine => match(b) { UseClass::Dup => false, UseClass::Affine => true, UseClass::Linear => false },
-        UseClass::Linear => match(b) { UseClass::Dup => false, UseClass::Affine => false, UseClass::Linear => true }
+        UseClass::Dup =>
+            match(b) {
+                UseClass::Dup => true,
+                UseClass::Affine => false,
+                UseClass::Linear => false
+            },
+        UseClass::Affine =>
+            match(b) {
+                UseClass::Dup => false,
+                UseClass::Affine => true,
+                UseClass::Linear => false
+            },
+        UseClass::Linear =>
+            match(b) { UseClass::Dup => false, UseClass::Affine => false, UseClass::Linear => true }
     }
 }
 
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "use_satisfies_sound", cert = "proofs/use_satisfies.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "use_satisfies_sound",
+    cert = "proofs/use_satisfies.gproof"
+)]
 pub fn use_satisfies(p: UseClass, req: UseClass) -> Bool {
     match(p) {
         UseClass::Dup => true,
-        UseClass::Affine => match(req) { UseClass::Dup => false, UseClass::Affine => true, UseClass::Linear => true },
-        UseClass::Linear => match(req) { UseClass::Dup => false, UseClass::Affine => false, UseClass::Linear => true }
+        UseClass::Affine =>
+            match(req) {
+                UseClass::Dup => false,
+                UseClass::Affine => true,
+                UseClass::Linear => true
+            },
+        UseClass::Linear =>
+            match(req) {
+                UseClass::Dup => false,
+                UseClass::Affine => false,
+                UseClass::Linear => true
+            }
     }
 }
 
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "use_meet_sound", cert = "proofs/use_meet.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "use_meet_sound",
+    cert = "proofs/use_meet.gproof"
+)]
 pub fn use_meet(a: UseClass, b: UseClass) -> UseClass {
     match(a) {
         UseClass::Dup => b,
-        UseClass::Affine => match(b) { UseClass::Dup => UseClass::Affine, UseClass::Affine => UseClass::Affine, UseClass::Linear => UseClass::Linear },
+        UseClass::Affine =>
+            match(b) {
+                UseClass::Dup => UseClass::Affine,
+                UseClass::Affine => UseClass::Affine,
+                UseClass::Linear => UseClass::Linear
+            },
         UseClass::Linear => UseClass::Linear
     }
 }
 
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "use_may_copy_sound", cert = "proofs/use_may_copy.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "use_may_copy_sound",
+    cert = "proofs/use_may_copy.gproof"
+)]
 pub fn use_may_copy(u: UseClass) -> Bool {
     match(u) { UseClass::Dup => true, UseClass::Affine => false, UseClass::Linear => false }
 }
 
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "use_may_drop_sound", cert = "proofs/use_may_drop.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "use_may_drop_sound",
+    cert = "proofs/use_may_drop.gproof"
+)]
 pub fn use_may_drop(u: UseClass) -> Bool {
     match(u) { UseClass::Dup => true, UseClass::Affine => true, UseClass::Linear => false }
 }
 
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "use_must_use_sound", cert = "proofs/use_must_use.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "use_must_use_sound",
+    cert = "proofs/use_must_use.gproof"
+)]
 pub fn use_must_use(u: UseClass) -> Bool {
     match(u) { UseClass::Dup => false, UseClass::Affine => false, UseClass::Linear => true }
 }
@@ -113,7 +165,11 @@ pub fn use_must_use(u: UseClass) -> Bool {
 //   - Dup    (`[0, *]`): `min_uses <= max_uses`
 //   - Affine (`[0, 1]`): `min_uses <= max_uses` and `max_uses <= 1` (at most once)
 //   - Linear (`[1, 1]`): `min_uses == 1` and `max_uses == 1` (exact single use, never dropped)
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_use_count_sound", cert = "proofs/check_use_count.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_use_count_sound",
+    cert = "proofs/check_use_count.gproof"
+)]
 pub fn check_use_count(u: UseClass, min_uses: usize, max_uses: usize) -> Bool {
     match(u) {
         UseClass::Dup => min_uses <= max_uses,
@@ -123,7 +179,11 @@ pub fn check_use_count(u: UseClass, min_uses: usize, max_uses: usize) -> Bool {
 }
 
 // Certified arena span-bounds predicate: guarantees no overflow (`start + len <= limit`).
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_span_bounds_sound", cert = "proofs/check_span_bounds.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_span_bounds_sound",
+    cert = "proofs/check_span_bounds.gproof"
+)]
 pub fn check_span_bounds(start: usize, len: usize, limit: usize) -> Bool {
     start <= limit and { len <= limit - start }
 }
@@ -131,25 +191,41 @@ pub fn check_span_bounds(start: usize, len: usize, limit: usize) -> Bool {
 // Certified lexical-scope / de Bruijn depth predicate (`infer_atom`, `infer_place`).
 #[verify::requires(var_idx < depth)]
 #[verify::ensures(result == true)]
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_var_in_scope_sound", cert = "proofs/check_var_in_scope.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_var_in_scope_sound",
+    cert = "proofs/check_var_in_scope.gproof"
+)]
 pub fn check_var_in_scope(var_idx: usize, depth: usize) -> Bool {
     var_idx < depth
 }
 
 // Certified constructor-tag & data-table index predicate (tag 0 reserved for `()`).
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_ctor_and_data_idx_sound", cert = "proofs/check_ctor_and_data_idx.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_ctor_and_data_idx_sound",
+    cert = "proofs/check_ctor_and_data_idx.gproof"
+)]
 pub fn check_ctor_and_data_idx(tag: usize, data_id: usize, data_len: usize) -> Bool {
     tag != 0 and { data_id < data_len }
 }
 
 // Certified one-shot effect-op resumption predicate (`Ownership.lean`: `OneShotUseOk`).
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_op_resumption_oneshot_sound", cert = "proofs/check_op_resumption_oneshot.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_op_resumption_oneshot_sound",
+    cert = "proofs/check_op_resumption_oneshot.gproof"
+)]
 pub fn check_op_resumption_oneshot(has_resume: Bool, res_use: UseClass) -> Bool {
     not(has_resume) or { not(use_may_copy(res_use)) }
 }
 
 // Certified effect-handler arm arity & capture-environment compatibility predicate (`check_handler_ops`).
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_handler_arm_arity_sound", cert = "proofs/check_handler_arm_arity.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_handler_arm_arity_sound",
+    cert = "proofs/check_handler_arm_arity.gproof"
+)]
 pub fn check_handler_arm_arity(
     arm_params: usize,
     op_params: usize,
@@ -162,7 +238,11 @@ pub fn check_handler_arm_arity(
 }
 
 // Certified unique-borrow monotonicity & lend thunk arity predicate (`Tm::Lend`).
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_lend_borrow_sig_sound", cert = "proofs/check_lend_borrow_sig.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_lend_borrow_sig_sound",
+    cert = "proofs/check_lend_borrow_sig.gproof"
+)]
 pub fn check_lend_borrow_sig(
     want_uniq: Bool,
     orig_uniq: Bool,
@@ -176,7 +256,11 @@ pub fn check_lend_borrow_sig(
 // Certified closure drop-destructor signature predicate (`Stage2Bridge.lean`: `checkDrops`).
 #[verify::requires(drop_params == fn_caps && drop_caps == 0 && drop_effs == 0)]
 #[verify::ensures(result == true)]
-#[verify::lean(file = "proofs/CoreCheckProofs.lean", theorem = "check_closure_drop_sig_sound", cert = "proofs/check_closure_drop_sig.gproof")]
+#[verify::lean(
+    file = "proofs/CoreCheckProofs.lean",
+    theorem = "check_closure_drop_sig_sound",
+    cert = "proofs/check_closure_drop_sig.gproof"
+)]
 pub fn check_closure_drop_sig(
     fn_caps: usize,
     drop_params: usize,
@@ -190,7 +274,13 @@ pub enum Rgn { Var(usize), Cell(usize), Lab(usize), Loan(usize) }
 impl Use<[0, *]> for Rgn {}
 
 pub fn rgn_eq(a: Rgn, b: Rgn) -> Bool {
-    match((a, b)) { (Rgn::Var(i), Rgn::Var(j)) => i == j, (Rgn::Cell(i), Rgn::Cell(j)) => i == j, (Rgn::Lab(i), Rgn::Lab(j)) => i == j, (Rgn::Loan(i), Rgn::Loan(j)) => i == j, _ => false }
+    match((a, b)) {
+        (Rgn::Var(i), Rgn::Var(j)) => i == j,
+        (Rgn::Cell(i), Rgn::Cell(j)) => i == j,
+        (Rgn::Lab(i), Rgn::Lab(j)) => i == j,
+        (Rgn::Loan(i), Rgn::Loan(j)) => i == j,
+        _ => false
+    }
 }
 
 pub enum FTy {
@@ -208,7 +298,12 @@ pub struct DataDecl {
 }
 impl Use<[0, *]> for DataDecl {}
 
-pub struct OpSig { pub params: Span, pub has_resume: Bool, pub res_ty: usize, pub res_use: UseClass }
+pub struct OpSig {
+    pub params: Span,
+    pub has_resume: Bool,
+    pub res_ty: usize,
+    pub res_use: UseClass
+}
 impl Use<[0, *]> for OpSig {}
 
 pub struct FnSig {
@@ -228,38 +323,77 @@ pub struct Ctx {
 
 pub fn fty_eq(ctx: &Ctx, a: usize, b: usize) -> Bool {
     a == b or { match((ctx.tys[a], ctx.tys[b])) {
-        (FTy::Int, FTy::Int) => true, (FTy::Unit, FTy::Unit) => true, (FTy::Never, FTy::Never) => true,
+        (FTy::Int, FTy::Int) => true,
+        (FTy::Unit, FTy::Unit) => true,
+        (FTy::Never, FTy::Never) => true,
         (FTy::Data(x), FTy::Data(y)) => x == y,
-        (FTy::Ref(u1, r1, t1), FTy::Ref(u2, r2, t2)) => u1 == u2 and { rgn_eq(r1, r2) } and { fty_eq(ctx, t1, t2) },
+        (FTy::Ref(u1, r1, t1), FTy::Ref(u2, r2, t2)) =>
+            u1 == u2 and { rgn_eq(r1, r2) } and { fty_eq(ctx, t1, t2) },
         (FTy::Label(r1, t1), FTy::Label(r2, t2)) => rgn_eq(r1, r2) and { fty_eq(ctx, t1, t2) },
         (FTy::Fn(ps1, r1, e1, u1, ts1), FTy::Fn(ps2, r2, e2, u2, ts2)) =>
-            fty_span_eq(ctx, ps1, ps2) and { fty_eq(ctx, r1, r2) } and { num_span_eq(ctx, e1, e2) } and { use_eq(u1, u2) } and { ts1 == ts2 },
+            fty_span_eq(ctx, ps1, ps2) and { fty_eq(ctx, r1, r2) } and { num_span_eq(ctx, e1, e2) }
+                and { use_eq(u1, u2) } and { ts1 == ts2 },
         _ => false
     } }
 }
-pub fn fty_span_eq(ctx: &Ctx, a: Span, b: Span) -> Bool { a.len == b.len and { all_of(a.len) { i => fty_eq(ctx, ctx.nums[a.start + i], ctx.nums[b.start + i]) } } }
-pub fn fty_vec_eq_span(ctx: &Ctx, v: &Vec<usize>, s: Span) -> Bool { v.len() == s.len and { all_of(s.len) { i => fty_eq(ctx, v[i], ctx.nums[s.start + i]) } } }
-pub fn num_span_eq(ctx: &Ctx, a: Span, b: Span) -> Bool { a.len == b.len and { all_of(a.len) { i => ctx.nums[a.start + i] == ctx.nums[b.start + i] } } }
+pub fn fty_span_eq(ctx: &Ctx, a: Span, b: Span) -> Bool {
+    a.len == b.len
+        and { all_of(a.len) { i => fty_eq(ctx, ctx.nums[a.start + i], ctx.nums[b.start + i]) } }
+}
+pub fn fty_vec_eq_span(ctx: &Ctx, v: &Vec<usize>, s: Span) -> Bool {
+    v.len() == s.len and { all_of(s.len) { i => fty_eq(ctx, v[i], ctx.nums[s.start + i]) } }
+}
+pub fn num_span_eq(ctx: &Ctx, a: Span, b: Span) -> Bool {
+    a.len == b.len and { all_of(a.len) { i => ctx.nums[a.start + i] == ctx.nums[b.start + i] } }
+}
 pub fn row_contains(row: &Vec<usize>, op: usize) -> Bool { any_of(row.len()) { i => row[i] == op } }
-pub fn row_le(sub: &Vec<usize>, sup: &Vec<usize>) -> Bool { all_of(sub.len()) { i => row_contains(sup, sub[i]) } }
-fn row_le_span(ctx: &Ctx, s: Span, sup: &Vec<usize>) -> Bool { all_of(s.len) { i => row_contains(sup, ctx.nums[s.start + i]) } }
-pub fn row_span_to_vec(ctx: &Ctx, s: Span) -> Vec<usize> { map_n(s.len) { i => ctx.nums[s.start + i] } }
-pub fn row_remove(row: &Vec<usize>, handled: &Vec<usize>) -> Vec<usize> { filter_map_n(row.len()) { i => if(not(row_contains(handled, row[i]))) { Some(row[i]) } else { None } } }
-pub fn row_eq_vec(ctx: &Ctx, s: Span, v: &Vec<usize>) -> Bool { s.len == v.len() and { all_of(s.len) { i => ctx.nums[s.start + i] == v[i] } } }
+pub fn row_le(sub: &Vec<usize>, sup: &Vec<usize>) -> Bool {
+    all_of(sub.len()) { i => row_contains(sup, sub[i]) }
+}
+fn row_le_span(ctx: &Ctx, s: Span, sup: &Vec<usize>) -> Bool {
+    all_of(s.len) { i => row_contains(sup, ctx.nums[s.start + i]) }
+}
+pub fn row_span_to_vec(ctx: &Ctx, s: Span) -> Vec<usize> {
+    map_n(s.len) { i => ctx.nums[s.start + i] }
+}
+pub fn row_remove(row: &Vec<usize>, handled: &Vec<usize>) -> Vec<usize> {
+    filter_map_n(row.len()) {
+        i => if(not(row_contains(handled, row[i]))) { Some(row[i]) } else { None }
+    }
+}
+pub fn row_eq_vec(ctx: &Ctx, s: Span, v: &Vec<usize>) -> Bool {
+    s.len == v.len() and { all_of(s.len) { i => ctx.nums[s.start + i] == v[i] } }
+}
 
 // ---------------------------------------------------------------- structural derivations
 
-fn all_data_fields<F>(ctx: &Ctx, d: DataDecl, pred: F) -> Bool where F: Fn<(usize,), Output = Bool> {
-    all_of(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; all_of(c.fields.len) { fi => pred(ctx.nums[c.fields.start + fi]) } }
+fn all_data_fields<F>(ctx: &Ctx, d: DataDecl, pred: F) -> Bool
+where F: Fn<(usize,), Output = Bool> {
+    all_of(d.ctors.len) {
+        ci =>
+            let c = ctx.ctors[d.ctors.start + ci];
+            all_of(c.fields.len) { fi => pred(ctx.nums[c.fields.start + fi]) }
+    }
 }
 
 pub fn use_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> UseClass {
     match(ctx.tys[ty_id]) {
         FTy::Ref(true, _, _) => UseClass::Affine, FTy::Fn(_, _, _, u, _) => u,
         FTy::Data(id) =>
-            if(fuel == 0) { UseClass::Affine } else if(id >= ctx.data.len()) { UseClass::Linear } else {
+            if(fuel == 0) { UseClass::Affine }
+            else if(id >= ctx.data.len()) { UseClass::Linear } else {
                 let (d, mut acc) = (ctx.data[id], ctx.data[id].use_cap);
-                for(0..d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; for(0..c.fields.len) { fi => acc = use_meet(acc, use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])) } };
+                for(0..d.ctors.len) {
+                    ci =>
+                        let c = ctx.ctors[d.ctors.start + ci];
+                        for(0..c.fields.len) {
+                            fi =>
+                                acc = use_meet(
+                                    acc,
+                                    use_of(ctx, fuel - 1, ctx.nums[c.fields.start + fi])
+                                )
+                        }
+                };
                 acc
             },
         _ => UseClass::Dup
@@ -268,17 +402,26 @@ pub fn use_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> UseClass {
 
 pub fn freeze_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> Bool {
     match(ctx.tys[ty_id]) {
-        FTy::Data(id) => fuel > 0 and { id < ctx.data.len() } and { let d = ctx.data[id]; not(d.is_unsafe_cell) and { all_data_fields(ctx, d, fn(f) { freeze_of(ctx, fuel - 1, f) }) } },
+        FTy::Data(id) =>
+            fuel > 0 and { id < ctx.data.len() }
+                and {
+                    let d = ctx.data[id];
+                    not(d.is_unsafe_cell)
+                        and { all_data_fields(ctx, d, fn(f) { freeze_of(ctx, fuel - 1, f) }) }
+                },
         _ => true
     }
 }
 
 pub fn thread_safe_of(ctx: &Ctx, fuel: usize, ty_id: usize) -> Bool {
     match(ctx.tys[ty_id]) {
-        FTy::Label(_, _) => false, FTy::Fn(_, _, _, _, ts) => ts, FTy::Ref(_, _, inner) => thread_safe_of(ctx, fuel, inner),
+        FTy::Label(_, _) => false,
+        FTy::Fn(_, _, _, _, ts) => ts,
+        FTy::Ref(_, _, inner) => thread_safe_of(ctx, fuel, inner),
         FTy::Data(id) => fuel > 0 and { id < ctx.data.len() } and {
             let d = ctx.data[id];
-            not(d.is_not_thread_safe) and { not(d.is_unsafe_cell and { not(d.trusted_thread_safe) }) }
+            not(d.is_not_thread_safe)
+                and { not(d.is_unsafe_cell and { not(d.trusted_thread_safe) }) }
                 and { all_data_fields(ctx, d, fn(f) { thread_safe_of(ctx, fuel - 1, f) }) }
         },
         _ => true
@@ -290,9 +433,14 @@ pub fn ctx_fuel(ctx: &Ctx) -> usize { ctx.data.len() + 1 }
 // ---------------------------------------------------------------- lookups & primitives
 
 pub fn ctor_by_tag(ctx: &Ctx, tag: usize) -> Option<(usize, Span)> {
-    find_map_n(ctx.data.len()) { id =>
-        let d = ctx.data[id];
-        find_map_n(d.ctors.len) { ci => let c = ctx.ctors[d.ctors.start + ci]; if(c.tag == tag) { Some((id, c.fields)) } else { None } }
+    find_map_n(ctx.data.len()) {
+        id =>
+            let d = ctx.data[id];
+            find_map_n(d.ctors.len) {
+                ci =>
+                    let c = ctx.ctors[d.ctors.start + ci];
+                    if(c.tag == tag) { Some((id, c.fields)) } else { None }
+            }
     }
 }
 
@@ -300,7 +448,8 @@ fn single_ctor_field(ctx: &Ctx, ty_id: usize, field_idx: usize) -> Option<usize>
     match(ctx.tys[ty_id]) {
         FTy::Data(id) => if(id < ctx.data.len() and { ctx.data[id].ctors.len == 1 }) {
             let c = ctx.ctors[ctx.data[id].ctors.start];
-            if(field_idx < c.fields.len) { Some(ctx.nums[c.fields.start + field_idx]) } else { None }
+            if(field_idx < c.fields.len) { Some(ctx.nums[c.fields.start + field_idx]) }
+            else { None }
         } else { None },
         _ => None
     }
@@ -308,27 +457,62 @@ fn single_ctor_field(ctx: &Ctx, ty_id: usize, field_idx: usize) -> Option<usize>
 
 pub fn follow_ty(ctx: &Ctx, p: &Program, ty_id: usize, path: Span) -> Option<usize> {
     let mut cur = ty_id;
-    if(all_of(path.len) { k => match(single_ctor_field(ctx, cur, p.nums[path.start + k])) { Some(next) => cur = next; true, None => false } }) { Some(cur) } else { None }
+    if(all_of(path.len) {
+        k =>
+            match(single_ctor_field(ctx, cur, p.nums[path.start + k])) {
+                Some(next) => cur = next; true,
+                None => false
+            }
+    }) { Some(cur) } else { None }
 }
 
 pub fn prim_arity(prim: Prim) -> Option<usize> {
-    match(prim) { Prim::Cast(_, _) => Some(1), Prim::Conv(_, _) => Some(1), Prim::FloatAs(_, _, _) => Some(1), Prim::Fixed(_) => None, _ => Some(2) }
+    match(prim) {
+        Prim::Cast(_, _) => Some(1),
+        Prim::Conv(_, _) => Some(1),
+        Prim::FloatAs(_, _, _) => Some(1),
+        Prim::Fixed(_) => None,
+        _ => Some(2)
+    }
 }
 
 // ---------------------------------------------------------------- atom / rhs / pattern inference
 
 pub fn infer_atom(ctx: &Ctx, env: &Vec<usize>, a: Atom) -> Option<usize> {
-    match(a) { Atom::Var(i) => if(check_var_in_scope(i, env.len())) { Some(env[i]) } else { None }, Atom::Int(_) => Some(ctx.int_ty) }
+    match(a) {
+        Atom::Var(i) => if(check_var_in_scope(i, env.len())) { Some(env[i]) } else { None },
+        Atom::Int(_) => Some(ctx.int_ty)
+    }
 }
-fn infer_ty(ctx: &Ctx, env: &Vec<usize>, a: Atom) -> Option<FTy> { match(infer_atom(ctx, env, a)) { Some(t) => Some(ctx.tys[t]), None => None } }
+fn infer_ty(ctx: &Ctx, env: &Vec<usize>, a: Atom) -> Option<FTy> {
+    match(infer_atom(ctx, env, a)) { Some(t) => Some(ctx.tys[t]), None => None }
+}
 
 pub fn infer_atoms(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span) -> Option<Vec<usize>> {
     let mut out: Vec<usize> = Vec::with_capacity(args.len);
-    if(check_span_bounds(args.start, args.len, p.atoms.len()) and { all_of(args.len) { i => match(infer_atom(ctx, env, p.atoms[args.start + i])) { Some(t) => Vec::push(&mut out, t); true, None => false } } }) { Some(out) } else { None }
+    if(check_span_bounds(args.start, args.len, p.atoms.len())
+        and {
+            all_of(args.len) {
+                i =>
+                    match(infer_atom(ctx, env, p.atoms[args.start + i])) {
+                        Some(t) => Vec::push(&mut out, t); true,
+                        None => false
+                    }
+            }
+        }) { Some(out) } else { None }
 }
 
-pub fn infer_place(ctx: &Ctx, p: &Program, env: &Vec<usize>, var: usize, path: Span) -> Option<usize> {
-    if(check_var_in_scope(var, env.len()) and { check_span_bounds(path.start, path.len, p.nums.len()) }) { follow_ty(ctx, p, env[var], path) } else { None }
+pub fn infer_place(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    var: usize,
+    path: Span
+) -> Option<usize> {
+    if(check_var_in_scope(var, env.len())
+        and { check_span_bounds(path.start, path.len, p.nums.len()) }) {
+        follow_ty(ctx, p, env[var], path)
+    } else { None }
 }
 
 pub fn infer_rhs(ctx: &Ctx, p: &Program, env: &Vec<usize>, rhs: Rhs) -> Option<usize> {
@@ -336,93 +520,193 @@ pub fn infer_rhs(ctx: &Ctx, p: &Program, env: &Vec<usize>, rhs: Rhs) -> Option<u
         Rhs::Atom(a) => infer_atom(ctx, env, a),
         Rhs::Place(var, path) => infer_place(ctx, p, env, var, path),
         Rhs::Prim(prim, args) => match((prim_arity(prim), infer_atoms(ctx, p, env, args))) {
-            (Some(n), Some(ts)) => if(ts.len() == n and { all_of(ts.len()) { i => fty_eq(ctx, ts[i], ctx.int_ty) } }) { Some(ctx.int_ty) } else { None },
+            (Some(n), Some(ts)) =>
+                if(ts.len() == n and { all_of(ts.len()) { i => fty_eq(ctx, ts[i], ctx.int_ty) } }) {
+                    Some(ctx.int_ty)
+                } else { None },
             _ => None
         },
         Rhs::Construct(tag, args) =>
             if(tag == 0 and { args.len == 0 }) { Some(ctx.unit_ty) }
             else { match((ctor_by_tag(ctx, tag), infer_atoms(ctx, p, env, args))) {
-                (Some((id, fields)), Some(ts)) => if(fty_vec_eq_span(ctx, &ts, fields)) { find_data_ty(ctx, id) } else { None },
+                (Some((id, fields)), Some(ts)) =>
+                    if(fty_vec_eq_span(ctx, &ts, fields)) { find_data_ty(ctx, id) } else { None },
                 _ => None
             } },
         Rhs::Closure(fn_idx, caps) => if(fn_idx < ctx.fns.len()) {
             let sig = ctx.fns[fn_idx];
-            match(infer_atoms(ctx, p, env, caps)) { Some(ts) => if(fty_vec_eq_span(ctx, &ts, sig.caps)) { find_fn_ty(ctx, sig) } else { None }, None => None }
+            match(infer_atoms(ctx, p, env, caps)) {
+                Some(ts) =>
+                    if(fty_vec_eq_span(ctx, &ts, sig.caps)) { find_fn_ty(ctx, sig) } else { None },
+                None => None
+            }
         } else { None }
     }
 }
 
-fn find_data_ty(ctx: &Ctx, id: usize) -> Option<usize> { find_idx(ctx.tys.len()) { i => match(ctx.tys[i]) { FTy::Data(d) => d == id, _ => false } } }
+fn find_data_ty(ctx: &Ctx, id: usize) -> Option<usize> {
+    find_idx(ctx.tys.len()) { i => match(ctx.tys[i]) { FTy::Data(d) => d == id, _ => false } }
+}
 fn find_fn_ty(ctx: &Ctx, sig: FnSig) -> Option<usize> {
     find_idx(ctx.tys.len()) { i => match(ctx.tys[i]) {
-        FTy::Fn(ps, r, e, u, ts) => fty_span_eq(ctx, ps, sig.params) and { fty_eq(ctx, r, sig.ret) } and { num_span_eq(ctx, e, sig.eff) } and { use_eq(u, sig.use_class) } and { ts == sig.thread_safe },
+        FTy::Fn(ps, r, e, u, ts) =>
+            fty_span_eq(ctx, ps, sig.params) and { fty_eq(ctx, r, sig.ret) }
+                and { num_span_eq(ctx, e, sig.eff) } and { use_eq(u, sig.use_class) }
+                and { ts == sig.thread_safe },
         _ => false
     } }
 }
 fn find_ref_ty(ctx: &Ctx, uniq: Bool, rg: Rgn, inner: usize) -> Option<usize> {
-    find_idx(ctx.tys.len()) { i => match(ctx.tys[i]) { FTy::Ref(u, r, t) => u == uniq and { rgn_eq(r, rg) } and { fty_eq(ctx, t, inner) }, _ => false } }
+    find_idx(ctx.tys.len()) {
+        i =>
+            match(ctx.tys[i]) {
+                FTy::Ref(u, r, t) => u == uniq and { rgn_eq(r, rg) } and { fty_eq(ctx, t, inner) },
+                _ => false
+            }
+    }
 }
 
-pub fn check_pat(ctx: &Ctx, p: &Program, pat_id: usize, ty_id: usize, out: &mut Vec<usize>) -> Bool {
+pub fn check_pat(
+    ctx: &Ctx,
+    p: &Program,
+    pat_id: usize,
+    ty_id: usize,
+    out: &mut Vec<usize>
+) -> Bool {
     match(p.pats[pat_id]) {
-        Pat::Wild => true, Pat::Bind => Vec::push(out, ty_id); true, Pat::Int(_) => fty_eq(ctx, ty_id, ctx.int_ty),
-        Pat::Ctor(tag, sub) => (tag == 0 and { sub.len == 0 } and { fty_eq(ctx, ty_id, ctx.unit_ty) }) or {
+        Pat::Wild => true,
+        Pat::Bind => Vec::push(out, ty_id); true,
+        Pat::Int(_) => fty_eq(ctx, ty_id, ctx.int_ty),
+        Pat::Ctor(tag, sub) => (tag == 0 and { sub.len == 0 }
+            and { fty_eq(ctx, ty_id, ctx.unit_ty) }) or {
             match((ctx.tys[ty_id], ctor_by_tag(ctx, tag))) {
-                (FTy::Data(id), Some((id2, fields))) => id2 == id and { check_pats_span(ctx, p, sub, fields, out) },
+                (FTy::Data(id), Some((id2, fields))) =>
+                    id2 == id and { check_pats_span(ctx, p, sub, fields, out) },
                 _ => false
             }
         }
     }
 }
-pub fn check_pats_span(ctx: &Ctx, p: &Program, pats: Span, tys: Span, out: &mut Vec<usize>) -> Bool {
-    pats.len == tys.len and { all_of(pats.len) { i => check_pat(ctx, p, p.nums[pats.start + i], ctx.nums[tys.start + i], out) } }
+pub fn check_pats_span(
+    ctx: &Ctx,
+    p: &Program,
+    pats: Span,
+    tys: Span,
+    out: &mut Vec<usize>
+) -> Bool {
+    pats.len == tys.len
+        and {
+            all_of(pats.len) {
+                i => check_pat(ctx, p, p.nums[pats.start + i], ctx.nums[tys.start + i], out)
+            }
+        }
 }
-pub fn check_pats_vec(ctx: &Ctx, p: &Program, pats: Span, tys: &Vec<usize>, out: &mut Vec<usize>) -> Bool {
-    pats.len == tys.len() and { all_of(pats.len) { i => check_pat(ctx, p, p.nums[pats.start + i], tys[i], out) } }
+pub fn check_pats_vec(
+    ctx: &Ctx,
+    p: &Program,
+    pats: Span,
+    tys: &Vec<usize>,
+    out: &mut Vec<usize>
+) -> Bool {
+    pats.len == tys.len()
+        and { all_of(pats.len) { i => check_pat(ctx, p, p.nums[pats.start + i], tys[i], out) } }
 }
 
 // ---------------------------------------------------------------- coverage & safe mem
 
 pub fn is_irrefutable(p: &Program, pat_id: usize) -> Bool {
-    match(p.pats[pat_id]) { Pat::Wild => true, Pat::Bind => true, Pat::Ctor(tag, sub) => tag == 0 and { sub.len == 0 }, _ => false }
+    match(p.pats[pat_id]) {
+        Pat::Wild => true,
+        Pat::Bind => true,
+        Pat::Ctor(tag, sub) => tag == 0 and { sub.len == 0 },
+        _ => false
+    }
 }
-pub fn row_irrefutable(p: &Program, pats: Span) -> Bool { all_of(pats.len) { i => is_irrefutable(p, p.nums[pats.start + i]) } }
+pub fn row_irrefutable(p: &Program, pats: Span) -> Bool {
+    all_of(pats.len) { i => is_irrefutable(p, p.nums[pats.start + i]) }
+}
 
 pub fn covers_bool(ctx: &Ctx, p: &Program, tys: &Vec<usize>, clauses: Span) -> Bool {
-    any_of(clauses.len) { ci => let c = p.clauses[p.nums[clauses.start + ci]]; c.pats.len == tys.len() and { row_irrefutable(p, c.pats) } }
-    or { tys.len() == 1 and { match(ctx.tys[tys[0]]) {
-        FTy::Never => true,
-        FTy::Data(id) => id < ctx.data.len() and {
-            let d = ctx.data[id];
-            all_of(d.ctors.len) { k =>
-                let ctor = ctx.ctors[d.ctors.start + k];
-                any_of(clauses.len) { j =>
-                    let c = p.clauses[p.nums[clauses.start + j]];
-                    c.pats.len == 1 and { match(p.pats[p.nums[c.pats.start]]) { Pat::Ctor(tag, sub) => tag == ctor.tag and { sub.len == ctor.fields.len } and { row_irrefutable(p, sub) }, _ => false } }
+    any_of(clauses.len) {
+        ci =>
+            let c = p.clauses[p.nums[clauses.start + ci]];
+            c.pats.len == tys.len() and { row_irrefutable(p, c.pats) }
+    }
+        or { tys.len() == 1 and { match(ctx.tys[tys[0]]) {
+            FTy::Never => true,
+            FTy::Data(id) => id < ctx.data.len() and {
+                let d = ctx.data[id];
+                all_of(d.ctors.len) {
+                    k =>
+                        let ctor = ctx.ctors[d.ctors.start + k];
+                        any_of(clauses.len) {
+                            j =>
+                                let c = p.clauses[p.nums[clauses.start + j]];
+                                c.pats.len == 1
+                                    and {
+                                        match(p.pats[p.nums[c.pats.start]]) {
+                                            Pat::Ctor(tag, sub) =>
+                                                tag == ctor.tag and { sub.len == ctor.fields.len }
+                                                    and { row_irrefutable(p, sub) },
+                                            _ => false
+                                        }
+                                    }
+                        }
                 }
-            }
-        },
-        _ => false
-    } } }
+            },
+            _ => false
+        } } }
 }
 
-fn infer_mem_load(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, is_tag: Bool) -> Option<usize> {
+fn infer_mem_load(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    args: Span,
+    is_tag: Bool
+) -> Option<usize> {
     if(args.len != 1) { None } else { match(infer_ty(ctx, env, p.atoms[args.start])) {
         Some(FTy::Ref(_, _, inner)) => Some(if(is_tag) { ctx.int_ty } else { inner }), _ => None
     } }
 }
-fn infer_mem_write(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, is_store: Bool) -> Option<usize> {
-    if(args.len != 2) { None } else { match((infer_ty(ctx, env, p.atoms[args.start]), infer_atom(ctx, env, p.atoms[args.start + 1]))) {
-        (Some(FTy::Ref(true, _, inner)), Some(tv)) => if(fty_eq(ctx, tv, inner)) { Some(if(is_store) { ctx.unit_ty } else { inner }) } else { None }, _ => None
+fn infer_mem_write(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    args: Span,
+    is_store: Bool
+) -> Option<usize> {
+    if(args.len != 2) { None } else { match((
+        infer_ty(ctx, env, p.atoms[args.start]),
+        infer_atom(ctx, env, p.atoms[args.start + 1])
+    )) {
+        (Some(FTy::Ref(true, _, inner)), Some(tv)) =>
+            if(fty_eq(ctx, tv, inner)) { Some(if(is_store) { ctx.unit_ty } else { inner }) }
+            else { None },
+        _ => None
     } }
 }
-pub fn infer_safe_mem(ctx: &Ctx, p: &Program, env: &Vec<usize>, op: MemOp, args: Span) -> Option<usize> {
+pub fn infer_safe_mem(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    op: MemOp,
+    args: Span
+) -> Option<usize> {
     match(op) {
-        MemOp::Load => infer_mem_load(ctx, p, env, args, false), MemOp::Tag => infer_mem_load(ctx, p, env, args, true),
-        MemOp::Store => infer_mem_write(ctx, p, env, args, true), MemOp::Swap => infer_mem_write(ctx, p, env, args, false),
-        MemOp::Focus => if(args.len != 2) { None } else { match((infer_ty(ctx, env, p.atoms[args.start]), p.atoms[args.start + 1])) {
+        MemOp::Load => infer_mem_load(ctx, p, env, args, false),
+        MemOp::Tag => infer_mem_load(ctx, p, env, args, true),
+        MemOp::Store => infer_mem_write(ctx, p, env, args, true),
+        MemOp::Swap => infer_mem_write(ctx, p, env, args, false),
+        MemOp::Focus => if(args.len != 2) { None } else { match((
+            infer_ty(ctx, env, p.atoms[args.start]),
+            p.atoms[args.start + 1]
+        )) {
             (Some(FTy::Ref(u, rg, inner)), Atom::Int(idx)) => if(idx >= 0i128) {
-                match(single_ctor_field(ctx, inner, idx as usize)) { Some(ft) => find_ref_ty(ctx, u, rg, ft), None => None }
+                match(single_ctor_field(ctx, inner, idx as usize)) {
+                    Some(ft) => find_ref_ty(ctx, u, rg, ft),
+                    None => None
+                }
             } else { None },
             _ => None
         } },
@@ -432,117 +716,287 @@ pub fn infer_safe_mem(ctx: &Ctx, p: &Program, env: &Vec<usize>, op: MemOp, args:
 
 // ---------------------------------------------------------------- handler ops & terms
 
-pub fn check_handler_ops(ctx: &Ctx, p: &Program, cap_tys: &Vec<usize>, h_ret: usize, eff: &Vec<usize>, ops: Span) -> Bool {
-    all_of(ops.len) { i =>
-        let (op, arm) = p.pairs[ops.start + i];
-        op < ctx.ops.len() and { arm < ctx.fns.len() } and {
-            let (op_sig, arm_sig) = (ctx.ops[op], ctx.fns[arm]);
-            check_handler_arm_arity(arm_sig.params.len, op_sig.params.len, op_sig.has_resume, arm_sig.caps.len, cap_tys.len())
-            and { fty_vec_eq_span(ctx, cap_tys, arm_sig.caps) } and { fty_eq(ctx, arm_sig.ret, h_ret) } and { row_le_span(ctx, arm_sig.eff, eff) } and {
-                if(not(op_sig.has_resume)) { fty_span_eq(ctx, arm_sig.params, op_sig.params) }
-                else {
-                    all_of(op_sig.params.len) { j => fty_eq(ctx, ctx.nums[arm_sig.params.start + j], ctx.nums[op_sig.params.start + j]) }
-                    and { match(ctx.tys[ctx.nums[arm_sig.params.start + op_sig.params.len]]) {
-                        FTy::Fn(kps, kr, ke, ku, kts) =>
-                            kps.len == 1 and { fty_eq(ctx, ctx.nums[kps.start], op_sig.res_ty) } and { fty_eq(ctx, kr, h_ret) }
-                            and { row_eq_vec(ctx, ke, eff) } and { use_eq(ku, op_sig.res_use) } and { not(kts) },
-                        _ => false
-                    } }
+pub fn check_handler_ops(
+    ctx: &Ctx,
+    p: &Program,
+    cap_tys: &Vec<usize>,
+    h_ret: usize,
+    eff: &Vec<usize>,
+    ops: Span
+) -> Bool {
+    all_of(ops.len) {
+        i =>
+            let (op, arm) = p.pairs[ops.start + i];
+            op < ctx.ops.len() and { arm < ctx.fns.len() } and {
+                let (op_sig, arm_sig) = (ctx.ops[op], ctx.fns[arm]);
+                check_handler_arm_arity(
+                    arm_sig.params.len,
+                    op_sig.params.len,
+                    op_sig.has_resume,
+                    arm_sig.caps.len,
+                    cap_tys.len()
+                ) and { fty_vec_eq_span(ctx, cap_tys, arm_sig.caps) }
+                    and { fty_eq(ctx, arm_sig.ret, h_ret) }
+                    and { row_le_span(ctx, arm_sig.eff, eff) } and {
+                    if(not(op_sig.has_resume)) { fty_span_eq(ctx, arm_sig.params, op_sig.params) }
+                    else {
+                        all_of(op_sig.params.len) {
+                            j =>
+                                fty_eq(
+                                    ctx,
+                                    ctx.nums[arm_sig.params.start + j],
+                                    ctx.nums[op_sig.params.start + j]
+                                )
+                        }
+                            and { match(
+                                ctx.tys[ctx.nums[arm_sig.params.start + op_sig.params.len]]
+                            ) {
+                                FTy::Fn(kps, kr, ke, ku, kts) =>
+                                    kps.len == 1
+                                        and { fty_eq(ctx, ctx.nums[kps.start], op_sig.res_ty) }
+                                        and { fty_eq(ctx, kr, h_ret) }
+                                        and { row_eq_vec(ctx, ke, eff) }
+                                        and { use_eq(ku, op_sig.res_use) } and { not(kts) },
+                                _ => false
+                            } }
+                    }
                 }
             }
-        }
     }
 }
 
-fn extend_env(env: &Vec<usize>, t: usize) -> Vec<usize> { let mut out = clone(env); Vec::push(&mut out, t); out }
-fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> { let mut out = clone(env); for(0..extra.len()) { i => Vec::push(&mut out, extra[i]) }; out }
-
-fn check_cont(ctx: &Ctx, p: &Program, env: &Vec<usize>, val_ty: usize, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
-    if(has_body) { let env2 = extend_env(env, val_ty); check_tm(ctx, p, &env2, body, ret, eff) } else { fty_eq(ctx, val_ty, ret) }
+fn extend_env(env: &Vec<usize>, t: usize) -> Vec<usize> {
+    let mut out = clone(env);
+    Vec::push(&mut out, t);
+    out
 }
-fn check_call_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, f: Atom, args: Span, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn append_env(env: &Vec<usize>, extra: &Vec<usize>) -> Vec<usize> {
+    let mut out = clone(env);
+    for(0..extra.len()) { i => Vec::push(&mut out, extra[i]) };
+    out
+}
+
+fn check_cont(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    val_ty: usize,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
+    if(has_body) { let env2 = extend_env(env, val_ty); check_tm(ctx, p, &env2, body, ret, eff) }
+    else { fty_eq(ctx, val_ty, ret) }
+}
+fn check_call_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    f: Atom,
+    args: Span,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match(infer_ty(ctx, env, f)) {
         Some(FTy::Fn(ps, r, feff, _, _)) => match(infer_atoms(ctx, p, env, args)) {
-            Some(ats) => fty_vec_eq_span(ctx, &ats, ps) and { row_le_span(ctx, feff, eff) } and { check_cont(ctx, p, env, r, has_body, body, ret, eff) },
+            Some(ats) =>
+                fty_vec_eq_span(ctx, &ats, ps) and { row_le_span(ctx, feff, eff) }
+                    and { check_cont(ctx, p, env, r, has_body, body, ret, eff) },
             None => false
         },
-        Some(FTy::Label(_, tau)) => args.len == 1 and { match(infer_atom(ctx, env, p.atoms[args.start])) {
-            Some(ta) => fty_eq(ctx, ta, tau) and { not(has_body) or { check_cont(ctx, p, env, ctx.never_ty, true, body, ret, eff) } },
+        Some(FTy::Label(_, tau)) => args.len == 1 and { match(infer_atom(
+            ctx,
+            env,
+            p.atoms[args.start]
+        )) {
+            Some(ta) =>
+                fty_eq(ctx, ta, tau)
+                    and {
+                        not(has_body)
+                            or { check_cont(ctx, p, env, ctx.never_ty, true, body, ret, eff) }
+                    },
             None => false
         } },
         _ => false
     }
 }
-fn check_label_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, thunk: Atom, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn check_label_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    thunk: Atom,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match(infer_ty(ctx, env, thunk)) {
-        Some(FTy::Fn(ps, tau2, teff, _, _)) => ps.len == 1 and { match(ctx.tys[ctx.nums[ps.start]]) {
-            FTy::Label(_, tau) => fty_eq(ctx, tau, tau2) and { row_le_span(ctx, teff, eff) } and { check_cont(ctx, p, env, tau, has_body, body, ret, eff) },
+        Some(FTy::Fn(ps, tau2, teff, _, _)) => ps.len == 1 and { match(
+            ctx.tys[ctx.nums[ps.start]]
+        ) {
+            FTy::Label(_, tau) =>
+                fty_eq(ctx, tau, tau2) and { row_le_span(ctx, teff, eff) }
+                    and { check_cont(ctx, p, env, tau, has_body, body, ret, eff) },
             _ => false
         } },
         _ => false
     }
 }
-fn check_guard_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, cleanup: Atom, thunk: Atom, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn check_guard_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    cleanup: Atom,
+    thunk: Atom,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match((infer_ty(ctx, env, cleanup), infer_ty(ctx, env, thunk))) {
         (Some(FTy::Fn(cps, _, ceff, _, _)), Some(FTy::Fn(tps, tret, teff, _, _))) =>
-            cps.len == 0 and { ceff.len == 0 } and { tps.len == 0 } and { row_le_span(ctx, teff, eff) } and { check_cont(ctx, p, env, tret, has_body, body, ret, eff) },
+            cps.len == 0 and { ceff.len == 0 } and { tps.len == 0 }
+                and { row_le_span(ctx, teff, eff) }
+                and { check_cont(ctx, p, env, tret, has_body, body, ret, eff) },
         _ => false
     }
 }
-fn check_cell_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, init: Atom, thunk: Atom, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn check_cell_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    init: Atom,
+    thunk: Atom,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match((infer_atom(ctx, env, init), infer_ty(ctx, env, thunk))) {
-        (Some(tinit), Some(FTy::Fn(ps, tret, teff, _, _))) => ps.len == 1 and { match(ctx.tys[ctx.nums[ps.start]]) {
-            FTy::Ref(true, _, tinit2) => fty_eq(ctx, tinit, tinit2) and { row_le_span(ctx, teff, eff) } and { check_cont(ctx, p, env, tret, has_body, body, ret, eff) },
+        (Some(tinit), Some(FTy::Fn(ps, tret, teff, _, _))) => ps.len == 1 and { match(
+            ctx.tys[ctx.nums[ps.start]]
+        ) {
+            FTy::Ref(true, _, tinit2) =>
+                fty_eq(ctx, tinit, tinit2) and { row_le_span(ctx, teff, eff) }
+                    and { check_cont(ctx, p, env, tret, has_body, body, ret, eff) },
             _ => false
         } },
         _ => false
     }
 }
-fn check_handle_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, ret_fn: usize, ops: Span, caps: Span, thunk: Atom, eff: &Vec<usize>, has_body: Bool, body: usize, ret: usize) -> Bool {
+fn check_handle_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    ret_fn: usize,
+    ops: Span,
+    caps: Span,
+    thunk: Atom,
+    eff: &Vec<usize>,
+    has_body: Bool,
+    body: usize,
+    ret: usize
+) -> Bool {
     ret_fn < ctx.fns.len() and {
         let ret_sig = ctx.fns[ret_fn];
         match((infer_atoms(ctx, p, env, caps), infer_ty(ctx, env, thunk))) {
-            (Some(cap_tys), Some(FTy::Fn(tps, thunk_ret, thunk_eff, _, _))) => tps.len == 0 and { ret_sig.params.len == 1 } and {
+            (Some(cap_tys), Some(FTy::Fn(tps, thunk_ret, thunk_eff, _, _))) => tps.len == 0
+                and { ret_sig.params.len == 1 } and {
                 let handled = map_n(ops.len) { i => p.pairs[ops.start + i].0 };
-                fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps) and { fty_eq(ctx, ctx.nums[ret_sig.params.start], thunk_ret) }
-                and { row_le_span(ctx, ret_sig.eff, eff) }
-                and { all_of(thunk_eff.len) { i => let op = ctx.nums[thunk_eff.start + i]; row_contains(&handled, op) or { row_contains(eff, op) } } }
-                and { check_handler_ops(ctx, p, &cap_tys, ret_sig.ret, eff, ops) }
-                and { check_cont(ctx, p, env, ret_sig.ret, has_body, body, ret, eff) }
+                fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps)
+                    and { fty_eq(ctx, ctx.nums[ret_sig.params.start], thunk_ret) }
+                    and { row_le_span(ctx, ret_sig.eff, eff) }
+                    and {
+                        all_of(thunk_eff.len) {
+                            i =>
+                                let op = ctx.nums[thunk_eff.start + i];
+                                row_contains(&handled, op) or { row_contains(eff, op) }
+                        }
+                    } and { check_handler_ops(ctx, p, &cap_tys, ret_sig.ret, eff, ops) }
+                    and { check_cont(ctx, p, env, ret_sig.ret, has_body, body, ret, eff) }
             },
             _ => false
         }
     }
 }
-fn check_op_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, op: usize, args: Span, is_perf: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn check_op_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    op: usize,
+    args: Span,
+    is_perf: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     op < ctx.ops.len() and {
         let os = ctx.ops[op];
-        os.has_resume == is_perf and { row_contains(eff, op) } and { match(infer_atoms(ctx, p, env, args)) {
-            Some(ats) => fty_vec_eq_span(ctx, &ats, os.params) and { not(is_perf) or { check_cont(ctx, p, env, os.res_ty, true, body, ret, eff) } },
+        os.has_resume == is_perf and { row_contains(eff, op) } and { match(infer_atoms(
+            ctx,
+            p,
+            env,
+            args
+        )) {
+            Some(ats) =>
+                fty_vec_eq_span(ctx, &ats, os.params)
+                    and {
+                        not(is_perf) or { check_cont(ctx, p, env, os.res_ty, true, body, ret, eff) }
+                    },
             None => false
         } }
     }
 }
-fn check_case_common(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, clauses: Span, has_body: Bool, body: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+fn check_case_common(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    args: Span,
+    clauses: Span,
+    has_body: Bool,
+    body: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match(infer_atoms(ctx, p, env, args)) {
         Some(ats) => covers_bool(ctx, p, &ats, clauses) and {
             if(has_body) {
-                let cr = if(clauses.len == 0) { ctx.never_ty } else { match(guess_clause_ret(ctx, p, env, &ats, clauses)) { Some(rt) => rt, None => ctx.unit_ty } };
-                check_case_clauses(ctx, p, env, &ats, clauses, cr, eff) and { check_cont(ctx, p, env, cr, true, body, ret, eff) }
+                let cr = if(clauses.len == 0) { ctx.never_ty } else {
+                    guess_clause_ret(ctx, p, env, &ats, clauses) else { ctx.unit_ty }
+                };
+                check_case_clauses(ctx, p, env, &ats, clauses, cr, eff)
+                    and { check_cont(ctx, p, env, cr, true, body, ret, eff) }
             } else { check_case_clauses(ctx, p, env, &ats, clauses, ret, eff) }
         },
         None => false
     }
 }
 
-pub fn check_tm(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize, ret: usize, eff: &Vec<usize>) -> Bool {
+pub fn check_tm(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    tm_id: usize,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
     match(p.tms[tm_id]) {
-        Tm::Ret(a) => match(infer_atom(ctx, env, a)) { Some(t) => fty_eq(ctx, t, ret), None => false },
-        Tm::Let(rhs, body) => match(infer_rhs(ctx, p, env, rhs)) { Some(t) => check_cont(ctx, p, env, t, true, body, ret, eff), None => false },
+        Tm::Ret(a) =>
+            match(infer_atom(ctx, env, a)) { Some(t) => fty_eq(ctx, t, ret), None => false },
+        Tm::Let(rhs, body) =>
+            match(infer_rhs(ctx, p, env, rhs)) {
+                Some(t) => check_cont(ctx, p, env, t, true, body, ret, eff),
+                None => false
+            },
         Tm::Call(f, args, body) => check_call_common(ctx, p, env, f, args, true, body, ret, eff),
         Tm::Tail(f, args) => check_call_common(ctx, p, env, f, args, false, 0, ret, eff),
-        Tm::Handle(rf, ops, caps, th, body) => check_handle_common(ctx, p, env, rf, ops, caps, th, eff, true, body, ret),
-        Tm::HandleTail(rf, ops, caps, th) => check_handle_common(ctx, p, env, rf, ops, caps, th, eff, false, 0, ret),
+        Tm::Handle(rf, ops, caps, th, body) =>
+            check_handle_common(ctx, p, env, rf, ops, caps, th, eff, true, body, ret),
+        Tm::HandleTail(rf, ops, caps, th) =>
+            check_handle_common(ctx, p, env, rf, ops, caps, th, eff, false, 0, ret),
         Tm::Raise(op, args) => check_op_common(ctx, p, env, op, args, false, 0, ret, eff),
         Tm::Perform(op, args, body) => check_op_common(ctx, p, env, op, args, true, body, ret, eff),
         Tm::Label(th, body) => check_label_common(ctx, p, env, th, true, body, ret, eff),
@@ -550,31 +1004,69 @@ pub fn check_tm(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize, ret: usi
         Tm::Guard(cl, th, body) => check_guard_common(ctx, p, env, cl, th, true, body, ret, eff),
         Tm::GuardTail(cl, th) => check_guard_common(ctx, p, env, cl, th, false, 0, ret, eff),
         Tm::Cancel(k, body) => match(infer_ty(ctx, env, k)) {
-            Some(FTy::Fn(_, _, keff, _, _)) => row_le_span(ctx, keff, eff) and { check_cont(ctx, p, env, ctx.unit_ty, true, body, ret, eff) },
+            Some(FTy::Fn(_, _, keff, _, _)) =>
+                row_le_span(ctx, keff, eff)
+                    and { check_cont(ctx, p, env, ctx.unit_ty, true, body, ret, eff) },
             _ => false
         },
         Tm::Cell(init, th, body) => check_cell_common(ctx, p, env, init, th, true, body, ret, eff),
         Tm::CellTail(init, th) => check_cell_common(ctx, p, env, init, th, false, 0, ret, eff),
-        Tm::Lend(uniq, r, th, pre, post, body) => match((infer_ty(ctx, env, r), infer_atoms(ctx, p, env, pre), infer_atoms(ctx, p, env, post), infer_ty(ctx, env, th))) {
-            (Some(FTy::Ref(orig_u, _, inner)), Some(pre_tys), Some(post_tys), Some(FTy::Fn(ps, tret, teff, _, _))) =>
+        Tm::Lend(uniq, r, th, pre, post, body) => match((
+            infer_ty(ctx, env, r),
+            infer_atoms(ctx, p, env, pre),
+            infer_atoms(ctx, p, env, post),
+            infer_ty(ctx, env, th)
+        )) {
+            (
+                Some(FTy::Ref(orig_u, _, inner)),
+                Some(pre_tys),
+                Some(post_tys),
+                Some(FTy::Fn(ps, tret, teff, _, _))
+            ) =>
                 check_lend_borrow_sig(uniq, orig_u, ps.len, pre_tys.len(), post_tys.len())
-                and { all_of(pre_tys.len()) { i => fty_eq(ctx, ctx.nums[ps.start + i], pre_tys[i]) } }
-                and { match(ctx.tys[ctx.nums[ps.start + pre_tys.len()]]) { FTy::Ref(u2, _, inner2) => u2 == uniq and { fty_eq(ctx, inner2, inner) }, _ => false } }
-                and { all_of(post_tys.len()) { j => fty_eq(ctx, ctx.nums[ps.start + pre_tys.len() + 1 + j], post_tys[j]) } }
-                and { row_le_span(ctx, teff, eff) } and { check_cont(ctx, p, env, tret, true, body, ret, eff) },
+                    and {
+                        all_of(pre_tys.len()) {
+                            i => fty_eq(ctx, ctx.nums[ps.start + i], pre_tys[i])
+                        }
+                    }
+                    and {
+                        match(ctx.tys[ctx.nums[ps.start + pre_tys.len()]]) {
+                            FTy::Ref(u2, _, inner2) =>
+                                u2 == uniq and { fty_eq(ctx, inner2, inner) },
+                            _ => false
+                        }
+                    }
+                    and {
+                        all_of(post_tys.len()) {
+                            j =>
+                                fty_eq(ctx, ctx.nums[ps.start + pre_tys.len() + 1 + j], post_tys[j])
+                        }
+                    } and { row_le_span(ctx, teff, eff) }
+                    and { check_cont(ctx, p, env, tret, true, body, ret, eff) },
             _ => false
         },
-        Tm::Mem(op, args, body) => match(infer_safe_mem(ctx, p, env, op, args)) { Some(t) => check_cont(ctx, p, env, t, true, body, ret, eff), None => false },
-        Tm::Case(args, clauses, body) => check_case_common(ctx, p, env, args, clauses, true, body, ret, eff),
-        Tm::CaseTail(args, clauses) => check_case_common(ctx, p, env, args, clauses, false, 0, ret, eff),
+        Tm::Mem(op, args, body) =>
+            match(infer_safe_mem(ctx, p, env, op, args)) {
+                Some(t) => check_cont(ctx, p, env, t, true, body, ret, eff),
+                None => false
+            },
+        Tm::Case(args, clauses, body) =>
+            check_case_common(ctx, p, env, args, clauses, true, body, ret, eff),
+        Tm::CaseTail(args, clauses) =>
+            check_case_common(ctx, p, env, args, clauses, false, 0, ret, eff),
         Tm::Repeat(ret_fn, ops, caps, body) => ret_fn < ctx.fns.len() and {
             let ret_sig = ctx.fns[ret_fn];
             match(infer_atoms(ctx, p, env, caps)) {
                 Some(cap_tys) => ret_sig.params.len == 1 and {
                     let mut body_eff = clone(eff);
                     for(0..ops.len) { i => Vec::push(&mut body_eff, p.pairs[ops.start + i].0) };
-                    fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps) and { fty_eq(ctx, ret_sig.ret, ret) } and { row_le_span(ctx, ret_sig.eff, eff) }
-                    and { check_handler_ops(ctx, p, &cap_tys, ret, eff, ops) } and { check_tm(ctx, p, env, body, ctx.nums[ret_sig.params.start], &body_eff) }
+                    fty_vec_eq_span(ctx, &cap_tys, ret_sig.caps)
+                        and { fty_eq(ctx, ret_sig.ret, ret) }
+                        and { row_le_span(ctx, ret_sig.eff, eff) }
+                        and { check_handler_ops(ctx, p, &cap_tys, ret, eff, ops) }
+                        and {
+                            check_tm(ctx, p, env, body, ctx.nums[ret_sig.params.start], &body_eff)
+                        }
                 },
                 None => false
             }
@@ -583,64 +1075,147 @@ pub fn check_tm(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize, ret: usi
     }
 }
 
-fn guess_cont(ctx: &Ctx, p: &Program, env: &Vec<usize>, ty: Option<usize>, body: usize) -> Option<usize> {
-    match(ty) { Some(t) => let env2 = extend_env(env, t); guess_tm_ret(ctx, p, &env2, body), None => None }
+fn guess_cont(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    ty: Option<usize>,
+    body: usize
+) -> Option<usize> {
+    match(ty) {
+        Some(t) => let env2 = extend_env(env, t); guess_tm_ret(ctx, p, &env2, body),
+        None => None
+    }
 }
-fn fn_ret(ctx: &Ctx, rf: usize) -> Option<usize> { if(rf < ctx.fns.len()) { Some(ctx.fns[rf].ret) } else { None } }
+fn fn_ret(ctx: &Ctx, rf: usize) -> Option<usize> {
+    if(rf < ctx.fns.len()) { Some(ctx.fns[rf].ret) } else { None }
+}
 fn guess_label(ctx: &Ctx, env: &Vec<usize>, thunk: Atom) -> Option<usize> {
     match(infer_ty(ctx, env, thunk)) {
-        Some(FTy::Fn(ps, _, _, _, _)) => if(ps.len == 1) { match(ctx.tys[ctx.nums[ps.start]]) { FTy::Label(_, tau) => Some(tau), _ => None } } else { None },
+        Some(FTy::Fn(ps, _, _, _, _)) =>
+            if(ps.len == 1) {
+                match(ctx.tys[ctx.nums[ps.start]]) { FTy::Label(_, tau) => Some(tau), _ => None }
+            } else { None },
         _ => None
     }
 }
-fn guess_fn_ret(ctx: &Ctx, env: &Vec<usize>, thunk: Atom, want_arity: Option<usize>) -> Option<usize> {
+fn guess_fn_ret(
+    ctx: &Ctx,
+    env: &Vec<usize>,
+    thunk: Atom,
+    want_arity: Option<usize>
+) -> Option<usize> {
     match(infer_ty(ctx, env, thunk)) {
-        Some(FTy::Fn(ps, tret, _, _, _)) => match(want_arity) { Some(n) => if(ps.len == n) { Some(tret) } else { None }, None => Some(tret) },
+        Some(FTy::Fn(ps, tret, _, _, _)) =>
+            match(want_arity) {
+                Some(n) => if(ps.len == n) { Some(tret) } else { None },
+                None => Some(tret)
+            },
         _ => None
     }
 }
-fn guess_clause_ret(ctx: &Ctx, p: &Program, env: &Vec<usize>, arg_tys: &Vec<usize>, clauses: Span) -> Option<usize> {
+fn guess_clause_ret(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    arg_tys: &Vec<usize>,
+    clauses: Span
+) -> Option<usize> {
     if(clauses.len == 0) { None } else {
         let (c0, mut bs) = (p.clauses[p.nums[clauses.start]], Vec::new());
-        if(check_pats_vec(ctx, p, c0.pats, arg_tys, &mut bs)) { let env0 = append_env(env, &bs); guess_tm_ret(ctx, p, &env0, c0.body) } else { None }
+        if(check_pats_vec(ctx, p, c0.pats, arg_tys, &mut bs)) {
+            let env0 = append_env(env, &bs);
+            guess_tm_ret(ctx, p, &env0, c0.body)
+        } else { None }
     }
 }
-fn guess_case_ret(ctx: &Ctx, p: &Program, env: &Vec<usize>, args: Span, clauses: Span) -> Option<usize> {
-    if(clauses.len == 0) { None } else { match(infer_atoms(ctx, p, env, args)) { Some(arg_tys) => guess_clause_ret(ctx, p, env, &arg_tys, clauses), None => None } }
+fn guess_case_ret(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    args: Span,
+    clauses: Span
+) -> Option<usize> {
+    if(clauses.len == 0) { None } else {
+        match(infer_atoms(ctx, p, env, args)) {
+            Some(arg_tys) => guess_clause_ret(ctx, p, env, &arg_tys, clauses),
+            None => None
+        }
+    }
 }
 
 pub fn guess_tm_ret(ctx: &Ctx, p: &Program, env: &Vec<usize>, tm_id: usize) -> Option<usize> {
     match(p.tms[tm_id]) {
         Tm::Ret(a) => infer_atom(ctx, env, a),
         Tm::Let(rhs, body) => guess_cont(ctx, p, env, infer_rhs(ctx, p, env, rhs), body),
-        Tm::Call(f, _, body) => guess_cont(ctx, p, env, match(infer_ty(ctx, env, f)) { Some(FTy::Fn(_, r, _, _, _)) => Some(r), Some(FTy::Label(_, _)) => Some(ctx.never_ty), _ => None }, body),
+        Tm::Call(f, _, body) =>
+            guess_cont(
+                ctx,
+                p,
+                env,
+                match(infer_ty(ctx, env, f)) {
+                    Some(FTy::Fn(_, r, _, _, _)) => Some(r),
+                    Some(FTy::Label(_, _)) => Some(ctx.never_ty),
+                    _ => None
+                },
+                body
+            ),
         Tm::Tail(f, _) => guess_fn_ret(ctx, env, f, None),
         Tm::Handle(rf, _, _, _, body) => guess_cont(ctx, p, env, fn_ret(ctx, rf), body),
         Tm::HandleTail(rf, _, _, _) => fn_ret(ctx, rf), Tm::Repeat(rf, _, _, _) => fn_ret(ctx, rf),
-        Tm::Perform(op, _, body) => guess_cont(ctx, p, env, if(op < ctx.ops.len() and { ctx.ops[op].has_resume }) { Some(ctx.ops[op].res_ty) } else { None }, body),
-        Tm::Label(th, body) => guess_cont(ctx, p, env, guess_label(ctx, env, th), body), Tm::LabelTail(th) => guess_label(ctx, env, th),
-        Tm::Guard(_, th, body) => guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, Some(0)), body), Tm::GuardTail(_, th) => guess_fn_ret(ctx, env, th, Some(0)),
+        Tm::Perform(op, _, body) =>
+            guess_cont(
+                ctx,
+                p,
+                env,
+                if(op < ctx.ops.len() and { ctx.ops[op].has_resume }) { Some(ctx.ops[op].res_ty) }
+                else { None },
+                body
+            ),
+        Tm::Label(th, body) => guess_cont(ctx, p, env, guess_label(ctx, env, th), body),
+        Tm::LabelTail(th) => guess_label(ctx, env, th),
+        Tm::Guard(_, th, body) =>
+            guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, Some(0)), body),
+        Tm::GuardTail(_, th) => guess_fn_ret(ctx, env, th, Some(0)),
         Tm::Cancel(_, body) => guess_cont(ctx, p, env, Some(ctx.unit_ty), body),
-        Tm::Cell(_, th, body) => guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, Some(1)), body), Tm::CellTail(_, th) => guess_fn_ret(ctx, env, th, Some(1)),
-        Tm::Lend(_, _, th, _, _, body) => guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, None), body),
-        Tm::Mem(op, args, body) => guess_cont(ctx, p, env, infer_safe_mem(ctx, p, env, op, args), body),
-        Tm::Case(args, clauses, body) => guess_cont(ctx, p, env, guess_case_ret(ctx, p, env, args, clauses), body),
+        Tm::Cell(_, th, body) => guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, Some(1)), body),
+        Tm::CellTail(_, th) => guess_fn_ret(ctx, env, th, Some(1)),
+        Tm::Lend(_, _, th, _, _, body) =>
+            guess_cont(ctx, p, env, guess_fn_ret(ctx, env, th, None), body),
+        Tm::Mem(op, args, body) =>
+            guess_cont(ctx, p, env, infer_safe_mem(ctx, p, env, op, args), body),
+        Tm::Case(args, clauses, body) =>
+            guess_cont(ctx, p, env, guess_case_ret(ctx, p, env, args, clauses), body),
         Tm::CaseTail(args, clauses) => guess_case_ret(ctx, p, env, args, clauses),
         _ => None
     }
 }
 
-pub fn check_case_clauses(ctx: &Ctx, p: &Program, env: &Vec<usize>, arg_tys: &Vec<usize>, clauses: Span, ret: usize, eff: &Vec<usize>) -> Bool {
-    all_of(clauses.len) { i =>
-        let (c, mut bs) = (p.clauses[p.nums[clauses.start + i]], Vec::new());
-        check_pats_vec(ctx, p, c.pats, arg_tys, &mut bs) and { let env2 = append_env(env, &bs); check_tm(ctx, p, &env2, c.body, ret, eff) }
+pub fn check_case_clauses(
+    ctx: &Ctx,
+    p: &Program,
+    env: &Vec<usize>,
+    arg_tys: &Vec<usize>,
+    clauses: Span,
+    ret: usize,
+    eff: &Vec<usize>
+) -> Bool {
+    all_of(clauses.len) {
+        i =>
+            let (c, mut bs) = (p.clauses[p.nums[clauses.start + i]], Vec::new());
+            check_pats_vec(ctx, p, c.pats, arg_tys, &mut bs)
+                and { let env2 = append_env(env, &bs); check_tm(ctx, p, &env2, c.body, ret, eff) }
     }
 }
 
 // ---------------------------------------------------------------- functions & whole program
 
 pub fn check_fn_clauses(ctx: &Ctx, p: &Program, sig: FnSig, clauses: Span) -> Bool {
-    let (pv, cv, ev) = (row_span_to_vec(ctx, sig.params), row_span_to_vec(ctx, sig.caps), row_span_to_vec(ctx, sig.eff));
+    let (pv, cv, ev) = (
+        row_span_to_vec(ctx, sig.params),
+        row_span_to_vec(ctx, sig.caps),
+        row_span_to_vec(ctx, sig.eff)
+    );
     let base_env = append_env(&pv, &cv);
     check_case_clauses(ctx, p, &base_env, &pv, clauses, sig.ret, &ev)
 }
@@ -649,64 +1224,114 @@ pub fn check_fn(ctx: &Ctx, p: &Program, clauses: Span, sig: FnSig) -> Bool {
     covers_bool(ctx, p, &pv, clauses) and { check_fn_clauses(ctx, p, sig, clauses) }
 }
 pub fn check_ctx(ctx: &Ctx) -> Bool {
-    all_of(ctx.data.len()) { id =>
-        let d = ctx.data[id];
-        all_of(d.ctors.len) { ci =>
-            let c = ctx.ctors[d.ctors.start + ci];
-            check_ctor_and_data_idx(c.tag, id, ctx.data.len()) and { match(ctor_by_tag(ctx, c.tag)) { Some((id2, fs2)) => id2 == id and { fty_span_eq(ctx, fs2, c.fields) }, None => false } }
-        }
+    all_of(ctx.data.len()) {
+        id =>
+            let d = ctx.data[id];
+            all_of(d.ctors.len) {
+                ci =>
+                    let c = ctx.ctors[d.ctors.start + ci];
+                    check_ctor_and_data_idx(c.tag, id, ctx.data.len())
+                        and {
+                            match(ctor_by_tag(ctx, c.tag)) {
+                                Some((id2, fs2)) =>
+                                    id2 == id and { fty_span_eq(ctx, fs2, c.fields) },
+                                None => false
+                            }
+                        }
+            }
     }
 }
 pub fn check_drops(ctx: &Ctx, p: &Program) -> Bool {
-    all_of(p.drops.len()) { i =>
-        let (fn_idx, d_idx) = p.drops[i];
-        fn_idx < ctx.fns.len() and { d_idx < ctx.fns.len() } and {
-            let (fsig, dsig) = (ctx.fns[fn_idx], ctx.fns[d_idx]);
-            check_closure_drop_sig(fsig.caps.len, dsig.params.len, dsig.caps.len, dsig.eff.len)
-            and { fty_span_eq(ctx, dsig.params, fsig.caps) } and { fty_eq(ctx, dsig.ret, ctx.unit_ty) }
-        }
+    all_of(p.drops.len()) {
+        i =>
+            let (fn_idx, d_idx) = p.drops[i];
+            fn_idx < ctx.fns.len() and { d_idx < ctx.fns.len() } and {
+                let (fsig, dsig) = (ctx.fns[fn_idx], ctx.fns[d_idx]);
+                check_closure_drop_sig(fsig.caps.len, dsig.params.len, dsig.caps.len, dsig.eff.len)
+                    and { fty_span_eq(ctx, dsig.params, fsig.caps) }
+                    and { fty_eq(ctx, dsig.ret, ctx.unit_ty) }
+            }
     }
 }
 pub fn check_one_shot_ctx(ctx: &Ctx, fuel: usize) -> Bool {
-    all_of(ctx.ops.len()) { i => let op = ctx.ops[i]; check_op_resumption_oneshot(op.has_resume, op.res_use) }
-    and { all_of(ctx.data.len()) { id => match(find_data_ty(ctx, id)) {
-        Some(dt) => not(use_eq(use_of(ctx, fuel, dt), UseClass::Dup)) or { all_data_fields(ctx, ctx.data[id], fn(f) { use_eq(use_of(ctx, fuel, f), UseClass::Dup) }) },
-        None => true
-    } } }
-    and { all_of(ctx.fns.len()) { fi =>
-        let sig = ctx.fns[fi];
-        not(use_eq(sig.use_class, UseClass::Dup)) or { all_of(sig.caps.len) { k => use_eq(use_of(ctx, fuel, ctx.nums[sig.caps.start + k]), UseClass::Dup) } }
-    } }
+    all_of(ctx.ops.len()) {
+        i => let op = ctx.ops[i]; check_op_resumption_oneshot(op.has_resume, op.res_use)
+    }
+        and { all_of(ctx.data.len()) { id => match(find_data_ty(ctx, id)) {
+            Some(dt) =>
+                not(use_eq(use_of(ctx, fuel, dt), UseClass::Dup))
+                    or {
+                        all_data_fields(ctx, ctx.data[id], fn(f) {
+                            use_eq(use_of(ctx, fuel, f), UseClass::Dup)
+                        })
+                    },
+            None => true
+        } } }
+        and { all_of(ctx.fns.len()) {
+            fi =>
+                let sig = ctx.fns[fi];
+                not(use_eq(sig.use_class, UseClass::Dup))
+                    or {
+                        all_of(sig.caps.len) {
+                            k =>
+                                use_eq(
+                                    use_of(ctx, fuel, ctx.nums[sig.caps.start + k]),
+                                    UseClass::Dup
+                                )
+                        }
+                    }
+        } }
 }
 pub fn check_thread_safe_caps(ctx: &Ctx, fuel: usize) -> Bool {
-    all_of(ctx.fns.len()) { fi => let sig = ctx.fns[fi]; not(sig.thread_safe) or { all_of(sig.caps.len) { k => thread_safe_of(ctx, fuel, ctx.nums[sig.caps.start + k]) } } }
+    all_of(ctx.fns.len()) {
+        fi =>
+            let sig = ctx.fns[fi];
+            not(sig.thread_safe)
+                or {
+                    all_of(sig.caps.len) {
+                        k => thread_safe_of(ctx, fuel, ctx.nums[sig.caps.start + k])
+                    }
+                }
+    }
 }
 pub fn check_program(ctx: &Ctx, p: &Program) -> Bool {
     let fuel = ctx_fuel(ctx);
     check_ctx(ctx) and { check_one_shot_ctx(ctx, fuel) } and { check_thread_safe_caps(ctx, fuel) }
-    and { p.fns.len() == ctx.fns.len() } and { all_of(p.fns.len()) { i => check_fn(ctx, p, p.fns[i], ctx.fns[i]) } }
-    and { check_drops(ctx, p) }
-    and { let (empty_env, main_eff) = (Vec::new(), row_span_to_vec(ctx, ctx.main_eff)); check_tm(ctx, p, &empty_env, p.main, ctx.main_ret, &main_eff) }
+        and { p.fns.len() == ctx.fns.len() }
+        and { all_of(p.fns.len()) { i => check_fn(ctx, p, p.fns[i], ctx.fns[i]) } }
+        and { check_drops(ctx, p) }
+        and {
+            let (empty_env, main_eff) = (Vec::new(), row_span_to_vec(ctx, ctx.main_eff));
+            check_tm(ctx, p, &empty_env, p.main, ctx.main_ret, &main_eff)
+        }
 }
 
 fn main() -> () {
     let ctx = Ctx {
-        tys: Vec::from_array([FTy::Int, FTy::Unit, FTy::Never]), nums: Vec::new(), ctors: Vec::new(), data: Vec::new(),
-        ops: Vec::new(), fns: Vec::new(), int_ty: 0, unit_ty: 1, never_ty: 2, main_ret: 0, main_eff: empty_span()
+        tys: Vec::from_array([FTy::Int, FTy::Unit, FTy::Never]),
+        nums: Vec::new(),
+        ctors: Vec::new(),
+        data: Vec::new(),
+        ops: Vec::new(),
+        fns: Vec::new(),
+        int_ty: 0,
+        unit_ty: 1,
+        never_ty: 2,
+        main_ret: 0,
+        main_eff: empty_span()
     };
     let p = Program {
-        tms: Vec::from_array([Tm::Ret(Atom::Int(42))]), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(),
+        tms: Vec::from_array([Tm::Ret(Atom::Int(42))]),
+        atoms: Vec::new(),
+        nums: Vec::new(),
+        pairs: Vec::new(),
         pats: Vec::new(), clauses: Vec::new(), fns: Vec::new(), main: 0, drops: Vec::new()
     };
-    let ok_all = check_program(&ctx, &p)
-        and { use_satisfies(UseClass::Dup, UseClass::Linear) }
+    let ok_all = check_program(&ctx, &p) and { use_satisfies(UseClass::Dup, UseClass::Linear) }
         and { use_eq(use_meet(UseClass::Affine, UseClass::Linear), UseClass::Linear) }
-        and { use_may_copy(UseClass::Dup) }
-        and { use_may_drop(UseClass::Affine) }
-        and { use_must_use(UseClass::Linear) }
-        and { check_use_count(UseClass::Linear, 1, 1) }
-        and { check_span_bounds(2, 3, 5) }
-        and { check_var_in_scope(0, 1) }
+        and { use_may_copy(UseClass::Dup) } and { use_may_drop(UseClass::Affine) }
+        and { use_must_use(UseClass::Linear) } and { check_use_count(UseClass::Linear, 1, 1) }
+        and { check_span_bounds(2, 3, 5) } and { check_var_in_scope(0, 1) }
         and { check_ctor_and_data_idx(1, 0, 1) }
         and { check_op_resumption_oneshot(true, UseClass::Affine) }
         and { check_handler_arm_arity(2, 1, true, 3, 3) }

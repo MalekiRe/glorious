@@ -46,8 +46,18 @@ pub fn rich_diag(severity: Severity, code: &str, message: String) -> RichDiag {
     }
 }
 
-pub fn add_label(d: &mut RichDiag, file: usize, start: usize, end: usize, message: String, primary: Bool) {
-    Vec::push(&mut d.labels, DiagLabel { file: file, start: start, end: end, message: message, primary: primary })
+pub fn add_label(
+    d: &mut RichDiag,
+    file: usize,
+    start: usize,
+    end: usize,
+    message: String,
+    primary: Bool
+) {
+    Vec::push(
+        &mut d.labels,
+        DiagLabel { file: file, start: start, end: end, message: message, primary: primary }
+    )
 }
 
 pub fn add_note(d: &mut RichDiag, note: String) {
@@ -95,7 +105,9 @@ fn push_spaces(out: &mut String, n: usize) { for(0..n) { _ => out.push(' ') } }
 fn push_repeat(out: &mut String, s: &str, n: usize) { for(0..n) { _ => out.push_str(s) } }
 
 fn num_digits(n: usize) -> usize {
-    if(n < 10) { 1 } else if(n < 100) { 2 } else if(n < 1000) { 3 }
+    if(n < 10) { 1 }
+    else if(n < 100) { 2 }
+    else if(n < 1000) { 3 }
     else if(n < 10000) { 4 } else if(n < 100000) { 5 } else { 6 }
 }
 
@@ -169,7 +181,8 @@ fn render_src_line(text: &str, starts: &Vec<usize>, line0: usize) -> String {
 }
 
 fn is_ident_byte(b: i64) -> Bool {
-    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } } or { b == 95 }
+    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } }
+        or { b == 95 }
 }
 
 // Expand a zero-length span to cover the token at `start` (or at least 1 byte on the line).
@@ -203,39 +216,47 @@ fn expand_span(text: &str, start: usize, end: usize) -> (usize, usize) {
 
 struct PlacedLabel {
     file: usize,
-    l0: usize, c0: usize,   // 0-based start line, 0-based visual start col
-    l1: usize, c1: usize,   // 0-based end line, 0-based visual end col
+    l0: usize, c0: usize, // 0-based start line, 0-based visual start col
+    l1: usize, c1: usize, // 0-based end line, 0-based visual end col
     primary: Bool,
     sec_idx: usize,
     msg: String
 }
 
-fn place_labels(sources: &Vec<(String, String)>, all_starts: &Vec<Vec<usize>>, labels: &Vec<DiagLabel>) -> Vec<PlacedLabel> {
+fn place_labels(
+    sources: &Vec<(String, String)>,
+    all_starts: &Vec<Vec<usize>>,
+    labels: &Vec<DiagLabel>
+) -> Vec<PlacedLabel> {
     let mut out: Vec<PlacedLabel> = Vec::with_capacity(labels.len());
     let mut sec_n = 0usize;
-    for(0..labels.len()) { k =>
-        let lb = &labels[k];
-        if(lb.file < sources.len()) {
-            let txt = sources[lb.file].1.as_str();
-            let sts = &all_starts[lb.file];
-            let (s, e) = expand_span(txt, lb.start, lb.end);
-            let l0 = line_of_byte(sts, s);
-            let c0 = visual_col(txt, sts, l0, s);
-            let e_adj = if(e > s) { e } else { s };
-            let mut l1 = line_of_byte(sts, if(e_adj > 0 and { e_adj > s }) { e_adj - 1 } else { e_adj });
-            if(l1 < l0) { l1 = l0 };
-            let c1 = if(e_adj > s) {
-                let le = line_end_byte(txt, sts, l1);
-                let clamp_e = if(e_adj > le) { le } else { e_adj };
-                let cc = visual_col(txt, sts, l1, clamp_e);
-                if(l1 == l0 and { cc <= c0 }) { c0 + 1 } else { cc }
-            } else { c0 + 1 };
-            let si = if(lb.primary) { 0usize } else { let r = sec_n; sec_n = sec_n + 1; r };
-            Vec::push(&mut out, PlacedLabel {
-                file: lb.file, l0: l0, c0: c0, l1: l1, c1: c1,
-                primary: lb.primary, sec_idx: si, msg: clone(&lb.message)
-            })
-        };
+    for(0..labels.len()) {
+        k =>
+            let lb = &labels[k];
+            if(lb.file < sources.len()) {
+                let txt = sources[lb.file].1.as_str();
+                let sts = &all_starts[lb.file];
+                let (s, e) = expand_span(txt, lb.start, lb.end);
+                let l0 = line_of_byte(sts, s);
+                let c0 = visual_col(txt, sts, l0, s);
+                let e_adj = if(e > s) { e } else { s };
+                let mut l1 = line_of_byte(
+                    sts,
+                    if(e_adj > 0 and { e_adj > s }) { e_adj - 1 } else { e_adj }
+                );
+                if(l1 < l0) { l1 = l0 };
+                let c1 = if(e_adj > s) {
+                    let le = line_end_byte(txt, sts, l1);
+                    let clamp_e = if(e_adj > le) { le } else { e_adj };
+                    let cc = visual_col(txt, sts, l1, clamp_e);
+                    if(l1 == l0 and { cc <= c0 }) { c0 + 1 } else { cc }
+                } else { c0 + 1 };
+                let si = if(lb.primary) { 0usize } else { let r = sec_n; sec_n = sec_n + 1; r };
+                Vec::push(&mut out, PlacedLabel {
+                    file: lb.file, l0: l0, c0: c0, l1: l1, c1: c1,
+                    primary: lb.primary, sec_idx: si, msg: clone(&lb.message)
+                })
+            };
     };
     out
 }
@@ -246,22 +267,27 @@ fn push_unique_line(lines: &mut Vec<usize>, line: usize) {
     if(not(any_of(lines.len()) { i => lines[i] == line })) { Vec::push(lines, line) };
 }
 
-fn collect_file_lines(placed: &Vec<PlacedLabel>, idxs: &Vec<usize>, total_lines: usize) -> Vec<usize> {
+fn collect_file_lines(
+    placed: &Vec<PlacedLabel>,
+    idxs: &Vec<usize>,
+    total_lines: usize
+) -> Vec<usize> {
     let mut lines: Vec<usize> = Vec::new();
-    for(0..idxs.len()) { k =>
-        let pl = &placed[idxs[k]];
-        // 1 context line above
-        if(pl.l0 > 0) { push_unique_line(&mut lines, pl.l0 - 1) };
-        if(pl.l1 - pl.l0 <= 5) {
-            for(pl.l0..pl.l1 + 1) { l => push_unique_line(&mut lines, l) }
-        } else {
-            push_unique_line(&mut lines, pl.l0);
-            push_unique_line(&mut lines, pl.l0 + 1);
-            if(pl.l1 > 0) { push_unique_line(&mut lines, pl.l1 - 1) };
-            push_unique_line(&mut lines, pl.l1)
-        };
-        // 1 context line below
-        if(pl.l1 + 1 < total_lines) { push_unique_line(&mut lines, pl.l1 + 1) };
+    for(0..idxs.len()) {
+        k =>
+            let pl = &placed[idxs[k]];
+            // 1 context line above
+            if(pl.l0 > 0) { push_unique_line(&mut lines, pl.l0 - 1) };
+            if(pl.l1 - pl.l0 <= 5) {
+                for(pl.l0..pl.l1 + 1) { l => push_unique_line(&mut lines, l) }
+            } else {
+                push_unique_line(&mut lines, pl.l0);
+                push_unique_line(&mut lines, pl.l0 + 1);
+                if(pl.l1 > 0) { push_unique_line(&mut lines, pl.l1 - 1) };
+                push_unique_line(&mut lines, pl.l1)
+            };
+            // 1 context line below
+            if(pl.l1 + 1 < total_lines) { push_unique_line(&mut lines, pl.l1 + 1) };
     };
     Vec::sort_by(&mut lines, fn(a, b) { *a < *b });
     lines
@@ -286,17 +312,20 @@ fn render_single_line_labels(
     let m = ord.len();
     let mut anchors: Vec<usize> = Vec::with_capacity(m);
     let mut max_col = 0usize;
-    for(0..m) { k =>
-        let pl = &placed[ord[k]];
-        let w = if(pl.c1 > pl.c0) { pl.c1 - pl.c0 } else { 1 };
-        let mut mid = pl.c0 + w / 2;
-        if(k > 0 and { mid <= anchors[k - 1] }) {
-            let right_edge = if(pl.c1 > 0) { pl.c1 - 1 } else { pl.c0 };
-            if(right_edge > anchors[k - 1]) { mid = right_edge } else { mid = anchors[k - 1] + 1 }
-        };
-        Vec::push(&mut anchors, mid);
-        let end_c = if(pl.c1 > mid + 1) { pl.c1 } else { mid + 1 };
-        if(end_c > max_col) { max_col = end_c };
+    for(0..m) {
+        k =>
+            let pl = &placed[ord[k]];
+            let w = if(pl.c1 > pl.c0) { pl.c1 - pl.c0 } else { 1 };
+            let mut mid = pl.c0 + w / 2;
+            if(k > 0 and { mid <= anchors[k - 1] }) {
+                let right_edge = if(pl.c1 > 0) { pl.c1 - 1 } else { pl.c0 };
+                if(right_edge > anchors[k - 1]) { mid = right_edge } else {
+                    mid = anchors[k - 1] + 1
+                }
+            };
+            Vec::push(&mut anchors, mid);
+            let end_c = if(pl.c1 > mid + 1) { pl.c1 } else { mid + 1 };
+            if(end_c > max_col) { max_col = end_c };
     };
 
     // Row 0: underline row (`───┬───`)
@@ -307,21 +336,25 @@ fn render_single_line_labels(
     if(ml_prefix.len() > 0) {
         if(ml_active) { push_c(out, use_color, ml_color, ml_prefix) } else { push_spaces(out, 4) }
     };
-    let mut col = 0usize;
-    while({ col < max_col }) {
+    for(0usize..max_col) { col =>
         // Find which label owns this column (prefer primary on overlap).
         let mut owner = NO;
-        for(0..m) { k =>
-            let pl = &placed[ord[k]];
-            let hi = if(pl.c1 > pl.c0) { pl.c1 } else { pl.c0 + 1 };
-            if(col >= pl.c0 and { col < hi }) {
-                if(owner == NO or { pl.primary and { not(placed[ord[owner]].primary) } }) { owner = k } else { () }
-            };
+        for(0..m) {
+            k =>
+                let pl = &placed[ord[k]];
+                let hi = if(pl.c1 > pl.c0) { pl.c1 } else { pl.c0 + 1 };
+                if(col >= pl.c0 and { col < hi }) {
+                    if(owner == NO or { pl.primary and { not(placed[ord[owner]].primary) } }) {
+                        owner = k
+                    };
+                };
         };
         if(owner == NO) {
             // Check if an anchor was nudged here
             let mut anch_owner = NO;
-            for(0..m) { k => if(anchors[k] == col and { placed[ord[k]].msg.len() > 0 }) { anch_owner = k }; };
+            for(0..m) {
+                k => if(anchors[k] == col and { placed[ord[k]].msg.len() > 0 }) { anch_owner = k };
+            };
             if(anch_owner != NO) {
                 let pl = &placed[ord[anch_owner]];
                 push_c(out, use_color, label_color(pl.primary, pl.sec_idx), "┬")
@@ -331,9 +364,7 @@ fn render_single_line_labels(
             let col_s = label_color(pl.primary, pl.sec_idx);
             let is_anchor = anchors[owner] == col and { pl.msg.len() > 0 };
             push_c(out, use_color, col_s, if(is_anchor) { "┬" } else { "─" })
-        };
-        col = col + 1
-    };
+        } };
     out.push('\n');
 
     // Connector rows: rightmost labeled span first down to leftmost (zero crossing lines!).
@@ -347,19 +378,20 @@ fn render_single_line_labels(
             push_c(out, use_color, C_DIM, "│");
             out.push(' ');
             if(ml_prefix.len() > 0) {
-                if(ml_active) { push_c(out, use_color, ml_color, ml_prefix) } else { push_spaces(out, 3) }
+                if(ml_active) { push_c(out, use_color, ml_color, ml_prefix) } else {
+                    push_spaces(out, 3)
+                }
             };
             let target = anchors[row];
-            let mut c = 0usize;
-            while({ c < target }) {
+            for(0usize..target) { c =>
                 let mut bar_owner = NO;
-                for(0..row) { j => if(placed[ord[j]].msg.len() > 0 and { anchors[j] == c }) { bar_owner = j }; };
+                for(0..row) {
+                    j => if(placed[ord[j]].msg.len() > 0 and { anchors[j] == c }) { bar_owner = j };
+                };
                 if(bar_owner != NO) {
                     let bp = &placed[ord[bar_owner]];
                     push_c(out, use_color, label_color(bp.primary, bp.sec_idx), "│")
-                } else { out.push(' ') };
-                c = c + 1
-            };
+                } else { out.push(' ') } };
             let col_s = label_color(pl.primary, pl.sec_idx);
             push_c(out, use_color, col_s, "╰── ");
             push_c(out, use_color, col_s, pl.msg.as_str());
@@ -368,7 +400,11 @@ fn render_single_line_labels(
     }
 }
 
-pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_color: Bool) -> String {
+pub fn render_one_ariadne(
+    sources: &Vec<(String, String)>,
+    diag: &RichDiag,
+    use_color: Bool
+) -> String {
     let mut out = String::with_capacity(512);
     // 1. Severity + optional code + headline
     let (sev_word, sev_col) = match(diag.severity) {
@@ -391,130 +427,165 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
     let placed = place_labels(sources, &all_starts, &diag.labels);
 
     if(placed.len() == 0) {
-        for(0..diag.notes.len()) { i =>
-            out.push_str("  ");
-            push_c(&mut out, use_color, C_NOTE, "note: ");
-            out.push_str(diag.notes[i].as_str());
-            out.push('\n')
+        for(0..diag.notes.len()) {
+            i =>
+                out.push_str("  ");
+                push_c(&mut out, use_color, C_NOTE, "note: ");
+                out.push_str(diag.notes[i].as_str());
+                out.push('\n')
         };
-        for(0..diag.helps.len()) { i =>
-            out.push_str("  ");
-            push_c(&mut out, use_color, C_HELP, "help: ");
-            out.push_str(diag.helps[i].as_str());
-            out.push('\n')
+        for(0..diag.helps.len()) {
+            i =>
+                out.push_str("  ");
+                push_c(&mut out, use_color, C_HELP, "help: ");
+                out.push_str(diag.helps[i].as_str());
+                out.push('\n')
         };
         return(out, @render_one_ariadne)
     };
 
     // 2. Group labels by file, putting primary label's file first.
     let mut file_order: Vec<usize> = Vec::new();
-    for(0..placed.len()) { k =>
-        if(placed[k].primary and { not(file_order.contains(&placed[k].file)) }) { Vec::push(&mut file_order, placed[k].file) };
+    for(0..placed.len()) {
+        k =>
+            if(placed[k].primary and { not(file_order.contains(&placed[k].file)) }) {
+                Vec::push(&mut file_order, placed[k].file)
+            };
     };
-    for(0..placed.len()) { k =>
-        if(not(file_order.contains(&placed[k].file))) { Vec::push(&mut file_order, placed[k].file) };
+    for(0..placed.len()) {
+        k =>
+            if(not(file_order.contains(&placed[k].file))) {
+                Vec::push(&mut file_order, placed[k].file)
+            };
     };
 
     // 3. Compute uniform gutter width across all file groups.
     let mut max_line_1 = 1usize;
-    for(0..placed.len()) { k =>
-        let l1 = placed[k].l1 + 2;
-        if(l1 > max_line_1) { max_line_1 = l1 };
+    for(0..placed.len()) {
+        k =>
+            let l1 = placed[k].l1 + 2;
+            if(l1 > max_line_1) { max_line_1 = l1 };
     };
     let gw = { let d = num_digits(max_line_1); if(d < 2) { 2 } else { d } };
 
     // 4. Render each file group.
-    for(0..file_order.len()) { gi =>
-        let fi = file_order[gi];
-        let fpath = sources[fi].0.as_str();
-        let ftext = sources[fi].1.as_str();
-        let fstarts = &all_starts[fi];
-        let mut idxs: Vec<usize> = Vec::new();
-        for(0..placed.len()) { k => if(placed[k].file == fi) { Vec::push(&mut idxs, k) }; };
+    for(0..file_order.len()) {
+        gi =>
+            let fi = file_order[gi];
+            let fpath = sources[fi].0.as_str();
+            let ftext = sources[fi].1.as_str();
+            let fstarts = &all_starts[fi];
+            let mut idxs: Vec<usize> = Vec::new();
+            for(0..placed.len()) { k => if(placed[k].file == fi) { Vec::push(&mut idxs, k) }; };
 
-        // Pick anchor label for file header (first primary in file, else first label in file).
-        let mut hdr_k = idxs[0];
-        for(0..idxs.len()) { j => if(placed[idxs[j]].primary and { not(placed[hdr_k].primary) }) { hdr_k = idxs[j] }; };
-        let (hl, hc) = (placed[hdr_k].l0 + 1, placed[hdr_k].c0 + 1);
-
-        push_spaces(&mut out, gw);
-        out.push(' ');
-        push_c(&mut out, use_color, C_DIM, if(gi == 0) { "╭─[" } else { "├─[" });
-        out.push_str(fpath);
-        out.push(':');
-        out.push_str((hl as i64).to_string().as_str());
-        out.push(':');
-        out.push_str((hc as i64).to_string().as_str());
-        push_c(&mut out, use_color, C_DIM, "]");
-        out.push('\n');
-
-        push_spaces(&mut out, gw);
-        out.push(' ');
-        push_c(&mut out, use_color, C_DIM, "│");
-        out.push('\n');
-
-        // Check if this file group has any multi-line span.
-        let mut ml_idx = NO;
-        for(0..idxs.len()) { j => if(ml_idx == NO and { placed[idxs[j]].l1 > placed[idxs[j]].l0 }) { ml_idx = idxs[j] }; };
-        let has_ml = ml_idx != NO;
-
-        let lines = collect_file_lines(&placed, &idxs, fstarts.len());
-        let mut prev_l = NO;
-        for(0..lines.len()) { li =>
-            let l = lines[li];
-            if(prev_l != NO and { l > prev_l + 1 }) {
-                push_spaces(&mut out, gw);
-                out.push(' ');
-                push_c(&mut out, use_color, C_DIM, "⋮");
-                out.push('\n')
+            // Pick anchor label for file header (first primary in file, else first label in file).
+            let mut hdr_k = idxs[0];
+            for(0..idxs.len()) {
+                j =>
+                    if(placed[idxs[j]].primary and { not(placed[hdr_k].primary) }) {
+                        hdr_k = idxs[j]
+                    };
             };
-            prev_l = l;
+            let (hl, hc) = (placed[hdr_k].l0 + 1, placed[hdr_k].c0 + 1);
 
-            // Source line
-            push_rjust(&mut out, use_color, l + 1, gw);
+            push_spaces(&mut out, gw);
             out.push(' ');
-            push_c(&mut out, use_color, C_DIM, "│");
-            out.push(' ');
-            if(has_ml) {
-                let mlp = &placed[ml_idx];
-                let mc = label_color(mlp.primary, mlp.sec_idx);
-                if(l == mlp.l0) { push_c(&mut out, use_color, mc, "╭─▶ ") }
-                else if(l == mlp.l1) { push_c(&mut out, use_color, mc, "╰─▶ ") }
-                else if(l > mlp.l0 and { l < mlp.l1 }) { push_c(&mut out, use_color, mc, "│   ") }
-                else { push_spaces(&mut out, 4) }
-            };
-            let src_line = render_src_line(ftext, fstarts, l);
-            out.push_str(src_line.as_str());
+            push_c(&mut out, use_color, C_DIM, if(gi == 0) { "╭─[" } else { "├─[" });
+            out.push_str(fpath);
+            out.push(':');
+            out.push_str((hl as i64).to_string().as_str());
+            out.push(':');
+            out.push_str((hc as i64).to_string().as_str());
+            push_c(&mut out, use_color, C_DIM, "]");
             out.push('\n');
 
-            // Collect single-line labels on line `l`.
-            let mut sl: Vec<usize> = Vec::new();
-            for(0..idxs.len()) { j =>
-                let k = idxs[j];
-                if(placed[k].l0 == l and { placed[k].l1 == l }) { Vec::push(&mut sl, k) };
-            };
-            if(sl.len() > 0) {
-                let (ml_pfx, ml_act, ml_col) = if(has_ml) {
-                    let mlp = &placed[ml_idx];
-                    let act = l >= mlp.l0 and { l < mlp.l1 };
-                    ("│   ", act, label_color(mlp.primary, mlp.sec_idx))
-                } else { ("", false, "") };
-                render_single_line_labels(&mut out, use_color, gw, ml_pfx, ml_act, ml_col, &placed, &sl)
-            };
+            push_spaces(&mut out, gw);
+            out.push(' ');
+            push_c(&mut out, use_color, C_DIM, "│");
+            out.push('\n');
 
-            // If a multi-line span ends on line `l`, emit its message connector.
-            if(has_ml and { placed[ml_idx].l1 == l } and { placed[ml_idx].msg.len() > 0 }) {
-                let mlp = &placed[ml_idx];
-                let mc = label_color(mlp.primary, mlp.sec_idx);
-                push_spaces(&mut out, gw);
-                out.push(' ');
-                push_c(&mut out, use_color, C_DIM, "│");
-                out.push(' ');
-                push_c(&mut out, use_color, mc, "╰── ");
-                push_c(&mut out, use_color, mc, mlp.msg.as_str());
-                out.push('\n')
+            // Check if this file group has any multi-line span.
+            let mut ml_idx = NO;
+            for(0..idxs.len()) {
+                j =>
+                    if(ml_idx == NO and { placed[idxs[j]].l1 > placed[idxs[j]].l0 }) {
+                        ml_idx = idxs[j]
+                    };
             };
-        }
+            let has_ml = ml_idx != NO;
+
+            let lines = collect_file_lines(&placed, &idxs, fstarts.len());
+            let mut prev_l = NO;
+            for(0..lines.len()) {
+                li =>
+                    let l = lines[li];
+                    if(prev_l != NO and { l > prev_l + 1 }) {
+                        push_spaces(&mut out, gw);
+                        out.push(' ');
+                        push_c(&mut out, use_color, C_DIM, "⋮");
+                        out.push('\n')
+                    };
+                    prev_l = l;
+
+                    // Source line
+                    push_rjust(&mut out, use_color, l + 1, gw);
+                    out.push(' ');
+                    push_c(&mut out, use_color, C_DIM, "│");
+                    out.push(' ');
+                    if(has_ml) {
+                        let mlp = &placed[ml_idx];
+                        let mc = label_color(mlp.primary, mlp.sec_idx);
+                        if(l == mlp.l0) { push_c(&mut out, use_color, mc, "╭─▶ ") }
+                        else if(l == mlp.l1) { push_c(&mut out, use_color, mc, "╰─▶ ") }
+                        else if(l > mlp.l0 and { l < mlp.l1 }) {
+                            push_c(&mut out, use_color, mc, "│   ")
+                        }
+                        else { push_spaces(&mut out, 4) }
+                    };
+                    let src_line = render_src_line(ftext, fstarts, l);
+                    out.push_str(src_line.as_str());
+                    out.push('\n');
+
+                    // Collect single-line labels on line `l`.
+                    let mut sl: Vec<usize> = Vec::new();
+                    for(0..idxs.len()) {
+                        j =>
+                            let k = idxs[j];
+                            if(placed[k].l0 == l and { placed[k].l1 == l }) {
+                                Vec::push(&mut sl, k)
+                            };
+                    };
+                    if(sl.len() > 0) {
+                        let (ml_pfx, ml_act, ml_col) = if(has_ml) {
+                            let mlp = &placed[ml_idx];
+                            let act = l >= mlp.l0 and { l < mlp.l1 };
+                            ("│   ", act, label_color(mlp.primary, mlp.sec_idx))
+                        } else { ("", false, "") };
+                        render_single_line_labels(
+                            &mut out,
+                            use_color,
+                            gw,
+                            ml_pfx,
+                            ml_act,
+                            ml_col,
+                            &placed,
+                            &sl
+                        )
+                    };
+
+                    // If a multi-line span ends on line `l`, emit its message connector.
+                    if(has_ml and { placed[ml_idx].l1 == l } and { placed[ml_idx].msg.len() > 0 }) {
+                        let mlp = &placed[ml_idx];
+                        let mc = label_color(mlp.primary, mlp.sec_idx);
+                        push_spaces(&mut out, gw);
+                        out.push(' ');
+                        push_c(&mut out, use_color, C_DIM, "│");
+                        out.push(' ');
+                        push_c(&mut out, use_color, mc, "╰── ");
+                        push_c(&mut out, use_color, mc, mlp.msg.as_str());
+                        out.push('\n')
+                    };
+            }
     };
 
     // 5. Footer: notes, helps, and closing corner.
@@ -524,21 +595,23 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
         push_c(&mut out, use_color, C_DIM, "│");
         out.push('\n')
     };
-    for(0..diag.notes.len()) { i =>
-        push_spaces(&mut out, gw);
-        out.push(' ');
-        push_c(&mut out, use_color, C_DIM, "├─ ");
-        push_c(&mut out, use_color, C_NOTE, "note: ");
-        out.push_str(diag.notes[i].as_str());
-        out.push('\n')
+    for(0..diag.notes.len()) {
+        i =>
+            push_spaces(&mut out, gw);
+            out.push(' ');
+            push_c(&mut out, use_color, C_DIM, "├─ ");
+            push_c(&mut out, use_color, C_NOTE, "note: ");
+            out.push_str(diag.notes[i].as_str());
+            out.push('\n')
     };
-    for(0..diag.helps.len()) { i =>
-        push_spaces(&mut out, gw);
-        out.push(' ');
-        push_c(&mut out, use_color, C_DIM, "├─ ");
-        push_c(&mut out, use_color, C_HELP, "help: ");
-        out.push_str(diag.helps[i].as_str());
-        out.push('\n')
+    for(0..diag.helps.len()) {
+        i =>
+            push_spaces(&mut out, gw);
+            out.push(' ');
+            push_c(&mut out, use_color, C_DIM, "├─ ");
+            push_c(&mut out, use_color, C_HELP, "help: ");
+            out.push_str(diag.helps[i].as_str());
+            out.push('\n')
     };
     push_spaces(&mut out, gw);
     out.push(' ');
@@ -547,11 +620,16 @@ pub fn render_one_ariadne(sources: &Vec<(String, String)>, diag: &RichDiag, use_
     out
 }
 
-pub fn render_ariadne(sources: &Vec<(String, String)>, diags: &Vec<RichDiag>, use_color: Bool) -> String {
+pub fn render_ariadne(
+    sources: &Vec<(String, String)>,
+    diags: &Vec<RichDiag>,
+    use_color: Bool
+) -> String {
     let mut out = String::new();
-    for(0..diags.len()) { i =>
-        if(i > 0) { out.push('\n') };
-        out.push_str(render_one_ariadne(sources, &diags[i], use_color).as_str())
+    for(0..diags.len()) {
+        i =>
+            if(i > 0) { out.push('\n') };
+            out.push_str(render_one_ariadne(sources, &diags[i], use_color).as_str())
     };
     out
 }
@@ -583,28 +661,42 @@ fn clean_headline(msg: &str, help: &str) -> String {
 }
 
 fn syntax_help_for(msg: &str) -> String {
-    if(msg.starts_with("expected `;`")) { String::from("add a semicolon `;` to terminate the statement") }
-    else if(msg.starts_with("expected `}`")) { String::from("check for a missing closing brace `}`") }
-    else if(msg.starts_with("expected `)`")) { String::from("check for a missing closing parenthesis `)`") }
-    else if(msg.starts_with("expected an expression")) { String::from("provide a value or expression here") }
-    else if(msg.starts_with("expected a type")) { String::from("write a type name here, such as `i64`, `&str`, or `()`") }
-    else if(msg.starts_with("expected a pattern")) { String::from("write a binding name or pattern here") }
+    if(msg.starts_with("expected `;`")) {
+        String::from("add a semicolon `;` to terminate the statement")
+    }
+    else if(msg.starts_with("expected `}`")) {
+        String::from("check for a missing closing brace `}`")
+    }
+    else if(msg.starts_with("expected `)`")) {
+        String::from("check for a missing closing parenthesis `)`")
+    }
+    else if(msg.starts_with("expected an expression")) {
+        String::from("provide a value or expression here")
+    }
+    else if(msg.starts_with("expected a type")) {
+        String::from("write a type name here, such as `i64`, `&str`, or `()`")
+    }
+    else if(msg.starts_with("expected a pattern")) {
+        String::from("write a binding name or pattern here")
+    }
     else { String::new() }
 }
 
 pub fn syntax_rich_diags(p: &Program) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
-    for(0..p.files.len()) { f =>
-        let src = &p.files[f];
-        if(not(src.library) and { src.tree.diags.len() > 0 }) {
-            for(0..src.tree.diags.len()) { k =>
-                let sd = &src.tree.diags[k];
-                let mut rd = rich_diag(Severity::Error, "E0001", clone(&sd.message));
-                add_label(&mut rd, f, sd.start, sd.end, clone(&sd.message), true);
-                add_help(&mut rd, syntax_help_for(sd.message.as_str()));
-                Vec::push(&mut out, rd)
-            }
-        };
+    for(0..p.files.len()) {
+        f =>
+            let src = &p.files[f];
+            if(not(src.library) and { src.tree.diags.len() > 0 }) {
+                for(0..src.tree.diags.len()) {
+                    k =>
+                        let sd = &src.tree.diags[k];
+                        let mut rd = rich_diag(Severity::Error, "E0001", clone(&sd.message));
+                        add_label(&mut rd, f, sd.start, sd.end, clone(&sd.message), true);
+                        add_help(&mut rd, syntax_help_for(sd.message.as_str()));
+                        Vec::push(&mut out, rd)
+                }
+            };
     };
     out
 }
@@ -613,32 +705,48 @@ pub fn names_rich_diags(p: &Program) -> Vec<RichDiag> {
     let chosen_lines = names_said(p);
     let mut out: Vec<RichDiag> = Vec::new();
     let mut used = Vec::filled(p.errors.len(), false);
-    for(0..chosen_lines.len()) { j =>
-        let target = chosen_lines[j].as_str();
-        let mut found = NO;
-        for(0..p.errors.len()) { e =>
-            if(found == NO and { not(used[e]) } and { render_name_err(p, &p.errors[e]).as_str() == target }) { found = e };
-        };
-        if(found != NO) {
-            used[found] = true;
-            let ne = &p.errors[found];
-            let code = if(ne.code.len() > 0) { ne.code.as_str() } else { "E0100" };
-            let head = clean_headline(ne.message.as_str(), ne.help.as_str());
-            let title = if(ne.within.len() > 0) { ne.within.as_str() + head.as_str() } else { clone(&head) };
-            let mut rd = rich_diag(Severity::Error, code, title);
-            let f = if(ne.file != NO and { ne.file < p.files.len() }) { ne.file } else if(ne.stmt_file != NO and { ne.stmt_file < p.files.len() }) { ne.stmt_file } else { 0 };
-            let (ps, pe) = if(ne.end > ne.start) { (ne.start, ne.end) } else if(ne.start > 0) { (ne.start, ne.start) } else if(ne.stmt != NO) { (ne.stmt, ne.stmt) } else { (0, 0) };
-            if(f < p.files.len()) { add_label(&mut rd, f, ps, pe, head, true) };
-            if(ne.sec_file != NO and { ne.sec_file < p.files.len() } and { ne.sec_label.len() > 0 }) {
-                add_label(&mut rd, ne.sec_file, ne.sec_start, ne.sec_end, clone(&ne.sec_label), false)
+    for(0..chosen_lines.len()) {
+        j =>
+            let target = chosen_lines[j].as_str();
+            let mut found = NO;
+            for(0..p.errors.len()) {
+                e =>
+                    if(found == NO and { not(used[e]) }
+                        and { render_name_err(p, &p.errors[e]).as_str() == target }) { found = e };
             };
-            add_note(&mut rd, clone(&ne.note));
-            add_help(&mut rd, clone(&ne.help));
-            Vec::push(&mut out, rd)
-        } else {
-            let rd = rich_diag(Severity::Error, "E0100", clone(&chosen_lines[j]));
-            Vec::push(&mut out, rd)
-        }
+            if(found != NO) {
+                used[found] = true;
+                let ne = &p.errors[found];
+                let code = if(ne.code.len() > 0) { ne.code.as_str() } else { "E0100" };
+                let head = clean_headline(ne.message.as_str(), ne.help.as_str());
+                let title = if(ne.within.len() > 0) { ne.within.as_str() + head.as_str() }
+                else { clone(&head) };
+                let mut rd = rich_diag(Severity::Error, code, title);
+                let f = if(ne.file != NO and { ne.file < p.files.len() }) { ne.file }
+                else if(ne.stmt_file != NO and { ne.stmt_file < p.files.len() }) { ne.stmt_file }
+                else { 0 };
+                let (ps, pe) = if(ne.end > ne.start) { (ne.start, ne.end) }
+                else if(ne.start > 0) { (ne.start, ne.start) }
+                else if(ne.stmt != NO) { (ne.stmt, ne.stmt) } else { (0, 0) };
+                if(f < p.files.len()) { add_label(&mut rd, f, ps, pe, head, true) };
+                if(ne.sec_file != NO and { ne.sec_file < p.files.len() }
+                    and { ne.sec_label.len() > 0 }) {
+                    add_label(
+                        &mut rd,
+                        ne.sec_file,
+                        ne.sec_start,
+                        ne.sec_end,
+                        clone(&ne.sec_label),
+                        false
+                    )
+                };
+                add_note(&mut rd, clone(&ne.note));
+                add_help(&mut rd, clone(&ne.help));
+                Vec::push(&mut out, rd)
+            } else {
+                let rd = rich_diag(Severity::Error, "E0100", clone(&chosen_lines[j]));
+                Vec::push(&mut out, rd)
+            }
     };
     out
 }
@@ -675,54 +783,81 @@ fn short_primary_label(msg: &str) -> String {
 pub fn types_rich_diags(p: &Program, cx: &Cx) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
     let mut seen: Vec<(usize, usize, String)> = Vec::new();
-    for(0..cx.errors.len()) { k =>
-        let te = &cx.errors[k];
-        let ps = if(te.at != NONE and { te.at > 0 or { te.end > 0 } }) { te.at } else if(te.stmt != NONE) { te.stmt } else { 0 };
-        let dup = any_of(seen.len()) { si => seen[si].0 == te.file and { seen[si].1 == ps } and { seen[si].2.as_str() == te.message.as_str() } };
-        if(not(dup)) {
-            Vec::push(&mut seen, (te.file, ps, clone(&te.message)));
-            let code = if(te.code.len() > 0) { te.code.as_str() } else { "E0200" };
-            let head = clean_headline(te.message.as_str(), te.help.as_str());
-            let title = if(te.within.len() > 0) { te.within.as_str() + head.as_str() } else { clone(&head) };
-            let mut rd = rich_diag(Severity::Error, code, title);
-            if(te.file != NONE and { te.file < p.files.len() }) {
-                let pe = if(te.end > ps) { te.end } else { ps };
-                add_label(&mut rd, te.file, ps, pe, short_primary_label(head.as_str()), true)
+    for(0..cx.errors.len()) {
+        k =>
+            let te = &cx.errors[k];
+            let ps = if(te.at != NONE and { te.at > 0 or { te.end > 0 } }) { te.at }
+            else if(te.stmt != NONE) { te.stmt } else { 0 };
+            let dup = any_of(seen.len()) {
+                si =>
+                    seen[si].0 == te.file and { seen[si].1 == ps }
+                        and { seen[si].2.as_str() == te.message.as_str() }
             };
-            if(te.sec_file != NONE and { te.sec_file < p.files.len() } and { te.sec_label.len() > 0 }) {
-                add_label(&mut rd, te.sec_file, te.sec_start, te.sec_end, clone(&te.sec_label), false)
+            if(not(dup)) {
+                Vec::push(&mut seen, (te.file, ps, clone(&te.message)));
+                let code = if(te.code.len() > 0) { te.code.as_str() } else { "E0200" };
+                let head = clean_headline(te.message.as_str(), te.help.as_str());
+                let title = if(te.within.len() > 0) { te.within.as_str() + head.as_str() }
+                else { clone(&head) };
+                let mut rd = rich_diag(Severity::Error, code, title);
+                if(te.file != NONE and { te.file < p.files.len() }) {
+                    let pe = if(te.end > ps) { te.end } else { ps };
+                    add_label(&mut rd, te.file, ps, pe, short_primary_label(head.as_str()), true)
+                };
+                if(te.sec_file != NONE and { te.sec_file < p.files.len() }
+                    and { te.sec_label.len() > 0 }) {
+                    add_label(
+                        &mut rd,
+                        te.sec_file,
+                        te.sec_start,
+                        te.sec_end,
+                        clone(&te.sec_label),
+                        false
+                    )
+                };
+                add_note(&mut rd, clone(&te.note));
+                add_help(&mut rd, clone(&te.help));
+                Vec::push(&mut out, rd)
             };
-            add_note(&mut rd, clone(&te.note));
-            add_help(&mut rd, clone(&te.help));
-            Vec::push(&mut out, rd)
-        };
     };
     out
 }
 
 pub fn uses_rich_diags(p: &Program, ux: &Ux) -> Vec<RichDiag> {
     let mut out: Vec<RichDiag> = Vec::new();
-    for(0..ux.errors.len()) { k =>
-        let ue = &ux.errors[k];
-        let code = if(ue.code.len() > 0) { ue.code.as_str() } else { "E0300" };
-        let title = if(ue.within.len() > 0) { ue.within.as_str() + ue.message.as_str() } else { clone(&ue.message) };
-        let mut rd = rich_diag(Severity::Error, code, title);
-        if(ue.file != NONE and { ue.file < p.files.len() }) {
-            let ps = if(ue.start > 0 or { ue.end > 0 }) { ue.start } else if(ue.stmt != NONE) { ue.stmt } else { 0 };
-            let pe = if(ue.end > ps) { ue.end } else { ps };
-            let plabel = if(ue.code.as_str() == "E0301" and { ue.sec_label.len() > 0 }) {
-                String::from("used again here after already being moved/consumed")
-            } else {
+    for(0..ux.errors.len()) {
+        k =>
+            let ue = &ux.errors[k];
+            let code = if(ue.code.len() > 0) { ue.code.as_str() } else { "E0300" };
+            let title = if(ue.within.len() > 0) { ue.within.as_str() + ue.message.as_str() } else {
                 clone(&ue.message)
             };
-            add_label(&mut rd, ue.file, ps, pe, plabel, true)
-        };
-        if(ue.sec_file != NONE and { ue.sec_file < p.files.len() } and { ue.sec_label.len() > 0 }) {
-            add_label(&mut rd, ue.sec_file, ue.sec_start, ue.sec_end, clone(&ue.sec_label), false)
-        };
-        add_note(&mut rd, clone(&ue.note));
-        add_help(&mut rd, clone(&ue.help));
-        Vec::push(&mut out, rd)
+            let mut rd = rich_diag(Severity::Error, code, title);
+            if(ue.file != NONE and { ue.file < p.files.len() }) {
+                let ps = if(ue.start > 0 or { ue.end > 0 }) { ue.start }
+                else if(ue.stmt != NONE) { ue.stmt } else { 0 };
+                let pe = if(ue.end > ps) { ue.end } else { ps };
+                let plabel = if(ue.code.as_str() == "E0301" and { ue.sec_label.len() > 0 }) {
+                    String::from("used again here after already being moved/consumed")
+                } else {
+                    clone(&ue.message)
+                };
+                add_label(&mut rd, ue.file, ps, pe, plabel, true)
+            };
+            if(ue.sec_file != NONE and { ue.sec_file < p.files.len() }
+                and { ue.sec_label.len() > 0 }) {
+                add_label(
+                    &mut rd,
+                    ue.sec_file,
+                    ue.sec_start,
+                    ue.sec_end,
+                    clone(&ue.sec_label),
+                    false
+                )
+            };
+            add_note(&mut rd, clone(&ue.note));
+            add_help(&mut rd, clone(&ue.help));
+            Vec::push(&mut out, rd)
     };
     out
 }
@@ -730,10 +865,13 @@ pub fn uses_rich_diags(p: &Program, ux: &Ux) -> Vec<RichDiag> {
 // ---------------------------------------------------------------- Program entry points
 
 fn program_sources(p: &Program, root_path: &str) -> Vec<(String, String)> {
-    map_n(p.files.len()) { f =>
-        let display = if(f == 0 and { root_path.len() > 0 }) { String::from(root_path) } else { clone(&p.files[f].path) };
-        let txt = clone(&p.files[f].tree.text);
-        (display, txt)
+    map_n(p.files.len()) {
+        f =>
+            let display = if(f == 0 and { root_path.len() > 0 }) { String::from(root_path) } else {
+                clone(&p.files[f].path)
+            };
+            let txt = clone(&p.files[f].tree.text);
+            (display, txt)
     }
 }
 
@@ -744,25 +882,43 @@ pub fn render_front_ariadne(p: &Program, diags: &Vec<RichDiag>, use_color: Bool)
 
 pub fn render_front_syntax(path: &str, p: &Program, use_color: Bool) -> String {
     let ds = syntax_rich_diags(p);
-    if(ds.len() == 0) { String::new() } else { let srcs = program_sources(p, path); render_ariadne(&srcs, &ds, use_color) }
+    if(ds.len() == 0) { String::new() } else {
+        let srcs = program_sources(p, path);
+        render_ariadne(&srcs, &ds, use_color)
+    }
 }
 
 pub fn render_front_names(path: &str, p: &Program, use_color: Bool) -> String {
     let ds = names_rich_diags(p);
-    if(ds.len() == 0) { String::new() } else { let srcs = program_sources(p, path); render_ariadne(&srcs, &ds, use_color) }
+    if(ds.len() == 0) { String::new() } else {
+        let srcs = program_sources(p, path);
+        render_ariadne(&srcs, &ds, use_color)
+    }
 }
 
 pub fn render_front_types(path: &str, p: &Program, cx: &Cx, use_color: Bool) -> String {
     let ds = types_rich_diags(p, cx);
-    if(ds.len() == 0) { String::new() } else { let srcs = program_sources(p, path); render_ariadne(&srcs, &ds, use_color) }
+    if(ds.len() == 0) { String::new() } else {
+        let srcs = program_sources(p, path);
+        render_ariadne(&srcs, &ds, use_color)
+    }
 }
 
 pub fn render_front_uses(path: &str, p: &Program, ux: &Ux, use_color: Bool) -> String {
     let ds = uses_rich_diags(p, ux);
-    if(ds.len() == 0) { String::new() } else { let srcs = program_sources(p, path); render_ariadne(&srcs, &ds, use_color) }
+    if(ds.len() == 0) { String::new() } else {
+        let srcs = program_sources(p, path);
+        render_ariadne(&srcs, &ds, use_color)
+    }
 }
 
-pub fn render_all_front_errors(path: &str, p: &Program, cx: &Cx, ux: &Ux, use_color: Bool) -> String {
+pub fn render_all_front_errors(
+    path: &str,
+    p: &Program,
+    cx: &Cx,
+    ux: &Ux,
+    use_color: Bool
+) -> String {
     let s1 = render_front_syntax(path, p, use_color);
     if(s1.len() > 0) { return(s1, @render_all_front_errors) };
     let s2 = render_front_names(path, p, use_color);

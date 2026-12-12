@@ -10,20 +10,34 @@ pub fn join<A, S>(parts: A, between: &str) -> String where A: Indexed<Element = 
     let held = parts;
     let mut out = Formatter::new();
     let n = size_at(&held);
-    for(0..n) { i =>
-        if(i > 0) { Formatter::write_str(&mut out, between) };
-        Display::fmt(element_at(&held, i), &mut out);
-};
-    match(Formatter::finish(out)) { Ok(text) => text, Err(_) => String::new() }
+    for(0..n) {
+        i =>
+            if(i > 0) { Formatter::write_str(&mut out, between) };
+            Display::fmt(element_at(&held, i), &mut out);
+    };
+    Formatter::finish(out) else { _ => String::new() }
 }
-pub fn concat<A, S>(parts: A) -> String where A: Indexed<Element = S>, S: Display { join(parts, "") }
+pub fn concat<A, S>(parts: A) -> String where A: Indexed<Element = S>, S: Display {
+    join(parts, "")
+}
 
 // Why bytes are not text (library spec 12): how many from the start are,
 // how many bytes of the first that is not are taken as one bad sequence
 // (`None` where the bytes end before it does), and what is wrong with it.
-pub enum Utf8ErrorKind { InvalidLead, InvalidContinuation, Overlong, Surrogate, OutOfRange, Truncated }
+pub enum Utf8ErrorKind {
+    InvalidLead,
+    InvalidContinuation,
+    Overlong,
+    Surrogate,
+    OutOfRange,
+    Truncated
+}
 impl Debug for Utf8ErrorKind {}
-pub struct Utf8Error { pub valid_up_to: usize, pub error_length: Option<usize>, pub kind: Utf8ErrorKind }
+pub struct Utf8Error {
+    pub valid_up_to: usize,
+    pub error_length: Option<usize>,
+    pub kind: Utf8ErrorKind
+}
 impl Debug for Utf8Error {
     fn fmt(e: &Utf8Error, out: &mut Formatter) {
         Formatter::write_str(out, "Utf8Error { valid_up_to: ");
@@ -49,18 +63,33 @@ fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
     while({ i < n and { bad == n } }) {
         let b0 = int(*element_at(&bytes, i));
         if(b0 < 128) { i = i + 1 } else {
-            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 } else { if(b0 >= 224 and { b0 <= 239 }) { 2 } else { if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 } } };
-            if(need == 0) { bad = i; width = 1; kind = if(b0 < 192) { 1 } else { if(b0 < 194) { 3 } else { 5 } } } else {
-                let low = if(b0 == 224) { 160 } else { if(b0 == 240) { 144 } else { 128 } };
-                let high = if(b0 == 237) { 159 } else { if(b0 == 244) { 143 } else { 191 } };
+            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 }
+            else if(b0 >= 224 and { b0 <= 239 }) { 2 }
+            else if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 };
+            if(need == 0) {
+                bad = i;
+                width = 1;
+                kind = if(b0 < 192) { 1 } else if(b0 < 194) { 3 } else { 5 }
+            } else {
+                let low = if(b0 == 224) { 160 } else if(b0 == 240) { 144 } else { 128 };
+                let high = if(b0 == 237) { 159 } else if(b0 == 244) { 143 } else { 191 };
                 let mut k = 1;
                 let mut ok = true;
                 while({ ok and { k <= need } }) {
                     if(i + k >= n) { ok = false; bad = i; width = 0; kind = 6 } else {
                         let b = int(*element_at(&bytes, i + k));
-                        if(k == 1 and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
-                            ok = false; bad = i; width = 1; kind = if(b0 == 237) { 4 } else { if(b0 == 244) { 5 } else { 3 } }
-                        } else { if(b < 128 or { b > 191 }) { ok = false; bad = i; width = k; kind = 2 } else { k = k + 1 } }
+                        if(k == 1
+                            and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
+                            ok = false;
+                            bad = i;
+                            width = 1;
+                            kind = if(b0 == 237) { 4 } else if(b0 == 244) { 5 } else { 3 }
+                        } else if(b < 128 or { b > 191 }) {
+                            ok = false;
+                            bad = i;
+                            width = k;
+                            kind = 2
+                        } else { k = k + 1 }
                     }
                 };
                 if(ok) { i = i + need + 1 };
@@ -73,11 +102,19 @@ fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
 // Bytes as borrowed text, if they are UTF-8: Rust's `std::str::from_utf8`.
 pub fn from_utf8<'a>(bytes: &'a [u8]) -> Result<&'a str, Utf8Error> {
     let (bad, width, why) = utf8_bad_from(bytes, 0);
+    // SAFETY: `utf8_bad_from` just verified all `bad == bytes.len()` bytes are valid UTF-8.
     if(bad == bytes.len()) { Ok(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bad) }) } else {
         Err(Utf8Error {
             valid_up_to: bad,
             error_length: if(width == 0) { None } else { Some(width) },
-            kind: match(why) { 1 => Utf8ErrorKind::InvalidLead, 2 => Utf8ErrorKind::InvalidContinuation, 3 => Utf8ErrorKind::Overlong, 4 => Utf8ErrorKind::Surrogate, 5 => Utf8ErrorKind::OutOfRange, _ => Utf8ErrorKind::Truncated }
+            kind: match(why) {
+                1 => Utf8ErrorKind::InvalidLead,
+                2 => Utf8ErrorKind::InvalidContinuation,
+                3 => Utf8ErrorKind::Overlong,
+                4 => Utf8ErrorKind::Surrogate,
+                5 => Utf8ErrorKind::OutOfRange,
+                _ => Utf8ErrorKind::Truncated
+            }
         })
     }
 }
@@ -87,14 +124,21 @@ pub fn utf8_valid_prefix(bytes: &[u8]) -> usize { utf8_bad_from(bytes, 0).0 }
 pub fn ascii_eq_ignore_case(left: &[u8], right: &[u8]) -> Bool {
     if(left.len() != right.len()) { false } else {
         let mut i = 0;
-        while({ i < left.len() and { ascii_lower_byte(*element_at(&left, i)) == ascii_lower_byte(*element_at(&right, i)) } }) { i = i + 1 };
+        while({
+            i < left.len()
+                and {
+                    ascii_lower_byte(*element_at(&left, i))
+                        == ascii_lower_byte(*element_at(&right, i))
+                }
+        }) { i = i + 1 };
         i == left.len()
     }
 }
 
 // What reads text as numbers (`"12".parse()`, `i64::from_str_radix`), and
 // why it fails; the prelude's.
-pub use prelude::{FromStr, IntParseError, IntParseErrorKind, FloatParseError, FloatParseErrorKind, RadixError, StringRangeError, CharIndices, Bytes};
+pub use prelude::{FromStr, IntParseError, IntParseErrorKind, FloatParseError, FloatParseErrorKind,
+    RadixError, StringRangeError, CharIndices, Bytes};
 
 // A text put to a width, in characters, with a character before it, or
 // after it.

@@ -20,7 +20,8 @@ fn compute_parallel() -> i64 / {Spawn<i64>, TaskControl<i64>} {
 }
 
 fn main() / {Console} {
-    let total = run_reactor(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+    let total = run_reactor(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo,
+        Console} {
         println("reactor root spawning 2 linear tasks");
         let a = spawn_task {
             sleep_ms(25u64);
@@ -37,5 +38,6 @@ fn main() / {Console} {
 
     let seq = run_inline(fn() { compute_parallel() });
     let par = run_pool(2usize, fn() { compute_parallel() });
-    println(".await total=" + total.to_string() + " | inline=" + seq.to_string() + " pool=" + par.to_string())
+    println(".await total=" + total.to_string() + " | inline=" + seq.to_string() + " pool="
+        + par.to_string())
 }

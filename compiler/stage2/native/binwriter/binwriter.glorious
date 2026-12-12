@@ -28,7 +28,9 @@ impl BinWriter {
 
     pub fn u32_le(w: &mut BinWriter, v: u32) {
         let bits = v as u64;
-        for(0..4) { i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as u64), 255u64) as u8) }
+        for(0..4) {
+            i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as u64), 255u64) as u8)
+        }
     }
 
     pub fn u64_le(w: &mut BinWriter, v: u64) {
@@ -37,7 +39,9 @@ impl BinWriter {
 
     pub fn i32_le(w: &mut BinWriter, v: i32) {
         let bits = v as i64;
-        for(0..4) { i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as i64), 255i64) as u8) }
+        for(0..4) {
+            i => Vec::push(&mut w.buf, int_and(int_shr(bits, (i * 8) as i64), 255i64) as u8)
+        }
     }
 
     pub fn i64_le(w: &mut BinWriter, v: i64) {
@@ -158,9 +162,10 @@ pub fn write_leb_section(w: &mut BinWriter, id: u8, payload: &Vec<u8>) {
 }
 
 pub fn write_custom_leb_section(w: &mut BinWriter, name: &str, data: &Vec<u8>) {
-    with_leb_section_cap(w, 0u8, name.len() + data.len() + 8) { sub =>
-        BinWriter::str_with_len(sub, name);
-        BinWriter::bytes_vec(sub, data)
+    with_leb_section_cap(w, 0u8, name.len() + data.len() + 8) {
+        sub =>
+            BinWriter::str_with_len(sub, name);
+            BinWriter::bytes_vec(sub, data)
     }
 }
 
@@ -193,12 +198,14 @@ pub fn op_hdr(opcode: u32, word_count: u32) -> u32 {
 
 pub fn str_words(s: &str) -> Vec<u32> {
     let (bs, nw) = (s.as_bytes(), (s.len() + 4) / 4);
-    map_n(nw) { wi =>
-        fold_n(4, 0u32) { acc, bi =>
-            let idx = wi * 4 + bi;
-            let ch = if(idx < bs.len()) { bs[idx] as u32 } else { 0u32 };
-            int_or(acc, int_shl(ch, (bi * 8) as u32))
-        }
+    map_n(nw) {
+        wi =>
+            fold_n(4, 0u32) {
+                acc, bi =>
+                    let idx = wi * 4 + bi;
+                    let ch = if(idx < bs.len()) { bs[idx] as u32 } else { 0u32 };
+                    int_or(acc, int_shl(ch, (bi * 8) as u32))
+            }
     }
 }
 

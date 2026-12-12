@@ -28,33 +28,42 @@ struct Update
 struct Value(i64)
 struct Link(Entity)
 
-fn first<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
+fn first<S>(commands: &mut Commands<S>)
+where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
     for(0..100) { i => discard(commands.spawn((Value(i),))); };
     commands.queue(fn(world: &mut World<S>) { println(0) })
 }
-fn second<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
+fn second<S>(commands: &mut Commands<S>)
+where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
     let mut i = 100;
     while({ i < 200 }) { discard(commands.spawn((Value(i),))); i = i + 1 };
     commands.queue(fn(world: &mut World<S>) { println(1) })
 }
 
 fn undo<S>(commands: &mut Commands<S>, query: &mut Query<(Entity, &Value), ()>)
-    where S: ecs::Get<Link>, S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
-    query.for_each() { entity, _ =>
-        commands.despawn(entity);
-        commands.insert(entity, (Link(entity),));
-        commands.remove<Value>(entity);
+where S: ecs::Get<Link>, S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
+    query.for_each() {
+        entity, _ =>
+            commands.despawn(entity);
+            commands.insert(entity, (Link(entity),));
+            commands.remove<Value>(entity);
     }
 }
 
 fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn main() -> i64 {
-    let mut app = App::new().register<Value>().add_systems(Update, parallel((first, second))).build();
+    let mut app = App::new()
+        .register<Value>()
+        .add_systems(Update, parallel((first, second)))
+        .build();
     app.emit(&Update);
     let mut values = Vec::new();
     let mut lowest = 1000;
-    app.world.query<(&Value,)>().for_each() { (v,) => Vec::push(&mut values, v.0); if(v.0 < lowest) { lowest = v.0 }; };
+    app
+        .world
+        .query<(&Value,)>()
+        .for_each() { (v,) => Vec::push(&mut values, v.0); if(v.0 < lowest) { lowest = v.0 }; };
     println(len_at(&values));
     println(lowest);
     println(fold(values, 0, fn(sum: i64, v: i64) -> i64 { sum + v }));

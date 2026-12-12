@@ -39,23 +39,48 @@ const DECORATOR: i64 = 14;
 const NONE: i64 = 0 - 1;
 
 pub fn legend() -> Json {
-    let names = ["keyword", "comment", "string", "number", "operator", "variable", "function", "type", "namespace", "typeParameter",
-        "parameter", "enumMember", "property", "method", "decorator"];
+    let names = [
+        "keyword",
+        "comment",
+        "string",
+        "number",
+        "operator",
+        "variable",
+        "function",
+        "type",
+        "namespace",
+        "typeParameter",
+        "parameter", "enumMember", "property", "method", "decorator"
+    ];
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < 15 }) { Vec::push(&mut out, Json::from_str(names[i])); i = i + 1 };
+    for(0..15) { i => Vec::push(&mut out, Json::from_str(names[i])) };
     Json::Array(out)
 }
 
 fn is_primitive(word: &str) -> Bool {
-    let words = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32", "f64", "char", "str"];
-    let mut found = false;
-    let mut i = 0;
-    while({ not(found) and { i < 14 } }) { found = words[i] == word; i = i + 1 };
-    found
+    let words = [
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "isize",
+        "usize",
+        "f32",
+        "f64",
+        "char",
+        "str"
+    ];
+    for(0..14) { i => if(words[i] == word) { return(true, @is_builtin_type) }; };
+    false
 }
 
-fn is_capital(word: &str) -> Bool { word.len() > 0 and { int(word.byte(0)) >= 65 } and { int(word.byte(0)) <= 90 } }
+fn is_capital(word: &str) -> Bool {
+    word.len() > 0 and { int(word.byte(0)) >= 65 } and { int(word.byte(0)) <= 90 }
+}
 
 // `MAX`, `NO_LIMIT`: a constant's name, not a constructor's.
 fn is_shouted(word: &str) -> Bool {
@@ -79,10 +104,15 @@ fn by_tokens(text: &str, t: Token, prev: Option<Token>, next: Option<Token>) -> 
         TokenKind::Lifetime => TYPE_PARAMETER,
         TokenKind::Ident =>
             let word = text.slice(t.start, t.end);
-            let after = fn(p: &str) { match(next) { Some(n) => text.slice(n.start, n.end) == p, None => false } };
+            let after = fn(p: &str) {
+                match(next) { Some(n) => text.slice(n.start, n.end) == p, None => false }
+            };
             if(is_keyword(word)) { KEYWORD }
             else if(is_primitive(word) or { is_capital(word) }) { TYPE }
-            else if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { FUNCTION }
+            else if(after("(")
+                or {
+                    match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false }
+                }) { FUNCTION }
             else if(after("::")) { NAMESPACE } else { VARIABLE },
         _ => NONE
     }
@@ -94,11 +124,12 @@ fn segment(t: &Tree, n: usize, i: usize) -> (Vec<usize>, usize) {
     let own = Tree::own_tokens(t, n);
     let mut segs = Vec::new();
     let mut at = 0;
-    for(0..own.len()) { k =>
-        if(t.tokens[own[k]].kind == TokenKind::Ident) {
-            if(own[k] == i) { at = segs.len() };
-            Vec::push(&mut segs, own[k])
-        };
+    for(0..own.len()) {
+        k =>
+            if(t.tokens[own[k]].kind == TokenKind::Ident) {
+                if(own[k] == i) { at = segs.len() };
+                Vec::push(&mut segs, own[k])
+            };
     };
     (segs, at)
 }
@@ -133,17 +164,25 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
     let word = Tree::token_text(t, i);
     let is_name = match(Tree::name(t, n)) { Some(m) => m == i, None => false };
     if(is_named_fn(k) or { k == Kind::EffectOp } or { k == Kind::Coerce }) {
-        if(is_name) { if(k == Kind::TraitFn or { k == Kind::Fn and { in_type(t, up, n) } }) { METHOD } else { FUNCTION } }
+        if(is_name) {
+            if(k == Kind::TraitFn or { k == Kind::Fn and { in_type(t, up, n) } }) { METHOD }
+            else { FUNCTION }
+        }
         // (`#[lang(key)] fn ..` in a trait: the attribute's words.)
-        else if(k == Kind::TraitFn and { word != "unsafe" } and { match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false } }) { DECORATOR }
+        else if(k == Kind::TraitFn and { word != "unsafe" }
+            and { match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false } }) {
+            DECORATOR
+        }
         else { NONE }
     }
-    else if(k == Kind::Struct or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Effect } or { k == Kind::TypeAlias }
-        or { k == Kind::TraitType } or { k == Kind::ImplType }) { if(is_name) { TYPE } else { NONE } }
+    else if(k == Kind::Struct or { k == Kind::Enum } or { k == Kind::Trait }
+        or { k == Kind::Effect } or { k == Kind::TypeAlias } or { k == Kind::TraitType }
+        or { k == Kind::ImplType }) { if(is_name) { TYPE } else { NONE } }
     else if(k == Kind::Variant) { if(is_name) { ENUM_MEMBER } else { NONE } }
     else if(k == Kind::Field) { if(is_name) { PROPERTY } else { NONE } }
     else if(k == Kind::Mod) { if(is_name) { NAMESPACE } else { NONE } }
-    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst } or { k == Kind::Let }) { if(is_name) { VARIABLE } else { NONE } }
+    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }
+        or { k == Kind::Let }) { if(is_name) { VARIABLE } else { NONE } }
     else if(k == Kind::GenericParam) { if(is_name) { TYPE_PARAMETER } else { NONE } }
     else if(k == Kind::NamePat or { k == Kind::MutPat } or { k == Kind::LetPat }) {
         let (segs, at) = segment(t, n, i);
@@ -158,28 +197,36 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) } else { ENUM_MEMBER }
     }
-    else if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) { record_path(t, n, i) }
+    else if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) {
+        record_path(t, n, i)
+    }
     // (A field named, or one written alone: what it binds or reads.)
-    else if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
+    else if(k == Kind::RecordField) {
+        if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE }
+    }
     else if(k == Kind::FieldExpr) {
-        if((n > 0 and { Tree::kind(t, up[n]) == Kind::CallExpr } and { Tree::child(t, up[n], Kind::ArgList).is_none() })
+        if((n > 0 and { Tree::kind(t, up[n]) == Kind::CallExpr }
+            and { Tree::child(t, up[n], Kind::ArgList).is_none() })
             or { word == "await" and { not(is_callee(t, up, n)) } }) { KEYWORD }
         else if(is_callee(t, up, n)) { METHOD } else { PROPERTY }
     }
     else if(k == Kind::LabelExpr or { k == Kind::LabelScope }) { TYPE_PARAMETER }
     // (`Type<A>::f`: the type's name, then what of it is named.)
-    else if(k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, up[n]) == Kind::TypePathExpr } and { up[n] + 1 == n }) {
+    else if(k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, up[n]) == Kind::TypePathExpr }
+        and { up[n] + 1 == n }) {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) } else { TYPE }
     }
     else if(k == Kind::TypePathExpr) {
-        if(is_capital(word)) { ENUM_MEMBER } else if(is_callee(t, up, n)) { FUNCTION } else { VARIABLE }
+        if(is_capital(word)) { ENUM_MEMBER }
+        else if(is_callee(t, up, n)) { FUNCTION } else { VARIABLE }
     }
     else if(k == Kind::NameExpr) {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) }
         else if(is_callee(t, up, n)) { if(is_capital(word)) { ENUM_MEMBER } else { FUNCTION } }
-        else if(is_capital(word)) { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } else { VARIABLE }
+        else if(is_capital(word)) { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } }
+        else { VARIABLE }
     }
     else if(k == Kind::PathType or { k == Kind::Bound }) {
         let (segs, at) = segment(t, n, i);
@@ -194,7 +241,9 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
         if(k2 + 1 < own.len() and { Tree::token_text(t, own[k2 + 1]) == "::" }) { leading(word) }
         else if(is_capital(word)) { TYPE } else { FUNCTION }
     }
-    else if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::Fixity }) { OPERATOR }
+    else if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::Fixity }) {
+        OPERATOR
+    }
     else if(k == Kind::Attr) { DECORATOR }
     else { NONE }
 }
@@ -211,33 +260,45 @@ fn record_path(t: &Tree, n: usize, i: usize) -> i64 {
     let word = Tree::token_text(t, i);
     let (segs, at) = segment(t, n, i);
     if(at + 1 < segs.len()) { leading(word) }
-    else if(at > 0 and { is_capital(Tree::token_text(t, segs[at - 1])) }) { ENUM_MEMBER } else { TYPE }
+    else if(at > 0 and { is_capital(Tree::token_text(t, segs[at - 1])) }) { ENUM_MEMBER }
+    else { TYPE }
 }
 
 // In each function's body, the names its parameters are named: its
 // parameters.
 fn parameters(t: &Tree, owner: &Vec<usize>, types: &mut Vec<i64>) {
-    for(0..t.nodes.len()) { f =>
-        let k = Tree::kind(t, f);
-        if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
-            match((Tree::child(t, f, Kind::Params), Tree::fn_body(t, f))) {
-                (Some(ps), Some(body)) =>
-                    let mut names = Vec::new();
-                    let mut i = t.nodes[ps].start;
-                    while({ i < t.nodes[ps].end }) { if(types[i] == PARAMETER) { Vec::push(&mut names, i) }; i = i + 1 };
-                    if(names.len() > 0) {
-                        let mut j = t.nodes[body].start;
-                        while({ j < t.nodes[body].end }) {
-                            if(types[j] == VARIABLE and { Tree::kind(t, owner[j]) == Kind::NameExpr } and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
-                                let word = Tree::token_text(t, j);
-                                for(0..names.len()) { m => if(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER }; }
-                            };
-                            j = j + 1
-                        }
-                    };,
-                _ => ()
-            }
-        };
+    for(0..t.nodes.len()) {
+        f =>
+            let k = Tree::kind(t, f);
+            if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
+                match((Tree::child(t, f, Kind::Params), Tree::fn_body(t, f))) {
+                    (Some(ps), Some(body)) =>
+                        let mut names = Vec::new();
+                        let mut i = t.nodes[ps].start;
+                        while({ i < t.nodes[ps].end }) {
+                            if(types[i] == PARAMETER) { Vec::push(&mut names, i) };
+                            i = i + 1
+                        };
+                        if(names.len() > 0) {
+                            let mut j = t.nodes[body].start;
+                            while({ j < t.nodes[body].end }) {
+                                if(types[j] == VARIABLE
+                                    and { Tree::kind(t, owner[j]) == Kind::NameExpr }
+                                    and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
+                                    let word = Tree::token_text(t, j);
+                                    for(0..names.len()) {
+                                        m =>
+                                            if(Tree::token_text(t, names[m]) == word) {
+                                                types[j] = PARAMETER
+                                            };
+                                    }
+                                };
+                                j = j + 1
+                            }
+                        };,
+                    _ => ()
+                }
+            };
     }
 }
 
@@ -249,8 +310,7 @@ fn types_of(t: &Tree) -> Vec<i64> {
     let count = t.tokens.len();
     let mut types = Vec::with_capacity(count);
     let mut prev: Option<Token> = None;
-    let mut i = 0;
-    while({ i < count }) {
+    for(0..count) { i =>
         let tok = t.tokens[i];
         let kind = if(tok.kind == TokenKind::Space) { NONE } else {
             // (The next token that is not trivia.)
@@ -259,21 +319,21 @@ fn types_of(t: &Tree) -> Vec<i64> {
             let next = if(j < count) { Some(t.tokens[j]) } else { None };
             let base = by_tokens(text, tok, prev, next);
             let okind = Tree::kind(t, owner[i]);
-            if(tok.kind == TokenKind::Op and { Tree::token_text(t, i) == "!" } and { okind == Kind::Attr }) {
+            if(tok.kind == TokenKind::Op and { Tree::token_text(t, i) == "!" }
+                and { okind == Kind::Attr }) {
                 NONE
-            } else if(tok.kind == TokenKind::Punct and { okind == Kind::RangeExpr or { okind == Kind::RangePat } }
+            } else if(tok.kind == TokenKind::Punct
+                and { okind == Kind::RangeExpr or { okind == Kind::RangePat } }
                 and { let tx = Tree::token_text(t, i); tx == "." or { tx == "=" } }) {
                 OPERATOR
-            } else if(base == VARIABLE or { base == FUNCTION } or { base == TYPE } or { base == NAMESPACE }
-                or { base == KEYWORD and { in_attr(t, &owner, i) } }) {
+            } else if(base == VARIABLE or { base == FUNCTION } or { base == TYPE }
+                or { base == NAMESPACE } or { base == KEYWORD and { in_attr(t, &owner, i) } }) {
                 let refined = by_tree(t, &up, owner[i], i);
                 if(refined == NONE) { base } else { refined }
             } else { base }
         };
         Vec::push(&mut types, kind);
-        if(not(is_trivia(tok.kind))) { prev = Some(tok) };
-        i = i + 1
-    };
+        if(not(is_trivia(tok.kind))) { prev = Some(tok) }; };
     parameters(t, &owner, &mut types);
     types
 }
@@ -287,29 +347,34 @@ pub fn semantic_tokens(s: &Source) -> Json {
     let mut data = Vec::new();
     let mut last_line = 0;
     let mut last_col = 0;
-    for(0..t.tokens.len()) { i =>
-        let tok = t.tokens[i];
-        let kind = types[i];
-        if(kind >= 0) {
-            // (A piece for each line it is on.)
-            let mut from = tok.start;
-            while({ from < tok.end }) {
-                let (line, col) = position(src, starts, from);
-                let le = line_end(src, starts, line);
-                let to = if(tok.end < le) { tok.end } else { le };
-                let (_, end_col) = position(src, starts, to);
-                if(end_col > col) {
-                    Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
-                    Vec::push(&mut data, Json::from_i64(if(line == last_line) { (col - last_col) as i64 } else { col as i64 }));
-                    Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
-                    Vec::push(&mut data, Json::from_i64(kind));
-                    Vec::push(&mut data, Json::from_i64(0));
-                    last_line = line;
-                    last_col = col
-                };
-                from = if(line + 1 < starts.len()) { starts[line + 1] } else { tok.end }
-            }
-        };
+    for(0..t.tokens.len()) {
+        i =>
+            let tok = t.tokens[i];
+            let kind = types[i];
+            if(kind >= 0) {
+                // (A piece for each line it is on.)
+                let mut from = tok.start;
+                while({ from < tok.end }) {
+                    let (line, col) = position(src, starts, from);
+                    let le = line_end(src, starts, line);
+                    let to = if(tok.end < le) { tok.end } else { le };
+                    let (_, end_col) = position(src, starts, to);
+                    if(end_col > col) {
+                        Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
+                        Vec::push(
+                            &mut data,
+                            Json::from_i64(if(line == last_line) { (col - last_col) as i64 }
+                            else { col as i64 })
+                        );
+                        Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
+                        Vec::push(&mut data, Json::from_i64(kind));
+                        Vec::push(&mut data, Json::from_i64(0));
+                        last_line = line;
+                        last_col = col
+                    };
+                    from = if(line + 1 < starts.len()) { starts[line + 1] } else { tok.end }
+                }
+            };
     };
     Json::Object(Vec::from_array([(String::from("data"), Json::Array(data))]))
 }

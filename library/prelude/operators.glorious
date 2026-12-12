@@ -1,4 +1,3 @@
-
 // Arithmetic and comparison are traits, so that every type of number has
 // them; `i64` and the scalar types do, below.
 infixl 6 +
@@ -63,7 +62,7 @@ infix 4 != ref ne
 #[lang(Eq)]
 pub trait Eq {
     fn ==(a: Self, b: Self) -> Bool { eq(&a, &b) }
-    fn !=(a: Self, b: Self) -> Bool { not (a == b) }
+    fn !=(a: Self, b: Self) -> Bool { not(a == b) }
     fn eq(a: &Self, b: &Self) -> Bool { *a == *b }
     fn ne(a: &Self, b: &Self) -> Bool { not eq(a, b) }
 }
@@ -74,17 +73,20 @@ pub trait Eq {
 fn __default_eq<T>(a: &T, b: &T) -> Bool where T: Use<[1, 1]> {
     if(comptime_ops::is_enum_of(a)) {
         let mut same = false;
-        comptime_ops::for_variants_pair(a, b) { _, pa, pb =>
-            same = true;
-            comptime_ops::for_fields_pair(pa, pb) { _, fa, fb =>
-                if(same) { same = Eq::eq(fa, fb) };
-            }
+        comptime_ops::for_variants_pair(a, b) {
+            _, pa, pb =>
+                same = true;
+                comptime_ops::for_fields_pair(pa, pb) {
+                    _, fa, fb =>
+                        if(same) { same = Eq::eq(fa, fb) };
+                }
         };
         same
     } else {
         let mut same = true;
-        comptime_ops::for_fields_pair(a, b) { _, fa, fb =>
-            if(same) { same = Eq::eq(fa, fb) };
+        comptime_ops::for_fields_pair(a, b) {
+            _, fa, fb =>
+                if(same) { same = Eq::eq(fa, fb) };
         };
         same
     }
@@ -92,8 +94,8 @@ fn __default_eq<T>(a: &T, b: &T) -> Bool where T: Use<[1, 1]> {
 pub trait Ord: Eq {
     fn <(Self, Self) -> Bool
     fn >(a: Self, b: Self) -> Bool { b < a }
-    fn <=(a: Self, b: Self) -> Bool { not (b < a) }
-    fn >=(a: Self, b: Self) -> Bool { not (a < b) }
+    fn <=(a: Self, b: Self) -> Bool { not(b < a) }
+    fn >=(a: Self, b: Self) -> Bool { not(a < b) }
     fn lt(a: &Self, b: &Self) -> Bool { *a < *b }
     fn gt(a: &Self, b: &Self) -> Bool { lt(b, a) }
     fn le(a: &Self, b: &Self) -> Bool { not lt(b, a) }
@@ -118,7 +120,9 @@ pub trait Step {
 #[lang(Spread)]
 pub trait Spread { fn spread_length() -> i64 }
 impl Spread for () { fn spread_length() -> i64 { 0 } }
-impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() } }
+impl<H, ..R> Spread for (H, ..R) where R: Spread {
+    fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() }
+}
 #[lang(spread_split)]
 pub fn spread_split<A, B>(t: (A, ..B)) -> (A, B) where B: Spread { spread_split(t) }
 #[lang(spread_cons)]
@@ -128,14 +132,20 @@ pub fn spread_snoc<B, X>(rest: B, last: X) -> (..B, X) where B: Spread { spread_
 #[lang(spread_split_as)]
 pub fn spread_split_as<L, A, B>(t: (A, ..B)) -> (A, B) where L: Spread { spread_split_as<L>(t) }
 #[lang(spread_cons_as)]
-pub fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread { spread_cons_as<L>(first, rest) }
+pub fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread {
+    spread_cons_as<L>(first, rest)
+}
 #[lang(spread_snoc_as)]
-pub fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { spread_snoc_as<L>(rest, last) }
+pub fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread {
+    spread_snoc_as<L>(rest, last)
+}
 // A callable called with a tuple's parts, `f(..t)`.
 #[lang(spread_call)]
-pub fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
+pub fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e
+where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
 #[lang(spread_call_as)]
-pub fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
+pub fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e
+where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
 // Scoped split of a reference to a non-empty tuple `&(H, ..R)` into `(&H, &R)`,
 // keeping the tail view strictly scoped so references cannot escape.
 #[lang(with_spread_ref)]
@@ -144,4 +154,3 @@ where
     F: Fn<(&'a H, &'a R), Output = Out, Effects = e> + Use<[1, 1]>,
     Out: Use<[1, 1]>
 { with_spread_ref(p, f) }
-

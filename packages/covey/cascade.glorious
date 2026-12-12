@@ -24,15 +24,23 @@ impl Eq for Attached {}
 impl Clone for Attached {}
 
 fn propagate(tree: &mut Query<(To<Attached, (&Global,)>, (&Local, &mut Global))>) {
-    tree.cascade() { (up, (local, mut global)) =>
-        global.0 = match(up) { Some((u,)) => u.0, None => 0 } + local.0;
+    tree.cascade() {
+        (up, (local, mut global)) =>
+            global.0 = match(up) { Some((u,)) => u.0, None => 0 } + local.0;
     }
 }
 
-fn global<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Global> { match(world.get<Global>(e)) { Some(g) => g.0, None => 0 - 1 } }
+fn global<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Global> {
+    match(world.get<Global>(e)) { Some(g) => g.0, None => 0 - 1 }
+}
 
 fn main() -> i64 {
-    let mut app = App::new().relation<Attached>().register<Local>().register<Global>().add_systems(Update, propagate).build();
+    let mut app = App::new()
+        .relation<Attached>()
+        .register<Local>()
+        .register<Global>()
+        .add_systems(Update, propagate)
+        .build();
     // (Children spawned before their parents: plain iteration would see
     // stale parents.)
     let leaf = app.world.spawn_bundle((Local(100), Global(0)));
@@ -41,13 +49,19 @@ fn main() -> i64 {
     discard(app.world.relate(leaf, Attached, mid));
     discard(app.world.relate(mid, Attached, root));
     app.emit(&Update);
-    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " "
+        + global(&app.world, mid).to_string().as_str() + " "
+        + global(&app.world, root).to_string().as_str());
     discard(app.world.insert(root, Local(2)));
     app.emit(&Update);
-    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " "
+        + global(&app.world, mid).to_string().as_str() + " "
+        + global(&app.world, root).to_string().as_str());
     // (The leaf moved to the root.)
     discard(app.world.relate(leaf, Attached, root));
     app.emit(&Update);
-    println(global(&app.world, leaf).to_string() + " " + global(&app.world, mid).to_string().as_str() + " " + global(&app.world, root).to_string().as_str());
+    println(global(&app.world, leaf).to_string() + " "
+        + global(&app.world, mid).to_string().as_str() + " "
+        + global(&app.world, root).to_string().as_str());
     0
 }

@@ -16,7 +16,13 @@ pub struct Source { pub tree: Tree, pub starts: Vec<usize> }
 // An open document: its URI, its path (the URI's where it is a file's, else
 // the URI), its source, the version the client gave it, and how many
 // diagnostics of it were published last.
-pub struct Doc { pub uri: String, pub path: String, pub src: Source, pub version: i64, pub shown: usize }
+pub struct Doc {
+    pub uri: String,
+    pub path: String,
+    pub src: Source,
+    pub version: i64,
+    pub shown: usize
+}
 
 pub fn source(text: String) -> Source {
     let starts = line_starts(text.as_bytes());
@@ -26,19 +32,32 @@ pub fn source(text: String) -> Source {
 pub fn text<'a>(s: &'a Source) -> &'a str { s.tree.text.as_str() }
 
 fn pos_json(p: (usize, usize)) -> Json {
-    Json::Object(Vec::from_array([member("line", Json::from_i64(p.0 as i64)), member("character", Json::from_i64(p.1 as i64))]))
+    Json::Object(Vec::from_array([
+        member("line", Json::from_i64(p.0 as i64)),
+        member("character", Json::from_i64(p.1 as i64))
+    ]))
 }
 
 // The protocol's range of the bytes `from..to` of a text.
 pub fn range_json(src: &[u8], starts: &Vec<usize>, from: usize, to: usize) -> Json {
-    Json::Object(Vec::from_array([member("start", pos_json(position(src, starts, from))), member("end", pos_json(position(src, starts, to)))]))
+    Json::Object(Vec::from_array([
+        member("start", pos_json(position(src, starts, from))),
+        member("end", pos_json(position(src, starts, to)))
+    ]))
 }
 
-pub fn range(s: &Source, from: usize, to: usize) -> Json { range_json(text(s).as_bytes(), &s.starts, from, to) }
+pub fn range(s: &Source, from: usize, to: usize) -> Json {
+    range_json(text(s).as_bytes(), &s.starts, from, to)
+}
 
 // The byte a position of the protocol (`{"line", "character"}`) is at.
 pub fn byte_at(s: &Source, p: &Json) -> usize {
-    let get = fn(name: &str) { match(Json::get(p, name)) { Some(v) => match(Json::as_i64(v)) { Some(n) => n, None => 0 }, None => 0 } };
+    let get = fn(name: &str) {
+        match(Json::get(p, name)) {
+            Some(v) => Json::as_i64(v) else { 0 },
+            None => 0
+        }
+    };
     byte_of(text(s).as_bytes(), &s.starts, get("line"), get("character"))
 }
 
@@ -51,13 +70,12 @@ pub fn parents(t: &Tree) -> Vec<usize> {
     let mut out = Vec::with_capacity(n);
     // (The nodes open at each one, the innermost last: those it is inside.)
     let mut open: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while({ i < n }) {
-        while({ open.len() > 0 and { open[open.len() - 1] + t.nodes[open[open.len() - 1]].size < i } }) { Vec::pop(&mut open); () };
+    for(0..n) { i =>
+        while({
+            open.len() > 0 and { open[open.len() - 1] + t.nodes[open[open.len() - 1]].size < i }
+        }) { Vec::pop(&mut open); () };
         Vec::push(&mut out, if(open.len() > 0) { open[open.len() - 1] } else { i });
-        Vec::push(&mut open, i);
-        i = i + 1
-    };
+        Vec::push(&mut open, i) };
     out
 }
 
@@ -70,16 +88,16 @@ pub fn owners(t: &Tree) -> Vec<usize> {
     // (The nodes are in the order they start: each pushed at its first
     // token, popped past its last; a node of no tokens never.)
     let mut c = 0;
-    let mut i = 0;
-    while({ i < count }) {
-        while({ open.len() > 0 and { t.nodes[open[open.len() - 1]].end <= i } }) { Vec::pop(&mut open); () };
+    for(0..count) { i =>
+        while({ open.len() > 0 and { t.nodes[open[open.len() - 1]].end <= i } }) {
+            Vec::pop(&mut open);
+            ()
+        };
         while({ c < t.nodes.len() and { t.nodes[c].start <= i } }) {
             if(t.nodes[c].end > i) { Vec::push(&mut open, c) };
             c = c + 1
         };
-        Vec::push(&mut out, if(open.len() > 0) { open[open.len() - 1] } else { 0 });
-        i = i + 1
-    };
+        Vec::push(&mut out, if(open.len() > 0) { open[open.len() - 1] } else { 0 }) };
     out
 }
 
@@ -107,20 +125,59 @@ pub fn token_under(t: &Tree, at: usize) -> Option<usize> {
         None => None,
         Some(i) =>
             let tok = t.tokens[i];
-            if(i > 0 and { tok.start == at } and { not(is_word(tok.kind)) } and { is_word(t.tokens[i - 1].kind) }) { Some(i - 1) } else { Some(i) }
+            if(i > 0 and { tok.start == at } and { not(is_word(tok.kind)) }
+                and { is_word(t.tokens[i - 1].kind) }) { Some(i - 1) } else { Some(i) }
     }
 }
 
 // A name the language keeps for itself.
 pub fn is_keyword(word: &str) -> Bool {
-    let words = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
-        "mod", "pub", "use", "const", "type", "where", "for", "in", "as", "unsafe", "extern", "return", "tail", "true",
-        "false", "self", "Self", "super", "crate", "dyn", "static", "coerce", "infixl", "infixr", "prefix", "loop", "break", "continue",
-        "move", "defer", "is", "comptime"];
-    let mut found = false;
-    let mut i = 0;
-    while({ not(found) and { i < 45 } }) { found = words[i] == word; i = i + 1 };
-    found
+    let words = [
+        "fn",
+        "let",
+        "mut",
+        "if",
+        "else",
+        "while",
+        "match",
+        "handle",
+        "effect",
+        "struct",
+        "enum",
+        "impl",
+        "trait",
+        "mod",
+        "pub",
+        "use",
+        "const",
+        "type",
+        "where",
+        "for",
+        "in",
+        "as",
+        "unsafe",
+        "extern",
+        "return",
+        "tail",
+        "true",
+        "false",
+        "self",
+        "Self",
+        "super",
+        "crate",
+        "dyn",
+        "static",
+        "coerce",
+        "infixl",
+        "infixr",
+        "prefix",
+        "loop",
+        "break",
+        "continue",
+        "move", "defer", "is", "comptime"
+    ];
+    for(0..45) { i => if(words[i] == word) { return(true, @is_keyword) }; };
+    false
 }
 
 // Whether a token is an identifier or lifetime (including prelude names styled as keywords).
@@ -128,12 +185,17 @@ pub fn is_word_token(t: &Tree, i: usize) -> Bool { is_word(t.tokens[i].kind) }
 
 // Whether a token is a name the program gives (not a keyword).
 pub fn is_name(t: &Tree, i: usize) -> Bool {
-    is_word(t.tokens[i].kind) and { t.tokens[i].kind == TokenKind::Lifetime or { not(is_keyword(Tree::token_text(t, i))) } }
+    is_word(t.tokens[i].kind)
+        and {
+            t.tokens[i].kind == TokenKind::Lifetime or { not(is_keyword(Tree::token_text(t, i))) }
+        }
 }
 
 // Is a node of this kind a function with a name (an item's, an
 // implementation's or a trait's, or one in a block)?
-pub fn is_named_fn(k: Kind) -> Bool { k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn } }
+pub fn is_named_fn(k: Kind) -> Bool {
+    k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }
+}
 
 // Whether token `i` is part of an attribute (`#[...]` / `#![...]`, or a
 // `#[lang(key)]` written on a trait's function).
@@ -143,16 +205,23 @@ pub fn in_attr(t: &Tree, owner: &Vec<usize>, i: usize) -> Bool {
     k == Kind::Attr or {
         k == Kind::TraitFn
             and { match(Tree::own_token(t, n, "#")) { Some(h) => i >= h, None => false } }
-            and { match(Tree::own_token(t, n, "]")) { Some(c) => i <= c, None => match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false } } }
+            and {
+                match(Tree::own_token(t, n, "]")) {
+                    Some(c) => i <= c,
+                    None => match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false }
+                }
+            }
     }
 }
 
 // Is a node of this kind a declaration with a name (`Tree::name`)?
 pub fn is_declaration(k: Kind) -> Bool {
-    is_named_fn(k) or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Variant } or { k == Kind::Trait }
-        or { k == Kind::Effect } or { k == Kind::EffectOp } or { k == Kind::TypeAlias } or { k == Kind::Const } or { k == Kind::Let }
-        or { k == Kind::Mod } or { k == Kind::TraitType } or { k == Kind::TraitConst } or { k == Kind::ImplType } or { k == Kind::ImplConst }
-        or { k == Kind::Field } or { k == Kind::GenericParam } or { k == Kind::Coerce }
+    is_named_fn(k) or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Variant }
+        or { k == Kind::Trait } or { k == Kind::Effect } or { k == Kind::EffectOp }
+        or { k == Kind::TypeAlias } or { k == Kind::Const } or { k == Kind::Let }
+        or { k == Kind::Mod } or { k == Kind::TraitType } or { k == Kind::TraitConst }
+        or { k == Kind::ImplType } or { k == Kind::ImplConst } or { k == Kind::Field }
+        or { k == Kind::GenericParam } or { k == Kind::Coerce }
 }
 
 // A text with each byte that is not part of a whole UTF-8 character (as a
@@ -163,18 +232,26 @@ pub fn whole_chars(text: &str) -> String {
     let mut i = 0;
     while({ i < b.len() }) {
         let lead = int(b[i]);
-        let w = if(lead < 128) { 1 } else if(lead >= 194 and { lead < 224 }) { 2 } else if(lead >= 224 and { lead < 240 }) { 3 } else if(lead >= 240 and { lead < 245 }) { 4 } else { 0 };
+        let w = if(lead < 128) { 1 }
+        else if(lead >= 194 and { lead < 224 }) { 2 }
+        else if(lead >= 224 and { lead < 240 }) { 3 }
+        else if(lead >= 240 and { lead < 245 }) { 4 } else { 0 };
         let mut whole = w > 0 and { i + w <= b.len() };
         let mut k = 1;
-        while({ whole and { k < w } }) { let c = int(b[i + k]); whole = c >= 128 and { c < 192 }; k = k + 1 };
+        while({ whole and { k < w } }) {
+            let c = int(b[i + k]);
+            whole = c >= 128 and { c < 192 };
+            k = k + 1
+        };
         if(whole) {
-            let mut k2 = 0;
-            while({ k2 < w }) { Vec::push(&mut out, b[i + k2]); k2 = k2 + 1 };
+            for(0..w) { k2 => Vec::push(&mut out, b[i + k2]) };
             i = i + w
         } else {
-            Vec::push(&mut out, u8(239)); Vec::push(&mut out, u8(191)); Vec::push(&mut out, u8(189));
+            Vec::push(&mut out, u8(239));
+            Vec::push(&mut out, u8(191));
+            Vec::push(&mut out, u8(189));
             i = i + 1
         }
     };
-    match(String::from_utf8(out)) { Ok(t) => t, Err(_) => String::new() }
+    String::from_utf8(out) else { _ => String::new() }
 }

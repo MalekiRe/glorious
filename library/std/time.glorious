@@ -46,9 +46,8 @@ impl Duration {
     // Rust's `Duration::new`: a second or more of nanoseconds is carried
     // into the seconds; more seconds than a `u64` holds stops the program.
     pub fn new(seconds: u64, nanos: u32) -> Self {
-        match(Duration::from_total(wide(seconds) * NANOS_PER_SEC + to(nanos))) {
-            Some(d) => d,
-            None => abort("overflow in Duration::new")
+        Duration::from_total(wide(seconds) * NANOS_PER_SEC + to(nanos)) else {
+            abort("overflow in Duration::new")
         }
     }
     pub fn from_secs(seconds: u64) -> Self { Self { seconds: seconds, nanos: 0u32 } }
@@ -80,9 +79,8 @@ impl Duration {
     }
     // Rust's `Duration::from_secs_f64`: aborts on negative, NaN, or overflow.
     pub fn from_secs_f64(seconds: f64) -> Self {
-        match(Duration::try_from_secs_f64(seconds)) {
-            Ok(d) => d,
-            Err(_) => abort("invalid float in Duration::from_secs_f64")
+        Duration::try_from_secs_f64(seconds) else {
+            _ => abort("invalid float in Duration::from_secs_f64")
         }
     }
     // Every nanosecond of it.
@@ -132,10 +130,10 @@ impl Duration {
         else { Some(Duration::of_total(Duration::total(value) / to(by))) }
     }
     pub fn saturating_add(left: Self, right: Self) -> Self {
-        match(Duration::checked_add(left, right)) { Some(d) => d, None => Duration::MAX }
+        Duration::checked_add(left, right) else { Duration::MAX }
     }
     pub fn saturating_sub(left: Self, right: Self) -> Self {
-        match(Duration::checked_sub(left, right)) { Some(d) => d, None => Duration::ZERO }
+        Duration::checked_sub(left, right) else { Duration::ZERO }
     }
     pub fn compare(left: Self, right: Self) -> Ordering {
         if(left.seconds < right.seconds) { Ordering::Less } else {
@@ -158,18 +156,12 @@ impl Clone for Duration { fn clone(d: &Duration) -> Duration { *d } }
 impl Add for Duration {
     type Output = Duration;
     fn +(a: Duration, b: Duration) -> Duration {
-        match(Duration::checked_add(a, b)) {
-            Some(d) => d,
-            None => abort("overflow in Duration addition")
-        }
+        Duration::checked_add(a, b) else { abort("overflow in Duration addition") }
     }
 }
 impl Sub for Duration {
     fn -(a: Duration, b: Duration) -> Duration {
-        match(Duration::checked_sub(a, b)) {
-            Some(d) => d,
-            None => abort("underflow in Duration subtraction")
-        }
+        Duration::checked_sub(a, b) else { abort("underflow in Duration subtraction") }
     }
 }
 impl Display for Duration {
@@ -202,10 +194,7 @@ impl Instant {
     // Now, by the clock that only goes forward. (A clock that says it is
     // before it began stops the program.)
     pub fn now() -> Self / {Clock} {
-        match(monotonic_now()) {
-            Ok(at) => at,
-            Err(_) => abort("the monotonic clock is before its origin")
-        }
+        monotonic_now() else { _ => abort("the monotonic clock is before its origin") }
     }
     // How long ago this was, by the clock that only goes forward: none, if
     // it is later than now.
@@ -237,7 +226,7 @@ impl Instant {
     }
     // None where `earlier` is later, or on another clock.
     pub fn saturating_duration_since(value: Self, earlier: Self) -> Duration {
-        match(Instant::duration_since(value, earlier)) { Ok(d) => d, Err(_) => Duration::ZERO }
+        Instant::duration_since(value, earlier) else { _ => Duration::ZERO }
     }
     pub fn compare(left: Self, right: Self) -> Result<Ordering, TimeError> {
         if(left.clock != right.clock) { Err(TimeError::DifferentClock) }
@@ -256,10 +245,7 @@ impl Clone for Instant { fn clone(v: &Instant) -> Instant { *v } }
 impl Add<Duration> for Instant {
     type Output = Instant;
     fn +(a: Instant, d: Duration) -> Instant {
-        match(Instant::checked_add(a, d)) {
-            Ok(t) => t,
-            Err(_) => abort("overflow in Instant + Duration")
-        }
+        Instant::checked_add(a, d) else { _ => abort("overflow in Instant + Duration") }
     }
 }
 impl Debug for Instant {
@@ -302,10 +288,7 @@ impl SystemTime {
     pub fn duration_since_epoch(value: Self) -> Duration { value.since }
     // Now, by the calendar's clock. (One set before 1970 stops the program.)
     pub fn now() -> Self / {Clock} {
-        match(system_now()) {
-            Ok(at) => at,
-            Err(_) => abort("the system clock is before 1970")
-        }
+        system_now() else { _ => abort("the system clock is before 1970") }
     }
     pub fn duration_since(value: Self, earlier: Self) -> Result<Duration, SystemTimeError> {
         match(Duration::checked_sub(value.since, earlier.since)) {

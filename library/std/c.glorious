@@ -34,13 +34,22 @@ pub unsafe fn write_byte(at: usize, b: u8) { ptr_write(at, 8, int(b)) }
 
 // Bytes one after another (an array, a `[u8; N]`, a `Vec<u8>`, a slice)
 // at an address.
-pub unsafe fn write_bytes<A>(at: usize, bytes: &A) where A: Indexed<Element = u8> { write_from(at, bytes, 0) }
+pub unsafe fn write_bytes<A>(at: usize, bytes: &A) where A: Indexed<Element = u8> {
+    write_from(at, bytes, 0)
+}
 unsafe fn write_from<A>(at: usize, bytes: &A, i: usize) where A: Indexed<Element = u8> {
-    if(i < size_at(bytes)) { write_byte(at, *element_at(bytes, i)); tail write_from(at + 1usize, bytes, i + 1) };
+    if(i < size_at(bytes)) {
+        write_byte(at, *element_at(bytes, i));
+        tail write_from(at + 1usize, bytes, i + 1)
+    };
 }
 
 // So many bytes from an address.
-pub unsafe fn read_bytes(at: usize, n: usize) -> Vec<u8> { let mut out = Vec::with_capacity(n); vec_append_raw(&mut out, at, n); out }
+pub unsafe fn read_bytes(at: usize, n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n);
+    vec_append_raw(&mut out, at, n);
+    out
+}
 
 // A text as C has it: its bytes and a zero after them, in memory that is the
 // caller's to `free`.
@@ -53,7 +62,9 @@ pub unsafe fn c_string(text: &str) -> usize {
 }
 
 // The text C has at an address: the bytes up to a zero, if they are UTF-8.
-pub unsafe fn text_at(at: usize) -> Option<String> { match(String::from_utf8(read_bytes(at, strlen(at)))) { Ok(text) => Some(text), Err(_) => None } }
+pub unsafe fn text_at(at: usize) -> Option<String> {
+    match(String::from_utf8(read_bytes(at, strlen(at)))) { Ok(text) => Some(text), Err(_) => None }
+}
 
 // How much memory, and how it has to be placed: the library specification's
 // `Layout` (22.1). Sizes are whole numbers here.
@@ -62,7 +73,7 @@ pub enum LayoutError { ZeroAlignment, NonPowerOfTwoAlignment, SizeOverflow }
 pub enum AllocError { Exhausted, UnsupportedAlignment, LimitExceeded }
 
 fn power_of_two(n: usize) -> Bool {
-    if(n == 1) { true } else { if(n % 2 == 0) { power_of_two(n / 2) } else { false } }
+    if(n == 1) { true } else if(n % 2 == 0) { power_of_two(n / 2) } else { false }
 }
 
 // The next multiple of `align` at or after `n`.
@@ -104,17 +115,23 @@ pub fn allocate(layout: Layout) -> Result<Allocation, AllocError> {
     if(layout.align > 4096) { Err(UnsupportedAlignment) } else {
         // (C wants a size that is a multiple of the alignment, and not none.)
         let asked = rounded(if(layout.size == 0) { 1 } else { layout.size }, layout.align);
+        // SAFETY: `asked` is rounded up to a non-zero multiple of `layout.align` as required by `aligned_alloc`.
         let at = unsafe { aligned_alloc(layout.align, asked) };
         if(at == 0usize) { Err(Exhausted) } else { Ok(Allocation { at: at, layout: layout }) }
     }
 }
 
 impl Allocation {
-    pub fn layout(value: &Self) -> Layout { Layout { size: value.layout.size, align: value.layout.align } }
+    pub fn layout(value: &Self) -> Layout {
+        Layout { size: value.layout.size, align: value.layout.align }
+    }
     // Where the memory is.
     pub fn as_ptr(value: &Self) -> usize { value.at }
     // The memory given back.
-    pub fn release(value: Self) { match(value) { Allocation { at, layout } => unsafe { free(at) } } }
+    pub fn release(value: Self) {
+        // SAFETY: `at` was allocated by `aligned_alloc` and `Allocation` is linear so it is freed once.
+        match(value) { Allocation { at, layout } => unsafe { free(at) } }
+    }
 }
 
 // C's own truth value: a byte that is nothing or one. Not `Bool`. Laid out
@@ -141,7 +158,9 @@ pub unsafe fn ptr_write_bytes(at: usize, byte: u8, count: usize) { memset(at, to
 // share bytes.
 pub unsafe fn ptr_copy(from: usize, to_: usize, count: usize) { memmove(to_, from, count); }
 // The same where they share none.
-pub unsafe fn ptr_copy_nonoverlapping(from: usize, to_: usize, count: usize) { memcpy(to_, from, count); }
+pub unsafe fn ptr_copy_nonoverlapping(from: usize, to_: usize, count: usize) {
+    memcpy(to_, from, count);
+}
 
 // Where a zero byte was found that should not be there.
 pub struct NulError { pub position: usize }
@@ -178,10 +197,14 @@ impl<'a> CStr<'a> {
     // The bytes without the zero, and with it.
     pub fn bytes(value: Self) -> &'a [u8] {
         let all = value.bytes;
-        if(all.len() == 0) { all } else { match(all.sub(0, all.len() - 1)) { Some(found) => found, None => all } }
+        if(all.len() == 0) { all } else {
+            all.sub(0, all.len() - 1) else { all }
+        }
     }
     pub fn bytes_with_nul(value: Self) -> &'a [u8] { value.bytes }
-    pub fn len(value: &Self) -> usize { if(value.bytes.len() == 0) { 0 } else { value.bytes.len() - 1 } }
+    pub fn len(value: &Self) -> usize {
+        if(value.bytes.len() == 0) { 0 } else { value.bytes.len() - 1 }
+    }
     // The text, if the bytes are UTF-8.
     pub fn to_str(value: Self) -> Option<&'a str> {
         match(std::text::from_utf8(CStr::bytes(value))) { Ok(text) => Some(text), Err(_) => None }
@@ -193,7 +216,9 @@ impl<'a> CStr<'a> {
 // be read.
 pub unsafe fn bytes_at(at: usize, maximum_length: usize) -> Result<Vec<u8>, CStrError> {
     let mut out = Vec::new();
-    if(until_zero(at, maximum_length, &mut out)) { Ok(out) } else { Err(CStrError::MissingTerminator) }
+    if(until_zero(at, maximum_length, &mut out)) { Ok(out) } else {
+        Err(CStrError::MissingTerminator)
+    }
 }
 unsafe fn until_zero(at: usize, left: usize, out: &mut Vec<u8>) -> Bool {
     if(left <= 0) { false } else {
@@ -220,35 +245,48 @@ impl CString {
                 Ok(layout) => match(allocate(layout)) { Err(_) => None, Ok(m) => Some(m) }
             }
         };
-        let position = match(zero) { Some(at) => at, None => n };
+        let position = zero else { n };
         CString::made(bytes, memory, n, position)
     }
-    fn made(bytes: Vec<u8>, memory: Option<Allocation>, n: usize, position: usize) -> Result<Self, Rejected<Vec<u8>, NulError>> {
+    fn made(
+        bytes: Vec<u8>,
+        memory: Option<Allocation>,
+        n: usize,
+        position: usize
+    ) -> Result<Self, Rejected<Vec<u8>, NulError>> {
         match(memory) {
             None => Err(Rejected { value: bytes, error: NulError { position: position } }),
             Some(memory) =>
                 let mut all = bytes;
                 Vec::push(&mut all, 0u8);
+                // SAFETY: `memory` was allocated for `n + 1` bytes matching `all.len()` (including NUL terminator).
                 unsafe { write_bytes(Allocation::as_ptr(&memory), &all) };
                 Ok(Self { memory: memory, length: n })
         }
     }
     pub fn from_str(text: &str) -> Result<Self, NulError> {
-        match(CString::from_vec(text.as_bytes().to_vec())) { Ok(found) => Ok(found), Err(rejected) => Err(rejected.error) }
+        match(CString::from_vec(text.as_bytes().to_vec())) {
+            Ok(found) => Ok(found),
+            Err(rejected) => Err(rejected.error)
+        }
     }
     // Where C can read it, for as long as this is kept.
     pub fn as_ptr(value: &Self) -> usize { Allocation::as_ptr(&value.memory) }
     pub fn len(value: &Self) -> usize { value.length }
-    pub fn release(value: Self) { match(value) { CString { memory, length: _ } => Allocation::release(memory) } }
+    pub fn release(value: Self) {
+        match(value) { CString { memory, length: _ } => Allocation::release(memory) }
+    }
     // Its bytes, without the zero and with it; the memory is given back.
     pub fn into_bytes(value: Self) -> Vec<u8> {
         match(value) { CString { memory, length } =>
+            // SAFETY: `memory` holds at least `length + 1` initialized bytes owned by `CString`.
             let bytes = unsafe { read_bytes(Allocation::as_ptr(&memory), length) };
             Allocation::release(memory);
             bytes }
     }
     pub fn into_bytes_with_nul(value: Self) -> Vec<u8> {
         match(value) { CString { memory, length } =>
+            // SAFETY: `memory` holds at least `length + 1` initialized bytes owned by `CString`.
             let bytes = unsafe { read_bytes(Allocation::as_ptr(&memory), length + 1) };
             Allocation::release(memory);
             bytes }

@@ -12,8 +12,9 @@ fn redeem(t: Ticket) -> i64 {
 }
 
 fn evens_up_to(limit: i64) -> () / {Yield<i64>} {
-    for(0i64..=limit) { i =>
-        if((i & 1i64) == 0i64) { yield(i) };
+    for(0i64..=limit) {
+        i =>
+            if((i & 1i64) == 0i64) { yield(i) };
     }
 }
 
@@ -42,8 +43,9 @@ fn main() / {Console} {
     let ada_score = scores[&k];
 
     // 3. `for(...) else { ... }` over a `gen { ... }` generator with early `break`
-    let first_gt5 = for(gen { evens_up_to(20i64) }) { v =>
-        if(v > 5i64) { break(v) };
+    let first_gt5 = for(gen { evens_up_to(20i64) }) {
+        v =>
+            if(v > 5i64) { break(v) };
     } else { -1i64 };
 
     // 4. Linear-safe `for_all` over `Vec<Ticket>` (`Use<[1, 1]>`)
@@ -57,5 +59,6 @@ fn main() / {Console} {
     let doubled = parse_and_double("21") else { _ => -1i64 };
     let mask = (~0u8) & 0x0fu8;
 
-    println("mid=" + mid_sum + " str=" + prefix + " map=" + ada_score + " gen=" + first_gt5 + " lin=" + ticket_sum + " try=" + doubled + " mask=" + mask)
+    println("mid=" + mid_sum + " str=" + prefix + " map=" + ada_score + " gen=" + first_gt5
+        + " lin=" + ticket_sum + " try=" + doubled + " mask=" + mask)
 }

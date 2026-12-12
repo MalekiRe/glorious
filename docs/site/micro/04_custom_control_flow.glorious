@@ -9,8 +9,9 @@ where F: Fn<(), Output = (), Effects = E> {
 
 fn retry<T, Err, F, E: EffectRow>(attempts: usize, body: F) -> Result<T, Err> / E
 where F: Fn<(usize,), Output = Result<T, Err>, Effects = E> {
-    for(1usize..attempts) { i =>
-        if(body(i)) { v => return(Ok(v), @retry) };
+    for(1usize..attempts) {
+        i =>
+            if(body(i)) { v => return(Ok(v), @retry) };
     };
     body(attempts)
 }
@@ -20,10 +21,11 @@ fn main() / {Console} {
         println("unless: condition was false, ran body")
     };
 
-    let outcome = retry(3) { attempt =>
-        println("attempt #" + attempt.to_string() + "...");
-        if(attempt == 3) { Ok("connected") }
-        else { Err("timeout") }
+    let outcome = retry(3) {
+        attempt =>
+            println("attempt #" + attempt.to_string() + "...");
+            if(attempt == 3) { Ok("connected") }
+            else { Err("timeout") }
     };
     let status = outcome else { err => err };
     println("result: " + status)

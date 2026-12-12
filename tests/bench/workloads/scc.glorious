@@ -8,7 +8,10 @@ use std::collections::{VecDeque};
 
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
 }
 
 // Edges by their source: those of `u` are `targets[starts[u]..starts[u + 1]]`.
@@ -20,20 +23,15 @@ impl Graph {
     fn from_edges(n: usize, from: &Vec<usize>, to: &Vec<usize>) -> Graph {
         let mut starts: Vec<usize> = Vec::new();
         starts.resize(n + 1, 0);
-        let mut e = 0;
-        while({ e < from.len() }) { starts[from[e] + 1] = starts[from[e] + 1] + 1; e = e + 1 };
-        let mut u = 0;
-        while({ u < n }) { starts[u + 1] = starts[u + 1] + starts[u]; u = u + 1 };
+        for(0..from.len()) { e => starts[from[e] + 1] = starts[from[e] + 1] + 1 };
+        for(0..n) { u => starts[u + 1] = starts[u + 1] + starts[u] };
         let mut fill = starts.clone();
         let mut targets: Vec<usize> = Vec::new();
         targets.resize(to.len(), 0);
-        let mut k = 0;
-        while({ k < from.len() }) {
+        for(0..from.len()) { k =>
             let at = fill[from[k]];
             targets[at] = to[k];
-            fill[from[k]] = at + 1;
-            k = k + 1
-        };
+            fill[from[k]] = at + 1 };
         Graph { starts: starts, targets: targets }
     }
 }
@@ -43,19 +41,15 @@ impl Graph {
 fn generate(rng: &mut Rng, n: usize, degree: usize) -> Graph {
     let mut from = Vec::with_capacity(n * degree);
     let mut to = Vec::with_capacity(n * degree);
-    let mut u = 0;
-    while({ u < n }) {
+    for(0..n) { u =>
         let block = u / 100;
-        let mut k = 0;
-        while({ k < degree }) {
+        for(0..degree) { k =>
             let r = rng.next();
             let v = if(r % 8 < 5) { block * 100 + (rng.next() as usize) % 100 }
-                else { if(r % 8 < 7) { u + 1 + (rng.next() as usize) % 300 } else { u + (rng.next() as usize) % (n - u) } };
-            if(v < n) { from.push(u); to.push(v) };
-            k = k + 1
-        };
-        u = u + 1
-    };
+            else if(r % 8 < 7) { u + 1 + (rng.next() as usize) % 300 } else {
+                u + (rng.next() as usize) % (n - u)
+            };
+            if(v < n) { from.push(u); to.push(v) }; } };
     Graph::from_edges(n, &from, &to)
 }
 
@@ -81,8 +75,7 @@ fn components(g: &Graph) -> Components {
     let mut stack: Vec<usize> = Vec::new();
     let mut calls: Vec<Frame> = Vec::new();
     let mut next_index = 0;
-    let mut root = 0;
-    while({ root < n }) {
+    for(0..n) { root =>
         if(index[root] == NONE) {
             index[root] = next_index;
             low[root] = next_index;
@@ -104,7 +97,7 @@ fn components(g: &Graph) -> Components {
                         stack.push(v);
                         on_stack[v] = true;
                         calls.push(Frame { node: v, edge: g.starts[v] })
-                    } else { if(on_stack[v] and { index[v] < low[u] }) { low[u] = index[v] } else { () } }
+                    } else { if(on_stack[v] and { index[v] < low[u] }) { low[u] = index[v] }; }
                 } else {
                     calls.pop();
                     if(low[u] == index[u]) {
@@ -125,13 +118,11 @@ fn components(g: &Graph) -> Components {
                     };
                     if(not calls.is_empty()) {
                         let parent = calls[calls.len() - 1].node;
-                        if(low[u] < low[parent]) { low[parent] = low[u] } else { () }
-                    } else { () }
+                        if(low[u] < low[parent]) { low[parent] = low[u] };
+                    };
                 }
             }
-        };
-        root = root + 1
-    };
+        }; };
     Components { of: of, sizes: sizes }
 }
 
@@ -140,23 +131,19 @@ fn heaviest_chain(g: &Graph, comps: &Components) -> usize {
     let c = comps.sizes.len();
     let mut from = Vec::new();
     let mut to = Vec::new();
-    let mut u = 0;
-    while({ u < g.nodes() }) {
+    for(0..g.nodes()) { u =>
         let mut e = g.starts[u];
         while({ e < g.starts[u + 1] }) {
             let a = comps.of[u];
             let b = comps.of[g.targets[e]];
             if(a != b) { from.push(a); to.push(b) };
             e = e + 1
-        };
-        u = u + 1
-    };
+        } };
     let dag = Graph::from_edges(c, &from, &to);
     let mut weight: Vec<usize> = Vec::new();
     weight.resize(c, 0);
     let mut best = 0;
-    let mut k = 0;
-    while({ k < c }) {
+    for(0..c) { k =>
         let mut most = 0;
         let mut e = dag.starts[k];
         while({ e < dag.starts[k + 1] }) {
@@ -165,9 +152,7 @@ fn heaviest_chain(g: &Graph, comps: &Components) -> usize {
             e = e + 1
         };
         weight[k] = most + comps.sizes[k];
-        if(weight[k] > best) { best = weight[k] };
-        k = k + 1
-    };
+        if(weight[k] > best) { best = weight[k] }; };
     best
 }
 
@@ -183,20 +168,17 @@ fn breadth_first(g: &Graph, source: usize) -> (usize, usize, usize) {
     let mut total = 0;
     let mut deepest = 0;
     while({ not queue.is_empty() }) {
-        match(queue.pop_front()) {
-            Some(u) =>
-                reached = reached + 1;
-                let d = depth[u];
-                total = total + d;
-                if(d > deepest) { deepest = d };
-                let mut e = g.starts[u];
-                while({ e < g.starts[u + 1] }) {
-                    let v = g.targets[e];
-                    if(depth[v] == NONE) { depth[v] = d + 1; queue.push_back(v) };
-                    e = e + 1
-                },
-            None => ()
-        }
+        if(queue.pop_front()) { u =>
+            reached = reached + 1;
+            let d = depth[u];
+            total = total + d;
+            if(d > deepest) { deepest = d };
+            let mut e = g.starts[u];
+            while({ e < g.starts[u + 1] }) {
+                let v = g.targets[e];
+                if(depth[v] == NONE) { depth[v] = d + 1; queue.push_back(v) };
+                e = e + 1
+            } };
     };
     (reached, total, deepest)
 }
@@ -208,12 +190,9 @@ fn main() -> i64 {
     let comps = components(&g);
     let mut largest = 0;
     let mut single = 0;
-    let mut k = 0;
-    while({ k < comps.sizes.len() }) {
+    for(0..comps.sizes.len()) { k =>
         if(comps.sizes[k] > largest) { largest = comps.sizes[k] };
-        if(comps.sizes[k] == 1) { single = single + 1 };
-        k = k + 1
-    };
+        if(comps.sizes[k] == 1) { single = single + 1 }; };
     println(comps.sizes.len());
     println(largest);
     println(single);

@@ -13,8 +13,7 @@ fn settle(tx: Tx, lane: &str) -> String {
 
 fn route(tx: Tx, is_vip: Bool, is_valid: Bool) -> String {
     // All three branches capture linear `tx`; only one branch runs.
-    if(is_vip) { settle(tx, "vip-fastpath") }
-    or { if(is_valid) { settle(tx, "standard") } }
+    if(is_vip) { settle(tx, "vip-fastpath") } or { if(is_valid) { settle(tx, "standard") } }
     else { settle(tx, "rolled-back") }
 }
 
@@ -26,5 +25,6 @@ fn main() / {Console} {
     println(route(Tx { id: 1 }, true, true));
     println(route(Tx { id: 2 }, false, true));
     println(route(Tx { id: 3 }, false, false));
-    println("port=" + parse_port(Some("8443"), 8080).to_string() + ", default=" + parse_port(None, 8080).to_string())
+    println("port=" + parse_port(Some("8443"), 8080).to_string() + ", default="
+        + parse_port(None, 8080).to_string())
 }

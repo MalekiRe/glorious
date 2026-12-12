@@ -12,28 +12,36 @@ pub fn new<T, U>() -> Map<T, U> where T: Use<[1, 1]>, U: Use<[1, 1]> { Map(Leaf)
 // A tree holds trees of its own, so a map is used once (a type that holds
 // itself is); a copy is made of one, a tree for the tree.
 fn copy_node<T, U>(n: &Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
-    match(n) { &Leaf => Leaf, &Branch(l, k, v, r, h) => Branch(copy_node(l), *k, *v, copy_node(r), *h) }
+    match(n) {
+        &Leaf => Leaf,
+        &Branch(l, k, v, r, h) => Branch(copy_node(l), *k, *v, copy_node(r), *h)
+    }
 }
-impl<K, V> Clone for Map<K, V> where K: Use<[0, *]>, V: Use<[0, *]> { fn clone(m: &Map<K, V>) -> Map<K, V> { Map(copy_node(&m.0)) } }
+impl<K, V> Clone for Map<K, V> where K: Use<[0, *]>, V: Use<[0, *]> {
+    fn clone(m: &Map<K, V>) -> Map<K, V> { Map(copy_node(&m.0)) }
+}
 
 fn height<T, U>(n: &Node<T, U>) -> i64 { match(n) { &Leaf => 0, &Branch(_, _, _, _, h) => *h } }
 
-fn branch<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
+fn branch<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U>
+where T: Use<[0, *]>, U: Use<[0, *]> {
     let hl = height(&l);
     let hr = height(&r);
     Branch(l, k, v, r, 1 + (if(hl < hr) { hr } else { hl }))
 }
 
 // A tree with these parts, turned if one side is two deeper than the other.
-fn balance<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
+fn balance<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U>
+where T: Use<[0, *]>, U: Use<[0, *]> {
     let hl = height(&l);
     let hr = height(&r);
     if(hl > hr + 1) { turn_right(l, k, v, r) }
-    else { if(hr > hl + 1) { turn_left(l, k, v, r) } else { branch(l, k, v, r) } }
+    else if(hr > hl + 1) { turn_left(l, k, v, r) } else { branch(l, k, v, r) }
 }
 
 // The left side two deeper: its root made the root.
-fn turn_right<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
+fn turn_right<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U>
+where T: Use<[0, *]>, U: Use<[0, *]> {
     match(l) {
         Branch(ll, lk, lv, lr, _) =>
             let outer = height(&ll) >= height(&lr);
@@ -50,7 +58,8 @@ fn turn_right<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> wher
 }
 
 // The right side two deeper: its root made the root.
-fn turn_left<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
+fn turn_left<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U>
+where T: Use<[0, *]>, U: Use<[0, *]> {
     match(r) {
         Branch(rl, rk, rv, rr, _) =>
             let outer = height(&rr) >= height(&rl);
@@ -71,10 +80,11 @@ fn turn_left<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where
 // the compiler would follow every call to see that they do.
 enum Side { Left, Here, Right }
 fn side<T>(key: T, k: T) -> Side where T: Ord, T: Use<[0, *]> {
-    if(key < k) { Left } else { if(k < key) { Right } else { Here } }
+    if(key < k) { Left } else if(k < key) { Right } else { Here }
 }
 
-fn put<T, U>(n: Node<T, U>, key: T, value: U) -> Node<T, U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
+fn put<T, U>(n: Node<T, U>, key: T, value: U) -> Node<T, U>
+where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
     match(n) {
         Leaf => Branch(Leaf, key, value, Leaf, 1),
         Branch(l, k, v, r, h) =>
@@ -87,7 +97,8 @@ fn put<T, U>(n: Node<T, U>, key: T, value: U) -> Node<T, U> where T: Ord, T: Use
 }
 
 // The map with `key` standing for `value`, whatever it stood for.
-pub fn insert<T, U>(m: Map<T, U>, key: T, value: U) -> Map<T, U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(put(n, key, value)) } }
+pub fn insert<T, U>(m: Map<T, U>, key: T, value: U) -> Map<T, U>
+where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(put(n, key, value)) } }
 
 // What `key` stands for.
 pub fn get<T, U>(m: &Map<T, U>, key: T) -> Option<U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
@@ -95,37 +106,44 @@ pub fn get<T, U>(m: &Map<T, U>, key: T) -> Option<U> where T: Ord, T: Use<[0, *]
 }
 
 // What a key stands for, where it is in the tree.
-fn look_ref<'a, K, V>(n: &'a Node<K, V>, key: K) -> Option<&'a V> where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
+fn look_ref<'a, K, V>(n: &'a Node<K, V>, key: K) -> Option<&'a V>
+where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
     match(n) {
         &Leaf => None,
         &Branch(l, k, v, r, _) =>
             if(key < *k) { tail look_ref(l, key) }
-            else { if(*k < key) { tail look_ref(r, key) } else { Some(v) } }
+            else if(*k < key) { tail look_ref(r, key) } else { Some(v) }
     }
 }
 
-fn look_mut<'a, K, V>(n: &'a mut Node<K, V>, key: K) -> Option<&'a mut V> where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
+fn look_mut<'a, K, V>(n: &'a mut Node<K, V>, key: K) -> Option<&'a mut V>
+where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
     match(n) {
         &mut Leaf => None,
         &mut Branch(l, k, v, r, _) =>
             if(key < *k) { tail look_mut(l, key) }
-            else { if(*k < key) { tail look_mut(r, key) } else { Some(v) } }
+            else if(*k < key) { tail look_mut(r, key) } else { Some(v) }
     }
 }
 
 // The same map looked into and changed where it is, in the shape the library
 // specification gives its maps (17).
 impl<K, V> Map<K, V> {
-    pub fn get_ref<'a>(m: &'a Self, key: K) -> Option<&'a V> where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> { look_ref(&m.0, key) }
-    pub fn get_mut<'a>(m: &'a mut Self, key: K) -> Option<&'a mut V> where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
+    pub fn get_ref<'a>(m: &'a Self, key: K) -> Option<&'a V>
+    where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> { look_ref(&m.0, key) }
+    pub fn get_mut<'a>(m: &'a mut Self, key: K) -> Option<&'a mut V>
+    where K: Ord, K: Use<[0, *]>, V: Use<[1, 1]> {
         look_mut(&mut m.0, key)
     }
 }
 
-pub fn contains_key<T, U>(m: &Map<T, U>, key: T) -> Bool where T: Ord, T: Use<[0, *]> { match(look_ref(&m.0, key)) { Some(_) => true, None => false } }
+pub fn contains_key<T, U>(m: &Map<T, U>, key: T) -> Bool where T: Ord, T: Use<[0, *]> {
+    match(look_ref(&m.0, key)) { Some(_) => true, None => false }
+}
 
 // The least key of a tree that is not empty, what it stands for, and the rest.
-fn take_least<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> (T, U, Node<T, U>) where T: Use<[0, *]>, U: Use<[0, *]> {
+fn take_least<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> (T, U, Node<T, U>)
+where T: Use<[0, *]>, U: Use<[0, *]> {
     match(l) {
         Leaf => (k, v, r),
         Branch(ll, lk, lv, lr, _) =>
@@ -144,16 +162,20 @@ fn cut<T, U>(n: Node<T, U>, key: T) -> Node<T, U> where T: Ord, T: Use<[0, *]>, 
                     match(r) {
                         Leaf => l,
                         Branch(rl, rk, rv, rr, _) =>
-                            match(take_least(rl, rk, rv, rr)) { (mk, mv, rest) => balance(l, mk, mv, rest) }
+                            match(take_least(rl, rk, rv, rr)) {
+                                (mk, mv, rest) => balance(l, mk, mv, rest)
+                            }
                     }
             }
     }
 }
 
 // The map without `key`.
-pub fn remove<T, U>(m: Map<T, U>, key: T) -> Map<T, U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(cut(n, key)) } }
+pub fn remove<T, U>(m: Map<T, U>, key: T) -> Map<T, U>
+where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(cut(n, key)) } }
 
-fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / e) -> V / e where V: Use<[1, 1]> {
+fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / e) -> V / e
+where V: Use<[1, 1]> {
     match(n) {
         Leaf => init,
         Branch(l, k, v, r, _) => walk(r, (*f)(walk(l, init, f), k, v), f)
@@ -161,37 +183,62 @@ fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / e)
 }
 
 // `f(f(init, k0, v0), k1, v1)` and so on, the keys in order: the map given up.
-pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / e) -> V / e where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, &f) } }
+pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / e) -> V / e
+where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, &f) } }
 
 // As `walk`, each key and what it stands for read where it is.
-fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: &fn(V, &T, &U) -> V / e) -> V / e where V: Use<[1, 1]> {
+fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: &fn(V, &T, &U) -> V / e) -> V / e
+where V: Use<[1, 1]> {
     match(n) {
         &Branch(l, k, v, r, _) => walk_ref(r, (*f)(walk_ref(l, init, f), k, v), f),
         _ => init
     }
 }
 
-pub fn len<T, U>(m: &Map<T, U>) -> usize { let mut count = fn(n, k, v) { n + 1 }; walk_ref(&m.0, 0, &count) }
+pub fn len<T, U>(m: &Map<T, U>) -> usize {
+    let count = fn(n, k, v) { n + 1 };
+    walk_ref(&m.0, 0, &count)
+}
 pub fn is_empty<T, U>(m: &Map<T, U>) -> Bool { match(&m.0) { &Leaf => true, _ => false } }
 
 // The keys, what they stand for, and both, in order.
-pub fn keys<T, U>(m: &Map<T, U>) -> Vec<T> where T: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *k); o }; walk_ref(&m.0, Vec::new(), &add) }
-pub fn values<T, U>(m: &Map<T, U>) -> Vec<U> where U: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *v); o }; walk_ref(&m.0, Vec::new(), &add) }
-pub fn entries<T, U>(m: &Map<T, U>) -> Vec<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, (*k, *v)); o }; walk_ref(&m.0, Vec::new(), &add) }
+pub fn keys<T, U>(m: &Map<T, U>) -> Vec<T> where T: Use<[0, *]> {
+    let add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *k); o };
+    walk_ref(&m.0, Vec::new(), &add)
+}
+pub fn values<T, U>(m: &Map<T, U>) -> Vec<U> where U: Use<[0, *]> {
+    let add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *v); o };
+    walk_ref(&m.0, Vec::new(), &add)
+}
+pub fn entries<T, U>(m: &Map<T, U>) -> Vec<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> {
+    let add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, (*k, *v)); o };
+    walk_ref(&m.0, Vec::new(), &add)
+}
 
 // The map of keys with what each stands for, one after another; a later
 // one wins.
-pub fn from<A, T, U>(pairs: A) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
+pub fn from<A, T, U>(pairs: A) -> Map<T, U>
+where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
     let held = pairs;
     from_at(&held, size_at(&held), 0, new())
 }
-fn from_at<A, T, U>(pairs: &A, n: usize, i: usize, m: Map<T, U>) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
-    if(i < n) { match(*element_at(pairs, i)) { (k, v) => tail from_at(pairs, n, i + 1, insert(m, k, v)) } } else { m }
+fn from_at<A, T, U>(pairs: &A, n: usize, i: usize, m: Map<T, U>) -> Map<T, U>
+where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
+    if(i < n) {
+        match(*element_at(pairs, i)) { (k, v) => tail from_at(pairs, n, i + 1, insert(m, k, v)) }
+    } else { m }
 }
 
 // The map with `key` standing for what `f` makes of what it stood for.
-pub fn update<T, U, e: EffectRow>(m: Map<T, U>, key: T, f: fn(Option<U>) -> U / e) -> Map<T, U> / e where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { let old = get(&m, key); insert(m, key, f(old)) }
+pub fn update<T, U, e: EffectRow>(m: Map<T, U>, key: T, f: fn(Option<U>) -> U / e) -> Map<T, U> / e
+where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { let old = get(&m, key); insert(m, key, f(old)) }
 
 // The least and the greatest key, each with what it stands for.
-pub fn least<T, U>(m: &Map<T, U>) -> Option<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { let es = entries(m); match(Vec::first(&es)) { Some(e) => Some(*e), None => None } }
-pub fn greatest<T, U>(m: &Map<T, U>) -> Option<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { let es = entries(m); match(Vec::last(&es)) { Some(e) => Some(*e), None => None } }
+pub fn least<T, U>(m: &Map<T, U>) -> Option<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> {
+    let es = entries(m);
+    match(Vec::first(&es)) { Some(e) => Some(*e), None => None }
+}
+pub fn greatest<T, U>(m: &Map<T, U>) -> Option<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> {
+    let es = entries(m);
+    match(Vec::last(&es)) { Some(e) => Some(*e), None => None }
+}

@@ -26,9 +26,10 @@ fn main() / {Console} {
 
     // 2. CPU 64B-aligned SoaVec<Particle> + F32x8 column AXPY
     let mut ps: SoaVec<Particle> = SoaVec::with_capacity(16usize);
-    for(0usize..8usize) { i =>
-        let fi = (i as i64) as f32;
-        ps.push(Particle { x: fi, y: fi * 2.0f32, vx: 2.0f32, vy: 1.0f32 })
+    for(0usize..8usize) {
+        i =>
+            let fi = (i as i64) as f32;
+            ps.push(Particle { x: fi, y: fi * 2.0f32, vx: 2.0f32, vy: 1.0f32 })
     };
     ps.axpy_col_f32x8(0usize, 2usize, 0.5f32); // x[i] += vx[i] * 0.5 => x[i] + 1.0
     let p3 = ps.index(3usize);
@@ -36,11 +37,15 @@ fn main() / {Console} {
 
     // 3. Linear GpuSoa<Particle> under CPU-sim VRAM backend (zero GPU required!)
     let mut stats = SimVramStats::new();
-    with_cpu_sim_vram(&mut stats) {
-        let gpu = GpuSoa::from_cpu(&ps);
-        let gpu = gpu.download_col(0usize, &mut ps);
-        gpu.free()
+    // SAFETY: All simulated VRAM allocations are freed linearly inside this scope.
+    unsafe {
+        with_cpu_sim_vram(&mut stats) {
+            let gpu = GpuSoa::from_cpu(&ps);
+            let gpu = gpu.download_col(0usize, &mut ps);
+            gpu.free()
+        }
     };
 
-    println("simd=" + simd_sum + " dp4a=" + dp + " p3x=" + p3_x + " aligned256=" + format(&stats.all_aligned_256) + " live_vram=" + stats.live_allocs)
+    println("simd=" + simd_sum + " dp4a=" + dp + " p3x=" + p3_x + " aligned256="
+        + format(&stats.all_aligned_256) + " live_vram=" + stats.live_allocs)
 }

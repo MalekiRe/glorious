@@ -37,10 +37,11 @@ fn changed(query: &mut Query<(&Value,), (Changed<Value>,)>, log: ResMut<Log>) {
 fn shown(name: &str, xs: &Vec<i64>) -> String {
     let mut out = String::from(name) + ":";
     let mut empty = true;
-    for(0..len_at(xs)) { i =>
-        if(xs[i] < 0) { out.push_str(if(empty) { " - |" } else { " |" }); empty = true }
-        else { out.push_str(" "); out.push_str(xs[i].to_string().as_str()); empty = false };
-};
+    for(0..len_at(xs)) {
+        i =>
+            if(xs[i] < 0) { out.push_str(if(empty) { " - |" } else { " |" }); empty = true }
+            else { out.push_str(" "); out.push_str(xs[i].to_string().as_str()); empty = false };
+    };
     out
 }
 
@@ -55,39 +56,46 @@ fn semantics() / Console {
     let b = app.world.spawn_bundle((Value(2),));
     app.emit(&Update);
     // Merely fetching mutable data does not change it.
-    match(app.world.get_mut<Value>(a)) { Some(m) => println(m.0), None => () };
+    if(app.world.get_mut<Value>(a)) { m => println(m.0) };
     app.world.query<(&mut Value,)>().for_each() { (v,) => discard(v) };
     let _ = app.world.remove<Tag>(a);
     let _ = app.world.insert(b, Tag);
     app.emit(&Update);
-    match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 3;, None => () };
-    match(app.world.insert(b, Value(4))) { Some(old) => println(old.0), None => () };
+    if(app.world.get_mut<Value>(a)) { __v => let mut m = __v; m.0 = 3 };
+    if(app.world.insert(b, Value(4))) { old => println(old.0) };
     app.emit(&Update);
     let _ = app.world.remove<Value>(a);
     let _ = app.world.insert(a, Value(5));
     let _ = app.world.despawn(b);
     app.emit(&Update);
-    match(app.world.resource<Log>()) {
-        Some(log) => println(shown("added", &log.added)); println(shown("changed", &log.changed)),
-        None => ()
-    }
+    if(app.world.resource<Log>()) {
+        log => println(shown("added", &log.added)); println(shown("changed", &log.changed))
+    };
+    ()
 }
 
 struct Seen(Vec<i64>)
 impl Default for Seen { fn default() -> Seen { Seen(Vec::new()) } }
 fn watch(single: &mut Single<(&Value,), (Changed<Value>,)>, seen: ResMut<Seen>) {
-    match(single.get_mut()) { Some(got) => let (v,) = got; Vec::push(&mut seen.0, v.0), None => () }
+    if(single.get_mut()) { got => let (v,) = got; Vec::push(&mut seen.0, v.0) };
 }
 
 fn quiet() -> i64 / Console {
-    let mut app = App::new().register<Value>().init_resource<Seen>().add_systems(Update, watch).build();
+    let mut app = App::new()
+        .register<Value>()
+        .init_resource<Seen>()
+        .add_systems(Update, watch)
+        .build();
     let a = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
     app.emit(&Update);
-    match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 2;, None => () };
+    if(app.world.get_mut<Value>(a)) { __v => let mut m = __v; m.0 = 2 };
     app.emit(&Update);
     match(app.world.resource<Seen>()) {
-        Some(seen) => println(String::from("single: ") + (seen.0[0]).to_string().as_str() + " " + (seen.0[1]).to_string().as_str()); (len_at(&seen.0) as i64) - 2,
+        Some(seen) =>
+            println(String::from("single: ") + (seen.0 [0]).to_string().as_str() + " "
+                + (seen.0 [1]).to_string().as_str());
+            (len_at(&seen.0) as i64) - 2,
         None => 9
     }
 }

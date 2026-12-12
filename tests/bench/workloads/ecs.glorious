@@ -10,7 +10,10 @@
 use std::intrinsics::{int_and};
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
     fn below(r: &mut Rng, n: i64) -> i64 { r.next() % n }
 }
 
@@ -40,7 +43,7 @@ impl<T> Store<T> {
     fn contains(s: &Store<T>, e: Entity) -> Bool { s.slot(e) != NONE }
 
     fn insert(s: &mut Store<T>, e: Entity, value: T) {
-        if(s.slots.len() <= e.index) { s.slots.resize(e.index + 1, NONE) } else { () };
+        if(s.slots.len() <= e.index) { s.slots.resize(e.index + 1, NONE) };
         let k = s.slots[e.index];
         if(k != NONE) { s.dense[k] = value; s.owners[k] = e } else {
             s.slots[e.index] = s.dense.len();
@@ -56,9 +59,9 @@ impl<T> Store<T> {
             let moved = s.owners[last];
             s.dense.swap_remove(k);
             s.owners.swap_remove(k);
-            if(k != last) { s.slots[moved.index] = k } else { () };
+            if(k != last) { s.slots[moved.index] = k };
             s.slots[e.index] = NONE
-        } else { () }
+        };
     }
 }
 
@@ -74,7 +77,10 @@ enum Command { SpawnShip(i64), SpawnShot(Position, Velocity, Shot), Despawn(Enti
 
 struct World {
     generations: Vec<i64>, free: Vec<usize>,
-    positions: Store<Position>, velocities: Store<Velocity>, healths: Store<Health>, teams: Store<i64>,
+    positions: Store<Position>,
+    velocities: Store<Velocity>,
+    healths: Store<Health>,
+    teams: Store<i64>,
     weapons: Store<Weapon>, targets: Store<Entity>, shots: Store<Shot>, lifetimes: Store<i64>,
     commands: Vec<Command>, grid: Vec<Vec<Entity>>, tick: i64,
     fired: i64, hits: i64, kills: [i64; 2]
@@ -83,17 +89,24 @@ struct World {
 impl World {
     fn new() -> World {
         let mut grid = Vec::new();
-        let mut c = 0;
-        while({ c < CELLS * CELLS }) { grid.push(Vec::new()); c = c + 1 };
+        for(0..CELLS * CELLS) { c => grid.push(Vec::new()) };
         World {
             generations: Vec::new(), free: Vec::new(),
-            positions: Store::new(), velocities: Store::new(), healths: Store::new(), teams: Store::new(),
-            weapons: Store::new(), targets: Store::new(), shots: Store::new(), lifetimes: Store::new(),
+            positions: Store::new(),
+            velocities: Store::new(),
+            healths: Store::new(),
+            teams: Store::new(),
+            weapons: Store::new(),
+            targets: Store::new(),
+            shots: Store::new(),
+            lifetimes: Store::new(),
             commands: Vec::new(), grid: grid, tick: 0, fired: 0, hits: 0, kills: [0, 0]
         }
     }
 
-    fn alive(w: &World, e: Entity) -> Bool { e.index < w.generations.len() and { w.generations[e.index] == e.generation } }
+    fn alive(w: &World, e: Entity) -> Bool {
+        e.index < w.generations.len() and { w.generations[e.index] == e.generation }
+    }
 
     fn spawn(w: &mut World) -> Entity {
         match(w.free.pop()) {
@@ -114,7 +127,7 @@ impl World {
             w.lifetimes.remove(e);
             w.generations[e.index] = w.generations[e.index] + 1;
             w.free.push(e.index)
-        } else { () }
+        };
     }
 
     fn spawn_ship(w: &mut World, rng: &mut Rng, team: i64) {
@@ -124,7 +137,10 @@ impl World {
         w.velocities.insert(e, Velocity { dx: rng.below(81) - 40, dy: rng.below(81) - 40 });
         w.healths.insert(e, Health { hp: 100 });
         w.teams.insert(e, team);
-        w.weapons.insert(e, Weapon { damage: 5 + rng.below(11), cooldown: 8 + rng.below(8), ready_at: 0 })
+        w.weapons.insert(
+            e,
+            Weapon { damage: 5 + rng.below(11), cooldown: 8 + rng.below(8), ready_at: 0 }
+        )
     }
 
     fn apply_commands(w: &mut World, rng: &mut Rng) {
@@ -147,9 +163,11 @@ impl World {
     }
 }
 
-fn wrap(v: i64) -> i64 { if(v < 0) { v + SIZE } else { if(v >= SIZE) { v - SIZE } else { v } } }
-fn clamp(v: i64, low: i64, high: i64) -> i64 { if(v < low) { low } else { if(v > high) { high } else { v } } }
-fn sign(v: i64) -> i64 { if(v > 0) { 1 } else { if(v < 0) { -1 } else { 0 } } }
+fn wrap(v: i64) -> i64 { if(v < 0) { v + SIZE } else if(v >= SIZE) { v - SIZE } else { v } }
+fn clamp(v: i64, low: i64, high: i64) -> i64 {
+    if(v < low) { low } else if(v > high) { high } else { v }
+}
+fn sign(v: i64) -> i64 { if(v > 0) { 1 } else if(v < 0) { -1 } else { 0 } }
 
 fn isqrt(n: i64) -> i64 {
     if(n < 2) { n } else {
@@ -164,8 +182,7 @@ fn isqrt(n: i64) -> i64 {
 
 // Every ship steers toward its target, if it has one, then everything moves.
 fn movement(w: &mut World) {
-    let mut k = 0;
-    while({ k < w.velocities.dense.len() }) {
+    for(0..w.velocities.dense.len()) { k =>
         let e = w.velocities.owners[k];
         let p = w.positions.dense[w.positions.slot(e)];
         let mut v = w.velocities.dense[k];
@@ -178,24 +195,19 @@ fn movement(w: &mut World) {
                 v.dx = clamp(v.dx + 2 * sign(q.x - p.x), -60, 60);
                 v.dy = clamp(v.dy + 2 * sign(q.y - p.y), -60, 60);
                 w.velocities.dense[k] = v
-            } else { () }
-        } else { () };
+            };
+        };
         let at = w.positions.slot(e);
-        w.positions.dense[at] = Position { x: wrap(p.x + v.dx), y: wrap(p.y + v.dy) };
-        k = k + 1
-    }
+        w.positions.dense[at] = Position { x: wrap(p.x + v.dx), y: wrap(p.y + v.dy) } }
 }
 
 fn fill_grid(w: &mut World) {
     let mut c = 0;
     while({ c < w.grid.len() }) { w.grid[c].clear(); c = c + 1 };
-    let mut k = 0;
-    while({ k < w.teams.dense.len() }) {
+    for(0..w.teams.dense.len()) { k =>
         let e = w.teams.owners[k];
         let p = w.positions.dense[w.positions.slot(e)];
-        w.grid[(p.y / CELL * CELLS + p.x / CELL) as usize].push(e);
-        k = k + 1
-    }
+        w.grid[(p.y / CELL * CELLS + p.x / CELL) as usize].push(e) }
 }
 
 // The nearest enemy within range, through the grid.
@@ -209,17 +221,17 @@ fn nearest_enemy(w: &World, p: Position, team: i64) -> Option<Entity> {
         let mut x = clamp(cx - 2, 0, CELLS - 1);
         while({ x <= clamp(cx + 2, 0, CELLS - 1) }) {
             let cell = &w.grid[(y * CELLS + x) as usize];
-            let mut i = 0;
-            while({ i < cell.len() }) {
+            for(0..cell.len()) { i =>
                 let other = cell[i];
                 if(w.teams.dense[w.teams.slot(other)] != team) {
                     let q = w.positions.dense[w.positions.slot(other)];
                     let d = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
-                    let closer = match(best) { Some(b) => d < best_d or { d == best_d and { other.index < b.index } }, None => d < best_d };
-                    if(closer) { best = Some(other); best_d = d } else { () }
-                } else { () };
-                i = i + 1
-            };
+                    let closer = match(best) {
+                        Some(b) => d < best_d or { d == best_d and { other.index < b.index } },
+                        None => d < best_d
+                    };
+                    if(closer) { best = Some(other); best_d = d };
+                }; };
             x = x + 1
         };
         y = y + 1
@@ -229,8 +241,7 @@ fn nearest_enemy(w: &World, p: Position, team: i64) -> Option<Entity> {
 
 // Ships without a living target in range look for one, every fourth tick.
 fn targeting(w: &mut World) {
-    let mut k = 0;
-    while({ k < w.weapons.dense.len() }) {
+    for(0..w.weapons.dense.len()) { k =>
         let e = w.weapons.owners[k];
         if((e.index as i64 + w.tick) % 4 == 0) {
             let p = w.positions.dense[w.positions.slot(e)];
@@ -249,16 +260,13 @@ fn targeting(w: &mut World) {
                     Some(target) => w.targets.insert(e, target),
                     None => w.targets.remove(e)
                 }
-            } else { () }
-        } else { () };
-        k = k + 1
-    }
+            };
+        }; }
 }
 
 // Ships whose weapon is ready fire at their target.
 fn firing(w: &mut World) {
-    let mut k = 0;
-    while({ k < w.weapons.dense.len() }) {
+    for(0..w.weapons.dense.len()) { k =>
         let e = w.weapons.owners[k];
         let weapon = w.weapons.dense[k];
         let t = w.targets.slot(e);
@@ -272,19 +280,20 @@ fn firing(w: &mut World) {
                 let dy = q.y - p.y;
                 let d = isqrt(dx * dx + dy * dy) + 1;
                 let team = w.teams.dense[w.teams.slot(e)];
-                w.commands.push(Command::SpawnShot(p, Velocity { dx: dx * 400 / d, dy: dy * 400 / d }, Shot { target: target, damage: weapon.damage, team: team }));
+                w.commands.push(Command::SpawnShot(
+                    p,
+                    Velocity { dx: dx * 400 / d, dy: dy * 400 / d },
+                    Shot { target: target, damage: weapon.damage, team: team }
+                ));
                 w.weapons.dense[k].ready_at = w.tick + weapon.cooldown;
                 w.fired = w.fired + 1
-            } else { () }
-        } else { () };
-        k = k + 1
-    }
+            };
+        }; }
 }
 
 // Shots that reach their target hurt it; all of them burn out in time.
 fn shots(w: &mut World) {
-    let mut k = 0;
-    while({ k < w.shots.dense.len() }) {
+    for(0..w.shots.dense.len()) { k =>
         let e = w.shots.owners[k];
         let shot = w.shots.dense[k];
         let p = w.positions.dense[w.positions.slot(e)];
@@ -300,48 +309,41 @@ fn shots(w: &mut World) {
                 w.healths.dense[h].hp = w.healths.dense[h].hp - shot.damage;
                 w.hits = w.hits + 1;
                 spent = true
-            } else { () }
-        } else { () };
-        if(spent) { w.commands.push(Command::Despawn(e)) } else { () };
-        k = k + 1
-    }
+            };
+        };
+        if(spent) { w.commands.push(Command::Despawn(e)) }; }
 }
 
 // The dead are despawned, counted for the other team, and replaced.
 fn deaths(w: &mut World) {
-    let mut k = 0;
-    while({ k < w.healths.dense.len() }) {
+    for(0..w.healths.dense.len()) { k =>
         if(w.healths.dense[k].hp <= 0) {
             let e = w.healths.owners[k];
             let team = w.teams.dense[w.teams.slot(e)];
             w.kills[(1 - team) as usize] = w.kills[(1 - team) as usize] + 1;
             w.commands.push(Command::Despawn(e));
             w.commands.push(Command::SpawnShip(team))
-        } else { () };
-        k = k + 1
-    }
+        }; }
 }
 
-fn report(w: &World) {
+fn report(w: &World) / {Console} {
     let mut ships = [0, 0];
     let mut hp = 0;
-    let mut k = 0;
-    while({ k < w.teams.dense.len() }) {
+    for(0..w.teams.dense.len()) { k =>
         ships[w.teams.dense[k] as usize] = ships[w.teams.dense[k] as usize] + 1;
-        hp = hp + w.healths.dense[w.healths.slot(w.teams.owners[k])].hp;
-        k = k + 1
-    };
-    println(String::from("tick ") + w.tick.to_string().as_str() + ": ships " + ships[0].to_string().as_str() + "/" + ships[1].to_string().as_str()
-        + ", shots in flight " + w.shots.dense.len().to_string().as_str() + ", fired " + w.fired.to_string().as_str()
-        + ", hits " + w.hits.to_string().as_str() + ", kills " + w.kills[0].to_string().as_str() + "/" + w.kills[1].to_string().as_str()
-        + ", hp " + hp.to_string().as_str() + ", entities " + w.generations.len().to_string().as_str())
+        hp = hp + w.healths.dense[w.healths.slot(w.teams.owners[k])].hp };
+    println(String::from("tick ") + w.tick.to_string().as_str() + ": ships "
+        + ships[0].to_string().as_str() + "/" + ships[1].to_string().as_str() + ", shots in flight "
+        + w.shots.dense.len().to_string().as_str() + ", fired " + w.fired.to_string().as_str()
+        + ", hits " + w.hits.to_string().as_str() + ", kills " + w.kills[0].to_string().as_str()
+        + "/" + w.kills[1].to_string().as_str() + ", hp " + hp.to_string().as_str() + ", entities "
+        + w.generations.len().to_string().as_str())
 }
 
-fn main() -> i64 {
+fn main() -> i64 / {Console} {
     let mut rng = Rng { state: 31337 };
     let mut w = World::new();
-    let mut i = 0;
-    while({ i < SHIPS_PER_TEAM * 2 }) { w.spawn_ship(&mut rng, i % 2); i = i + 1 };
+    for(0..SHIPS_PER_TEAM * 2) { i => w.spawn_ship(&mut rng, i % 2) };
     while({ w.tick < 1000 }) {
         movement(&mut w);
         fill_grid(&mut w);
@@ -351,14 +353,11 @@ fn main() -> i64 {
         deaths(&mut w);
         w.apply_commands(&mut rng);
         w.tick = w.tick + 1;
-        if(w.tick % 250 == 0) { report(&w) } else { () }
+        if(w.tick % 250 == 0) { report(&w) };
     };
     let mut checksum = 0;
-    let mut k = 0;
-    while({ k < w.positions.dense.len() }) {
+    for(0..w.positions.dense.len()) { k =>
         let p = w.positions.dense[k];
-        checksum = (checksum * 31 + p.x * 7 + p.y) % 1000000007;
-        k = k + 1
-    };
+        checksum = (checksum * 31 + p.x * 7 + p.y) % 1000000007 };
     checksum
 }

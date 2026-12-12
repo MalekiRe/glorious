@@ -1,4 +1,3 @@
-
 // Writing out is an effect (spec-freeze.md §5 Q5): `say`, `say_debug` and
 // `print` perform `Console`, as the library's writes to standard output and
 // error do, so a function that writes says so in its row. `main` may perform
@@ -13,7 +12,11 @@ pub struct IoError { pub code: i64 }
 impl Use<[0, *]> for IoError {}
 // `IoError { code: 2 }`, the system's number.
 impl Debug for IoError {
-    fn fmt(e: &IoError, out: &mut Formatter) { Formatter::write_str(out, "IoError { code: "); Debug::fmt(&e.code, out); Formatter::write_str(out, " }") }
+    fn fmt(e: &IoError, out: &mut Formatter) {
+        Formatter::write_str(out, "IoError { code: ");
+        Debug::fmt(&e.code, out);
+        Formatter::write_str(out, " }")
+    }
 }
 
 pub mod error_kind {
@@ -84,7 +87,10 @@ pub effect Console {
 }
 
 // Write a value as text, and a line's end (unified prelude `println`).
-pub fn println<T>(value: T) / Console where T: Display { let held = value; write_line(format(&held)) }
+pub fn println<T>(value: T) / Console where T: Display {
+    let held = value;
+    write_line(format(&held))
+}
 // Write a value as the machine shows it, of any type.
 pub fn print<T>(value: T) / Console where T: Use<[1, 1]> { write_value(fn() { host_write(value) }) }
 // Write a value as text to standard error, without or with a line's end.
@@ -115,8 +121,11 @@ pub fn run_main<T, e: EffectRow>(main: fn() -> T / Console + e) -> T / e where T
     handle main() {
         write_line(text) => put_line(&text),
         write_value(write) => write(),
+        // SAFETY: Standard output fd 1 is valid for the host console handler.
         write_stdout(bytes) => unsafe { console_io::write_all(1i32, bytes) },
+        // SAFETY: Standard error fd 2 is valid for the host console handler.
         write_stderr(bytes) => unsafe { console_io::write_all(2i32, bytes) },
+        // SAFETY: Standard input fd 0 is valid for the host console handler.
         read_stdin(most) => unsafe { console_io::read_some(0i32, most) }
     }
 }
@@ -126,7 +135,9 @@ pub fn run_main<T, e: EffectRow>(main: fn() -> T / Console + e) -> T / e where T
 fn put_line(text: &String) {
     let mut it = StrRef::chars(String::as_str(text));
     let mut more = true;
-    while({ more }) { match(Iterator::next(&mut it)) { Some(c) => host_put(int(c)), None => more = false } };
+    while({ more }) {
+        match(Iterator::next(&mut it)) { Some(c) => host_put(int(c)), None => more = false }
+    };
     host_line()
 }
 
@@ -160,7 +171,11 @@ pub mod console_io {
         let room = if(most < 1) { 1 } else { most };
         let buf = mem_alloc(room, 1);
         let k = int(read(fd, buf, room));
-        let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok(out) };
+        let got = if(k < 0) { Err(refused()) } else {
+            let mut out = Vec::new();
+            vec_append_raw(&mut out, buf, k as usize);
+            Ok(out)
+        };
         mem_free(buf);
         got
     }

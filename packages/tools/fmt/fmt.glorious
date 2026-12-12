@@ -67,7 +67,7 @@ fn one(path: &str, check: Bool) -> Result<Bool, String> / {std::host::FileRead,
 
 fn main() -> i64 {
     run_host({
-        let a = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
+        let a = args() else { _ => Vec::new() };
         let mut check = false;
         let mut stdin = false;
         let mut show_help = false;
@@ -100,17 +100,18 @@ fn main() -> i64 {
             }
         } else if(paths.len() == 0) { eprintln(usage()); 1 } else {
             let mut code = 0;
-            for(0..paths.len()) { i =>
-                match(one(paths[i].as_str(), check)) {
-                    Ok(changed) =>
-                        if(changed and { check }) {
-                            print((paths[i].clone() + "\n").as_str());
+            for(0..paths.len()) {
+                i =>
+                    match(one(paths[i].as_str(), check)) {
+                        Ok(changed) =>
+                            if(changed and { check }) {
+                                print((paths[i].clone() + "\n").as_str());
+                                code = 1
+                            };,
+                        Err(why) =>
+                            eprintln((String::from("glorious-fmt: ") + why.as_str()).as_str());
                             code = 1
-                        };,
-                    Err(why) =>
-                        eprintln((String::from("glorious-fmt: ") + why.as_str()).as_str());
-                        code = 1
-                }
+                    }
             };
             code
         };

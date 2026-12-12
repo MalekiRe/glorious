@@ -32,18 +32,21 @@ impl Default for Seen { fn default() -> Seen { Seen { singles: 0, at: Vec::new()
 
 // Shields charge unless stunned; those without one still match.
 fn charge(query: &mut Query<(&Position, Option<&mut Shield>, Has<Stunned>)>) {
-    query.for_each() { position, shield, stunned =>
-        match(shield) {
-            Some(mut shield) => if(stunned) { discard(shield) } else { shield.0 = shield.0 + position.0 },
-            None => ()
-        }
+    query.for_each() {
+        position, shield, stunned =>
+            if(shield) {
+                __v =>
+                    let mut shield = __v;
+                    if(stunned) { discard(shield) } else { shield.0 = shield.0 + position.0 }
+            };
+            ()
     }
 }
 
 // Run only while exactly one entity has a `Tag` and a position.
 fn lone(single: &mut Single<(Entity, &Position), (ecs::With<Tag>,)>, seen: ResMut<Seen>) {
     seen.singles = seen.singles + 1;
-    match(single.get_mut()) { Some(got) => let (_, p) = got; Vec::push(&mut seen.at, p.0), None => () }
+    if(single.get_mut()) { got => let (_, p) = got; Vec::push(&mut seen.at, p.0) };
 }
 
 fn shield_of<S, L>(app: &App<S, L>, entity: Entity) -> i64 where S: ecs::Get<Shield> {
@@ -72,12 +75,12 @@ fn main() -> i64 {
     // Two tagged: `lone` is not run, and the shield charges once more.
     app.emit(&Update);
     println(shield_of(&app, stunned) - 3);
-    match(app.world.resource<Seen>()) { Some(s) => println(s.singles), None => () };
+    if(app.world.resource<Seen>()) { s => println(s.singles) };
     let _ = app.world.remove<Tag>(stunned);
     app.emit(&Update);
-    match(app.world.resource<Seen>()) { Some(s) => println(len_at(&s.at)); println(s.at[0]), None => () };
+    if(app.world.resource<Seen>()) { s => println(len_at(&s.at)); println(s.at[0]) };
     let _ = app.world.despawn(shielded);
-    match(app.world.resource<Seen>()) { Some(s) => println(s.singles - 1), None => () };
+    if(app.world.resource<Seen>()) { s => println(s.singles - 1) };
     println(app.world.count<Tag>());
     shield_of(&app, stunned)
 }

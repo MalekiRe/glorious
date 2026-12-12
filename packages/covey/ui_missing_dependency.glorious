@@ -3,7 +3,8 @@
 // error containing: ANodeRunsAfterNodesOfItsGraph
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
+use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if,
+    exclusive, node, ready};
 
 struct Update
 struct Value(i64)
@@ -13,4 +14,8 @@ struct A
 struct B
 struct Missing
 fn nothing() { () }
-fn main() -> i64 { let app = App::new().add_systems(Update, ready((node(A, nothing).after(Missing),))).build(); discard(app); 0 }
+fn main() -> i64 {
+    let app = App::new().add_systems(Update, ready((node(A, nothing).after(Missing),))).build();
+    discard(app);
+    0
+}

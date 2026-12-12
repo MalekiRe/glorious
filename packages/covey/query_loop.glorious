@@ -16,11 +16,15 @@ struct Position(i64)
 struct Velocity(i64)
 struct Update
 
-fn integrate(query: &mut Query<(&mut Position, &Velocity), ()>) { query.for_each() { mut position, velocity => position.0 = position.0 + velocity.0; } }
+fn integrate(query: &mut Query<(&mut Position, &Velocity), ()>) {
+    query.for_each() { mut position, velocity => position.0 = position.0 + velocity.0; }
+}
 
 // What the loop means: add, and say when each was changed.
 fn ideal(positions: &mut Vec<i64>, velocities: &Vec<i64>, changed: &mut Vec<i64>, tick: i64) {
-    for(0..len_at(positions)) { i => positions[i] = positions[i] + velocities[i]; changed[i] = tick; }
+    for(0..len_at(positions)) {
+        i => positions[i] = positions[i] + velocities[i]; changed[i] = tick;
+    }
 }
 
 fn main() -> i64 {
@@ -28,15 +32,31 @@ fn main() -> i64 {
     let mut positions = Vec::new();
     let mut velocities = Vec::new();
     let mut changed = Vec::new();
-    for(0..n) { i => Vec::push(&mut positions, i); Vec::push(&mut velocities, 1); Vec::push(&mut changed, 0); };
+    for(0..n) {
+        i =>
+            Vec::push(&mut positions, i);
+            Vec::push(&mut velocities, 1);
+            Vec::push(&mut changed, 0);
+    };
     for(0..10) { tick => ideal(&mut positions, &velocities, &mut changed, tick); };
 
-    let mut app = App::new().register<Position>().register<Velocity>().add_systems(Update, integrate).build();
+    let mut app = App::new()
+        .register<Position>()
+        .register<Velocity>()
+        .add_systems(Update, integrate)
+        .build();
     let mut es = Vec::new();
     for(0..n) { k => Vec::push(&mut es, app.world.spawn_bundle((Position(k), Velocity(1)))); };
     for(0..10) { _ => app.emit(&Update); };
     let mut agree = true;
-    for(0..n) { j => match(app.world.get<Position>(es[j as usize])) { Some(p) => if(p.0 == positions[j as usize]) { () } else { agree = false }, None => agree = false }; };
-    println(n.to_string() + " entities, 10 frames: " + (if(agree) { "the query and the raw loop agree" } else { "they differ" }));
+    for(0..n) {
+        j =>
+            match(app.world.get<Position>(es[j as usize])) {
+                Some(p) => if(p.0 == positions[j as usize]) { () } else { agree = false },
+                None => agree = false
+            };
+    };
+    println(n.to_string() + " entities, 10 frames: "
+        + (if(agree) { "the query and the raw loop agree" } else { "they differ" }));
     0
 }

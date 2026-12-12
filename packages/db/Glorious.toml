@@ -2,4 +2,5 @@
 name = "db"
 version = "0.1.0"
 edition = "2026"
+entry = "lib.glorious"
 description = "Crash-safe CRC32 Write-Ahead Log KV database with true linear Use<[1, 1]> transactions and safe linear C-FFI SQLite3 wrapper"

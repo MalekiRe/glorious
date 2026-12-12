@@ -9,16 +9,18 @@
 //      9-point isotropic Laplacian stencil producing live organic Coral, Mitosis,
 //      and Labyrinth patterns (paired with `#[gpu_kernel]` WGSL & PTX shaders).
 
+use std::intrinsics::{int_and, int_or, int_xor, int_shl, int_shr, ptr_read, ptr_write, mem_alloc,
+    int_wrapping_add, int_wrapping_mul};
 const STATE_SLOT: usize = 128usize;
 
 // Material IDs
 const MAT_EMPTY: u8 = 0u8;
-const MAT_SAND: u8  = 1u8;
+const MAT_SAND: u8 = 1u8;
 const MAT_WATER: u8 = 2u8;
 const MAT_STONE: u8 = 3u8;
-const MAT_FIRE: u8  = 4u8;
-const MAT_WOOD: u8  = 5u8;
-const MAT_ACID: u8  = 6u8;
+const MAT_FIRE: u8 = 4u8;
+const MAT_WOOD: u8 = 5u8;
+const MAT_ACID: u8 = 6u8;
 const MAT_STEAM: u8 = 7u8;
 
 // Header layout (offsets in bytes):
@@ -41,24 +43,44 @@ const MAT_STEAM: u8 = 7u8;
 const HDR_SIZE: usize = 96usize;
 
 #[inline(always)]
-fn rd_i32(addr: usize) -> i32 { unsafe { ptr_read<i32>(addr, 32) } }
+fn rd_i32(addr: usize) -> i32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<i32>(addr, 32) }
+}
 #[inline(always)]
-fn wr_i32(addr: usize, v: i32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_i32(addr: usize, v: i32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 #[inline(always)]
-fn rd_u32(addr: usize) -> u32 { unsafe { ptr_read<u32>(addr, -32) } }
+fn rd_u32(addr: usize) -> u32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<u32>(addr, -32) }
+}
 #[inline(always)]
-fn wr_u32(addr: usize, v: u32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_u32(addr: usize, v: u32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 #[inline(always)]
-fn rd_f32(addr: usize) -> f32 { unsafe { ptr_read<f32>(addr, -32) } }
+fn rd_f32(addr: usize) -> f32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<f32>(addr, -32) }
+}
 #[inline(always)]
-fn wr_f32(addr: usize, v: f32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_f32(addr: usize, v: f32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 
 #[inline(always)]
 fn get_u8(base: usize, idx: i32) -> u8 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<u8>(int_wrapping_add(base, idx as usize), -8) }
 }
 #[inline(always)]
 fn set_u8(base: usize, idx: i32, v: u8) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(int_wrapping_add(base, idx as usize), 8, v) }
 }
 #[inline(always)]
@@ -282,6 +304,7 @@ pub extern "C" fn init(width: i32, height: i32) -> i32 {
         let u8_sz = ((cells + 15usize) / 16usize) * 16usize;
         let f32_sz = cells * 4usize;
         let total = HDR_SIZE + u8_sz * 3usize + f32_sz * 5usize + 64usize;
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         st = unsafe { mem_alloc(total, 16usize) };
 
         let mat_ptr = st + HDR_SIZE;
@@ -342,7 +365,9 @@ pub extern "C" fn clear() {
 #[export_name = "seed_preset"]
 pub extern "C" fn seed_preset(preset: i32) {
     let st = ensure_state();
-    if(rd_i32(st + 8usize) == 1i32) { seed_rd_spots(st, preset) } else { seed_sand_scene(st, preset) }
+    if(rd_i32(st + 8usize) == 1i32) { seed_rd_spots(st, preset) } else {
+        seed_sand_scene(st, preset)
+    }
 }
 
 // Paint circular brush onto either Falling Sand grid or Gray-Scott chemical field.
@@ -368,7 +393,10 @@ pub extern "C" fn paint(cx: i32, cy: i32, mat_id: i32, radius_in: i32) {
                 while({ dx <= rad }) {
                     let px = int_wrapping_add(cx, dx);
                     if(px >= 1i32 and { px < w - 1i32 }) {
-                        let d2 = int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy));
+                        let d2 = int_wrapping_add(
+                            int_wrapping_mul(dx, dx),
+                            int_wrapping_mul(dy, dy)
+                        );
                         if(d2 <= r2) {
                             let idx = int_wrapping_add(row, px);
                             if(erase) {
@@ -389,7 +417,8 @@ pub extern "C" fn paint(cx: i32, cy: i32, mat_id: i32, radius_in: i32) {
         let mat = rd_u32(st + 32usize) as usize;
         let life = rd_u32(st + 36usize) as usize;
         let m = if(mat_id < 0i32) { 0u8 } else if(mat_id > 7i32) { 7u8 } else { mat_id as u8 };
-        let is_granular = m == MAT_SAND or { m == MAT_WATER } or { m == MAT_FIRE } or { m == MAT_ACID } or { m == MAT_STEAM };
+        let is_granular = m == MAT_SAND or { m == MAT_WATER } or { m == MAT_FIRE }
+            or { m == MAT_ACID } or { m == MAT_STEAM };
         let mut dy = -rad;
         while({ dy <= rad }) {
             let py = int_wrapping_add(cy, dy);
@@ -399,14 +428,20 @@ pub extern "C" fn paint(cx: i32, cy: i32, mat_id: i32, radius_in: i32) {
                 while({ dx <= rad }) {
                     let px = int_wrapping_add(cx, dx);
                     if(px >= 0i32 and { px < w }) {
-                        let d2 = int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy));
+                        let d2 = int_wrapping_add(
+                            int_wrapping_mul(dx, dx),
+                            int_wrapping_mul(dy, dy)
+                        );
                         if(d2 <= r2) {
                             let idx = int_wrapping_add(row, px);
                             let cur = get_u8(mat, idx);
-                            let allow = m == MAT_EMPTY or { m == MAT_STONE } or { m == MAT_WOOD } or { cur == MAT_EMPTY }
+                            let allow = m == MAT_EMPTY or { m == MAT_STONE } or { m == MAT_WOOD }
+                                or { cur == MAT_EMPTY }
                                 or { (m == MAT_FIRE and { cur == MAT_WOOD }) };
                             if(allow) {
-                                let scatter = if(is_granular and { rad > 2i32 }) { int_and(next_u32(st), 3u32) != 0u32 } else { true };
+                                let scatter = if(is_granular and { rad > 2i32 }) {
+                                    int_and(next_u32(st), 3u32) != 0u32
+                                } else { true };
                                 if(scatter) {
                                     set_u8(mat, idx, m);
                                     let lv = if(m == MAT_FIRE) {
@@ -474,7 +509,8 @@ fn step_sand(st: usize) {
                         if(y + 1i32 < h) {
                             let below = int_wrapping_add(idx, w);
                             let mb = get_u8(mat, below);
-                            if(mb == MAT_EMPTY or { mb == MAT_WATER } or { mb == MAT_ACID } or { mb == MAT_STEAM }) {
+                            if(mb == MAT_EMPTY or { mb == MAT_WATER } or { mb == MAT_ACID }
+                                or { mb == MAT_STEAM }) {
                                 swap_cells(mat, life, stamp, idx, below, gen)
                             } else {
                                 let x1 = int_wrapping_add(x, dir);
@@ -483,7 +519,8 @@ fn step_sand(st: usize) {
                                 if(x1 >= 0i32 and { x1 < w }) {
                                     let d1 = int_wrapping_add(below, dir);
                                     let m1 = get_u8(mat, d1);
-                                    if(m1 == MAT_EMPTY or { m1 == MAT_WATER } or { m1 == MAT_ACID }) {
+                                    if(m1 == MAT_EMPTY or { m1 == MAT_WATER }
+                                        or { m1 == MAT_ACID }) {
                                         swap_cells(mat, life, stamp, idx, d1, gen);
                                         moved = true
                                     };
@@ -491,7 +528,8 @@ fn step_sand(st: usize) {
                                 if(not(moved) and { x2 >= 0i32 } and { x2 < w }) {
                                     let d2 = int_wrapping_sub_i32(below, dir);
                                     let m2 = get_u8(mat, d2);
-                                    if(m2 == MAT_EMPTY or { m2 == MAT_WATER } or { m2 == MAT_ACID }) {
+                                    if(m2 == MAT_EMPTY or { m2 == MAT_WATER }
+                                        or { m2 == MAT_ACID }) {
                                         swap_cells(mat, life, stamp, idx, d2, gen)
                                     };
                                 };
@@ -550,14 +588,16 @@ fn step_sand(st: usize) {
                         if(int_and(next_u32(st), 7u32) == 0u32) {
                             let probe = int_and(next_u32(st), 3u32);
                             let (px, py) = if(probe == 0u32) { (x, y + 1i32) }
-                                else if(probe == 1u32) { (x + 1i32, y) }
-                                else if(probe == 2u32) { (x - 1i32, y) }
-                                else { (x, y - 1i32) };
+                            else if(probe == 1u32) { (x + 1i32, y) }
+                            else if(probe == 2u32) { (x - 1i32, y) }
+                            else { (x, y - 1i32) };
                             if(px >= 0i32 and { px < w } and { py >= 0i32 } and { py < h }) {
                                 let ti = int_wrapping_add(int_wrapping_mul(py, w), px);
                                 let tm = get_u8(mat, ti);
                                 if(tm == MAT_WOOD or { tm == MAT_SAND } or { tm == MAT_STONE }) {
-                                    let resist = if(tm == MAT_STONE) { int_and(next_u32(st), 3u32) != 0u32 } else { false };
+                                    let resist = if(tm == MAT_STONE) {
+                                        int_and(next_u32(st), 3u32) != 0u32
+                                    } else { false };
                                     if(not(resist)) {
                                         set_u8(mat, ti, MAT_STEAM);
                                         set_u8(life, ti, 55u8);
@@ -603,16 +643,21 @@ fn step_sand(st: usize) {
                     } else if(m == MAT_FIRE) {
                         let lv = get_u8(life, idx);
                         if(lv <= 2u8) {
-                            set_u8(mat, idx, if(int_and(next_u32(st), 3u32) == 0u32) { MAT_STEAM } else { MAT_EMPTY });
+                            set_u8(
+                                mat,
+                                idx,
+                                if(int_and(next_u32(st), 3u32) == 0u32) { MAT_STEAM }
+                                else { MAT_EMPTY }
+                            );
                             set_u8(life, idx, 42u8)
                         } else {
                             set_u8(life, idx, (lv - 2u8));
                             // Ignite adjacent Wood or vaporize adjacent Water
                             let p = int_and(next_u32(st), 3u32);
                             let (nx, ny) = if(p == 0u32) { (x, y - 1i32) }
-                                else if(p == 1u32) { (x + 1i32, y) }
-                                else if(p == 2u32) { (x - 1i32, y) }
-                                else { (x, y + 1i32) };
+                            else if(p == 1u32) { (x + 1i32, y) }
+                            else if(p == 2u32) { (x - 1i32, y) }
+                            else { (x, y + 1i32) };
                             if(nx >= 0i32 and { nx < w } and { ny >= 0i32 } and { ny < h }) {
                                 let ni = int_wrapping_add(int_wrapping_mul(ny, w), nx);
                                 let nm = get_u8(mat, ni);
@@ -704,19 +749,21 @@ fn step_rd_once(st: usize) {
             let uc = get_f32(u0, idx);
             let vc = get_f32(v0, idx);
 
-            let lap_u =
-                0.20f32 * (get_f32(u0, int_wrapping_add(r1, xm)) + get_f32(u0, int_wrapping_add(r1, xp))
-                         + get_f32(u0, int_wrapping_add(r0, x))  + get_f32(u0, int_wrapping_add(r2, x)))
-              + 0.05f32 * (get_f32(u0, int_wrapping_add(r0, xm)) + get_f32(u0, int_wrapping_add(r0, xp))
-                         + get_f32(u0, int_wrapping_add(r2, xm)) + get_f32(u0, int_wrapping_add(r2, xp)))
-              - uc;
+            let lap_u = 0.20f32
+                * (get_f32(u0, int_wrapping_add(r1, xm)) + get_f32(u0, int_wrapping_add(r1, xp))
+                    + get_f32(u0, int_wrapping_add(r0, x)) + get_f32(u0, int_wrapping_add(r2, x)))
+                + 0.05f32
+                    * (get_f32(u0, int_wrapping_add(r0, xm)) + get_f32(u0, int_wrapping_add(r0, xp))
+                        + get_f32(u0, int_wrapping_add(r2, xm))
+                        + get_f32(u0, int_wrapping_add(r2, xp))) - uc;
 
-            let lap_v =
-                0.20f32 * (get_f32(v0, int_wrapping_add(r1, xm)) + get_f32(v0, int_wrapping_add(r1, xp))
-                         + get_f32(v0, int_wrapping_add(r0, x))  + get_f32(v0, int_wrapping_add(r2, x)))
-              + 0.05f32 * (get_f32(v0, int_wrapping_add(r0, xm)) + get_f32(v0, int_wrapping_add(r0, xp))
-                         + get_f32(v0, int_wrapping_add(r2, xm)) + get_f32(v0, int_wrapping_add(r2, xp)))
-              - vc;
+            let lap_v = 0.20f32
+                * (get_f32(v0, int_wrapping_add(r1, xm)) + get_f32(v0, int_wrapping_add(r1, xp))
+                    + get_f32(v0, int_wrapping_add(r0, x)) + get_f32(v0, int_wrapping_add(r2, x)))
+                + 0.05f32
+                    * (get_f32(v0, int_wrapping_add(r0, xm)) + get_f32(v0, int_wrapping_add(r0, xp))
+                        + get_f32(v0, int_wrapping_add(r2, xm))
+                        + get_f32(v0, int_wrapping_add(r2, xp))) - vc;
 
             let uvv = uc * vc * vc;
             let mut nu = uc + (du * lap_u - uvv + feed * (1.0f32 - uc));
@@ -775,13 +822,25 @@ pub extern "C" fn render_rgba() -> i32 {
             // Bioluminescent abyssal indigo -> electric teal -> mint -> incandescent pearl
             let (r, g, b) = if(t < 0.35f32) {
                 let k = t * 2.857f32;
-                ((8.0f32 + 10.0f32 * k) as u32, (14.0f32 + 95.0f32 * k) as u32, (32.0f32 + 130.0f32 * k) as u32)
+                (
+                    (8.0f32 + 10.0f32 * k) as u32,
+                    (14.0f32 + 95.0f32 * k) as u32,
+                    (32.0f32 + 130.0f32 * k) as u32
+                )
             } else if(t < 0.72f32) {
                 let k = (t - 0.35f32) * 2.702f32;
-                ((18.0f32 + 72.0f32 * k) as u32, (109.0f32 + 135.0f32 * k) as u32, (162.0f32 + 78.0f32 * k) as u32)
+                (
+                    (18.0f32 + 72.0f32 * k) as u32,
+                    (109.0f32 + 135.0f32 * k) as u32,
+                    (162.0f32 + 78.0f32 * k) as u32
+                )
             } else {
                 let k = (t - 0.72f32) * 3.571f32;
-                ((90.0f32 + 165.0f32 * k) as u32, (244.0f32 + 11.0f32 * k) as u32, (240.0f32 + 15.0f32 * k) as u32)
+                (
+                    (90.0f32 + 165.0f32 * k) as u32,
+                    (244.0f32 + 11.0f32 * k) as u32,
+                    (240.0f32 + 15.0f32 * k) as u32
+                )
             };
             set_u32(rgba, i, pack_rgba(r, g, b));
             i = int_wrapping_add(i, 1i32)
@@ -799,29 +858,60 @@ pub extern "C" fn render_rgba() -> i32 {
                 let m = get_u8(mat, idx);
                 let lv = get_u8(life, idx) as u32;
                 let col = if(m == MAT_EMPTY) {
-                    pack_rgba(9u32, int_wrapping_add(13u32, bg_y / 2u32), int_wrapping_add(24u32, bg_y))
+                    pack_rgba(
+                        9u32,
+                        int_wrapping_add(13u32, bg_y / 2u32),
+                        int_wrapping_add(24u32, bg_y)
+                    )
                 } else if(m == MAT_SAND) {
                     let s = int_and(lv, 31u32);
-                    pack_rgba(int_wrapping_add(218u32, s), int_wrapping_add(170u32, s), int_wrapping_add(72u32, s / 2u32))
+                    pack_rgba(
+                        int_wrapping_add(218u32, s),
+                        int_wrapping_add(170u32, s),
+                        int_wrapping_add(72u32, s / 2u32)
+                    )
                 } else if(m == MAT_WATER) {
-                    let shim = int_and(int_wrapping_add(lv, int_wrapping_add(tick, (x as u32) / 3u32)), 15u32);
-                    pack_rgba(int_wrapping_add(28u32, shim), int_wrapping_add(138u32, shim * 2u32), int_wrapping_add(232u32, shim))
+                    let shim = int_and(
+                        int_wrapping_add(lv, int_wrapping_add(tick, (x as u32) / 3u32)),
+                        15u32
+                    );
+                    pack_rgba(
+                        int_wrapping_add(28u32, shim),
+                        int_wrapping_add(138u32, shim * 2u32),
+                        int_wrapping_add(232u32, shim)
+                    )
                 } else if(m == MAT_STONE) {
                     let g = int_wrapping_add(92u32, int_and(lv, 31u32));
                     pack_rgba(g, int_wrapping_add(g, 5u32), int_wrapping_add(g, 14u32))
                 } else if(m == MAT_FIRE) {
                     let hot = if(lv > 64u32) { 64u32 } else { lv };
-                    pack_rgba(255u32, int_wrapping_add(75u32, hot * 2u32 + hot / 2u32), int_wrapping_mul(hot, 2u32))
+                    pack_rgba(
+                        255u32,
+                        int_wrapping_add(75u32, hot * 2u32 + hot / 2u32),
+                        int_wrapping_mul(hot, 2u32)
+                    )
                 } else if(m == MAT_WOOD) {
                     let grain = int_and(int_wrapping_add(lv, ((y as u32) * 5u32)), 23u32);
-                    pack_rgba(int_wrapping_add(118u32, grain), int_wrapping_add(72u32, grain / 2u32), int_wrapping_add(38u32, grain / 3u32))
+                    pack_rgba(
+                        int_wrapping_add(118u32, grain),
+                        int_wrapping_add(72u32, grain / 2u32),
+                        int_wrapping_add(38u32, grain / 3u32)
+                    )
                 } else if(m == MAT_ACID) {
                     let fizz = int_and(int_wrapping_add(lv, tick * 2u32), 31u32);
-                    pack_rgba(int_wrapping_add(115u32, fizz * 2u32), int_wrapping_add(230u32, fizz / 2u32), int_wrapping_add(34u32, fizz))
+                    pack_rgba(
+                        int_wrapping_add(115u32, fizz * 2u32),
+                        int_wrapping_add(230u32, fizz / 2u32),
+                        int_wrapping_add(34u32, fizz)
+                    )
                 } else {
                     // MAT_STEAM
                     let a = if(lv > 80u32) { 80u32 } else { lv };
-                    pack_rgba(int_wrapping_add(130u32, a), int_wrapping_add(150u32, a), int_wrapping_add(175u32, a))
+                    pack_rgba(
+                        int_wrapping_add(130u32, a),
+                        int_wrapping_add(150u32, a),
+                        int_wrapping_add(175u32, a)
+                    )
                 };
                 set_u32(rgba, idx, col);
                 x = int_wrapping_add(x, 1i32)

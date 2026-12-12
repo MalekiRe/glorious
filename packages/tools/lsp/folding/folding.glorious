@@ -22,12 +22,16 @@ struct Fold { from: usize, to: usize, kind: i64 }
 impl Use<[0, *]> for Fold {}
 
 fn folds(k: Kind) -> Bool {
-    k == Kind::Fn or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Impl } or { k == Kind::Effect }
-        or { k == Kind::Mod } or { k == Kind::Extern } or { k == Kind::TypeAlias } or { k == Kind::Const } or { k == Kind::Let }
-        or { k == Kind::TraitFn } or { k == Kind::Variant } or { k == Kind::RecordFields } or { k == Kind::TupleFields }
-        or { k == Kind::Block } or { k == Kind::ArmBlock } or { k == Kind::Arm } or { k == Kind::Params } or { k == Kind::ArgList }
-        or { k == Kind::ArrayExpr } or { k == Kind::TupleExpr } or { k == Kind::RecordExpr } or { k == Kind::RecordPat }
-        or { k == Kind::TuplePat } or { k == Kind::Where } or { k == Kind::LetStmt } or { k == Kind::UnsafeBlock } or { k == Kind::LabelScope }
+    k == Kind::Fn or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Trait }
+        or { k == Kind::Impl } or { k == Kind::Effect } or { k == Kind::Mod }
+        or { k == Kind::Extern } or { k == Kind::TypeAlias } or { k == Kind::Const }
+        or { k == Kind::Let } or { k == Kind::TraitFn } or { k == Kind::Variant }
+        or { k == Kind::RecordFields } or { k == Kind::TupleFields } or { k == Kind::Block }
+        or { k == Kind::ArmBlock } or { k == Kind::Arm } or { k == Kind::Params }
+        or { k == Kind::ArgList } or { k == Kind::ArrayExpr } or { k == Kind::TupleExpr }
+        or { k == Kind::RecordExpr } or { k == Kind::RecordPat } or { k == Kind::TuplePat }
+        or { k == Kind::Where } or { k == Kind::LetStmt } or { k == Kind::UnsafeBlock }
+        or { k == Kind::LabelScope }
 }
 
 // Whether only spaces are before a byte on its line.
@@ -56,8 +60,14 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
             let first = t.tokens[node.start];
             let last = t.tokens[node.end - 1];
             let to = line(s, last.start);
-            let shown = closing(Tree::token_text(t, node.end - 1)) and { starts_line(s, last.start) } and { to > 0 };
-            push(out, line(s, first.start), if(shown) { to - 1 } else { to }, if(group) { IMPORTS } else { PLAIN })
+            let shown = closing(Tree::token_text(t, node.end - 1))
+                and { starts_line(s, last.start) } and { to > 0 };
+            push(
+                out,
+                line(s, first.start),
+                if(shown) { to - 1 } else { to },
+                if(group) { IMPORTS } else { PLAIN }
+            )
         };
         n = n + 1
     }
@@ -66,21 +76,25 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
 // The runs of `use` items among the items of the file and of each module.
 fn uses(s: &Source, out: &mut Vec<Fold>) {
     let t = &s.tree;
-    for(0..t.nodes.len()) { n =>
-        if(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
-            let items = Tree::children(t, n);
-            let mut k = 0;
-            while({ k < items.len() }) {
-                let mut j = k;
-                while({ j < items.len() and { Tree::kind(t, Tree::inner_item(t, items[j])) == Kind::Use } }) { j = j + 1 };
-                if(j > k + 1) {
-                    let (from, _) = Tree::span(t, items[k]);
-                    let (_, to) = Tree::span(t, items[j - 1]);
-                    push(out, line(s, from), line(s, to - 1), IMPORTS);
-                    k = j
-                } else { k = k + 1 }
-            }
-        };
+    for(0..t.nodes.len()) {
+        n =>
+            if(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
+                let items = Tree::children(t, n);
+                let mut k = 0;
+                while({ k < items.len() }) {
+                    let mut j = k;
+                    while({
+                        j < items.len()
+                            and { Tree::kind(t, Tree::inner_item(t, items[j])) == Kind::Use }
+                    }) { j = j + 1 };
+                    if(j > k + 1) {
+                        let (from, _) = Tree::span(t, items[k]);
+                        let (_, to) = Tree::span(t, items[j - 1]);
+                        push(out, line(s, from), line(s, to - 1), IMPORTS);
+                        k = j
+                    } else { k = k + 1 }
+                }
+            };
     }
 }
 
@@ -89,26 +103,31 @@ fn comments(s: &Source, out: &mut Vec<Fold>) {
     let t = &s.tree;
     // (The run of line comments going on: its first line and its last.)
     let mut run: Option<(usize, usize)> = None;
-    for(0..t.tokens.len()) { i =>
-        let tok = t.tokens[i];
-        if(tok.kind == TokenKind::Comment) {
-            let at = line(s, tok.start);
-            if(Tree::token_text(t, i).starts_with("//") and { starts_line(s, tok.start) }) {
-                run = match(run) {
-                    Some((a, b)) => if(at == b + 1) { Some((a, at)) } else { push(out, a, b, COMMENT); Some((at, at)) },
-                    None => Some((at, at))
+    for(0..t.tokens.len()) {
+        i =>
+            let tok = t.tokens[i];
+            if(tok.kind == TokenKind::Comment) {
+                let at = line(s, tok.start);
+                if(Tree::token_text(t, i).starts_with("//") and { starts_line(s, tok.start) }) {
+                    run = match(run) {
+                        Some((a, b)) =>
+                            if(at == b + 1) { Some((a, at)) } else {
+                                push(out, a, b, COMMENT);
+                                Some((at, at))
+                            },
+                        None => Some((at, at))
+                    }
+                } else {
+                    if(run) { (a, b) => push(out, a, b, COMMENT) };
+                    run = None;
+                    push(out, at, line(s, tok.end - 1), COMMENT)
                 }
-            } else {
-                match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
-                run = None;
-                push(out, at, line(s, tok.end - 1), COMMENT)
-            }
-        } else if(tok.kind != TokenKind::Space) {
-            match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
-            run = None
-        } else { () }
+            } else if(tok.kind != TokenKind::Space) {
+                if(run) { (a, b) => push(out, a, b, COMMENT) };
+                run = None
+            } else { () }
     };
-    match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () }
+    if(run) { (a, b) => push(out, a, b, COMMENT) };
 }
 
 // Stacked attributes over lines (outer `#[...]` chains and runs of `#![...]`).
@@ -117,24 +136,23 @@ fn attrs(s: &Source, out: &mut Vec<Fold>) {
     let up = parents(t);
     let mut n = 1;
     while({ n < t.nodes.len() }) {
-        if(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
+        if(Tree::kind(t, n) == Kind::Attr
+            and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
             let mut cur = n;
             let mut last_close: Option<usize> = None;
             let mut going = true;
             while({ going and { Tree::kind(t, cur) == Kind::Attr } }) {
-                match(Tree::own_token(t, cur, "]")) { Some(c) => last_close = Some(c), None => () };
+                if(Tree::own_token(t, cur, "]")) { c => last_close = Some(c) };
                 match(Tree::last_child(t, cur)) {
-                    Some(ch) => if(Tree::kind(t, ch) == Kind::Attr) { cur = ch } else { going = false },
+                    Some(ch) =>
+                        if(Tree::kind(t, ch) == Kind::Attr) { cur = ch } else { going = false },
                     None => going = false
                 }
             };
-            match(last_close) {
-                Some(c) =>
-                    let first = t.tokens[t.nodes[n].start];
-                    let last = t.tokens[c];
-                    push(out, line(s, first.start), line(s, last.start), PLAIN),
-                None => ()
-            }
+            if(last_close) { c =>
+                let first = t.tokens[t.nodes[n].start];
+                let last = t.tokens[c];
+                push(out, line(s, first.start), line(s, last.start), PLAIN) };
         };
         n = n + 1
     };
@@ -144,8 +162,7 @@ fn attrs(s: &Source, out: &mut Vec<Fold>) {
     while({ k < items.len() }) {
         let mut j = k;
         while({
-            j < items.len()
-                and { Tree::kind(t, items[j]) == Kind::Attr }
+            j < items.len() and { Tree::kind(t, items[j]) == Kind::Attr }
                 and { Tree::own_token(t, items[j], "!").is_some() }
         }) { j = j + 1 };
         if(j > k + 1) {
@@ -163,16 +180,26 @@ pub fn folding_ranges(s: &Source) -> Json {
     attrs(s, &mut all);
     uses(s, &mut all);
     comments(s, &mut all);
-    Vec::sort_by(&mut all, fn(a, b) { a.from < b.from or { a.from == b.from and { a.to > b.to } } });
+    Vec::sort_by(&mut all, fn(a, b) {
+        a.from < b.from or { a.from == b.from and { a.to > b.to } }
+    });
     let mut out = Vec::new();
-    for(0..all.len()) { i =>
-        let f = all[i];
-        if(i == 0 or { all[i - 1].from != f.from }) {
-            let mut members = Vec::from_array([member("startLine", Json::from_i64(f.from as i64)), member("endLine", Json::from_i64(f.to as i64))]);
-            if(f.kind == COMMENT) { Vec::push(&mut members, member("kind", Json::from_str("comment"))) }
-            else if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () };
-            Vec::push(&mut out, Json::Object(members))
-        };
+    for(0..all.len()) {
+        i =>
+            let f = all[i];
+            if(i == 0 or { all[i - 1].from != f.from }) {
+                let mut members = Vec::from_array([
+                    member("startLine", Json::from_i64(f.from as i64)),
+                    member("endLine", Json::from_i64(f.to as i64))
+                ]);
+                if(f.kind == COMMENT) {
+                    Vec::push(&mut members, member("kind", Json::from_str("comment")))
+                }
+                else if(f.kind == IMPORTS) {
+                    Vec::push(&mut members, member("kind", Json::from_str("imports")))
+                } else { () };
+                Vec::push(&mut out, Json::Object(members))
+            };
     };
     Json::Array(out)
 }

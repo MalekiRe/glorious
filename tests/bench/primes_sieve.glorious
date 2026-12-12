@@ -51,8 +51,7 @@ fn main() -> i64 {
         let high = if(low + SEG_SIZE - 1 < LIMIT) { low + SEG_SIZE - 1 } else { LIMIT };
         let seg_len = high - low + 1;
 
-        let mut k: usize = 0;
-        while({ k < seg_len }) { seg[k] = 0u8; k = k + 1 };
+        for(0..seg_len) { k => seg[k] = 0u8 };
 
         let mut idx: usize = 0;
         while({ idx < primes.len() }) {

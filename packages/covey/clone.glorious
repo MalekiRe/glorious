@@ -41,12 +41,19 @@ impl Relation for Likes { type Kind = ManyToMany; }
 fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn main() -> i64 {
-    let mut world = App::new().relation<ChildOf>().relation<Likes>()
-        .register<Label>().register<Size>().register<Template>().register<Handle>().build().into_world();
+    let mut world = App::new()
+        .relation<ChildOf>()
+        .relation<Likes>()
+        .register<Label>()
+        .register<Size>()
+        .register<Template>()
+        .register<Handle>()
+        .build()
+        .into_world();
     let other = world.spawn_bundle((Label(0),));
     let original = world.spawn_bundle((Label(1), Size(3), Handle(1)));
     discard(world.relate(original, Likes, other));
-    let copy = match(world.clone_entity(original)) { Some(c) => c, None => original };
+    let copy = world.clone_entity(original) else { original };
     println(match(world.get<Label>(copy)) { Some(l) => l.0, None => 0 - 1 });
     println(match(world.get<Size>(copy)) { Some(s) => s.0, None => 0 - 1 });
     flag(match(world.get<Handle>(copy)) { Some(_) => false, None => true });
@@ -55,24 +62,34 @@ fn main() -> i64 {
     discard(world.despawn(original));
     flag(match(world.clone_entity(original)) { Some(_) => false, None => true });
 
-    let mut world = App::new().relation<ChildOf>().relation<Likes>()
-        .register<Label>().register<Size>().register<Template>().register<Handle>().build().into_world();
+    let mut world = App::new()
+        .relation<ChildOf>()
+        .relation<Likes>()
+        .register<Label>()
+        .register<Size>()
+        .register<Template>()
+        .register<Handle>()
+        .build()
+        .into_world();
     let row = world.spawn_bundle((Label(1), Template));
-    for(0..3) { n =>
-        let child = world.spawn_bundle((Label(10 + n), Size(1), Template));
-        discard(world.relate(child, ChildOf, row));
-        let inner = world.spawn_bundle((Label(20 + n), Template));
-        discard(world.relate(inner, ChildOf, child));
-};
+    for(0..3) {
+        n =>
+            let child = world.spawn_bundle((Label(10 + n), Size(1), Template));
+            discard(world.relate(child, ChildOf, row));
+            let inner = world.spawn_bundle((Label(20 + n), Template));
+            discard(world.relate(inner, ChildOf, child));
+    };
     let mut seen = 0;
     world.query<(&Label,)>().for_each() { (_l,) => seen = seen + 1; };
     println(seen);
-    let copy = match(world.clone_subtree<ChildOf>(row)) { Some(c) => c, None => row };
+    let copy = world.clone_subtree<ChildOf>(row) else { row };
     seen = 0;
     world.query<(&Label,)>().for_each() { (_l,) => seen = seen + 1; };
     println(seen);
     let children = world.sources<ChildOf>(copy);
-    println(format_debug(&(map(&children, { c => match(world.get<Label>(c)) { Some(l) => l.0, None => 0 - 1 } }))));
+    println(format_debug(
+        &(map(&children, { c => match(world.get<Label>(c)) { Some(l) => l.0, None => 0 - 1 } }))
+    ));
     println(format_debug(&(map(&children, { c => len(world.sources<ChildOf>(c)) }))));
     println(len(world.sources<ChildOf>(row)));
     world.despawn_linked<ChildOf>(copy);

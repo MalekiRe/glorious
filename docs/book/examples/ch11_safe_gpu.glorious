@@ -2,19 +2,18 @@
 // `SmemArena`, and bounds-checked `GpuSlice` / `GpuMutSlice`.
 // Verified CPU-only via `glorious2 ptx --sm sm_86` (zero GPU runtime execution!).
 
-use std::gpu::{
-    GpuSlice, GpuMutSlice, SmemArena, SmemWrite, BlockToken, Phase0,
-    enter_block, finish_block, publish_block, reclaim_block,
-    gpu_tid_x, global_id_x
-};
+use std::gpu::{GpuSlice, GpuMutSlice, SmemArena, SmemWrite, BlockToken, Phase0, enter_block,
+    finish_block, publish_block, reclaim_block, gpu_tid_x, global_id_x};
 
 #[gpu_kernel]
 #[smem(1024)]
 #[launch_bounds(256)]
 pub fn reverse_block_f32(inp_ptr: u64, out_ptr: u64, n: u32) {
     let blk: BlockToken<Phase0> = enter_block();
-    let inp: GpuSlice<f32> = GpuSlice::new(inp_ptr, n);
-    let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, n);
+    // SAFETY: Caller guarantees `inp_ptr` and `out_ptr` are valid non-aliasing device buffers of length `n`.
+    let (inp, out): (GpuSlice<f32>, GpuMutSlice<f32>) = unsafe {
+        (GpuSlice::new(inp_ptr, n), GpuMutSlice::new(out_ptr, n))
+    };
 
     let mut arena = SmemArena::new(1024u32);
     let smem_w: SmemWrite<f32> = SmemArena::alloc_view(&mut arena, 256u32);

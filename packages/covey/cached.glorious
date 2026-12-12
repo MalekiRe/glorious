@@ -26,14 +26,25 @@ struct T6
 
 fn count_all(q: &mut Query<(&Position,), ()>, seen: &mut Single<(&mut Seen,), ()>) {
     let n = q.count();
-    match(seen.get_mut()) { Some((mut s,)) => s.0 = n;, None => () }
+    if(seen.get_mut()) { __v => let (mut s,) = __v; s.0 = n }; ()
 }
-fn seen_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Seen> { match(world.get<Seen>(e)) { Some(s) => s.0, None => 0 - 1 } }
+fn seen_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Seen> {
+    match(world.get<Seen>(e)) { Some(s) => s.0, None => 0 - 1 }
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<Position>().register<Seen>()
-        .register<T0>().register<T1>().register<T2>().register<T3>().register<T4>().register<T5>().register<T6>()
-        .add_systems(Update, count_all).build();
+    let mut app = App::new()
+        .register<Position>()
+        .register<Seen>()
+        .register<T0>()
+        .register<T1>()
+        .register<T2>()
+        .register<T3>()
+        .register<T4>()
+        .register<T5>()
+        .register<T6>()
+        .add_systems(Update, count_all)
+        .build();
     let seen = app.world.spawn_bundle((Seen(0),));
     discard(app.world.spawn_bundle((Position(0),)));
     discard(app.world.spawn_bundle((Position(0), T0)));
@@ -44,12 +55,13 @@ fn main() -> i64 {
     discard(app.world.spawn_bundle((Position(0), T3)));
     app.emit(&Update);
     println(seen_of(&app.world, seen));
-    for(0..2) { _ =>
-        discard(app.world.spawn_bundle((Position(0), T4)));
-        discard(app.world.spawn_bundle((Position(0), T5)));
-        discard(app.world.spawn_bundle((Position(0), T6)));
-        discard(app.world.spawn_bundle((Position(0), T0, T6)));
-};
+    for(0..2) {
+        _ =>
+            discard(app.world.spawn_bundle((Position(0), T4)));
+            discard(app.world.spawn_bundle((Position(0), T5)));
+            discard(app.world.spawn_bundle((Position(0), T6)));
+            discard(app.world.spawn_bundle((Position(0), T0, T6)));
+    };
     app.emit(&Update);
     println(seen_of(&app.world, seen));
     // (A new world in the app's place.)

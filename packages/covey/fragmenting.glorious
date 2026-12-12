@@ -29,7 +29,9 @@ impl Clone for InSquad {}
 
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     let mut out = Vec::new();
-    for(0..len_at(&es)) { i => Vec::push(&mut out, match(world.get<Name>(es[i])) { Some(n) => n.0, None => 0 - 1 }); };
+    for(0..len_at(&es)) {
+        i => Vec::push(&mut out, match(world.get<Name>(es[i])) { Some(n) => n.0, None => 0 - 1 });
+    };
     (std::vec::sort(out))
 }
 
@@ -48,17 +50,23 @@ fn main() -> i64 {
     let mut first = None;
     let mut grew = 0;
     let mut shown = false;
-    for(0..20) { _ =>
-        let squad = world.spawn_bundle((Name(1000),));
-        let mut members = Vec::new();
-        for(0..3) { k => Vec::push(&mut members, world.spawn_bundle((Name(k),))); };
-        for(0..3) { m => discard(world.relate(members[m], InSquad, squad)); };
-        if(shown) { () } else { println(format_debug(&(names(&world, world.sources<InSquad>(squad))))); shown = true };
-        for(0..3) { d => discard(world.despawn(members[d])); };
-        discard(world.despawn(squad));
-        let tables = world.archetype_count();
-        if(first is Some(f)) { if(tables != f) { grew = grew + 1 }; } else { first = Some(tables) };
-};
+    for(0..20) {
+        _ =>
+            let squad = world.spawn_bundle((Name(1000),));
+            let mut members = Vec::new();
+            for(0..3) { k => Vec::push(&mut members, world.spawn_bundle((Name(k),))); };
+            for(0..3) { m => discard(world.relate(members[m], InSquad, squad)); };
+            if(shown) { () } else {
+                println(format_debug(&(names(&world, world.sources<InSquad>(squad)))));
+                shown = true
+            };
+            for(0..3) { d => discard(world.despawn(members[d])); };
+            discard(world.despawn(squad));
+            let tables = world.archetype_count();
+            if(first is Some(f)) { if(tables != f) { grew = grew + 1 }; } else {
+                first = Some(tables)
+            };
+    };
     println(grew);
     0
 }

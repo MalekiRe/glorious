@@ -23,7 +23,9 @@ fn headers_end(buf: &Vec<u8>, from: usize) -> Option<usize> {
     let mut found: Option<usize> = None;
     while({ found.is_none() and { i + 3 < n } }) {
         if(int(*Vec::index(buf, i)) == 13 and { int(*Vec::index(buf, i + 1)) == 10 }
-            and { int(*Vec::index(buf, i + 2)) == 13 } and { int(*Vec::index(buf, i + 3)) == 10 }) { found = Some(i) }
+            and { int(*Vec::index(buf, i + 2)) == 13 } and { int(*Vec::index(buf, i + 3)) == 10 }) {
+            found = Some(i)
+        }
         else { i = i + 1 }
     };
     found
@@ -41,18 +43,22 @@ fn text_of(buf: &Vec<u8>, from: usize, to: usize) -> Option<String> {
 fn content_length(headers: &str) -> Result<i64, String> {
     let lines = headers.split("\r\n");
     let mut found: Result<i64, String> = Err(String::from("no Content-Length header"));
-    for(0..lines.len()) { i =>
-        let line = lines[i];
-        match(line.find(":")) {
-            Some(k) =>
-                if(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
-                    found = match(line.slice(k + 1, line.len()).trim().parse_int()) {
-                        Some(n) => if(n >= 0) { Ok(n) } else { Err(String::from("a negative Content-Length")) },
-                        None => Err(String::from("Content-Length is not a number: ") + line)
-                    }
-                };,
-            None => found = Err(String::from("a header with no `:`: ") + line)
-        }
+    for(0..lines.len()) {
+        i =>
+            let line = lines[i];
+            match(line.find(":")) {
+                Some(k) =>
+                    if(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
+                        found = match(line.slice(k + 1, line.len()).trim().parse_int()) {
+                            Some(n) =>
+                                if(n >= 0) { Ok(n) } else {
+                                    Err(String::from("a negative Content-Length"))
+                                },
+                            None => Err(String::from("Content-Length is not a number: ") + line)
+                        }
+                    };,
+                None => found = Err(String::from("a header with no `:`: ") + line)
+            }
     };
     found
 }
@@ -68,7 +74,8 @@ fn fill(r: &mut Reader) -> Bool / {Console} {
         r.at = 0
     };
     match(read_stdin(65536)) {
-        Ok(bytes) => if(Vec::len(&bytes) == 0) { false } else { Vec::append(&mut r.buf, bytes); true },
+        Ok(bytes) =>
+            if(Vec::len(&bytes) == 0) { false } else { Vec::append(&mut r.buf, bytes); true },
         Err(_) => false
     }
 }
@@ -80,7 +87,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
         match(headers_end(&r.buf, r.at)) {
             None => if(not(fill(r))) { out = Some(Incoming::End) };,
             Some(h) =>
-                let headers = match(text_of(&r.buf, r.at, h)) { Some(t) => t, None => String::new() };
+                let headers = text_of(&r.buf, r.at, h) else { String::new() };
                 match(content_length(headers.as_str())) {
                     Err(why) => r.at = h + 4; out = Some(Incoming::BadHeader(why)),
                     Ok(n) =>
@@ -98,7 +105,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
                 }
         }
     };
-    match(out) { Some(m) => m, None => Incoming::End }
+    out else { Incoming::End }
 }
 
 // A message written: its header, and its JSON text.
@@ -125,16 +132,23 @@ pub fn copy(value: &Json) -> Json {
             Json::Array(out),
         Json::Object(members) =>
             let mut out = Vec::with_capacity(Vec::len(members));
-            for(0..Vec::len(members)) { i =>
-                let m = Vec::index(members, i);
-                Vec::push(&mut out, (m.0.clone(), copy(&m.1)))
+            for(0..Vec::len(members)) {
+                i =>
+                    let m = Vec::index(members, i);
+                    Vec::push(&mut out, (m.0.clone(), copy(&m.1)))
             };
             Json::Object(out)
     }
 }
 
 pub fn respond(id: Json, result: Json) / {Console} {
-    send(&Json::Object(Vec::from_array([member("jsonrpc", Json::from_str("2.0")), member("id", id), member("result", result)])))
+    send(
+        &Json::Object(Vec::from_array([
+            member("jsonrpc", Json::from_str("2.0")),
+            member("id", id),
+            member("result", result)
+        ]))
+    )
 }
 
 // JSON-RPC's codes for what went wrong.
@@ -145,10 +159,25 @@ pub fn invalid_params() -> i64 { 0 - 32602 }
 pub fn server_not_initialized() -> i64 { 0 - 32002 }
 
 pub fn respond_error(id: Json, code: i64, message: &str) / {Console} {
-    let error = Json::Object(Vec::from_array([member("code", Json::from_i64(code)), member("message", Json::from_str(message))]));
-    send(&Json::Object(Vec::from_array([member("jsonrpc", Json::from_str("2.0")), member("id", id), member("error", error)])))
+    let error = Json::Object(Vec::from_array([
+        member("code", Json::from_i64(code)),
+        member("message", Json::from_str(message))
+    ]));
+    send(
+        &Json::Object(Vec::from_array([
+            member("jsonrpc", Json::from_str("2.0")),
+            member("id", id),
+            member("error", error)
+        ]))
+    )
 }
 
 pub fn notify(method: &str, params: Json) / {Console} {
-    send(&Json::Object(Vec::from_array([member("jsonrpc", Json::from_str("2.0")), member("method", Json::from_str(method)), member("params", params)])))
+    send(
+        &Json::Object(Vec::from_array([
+            member("jsonrpc", Json::from_str("2.0")),
+            member("method", Json::from_str(method)),
+            member("params", params)
+        ]))
+    )
 }

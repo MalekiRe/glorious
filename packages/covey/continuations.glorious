@@ -37,7 +37,9 @@ fn meet(at: &AtomicInt) / {Threads} {
     discard(fetch_add(at, 1));
     while({ load(at) < (round + 1) * 2 }) { yield_now() }
 }
-fn gate_open(gate: &mut Single<(&Gate,), ()>) -> Bool { match(gate.get_mut()) { Some((g,)) => g.0, None => false } }
+fn gate_open(gate: &mut Single<(&Gate,), ()>) -> Bool {
+    match(gate.get_mut()) { Some((g,)) => g.0, None => false }
+}
 
 fn main() -> i64 {
     let rendezvous = AtomicInt::new(0);
@@ -47,8 +49,18 @@ fn main() -> i64 {
         .add_systems(Update, ready((
             node(Prefix, fn() { () }),
             node(Fork, parallel((
-                waits(fn() / {Threads} { let r = rendezvous; let c = count; meet(&r); discard(fetch_add(&c, 1)) }),
-                waits(fn() / {Threads} { let r = rendezvous; let c = count; meet(&r); discard(fetch_add(&c, 1)) })
+                waits(fn() / {Threads} {
+                    let r = rendezvous;
+                    let c = count;
+                    meet(&r);
+                    discard(fetch_add(&c, 1))
+                }),
+                waits(fn() / {Threads} {
+                    let r = rendezvous;
+                    let c = count;
+                    meet(&r);
+                    discard(fetch_add(&c, 1))
+                })
             ))).after(Prefix),
             node(Join, fn(invocation: &mut Local<i64>) {
                 let c = count;
@@ -65,40 +77,58 @@ fn main() -> i64 {
 
     let total = AtomicInt::new(0);
     let visits: Shared<Vec<i64>> = Shared::new(Vec::new());
-    let mut app = App::new().register<Gate>()
+    let mut app = App::new()
+        .register<Gate>()
         .add_systems(Update, ready((
             node(Fork, parallel((
-                fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) },
-                fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) }
+                fn(local: &mut Local<i64>) {
+                    let t = total;
+                    local.0 = local.0 + 1;
+                    discard(fetch_add(&t, local.0))
+                },
+                fn(local: &mut Local<i64>) {
+                    let t = total;
+                    local.0 = local.0 + 1;
+                    discard(fetch_add(&t, local.0))
+                }
             )).run_if(gate_open)),
-            node(Join, fn() { let t = total; let v = visits; let n = load(&t); with_shared_mut(&v, fn(list: &mut Vec<i64>) { Vec::push(list, n) }) }).after(Fork)
+            node(Join, fn() {
+                let t = total;
+                let v = visits;
+                let n = load(&t);
+                with_shared_mut(&v, fn(list: &mut Vec<i64>) { Vec::push(list, n) })
+            }).after(Fork)
         )))
         .build();
     let gate = app.world.spawn_bundle((Gate(true),));
     let enabled = Vec::from_array([true, false, false, true]);
-    for(0..4) { k =>
-        match(app.world.get_mut<Gate>(gate)) { Some(mut g) => g.0 = enabled[k];, None => () };
-        app.emit(&Update);
-};
-    println(with_shared_mut(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
+    for(0..4) {
+        k =>
+            if(app.world.get_mut<Gate>(gate)) { __v => let mut g = __v; g.0 = enabled[k] };
+            app.emit(&Update);
+    };
+    println(with_shared_mut(&visits, fn(list: &mut Vec<i64>) -> String {
+        std::text::join(clone(&*list), " ")
+    }));
     println("--");
 
     let active = AtomicInt::new(0);
     let overlapped = AtomicInt::new(0);
-    let mut app = App::new().register<Value>()
+    let mut app = App::new()
+        .register<Value>()
         .add_systems(Update, ready((
             node(A, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Threads} {
                 let a = active; let o = overlapped;
                 if(fetch_add(&a, 1) == 0) { () } else { discard(fetch_add(&o, 1)) };
                 yield_now();
-                match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () };
+                if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 1 };
                 discard(fetch_add(&a, 0 - 1))
             })),
             node(B, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Threads} {
                 let a = active; let o = overlapped;
                 if(fetch_add(&a, 1) == 0) { () } else { discard(fetch_add(&o, 1)) };
                 yield_now();
-                match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 2;, None => () };
+                if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 2 };
                 discard(fetch_add(&a, 0 - 1))
             }))
         )))

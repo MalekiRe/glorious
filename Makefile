@@ -6,15 +6,17 @@ LIB      ?= library
 RT       ?= compiler/runtime/libglorious_rt.a
 OUT      ?= /tmp/glorious-make
 
-.PHONY: help hooks bootstrap bootstrap-c99 proofs check test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
+.PHONY: help hooks bootstrap bootstrap-c99 proofs check sweep lint-all test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
 
 help:
 	@echo "Glorious Makefile targets (CPU-safe):"
-	@echo "  make hooks            - Install versioned git pre-push hook (glorious-lint + glorious-fmt + sh -n)"
+	@echo "  make hooks            - Install versioned git pre-push hook (repo-wide lint/fmt + compile sweep + shellcheck)"
 	@echo "  make bootstrap        - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
 	@echo "  make bootstrap-c99    - Zero-Lean C99 bootstrap from pinned seed"
 	@echo "  make proofs           - Verify Lean 4 Core soundness proofs (compiler/proofs)"
 	@echo "  make check            - Typecheck the compiler itself (glorious2 + gloriousc)"
+	@echo "  make sweep            - Repo-wide CPU-only compile sweep across all 289 demos, book, site, packages & tools"
+	@echo "  make lint-all         - Repo-wide glorious-lint (--deny-warnings) + glorious-fmt --check on all .glorious files"
 	@echo "  make test-core        - Bootstrap + Gates 1-6 (formal, C99, LLVM, x86, build, LSP, doc, doccheck)"
 	@echo "  make test-tools       - Diagnostics, hotpatch, comptime, async, intrinsics, SIMD, SoA, bindgen, debug, prelude, audits"
 	@echo "  make test-wasm        - WebAssembly 1.0 + WASI + cross-compilation + Windows cross suites"
@@ -52,6 +54,12 @@ proofs:
 check:
 	$(GLORIOUS) check --library $(LIB) compiler/gloriousc.glorious
 	$(GLORIOUS) check --library $(LIB) compiler/glorious2.glorious
+
+sweep:
+	GLORIOUS=$(GLORIOUS) GLORIOUS_LIBRARY=$(LIB) GLORIOUS_RT=$(RT) bash tests/ci/test-repo-sweep.sh
+
+lint-all:
+	GLORIOUS=$(GLORIOUS) GLORIOUS_LIBRARY=$(LIB) GLORIOUS_RT=$(RT) bash tests/ci/pr-lint-fmt.sh --all
 
 test-core:
 	SEED=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/stage2-ci.sh
@@ -98,7 +106,7 @@ test-fmt:
 test-conformance:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) bash tests/conformance/run.sh
 
-test: test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu
+test: sweep lint-all test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu
 
 ci: test
 

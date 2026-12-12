@@ -96,17 +96,30 @@ use prelude::__lib::{mk_slice_at, mk_slice_mut_at, mk_str_at, raw_vec_append};
 #[intrinsic] pub unsafe fn atomic_load<T>(p: *const T, order: i64) -> T;
 #[intrinsic] pub unsafe fn atomic_store<T>(p: *mut T, value: T, order: i64);
 #[intrinsic] pub unsafe fn atomic_rmw<T>(op: i64, p: *mut T, value: T, order: i64) -> T;
-#[intrinsic] pub unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
+#[intrinsic]
+pub unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
 #[intrinsic] pub fn atomic_fence(order: i64);
 #[intrinsic] pub unsafe fn futex_wait(p: *const u32, expected: u32, timeout: i64) -> i64;
 #[intrinsic] pub unsafe fn futex_wake(p: *const u32, count: i64) -> i64;
-#[intrinsic] pub unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64 where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic]
+pub unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64
+where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
 #[intrinsic] pub unsafe fn os_thread_join(thread: u64) -> i64;
 #[intrinsic] pub fn os_available_parallelism() -> i64;
 #[intrinsic] pub fn os_thread_id() -> u64;
 #[intrinsic] pub fn os_yield_now();
-#[intrinsic] pub unsafe fn par_join<A, B>(a: A, b: B) where A: Fn<(), Output = i64, Effects = {}>, A: Use<[1, 1]>, A: Returns, B: Fn<(), Output = i64, Effects = {}>, B: Use<[1, 1]>, B: Returns;
-#[intrinsic] pub unsafe fn par_scope_spawn<F>(scope: usize, f: F) where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic]
+pub unsafe fn par_join<A, B>(a: A, b: B)
+where
+    A: Fn<(), Output = i64, Effects = {}>,
+    A: Use<[1, 1]>,
+    A: Returns,
+    B: Fn<(), Output = i64, Effects = {}>,
+    B: Use<[1, 1]>,
+    B: Returns;
+#[intrinsic]
+pub unsafe fn par_scope_spawn<F>(scope: usize, f: F)
+where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
 #[intrinsic] pub unsafe fn par_scope_wait(scope: usize);
 
 // Raw pointer, slice, cell, and representation helpers (formerly leaked in prelude).
@@ -121,25 +134,47 @@ pub fn ptr_offset<T>(p: *mut T, n: usize) -> *mut T { PtrMut::offset(p, n) }
 pub unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, transmute(p)) }
 pub unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, transmute(p)) }
 pub unsafe fn ptr_load<T>(p: *const T) -> T { repr_load(Ptr::addr(p)) }
-pub unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> { repr_store(PtrMut::addr(p), value) }
-pub unsafe fn alloc_of<T>(count: usize) -> *mut T { PtrMut::from_addr(mem_alloc(int_mul(count, size_of<T>()), align_of<T>())) }
+pub unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> {
+    repr_store(PtrMut::addr(p), value)
+}
+pub unsafe fn alloc_of<T>(count: usize) -> *mut T {
+    PtrMut::from_addr(mem_alloc(int_mul(count, size_of<T>()), align_of<T>()))
+}
 pub unsafe fn free_of<T>(p: *mut T) { mem_free(PtrMut::addr(p)) }
-pub unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) { mem_copy(PtrMut::addr(to), Ptr::addr(from), int_mul(count, size_of<T>())) }
+pub unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) {
+    mem_copy(PtrMut::addr(to), Ptr::addr(from), int_mul(count, size_of<T>()))
+}
 
-pub unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> { let p: *mut T = PtrMut::from_addr(at); overwrite(ptr_mut_ref_at(p, at), value) }
-pub unsafe fn repr_load<T>(at: usize) -> T { let p: *mut T = PtrMut::from_addr(at); read_out(ptr_ref_at(p, at)) }
+pub unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> {
+    let p: *mut T = PtrMut::from_addr(at);
+    overwrite(ptr_mut_ref_at(p, at), value)
+}
+pub unsafe fn repr_load<T>(at: usize) -> T {
+    let p: *mut T = PtrMut::from_addr(at);
+    read_out(ptr_ref_at(p, at))
+}
 pub fn repr_at(at: usize, offset: usize) -> usize { int_add(at, offset) }
 
 pub fn unsafe_cell_new<T>(value: T) -> UnsafeCell<T> { UnsafeCell::new(value) }
 pub fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { UnsafeCell::get(cell) }
 pub unsafe fn slice_at<'a, T>(at: *mut T, len: usize) -> &'a [T] { mk_slice_at(at, len) }
-pub unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { mk_slice_mut_at(at, len) }
+pub unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] {
+    mk_slice_mut_at(at, len)
+}
 pub unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { mk_str_at(at, len) }
 
 struct RawVecParts { a: usize, b: usize, c: usize }
-pub unsafe fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { ptr_ref(ptr_elem(Vec::as_mut_ptr(v), i)) }
-pub unsafe fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { ptr_mut_ref(ptr_elem(Vec::as_mut_ptr(&*v), i)) }
+pub unsafe fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T {
+    ptr_ref(ptr_elem(Vec::as_mut_ptr(v), i))
+}
+pub unsafe fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T {
+    ptr_mut_ref(ptr_elem(Vec::as_mut_ptr(&*v), i))
+}
 pub unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
-pub unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(vec_at_mut(v, i), item) }
+pub unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> {
+    overwrite(vec_at_mut(v, i), item)
+}
 pub unsafe fn vec_forget<T>(value: T) { let _: RawVecParts = transmute(value); () }
-pub unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) { raw_vec_append(v, from, count) }
+pub unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) {
+    raw_vec_append(v, from, count)
+}

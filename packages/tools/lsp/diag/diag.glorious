@@ -42,8 +42,13 @@ fn placed(text: &str) -> Option<Found> {
                 match(number_at(rest)) {
                     None => None,
                     Some((col, j)) =>
-                        if(j + 1 < rest.len() and { int(rest.byte(j)) == 58 } and { int(rest.byte(j + 1)) == 32 }) {
-                            Some(Found { line: line, col: col, message: String::from(rest.slice(j + 2, rest.len())) })
+                        if(j + 1 < rest.len() and { int(rest.byte(j)) == 58 }
+                            and { int(rest.byte(j + 1)) == 32 }) {
+                            Some(Found {
+                                line: line,
+                                col: col,
+                                message: String::from(rest.slice(j + 2, rest.len()))
+                            })
                         } else { None }
                 }
             }
@@ -56,20 +61,32 @@ fn placed(text: &str) -> Option<Found> {
 pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
     let lines = output.split("\n");
     let mut out: Vec<Found> = Vec::new();
-    for(0..lines.len()) { i =>
-        let whole = lines[i].trim_end();
-        let line = if(whole.starts_with(prefix)) { whole.slice(prefix.len(), whole.len()) } else { whole };
-        if(line.len() > 0) {
-            match(placed(line)) {
-                Some(f) => Vec::push(&mut out, f),
-                None =>
-                    let goes_on = match(Vec::last_mut(&mut out)) {
-                        Some(last) => if(last.line > 0) { last.message.push_str("\n"); last.message.push_str(line); true } else { false },
-                        None => false
-                    };
-                    if(not(goes_on)) { Vec::push(&mut out, Found { line: 0, col: 0, message: String::from(line) }) };
-            }
-        };
+    for(0..lines.len()) {
+        i =>
+            let whole = lines[i].trim_end();
+            let line = if(whole.starts_with(prefix)) { whole.slice(prefix.len(), whole.len()) }
+            else { whole };
+            if(line.len() > 0) {
+                match(placed(line)) {
+                    Some(f) => Vec::push(&mut out, f),
+                    None =>
+                        let goes_on = match(Vec::last_mut(&mut out)) {
+                            Some(last) =>
+                                if(last.line > 0) {
+                                    last.message.push_str("\n");
+                                    last.message.push_str(line);
+                                    true
+                                } else { false },
+                            None => false
+                        };
+                        if(not(goes_on)) {
+                            Vec::push(
+                                &mut out,
+                                Found { line: 0, col: 0, message: String::from(line) }
+                            )
+                        };
+                }
+            };
     };
     out
 }
@@ -79,17 +96,19 @@ pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
 pub fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
     let mut out = Vec::new();
     let mut words: Vec<Token> = Vec::new();
-    for(0..Vec::len(tokens)) { i =>
-        let t = *Vec::index(tokens, i);
-        if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) };
+    for(0..Vec::len(tokens)) {
+        i =>
+            let t = *Vec::index(tokens, i);
+            if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) };
     };
     let mut k = 0;
     while({ k + 2 < Vec::len(&words) }) {
         let a = *Vec::index(&words, k);
         let b = *Vec::index(&words, k + 1);
         let c = *Vec::index(&words, k + 2);
-        if(a.kind == Kind::Ident and { src.slice(a.start, a.end) == "mod" } and { b.kind == Kind::Ident }
-            and { c.kind == Kind::Punct } and { src.slice(c.start, c.end) == ";" }) {
+        if(a.kind == Kind::Ident and { src.slice(a.start, a.end) == "mod" }
+            and { b.kind == Kind::Ident } and { c.kind == Kind::Punct }
+            and { src.slice(c.start, c.end) == ";" }) {
             Vec::push(&mut out, (String::from(src.slice(b.start, b.end)), b))
         };
         k = k + 1
@@ -100,21 +119,25 @@ pub fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
 // The module named first in `in `a::b::f`: ..` or `module `a::b`..`, where
 // it is one with a file of its own: the bytes of its name in `mod a;`.
 pub fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> {
-    let after = if(message.starts_with("in `")) { Some(4) } else if(message.starts_with("module `")) { Some(8) } else { None };
+    let after = if(message.starts_with("in `")) { Some(4) }
+    else if(message.starts_with("module `")) { Some(8) } else { None };
     match(after) {
         None => None,
         Some(from) =>
             let rest = message.slice(from, message.len());
             let mut i = 0;
-            while({ i < rest.len() and { int(rest.byte(i)) != 58 } and { int(rest.byte(i)) != 96 } }) { i = i + 1 };
+            while({
+                i < rest.len() and { int(rest.byte(i)) != 58 } and { int(rest.byte(i)) != 96 }
+            }) { i = i + 1 };
             // (A name before `::`, for a function; any, for a module.)
             let first = rest.slice(0, i);
             let qualified = i < rest.len() and { int(rest.byte(i)) == 58 };
             if(not(qualified) and { from == 4 }) { None } else {
                 let mut found: Option<Token> = None;
-                for(0..Vec::len(modules)) { k =>
-                    let m = Vec::index(modules, k);
-                    if(m.0.as_str() == first and { found.is_none() }) { found = Some(m.1) };
+                for(0..Vec::len(modules)) {
+                    k =>
+                        let m = Vec::index(modules, k);
+                        if(m.0.as_str() == first and { found.is_none() }) { found = Some(m.1) };
                 };
                 found
             }
@@ -128,9 +151,11 @@ fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
     while({ lo < hi }) {
         let mid = (lo + hi) / 2;
         let t = *Vec::index(tokens, mid);
-        if(t.end <= at) { lo = mid + 1 } else if(t.start > at) { hi = mid } else { lo = mid; hi = mid }
+        if(t.end <= at) { lo = mid + 1 }
+        else if(t.start > at) { hi = mid } else { lo = mid; hi = mid }
     };
-    if(lo < Vec::len(tokens) and { Vec::index(tokens, lo).start <= at } and { at < Vec::index(tokens, lo).end }) { Some(*Vec::index(tokens, lo)) } else { None }
+    if(lo < Vec::len(tokens) and { Vec::index(tokens, lo).start <= at }
+        and { at < Vec::index(tokens, lo).end }) { Some(*Vec::index(tokens, lo)) } else { None }
 }
 
 // Where what is said at a byte ends: at the end of the token there; one
@@ -139,7 +164,9 @@ pub fn said_end(s: &Source, at: usize) -> usize {
     let src = crate::source::text(s).as_bytes();
     let le = line_end(src, &s.starts, crate::text::line_of(&s.starts, at));
     match(token_at(&s.tree.tokens, at)) {
-        Some(t) => if(t.kind != Kind::Space) { t.end } else if(at < le) { at + char_width(src, at) } else { at },
+        Some(t) =>
+            if(t.kind != Kind::Space) { t.end }
+            else if(at < le) { at + char_width(src, at) } else { at },
         None => at
     }
 }
@@ -154,7 +181,10 @@ pub fn shown(message: &str) -> String {
         if(int(message.byte(i)) == 37) {
             let mut j = i + 1;
             if(j < message.len() and { int(message.byte(j)) == 63 }) { j = j + 1 } else {
-                while({ j < message.len() and { int(message.byte(j)) >= 48 } and { int(message.byte(j)) <= 57 } }) { j = j + 1 }
+                while({
+                    j < message.len() and { int(message.byte(j)) >= 48 }
+                        and { int(message.byte(j)) <= 57 }
+                }) { j = j + 1 }
             };
             if(j > i + 1 and { j < message.len() } and { int(message.byte(j)) == 96 }) {
                 out.push_str(message.slice(kept, i));
@@ -192,17 +222,18 @@ pub struct Said {
 pub fn syntax(s: &Source) -> Vec<Said> {
     let diags = &s.tree.diags;
     let mut out = Vec::with_capacity(diags.len());
-    for(0..diags.len()) { i =>
-        let d = Vec::index(diags, i);
-        // (Where something is missing, the token there.)
-        let to = if(d.end > d.start) { d.end } else { said_end(s, d.start) };
-        Vec::push(&mut out, Said {
-            from: d.start, to: to, severity: 1,
-            code: String::new(),
-            message: whole_chars(d.message.as_str()),
-            related: Vec::new(),
-            placed: true
-        })
+    for(0..diags.len()) {
+        i =>
+            let d = Vec::index(diags, i);
+            // (Where something is missing, the token there.)
+            let to = if(d.end > d.start) { d.end } else { said_end(s, d.start) };
+            Vec::push(&mut out, Said {
+                from: d.start, to: to, severity: 1,
+                code: String::new(),
+                message: whole_chars(d.message.as_str()),
+                related: Vec::new(),
+                placed: true
+            })
     };
     out
 }
@@ -214,36 +245,44 @@ pub fn compiled(s: &Source, found: &Vec<Found>) -> Vec<Said> {
     let src = text.as_bytes();
     let modules = file_modules(text, &s.tree.tokens);
     let mut out = Vec::new();
-    for(0..Vec::len(found)) { i =>
-        let f = Vec::index(found, i);
-        let (from, to, message, placed) = match(module_named(f.message.as_str(), &modules)) {
-            // (Wrong in a module of its own file: said at its `mod`, with
-            // the place in that file.)
-            Some(m) =>
-                let said = if(f.message.as_str().starts_with("module `")) { f.message.clone() } else {
-                    let mut said = String::from("module `") + text.slice(m.start, m.end) + "`";
-                    if(f.line > 0) { said.push_str(", "); said.push_str(f.line.to_string().as_str()); said.push_str(":"); said.push_str(f.col.to_string().as_str()) };
-                    said.push_str(": ");
-                    said.push_str(f.message.as_str());
-                    said
-                };
-                (m.start, m.end, said, false),
-            None =>
-                if(f.line > 0) {
-                    let at = byte_at(src, &s.starts, f.line, f.col);
-                    (at, said_end(s, at), f.message.clone(), true)
-                } else {
-                    (0, line_end(src, &s.starts, 0), f.message.clone(), false)
-                }
-        };
-        let severity = if(f.line == 0 and { message.as_str() == "the program has no `main` function" }) { 3 } else { 1 };
-        Vec::push(&mut out, Said {
-            from: from, to: to, severity: severity,
-            code: String::new(),
-            message: shown(message.as_str()),
-            related: Vec::new(),
-            placed: placed
-        })
+    for(0..Vec::len(found)) {
+        i =>
+            let f = Vec::index(found, i);
+            let (from, to, message, placed) = match(module_named(f.message.as_str(), &modules)) {
+                // (Wrong in a module of its own file: said at its `mod`, with
+                // the place in that file.)
+                Some(m) =>
+                    let said = if(f.message.as_str().starts_with("module `")) { f.message.clone() }
+                    else {
+                        let mut said = String::from("module `") + text.slice(m.start, m.end) + "`";
+                        if(f.line > 0) {
+                            said.push_str(", ");
+                            said.push_str(f.line.to_string().as_str());
+                            said.push_str(":");
+                            said.push_str(f.col.to_string().as_str())
+                        };
+                        said.push_str(": ");
+                        said.push_str(f.message.as_str());
+                        said
+                    };
+                    (m.start, m.end, said, false),
+                None =>
+                    if(f.line > 0) {
+                        let at = byte_at(src, &s.starts, f.line, f.col);
+                        (at, said_end(s, at), f.message.clone(), true)
+                    } else {
+                        (0, line_end(src, &s.starts, 0), f.message.clone(), false)
+                    }
+            };
+            let severity = if(f.line == 0
+                and { message.as_str() == "the program has no `main` function" }) { 3 } else { 1 };
+            Vec::push(&mut out, Said {
+                from: from, to: to, severity: severity,
+                code: String::new(),
+                message: shown(message.as_str()),
+                related: Vec::new(),
+                placed: placed
+            })
     };
     out
 }
@@ -264,10 +303,9 @@ pub fn merged(compiled: Vec<Said>, syntax: Vec<Said>) -> Vec<Said> {
         Vec::reverse(&mut rest);
         Vec::pop(&mut rest);
         while({ rest.len() > 0 }) {
-            match(Vec::pop(&mut rest)) {
-                Some(d) => if(not(said_at(&out, n, d.from))) { Vec::push(&mut out, d) };,
-                None => ()
-            }
+            if(Vec::pop(&mut rest)) {
+                d => if(not(said_at(&out, n, d.from))) { Vec::push(&mut out, d) }
+            };
         }
     };
     out
@@ -276,43 +314,45 @@ pub fn merged(compiled: Vec<Said>, syntax: Vec<Said>) -> Vec<Said> {
 // The protocol's diagnostics.
 pub fn to_json(s: &Source, said: &Vec<Said>) -> Json {
     let mut out = Vec::with_capacity(said.len());
-    for(0..said.len()) { i =>
-        let d = Vec::index(said, i);
-        let mut fields = Vec::from_array([
-            member("range", range(s, d.from, d.to)),
-            member("severity", Json::from_i64(d.severity))
-        ]);
-        if(d.code.len() > 0) {
-            Vec::push(&mut fields, member("code", Json::from_str(d.code.as_str())))
-        };
-        Vec::push(&mut fields, member("source", Json::from_str("glorious")));
-        Vec::push(&mut fields, member("message", Json::from_str(d.message.as_str())));
-        if(d.related.len() > 0) {
-            let mut rels = Vec::with_capacity(d.related.len());
-            for(0..d.related.len()) { j =>
-                let r = &d.related[j];
-                let rrange = Json::Object(Vec::from_array([
-                    member("start", Json::Object(Vec::from_array([
-                        member("line", Json::from_i64(r.start_line)),
-                        member("character", Json::from_i64(r.start_col))
-                    ]))),
-                    member("end", Json::Object(Vec::from_array([
-                        member("line", Json::from_i64(r.end_line)),
-                        member("character", Json::from_i64(r.end_col))
-                    ])))
-                ]));
-                let loc = Json::Object(Vec::from_array([
-                    member("uri", Json::from_str(r.uri.as_str())),
-                    member("range", rrange)
-                ]));
-                Vec::push(&mut rels, Json::Object(Vec::from_array([
-                    member("location", loc),
-                    member("message", Json::from_str(r.message.as_str()))
-                ])))
+    for(0..said.len()) {
+        i =>
+            let d = Vec::index(said, i);
+            let mut fields = Vec::from_array([
+                member("range", range(s, d.from, d.to)),
+                member("severity", Json::from_i64(d.severity))
+            ]);
+            if(d.code.len() > 0) {
+                Vec::push(&mut fields, member("code", Json::from_str(d.code.as_str())))
             };
-            Vec::push(&mut fields, member("relatedInformation", Json::Array(rels)))
-        };
-        Vec::push(&mut out, Json::Object(fields))
+            Vec::push(&mut fields, member("source", Json::from_str("glorious")));
+            Vec::push(&mut fields, member("message", Json::from_str(d.message.as_str())));
+            if(d.related.len() > 0) {
+                let mut rels = Vec::with_capacity(d.related.len());
+                for(0..d.related.len()) {
+                    j =>
+                        let r = &d.related[j];
+                        let rrange = Json::Object(Vec::from_array([
+                            member("start", Json::Object(Vec::from_array([
+                                member("line", Json::from_i64(r.start_line)),
+                                member("character", Json::from_i64(r.start_col))
+                            ]))),
+                            member("end", Json::Object(Vec::from_array([
+                                member("line", Json::from_i64(r.end_line)),
+                                member("character", Json::from_i64(r.end_col))
+                            ])))
+                        ]));
+                        let loc = Json::Object(Vec::from_array([
+                            member("uri", Json::from_str(r.uri.as_str())),
+                            member("range", rrange)
+                        ]));
+                        Vec::push(&mut rels, Json::Object(Vec::from_array([
+                            member("location", loc),
+                            member("message", Json::from_str(r.message.as_str()))
+                        ])))
+                };
+                Vec::push(&mut fields, member("relatedInformation", Json::Array(rels)))
+            };
+            Vec::push(&mut out, Json::Object(fields))
     };
     Json::Array(out)
 }

@@ -33,7 +33,8 @@ fn run_all(tasks: List) / Console {
 // A waiting task holds a resumption, which has to be used, and once. So the
 // queue is never copied or overwritten: what it holds is taken out with
 // `replace`, and whatever `replace` gives back is run.
-fn push<T>(queue: &mut List, task: T) / Console where T: Fn<(), Output = (), Effects = {Console}>, T: Use<[1, 1]>, T: 'static {
+fn push<T>(queue: &mut List, task: T) / Console
+where T: Fn<(), Output = (), Effects = {Console}>, T: Use<[1, 1]>, T: 'static {
     let waiting = replace(queue, Nil);
     run_all(replace(queue, append(waiting, Cons(task, Nil))))
 }
@@ -47,7 +48,8 @@ fn run_next(queue: &mut List) / Console {
 
 // Run a task under the scheduler. Yielding puts the rest of the task at the
 // back of the queue. Spawning queues the rest of the parent and runs the child.
-fn run_task<F>(queue: &mut List, task: F) / Console where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
+fn run_task<F>(queue: &mut List, task: F) / Console
+where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
     handle task() {
         _ => run_next(queue),
         yield_now(k) => push(queue, { k(()) }); run_next(queue),
@@ -58,16 +60,18 @@ fn run_task<F>(queue: &mut List, task: F) / Console where F: Fn<(), Output = (),
 // The queue ends empty; the cleanup says what happens to a task if it does
 // not. (A cleanup performs nothing: what the tasks left write, it writes
 // through `std::host::console`.)
-fn run<F>(main_task: F) / Console where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
+fn run<F>(main_task: F) / Console
+where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
     let mut queue = Nil;
     defer std::host::console(fn() { run_all(replace(&mut queue, Nil)) });
     run_task(&mut queue, main_task)
 }
 
 fn worker<T>(name: T, steps: usize) -> () / {Console, Task} where T: Use<[0, *]> {
-    for(0..steps) { i =>
-        print((name, i as i64));
-        yield_now()
+    for(0..steps) {
+        i =>
+            print((name, i as i64));
+            yield_now()
     }
 }
 

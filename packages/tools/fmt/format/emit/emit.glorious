@@ -39,12 +39,13 @@ pub fn unmark(s: String) -> String {
         let mut out = String::with_capacity(s.len());
         let bytes = s.as_bytes();
         let mut from = 0;
-        for(0..bytes.len()) { k =>
-            if(int(bytes[k]) == 1) {
-                out.push_str(s.as_str().slice(from, k));
-                out.push('\n');
-                from = k + 1
-            };
+        for(0..bytes.len()) {
+            k =>
+                if(int(bytes[k]) == 1) {
+                    out.push_str(s.as_str().slice(from, k));
+                    out.push('\n');
+                    from = k + 1
+                };
         };
         out.push_str(s.as_str().slice(from, s.len()));
         out
@@ -85,9 +86,10 @@ fn sum(a: i64, b: i64) -> i64 { if(a < 0 or { b < 0 }) { -1 } else { a + b } }
 fn chars(s: &str) -> i64 {
     let bytes = s.as_bytes();
     let mut n = 0;
-    for(0..bytes.len()) { i =>
-        let b = int(bytes[i]);
-        if(b < 128 or { b >= 192 }) { n = n + 1 };
+    for(0..bytes.len()) {
+        i =>
+            let b = int(bytes[i]);
+            if(b < 128 or { b >= 192 }) { n = n + 1 };
     };
     n
 }
@@ -128,15 +130,14 @@ fn marked(o: &mut Out, s: &str) -> Doc {
     if(s.contains("\n")) {
         let bytes = s.as_bytes();
         let mut out = String::with_capacity(s.len());
-        let mut k = 0;
         let mut from = 0;
-        while({ k < bytes.len() }) {
-            if(int(bytes[k]) == 10) {
-                out.push_str(s.slice(from, k));
-                out.push(mark());
-                from = k + 1
-            };
-            k = k + 1
+        for(0..bytes.len()) {
+            k =>
+                if(int(bytes[k]) == 10) {
+                    out.push_str(s.slice(from, k));
+                    out.push(mark());
+                    from = k + 1
+                };
         };
         out.push_str(s.slice(from, s.len()));
         text(o, out.as_str())
@@ -217,25 +218,26 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
     let mut broken = false;
     let mut need = false;
     let mut inline = false;
-    for(0..g.comments.len()) { k =>
-        let c = g.comments[k];
-        if(g.prev == 0 and { k == 0 }) { broken = true }
-        else if(g.nls[k] > 0 or { need }) {
-            let h = hard(o);
-            Vec::push(&mut parts, h);
-            if(g.nls[k] > 1 and { blank or { k > 0 } }) {
-                let h2 = hard(o);
-                Vec::push(&mut parts, h2)
+    for(0..g.comments.len()) {
+        k =>
+            let c = g.comments[k];
+            if(g.prev == 0 and { k == 0 }) { broken = true }
+            else if(g.nls[k] > 0 or { need }) {
+                let h = hard(o);
+                Vec::push(&mut parts, h);
+                if(g.nls[k] > 1 and { blank or { k > 0 } }) {
+                    let h2 = hard(o);
+                    Vec::push(&mut parts, h2)
+                };
+                broken = true
+            } else {
+                let sp = text(o, " ");
+                Vec::push(&mut parts, sp);
+                inline = true
             };
-            broken = true
-        } else {
-            let sp = text(o, " ");
-            Vec::push(&mut parts, sp);
-            inline = true
-        };
-        let cd = comment(o, c);
-        Vec::push(&mut parts, cd);
-        need = Tree::token_text(t, c).starts_with("//")
+            let cd = comment(o, c);
+            Vec::push(&mut parts, cd);
+            need = Tree::token_text(t, c).starts_with("//")
     };
     let comments = cats(o, &parts);
     let after = newlines_after(g);

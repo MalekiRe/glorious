@@ -36,7 +36,10 @@ impl<Y, R, T, e: EffectRow> Generator for Coroutine<Y, R, T, e> where T: Use<[1,
     type Resume = R;
     type Return = T;
     type Effects = e;
-    fn resume(g: Coroutine<Y, R, T, e>, input: R) -> GeneratorStep<Y, T, Coroutine<Y, R, T, e>> / e { match(g) { Coroutine(k) => k(input) } }
+    fn resume(
+        g: Coroutine<Y, R, T, e>,
+        input: R
+    ) -> GeneratorStep<Y, T, Coroutine<Y, R, T, e>> / e { match(g) { Coroutine(k) => k(input) } }
 }
 
 // A computation as a generator that has not started. What it is first
@@ -45,7 +48,14 @@ impl<Y, R, T, e: EffectRow> Generator for Coroutine<Y, R, T, e> where T: Use<[1,
 // 'static`): a `Coroutine`'s type says nothing of what it holds, and it
 // can be kept and resumed after any block has ended. What it uses it is
 // given (`let m = mine;` before it, or in it), and it runs once.
-pub fn generator<Y, R, T, e: EffectRow, F>(body: F) -> Coroutine<Y, R, T, e> where F: Fn<(), Output = T, Effects = Yield<Y, R> + e>, F: 'static, F: Use<[0, 1]>, Y: Use<[1, 1]>, T: Use<[1, 1]> {
+pub fn generator<Y, R, T, e: EffectRow, F>(body: F) -> Coroutine<Y, R, T, e>
+where
+    F: Fn<(), Output = T, Effects = Yield<Y, R> + e>,
+    F: 'static,
+    F: Use<[0, 1]>,
+    Y: Use<[1, 1]>,
+    T: Use<[1, 1]>
+{
     Coroutine({ (first) => handle body() {
         done => Complete(done),
         yield(value, k) => Yielded { value: value, rest: Coroutine(k) }
@@ -56,7 +66,8 @@ pub fn generator<Y, R, T, e: EffectRow, F>(body: F) -> Coroutine<Y, R, T, e> whe
 // computation is left where it stopped, and its cleanups run. One that is
 // let go is given up the same way where it is let go, which is allowed only
 // where `e` performs nothing that may not come back.
-pub fn close_generator<Y, R, T, e: EffectRow>(g: Coroutine<Y, R, T, e>) / e where Y: Use<[1, 1]>, R: Use<[1, 1]>, T: Use<[1, 1]> { match(g) { Coroutine(k) => cancel(k) } }
+pub fn close_generator<Y, R, T, e: EffectRow>(g: Coroutine<Y, R, T, e>) / e
+where Y: Use<[1, 1]>, R: Use<[1, 1]>, T: Use<[1, 1]> { match(g) { Coroutine(k) => cancel(k) } }
 
 // A generator that is resumed with nothing, as something to iterate.
 pub struct Generated<G, Y> { state: Option<G>, of: fn() -> Option<Y> }

@@ -2,4 +2,5 @@
 name = "cli"
 version = "0.1.0"
 edition = "2026"
+entry = "cli.glorious"
 description = "Zero-macro struct-driven CLI parser, typed validator, subcommand dispatcher, and auto-help generator powered by for_fields and for_fields_mut"

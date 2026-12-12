@@ -46,12 +46,9 @@ pub extern "C" fn f64_fma_like(a: f64, b: f64, c: f64) -> f64 {
 // LICM test: loop-invariant `(a * b + 17) * 3` hoisted out of the loop!
 pub extern "C" fn licm_loop(a: i64, b: i64, n: i64) -> i64 {
     let mut s = 0i64;
-    let mut i = 0i64;
-    while({ i < n }) {
+    for(0i64..n) { i =>
         let k = (a * b + 17i64) * 3i64;
-        s = s + k + i;
-        i = i + 1i64
-    };
+        s = s + k + i };
     s
 }
 
@@ -60,14 +57,11 @@ pub extern "C" fn cycle_swap(a0: i64, b0: i64, c0: i64, n: i64) -> i64 {
     let mut a = a0;
     let mut b = b0;
     let mut c = c0;
-    let mut i = 0i64;
-    while({ i < n }) {
+    for(0i64..n) { i =>
         let t = a;
         a = b;
         b = c;
-        c = t;
-        i = i + 1i64
-    };
+        c = t };
     a * 100i64 + b * 10i64 + c
 }
 
@@ -100,14 +94,11 @@ pub extern "C" fn fp_across_call(a: f64, b: f64, n: i64) -> f64 {
 }
 
 fn main() -> i32 {
-    let ok = add_mul(6i64, 7i64, 1i64) == 43i64
-        and { sum_to(100i64) == 5050i64 }
-        and { fib(10i64) == 55i64 }
-        and { gcd(1071i64, 462i64) == 21i64 }
+    let ok = add_mul(6i64, 7i64, 1i64) == 43i64 and { sum_to(100i64) == 5050i64 }
+        and { fib(10i64) == 55i64 } and { gcd(1071i64, 462i64) == 21i64 }
         and { dot_struct(3i64, 4i64, 5i64, 6i64) == 39i64 }
         and { licm_loop(4i64, 5i64, 10i64) == 1155i64 }
         and { cycle_swap(1i64, 2i64, 3i64, 7i64) == 231i64 }
-        and { high_pressure_calls(8i64) == 155i64 }
-        and { f64_hypot(3.0, 4.0) == 5.0 };
+        and { high_pressure_calls(8i64) == 155i64 } and { f64_hypot(3.0, 4.0) == 5.0 };
     if(ok) { 0i32 } else { 1i32 }
 }

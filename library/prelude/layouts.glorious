@@ -1,4 +1,3 @@
-
 // How large a value of a type is, and how it is aligned, in bytes, as the
 // specification lays types out (4.4): its fields in their order, each at its
 // alignment; an enum a tag where it has more than one constructor, then the
@@ -20,7 +19,10 @@ pub trait NilRepresented {}
 // (what was there neither given back nor destroyed), and reading one copies
 // what is there: which of them may be done when is the caller's to get right
 // (`std::ptr`).
-unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> { let p: *mut T = PtrMut(at); overwrite(ptr_mut_ref_at(p, at), value) }
+unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> {
+    let p: *mut T = PtrMut(at);
+    overwrite(ptr_mut_ref_at(p, at), value)
+}
 unsafe fn repr_load<T>(at: usize) -> T { let p: *mut T = PtrMut(at); read_out(ptr_ref_at(p, at)) }
 // (An address so many bytes on.)
 fn repr_at(at: usize, offset: usize) -> usize { int_add(at, offset) }
@@ -31,16 +33,23 @@ fn repr_at(at: usize, offset: usize) -> usize { int_add(at, offset) }
 // a foreign call is told of a struct it passes by value: where C keeps it,
 // by the x86-64 System V convention.
 fn c_shape_of(size: i64, align: i64, ints: i64, floats: i64) -> i64 {
-    int_add(int_add(size, int_shl(align, 20)), int_add(int_shl(int_and(ints, 65535), 28), int_shl(int_and(floats, 65535), 44)))
+    int_add(
+        int_add(size, int_shl(align, 20)),
+        int_add(int_shl(int_and(ints, 65535), 28), int_shl(int_and(floats, 65535), 44))
+    )
 }
 fn c_shape_size(s: i64) -> i64 { int_and(s, 1048575) }
 fn c_shape_align(s: i64) -> i64 { int_and(int_shr(s, 20), 255) }
 fn c_shape_ints(s: i64) -> i64 { int_and(int_shr(s, 28), 65535) }
 fn c_shape_floats(s: i64) -> i64 { int_and(int_shr(s, 44), 65535) }
 // (Bits of bytes moved on by `at` bytes, those past the sixteenth let go.)
-fn c_shape_moved(bits: i64, at: i64) -> i64 { if(at < 16) { int_and(int_shl(bits, at), 65535) } else { 0 } }
+fn c_shape_moved(bits: i64, at: i64) -> i64 {
+    if(at < 16) { int_and(int_shl(bits, at), 65535) } else { 0 }
+}
 // (`n` up to a multiple of `align`.)
-fn c_shape_rounded(n: i64, align: i64) -> i64 { int_mul(int_div(int_sub(int_add(n, align), 1), align), align) }
+fn c_shape_rounded(n: i64, align: i64) -> i64 {
+    int_mul(int_div(int_sub(int_add(n, align), 1), align), align)
+}
 // The shape of fields of shape `s` with one of shape `field` after them, at
 // its alignment.
 #[lang(c_shape_then)]
@@ -48,18 +57,27 @@ fn c_shape_then(s: i64, field: i64) -> i64 {
     let align = c_shape_align(field);
     let at = c_shape_rounded(c_shape_size(s), align);
     let most = if(c_shape_align(s) < align) { align } else { c_shape_align(s) };
-    c_shape_of(int_add(at, c_shape_size(field)), most,
+    c_shape_of(
+        int_add(at, c_shape_size(field)), most,
         int_or(c_shape_ints(s), c_shape_moved(c_shape_ints(field), at)),
-        int_or(c_shape_floats(s), c_shape_moved(c_shape_floats(field), at)))
+        int_or(c_shape_floats(s), c_shape_moved(c_shape_floats(field), at))
+    )
 }
 // The struct of those fields: its size a multiple of its alignment.
 #[lang(c_shape_end)]
 fn c_shape_end(s: i64) -> i64 {
-    c_shape_of(c_shape_rounded(c_shape_size(s), c_shape_align(s)), c_shape_align(s), c_shape_ints(s), c_shape_floats(s))
+    c_shape_of(
+        c_shape_rounded(c_shape_size(s), c_shape_align(s)),
+        c_shape_align(s),
+        c_shape_ints(s),
+        c_shape_floats(s)
+    )
 }
 // `[T; n]`, `T` of shape `element`.
 #[lang(c_shape_array)]
-fn c_shape_array(element: i64, n: i64) -> i64 { c_shape_end(c_shape_elements(c_shape_of(0, 1, 0, 0), element, n)) }
+fn c_shape_array(element: i64, n: i64) -> i64 {
+    c_shape_end(c_shape_elements(c_shape_of(0, 1, 0, 0), element, n))
+}
 fn c_shape_elements(s: i64, element: i64, n: i64) -> i64 {
     if(n < 1) { s } else { c_shape_elements(c_shape_then(s, element), element, int_sub(n, 1)) }
 }
@@ -74,6 +92,10 @@ unsafe fn c_room(shape: i64) -> usize {
     mem_alloc(usize_of(if(n < 16) { 16 } else { n }), usize_of(if(align < 8) { 8 } else { align }))
 }
 #[lang(c_given)]
-unsafe fn c_given<T>(shape: i64, value: T) -> usize where T: Use<[1, 1]> { let at = c_room(shape); repr_store(at, value); at }
+unsafe fn c_given<T>(shape: i64, value: T) -> usize where T: Use<[1, 1]> {
+    let at = c_room(shape);
+    repr_store(at, value);
+    at
+}
 #[lang(c_taken)]
 unsafe fn c_taken<T>(at: usize) -> T { let value: T = repr_load(at); mem_free(at); value }

@@ -4,20 +4,17 @@ use std::vec::{Vec};
 fn main() -> i64 {
     let mut words: Vec<String> = Vec::new();
     let mut seed: i64 = 12345;
-    let mut i: i64 = 0;
-    while({ i < 1000000 }) {
+    for(0..1000000) { i =>
         seed = int_and(seed * 1103515245 + 12345, 2147483647);
         let len = 1 + seed % 5;
         let mut w = String::new();
         let mut s = seed / 5;
-        let mut k = 0;
-        while({ k < len }) { w.push(char_of(97 + s % 8)); s = s / 8; k = k + 1 };
-        words.push(w);
-        i = i + 1
-    };
+        for(0..len) { k => w.push(char_of(97 + s % 8)); s = s / 8 };
+        words.push(w) };
     let mut counts: HashMap<&str, i64> = HashMap::new();
-    let mut j = 0;
-    while({ j < words.len() }) { let n = counts.entry(words[j].as_str()).or_insert(0); *n = *n + 1; j = j + 1 };
+    for(0..words.len()) { j =>
+        let n = counts.entry(words[j].as_str()).or_insert(0);
+        *n = *n + 1 };
     let mut each = counts.iter();
     let mut total = 0;
     let mut going = true;

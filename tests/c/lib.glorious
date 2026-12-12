@@ -1,6 +1,7 @@
 // What C calls: a Glorious library (`glorious native --lib`), its header
 // written by `glorious headers`, called by `main.c`.
-use std::intrinsics::{ptr_address};
+use std::c::{c_int};
+use std::intrinsics::{ptr_address, repr_load};
 #[repr(C)]
 pub struct Point { x: f64, y: f64 }
 #[repr(C)]
@@ -9,16 +10,26 @@ pub struct Box3 { lo: c_int, hi: c_int, tag: u8, pad: [u8; 3], scale: f64, extra
 pub extern "C" fn glorious_add(a: c_int, b: c_int) -> c_int { a + b }
 
 #[export_name = "glorious_midpoint"]
-pub extern "C" fn midpoint(p: Point, q: Point) -> Point { Point { x: (p.x + q.x) / 2.0, y: (p.y + q.y) / 2.0 } }
+pub extern "C" fn midpoint(p: Point, q: Point) -> Point {
+    Point { x: (p.x + q.x) / 2.0, y: (p.y + q.y) / 2.0 }
+}
 
 pub extern "C" fn glorious_widen(b: Box3) -> Box3 {
-    Box3 { lo: b.lo - 1i32, hi: b.hi + 1i32, tag: b.tag, pad: b.pad, scale: b.scale * 2.0, extra: b.extra + 1 }
+    Box3 {
+        lo: b.lo - 1i32,
+        hi: b.hi + 1i32,
+        tag: b.tag,
+        pad: b.pad,
+        scale: b.scale * 2.0,
+        extra: b.extra + 1
+    }
 }
 
 pub extern "C" fn glorious_sum(at: *const c_int, n: usize) -> i64 {
     let mut total = 0;
-    let mut i = 0usize;
-    while({ i < n }) { total = total + int(unsafe { repr_load<i32>(ptr_address(at) + 4usize * i) }); i = i + 1usize; };
+    for(0usize..n) { i =>
+        // SAFETY: Caller guarantees `at` points to at least `n` initialized `i32` elements (`i < n`).
+        total = total + int(unsafe { repr_load<i32>(ptr_address(at) + 4usize * i) }) };
     total
 }
 
@@ -27,6 +38,9 @@ pub extern "C" fn glorious_sum(at: *const c_int, n: usize) -> i64 {
 // `half_square` natively. (The Rust VM refuses to give C one such.)
 extern "C" fn half_square(x: f64) -> f64 { x * x / 2.0 }
 extern "C" { fn c_apply(f: usize, x: f64) -> f64; }
-pub extern "C" fn glorious_apply(x: f64) -> f64 { unsafe { c_apply(c_callback(half_square, 1), x) } }
+pub extern "C" fn glorious_apply(x: f64) -> f64 {
+    // SAFETY: `half_square` matches the C callback signature expected by `c_apply`.
+    unsafe { c_apply(c_callback(half_square, 1), x) }
+}
 
 // (No `main`: a library C links against, its `extern "C" fn`s the roots.)

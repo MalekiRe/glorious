@@ -8,6 +8,8 @@
 //   - Direct WASM linear-memory RGBA8 rasterizer with lit silk quads, tension-colored
 //     threads, metallic curtain rail, and glowing blade slash trail
 
+use std::intrinsics::{int_or, int_shl, ptr_read, ptr_write, mem_alloc, int_wrapping_add,
+    int_wrapping_mul};
 use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max};
 
 const STATE_SLOT: usize = 128usize;
@@ -48,24 +50,44 @@ const NUM_LINKS: i32 = 2536i32; // (44*29) + (45*28) = 1276 + 1260
 const HDR_SIZE: usize = 128usize;
 
 #[inline(always)]
-fn rd_i32(addr: usize) -> i32 { unsafe { ptr_read<i32>(addr, 32) } }
+fn rd_i32(addr: usize) -> i32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<i32>(addr, 32) }
+}
 #[inline(always)]
-fn wr_i32(addr: usize, v: i32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_i32(addr: usize, v: i32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 #[inline(always)]
-fn rd_u32(addr: usize) -> u32 { unsafe { ptr_read<u32>(addr, -32) } }
+fn rd_u32(addr: usize) -> u32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<u32>(addr, -32) }
+}
 #[inline(always)]
-fn wr_u32(addr: usize, v: u32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_u32(addr: usize, v: u32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 #[inline(always)]
-fn rd_f32(addr: usize) -> f32 { unsafe { ptr_read<f32>(addr, -32) } }
+fn rd_f32(addr: usize) -> f32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<f32>(addr, -32) }
+}
 #[inline(always)]
-fn wr_f32(addr: usize, v: f32) { unsafe { ptr_write(addr, 32, v) } }
+fn wr_f32(addr: usize, v: f32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 32, v) }
+}
 
 #[inline(always)]
 fn get_u8(base: usize, idx: i32) -> u8 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<u8>(int_wrapping_add(base, idx as usize), -8) }
 }
 #[inline(always)]
 fn set_u8(base: usize, idx: i32, v: u8) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(int_wrapping_add(base, idx as usize), 8, v) }
 }
 #[inline(always)]
@@ -125,7 +147,10 @@ fn build_curtain(st: usize) {
     let alivep = rd_u32(st + 96usize) as usize;
     let stressp = rd_u32(st + 100usize) as usize;
 
-    let spacing = f32_min((w * 0.72f32) / ((COLS - 1i32) as f32), (h * 0.68f32) / ((ROWS - 1i32) as f32));
+    let spacing = f32_min(
+        (w * 0.72f32) / ((COLS - 1i32) as f32),
+        (h * 0.68f32) / ((ROWS - 1i32) as f32)
+    );
     let cloth_w = spacing * ((COLS - 1i32) as f32);
     let start_x = (w - cloth_w) * 0.5f32;
     let start_y: f32 = 42.0f32;
@@ -143,7 +168,8 @@ fn build_curtain(st: usize) {
             set_f32(yp, idx, py);
             set_f32(oxp, idx, px);
             set_f32(oyp, idx, py);
-            let is_pin = r == 0i32 and { (c == 0i32 or { c == COLS - 1i32 } or { (c % 4i32) == 0i32 }) };
+            let is_pin = r == 0i32
+                and { (c == 0i32 or { c == COLS - 1i32 } or { (c % 4i32) == 0i32 }) };
             set_u8(pinp, idx, if(is_pin) { 1u8 } else { 0u8 });
             c = int_wrapping_add(c, 1i32)
         };
@@ -208,6 +234,7 @@ pub extern "C" fn init(width: i32, height: i32) -> i32 {
         let lu = (((NUM_LINKS as usize) + 15usize) / 16usize) * 16usize;
         let rgba_sz = (w as usize) * (h as usize) * 4usize;
         let total = HDR_SIZE + nf * 4usize + nu + lf * 4usize + lu + rgba_sz + 64usize;
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         st = unsafe { mem_alloc(total, 16usize) };
 
         let x_ptr = st + HDR_SIZE;
@@ -429,7 +456,7 @@ pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
 
             // Spatio-temporal gusting wind wave creates silky billowing ripples
             let gust = 0.65f32 + 0.55f32 * fast_sin(t * 2.4f32 + y * 0.018f32 - x * 0.011f32)
-                     + 0.28f32 * fast_sin(t * 5.3f32 + x * 0.025f32);
+                + 0.28f32 * fast_sin(t * 5.3f32 + x * 0.025f32);
             let ax = wind * 420.0f32 * gust;
             let ay = grav_acc + wind * 55.0f32 * fast_sin(t * 3.1f32 + x * 0.022f32);
 
@@ -530,7 +557,17 @@ fn plot(rgba: usize, w: i32, h: i32, x: i32, y: i32, col: u32) {
 }
 
 // Fast integer Bresenham line drawer directly into linear-memory RGBA8 buffer
-fn draw_line(rgba: usize, w: i32, h: i32, x0_f: f32, y0_f: f32, x1_f: f32, y1_f: f32, col: u32, thick: Bool) {
+fn draw_line(
+    rgba: usize,
+    w: i32,
+    h: i32,
+    x0_f: f32,
+    y0_f: f32,
+    x1_f: f32,
+    y1_f: f32,
+    col: u32,
+    thick: Bool
+) {
     let mut x0 = x0_f as i32;
     let mut y0 = y0_f as i32;
     let x1 = x1_f as i32;
@@ -638,7 +675,11 @@ pub extern "C" fn render_rgba() -> i32 {
     while({ y < h }) {
         let row = int_wrapping_mul(y, w);
         let grad = ((y as u32) * 14u32) / (h as u32);
-        let bg = pack_rgba(int_wrapping_add(7u32, grad / 2u32), int_wrapping_add(11u32, grad), int_wrapping_add(22u32, grad * 2u32));
+        let bg = pack_rgba(
+            int_wrapping_add(7u32, grad / 2u32),
+            int_wrapping_add(11u32, grad),
+            int_wrapping_add(22u32, grad * 2u32)
+        );
         let grid_col = pack_rgba(18u32, 26u32, 46u32);
         let y_line = (y % 32i32) == 0i32;
         let mut x = 0i32;
@@ -697,7 +738,8 @@ pub extern "C" fn render_rgba() -> i32 {
 
                 // Rich iridescent indigo -> sapphire -> cyan-violet silk gradient
                 let cr = ((34.0f32 + 78.0f32 * v_t + 38.0f32 * sheen) * light) as u32;
-                let cg = ((76.0f32 + 95.0f32 * (1.0f32 - u_t * 0.5f32) + 42.0f32 * sheen) * light) as u32;
+                let cg = ((76.0f32 + 95.0f32 * (1.0f32 - u_t * 0.5f32) + 42.0f32 * sheen)
+                    * light) as u32;
                 let cb = ((165.0f32 + 75.0f32 * u_t + 30.0f32 * sheen) * light) as u32;
                 let qcol = pack_rgba(cr, cg, cb);
 
@@ -734,8 +776,24 @@ pub extern "C" fn render_rgba() -> i32 {
     let mut c = 0i32;
     while({ c < COLS }) {
         if(get_u8(pinp, c) != 0u8) {
-            draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 4i32, pack_rgba(250u32, 204u32, 21u32));
-            draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 2i32, pack_rgba(255u32, 248u32, 210u32))
+            draw_disc(
+                rgba,
+                w,
+                h,
+                get_f32(xp, c) as i32,
+                get_f32(yp, c) as i32,
+                4i32,
+                pack_rgba(250u32, 204u32, 21u32)
+            );
+            draw_disc(
+                rgba,
+                w,
+                h,
+                get_f32(xp, c) as i32,
+                get_f32(yp, c) as i32,
+                2i32,
+                pack_rgba(255u32, 248u32, 210u32)
+            )
         };
         c = int_wrapping_add(c, 1i32)
     };
@@ -743,7 +801,15 @@ pub extern "C" fn render_rgba() -> i32 {
     // 6. Active grab handle indicator
     let gi = rd_i32(st + 20usize);
     if(gi >= 0i32 and { gi < NUM_NODES }) {
-        draw_disc(rgba, w, h, get_f32(xp, gi) as i32, get_f32(yp, gi) as i32, 5i32, pack_rgba(56u32, 189u32, 248u32))
+        draw_disc(
+            rgba,
+            w,
+            h,
+            get_f32(xp, gi) as i32,
+            get_f32(yp, gi) as i32,
+            5i32,
+            pack_rgba(56u32, 189u32, 248u32)
+        )
     };
 
     // 7. Glowing crimson-white knife slash trail

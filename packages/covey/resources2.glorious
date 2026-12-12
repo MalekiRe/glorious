@@ -23,7 +23,9 @@ struct Log { lines: Vec<String> }
 impl Default for Log { fn default() -> Log { Log { lines: Vec::new() } } }
 
 fn note(trigger: &OnInsert<Score>, score: Res<Score>, log: Option<ResMut<Log>>) {
-    match(log) { Some(log) => Vec::push(&mut log.lines, String::from("score ") + score.0.to_string().as_str()), None => () }
+    if(log) {
+        log => Vec::push(&mut log.lines, String::from("score ") + score.0.to_string().as_str())
+    };
 }
 
 fn say_all(lines: &Vec<String>) / Console { for(0..len_at(lines)) { i => println(&lines[i]); } }
@@ -38,7 +40,10 @@ fn main() -> i64 {
         // (A hook added after them: they are put in once the app is built.)
         .on<OnInsert<Score>, _, _>(note)
         .build();
-    match(app.world.resource<Log>()) { Some(log) => say_all(&log.lines), None => println("no log") };
+    match(app.world.resource<Log>()) {
+        Some(log) => say_all(&log.lines),
+        None => println("no log")
+    };
     match(app.world.resource<Score>()) { Some(s) => println(s.0), None => println("no score") };
     match(app.world.resource<Speed>()) { Some(s) => println(s.0), None => println("no speed") };
     0

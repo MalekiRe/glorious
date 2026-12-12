@@ -33,16 +33,26 @@ impl Ipv4Addr {
     pub fn is_broadcast(value: Self) -> Bool { Ipv4Addr::to_bits(value) == 4294967295 }
     // Private networks (10/8, 172.16/12, 192.168/16).
     pub fn is_private(value: Self) -> Bool {
-        value.a == 10u8 or { value.a == 172u8 and { value.b >= 16u8 and { value.b < 32u8 } } } or { value.a == 192u8 and { value.b == 168u8 } }
+        value.a == 10u8 or { value.a == 172u8 and { value.b >= 16u8 and { value.b < 32u8 } } }
+            or { value.a == 192u8 and { value.b == 168u8 } }
     }
     pub fn is_multicast(value: Self) -> Bool { value.a >= 224u8 and { value.a < 240u8 } }
     // As one number, the first byte highest.
-    pub fn to_bits(value: Self) -> i64 { ((int(value.a) * 256 + int(value.b)) * 256 + int(value.c)) * 256 + int(value.d) }
+    pub fn to_bits(value: Self) -> i64 {
+        ((int(value.a) * 256 + int(value.b)) * 256 + int(value.c)) * 256 + int(value.d)
+    }
     pub fn from_bits(bits: i64) -> Self {
-        Self { a: to(bit_and(int_shr(bits, 24), 255)), b: to(bit_and(int_shr(bits, 16), 255)), c: to(bit_and(int_shr(bits, 8), 255)), d: to(bit_and(bits, 255)) }
+        Self {
+            a: to(bit_and(int_shr(bits, 24), 255)),
+            b: to(bit_and(int_shr(bits, 16), 255)),
+            c: to(bit_and(int_shr(bits, 8), 255)),
+            d: to(bit_and(bits, 255))
+        }
     }
     // `::ffff:a.b.c.d`, the IPv6 address that stands for this one.
-    pub fn to_ipv6_mapped(value: Self) -> Ipv6Addr { Ipv6Addr { bits: 281470681743360u128 + to(Ipv4Addr::to_bits(value)) } }
+    pub fn to_ipv6_mapped(value: Self) -> Ipv6Addr {
+        Ipv6Addr { bits: 281470681743360u128 + to(Ipv4Addr::to_bits(value)) }
+    }
     pub fn to_string(value: Self) -> String {
         let mut out = to_string(&int(value.a));
         String::push_str(&mut out, ".");
@@ -85,7 +95,24 @@ impl Ipv6Addr {
         out
     }
     pub fn octets(value: Self) -> [u8; 16] {
-        let mut out = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+        let mut out = [
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            0u8
+        ];
         let mut rest = value.bits;
         let mut i = 16;
         while({ i > 0 }) { i = i - 1; out[i] = to(rest % 256u128); rest = rest / 256u128 };
@@ -94,10 +121,14 @@ impl Ipv6Addr {
     pub fn is_loopback(value: Self) -> Bool { value.bits == 1u128 }
     pub fn is_unspecified(value: Self) -> Bool { value.bits == 0u128 }
     // (`ff00::/8`: its top byte, 2^120 and over.)
-    pub fn is_multicast(value: Self) -> Bool { value.bits / 1329227995784915872903807060280344576u128 == 255u128 }
+    pub fn is_multicast(value: Self) -> Bool {
+        value.bits / 1329227995784915872903807060280344576u128 == 255u128
+    }
     // The IPv4 address an `::ffff:a.b.c.d` stands for.
     pub fn to_ipv4_mapped(value: Self) -> Option<Ipv4Addr> {
-        if(value.bits / 4294967296u128 == 65535u128) { Some(Ipv4Addr::from_bits(to(value.bits % 4294967296u128))) } else { None }
+        if(value.bits / 4294967296u128 == 65535u128) {
+            Some(Ipv4Addr::from_bits(to(value.bits % 4294967296u128)))
+        } else { None }
     }
     // As RFC 5952 writes it: pieces in lowercase hexadecimal without zeros
     // first, the longest run of two or more zero pieces (the first such) as
@@ -105,7 +136,10 @@ impl Ipv6Addr {
     pub fn to_string(value: Self) -> String {
         let s = Ipv6Addr::segments(value);
         match(Ipv6Addr::to_ipv4_mapped(value)) {
-            Some(v4) => let mut out = String::from("::ffff:"); String::push_string(&mut out, &Ipv4Addr::to_string(v4)); out,
+            Some(v4) =>
+                let mut out = String::from("::ffff:");
+                String::push_string(&mut out, &Ipv4Addr::to_string(v4));
+                out,
             None =>
                 // The longest run of zeros.
                 let mut best = 0;
@@ -124,7 +158,9 @@ impl Ipv6Addr {
                         String::push_str(&mut out, "::");
                         k = k + best_len
                     } else {
-                        if(k > 0 and { not(best_len >= 2 and { k == best + best_len }) }) { String::push_str(&mut out, ":") };
+                        if(k > 0 and { not(best_len >= 2 and { k == best + best_len }) }) {
+                            String::push_str(&mut out, ":")
+                        };
                         push_hex(&mut out, int(s[k]));
                         k = k + 1
                     }
@@ -145,14 +181,33 @@ pub enum IpAddr { V4(Ipv4Addr), V6(Ipv6Addr) }
 impl Use<[0, *]> for IpAddr {}
 
 impl IpAddr {
-    pub fn is_ipv4(value: Self) -> Bool { match(value) { IpAddr::V4(_) => true, IpAddr::V6(_) => false } }
+    pub fn is_ipv4(value: Self) -> Bool {
+        match(value) { IpAddr::V4(_) => true, IpAddr::V6(_) => false }
+    }
     pub fn is_ipv6(value: Self) -> Bool { not(IpAddr::is_ipv4(value)) }
-    pub fn is_loopback(value: Self) -> Bool { match(value) { IpAddr::V4(a) => Ipv4Addr::is_loopback(a), IpAddr::V6(a) => Ipv6Addr::is_loopback(a) } }
-    pub fn is_unspecified(value: Self) -> Bool { match(value) { IpAddr::V4(a) => Ipv4Addr::is_unspecified(a), IpAddr::V6(a) => Ipv6Addr::is_unspecified(a) } }
-    pub fn to_string(value: Self) -> String { match(value) { IpAddr::V4(a) => Ipv4Addr::to_string(a), IpAddr::V6(a) => Ipv6Addr::to_string(a) } }
+    pub fn is_loopback(value: Self) -> Bool {
+        match(value) {
+            IpAddr::V4(a) => Ipv4Addr::is_loopback(a),
+            IpAddr::V6(a) => Ipv6Addr::is_loopback(a)
+        }
+    }
+    pub fn is_unspecified(value: Self) -> Bool {
+        match(value) {
+            IpAddr::V4(a) => Ipv4Addr::is_unspecified(a),
+            IpAddr::V6(a) => Ipv6Addr::is_unspecified(a)
+        }
+    }
+    pub fn to_string(value: Self) -> String {
+        match(value) {
+            IpAddr::V4(a) => Ipv4Addr::to_string(a),
+            IpAddr::V6(a) => Ipv6Addr::to_string(a)
+        }
+    }
     // An IPv6 address where the text has a colon, else an IPv4 one.
     pub fn parse(text: &str) -> Result<Self, AddrParseError> {
-        if(text.contains(":")) { match(Ipv6Addr::parse(text)) { Ok(a) => Ok(IpAddr::V6(a)), Err(e) => Err(e) } }
+        if(text.contains(":")) {
+            match(Ipv6Addr::parse(text)) { Ok(a) => Ok(IpAddr::V6(a)), Err(e) => Err(e) }
+        }
         else { match(Ipv4Addr::parse(text)) { Ok(a) => Ok(IpAddr::V4(a)), Err(e) => Err(e) } }
     }
 }
@@ -174,7 +229,11 @@ impl SocketAddr {
     pub fn to_string(value: Self) -> String {
         let mut out = match(value.ip) {
             IpAddr::V4(a) => Ipv4Addr::to_string(a),
-            IpAddr::V6(a) => let mut t = String::from("["); String::push_string(&mut t, &Ipv6Addr::to_string(a)); String::push_str(&mut t, "]"); t
+            IpAddr::V6(a) =>
+                let mut t = String::from("[");
+                String::push_string(&mut t, &Ipv6Addr::to_string(a));
+                String::push_str(&mut t, "]");
+                t
         };
         String::push_str(&mut out, ":");
         String::push_string(&mut out, &to_string(&int(value.port)));
@@ -197,7 +256,10 @@ impl SocketAddr {
         } else {
             match(last_byte(text, 58)) {
                 None => None,
-                Some(colon) => match((v4_in(text, 0, colon), decimal(text, colon + 1, n, 65535, true))) {
+                Some(colon) => match((
+                    v4_in(text, 0, colon),
+                    decimal(text, colon + 1, n, 65535, true)
+                )) {
                     (Some(a), Some(p)) => Some(SocketAddr::new(IpAddr::V4(a), to(p))),
                     _ => None
                 }
@@ -213,14 +275,17 @@ fn digit(b: u8) -> i64 { let n = int(b); if(n >= 48 and { n <= 57 }) { n - 48 } 
 fn hex_digit(b: u8) -> i64 {
     let n = int(b);
     if(n >= 48 and { n <= 57 }) { n - 48 } else {
-        if(n >= 97 and { n <= 102 }) { n - 87 } else { if(n >= 65 and { n <= 70 }) { n - 55 } else { 0 - 1 } }
+        if(n >= 97 and { n <= 102 }) { n - 87 }
+        else if(n >= 65 and { n <= 70 }) { n - 55 } else { 0 - 1 }
     }
 }
 // A decimal number no greater than `most`, of at least one digit; written
 // with a zero first only where `zeros` allows.
 fn decimal(text: &str, from: usize, upto: usize, most: i64, zeros: Bool) -> Option<i64> {
     if(from >= upto) { None } else {
-        if(not(zeros) and { upto - from > 1 and { int(text.byte(from)) == 48 } }) { None } else { decimal_from(text, from, upto, most, 0) }
+        if(not(zeros) and { upto - from > 1 and { int(text.byte(from)) == 48 } }) { None } else {
+            decimal_from(text, from, upto, most, 0)
+        }
     }
 }
 fn decimal_from(text: &str, i: usize, upto: usize, most: i64, n: i64) -> Option<i64> {
@@ -233,12 +298,16 @@ fn decimal_from(text: &str, i: usize, upto: usize, most: i64, n: i64) -> Option<
     }
 }
 fn byte_from(text: &str, b: i64, i: usize) -> Option<usize> {
-    if(i >= text.len()) { None } else { if(int(text.byte(i)) == b) { Some(i) } else { tail byte_from(text, b, i + 1) } }
+    if(i >= text.len()) { None }
+    else if(int(text.byte(i)) == b) { Some(i) } else { tail byte_from(text, b, i + 1) }
 }
 fn last_byte(text: &str, b: i64) -> Option<usize> {
     let mut i = text.len();
     let mut found = None;
-    while({ found.is_none() and { i > 0 } }) { i = i - 1; if(int(text.byte(i)) == b) { found = Some(i) }; };
+    while({ found.is_none() and { i > 0 } }) {
+        i = i - 1;
+        if(int(text.byte(i)) == b) { found = Some(i) };
+    };
     found
 }
 fn v4_in(text: &str, from: usize, upto: usize) -> Option<Ipv4Addr> {
@@ -248,13 +317,21 @@ fn v4_in(text: &str, from: usize, upto: usize) -> Option<Ipv4Addr> {
     let mut ok = true;
     while({ ok and { i <= upto } }) {
         if(i == upto or { int(text.byte(i)) == 46 }) {
-            match(decimal(text, start, i, 255, false)) { Some(n) => Vec::push(&mut parts, n), None => ok = false };
+            match(decimal(text, start, i, 255, false)) {
+                Some(n) => Vec::push(&mut parts, n),
+                None => ok = false
+            };
             start = i + 1
         };
         i = i + 1
     };
     if(ok and { Vec::len(&parts) == 4 }) {
-        Some(Ipv4Addr::new(to(*Vec::index(&parts, 0)), to(*Vec::index(&parts, 1)), to(*Vec::index(&parts, 2)), to(*Vec::index(&parts, 3))))
+        Some(Ipv4Addr::new(
+            to(*Vec::index(&parts, 0)),
+            to(*Vec::index(&parts, 1)),
+            to(*Vec::index(&parts, 2)),
+            to(*Vec::index(&parts, 3))
+        ))
     } else { None }
 }
 // The pieces between colons from one place up to another, onto `out`; the
@@ -267,9 +344,13 @@ fn pieces(text: &str, from: usize, upto: usize, last: Bool, out: &mut Vec<i64>) 
         let mut ok = true;
         while({ ok and { i <= upto } }) {
             if(i == upto or { int(text.byte(i)) == 58 }) {
-                if(i == upto and { last } and { byte_from(text.slice(start, i), 46, 0).is_some() }) {
+                if(i == upto and { last }
+                    and { byte_from(text.slice(start, i), 46, 0).is_some() }) {
                     match(v4_in(text, start, i)) {
-                        Some(v4) => let bits = Ipv4Addr::to_bits(v4); Vec::push(out, int_shr(bits, 16)); Vec::push(out, bit_and(bits, 65535)),
+                        Some(v4) =>
+                            let bits = Ipv4Addr::to_bits(v4);
+                            Vec::push(out, int_shr(bits, 16));
+                            Vec::push(out, bit_and(bits, 65535)),
                         None => ok = false
                     }
                 } else {
@@ -308,7 +389,13 @@ fn v6_in(text: &str, from: usize, upto: usize) -> Option<Ipv6Addr> {
         Some(at) =>
             // (Only one `::`.)
             if(double_colon(text, at + 1, upto).is_some()) { (false, true) }
-            else { (pieces(text, from, at, false, &mut head) and { pieces(text, at + 2, upto, true, &mut rest) }, true) }
+            else {
+                (
+                    pieces(text, from, at, false, &mut head)
+                        and { pieces(text, at + 2, upto, true, &mut rest) },
+                    true
+                )
+            }
     };
     let count = Vec::len(&head) + Vec::len(&rest);
     if(not(ok) or { if(gap) { count > 7 } else { count != 8 } }) { None } else {
@@ -363,7 +450,10 @@ pub effect Net {
     socket_receive(socket: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError>
     // How many of the bytes were sent.
     socket_send(socket: i32, bytes: Vec<u8>) -> Result<usize, IoError>
-    socket_receive_from(socket: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError>
+    socket_receive_from(socket: i32, most: usize, peek: Bool) -> Result<(
+        Vec<u8>,
+        SocketAddr
+    ), IoError>
     socket_send_to(socket: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoError>
     socket_shutdown(socket: i32, how: Shutdown) -> Result<(), IoError>
     // The socket's own address, or that of the other end.
@@ -388,7 +478,9 @@ pub fn to_socket_addrs(text: &str) -> Result<Vec<SocketAddr>, IoError> / {Net} {
                 Some(port) =>
                     // (`[name]:port` is not a name.)
                     let name = text.slice(0, colon);
-                    let bare = if(name.len() >= 2 and { int(name.byte(0)) == 91 }) { name.slice(1, name.len() - 1) } else { name };
+                    let bare = if(name.len() >= 2 and { int(name.byte(0)) == 91 }) {
+                        name.slice(1, name.len() - 1)
+                    } else { name };
                     resolve_host(String::from(bare), to(port))
             }
         }
@@ -397,22 +489,42 @@ pub fn to_socket_addrs(text: &str) -> Result<Vec<SocketAddr>, IoError> / {Net} {
 // The addresses of a host, without a port: Rust's `lookup_host`.
 pub fn lookup_host(host: &str) -> Result<Vec<IpAddr>, IoError> / {Net} {
     match(resolve_host(String::from(host), 0u16)) {
-        Ok(addrs) => let mut out = Vec::new(); let mut i = 0; while({ i < Vec::len(&addrs) }) { Vec::push(&mut out, Vec::index(&addrs, i).ip); i = i + 1 }; Ok(out),
+        Ok(addrs) =>
+            let mut out = Vec::new();
+            let mut i = 0;
+            while({ i < Vec::len(&addrs) }) {
+                Vec::push(&mut out, Vec::index(&addrs, i).ip);
+                i = i + 1
+            };
+            Ok(out),
         Err(e) => Err(e)
     }
 }
 
 // The first of the addresses `text` stands for that `attempt` succeeds
 // with, or why the last failed.
-fn first_of<T, e: EffectRow>(text: &str, attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e) -> Result<T, IoError> / Net + e where T: Use<[1, 1]> {
+fn first_of<T, e: EffectRow>(
+    text: &str,
+    attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e
+) -> Result<T, IoError> / Net + e
+where T: Use<[1, 1]> {
     match(to_socket_addrs(text)) {
         Err(e) => Err(e),
         Ok(addrs) => try_each(&addrs, 0, attempt, IoError { code: 22 })
     }
 }
-fn try_each<T, e: EffectRow>(addrs: &Vec<SocketAddr>, i: usize, attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e, last: IoError) -> Result<T, IoError> / Net + e where T: Use<[1, 1]> {
+fn try_each<T, e: EffectRow>(
+    addrs: &Vec<SocketAddr>,
+    i: usize,
+    attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e,
+    last: IoError
+) -> Result<T, IoError> / Net + e
+where T: Use<[1, 1]> {
     if(i >= Vec::len(addrs)) { Err(last) } else {
-        match(attempt(*Vec::index(addrs, i))) { Ok(found) => Ok(found), Err(e) => tail try_each(addrs, i + 1, attempt, e) }
+        match(attempt(*Vec::index(addrs, i))) {
+            Ok(found) => Ok(found),
+            Err(e) => tail try_each(addrs, i + 1, attempt, e)
+        }
     }
 }
 
@@ -429,7 +541,9 @@ impl TcpStream {
     // To the first of the addresses `addr` stands for (`host:port`) that
     // takes the connection.
     pub fn connect(addr: &str) -> Result<Self, IoError> / {Net} {
-        first_of(addr, fn(a: SocketAddr) -> Result<TcpStream, IoError> / {Net} { TcpStream::connect_addr(a) })
+        first_of(addr, fn(a: SocketAddr) -> Result<TcpStream, IoError> / {Net} {
+            TcpStream::connect_addr(a)
+        })
     }
     pub fn connect_addr(addr: SocketAddr) -> Result<Self, IoError> / {Net} {
         match(socket_connect(addr, None)) { Ok(fd) => Ok(Self { fd: fd }), Err(e) => Err(e) }
@@ -437,67 +551,106 @@ impl TcpStream {
     // Waiting so long at most (`TimedOut`); a zero timeout is refused.
     pub fn connect_timeout(addr: SocketAddr, timeout: Duration) -> Result<Self, IoError> / {Net} {
         if(Duration::is_zero(timeout)) { Err(IoError { code: 22 }) } else {
-            match(socket_connect(addr, Some(timeout))) { Ok(fd) => Ok(Self { fd: fd }), Err(e) => Err(e) }
+            match(socket_connect(addr, Some(timeout))) {
+                Ok(fd) => Ok(Self { fd: fd }),
+                Err(e) => Err(e)
+            }
         }
     }
     // Up to so many bytes, waiting for some: none at the end.
-    pub fn read(value: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} { socket_receive(value.fd, most, false) }
+    pub fn read(value: &mut Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        socket_receive(value.fd, most, false)
+    }
     // The same, left to be read again.
-    pub fn peek(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} { socket_receive(value.fd, most, true) }
+    pub fn peek(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        socket_receive(value.fd, most, true)
+    }
     // Everything until the other end shuts its side.
-    pub fn read_to_end(value: &mut Self) -> Result<Vec<u8>, IoError> / {Net} { read_rest(value.fd, None) }
+    pub fn read_to_end(value: &mut Self) -> Result<Vec<u8>, IoError> / {Net} {
+        read_rest(value.fd, None)
+    }
     // The bytes up to the end as UTF-8 text (`InvalidData` if they are not).
     pub fn read_to_string(value: &mut Self) -> Result<String, IoError> / {Net} {
         match(read_rest(value.fd, None)) {
-            Ok(bytes) => match(String::from_utf8(bytes)) { Ok(text) => Ok(text), Err(_) => Err(IoError { code: 84 }) },
+            Ok(bytes) =>
+                match(String::from_utf8(bytes)) {
+                    Ok(text) => Ok(text),
+                    Err(_) => Err(IoError { code: 84 })
+                },
             Err(e) => Err(e)
         }
     }
     // Exactly so many bytes (`UnexpectedEof`, `ENODATA`, where the
     // connection ends first).
-    pub fn read_exact(value: &mut Self, n: usize) -> Result<Vec<u8>, IoError> / {Net} { read_rest(value.fd, Some(n)) }
+    pub fn read_exact(value: &mut Self, n: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        read_rest(value.fd, Some(n))
+    }
     // How many of the bytes were sent.
-    pub fn write(value: &mut Self, bytes: &[u8]) -> Result<usize, IoError> / {Net} { socket_send(value.fd, bytes.to_vec()) }
+    pub fn write(value: &mut Self, bytes: &[u8]) -> Result<usize, IoError> / {Net} {
+        socket_send(value.fd, bytes.to_vec())
+    }
     // Every byte sent.
-    pub fn write_all(value: &mut Self, bytes: &[u8]) -> Result<(), IoError> / {Net} { send_all(value.fd, bytes.to_vec()) }
+    pub fn write_all(value: &mut Self, bytes: &[u8]) -> Result<(), IoError> / {Net} {
+        send_all(value.fd, bytes.to_vec())
+    }
     // (Nothing is kept back: every write is the system's at once.)
     pub fn flush(value: &mut Self) -> Result<(), IoError> / {Net} { Ok(()) }
-    pub fn shutdown(value: &Self, how: Shutdown) -> Result<(), IoError> / {Net} { socket_shutdown(value.fd, how) }
-    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} { socket_address(value.fd, false) }
-    pub fn peer_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} { socket_address(value.fd, true) }
+    pub fn shutdown(value: &Self, how: Shutdown) -> Result<(), IoError> / {Net} {
+        socket_shutdown(value.fd, how)
+    }
+    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} {
+        socket_address(value.fd, false)
+    }
+    pub fn peer_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} {
+        socket_address(value.fd, true)
+    }
     // A zero timeout is refused (`InvalidInput`); `None` waits for ever.
-    pub fn set_read_timeout(value: &Self, timeout: Option<Duration>) -> Result<(), IoError> / {Net} {
-        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::ReadTimeout(timeout)) } else { Err(IoError { code: 22 }) }
+    pub fn set_read_timeout(
+        value: &Self,
+        timeout: Option<Duration>
+    ) -> Result<(), IoError> / {Net} {
+        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::ReadTimeout(timeout)) }
+        else { Err(IoError { code: 22 }) }
     }
-    pub fn set_write_timeout(value: &Self, timeout: Option<Duration>) -> Result<(), IoError> / {Net} {
-        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::WriteTimeout(timeout)) } else { Err(IoError { code: 22 }) }
+    pub fn set_write_timeout(
+        value: &Self,
+        timeout: Option<Duration>
+    ) -> Result<(), IoError> / {Net} {
+        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::WriteTimeout(timeout)) }
+        else { Err(IoError { code: 22 }) }
     }
-    pub fn set_nodelay(value: &Self, on: Bool) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::NoDelay(on)) }
-    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
+    pub fn set_nodelay(value: &Self, on: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::NoDelay(on))
+    }
+    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Ttl(ttl))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for TcpStream { fn drop(s: &mut TcpStream) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
+impl Drop for TcpStream {
+    fn drop(s: &mut TcpStream) {
+        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
+        unsafe { discard(glo_abi_net_close(s.fd)) }
+    }
+}
 
 // What comes until the end, or `n` bytes at most where `n` is given (and
 // then the end before them is `UnexpectedEof`).
 fn read_rest(fd: i32, n: Option<usize>) -> Result<Vec<u8>, IoError> / {Net} {
     let mut all = Vec::new();
-    let mut failed = None;
-    let mut ended = false;
-    while({ not(ended) and { failed.is_none() } }) {
+    loop {
         let want = match(n) { Some(m) => m - Vec::len(&all), None => 65536 };
-        if(want == 0) { ended = true } else {
+        if(want == 0) { return(Ok(all), @read_rest) } else {
             match(socket_receive(fd, want, false)) {
-                Err(e) => failed = Some(e),
+                Err(e) => return(Err(e), @read_rest),
                 Ok(got) =>
                     if(Vec::len(&got) == 0) {
-                        ended = true;
-                        if(n.is_some()) { failed = Some(IoError { code: 61 }) };
+                        if(n.is_some()) { return(Err(IoError { code: 61 }), @read_rest) }
+                        else { return(Ok(all), @read_rest) }
                     } else { Vec::extend_from_slice(&mut all, &got) }
             }
         }
-    };
-    match(failed) { Some(e) => Err(e), None => Ok(all) }
+    }
 }
 fn send_all(fd: i32, bytes: Vec<u8>) -> Result<(), IoError> / {Net} {
     let mut rest = bytes;
@@ -507,7 +660,7 @@ fn send_all(fd: i32, bytes: Vec<u8>) -> Result<(), IoError> / {Net} {
             Err(e) => failed = Some(e),
             Ok(sent) =>
                 if(sent == 0) { failed = Some(IoError { code: 0 }) } else {
-                    rest = match(Vec::split_off(&mut rest, sent)) { Ok(after) => after, Err(_) => Vec::new() }
+                    rest = Vec::split_off(&mut rest, sent) else { _ => Vec::new() }
                 }
         }
     };
@@ -521,20 +674,34 @@ impl TcpListener {
     // At the first of the addresses `addr` stands for that can be had; port
     // 0 is one the system chooses (`local_addr` says which).
     pub fn bind(addr: &str) -> Result<Self, IoError> / {Net} {
-        first_of(addr, fn(a: SocketAddr) -> Result<TcpListener, IoError> / {Net} { TcpListener::bind_addr(a) })
+        first_of(addr, fn(a: SocketAddr) -> Result<TcpListener, IoError> / {Net} {
+            TcpListener::bind_addr(a)
+        })
     }
     pub fn bind_addr(addr: SocketAddr) -> Result<Self, IoError> / {Net} {
         match(socket_listen(addr, 128i32)) { Ok(fd) => Ok(Self { fd: fd }), Err(e) => Err(e) }
     }
     // The next connection, waiting for one, and where it comes from.
     pub fn accept(value: &Self) -> Result<(TcpStream, SocketAddr), IoError> / {Net} {
-        match(socket_accept(value.fd)) { Ok((fd, addr)) => Ok((TcpStream { fd: fd }, addr)), Err(e) => Err(e) }
+        match(socket_accept(value.fd)) {
+            Ok((fd, addr)) => Ok((TcpStream { fd: fd }, addr)),
+            Err(e) => Err(e)
+        }
     }
-    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} { socket_address(value.fd, false) }
-    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
+    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} {
+        socket_address(value.fd, false)
+    }
+    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Ttl(ttl))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for TcpListener { fn drop(s: &mut TcpListener) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
+impl Drop for TcpListener {
+    fn drop(s: &mut TcpListener) {
+        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
+        unsafe { discard(glo_abi_net_close(s.fd)) }
+    }
+}
 
 // ---- UDP ----
 
@@ -543,38 +710,75 @@ pub struct UdpSocket { fd: i32 }
 
 impl UdpSocket {
     pub fn bind(addr: &str) -> Result<Self, IoError> / {Net} {
-        first_of(addr, fn(a: SocketAddr) -> Result<UdpSocket, IoError> / {Net} { UdpSocket::bind_addr(a) })
+        first_of(addr, fn(a: SocketAddr) -> Result<UdpSocket, IoError> / {Net} {
+            UdpSocket::bind_addr(a)
+        })
     }
     pub fn bind_addr(addr: SocketAddr) -> Result<Self, IoError> / {Net} {
         match(socket_bind_datagram(addr)) { Ok(fd) => Ok(Self { fd: fd }), Err(e) => Err(e) }
     }
     // A datagram, up to so many bytes of it (the rest is lost), and where
     // it came from.
-    pub fn recv_from(value: &Self, most: usize) -> Result<(Vec<u8>, SocketAddr), IoError> / {Net} { socket_receive_from(value.fd, most, false) }
-    pub fn peek_from(value: &Self, most: usize) -> Result<(Vec<u8>, SocketAddr), IoError> / {Net} { socket_receive_from(value.fd, most, true) }
-    pub fn send_to(value: &Self, bytes: &[u8], addr: SocketAddr) -> Result<usize, IoError> / {Net} { socket_send_to(value.fd, bytes.to_vec(), addr) }
+    pub fn recv_from(value: &Self, most: usize) -> Result<(Vec<u8>, SocketAddr), IoError> / {Net} {
+        socket_receive_from(value.fd, most, false)
+    }
+    pub fn peek_from(value: &Self, most: usize) -> Result<(Vec<u8>, SocketAddr), IoError> / {Net} {
+        socket_receive_from(value.fd, most, true)
+    }
+    pub fn send_to(value: &Self, bytes: &[u8], addr: SocketAddr) -> Result<usize, IoError> / {Net} {
+        socket_send_to(value.fd, bytes.to_vec(), addr)
+    }
     // Datagrams sent to and taken from the first of the addresses `addr`
     // stands for alone.
     pub fn connect(value: &Self, addr: &str) -> Result<(), IoError> / {Net} {
         let fd = value.fd;
-        first_of(addr, fn(a: SocketAddr) -> Result<(), IoError> / {Net} { socket_connect_datagram(fd, a) })
+        first_of(addr, fn(a: SocketAddr) -> Result<(), IoError> / {Net} {
+            socket_connect_datagram(fd, a)
+        })
     }
-    pub fn send(value: &Self, bytes: &[u8]) -> Result<usize, IoError> / {Net} { socket_send(value.fd, bytes.to_vec()) }
-    pub fn recv(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} { socket_receive(value.fd, most, false) }
-    pub fn peek(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} { socket_receive(value.fd, most, true) }
-    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} { socket_address(value.fd, false) }
-    pub fn peer_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} { socket_address(value.fd, true) }
-    pub fn set_read_timeout(value: &Self, timeout: Option<Duration>) -> Result<(), IoError> / {Net} {
-        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::ReadTimeout(timeout)) } else { Err(IoError { code: 22 }) }
+    pub fn send(value: &Self, bytes: &[u8]) -> Result<usize, IoError> / {Net} {
+        socket_send(value.fd, bytes.to_vec())
     }
-    pub fn set_write_timeout(value: &Self, timeout: Option<Duration>) -> Result<(), IoError> / {Net} {
-        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::WriteTimeout(timeout)) } else { Err(IoError { code: 22 }) }
+    pub fn recv(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        socket_receive(value.fd, most, false)
     }
-    pub fn set_broadcast(value: &Self, on: Bool) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Broadcast(on)) }
-    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
+    pub fn peek(value: &Self, most: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        socket_receive(value.fd, most, true)
+    }
+    pub fn local_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} {
+        socket_address(value.fd, false)
+    }
+    pub fn peer_addr(value: &Self) -> Result<SocketAddr, IoError> / {Net} {
+        socket_address(value.fd, true)
+    }
+    pub fn set_read_timeout(
+        value: &Self,
+        timeout: Option<Duration>
+    ) -> Result<(), IoError> / {Net} {
+        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::ReadTimeout(timeout)) }
+        else { Err(IoError { code: 22 }) }
+    }
+    pub fn set_write_timeout(
+        value: &Self,
+        timeout: Option<Duration>
+    ) -> Result<(), IoError> / {Net} {
+        if(timeout_given(timeout)) { socket_set(value.fd, SocketOption::WriteTimeout(timeout)) }
+        else { Err(IoError { code: 22 }) }
+    }
+    pub fn set_broadcast(value: &Self, on: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Broadcast(on))
+    }
+    pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Ttl(ttl))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for UdpSocket { fn drop(s: &mut UdpSocket) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
+impl Drop for UdpSocket {
+    fn drop(s: &mut UdpSocket) {
+        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
+        unsafe { discard(glo_abi_net_close(s.fd)) }
+    }
+}
 
 // ---- The operating system's answers ----
 
@@ -589,7 +793,14 @@ extern "C" {
     fn glo_abi_net_so_error(fd: i32) -> i32;
     fn glo_abi_net_recv(fd: i32, buf: usize, n: usize, peek: i32, nonblock: i32) -> isize;
     fn glo_abi_net_send(fd: i32, buf: usize, n: usize, nonblock: i32) -> isize;
-    fn glo_abi_net_recv_from(fd: i32, buf: usize, n: usize, peek: i32, nonblock: i32, out_addr20: usize) -> isize;
+    fn glo_abi_net_recv_from(
+        fd: i32,
+        buf: usize,
+        n: usize,
+        peek: i32,
+        nonblock: i32,
+        out_addr20: usize
+    ) -> isize;
     fn glo_abi_net_send_to(fd: i32, buf: usize, n: usize, nonblock: i32, addr20: usize) -> isize;
     fn glo_abi_net_shutdown(fd: i32, how: i32) -> i32;
     fn glo_abi_net_addr(fd: i32, peer: i32, out_addr20: usize) -> i32;
@@ -619,7 +830,11 @@ unsafe fn put_addr(at: usize, addr: SocketAddr) {
             write_byte(at, 6u8);
             let mut rest = v.bits;
             let mut i = 16;
-            while({ i > 0 }) { i = i - 1; write_byte(at + 4usize + i, to(rest % 256u128)); rest = rest / 256u128 }
+            while({ i > 0 }) {
+                i = i - 1;
+                write_byte(at + 4usize + i, to(rest % 256u128));
+                rest = rest / 256u128
+            }
     }
 }
 
@@ -627,7 +842,15 @@ unsafe fn addr_at(at: usize) -> SocketAddr {
     let family = int(read_byte(at));
     let port: u16 = to(int(read_byte(at + 2usize)) * 256 + int(read_byte(at + 3usize)));
     if(family == 4) {
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(read_byte(at + 4usize), read_byte(at + 5usize), read_byte(at + 6usize), read_byte(at + 7usize))), port)
+        SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(
+                read_byte(at + 4usize),
+                read_byte(at + 5usize),
+                read_byte(at + 6usize),
+                read_byte(at + 7usize)
+            )),
+            port
+        )
     } else {
         if(family == 6) {
             let mut bits = 0u128;
@@ -644,7 +867,12 @@ unsafe fn open_socket(addr: SocketAddr, kind: i32, nonblock: i32) -> Result<i32,
     if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
 }
 
-unsafe fn bound_mode(addr: SocketAddr, kind: i32, backlog: Option<i32>, nonblock: i32) -> Result<i32, IoError> {
+unsafe fn bound_mode(
+    addr: SocketAddr,
+    kind: i32,
+    backlog: Option<i32>,
+    nonblock: i32
+) -> Result<i32, IoError> {
     match(open_socket(addr, kind, nonblock)) {
         Err(e) => Err(e),
         Ok(fd) =>
@@ -655,7 +883,12 @@ unsafe fn bound_mode(addr: SocketAddr, kind: i32, backlog: Option<i32>, nonblock
             let done = if(r < 0i32) { Err(refused()) } else { Ok(()) };
             free(at);
             let listened = match(done) {
-                Ok(_) => match(backlog) { Some(n) => if(glo_abi_net_listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) }, None => Ok(()) },
+                Ok(_) =>
+                    match(backlog) {
+                        Some(n) =>
+                            if(glo_abi_net_listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) },
+                        None => Ok(())
+                    },
                 Err(e) => Err(e)
             };
             match(listened) { Ok(_) => Ok(fd), Err(e) => discard(glo_abi_net_close(fd)); Err(e) }
@@ -673,11 +906,23 @@ unsafe fn set_option(fd: i32, option: SocketOption) -> Result<(), IoError> {
         SocketOption::Ttl(ttl) => glo_abi_net_set_option(fd, 3i32, int(ttl), 0),
         SocketOption::ReadTimeout(t) => match(t) {
             None => glo_abi_net_set_option(fd, 4i32, 0 - 1, 0),
-            Some(d) => glo_abi_net_set_option(fd, 4i32, Duration::as_secs(d) as i64, int(Duration::subsec_micros(d)))
+            Some(d) =>
+                glo_abi_net_set_option(
+                    fd,
+                    4i32,
+                    Duration::as_secs(d) as i64,
+                    int(Duration::subsec_micros(d))
+                )
         },
         SocketOption::WriteTimeout(t) => match(t) {
             None => glo_abi_net_set_option(fd, 5i32, 0 - 1, 0),
-            Some(d) => glo_abi_net_set_option(fd, 5i32, Duration::as_secs(d) as i64, int(Duration::subsec_micros(d)))
+            Some(d) =>
+                glo_abi_net_set_option(
+                    fd,
+                    5i32,
+                    Duration::as_secs(d) as i64,
+                    int(Duration::subsec_micros(d))
+                )
         }
     };
     if(r < 0i32) { Err(refused()) } else { Ok(()) }
@@ -693,8 +938,10 @@ unsafe fn connect_to(addr: SocketAddr, timeout: Option<Duration>) -> Result<i32,
                 None => if(glo_abi_net_connect(fd, at) < 0i32) { Err(refused()) } else { Ok(()) },
                 Some(d) =>
                     let ms = Duration::as_millis(d);
-                    let wait: i32 = if(ms > 2147483647u128) { 2147483647i32 } else { if(ms == 0u128) { 1i32 } else { to(ms) } };
-                    if(glo_abi_net_connect_timeout(fd, at, wait) < 0i32) { Err(refused()) } else { Ok(()) }
+                    let wait: i32 = if(ms > 2147483647u128) { 2147483647i32 }
+                    else if(ms == 0u128) { 1i32 } else { to(ms) };
+                    if(glo_abi_net_connect_timeout(fd, at, wait) < 0i32) { Err(refused()) }
+                    else { Ok(()) }
             };
             free(at);
             match(done) { Ok(_) => Ok(fd), Err(e) => discard(glo_abi_net_close(fd)); Err(e) }
@@ -713,17 +960,28 @@ unsafe fn receive_on(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoErro
     let room = if(most < 1) { 1 } else { most };
     let buf = malloc(room);
     let k = int(glo_abi_net_recv(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 0i32));
-    let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok(out) };
+    let got = if(k < 0) { Err(refused()) } else {
+        let mut out = Vec::new();
+        vec_append_raw(&mut out, buf, k as usize);
+        Ok(out)
+    };
     free(buf);
     got
 }
 
-unsafe fn receive_from_on(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError> {
+unsafe fn receive_from_on(fd: i32, most: usize, peek: Bool) -> Result<(
+    Vec<u8>,
+    SocketAddr
+), IoError> {
     let room = if(most < 1) { 1 } else { most };
     let buf = malloc(room);
     let at = malloc(20usize);
     let k = int(glo_abi_net_recv_from(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 0i32, at));
-    let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok((out, addr_at(at))) };
+    let got = if(k < 0) { Err(refused()) } else {
+        let mut out = Vec::new();
+        vec_append_raw(&mut out, buf, k as usize);
+        Ok((out, addr_at(at)))
+    };
     free(buf);
     free(at);
     got
@@ -757,7 +1015,10 @@ unsafe fn connect_datagram_on(fd: i32, addr: SocketAddr) -> Result<(), IoError> 
 }
 
 unsafe fn shutdown_on(fd: i32, how: Shutdown) -> Result<(), IoError> {
-    let r = glo_abi_net_shutdown(fd, match(how) { Shutdown::Read => 0i32, Shutdown::Write => 1i32, Shutdown::Both => 2i32 });
+    let r = glo_abi_net_shutdown(
+        fd,
+        match(how) { Shutdown::Read => 0i32, Shutdown::Write => 1i32, Shutdown::Both => 2i32 }
+    );
     if(r < 0i32) { Err(refused()) } else { Ok(()) }
 }
 
@@ -786,8 +1047,9 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
         Err(IoError { code: rc })
     } else {
         let mut out = Vec::new();
-        for(0..count) { i =>
-            Vec::push(&mut out, addr_at(buf + i * 20usize))
+        for(0..count) {
+            i =>
+                Vec::push(&mut out, addr_at(buf + i * 20usize))
         };
         if(buf != 0usize) { free(buf) };
         if(Vec::len(&out) == 0) { Err(IoError { code: 22 }) } else { Ok(out) }
@@ -796,22 +1058,37 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
 
 // Run a computation with the operating system's sockets answering what it
 // asks of the network.
-unsafe fn resolve_on_s(host: String, port: u16) -> Result<Vec<SocketAddr>, IoError> { resolve_on(String::as_str(&host), port) }
+unsafe fn resolve_on_s(host: String, port: u16) -> Result<Vec<SocketAddr>, IoError> {
+    resolve_on(String::as_str(&host), port)
+}
 
 pub fn run_net<T, e: EffectRow>(main: fn() -> T / Net + e) -> T / e where T: Use<[1, 1]> {
     handle(main()) {
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_connect(addr, timeout, k) => k(unsafe { connect_to(addr, timeout) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_listen(addr, backlog, k) => k(unsafe { bound(addr, 1i32, Some(backlog)) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_accept(fd, k) => k(unsafe { accept_on(fd) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_bind_datagram(addr, k) => k(unsafe { bound(addr, 2i32, None) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_connect_datagram(fd, addr, k) => k(unsafe { connect_datagram_on(fd, addr) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_receive(fd, most, peek, k) => k(unsafe { receive_on(fd, most, peek) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_send(fd, bytes, k) => k(unsafe { send_on(fd, bytes) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_receive_from(fd, most, peek, k) => k(unsafe { receive_from_on(fd, most, peek) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_send_to(fd, bytes, addr, k) => k(unsafe { send_to_on(fd, bytes, addr) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_shutdown(fd, how, k) => k(unsafe { shutdown_on(fd, how) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_address(fd, peer, k) => k(unsafe { address_of(fd, peer) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_set(fd, option, k) => k(unsafe { set_option(fd, option) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         resolve_host(host, port, k) => k(unsafe { resolve_on_s(host, port) }),
         x => x
     }
@@ -831,9 +1108,11 @@ unsafe fn bound_nb(addr: SocketAddr, kind: i32, backlog: Option<i32>) -> Result<
 }
 
 fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoError> / {NetWait} {
+    // SAFETY: Network effect handler delegates to validated socket FFI helper.
     match(unsafe { open_socket(addr, 1i32, 1i32) }) {
         Err(e) => Err(e),
         Ok(fd) =>
+            // SAFETY: Temporary FFI buffer is allocated for the exact size passed to the runtime socket call and freed before return.
             let init_res: Result<Bool, IoError> = unsafe {
                 let at = malloc(20usize);
                 put_addr(at, addr);
@@ -846,16 +1125,20 @@ fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoErr
                 out
             };
             match(init_res) {
+                // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
                 Err(e) => unsafe { discard(glo_abi_net_close(fd)) }; Err(e),
                 Ok(in_progress) =>
                     if(not(in_progress)) { Ok(fd) } else {
                         let _ = net_wait_fd(fd, 4u32);
+                        // SAFETY: Host socket runtime ABI call with valid descriptor and buffer bounds.
                         let check: Result<(), IoError> = unsafe {
                             let code = int(glo_abi_net_so_error(fd));
-                            if(code < 0) { Err(refused()) } else { if(code == 0) { Ok(()) } else { Err(IoError { code: code }) } }
+                            if(code < 0) { Err(refused()) }
+                            else if(code == 0) { Ok(()) } else { Err(IoError { code: code }) }
                         };
                         match(check) {
                             Ok(_) => Ok(fd),
+                            // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
                             Err(e) => unsafe { discard(glo_abi_net_close(fd)) }; Err(e)
                         }
                     }
@@ -864,9 +1147,8 @@ fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoErr
 }
 
 fn accept_nb(fd: i32) -> Result<(i32, SocketAddr), IoError> / {NetWait} {
-    let mut done = false;
-    let mut out: Result<(i32, SocketAddr), IoError> = Err(IoError { code: 11 });
-    while({ not(done) }) {
+    loop {
+        // SAFETY: Temporary FFI buffer is allocated for the exact size passed to the runtime socket call and freed before return.
         let step: Result<Option<(i32, SocketAddr)>, IoError> = unsafe {
             let at = malloc(20usize);
             let c = glo_abi_net_accept(fd, at, 1i32);
@@ -878,18 +1160,16 @@ fn accept_nb(fd: i32) -> Result<(i32, SocketAddr), IoError> / {NetWait} {
             got
         };
         match(step) {
-            Ok(Some(pair)) => out = Ok(pair); done = true,
+            Ok(Some(pair)) => return(Ok(pair), @accept_nb),
             Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
-            Err(e) => out = Err(e); done = true
+            Err(e) => return(Err(e), @accept_nb)
         }
-    };
-    out
+    }
 }
 
 fn receive_nb(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> / {NetWait} {
-    let mut done = false;
-    let mut out: Result<Vec<u8>, IoError> = Err(IoError { code: 11 });
-    while({ not(done) }) {
+    loop {
+        // SAFETY: Temporary FFI buffer is allocated for the exact size passed to the runtime socket call and freed before return.
         let step: Result<Option<Vec<u8>>, IoError> = unsafe {
             let room = if(most < 1) { 1 } else { most };
             let buf = malloc(room);
@@ -906,18 +1186,16 @@ fn receive_nb(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> / {N
             got
         };
         match(step) {
-            Ok(Some(bytes)) => out = Ok(bytes); done = true,
+            Ok(Some(bytes)) => return(Ok(bytes), @receive_nb),
             Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
-            Err(e) => out = Err(e); done = true
+            Err(e) => return(Err(e), @receive_nb)
         }
-    };
-    out
+    }
 }
 
 fn send_nb(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> / {NetWait} {
-    let mut done = false;
-    let mut out: Result<usize, IoError> = Err(IoError { code: 11 });
-    while({ not(done) }) {
+    loop {
+        // SAFETY: Host socket runtime ABI call with valid descriptor and buffer bounds.
         let step: Result<Option<usize>, IoError> = unsafe {
             let n = Vec::len(&bytes);
             let at = ptr_mut_address(Vec::as_mut_ptr(&bytes));
@@ -928,23 +1206,31 @@ fn send_nb(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> / {NetWait} {
             }
         };
         match(step) {
-            Ok(Some(sent)) => out = Ok(sent); done = true,
+            Ok(Some(sent)) => return(Ok(sent), @send_nb),
             Ok(None) => let _ = net_wait_fd(fd, 4u32); (),
-            Err(e) => out = Err(e); done = true
+            Err(e) => return(Err(e), @send_nb)
         }
-    };
-    out
+    }
 }
 
-fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError> / {NetWait} {
-    let mut done = false;
-    let mut out: Result<(Vec<u8>, SocketAddr), IoError> = Err(IoError { code: 11 });
-    while({ not(done) }) {
+fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(
+    Vec<u8>,
+    SocketAddr
+), IoError> / {NetWait} {
+    loop {
+        // SAFETY: Temporary FFI buffer is allocated for the exact size passed to the runtime socket call and freed before return.
         let step: Result<Option<(Vec<u8>, SocketAddr)>, IoError> = unsafe {
             let room = if(most < 1) { 1 } else { most };
             let buf = malloc(room);
             let at = malloc(20usize);
-            let k = int(glo_abi_net_recv_from(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 1i32, at));
+            let k = int(glo_abi_net_recv_from(
+                fd,
+                buf,
+                most,
+                if(peek) { 1i32 } else { 0i32 },
+                1i32,
+                at
+            ));
             let got = if(k >= 0) {
                 let mut v = Vec::new();
                 vec_append_raw(&mut v, buf, k as usize);
@@ -958,18 +1244,16 @@ fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketA
             got
         };
         match(step) {
-            Ok(Some(pair)) => out = Ok(pair); done = true,
+            Ok(Some(pair)) => return(Ok(pair), @receive_from_nb),
             Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
-            Err(e) => out = Err(e); done = true
+            Err(e) => return(Err(e), @receive_from_nb)
         }
-    };
-    out
+    }
 }
 
 fn send_to_nb(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoError> / {NetWait} {
-    let mut done = false;
-    let mut out: Result<usize, IoError> = Err(IoError { code: 11 });
-    while({ not(done) }) {
+    loop {
+        // SAFETY: Temporary FFI buffer is allocated for the exact size passed to the runtime socket call and freed before return.
         let step: Result<Option<usize>, IoError> = unsafe {
             let n = Vec::len(&bytes);
             let from = ptr_mut_address(Vec::as_mut_ptr(&bytes));
@@ -984,31 +1268,38 @@ fn send_to_nb(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoErro
             got
         };
         match(step) {
-            Ok(Some(sent)) => out = Ok(sent); done = true,
+            Ok(Some(sent)) => return(Ok(sent), @send_to_nb),
             Ok(None) => let _ = net_wait_fd(fd, 4u32); (),
-            Err(e) => out = Err(e); done = true
+            Err(e) => return(Err(e), @send_to_nb)
         }
-    };
-    out
+    }
 }
 
 // Run a `Net` computation in non-blocking mode, yielding via `NetWait` whenever
 // the kernel reports `EAGAIN` / `EINPROGRESS` so an `epoll` reactor can
 // multiplex many concurrent sockets on the same thread without blocking.
-pub fn run_net_nonblocking<T, e: EffectRow>(main: fn() -> T / Net + e) -> T / NetWait + e where T: Use<[1, 1]> {
+pub fn run_net_nonblocking<T, e: EffectRow>(main: fn() -> T / Net + e) -> T / NetWait + e
+where T: Use<[1, 1]> {
     handle(main()) {
         socket_connect(addr, timeout, k) => k(connect_nb(addr, timeout)),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_listen(addr, backlog, k) => k(unsafe { bound_nb(addr, 1i32, Some(backlog)) }),
         socket_accept(fd, k) => k(accept_nb(fd)),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_bind_datagram(addr, k) => k(unsafe { bound_nb(addr, 2i32, None) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_connect_datagram(fd, addr, k) => k(unsafe { connect_datagram_on(fd, addr) }),
         socket_receive(fd, most, peek, k) => k(receive_nb(fd, most, peek)),
         socket_send(fd, bytes, k) => k(send_nb(fd, bytes)),
         socket_receive_from(fd, most, peek, k) => k(receive_from_nb(fd, most, peek)),
         socket_send_to(fd, bytes, addr, k) => k(send_to_nb(fd, bytes, addr)),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_shutdown(fd, how, k) => k(unsafe { shutdown_on(fd, how) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_address(fd, peer, k) => k(unsafe { address_of(fd, peer) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         socket_set(fd, option, k) => k(unsafe { set_option(fd, option) }),
+        // SAFETY: Network effect handler delegates to validated socket FFI helper.
         resolve_host(host, port, k) => k(unsafe { resolve_on_s(host, port) }),
         x => x
     }

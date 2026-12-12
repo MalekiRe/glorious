@@ -8,10 +8,8 @@
 //   dU/dt = Du * laplacian(U) - U * V^2 + F * (1 - U)
 //   dV/dt = Dv * laplacian(V) + U * V^2 - (F + k) * V
 
-use std::gpu::{
-    global_id_x, GpuSlice, GpuMutSlice,
-    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_min, gpu_f32_max
-};
+use std::gpu::{global_id_x, GpuSlice, GpuMutSlice, gpu_f32_add, gpu_f32_sub, gpu_f32_mul,
+    gpu_f32_fma, gpu_f32_min, gpu_f32_max};
 
 #[gpu_kernel]
 pub fn gray_scott_step_gpu(
@@ -42,7 +40,7 @@ pub fn gray_scott_step_gpu(
         // 9-point isotropic Laplacian for chemical U
         let u_card = gpu_f32_add(
             gpu_f32_add(ui.get(r1 + xm), ui.get(r1 + xp)),
-            gpu_f32_add(ui.get(r0 + x),  ui.get(r2 + x))
+            gpu_f32_add(ui.get(r0 + x), ui.get(r2 + x))
         );
         let u_diag = gpu_f32_add(
             gpu_f32_add(ui.get(r0 + xm), ui.get(r0 + xp)),
@@ -53,7 +51,7 @@ pub fn gray_scott_step_gpu(
         // 9-point isotropic Laplacian for chemical V
         let v_card = gpu_f32_add(
             gpu_f32_add(vi.get(r1 + xm), vi.get(r1 + xp)),
-            gpu_f32_add(vi.get(r0 + x),  vi.get(r2 + x))
+            gpu_f32_add(vi.get(r0 + x), vi.get(r2 + x))
         );
         let v_diag = gpu_f32_add(
             gpu_f32_add(vi.get(r0 + xm), vi.get(r0 + xp)),
@@ -64,7 +62,10 @@ pub fn gray_scott_step_gpu(
         // Nonlinear reaction term U * V^2
         let uvv = gpu_f32_mul(uc, gpu_f32_mul(vc, vc));
         let fk = gpu_f32_add(feed, kill);
-        let nu = gpu_f32_add(uc, gpu_f32_sub(gpu_f32_fma(du, lap_u, gpu_f32_mul(feed, gpu_f32_sub(1.0f32, uc))), uvv));
+        let nu = gpu_f32_add(
+            uc,
+            gpu_f32_sub(gpu_f32_fma(du, lap_u, gpu_f32_mul(feed, gpu_f32_sub(1.0f32, uc))), uvv)
+        );
         let nv = gpu_f32_add(vc, gpu_f32_sub(gpu_f32_fma(dv, lap_v, uvv), gpu_f32_mul(fk, vc)));
 
         uo.set(idx, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nu)));

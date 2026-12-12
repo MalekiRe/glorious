@@ -70,7 +70,8 @@ mod ecs;
 
 use core::iter::{into_iter, next};
 
-use ecs::{App, World, Entity, Commands, Query, Single, With, Remote, BridgeError, Schedule, sync_point, waits, parallel, chain};
+use ecs::{App, World, Entity, Commands, Query, Single, With, Remote, BridgeError, Schedule,
+    sync_point, waits, parallel, chain};
 use std::thread::{scope, Scope, Threads, join, yield_now, AtomicInt, load, store, fetch_add};
 
 use std::vec::{Vec};
@@ -86,11 +87,21 @@ struct A(i64)
 struct B(i64)
 struct Player
 
-fn before(q: &mut Query<(&A,), ()>) / Console { println(String::from("before ") + q.count().to_string().as_str()) }
-fn after(q: &mut Query<(&A,), (With<Player>,)>) / Console { println(String::from("after ") + q.count().to_string().as_str()) }
-fn spawn_a<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<A>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> { commands.spawn((A(5), Player)) }
-fn spawn_a3<S>(commands: &mut Commands<S>) where S: ecs::Get<A>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((A(3),))) }
-fn wait_for<S>(remote: &Remote<S>, n: usize) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
+fn before(q: &mut Query<(&A,), ()>) / Console {
+    println(String::from("before ") + q.count().to_string().as_str())
+}
+fn after(q: &mut Query<(&A,), (With<Player>,)>) / Console {
+    println(String::from("after ") + q.count().to_string().as_str())
+}
+fn spawn_a<S>(commands: &mut Commands<S>) -> Entity
+where S: ecs::Get<A>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> {
+    commands.spawn((A(5), Player))
+}
+fn spawn_a3<S>(commands: &mut Commands<S>)
+where S: ecs::Get<A>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((A(3),))) }
+fn wait_for<S>(remote: &Remote<S>, n: usize) / {Threads} {
+    while({ remote.waiting() < n }) { yield_now() }
+}
 // A barrier of two: each arrives, and goes on once both have.
 fn meet(at: &AtomicInt) / {Threads} {
     let round = load(at) / 2;
@@ -112,10 +123,14 @@ fn enter(flight: &Flight) {
 }
 
 fn needs_player(a: &mut Single<(&A,), (With<Player>,)>) { () }
-fn player_a(a: &mut Single<(&A,), (With<Player>,)>) -> i64 { match(a.get_mut()) { Some((x,)) => x.0, None => 0 } }
+fn player_a(a: &mut Single<(&A,), (With<Player>,)>) -> i64 {
+    match(a.get_mut()) { Some((x,)) => x.0, None => 0 }
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<A>().register<Player>()
+    let mut app = App::new()
+        .register<A>()
+        .register<Player>()
         .add_systems(Update, before)
         .add_systems(Update, sync_point(Net))
         .add_systems(Update, after)
@@ -123,7 +138,10 @@ fn main() -> i64 {
     let remote = app.world.remote();
     let entity = scope(fn(s: &Scope) -> Entity / {Console, Threads} {
         let mine = remote.share();
-        let worker = s.spawn({ let mut m = mine; match(m.bridge(Net, spawn_a)) { Ok(e) => e, Err(_) => Entity::PLACEHOLDER } });
+        let worker = s.spawn({
+            let mut m = mine;
+            m.bridge(Net, spawn_a) else { _ => Entity::PLACEHOLDER }
+        });
         wait_for(&remote, 1);
         app.emit(&Update);
         join(worker)
@@ -131,35 +149,63 @@ fn main() -> i64 {
     println(match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 });
     println("--");
 
-    let mut app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Net)).build();
+    let mut app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(Update, sync_point(Net))
+        .build();
     let remote = app.world.remote();
     discard(app.world.spawn_bundle((A(0), B(0))));
-    for(0..3) { case =>
-        let flight = Flight { now: (AtomicInt::new(0)), most: (AtomicInt::new(0)) };
-        scope(fn(s: &Scope) / {Console, Threads} {
-            let mut workers = Vec::new();
-            for(0..2) { _ =>
-                let mine = remote.share();
-                let f = Flight { now: std::thread::share(&flight.now), most: std::thread::share(&flight.most) };
-                let k = case;
-                Vec::push(&mut workers, s.spawn({
-                    let mut m = mine;
-                    let g = f;
-                    if(k == 0) { discard(m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) { let h = g; enter(&h) })) }
-                    else if(k == 1) { discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) { let h = g; enter(&h) })) }
-                    else { discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) { let h = g; enter(&h) })) }
-                }));
-};
-            wait_for(&remote, 2);
-            app.emit(&Update);
-            let mut each = into_iter(workers);
-            while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
-        });
-        println(load(&flight.most));
-};
+    for(0..3) {
+        case =>
+            let flight = Flight { now: (AtomicInt::new(0)), most: (AtomicInt::new(0)) };
+            scope(fn(s: &Scope) / {Console, Threads} {
+                let mut workers = Vec::new();
+                for(0..2) {
+                    _ =>
+                        let mine = remote.share();
+                        let f = Flight {
+                            now: std::thread::share(&flight.now),
+                            most: std::thread::share(&flight.most)
+                        };
+                        let k = case;
+                        Vec::push(&mut workers, s.spawn({
+                            let mut m = mine;
+                            let g = f;
+                            if(k == 0) {
+                                discard(m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) {
+                                    let h = g;
+                                    enter(&h)
+                                }))
+                            }
+                            else if(k == 1) {
+                                discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) {
+                                    let h = g;
+                                    enter(&h)
+                                }))
+                            }
+                            else {
+                                discard(m.bridge(Net, fn(q: &mut Query<(&B,), ()>) {
+                                    let h = g;
+                                    enter(&h)
+                                }))
+                            }
+                        }));
+                };
+                wait_for(&remote, 2);
+                app.emit(&Update);
+                let mut each = into_iter(workers);
+                while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
+            });
+            println(load(&flight.most));
+    };
     println("--");
 
-    let mut app = App::new().register<A>().register<Player>().add_systems(Update, sync_point(Net)).build();
+    let mut app = App::new()
+        .register<A>()
+        .register<Player>()
+        .add_systems(Update, sync_point(Net))
+        .build();
     let remote = app.world.remote();
     let done = (AtomicInt::new(0));
     scope(fn(s: &Scope) / {Console, Threads} {
@@ -167,8 +213,12 @@ fn main() -> i64 {
         let finished = std::thread::share(&done);
         let worker = s.spawn({
             let mut m = mine;
-            let mut to = finished;
-            match(m.bridge(Net, needs_player)) { Err(BridgeError::Invalid) => println("invalid"), Err(BridgeError::Closed) => println("closed"), Ok(_) => println("ran") };
+            let to = finished;
+            match(m.bridge(Net, needs_player)) {
+                Err(BridgeError::Invalid) => println("invalid"),
+                Err(BridgeError::Closed) => println("closed"),
+                Ok(_) => println("ran")
+            };
             let value = ecs::Remote::until(&m, Net, player_a);
             store(&to, value)
         });
@@ -196,7 +246,11 @@ fn main() -> i64 {
             let (r2, st2) = (r, st);
             let mut going = true;
             while({ going }) {
-                let done = match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) -> Bool { let (r3, st3) = (r2, st2); discard(fetch_add(&r3, 1)); load(&st3) == 1 })) { Ok(d) => d, Err(_) => true };
+                let done = m.bridge(Net, fn(q: &mut Query<(&A,), ()>) -> Bool {
+                    let (r3, st3) = (r2, st2);
+                    discard(fetch_add(&r3, 1));
+                    load(&st3) == 1
+                }) else { _ => true };
                 if(done) { going = false };
             }
         });
@@ -220,7 +274,13 @@ fn main() -> i64 {
     discard(app.world.spawn_bundle((A(1),)));
     let got = scope(fn(s: &Scope) -> i64 / {Console, Threads} {
         let mine = remote.share();
-        let worker = s.spawn({ let mut m = mine; match(m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) -> i64 { q.for_each() { (mut a,) => a.0 = a.0 + 2; }; 3 })) { Ok(n) => n, Err(_) => 0 } });
+        let worker = s.spawn({
+            let mut m = mine;
+            m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) -> i64 {
+                q.for_each() { (mut a,) => a.0 = a.0 + 2; };
+                3
+            }) else { _ => 0 }
+        });
         wait_for(&remote, 1);
         app.emit(&Update);
         join(worker)
@@ -231,8 +291,15 @@ fn main() -> i64 {
     // `envelope_commands_apply_when_the_emit_ends`
     let seen = AtomicInt::new(0 - 1);
     let during = std::thread::share(&seen);
-    let mut app = App::new().register<A>()
-        .add_systems(Update, (sync_point(Reads), fn(q: &mut Query<(&A,), ()>) { let d = during; store(&d, q.count()) }))
+    let mut app = App::new()
+        .register<A>()
+        .add_systems(
+            Update,
+            (
+                sync_point(Reads),
+                fn(q: &mut Query<(&A,), ()>) { let d = during; store(&d, q.count()) }
+            )
+        )
         .build();
     let remote = app.world.remote();
     scope(fn(s: &Scope) / {Console, Threads} {
@@ -246,7 +313,11 @@ fn main() -> i64 {
     println(app.world.count<A>());
     println("--");
 
-    let mut app = App::new().register<A>().register<B>().add_systems(Update, sync_point(Net)).build();
+    let mut app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(Update, sync_point(Net))
+        .build();
     let remote = app.world.remote();
     let both = app.world.spawn_bundle((A(0), B(0)));
     let barrier = AtomicInt::new(0);
@@ -278,21 +349,27 @@ fn main() -> i64 {
         join(one);
         join(two)
     });
-    println((match(app.world.get<A>(both)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(both)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str());
+    println((match(app.world.get<A>(both)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " "
+        + (match(app.world.get<B>(both)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str());
     println("--");
 
     let meeting = AtomicInt::new(0);
     let met = AtomicInt::new(0);
     let on_system = std::thread::share(&meeting);
     let system_met = std::thread::share(&met);
-    let mut app = App::new().register<A>().register<B>()
-        .add_systems(Update, parallel((sync_point(Writes), waits(fn(q: &mut Query<(&mut B,), ()>) / {Threads} {
-            let b = on_system;
-            let m = system_met;
-            meet(&b);
-            discard(fetch_add(&m, 1));
-            q.for_each() { (mut x,) => x.0 = x.0 + 1; }
-        }))))
+    let mut app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(Update, parallel((
+            sync_point(Writes),
+            waits(fn(q: &mut Query<(&mut B,), ()>) / {Threads} {
+                let b = on_system;
+                let m = system_met;
+                meet(&b);
+                discard(fetch_add(&m, 1));
+                q.for_each() { (mut x,) => x.0 = x.0 + 1; }
+            })
+        )))
         .build();
     let remote = app.world.remote();
     let entity = app.world.spawn_bundle((A(1), B(1)));
@@ -316,11 +393,18 @@ fn main() -> i64 {
         app.emit(&Update);
         join(worker)
     });
-    println((match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " " + (match(app.world.get<B>(entity)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str() + " " + load(&met).to_string().as_str());
+    println((match(app.world.get<A>(entity)) { Some(a) => a.0, None => 0 - 1 }).to_string() + " "
+        + (match(app.world.get<B>(entity)) { Some(b) => b.0, None => 0 - 1 }).to_string().as_str()
+        + " " + load(&met).to_string().as_str());
     println("--");
 
-    let mut app = App::new().register<A>().register<B>()
-        .add_systems(Update, parallel((sync_point(Reads), sync_point(Reads), fn(q: &mut Query<(&B,), ()>) { () })))
+    let mut app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(
+            Update,
+            parallel((sync_point(Reads), sync_point(Reads), fn(q: &mut Query<(&B,), ()>) { () }))
+        )
         .build();
     discard(app.world.spawn_bundle((A(1), B(1))));
     let remote = app.world.remote();
@@ -328,23 +412,29 @@ fn main() -> i64 {
     let right = AtomicInt::new(0);
     scope(fn(s: &Scope) / {Console, Threads} {
         let mut workers = Vec::new();
-        for(0..4) { _ =>
-            let mine = remote.share();
-            let f = std::thread::share(&finished);
-            let r = std::thread::share(&right);
-            Vec::push(&mut workers, s.spawn({
-                let m = mine;
-                let ff = f;
-                let rr = r;
-                for(0..5) { _ =>
-                    match(m.bridge(Reads, fn(q: &mut Query<(&A,), ()>) -> i64 { let mut sum = 0; q.for_each() { (a,) => sum = sum + a.0; }; sum })) {
-                        Ok(1) => discard(fetch_add(&rr, 1)),
-                        _ => ()
+        for(0..4) {
+            _ =>
+                let mine = remote.share();
+                let f = std::thread::share(&finished);
+                let r = std::thread::share(&right);
+                Vec::push(&mut workers, s.spawn({
+                    let m = mine;
+                    let ff = f;
+                    let rr = r;
+                    for(0..5) {
+                        _ =>
+                            match(m.bridge(Reads, fn(q: &mut Query<(&A,), ()>) -> i64 {
+                                let mut sum = 0;
+                                q.for_each() { (a,) => sum = sum + a.0; };
+                                sum
+                            })) {
+                                Ok(1) => discard(fetch_add(&rr, 1)),
+                                _ => ()
+                            };
                     };
-};
-                discard(fetch_add(&ff, 1))
-            }));
-};
+                    discard(fetch_add(&ff, 1))
+                }));
+        };
         while({ load(&finished) < 4 }) { app.emit(&Update); yield_now() };
         let mut each = into_iter(workers);
         while({ match(next(&mut each)) { Some(w) => join(w); true, None => false } }) { () }
@@ -357,14 +447,25 @@ fn main() -> i64 {
     let gate_at = std::thread::share(&started);
     let x_waits = std::thread::share(&y_ran);
     let y_flag = std::thread::share(&y_ran);
-    let mut app = App::new().register<A>().register<B>()
-        .add_systems(Update, parallel((sync_point(Writes), (
-            waits(fn() / {Threads} { let g = gate_at; while({ load(&g) == 0 }) { yield_now() } }),
-            parallel((
-                waits(fn(q: &mut Query<(&B,), ()>) / {Threads} { let w = x_waits; while({ load(&w) == 0 }) { yield_now() } }),
-                fn(q: &mut Query<(&B,), ()>) { let f = y_flag; store(&f, 1) }
-            ))
-        ).chain())))
+    let mut app = App::new()
+        .register<A>()
+        .register<B>()
+        .add_systems(Update, parallel((
+            sync_point(Writes),
+            (
+                waits(fn() / {Threads} {
+                    let g = gate_at;
+                    while({ load(&g) == 0 }) { yield_now() }
+                }),
+                parallel((
+                    waits(fn(q: &mut Query<(&B,), ()>) / {Threads} {
+                        let w = x_waits;
+                        while({ load(&w) == 0 }) { yield_now() }
+                    }),
+                    fn(q: &mut Query<(&B,), ()>) { let f = y_flag; store(&f, 1) }
+                ))
+            ).chain()
+        )))
         .build();
     let remote = app.world.remote();
     discard(app.world.spawn_bundle((A(0), B(0))));
@@ -395,11 +496,24 @@ fn main() -> i64 {
     let mut held = Some(app);
     scope(fn(s: &Scope) / {Console, Threads} {
         let mine = remote.share();
-        let waiter = s.spawn({ let m = mine; match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) { Err(BridgeError::Closed) => "closed", Err(_) => "invalid", Ok(_) => "ran" } });
+        let waiter = s.spawn({
+            let m = mine;
+            match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) {
+                Err(BridgeError::Closed) => "closed",
+                Err(_) => "invalid",
+                Ok(_) => "ran"
+            }
+        });
         wait_for(&remote, 1);
         discard(replace(&mut held, None));
         println(join(waiter))
     });
-    println(scope(fn(s: &Scope) -> &'static str / {Console, Threads} { match(remote.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) { Err(BridgeError::Closed) => "closed", Err(_) => "invalid", Ok(_) => "ran" } }));
+    println(scope(fn(s: &Scope) -> &'static str / {Console, Threads} {
+        match(remote.bridge(Net, fn(q: &mut Query<(&A,), ()>) { () })) {
+            Err(BridgeError::Closed) => "closed",
+            Err(_) => "invalid",
+            Ok(_) => "ran"
+        }
+    }));
     0
 }

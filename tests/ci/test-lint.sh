@@ -170,10 +170,11 @@ out=$(run_lint "$tmp/pos006.glorious")
 assert_contains "GLINT006 unused mut" "$out" "$tmp/pos006.glorious:2:13: warning[GLINT006]: variable \`untouched\` is declared \`mut\` but never mutated"
 assert_not_contains "GLINT006 skips mutated var" "$out" "variable \`mutated\`"
 
-# GLINT007: Line length > 120 (and configurable --max-line)
+# GLINT007: Line length > 120 (and configurable --max-line; indivisible single string literals exempt)
 cat > "$tmp/pos007.glorious" <<'EOF'
-fn demo() -> &str {
-    "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789_extra"
+fn demo(a: i64) -> i64 {
+    let long_expr_result = a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a;
+    long_expr_result
 }
 EOF
 out=$(run_lint "$tmp/pos007.glorious")
@@ -182,6 +183,13 @@ out_custom=$(run_lint --max-line 140 "$tmp/pos007.glorious")
 assert_not_contains "GLINT007 respects --max-line 140" "$out_custom" "GLINT007"
 out_tight=$(run_lint --max-line=40 "$tmp/pos007.glorious")
 assert_contains "GLINT007 respects --max-line=40" "$out_tight" "$tmp/pos007.glorious:2:41: warning[GLINT007]:"
+cat > "$tmp/pos007_str.glorious" <<'EOF'
+fn demo() -> &str {
+    "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789_extra"
+}
+EOF
+out_str=$(run_lint "$tmp/pos007_str.glorious")
+assert_not_contains "GLINT007 exempts single indivisible string literal" "$out_str" "GLINT007"
 
 # GLINT008: Legacy braced-pipe effect syntax
 cat > "$tmp/pos008.glorious" <<'EOF'
@@ -478,20 +486,20 @@ assert_not_contains "docs/site/micro zero GLINT010" "$micro_out" "GLINT010"
 assert_not_contains "docs/site/micro zero GLINT011" "$micro_out" "GLINT011"
 assert_not_contains "docs/site/micro zero GLINT012" "$micro_out" "GLINT012"
 assert_not_contains "docs/site/micro zero GLINT013" "$micro_out" "GLINT013"
-assert_contains "docs/site/micro detects >120 line in 20_pure_crypto_sha256" "$micro_out" "20_pure_crypto_sha256.glorious:10:121: warning[GLINT007]:"
+assert_not_contains "docs/site/micro zero GLINT007" "$micro_out" "GLINT007"
 
 set +e
-micro_wide=$(run_lint --max-line 240 --allow GLINT014 --deny-warnings "$root/docs/site/micro")
-rc_micro_wide=$?
+micro_clean=$(run_lint --allow GLINT014 --deny-warnings "$root/docs/site/micro")
+rc_micro_clean=$?
 set -e
-assert_exit "docs/site/micro passes --max-line 240 --allow GLINT014 --deny-warnings" "$rc_micro_wide" 0
+assert_exit "docs/site/micro passes --allow GLINT014 --deny-warnings at default --max-line 120" "$rc_micro_clean" 0
 
 micro_json=$(run_lint --allow GLINT014 --json "$root/docs/site/micro")
 if command -v python3 >/dev/null 2>&1; then
-    if printf '%s\n' "$micro_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and len(d)>0 and all(x["code"]=="GLINT007" for x in d)'; then
-        ok "docs/site/micro --allow GLINT014 --json output valid and only GLINT007"
+    if printf '%s\n' "$micro_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and len(d)==0'; then
+        ok "docs/site/micro --allow GLINT014 --json output is clean empty JSON array"
     else
-        bad "docs/site/micro --allow GLINT014 --json output valid and only GLINT007" "unexpected json output"
+        bad "docs/site/micro --allow GLINT014 --json output is clean empty JSON array" "unexpected json output: $micro_json"
     fi
 fi
 

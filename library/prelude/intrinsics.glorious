@@ -93,7 +93,8 @@
 #[intrinsic] unsafe fn atomic_load<T>(p: *const T, order: i64) -> T;
 #[intrinsic] unsafe fn atomic_store<T>(p: *mut T, value: T, order: i64);
 #[intrinsic] unsafe fn atomic_rmw<T>(op: i64, p: *mut T, value: T, order: i64) -> T;
-#[intrinsic] unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
+#[intrinsic]
+unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
 #[intrinsic] fn atomic_fence(order: i64);
 // The thread waits while the `u32` at `p` is `expected`, until woken or
 // for `timeout` nanoseconds (none below zero): 0 woken (or for no reason
@@ -104,7 +105,9 @@
 // A thread of the system's that calls `f` once, with `stack` bytes of
 // stack (0: the runtime's choice): its number. Waited for by that number,
 // once: what `f` gave.
-#[intrinsic] unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64 where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic]
+unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64
+where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
 #[intrinsic] unsafe fn os_thread_join(thread: u64) -> i64;
 // How many threads run at once at most; the calling thread's number; the
 // rest of its turn given up.
@@ -117,6 +120,16 @@
 // once by then (`par_scope_spawn`), maybe on another thread. (The Rust VM
 // calls each in turn: `a`, then `b`; what a scope has, when it is waited
 // for, in the order given.)
-#[intrinsic] unsafe fn par_join<A, B>(a: A, b: B) where A: Fn<(), Output = i64, Effects = {}>, A: Use<[1, 1]>, A: Returns, B: Fn<(), Output = i64, Effects = {}>, B: Use<[1, 1]>, B: Returns;
-#[intrinsic] unsafe fn par_scope_spawn<F>(scope: usize, f: F) where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic]
+unsafe fn par_join<A, B>(a: A, b: B)
+where
+    A: Fn<(), Output = i64, Effects = {}>,
+    A: Use<[1, 1]>,
+    A: Returns,
+    B: Fn<(), Output = i64, Effects = {}>,
+    B: Use<[1, 1]>,
+    B: Returns;
+#[intrinsic]
+unsafe fn par_scope_spawn<F>(scope: usize, f: F)
+where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
 #[intrinsic] unsafe fn par_scope_wait(scope: usize);

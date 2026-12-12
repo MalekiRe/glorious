@@ -1,10 +1,11 @@
 fn main() -> i64 {
     let mut s = String::new();
-    let mut i = 0;
-    while({ i < 2000000 }) { s.push('a'); if(i % 10 == 0) { s.push_str("xyz") }; i = i + 1 };
+    for(0..2000000) { i => s.push('a'); if(i % 10 == 0) { s.push_str("xyz") }; };
     let mut count = 0;
     let mut it = s.chars();
     let mut going = true;
-    while({ going }) { match(it.next()) { Some(c) => if(c == 'x') { count = count + 1 } else { () }, None => going = false } };
+    while({ going }) {
+        match(it.next()) { Some(c) => if(c == 'x') { count = count + 1 };, None => going = false }
+    };
     count + (s.len() as i64)
 }

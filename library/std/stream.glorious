@@ -38,8 +38,12 @@ fn piece<A>(bytes: &A, from: usize, upto: usize) -> Vec<u8> where A: Indexed<Ele
     piece_onto(bytes, from, if(upto > size_at(bytes)) { size_at(bytes) } else { upto }, &mut out);
     out
 }
-fn piece_onto<A>(bytes: &A, from: usize, upto: usize, out: &mut Vec<u8>) where A: Indexed<Element = u8> {
-    if(from >= upto) { () } else { Vec::push(out, *element_at(bytes, from)); tail piece_onto(bytes, from + 1, upto, out) }
+fn piece_onto<A>(bytes: &A, from: usize, upto: usize, out: &mut Vec<u8>)
+where A: Indexed<Element = u8> {
+    if(from >= upto) { () } else {
+        Vec::push(out, *element_at(bytes, from));
+        tail piece_onto(bytes, from + 1, upto, out)
+    }
 }
 
 // Bytes with more after them.
@@ -48,7 +52,9 @@ fn joined<A>(onto: Vec<u8>, more: &A) -> Vec<u8> where A: Indexed<Element = u8> 
     piece_onto(more, 0, size_at(more), &mut out);
     out
 }
-fn append_from<A>(onto: &mut Vec<u8>, more: &A) where A: Indexed<Element = u8> { piece_onto(more, 0, size_at(more), onto) }
+fn append_from<A>(onto: &mut Vec<u8>, more: &A) where A: Indexed<Element = u8> {
+    piece_onto(more, 0, size_at(more), onto)
+}
 
 // Bytes held in memory: read from where the last read stopped, written at
 // the end.
@@ -57,9 +63,14 @@ pub struct MemoryCursor { bytes: Vec<u8>, at: usize }
 impl MemoryCursor {
     // Of bytes one after another (an array, a `[u8; N]`, a `Vec<u8>`, a
     // slice), copied.
-    pub fn new<A>(bytes: A) -> Self where A: Indexed<Element = u8> { let held = bytes; Self { bytes: piece(&held, 0, size_at(&held)), at: 0 } }
+    pub fn new<A>(bytes: A) -> Self where A: Indexed<Element = u8> {
+        let held = bytes;
+        Self { bytes: piece(&held, 0, size_at(&held)), at: 0 }
+    }
     pub fn position(value: &Self) -> usize { value.at }
-    pub fn into_inner(value: Self) -> Vec<u8> { match(value) { MemoryCursor { bytes, at } => bytes } }
+    pub fn into_inner(value: Self) -> Vec<u8> {
+        match(value) { MemoryCursor { bytes, at } => bytes }
+    }
 }
 
 impl Read for MemoryCursor {
@@ -76,7 +87,11 @@ impl Read for MemoryCursor {
 impl Seek for MemoryCursor {
     fn seek(cursor: &mut MemoryCursor, to: SeekFrom) -> Result<u64, IoError> {
         let n = Vec::len(&cursor.bytes) as i64;
-        let at = match(to) { SeekFrom::Start(k) => k as i64, SeekFrom::End(k) => n + k, SeekFrom::Current(k) => (cursor.at as i64) + k };
+        let at = match(to) {
+            SeekFrom::Start(k) => k as i64,
+            SeekFrom::End(k) => n + k,
+            SeekFrom::Current(k) => (cursor.at as i64) + k
+        };
         // (Before the start is `InvalidInput`, as the system says.)
         if(at < 0) { Err(IoError { code: 22 }) } else { cursor.at = at as usize; Ok(at as u64) }
     }
@@ -97,26 +112,35 @@ pub struct Stdin
 
 impl Write for Stdout {
     type Effects = {Console};
-    fn write(out: &mut Stdout, bytes: Vec<u8>) -> Result<usize, IoError> / {Console} { write_stdout(bytes) }
+    fn write(out: &mut Stdout, bytes: Vec<u8>) -> Result<usize, IoError> / {Console} {
+        write_stdout(bytes)
+    }
     fn flush(out: &mut Stdout) -> Result<(), IoError> / {Console} { Ok(()) }
 }
 
 impl Write for Stderr {
     type Effects = {Console};
-    fn write(out: &mut Stderr, bytes: Vec<u8>) -> Result<usize, IoError> / {Console} { write_stderr(bytes) }
+    fn write(out: &mut Stderr, bytes: Vec<u8>) -> Result<usize, IoError> / {Console} {
+        write_stderr(bytes)
+    }
     fn flush(out: &mut Stderr) -> Result<(), IoError> / {Console} { Ok(()) }
 }
 
 impl Read for Stdin {
     type Effects = {Console};
-    fn read(from: &mut Stdin, most: usize) -> Result<Vec<u8>, IoError> / {Console} { read_stdin(most) }
+    fn read(from: &mut Stdin, most: usize) -> Result<Vec<u8>, IoError> / {Console} {
+        read_stdin(most)
+    }
 }
 
 // How far `write_all` got before it failed.
 pub struct WriteAllError { pub written: usize, pub error: IoError }
 
 fn write_from<W: Write, A>(writer: &mut W, bytes: &A, done: usize)
-    -> Result<(), WriteAllError> / <W as Write>::Effects where W: Use<[1, 1]>, A: Indexed<Element = u8> {
+    -> Result<(), WriteAllError> / <W as Write>::Effects where
+    W: Use<[1, 1]>,
+    A: Indexed<Element = u8>
+{
     let n = size_at(bytes);
     if(done >= n) { Ok(()) } else {
         match(write(writer, piece(bytes, done, n))) {
@@ -133,7 +157,10 @@ fn write_from<W: Write, A>(writer: &mut W, bytes: &A, done: usize)
 // Every byte written (of an array, a `[u8; N]`, a `Vec<u8>`, a slice), or
 // how many were when it failed.
 pub fn write_all<W: Write, A>(writer: &mut W, bytes: A)
-    -> Result<(), WriteAllError> / <W as Write>::Effects where W: Use<[1, 1]>, A: Indexed<Element = u8> {
+    -> Result<(), WriteAllError> / <W as Write>::Effects where
+    W: Use<[1, 1]>,
+    A: Indexed<Element = u8>
+{
     let held = bytes;
     write_from(writer, &held, 0)
 }
@@ -173,18 +200,27 @@ pub fn read_exact<R: Read>(reader: &mut R, count: usize)
     let mut failed = None;
     while({ failed.is_none() and { Vec::len(&out) < count } }) {
         match(read(reader, count - Vec::len(&out))) {
-            Ok(got) => if(Vec::len(&got) == 0) { failed = Some(IoError { code: 0 }) } else { append_from(&mut out, &got) },
+            Ok(got) =>
+                if(Vec::len(&got) == 0) { failed = Some(IoError { code: 0 }) } else {
+                    append_from(&mut out, &got)
+                },
             Err(e) => failed = Some(e)
         }
     };
-    match(failed) { Some(e) => Err(ReadExactError { filled: Vec::len(&out), error: e }), None => Ok(out) }
+    match(failed) {
+        Some(e) => Err(ReadExactError { filled: Vec::len(&out), error: e }),
+        None => Ok(out)
+    }
 }
 
 // Where copying stopped: more may have been read than was written.
 pub struct CopyError { pub read: usize, pub written: usize, pub error: IoError }
 
 fn copy_more<R: Read, W: Write>(reader: &mut R, writer: &mut W, limit: usize, done: usize)
-    -> Result<usize, CopyError> / <R as Read>::Effects + <W as Write>::Effects where R: Use<[1, 1]>, W: Use<[1, 1]> {
+    -> Result<usize, CopyError> / <R as Read>::Effects + <W as Write>::Effects where
+    R: Use<[1, 1]>,
+    W: Use<[1, 1]>
+{
     let left = limit - done;
     if(left <= 0) { Ok(done) } else {
         match(read(reader, if(left > 4096) { 4096 } else { left })) {
@@ -193,7 +229,12 @@ fn copy_more<R: Read, W: Write>(reader: &mut R, writer: &mut W, limit: usize, do
                 if(n == 0) { Ok(done) } else {
                     match(write_from(writer, &got, 0)) {
                         Ok(_) => tail copy_more(reader, writer, limit, done + n),
-                        Err(e) => Err(CopyError { read: done + n, written: done + e.written, error: e.error })
+                        Err(e) =>
+                            Err(CopyError {
+                                read: done + n,
+                                written: done + e.written,
+                                error: e.error
+                            })
                     }
                 },
             Err(e) => Err(CopyError { read: done, written: done, error: e })
@@ -205,7 +246,10 @@ fn copy_more<R: Read, W: Write>(reader: &mut R, writer: &mut W, limit: usize, do
 // many went across. It performs what reading the one and writing the other
 // do.
 pub fn copy_stream<R: Read, W: Write>(reader: &mut R, writer: &mut W, limit: usize)
-    -> Result<usize, CopyError> / <R as Read>::Effects + <W as Write>::Effects where R: Use<[1, 1]>, W: Use<[1, 1]> {
+    -> Result<usize, CopyError> / <R as Read>::Effects + <W as Write>::Effects where
+    R: Use<[1, 1]>,
+    W: Use<[1, 1]>
+{
     copy_more(reader, writer, limit, 0)
 }
 
@@ -226,10 +270,13 @@ impl<W> BufferWriter<W> {
     // How many bytes are kept.
     pub fn buffered(value: &Self) -> usize { Vec::len(&value.held) }
     pub fn pending(value: &Self) -> Vec<u8> { piece(&value.held, 0, Vec::len(&value.held)) }
-    pub fn into_parts(value: Self) -> (W, Vec<u8>) where W: Use<[1, 1]> { match(value) { BufferWriter { inner, held, capacity: _ } => (inner, held) } }
+    pub fn into_parts(value: Self) -> (W, Vec<u8>) where W: Use<[1, 1]> {
+        match(value) { BufferWriter { inner, held, capacity: _ } => (inner, held) }
+    }
     // What is kept written, and the writer given back; or all three of what
     // there was, where it could not be.
-    pub fn finish(value: Self) -> Result<W, FinishWriteFailure<W>> / <W as Write>::Effects where W: Write, W: Use<[1, 1]> {
+    pub fn finish(value: Self) -> Result<W, FinishWriteFailure<W>> / <W as Write>::Effects
+    where W: Write, W: Use<[1, 1]> {
         match(value) {
             BufferWriter { inner, held, capacity: _ } =>
                 let mut writer = inner;
@@ -237,14 +284,22 @@ impl<W> BufferWriter<W> {
                 // (What became of it first, and then the writer given back
                 // once, whichever it was.)
                 let outcome = match(write_from(&mut writer, &held, 0)) {
-                    Ok(_) => match(flush(&mut writer)) { Ok(_) => Ok(()), Err(e) => Err((Vec::new(), e)) },
+                    Ok(_) =>
+                        match(flush(&mut writer)) {
+                            Ok(_) => Ok(()),
+                            Err(e) => Err((Vec::new(), e))
+                        },
                     Err(e) => Err((piece(&held, e.written, n), e.error))
                 };
                 finished(writer, outcome)
         }
     }
 }
-fn finished<W>(writer: W, outcome: Result<(), (Vec<u8>, IoError)>) -> Result<W, FinishWriteFailure<W>> where W: Use<[1, 1]> {
+fn finished<W>(
+    writer: W,
+    outcome: Result<(), (Vec<u8>, IoError)>
+) -> Result<W, FinishWriteFailure<W>>
+where W: Use<[1, 1]> {
     match(outcome) {
         Ok(_) => Ok(writer),
         Err((pending, e)) => Err(FinishWriteFailure { writer: writer, pending: pending, error: e })
@@ -253,7 +308,10 @@ fn finished<W>(writer: W, outcome: Result<(), (Vec<u8>, IoError)>) -> Result<W, 
 
 impl<W> Write for BufferWriter<W> where W: Write {
     type Effects = <W as Write>::Effects;
-    fn write(b: &mut BufferWriter<W>, bytes: Vec<u8>) -> Result<usize, IoError> / <W as Write>::Effects {
+    fn write(
+        b: &mut BufferWriter<W>,
+        bytes: Vec<u8>
+    ) -> Result<usize, IoError> / <W as Write>::Effects {
         append_from(&mut b.held, &bytes);
         let n = Vec::len(&bytes);
         if(Vec::len(&b.held) >= b.capacity) {
@@ -279,18 +337,29 @@ pub struct BufferReader<R> { inner: R, held: Vec<u8>, at: usize, capacity: usize
 
 impl<R> BufferReader<R> {
     pub fn new(reader: R, capacity: usize) -> Self where R: Use<[1, 1]> {
-        Self { inner: reader, held: Vec::new(), at: 0, capacity: if(capacity < 1) { 1 } else { capacity } }
+        Self {
+            inner: reader,
+            held: Vec::new(),
+            at: 0,
+            capacity: if(capacity < 1) { 1 } else { capacity }
+        }
     }
     pub fn get_ref<'a>(value: &'a Self) -> &'a R where R: Use<[1, 1]> { &value.inner }
     // The reader, and the bytes read from it that nothing has asked for yet.
     pub fn into_parts(value: Self) -> (R, Vec<u8>) where R: Use<[1, 1]> {
-        match(value) { BufferReader { inner, held, at, capacity: _ } => (inner, piece(&held, at, Vec::len(&held))) }
+        match(value) {
+            BufferReader { inner, held, at, capacity: _ } =>
+                (inner, piece(&held, at, Vec::len(&held)))
+        }
     }
 }
 
 impl<R> Read for BufferReader<R> where R: Read {
     type Effects = <R as Read>::Effects;
-    fn read(b: &mut BufferReader<R>, most: usize) -> Result<Vec<u8>, IoError> / <R as Read>::Effects {
+    fn read(
+        b: &mut BufferReader<R>,
+        most: usize
+    ) -> Result<Vec<u8>, IoError> / <R as Read>::Effects {
         if(b.at < Vec::len(&b.held)) {
             let from = b.at;
             let n = Vec::len(&b.held);
@@ -316,10 +385,14 @@ impl<R> Read for BufferReader<R> where R: Read {
 // A TCP connection is a stream of bytes both ways.
 impl Read for TcpStream {
     type Effects = {Net};
-    fn read(s: &mut TcpStream, most: usize) -> Result<Vec<u8>, IoError> / {Net} { TcpStream::read(s, most) }
+    fn read(s: &mut TcpStream, most: usize) -> Result<Vec<u8>, IoError> / {Net} {
+        TcpStream::read(s, most)
+    }
 }
 impl Write for TcpStream {
     type Effects = {Net};
-    fn write(s: &mut TcpStream, bytes: Vec<u8>) -> Result<usize, IoError> / {Net} { TcpStream::write(s, Vec::as_slice(&bytes)) }
+    fn write(s: &mut TcpStream, bytes: Vec<u8>) -> Result<usize, IoError> / {Net} {
+        TcpStream::write(s, Vec::as_slice(&bytes))
+    }
     fn flush(s: &mut TcpStream) -> Result<(), IoError> / {Net} { Ok(()) }
 }

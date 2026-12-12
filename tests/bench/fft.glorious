@@ -46,14 +46,15 @@ fn fft(re: &mut Vec<f64>, im: &mut Vec<f64>, inverse: Bool) {
     while({ len <= n }) {
         let half = len / 2;
         let ang = (if(inverse) { 2.0 } else { -2.0 }) * PI / f64(len as i64);
+        // SAFETY: Standard C math `sin`/`cos` FFI calls are pure for all finite `f64` angles.
         let wlen_re = unsafe { cos(ang) };
+        // SAFETY: Standard C math `sin`/`cos` FFI calls are pure for all finite `f64` angles.
         let wlen_im = unsafe { sin(ang) };
         let mut start: usize = 0;
         while({ start < n }) {
             let mut w_re = 1.0;
             let mut w_im = 0.0;
-            let mut k: usize = 0;
-            while({ k < half }) {
+            for(0..half) { k =>
                 let a = start + k;
                 let b = a + half;
                 let u_re = re[a];
@@ -68,9 +69,7 @@ fn fft(re: &mut Vec<f64>, im: &mut Vec<f64>, inverse: Bool) {
                 im[b] = u_im - v_im;
                 let nw_re = w_re * wlen_re - w_im * wlen_im;
                 w_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = nw_re;
-                k = k + 1
-            };
+                w_re = nw_re };
             start = start + len
         };
         len = len * 2
@@ -78,13 +77,10 @@ fn fft(re: &mut Vec<f64>, im: &mut Vec<f64>, inverse: Bool) {
 
     if(inverse) {
         let inv_n = 1.0 / f64(n as i64);
-        let mut k: usize = 0;
-        while({ k < n }) {
+        for(0..n) { k =>
             re[k] = re[k] * inv_n;
-            im[k] = im[k] * inv_n;
-            k = k + 1
-        }
-    } else { () }
+            im[k] = im[k] * inv_n }
+    };
 }
 
 fn main() -> i64 {
@@ -95,22 +91,18 @@ fn main() -> i64 {
     let mut orig_im: Vec<f64> = Vec::with_capacity(n);
     let mut re: Vec<f64> = Vec::with_capacity(n);
     let mut im: Vec<f64> = Vec::with_capacity(n);
-    let mut i: usize = 0;
-    while({ i < n }) {
+    for(0..n) { i =>
         let xr = rng.unit();
         let xi = rng.unit();
         orig_re.push(xr);
         orig_im.push(xi);
         re.push(xr);
-        im.push(xi);
-        i = i + 1
-    };
+        im.push(xi) };
 
     let mut spec_energy = 0.0;
     let mut roundtrip_err = 0.0;
     let mut sample_acc = 0.0;
-    let mut r: i64 = 0;
-    while({ r < reps }) {
+    for(0..reps) { r =>
         fft(&mut re, &mut im, false);
         let mut k: usize = 0;
         while({ k < n }) {
@@ -120,8 +112,7 @@ fn main() -> i64 {
         sample_acc = sample_acc + re[(r as usize * 997 + 13) % n] - im[(r as usize * 503 + 7) % n];
 
         fft(&mut re, &mut im, true);
-        let mut k: usize = 0;
-        while({ k < n }) {
+        for(0..n) { k =>
             let dr = abs(re[k] - orig_re[k]);
             let di = abs(im[k] - orig_im[k]);
             if(dr + di > roundtrip_err) { roundtrip_err = dr + di };
@@ -130,11 +121,7 @@ fn main() -> i64 {
             orig_re[k] = next_r;
             orig_im[k] = next_i;
             re[k] = next_r;
-            im[k] = next_i;
-            k = k + 1
-        };
-        r = r + 1
-    };
+            im[k] = next_i } };
 
     println(int(spec_energy * 100.0));
     println(roundtrip_err < 0.000001);

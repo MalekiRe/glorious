@@ -17,7 +17,7 @@ impl Vec3 {
         vec3(v.x * inv, v.y * inv, v.z * inv)
     }
     fn axis(v: Vec3, ax: usize) -> f64 {
-        if(ax == 0) { v.x } else { if(ax == 1) { v.y } else { v.z } }
+        if(ax == 0) { v.x } else if(ax == 1) { v.y } else { v.z }
     }
 }
 
@@ -86,9 +86,20 @@ impl Rng {
     }
 }
 
-fn build_node(nodes: &mut Vec<BvhNode>, prims: &Vec<Prim>, order: &mut Vec<usize>, start: usize, end: usize) -> usize {
+fn build_node(
+    nodes: &mut Vec<BvhNode>,
+    prims: &Vec<Prim>,
+    order: &mut Vec<usize>,
+    start: usize,
+    end: usize
+) -> usize {
     let node_idx = nodes.len();
-    nodes.push(BvhNode { bounds: Aabb::empty(), left_or_first: start, right_or_count: end - start, is_leaf: true });
+    nodes.push(BvhNode {
+        bounds: Aabb::empty(),
+        left_or_first: start,
+        right_or_count: end - start,
+        is_leaf: true
+    });
 
     let mut bounds = Aabb::empty();
     let mut cent_bounds = Aabb::empty();
@@ -108,7 +119,7 @@ fn build_node(nodes: &mut Vec<BvhNode>, prims: &Vec<Prim>, order: &mut Vec<usize
         let ex = cent_bounds.max.x - cent_bounds.min.x;
         let ey = cent_bounds.max.y - cent_bounds.min.y;
         let ez = cent_bounds.max.z - cent_bounds.min.z;
-        let axis: usize = if(ex >= ey and { ex >= ez }) { 0 } else { if(ey >= ez) { 1 } else { 2 } };
+        let axis: usize = if(ex >= ey and { ex >= ez }) { 0 } else if(ey >= ez) { 1 } else { 2 };
         let cmin = cent_bounds.min.axis(axis);
         let cmax = cent_bounds.max.axis(axis);
         let extent = cmax - cmin;
@@ -127,7 +138,7 @@ fn build_node(nodes: &mut Vec<BvhNode>, prims: &Vec<Prim>, order: &mut Vec<usize
             while({ i < end }) {
                 let p = &prims[order[i]];
                 let raw = int((p.center.axis(axis) - cmin) * scale);
-                let b: usize = if(raw < 0) { 0 } else { if(raw > 7) { 7 } else { raw as usize } };
+                let b: usize = if(raw < 0) { 0 } else if(raw > 7) { 7 } else { raw as usize };
                 bin_counts[b] = bin_counts[b] + 1;
                 bin_bounds[b] = Aabb::union_box(&bin_bounds[b], &p.bounds);
                 i = i + 1
@@ -137,14 +148,11 @@ fn build_node(nodes: &mut Vec<BvhNode>, prims: &Vec<Prim>, order: &mut Vec<usize
             let mut left_count: [usize; 7] = [0; 7];
             let mut lb = Aabb::empty();
             let mut lc: usize = 0;
-            let mut b: usize = 0;
-            while({ b < 7 }) {
+            for(0..7) { b =>
                 lc = lc + bin_counts[b];
                 lb = Aabb::union_box(&lb, &bin_bounds[b]);
                 left_count[b] = lc;
-                left_area[b] = lb.area();
-                b = b + 1
-            };
+                left_area[b] = lb.area() };
 
             let mut best_cost = 1.0e30;
             let mut best_split: usize = 4;
@@ -155,7 +163,8 @@ fn build_node(nodes: &mut Vec<BvhNode>, prims: &Vec<Prim>, order: &mut Vec<usize
                 let split = b - 1;
                 rc = rc + bin_counts[b];
                 rb = Aabb::union_box(&rb, &bin_bounds[b]);
-                let cost = f64(left_count[split] as i64) * left_area[split] + f64(rc as i64) * rb.area();
+                let cost = f64(left_count[split] as i64) * left_area[split]
+                    + f64(rc as i64) * rb.area();
                 if(cost < best_cost and { left_count[split] > 0 } and { rc > 0 }) {
                     best_cost = cost;
                     best_split = b
@@ -206,7 +215,13 @@ fn intersect_sphere(p: &Prim, orig: Vec3, dir: Vec3, best_t: f64) -> f64 {
     }
 }
 
-fn trace_ray(nodes: &Vec<BvhNode>, prims: &Vec<Prim>, order: &Vec<usize>, orig: Vec3, dir: Vec3) -> (usize, f64) {
+fn trace_ray(
+    nodes: &Vec<BvhNode>,
+    prims: &Vec<Prim>,
+    order: &Vec<usize>,
+    orig: Vec3,
+    dir: Vec3
+) -> (usize, f64) {
     let inv_dir = vec3(safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z));
     let mut best_t = 1.0e30;
     let mut best_id: usize = 0;
@@ -242,10 +257,10 @@ fn trace_ray(nodes: &Vec<BvhNode>, prims: &Vec<Prim>, order: &Vec<usize>, orig: 
                 let dr = nodes[r].bounds.hit(orig, inv_dir, best_t);
                 if(dl < dr) {
                     if(dr < best_t) { stack[sp] = r; sp = sp + 1 };
-                    if(dl < best_t) { stack[sp] = l; sp = sp + 1 } else { () }
+                    if(dl < best_t) { stack[sp] = l; sp = sp + 1 };
                 } else {
                     if(dl < best_t) { stack[sp] = l; sp = sp + 1 };
-                    if(dr < best_t) { stack[sp] = r; sp = sp + 1 } else { () }
+                    if(dr < best_t) { stack[sp] = r; sp = sp + 1 };
                 }
             }
         }
@@ -260,8 +275,7 @@ fn main() -> i64 {
 
     let mut prims: Vec<Prim> = Vec::with_capacity(n_prims);
     let mut order: Vec<usize> = Vec::with_capacity(n_prims);
-    let mut i: usize = 0;
-    while({ i < n_prims }) {
+    for(0..n_prims) { i =>
         let cx = rng.uniform() * 100.0 - 50.0;
         let cy = rng.uniform() * 100.0 - 50.0;
         let cz = rng.uniform() * 100.0 - 50.0;
@@ -271,17 +285,14 @@ fn main() -> i64 {
             max: vec3(cx + rad, cy + rad, cz + rad)
         };
         prims.push(Prim { center: vec3(cx, cy, cz), radius: rad, bounds: bounds, id: i });
-        order.push(i);
-        i = i + 1
-    };
+        order.push(i) };
 
     let mut nodes: Vec<BvhNode> = Vec::with_capacity(n_prims * 2);
     build_node(&mut nodes, &prims, &mut order, 0, n_prims);
 
     let mut hits: i64 = 0;
     let mut checksum: i64 = 0;
-    let mut r: usize = 0;
-    while({ r < n_rays }) {
+    for(0..n_rays) { r =>
         let ox = rng.uniform() * 120.0 - 60.0;
         let oy = rng.uniform() * 120.0 - 60.0;
         let oz = -70.0 + rng.uniform() * 20.0;
@@ -295,9 +306,7 @@ fn main() -> i64 {
             hits = hits + 1;
             let q = int(t * 1000.0);
             checksum = int_and(checksum * 31 + hid as i64 * 17 + q, 1099511627775)
-        };
-        r = r + 1
-    };
+        }; };
 
     println(nodes.len());
     println(hits);

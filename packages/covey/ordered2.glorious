@@ -28,9 +28,17 @@ impl Eq for Child {}
 impl Clone for Child {}
 
 fn names<S>(world: &mut World<S>, parent: Entity) -> Vec<i64>
-    where S: ecs::Get<Name>, S: ecs::Get<ecs::Sources<Child>>, S: ecs::Hidden<(From<Child, &Name>,), ()>, S: ecs::Hidden<&Name, ()> {
+where
+    S: ecs::Get<Name>,
+    S: ecs::Get<ecs::Sources<Child>>,
+    S: ecs::Hidden<(From<Child, &Name>,), ()>,
+    S: ecs::Hidden<&Name, ()>
+{
     match(world.query<(From<Child, &Name>,)>().get_mut(parent)) {
-        Some((kids,)) => let mut out = Vec::new(); for(0..len_at(&kids)) { i => Vec::push(&mut out, kids[i].0); }; out,
+        Some((kids,)) =>
+            let mut out = Vec::new();
+            for(0..len_at(&kids)) { i => Vec::push(&mut out, kids[i].0); };
+            out,
         None => Vec::new()
     }
 }
@@ -56,6 +64,7 @@ fn main() -> i64 {
     discard(world.despawn(root));
     let mut alive = 0;
     for(0..len_at(&kids)) { k => if(world.contains(kids[k])) { alive = alive + 1 }; };
-    println((alive - (if(world.contains(kids[2])) { 1 } else { 0 })).to_string() + " " + (if(world.contains(kids[2])) { 1 } else { 0 }).to_string().as_str());
+    println((alive - (if(world.contains(kids[2])) { 1 } else { 0 })).to_string() + " "
+        + (if(world.contains(kids[2])) { 1 } else { 0 }).to_string().as_str());
     0
 }

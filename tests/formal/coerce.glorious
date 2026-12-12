@@ -25,7 +25,7 @@ fn make_feet(n: i64) -> Feet { Meters { n: n } }
 fn apply_feet(f: fn(i64) -> Feet, x: i64) -> i64 { f(x).n }
 fn match_feet(b: Bool) -> Feet { match(b) { Ok(_) => Meters { n: 5 }, Err(_) => Feet { n: 0 } } }
 fn if_feet(b: Bool) -> Feet { if(b) { Meters { n: 6 } } else { Feet { n: 0 } } }
-fn take_opt(o: Option<i64>) -> i64 { match(o) { Some(x) => x, None => 0 } }
+fn take_opt(o: Option<i64>) -> i64 { o else { 0 } }
 fn str_echo(s: &str) -> &str { s }
 fn is_some_val(x: Option<i64>) -> Bool { x is Some(_) }
 
@@ -52,5 +52,5 @@ fn main() {
     print(false or { x is Some(_) });
     print(not(None is Some(_)));
     let br: Result<i64, ()> = x is Some(v);
-    print(match(br) { Ok(v) => v, Err(_) => 0 })
+    print(br else { _ => 0 })
 }

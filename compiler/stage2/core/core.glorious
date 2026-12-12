@@ -23,7 +23,13 @@ pub enum Prim {
 }
 impl Use<[0, *]> for Prim {}
 
-pub enum Rhs { Atom(Atom), Prim(Prim, Span), Construct(usize, Span), Place(usize, Span), Closure(usize, Span) }
+pub enum Rhs {
+    Atom(Atom),
+    Prim(Prim, Span),
+    Construct(usize, Span),
+    Place(usize, Span),
+    Closure(usize, Span)
+}
 impl Use<[0, *]> for Rhs {}
 
 pub enum MemOp {
@@ -35,88 +41,181 @@ pub enum MemOp {
 impl Use<[0, *]> for MemOp {}
 
 // Neutral GPU/SIMD pure opcodes (`Prim::Gpu`).
-pub const GPU_TID_X: usize = 0; pub const GPU_TID_Y: usize = 1; pub const GPU_TID_Z: usize = 2;
-pub const GPU_BID_X: usize = 3; pub const GPU_BID_Y: usize = 4; pub const GPU_BID_Z: usize = 5;
-pub const GPU_BDIM_X: usize = 6; pub const GPU_BDIM_Y: usize = 7; pub const GPU_BDIM_Z: usize = 8;
-pub const GPU_GDIM_X: usize = 9; pub const GPU_GDIM_Y: usize = 10; pub const GPU_GDIM_Z: usize = 11;
-pub const GPU_LANE_ID: usize = 12; pub const GPU_WARP_ID: usize = 13; pub const GPU_WARP_SIZE: usize = 14;
-pub const GPU_ELECT_SYNC: usize = 15; pub const GPU_CLOCK_U64: usize = 16;
-pub const GPU_SHFL_DOWN_F32: usize = 17; pub const GPU_SHFL_XOR_F32: usize = 18; pub const GPU_SHFL_IDX_F32: usize = 19;
-pub const GPU_SHFL_DOWN_U32: usize = 20; pub const GPU_SHFL_XOR_U32: usize = 21; pub const GPU_SHFL_IDX_U32: usize = 22;
-pub const GPU_VOTE_BALLOT: usize = 23; pub const GPU_VOTE_ANY: usize = 24; pub const GPU_VOTE_ALL: usize = 25;
-pub const GPU_F32_ADD: usize = 26; pub const GPU_F32_SUB: usize = 27; pub const GPU_F32_MUL: usize = 28; pub const GPU_F32_DIV: usize = 29;
-pub const GPU_F32_FMA: usize = 30; pub const GPU_F32_SQRT: usize = 31; pub const GPU_F32_RSQRT: usize = 32;
-pub const GPU_F32_EXP2: usize = 33; pub const GPU_F32_LOG2: usize = 34; pub const GPU_F32_SIN: usize = 35; pub const GPU_F32_COS: usize = 36;
-pub const GPU_F32_MAX: usize = 37; pub const GPU_F32_MIN: usize = 38; pub const GPU_F32_ABS: usize = 39;
-pub const GPU_F32_LT: usize = 40; pub const GPU_F32_EQ: usize = 41;
-pub const GPU_F32_FROM_I32: usize = 42; pub const GPU_F32_FROM_U32: usize = 43;
-pub const GPU_F32_TO_I32: usize = 44; pub const GPU_F32_TO_U32: usize = 45;
-pub const GPU_F32_BITS: usize = 46; pub const GPU_F32_FROM_BITS: usize = 47;
-pub const GPU_F16_ADD: usize = 48; pub const GPU_F16_SUB: usize = 49; pub const GPU_F16_MUL: usize = 50; pub const GPU_F16_FMA: usize = 51;
-pub const GPU_F16_FROM_F32: usize = 52; pub const GPU_F16_TO_F32: usize = 53;
-pub const GPU_VERTEX_ID: usize = 54; pub const GPU_INSTANCE_ID: usize = 55;
-pub const GPU_FRAG_COORD_X: usize = 56; pub const GPU_FRAG_COORD_Y: usize = 57;
+pub const GPU_TID_X: usize = 0;
+pub const GPU_TID_Y: usize = 1;
+pub const GPU_TID_Z: usize = 2;
+pub const GPU_BID_X: usize = 3;
+pub const GPU_BID_Y: usize = 4;
+pub const GPU_BID_Z: usize = 5;
+pub const GPU_BDIM_X: usize = 6;
+pub const GPU_BDIM_Y: usize = 7;
+pub const GPU_BDIM_Z: usize = 8;
+pub const GPU_GDIM_X: usize = 9;
+pub const GPU_GDIM_Y: usize = 10;
+pub const GPU_GDIM_Z: usize = 11;
+pub const GPU_LANE_ID: usize = 12;
+pub const GPU_WARP_ID: usize = 13;
+pub const GPU_WARP_SIZE: usize = 14;
+pub const GPU_ELECT_SYNC: usize = 15;
+pub const GPU_CLOCK_U64: usize = 16;
+pub const GPU_SHFL_DOWN_F32: usize = 17;
+pub const GPU_SHFL_XOR_F32: usize = 18;
+pub const GPU_SHFL_IDX_F32: usize = 19;
+pub const GPU_SHFL_DOWN_U32: usize = 20;
+pub const GPU_SHFL_XOR_U32: usize = 21;
+pub const GPU_SHFL_IDX_U32: usize = 22;
+pub const GPU_VOTE_BALLOT: usize = 23;
+pub const GPU_VOTE_ANY: usize = 24;
+pub const GPU_VOTE_ALL: usize = 25;
+pub const GPU_F32_ADD: usize = 26;
+pub const GPU_F32_SUB: usize = 27;
+pub const GPU_F32_MUL: usize = 28;
+pub const GPU_F32_DIV: usize = 29;
+pub const GPU_F32_FMA: usize = 30;
+pub const GPU_F32_SQRT: usize = 31;
+pub const GPU_F32_RSQRT: usize = 32;
+pub const GPU_F32_EXP2: usize = 33;
+pub const GPU_F32_LOG2: usize = 34;
+pub const GPU_F32_SIN: usize = 35;
+pub const GPU_F32_COS: usize = 36;
+pub const GPU_F32_MAX: usize = 37;
+pub const GPU_F32_MIN: usize = 38;
+pub const GPU_F32_ABS: usize = 39;
+pub const GPU_F32_LT: usize = 40;
+pub const GPU_F32_EQ: usize = 41;
+pub const GPU_F32_FROM_I32: usize = 42;
+pub const GPU_F32_FROM_U32: usize = 43;
+pub const GPU_F32_TO_I32: usize = 44;
+pub const GPU_F32_TO_U32: usize = 45;
+pub const GPU_F32_BITS: usize = 46;
+pub const GPU_F32_FROM_BITS: usize = 47;
+pub const GPU_F16_ADD: usize = 48;
+pub const GPU_F16_SUB: usize = 49;
+pub const GPU_F16_MUL: usize = 50;
+pub const GPU_F16_FMA: usize = 51;
+pub const GPU_F16_FROM_F32: usize = 52;
+pub const GPU_F16_TO_F32: usize = 53;
+pub const GPU_VERTEX_ID: usize = 54;
+pub const GPU_INSTANCE_ID: usize = 55;
+pub const GPU_FRAG_COORD_X: usize = 56;
+pub const GPU_FRAG_COORD_Y: usize = 57;
 pub const GPU_CVT_TF32: usize = 58;
-pub const GPU_SHFL_UP_F32: usize = 59; pub const GPU_SHFL_UP_U32: usize = 60; pub const GPU_LANEMASK_LT: usize = 61;
-pub const GPU_POPC_U32: usize = 62; pub const GPU_CLZ_U32: usize = 63; pub const GPU_BREV_U32: usize = 64;
-pub const GPU_BFE_U32: usize = 65; pub const GPU_PRMT_U32: usize = 66; pub const GPU_F32_RCP: usize = 67;
-pub const GPU_BF16_FROM_F32: usize = 68; pub const GPU_BF16_TO_F32: usize = 69;
-pub const GPU_PACK_F16X2: usize = 70; pub const GPU_PACK_BF16X2: usize = 71;
-pub const GPU_UNPACK_F16X2_LO: usize = 72; pub const GPU_UNPACK_F16X2_HI: usize = 73;
-pub const GPU_F16X2_ADD: usize = 74; pub const GPU_F16X2_MUL: usize = 75; pub const GPU_F16X2_FMA: usize = 76;
+pub const GPU_SHFL_UP_F32: usize = 59;
+pub const GPU_SHFL_UP_U32: usize = 60;
+pub const GPU_LANEMASK_LT: usize = 61;
+pub const GPU_POPC_U32: usize = 62;
+pub const GPU_CLZ_U32: usize = 63;
+pub const GPU_BREV_U32: usize = 64;
+pub const GPU_BFE_U32: usize = 65;
+pub const GPU_PRMT_U32: usize = 66;
+pub const GPU_F32_RCP: usize = 67;
+pub const GPU_BF16_FROM_F32: usize = 68;
+pub const GPU_BF16_TO_F32: usize = 69;
+pub const GPU_PACK_F16X2: usize = 70;
+pub const GPU_PACK_BF16X2: usize = 71;
+pub const GPU_UNPACK_F16X2_LO: usize = 72;
+pub const GPU_UNPACK_F16X2_HI: usize = 73;
+pub const GPU_F16X2_ADD: usize = 74;
+pub const GPU_F16X2_MUL: usize = 75;
+pub const GPU_F16X2_FMA: usize = 76;
 pub const GPU_DP4A_S32: usize = 77;
 pub const GPU_F32_TANH: usize = 78;
 
 // Neutral fast-math float opcodes (`Prim::FastFloat`): LLVM `fast` flags on CPU, PTX `.ftz`/`.approx` on GPU.
-pub const FF_F32_ADD: usize = 0; pub const FF_F32_SUB: usize = 1; pub const FF_F32_MUL: usize = 2;
-pub const FF_F32_DIV: usize = 3; pub const FF_F32_FMA: usize = 4; pub const FF_F32_SQRT: usize = 5;
-pub const FF_F64_ADD: usize = 6; pub const FF_F64_SUB: usize = 7; pub const FF_F64_MUL: usize = 8;
-pub const FF_F64_DIV: usize = 9; pub const FF_F64_FMA: usize = 10;
+pub const FF_F32_ADD: usize = 0;
+pub const FF_F32_SUB: usize = 1;
+pub const FF_F32_MUL: usize = 2;
+pub const FF_F32_DIV: usize = 3;
+pub const FF_F32_FMA: usize = 4;
+pub const FF_F32_SQRT: usize = 5;
+pub const FF_F64_ADD: usize = 6;
+pub const FF_F64_SUB: usize = 7;
+pub const FF_F64_MUL: usize = 8;
+pub const FF_F64_DIV: usize = 9;
+pub const FF_F64_FMA: usize = 10;
 
 // Neutral GPU/SIMD memory, sync, mbarrier, TMA & tcgen05 opcodes (`MemOp::Gpu`).
-pub const GM_SYNCTHREADS: usize = 0; pub const GM_SYNCWARP: usize = 1;
-pub const GM_BAR_NAMED_SYNC: usize = 2; pub const GM_BAR_NAMED_ARRIVE: usize = 3;
-pub const GM_MEMBAR_CTA: usize = 4; pub const GM_MEMBAR_GL: usize = 5;
-pub const GM_LD_GLOBAL_F32: usize = 6; pub const GM_ST_GLOBAL_F32: usize = 7;
-pub const GM_LD_GLOBAL_U32: usize = 8; pub const GM_ST_GLOBAL_U32: usize = 9;
-pub const GM_LD_GLOBAL_U64: usize = 10; pub const GM_ST_GLOBAL_U64: usize = 11;
-pub const GM_LD_GLOBAL_F32X4: usize = 12; pub const GM_ST_GLOBAL_F32X4: usize = 13;
-pub const GM_ATOMIC_ADD_U32: usize = 14; pub const GM_ATOMIC_ADD_F32: usize = 15;
-pub const GM_LD_SHARED_F32: usize = 16; pub const GM_ST_SHARED_F32: usize = 17;
-pub const GM_LD_SHARED_U32: usize = 18; pub const GM_ST_SHARED_U32: usize = 19;
-pub const GM_LD_SHARED_U64: usize = 20; pub const GM_ST_SHARED_U64: usize = 21;
-pub const GM_LD_SHARED_F32X4: usize = 22; pub const GM_ST_SHARED_F32X4: usize = 23;
+pub const GM_SYNCTHREADS: usize = 0;
+pub const GM_SYNCWARP: usize = 1;
+pub const GM_BAR_NAMED_SYNC: usize = 2;
+pub const GM_BAR_NAMED_ARRIVE: usize = 3;
+pub const GM_MEMBAR_CTA: usize = 4;
+pub const GM_MEMBAR_GL: usize = 5;
+pub const GM_LD_GLOBAL_F32: usize = 6;
+pub const GM_ST_GLOBAL_F32: usize = 7;
+pub const GM_LD_GLOBAL_U32: usize = 8;
+pub const GM_ST_GLOBAL_U32: usize = 9;
+pub const GM_LD_GLOBAL_U64: usize = 10;
+pub const GM_ST_GLOBAL_U64: usize = 11;
+pub const GM_LD_GLOBAL_F32X4: usize = 12;
+pub const GM_ST_GLOBAL_F32X4: usize = 13;
+pub const GM_ATOMIC_ADD_U32: usize = 14;
+pub const GM_ATOMIC_ADD_F32: usize = 15;
+pub const GM_LD_SHARED_F32: usize = 16;
+pub const GM_ST_SHARED_F32: usize = 17;
+pub const GM_LD_SHARED_U32: usize = 18;
+pub const GM_ST_SHARED_U32: usize = 19;
+pub const GM_LD_SHARED_U64: usize = 20;
+pub const GM_ST_SHARED_U64: usize = 21;
+pub const GM_LD_SHARED_F32X4: usize = 22;
+pub const GM_ST_SHARED_F32X4: usize = 23;
 pub const GM_SMEM_PTR: usize = 24;
-pub const GM_MBAR_INIT: usize = 25; pub const GM_MBAR_ARRIVE: usize = 26;
-pub const GM_MBAR_ARRIVE_TX: usize = 27; pub const GM_MBAR_WAIT_PARITY: usize = 28;
-pub const GM_CP_ASYNC_16: usize = 29; pub const GM_CP_ASYNC_COMMIT: usize = 30;
-pub const GM_CP_ASYNC_WAIT_ALL: usize = 31; pub const GM_CP_ASYNC_MBAR_ARRIVE: usize = 32;
-pub const GM_SETMAXNREG_DEC: usize = 33; pub const GM_SETMAXNREG_INC: usize = 34;
-pub const GM_TMA_LOAD_1D: usize = 35; pub const GM_FENCE_PROXY_ASYNC: usize = 36;
-pub const GM_TCGEN05_ALLOC: usize = 37; pub const GM_TCGEN05_DEALLOC: usize = 38;
-pub const GM_TCGEN05_MMA: usize = 39; pub const GM_TCGEN05_COMMIT: usize = 40;
-pub const GM_SET_POSITION: usize = 41; pub const GM_SET_FRAG_COLOR: usize = 42;
-pub const GM_SET_VARYING: usize = 43; pub const GM_GET_VARYING: usize = 44;
+pub const GM_MBAR_INIT: usize = 25;
+pub const GM_MBAR_ARRIVE: usize = 26;
+pub const GM_MBAR_ARRIVE_TX: usize = 27;
+pub const GM_MBAR_WAIT_PARITY: usize = 28;
+pub const GM_CP_ASYNC_16: usize = 29;
+pub const GM_CP_ASYNC_COMMIT: usize = 30;
+pub const GM_CP_ASYNC_WAIT_ALL: usize = 31;
+pub const GM_CP_ASYNC_MBAR_ARRIVE: usize = 32;
+pub const GM_SETMAXNREG_DEC: usize = 33;
+pub const GM_SETMAXNREG_INC: usize = 34;
+pub const GM_TMA_LOAD_1D: usize = 35;
+pub const GM_FENCE_PROXY_ASYNC: usize = 36;
+pub const GM_TCGEN05_ALLOC: usize = 37;
+pub const GM_TCGEN05_DEALLOC: usize = 38;
+pub const GM_TCGEN05_MMA: usize = 39;
+pub const GM_TCGEN05_COMMIT: usize = 40;
+pub const GM_SET_POSITION: usize = 41;
+pub const GM_SET_FRAG_COLOR: usize = 42;
+pub const GM_SET_VARYING: usize = 43;
+pub const GM_GET_VARYING: usize = 44;
 pub const GM_MMA_M16N8K8_TF32: usize = 45;
-pub const GM_SIMD_F32X4_ADD: usize = 46; pub const GM_SIMD_F32X4_SUB: usize = 47;
-pub const GM_SIMD_F32X4_MUL: usize = 48; pub const GM_SIMD_F32X4_FMA: usize = 49;
-pub const GM_SIMD_F32X4_DOT: usize = 50; pub const GM_SIMD_F32X8_FMA: usize = 51;
-pub const GM_MMA_M16N8K16_F16: usize = 52; pub const GM_MMA_M16N8K16_BF16: usize = 53;
-pub const GM_MMA_M16N8K16_F16_F16: usize = 54; pub const GM_MMA_M16N8K32_S8: usize = 55;
-pub const GM_LDMATRIX_X2: usize = 56; pub const GM_LDMATRIX_X2_TRANS: usize = 57;
-pub const GM_LDMATRIX_X4: usize = 58; pub const GM_LDMATRIX_X4_TRANS: usize = 59;
-pub const GM_LD_GLOBAL_U16: usize = 60; pub const GM_ST_GLOBAL_U16: usize = 61;
-pub const GM_LD_SHARED_U16: usize = 62; pub const GM_ST_SHARED_U16: usize = 63;
-pub const GM_LD_GLOBAL_U32X4: usize = 64; pub const GM_ST_GLOBAL_U32X4: usize = 65;
-pub const GM_LD_SHARED_U32X4: usize = 66; pub const GM_ST_SHARED_U32X4: usize = 67;
-pub const GM_ATOMIC_MIN_U32: usize = 68; pub const GM_ATOMIC_MAX_U32: usize = 69;
-pub const GM_ATOMIC_CAS_U32: usize = 70; pub const GM_ATOMIC_EXCH_U32: usize = 71;
-pub const GM_ATOMIC_ADD_SHARED_U32: usize = 72; pub const GM_ATOMIC_ADD_SHARED_F32: usize = 73;
+pub const GM_SIMD_F32X4_ADD: usize = 46;
+pub const GM_SIMD_F32X4_SUB: usize = 47;
+pub const GM_SIMD_F32X4_MUL: usize = 48;
+pub const GM_SIMD_F32X4_FMA: usize = 49;
+pub const GM_SIMD_F32X4_DOT: usize = 50;
+pub const GM_SIMD_F32X8_FMA: usize = 51;
+pub const GM_MMA_M16N8K16_F16: usize = 52;
+pub const GM_MMA_M16N8K16_BF16: usize = 53;
+pub const GM_MMA_M16N8K16_F16_F16: usize = 54;
+pub const GM_MMA_M16N8K32_S8: usize = 55;
+pub const GM_LDMATRIX_X2: usize = 56;
+pub const GM_LDMATRIX_X2_TRANS: usize = 57;
+pub const GM_LDMATRIX_X4: usize = 58;
+pub const GM_LDMATRIX_X4_TRANS: usize = 59;
+pub const GM_LD_GLOBAL_U16: usize = 60;
+pub const GM_ST_GLOBAL_U16: usize = 61;
+pub const GM_LD_SHARED_U16: usize = 62;
+pub const GM_ST_SHARED_U16: usize = 63;
+pub const GM_LD_GLOBAL_U32X4: usize = 64;
+pub const GM_ST_GLOBAL_U32X4: usize = 65;
+pub const GM_LD_SHARED_U32X4: usize = 66;
+pub const GM_ST_SHARED_U32X4: usize = 67;
+pub const GM_ATOMIC_MIN_U32: usize = 68;
+pub const GM_ATOMIC_MAX_U32: usize = 69;
+pub const GM_ATOMIC_CAS_U32: usize = 70;
+pub const GM_ATOMIC_EXCH_U32: usize = 71;
+pub const GM_ATOMIC_ADD_SHARED_U32: usize = 72;
+pub const GM_ATOMIC_ADD_SHARED_F32: usize = 73;
 pub const GM_CP_ASYNC_WAIT_GROUP: usize = 74;
 pub const GM_MEMBAR_SYS: usize = 75;
-pub const GM_ATOMIC_ADD_SYS_U32: usize = 76; pub const GM_ATOMIC_CAS_SYS_U32: usize = 77;
+pub const GM_ATOMIC_ADD_SYS_U32: usize = 76;
+pub const GM_ATOMIC_CAS_SYS_U32: usize = 77;
 pub const GM_ATOMIC_EXCH_SYS_U32: usize = 78;
-pub const GM_LD_ACQUIRE_SYS_U32: usize = 79; pub const GM_ST_RELEASE_SYS_U32: usize = 80;
+pub const GM_LD_ACQUIRE_SYS_U32: usize = 79;
+pub const GM_ST_RELEASE_SYS_U32: usize = 80;
 
 // `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;
@@ -183,13 +282,33 @@ pub const GPU_FLAG_NOUNROLL: usize = 4;
 pub const GPU_FLAG_THREADED: usize = 8;
 pub const GPU_FLAG_NOTHREADED: usize = 16;
 
-pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span, pub inline_hint: usize }
+pub struct Sig {
+    pub known: Bool,
+    pub params: Span,
+    pub caps: Span,
+    pub ret: Laid,
+    pub ret_plain: Bool,
+    pub attrs: Span,
+    pub inline_hint: usize
+}
 impl Use<[0, *]> for Sig {}
 
 pub struct CExport {
-    pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128>,
-    pub export_kind: usize, pub max_threads: usize, pub min_blocks: usize, pub smem_bytes: usize, pub fast_math: Bool,
-    pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize
+    pub fn_id: usize,
+    pub sym: String,
+    pub is_pub: Bool,
+    pub ret_kind: i128,
+    pub param_kinds: Vec<i128>,
+    pub export_kind: usize,
+    pub max_threads: usize,
+    pub min_blocks: usize,
+    pub smem_bytes: usize,
+    pub fast_math: Bool,
+    pub req_threads: usize,
+    pub max_nreg: usize,
+    pub gpu_flags: usize,
+    pub ro_mask: usize,
+    pub ptr_mask: usize
 }
 
 pub struct Program {
@@ -220,34 +339,66 @@ pub struct Program {
 }
 
 pub fn new_program() -> Program {
-    Program { tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
-              clauses: Vec::new(), laids: Vec::new(), flags: Vec::new(), lays: Vec::new(), lay_fields: Vec::new(),
-              lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(), main: 0, has_main: true, drops: Vec::new(), names: Vec::new(),
-              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new(), exports: Vec::new(),
-              loc_texts: Vec::new(), tm_locs: Vec::new() }
+    Program {
+        tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
+        clauses: Vec::new(),
+        laids: Vec::new(),
+        flags: Vec::new(),
+        lays: Vec::new(),
+        lay_fields: Vec::new(),
+        lay_ctors: Vec::new(),
+        texts: Vec::new(),
+        fns: Vec::new(),
+        main: 0,
+        has_main: true,
+        drops: Vec::new(),
+        names: Vec::new(),
+        statics: Vec::new(),
+        main_lays: empty(),
+        boxes: Vec::new(),
+        sigs: Vec::new(),
+        exports: Vec::new(),
+        loc_texts: Vec::new(), tm_locs: Vec::new()
+    }
 }
 
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
 
 pub fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span {
-    let s = dst.len(); for(0..src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
+    let s = dst.len();
+    for(0..src.len()) { i => Vec::push(dst, src[i]) };
+    Span { start: s, len: src.len() }
 }
 
 pub fn tm_next(p: &Program, t: usize) -> usize {
     match(p.tms[t]) {
         Tm::Let(_, b) => b, Tm::Call(_, _, b) => b, Tm::Host(_, _, b) => b, Tm::Mem(_, _, b) => b,
-        Tm::Perform(_, _, b) => b, Tm::Label(_, b) => b, Tm::Guard(_, _, b) => b, Tm::Handle(_, _, _, _, b) => b,
-        Tm::Cancel(_, b) => b, Tm::Cell(_, _, b) => b, Tm::CellL(_, _, _, b) => b, Tm::Lend(_, _, _, _, _, b) => b,
+        Tm::Perform(_, _, b) => b,
+        Tm::Label(_, b) => b,
+        Tm::Guard(_, _, b) => b,
+        Tm::Handle(_, _, _, _, b) => b,
+        Tm::Cancel(_, b) => b,
+        Tm::Cell(_, _, b) => b,
+        Tm::CellL(_, _, _, b) => b,
+        Tm::Lend(_, _, _, _, _, b) => b,
         _ => 1000000000000
     }
 }
 
 pub fn set_tm_next(t: Tm, b: usize) -> Tm {
     match(t) {
-        Tm::Let(r, _) => Tm::Let(r, b), Tm::Call(f, a, _) => Tm::Call(f, a, b), Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
-        Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b), Tm::Label(th, _) => Tm::Label(th, b), Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
-        Tm::Cancel(a, _) => Tm::Cancel(a, b), Tm::Cell(i, th, _) => Tm::Cell(i, th, b), Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
-        Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b), Tm::Mem(op, a, _) => Tm::Mem(op, a, b), Tm::Host(id, a, _) => Tm::Host(id, a, b),
+        Tm::Let(r, _) => Tm::Let(r, b),
+        Tm::Call(f, a, _) => Tm::Call(f, a, b),
+        Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
+        Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b),
+        Tm::Label(th, _) => Tm::Label(th, b),
+        Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
+        Tm::Cancel(a, _) => Tm::Cancel(a, b),
+        Tm::Cell(i, th, _) => Tm::Cell(i, th, b),
+        Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
+        Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b),
+        Tm::Mem(op, a, _) => Tm::Mem(op, a, b),
+        Tm::Host(id, a, _) => Tm::Host(id, a, b),
         x => x
     }
 }
@@ -276,25 +427,33 @@ pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize,
         Lay::Tagged(cs) =>
             match(niche_of_tagged(p, cs)) {
                 Niche::NoNiche =>
-                    if(cs.len > 0 and { cs.len + need_vals <= 256 }) { Some((0, cs.len, false)) } else { None },
+                    if(cs.len > 0 and { cs.len + need_vals <= 256 }) { Some((0, cs.len, false)) }
+                    else { None },
                 Niche::TagByte(_, boff, btag) =>
                     let hi = btag + cs.len - 1;
                     if(hi + need_vals <= 256) { Some((boff, hi, false)) } else { None },
                 Niche::NullPtr(_, _, _) => None
             },
-        Lay::Fields(_, fs) => if(fs.len <= 16) { find_fields_niche(p, fs, need_vals) } else { None },
+        Lay::Fields(_, fs) =>
+            if(fs.len <= 16) { find_fields_niche(p, fs, need_vals) } else { None },
         _ => None
     }
 }
 
 pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usize, usize, Bool)> {
     let mut best_null: Option<(usize, usize, Bool)> = None;
-    for(0..fs.len) { k =>
-        let (foff, fl) = p.lay_fields[fs.start + k];
-        if(find_lay_niche(p, fl, need_vals)) { (sub_off, btag, is_null) =>
-            if(not(is_null)) { return(Some((foff + sub_off, btag, false)), @find_fields_niche) }
-            else { if(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) }; }
-        };
+    for(0..fs.len) {
+        k =>
+            let (foff, fl) = p.lay_fields[fs.start + k];
+            if(find_lay_niche(p, fl, need_vals)) {
+                (sub_off, btag, is_null) =>
+                    if(not(is_null)) {
+                        return(Some((foff + sub_off, btag, false)), @find_fields_niche)
+                    }
+                    else {
+                        if(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) };
+                    }
+            };
     };
     best_null
 }
@@ -302,15 +461,17 @@ pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usi
 pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
     if(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
     let mut pay_ix = 1000000000000usize;
-    for(0..cs.len) { k =>
-        let fs = p.lay_ctors[cs.start + k].1;
-        if(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k };
+    for(0..cs.len) {
+        k =>
+            let fs = p.lay_ctors[cs.start + k].1;
+            if(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k };
     };
     if(pay_ix == 1000000000000usize) { return(Niche::NoNiche, @niche_of_tagged) };
     let fs = p.lay_ctors[cs.start + pay_ix].1;
     let m = cs.len - 1;
     match(find_fields_niche(p, fs, m)) {
-        Some((boff, _, true)) => if(m == 1) { Niche::NullPtr(pay_ix, 1 - pay_ix, boff) } else { Niche::NoNiche },
+        Some((boff, _, true)) =>
+            if(m == 1) { Niche::NullPtr(pay_ix, 1 - pay_ix, boff) } else { Niche::NoNiche },
         Some((boff, btag, false)) => Niche::TagByte(pay_ix, boff, btag),
         None => Niche::NoNiche
     }

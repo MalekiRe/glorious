@@ -83,7 +83,8 @@ fn put(out: &str, name: &str, text: &str) -> Bool / {std::host::FileWrite, std::
     match(write_text(path.as_str(), text)) {
         Ok(_) => true,
         Err(e) =>
-            eprintln(("glorious-doc: " + path.as_str() + ": could not be written (error " + e.code + ")").as_str());
+            eprintln(("glorious-doc: " + path.as_str() + ": could not be written (error " + e.code
+                + ")").as_str());
             false
     }
 }
@@ -190,7 +191,8 @@ fn main() -> i64 {
             let file = if(is_library or { what.ends_with(".glorious") }) { String::from(what) }
             else { "" + what + "/" + base_of(what) + ".glorious" };
             if(not(is_library) and { not(readable(file.as_str())) }) {
-                eprintln(("glorious-doc: " + what + ": neither the library nor a program").as_str());
+                eprintln(("glorious-doc: " + what
+                    + ": neither the library nor a program").as_str());
                 1
             } else {
                 let lib = if(is_library) { String::from(what) }
@@ -206,7 +208,8 @@ fn main() -> i64 {
                 match(make_dir(String::from(out))) { _ => () };
                 if(write_all(&d, out, title.as_str(), md)) {
                     let (pages, items) = counts(&d);
-                    println(("glorious-doc: " + pages + " modules, " + items + " items, in " + out).as_str());
+                    println(("glorious-doc: " + pages + " modules, " + items + " items, in "
+                        + out).as_str());
                     0
                 } else { 1 }
             }

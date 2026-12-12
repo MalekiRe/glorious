@@ -43,7 +43,7 @@ pub struct OccupancyResult {
     pub active_threads_per_sm: usize,
     pub max_warps_per_sm: usize,
     pub occupancy_pct_x10: usize, // tenths of a percent (e.g. 833 == 83.3%)
-    pub limiter: String,          // "none", "registers", "shared_memory", "block_size", "max_blocks_per_sm"
+    pub limiter: String, // "none", "registers", "shared_memory", "block_size", "max_blocks_per_sm"
     pub hints: Vec<String>
 }
 
@@ -144,16 +144,22 @@ pub fn fmt_pct_x10_num(x10: usize) -> String {
 }
 
 // Compute core occupancy numbers without hints (fast, used for sweep & advisor).
-fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> OccupancyResult {
+fn compute_raw_occ(
+    spec: &ArchSpec,
+    block_size: usize,
+    regs_per_thread: usize,
+    smem_bytes: usize
+) -> OccupancyResult {
     let bs = if(block_size == 0) { 1usize }
-        else if(block_size > spec.max_threads_per_block) { spec.max_threads_per_block }
-        else { block_size };
+    else if(block_size > spec.max_threads_per_block) { spec.max_threads_per_block }
+    else { block_size };
     let warps_per_block = (bs + spec.warp_size - 1) / spec.warp_size;
-    let blocks_by_warps = if(warps_per_block > 0) { spec.max_warps_per_sm / warps_per_block } else { 0 };
+    let blocks_by_warps = if(warps_per_block > 0) { spec.max_warps_per_sm / warps_per_block }
+    else { 0 };
     let blocks_by_max_blocks = spec.max_blocks_per_sm;
 
     let regs_per_warp = if(regs_per_thread == 0) { 0 }
-        else { round_up(regs_per_thread * spec.warp_size, spec.reg_alloc_unit) };
+    else { round_up(regs_per_thread * spec.warp_size, spec.reg_alloc_unit) };
 
     // On sm_80+ (4 SMSPs per SM, warp allocation granularity = 4):
     // Each SMSP has `regs_per_sm / 4` registers (16384), so SM-wide warp capacity from registers is:
@@ -165,14 +171,21 @@ fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, s
         0
     } else {
         let regs_per_smsp = spec.regs_per_sm / spec.warp_alloc_gran;
-        let warps_per_smsp = if(regs_per_warp > 0) { regs_per_smsp / regs_per_warp } else { spec.max_warps_per_sm };
-        let max_warps_regs = min_usize(warps_per_smsp * spec.warp_alloc_gran, spec.max_warps_per_sm);
+        let warps_per_smsp = if(regs_per_warp > 0) { regs_per_smsp / regs_per_warp } else {
+            spec.max_warps_per_sm
+        };
+        let max_warps_regs = min_usize(
+            warps_per_smsp * spec.warp_alloc_gran,
+            spec.max_warps_per_sm
+        );
         let blk_regs = warps_per_block * regs_per_warp;
         if(blk_regs > spec.max_regs_per_block or { warps_per_block == 0 }) { 0 }
         else { max_warps_regs / warps_per_block }
     };
 
-    let smem_alloc_bytes = if(smem_bytes == 0) { 0 } else { round_up(smem_bytes, spec.smem_alloc_unit) };
+    let smem_alloc_bytes = if(smem_bytes == 0) { 0 } else {
+        round_up(smem_bytes, spec.smem_alloc_unit)
+    };
     let blocks_by_smem = if(smem_bytes == 0) {
         spec.max_blocks_per_sm
     } else if(smem_bytes > spec.max_smem_per_block) {
@@ -187,10 +200,18 @@ fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, s
     );
     let active_warps = active_blocks * warps_per_block;
     let active_threads = active_blocks * bs;
-    let occ_x10 = if(spec.max_warps_per_sm > 0) { (active_warps * 1000) / spec.max_warps_per_sm } else { 0 };
+    let occ_x10 = if(spec.max_warps_per_sm > 0) { (active_warps * 1000) / spec.max_warps_per_sm }
+    else { 0 };
 
     let reg_limited = regs_per_thread > 0 and { blocks_by_regs == active_blocks }
-        and { blocks_by_regs < blocks_by_warps } and { blocks_by_regs < blocks_by_max_blocks or { blocks_by_regs == blocks_by_max_blocks and { blocks_by_regs < blocks_by_warps } and { regs_per_thread > 32 } } };
+        and { blocks_by_regs < blocks_by_warps }
+        and {
+            blocks_by_regs < blocks_by_max_blocks
+                or {
+                    blocks_by_regs == blocks_by_max_blocks and { blocks_by_regs < blocks_by_warps }
+                        and { regs_per_thread > 32 }
+                }
+        };
     let smem_limited = smem_bytes > 0 and { blocks_by_smem == active_blocks }
         and { blocks_by_smem < blocks_by_warps } and { blocks_by_smem <= blocks_by_max_blocks };
 
@@ -200,7 +221,8 @@ fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, s
         String::from("registers")
     } else if(smem_limited) {
         String::from("shared_memory")
-    } else if(blocks_by_max_blocks == active_blocks and { blocks_by_max_blocks < blocks_by_warps }) {
+    } else if(blocks_by_max_blocks == active_blocks
+        and { blocks_by_max_blocks < blocks_by_warps }) {
         String::from("max_blocks_per_sm")
     } else {
         String::from("block_size")
@@ -227,30 +249,47 @@ fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, s
     }
 }
 
-fn raw_occ_pct_x10(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> usize {
+fn raw_occ_pct_x10(
+    spec: &ArchSpec,
+    block_size: usize,
+    regs_per_thread: usize,
+    smem_bytes: usize
+) -> usize {
     let r = compute_raw_occ(spec, block_size, regs_per_thread, smem_bytes);
     r.occupancy_pct_x10
 }
 
-pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> OccupancyResult {
+pub fn compute_occupancy(
+    spec: &ArchSpec,
+    block_size: usize,
+    regs_per_thread: usize,
+    smem_bytes: usize
+) -> OccupancyResult {
     let mut res = compute_raw_occ(spec, block_size, regs_per_thread, smem_bytes);
 
     // 1. Register reduction advice if registers limit occupancy.
     if(res.limiter.as_str() == "registers" and { regs_per_thread > 8 }) {
         let mut r = regs_per_thread - 1;
-        let mut found = false;
-        while({ r >= 8 and { not(found) } }) {
+        while({ r >= 8 }) {
             let alt_pct = raw_occ_pct_x10(spec, block_size, r, smem_bytes);
             if(alt_pct > res.occupancy_pct_x10) {
                 // Find the highest register count that achieves this same improved occupancy.
                 let mut best_r = r;
-                while({ best_r + 1 < regs_per_thread and { raw_occ_pct_x10(spec, block_size, best_r + 1, smem_bytes) == alt_pct } }) {
+                while({
+                    best_r + 1 < regs_per_thread
+                        and { raw_occ_pct_x10(spec, block_size, best_r + 1, smem_bytes) == alt_pct }
+                }) {
                     best_r = best_r + 1
                 };
                 let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
                 let new_s = fmt_pct_x10(alt_pct);
-                Vec::push(&mut res.hints, "reducing registers from " + regs_per_thread + " -> " + best_r + " raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str() + " (consider `#[maxnreg(" + best_r + ")]` or shortening live ranges)");
-                found = true
+                Vec::push(
+                    &mut res.hints,
+                    "reducing registers from " + regs_per_thread + " -> " + best_r
+                        + " raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str()
+                        + " (consider `#[maxnreg(" + best_r + ")]` or shortening live ranges)"
+                );
+                break(())
             } else {
                 r = r - 1
             }
@@ -260,14 +299,19 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     // 2. Shared-memory reduction advice if shared memory limits occupancy.
     if(res.limiter.as_str() == "shared_memory" and { smem_bytes > 0 }) {
         let next_blocks = res.active_blocks_per_sm + 1;
-        if(next_blocks <= res.blocks_by_warps and { next_blocks <= res.blocks_by_max_blocks } and { next_blocks <= res.blocks_by_regs }) {
+        if(next_blocks <= res.blocks_by_warps and { next_blocks <= res.blocks_by_max_blocks }
+            and { next_blocks <= res.blocks_by_regs }) {
             let target_smem = round_down(spec.max_smem_per_sm / next_blocks, spec.smem_alloc_unit);
             if(target_smem > 0 and { target_smem < smem_bytes }) {
                 let alt_pct = raw_occ_pct_x10(spec, block_size, regs_per_thread, target_smem);
                 if(alt_pct > res.occupancy_pct_x10) {
                     let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
                     let new_s = fmt_pct_x10(alt_pct);
-                    Vec::push(&mut res.hints, "reducing shared memory from " + smem_bytes + " B -> " + target_smem + " B raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str())
+                    Vec::push(
+                        &mut res.hints,
+                        "reducing shared memory from " + smem_bytes + " B -> " + target_smem
+                            + " B raises occupancy from " + cur_s.as_str() + " -> " + new_s.as_str()
+                    )
                 };
             };
         };
@@ -277,20 +321,25 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     let cands = [64usize, 128usize, 192usize, 256usize, 384usize, 512usize, 768usize, 1024usize];
     let mut best_bs = res.block_size;
     let mut best_occ = res.occupancy_pct_x10;
-    for(0..8) { i =>
-        let c = cands[i];
-        if(c != res.block_size) {
-            let alt_pct = raw_occ_pct_x10(spec, c, regs_per_thread, smem_bytes);
-            if(alt_pct > best_occ) {
-                best_occ = alt_pct;
-                best_bs = c
+    for(0..8) {
+        i =>
+            let c = cands[i];
+            if(c != res.block_size) {
+                let alt_pct = raw_occ_pct_x10(spec, c, regs_per_thread, smem_bytes);
+                if(alt_pct > best_occ) {
+                    best_occ = alt_pct;
+                    best_bs = c
+                };
             };
-        };
     };
     if(best_bs != res.block_size and { best_occ > res.occupancy_pct_x10 }) {
         let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
         let new_s = fmt_pct_x10(best_occ);
-        Vec::push(&mut res.hints, "block size " + best_bs + " gives higher occupancy (" + new_s.as_str() + ") than " + res.block_size + " (" + cur_s.as_str() + ") on " + spec.id.as_str())
+        Vec::push(
+            &mut res.hints,
+            "block size " + best_bs + " gives higher occupancy (" + new_s.as_str() + ") than "
+                + res.block_size + " (" + cur_s.as_str() + ") on " + spec.id.as_str()
+        )
     };
 
     res

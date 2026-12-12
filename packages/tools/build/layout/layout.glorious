@@ -52,25 +52,42 @@ fn append_source_dir(mut s: String, from: &str) -> String {
 }
 
 fn copy(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
-    let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy(Err(e)) };
+    let t = fsx::read(from) else { e => @copy(Err(e)) };
     let clean = append_source_dir(strip_test_bench_attrs(t.as_str()), from);
     match(fsx::write_if_changed(to, clean.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
 }
 
-fn copy_harness(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
-    let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy_harness(Err(e)) };
+fn copy_harness(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList,
+    FileChange} {
+    let t = fsx::read(from) else { e => @copy_harness(Err(e)) };
     let prepped = append_source_dir(prepare_harness_source(t.as_str(), false), from);
     match(fsx::write_if_changed(to, prepped.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
 }
 
-fn place_harness(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entry: usize, cwd: &str, map: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
+fn place_harness(
+    dir: &str,
+    ms: &Vec<Module>,
+    top: &str,
+    prefix: &str,
+    from_entry: usize,
+    cwd: &str,
+    map: &mut Vec<(String, String)>
+) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let mut i = from_entry;
     while({ i < ms.len() }) {
         let m = &ms[i];
         let own = paths::join(dir, m.file.as_str());
-        let to = if(m.path.as_str() == "") { top_file(top) } else { module_file(top, m.path.as_str()) };
-        match(copy_harness(own.as_str(), to.as_str())) { Ok(_) => (), Err(e) => @place_harness(Err(e)) };
-        let whole = if(prefix == "") { m.path.clone() } else if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() };
+        let to = if(m.path.as_str() == "") { top_file(top) } else {
+            module_file(top, m.path.as_str())
+        };
+        match(copy_harness(own.as_str(), to.as_str())) {
+            Ok(_) => (),
+            Err(e) => @place_harness(Err(e))
+        };
+        let whole = if(prefix == "") { m.path.clone() }
+        else if(m.path.as_str() == "") { text(prefix) } else {
+            text(prefix) + "::" + m.path.as_str()
+        };
         map.push((whole, paths::relative(own.as_str(), cwd)));
         i = i + 1
     };
@@ -79,14 +96,27 @@ fn place_harness(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entr
 
 // A package's modules (`ms`, of the package in `dir`) below `top`,
 // `prefix` before each module path.
-fn place(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entry: usize, cwd: &str, map: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
+fn place(
+    dir: &str,
+    ms: &Vec<Module>,
+    top: &str,
+    prefix: &str,
+    from_entry: usize,
+    cwd: &str,
+    map: &mut Vec<(String, String)>
+) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let mut i = from_entry;
     while({ i < ms.len() }) {
         let m = &ms[i];
         let own = paths::join(dir, m.file.as_str());
-        let to = if(m.path.as_str() == "") { top_file(top) } else { module_file(top, m.path.as_str()) };
+        let to = if(m.path.as_str() == "") { top_file(top) } else {
+            module_file(top, m.path.as_str())
+        };
         match(copy(own.as_str(), to.as_str())) { Ok(_) => (), Err(e) => @place(Err(e)) };
-        let whole = if(prefix == "") { m.path.clone() } else if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() };
+        let whole = if(prefix == "") { m.path.clone() }
+        else if(m.path.as_str() == "") { text(prefix) } else {
+            text(prefix) + "::" + m.path.as_str()
+        };
         map.push((whole, paths::relative(own.as_str(), cwd)));
         i = i + 1
     };
@@ -94,11 +124,19 @@ fn place(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entry: usize
 }
 
 // A package's entry as the module of its directory: `dep/dep.glorious`.
-fn top_file(top: &str) -> String { let name = paths::file_name(top); text(top) + "/" + name.as_str() + ".glorious" }
+fn top_file(top: &str) -> String {
+    let name = paths::file_name(top);
+    text(top) + "/" + name.as_str() + ".glorious"
+}
 
 // The program `unit` of the root package (the last of `pkgs`), or with
 // none its library checked alone, laid out in `src` (from `/`).
-pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
+pub fn lay_out(
+    pkgs: &Vec<Package>,
+    unit: Option<&Unit>,
+    src: &str,
+    cwd: &str
+) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
     let main = paths::join(src, "main.glorious");
     let n = pkgs.len();
     let root = &pkgs[n - 1];
@@ -106,8 +144,10 @@ pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -
     let needed = if(root.lib.has_main) { n - 1 } else { n };
     let mut map: Vec<(String, String)> = Vec::new();
     let mut uses = text("");
-    let mut i = 0;
-    while({ i < needed }) { uses.push_str("pub mod "); uses.push_str(pkgs[i].name.as_str()); uses.push_str(";\n"); i = i + 1 };
+    for(0..needed) { i =>
+        uses.push_str("pub mod ");
+        uses.push_str(pkgs[i].name.as_str());
+        uses.push_str(";\n") };
     let main_text = match(unit) {
         Some(u) =>
             let entry = paths::join(root.dir.as_str(), u.entry.as_str());
@@ -116,35 +156,48 @@ pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -
             let mut k = 1;
             while({ k < ms.len() }) {
                 let m = &ms[k];
-                let mut j = 0;
-                while({ j < needed }) {
+                for(0..needed) { j =>
                     if(m.path.as_str() == pkgs[j].name.as_str()) {
-                        @lay_out(Err(paths::relative(entry.as_str(), cwd) + ": its module " + tick(m.path.as_str()).as_str() + " has the name of a package it needs"))
-                    };
-                    j = j + 1
-                };
+                        @lay_out(Err(paths::relative(entry.as_str(), cwd) + ": its module "
+                            + tick(m.path.as_str()).as_str()
+                            + " has the name of a package it needs"))
+                    }; };
                 k = k + 1
             };
-            let own = match(fsx::read(entry.as_str())) { Ok(t) => t, Err(e) => @lay_out(Err(e)) };
+            let own = fsx::read(entry.as_str()) else { e => @lay_out(Err(e)) };
             let mut t = strip_test_bench_attrs(own.as_str());
             if(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") };
-            if(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") };
+            if(needed > 0) {
+                t.push_str("// (The packages it needs, put here by glorious-build.)\n")
+            };
             t.push_str(uses.as_str());
             t = append_source_dir(t, entry.as_str());
-            match(place(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
+            match(place(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) {
+                Ok(_) => (),
+                Err(e) => @lay_out(Err(e))
+            };
             map.push((String::new(), paths::relative(entry.as_str(), cwd)));
             t,
         None =>
             map.push((String::new(), paths::relative(main.as_str(), cwd)));
-            text("// Made by glorious-build to check the library `") + root.name.as_str() + "`.\nfn main() { () }\n" + uses.as_str()
+            text("// Made by glorious-build to check the library `") + root.name.as_str()
+                + "`.\nfn main() { () }\n" + uses.as_str()
     };
-    match(fsx::write_if_changed(main.as_str(), main_text.as_str())) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
-    let mut j = 0;
-    while({ j < needed }) {
+    match(fsx::write_if_changed(main.as_str(), main_text.as_str())) {
+        Ok(_) => (),
+        Err(e) => @lay_out(Err(e))
+    };
+    for(0..needed) { j =>
         let p = &pkgs[j];
-        match(place(p.dir.as_str(), &p.lib.modules, paths::join(src, p.name.as_str()).as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
-        j = j + 1
-    };
+        match(place(
+            p.dir.as_str(),
+            &p.lib.modules,
+            paths::join(src, p.name.as_str()).as_str(),
+            p.name.as_str(),
+            0,
+            cwd,
+            &mut map
+        )) { Ok(_) => (), Err(e) => @lay_out(Err(e)) } };
     Ok(Layout { main: main, map: map })
 }
 
@@ -166,43 +219,69 @@ pub fn lay_out_harness(
     let needed = if(root.lib.has_main) { n - 1 } else { n };
     let mut map: Vec<(String, String)> = Vec::new();
     let mut uses = text("");
-    let mut i = 0;
-    while({ i < needed }) { uses.push_str("pub mod "); uses.push_str(pkgs[i].name.as_str()); uses.push_str(";\n"); i = i + 1 };
+    for(0..needed) { i =>
+        uses.push_str("pub mod ");
+        uses.push_str(pkgs[i].name.as_str());
+        uses.push_str(";\n") };
     let main_text = match(unit) {
         Some(u) =>
             let entry = paths::join(root.dir.as_str(), u.entry.as_str());
-            let own = match(fsx::read(entry.as_str())) { Ok(t) => t, Err(e) => @lay_out_harness(Err(e)) };
+            let own = fsx::read(entry.as_str()) else { e => @lay_out_harness(Err(e)) };
             let mut t = prepare_harness_source(own.as_str(), true);
             if(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") };
-            if(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") };
+            if(needed > 0) {
+                t.push_str("// (The packages it needs, put here by glorious-build.)\n")
+            };
             t.push_str(uses.as_str());
             t.push_str("\n");
             t.push_str(harness_main);
             t = append_source_dir(t, entry.as_str());
-            match(place_harness(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) };
+            match(place_harness(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) {
+                Ok(_) => (),
+                Err(e) => @lay_out_harness(Err(e))
+            };
             map.push((String::new(), paths::relative(entry.as_str(), cwd)));
             t,
         None =>
             map.push((String::new(), paths::relative(main.as_str(), cwd)));
-            text("// Synthesized harness for `") + root.name.as_str() + "`.\n" + uses.as_str() + "\n" + harness_main
+            text("// Synthesized harness for `") + root.name.as_str() + "`.\n" + uses.as_str()
+                + "\n" + harness_main
     };
-    match(fsx::write_if_changed(main.as_str(), main_text.as_str())) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) };
-    let mut j = 0;
-    while({ j < needed }) {
+    match(fsx::write_if_changed(main.as_str(), main_text.as_str())) {
+        Ok(_) => (),
+        Err(e) => @lay_out_harness(Err(e))
+    };
+    for(0..needed) { j =>
         let p = &pkgs[j];
         let dst = paths::join(src, p.name.as_str());
         if(j == n - 1 and { unit.is_none() }) {
-            match(place_harness(p.dir.as_str(), &p.lib.modules, dst.as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
+            match(place_harness(
+                p.dir.as_str(),
+                &p.lib.modules,
+                dst.as_str(),
+                p.name.as_str(),
+                0,
+                cwd,
+                &mut map
+            )) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
         } else {
-            match(place(p.dir.as_str(), &p.lib.modules, dst.as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
-        };
-        j = j + 1
-    };
+            match(place(
+                p.dir.as_str(),
+                &p.lib.modules,
+                dst.as_str(),
+                p.name.as_str(),
+                0,
+                cwd,
+                &mut map
+            )) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
+        } };
     Ok(Layout { main: main, map: map })
 }
 
 fn lookup(map: &Vec<(String, String)>, path: &str) -> Option<String> {
-    for(0..map.len()) { i => let e = &map[i]; if(e.0.as_str() == path) { @lookup(Some(e.1.clone())) }; };
+    for(0..map.len()) {
+        i => let e = &map[i]; if(e.0.as_str() == path) { @lookup(Some(e.1.clone())) };
+    };
     None
 }
 
@@ -215,10 +294,10 @@ fn file_of(map: &Vec<(String, String)>, name: &str) -> String {
         let mut path = text(segs[0]);
         let mut i = 1;
         while({ i < k }) { path.push_str("::"); path.push_str(segs[i]); i = i + 1 };
-        match(lookup(map, path.as_str())) { Some(f) => @file_of(f), None => () };
+        if(lookup(map, path.as_str())) { f => @file_of(f) };
         k = k - 1
     };
-    match(lookup(map, "")) { Some(f) => f, None => String::new() }
+    lookup(map, "") else { String::new() }
 }
 
 // The name between the first two backticks, and what is after the second.
@@ -227,7 +306,10 @@ fn ticked(s: &str) -> Option<(String, String)> {
         None => None,
         Some(a) =>
             let rest = s.slice(a + 1, s.len());
-            match(rest.find("`")) { Some(b) => Some((text(rest.slice(0, b)), text(rest.slice(b + 1, rest.len())))), None => None }
+            match(rest.find("`")) {
+                Some(b) => Some((text(rest.slice(0, b)), text(rest.slice(b + 1, rest.len())))),
+                None => None
+            }
     }
 }
 
@@ -236,11 +318,19 @@ fn position(s: &str) -> Option<(String, String)> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut colons = 0;
-    while({ i < b.len() and { (int(b[i]) >= 48 and { int(b[i]) <= 57 }) or { int(b[i]) == 58 and { colons == 0 } and { i > 0 } } } }) {
+    while({
+        i < b.len()
+            and {
+                (int(b[i]) >= 48 and { int(b[i]) <= 57 })
+                    or { int(b[i]) == 58 and { colons == 0 } and { i > 0 } }
+            }
+    }) {
         if(int(b[i]) == 58) { colons = colons + 1 };
         i = i + 1
     };
-    if(colons == 1 and { i > 2 } and { s.slice(i, s.len()).starts_with(": ") }) { Some((text(s.slice(0, i)), text(s.slice(i + 2, s.len())))) } else { None }
+    if(colons == 1 and { i > 2 } and { s.slice(i, s.len()).starts_with(": ") }) {
+        Some((text(s.slice(0, i)), text(s.slice(i + 2, s.len()))))
+    } else { None }
 }
 
 // One line the compiler wrote, of a file laid out: said of the package's.
@@ -251,7 +341,9 @@ fn map_line(line: &str, prefix: &str, map: &Vec<(String, String)>) -> String {
         match(ticked(rest)) {
             Some((m, after)) =>
                 let file = file_of(map, m.as_str());
-                let said = if(after.as_str().starts_with(": ")) { text(after.as_str().slice(2, after.len())) } else { after };
+                let said = if(after.as_str().starts_with(": ")) {
+                    text(after.as_str().slice(2, after.len()))
+                } else { after };
                 match(position(said.as_str())) {
                     Some((at, msg)) => file + ":" + at.as_str() + ": " + msg.as_str(),
                     None => file + ": " + said.as_str()
@@ -259,9 +351,19 @@ fn map_line(line: &str, prefix: &str, map: &Vec<(String, String)>) -> String {
             None => text(line)
         }
     } else {
-        let (at, msg) = match(position(rest)) { Some((a, m)) => (a, m), None => (String::new(), text(rest)) };
-        let file = if(msg.as_str().starts_with("in `")) { match(ticked(msg.as_str())) { Some((f, _)) => file_of(map, f.as_str()), None => file_of(map, "") } } else { file_of(map, "") };
-        if(at.len() > 0) { file + ":" + at.as_str() + ": " + msg.as_str() } else { file + ": " + msg.as_str() }
+        let (at, msg) = match(position(rest)) {
+            Some((a, m)) => (a, m),
+            None => (String::new(), text(rest))
+        };
+        let file = if(msg.as_str().starts_with("in `")) {
+            match(ticked(msg.as_str())) {
+                Some((f, _)) => file_of(map, f.as_str()),
+                None => file_of(map, "")
+            }
+        } else { file_of(map, "") };
+        if(at.len() > 0) { file + ":" + at.as_str() + ": " + msg.as_str() } else {
+            file + ": " + msg.as_str()
+        }
     }
 }
 
@@ -286,15 +388,26 @@ fn mod_from_rel(rel: &str) -> String {
     out
 }
 
-fn map_ariadne_hdr(line: &str, main_path: &str, root_dir: &str, map: &Vec<(String, String)>) -> Option<String> {
+fn map_ariadne_hdr(
+    line: &str,
+    main_path: &str,
+    root_dir: &str,
+    map: &Vec<(String, String)>
+) -> Option<String> {
     let marker = "╭─[";
-    let start = match(line.find(marker)) { Some(k) => k + marker.len(), None => return(None, @map_ariadne_hdr) };
+    let start = match(line.find(marker)) {
+        Some(k) => k + marker.len(),
+        None => return(None, @map_ariadne_hdr)
+    };
     let rest = line.slice(start, line.len());
-    let close = match(rest.find("]")) { Some(k) => k, None => return(None, @map_ariadne_hdr) };
+    let close = rest.find("]") else { return(None, @map_ariadne_hdr) };
     let inside = rest.slice(0, close);
     // Split `<file>:<line>:<col>` on the first `:` after `.glorious` (or last two `:`).
     let ext = ".glorious:";
-    let split_at = match(inside.find(ext)) { Some(k) => k + 9, None => return(None, @map_ariadne_hdr) };
+    let split_at = match(inside.find(ext)) {
+        Some(k) => k + 9,
+        None => return(None, @map_ariadne_hdr)
+    };
     let fpath = inside.slice(0, split_at);
     let loc = inside.slice(split_at, inside.len());
     let mapped = if(fpath == main_path) {
@@ -318,15 +431,18 @@ pub fn map_errors(out: &str, layout: &Layout) -> String {
     let root_dir = dir_prefix(layout.main.as_str());
     let lines = out.split("\n");
     let mut said = String::new();
-    for(0..lines.len()) { i =>
-        if(i + 1 < lines.len() or { lines[i].len() > 0 }) {
-            let line = match(map_ariadne_hdr(lines[i], layout.main.as_str(), root_dir.as_str(), &layout.map)) {
-                Some(m) => m,
-                None => map_line(lines[i], prefix.as_str(), &layout.map)
+    for(0..lines.len()) {
+        i =>
+            if(i + 1 < lines.len() or { lines[i].len() > 0 }) {
+                let line = map_ariadne_hdr(
+                    lines[i],
+                    layout.main.as_str(),
+                    root_dir.as_str(),
+                    &layout.map
+                ) else { map_line(lines[i], prefix.as_str(), &layout.map) };
+                said.push_str(line.as_str());
+                if(i + 1 < lines.len()) { said.push_str("\n") };
             };
-            said.push_str(line.as_str());
-            if(i + 1 < lines.len()) { said.push_str("\n") };
-        };
     };
     said
 }

@@ -19,10 +19,11 @@ fn main() / {Console} {
     let pure_res = apply_twice(3i64) { n => square(n) };
     log_value("pure square^2(3)", pure_res);
 
-    let logged_res = apply_twice(10i64) { n =>
-        let next = n + 5;
-        log_value("step", next);
-        next
+    let logged_res = apply_twice(10i64) {
+        n =>
+            let next = n + 5;
+            log_value("step", next);
+            next
     };
     log_value("effectful result", logged_res)
 }

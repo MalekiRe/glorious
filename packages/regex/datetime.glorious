@@ -53,8 +53,8 @@ pub fn is_leap_year(year: i32) -> Bool {
 }
 
 pub fn days_in_month(year: i32, month: u8) -> u8 {
-    if(month == 1u8 or { month == 3u8 } or { month == 5u8 } or { month == 7u8 }
-       or { month == 8u8 } or { month == 10u8 } or { month == 12u8 }) { 31u8 }
+    if(month == 1u8 or { month == 3u8 } or { month == 5u8 } or { month == 7u8 } or { month == 8u8 }
+        or { month == 10u8 } or { month == 12u8 }) { 31u8 }
     else if(month == 4u8 or { month == 6u8 } or { month == 9u8 } or { month == 11u8 }) { 30u8 }
     else if(month == 2u8) { if(is_leap_year(year)) { 29u8 } else { 28u8 } }
     else { 0u8 }
@@ -145,7 +145,16 @@ pub fn from_unix_nanos(secs: i64, nanos: u32) -> DateTime {
     let h = (sod / 3600) as u8;
     let mi = ((sod % 3600) / 60) as u8;
     let s = (sod % 60) as u8;
-    DateTime { year: y, month: mo, day: d, hour: h, minute: mi, second: s, nanos: norm_nanos, offset_secs: 0i32 }
+    DateTime {
+        year: y,
+        month: mo,
+        day: d,
+        hour: h,
+        minute: mi,
+        second: s,
+        nanos: norm_nanos,
+        offset_secs: 0i32
+    }
 }
 
 pub fn from_unix_secs(secs: i64) -> DateTime {
@@ -154,7 +163,8 @@ pub fn from_unix_secs(secs: i64) -> DateTime {
 
 pub fn to_unix_secs(dt: DateTime) -> i64 {
     let days = days_from_civil(dt.year, dt.month, dt.day);
-    let local_secs = days * 86400 + (dt.hour as i64) * 3600 + (dt.minute as i64) * 60 + (dt.second as i64);
+    let local_secs = days * 86400 + (dt.hour as i64) * 3600 + (dt.minute as i64) * 60
+        + (dt.second as i64);
     local_secs - (dt.offset_secs as i64)
 }
 
@@ -221,13 +231,14 @@ fn parse_fixed_digits(bs: &[u8], start: usize, count: usize) -> Option<i64> {
     if(start + count > bs.len()) { None } else {
         let mut acc = 0i64;
         let mut ok = true;
-        for(0..count) { i =>
-            let c = bs[start + i];
-            if(c >= 48u8 and { c <= 57u8 }) {
-                acc = acc * 10 + ((c - 48u8) as i64)
-            } else {
-                ok = false
-            }
+        for(0..count) {
+            i =>
+                let c = bs[start + i];
+                if(c >= 48u8 and { c <= 57u8 }) {
+                    acc = acc * 10 + ((c - 48u8) as i64)
+                } else {
+                    ok = false
+                }
         };
         if(ok) { Some(acc) } else { None }
     }
@@ -240,8 +251,8 @@ pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
     if(n < 20usize) {
         Err(dt_err("RFC 3339 timestamp too short"))
     } else if(bs[4] != 45u8 or { bs[7] != 45u8 }
-              or { not(bs[10] == 84u8 or { bs[10] == 116u8 } or { bs[10] == 32u8 }) }
-              or { bs[13] != 58u8 } or { bs[16] != 58u8 }) {
+        or { not(bs[10] == 84u8 or { bs[10] == 116u8 } or { bs[10] == 32u8 }) }
+        or { bs[13] != 58u8 } or { bs[16] != 58u8 }) {
         Err(dt_err("invalid RFC 3339 separators"))
     } else {
         let y_opt = parse_fixed_digits(bs, 0usize, 4usize);
@@ -302,7 +313,9 @@ pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
                                         }
                                     } else if(tz == 43u8 or { tz == 45u8 }) {
                                         if(pos + 6usize != n or { bs[pos + 3usize] != 58u8 }) {
-                                            Err(dt_err("invalid timezone offset format, expected +/-HH:MM"))
+                                            Err(dt_err(
+                                                "invalid timezone offset format, expected +/-HH:MM"
+                                            ))
                                         } else {
                                             let oh = parse_fixed_digits(bs, pos + 1usize, 2usize);
                                             let om = parse_fixed_digits(bs, pos + 4usize, 2usize);
@@ -312,10 +325,15 @@ pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
                                                         Err(dt_err("timezone offset out of range"))
                                                     } else {
                                                         let mag = (hh * 3600 + mm * 60) as i32;
-                                                        let signed = if(tz == 45u8) { -mag } else { mag };
+                                                        let signed = if(tz == 45u8) { -mag }
+                                                        else { mag };
                                                         Ok(DateTime {
-                                                            year: y as i32, month: mo as u8, day: d as u8,
-                                                            hour: h as u8, minute: mi as u8, second: s as u8,
+                                                            year: y as i32,
+                                                            month: mo as u8,
+                                                            day: d as u8,
+                                                            hour: h as u8,
+                                                            minute: mi as u8,
+                                                            second: s as u8,
                                                             nanos: nanos, offset_secs: signed
                                                         })
                                                     },
@@ -366,10 +384,11 @@ pub fn format_rfc3339(dt: DateTime) -> String {
         let mut digits: Vec<u8> = Vec::with_capacity(9usize);
         let mut rem = dt.nanos;
         let mut div = 100000000u32;
-        for(0..9usize) { _ =>
-            Vec::push(&mut digits, ((rem / div) as u8) + 48u8);
-            rem = rem % div;
-            div = div / 10u32
+        for(0..9usize) {
+            _ =>
+                Vec::push(&mut digits, ((rem / div) as u8) + 48u8);
+                rem = rem % div;
+                div = div / 10u32
         };
         let mut end = 9usize;
         while({ end > 1usize and { digits[end - 1usize] == 48u8 } }) {
@@ -383,7 +402,9 @@ pub fn format_rfc3339(dt: DateTime) -> String {
         out.push_str("Z")
     } else {
         let sign = if(dt.offset_secs < 0i32) { "-" } else { "+" };
-        let mag = if(dt.offset_secs < 0i32) { -(dt.offset_secs as i64) } else { dt.offset_secs as i64 };
+        let mag = if(dt.offset_secs < 0i32) { -(dt.offset_secs as i64) } else {
+            dt.offset_secs as i64
+        };
         out.push_str(sign);
         push_pad2(&mut out, mag / 3600);
         out.push_str(":");

@@ -17,6 +17,7 @@ unsafe impl<T> ThreadSafe for Box<T> where T: ThreadSafe {}
 impl<T> Box<T> {
     #[inline(always)]
     pub fn new(value: T) -> Self where T: Use<[1, 1]> {
+        // SAFETY: Allocates aligned storage for `T`, initializes it with `value`, and transfers ownership into `Box`.
         unsafe {
             let sz = size_of<T>();
             let al = align_of<T>();
@@ -39,16 +40,19 @@ impl<T> Box<T> {
 
     #[inline(always)]
     pub fn as_ref<'a>(value: &'a Self) -> &'a T where T: Use<[1, 1]> {
+        // SAFETY: `Box` owns a valid, initialized, aligned `T` for the lifetime of `&Self`.
         unsafe { ptr_ref(value.ptr) }
     }
 
     #[inline(always)]
     pub fn as_mut<'a>(value: &'a mut Self) -> &'a mut T where T: Use<[1, 1]> {
+        // SAFETY: `Box` owns a valid, initialized, aligned `T` exclusively for `&mut Self`.
         unsafe { ptr_mut_ref(value.ptr) }
     }
 
     #[inline(always)]
     pub fn into_inner(value: Self) -> T where T: Use<[1, 1]> {
+        // SAFETY: `Box` owns a valid, initialized, aligned `T` for the lifetime of `&Self`.
         unsafe {
             let p = value.ptr;
             let addr = ptr_mut_address(p);
@@ -80,6 +84,7 @@ impl<T> Drop for Box<T> {
     fn drop(self: &mut Box<T>) {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: `Box` owns a valid, initialized, aligned `T` for the lifetime of `&Self`.
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);

@@ -16,7 +16,10 @@ use native::{stem_of, NativeExtraOpts, build_native_target_ext, check_cached_ext
 
 const USAGE: &str = "usage: glorious2 check|metadata|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native FILE.glorious [-o OUT] [--json] [--target TRIPLE] [--shared] [--sm ARCH] [--opt 0|1|2|3|s|z|-O0..-O3] [--lto none|thin|full] [--cpu NAME] [--backend llvm|x86] [--cache-dir DIR] [--link-arg ARG] [-l LIB|--link-lib LIB] [-L DIR|--link-search DIR] [--library DIR] [--lib] [--raw-rt] [--verify-core|--no-verify-core] [--stats]";
 
-fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprintln(msg); exit(code) }
+fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
+    eprintln(msg);
+    exit(code)
+}
 
 fn main() {
     run_host({
@@ -47,9 +50,32 @@ fn main() {
                         link_libs: replace(&mut o.link_libs, std::vec::Vec::new()),
                         link_search: replace(&mut o.link_search, std::vec::Vec::new())
                     };
-                    build_native_target_ext(o.path.as_str(), o.library.as_str(), out_path.as_str(), o.sm.as_str(), o.target.as_str(), o.shared, o.lib_mode, o.stats, o.no_cache, o.debug, o.verify_core, o.opt.as_str(), o.cache_dir.as_str(), &extra)
+                    build_native_target_ext(
+                        o.path.as_str(),
+                        o.library.as_str(),
+                        out_path.as_str(),
+                        o.sm.as_str(),
+                        o.target.as_str(),
+                        o.shared,
+                        o.lib_mode,
+                        o.stats,
+                        o.no_cache,
+                        o.debug,
+                        o.verify_core,
+                        o.opt.as_str(),
+                        o.cache_dir.as_str(),
+                        &extra
+                    )
                 } else if(o.cmd.as_str() == "check" or { o.cmd.as_str() == "build" }) {
-                    check_cached_ext(o.path.as_str(), o.library.as_str(), o.lib_mode, o.diag_plain, o.stats, o.no_cache, o.cache_dir.as_str())
+                    check_cached_ext(
+                        o.path.as_str(),
+                        o.library.as_str(),
+                        o.lib_mode,
+                        o.diag_plain,
+                        o.stats,
+                        o.no_cache,
+                        o.cache_dir.as_str()
+                    )
                 } else { run_cli_cmd("glorious2", &mut o) };
                 match(res) { Ok(_) => (), Err((code, msg)) => fail(code, msg.as_str()) }
         }

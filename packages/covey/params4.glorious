@@ -42,12 +42,17 @@ struct Log(Vec<i64>)
 struct Enabled(Bool)
 struct Tag
 
-fn update(calls: &mut Local<i64>, p: &mut Single<(&mut Position,), ()>, v: &mut Single<(&Velocity,), ()>, log: &mut Single<(&mut Log,), ()>) {
+fn update(
+    calls: &mut Local<i64>,
+    p: &mut Single<(&mut Position,), ()>,
+    v: &mut Single<(&Velocity,), ()>,
+    log: &mut Single<(&mut Log,), ()>
+) {
     calls.0 = calls.0 + 1;
     let by = match(v.get_mut()) { Some((v,)) => v.0, None => 0 };
-    match(p.get_mut()) { Some((mut p,)) => p.0 = p.0 + by;, None => () };
+    if(p.get_mut()) { __v => let (mut p,) = __v; p.0 = p.0 + by };
     let n = calls.0;
-    match(log.get_mut()) { Some((mut l,)) => Vec::push(&mut l.0, n);, None => () }
+    if(log.get_mut()) { __v => let (mut l,) = __v; Vec::push(&mut l.0, n) }; ()
 }
 fn condition(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), (With<Tag>,)>) -> Bool {
     calls.0 = calls.0 + 1;
@@ -57,13 +62,19 @@ fn condition(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), (With<Tag
 fn record(calls: &mut Local<i64>, log: &mut Single<(&mut Log,), ()>) {
     calls.0 = calls.0 + 1;
     let n = calls.0;
-    match(log.get_mut()) { Some((mut l,)) => Vec::push(&mut l.0, n);, None => () }
+    if(log.get_mut()) { __v => let (mut l,) = __v; Vec::push(&mut l.0, n) }; ()
 }
-fn bump(p: &mut Single<(&mut Position,), ()>) { match(p.get_mut()) { Some((mut p,)) => p.0 = p.0 + 10;, None => () } }
+fn bump(p: &mut Single<(&mut Position,), ()>) {
+    if(p.get_mut()) { __v => let (mut p,) = __v; p.0 = p.0 + 10 }; ()
+}
 fn faster(q: &mut Query<(&mut Velocity,), ()>) { q.for_each() { (mut v,) => v.0 = v.0 + 1; } }
 
-fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
-fn vel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Velocity> { match(world.get<Velocity>(e)) { Some(v) => v.0, None => 0 - 1 } }
+fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> {
+    match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 }
+}
+fn vel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Velocity> {
+    match(world.get<Velocity>(e)) { Some(v) => v.0, None => 0 - 1 }
+}
 fn logged<S>(world: &World<S>, e: Entity) -> String where S: ecs::Get<Log> {
     match(world.get<Log>(e)) { Some(l) => std::text::join(clone(&l.0), " "), None => String::new() }
 }
@@ -71,7 +82,10 @@ fn logged<S>(world: &World<S>, e: Entity) -> String where S: ecs::Get<Log> {
 fn main() -> i64 {
     let siblings = AtomicInt::new(0);
     let seen = std::thread::share(&siblings);
-    let mut app = App::new().register<Position>().register<Velocity>().register<Log>()
+    let mut app = App::new()
+        .register<Position>()
+        .register<Velocity>()
+        .register<Log>()
         .add_systems(Update, (update, fn() { let s = seen; discard(fetch_add(&s, 1)) }).chain())
         .build();
     let log = app.world.spawn_bundle((Log(Vec::new()),));
@@ -102,7 +116,10 @@ fn main() -> i64 {
     println(load(&siblings));
     println("--");
 
-    let mut app = App::new().register<Log>().register<Enabled>().register<Tag>()
+    let mut app = App::new()
+        .register<Log>()
+        .register<Enabled>()
+        .register<Tag>()
         .add_systems(Update, (record, record).chain().run_if(condition))
         .build();
     let log = app.world.spawn_bundle((Log(Vec::new()),));
@@ -123,12 +140,14 @@ fn main() -> i64 {
     app.emit(&Update);
     discard(app.world.insert(enabled, Enabled(false)));
     app.emit(&Update);
-    match(app.world.get_mut<Enabled>(enabled)) { Some(mut e) => e.0 = true;, None => () };
+    if(app.world.get_mut<Enabled>(enabled)) { __v => let mut e = __v; e.0 = true };
     app.emit(&Update);
     println(logged(&app.world, log));
     println("--");
 
-    let mut app = App::new().register<Position>().register<Velocity>()
+    let mut app = App::new()
+        .register<Position>()
+        .register<Velocity>()
         .add_systems(Update, parallel((bump, faster)))
         .build();
     let velocity = app.world.spawn_bundle((Velocity(2),));

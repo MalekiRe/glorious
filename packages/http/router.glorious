@@ -6,10 +6,8 @@
 use std::vec::{Vec};
 use std::time::{Clock, monotonic};
 use std::json::{Json, JsonError};
-use super::http::{
-    Method, Request, Response, Headers, HttpError, HttpNet,
-    http_accept, http_read_request, http_send_response, http_close
-};
+use super::http::{Method, Request, Response, Headers, HttpError, HttpNet, http_accept,
+    http_read_request, http_send_response, http_close};
 
 // ---- Route Parameters & Request Context ----
 
@@ -84,9 +82,9 @@ fn split_path_segments(path: &str) -> Vec<String> {
         if(i == n or { bs[i] == 47u8 }) {
             if(i > start) {
                 Vec::push(&mut out, String::from(path.slice(start, i)))
-            } else { () };
+            };
             start = i + 1usize
-        } else { () };
+        };
         i = i + 1usize
     };
     out
@@ -98,10 +96,8 @@ fn match_segments(pattern_segs: &Vec<String>, path_segs: &Vec<String>) -> Option
     let mut params: Vec<PathParam> = Vec::new();
     let mut pi = 0usize;
     let mut si = 0usize;
-    let mut ok = true;
-    let mut wildcard_done = false;
 
-    while({ ok and { not(wildcard_done) } and { pi < pn } }) {
+    while({ pi < pn }) {
         let pseg = String::as_str(Vec::index(pattern_segs, pi));
         let pbs = pseg.as_bytes();
         if(pbs.len() >= 1usize and { pbs[0] == 42u8 }) {
@@ -110,14 +106,14 @@ fn match_segments(pattern_segs: &Vec<String>, path_segs: &Vec<String>) -> Option
             let mut rest = String::new();
             let mut k = si;
             while({ k < sn }) {
-                if(k > si) { String::push_str(&mut rest, "/") } else { () };
+                if(k > si) { String::push_str(&mut rest, "/") };
                 String::push_string(&mut rest, Vec::index(path_segs, k));
                 k = k + 1usize
             };
             Vec::push(&mut params, PathParam { name: String::from(name), value: rest });
-            wildcard_done = true
+            return(Some(params), @match_route_segments)
         } else if(si >= sn) {
-            ok = false
+            return(None, @match_route_segments)
         } else if(pbs.len() >= 2usize and { pbs[0] == 58u8 }) {
             // Typed/named parameter `:id`
             let name = pseg.slice(1usize, pbs.len());
@@ -132,16 +128,12 @@ fn match_segments(pattern_segs: &Vec<String>, path_segs: &Vec<String>) -> Option
                 pi = pi + 1usize;
                 si = si + 1usize
             } else {
-                ok = false
+                return(None, @match_route_segments)
             }
         }
     };
 
-    if(ok and { wildcard_done or { si == sn } }) {
-        Some(params)
-    } else {
-        None
-    }
+    if(si == sn) { Some(params) } else { None }
 }
 
 // ---- Router & Middleware ----
@@ -225,75 +217,65 @@ impl Router {
             bi = bi + 1usize
         };
 
-        let mut resp = match(short_circuit) {
-            Some(early) => early,
-            None =>
-                let path_segs = split_path_segments(String::as_str(&req_mut.path));
-                let mut matched_idx: Option<usize> = None;
-                let mut matched_params: Vec<PathParam> = Vec::new();
-                let mut allowed_methods: Vec<String> = Vec::new();
+        let mut resp = short_circuit else {
+            let path_segs = split_path_segments(String::as_str(&req_mut.path));
+            let mut matched_idx: Option<usize> = None;
+            let mut matched_params: Vec<PathParam> = Vec::new();
+            let mut allowed_methods: Vec<String> = Vec::new();
 
-                let mut i = 0usize;
-                while({ matched_idx.is_none() and { i < Vec::len(&r.routes) } }) {
-                    let rt = Vec::index(&r.routes, i);
-                    match(match_segments(&rt.segments, &path_segs)) {
-                        None => (),
-                        Some(params) =>
-                            if(Method::equals(&rt.method, &req_mut.method)) {
-                                matched_idx = Some(i);
-                                matched_params = params
-                            } else {
-                                let ms = String::from(Method::as_str(&rt.method));
-                                // Avoid duplicate entries in Allow header
-                                let mut seen = false;
-                                let mut k = 0usize;
-                                while({ not(seen) and { k < Vec::len(&allowed_methods) } }) {
-                                    if(String::as_str(Vec::index(&allowed_methods, k)) == String::as_str(&ms)) {
-                                        seen = true
-                                    } else { k = k + 1usize }
-                                };
-                                if(not(seen)) { Vec::push(&mut allowed_methods, ms) } else { () }
-                            }
+            let mut i = 0usize;
+            while({ matched_idx.is_none() and { i < Vec::len(&r.routes) } }) {
+                let rt = Vec::index(&r.routes, i);
+                if(match_segments(&rt.segments, &path_segs)) { params => if(Method::equals(
+                    &rt.method,
+                    &req_mut.method
+                )) {
+                    matched_idx = Some(i);
+                    matched_params = params
+                } else {
+                    let ms = String::from(Method::as_str(&rt.method));
+                    // Avoid duplicate entries in Allow header
+                    let seen = any_of(Vec::len(&allowed_methods)) {
+                        k =>
+                            String::as_str(Vec::index(&allowed_methods, k)) == String::as_str(&ms)
                     };
-                    i = i + 1usize
-                };
+                    if(not(seen)) { Vec::push(&mut allowed_methods, ms) };
+                } };
+                i = i + 1usize
+            };
 
-                match(matched_idx) {
-                    Some(idx) =>
-                        let handler = Vec::index(&r.routes, idx).handler;
-                        let ctx = Context {
-                            req: req_mut,
-                            params: matched_params,
-                            started_ns: t0
-                        };
-                        let res = handler(&ctx);
-                        // Rebind req_mut from ctx so after_mw can inspect it
-                        match(ctx) { Context { req: r_back, params: _, started_ns: _ } => req_mut = r_back };
-                        res,
-                    None =>
-                        if(Vec::len(&allowed_methods) > 0) {
-                            let mut allow = String::new();
-                            let mut j = 0usize;
-                            while({ j < Vec::len(&allowed_methods) }) {
-                                if(j > 0) { String::push_str(&mut allow, ", ") } else { () };
-                                String::push_string(&mut allow, Vec::index(&allowed_methods, j));
-                                j = j + 1usize
-                            };
-                            Response::method_not_allowed(String::as_str(&allow))
-                        } else {
-                            Response::not_found()
-                        }
-                }
+            match(matched_idx) {
+                Some(idx) =>
+                    let handler = Vec::index(&r.routes, idx).handler;
+                    let ctx = Context {
+                        req: req_mut,
+                        params: matched_params,
+                        started_ns: t0
+                    };
+                    let res = handler(&ctx);
+                    // Rebind req_mut from ctx so after_mw can inspect it
+                    match(ctx) {
+                        Context { req: r_back, params: _, started_ns: _ } => req_mut = r_back
+                    };
+                    res,
+                None =>
+                    if(Vec::len(&allowed_methods) > 0) {
+                        let mut allow = String::new();
+                        for(0usize..Vec::len(&allowed_methods)) { j =>
+                            if(j > 0) { String::push_str(&mut allow, ", ") };
+                            String::push_string(&mut allow, Vec::index(&allowed_methods, j)) };
+                        Response::method_not_allowed(String::as_str(&allow))
+                    } else {
+                        Response::not_found()
+                    }
+            }
         };
 
         // 2. After-middleware hooks with Clock latency measurement
         let elapsed = monotonic() - t0;
-        let mut ai = 0usize;
-        while({ ai < Vec::len(&r.after_mw) }) {
+        for(0usize..Vec::len(&r.after_mw)) { ai =>
             let mw = *Vec::index(&r.after_mw, ai);
-            mw(&req_mut, &mut resp, elapsed);
-            ai = ai + 1usize
-        };
+            mw(&req_mut, &mut resp, elapsed) };
         resp
     }
 }
@@ -301,9 +283,13 @@ impl Router {
 // ---- Response Helpers (re-exported ergonomics) ----
 
 pub fn ok_text(body: &str) -> Response { Response::text(200u16, body) }
-pub fn ok_json(json_val: &Json) -> Response { Response::json(200u16, String::as_str(&Json::write(json_val))) }
+pub fn ok_json(json_val: &Json) -> Response {
+    Response::json(200u16, String::as_str(&Json::write(json_val)))
+}
 pub fn ok_json_str(raw: &str) -> Response { Response::json(200u16, raw) }
-pub fn ok_bytes(content_type: &str, data: Vec<u8>) -> Response { Response::bytes(200u16, content_type, data) }
+pub fn ok_bytes(content_type: &str, data: Vec<u8>) -> Response {
+    Response::bytes(200u16, content_type, data)
+}
 
 // ---- Effect-Polymorphic Server Loop ----
 
@@ -327,7 +313,8 @@ pub fn serve_once(listener: i64, router: &Router) -> Result<(), HttpError> / {Ht
     }
 }
 
-pub fn serve_n(listener: i64, router: &Router, count: usize) -> Result<(), HttpError> / {HttpNet, Clock} {
+pub fn serve_n(listener: i64, router: &Router, count: usize) -> Result<(), HttpError> / {HttpNet,
+    Clock} {
     let mut i = 0usize;
     let mut err: Option<HttpError> = None;
     while({ i < count and { err.is_none() } }) {

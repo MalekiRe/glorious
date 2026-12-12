@@ -20,8 +20,17 @@ fn grow(query: &mut Query<(&mut Hp,)>) {
     query.for_each() { (mut h,) => h.0 = h.0 + 1; }
 }
 
-fn churn<S>(world: &mut World<S>) / Console where S: ecs::Get<Hp>, S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>>,
-    S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Holds<Left>, S: ecs::NotAState<Left>, S: ecs::Schedule {
+fn churn<S>(world: &mut World<S>) / Console
+where
+    S: ecs::Get<Hp>,
+    S: ecs::Get<ecs::Relates<ChildOf>>,
+    S: ecs::Get<ecs::Sources<ChildOf>>,
+    S: ecs::Columns,
+    S: ecs::Unlinks<S>,
+    S: ecs::Holds<Left>,
+    S: ecs::NotAState<Left>,
+    S: ecs::Schedule
+{
     let parent = world.spawn_bundle((Hp(0),));
     let child = world.spawn_bundle((Hp(0),));
     discard(world.relate(child, ChildOf, parent));
@@ -31,8 +40,12 @@ fn churn<S>(world: &mut World<S>) / Console where S: ecs::Get<Hp>, S: ecs::Get<e
 }
 
 fn main() -> i64 {
-    let mut app = App::new().relation<ChildOf>().register<Hp>().register_resource<Left>()
-        .add_systems(Update, (grow, exclusive(churn))).build();
+    let mut app = App::new()
+        .relation<ChildOf>()
+        .register<Hp>()
+        .register_resource<Left>()
+        .add_systems(Update, (grow, exclusive(churn)))
+        .build();
     let e = app.world.spawn_bundle((Hp(0),));
     app.emit(&Update);
     app.emit(&Update);

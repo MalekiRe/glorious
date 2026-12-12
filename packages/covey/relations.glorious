@@ -31,7 +31,8 @@
 // 1
 mod ecs;
 
-use ecs::{App, Entity, Mut, Query, To, From, Relates, ChildOf, Relation, OneToMany, OneToOne, ManyToMany};
+use ecs::{App, Entity, Mut, Query, To, From, Relates, ChildOf, Relation, OneToMany, OneToOne,
+    ManyToMany};
 use std::cmp::min;
 
 struct DockedAt { berth: i64 }
@@ -48,23 +49,20 @@ struct Update
 
 // Each pilot patches the ship it pilots, up to 100.
 fn repair(pilots: &mut Query<(&Skill, To<Piloting, &mut Hull>)>) {
-    pilots.for_each() { skill, ship =>
-        match(ship) {
-            Some(mut hull) => hull.0 = (hull.0 + skill.0).min(100),
-            None => ()
-        }
+    pilots.for_each() {
+        skill, ship =>
+            if(ship) { __v => let mut hull = __v; hull.0 = (hull.0 + skill.0).min(100) }; ()
     }
 }
 
 // Each docked ship unloads what it carries into its station's hold.
 fn unload(ships: &mut Query<(&mut Cargo, To<DockedAt, &mut Hold>)>) {
-    ships.for_each() { mut cargo, station =>
-        match(station) {
-            Some(mut hold) =>
-                hold.0 = hold.0 + cargo.0;
-                cargo.0 = 0,
-            None => ()
-        }
+    ships.for_each() {
+        mut cargo, station =>
+            if(station) { __v =>
+                let mut hold = __v; hold.0 = hold.0 + cargo.0;
+                cargo.0 = 0 };
+            ()
     }
 }
 
@@ -73,28 +71,37 @@ struct Look
 // Each station says the hulls of the ships docked at it, added up, and how
 // many there are.
 fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) / Console {
-    stations.for_each() { hold, hulls =>
-        let mut sum = 0;
-        for(0..len_at(&hulls)) { i => sum = sum + hulls[i].0; };
-        if(len_at(&hulls) > 0) { println(sum); println(len_at(&hulls)) };
+    stations.for_each() {
+        hold, hulls =>
+            let mut sum = 0;
+            for(0..len_at(&hulls)) { i => sum = sum + hulls[i].0; };
+            if(len_at(&hulls) > 0) { println(sum); println(len_at(&hulls)) };
     }
 }
 
 // Each station with ships docked says how many, from the ships themselves.
 fn census(stations: &mut Query<(&Hold, From<DockedAt, Entity>)>) / Console {
-    stations.for_each() { hold, ships =>
-        if(len_at(&ships) > 0) { println(len_at(&ships) + 10) };
+    stations.for_each() {
+        hold, ships =>
+            if(len_at(&ships) > 0) { println(len_at(&ships) + 10) };
     }
 }
 
 fn main() -> i64 {
     let mut fleet = App::new()
-        .register<Skill>().register<Hull>().register<Cargo>().register<Hold>()
-        .relation<DockedAt>().relation<Piloting>().relation<ChildOf>().relation<Allied>()
+        .register<Skill>()
+        .register<Hull>()
+        .register<Cargo>()
+        .register<Hold>()
+        .relation<DockedAt>()
+        .relation<Piloting>()
+        .relation<ChildOf>()
+        .relation<Allied>()
         .add_systems(Update, repair)
         .add_systems(Update, unload)
         .add_systems(Look, roster)
-        .add_systems(Look, census).build();
+        .add_systems(Look, census)
+        .build();
     let station = fleet.world.spawn_bundle((Hold(0),));
     let depot = fleet.world.spawn_bundle((Hold(0),));
     let ship = fleet.world.spawn_bundle((Hull(40), Cargo(3)));
@@ -106,14 +113,14 @@ fn main() -> i64 {
     fleet.world.relate(pilot, Piloting, ship);
     fleet.world.relate(ace, Piloting, other);
     println(len_at(&fleet.world.sources<DockedAt>(station)));
-    match(fleet.world.get<Relates<DockedAt>>(ship)) { Some(link) => println(link.relation.berth), None => () };
+    if(fleet.world.get<Relates<DockedAt>>(ship)) { link => println(link.relation.berth) };
     fleet.emit(&Update);
-    match(fleet.world.get<Hull>(ship)) { Some(h) => println(h.0), None => () };
-    match(fleet.world.get<Hull>(other)) { Some(h) => println(h.0), None => () };
-    match(fleet.world.get<Hold>(station)) { Some(h) => println(h.0 - 4), None => () };
+    if(fleet.world.get<Hull>(ship)) { h => println(h.0) };
+    if(fleet.world.get<Hull>(other)) { h => println(h.0) };
+    if(fleet.world.get<Hold>(station)) { h => println(h.0 - 4) };
     fleet.emit(&Look);
     // Docking again moves the ship: what the old link carried comes back.
-    match(fleet.world.relate(ship, DockedAt { berth: 7 }, depot)) { Some(old) => println(old.berth + 6), None => () };
+    if(fleet.world.relate(ship, DockedAt { berth: 7 }, depot)) { old => println(old.berth + 6) };
     println(len_at(&fleet.world.sources<DockedAt>(depot)) - 1);
     println(len_at(&fleet.world.sources<DockedAt>(station)));
     // The station ends: its ships are docked nowhere.
@@ -133,10 +140,15 @@ fn main() -> i64 {
     fleet.world.relate(ace, Allied, rookie);
     fleet.world.relate(ace, Allied, other);
     fleet.world.relate(rookie, Allied, other);
-    println(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
+    println(len_at(&fleet.world.targets<Allied>(ace)) * 10
+        + len_at(&fleet.world.sources<Allied>(other)));
     fleet.world.despawn(rookie);
-    println(len_at(&fleet.world.targets<Allied>(ace)) * 10 + len_at(&fleet.world.sources<Allied>(other)));
-    match(fleet.world.unlink<Allied>(ace, other)) { Some(_) => println(len_at(&fleet.world.targets<Allied>(ace))), None => println(9) };
+    println(len_at(&fleet.world.targets<Allied>(ace)) * 10
+        + len_at(&fleet.world.sources<Allied>(other)));
+    match(fleet.world.unlink<Allied>(ace, other)) {
+        Some(_) => println(len_at(&fleet.world.targets<Allied>(ace))),
+        None => println(9)
+    };
     // A carrier, its drones, and theirs: ending it ends all of them.
     let carrier = fleet.world.spawn_bundle((Hull(50),));
     let drone = fleet.world.spawn_bundle((Hull(5),));

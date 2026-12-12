@@ -32,20 +32,28 @@ const TYPE_PARAMETER: i64 = 26;
 fn squeezed(text: &str) -> String {
     let mut out = String::new();
     let mut space = false;
-    for(0..text.len()) { i =>
-        let b = int(text.byte(i));
-        if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
-            if(space and { out.len() > 0 }) { out.push_str(" ") };
-            space = false;
-            out.push_str(text.slice(i, i + 1))
-        }
+    for(0..text.len()) {
+        i =>
+            let b = int(text.byte(i));
+            if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
+                if(space and { out.len() > 0 }) { out.push_str(" ") };
+                space = false;
+                out.push_str(text.slice(i, i + 1))
+            }
     };
     out
 }
 
 // A symbol: `outer` the node its range is of (the item with its
 // attributes), its name the token `name`.
-fn symbol(s: &Source, name: String, kind: i64, outer: usize, name_at: usize, children: Vec<Json>) -> Json {
+fn symbol(
+    s: &Source,
+    name: String,
+    kind: i64,
+    outer: usize,
+    name_at: usize,
+    children: Vec<Json>
+) -> Json {
     let t = &s.tree;
     let (from, to) = Tree::span(t, outer);
     let tok = t.tokens[name_at];
@@ -61,7 +69,8 @@ fn symbol(s: &Source, name: String, kind: i64, outer: usize, name_at: usize, chi
 // The symbol of a declaration with a name, none where it has none.
 fn named(s: &Source, kind: i64, outer: usize, n: usize, children: Vec<Json>) -> Option<Json> {
     match(Tree::name(&s.tree, n)) {
-        Some(i) => Some(symbol(s, String::from(Tree::token_text(&s.tree, i)), kind, outer, i, children)),
+        Some(i) =>
+            Some(symbol(s, String::from(Tree::token_text(&s.tree, i)), kind, outer, i, children)),
         None => None
     }
 }
@@ -74,17 +83,16 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
     let named_ones = Tree::child(t, n, Kind::RecordFields);
     let tuple = Tree::child(t, n, Kind::TupleFields);
     let list = match(named_ones) { Some(r) => Some(r), None => tuple };
-    match(list) {
-        None => (),
-        Some(l) =>
-            let raw_fs = Tree::children(t, l);
-            let mut idx = 0usize;
-            for(0..raw_fs.len()) { k =>
+    if(list) { l =>
+        let raw_fs = Tree::children(t, l);
+        let mut idx = 0usize;
+        for(0..raw_fs.len()) {
+            k =>
                 let outer_f = raw_fs[k];
                 let f = Tree::inner_item(t, outer_f);
                 if(Tree::kind(t, f) == Kind::Field) {
                     if(named_ones.is_some()) {
-                        match(named(s, FIELD, outer_f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
+                        if(named(s, FIELD, outer_f, f, Vec::new())) { j => Vec::push(&mut out, j) };
                     } else {
                         // (Named by its place, its range and its selection its
                         // type's.)
@@ -101,8 +109,7 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
                     };
                     idx = idx + 1
                 };
-            }
-    };
+        } };
     out
 }
 
@@ -112,35 +119,50 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
 fn items(s: &Source, n: usize, in_type: Bool, out: &mut Vec<Json>) {
     let t = &s.tree;
     let all = Tree::children(t, n);
-    for(0..all.len()) { k =>
-        let outer = all[k];
-        let item = Tree::inner_item(t, outer);
-        match(item_symbol(s, outer, item, in_type, out)) { Some(j) => Vec::push(out, j), None => () }
+    for(0..all.len()) {
+        k =>
+            let outer = all[k];
+            let item = Tree::inner_item(t, outer);
+            if(item_symbol(s, outer, item, in_type, out)) { j => Vec::push(out, j) };
     }
 }
 
-fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<Json>) -> Option<Json> {
+fn item_symbol(
+    s: &Source,
+    outer: usize,
+    n: usize,
+    in_type: Bool,
+    out: &mut Vec<Json>
+) -> Option<Json> {
     let t = &s.tree;
     let k = Tree::kind(t, n);
-    if(k == Kind::Fn or { k == Kind::TraitFn }) { named(s, if(in_type) { METHOD } else { FUNCTION }, outer, n, Vec::new()) }
+    if(k == Kind::Fn or { k == Kind::TraitFn }) {
+        named(s, if(in_type) { METHOD } else { FUNCTION }, outer, n, Vec::new())
+    }
     else if(k == Kind::ExternFn) { named(s, FUNCTION, outer, n, Vec::new()) }
     else if(k == Kind::Struct) { named(s, STRUCT, outer, n, fields(s, n)) }
     else if(k == Kind::Enum) {
         let raw_vs = Tree::children(t, n);
         let mut children = Vec::new();
-        for(0..raw_vs.len()) { j =>
-            let v = Tree::inner_item(t, raw_vs[j]);
-            if(Tree::kind(t, v) == Kind::Variant) {
-                match(named(s, ENUM_MEMBER, raw_vs[j], v, fields(s, v))) { Some(c) => Vec::push(&mut children, c), None => () }
-            };
+        for(0..raw_vs.len()) {
+            j =>
+                let v = Tree::inner_item(t, raw_vs[j]);
+                if(Tree::kind(t, v) == Kind::Variant) {
+                    if(named(s, ENUM_MEMBER, raw_vs[j], v, fields(s, v))) {
+                        c => Vec::push(&mut children, c)
+                    };
+                };
         };
         named(s, ENUM, outer, n, children)
     }
     else if(k == Kind::Effect) {
         let ops = Tree::children_of(t, n, Kind::EffectOp);
         let mut children = Vec::new();
-        for(0..ops.len()) { j =>
-            match(named(s, FUNCTION, ops[j], ops[j], Vec::new())) { Some(c) => Vec::push(&mut children, c), None => () }
+        for(0..ops.len()) {
+            j =>
+                if(named(s, FUNCTION, ops[j], ops[j], Vec::new())) {
+                    c => Vec::push(&mut children, c)
+                };
         };
         named(s, INTERFACE, outer, n, children)
     }
@@ -159,14 +181,22 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
         items(s, n, true, &mut children);
         // (Named by what is written before its body: `impl Trait for T`.)
         let (_, to) = Tree::span(t, n);
-        let head_end = match(Tree::own_token(t, n, "{")) { Some(b) => t.tokens[b].start, None => to };
-        let first = match(Tree::own_token(t, n, "impl")) { Some(i) => i, None => t.nodes[n].start };
+        let head_end = match(Tree::own_token(t, n, "{")) {
+            Some(b) => t.tokens[b].start,
+            None => to
+        };
+        let first = Tree::own_token(t, n, "impl") else { t.nodes[n].start };
         let head_from = t.tokens[first].start;
-        let head = if(head_end > head_from) { squeezed(t.text.as_str().slice(head_from, head_end)) } else { String::from("impl") };
+        let head = if(head_end > head_from) { squeezed(t.text.as_str().slice(head_from, head_end)) }
+        else { String::from("impl") };
         Some(symbol(s, head, CLASS, outer, first, children))
     }
-    else if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { named(s, TYPE_PARAMETER, outer, n, Vec::new()) }
-    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { named(s, CONSTANT, outer, n, Vec::new()) }
+    else if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) {
+        named(s, TYPE_PARAMETER, outer, n, Vec::new())
+    }
+    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) {
+        named(s, CONSTANT, outer, n, Vec::new())
+    }
     else if(k == Kind::Let) { named(s, VARIABLE, outer, n, Vec::new()) }
     else if(k == Kind::Fixity) { named(s, OPERATOR, outer, n, Vec::new()) }
     else if(k == Kind::Extern) { items(s, n, false, out); None }

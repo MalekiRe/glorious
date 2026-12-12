@@ -1,4 +1,3 @@
-
 // How two values stand: what `total_cmp` and `partial_cmp` say of floats,
 // and `std::cmp`'s. (The library specification has it in the prelude.)
 pub enum Ordering { Less, Equal, Greater }
@@ -7,20 +6,38 @@ impl Eq for Ordering {
     fn ==(a: Ordering, b: Ordering) -> Bool { ordering_rank(a) == ordering_rank(b) }
 }
 impl Debug for Ordering {
-    fn fmt(o: &Ordering, out: &mut Formatter) { Formatter::write_str(out, match(*o) { Less => "Less", Equal => "Equal", Greater => "Greater" }) }
+    fn fmt(o: &Ordering, out: &mut Formatter) {
+        Formatter::write_str(
+            out,
+            match(*o) { Less => "Less", Equal => "Equal", Greater => "Greater" }
+        )
+    }
 }
 fn ordering_rank(o: Ordering) -> i64 { match(o) { Less => 0, Equal => 1, Greater => 2 } }
-fn ordering_of(a: i64, b: i64) -> Ordering { if(a < b) { Less } else { if(a == b) { Equal } else { Greater } } }
+fn ordering_of(a: i64, b: i64) -> Ordering {
+    if(a < b) { Less } else if(a == b) { Equal } else { Greater }
+}
 
 // What a float is, as Rust's `std::num::FpCategory` says.
 pub mod float_category {
     pub enum FpCategory { Nan, Infinite, Zero, Subnormal, Normal }
     impl Use<[0, *]> for FpCategory {}
-    fn rank(c: FpCategory) -> i64 { match(c) { Nan => 0, Infinite => 1, Zero => 2, Subnormal => 3, Normal => 4 } }
+    fn rank(c: FpCategory) -> i64 {
+        match(c) { Nan => 0, Infinite => 1, Zero => 2, Subnormal => 3, Normal => 4 }
+    }
     impl Eq for FpCategory { fn ==(a: FpCategory, b: FpCategory) -> Bool { rank(a) == rank(b) } }
     impl Debug for FpCategory {
         fn fmt(c: &FpCategory, out: &mut Formatter) {
-            Formatter::write_str(out, match(*c) { Nan => "Nan", Infinite => "Infinite", Zero => "Zero", Subnormal => "Subnormal", Normal => "Normal" })
+            Formatter::write_str(
+                out,
+                match(*c) {
+                    Nan => "Nan",
+                    Infinite => "Infinite",
+                    Zero => "Zero",
+                    Subnormal => "Subnormal",
+                    Normal => "Normal"
+                }
+            )
         }
     }
 }
@@ -32,8 +49,14 @@ pub mod float_category {
 fn fb_class(bits: i64, frac_bits: i64, exp_all: i64) -> float_category::FpCategory {
     let e = int_and(int_shr(bits, frac_bits), exp_all);
     let f = int_and(bits, int_shl(1, frac_bits) - 1);
-    if(e == exp_all) { if(f == 0) { float_category::FpCategory::Infinite } else { float_category::FpCategory::Nan } }
-    else { if(e == 0) { if(f == 0) { float_category::FpCategory::Zero } else { float_category::FpCategory::Subnormal } } else { float_category::FpCategory::Normal } }
+    if(e == exp_all) {
+        if(f == 0) { float_category::FpCategory::Infinite } else { float_category::FpCategory::Nan }
+    }
+    else if(e == 0) {
+        if(f == 0) { float_category::FpCategory::Zero } else {
+            float_category::FpCategory::Subnormal
+        }
+    } else { float_category::FpCategory::Normal }
 }
 // The 64 bits without their sign, and two to the 52.
 fn f64_magnitude(x: f64) -> i64 { int_and(f64_bits(x), 9223372036854775807) }
@@ -44,7 +67,9 @@ fn f64_pow2(k: i64) -> f64 { f64_of(int_shl(k + 1023, 52)) }
 // least normal number.
 fn f64_scaled(x: f64, k: i64) -> f64 {
     if(k > 1023) { f64_scaled(x * f64_pow2(1023), k - 1023) } else {
-        if(k < -1022) { if(k < -2200) { x * 0.0 } else { f64_scaled(x * f64_pow2(-1022), k + 1022) } } else { x * f64_pow2(k) }
+        if(k < -1022) {
+            if(k < -2200) { x * 0.0 } else { f64_scaled(x * f64_pow2(-1022), k + 1022) }
+        } else { x * f64_pow2(k) }
     }
 }
 // The float of the sign, a whole number of so many bits and two to the
@@ -60,18 +85,28 @@ fn f64_compose(negative: Bool, r: u128, e: i64, sticky: Bool) -> f64 {
             // below the least normal one, those below two to the -1074.)
             let cut = if(lead >= -1022) { len - 53 } else { -1074 - e };
             if(cut > len) { f64_of(sign) } else {
-                let mut q = if(cut > 0) { u128::wrapping_shr(r, cut as u32) } else { u128::wrapping_shl(r, (0 - cut) as u32) };
+                let mut q = if(cut > 0) { u128::wrapping_shr(r, cut as u32) } else {
+                    u128::wrapping_shl(r, (0 - cut) as u32)
+                };
                 if(cut > 0) {
                     let rest = int_and(r, u128::wrapping_shl(1u128, cut as u32) - 1u128);
                     let half = u128::wrapping_shl(1u128, (cut - 1) as u32);
-                    let up = rest > half or { rest == half and { sticky or { int_and(q, 1u128) == 1u128 } } };
-                    if(up) { q = q + 1u128 } else { () }
-                } else { () };
+                    let up = rest > half
+                        or { rest == half and { sticky or { int_and(q, 1u128) == 1u128 } } };
+                    if(up) { q = q + 1u128 };
+                };
                 if(lead >= -1022) {
                     // (Rounded up to the next power of two.)
-                    let (q, lead) = if(q == 9007199254740992u128) { (4503599627370496u128, lead + 1) } else { (q, lead) };
+                    let (q, lead) = if(q == 9007199254740992u128) {
+                        (4503599627370496u128, lead + 1)
+                    } else { (q, lead) };
                     if(lead > 1023) { f64_of(int_or(sign, 9218868437227405312)) }
-                    else { f64_of(int_or(sign, int_or(int_shl(lead + 1023, 52), (q as i64) - f64_two52()))) }
+                    else {
+                        f64_of(int_or(
+                            sign,
+                            int_or(int_shl(lead + 1023, 52), (q as i64) - f64_two52())
+                        ))
+                    }
                 } else { f64_of(int_or(sign, q as i64)) }
             }
         }
@@ -90,8 +125,10 @@ fn f64_parts(x: f64) -> (Bool, u128, i64) {
 // 128 bits, what is too far below the larger to fit kept only as whether
 // it is there.
 fn f64_fused(a: f64, b: f64, c: f64) -> f64 {
-    if(not(f64_finite(a)) or { not(f64_finite(b)) } or { a == 0.0 } or { b == 0.0 }) { a * b + c } else {
-        if(not(f64_finite(c))) { c } else { if(c == 0.0) { a * b } else {
+    if(not(f64_finite(a)) or { not(f64_finite(b)) } or { a == 0.0 } or { b == 0.0 }) { a * b + c }
+    else {
+        if(not(f64_finite(c))) { c }
+        else if(c == 0.0) { a * b } else {
             let (na, ma, ea) = f64_parts(a);
             let (nb, mb, eb) = f64_parts(b);
             let (nc, mc, ec) = f64_parts(c);
@@ -102,11 +139,14 @@ fn f64_fused(a: f64, b: f64, c: f64) -> f64 {
             let lc = 128 - (u128::leading_zeros(mc) as i64);
             // (The one whose top is higher, `x`, put with its top at bit
             // 125; the other where it is then.)
-            let (nx, mx, ex, lx, ny, my, ey) = if(ep + lp >= ec + lc) { (np, mp, ep, lp, nc, mc, ec) } else { (nc, mc, ec, lc, np, mp, ep) };
+            let (nx, mx, ex, lx, ny, my, ey) = if(ep + lp >= ec + lc) {
+                (np, mp, ep, lp, nc, mc, ec)
+            } else { (nc, mc, ec, lc, np, mp, ep) };
             let shift = 125 - lx;
             let big = u128::wrapping_shl(mx, shift as u32);
             let e = ex - shift;
-            let (small, sticky) = if(ey >= e) { (u128::wrapping_shl(my, (ey - e) as u32), false) } else {
+            let (small, sticky) = if(ey >= e) { (u128::wrapping_shl(my, (ey - e) as u32), false) }
+            else {
                 let d = e - ey;
                 if(d >= 128) { (0u128, true) } else {
                     let kept = u128::wrapping_shr(my, d as u32);
@@ -116,10 +156,17 @@ fn f64_fused(a: f64, b: f64, c: f64) -> f64 {
             if(nx == ny) { f64_compose(nx, big + small, e, sticky) } else {
                 // (What is below `small` makes the difference smaller: one
                 // less, and something below it.)
-                if(big >= small) { f64_compose(nx, if(sticky) { big - small - 1u128 } else { big - small }, e, sticky) }
+                if(big >= small) {
+                    f64_compose(
+                        nx,
+                        if(sticky) { big - small - 1u128 } else { big - small },
+                        e,
+                        sticky
+                    )
+                }
                 else { f64_compose(ny, small - big, e, sticky) }
             }
-        } }
+        }
     }
 }
 
@@ -129,7 +176,11 @@ fn f64_fused(a: f64, b: f64, c: f64) -> f64 {
 struct Dd { hi: f64, lo: f64 }
 impl Use<[0, *]> for Dd {}
 fn dd(hi: f64, lo: f64) -> Dd { Dd { hi: hi, lo: lo } }
-fn dd_two_sum(a: f64, b: f64) -> Dd { let s = a + b; let bb = s - a; dd(s, (a - (s - bb)) + (b - bb)) }
+fn dd_two_sum(a: f64, b: f64) -> Dd {
+    let s = a + b;
+    let bb = s - a;
+    dd(s, (a - (s - bb)) + (b - bb))
+}
 fn dd_fast(a: f64, b: f64) -> Dd { let s = a + b; dd(s, b - (s - a)) }
 fn dd_split(a: f64) -> (f64, f64) { let t = 134217729.0 * a; let hi = t - (t - a); (hi, a - hi) }
 fn dd_two_prod(a: f64, b: f64) -> Dd {
@@ -145,7 +196,10 @@ fn dd_add(x: Dd, y: Dd) -> Dd {
     dd_fast(u.hi, u.lo + t.lo)
 }
 fn dd_neg(x: Dd) -> Dd { dd(0.0 - x.hi, 0.0 - x.lo) }
-fn dd_mul(x: Dd, y: Dd) -> Dd { let p = dd_two_prod(x.hi, y.hi); dd_fast(p.hi, p.lo + (x.hi * y.lo + x.lo * y.hi)) }
+fn dd_mul(x: Dd, y: Dd) -> Dd {
+    let p = dd_two_prod(x.hi, y.hi);
+    dd_fast(p.hi, p.lo + (x.hi * y.lo + x.lo * y.hi))
+}
 fn dd_mul_d(x: Dd, b: f64) -> Dd { let p = dd_two_prod(x.hi, b); dd_fast(p.hi, p.lo + x.lo * b) }
 fn dd_div(x: Dd, y: Dd) -> Dd {
     let q1 = x.hi / y.hi;
@@ -162,74 +216,90 @@ fn dd_ln10() -> Dd { dd(f64_of(4612367379483415830), f64_of(-4850578364558302231
 // `s = (m - 1) / (m + 1)` by its series to 2^-106.
 fn dd_ln(x: f64) -> Dd {
     // (A number below the least normal one made normal first.)
-    let (y, k0) = if(f64_magnitude(x) < f64_two52()) { (x * 18014398509481984.0, -54) } else { (x, 0) };
+    let (y, k0) = if(f64_magnitude(x) < f64_two52()) { (x * 18014398509481984.0, -54) }
+    else { (x, 0) };
     let b = f64_bits(y);
     let mut k = k0 + int_and(int_shr(b, 52), 2047) - 1023;
     let mut m = f64_of(int_or(int_and(b, f64_two52() - 1), 4607182418800017408));
-    if(m > 1.4142135623730951) { m = m * 0.5; k = k + 1 } else { () };
+    if(m > 1.4142135623730951) { m = m * 0.5; k = k + 1 };
     let s = dd_div(dd(m - 1.0, 0.0), dd_two_sum(m, 1.0));
     let s2 = dd_mul(s, s);
     let mut sum = dd_div(dd(1.0, 0.0), dd(43.0, 0.0));
     let mut j = 20;
-    while({ j >= 0 }) { sum = dd_add(dd_mul(sum, s2), dd_div(dd(1.0, 0.0), dd(f64(2 * j + 1), 0.0))); j = j - 1 };
+    while({ j >= 0 }) {
+        sum = dd_add(dd_mul(sum, s2), dd_div(dd(1.0, 0.0), dd(f64(2 * j + 1), 0.0)));
+        j = j - 1
+    };
     dd_add(dd_mul_d(dd_ln2(), f64(k)), dd_mul_d(dd_mul(sum, s), 2.0))
 }
 // e to a power given in double-double, rounded: `2^k e^r`, `e^r` as
 // `(e^(r / 1024))^1024`, its series to 2^-106.
 fn dd_exp(x: Dd) -> f64 {
-    if(x.hi > 709.8) { f64_of(9218868437227405312) } else { if(x.hi < -746.0) { 0.0 } else {
+    if(x.hi > 709.8) { f64_of(9218868437227405312) }
+    else if(x.hi < -746.0) { 0.0 } else {
         let k = round(x.hi / 0.6931471805599453);
         let r = dd_mul_d(dd_add(x, dd_neg(dd_mul_d(dd_ln2(), k))), 0.0009765625);
         let mut term = r;
         let mut e = r;
         let mut n = 2;
-        while({ n <= 10 }) { term = dd_div(dd_mul(term, r), dd(f64(n), 0.0)); e = dd_add(e, term); n = n + 1 };
-        let mut i = 0;
-        while({ i < 10 }) { e = dd_add(dd_mul(e, e), dd_mul_d(e, 2.0)); i = i + 1 };
+        while({ n <= 10 }) {
+            term = dd_div(dd_mul(term, r), dd(f64(n), 0.0));
+            e = dd_add(e, term);
+            n = n + 1
+        };
+        for(0..10) { i => e = dd_add(dd_mul(e, e), dd_mul_d(e, 2.0)) };
         let one = dd_add(dd(1.0, 0.0), e);
         f64_scaled(one.hi + one.lo, k as i64)
-    } }
+    }
 }
 // Whether a float is a whole number, and an odd one.
 fn f64_is_whole(y: f64) -> Bool { trunc(y) == y }
-fn f64_is_odd(y: f64) -> Bool { f64_is_whole(y) and { abs(y) < 9007199254740992.0 } and { trunc(y * 0.5) != y * 0.5 } }
+fn f64_is_odd(y: f64) -> Bool {
+    f64_is_whole(y) and { abs(y) < 9007199254740992.0 } and { trunc(y * 0.5) != y * 0.5 }
+}
 // `x` to the `y`, as C's `pow` has it where either is not finite, zero or
 // negative.
 fn f64_pow(x: f64, y: f64) -> f64 {
     let nan = f64_of(9221120237041090560);
     let inf = f64_of(9218868437227405312);
-    if(y == 0.0 or { x == 1.0 }) { 1.0 } else { if(x != x or { y != y }) { nan } else {
+    if(y == 0.0 or { x == 1.0 }) { 1.0 }
+    else if(x != x or { y != y }) { nan } else {
         let yi = f64_is_whole(y);
         let odd = f64_is_odd(y);
         if(x == 0.0) {
-            if(y < 0.0) { if(odd) { f64_copysign(inf, x) } else { inf } } else { if(odd) { x } else { 0.0 } }
-        } else { if(abs(y) == inf) {
-            if(x == -1.0) { 1.0 } else { if((abs(x) < 1.0) == (y < 0.0)) { inf } else { 0.0 } }
-        } else { if(abs(x) == inf) {
+            if(y < 0.0) { if(odd) { f64_copysign(inf, x) } else { inf } }
+            else if(odd) { x } else { 0.0 }
+        } else if(abs(y) == inf) {
+            if(x == -1.0) { 1.0 } else if((abs(x) < 1.0) == (y < 0.0)) { inf } else { 0.0 }
+        } else if(abs(x) == inf) {
             let base = if(y < 0.0) { 0.0 } else { inf };
             if(x < 0.0 and { odd }) { 0.0 - base } else { base }
-        } else { if(x < 0.0 and { not(yi) }) { nan } else {
+        } else if(x < 0.0 and { not(yi) }) { nan } else {
             let r = dd_exp(dd_mul_d(dd_ln(abs(x)), y));
             if(x < 0.0 and { odd }) { 0.0 - r } else { r }
-        } } } }
-    } }
+        }
+    }
 }
-fn f64_copysign(x: f64, sign: f64) -> f64 { f64_of(int_or(f64_magnitude(x), int_and(f64_bits(sign), -9223372036854775808))) }
+fn f64_copysign(x: f64, sign: f64) -> f64 {
+    f64_of(int_or(f64_magnitude(x), int_and(f64_bits(sign), -9223372036854775808)))
+}
 // The logarithm, rounded, of what `dd_ln` gives scaled; NaN below zero,
 // minus infinity at zero, infinity of infinity.
 fn f64_log_by(x: f64, by: Dd, plain: Bool) -> f64 {
-    if(x != x or { x < 0.0 }) { f64_of(9221120237041090560) } else { if(x == 0.0) { f64_of(-4503599627370496) } else {
+    if(x != x or { x < 0.0 }) { f64_of(9221120237041090560) }
+    else if(x == 0.0) { f64_of(-4503599627370496) } else {
         if(f64_magnitude(x) == 9218868437227405312) { x } else {
             let l = dd_ln(x);
             if(plain) { l.hi + l.lo } else { let q = dd_div(l, by); q.hi + q.lo }
         }
-    } }
+    }
 }
 // The next float up, as Rust's `next_up`.
 fn f64_next_up(x: f64) -> f64 {
     let b = f64_bits(x);
     if(x != x or { b == 9218868437227405312 }) { x } else {
-        if(f64_magnitude(x) == 0) { f64_of(1) } else { if(b > 0) { f64_of(b + 1) } else { f64_of(b - 1) } }
+        if(f64_magnitude(x) == 0) { f64_of(1) }
+        else if(b > 0) { f64_of(b + 1) } else { f64_of(b - 1) }
     }
 }
 // The float of an `f32`'s fused multiply and add: the sum of the exact
@@ -239,7 +309,8 @@ fn f32_fused(a: f32, b: f32, c: f32) -> f32 {
     let p = widen(a) * widen(b);
     let s = dd_two_sum(p, widen(c));
     let x = s.hi;
-    let odd = if(s.lo != 0.0 and { int_and(f64_bits(x), 1) == 0 } and { f64_magnitude(x) < 9218868437227405312 }) {
+    let odd = if(s.lo != 0.0 and { int_and(f64_bits(x), 1) == 0 }
+        and { f64_magnitude(x) < 9218868437227405312 }) {
         if((s.lo > 0.0) == (x > 0.0)) { f64_of(f64_bits(x) + 1) } else { f64_of(f64_bits(x) - 1) }
     } else { x };
     narrow(odd)
@@ -252,21 +323,38 @@ fn f64_powi(x: f64, n: i32) -> f64 {
     let mut r = 1.0;
     let mut going = true;
     while({ going }) {
-        if(int_and(b, 1i32) != 0i32) { r = r * a } else { () };
+        if(int_and(b, 1i32) != 0i32) { r = r * a };
         b = b / 2i32;
         if(b == 0i32) { going = false } else { a = a * a }
     };
     if(n < 0i32) { 1.0 / r } else { r }
 }
-fn f64_min(a: f64, b: f64) -> f64 { if(a != a) { b } else { if(b != b) { a } else { if(a < b) { a } else { if(b < a) { b } else { if(f64_bits(a) < 0) { a } else { b } } } } } }
-fn f64_max(a: f64, b: f64) -> f64 { if(a != a) { b } else { if(b != b) { a } else { if(a > b) { a } else { if(b > a) { b } else { if(f64_bits(a) < 0) { b } else { a } } } } } }
+fn f64_min(a: f64, b: f64) -> f64 {
+    if(a != a) { b }
+    else if(b != b) { a }
+    else if(a < b) { a } else if(b < a) { b } else if(f64_bits(a) < 0) { a } else { b }
+}
+fn f64_max(a: f64, b: f64) -> f64 {
+    if(a != a) { b }
+    else if(b != b) { a }
+    else if(a > b) { a } else if(b > a) { b } else if(f64_bits(a) < 0) { b } else { a }
+}
 // Of the bits read with their sign, those of a negative number with all
 // but the sign turned over: in the order `total_cmp` puts floats in.
-fn f64_total_key(x: f64) -> i64 { let b = f64_bits(x); if(b < 0) { int_xor(b, 9223372036854775807) } else { b } }
-fn f32_total_key(x: f32) -> i64 { let b = f32_bits(x); if(b >= 2147483648) { 0 - 1 - int_and(b, 2147483647) } else { b } }
-fn float_partial(lt: Bool, gt: Bool, eq: Bool) -> Option<Ordering> { if(lt) { Some(Less) } else { if(gt) { Some(Greater) } else { if(eq) { Some(Equal) } else { None } } } }
+fn f64_total_key(x: f64) -> i64 {
+    let b = f64_bits(x);
+    if(b < 0) { int_xor(b, 9223372036854775807) } else { b }
+}
+fn f32_total_key(x: f32) -> i64 {
+    let b = f32_bits(x);
+    if(b >= 2147483648) { 0 - 1 - int_and(b, 2147483647) } else { b }
+}
+fn float_partial(lt: Bool, gt: Bool, eq: Bool) -> Option<Ordering> {
+    if(lt) { Some(Less) } else if(gt) { Some(Greater) } else if(eq) { Some(Equal) } else { None }
+}
 fn f64_clamp(x: f64, low: f64, high: f64) -> f64 {
-    if(not(low <= high)) { abort("`clamp` of a least value above the greatest, or a NaN") } else { if(x < low) { low } else { if(x > high) { high } else { x } } }
+    if(not(low <= high)) { abort("`clamp` of a least value above the greatest, or a NaN") }
+    else if(x < low) { low } else if(x > high) { high } else { x }
 }
 
 impl f64 {
@@ -296,8 +384,12 @@ impl f64 {
     pub fn is_nan(x: f64) -> Bool { x != x }
     pub fn is_infinite(x: f64) -> Bool { f64_magnitude(x) == 9218868437227405312 }
     pub fn is_finite(x: f64) -> Bool { f64_magnitude(x) < 9218868437227405312 }
-    pub fn is_normal(x: f64) -> Bool { fb_class(f64_bits(x), 52, 2047) == float_category::FpCategory::Normal }
-    pub fn is_subnormal(x: f64) -> Bool { fb_class(f64_bits(x), 52, 2047) == float_category::FpCategory::Subnormal }
+    pub fn is_normal(x: f64) -> Bool {
+        fb_class(f64_bits(x), 52, 2047) == float_category::FpCategory::Normal
+    }
+    pub fn is_subnormal(x: f64) -> Bool {
+        fb_class(f64_bits(x), 52, 2047) == float_category::FpCategory::Subnormal
+    }
     pub fn classify(x: f64) -> float_category::FpCategory { fb_class(f64_bits(x), 52, 2047) }
     pub fn is_sign_negative(x: f64) -> Bool { f64_bits(x) < 0 }
     pub fn is_sign_positive(x: f64) -> Bool { f64_bits(x) >= 0 }
@@ -316,12 +408,18 @@ impl f64 {
     pub fn ln(x: f64) -> f64 { f64_log_by(x, dd(1.0, 0.0), true) }
     pub fn log2(x: f64) -> f64 { f64_log_by(x, dd_ln2(), false) }
     pub fn log10(x: f64) -> f64 { f64_log_by(x, dd_ln10(), false) }
-    pub fn log(x: f64, base: f64) -> f64 { f64_log_by(x, dd(1.0, 0.0), true) / f64_log_by(base, dd(1.0, 0.0), true) }
+    pub fn log(x: f64, base: f64) -> f64 {
+        f64_log_by(x, dd(1.0, 0.0), true) / f64_log_by(base, dd(1.0, 0.0), true)
+    }
     pub fn min(a: f64, b: f64) -> f64 { f64_min(a, b) }
     pub fn max(a: f64, b: f64) -> f64 { f64_max(a, b) }
     pub fn clamp(x: f64, low: f64, high: f64) -> f64 { f64_clamp(x, low, high) }
-    pub fn total_cmp(a: &f64, b: &f64) -> Ordering { ordering_of(f64_total_key(*a), f64_total_key(*b)) }
-    pub fn partial_cmp(a: &f64, b: &f64) -> Option<Ordering> { float_partial(*a < *b, *a > *b, *a == *b) }
+    pub fn total_cmp(a: &f64, b: &f64) -> Ordering {
+        ordering_of(f64_total_key(*a), f64_total_key(*b))
+    }
+    pub fn partial_cmp(a: &f64, b: &f64) -> Option<Ordering> {
+        float_partial(*a < *b, *a > *b, *a == *b)
+    }
     pub fn next_up(x: f64) -> f64 { f64_next_up(x) }
     pub fn next_down(x: f64) -> f64 { 0.0 - f64_next_up(0.0 - x) }
 }
@@ -352,12 +450,18 @@ impl f32 {
     pub fn is_nan(x: f32) -> Bool { x != x }
     pub fn is_infinite(x: f32) -> Bool { int_and(f32_bits(x), 2147483647) == 2139095040 }
     pub fn is_finite(x: f32) -> Bool { int_and(f32_bits(x), 2147483647) < 2139095040 }
-    pub fn is_normal(x: f32) -> Bool { fb_class(f32_bits(x), 23, 255) == float_category::FpCategory::Normal }
-    pub fn is_subnormal(x: f32) -> Bool { fb_class(f32_bits(x), 23, 255) == float_category::FpCategory::Subnormal }
+    pub fn is_normal(x: f32) -> Bool {
+        fb_class(f32_bits(x), 23, 255) == float_category::FpCategory::Normal
+    }
+    pub fn is_subnormal(x: f32) -> Bool {
+        fb_class(f32_bits(x), 23, 255) == float_category::FpCategory::Subnormal
+    }
     pub fn classify(x: f32) -> float_category::FpCategory { fb_class(f32_bits(x), 23, 255) }
     pub fn is_sign_negative(x: f32) -> Bool { f32_bits(x) >= 2147483648 }
     pub fn is_sign_positive(x: f32) -> Bool { f32_bits(x) < 2147483648 }
-    pub fn copysign(x: f32, sign: f32) -> f32 { f32_of(int_or(int_and(f32_bits(x), 2147483647), int_and(f32_bits(sign), 2147483648))) }
+    pub fn copysign(x: f32, sign: f32) -> f32 {
+        f32_of(int_or(int_and(f32_bits(x), 2147483647), int_and(f32_bits(sign), 2147483648)))
+    }
     pub fn signum(x: f32) -> f32 { if(x != x) { x } else { f32::copysign(narrow(1.0), x) } }
     pub fn round_ties_even(x: f32) -> f32 { narrow(f64::round_ties_even(widen(x))) }
     pub fn fract(x: f32) -> f32 { x - trunc(x) }
@@ -372,16 +476,25 @@ impl f32 {
     pub fn ln(x: f32) -> f32 { narrow(f64::ln(widen(x))) }
     pub fn log2(x: f32) -> f32 { narrow(f64::log2(widen(x))) }
     pub fn log10(x: f32) -> f32 { narrow(f64::log10(widen(x))) }
-    pub fn log(x: f32, base: f32) -> f32 { narrow(f64::ln(widen(x))) / narrow(f64::ln(widen(base))) }
+    pub fn log(x: f32, base: f32) -> f32 {
+        narrow(f64::ln(widen(x))) / narrow(f64::ln(widen(base)))
+    }
     pub fn min(a: f32, b: f32) -> f32 { narrow(f64_min(widen(a), widen(b))) }
     pub fn max(a: f32, b: f32) -> f32 { narrow(f64_max(widen(a), widen(b))) }
-    pub fn clamp(x: f32, low: f32, high: f32) -> f32 { narrow(f64_clamp(widen(x), widen(low), widen(high))) }
-    pub fn total_cmp(a: &f32, b: &f32) -> Ordering { ordering_of(f32_total_key(*a), f32_total_key(*b)) }
-    pub fn partial_cmp(a: &f32, b: &f32) -> Option<Ordering> { float_partial(*a < *b, *a > *b, *a == *b) }
+    pub fn clamp(x: f32, low: f32, high: f32) -> f32 {
+        narrow(f64_clamp(widen(x), widen(low), widen(high)))
+    }
+    pub fn total_cmp(a: &f32, b: &f32) -> Ordering {
+        ordering_of(f32_total_key(*a), f32_total_key(*b))
+    }
+    pub fn partial_cmp(a: &f32, b: &f32) -> Option<Ordering> {
+        float_partial(*a < *b, *a > *b, *a == *b)
+    }
     pub fn next_up(x: f32) -> f32 {
         let b = f32_bits(x);
         if(x != x or { b == 2139095040 }) { x } else {
-            if(int_and(b, 2147483647) == 0) { f32_of(1) } else { if(b < 2147483648) { f32_of(b + 1) } else { f32_of(b - 1) } }
+            if(int_and(b, 2147483647) == 0) { f32_of(1) }
+            else if(b < 2147483648) { f32_of(b + 1) } else { f32_of(b - 1) }
         }
     }
     pub fn next_down(x: f32) -> f32 { 0.0f32 - f32::next_up(0.0f32 - x) }

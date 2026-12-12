@@ -1,6 +1,7 @@
 // Linear Ownership Escape Room (8 Puzzles) & Zero-Derive `comptime for_fields` Auto-UI / Auto-JSON (`escape_room`)
 // Compiled directly to WebAssembly (`glorious2-base wasm --lib`).
 
+use std::intrinsics::{int_or, int_shl};
 use std::vec::{Vec};
 use std::comptime::{for_fields, type_name, type_name_of, size_of_val};
 use std::wasm::{wasm_read_str, wasm_write_str};
@@ -67,13 +68,14 @@ impl JsonField for Result<(), ()> {
 fn to_pretty_json<T>(v: &T) -> String {
     let mut out = String::from("{\n");
     let mut first = true;
-    for_fields(v) { name, field =>
-        if(not(first)) { out.push_str(",\n") };
-        first = false;
-        out.push_str("  \"");
-        out.push_str(name);
-        out.push_str("\": ");
-        JsonField::write_json(field, &mut out)
+    for_fields(v) {
+        name, field =>
+            if(not(first)) { out.push_str(",\n") };
+            first = false;
+            out.push_str("  \"");
+            out.push_str(name);
+            out.push_str("\": ");
+            JsonField::write_json(field, &mut out)
     };
     out.push_str("\n}");
     out
@@ -88,22 +90,23 @@ fn to_ui_bundle<T>(v: &T) -> String {
     push_json_escaped(&mut out, type_name::<T>());
     out.push_str(",\"fields\":[");
     let mut first = true;
-    for_fields(v) { name, field =>
-        if(not(first)) { out.push(',') };
-        first = false;
-        let sz = size_of_val(field);
-        total_bytes = total_bytes + sz;
-        out.push_str("{\"name\":");
-        push_json_escaped(&mut out, name);
-        out.push_str(",\"type\":");
-        push_json_escaped(&mut out, type_name_of(field));
-        out.push_str(",\"widget\":");
-        push_json_escaped(&mut out, JsonField::widget_kind(field));
-        out.push_str(",\"bytes\":");
-        out.push_str(format(&sz).as_str());
-        out.push_str(",\"value\":");
-        JsonField::write_json(field, &mut out);
-        out.push('}')
+    for_fields(v) {
+        name, field =>
+            if(not(first)) { out.push(',') };
+            first = false;
+            let sz = size_of_val(field);
+            total_bytes = total_bytes + sz;
+            out.push_str("{\"name\":");
+            push_json_escaped(&mut out, name);
+            out.push_str(",\"type\":");
+            push_json_escaped(&mut out, type_name_of(field));
+            out.push_str(",\"widget\":");
+            push_json_escaped(&mut out, JsonField::widget_kind(field));
+            out.push_str(",\"bytes\":");
+            out.push_str(format(&sz).as_str());
+            out.push_str(",\"value\":");
+            JsonField::write_json(field, &mut out);
+            out.push('}')
     };
     out.push_str("],\"totalFieldBytes\":");
     out.push_str(format(&total_bytes).as_str());
@@ -131,7 +134,12 @@ pub extern "C" fn reflect_render_config_json(
 
 #[export_name = "reflect_gpu_job_json"]
 pub extern "C" fn reflect_gpu_job_json(
-    block_size: i64, grid_blocks: i64, smem_kb: i64, tensor_core: i32, deterministic: i32, max_regs: i64
+    block_size: i64,
+    grid_blocks: i64,
+    smem_kb: i64,
+    tensor_core: i32,
+    deterministic: i32,
+    max_regs: i64
 ) -> i64 {
     let job = GpuKernelJob {
         block_size: block_size,
@@ -152,19 +160,21 @@ pub extern "C" fn reflect_gpu_job_json(
 fn push_json_escaped(out: &mut String, s: &str) {
     let bs = s.as_bytes();
     out.push('"');
-    for(0..bs.len()) { i =>
-        let c = bs[i];
-        if(c == 34u8) { out.push_str("\\\"") }
-        else if(c == 92u8) { out.push_str("\\\\") }
-        else if(c == 10u8) { out.push_str("\\n") }
-        else if(c == 13u8) { out.push_str("\\r") }
-        else if(c == 9u8) { out.push_str("\\t") }
-        else { out.push(c as char) }
+    for(0..bs.len()) {
+        i =>
+            let c = bs[i];
+            if(c == 34u8) { out.push_str("\\\"") }
+            else if(c == 92u8) { out.push_str("\\\\") }
+            else if(c == 10u8) { out.push_str("\\n") }
+            else if(c == 13u8) { out.push_str("\\r") }
+            else if(c == 9u8) { out.push_str("\\t") }
+            else { out.push(c as char) }
     };
     out.push('"')
 }
 
 fn pack_string(s: &str) -> i64 {
+    // SAFETY: JS host passes valid UTF-8 `(ptr, len)` in WASM linear memory for this export.
     let (op, ol) = unsafe { wasm_write_str(s) };
     int_or(int_shl(op as i64, 32i64), ol as i64)
 }
@@ -210,10 +220,11 @@ fn find_pos_in_code(src: &str, needle: &str) -> i64 {
     let clean = strip_line_comments(src);
     if(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
     let limit = clean.len() - nb.len() + 1;
-    for(0..limit) { pos =>
-        if(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
-            return(pos as i64, @find_pos_in_code)
-        };
+    for(0..limit) {
+        pos =>
+            if(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
+                return(pos as i64, @find_pos_in_code)
+            };
     };
     -1i64
 }
@@ -327,26 +338,47 @@ fn verify_result(ok: Bool, code: &str, msg: &str) -> i64 {
 
 #[export_name = "verify_puzzle_json"]
 pub extern "C" fn verify_puzzle_json(id: i32, ptr: i32, len: i32) -> i64 {
+    // SAFETY: JS host passes valid UTF-8 `(ptr, len)` in WASM linear memory for this export.
     let src = unsafe { wasm_read_str(ptr as usize, len as usize) };
     let s = src.as_str();
 
     if(id == 0i32) {
         let closes = count_in_code(s, "close(f)");
         if(closes == 0) {
-            verify_result(false, "E0301", "Linear value `f: File` (`Use<[1, 1]>`) was not consumed before scope exit (0 uses, expected 1).")
+            verify_result(
+                false,
+                "E0301",
+                "Linear value `f: File` (`Use<[1, 1]>`) was not consumed before scope exit (0 uses, expected 1)."
+            )
         } else if(closes > 1) {
-            verify_result(false, "E0302", "Linear value `f: File` was consumed more than once (use-after-move).")
+            verify_result(
+                false,
+                "E0302",
+                "Linear value `f: File` was consumed more than once (use-after-move)."
+            )
         } else {
-            verify_result(true, "PASS", "Linear check passed: `f: File` is consumed exactly once via `close(f)`.")
+            verify_result(
+                true,
+                "PASS",
+                "Linear check passed: `f: File` is consumed exactly once via `close(f)`."
+            )
         }
     } else if(id == 1i32) {
         let closes = count_in_code(s, "close(f)");
         if(closes > 1) {
-            verify_result(false, "E0302", "Double-consume error: linear `f: File` moved twice into `close(f)`.")
+            verify_result(
+                false,
+                "E0302",
+                "Double-consume error: linear `f: File` moved twice into `close(f)`."
+            )
         } else if(closes == 0) {
             verify_result(false, "E0301", "Linear `f: File` leaked (must be closed once).")
         } else {
-            verify_result(true, "PASS", "Linear check passed: double-close eliminated; `f` consumed exactly once.")
+            verify_result(
+                true,
+                "PASS",
+                "Linear check passed: double-close eliminated; `f` consumed exactly once."
+            )
         }
     } else if(id == 2i32) {
         let closes = count_in_code(s, "close(f)");
@@ -356,11 +388,19 @@ pub extern "C" fn verify_puzzle_json(id: i32, ptr: i32, len: i32) -> i64 {
         if(closes == 0) {
             verify_result(false, "E0301", "Linear `f: File` leaked in all branches.")
         } else if(has_else and { closes == 1 } and { p_close < p_else }) {
-            verify_result(false, "E0303", "Branch ownership mismatch: `f: File` is consumed in the `if` branch but leaked in `else`!")
+            verify_result(
+                false,
+                "E0303",
+                "Branch ownership mismatch: `f: File` is consumed in the `if` branch but leaked in `else`!"
+            )
         } else if(closes > 2) {
             verify_result(false, "E0302", "Linear `f: File` consumed too many times.")
         } else {
-            verify_result(true, "PASS", "Branch-balanced linearity verified: every path consumes `f: File` exactly once.")
+            verify_result(
+                true,
+                "PASS",
+                "Branch-balanced linearity verified: every path consumes `f: File` exactly once."
+            )
         }
     } else if(id == 3i32) {
         let commits = count_in_code(s, "commit(tx)");
@@ -368,30 +408,58 @@ pub extern "C" fn verify_puzzle_json(id: i32, ptr: i32, len: i32) -> i64 {
         if(commits == 0) {
             verify_result(false, "E0303", "Success branch must consume `tx` via `commit(tx)`.")
         } else if(rollbacks == 0) {
-            verify_result(false, "E0303", "Error branch leaked linear `tx: Tx` — call `rollback(tx)`!")
+            verify_result(
+                false,
+                "E0303",
+                "Error branch leaked linear `tx: Tx` — call `rollback(tx)`!"
+            )
         } else if(commits + rollbacks > 2) {
             verify_result(false, "E0302", "Linear `tx: Tx` consumed more than once on a path.")
         } else {
-            verify_result(true, "PASS", "Linear transaction protocol verified: `tx` commits on success and rolls back on error.")
+            verify_result(
+                true,
+                "PASS",
+                "Linear transaction protocol verified: `tx` commits on success and rolls back on error."
+            )
         }
     } else if(id == 4i32) {
         let fins = count_in_code(s, "finish(stream)");
         if(fins == 0) {
-            verify_result(false, "E0301", "Linear QUIC `stream: SendStream` dropped without `finish(stream)` — peer would hang waiting for FIN!")
+            verify_result(
+                false,
+                "E0301",
+                "Linear QUIC `stream: SendStream` dropped without `finish(stream)` — peer would hang waiting for FIN!"
+            )
         } else if(fins > 1) {
             verify_result(false, "E0302", "Linear QUIC `stream: SendStream` finished twice.")
         } else {
-            verify_result(true, "PASS", "QUIC FIN protocol verified: `SendStream` cleanly finalized via `finish(stream)`.")
+            verify_result(
+                true,
+                "PASS",
+                "QUIC FIN protocol verified: `SendStream` cleanly finalized via `finish(stream)`."
+            )
         }
     } else if(id == 5i32) {
         let p_write = find_pos_in_code(s, "write(&mut slot");
         let p_read = find_pos_in_code(s, "assume_init(slot)");
         if(p_read < 0i64) {
-            verify_result(false, "E0301", "Expected `assume_init(slot)` to extract the initialized value.")
+            verify_result(
+                false,
+                "E0301",
+                "Expected `assume_init(slot)` to extract the initialized value."
+            )
         } else if(p_write < 0i64 or { p_write > p_read }) {
-            verify_result(false, "E0410", "Uninitialized read: `slot` must be initialized with `write(&mut slot, ...)` before `assume_init(slot)`!")
+            verify_result(
+                false,
+                "E0410",
+                "Uninitialized read: `slot` must be initialized with `write(&mut slot, ...)` before `assume_init(slot)`!"
+            )
         } else {
-            verify_result(true, "PASS", "Init-before-read verified: `MaybeUninit` written before `assume_init(slot)`.")
+            verify_result(
+                true,
+                "PASS",
+                "Init-before-read verified: `MaybeUninit` written before `assume_init(slot)`."
+            )
         }
     } else if(id == 6i32) {
         let legacy_tok = String::from("{");
@@ -399,22 +467,43 @@ pub extern "C" fn verify_puzzle_json(id: i32, ptr: i32, len: i32) -> i64 {
         lt.push('|');
         let has_legacy = count_in_code(s, lt.as_str()) > 0;
         let has_println = count_in_code(s, "println(") > 0;
-        let has_console_eff = count_in_code(s, "/ {Console}") > 0 or { count_in_code(s, "/ Console") > 0 };
+        let has_console_eff = count_in_code(s, "/ {Console}") > 0
+            or { count_in_code(s, "/ Console") > 0 };
         if(has_legacy) {
-            verify_result(false, "E0001", "Legacy pipe-brace effect row syntax is forbidden — use `/ {Console}` or `/ {}`!")
+            verify_result(
+                false,
+                "E0001",
+                "Legacy pipe-brace effect row syntax is forbidden — use `/ {Console}` or `/ {}`!"
+            )
         } else if(has_println and { not(has_console_eff) }) {
-            verify_result(false, "E0215", "Effect violation: `println` requires `Console`, which is not in effect row `/ {}`.")
+            verify_result(
+                false,
+                "E0215",
+                "Effect violation: `println` requires `Console`, which is not in effect row `/ {}`."
+            )
         } else {
-            verify_result(true, "PASS", "Effect row verified: function body matches declared effect row cleanly!")
+            verify_result(
+                true,
+                "PASS",
+                "Effect row verified: function body matches declared effect row cleanly!"
+            )
         }
     } else {
         let freed = count_in_code(s, "free_gpu(buf)") + count_in_code(s, "GpuSoa::free(buf)");
         if(freed == 0) {
-            verify_result(false, "E0301", "Linear VRAM leak: `buf: GpuSoa` (`Use<[1, 1]>`) was not freed via `free_gpu(buf)`!")
+            verify_result(
+                false,
+                "E0301",
+                "Linear VRAM leak: `buf: GpuSoa` (`Use<[1, 1]>`) was not freed via `free_gpu(buf)`!"
+            )
         } else if(freed > 1) {
             verify_result(false, "E0302", "Double-free of linear `GpuSoa` VRAM slab!")
         } else {
-            verify_result(true, "PASS", "Linear GPU ownership verified: `GpuSoa` VRAM slab freed exactly once.")
+            verify_result(
+                true,
+                "PASS",
+                "Linear GPU ownership verified: `GpuSoa` VRAM slab freed exactly once."
+            )
         }
     }
 }

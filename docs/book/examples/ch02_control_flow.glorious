@@ -7,7 +7,7 @@ where L: Label<T> {
 
 fn lookup_port(name: &str) -> Option<i64> {
     if(name == "http") { Some(80) }
-    else { if(name == "https") { Some(443) } else { None } }
+    else if(name == "https") { Some(443) } else { None }
 }
 
 fn validate_port(p: i64) -> Result<i64, &str> {
@@ -16,20 +16,21 @@ fn validate_port(p: i64) -> Result<i64, &str> {
 }
 
 fn resolve_port(primary: &str, fallback: &str) -> i64 {
-    lookup_port(primary)
-        and { p => match(validate_port(p)) { Ok(v) => Some(v), Err(_) => None } }
+    lookup_port(primary) and { p => match(validate_port(p)) { Ok(v) => Some(v), Err(_) => None } }
         or { lookup_port(fallback) }
-        else { 8080 }
+    else { 8080 }
 }
 
 fn find_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
     @search {
-        for(0usize..limit) { a =>
-            for(0usize..limit) { b =>
-                if(a < b and { a + b == target }) {
-                    return(Some((a, b)), @search)
-                };
-            }
+        for(0usize..limit) {
+            a =>
+                for(0usize..limit) {
+                    b =>
+                        if(a < b and { a + b == target }) {
+                            return(Some((a, b)), @search)
+                        };
+                }
         };
         None
     }

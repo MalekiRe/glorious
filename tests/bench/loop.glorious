@@ -1,6 +1,5 @@
 fn main() -> i64 {
-    let mut i = 0;
     let mut s = 0;
-    while({ i < 50000000 }) { s = s + i * i % 7; i = i + 1 };
+    for(0..50000000) { i => s = s + i * i % 7 };
     s
 }

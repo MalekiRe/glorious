@@ -204,23 +204,22 @@ fn inner_breaks(d: &mut Docs) -> Doc {
 
 fn show(d: &Docs, name: &str, x: Doc) / {std::host::Console} {
     let widths = [20, 40, 100];
-    let mut i = 0;
-    while({ i < 3 }) {
+    for(0..3) { i =>
         let w = widths[i];
         let mut out = String::from("--- ");
-        out.push_str(name); out.push_str(" at "); out.push_str(w.to_string().as_str()); out.push_str("\n");
+        out.push_str(name);
+        out.push_str(" at ");
+        out.push_str(w.to_string().as_str());
+        out.push_str("\n");
         out.push_str(Docs::render(d, x, w).as_str());
-        println(out);
-        i = i + 1
-    }
+        println(out) }
 }
 
 // A big document: a function of `n` statements, each a call with a call in
 // it, every call broken at width 20 and flat at 100.
 fn big(d: &mut Docs, n: i64) -> Doc {
     let mut stmts = Vec::new();
-    let mut i = 0;
-    while({ i < n }) {
+    for(0..n) { i =>
         let item = Docs::text(d, "item");
         let num = Docs::text(d, i.to_string().as_str());
         let a = Docs::text(d, "left_value");
@@ -228,9 +227,7 @@ fn big(d: &mut Docs, n: i64) -> Doc {
         let inner = call(d, "combine", Vec::from_array([a, b]));
         let c = call(d, "process", Vec::from_array([item, num, inner]));
         let s = block(d, Vec::from_array([c]));
-        Vec::push(&mut stmts, s);
-        i = i + 1
-    };
+        Vec::push(&mut stmts, s) };
     let head = Docs::text(d, "fn big() ");
     let b = body(d, stmts);
     Docs::cat(d, head, b)
@@ -262,14 +259,12 @@ fn main() -> i64 {
     let mut lines = String::from("big: ");
     lines.push_str(Docs::size(&g).to_string().as_str()); lines.push_str(" nodes");
     let ws = [20, 100];
-    let mut i = 0;
-    while({ i < 2 }) {
+    for(0..2) { i =>
         let out = Docs::render(&g, root, ws[i]);
         lines.push_str("; at "); lines.push_str(ws[i].to_string().as_str());
         lines.push_str(": "); lines.push_str(out.len().to_string().as_str());
-        lines.push_str(" bytes, digest "); lines.push_str(digest(out.as_str()).to_string().as_str());
-        i = i + 1
-    };
+        lines.push_str(" bytes, digest ");
+        lines.push_str(digest(out.as_str()).to_string().as_str()) };
     println(lines);
     0
 }

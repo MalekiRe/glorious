@@ -39,22 +39,47 @@ struct Velocity(i64)
 struct Log(Vec<i64>)
 struct Enabled(Bool)
 
-fn triple(value: &mut Single<(&mut Value,), (With<Global>,)>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 * 3;, None => () } }
-fn add_two(values: &mut Query<(&mut Value,), (Without<Global>,)>) { values.for_each() { (mut v,) => v.0 = v.0 + 2; } }
-
-fn mix(value: &mut Single<(&mut Value,), (With<Global>,)>, values: &mut Query<(&mut Value,), (Without<Global>,)>) {
-    match(value.get_mut()) {
-        Some((mut global,)) => values.for_each() { (mut ordinary,) => global.0 = global.0 + ordinary.0; ordinary.0 = ordinary.0 + global.0; };,
-        None => ()
-    }
+fn triple(value: &mut Single<(&mut Value,), (With<Global>,)>) {
+    if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 * 3 }; ()
+}
+fn add_two(values: &mut Query<(&mut Value,), (Without<Global>,)>) {
+    values.for_each() { (mut v,) => v.0 = v.0 + 2; }
 }
 
-fn step_of(step: &mut Single<(&Step,), ()>) -> i64 { match(step.get_mut()) { Some((s,)) => s.0, None => 0 } }
-fn move_by(step: &mut Single<(&Step,), ()>, query: &mut Query<(&mut Position,), ()>) { let by = step_of(step); query.for_each() { (mut p,) => p.0 = p.0 + by; } }
-fn scale_by(step: &mut Single<(&Step,), ()>, query: &mut Query<(&mut Velocity,), ()>) { let by = step_of(step); query.for_each() { (mut v,) => v.0 = v.0 * by; } }
-fn integrate(query: &mut Query<(&mut Position, &Velocity), ()>) { query.for_each() { mut p, v => p.0 = p.0 + v.0; } }
+fn mix(
+    value: &mut Single<(&mut Value,), (With<Global>,)>,
+    values: &mut Query<(&mut Value,), (Without<Global>,)>
+) {
+    if(value.get_mut()) { __v =>
+        let (mut global,) = __v;
+        values.for_each() {
+            (mut ordinary,) =>
+                global.0 = global.0 + ordinary.0;
+                ordinary.0 = ordinary.0 + global.0;
+        } };
+    ()
+}
 
-fn every_other(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), ()>, query: &mut Query<(&Value,), ()>) -> Bool {
+fn step_of(step: &mut Single<(&Step,), ()>) -> i64 {
+    match(step.get_mut()) { Some((s,)) => s.0, None => 0 }
+}
+fn move_by(step: &mut Single<(&Step,), ()>, query: &mut Query<(&mut Position,), ()>) {
+    let by = step_of(step);
+    query.for_each() { (mut p,) => p.0 = p.0 + by; }
+}
+fn scale_by(step: &mut Single<(&Step,), ()>, query: &mut Query<(&mut Velocity,), ()>) {
+    let by = step_of(step);
+    query.for_each() { (mut v,) => v.0 = v.0 * by; }
+}
+fn integrate(query: &mut Query<(&mut Position, &Velocity), ()>) {
+    query.for_each() { mut p, v => p.0 = p.0 + v.0; }
+}
+
+fn every_other(
+    calls: &mut Local<i64>,
+    enabled: &mut Single<(&Enabled,), ()>,
+    query: &mut Query<(&Value,), ()>
+) -> Bool {
     calls.0 = calls.0 + 1;
     let on = match(enabled.get_mut()) { Some((e,)) => e.0, None => false };
     let mut any = false;
@@ -64,19 +89,28 @@ fn every_other(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), ()>, qu
 fn record(calls: &mut Local<i64>, log: &mut Single<(&mut Log,), ()>) {
     calls.0 = calls.0 + 1;
     let n = calls.0;
-    match(log.get_mut()) { Some((mut l,)) => Vec::push(&mut l.0, n);, None => () }
+    if(log.get_mut()) { __v => let (mut l,) = __v; Vec::push(&mut l.0, n) }; ()
 }
 
-fn value<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Value> { match(world.get<Value>(e)) { Some(v) => v.0, None => 0 - 1 } }
+fn value<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Value> {
+    match(world.get<Value>(e)) { Some(v) => v.0, None => 0 - 1 }
+}
 fn logged<S>(world: &World<S>, e: Entity) -> String where S: ecs::Get<Log> {
     match(world.get<Log>(e)) { Some(l) => std::text::join(clone(&l.0), " "), None => String::new() }
 }
-fn set_enabled<S>(world: &mut World<S>, e: Entity, to: Bool) where S: ecs::Get<Enabled> { match(world.get_mut<Enabled>(e)) { Some(mut x) => x.0 = to;, None => () } }
-fn set_value<S>(world: &mut World<S>, e: Entity, to: i64) where S: ecs::Get<Value> { match(world.get_mut<Value>(e)) { Some(mut x) => x.0 = to;, None => () } }
+fn set_enabled<S>(world: &mut World<S>, e: Entity, to: Bool) where S: ecs::Get<Enabled> {
+    if(world.get_mut<Enabled>(e)) { __v => let mut x = __v; x.0 = to }; ()
+}
+fn set_value<S>(world: &mut World<S>, e: Entity, to: i64) where S: ecs::Get<Value> {
+    if(world.get_mut<Value>(e)) { __v => let mut x = __v; x.0 = to }; ()
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<Value>().register<Global>()
-        .add_systems(Update, parallel((triple, add_two))).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Global>()
+        .add_systems(Update, parallel((triple, add_two)))
+        .build();
     let global = app.world.spawn_bundle((Value(5), Global));
     let ordinary = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
@@ -92,8 +126,12 @@ fn main() -> i64 {
     println(value(&app.world, ordinary));
     println("--");
 
-    let mut app = App::new().register<Step>().register<Position>().register<Velocity>()
-        .add_systems(Update, (parallel((move_by, scale_by)), integrate).chain()).build();
+    let mut app = App::new()
+        .register<Step>()
+        .register<Position>()
+        .register<Velocity>()
+        .add_systems(Update, (parallel((move_by, scale_by)), integrate).chain())
+        .build();
     let global = app.world.spawn_bundle((Step(3),));
     let entity = app.world.spawn_bundle((Position(1), Velocity(2)));
     app.emit(&Update);
@@ -102,8 +140,12 @@ fn main() -> i64 {
     println(match(app.world.get<Step>(global)) { Some(s) => s.0, None => 0 });
     println("--");
 
-    let mut app = App::new().register<Log>().register<Enabled>().register<Value>()
-        .add_systems(Update, (record, (record, record).chain()).run_if(every_other)).build();
+    let mut app = App::new()
+        .register<Log>()
+        .register<Enabled>()
+        .register<Value>()
+        .add_systems(Update, (record, (record, record).chain()).run_if(every_other))
+        .build();
     let global = app.world.spawn_bundle((Log(Vec::new()), Enabled(true)));
     let entity = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);

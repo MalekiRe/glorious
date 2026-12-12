@@ -23,19 +23,18 @@ fn add(out: &mut Vec<(usize, usize)>, from: usize, to: usize) {
 fn around(s: &Source, owner: &Vec<usize>, up: &Vec<usize>, at: usize) -> Vec<(usize, usize)> {
     let t = &s.tree;
     let mut out: Vec<(usize, usize)> = Vec::new();
-    match(token_under(t, at)) {
-        None => (),
-        Some(i) =>
-            let tok = t.tokens[i];
-            if(tok.kind != TokenKind::Space) { add(&mut out, tok.start, tok.end) } else { add(&mut out, at, at) };
-            let mut n = owner[i];
-            let mut going = true;
-            while({ going }) {
-                let (from, to) = Tree::span(t, n);
-                add(&mut out, from, to);
-                if(n == 0) { going = false } else { n = up[n] }
-            }
-    };
+    if(token_under(t, at)) { i =>
+        let tok = t.tokens[i];
+        if(tok.kind != TokenKind::Space) { add(&mut out, tok.start, tok.end) } else {
+            add(&mut out, at, at)
+        };
+        let mut n = owner[i];
+        let mut going = true;
+        while({ going }) {
+            let (from, to) = Tree::span(t, n);
+            add(&mut out, from, to);
+            if(n == 0) { going = false } else { n = up[n] }
+        } };
     add(&mut out, 0, t.text.len());
     out
 }
@@ -52,9 +51,10 @@ pub fn selection_ranges(s: &Source, positions: &Vec<Json>) -> Json {
     let owner = owners(&s.tree);
     let up = parents(&s.tree);
     let mut out = Vec::with_capacity(positions.len());
-    for(0..positions.len()) { k =>
-        let spans = around(s, &owner, &up, byte_at(s, &positions[k]));
-        Vec::push(&mut out, chain(s, &spans, 0))
+    for(0..positions.len()) {
+        k =>
+            let spans = around(s, &owner, &up, byte_at(s, &positions[k]));
+            Vec::push(&mut out, chain(s, &spans, 0))
     };
     Json::Array(out)
 }

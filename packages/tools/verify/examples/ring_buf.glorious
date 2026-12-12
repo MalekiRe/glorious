@@ -47,17 +47,11 @@ pub fn status_count(s: Status) -> usize {
 }
 
 pub fn unwrap_opt(o: Option<usize>, fallback: usize) -> usize {
-    match(o) {
-        Some(v) => v,
-        None => fallback
-    }
+    o else { fallback }
 }
 
 pub fn unwrap_res(r: Result<usize, usize>) -> usize {
-    match(r) {
-        Ok(v) => v,
-        Err(e) => e
-    }
+    r else { e => e }
 }
 
 pub fn swap_pair(p: (usize, usize)) -> (usize, usize) {

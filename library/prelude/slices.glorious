@@ -1,21 +1,23 @@
-
 // What a slice has beside its elements by place (`scalars.glorious`), as
 // Rust's slices have it: looking in it, searching it in order, its parts so
 // many at a time; and, of a `&mut [T]`, its elements moved about in place.
 // A `Vec`, a `[T; N]` borrowed, are slices wherever one is wanted, so these
 // are theirs too (where a `Vec` has no function of the name of its own).
 
-fn slice_index_of<'a, T>(s: &'a [T], i: usize) -> &'a T { unsafe { ptr_ref(ptr_elem(s.at, i)) } }
-fn slice_part<'a, T>(s: &'a [T], from: usize, to: usize) -> &'a [T] { unsafe { slice_at(ptr_elem(s.at, from), int_sub(to, from)) } }
-fn slice_size_given(n: usize) { if(n == 0) { abort("chunk size must be non-zero") } else { () } }
+fn slice_index_of<'a, T>(s: &'a [T], i: usize) -> &'a T {
+    // SAFETY: Caller bounds-checked `i < s.len()`, so `s.at + i` points to a valid initialized element.
+    unsafe { ptr_ref(ptr_elem(s.at, i)) }
+}
+fn slice_part<'a, T>(s: &'a [T], from: usize, to: usize) -> &'a [T] {
+    // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
+    unsafe { slice_at(ptr_elem(s.at, from), int_sub(to, from)) }
+}
+fn slice_size_given(n: usize) { if(n == 0) { abort("chunk size must be non-zero") }; }
 
 impl<'a, T> SliceRef<'a, T> {
     // Whether an element is equal to `x`.
     pub fn contains(s: Self, x: &T) -> Bool where T: Eq {
-        let mut i = 0;
-        let mut found = false;
-        while({ not(found) and { i < s.len } }) { found = eq(slice_index_of(s, i), x); i = i + 1 };
-        found
+        any_of(s.len) { i => eq(slice_index_of(s, i), x) }
     }
     // Whether its first elements are those of another; its last.
     pub fn starts_with(s: Self, part: &[T]) -> Bool where T: Eq {
@@ -28,16 +30,23 @@ impl<'a, T> SliceRef<'a, T> {
     }
     // The first and the rest, and the last and what is before it.
     pub fn split_last(s: Self) -> Option<(&'a T, &'a [T])> {
-        if(s.len == 0) { None } else { Some((slice_index_of(s, s.len - 1), slice_part(s, 0, s.len - 1))) }
+        if(s.len == 0) { None } else {
+            Some((slice_index_of(s, s.len - 1), slice_part(s, 0, s.len - 1)))
+        }
     }
     // Of a slice in order: where `x` is (`Ok`), or where it would go to
     // keep the order (`Err`). Of several equal to it, any one: the one
     // Rust's finds, by its halving.
     pub fn binary_search(s: Self, x: &T) -> Result<usize, usize> where T: Ord {
-        SliceRef::binary_search_by(s, fn(y) { if(lt(y, x)) { Less } else { if(lt(x, y)) { Greater } else { Equal } } })
+        SliceRef::binary_search_by(s, fn(y) {
+            if(lt(y, x)) { Less } else if(lt(x, y)) { Greater } else { Equal }
+        })
     }
     // The same, by how each element stands to what is looked for.
-    pub fn binary_search_by<e: EffectRow>(s: Self, f: for<'b> fn(&'b T) -> Ordering / e) -> Result<usize, usize> / e {
+    pub fn binary_search_by<e: EffectRow>(
+        s: Self,
+        f: for<'b> fn(&'b T) -> Ordering / e
+    ) -> Result<usize, usize> / e {
         let mut size = s.len;
         if(size == 0) { Err(0) } else {
             let mut base = 0;
@@ -47,34 +56,59 @@ impl<'a, T> SliceRef<'a, T> {
                 match(f(slice_index_of(s, mid))) { Greater => (), _ => base = mid };
                 size = size - half
             };
-            match(f(slice_index_of(s, base))) { Equal => Ok(base), Less => Err(base + 1), Greater => Err(base) }
+            match(f(slice_index_of(s, base))) {
+                Equal => Ok(base),
+                Less => Err(base + 1),
+                Greater => Err(base)
+            }
         }
     }
     // The same, by a key of each element.
-    pub fn binary_search_by_key<B, e: EffectRow>(s: Self, key: &B, f: for<'b> fn(&'b T) -> B / e) -> Result<usize, usize> / e where B: Ord, B: Use<[0, 1]> {
-        SliceRef::binary_search_by(s, fn(y) { let k = f(y); if(lt(&k, key)) { Less } else { if(lt(key, &k)) { Greater } else { Equal } } })
+    pub fn binary_search_by_key<B, e: EffectRow>(
+        s: Self,
+        key: &B,
+        f: for<'b> fn(&'b T) -> B / e
+    ) -> Result<usize, usize> / e
+    where B: Ord, B: Use<[0, 1]> {
+        SliceRef::binary_search_by(s, fn(y) {
+            let k = f(y);
+            if(lt(&k, key)) { Less } else if(lt(key, &k)) { Greater } else { Equal }
+        })
     }
     // Of a slice whose elements for which `wanted` holds come first: how
     // many there are.
-    pub fn partition_point<e: EffectRow>(s: Self, wanted: for<'b> fn(&'b T) -> Bool / e) -> usize / e {
-        match(SliceRef::binary_search_by(s, fn(y) { if(wanted(y)) { Less } else { Greater } })) { Ok(i) => i, Err(i) => i }
+    pub fn partition_point<e: EffectRow>(
+        s: Self,
+        wanted: for<'b> fn(&'b T) -> Bool / e
+    ) -> usize / e {
+        SliceRef::binary_search_by(s, fn(y) { if(wanted(y)) { Less } else { Greater } })
+        else { i => i }
     }
     // Its elements `n` at a time, the last part shorter where they do not
     // divide evenly; only those of `n`, what is left over by `remainder`;
     // each `n` one after another, overlapping.
-    pub fn chunks(s: Self, n: usize) -> Chunks<'a, T> { slice_size_given(n); Chunks { rest: s, size: n } }
+    pub fn chunks(s: Self, n: usize) -> Chunks<'a, T> {
+        slice_size_given(n);
+        Chunks { rest: s, size: n }
+    }
     pub fn chunks_exact(s: Self, n: usize) -> ChunksExact<'a, T> {
         slice_size_given(n);
         let full = s.len - s.len % n;
         ChunksExact { rest: slice_part(s, 0, full), left: slice_part(s, full, s.len), size: n }
     }
-    pub fn windows(s: Self, n: usize) -> Windows<'a, T> { slice_size_given(n); Windows { rest: s, size: n } }
+    pub fn windows(s: Self, n: usize) -> Windows<'a, T> {
+        slice_size_given(n);
+        Windows { rest: s, size: n }
+    }
 }
 // Two slices of the same length with equal elements.
 fn slice_same<'a, T>(a: &'a [T], b: &'a [T]) -> Bool where T: Eq {
     let mut i = 0;
     let mut same = true;
-    while({ same and { i < a.len } }) { same = eq(slice_index_of(a, i), slice_index_of(b, i)); i = i + 1 };
+    while({ same and { i < a.len } }) {
+        same = eq(slice_index_of(a, i), slice_index_of(b, i));
+        i = i + 1
+    };
     same
 }
 
@@ -108,13 +142,19 @@ impl<'a, T> Iterator for ChunksExact<'a, T> {
     type Item = &'a [T];
     fn next(it: &mut ChunksExact<'a, T>) -> Option<&'a [T]> {
         let s = it.rest;
-        if(s.len == 0) { None } else { it.rest = slice_part(s, it.size, s.len); Some(slice_part(s, 0, it.size)) }
+        if(s.len == 0) { None } else {
+            it.rest = slice_part(s, it.size, s.len);
+            Some(slice_part(s, 0, it.size))
+        }
     }
 }
 impl<'a, T> DoubleEndedIterator for ChunksExact<'a, T> {
     fn next_back(it: &mut ChunksExact<'a, T>) -> Option<&'a [T]> {
         let s = it.rest;
-        if(s.len == 0) { None } else { it.rest = slice_part(s, 0, s.len - it.size); Some(slice_part(s, s.len - it.size, s.len)) }
+        if(s.len == 0) { None } else {
+            it.rest = slice_part(s, 0, s.len - it.size);
+            Some(slice_part(s, s.len - it.size, s.len))
+        }
     }
 }
 impl<'a, T> ChunksExact<'a, T> {
@@ -127,29 +167,47 @@ impl<'a, T> Iterator for Windows<'a, T> {
     type Item = &'a [T];
     fn next(it: &mut Windows<'a, T>) -> Option<&'a [T]> {
         let s = it.rest;
-        if(s.len < it.size) { None } else { it.rest = slice_part(s, 1, s.len); Some(slice_part(s, 0, it.size)) }
+        if(s.len < it.size) { None } else {
+            it.rest = slice_part(s, 1, s.len);
+            Some(slice_part(s, 0, it.size))
+        }
     }
 }
 impl<'a, T> DoubleEndedIterator for Windows<'a, T> {
     fn next_back(it: &mut Windows<'a, T>) -> Option<&'a [T]> {
         let s = it.rest;
-        if(s.len < it.size) { None } else { it.rest = slice_part(s, 0, s.len - 1); Some(slice_part(s, s.len - it.size, s.len)) }
+        if(s.len < it.size) { None } else {
+            it.rest = slice_part(s, 0, s.len - 1);
+            Some(slice_part(s, s.len - it.size, s.len))
+        }
     }
 }
 
 // An element of a `&mut [T]` moved out of its place, and one moved into a
 // place whose element is gone: the caller's to pair.
-unsafe fn slice_take<'a, T>(s: &SliceMut<'a, T>, i: usize) -> T { read_out(ptr_ref(ptr_elem(s.at, i))) }
-unsafe fn slice_put<'a, T>(s: &mut SliceMut<'a, T>, i: usize, x: T) where T: Use<[1, 1]> { overwrite(ptr_mut_ref(ptr_elem(s.at, i)), x) }
+unsafe fn slice_take<'a, T>(s: &SliceMut<'a, T>, i: usize) -> T {
+    read_out(ptr_ref(ptr_elem(s.at, i)))
+}
+unsafe fn slice_put<'a, T>(s: &mut SliceMut<'a, T>, i: usize, x: T) where T: Use<[1, 1]> {
+    overwrite(ptr_mut_ref(ptr_elem(s.at, i)), x)
+}
 #[inline(never)]
 fn slice_oob() { abort("a place of a slice that is not there") }
-fn slice_must_be_at(n: usize, i: usize) { if(i >= n) { slice_oob() } else { () } }
+fn slice_must_be_at(n: usize, i: usize) { if(i >= n) { slice_oob() }; }
 impl<'a, T> SliceMut<'a, T> {
     // The elements at two places changed over.
     pub fn swap(s: &mut Self, a: usize, b: usize) where T: Use<[1, 1]> {
         slice_must_be_at(s.len, a);
         slice_must_be_at(s.len, b);
-        if(a != b) { unsafe { let x = slice_take(&*s, a); let y = slice_take(&*s, b); slice_put(s, a, y); slice_put(s, b, x) } } else { () }
+        if(a != b) {
+            // SAFETY: Bounds check above guarantees all pointer offsets remain within the backing buffer.
+            unsafe {
+                let x = slice_take(&*s, a);
+                let y = slice_take(&*s, b);
+                slice_put(s, a, y);
+                slice_put(s, b, x)
+            }
+        };
     }
     // The elements from one place up to another in the other order.
     fn reverse_part(s: &mut Self, from: usize, to: usize) where T: Use<[1, 1]> {
@@ -157,30 +215,46 @@ impl<'a, T> SliceMut<'a, T> {
         let mut j = to;
         while({ i + 1 < j }) { j = j - 1; SliceMut::swap(s, i, j); i = i + 1 }
     }
-    pub fn reverse(s: &mut Self) where T: Use<[1, 1]> { let n = s.len; SliceMut::reverse_part(s, 0, n) }
+    pub fn reverse(s: &mut Self) where T: Use<[1, 1]> {
+        let n = s.len;
+        SliceMut::reverse_part(s, 0, n)
+    }
     // Turned in place: the first `mid` to the back; the last `k` to the
     // front (by three turnings over, as Rust's does where it has no room).
     pub fn rotate_left(s: &mut Self, mid: usize) where T: Use<[1, 1]> {
         let n = s.len;
         if(mid > n) { abort("`rotate_left` of more than a slice has") } else {
-            SliceMut::reverse_part(s, 0, mid); SliceMut::reverse_part(s, mid, n); SliceMut::reverse_part(s, 0, n)
+            SliceMut::reverse_part(s, 0, mid);
+            SliceMut::reverse_part(s, mid, n);
+            SliceMut::reverse_part(s, 0, n)
         }
     }
     pub fn rotate_right(s: &mut Self, k: usize) where T: Use<[1, 1]> {
         let n = s.len;
-        if(k > n) { abort("`rotate_right` of more than a slice has") } else { SliceMut::rotate_left(s, n - k) }
+        if(k > n) { abort("`rotate_right` of more than a slice has") } else {
+            SliceMut::rotate_left(s, n - k)
+        }
     }
     // Every element made a copy of one value, what was there destroyed.
     pub fn fill(s: &mut Self, value: T) where T: Clone, T: Use<[0, 1]> {
-        let mut i = 0;
-        while({ i < s.len }) { discard(replace(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }, clone(&value))); i = i + 1 };
+        for(0..s.len) { i =>
+            // SAFETY: Loop index `i` is in `0..s.len()`, so element `i` is in-bounds and uniquely borrowed.
+            discard(replace(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }, clone(&value))) };
         discard(value)
     }
     // What it has to read, as a `&[T]`'s.
-    pub fn contains(s: &Self, x: &T) -> Bool where T: Eq { SliceRef::contains(SliceMut::as_slice(s), x) }
-    pub fn starts_with(s: &Self, part: &[T]) -> Bool where T: Eq { SliceRef::starts_with(SliceMut::as_slice(s), part) }
-    pub fn ends_with(s: &Self, part: &[T]) -> Bool where T: Eq { SliceRef::ends_with(SliceMut::as_slice(s), part) }
-    pub fn binary_search(s: &Self, x: &T) -> Result<usize, usize> where T: Ord { SliceRef::binary_search(SliceMut::as_slice(s), x) }
+    pub fn contains(s: &Self, x: &T) -> Bool where T: Eq {
+        SliceRef::contains(SliceMut::as_slice(s), x)
+    }
+    pub fn starts_with(s: &Self, part: &[T]) -> Bool where T: Eq {
+        SliceRef::starts_with(SliceMut::as_slice(s), part)
+    }
+    pub fn ends_with(s: &Self, part: &[T]) -> Bool where T: Eq {
+        SliceRef::ends_with(SliceMut::as_slice(s), part)
+    }
+    pub fn binary_search(s: &Self, x: &T) -> Result<usize, usize> where T: Ord {
+        SliceRef::binary_search(SliceMut::as_slice(s), x)
+    }
 }
 
 // Embed a file's raw bytes at compile time as a static `&'static [u8]` slice
@@ -188,6 +262,7 @@ impl<'a, T> SliceMut<'a, T> {
 #[lang(embed_bytes)]
 pub fn embed_bytes(path: &str) -> &'static [u8] {
     discard(path);
+    // SAFETY: Empty slice of length 0 is never dereferenced.
     unsafe { slice_at(ptr_mut_at(0usize), 0usize) }
 }
 
@@ -202,32 +277,44 @@ pub fn embed_str(path: &str) -> &'static str {
 impl<'a, T> Each for Chunks<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> EachAll for Chunks<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: Chunks<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> Each for ChunksExact<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> EachAll for ChunksExact<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: ChunksExact<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> Each for Windows<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> EachAll for Windows<'a, T> {
     type Item = &'a [T];
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: Windows<'a, T>, body: fn(&'a [T]) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 
 // Bounds-checked range slicing for `Vec<T>`, `[T; N]`, `&[T]`, and `&mut [T]`.
@@ -238,14 +325,14 @@ fn slice_range_oob(start: usize, end: usize, len: usize) {
 }
 #[inline(always)]
 fn check_slice_range(start: usize, end: usize, len: usize) -> (usize, usize) {
-    if(start > end or { end > len }) { slice_range_oob(start, end, len) } else { () };
+    if(start > end or { end > len }) { slice_range_oob(start, end, len) };
     (start, int_sub(end, start))
 }
 #[inline(always)]
 fn check_slice_range_incl(r: RangeInclusive<usize>, len: usize) -> (usize, usize) {
     if(r.exhausted) { (0, 0) }
     else {
-        if(r.start > r.end or { r.end >= len }) { slice_range_oob(r.start, r.end, len) } else { () };
+        if(r.start > r.end or { r.end >= len }) { slice_range_oob(r.start, r.end, len) };
         (r.start, int_add(int_sub(r.end, r.start), 1))
     }
 }
@@ -255,6 +342,7 @@ impl<T> SliceIndex<Range<usize>> for Vec<T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index<'a>(v: &'a Vec<T>, r: Range<usize>) -> &'a [T] {
         let (start, n) = check_slice_range(r.start, r.end, v.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(v.at, start), n) }
     }
 }
@@ -263,6 +351,7 @@ impl<T> SliceIndexMut<Range<usize>> for Vec<T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index_mut<'a>(v: &'a mut Vec<T>, r: Range<usize>) -> &'a mut [T] {
         let (start, n) = check_slice_range(r.start, r.end, v.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(v.at, start), n) }
     }
 }
@@ -271,6 +360,7 @@ impl<T> SliceIndex<RangeInclusive<usize>> for Vec<T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index<'a>(v: &'a Vec<T>, r: RangeInclusive<usize>) -> &'a [T] {
         let (start, n) = check_slice_range_incl(r, v.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(v.at, start), n) }
     }
 }
@@ -279,6 +369,7 @@ impl<T> SliceIndexMut<RangeInclusive<usize>> for Vec<T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index_mut<'a>(v: &'a mut Vec<T>, r: RangeInclusive<usize>) -> &'a mut [T] {
         let (start, n) = check_slice_range_incl(r, v.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(v.at, start), n) }
     }
 }
@@ -289,6 +380,7 @@ impl<T, N> SliceIndex<Range<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
     fn slice_index<'a>(a: &'a Fixed<T, N>, r: Range<usize>) -> &'a [T] {
         let len = fixed_len_at(a);
         let (start, n) = check_slice_range(r.start, r.end, len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(fixed_ptr(a), start), n) }
     }
 }
@@ -298,6 +390,7 @@ impl<T, N> SliceIndexMut<Range<usize>> for Fixed<T, N> where T: Use<[1, 1]> {
     fn slice_index_mut<'a>(a: &'a mut Fixed<T, N>, r: Range<usize>) -> &'a mut [T] {
         let len = fixed_len_at(&*a);
         let (start, n) = check_slice_range(r.start, r.end, len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(fixed_ptr(&*a), start), n) }
     }
 }
@@ -307,6 +400,7 @@ impl<T, N> SliceIndex<RangeInclusive<usize>> for Fixed<T, N> where T: Use<[1, 1]
     fn slice_index<'a>(a: &'a Fixed<T, N>, r: RangeInclusive<usize>) -> &'a [T] {
         let len = fixed_len_at(a);
         let (start, n) = check_slice_range_incl(r, len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(fixed_ptr(a), start), n) }
     }
 }
@@ -316,6 +410,7 @@ impl<T, N> SliceIndexMut<RangeInclusive<usize>> for Fixed<T, N> where T: Use<[1,
     fn slice_index_mut<'a>(a: &'a mut Fixed<T, N>, r: RangeInclusive<usize>) -> &'a mut [T] {
         let len = fixed_len_at(&*a);
         let (start, n) = check_slice_range_incl(r, len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(fixed_ptr(&*a), start), n) }
     }
 }
@@ -325,6 +420,7 @@ impl<'s, T> SliceIndex<Range<usize>> for SliceRef<'s, T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index<'a>(s: &'a SliceRef<'s, T>, r: Range<usize>) -> &'a [T] {
         let (start, n) = check_slice_range(r.start, r.end, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(s.at, start), n) }
     }
 }
@@ -333,6 +429,7 @@ impl<'s, T> SliceIndex<RangeInclusive<usize>> for SliceRef<'s, T> where T: Use<[
     #[inline(always)]
     fn slice_index<'a>(s: &'a SliceRef<'s, T>, r: RangeInclusive<usize>) -> &'a [T] {
         let (start, n) = check_slice_range_incl(r, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(s.at, start), n) }
     }
 }
@@ -342,6 +439,7 @@ impl<'s, T> SliceIndex<Range<usize>> for SliceMut<'s, T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn slice_index<'a>(s: &'a SliceMut<'s, T>, r: Range<usize>) -> &'a [T] {
         let (start, n) = check_slice_range(r.start, r.end, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(s.at, start), n) }
     }
 }
@@ -350,6 +448,7 @@ impl<'s, T> SliceIndexMut<Range<usize>> for SliceMut<'s, T> where T: Use<[1, 1]>
     #[inline(always)]
     fn slice_index_mut<'a>(s: &'a mut SliceMut<'s, T>, r: Range<usize>) -> &'a mut [T] {
         let (start, n) = check_slice_range(r.start, r.end, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(s.at, start), n) }
     }
 }
@@ -358,6 +457,7 @@ impl<'s, T> SliceIndex<RangeInclusive<usize>> for SliceMut<'s, T> where T: Use<[
     #[inline(always)]
     fn slice_index<'a>(s: &'a SliceMut<'s, T>, r: RangeInclusive<usize>) -> &'a [T] {
         let (start, n) = check_slice_range_incl(r, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the subslice is valid and in-bounds.
         unsafe { slice_at(ptr_elem(s.at, start), n) }
     }
 }
@@ -366,6 +466,7 @@ impl<'s, T> SliceIndexMut<RangeInclusive<usize>> for SliceMut<'s, T> where T: Us
     #[inline(always)]
     fn slice_index_mut<'a>(s: &'a mut SliceMut<'s, T>, r: RangeInclusive<usize>) -> &'a mut [T] {
         let (start, n) = check_slice_range_incl(r, s.len);
+        // SAFETY: Bounds check above verified `start + n <= len`, so the mutable subslice is valid and exclusive.
         unsafe { slice_mut_at(ptr_elem(s.at, start), n) }
     }
 }

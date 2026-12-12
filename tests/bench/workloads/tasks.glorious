@@ -16,18 +16,32 @@ enum Reply { Done, Got(i64) }
 type Task = Coroutine<Op, Reply, i64>;
 
 fn send(ch: usize, v: i64) / {Yield<Op, Reply>} { match(yield(Op::Send(ch, v))) { _ => () } }
-fn recv(ch: usize) -> i64 / {Yield<Op, Reply>} { match(yield(Op::Recv(ch))) { Reply::Got(v) => v, Reply::Done => abort("nothing received") } }
-fn open(capacity: usize) -> usize / {Yield<Op, Reply>} { match(yield(Op::Open(capacity))) { Reply::Got(c) => c as usize, Reply::Done => abort("no channel") } }
+fn recv(ch: usize) -> i64 / {Yield<Op, Reply>} {
+    match(yield(Op::Recv(ch))) { Reply::Got(v) => v, Reply::Done => abort("nothing received") }
+}
+fn open(capacity: usize) -> usize / {Yield<Op, Reply>} {
+    match(yield(Op::Open(capacity))) {
+        Reply::Got(c) => c as usize,
+        Reply::Done => abort("no channel")
+    }
+}
 fn spawn(task: Task) / {Yield<Op, Reply>} { match(yield(Op::Spawn(task))) { _ => () } }
 
 // A bounded queue, and the tasks waiting to receive from it (when it is
 // empty) or to send to it (when it is full).
-struct Channel { items: VecDeque<i64>, capacity: usize, receivers: VecDeque<Task>, senders: VecDeque<(Task, i64)> }
+struct Channel {
+    items: VecDeque<i64>,
+    capacity: usize,
+    receivers: VecDeque<Task>,
+    senders: VecDeque<(Task, i64)>
+}
 
 struct Scheduler { ready: VecDeque<(Task, Reply)>, channels: Vec<Channel>, finished: i64 }
 
 impl Scheduler {
-    fn new() -> Scheduler { Scheduler { ready: VecDeque::new(), channels: Vec::new(), finished: 0 } }
+    fn new() -> Scheduler {
+        Scheduler { ready: VecDeque::new(), channels: Vec::new(), finished: 0 }
+    }
 
     // The task resumed with `reply`, and on until it has to wait or ends.
     fn step(s: &mut Scheduler, task: Task, reply: Reply) {
@@ -45,16 +59,20 @@ impl Scheduler {
                 Op::Recv(c) =>
                     match(s.channels[c].items.pop_front()) {
                         Some(v) =>
-                            match(s.channels[c].senders.pop_front()) {
-                                Some((w, x)) => s.channels[c].items.push_back(x); s.ready.push_back((w, Reply::Done)),
-                                None => ()
-                            };
+                            if(s.channels[c].senders.pop_front()) { (w, x) =>
+                                s.channels[c].items.push_back(x);
+                                s.ready.push_back((w, Reply::Done)) };
                             tail s.step(k, Reply::Got(v)),
                         None => s.channels[c].receivers.push_back(k)
                     },
                 Op::Open(capacity) =>
                     let c = s.channels.len();
-                    s.channels.push(Channel { items: VecDeque::new(), capacity: capacity, receivers: VecDeque::new(), senders: VecDeque::new() });
+                    s.channels.push(Channel {
+                        items: VecDeque::new(),
+                        capacity: capacity,
+                        receivers: VecDeque::new(),
+                        senders: VecDeque::new()
+                    });
                     tail s.step(k, Reply::Got(c as i64)),
                 Op::Spawn(t) => s.ready.push_back((t, Reply::Done)); tail s.step(k, Reply::Done)
             }
@@ -81,14 +99,14 @@ impl Scheduler {
 
 fn counter(out: usize, from: i64) -> i64 / {Yield<Op, Reply>} {
     let mut n = from;
-    while({ true }) { send(out, n); n = n + 1 };
+    loop { send(out, n); n = n + 1 };
     0
 }
 
 fn filter(input: usize, output: usize, p: i64) -> i64 / {Yield<Op, Reply>} {
-    while({ true }) {
+    loop {
         let v = recv(input);
-        if(v % p != 0) { send(output, v) } else { () }
+        if(v % p != 0) { send(output, v) };
     };
     0
 }
@@ -101,8 +119,7 @@ fn sieve(count: i64) -> i64 / {Yield<Op, Reply>} {
     spawn(generator({ counter(first, 2) }));
     let mut sum = 0;
     let mut last = 0;
-    let mut i = 0;
-    while({ i < count }) {
+    for(0..count) { i =>
         let p = recv(ch);
         sum = sum + p;
         last = p;
@@ -110,9 +127,7 @@ fn sieve(count: i64) -> i64 / {Yield<Op, Reply>} {
         // (A closure sees a mutable local itself, not its value now.)
         let input = ch;
         spawn(generator({ filter(input, next, p) }));
-        ch = next;
-        i = i + 1
-    };
+        ch = next };
     sum * 100000 + last
 }
 
@@ -157,8 +172,7 @@ fn collatz(n: i64) -> i64 {
 fn producer(jobs: usize, count: i64, workers: i64) -> i64 / {Yield<Op, Reply>} {
     let mut j = 1;
     while({ j <= count }) { send(jobs, j); j = j + 1 };
-    let mut w = 0;
-    while({ w < workers }) { send(jobs, -1); w = w + 1 };
+    for(0..workers) { w => send(jobs, -1) };
     0
 }
 
@@ -175,14 +189,13 @@ fn pool(count: i64, workers: i64) -> i64 / {Yield<Op, Reply>} {
     let jobs = open(64);
     let results = open(64);
     spawn(generator({ producer(jobs, count, workers) }));
-    let mut w = 0;
-    while({ w < workers }) { spawn(generator({ worker(jobs, results) })); w = w + 1 };
+    for(0..workers) { w => spawn(generator({ worker(jobs, results) })) };
     let mut stopped = 0;
     let mut total = 0;
     let mut most = 0;
     while({ stopped < workers }) {
         let r = recv(results);
-        if(r < 0) { stopped = stopped + 1 } else { total = total + r; if(r > most) { most = r } else { () } }
+        if(r < 0) { stopped = stopped + 1 } else { total = total + r; if(r > most) { most = r }; }
     };
     total * 1000 + most
 }

@@ -55,7 +55,8 @@
 // 0
 mod ecs;
 
-use ecs::{App, World, Entity, Commands, Query, Relation, ChildOf, OneToOne, OneToMany, ManyToMany, Relates, Sources};
+use ecs::{App, World, Entity, Commands, Query, Relation, ChildOf, OneToOne, OneToMany, ManyToMany,
+    Relates, Sources};
 use std::vec::sort;
 
 use std::vec::{Vec};
@@ -76,14 +77,27 @@ struct Mount
 impl Relation for Mount { type Kind = OneToMany; }
 
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
-    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
+    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> {
+        match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out }
+    })))
 }
 fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
-fn family<S>(commands: &mut Commands<S>) where S: ecs::Get<Name>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<ecs::Relates<ecs::ChildOf>>, S: ecs::Get<ecs::Sources<ecs::ChildOf>> {
+fn family<S>(commands: &mut Commands<S>)
+where
+    S: ecs::Get<Name>,
+    S: ecs::Columns,
+    S: ecs::Unlinks<S>,
+    S: ecs::Get<ecs::Relates<ecs::ChildOf>>,
+    S: ecs::Get<ecs::Sources<ecs::ChildOf>>
+{
     let parent = commands.spawn((Name(0),));
     let mut i = 1;
-    while({ i <= 3 }) { let child = commands.spawn((Name(i),)); commands.relate(child, ChildOf, parent); i = i + 1 }
+    while({ i <= 3 }) {
+        let child = commands.spawn((Name(i),));
+        commands.relate(child, ChildOf, parent);
+        i = i + 1
+    }
 }
 
 fn main() -> i64 {
@@ -108,7 +122,12 @@ fn main() -> i64 {
     let other = world.spawn_bundle((Name(1),));
     let mut children = Vec::new();
     let mut i = 2;
-    while({ i < 6 }) { let child = world.spawn_bundle((Name(i),)); discard(world.relate(child, ChildOf, root)); Vec::push(&mut children, child); i = i + 1 };
+    while({ i < 6 }) {
+        let child = world.spawn_bundle((Name(i),));
+        discard(world.relate(child, ChildOf, root));
+        Vec::push(&mut children, child);
+        i = i + 1
+    };
     let grandchild = world.spawn_bundle((Name(9),));
     discard(world.relate(grandchild, ChildOf, children[1]));
     println(len_at(&world.sources<ChildOf>(root)));
@@ -140,11 +159,18 @@ fn main() -> i64 {
     flag(world.contains(a) and { world.target<Partner>(a).is_none() });
     println("--");
 
-    let mut app = App::new().register<Name>().relation<ChildOf>().add_systems(Update, family).build();
+    let mut app = App::new()
+        .register<Name>()
+        .relation<ChildOf>()
+        .add_systems(Update, family)
+        .build();
     app.emit(&Update);
     let mut most = 0;
     let mut roots = Vec::new();
-    app.world.query<(Entity, &Name)>().for_each() { e, n => if(n.0 == 0) { Vec::push(&mut roots, e) }; };
+    app
+        .world
+        .query<(Entity, &Name)>()
+        .for_each() { e, n => if(n.0 == 0) { Vec::push(&mut roots, e) }; };
     for(0..len_at(&roots)) { r => most = len_at(&app.world.sources<ChildOf>(roots[r])); };
     println(most);
     println("--");
@@ -153,7 +179,12 @@ fn main() -> i64 {
     let alpha = world.spawn_bundle((Name(100),));
     let beta = world.spawn_bundle((Name(200),));
     let mut members = Vec::new();
-    for(0..6) { i => let m = world.spawn_bundle((Name(i),)); discard(world.relate(m, InSquad, if(i % 2 == 0) { alpha } else { beta })); Vec::push(&mut members, m); };
+    for(0..6) {
+        i =>
+            let m = world.spawn_bundle((Name(i),));
+            discard(world.relate(m, InSquad, if(i % 2 == 0) { alpha } else { beta }));
+            Vec::push(&mut members, m);
+    };
     println(format_debug(&(names(&world, world.sources<InSquad>(alpha)))));
     println(format_debug(&(names(&world, world.sources<InSquad>(beta)))));
     discard(world.relate(members[0], InSquad, beta));
@@ -182,12 +213,25 @@ fn main() -> i64 {
     let mut ns = Vec::new();
     for(0..7) { i => Vec::push(&mut ns, world.spawn_bundle((Name(i),))); };
     let links = Vec::from_array([(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 5)]);
-    for(0..len_at(&links)) { i => let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent])); };
+    for(0..len_at(&links)) {
+        i => let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent]));
+    };
     let order = world.descendants<ChildOf>(ns[0]);
     println(len_at(&order));
-    let at = fn(e: Entity) -> Option<usize> { let mut k = None; for(0..len_at(&order)) { j => if(order[j] == e) { k = Some(j) }; }; k };
+    let at = fn(e: Entity) -> Option<usize> {
+        let mut k = None;
+        for(0..len_at(&order)) { j => if(order[j] == e) { k = Some(j) }; };
+        k
+    };
     let mut parents_first = true;
-    for(0..len_at(&links)) { i => let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false }; }; };
+    for(0..len_at(&links)) {
+        i =>
+            let (child, parent) = links[i];
+            if(parent != 0) {
+                if(at(ns[parent]).expect("a parent among them")
+                    > at(ns[child]).expect("a child among them")) { parents_first = false };
+            };
+    };
     flag(parents_first);
     println("--");
 
@@ -199,13 +243,14 @@ fn main() -> i64 {
     discard(world.relate(ns[3], Mount, ns[0]));
     discard(world.relate(ns[4], Mount, ns[3]));
     world.despawn_linked<Mount>(ns[0]);
-    flag(if(world.contains(ns[2])) { false } else { if(world.contains(ns[4])) { false } else { world.contains(ns[5]) } });
+    flag(if(world.contains(ns[2])) { false }
+    else if(world.contains(ns[4])) { false } else { world.contains(ns[5]) });
     let a = world.spawn_bundle((Name(7),));
     let b = world.spawn_bundle((Name(8),));
     discard(world.relate(a, Mount, b));
     discard(world.relate(b, Mount, a));
     world.despawn_linked<Mount>(a);
-    flag(if(world.contains(a)) { false } else { if(world.contains(b)) { false } else { true } });
+    flag(if(world.contains(a)) { false } else if(world.contains(b)) { false } else { true });
     flag(world.query<(&Name,)>().count() == 1);
     println("--");
 

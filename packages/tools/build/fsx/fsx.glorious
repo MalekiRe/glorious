@@ -3,42 +3,63 @@
 // they hold changes.
 
 use std::vec::{Vec};
-use std::host::{FileRead, FileWrite, FileList, FileChange, FileKind, IoError, read_text, write_file, list_dir, file_kind, make_dir, remove_file, remove_dir};
+use std::host::{FileRead, FileWrite, FileList, FileChange, FileKind, IoError, read_text, write_file,
+    list_dir, file_kind, make_dir, remove_file, remove_dir};
 
 // Why the system refused, as people say it.
 pub fn why(e: IoError) -> String {
     let c = e.code;
-    String::from(if(c == 2) { "no such file or directory" } else if(c == 13) { "permission denied" } else if(c == 17) { "it is already there" }
-        else if(c == 20) { "not a directory" } else if(c == 21) { "is a directory" } else if(c == 39) { "the directory is not empty" }
-        else if(c == 84) { "not UTF-8 text" } else { "refused" })
+    String::from(if(c == 2) { "no such file or directory" }
+    else if(c == 13) { "permission denied" }
+    else if(c == 17) { "it is already there" }
+    else if(c == 20) { "not a directory" }
+    else if(c == 21) { "is a directory" }
+    else if(c == 39) { "the directory is not empty" }
+    else if(c == 84) { "not UTF-8 text" } else { "refused" })
 }
 
-pub fn exists(path: &str) -> Bool / {FileList} { match(file_kind(String::from(path))) { Ok(_) => true, Err(_) => false } }
-pub fn is_dir(path: &str) -> Bool / {FileList} { match(file_kind(String::from(path))) { Ok(FileKind::Dir) => true, _ => false } }
-pub fn is_file(path: &str) -> Bool / {FileList} { match(file_kind(String::from(path))) { Ok(FileKind::File) => true, _ => false } }
+pub fn exists(path: &str) -> Bool / {FileList} {
+    match(file_kind(String::from(path))) { Ok(_) => true, Err(_) => false }
+}
+pub fn is_dir(path: &str) -> Bool / {FileList} {
+    match(file_kind(String::from(path))) { Ok(FileKind::Dir) => true, _ => false }
+}
+pub fn is_file(path: &str) -> Bool / {FileList} {
+    match(file_kind(String::from(path))) { Ok(FileKind::File) => true, _ => false }
+}
 
 // A file's text, or `path: why`.
 pub fn read(path: &str) -> Result<String, String> / {FileRead} {
-    match(read_text(path)) { Ok(t) => Ok(t), Err(e) => Err(String::from(path) + ": " + why(e).as_str()) }
+    match(read_text(path)) {
+        Ok(t) => Ok(t),
+        Err(e) => Err(String::from(path) + ": " + why(e).as_str())
+    }
 }
 
 // A directory and those above it that are not there.
 pub fn make_dirs(path: &str) -> Result<(), String> / {FileList, FileChange} {
     if(is_dir(path)) { @make_dirs(Ok(())) };
     let up = paths::parent(path);
-    if(up.as_str() != path) { match(make_dirs(up.as_str())) { Ok(_) => (), Err(e) => @make_dirs(Err(e)) } };
+    if(up.as_str() != path) {
+        match(make_dirs(up.as_str())) { Ok(_) => (), Err(e) => @make_dirs(Err(e)) }
+    };
     match(make_dir(String::from(path))) {
         Ok(_) => Ok(()),
-        Err(e) => if(is_dir(path)) { Ok(()) } else { Err(String::from(path) + ": " + why(e).as_str()) }
+        Err(e) =>
+            if(is_dir(path)) { Ok(()) } else { Err(String::from(path) + ": " + why(e).as_str()) }
     }
 }
 
 // A file written where it does not already hold this text, its directory
 // made if need be; whether it was written.
-pub fn write_if_changed(path: &str, text: &str) -> Result<Bool, String> / {FileRead, FileWrite, FileList, FileChange} {
+pub fn write_if_changed(path: &str, text: &str) -> Result<Bool, String> / {FileRead, FileWrite,
+    FileList, FileChange} {
     let same = match(read_text(path)) { Ok(old) => old.as_str() == text, Err(_) => false };
     if(same) { @write_if_changed(Ok(false)) };
-    match(make_dirs(paths::parent(path).as_str())) { Ok(_) => (), Err(e) => @write_if_changed(Err(e)) };
+    match(make_dirs(paths::parent(path).as_str())) {
+        Ok(_) => (),
+        Err(e) => @write_if_changed(Err(e))
+    };
     match(write_file(String::from(path), text.as_bytes().to_vec())) {
         Ok(_) => Ok(true),
         Err(e) => Err(String::from(path) + ": " + why(e).as_str())
@@ -49,14 +70,27 @@ pub fn write_if_changed(path: &str, text: &str) -> Result<Bool, String> / {FileR
 pub fn remove_tree(path: &str) -> Result<i64, String> / {FileList, FileChange} {
     match(file_kind(String::from(path))) {
         Err(_) => Ok(0),
-        Ok(FileKind::File) => match(remove_file(String::from(path))) { Ok(_) => Ok(1), Err(e) => Err(String::from(path) + ": " + why(e).as_str()) },
+        Ok(FileKind::File) =>
+            match(remove_file(String::from(path))) {
+                Ok(_) => Ok(1),
+                Err(e) => Err(String::from(path) + ": " + why(e).as_str())
+            },
         Ok(FileKind::Dir) =>
-            let names = match(list_dir(String::from(path))) { Ok(n) => n, Err(e) => @remove_tree(Err(String::from(path) + ": " + why(e).as_str())) };
-            let mut count = 0;
-            for(0..names.len()) { i =>
-                let inner = String::from(path) + "/" + names[i].as_str();
-                match(remove_tree(inner.as_str())) { Ok(n) => count = count + n, Err(e) => @remove_tree(Err(e)) }
+            let names = list_dir(String::from(path)) else {
+                e => @remove_tree(Err(String::from(path) + ": " + why(e).as_str()))
             };
-            match(remove_dir(String::from(path))) { Ok(_) => Ok(count), Err(e) => Err(String::from(path) + ": " + why(e).as_str()) }
+            let mut count = 0;
+            for(0..names.len()) {
+                i =>
+                    let inner = String::from(path) + "/" + names[i].as_str();
+                    match(remove_tree(inner.as_str())) {
+                        Ok(n) => count = count + n,
+                        Err(e) => @remove_tree(Err(e))
+                    }
+            };
+            match(remove_dir(String::from(path))) {
+                Ok(_) => Ok(count),
+                Err(e) => Err(String::from(path) + ": " + why(e).as_str())
+            }
     }
 }

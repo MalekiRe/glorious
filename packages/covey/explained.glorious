@@ -28,12 +28,16 @@ struct Bird
 impl Requires for Bird { type Required = (Wings,); }
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
-fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
+fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) {
+    q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; }
+}
 fn birds(q: &mut Query<(&Bird,), ()>) { () }
 
 fn id_of(infos: &Vec<SystemInfo>, name: &str) -> usize {
     let mut found = None;
-    for(0..len_at(infos)) { i => let info = &infos[i]; if(info.name.as_str() == name) { found = Some(info.id) }; };
+    for(0..len_at(infos)) {
+        i => let info = &infos[i]; if(info.name.as_str() == name) { found = Some(info.id) };
+    };
     found.expect("a system of that name")
 }
 // Whether one of the reasons has a text in it.
@@ -41,7 +45,9 @@ fn any_says(reasons: &Option<std::vec::Vec<String>>, part: &str) -> Bool {
     match(reasons) {
         Some(rs) =>
             let mut found = false;
-            for(0..len_at(rs)) { i => let r = &rs[i]; if(r.as_str().contains(part)) { found = true }; };
+            for(0..len_at(rs)) {
+                i => let r = &rs[i]; if(r.as_str().contains(part)) { found = true };
+            };
             found,
         None => false
     }
@@ -51,14 +57,20 @@ fn any_begins(reasons: &Option<std::vec::Vec<String>>, start: &str) -> Bool {
     match(reasons) {
         Some(rs) =>
             let mut found = false;
-            for(0..len_at(rs)) { i => let r = &rs[i]; if(r.as_str().starts_with(start)) { found = true }; };
+            for(0..len_at(rs)) {
+                i => let r = &rs[i]; if(r.as_str().starts_with(start)) { found = true };
+            };
             found,
         None => false
     }
 }
 
 fn main() -> i64 {
-    let app = App::new().register<Damage>().register<Hp>().register<Wings>().register<Bird>()
+    let app = App::new()
+        .register<Damage>()
+        .register<Hp>()
+        .register<Wings>()
+        .register<Bird>()
         .add_systems(Update, parallel(((ramp, apply_damage).chain(), birds)))
         .build();
     let infos = app.system_infos();
@@ -68,8 +80,14 @@ fn main() -> i64 {
     let ramp_info = &infos[ramp_id];
     println(&ramp_info.path);
     println(std::text::join(ramp_info.writes(), " "));
-    println(match(app.why_order(ramp_id, apply_id)) { Some(why) => why.as_str().contains("chain"), None => false });
-    println(match(app.why_order(apply_id, birds_id)) { Some(why) => why.as_str().starts_with("no order"), None => false });
+    println(match(app.why_order(ramp_id, apply_id)) {
+        Some(why) => why.as_str().contains("chain"),
+        None => false
+    });
+    println(match(app.why_order(apply_id, birds_id)) {
+        Some(why) => why.as_str().starts_with("no order"),
+        None => false
+    });
     println(any_says(&app.why_component("Wings"), "`Bird` requires it"));
     let bird = app.why_component("Bird");
     println(any_begins(&bird, "`register::<Bird>`"));

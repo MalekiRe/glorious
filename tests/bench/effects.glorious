@@ -10,7 +10,10 @@ enum Tree { Leaf, Node(Tree, i64, Tree) }
 fn insert(t: Tree, key: i64) -> Tree {
     match(t) {
         Tree::Leaf => Tree::Node(Tree::Leaf, key, Tree::Leaf),
-        Tree::Node(l, v, r) => if(key < v) { Tree::Node(insert(l, key), v, r) } else { Tree::Node(l, v, insert(r, key)) }
+        Tree::Node(l, v, r) =>
+            if(key < v) { Tree::Node(insert(l, key), v, r) } else {
+                Tree::Node(l, v, insert(r, key))
+            }
     }
 }
 
@@ -23,10 +26,13 @@ fn walk(t: &Tree) -> () / {Yield<i64, ()>} {
 }
 
 // The keys inserted from `from` on, `step` apart, round and round.
-fn build(keys: &Vec<i64>, from: usize, step: usize) -> Tree { build_onto(Tree::Leaf, keys, from, step, 0) }
+fn build(keys: &Vec<i64>, from: usize, step: usize) -> Tree {
+    build_onto(Tree::Leaf, keys, from, step, 0)
+}
 fn build_onto(t: Tree, keys: &Vec<i64>, from: usize, step: usize, i: usize) -> Tree {
     let n = keys.len();
-    if(i < n) { tail build_onto(insert(t, keys[(from + i * step) % n]), keys, from, step, i + 1) } else { t }
+    if(i < n) { tail build_onto(insert(t, keys[(from + i * step) % n]), keys, from, step, i + 1) }
+    else { t }
 }
 
 // How many keys the two trees have the same, place by place. (Each
@@ -38,7 +44,7 @@ fn same_fringe(a: Tree, b: Tree) -> i64 {
     let mut going = true;
     while({ going }) {
         match((next(&mut left), next(&mut right))) {
-            (Some(x), Some(y)) => if(x == y) { same = same + 1 } else { () },
+            (Some(x), Some(y)) => if(x == y) { same = same + 1 };,
             _ => going = false
         }
     };
@@ -65,18 +71,16 @@ fn collatz_steps(limit: i64) -> i64 / {State} {
 fn main() -> i64 {
     let mut keys = Vec::new();
     let mut seed: i64 = 5;
-    let mut i = 0;
-    while({ i < 100000 }) { seed = int_and(seed * 1103515245 + 12345, 2147483647); keys.push(seed / 16 % 1000000); i = i + 1 };
+    for(0..100000) { i =>
+        seed = int_and(seed * 1103515245 + 12345, 2147483647);
+        keys.push(seed / 16 % 1000000) };
     // 100000 and 7 have no factor in common: every key is inserted once.
     let a = build(&keys, 0, 1);
     let b = build(&keys, 3, 7);
 
     let mut total = 0;
-    let mut round = 0;
-    while({ round < 10 }) {
-        handle walk(&a) { yield(v) => total = total + v };
-        round = round + 1
-    };
+    for(0..10) { round =>
+        handle walk(&a) { yield(v) => total = total + v } };
     println(total);
     println(same_fringe(a, b));
 

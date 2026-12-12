@@ -152,18 +152,19 @@ pub fn in_span<T, e: EffectRow>(
 fn push_json_escaped(s: &str, out: &mut String) {
     out.push_str("\"");
     let bs = s.as_bytes();
-    for(0..bs.len()) { i =>
-        let c = bs[i];
-        if(c == 34u8) { out.push_str("\\\"") }
-        else if(c == 92u8) { out.push_str("\\\\") }
-        else if(c == 10u8) { out.push_str("\\n") }
-        else if(c == 13u8) { out.push_str("\\r") }
-        else if(c == 9u8) { out.push_str("\\t") }
-        else {
-            let mut b = Vec::with_capacity(1usize);
-            Vec::push(&mut b, c);
-            if(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) };
-        }
+    for(0..bs.len()) {
+        i =>
+            let c = bs[i];
+            if(c == 34u8) { out.push_str("\\\"") }
+            else if(c == 92u8) { out.push_str("\\\\") }
+            else if(c == 10u8) { out.push_str("\\n") }
+            else if(c == 13u8) { out.push_str("\\r") }
+            else if(c == 9u8) { out.push_str("\\t") }
+            else {
+                let mut b = Vec::with_capacity(1usize);
+                Vec::push(&mut b, c);
+                if(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) };
+            }
     };
     out.push_str("\"")
 }
@@ -195,20 +196,22 @@ pub fn format_event_json(ev: &TraceEvent) -> String {
     push_json_escaped(ev.message.as_str(), &mut out);
     if(ev.span_path.len() > 0usize) {
         out.push_str(",\"spans\":[");
-        for(0..ev.span_path.len()) { i =>
-            if(i > 0usize) { out.push_str(",") };
-            push_json_escaped(ev.span_path[i].as_str(), &mut out)
+        for(0..ev.span_path.len()) {
+            i =>
+                if(i > 0usize) { out.push_str(",") };
+                push_json_escaped(ev.span_path[i].as_str(), &mut out)
         };
         out.push_str("]")
     };
     if(ev.fields.len() > 0usize) {
         out.push_str(",\"fields\":{");
-        for(0..ev.fields.len()) { i =>
-            if(i > 0usize) { out.push_str(",") };
-            let f = &ev.fields[i];
-            push_json_escaped(f.key.as_str(), &mut out);
-            out.push_str(":");
-            push_field_val_json(&f.value, &mut out)
+        for(0..ev.fields.len()) {
+            i =>
+                if(i > 0usize) { out.push_str(",") };
+                let f = &ev.fields[i];
+                push_json_escaped(f.key.as_str(), &mut out);
+                out.push_str(":");
+                push_field_val_json(&f.value, &mut out)
         };
         out.push_str("}")
     };
@@ -220,17 +223,19 @@ pub fn format_event_pretty(ev: &TraceEvent) -> String {
     let mut out = "[" + level_name(ev.level) + "] " + ev.target.as_str();
     if(ev.span_path.len() > 0usize) {
         out.push_str(" {");
-        for(0..ev.span_path.len()) { i =>
-            if(i > 0usize) { out.push_str(" > ") };
-            out.push_str(ev.span_path[i].as_str())
+        for(0..ev.span_path.len()) {
+            i =>
+                if(i > 0usize) { out.push_str(" > ") };
+                out.push_str(ev.span_path[i].as_str())
         };
         out.push_str("}")
     };
     push_parts(&mut out, (": ", ev.message.as_str()));
-    for(0..ev.fields.len()) { i =>
-        let f = &ev.fields[i];
-        push_parts(&mut out, (" ", f.key.as_str(), "="));
-        push_field_val_pretty(&f.value, &mut out)
+    for(0..ev.fields.len()) {
+        i =>
+            let f = &ev.fields[i];
+            push_parts(&mut out, (" ", f.key.as_str(), "="));
+            push_field_val_pretty(&f.value, &mut out)
     };
     out
 }
@@ -244,15 +249,18 @@ fn build_event(
 ) -> TraceEvent {
     let mut path: Vec<String> = Vec::with_capacity(spans.len());
     let mut all_fields: Vec<TraceField> = Vec::new();
-    for(0..spans.len()) { i =>
-        let sp = &spans[i];
-        Vec::push(&mut path, clone(&sp.name));
-        for(0..sp.fields.len()) { j =>
-            Vec::push(&mut all_fields, clone_field(&sp.fields[j]))
-        }
+    for(0..spans.len()) {
+        i =>
+            let sp = &spans[i];
+            Vec::push(&mut path, clone(&sp.name));
+            for(0..sp.fields.len()) {
+                j =>
+                    Vec::push(&mut all_fields, clone_field(&sp.fields[j]))
+            }
     };
-    for(0..ev_fields.len()) { i =>
-        Vec::push(&mut all_fields, clone_field(&ev_fields[i]))
+    for(0..ev_fields.len()) {
+        i =>
+            Vec::push(&mut all_fields, clone_field(&ev_fields[i]))
     };
     TraceEvent {
         level: level,
@@ -271,13 +279,19 @@ fn pop_span_by_id(spans: &mut Vec<ActiveSpan>, span_id: u64) {
             discard(Vec::pop(spans))
         } else {
             let mut kept: Vec<ActiveSpan> = Vec::with_capacity(n);
-            for(0..n) { i =>
-                let sp = &spans[i];
-                if(sp.id != span_id) {
-                    let mut fs = Vec::with_capacity(sp.fields.len());
-                    for(0..sp.fields.len()) { j => Vec::push(&mut fs, clone_field(&sp.fields[j])) };
-                    Vec::push(&mut kept, ActiveSpan { id: sp.id, name: clone(&sp.name), fields: fs })
-                };
+            for(0..n) {
+                i =>
+                    let sp = &spans[i];
+                    if(sp.id != span_id) {
+                        let mut fs = Vec::with_capacity(sp.fields.len());
+                        for(0..sp.fields.len()) {
+                            j => Vec::push(&mut fs, clone_field(&sp.fields[j]))
+                        };
+                        Vec::push(
+                            &mut kept,
+                            ActiveSpan { id: sp.id, name: clone(&sp.name), fields: fs }
+                        )
+                    };
             };
             *spans = kept
         }

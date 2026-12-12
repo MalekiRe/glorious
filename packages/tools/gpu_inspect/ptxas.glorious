@@ -8,10 +8,8 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use std::host::{
-    FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock,
-    write_file, file_kind, remove_file, run_process, env, monotonic
-};
+use std::host::{FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock, write_file,
+    file_kind, remove_file, run_process, env, monotonic};
 
 pub struct PtxasEntry {
     pub name: String,
@@ -52,26 +50,31 @@ pub fn detect_ptxas(explicit: &str) -> Option<String> / {FileList, ProcessEnviro
         else { return(None, @detect_ptxas) }
     };
     // Search PATH directories.
-    if(env(String::from("PATH"))) { opt_path =>
-        if(opt_path) { path_s =>
-            let bs = path_s.as_bytes();
-            let mut start = 0usize;
-            for(0..bs.len() + 1) { i =>
-                if(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
-                    if(i > start) {
-                        let dir = path_s.as_str().slice(start, i);
-                        let cand = "" + dir + "/ptxas";
-                        if(is_file_present(cand.as_str())) {
-                            return(Some(cand), @detect_ptxas)
-                        };
-                    };
-                    start = i + 1
-                };
-            }
-        };
+    if(env(String::from("PATH"))) {
+        opt_path =>
+            if(opt_path) {
+                path_s =>
+                    let bs = path_s.as_bytes();
+                    let mut start = 0usize;
+                    for(0..bs.len() + 1) {
+                        i =>
+                            if(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
+                                if(i > start) {
+                                    let dir = path_s.as_str().slice(start, i);
+                                    let cand = "" + dir + "/ptxas";
+                                    if(is_file_present(cand.as_str())) {
+                                        return(Some(cand), @detect_ptxas)
+                                    };
+                                };
+                                start = i + 1
+                            };
+                    }
+            };
     };
     if(is_file_present("/opt/cuda/bin/ptxas")) { Some(String::from("/opt/cuda/bin/ptxas")) }
-    else if(is_file_present("/usr/local/cuda/bin/ptxas")) { Some(String::from("/usr/local/cuda/bin/ptxas")) }
+    else if(is_file_present("/usr/local/cuda/bin/ptxas")) {
+        Some(String::from("/usr/local/cuda/bin/ptxas"))
+    }
     else { None }
 }
 
@@ -94,9 +97,13 @@ fn find_sub(hay: &str, needle: &str, from: usize) -> Option<usize> {
 fn parse_uint_before(s: &str, before_pos: usize) -> Option<usize> {
     let bs = s.as_bytes();
     let mut end = if(before_pos <= bs.len()) { before_pos } else { bs.len() };
-    while({ end > 0 and { int(bs[end - 1]) == 32 or { int(bs[end - 1]) == 9 } } }) { end = end - 1 };
+    while({ end > 0 and { int(bs[end - 1]) == 32 or { int(bs[end - 1]) == 9 } } }) {
+        end = end - 1
+    };
     let mut start = end;
-    while({ start > 0 and { int(bs[start - 1]) >= 48 and { int(bs[start - 1]) <= 57 } } }) { start = start - 1 };
+    while({ start > 0 and { int(bs[start - 1]) >= 48 and { int(bs[start - 1]) <= 57 } } }) {
+        start = start - 1
+    };
     if(start == end) { return(None, @parse_uint_before) };
     let mut acc = 0usize;
     for(start..end) { i => acc = acc * 10 + ((int(bs[i]) - 48) as usize) };
@@ -120,12 +127,13 @@ fn split_log_lines(s: &str) -> Vec<String> {
     let bs = s.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
-    for(0..bs.len()) { i =>
-        if(int(bs[i]) == 10) {
-            let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
-            Vec::push(&mut out, String::from(s.slice(start, end)));
-            start = i + 1
-        };
+    for(0..bs.len()) {
+        i =>
+            if(int(bs[i]) == 10) {
+                let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
+                Vec::push(&mut out, String::from(s.slice(start, end)));
+                start = i + 1
+            };
     };
     if(start < bs.len()) { Vec::push(&mut out, String::from(s.slice(start, bs.len()))) };
     out
@@ -150,7 +158,11 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
     let mut cur = empty_ptxas_entry(String::new());
     let mut def_entry: Option<PtxasEntry> = None;
 
-    let flush_cur = fn(entries_m: &mut HashMap<String, PtxasEntry>, def_e: &mut Option<PtxasEntry>, c: &mut PtxasEntry) {
+    let flush_cur = fn(
+        entries_m: &mut HashMap<String, PtxasEntry>,
+        def_e: &mut Option<PtxasEntry>,
+        c: &mut PtxasEntry
+    ) {
         if(c.has_data) {
             if(not(c.name.is_empty())) {
                 let k = clone(&c.name);
@@ -170,62 +182,95 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
         };
     };
 
-    for(0..lines.len()) { li =>
-        let ln = lines[li].as_str();
-        // Check for new entry function header: `Compiling entry function '<name>' for '<sm>'`
-        match(parse_quoted_name(ln, "Compiling entry function '")) {
-            Some(nm) =>
-                flush_cur(&mut entries, &mut def_entry, &mut cur);
-                cur_name = clone(&nm);
-                cur = empty_ptxas_entry(nm),
-            None =>
-                // Parse metrics on this line
-                if(find_sub(ln, "Used ", 0)) { p =>
-                    if(find_sub(ln, " registers", p)) { rp =>
-                        if(parse_uint_after(ln, p + 5)) { n =>
-                            if(rp > p) { cur.registers = n; cur.has_data = true };
-                        };
+    for(0..lines.len()) {
+        li =>
+            let ln = lines[li].as_str();
+            // Check for new entry function header: `Compiling entry function '<name>' for '<sm>'`
+            match(parse_quoted_name(ln, "Compiling entry function '")) {
+                Some(nm) =>
+                    flush_cur(&mut entries, &mut def_entry, &mut cur);
+                    cur_name = clone(&nm);
+                    cur = empty_ptxas_entry(nm),
+                None =>
+                    // Parse metrics on this line
+                    if(find_sub(ln, "Used ", 0)) {
+                        p =>
+                            if(find_sub(ln, " registers", p)) {
+                                rp =>
+                                    if(parse_uint_after(ln, p + 5)) {
+                                        n =>
+                                            if(rp > p) { cur.registers = n; cur.has_data = true };
+                                    };
+                            };
                     };
-                };
-                if(find_sub(ln, " bytes smem", 0)) { p =>
-                    if(parse_uint_before(ln, p)) { n => cur.smem_bytes = cur.smem_bytes + n; cur.has_data = true };
-                };
-                if(find_sub(ln, " bytes spill stores", 0)) { p =>
-                    if(parse_uint_before(ln, p)) { n => cur.spill_stores_bytes = cur.spill_stores_bytes + n; cur.has_data = true };
-                };
-                if(find_sub(ln, " bytes spill loads", 0)) { p =>
-                    if(parse_uint_before(ln, p)) { n => cur.spill_loads_bytes = cur.spill_loads_bytes + n; cur.has_data = true };
-                };
-                if(find_sub(ln, " bytes lmem", 0)) { p =>
-                    if(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true };
-                };
-                if(find_sub(ln, " bytes stack frame", 0)) { p =>
-                    if(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true };
-                };
-                // Sum all `N bytes cmem[k]` occurrences on the line.
-                let mut cpos = 0usize;
-                while({ cpos < ln.len() }) {
-                    match(find_sub(ln, " bytes cmem", cpos)) {
-                        None => cpos = ln.len(),
-                        Some(p) =>
-                            if(parse_uint_before(ln, p)) { n => cur.cmem_bytes = cur.cmem_bytes + n; cur.has_data = true };
-                            cpos = p + 11
+                    if(find_sub(ln, " bytes smem", 0)) {
+                        p =>
+                            if(parse_uint_before(ln, p)) {
+                                n => cur.smem_bytes = cur.smem_bytes + n; cur.has_data = true
+                            };
+                    };
+                    if(find_sub(ln, " bytes spill stores", 0)) {
+                        p =>
+                            if(parse_uint_before(ln, p)) {
+                                n =>
+                                    cur.spill_stores_bytes = cur.spill_stores_bytes + n;
+                                    cur.has_data = true
+                            };
+                    };
+                    if(find_sub(ln, " bytes spill loads", 0)) {
+                        p =>
+                            if(parse_uint_before(ln, p)) {
+                                n =>
+                                    cur.spill_loads_bytes = cur.spill_loads_bytes + n;
+                                    cur.has_data = true
+                            };
+                    };
+                    if(find_sub(ln, " bytes lmem", 0)) {
+                        p =>
+                            if(parse_uint_before(ln, p)) {
+                                n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true
+                            };
+                    };
+                    if(find_sub(ln, " bytes stack frame", 0)) {
+                        p =>
+                            if(parse_uint_before(ln, p)) {
+                                n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true
+                            };
+                    };
+                    // Sum all `N bytes cmem[k]` occurrences on the line.
+                    let mut cpos = 0usize;
+                    while({ cpos < ln.len() }) {
+                        match(find_sub(ln, " bytes cmem", cpos)) {
+                            None => cpos = ln.len(),
+                            Some(p) =>
+                                if(parse_uint_before(ln, p)) {
+                                    n => cur.cmem_bytes = cur.cmem_bytes + n; cur.has_data = true
+                                };
+                                cpos = p + 11
+                        }
                     }
-                }
-        }
+            }
     };
     flush_cur(&mut entries, &mut def_entry, &mut cur);
     let _ = cur_name;
     PtxasReport { ptxas_path: ptxas_path, entries: entries, default_entry: def_entry, raw_log: log }
 }
 
-pub fn run_ptxas_overlay(ptxas_bin: &str, ptx_text: &str, ptx_sm: &str) -> Result<PtxasReport, String> / {FileWrite, FileChange, Process, Clock} {
+pub fn run_ptxas_overlay(
+    ptxas_bin: &str,
+    ptx_text: &str,
+    ptx_sm: &str
+) -> Result<PtxasReport, String> / {FileWrite, FileChange, Process, Clock} {
     let stamp = monotonic();
     let ptx_path = "/tmp/glorious_gpu_inspect_" + stamp + ".ptx";
     let out_path = "/tmp/glorious_gpu_inspect_" + stamp + ".cubin";
     match(write_file(clone(&ptx_path), ptx_text.as_bytes().to_vec())) {
         Ok(_) => (),
-        Err(_) => return(Err("ptxas: failed to write temporary PTX file " + ptx_path.as_str()), @run_ptxas_overlay)
+        Err(_) =>
+            return(
+                Err("ptxas: failed to write temporary PTX file " + ptx_path.as_str()),
+                @run_ptxas_overlay
+            )
     };
     let mut argv: Vec<String> = Vec::new();
     Vec::push(&mut argv, String::from("-v"));
@@ -241,11 +286,11 @@ pub fn run_ptxas_overlay(ptxas_bin: &str, ptx_text: &str, ptx_sm: &str) -> Resul
     match(res) {
         Err(_) => Err("ptxas: failed to execute `" + ptxas_bin + "`"),
         Ok(fin) =>
-            let out_s = match(String::from_utf8(fin.stdout)) { Ok(s) => s, Err(_) => String::new() };
-            let err_s = match(String::from_utf8(fin.stderr)) { Ok(s) => s, Err(_) => String::new() };
+            let out_s = String::from_utf8(fin.stdout) else { _ => String::new() };
+            let err_s = String::from_utf8(fin.stderr) else { _ => String::new() };
             let combined = if(out_s.is_empty()) { err_s }
-                else if(err_s.is_empty()) { out_s }
-                else { out_s.as_str() + "\n" + err_s.as_str() };
+            else if(err_s.is_empty()) { out_s }
+            else { out_s.as_str() + "\n" + err_s.as_str() };
             if(fin.code != 0i32) {
                 Err("ptxas exited with code " + fin.code as i64 + ":\n" + combined.as_str())
             } else {

@@ -28,16 +28,26 @@ impl Eq for InSquad {}
 impl Clone for InSquad {}
 struct Seen(Vec<String>)
 
-fn watch(docked: &mut Query<(&Name,), (Relinked<DockedAt>,)>, squads: &mut Query<(&Name,), (Relinked<InSquad>,)>, seen: &mut Single<(&mut Seen,), ()>) {
+fn watch(
+    docked: &mut Query<(&Name,), (Relinked<DockedAt>,)>,
+    squads: &mut Query<(&Name,), (Relinked<InSquad>,)>,
+    seen: &mut Single<(&mut Seen,), ()>
+) {
     let mut all = Vec::new();
     docked.for_each() { (n,) => Vec::push(&mut all, n.0); };
     squads.for_each() { (n,) => Vec::push(&mut all, n.0 + 100); };
     let line = std::text::join(sort(all), " ");
-    match(seen.get_mut()) { Some((mut s,)) => Vec::push(&mut s.0, line);, None => () }
+    if(seen.get_mut()) { __v => let (mut s,) = __v; Vec::push(&mut s.0, line) }; ()
 }
 
 fn main() -> i64 {
-    let mut app = App::new().register<Name>().register<Seen>().relation<DockedAt>().relation<InSquad>().add_systems(Update, watch).build();
+    let mut app = App::new()
+        .register<Name>()
+        .register<Seen>()
+        .relation<DockedAt>()
+        .relation<InSquad>()
+        .add_systems(Update, watch)
+        .build();
     let seen = app.world.spawn_bundle((Seen(Vec::new()),));
     let a = app.world.spawn_bundle((Name(10),));
     let b = app.world.spawn_bundle((Name(11),));

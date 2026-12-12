@@ -8,7 +8,10 @@ use std::collections::{BinaryHeap};
 
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
     fn below(r: &mut Rng, n: i64) -> i64 { r.next() % n }
 }
 
@@ -23,36 +26,47 @@ const DISTANCES: usize = 16;
 // ---- The input: words made of syllables, some far more often than others.
 
 fn generate(rng: &mut Rng, size: usize) -> Vec<u8> {
-    let syllables = ["the", "an", "re", "in", "on", "at", "er", "es", "ti", "ar", "ou", "ing", "ion", "ent", "al", "st", "ch", "qu", "ly", "ness"];
+    let syllables = [
+        "the",
+        "an",
+        "re",
+        "in",
+        "on",
+        "at",
+        "er",
+        "es",
+        "ti",
+        "ar",
+        "ou",
+        "ing",
+        "ion",
+        "ent",
+        "al",
+        "st",
+        "ch",
+        "qu",
+        "ly",
+        "ness"
+    ];
     let mut words: Vec<String> = Vec::new();
-    let mut w = 0;
-    while({ w < 2000 }) {
+    for(0..2000) { w =>
         let mut word = String::new();
         let parts = 1 + rng.below(3);
-        let mut p = 0;
-        while({ p < parts }) { word.push_str(syllables[rng.below(20) as usize]); p = p + 1 };
-        words.push(word);
-        w = w + 1
-    };
+        for(0..parts) { p => word.push_str(syllables[rng.below(20) as usize]) };
+        words.push(word) };
     let mut out: Vec<u8> = Vec::with_capacity(size + 100);
     let mut sentence = 0;
     while({ out.len() < size }) {
         let length = 4 + rng.below(12);
-        let mut k = 0;
-        while({ k < length }) {
+        for(0..length) { k =>
             let a = rng.below(2000);
             let b = rng.below(2000);
             let word = words[(a * b / 2000) as usize].as_bytes();
-            let mut i = 0;
-            while({ i < word.len() }) {
+            for(0..word.len()) { i =>
                 let c = int(word[i]);
-                out.push(u8(if(k == 0 and { i == 0 }) { c - 32 } else { c }));
-                i = i + 1
-            };
-            out.push(u8(if(k + 1 == length) { 46 } else { if(rng.below(10) == 0) { 44 } else { 32 } }));
-            if(k + 1 < length and { int(out[out.len() - 1]) == 44 }) { out.push(u8(32)) } else { () };
-            k = k + 1
-        };
+                out.push(u8(if(k == 0 and { i == 0 }) { c - 32 } else { c })) };
+            out.push(u8(if(k + 1 == length) { 46 } else if(rng.below(10) == 0) { 44 } else { 32 }));
+            if(k + 1 < length and { int(out[out.len() - 1]) == 44 }) { out.push(u8(32)) }; };
         sentence = sentence + 1;
         out.push(u8(if(sentence % 6 == 0) { 10 } else { 32 }))
     };
@@ -64,7 +78,10 @@ fn generate(rng: &mut Rng, size: usize) -> Vec<u8> {
 struct Tokens { symbols: Vec<i64>, distances: Vec<i64>, matches: i64 }
 
 fn hash(data: &Vec<u8>, i: usize) -> usize {
-    int_and(int_xor(int_xor(shl(int(data[i]), 10), shl(int(data[i + 1]), 5)), int(data[i + 2])), WINDOW - 1) as usize
+    int_and(
+        int_xor(int_xor(shl(int(data[i]), 10), shl(int(data[i + 1]), 5)), int(data[i + 2])),
+        WINDOW - 1
+    ) as usize
 }
 
 fn lz77(data: &Vec<u8>) -> Tokens {
@@ -83,17 +100,22 @@ fn lz77(data: &Vec<u8>) -> Tokens {
             let longest = if(n - pos < MAX_MATCH as usize) { (n - pos) as i64 } else { MAX_MATCH };
             let mut cand = head[h];
             let mut chain = 0;
-            while({ cand >= 0 and { pos as i64 - cand < WINDOW } and { chain < MAX_CHAIN } and { best_len < longest } }) {
+            while({
+                cand >= 0 and { pos as i64 - cand < WINDOW } and { chain < MAX_CHAIN }
+                    and { best_len < longest }
+            }) {
                 let c = cand as usize;
                 if(data[c + best_len as usize] == data[pos + best_len as usize]) {
                     let mut len = 0;
-                    while({ len < longest and { data[c + len as usize] == data[pos + len as usize] } }) { len = len + 1 };
-                    if(len > best_len) { best_len = len; best_dist = pos as i64 - cand } else { () }
-                } else { () };
+                    while({
+                        len < longest and { data[c + len as usize] == data[pos + len as usize] }
+                    }) { len = len + 1 };
+                    if(len > best_len) { best_len = len; best_dist = pos as i64 - cand };
+                };
                 cand = prev[int_and(cand, WINDOW - 1) as usize];
                 chain = chain + 1
             }
-        } else { () };
+        };
         let advance = if(best_len >= MIN_MATCH) {
             t.symbols.push(257 + best_len - MIN_MATCH);
             t.distances.push(best_dist);
@@ -110,7 +132,7 @@ fn lz77(data: &Vec<u8>) -> Tokens {
                 let h = hash(data, pos);
                 prev[pos % WINDOW as usize] = head[h];
                 head[h] = pos as i64
-            } else { () };
+            };
             pos = pos + 1
         }
     };
@@ -137,12 +159,11 @@ fn code_lengths(freq: &Vec<i64>) -> Vec<i64> {
     let mut parent: Vec<usize> = Vec::new();
     parent.resize(2 * n + 2, 0);
     let mut heap = BinaryHeap::new();
-    let mut s = 0;
-    while({ s < n }) { if(freq[s] > 0) { heap.push((-freq[s], -(s as i64))) } else { () }; s = s + 1 };
+    for(0..n) { s => if(freq[s] > 0) { heap.push((-freq[s], -(s as i64))) }; };
     // A symbol alone still needs a code of one bit: it is given a partner
     // that is never used.
     let mut next = n;
-    if(heap.len() == 1) { heap.push((0, -(n as i64))); next = n + 1 } else { () };
+    if(heap.len() == 1) { heap.push((0, -(n as i64))); next = n + 1 };
     while({ heap.len() > 1 }) {
         let (wa, a) = heap.pop().unwrap();
         let (wb, b) = heap.pop().unwrap();
@@ -157,35 +178,38 @@ fn code_lengths(freq: &Vec<i64>) -> Vec<i64> {
     let mut id = next - 1;
     while({ id > 0 }) {
         id = id - 1;
-        if(id >= n or { freq[id] > 0 }) { depth[id] = depth[parent[id]] + 1 } else { () }
+        if(id >= n or { freq[id] > 0 }) { depth[id] = depth[parent[id]] + 1 };
     };
-    s = 0;
-    while({ s < n }) { if(freq[s] > 0) { lengths[s] = depth[s] } else { () }; s = s + 1 };
+    for(0..n) { s => if(freq[s] > 0) { lengths[s] = depth[s] }; };
     lengths
 }
 
 // Canonical codes: by length, then by symbol.
 fn canonical(lengths: &Vec<i64>) -> Vec<i64> {
     let mut longest = 0;
-    let mut s = 0;
-    while({ s < lengths.len() }) { if(lengths[s] > longest) { longest = lengths[s] } else { () }; s = s + 1 };
+    for(0..lengths.len()) { s => if(lengths[s] > longest) { longest = lengths[s] }; };
     let mut count: Vec<i64> = Vec::new();
     count.resize((longest + 1) as usize, 0);
-    s = 0;
-    while({ s < lengths.len() }) { count[lengths[s] as usize] = count[lengths[s] as usize] + 1; s = s + 1 };
+    for(0..lengths.len()) {
+        s =>
+            count[lengths[s] as usize] = count[lengths[s] as usize] + 1
+    };
     count[0] = 0;
     let mut next: Vec<i64> = Vec::new();
     next.resize((longest + 2) as usize, 0);
     let mut code = 0;
     let mut bits = 1;
-    while({ bits <= longest }) { code = shl(code + count[(bits - 1) as usize], 1); next[bits as usize] = code; bits = bits + 1 };
+    while({ bits <= longest }) {
+        code = shl(code + count[(bits - 1) as usize], 1);
+        next[bits as usize] = code;
+        bits = bits + 1
+    };
     let mut codes: Vec<i64> = Vec::new();
     codes.resize(lengths.len(), 0);
-    s = 0;
-    while({ s < lengths.len() }) {
-        let l = lengths[s] as usize;
-        if(l > 0) { codes[s] = next[l]; next[l] = next[l] + 1 } else { () };
-        s = s + 1
+    for(0..lengths.len()) {
+        s =>
+            let l = lengths[s] as usize;
+            if(l > 0) { codes[s] = next[l]; next[l] = next[l] + 1 };
     };
     codes
 }
@@ -204,7 +228,7 @@ impl BitWriter {
         };
         w.acc = int_and(w.acc, shl(1, w.bits) - 1)
     }
-    fn finish(w: &mut BitWriter) { if(w.bits > 0) { let pad = 8 - w.bits; w.write(0, pad) } else { () } }
+    fn finish(w: &mut BitWriter) { if(w.bits > 0) { let pad = 8 - w.bits; w.write(0, pad) }; }
 }
 
 struct BitReader<'a> { data: &'a Vec<u8>, at: i64 }
@@ -217,8 +241,7 @@ impl<'a> BitReader<'a> {
     }
     fn bits(r: &mut BitReader<'a>, n: i64) -> i64 {
         let mut v = 0;
-        let mut k = 0;
-        while({ k < n }) { v = int_or(shl(v, 1), r.bit()); k = k + 1 };
+        for(0..n) { k => v = int_or(shl(v, 1), r.bit()) };
         v
     }
 }
@@ -230,8 +253,10 @@ struct Decoder { count: Vec<i64>, symbols: Vec<i64> }
 fn decoder(lengths: &Vec<i64>) -> Decoder {
     let mut count: Vec<i64> = Vec::new();
     count.resize(64, 0);
-    let mut s = 0;
-    while({ s < lengths.len() }) { count[lengths[s] as usize] = count[lengths[s] as usize] + 1; s = s + 1 };
+    for(0..lengths.len()) {
+        s =>
+            count[lengths[s] as usize] = count[lengths[s] as usize] + 1
+    };
     count[0] = 0;
     let mut offsets: Vec<i64> = Vec::new();
     offsets.resize(64, 0);
@@ -239,11 +264,13 @@ fn decoder(lengths: &Vec<i64>) -> Decoder {
     while({ l < 63 }) { offsets[l + 1] = offsets[l] + count[l]; l = l + 1 };
     let mut symbols: Vec<i64> = Vec::new();
     symbols.resize(lengths.len(), 0);
-    s = 0;
-    while({ s < lengths.len() }) {
-        let len = lengths[s] as usize;
-        if(len > 0) { symbols[offsets[len] as usize] = s as i64; offsets[len] = offsets[len] + 1 } else { () };
-        s = s + 1
+    for(0..lengths.len()) {
+        s =>
+            let len = lengths[s] as usize;
+            if(len > 0) {
+                symbols[offsets[len] as usize] = s as i64;
+                offsets[len] = offsets[len] + 1
+            };
     };
     Decoder { count: count, symbols: symbols }
 }
@@ -256,7 +283,7 @@ fn decode(d: &Decoder, r: &mut BitReader) -> i64 {
     while({ len < 64 }) {
         code = int_or(code, r.bit());
         let count = d.count[len];
-        if(code - first < count) { @decode(d.symbols[(index + code - first) as usize]) } else { () };
+        if(code - first < count) { @decode(d.symbols[(index + code - first) as usize]) };
         index = index + count;
         first = shl(first + count, 1);
         code = shl(code, 1);
@@ -273,11 +300,13 @@ fn compress(data: &Vec<u8>) -> (Vec<u8>, i64) {
     freq.resize(SYMBOLS, 0);
     let mut dist_freq: Vec<i64> = Vec::new();
     dist_freq.resize(DISTANCES, 0);
-    let mut k = 0;
-    while({ k < t.symbols.len() }) {
-        freq[t.symbols[k] as usize] = freq[t.symbols[k] as usize] + 1;
-        if(t.distances[k] > 0) { let c = distance_code(t.distances[k]) as usize; dist_freq[c] = dist_freq[c] + 1 } else { () };
-        k = k + 1
+    for(0..t.symbols.len()) {
+        k =>
+            freq[t.symbols[k] as usize] = freq[t.symbols[k] as usize] + 1;
+            if(t.distances[k] > 0) {
+                let c = distance_code(t.distances[k]) as usize;
+                dist_freq[c] = dist_freq[c] + 1
+            };
     };
     let lengths = code_lengths(&freq);
     let dist_lengths = code_lengths(&dist_freq);
@@ -285,21 +314,18 @@ fn compress(data: &Vec<u8>) -> (Vec<u8>, i64) {
     let dist_codes = canonical(&dist_lengths);
     let mut w = BitWriter { out: Vec::new(), acc: 0, bits: 0 };
     w.write(data.len() as i64, 32);
-    let mut s = 0;
-    while({ s < SYMBOLS }) { w.write(lengths[s], 6); s = s + 1 };
-    s = 0;
-    while({ s < DISTANCES }) { w.write(dist_lengths[s], 6); s = s + 1 };
-    k = 0;
-    while({ k < t.symbols.len() }) {
-        let sym = t.symbols[k] as usize;
-        w.write(codes[sym], lengths[sym]);
-        let dist = t.distances[k];
-        if(dist > 0) {
-            let c = distance_code(dist);
-            w.write(dist_codes[c as usize], dist_lengths[c as usize]);
-            if(c > 1) { w.write(dist - 1 - shl(1, c - 1), c - 1) } else { () }
-        } else { () };
-        k = k + 1
+    for(0..SYMBOLS) { s => w.write(lengths[s], 6) };
+    for(0..DISTANCES) { s => w.write(dist_lengths[s], 6) };
+    for(0..t.symbols.len()) {
+        k =>
+            let sym = t.symbols[k] as usize;
+            w.write(codes[sym], lengths[sym]);
+            let dist = t.distances[k];
+            if(dist > 0) {
+                let c = distance_code(dist);
+                w.write(dist_codes[c as usize], dist_lengths[c as usize]);
+                if(c > 1) { w.write(dist - 1 - shl(1, c - 1), c - 1) };
+            };
     };
     w.finish();
     match(w) { BitWriter { out, acc: _, bits: _ } => (out, t.matches) }
@@ -309,11 +335,9 @@ fn decompress(packed: &Vec<u8>) -> Vec<u8> {
     let mut r = BitReader { data: packed, at: 0 };
     let size = r.bits(32) as usize;
     let mut lengths: Vec<i64> = Vec::new();
-    let mut s = 0;
-    while({ s < SYMBOLS }) { lengths.push(r.bits(6)); s = s + 1 };
+    for(0..SYMBOLS) { _ => lengths.push(r.bits(6)) };
     let mut dist_lengths: Vec<i64> = Vec::new();
-    s = 0;
-    while({ s < DISTANCES }) { dist_lengths.push(r.bits(6)); s = s + 1 };
+    for(0..DISTANCES) { _ => dist_lengths.push(r.bits(6)) };
     let symbols = decoder(&lengths);
     let distances = decoder(&dist_lengths);
     let mut out: Vec<u8> = Vec::with_capacity(size);
@@ -321,15 +345,14 @@ fn decompress(packed: &Vec<u8>) -> Vec<u8> {
     while({ going }) {
         let sym = decode(&symbols, &mut r);
         if(sym < 256) { out.push(u8(sym)) }
-        else { if(sym == 256) { going = false }
+        else if(sym == 256) { going = false }
         else {
             let len = sym - 257 + MIN_MATCH;
             let c = decode(&distances, &mut r);
             let dist = if(c > 1) { 1 + shl(1, c - 1) + r.bits(c - 1) } else { c + 1 };
             let from = out.len() - dist as usize;
-            let mut i = 0;
-            while({ i < len }) { let b = out[from + i as usize]; out.push(b); i = i + 1 }
-        } }
+            for(0..len) { i => let b = out[from + i as usize]; out.push(b) }
+        }
     };
     out
 }
@@ -337,8 +360,7 @@ fn decompress(packed: &Vec<u8>) -> Vec<u8> {
 fn adler32(data: &Vec<u8>) -> i64 {
     let mut a = 1;
     let mut b = 0;
-    let mut i = 0;
-    while({ i < data.len() }) { a = (a + int(data[i])) % 65521; b = (b + a) % 65521; i = i + 1 };
+    for(0..data.len()) { i => a = (a + int(data[i])) % 65521; b = (b + a) % 65521 };
     b * 65536 + a
 }
 
@@ -351,6 +373,7 @@ fn main() -> i64 {
     println(matches);
     println(packed.len());
     let back = decompress(&packed);
-    let same = back.len() == data.len() and { adler32(&back) == adler32(&data) } and { back == data };
+    let same = back.len() == data.len() and { adler32(&back) == adler32(&data) }
+        and { back == data };
     if(same) { 1 } else { 0 }
 }

@@ -45,16 +45,31 @@ fn lines(all: Vec<(i64, String)>) -> Vec<String> {
     for(0..len_at(&all)) { i => let entry = &all[i]; Vec::push(&mut keys, entry.0); };
     let keys = sort(&keys);
     let mut out = Vec::new();
-    for(0..len_at(&keys)) { k =>
-        for(0..len_at(&all)) { j => let entry = &all[j]; if(entry.0 == keys[k]) { Vec::push(&mut out, keys[k].to_string() + " " + entry.1.as_str()) }; };
-};
+    for(0..len_at(&keys)) {
+        k =>
+            for(0..len_at(&all)) {
+                j =>
+                    let entry = &all[j];
+                    if(entry.0 == keys[k]) {
+                        Vec::push(&mut out, keys[k].to_string() + " " + entry.1.as_str())
+                    };
+            };
+    };
     out
 }
 fn say_all(xs: Vec<String>) / Console { for(0..len_at(&xs)) { i => println(&xs[i]); } }
-fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
+fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> {
+    match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 }
+}
 
 fn main() -> i64 {
-    let mut world = App::new().relation<DockedAt>().relation<Partner>().register<Name>().register<Fuel>().build().into_world();
+    let mut world = App::new()
+        .relation<DockedAt>()
+        .relation<Partner>()
+        .register<Name>()
+        .register<Fuel>()
+        .build()
+        .into_world();
     let kestrel = world.spawn_bundle((Name(10), Fuel(0)));
     let osprey = world.spawn_bundle((Name(11), Fuel(0)));
     let s1 = world.spawn_bundle((Name(1), Fuel(1)));
@@ -68,39 +83,55 @@ fn main() -> i64 {
     discard(world.spawn_bundle((Name(4), DockedAt { berth: 0 }.to(bare))));
 
     let mut docked = Vec::new();
-    world.query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,)>)>().for_each() { n, d, s =>
-        let target = match(s) { Some((t,)) => t.0, None => 0 - 1 };
-        Vec::push(&mut docked, (n.0, d.relation.berth.to_string() + " " + target.to_string().as_str()));
-    };
+    world
+        .query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,)>)>()
+        .for_each() {
+            n, d, s =>
+                let target = match(s) { Some((t,)) => t.0, None => 0 - 1 };
+                Vec::push(
+                    &mut docked,
+                    (n.0, d.relation.berth.to_string() + " " + target.to_string().as_str())
+                );
+        };
     say_all(lines(docked));
 
     let mut crews = Vec::new();
-    world.query<(&Name, From<DockedAt, &Name>)>().for_each() { n, s =>
-        let mut names = Vec::new();
-        for(0..len_at(&s)) { i => Vec::push(&mut names, s[i].0); };
-        let sorted = sort(names); Vec::push(&mut crews, (n.0, format_debug(&sorted)));
+    world.query<(&Name, From<DockedAt, &Name>)>().for_each() {
+        n, s =>
+            let mut names = Vec::new();
+            for(0..len_at(&s)) { i => Vec::push(&mut names, s[i].0); };
+            let sorted = sort(names); Vec::push(&mut crews, (n.0, format_debug(&sorted)));
     };
     say_all(lines(crews));
 
     // Sources write their shared target one row at a time.
-    world.query<(&Fuel, To<DockedAt, (&mut Fuel,)>)>().for_each() { own, station =>
-        match(station) { Some((mut station,)) => station.0 = station.0 + own.0;, None => () };
+    world.query<(&Fuel, To<DockedAt, (&mut Fuel,)>)>().for_each() {
+        own, station =>
+            if(station) { __v => let (mut station,) = __v; station.0 = station.0 + own.0 };
     };
-    world.query<(&Fuel, To<DockedAt, (&mut Fuel,)>)>().for_each() { own, station =>
-        match(station) { Some((mut station,)) => station.0 = station.0 + own.0 * 100;, None => () };
+    world.query<(&Fuel, To<DockedAt, (&mut Fuel,)>)>().for_each() {
+        own, station =>
+            if(station) { __v => let (mut station,) = __v; station.0 = station.0 + own.0 * 100 };
     };
     println(fuel(&world, kestrel).to_string() + " " + fuel(&world, osprey).to_string().as_str());
 
     // One to one both ways, writing the partner (the sources' fuel first
     // made none).
-    world.query_filtered<(&mut Fuel,), (ecs::With<Relates<DockedAt>>,)>().for_each() { (mut f,) => f.0 = 0; };
+    world
+        .query_filtered<(&mut Fuel,), (ecs::With<Relates<DockedAt>>,)>()
+        .for_each() { (mut f,) => f.0 = 0; };
     discard(world.relate(s1, Partner, s2));
-    world.query<(&Name, To<Partner, (&mut Fuel,)>)>().for_each() { name, partner =>
-        match(partner) { Some((mut p,)) => p.0 = name.0;, None => () };
+    world.query<(&Name, To<Partner, (&mut Fuel,)>)>().for_each() {
+        name, partner =>
+            if(partner) { __v => let (mut p,) = __v; p.0 = name.0 };
     };
     let mut back = Vec::new();
-    world.query<(&Name, From<Partner, &Fuel>)>().for_each() { n, p =>
-        if(len_at(&p) > 0) { let first = p[0]; Vec::push(&mut back, (n.0, first.0.to_string())) };
+    world.query<(&Name, From<Partner, &Fuel>)>().for_each() {
+        n, p =>
+            if(len_at(&p) > 0) {
+                let first = p[0];
+                Vec::push(&mut back, (n.0, first.0.to_string()))
+            };
     };
     say_all(lines(back));
     0

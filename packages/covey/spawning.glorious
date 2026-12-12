@@ -14,17 +14,19 @@ struct Grow
 
 // Each seed puts out a sprout as tall as the seed is old.
 fn sprout<S>(seeds: &Column<Seed>, sprouts: &mut Column<Sprout>, commands: &mut Commands<S>) {
-    for(0..len_at(&seeds.dense)) { i =>
-        let made = commands.reserve();
-        sprouts.give(made, Sprout(seeds.dense[i].0));
-}
+    for(0..len_at(&seeds.dense)) {
+        i =>
+            let made = commands.reserve();
+            sprouts.give(made, Sprout(seeds.dense[i].0));
+    }
 }
 
 fn main() -> i64 {
     let mut garden = App::new()
         .register<Seed>()
         .register<Sprout>()
-        .add_systems(Grow, sprout).build();
+        .add_systems(Grow, sprout)
+        .build();
     garden.world.spawn_bundle((Seed(3),));
     print(garden.world.count<Seed>());
     garden.emit(&Grow);

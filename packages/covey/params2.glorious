@@ -32,15 +32,27 @@ struct Velocity(i64)
 struct Boost(i64)
 struct Tag
 
-fn moving(q: &mut Query<(&mut Position, &Velocity), ()>) { q.for_each() { mut p, v => p.0 = p.0 + v.0; } }
-fn boosted(q: &mut Query<(&mut Position, &Velocity, &Boost), ()>) { q.for_each() { mut p, v, b => p.0 = p.0 + v.0 * b.0; } }
-fn grow(q: &mut Query<(&mut Position, &mut Velocity), ()>) { q.for_each() { mut p, mut v => p.0 = p.0 + 1; v.0 = v.0 + 1; } }
+fn moving(q: &mut Query<(&mut Position, &Velocity), ()>) {
+    q.for_each() { mut p, v => p.0 = p.0 + v.0; }
+}
+fn boosted(q: &mut Query<(&mut Position, &Velocity, &Boost), ()>) {
+    q.for_each() { mut p, v, b => p.0 = p.0 + v.0 * b.0; }
+}
+fn grow(q: &mut Query<(&mut Position, &mut Velocity), ()>) {
+    q.for_each() { mut p, mut v => p.0 = p.0 + 1; v.0 = v.0 + 1; }
+}
 
-fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
+fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> {
+    match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 }
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<Position>().register<Velocity>().register<Boost>()
-        .add_systems(Update, (moving, boosted)).build();
+    let mut app = App::new()
+        .register<Position>()
+        .register<Velocity>()
+        .register<Boost>()
+        .add_systems(Update, (moving, boosted))
+        .build();
     let complete = app.world.spawn_bundle((Position(10), Velocity(2), Boost(3)));
     let pair = app.world.spawn_bundle((Position(10), Velocity(2)));
     let position_only = app.world.spawn_bundle((Position(10),));
@@ -68,19 +80,29 @@ fn main() -> i64 {
     println(pos(&app.world, pair) - 6);
     println("--");
 
-    let mut app = App::new().register<Position>().register<Velocity>().register<Tag>().add_systems(Update, grow).build();
+    let mut app = App::new()
+        .register<Position>()
+        .register<Velocity>()
+        .register<Tag>()
+        .add_systems(Update, grow)
+        .build();
     let mut es = Vec::new();
-    for(0..10) { i =>
-        let e = app.world.spawn_bundle((Position(i), Velocity(i * 10)));
-        if(i % 2 == 0) { discard(app.world.insert(e, Tag)) };
-        Vec::push(&mut es, e);
-};
+    for(0..10) {
+        i =>
+            let e = app.world.spawn_bundle((Position(i), Velocity(i * 10)));
+            if(i % 2 == 0) { discard(app.world.insert(e, Tag)) };
+            Vec::push(&mut es, e);
+    };
     app.emit(&Update);
     let mut right = true;
-    for(0..10) { i =>
-        if(pos(&app.world, es[i as usize]) != i + 1) { right = false };
-        match(app.world.get<Velocity>(es[i as usize])) { Some(v) => if(v.0 != i * 10 + 1) { right = false };, None => right = false };
-};
+    for(0..10) {
+        i =>
+            if(pos(&app.world, es[i as usize]) != i + 1) { right = false };
+            match(app.world.get<Velocity>(es[i as usize])) {
+                Some(v) => if(v.0 != i * 10 + 1) { right = false };,
+                None => right = false
+            };
+    };
     println(if(right) { 1 } else { 0 });
     0
 }

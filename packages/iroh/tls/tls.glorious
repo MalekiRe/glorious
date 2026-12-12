@@ -3,36 +3,32 @@
 
 use std::intrinsics::{int_or};
 use std::vec::{Vec};
-use crate::crypto::{
-    shl16, shr16, shl32, shr32, push_be16, push_bytes, slice_bytes, ct_eq, from_hex,
-    sha256, hmac_sha256, hkdf_extract, hkdf_expand_label, tls_derive_secret,
-    x25519, x25519_public, ed25519_public, ed25519_sign, ed25519_verify
-};
-use crate::wire::{
-    QuicKeys, CIPHER_AES128_GCM, CIPHER_CHACHA20, derive_quic_keys,
-    encode_varint, decode_varint
-};
+use super::crypto::{shl16, shr16, shl32, shr32, push_be16, push_bytes, slice_bytes, ct_eq, from_hex,
+    sha256, hmac_sha256, hkdf_extract, hkdf_expand_label, tls_derive_secret, x25519, x25519_public,
+    ed25519_public, ed25519_sign, ed25519_verify};
+use super::wire::{QuicKeys, CIPHER_AES128_GCM, CIPHER_CHACHA20, derive_quic_keys, encode_varint,
+    decode_varint};
 
 // TLS 1.3 handshake message types (RFC 8446 §4)
-pub const HS_CLIENT_HELLO: u8         = 1u8;
-pub const HS_SERVER_HELLO: u8         = 2u8;
+pub const HS_CLIENT_HELLO: u8 = 1u8;
+pub const HS_SERVER_HELLO: u8 = 2u8;
 pub const HS_ENCRYPTED_EXTENSIONS: u8 = 8u8;
-pub const HS_CERTIFICATE: u8          = 11u8;
-pub const HS_CERTIFICATE_REQUEST: u8  = 13u8;
-pub const HS_CERTIFICATE_VERIFY: u8   = 15u8;
-pub const HS_FINISHED: u8             = 20u8;
+pub const HS_CERTIFICATE: u8 = 11u8;
+pub const HS_CERTIFICATE_REQUEST: u8 = 13u8;
+pub const HS_CERTIFICATE_VERIFY: u8 = 15u8;
+pub const HS_FINISHED: u8 = 20u8;
 
 // TLS 1.3 cipher suites & extensions
 pub const CS_AES128_GCM: u16 = 0x1301u16;
-pub const CS_CHACHA20: u16   = 0x1303u16;
-const EXT_ALPN: u16          = 0x0010u16;
+pub const CS_CHACHA20: u16 = 0x1303u16;
+const EXT_ALPN: u16 = 0x0010u16;
 const EXT_CLIENT_CERT_TY: u16 = 0x0013u16;
 const EXT_SERVER_CERT_TY: u16 = 0x0014u16;
-const EXT_SIG_ALGS: u16      = 0x000du16;
-const EXT_SUPP_GROUPS: u16   = 0x000au16;
+const EXT_SIG_ALGS: u16 = 0x000du16;
+const EXT_SUPP_GROUPS: u16 = 0x000au16;
 const EXT_SUPP_VERSIONS: u16 = 0x002bu16;
-const EXT_KEY_SHARE: u16     = 0x0033u16;
-const EXT_QUIC_TP: u16       = 0x0039u16;
+const EXT_KEY_SHARE: u16 = 0x0033u16;
+const EXT_QUIC_TP: u16 = 0x0039u16;
 
 // ---------------------------------------------------------------- RFC 9000 §18.2 Transport Parameters
 
@@ -92,7 +88,9 @@ pub fn encode_transport_params(tp: &TransportParams) -> Vec<u8> {
     push_tp_varint(&mut out, 0x08u64, tp.initial_max_streams_bidi);
     push_tp_varint(&mut out, 0x09u64, tp.initial_max_streams_uni);
     if(tp.initial_scid.len() > 0) { push_tp_bytes(&mut out, 0x0fu64, &tp.initial_scid) };
-    if(tp.max_datagram_frame_size > 0u64) { push_tp_varint(&mut out, 0x20u64, tp.max_datagram_frame_size) };
+    if(tp.max_datagram_frame_size > 0u64) {
+        push_tp_varint(&mut out, 0x20u64, tp.max_datagram_frame_size)
+    };
     out
 }
 
@@ -100,24 +98,25 @@ pub fn decode_transport_params(buf: &Vec<u8>) -> Option<TransportParams> {
     let mut tp = default_transport_params(&Vec::new(), &Vec::new());
     let mut pos = 0usize;
     while({ pos < buf.len() }) {
-        let (id, p1)  = match(decode_varint(buf, pos)) { Some(v) => v, None => return(None, @decode_transport_params) };
-        let (len, p2) = match(decode_varint(buf, p1))  { Some(v) => v, None => return(None, @decode_transport_params) };
+        let (id, p1) = decode_varint(buf, pos) else { return(None, @decode_transport_params) };
+        let (len, p2) = decode_varint(buf, p1) else { return(None, @decode_transport_params) };
         if(p2 + (len as usize) > buf.len()) { return(None, @decode_transport_params) };
         let val = slice_bytes(buf, p2, len as usize);
         pos = p2 + (len as usize);
         if(id == 0x00u64) { tp.orig_dcid = slice_bytes(&val, 0, val.len()) }
         else if(id == 0x0fu64) { tp.initial_scid = slice_bytes(&val, 0, val.len()) }
         else {
-            if(decode_varint(&val, 0)) { (v, _) =>
-                if(id == 0x01u64) { tp.max_idle_timeout_ms = v }
-                else if(id == 0x03u64) { tp.max_udp_payload_size = v }
-                else if(id == 0x04u64) { tp.initial_max_data = v }
-                else if(id == 0x05u64) { tp.initial_max_stream_data_bidi_local = v }
-                else if(id == 0x06u64) { tp.initial_max_stream_data_bidi_remote = v }
-                else if(id == 0x07u64) { tp.initial_max_stream_data_uni = v }
-                else if(id == 0x08u64) { tp.initial_max_streams_bidi = v }
-                else if(id == 0x09u64) { tp.initial_max_streams_uni = v }
-                else { if(id == 0x20u64) { tp.max_datagram_frame_size = v }; }
+            if(decode_varint(&val, 0)) {
+                (v, _) =>
+                    if(id == 0x01u64) { tp.max_idle_timeout_ms = v }
+                    else if(id == 0x03u64) { tp.max_udp_payload_size = v }
+                    else if(id == 0x04u64) { tp.initial_max_data = v }
+                    else if(id == 0x05u64) { tp.initial_max_stream_data_bidi_local = v }
+                    else if(id == 0x06u64) { tp.initial_max_stream_data_bidi_remote = v }
+                    else if(id == 0x07u64) { tp.initial_max_stream_data_uni = v }
+                    else if(id == 0x08u64) { tp.initial_max_streams_bidi = v }
+                    else if(id == 0x09u64) { tp.initial_max_streams_uni = v }
+                    else { if(id == 0x20u64) { tp.max_datagram_frame_size = v }; }
             };
         }
     };
@@ -138,10 +137,11 @@ pub fn ed25519_spki_extract(cert_bytes: &Vec<u8>) -> Option<Vec<u8>> {
     let prefix = from_hex("302a300506032b6570032100");
     if(cert_bytes.len() < 44) { return(None, @ed25519_spki_extract) };
     let limit = cert_bytes.len() - 44 + 1;
-    for(0..limit) { i =>
-        let mut ok = true;
-        for(0..12) { j => if(cert_bytes[i + j] != prefix[j]) { ok = false }; };
-        if(ok) { return(Some(slice_bytes(cert_bytes, i + 12, 32)), @ed25519_spki_extract) };
+    for(0..limit) {
+        i =>
+            let mut ok = true;
+            for(0..12) { j => if(cert_bytes[i + j] != prefix[j]) { ok = false }; };
+            if(ok) { return(Some(slice_bytes(cert_bytes, i + 12, 32)), @ed25519_spki_extract) };
     };
     None
 }
@@ -175,7 +175,9 @@ fn push_ext(out: &mut Vec<u8>, ext_type: u16, body: &Vec<u8>) {
 
 fn cert_verify_content(is_server: Bool, transcript_hash: &Vec<u8>) -> Vec<u8> {
     let mut out = Vec::filled(64, 0x20u8);
-    let ctx = if(is_server) { "TLS 1.3, server CertificateVerify" } else { "TLS 1.3, client CertificateVerify" };
+    let ctx = if(is_server) { "TLS 1.3, server CertificateVerify" } else {
+        "TLS 1.3, client CertificateVerify"
+    };
     let cb = ctx.as_bytes();
     for(0..cb.len()) { i => Vec::push(&mut out, cb[i]) };
     Vec::push(&mut out, 0u8);
@@ -302,10 +304,11 @@ pub fn new_tls_server(
 
 fn encode_alpn_ext(alpns: &Vec<String>) -> Vec<u8> {
     let mut inner: Vec<u8> = Vec::new();
-    for(0..alpns.len()) { i =>
-        let bs = alpns[i].as_bytes();
-        Vec::push(&mut inner, bs.len() as u8);
-        for(0..bs.len()) { j => Vec::push(&mut inner, bs[j]) }
+    for(0..alpns.len()) {
+        i =>
+            let bs = alpns[i].as_bytes();
+            Vec::push(&mut inner, bs.len() as u8);
+            for(0..bs.len()) { j => Vec::push(&mut inner, bs[j]) }
     };
     let mut out = Vec::with_capacity(2 + inner.len());
     push_be16(&mut out, inner.len() as u16);
@@ -453,143 +456,171 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
     if(st.is_server) {
         // Server: read ClientHello from Initial CRYPTO
         if(st.stage == 0) {
-            if(pop_hs_message(&mut st.init_rx_buf)) { (mtype, body, raw) =>
-                if(mtype != HS_CLIENT_HELLO or { body.len() < 38 }) { return(tls_err("expected ClientHello"), @tls_process_crypto) };
-                let sid_len = body[34] as usize;
-                let mut p = 35 + sid_len;
-                if(p + 2 > body.len()) { return(tls_err("truncated ClientHello suites"), @tls_process_crypto) };
-                let cs_len = load_be16(&body, p) as usize; p = p + 2;
-                let mut picked_cs = CS_AES128_GCM;
-                let mut i = 0usize;
-                while({ i + 2 <= cs_len and { p + i + 2 <= body.len() } }) {
-                    let cs = load_be16(&body, p + i);
-                    if(cs == CS_CHACHA20 and { picked_cs != CS_AES128_GCM }) { picked_cs = CS_CHACHA20 };
-                    i = i + 2
-                };
-                p = p + cs_len;
-                if(p >= body.len()) { return(tls_err("truncated ClientHello comp"), @tls_process_crypto) };
-                let comp_len = body[p] as usize; p = p + 1 + comp_len;
-                if(p + 2 > body.len()) { return(tls_err("truncated ClientHello exts"), @tls_process_crypto) };
-                let exts_len = load_be16(&body, p) as usize; p = p + 2;
-                let exts_end = p + exts_len;
-                if(exts_end > body.len()) { return(tls_err("ClientHello exts overflow"), @tls_process_crypto) };
-
-                let mut peer_x25519: Vec<u8> = Vec::new();
-                let mut client_alpns: Vec<String> = Vec::new();
-                while({ p + 4 <= exts_end }) {
-                    let et = load_be16(&body, p);
-                    let el = load_be16(&body, p + 2) as usize;
-                    p = p + 4;
-                    if(p + el > exts_end) { return(tls_err("bad ClientHello ext"), @tls_process_crypto) };
-                    let eb = slice_bytes(&body, p, el);
-                    p = p + el;
-                    if(et == EXT_KEY_SHARE and { eb.len() >= 6 }) {
-                        let mut kp = 2usize;
-                        while({ kp + 4 <= eb.len() }) {
-                            let grp = load_be16(&eb, kp);
-                            let kl = load_be16(&eb, kp + 2) as usize;
-                            kp = kp + 4;
-                            if(grp == 0x001du16 and { kl == 32 } and { kp + 32 <= eb.len() }) {
-                                peer_x25519 = slice_bytes(&eb, kp, 32)
-                            };
-                            kp = kp + kl
-                        }
-                    } else if(et == EXT_ALPN) {
-                        client_alpns = parse_alpn_list(&eb)
-                    } else { if(et == EXT_QUIC_TP) {
-                        st.peer_tp = decode_transport_params(&eb)
-                    }; }
-                };
-                if(peer_x25519.len() != 32) { return(tls_err("missing x25519 key_share"), @tls_process_crypto) };
-                // Negotiate ALPN
-                let mut matched_alpn = String::new();
-                for(0..client_alpns.len()) { ci =>
-                    if(matched_alpn.is_empty()) {
-                        for(0..st.alpns.len()) { si =>
-                            if(client_alpns[ci].as_str() == st.alpns[si].as_str()) {
-                                matched_alpn = String::from(client_alpns[ci].as_str())
-                            };
-                        }
+            if(pop_hs_message(&mut st.init_rx_buf)) {
+                (mtype, body, raw) =>
+                    if(mtype != HS_CLIENT_HELLO or { body.len() < 38 }) {
+                        return(tls_err("expected ClientHello"), @tls_process_crypto)
                     };
-                };
-                if(st.alpns.len() > 0 and { matched_alpn.is_empty() }) {
-                    return(tls_err("no_application_protocol (ALPN mismatch)"), @tls_process_crypto)
-                };
-                st.negotiated_alpn = matched_alpn;
-                st.cipher = if(picked_cs == CS_CHACHA20) { CIPHER_CHACHA20 } else { CIPHER_AES128_GCM };
-                push_bytes(&mut st.transcript, &raw);
+                    let sid_len = body[34] as usize;
+                    let mut p = 35 + sid_len;
+                    if(p + 2 > body.len()) {
+                        return(tls_err("truncated ClientHello suites"), @tls_process_crypto)
+                    };
+                    let cs_len = load_be16(&body, p) as usize; p = p + 2;
+                    let mut picked_cs = CS_AES128_GCM;
+                    let mut i = 0usize;
+                    while({ i + 2 <= cs_len and { p + i + 2 <= body.len() } }) {
+                        let cs = load_be16(&body, p + i);
+                        if(cs == CS_CHACHA20 and { picked_cs != CS_AES128_GCM }) {
+                            picked_cs = CS_CHACHA20
+                        };
+                        i = i + 2
+                    };
+                    p = p + cs_len;
+                    if(p >= body.len()) {
+                        return(tls_err("truncated ClientHello comp"), @tls_process_crypto)
+                    };
+                    let comp_len = body[p] as usize; p = p + 1 + comp_len;
+                    if(p + 2 > body.len()) {
+                        return(tls_err("truncated ClientHello exts"), @tls_process_crypto)
+                    };
+                    let exts_len = load_be16(&body, p) as usize; p = p + 2;
+                    let exts_end = p + exts_len;
+                    if(exts_end > body.len()) {
+                        return(tls_err("ClientHello exts overflow"), @tls_process_crypto)
+                    };
 
-                // Emit ServerHello (Initial CRYPTO)
-                let mut sh_body = Vec::with_capacity(96);
-                push_be16(&mut sh_body, 0x0303u16);
-                push_bytes(&mut sh_body, &st.random32);
-                Vec::push(&mut sh_body, 0u8); // session_id len = 0
-                push_be16(&mut sh_body, picked_cs);
-                Vec::push(&mut sh_body, 0u8); // compression = 0
-                let mut sh_exts = Vec::with_capacity(48);
-                push_ext(&mut sh_exts, EXT_SUPP_VERSIONS, &Vec::from_array([0x03u8, 0x04u8]));
-                let mut sks = Vec::with_capacity(36);
-                push_be16(&mut sks, 0x001du16); push_be16(&mut sks, 32u16);
-                push_bytes(&mut sks, &st.x25519_pk);
-                push_ext(&mut sh_exts, EXT_KEY_SHARE, &sks);
-                push_be16(&mut sh_body, sh_exts.len() as u16);
-                push_bytes(&mut sh_body, &sh_exts);
-                let sh_msg = wrap_hs(HS_SERVER_HELLO, &sh_body);
-                push_bytes(&mut st.transcript, &sh_msg);
-                out.initial_crypto = sh_msg;
+                    let mut peer_x25519: Vec<u8> = Vec::new();
+                    let mut client_alpns: Vec<String> = Vec::new();
+                    while({ p + 4 <= exts_end }) {
+                        let et = load_be16(&body, p);
+                        let el = load_be16(&body, p + 2) as usize;
+                        p = p + 4;
+                        if(p + el > exts_end) {
+                            return(tls_err("bad ClientHello ext"), @tls_process_crypto)
+                        };
+                        let eb = slice_bytes(&body, p, el);
+                        p = p + el;
+                        if(et == EXT_KEY_SHARE and { eb.len() >= 6 }) {
+                            let mut kp = 2usize;
+                            while({ kp + 4 <= eb.len() }) {
+                                let grp = load_be16(&eb, kp);
+                                let kl = load_be16(&eb, kp + 2) as usize;
+                                kp = kp + 4;
+                                if(grp == 0x001du16 and { kl == 32 } and { kp + 32 <= eb.len() }) {
+                                    peer_x25519 = slice_bytes(&eb, kp, 32)
+                                };
+                                kp = kp + kl
+                            }
+                        } else if(et == EXT_ALPN) {
+                            client_alpns = parse_alpn_list(&eb)
+                        } else { if(et == EXT_QUIC_TP) {
+                            st.peer_tp = decode_transport_params(&eb)
+                        }; }
+                    };
+                    if(peer_x25519.len() != 32) {
+                        return(tls_err("missing x25519 key_share"), @tls_process_crypto)
+                    };
+                    // Negotiate ALPN
+                    let mut matched_alpn = String::new();
+                    for(0..client_alpns.len()) {
+                        ci =>
+                            if(matched_alpn.is_empty()) {
+                                for(0..st.alpns.len()) {
+                                    si =>
+                                        if(client_alpns[ci].as_str() == st.alpns[si].as_str()) {
+                                            matched_alpn = String::from(client_alpns[ci].as_str())
+                                        };
+                                }
+                            };
+                    };
+                    if(st.alpns.len() > 0 and { matched_alpn.is_empty() }) {
+                        return(
+                            tls_err("no_application_protocol (ALPN mismatch)"),
+                            @tls_process_crypto
+                        )
+                    };
+                    st.negotiated_alpn = matched_alpn;
+                    st.cipher = if(picked_cs == CS_CHACHA20) { CIPHER_CHACHA20 } else {
+                        CIPHER_AES128_GCM
+                    };
+                    push_bytes(&mut st.transcript, &raw);
 
-                // Derive Handshake traffic secrets
-                let shared = x25519(&st.x25519_sk, &peer_x25519);
-                derive_hs_schedule(st, &shared);
-                out.hs_send_keys = Some(derive_quic_keys(&st.server_hs_secret, st.cipher));
-                out.hs_recv_keys = Some(derive_quic_keys(&st.client_hs_secret, st.cipher));
+                    // Emit ServerHello (Initial CRYPTO)
+                    let mut sh_body = Vec::with_capacity(96);
+                    push_be16(&mut sh_body, 0x0303u16);
+                    push_bytes(&mut sh_body, &st.random32);
+                    Vec::push(&mut sh_body, 0u8); // session_id len = 0
+                    push_be16(&mut sh_body, picked_cs);
+                    Vec::push(&mut sh_body, 0u8); // compression = 0
+                    let mut sh_exts = Vec::with_capacity(48);
+                    push_ext(&mut sh_exts, EXT_SUPP_VERSIONS, &Vec::from_array([0x03u8, 0x04u8]));
+                    let mut sks = Vec::with_capacity(36);
+                    push_be16(&mut sks, 0x001du16); push_be16(&mut sks, 32u16);
+                    push_bytes(&mut sks, &st.x25519_pk);
+                    push_ext(&mut sh_exts, EXT_KEY_SHARE, &sks);
+                    push_be16(&mut sh_body, sh_exts.len() as u16);
+                    push_bytes(&mut sh_body, &sh_exts);
+                    let sh_msg = wrap_hs(HS_SERVER_HELLO, &sh_body);
+                    push_bytes(&mut st.transcript, &sh_msg);
+                    out.initial_crypto = sh_msg;
 
-                // Emit EncryptedExtensions + CertificateRequest + Certificate + CertificateVerify + Finished (Handshake CRYPTO)
-                let mut ee_exts = Vec::with_capacity(128);
-                push_ext(&mut ee_exts, EXT_CLIENT_CERT_TY, &Vec::from_array([2u8]));
-                push_ext(&mut ee_exts, EXT_SERVER_CERT_TY, &Vec::from_array([2u8]));
-                if(not(st.negotiated_alpn.is_empty())) {
-                    let mut one_alpn = Vec::new();
-                    Vec::push(&mut one_alpn, String::from(st.negotiated_alpn.as_str()));
-                    push_ext(&mut ee_exts, EXT_ALPN, &encode_alpn_ext(&one_alpn))
-                };
-                push_ext(&mut ee_exts, EXT_QUIC_TP, &encode_transport_params(&st.local_tp));
-                let mut ee_body = Vec::with_capacity(2 + ee_exts.len());
-                push_be16(&mut ee_body, ee_exts.len() as u16);
-                push_bytes(&mut ee_body, &ee_exts);
-                let ee_msg = wrap_hs(HS_ENCRYPTED_EXTENSIONS, &ee_body);
-                push_bytes(&mut st.transcript, &ee_msg);
+                    // Derive Handshake traffic secrets
+                    let shared = x25519(&st.x25519_sk, &peer_x25519);
+                    derive_hs_schedule(st, &shared);
+                    out.hs_send_keys = Some(derive_quic_keys(&st.server_hs_secret, st.cipher));
+                    out.hs_recv_keys = Some(derive_quic_keys(&st.client_hs_secret, st.cipher));
 
-                // CertificateRequest (mutual Ed25519 NodeId auth)
-                let mut cr_exts = Vec::new();
-                push_ext(&mut cr_exts, EXT_SIG_ALGS, &Vec::from_array([0u8, 2u8, 0x08u8, 0x07u8]));
-                let mut cr_body = Vec::with_capacity(3 + cr_exts.len());
-                Vec::push(&mut cr_body, 0u8); // context len = 0
-                push_be16(&mut cr_body, cr_exts.len() as u16);
-                push_bytes(&mut cr_body, &cr_exts);
-                let cr_msg = wrap_hs(HS_CERTIFICATE_REQUEST, &cr_body);
-                push_bytes(&mut st.transcript, &cr_msg);
+                    // Emit EncryptedExtensions + CertificateRequest + Certificate + CertificateVerify + Finished (Handshake CRYPTO)
+                    let mut ee_exts = Vec::with_capacity(128);
+                    push_ext(&mut ee_exts, EXT_CLIENT_CERT_TY, &Vec::from_array([2u8]));
+                    push_ext(&mut ee_exts, EXT_SERVER_CERT_TY, &Vec::from_array([2u8]));
+                    if(not(st.negotiated_alpn.is_empty())) {
+                        let mut one_alpn = Vec::new();
+                        Vec::push(&mut one_alpn, String::from(st.negotiated_alpn.as_str()));
+                        push_ext(&mut ee_exts, EXT_ALPN, &encode_alpn_ext(&one_alpn))
+                    };
+                    push_ext(&mut ee_exts, EXT_QUIC_TP, &encode_transport_params(&st.local_tp));
+                    let mut ee_body = Vec::with_capacity(2 + ee_exts.len());
+                    push_be16(&mut ee_body, ee_exts.len() as u16);
+                    push_bytes(&mut ee_body, &ee_exts);
+                    let ee_msg = wrap_hs(HS_ENCRYPTED_EXTENSIONS, &ee_body);
+                    push_bytes(&mut st.transcript, &ee_msg);
 
-                let cert_msg = build_certificate_msg(&st.ed_pub);
-                push_bytes(&mut st.transcript, &cert_msg);
+                    // CertificateRequest (mutual Ed25519 NodeId auth)
+                    let mut cr_exts = Vec::new();
+                    push_ext(
+                        &mut cr_exts,
+                        EXT_SIG_ALGS,
+                        &Vec::from_array([0u8, 2u8, 0x08u8, 0x07u8])
+                    );
+                    let mut cr_body = Vec::with_capacity(3 + cr_exts.len());
+                    Vec::push(&mut cr_body, 0u8); // context len = 0
+                    push_be16(&mut cr_body, cr_exts.len() as u16);
+                    push_bytes(&mut cr_body, &cr_exts);
+                    let cr_msg = wrap_hs(HS_CERTIFICATE_REQUEST, &cr_body);
+                    push_bytes(&mut st.transcript, &cr_msg);
 
-                let cv_msg = build_cert_verify_msg(true, &st.ed_seed, &st.transcript);
-                push_bytes(&mut st.transcript, &cv_msg);
+                    let cert_msg = build_certificate_msg(&st.ed_pub);
+                    push_bytes(&mut st.transcript, &cert_msg);
 
-                let fin_msg = build_finished_msg(&st.server_hs_secret, &st.transcript);
-                push_bytes(&mut st.transcript, &fin_msg);
+                    let cv_msg = build_cert_verify_msg(true, &st.ed_seed, &st.transcript);
+                    push_bytes(&mut st.transcript, &cv_msg);
 
-                // Server derives Application 1-RTT traffic secrets right after Server Finished (RFC 8446 §7.1)
-                derive_app_schedule(st);
-                out.app_send_keys = Some(derive_quic_keys(&st.server_app_secret, st.cipher));
-                out.app_recv_keys = Some(derive_quic_keys(&st.client_app_secret, st.cipher));
+                    let fin_msg = build_finished_msg(&st.server_hs_secret, &st.transcript);
+                    push_bytes(&mut st.transcript, &fin_msg);
 
-                push_bytes(&mut out.handshake_crypto, &ee_msg);
-                push_bytes(&mut out.handshake_crypto, &cr_msg);
-                push_bytes(&mut out.handshake_crypto, &cert_msg);
-                push_bytes(&mut out.handshake_crypto, &cv_msg);
-                push_bytes(&mut out.handshake_crypto, &fin_msg);
-                st.stage = 2
+                    // Server derives Application 1-RTT traffic secrets right after Server Finished (RFC 8446 §7.1)
+                    derive_app_schedule(st);
+                    out.app_send_keys = Some(derive_quic_keys(&st.server_app_secret, st.cipher));
+                    out.app_recv_keys = Some(derive_quic_keys(&st.client_app_secret, st.cipher));
+
+                    push_bytes(&mut out.handshake_crypto, &ee_msg);
+                    push_bytes(&mut out.handshake_crypto, &cr_msg);
+                    push_bytes(&mut out.handshake_crypto, &cert_msg);
+                    push_bytes(&mut out.handshake_crypto, &cv_msg);
+                    push_bytes(&mut out.handshake_crypto, &fin_msg);
+                    st.stage = 2
             };
         };
 
@@ -603,17 +634,27 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                         if(mtype == HS_CERTIFICATE) {
                             match(ed25519_spki_extract(&body)) {
                                 Some(pk) => st.peer_node_id = pk,
-                                None => return(tls_err("invalid client Ed25519 cert"), @tls_process_crypto)
+                                None =>
+                                    return(
+                                        tls_err("invalid client Ed25519 cert"),
+                                        @tls_process_crypto
+                                    )
                             };
                             push_bytes(&mut st.transcript, &raw)
                         } else if(mtype == HS_CERTIFICATE_VERIFY) {
                             if(body.len() < 68 or { load_be16(&body, 0) != 0x0807u16 }) {
-                                return(tls_err("unsupported client CertificateVerify alg"), @tls_process_crypto)
+                                return(
+                                    tls_err("unsupported client CertificateVerify alg"),
+                                    @tls_process_crypto
+                                )
                             };
                             let sig = slice_bytes(&body, 4, 64);
                             let content = cert_verify_content(false, &sha256(&st.transcript));
                             if(not(ed25519_verify(&st.peer_node_id, &content, &sig))) {
-                                return(tls_err("client Ed25519 CertificateVerify failed"), @tls_process_crypto)
+                                return(
+                                    tls_err("client Ed25519 CertificateVerify failed"),
+                                    @tls_process_crypto
+                                )
                             };
                             st.peer_cert_verified = true;
                             push_bytes(&mut st.transcript, &raw)
@@ -623,7 +664,10 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                                 return(tls_err("client Finished MAC mismatch"), @tls_process_crypto)
                             };
                             if(not(st.peer_cert_verified)) {
-                                return(tls_err("client did not authenticate NodeId"), @tls_process_crypto)
+                                return(
+                                    tls_err("client did not authenticate NodeId"),
+                                    @tls_process_crypto
+                                )
                             };
                             push_bytes(&mut st.transcript, &raw);
                             st.stage = 3;
@@ -631,12 +675,17 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                             out.peer_node_id = Some(slice_bytes(&st.peer_node_id, 0, 32));
                             out.negotiated_alpn = String::from(st.negotiated_alpn.as_str());
                             out.peer_tp = match(&st.peer_tp) {
-                                Some(tp) => Some(decode_transport_params(&encode_transport_params(tp)) else { default_transport_params(&Vec::new(), &Vec::new()) }),
+                                Some(tp) =>
+                                    Some(decode_transport_params(&encode_transport_params(tp))
+                                    else { default_transport_params(&Vec::new(), &Vec::new()) }),
                                 None => None
                             };
                             keep = false
                         } else {
-                            return(tls_err("unexpected client handshake message"), @tls_process_crypto)
+                            return(
+                                tls_err("unexpected client handshake message"),
+                                @tls_process_crypto
+                            )
                         }
                 }
             }
@@ -644,33 +693,45 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
     } else {
         // Client: read ServerHello from Initial CRYPTO
         if(st.stage == 1) {
-            if(pop_hs_message(&mut st.init_rx_buf)) { (mtype, body, raw) =>
-                if(mtype != HS_SERVER_HELLO or { body.len() < 38 }) { return(tls_err("expected ServerHello"), @tls_process_crypto) };
-                let sid_len = body[34] as usize;
-                let mut p = 35 + sid_len;
-                if(p + 5 > body.len()) { return(tls_err("truncated ServerHello"), @tls_process_crypto) };
-                let cs = load_be16(&body, p); p = p + 3; // cs(2) + comp(1)
-                let exts_len = load_be16(&body, p) as usize; p = p + 2;
-                let exts_end = p + exts_len;
-                if(exts_end > body.len()) { return(tls_err("ServerHello exts overflow"), @tls_process_crypto) };
-                let mut srv_x25519: Vec<u8> = Vec::new();
-                while({ p + 4 <= exts_end }) {
-                    let et = load_be16(&body, p);
-                    let el = load_be16(&body, p + 2) as usize;
-                    p = p + 4;
-                    let eb = slice_bytes(&body, p, el); p = p + el;
-                    if(et == EXT_KEY_SHARE and { eb.len() >= 36 } and { load_be16(&eb, 0) == 0x001du16 }) {
-                        srv_x25519 = slice_bytes(&eb, 4, 32)
+            if(pop_hs_message(&mut st.init_rx_buf)) {
+                (mtype, body, raw) =>
+                    if(mtype != HS_SERVER_HELLO or { body.len() < 38 }) {
+                        return(tls_err("expected ServerHello"), @tls_process_crypto)
                     };
-                };
-                if(srv_x25519.len() != 32) { return(tls_err("missing server x25519 key_share"), @tls_process_crypto) };
-                st.cipher = if(cs == CS_CHACHA20) { CIPHER_CHACHA20 } else { CIPHER_AES128_GCM };
-                push_bytes(&mut st.transcript, &raw);
-                let shared = x25519(&st.x25519_sk, &srv_x25519);
-                derive_hs_schedule(st, &shared);
-                out.hs_send_keys = Some(derive_quic_keys(&st.client_hs_secret, st.cipher));
-                out.hs_recv_keys = Some(derive_quic_keys(&st.server_hs_secret, st.cipher));
-                st.stage = 2
+                    let sid_len = body[34] as usize;
+                    let mut p = 35 + sid_len;
+                    if(p + 5 > body.len()) {
+                        return(tls_err("truncated ServerHello"), @tls_process_crypto)
+                    };
+                    let cs = load_be16(&body, p); p = p + 3; // cs(2) + comp(1)
+                    let exts_len = load_be16(&body, p) as usize; p = p + 2;
+                    let exts_end = p + exts_len;
+                    if(exts_end > body.len()) {
+                        return(tls_err("ServerHello exts overflow"), @tls_process_crypto)
+                    };
+                    let mut srv_x25519: Vec<u8> = Vec::new();
+                    while({ p + 4 <= exts_end }) {
+                        let et = load_be16(&body, p);
+                        let el = load_be16(&body, p + 2) as usize;
+                        p = p + 4;
+                        let eb = slice_bytes(&body, p, el); p = p + el;
+                        if(et == EXT_KEY_SHARE and { eb.len() >= 36 }
+                            and { load_be16(&eb, 0) == 0x001du16 }) {
+                            srv_x25519 = slice_bytes(&eb, 4, 32)
+                        };
+                    };
+                    if(srv_x25519.len() != 32) {
+                        return(tls_err("missing server x25519 key_share"), @tls_process_crypto)
+                    };
+                    st.cipher = if(cs == CS_CHACHA20) { CIPHER_CHACHA20 } else {
+                        CIPHER_AES128_GCM
+                    };
+                    push_bytes(&mut st.transcript, &raw);
+                    let shared = x25519(&st.x25519_sk, &srv_x25519);
+                    derive_hs_schedule(st, &shared);
+                    out.hs_send_keys = Some(derive_quic_keys(&st.client_hs_secret, st.cipher));
+                    out.hs_recv_keys = Some(derive_quic_keys(&st.server_hs_secret, st.cipher));
+                    st.stage = 2
             };
         };
 
@@ -685,7 +746,8 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                             if(body.len() >= 2) {
                                 let elen = load_be16(&body, 0) as usize;
                                 let mut p = 2usize;
-                                let end = if(2 + elen <= body.len()) { 2 + elen } else { body.len() };
+                                let end = if(2 + elen <= body.len()) { 2 + elen }
+                                else { body.len() };
                                 while({ p + 4 <= end }) {
                                     let et = load_be16(&body, p);
                                     let l = load_be16(&body, p + 2) as usize;
@@ -694,7 +756,9 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                                         let eb = slice_bytes(&body, p, l);
                                         if(et == EXT_ALPN) {
                                             let ls = parse_alpn_list(&eb);
-                                            if(ls.len() > 0) { st.negotiated_alpn = String::from(ls[0].as_str()) };
+                                            if(ls.len() > 0) {
+                                                st.negotiated_alpn = String::from(ls[0].as_str())
+                                            };
                                         } else { if(et == EXT_QUIC_TP) {
                                             st.peer_tp = decode_transport_params(&eb)
                                         }; }
@@ -708,17 +772,27 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                         } else if(mtype == HS_CERTIFICATE) {
                             match(ed25519_spki_extract(&body)) {
                                 Some(pk) => st.peer_node_id = pk,
-                                None => return(tls_err("invalid server Ed25519 cert"), @tls_process_crypto)
+                                None =>
+                                    return(
+                                        tls_err("invalid server Ed25519 cert"),
+                                        @tls_process_crypto
+                                    )
                             };
                             push_bytes(&mut st.transcript, &raw)
                         } else if(mtype == HS_CERTIFICATE_VERIFY) {
                             if(body.len() < 68 or { load_be16(&body, 0) != 0x0807u16 }) {
-                                return(tls_err("unsupported server CertificateVerify alg"), @tls_process_crypto)
+                                return(
+                                    tls_err("unsupported server CertificateVerify alg"),
+                                    @tls_process_crypto
+                                )
                             };
                             let sig = slice_bytes(&body, 4, 64);
                             let content = cert_verify_content(true, &sha256(&st.transcript));
                             if(not(ed25519_verify(&st.peer_node_id, &content, &sig))) {
-                                return(tls_err("server Ed25519 CertificateVerify failed"), @tls_process_crypto)
+                                return(
+                                    tls_err("server Ed25519 CertificateVerify failed"),
+                                    @tls_process_crypto
+                                )
                             };
                             st.peer_cert_verified = true;
                             push_bytes(&mut st.transcript, &raw)
@@ -728,13 +802,22 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                                 return(tls_err("server Finished MAC mismatch"), @tls_process_crypto)
                             };
                             if(not(st.peer_cert_verified)) {
-                                return(tls_err("server did not authenticate NodeId"), @tls_process_crypto)
+                                return(
+                                    tls_err("server did not authenticate NodeId"),
+                                    @tls_process_crypto
+                                )
                             };
                             push_bytes(&mut st.transcript, &raw);
                             // Derive Application 1-RTT traffic secrets right after Server Finished
                             derive_app_schedule(st);
-                            out.app_send_keys = Some(derive_quic_keys(&st.client_app_secret, st.cipher));
-                            out.app_recv_keys = Some(derive_quic_keys(&st.server_app_secret, st.cipher));
+                            out.app_send_keys = Some(derive_quic_keys(
+                                &st.client_app_secret,
+                                st.cipher
+                            ));
+                            out.app_recv_keys = Some(derive_quic_keys(
+                                &st.server_app_secret,
+                                st.cipher
+                            ));
 
                             // Emit Client Certificate + CertificateVerify + Finished
                             let c_cert = build_certificate_msg(&st.ed_pub);
@@ -752,12 +835,17 @@ pub fn tls_process_crypto(st: &mut TlsState, level: u8, data: &Vec<u8>) -> TlsOu
                             out.peer_node_id = Some(slice_bytes(&st.peer_node_id, 0, 32));
                             out.negotiated_alpn = String::from(st.negotiated_alpn.as_str());
                             out.peer_tp = match(&st.peer_tp) {
-                                Some(tp) => Some(decode_transport_params(&encode_transport_params(tp)) else { default_transport_params(&Vec::new(), &Vec::new()) }),
+                                Some(tp) =>
+                                    Some(decode_transport_params(&encode_transport_params(tp))
+                                    else { default_transport_params(&Vec::new(), &Vec::new()) }),
                                 None => None
                             };
                             keep = false
                         } else {
-                            return(tls_err("unexpected server handshake message"), @tls_process_crypto)
+                            return(
+                                tls_err("unexpected server handshake message"),
+                                @tls_process_crypto
+                            )
                         }
                 }
             }

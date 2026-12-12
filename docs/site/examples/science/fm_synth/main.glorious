@@ -5,6 +5,7 @@
 // `set_params`, or `compute_spectrum`: all voice & DSP state lives in a single
 // pre-allocated linear-memory arena initialized once on first call.
 
+use std::intrinsics::{ptr_read, ptr_write, mem_alloc, f32_of, f32_bits, f64_of, f64_bits};
 use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_sqrt};
 
 const STATE_SLOT: usize = 64usize;
@@ -27,24 +28,24 @@ const OFF_MASTER: usize = 56usize;
 const OFF_VOICES: usize = 64usize;
 
 // Per-voice field offsets
-const V_STAGE: usize = 0usize;     // 0=off, 1=attack, 2=decay, 3=sustain, 4=release
-const V_MIDI: usize = 8usize;      // i64 MIDI note number
-const V_AGE: usize = 16usize;      // i64 trigger order for voice stealing
-const V_FREQ: usize = 24usize;     // f64 Hz
-const V_VEL: usize = 32usize;      // f64 0..1
-const V_CPHASE: usize = 40usize;   // f64 carrier phase [0, 1)
-const V_MPHASE: usize = 48usize;   // f64 modulator phase [0, 1)
-const V_ENV: usize = 56usize;      // f64 amplitude envelope 0..1
-const V_MENV: usize = 64usize;     // f64 modulator index envelope 0..1
-const V_LP: usize = 72usize;       // f64 SVF low-pass state
-const V_BP: usize = 80usize;       // f64 SVF band-pass state
-const V_FB: usize = 88usize;       // f64 previous modulator sample for feedback
+const V_STAGE: usize = 0usize; // 0=off, 1=attack, 2=decay, 3=sustain, 4=release
+const V_MIDI: usize = 8usize; // i64 MIDI note number
+const V_AGE: usize = 16usize; // i64 trigger order for voice stealing
+const V_FREQ: usize = 24usize; // f64 Hz
+const V_VEL: usize = 32usize; // f64 0..1
+const V_CPHASE: usize = 40usize; // f64 carrier phase [0, 1)
+const V_MPHASE: usize = 48usize; // f64 modulator phase [0, 1)
+const V_ENV: usize = 56usize; // f64 amplitude envelope 0..1
+const V_MENV: usize = 64usize; // f64 modulator index envelope 0..1
+const V_LP: usize = 72usize; // f64 SVF low-pass state
+const V_BP: usize = 80usize; // f64 SVF band-pass state
+const V_FB: usize = 88usize; // f64 previous modulator sample for feedback
 
 // Pre-allocated buffers inside arena (zero per-frame JS/WASM allocation)
-const OFF_AUDIO_BUF: usize = 1024usize;   // 4096 * f32 (16384 bytes -> 17408)
-const OFF_FFT_RE: usize = 17408usize;     // 512 * f64 (4096 bytes -> 21504)
-const OFF_FFT_IM: usize = 21504usize;     // 512 * f64 (4096 bytes -> 25600)
-const OFF_SPEC_BUF: usize = 25600usize;   // 256 * f32 (1024 bytes -> 26624)
+const OFF_AUDIO_BUF: usize = 1024usize; // 4096 * f32 (16384 bytes -> 17408)
+const OFF_FFT_RE: usize = 17408usize; // 512 * f64 (4096 bytes -> 21504)
+const OFF_FFT_IM: usize = 21504usize; // 512 * f64 (4096 bytes -> 25600)
+const OFF_SPEC_BUF: usize = 25600usize; // 256 * f32 (1024 bytes -> 26624)
 
 const PI: f64 = 3.14159265358979323846;
 const TAU: f64 = 6.28318530717958647692;
@@ -52,28 +53,34 @@ const TAU: f64 = 6.28318530717958647692;
 // ---------------------------------------------------------------- Linear Memory Accessors
 
 fn ld_i64(addr: usize) -> i64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_read<i64>(addr, 64) }
 }
 
 fn st_i64(addr: usize, v: i64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 64, v) }
 }
 
 fn ld_f64(addr: usize) -> f64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     f64_of(unsafe { ptr_read<i64>(addr, 64) })
 }
 
 fn st_f64(addr: usize, v: f64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 64, f64_bits(v)) }
 }
 
 fn ld_f32(addr: usize) -> f32 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     let bits = unsafe { ptr_read<u32>(addr, -32) };
     f32_of(bits as i64)
 }
 
 fn st_f32(addr: usize, v: f32) {
     let bits = f32_bits(v) as u32;
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, bits) }
 }
 
@@ -94,11 +101,17 @@ fn sin_turns(phase: f64) -> f64 {
         (u - 1.0) * TAU
     };
     let x2 = x * x;
-    x * (1.0 - x2 * (0.16666666666666666
-        - x2 * (0.008333333333333333
-        - x2 * (0.0001984126984126984
-        - x2 * (0.0000027557319223985893
-        - x2 * 0.00000002505210838544172)))))
+    x
+        * (1.0
+            - x2
+                * (0.16666666666666666
+                    - x2
+                        * (0.008333333333333333
+                            - x2
+                                * (0.0001984126984126984
+                                    - x2
+                                        * (0.0000027557319223985893
+                                            - x2 * 0.00000002505210838544172)))))
 }
 
 fn cos_turns(phase: f64) -> f64 {
@@ -157,11 +170,14 @@ fn midi_to_freq(midi: i32) -> f64 {
 // ---------------------------------------------------------------- Arena Initialization
 
 fn ensure_state() -> usize {
+    // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
     let p = unsafe { ptr_read<u32>(STATE_SLOT, -32) } as usize;
     if(p != 0usize) {
         p
     } else {
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         let m = unsafe { mem_alloc(ARENA_BYTES, 16) };
+        // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
         unsafe { ptr_write(STATE_SLOT, 32, m as u32) };
         // Default Electric Piano patch
         st_f64(m + OFF_RATIO, 1.0);
@@ -220,27 +236,28 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
     let mut found = false;
     let mut best_priority = 9223372036854775000i64;
 
-    for(0..MAX_VOICES) { i =>
-        if(not(found)) {
-            let va = voice_addr(st, i);
-            let stage = ld_i64(va + V_STAGE);
-            let vm = ld_i64(va + V_MIDI);
-            if(stage != 0i64 and { vm == midi64 }) {
-                chosen = i;
-                found = true
-            } else if(stage == 0i64) {
-                chosen = i;
-                best_priority = -1i64
-            } else {
-                // Releasing voices are preferred for stealing over held notes
-                let age = ld_i64(va + V_AGE);
-                let prio = if(stage == 4i64) { age } else { age + 1000000000i64 };
-                if(best_priority >= 0i64 and { prio < best_priority }) {
-                    best_priority = prio;
-                    chosen = i
-                };
-            }
-        };
+    for(0..MAX_VOICES) {
+        i =>
+            if(not(found)) {
+                let va = voice_addr(st, i);
+                let stage = ld_i64(va + V_STAGE);
+                let vm = ld_i64(va + V_MIDI);
+                if(stage != 0i64 and { vm == midi64 }) {
+                    chosen = i;
+                    found = true
+                } else if(stage == 0i64) {
+                    chosen = i;
+                    best_priority = -1i64
+                } else {
+                    // Releasing voices are preferred for stealing over held notes
+                    let age = ld_i64(va + V_AGE);
+                    let prio = if(stage == 4i64) { age } else { age + 1000000000i64 };
+                    if(best_priority >= 0i64 and { prio < best_priority }) {
+                        best_priority = prio;
+                        chosen = i
+                    };
+                }
+            };
     };
 
     let age_next = ld_i64(st + OFF_AGE_CTR) + 1i64;
@@ -268,23 +285,25 @@ pub extern "C" fn note_on(midi: i32, vel: f64) {
 pub extern "C" fn note_off(midi: i32) {
     let st = ensure_state();
     let midi64 = midi as i64;
-    for(0..MAX_VOICES) { i =>
-        let va = voice_addr(st, i);
-        let stage = ld_i64(va + V_STAGE);
-        if(stage > 0i64 and { stage < 4i64 } and { ld_i64(va + V_MIDI) == midi64 }) {
-            st_i64(va + V_STAGE, 4i64)
-        };
+    for(0..MAX_VOICES) {
+        i =>
+            let va = voice_addr(st, i);
+            let stage = ld_i64(va + V_STAGE);
+            if(stage > 0i64 and { stage < 4i64 } and { ld_i64(va + V_MIDI) == midi64 }) {
+                st_i64(va + V_STAGE, 4i64)
+            };
     }
 }
 
 #[export_name = "all_notes_off"]
 pub extern "C" fn all_notes_off() {
     let st = ensure_state();
-    for(0..MAX_VOICES) { i =>
-        let va = voice_addr(st, i);
-        if(ld_i64(va + V_STAGE) > 0i64) {
-            st_i64(va + V_STAGE, 4i64)
-        };
+    for(0..MAX_VOICES) {
+        i =>
+            let va = voice_addr(st, i);
+            if(ld_i64(va + V_STAGE) > 0i64) {
+                st_i64(va + V_STAGE, 4i64)
+            };
     }
 }
 
@@ -292,10 +311,11 @@ pub extern "C" fn all_notes_off() {
 pub extern "C" fn active_voices() -> i32 {
     let st = ensure_state();
     let mut cnt = 0i32;
-    for(0..MAX_VOICES) { i =>
-        if(ld_i64(voice_addr(st, i) + V_STAGE) > 0i64) {
-            cnt = cnt + 1i32
-        };
+    for(0..MAX_VOICES) {
+        i =>
+            if(ld_i64(voice_addr(st, i) + V_STAGE) > 0i64) {
+                cnt = cnt + 1i32
+            };
     };
     cnt
 }
@@ -330,100 +350,104 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
     let base_out = out_ptr as usize;
 
     // Zero output buffer first (in f32 units)
-    for(0..n) { s =>
-        st_f32(base_out + s * 4usize, narrow(0.0))
+    for(0..n) {
+        s =>
+            st_f32(base_out + s * 4usize, narrow(0.0))
     };
 
     // Accumulate every active voice in an inner sample loop (zero allocations!)
-    for(0..MAX_VOICES) { vi =>
-        let va = voice_addr(st, vi);
-        let mut stage = ld_i64(va + V_STAGE);
-        if(stage > 0i64) {
-            let freq = ld_f64(va + V_FREQ);
-            let vel = ld_f64(va + V_VEL);
-            let mut c_ph = ld_f64(va + V_CPHASE);
-            let mut m_ph = ld_f64(va + V_MPHASE);
-            let mut env = ld_f64(va + V_ENV);
-            let mut menv = ld_f64(va + V_MENV);
-            let mut lp = ld_f64(va + V_LP);
-            let mut bp = ld_f64(va + V_BP);
-            let mut fb = ld_f64(va + V_FB);
+    for(0..MAX_VOICES) {
+        vi =>
+            let va = voice_addr(st, vi);
+            let mut stage = ld_i64(va + V_STAGE);
+            if(stage > 0i64) {
+                let freq = ld_f64(va + V_FREQ);
+                let vel = ld_f64(va + V_VEL);
+                let mut c_ph = ld_f64(va + V_CPHASE);
+                let mut m_ph = ld_f64(va + V_MPHASE);
+                let mut env = ld_f64(va + V_ENV);
+                let mut menv = ld_f64(va + V_MENV);
+                let mut lp = ld_f64(va + V_LP);
+                let mut bp = ld_f64(va + V_BP);
+                let mut fb = ld_f64(va + V_FB);
 
-            let c_inc = freq * inv_sr;
-            let m_inc = freq * ratio * inv_sr;
-            // Expressive key-tracking + envelope filter modulation
-            let f_base = f64_min(1.55, base_f_coeff * (0.75 + 0.35 * vel));
+                let c_inc = freq * inv_sr;
+                let m_inc = freq * ratio * inv_sr;
+                // Expressive key-tracking + envelope filter modulation
+                let f_base = f64_min(1.55, base_f_coeff * (0.75 + 0.35 * vel));
 
-            let mut s = 0usize;
-            while({ s < n and { stage > 0i64 } }) {
-                // ADSR envelope progression
-                if(stage == 1i64) {
-                    env = env + atk_step;
-                    if(env >= 1.0) { env = 1.0; stage = 2i64 };
-                } else if(stage == 2i64) {
-                    env = sus_level + (env - sus_level) * dec_rate;
-                    if(env <= sus_level + 0.001) { env = sus_level; stage = 3i64 };
-                } else {
-                    if(stage == 4i64) {
-                        env = env * rel_rate;
-                        if(env < 0.00025) { env = 0.0; stage = 0i64 };
+                let mut s = 0usize;
+                while({ s < n and { stage > 0i64 } }) {
+                    // ADSR envelope progression
+                    if(stage == 1i64) {
+                        env = env + atk_step;
+                        if(env >= 1.0) { env = 1.0; stage = 2i64 };
+                    } else if(stage == 2i64) {
+                        env = sus_level + (env - sus_level) * dec_rate;
+                        if(env <= sus_level + 0.001) { env = sus_level; stage = 3i64 };
+                    } else {
+                        if(stage == 4i64) {
+                            env = env * rel_rate;
+                            if(env < 0.00025) { env = 0.0; stage = 0i64 };
+                        };
                     };
+
+                    // Modulator brightness decays subtly toward 0.35 for organic FM timbre
+                    menv = 0.35 + (menv - 0.35) * mod_dec_rate;
+
+                    // 2-operator FM with subtle self-feedback (0.08 * prev_mod)
+                    let mod_sig = sin_turns(m_ph + 0.025 * fb);
+                    fb = mod_sig;
+                    // Convert modulation index in radians to turns (/ TAU)
+                    let fm_offset = (mod_idx * menv * (0.55 + 0.45 * vel) * mod_sig) / TAU;
+                    // Rich carrier: FM sine + subtle 2nd harmonic warmth
+                    let raw = sin_turns(c_ph + fm_offset)
+                        + 0.08 * sin_turns(2.0 * c_ph + 0.5 * fm_offset);
+
+                    // 2x oversampled Chamberlin SVF for crisp high-resonance stability
+                    let fc = f64_min(0.82, f_base * (0.45 + 0.55 * env) * 0.5);
+                    // Pass 1
+                    let hp1 = raw - lp - q * bp;
+                    bp = bp + fc * hp1;
+                    lp = lp + fc * bp;
+                    // Pass 2
+                    let hp2 = raw - lp - q * bp;
+                    bp = bp + fc * hp2;
+                    lp = lp + fc * bp;
+
+                    // Soft-clamp filter states to guarantee numerical stability at max resonance
+                    bp = f64_max(-4.0, f64_min(4.0, bp));
+                    lp = f64_max(-4.0, f64_min(4.0, lp));
+
+                    let voice_out = lp * env * vel * master;
+                    let prev = widen(ld_f32(base_out + s * 4usize));
+                    st_f32(base_out + s * 4usize, narrow(prev + voice_out));
+
+                    c_ph = c_ph + c_inc;
+                    if(c_ph >= 1.0) { c_ph = c_ph - 1.0 };
+                    m_ph = m_ph + m_inc;
+                    if(m_ph >= 1.0) { m_ph = m_ph - 1.0 };
+
+                    s = s + 1usize
                 };
 
-                // Modulator brightness decays subtly toward 0.35 for organic FM timbre
-                menv = 0.35 + (menv - 0.35) * mod_dec_rate;
-
-                // 2-operator FM with subtle self-feedback (0.08 * prev_mod)
-                let mod_sig = sin_turns(m_ph + 0.025 * fb);
-                fb = mod_sig;
-                // Convert modulation index in radians to turns (/ TAU)
-                let fm_offset = (mod_idx * menv * (0.55 + 0.45 * vel) * mod_sig) / TAU;
-                // Rich carrier: FM sine + subtle 2nd harmonic warmth
-                let raw = sin_turns(c_ph + fm_offset) + 0.08 * sin_turns(2.0 * c_ph + 0.5 * fm_offset);
-
-                // 2x oversampled Chamberlin SVF for crisp high-resonance stability
-                let fc = f64_min(0.82, f_base * (0.45 + 0.55 * env) * 0.5);
-                // Pass 1
-                let hp1 = raw - lp - q * bp;
-                bp = bp + fc * hp1;
-                lp = lp + fc * bp;
-                // Pass 2
-                let hp2 = raw - lp - q * bp;
-                bp = bp + fc * hp2;
-                lp = lp + fc * bp;
-
-                // Soft-clamp filter states to guarantee numerical stability at max resonance
-                bp = f64_max(-4.0, f64_min(4.0, bp));
-                lp = f64_max(-4.0, f64_min(4.0, lp));
-
-                let voice_out = lp * env * vel * master;
-                let prev = widen(ld_f32(base_out + s * 4usize));
-                st_f32(base_out + s * 4usize, narrow(prev + voice_out));
-
-                c_ph = c_ph + c_inc;
-                if(c_ph >= 1.0) { c_ph = c_ph - 1.0 };
-                m_ph = m_ph + m_inc;
-                if(m_ph >= 1.0) { m_ph = m_ph - 1.0 };
-
-                s = s + 1usize
+                st_i64(va + V_STAGE, stage);
+                st_f64(va + V_CPHASE, c_ph);
+                st_f64(va + V_MPHASE, m_ph);
+                st_f64(va + V_ENV, env);
+                st_f64(va + V_MENV, menv);
+                st_f64(va + V_LP, lp);
+                st_f64(va + V_BP, bp);
+                st_f64(va + V_FB, fb)
             };
-
-            st_i64(va + V_STAGE, stage);
-            st_f64(va + V_CPHASE, c_ph);
-            st_f64(va + V_MPHASE, m_ph);
-            st_f64(va + V_ENV, env);
-            st_f64(va + V_MENV, menv);
-            st_f64(va + V_LP, lp);
-            st_f64(va + V_BP, bp);
-            st_f64(va + V_FB, fb)
-        };
     };
 
     // Final master soft-limiter pass (tanh saturation prevents harsh digital clipping on chords)
-    for(0..n) { s =>
-        let addr = base_out + s * 4usize;
-        let v = widen(ld_f32(addr));
-        st_f32(addr, narrow(fast_tanh(v)))
+    for(0..n) {
+        s =>
+            let addr = base_out + s * 4usize;
+            let v = widen(ld_f32(addr));
+            st_f32(addr, narrow(fast_tanh(v)))
     }
 }
 
@@ -434,9 +458,9 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
 pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 {
     let st = ensure_state();
     let n = if(n_in >= 512i32) { 512usize }
-        else if(n_in >= 256i32) { 256usize }
-        else if(n_in >= 128i32) { 128usize }
-        else { 64usize };
+    else if(n_in >= 256i32) { 256usize }
+    else if(n_in >= 128i32) { 128usize }
+    else { 64usize };
 
     let re_base = st + OFF_FFT_RE;
     let im_base = st + OFF_FFT_IM;
@@ -444,11 +468,12 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let inv_nm1 = 1.0 / ((n - 1usize) as f64);
 
     // Load samples with Hann window
-    for(0..n) { i =>
-        let w = 0.5 * (1.0 - cos_turns((i as f64) * inv_nm1));
-        let sample = widen(ld_f32(src + i * 4usize));
-        st_f64(re_base + i * 8usize, sample * w);
-        st_f64(im_base + i * 8usize, 0.0)
+    for(0..n) {
+        i =>
+            let w = 0.5 * (1.0 - cos_turns((i as f64) * inv_nm1));
+            let sample = widen(ld_f32(src + i * 4usize));
+            st_f64(re_base + i * 8usize, sample * w);
+            st_f64(im_base + i * 8usize, 0.0)
     };
 
     // Bit-reversal permutation
@@ -477,22 +502,23 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
         let inv_len = 1.0 / (len as f64);
         let mut start = 0usize;
         while({ start < n }) {
-            for(0..half) { k =>
-                let ang = -(k as f64) * inv_len;
-                let wr = cos_turns(ang);
-                let wi = sin_turns(ang);
-                let u_idx = start + k;
-                let v_idx = start + k + half;
-                let ur = ld_f64(re_base + u_idx * 8usize);
-                let ui = ld_f64(im_base + u_idx * 8usize);
-                let vr = ld_f64(re_base + v_idx * 8usize);
-                let vi = ld_f64(im_base + v_idx * 8usize);
-                let tr = vr * wr - vi * wi;
-                let ti = vr * wi + vi * wr;
-                st_f64(re_base + u_idx * 8usize, ur + tr);
-                st_f64(im_base + u_idx * 8usize, ui + ti);
-                st_f64(re_base + v_idx * 8usize, ur - tr);
-                st_f64(im_base + v_idx * 8usize, ui - ti)
+            for(0..half) {
+                k =>
+                    let ang = -(k as f64) * inv_len;
+                    let wr = cos_turns(ang);
+                    let wi = sin_turns(ang);
+                    let u_idx = start + k;
+                    let v_idx = start + k + half;
+                    let ur = ld_f64(re_base + u_idx * 8usize);
+                    let ui = ld_f64(im_base + u_idx * 8usize);
+                    let vr = ld_f64(re_base + v_idx * 8usize);
+                    let vi = ld_f64(im_base + v_idx * 8usize);
+                    let tr = vr * wr - vi * wi;
+                    let ti = vr * wi + vi * wr;
+                    st_f64(re_base + u_idx * 8usize, ur + tr);
+                    st_f64(im_base + u_idx * 8usize, ui + ti);
+                    st_f64(re_base + v_idx * 8usize, ur - tr);
+                    st_f64(im_base + v_idx * 8usize, ui - ti)
             };
             start = start + len
         };
@@ -503,14 +529,15 @@ pub extern "C" fn compute_spectrum(in_ptr: i32, out_ptr: i32, n_in: i32) -> i32 
     let bins = n / 2usize;
     let dst = out_ptr as usize;
     let scale = 2.0 / (n as f64);
-    for(0..bins) { b =>
-        let r = ld_f64(re_base + b * 8usize);
-        let im = ld_f64(im_base + b * 8usize);
-        let mag = f64_sqrt(r * r + im * im) * scale;
-        // 20 * log10(mag) = 8.6858896 * ln(mag), mapped [-64 dB .. 0 dB] -> [0 .. 1]
-        let db = 8.685889638065035 * fast_ln(mag + 1e-6);
-        let norm = f64_max(0.0, f64_min(1.0, (db + 64.0) / 64.0));
-        st_f32(dst + b * 4usize, narrow(norm))
+    for(0..bins) {
+        b =>
+            let r = ld_f64(re_base + b * 8usize);
+            let im = ld_f64(im_base + b * 8usize);
+            let mag = f64_sqrt(r * r + im * im) * scale;
+            // 20 * log10(mag) = 8.6858896 * ln(mag), mapped [-64 dB .. 0 dB] -> [0 .. 1]
+            let db = 8.685889638065035 * fast_ln(mag + 1e-6);
+            let norm = f64_max(0.0, f64_min(1.0, (db + 64.0) / 64.0));
+            st_f32(dst + b * 4usize, narrow(norm))
     };
     bins as i32
 }

@@ -71,40 +71,25 @@ fn heuristic(x: usize, y: usize, gx: usize, gy: usize) -> i64 {
 }
 
 fn fill_maze(grid: &mut Vec<u8>, rng: &mut Rng) {
-    let mut i: usize = 0;
-    while({ i < CELLS }) {
+    for(0..CELLS) { i =>
         let r = rng.next() % 100;
         // 28% walls (cost 0), otherwise terrain cost 1..=9.
-        grid[i] = if(r < 28) { 0u8 } else { u8(1 + rng.next() % 9) };
-        i = i + 1
-    };
+        grid[i] = if(r < 28) { 0u8 } else { u8(1 + rng.next() % 9) } };
     // Carve several horizontal and vertical barrier walls with gaps for realistic A* search.
-    let mut b: usize = 0;
-    while({ b < 14 }) {
+    for(0..14) { b =>
         let y = (16 + b * 17) % H;
         let gap1 = (rng.next() % (W as i64 - 8) + 4) as usize;
         let gap2 = (rng.next() % (W as i64 - 8) + 4) as usize;
-        let mut x: usize = 0;
-        while({ x < W }) {
+        for(0..W) { x =>
             let near1 = x + 2 >= gap1 and { x <= gap1 + 2 };
             let near2 = x + 2 >= gap2 and { x <= gap2 + 2 };
             if(not near1 and { not near2 }) { grid[y * W + x] = 0u8 }
-            else { grid[y * W + x] = 1u8 };
-            x = x + 1
-        };
-        b = b + 1
-    };
+            else { grid[y * W + x] = 1u8 } } };
     // Keep start/goal neighborhoods open.
-    let mut dy: usize = 0;
-    while({ dy < 4 }) {
-        let mut dx: usize = 0;
-        while({ dx < 4 }) {
+    for(0..4) { dy =>
+        for(0..4) { dx =>
             grid[dy * W + dx] = 1u8;
-            grid[(H - 1 - dy) * W + (W - 1 - dx)] = 1u8;
-            dx = dx + 1
-        };
-        dy = dy + 1
-    }
+            grid[(H - 1 - dy) * W + (W - 1 - dx)] = 1u8 } }
 }
 
 fn astar(
@@ -115,13 +100,10 @@ fn astar(
     heap: &mut MinHeap,
     sx: usize, sy: usize, gx: usize, gy: usize
 ) -> (i64, i64, i64) {
-    let mut i: usize = 0;
-    while({ i < CELLS }) {
+    for(0..CELLS) { i =>
         g_score[i] = INF;
         closed[i] = 0u8;
-        parent[i] = -1i32;
-        i = i + 1
-    };
+        parent[i] = -1i32 };
     heap.clear();
 
     let start = sy * W + sx;
@@ -132,76 +114,90 @@ fn astar(
     let mut expanded: i64 = 0;
     let mut found = false;
 
-    while({ not heap.is_empty() and { not found } }) {
-        match(heap.pop()) {
-            Some(cur) =>
-                let u = cur.idx;
-                if(closed[u] == 0u8) {
-                    closed[u] = 1u8;
-                    expanded = expanded + 1;
-                    if(u == goal) {
-                        found = true
-                    } else {
-                        let ux = u % W;
-                        let uy = u / W;
-                        let gu = cur.g;
+    while({ not heap.is_empty() }) {
+        if(heap.pop()) { cur =>
+            let u = cur.idx;
+            if(closed[u] == 0u8) {
+                closed[u] = 1u8;
+                expanded = expanded + 1;
+                if(u == goal) {
+                    found = true;
+                    break(())
+                } else {
+                    let ux = u % W;
+                    let uy = u / W;
+                    let gu = cur.g;
 
-                        // Left
-                        if(ux > 0) {
-                            let v = u - 1;
-                            let cost = int(grid[v]);
-                            if(cost > 0 and { closed[v] == 0u8 }) {
-                                let ng = gu + cost;
-                                if(ng < g_score[v]) {
-                                    g_score[v] = ng;
-                                    parent[v] = u as i32;
-                                    heap.push(HeapNode { f: ng + heuristic(ux - 1, uy, gx, gy), g: ng, idx: v })
-                                }
+                    // Left
+                    if(ux > 0) {
+                        let v = u - 1;
+                        let cost = int(grid[v]);
+                        if(cost > 0 and { closed[v] == 0u8 }) {
+                            let ng = gu + cost;
+                            if(ng < g_score[v]) {
+                                g_score[v] = ng;
+                                parent[v] = u as i32;
+                                heap.push(HeapNode {
+                                    f: ng + heuristic(ux - 1, uy, gx, gy),
+                                    g: ng,
+                                    idx: v
+                                })
                             }
-                        };
-                        // Right
-                        if(ux + 1 < W) {
-                            let v = u + 1;
-                            let cost = int(grid[v]);
-                            if(cost > 0 and { closed[v] == 0u8 }) {
-                                let ng = gu + cost;
-                                if(ng < g_score[v]) {
-                                    g_score[v] = ng;
-                                    parent[v] = u as i32;
-                                    heap.push(HeapNode { f: ng + heuristic(ux + 1, uy, gx, gy), g: ng, idx: v })
-                                }
+                        }
+                    };
+                    // Right
+                    if(ux + 1 < W) {
+                        let v = u + 1;
+                        let cost = int(grid[v]);
+                        if(cost > 0 and { closed[v] == 0u8 }) {
+                            let ng = gu + cost;
+                            if(ng < g_score[v]) {
+                                g_score[v] = ng;
+                                parent[v] = u as i32;
+                                heap.push(HeapNode {
+                                    f: ng + heuristic(ux + 1, uy, gx, gy),
+                                    g: ng,
+                                    idx: v
+                                })
                             }
-                        };
-                        // Up
-                        if(uy > 0) {
-                            let v = u - W;
-                            let cost = int(grid[v]);
-                            if(cost > 0 and { closed[v] == 0u8 }) {
-                                let ng = gu + cost;
-                                if(ng < g_score[v]) {
-                                    g_score[v] = ng;
-                                    parent[v] = u as i32;
-                                    heap.push(HeapNode { f: ng + heuristic(ux, uy - 1, gx, gy), g: ng, idx: v })
-                                }
+                        }
+                    };
+                    // Up
+                    if(uy > 0) {
+                        let v = u - W;
+                        let cost = int(grid[v]);
+                        if(cost > 0 and { closed[v] == 0u8 }) {
+                            let ng = gu + cost;
+                            if(ng < g_score[v]) {
+                                g_score[v] = ng;
+                                parent[v] = u as i32;
+                                heap.push(HeapNode {
+                                    f: ng + heuristic(ux, uy - 1, gx, gy),
+                                    g: ng,
+                                    idx: v
+                                })
                             }
+                        }
+                    };
+                    // Down
+                    if(uy + 1 < H) {
+                        let v = u + W;
+                        let cost = int(grid[v]);
+                        if(cost > 0 and { closed[v] == 0u8 }) {
+                            let ng = gu + cost;
+                            if(ng < g_score[v]) {
+                                g_score[v] = ng;
+                                parent[v] = u as i32;
+                                heap.push(HeapNode {
+                                    f: ng + heuristic(ux, uy + 1, gx, gy),
+                                    g: ng,
+                                    idx: v
+                                })
+                            };
                         };
-                        // Down
-                        if(uy + 1 < H) {
-                            let v = u + W;
-                            let cost = int(grid[v]);
-                            if(cost > 0 and { closed[v] == 0u8 }) {
-                                let ng = gu + cost;
-                                if(ng < g_score[v]) {
-                                    g_score[v] = ng;
-                                    parent[v] = u as i32;
-                                    heap.push(HeapNode { f: ng + heuristic(ux, uy + 1, gx, gy), g: ng, idx: v })
-                                } else { () }
-                            } else { () }
-                        } else { () }
-                    }
-                } else { () },
-            None => ()
-        }
+                    };
+                }
+            } };
     };
 
     if(found) {
@@ -234,10 +230,19 @@ fn main() -> i64 {
     let mut total_expanded: i64 = 0;
     let mut checksum: i64 = 0;
 
-    let mut m: i64 = 0;
-    while({ m < 40 }) {
+    for(0..40) { m =>
         fill_maze(&mut grid, &mut rng);
-        let (cost, steps, expanded) = astar(&grid, &mut g_score, &mut closed, &mut parent, &mut heap, 1, 1, W - 2, H - 2);
+        let (cost, steps, expanded) = astar(
+            &grid,
+            &mut g_score,
+            &mut closed,
+            &mut parent,
+            &mut heap,
+            1,
+            1,
+            W - 2,
+            H - 2
+        );
         total_expanded = total_expanded + expanded;
         if(cost >= 0) {
             solved = solved + 1;
@@ -245,9 +250,7 @@ fn main() -> i64 {
             checksum = int_and(checksum * 31 + cost * 7 + steps * 13 + expanded, 1099511627775)
         } else {
             checksum = int_and(checksum * 31 + expanded, 1099511627775)
-        };
-        m = m + 1
-    };
+        } };
 
     println(solved);
     println(total_cost);

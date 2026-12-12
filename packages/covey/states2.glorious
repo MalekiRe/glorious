@@ -69,7 +69,8 @@ mod ecs;
 
 use core::value::Default;
 
-use ecs::{App, World, Commands, State, OnEnter, OnExit, OnTransition, Next, Clear, in_state, run_if, chain};
+use ecs::{App, World, Commands, State, OnEnter, OnExit, OnTransition, Next, Clear, in_state, run_if,
+    chain};
 
 struct Update
 struct Game
@@ -93,31 +94,52 @@ fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
 
 fn enter_menu(e: &OnEnter<Menu>) / Console { println("enter menu") }
 fn exit_menu(e: &OnExit<Menu>) / Console { println("exit menu") }
-fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { println(String::from("enter playing ") + playing.level.to_string().as_str()) }
+fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console {
+    println(String::from("enter playing ") + playing.level.to_string().as_str())
+}
 // (The state can still be read while it is left.)
-fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { println(String::from("exit playing ") + playing.level.to_string().as_str()) }
+fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console {
+    println(String::from("exit playing ") + playing.level.to_string().as_str())
+}
 fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { println("menu -> playing") }
-fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { println("playing -> playing") }
+fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console {
+    println("playing -> playing")
+}
 fn enter_running(e: &OnEnter<Running>) / Console { println("enter running") }
 fn exit_running(e: &OnExit<Running>) / Console { println("exit running") }
 fn enter_paused(e: &OnEnter<Paused>) / Console { println("enter paused") }
 fn exit_paused(e: &OnExit<Paused>) / Console { println("exit paused") }
 fn enter_hard(e: &OnEnter<Hard>) / Console { println("enter hard") }
 fn exit_hard(e: &OnExit<Hard>) / Console { println("exit hard") }
-fn hard_of(playing: &Playing) -> Option<Hard> { if(playing.level >= 3) { Some(Hard) } else { None } }
+fn hard_of(playing: &Playing) -> Option<Hard> {
+    if(playing.level >= 3) { Some(Hard) } else { None }
+}
 
-fn queue_log<S>(e: &OnEnter<Playing>, commands: &mut Commands<S>) { commands.queue(fn(world: &mut World<S>) { println("queued") }) }
-fn redirect<S>(e: &OnEnter<Running>, commands: &mut Commands<S>) where S: ecs::Holds<Next<Menu>> { commands.set_state(Menu) }
+fn queue_log<S>(e: &OnEnter<Playing>, commands: &mut Commands<S>) {
+    commands.queue(fn(world: &mut World<S>) { println("queued") })
+}
+fn redirect<S>(e: &OnEnter<Running>, commands: &mut Commands<S>) where S: ecs::Holds<Next<Menu>> {
+    commands.set_state(Menu)
+}
 
-fn start<S>(commands: &mut Commands<S>, menu: &Menu) where S: ecs::Holds<Next<Playing>> { commands.set_state(Playing { level: 1 }) }
+fn start<S>(commands: &mut Commands<S>, menu: &Menu) where S: ecs::Holds<Next<Playing>> {
+    commands.set_state(Playing { level: 1 })
+}
 fn playing_log() / Console { println("playing") }
-fn step<S>(commands: &mut Commands<S>, playing: &Playing) where S: ecs::Holds<Next<Playing>>, S: ecs::Holds<Clear<Game>> {
-    if(playing.level == 2) { commands.clear_state<Game>() } else { commands.set_state(Playing { level: 2 }) }
+fn step<S>(commands: &mut Commands<S>, playing: &Playing)
+where S: ecs::Holds<Next<Playing>>, S: ecs::Holds<Clear<Game>> {
+    if(playing.level == 2) { commands.clear_state<Game>() } else {
+        commands.set_state(Playing { level: 2 })
+    }
 }
 
 fn main() -> i64 {
     let mut app = App::new()
-        .add_state<Menu>().add_state<Playing>().add_state<Running>().add_state<Paused>().add_state<Hard>()
+        .add_state<Menu>()
+        .add_state<Playing>()
+        .add_state<Running>()
+        .add_state<Paused>()
+        .add_state<Hard>()
         .add_state_group<Game>()
         .on<OnEnter<Menu>, _, _>(enter_menu)
         .on<OnExit<Menu>, _, _>(exit_menu)
@@ -161,7 +183,9 @@ fn main() -> i64 {
     println("==");
 
     let mut queued = App::new()
-        .add_state<Menu>().add_state<Playing>().add_state<Running>()
+        .add_state<Menu>()
+        .add_state<Playing>()
+        .add_state<Running>()
         .on<OnEnter<Playing>, _, _>(queue_log)
         .on<OnEnter<Running>, _, _>(enter_running)
         .on<OnEnter<Menu>, _, _>(enter_menu)
@@ -171,7 +195,9 @@ fn main() -> i64 {
     println("==");
 
     let mut redirected = App::new()
-        .add_state<Menu>().add_state<Playing>().add_state<Running>()
+        .add_state<Menu>()
+        .add_state<Playing>()
+        .add_state<Running>()
         .on<OnEnter<Running>, _, _>(redirect)
         .on<OnEnter<Menu>, _, _>(enter_menu)
         .on<OnExit<Running>, _, _>(exit_running)
@@ -182,7 +208,9 @@ fn main() -> i64 {
     println("==");
 
     let mut gated = App::new()
-        .add_state<Menu>().add_state<Playing>().add_state_group<Game>()
+        .add_state<Menu>()
+        .add_state<Playing>()
+        .add_state_group<Game>()
         .add_systems(Update, (start, playing_log.run_if(in_state<Playing>()), step).chain())
         .init_state(Menu)
         .build();

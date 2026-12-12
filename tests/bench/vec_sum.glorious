@@ -1,14 +1,11 @@
 use std::vec::{Vec};
 fn main() -> i64 {
     let mut v = Vec::new();
-    let mut i = 0;
-    while({ i < 5000000 }) { v.push(i % 1000); i = i + 1 };
-    let mut round = 0;
+    for(0..5000000) { i => v.push(i % 1000) };
     let mut total = 0;
-    while({ round < 10 }) {
-        let mut j = 0;
-        while({ j < v.len() }) { total = total + v[j]; j = j + 1 };
-        round = round + 1
+    for(0..10) {
+        _ =>
+            for(0..v.len()) { j => total = total + v[j] }
     };
     total
 }

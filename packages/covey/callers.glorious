@@ -15,11 +15,19 @@ struct Update
 struct Small(i64)
 struct Big(i64)
 
-fn add_one(value: &mut Single<(&mut Small,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () } }
-fn add_two(value: &mut Single<(&mut Big,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 2;, None => () } }
+fn add_one(value: &mut Single<(&mut Small,), ()>) {
+    if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 1 }; ()
+}
+fn add_two(value: &mut Single<(&mut Big,), ()>) {
+    if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 2 }; ()
+}
 
 fn caller(seed: i64) -> String / Console {
-    let mut app = App::new().register<Small>().register<Big>().add_systems(Update, parallel((add_one, add_two))).build();
+    let mut app = App::new()
+        .register<Small>()
+        .register<Big>()
+        .add_systems(Update, parallel((add_one, add_two)))
+        .build();
     let entity = app.world.spawn_bundle((Small(seed), Big(0)));
     for(0..30) { _ => app.emit(&Update); };
     let small = match(app.world.get<Small>(entity)) { Some(v) => v.0, None => 0 - 1 };

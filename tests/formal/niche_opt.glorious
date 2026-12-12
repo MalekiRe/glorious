@@ -70,16 +70,12 @@ fn main() {
     print(unwrap_ref(Some(&v)));
     print(unwrap_ref(None));
 
-    let nc = nested_code(Some(Some(false))) * 1000
-        + nested_code(Some(Some(true))) * 100
-        + nested_code(Some(None)) * 10
-        + nested_code(None);
+    let nc = nested_code(Some(Some(false))) * 1000 + nested_code(Some(Some(true))) * 100
+        + nested_code(Some(None)) * 10 + nested_code(None);
     print(nc);
 
-    let mc = multi_code(MultiUnit::U0) * 100000000
-        + multi_code(MultiUnit::Pay(false)) * 1000000
-        + multi_code(MultiUnit::Pay(true)) * 10000
-        + multi_code(MultiUnit::U1) * 100
+    let mc = multi_code(MultiUnit::U0) * 100000000 + multi_code(MultiUnit::Pay(false)) * 1000000
+        + multi_code(MultiUnit::Pay(true)) * 10000 + multi_code(MultiUnit::U1) * 100
         + multi_code(MultiUnit::U2);
     print(mc);
 

@@ -49,20 +49,14 @@ fn shr64(x: u64, s: u32) -> u64 { int_shr(x, s as u64) }
 
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xffffffffu32;
-    let mut i = 0usize;
-    while({ i < data.len() }) {
+    for(0usize..data.len()) { i =>
         crc = int_xor(crc, data[i] as u32);
-        let mut bit = 0usize;
-        while({ bit < 8usize }) {
+        for(0usize..8usize) { bit =>
             let lsb = int_and(crc, 1u32);
             crc = shr32(crc, 1u32);
             if(lsb != 0u32) {
                 crc = int_xor(crc, 0xedb88320u32)
-            } else { () };
-            bit = bit + 1usize
-        };
-        i = i + 1usize
-    };
+            }; } };
     int_xor(crc, 0xffffffffu32)
 }
 
@@ -186,7 +180,10 @@ fn fs_append_sync(path: &str, bytes: &[u8]) -> Result<(), DbError> / {FileHandle
     }
 }
 
-pub fn run_fs_storage<T, e: EffectRow>(main: fn() -> T / Storage + e) -> T / FileHandle + FileRead + FileWrite + e where T: Use<[1, 1]> {
+pub fn run_fs_storage<T, e: EffectRow>(
+    main: fn() -> T / Storage + e
+) -> T / FileHandle + FileRead + FileWrite + e
+where T: Use<[1, 1]> {
     handle(main()) {
         storage_read(path) => fs_read_all(String::as_str(&path)),
         storage_append(path, bytes) => fs_append_sync(String::as_str(&path), Vec::as_slice(&bytes)),
@@ -255,23 +252,19 @@ impl MemStorage {
 
     // Fault injection: simulate torn write by truncating WAL file to `new_len`.
     pub fn truncate_to(s: &mut MemStorage, path: &str, new_len: usize) {
-        match(MemStorage::find_idx(s, path)) {
-            Some(idx) => Vec::truncate(&mut Vec::index_mut(&mut s.files, idx).data, new_len),
-            None => ()
-        }
+        if(MemStorage::find_idx(s, path)) {
+            idx => Vec::truncate(&mut Vec::index_mut(&mut s.files, idx).data, new_len)
+        };
     }
 
     // Fault injection: flip bits in byte `offset` to simulate disk corruption.
     pub fn corrupt_byte(s: &mut MemStorage, path: &str, offset: usize, xor_mask: u8) {
-        match(MemStorage::find_idx(s, path)) {
-            Some(idx) =>
-                let d = &mut Vec::index_mut(&mut s.files, idx).data;
-                if(offset < Vec::len(d)) {
-                    let cur = *Vec::index(d, offset);
-                    *Vec::index_mut(d, offset) = int_xor(cur, xor_mask)
-                } else { () },
-            None => ()
-        }
+        if(MemStorage::find_idx(s, path)) { idx =>
+            let d = &mut Vec::index_mut(&mut s.files, idx).data;
+            if(offset < Vec::len(d)) {
+                let cur = *Vec::index(d, offset);
+                *Vec::index_mut(d, offset) = int_xor(cur, xor_mask)
+            } };
     }
 
     fn handle_read(s: &MemStorage, path: &str) -> Result<Vec<u8>, DbError> {
@@ -302,8 +295,10 @@ where
     handle body() {
         v => v,
         storage_read(path) => MemStorage::handle_read(store, String::as_str(&path)),
-        storage_append(path, bytes) => MemStorage::handle_append(store, String::as_str(&path), bytes),
-        storage_write_atomic(path, bytes) => MemStorage::handle_write_atomic(store, String::as_str(&path), bytes)
+        storage_append(path, bytes) =>
+            MemStorage::handle_append(store, String::as_str(&path), bytes),
+        storage_write_atomic(path, bytes) =>
+            MemStorage::handle_write_atomic(store, String::as_str(&path), bytes)
     }
 }
 
@@ -347,10 +342,9 @@ fn kv_apply_op(entries: &mut Vec<KvEntry>, op: &WalOp) {
                 None => Vec::push(entries, KvEntry { key: clone(k), value: clone(v) })
             },
         WalOp::Del(k) =>
-            match(kv_find_idx(entries, String::as_str(k))) {
-                Some(idx) => discard(Vec::remove(entries, idx)),
-                None => ()
-            }
+            if(kv_find_idx(entries, String::as_str(k))) {
+                idx => discard(Vec::remove(entries, idx))
+            };
     }
 }
 
@@ -407,18 +401,16 @@ impl Tx {
     // Read-your-own-writes inside the transaction before commit.
     pub fn get(tx: &Self, db: &WalKv, key: &str) -> Option<Vec<u8>> {
         let mut i = Vec::len(&tx.ops);
-        let mut decided = false;
-        let mut out: Option<Vec<u8>> = None;
-        while({ not(decided) and { i > 0usize } }) {
+        while({ i > 0usize }) {
             i = i - 1usize;
             match(Vec::index(&tx.ops, i)) {
                 WalOp::Put(k, v) =>
-                    if(String::as_str(k) == key) { out = Some(clone(v)); decided = true } else { () },
+                    if(String::as_str(k) == key) { return(Some(clone(v)), @get) };,
                 WalOp::Del(k) =>
-                    if(String::as_str(k) == key) { out = None; decided = true } else { () }
+                    if(String::as_str(k) == key) { return(None, @get) };
             }
         };
-        if(decided) { out } else { WalKv::get(db, key) }
+        WalKv::get(db, key)
     }
 
     // Atomically append all buffered ops + COMMIT record with CRC32 to WAL,
@@ -430,26 +422,21 @@ impl Tx {
                     Ok(tx_id)
                 } else {
                     let mut batch: Vec<u8> = Vec::new();
-                    let mut i = 0usize;
-                    while({ i < Vec::len(&ops) }) {
+                    for(0usize..Vec::len(&ops)) { i =>
                         let rec = match(Vec::index(&ops, i)) {
-                            WalOp::Put(k, v) => encode_put_record(tx_id, String::as_str(k), Vec::as_slice(v)),
+                            WalOp::Put(k, v) =>
+                                encode_put_record(tx_id, String::as_str(k), Vec::as_slice(v)),
                             WalOp::Del(k) => encode_del_record(tx_id, String::as_str(k))
                         };
-                        Vec::extend_from_slice(&mut batch, Vec::as_slice(&rec));
-                        i = i + 1usize
-                    };
+                        Vec::extend_from_slice(&mut batch, Vec::as_slice(&rec)) };
                     let commit_rec = encode_commit_record(tx_id);
                     Vec::extend_from_slice(&mut batch, Vec::as_slice(&commit_rec));
 
                     match(storage_append(clone(&db.path), batch)) {
                         Err(e) => Err(e),
                         Ok(_) =>
-                            let mut j = 0usize;
-                            while({ j < Vec::len(&ops) }) {
-                                kv_apply_op(&mut db.entries, Vec::index(&ops, j));
-                                j = j + 1usize
-                            };
+                            for(0usize..Vec::len(&ops)) { j =>
+                                kv_apply_op(&mut db.entries, Vec::index(&ops, j)) };
                             Ok(tx_id)
                     }
                 }
@@ -481,11 +468,9 @@ impl WalKv {
                 let mut pending: Vec<PendingTx> = Vec::new();
                 let mut committed_txs = 0u64;
                 let mut replayed_ops = 0u64;
-                let mut stop = false;
-
-                while({ not(stop) and { pos < n } }) {
+                while({ pos < n }) {
                     if(pos + REC_HEADER_LEN + REC_CRC_LEN > n) {
-                        stop = true
+                        break(())
                     } else {
                         let magic = read_le32(bytes, pos);
                         let ver = bytes[pos + 4usize];
@@ -496,74 +481,86 @@ impl WalKv {
                         let body_end = pos + REC_HEADER_LEN + klen + vlen;
                         let rec_end = body_end + REC_CRC_LEN;
                         if(magic != WAL_MAGIC or { ver != WAL_VERSION } or { rec_end > n }) {
-                            stop = true
+                            break(())
                         } else {
                             let stored_crc = read_le32(bytes, body_end);
-                            let slice_for_crc = match(bytes.sub(pos, body_end)) {
-                                Some(s) => s,
-                                None => "".as_bytes()
-                            };
+                            let slice_for_crc = bytes.sub(pos, body_end) else { "".as_bytes() };
                             let calc_crc = crc32(slice_for_crc);
                             if(stored_crc != calc_crc) {
-                                stop = true
+                                break(())
                             } else {
-                                if(tx_id > max_tx_id) { max_tx_id = tx_id } else { () };
+                                if(tx_id > max_tx_id) { max_tx_id = tx_id };
                                 if(kind == REC_PUT) {
                                     let mut kb = Vec::with_capacity(klen);
-                                    let mut ki = 0usize;
-                                    while({ ki < klen }) { Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]); ki = ki + 1usize };
+                                    for(0usize..klen) { ki =>
+                                        Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]) };
                                     let mut vb = Vec::with_capacity(vlen);
-                                    let mut vi = 0usize;
-                                    while({ vi < vlen }) { Vec::push(&mut vb, bytes[pos + REC_HEADER_LEN + klen + vi]); vi = vi + 1usize };
+                                    for(0usize..vlen) { vi =>
+                                        Vec::push(
+                                            &mut vb,
+                                            bytes[pos + REC_HEADER_LEN + klen + vi]
+                                        ) };
                                     match(String::from_utf8(kb)) {
-                                        Err(_) => stop = true,
+                                        Err(_) => break(()),
                                         Ok(ks) =>
                                             let op = WalOp::Put(ks, vb);
                                             match(find_pending_idx(&pending, tx_id)) {
-                                                Some(pidx) => Vec::push(&mut Vec::index_mut(&mut pending, pidx).ops, op),
+                                                Some(pidx) =>
+                                                    Vec::push(
+                                                        &mut Vec::index_mut(&mut pending, pidx).ops,
+                                                        op
+                                                    ),
                                                 None =>
                                                     let mut ops = Vec::new();
                                                     Vec::push(&mut ops, op);
-                                                    Vec::push(&mut pending, PendingTx { tx_id: tx_id, ops: ops })
+                                                    Vec::push(
+                                                        &mut pending,
+                                                        PendingTx { tx_id: tx_id, ops: ops }
+                                                    )
                                             };
                                             pos = rec_end
                                     }
                                 } else if(kind == REC_DEL) {
                                     let mut kb = Vec::with_capacity(klen);
-                                    let mut ki = 0usize;
-                                    while({ ki < klen }) { Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]); ki = ki + 1usize };
+                                    for(0usize..klen) { ki =>
+                                        Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]) };
                                     match(String::from_utf8(kb)) {
-                                        Err(_) => stop = true,
+                                        Err(_) => break(()),
                                         Ok(ks) =>
                                             let op = WalOp::Del(ks);
                                             match(find_pending_idx(&pending, tx_id)) {
-                                                Some(pidx) => Vec::push(&mut Vec::index_mut(&mut pending, pidx).ops, op),
+                                                Some(pidx) =>
+                                                    Vec::push(
+                                                        &mut Vec::index_mut(&mut pending, pidx).ops,
+                                                        op
+                                                    ),
                                                 None =>
                                                     let mut ops = Vec::new();
                                                     Vec::push(&mut ops, op);
-                                                    Vec::push(&mut pending, PendingTx { tx_id: tx_id, ops: ops })
+                                                    Vec::push(
+                                                        &mut pending,
+                                                        PendingTx { tx_id: tx_id, ops: ops }
+                                                    )
                                             };
                                             pos = rec_end
                                     }
                                 } else if(kind == REC_COMMIT) {
                                     match(find_pending_idx(&pending, tx_id)) {
                                         Some(pidx) =>
-                                            match(Vec::remove(&mut pending, pidx)) {
-                                                Some(ptx) =>
-                                                    let mut oi = 0usize;
-                                                    while({ oi < Vec::len(&ptx.ops) }) {
-                                                        kv_apply_op(&mut entries, Vec::index(&ptx.ops, oi));
-                                                        replayed_ops = replayed_ops + 1u64;
-                                                        oi = oi + 1usize
-                                                    };
-                                                    committed_txs = committed_txs + 1u64,
-                                                None => ()
-                                            },
+                                            if(Vec::remove(&mut pending, pidx)) { ptx =>
+                                                for(0usize..Vec::len(&ptx.ops)) { oi =>
+                                                    kv_apply_op(
+                                                        &mut entries,
+                                                        Vec::index(&ptx.ops, oi)
+                                                    );
+                                                    replayed_ops = replayed_ops + 1u64 };
+                                                committed_txs = committed_txs + 1u64 };
+                                            (),
                                         None => committed_txs = committed_txs + 1u64
                                     };
                                     pos = rec_end
                                 } else {
-                                    stop = true
+                                    break(())
                                 }
                             }
                         }
@@ -571,12 +568,9 @@ impl WalKv {
                 };
 
                 let mut discarded_ops = 0u64;
-                let mut pi = 0usize;
-                while({ pi < Vec::len(&pending) }) {
+                for(0usize..Vec::len(&pending)) { pi =>
                     let ptx = Vec::index(&pending, pi);
-                    discarded_ops = discarded_ops + (Vec::len(&ptx.ops) as u64);
-                    pi = pi + 1usize
-                };
+                    discarded_ops = discarded_ops + (Vec::len(&ptx.ops) as u64) };
                 let truncated_tail = n - pos;
 
                 Ok(WalKv {
@@ -628,17 +622,14 @@ impl WalKv {
         let tx_id = db.next_tx_id;
         db.next_tx_id = db.next_tx_id + 1u64;
         let mut compacted: Vec<u8> = Vec::new();
-        let mut i = 0usize;
-        while({ i < Vec::len(&db.entries) }) {
+        for(0usize..Vec::len(&db.entries)) { i =>
             let e = Vec::index(&db.entries, i);
             let rec = encode_put_record(tx_id, String::as_str(&e.key), Vec::as_slice(&e.value));
-            Vec::extend_from_slice(&mut compacted, Vec::as_slice(&rec));
-            i = i + 1usize
-        };
+            Vec::extend_from_slice(&mut compacted, Vec::as_slice(&rec)) };
         if(Vec::len(&db.entries) > 0usize) {
             let commit_rec = encode_commit_record(tx_id);
             Vec::extend_from_slice(&mut compacted, Vec::as_slice(&commit_rec))
-        } else { () };
+        };
         let new_len = Vec::len(&compacted);
         match(storage_write_atomic(clone(&db.path), compacted)) {
             Ok(_) => Ok(new_len),

@@ -2,7 +2,6 @@ struct P { x: i64, y: i64 }
 fn step(p: P, k: i64) -> P { P { x: p.y + k, y: (p.x * 3 + k) % 1000003 } }
 fn main() -> i64 {
     let mut p = P { x: 1, y: 2 };
-    let mut i = 0;
-    while({ i < 20000000 }) { p = step(p, i % 13); i = i + 1 };
+    for(0..20000000) { i => p = step(p, i % 13) };
     p.x + p.y
 }

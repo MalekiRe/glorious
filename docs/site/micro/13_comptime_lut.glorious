@@ -34,10 +34,12 @@ fn main() / {Console} {
 
     let primes = comptime { build_primes() };
     let mut line = String::from("comptime primes: ");
-    for(0usize..8usize) { i =>
-        if(i > 0usize) { line += ", " };
-        push_parts(&mut line, (primes[i],))
+    for(0usize..8usize) {
+        i =>
+            if(i > 0usize) { line += ", " };
+            push_parts(&mut line, (primes[i],))
     };
-    println("WireHeader: size=" + size_of::<WireHeader>().to_string() + "B align=" + align_of::<WireHeader>().to_string() + "B");
+    println("WireHeader: size=" + size_of::<WireHeader>().to_string() + "B align="
+        + align_of::<WireHeader>().to_string() + "B");
     println(line.as_str())
 }

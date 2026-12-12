@@ -1,9 +1,6 @@
 // Chapter 6: Zero-color parallelism with linear `Task<T>`, `run_inline`, and `run_pool`.
 
-use std::task::{
-    Spawn, TaskControl, CancelOutcome,
-    spawn, join, cancel_task, run_inline, run_pool
-};
+use std::task::{Spawn, TaskControl, CancelOutcome, spawn, join, cancel_task, run_inline, run_pool};
 
 fn fib(n: i64) -> i64 {
     if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) }
@@ -34,5 +31,6 @@ fn main() / {Console} {
     let seq = run_inline(fn() { compute_batch() });
     let par = run_pool(2usize, fn() { compute_batch() });
     let cancelled = run_inline(fn() { cancel_demo() });
-    println("seq=" + seq + " par=" + par + " match=" + format(&(seq == par)) + " cancel_ok=" + cancelled)
+    println("seq=" + seq + " par=" + par + " match=" + format(&(seq == par)) + " cancel_ok="
+        + cancelled)
 }

@@ -24,7 +24,7 @@ fn main() -> i64 {
     discard(world.insert(e, Level(2)));
     println(match(world.get<Level>(e)) { Some(l) => l.0, None => 0 });
     // (Another component is written in place as before.)
-    match(world.get_mut<Hp>(e)) { Some(mut h) => h.get_mut().0 = 5, None => () };
+    if(world.get_mut<Hp>(e)) { __v => let mut h = __v; h.get_mut().0 = 5 };
     println(match(world.get<Hp>(e)) { Some(h) => h.0, None => 0 });
     0
 }

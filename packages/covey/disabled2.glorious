@@ -36,22 +36,39 @@ struct Hp(i64)
 struct Seen(i64)
 
 fn count_hp(q: &mut Query<(&Hp,), ()>, seen: &mut Seen) { seen.0 = q.count() }
-fn count_all<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Get<Disabled>, S: ecs::Hidden<(&Hp,), (MayHave<Disabled>,)> { world.query_filtered<(&Hp,), (MayHave<Disabled>,)>().count() }
-fn count_seen<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> { world.query<(&Hp,)>().count() }
-fn seen_of<S>(world: &World<S>) -> i64 where S: ecs::Holds<Seen> { match(world.resource<Seen>()) { Some(s) => s.0, None => 0 - 1 } }
+fn count_all<S>(world: &mut World<S>) -> i64
+where S: ecs::Get<Hp>, S: ecs::Get<Disabled>, S: ecs::Hidden<(&Hp,), (MayHave<Disabled>,)> {
+    world.query_filtered<(&Hp,), (MayHave<Disabled>,)>().count()
+}
+fn count_seen<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> {
+    world.query<(&Hp,)>().count()
+}
+fn seen_of<S>(world: &World<S>) -> i64 where S: ecs::Holds<Seen> {
+    match(world.resource<Seen>()) { Some(s) => s.0, None => 0 - 1 }
+}
 
-fn hide_root<S>(commands: &mut Commands<S>, q: &mut Query<(Entity, &Hp), ()>) where S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Get<Disabled>, S: ecs::Get<HiddenBy> {
+fn hide_root<S>(commands: &mut Commands<S>, q: &mut Query<(Entity, &Hp), ()>)
+where S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Get<Disabled>, S: ecs::Get<HiddenBy> {
     q.for_each() { e, h => if(h.0 == 0) { commands.disable_subtree<ChildOf>(e) }; }
 }
 
 // (A count both branches add to, as upstream's atomic: each only reads the
 // resource, so they are apart.)
 struct Tally(std::thread::AtomicInt)
-fn visible(q: &mut Query<(&Hp,), ()>, tally: &Tally) { discard(std::thread::fetch_add(&tally.0, q.count())) }
-fn hidden(q: &mut Query<(&Hp,), (With<Disabled>,)>, tally: &Tally) { discard(std::thread::fetch_add(&tally.0, 10 * q.count())) }
+fn visible(q: &mut Query<(&Hp,), ()>, tally: &Tally) {
+    discard(std::thread::fetch_add(&tally.0, q.count()))
+}
+fn hidden(q: &mut Query<(&Hp,), (With<Disabled>,)>, tally: &Tally) {
+    discard(std::thread::fetch_add(&tally.0, 10 * q.count()))
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<Hp>().register<Disabled>().insert_resource(Seen(0)).add_systems(Update, count_hp).build();
+    let mut app = App::new()
+        .register<Hp>()
+        .register<Disabled>()
+        .insert_resource(Seen(0))
+        .add_systems(Update, count_hp)
+        .build();
     let a = app.world.spawn_bundle((Hp(1),));
     discard(app.world.spawn_bundle((Hp(2),)));
     app.emit(&Update);
@@ -64,7 +81,13 @@ fn main() -> i64 {
     println(seen_of(&app.world));
     println("--");
 
-    let mut world = App::new().register<Hp>().register<Disabled>().register<HiddenBy>().relation<ChildOf>().build().into_world();
+    let mut world = App::new()
+        .register<Hp>()
+        .register<Disabled>()
+        .register<HiddenBy>()
+        .relation<ChildOf>()
+        .build()
+        .into_world();
     let root = world.spawn_bundle((Hp(0),));
     let child = world.spawn_bundle((Hp(1),));
     let closed = world.spawn_bundle((Hp(2), Disabled));
@@ -79,8 +102,14 @@ fn main() -> i64 {
     println(shown + (if(world.get<Disabled>(closed).is_some()) { 1 } else { 0 }));
     println("--");
 
-    let mut app = App::new().register<Hp>().register<Disabled>().register<HiddenBy>().relation<ChildOf>().insert_resource(Seen(0))
-        .add_systems(Update, (count_hp, hide_root)).build();
+    let mut app = App::new()
+        .register<Hp>()
+        .register<Disabled>()
+        .register<HiddenBy>()
+        .relation<ChildOf>()
+        .insert_resource(Seen(0))
+        .add_systems(Update, (count_hp, hide_root))
+        .build();
     let root = app.world.spawn_bundle((Hp(0),));
     let child = app.world.spawn_bundle((Hp(1),));
     discard(app.world.relate(child, ChildOf, root));
@@ -92,20 +121,37 @@ fn main() -> i64 {
     println(app.world.query<(&Hp,)>().count() - 1);
     println("--");
 
-    let mut world = App::new().register<Hp>().register<Disabled>().register<HiddenBy>().relation<ChildOf>().build().into_world();
+    let mut world = App::new()
+        .register<Hp>()
+        .register<Disabled>()
+        .register<HiddenBy>()
+        .relation<ChildOf>()
+        .build()
+        .into_world();
     let root = world.spawn_bundle((Hp(0),));
     let child = world.spawn_bundle((Hp(1),));
     discard(world.relate(child, ChildOf, root));
     discard(world.insert(child, Disabled));
     println(len_at(&world.sources<ChildOf>(root)));
-    println(match(world.target<ChildOf>(child)) { Some(t) => if(t == root) { 1 } else { 0 }, None => 0 });
+    println(match(world.target<ChildOf>(child)) {
+        Some(t) => if(t == root) { 1 } else { 0 },
+        None => 0
+    });
     println("--");
 
-    let mut app = App::new().register<Hp>().register<Disabled>().insert_resource(Tally(std::thread::AtomicInt::new(0))).add_systems(Update, ecs::parallel((visible, hidden))).build();
+    let mut app = App::new()
+        .register<Hp>()
+        .register<Disabled>()
+        .insert_resource(Tally(std::thread::AtomicInt::new(0)))
+        .add_systems(Update, ecs::parallel((visible, hidden)))
+        .build();
     discard(app.world.spawn_bundle((Hp(1),)));
     discard(app.world.spawn_bundle((Hp(2), Disabled)));
     app.emit(&Update);
-    let tally = match(app.world.resource<Tally>()) { Some(t) => std::thread::load(&t.0), None => 0 - 1 };
+    let tally = match(app.world.resource<Tally>()) {
+        Some(t) => std::thread::load(&t.0),
+        None => 0 - 1
+    };
     println(tally % 10);
     println(tally / 10);
     0

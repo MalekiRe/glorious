@@ -152,10 +152,14 @@ fn check_entry(e: &str) -> Result<(), String> {
 }
 
 fn read_workspace_table(v: &Value) -> Result<WorkspaceManifest, String> {
-    let t = match(v.as_table()) { Some(t) => t, None => @read_workspace_table(Err(text("`workspace` is not a table"))) };
-    for(0..t.len()) { i =>
-        let k = t[i].0.as_str();
-        if(k != "members") { @read_workspace_table(Err(text("unknown key ") + tick(k).as_str() + " in [workspace]")) };
+    let t = v.as_table() else { @read_workspace_table(Err(text("`workspace` is not a table"))) };
+    for(0..t.len()) {
+        i =>
+            let k = t[i].0.as_str();
+            if(k != "members") {
+                @read_workspace_table(Err(text("unknown key ") + tick(k).as_str()
+                    + " in [workspace]"))
+            };
     };
     let members = match(toml::member(t, "members")) {
         None => @read_workspace_table(Err(text("[workspace] has no `members`"))),
@@ -163,14 +167,19 @@ fn read_workspace_table(v: &Value) -> Result<WorkspaceManifest, String> {
             None => @read_workspace_table(Err(text("`members` in [workspace] is not an array"))),
             Some(items) =>
                 let mut out: Vec<String> = Vec::new();
-                for(0..items.len()) { k =>
-                    match(items[k].as_str()) {
-                        Some(s) =>
-                            if(s.len() == 0 or { s.starts_with("/") }) {
-                                @read_workspace_table(Err(text("workspace member ") + tick(s).as_str() + " must be a non-empty relative path"))
-                            } else { out.push(text(s)) },
-                        None => @read_workspace_table(Err(text("`members` in [workspace] is not an array of strings")))
-                    }
+                for(0..items.len()) {
+                    k =>
+                        match(items[k].as_str()) {
+                            Some(s) =>
+                                if(s.len() == 0 or { s.starts_with("/") }) {
+                                    @read_workspace_table(Err(text("workspace member ")
+                                        + tick(s).as_str() + " must be a non-empty relative path"))
+                                } else { out.push(text(s)) },
+                            None =>
+                                @read_workspace_table(Err(text(
+                                    "`members` in [workspace] is not an array of strings"
+                                )))
+                        }
                 };
                 out
         }
@@ -178,31 +187,54 @@ fn read_workspace_table(v: &Value) -> Result<WorkspaceManifest, String> {
     Ok(WorkspaceManifest { members: members })
 }
 
-fn read_android_table(v: &Value, pkg_name: &str, pkg_version: &str) -> Result<AndroidConfig, String> {
-    let t = match(v.as_table()) { Some(t) => t, None => @read_android_table(Err(text("`android` is not a table"))) };
-    let keys = ["package", "label", "lib_name", "lib-name", "min_sdk", "min-sdk", "target_sdk", "target-sdk",
+fn read_android_table(
+    v: &Value,
+    pkg_name: &str,
+    pkg_version: &str
+) -> Result<AndroidConfig, String> {
+    let t = v.as_table() else { @read_android_table(Err(text("`android` is not a table"))) };
+    let keys = [
+        "package",
+        "label",
+        "lib_name",
+        "lib-name",
+        "min_sdk",
+        "min-sdk",
+        "target_sdk",
+        "target-sdk",
         "version_code", "version-code", "version_name", "version-name", "abis", "permissions",
-        "fullscreen", "orientation", "icon", "keystore", "key_alias", "key-alias", "entry"];
-    for(0..t.len()) { i =>
-        let k = t[i].0.as_str();
-        if(not(any_of(keys.len()) { n => keys[n] == k })) { @read_android_table(Err(text("unknown key ") + tick(k).as_str() + " in [android]")) };
+        "fullscreen", "orientation", "icon", "keystore", "key_alias", "key-alias", "entry"
+    ];
+    for(0..t.len()) {
+        i =>
+            let k = t[i].0.as_str();
+            if(not(any_of(keys.len()) { n => keys[n] == k })) {
+                @read_android_table(Err(text("unknown key ") + tick(k).as_str() + " in [android]"))
+            };
     };
     let mut cfg = default_android_config(pkg_name, pkg_version);
     match(string_in(t, "package", "[android]")) {
         Ok(Some(p)) =>
             if(p.len() == 0 or { p.as_str().find(".").is_none() }) {
-                @read_android_table(Err(text("`package` in [android] must be a reverse-domain identifier (e.g. `com.example.myapp`)")))
+                @read_android_table(Err(text(
+                    "`package` in [android] must be a reverse-domain identifier (e.g. `com.example.myapp`)"
+                )))
             } else { cfg.package = p },
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
-    match(string_in(t, "label", "[android]")) { Ok(Some(l)) => cfg.label = l, Ok(None) => (), Err(e) => @read_android_table(Err(e)) };
-    let lib_s = match(string_in(t, "lib_name", "[android]")) {
-        Ok(Some(s)) => Some(s),
-        Ok(None) => match(string_in(t, "lib-name", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+    match(string_in(t, "label", "[android]")) {
+        Ok(Some(l)) => cfg.label = l,
+        Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
-    match(lib_s) { Some(s) => cfg.lib_name = s, None => () };
+    let lib_s = match(string_in(t, "lib_name", "[android]")) {
+        Ok(Some(s)) => Some(s),
+        Ok(None) =>
+            string_in(t, "lib-name", "[android]") else { e => @read_android_table(Err(e)) },
+        Err(e) => @read_android_table(Err(e))
+    };
+    if(lib_s) { s => cfg.lib_name = s };
     let int_field = fn(k1: &str, k2: &str) -> Result<Option<i64>, String> {
         let mv = match(toml::member(t, k1)) { Some(x) => Some(x), None => toml::member(t, k2) };
         match(mv) {
@@ -214,12 +246,18 @@ fn read_android_table(v: &Value, pkg_name: &str, pkg_version: &str) -> Result<An
         }
     };
     match(int_field("min_sdk", "min-sdk")) {
-        Ok(Some(n)) => if(n < 21 or { n > 99 }) { @read_android_table(Err(text("`min_sdk` in [android] must be >= 21"))) } else { cfg.min_sdk = n },
+        Ok(Some(n)) =>
+            if(n < 21 or { n > 99 }) {
+                @read_android_table(Err(text("`min_sdk` in [android] must be >= 21")))
+            } else { cfg.min_sdk = n },
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
     match(int_field("target_sdk", "target-sdk")) {
-        Ok(Some(n)) => if(n < 21 or { n > 99 }) { @read_android_table(Err(text("`target_sdk` in [android] must be >= 21"))) } else { cfg.target_sdk = n },
+        Ok(Some(n)) =>
+            if(n < 21 or { n > 99 }) {
+                @read_android_table(Err(text("`target_sdk` in [android] must be >= 21")))
+            } else { cfg.target_sdk = n },
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
@@ -227,76 +265,105 @@ fn read_android_table(v: &Value, pkg_name: &str, pkg_version: &str) -> Result<An
         @read_android_table(Err(text("`target_sdk` in [android] must be >= `min_sdk`")))
     };
     match(int_field("version_code", "version-code")) {
-        Ok(Some(n)) => if(n < 1) { @read_android_table(Err(text("`version_code` in [android] must be >= 1"))) } else { cfg.version_code = n },
+        Ok(Some(n)) =>
+            if(n < 1) { @read_android_table(Err(text("`version_code` in [android] must be >= 1"))) }
+            else { cfg.version_code = n },
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
     let vname_s = match(string_in(t, "version_name", "[android]")) {
         Ok(Some(s)) => Some(s),
-        Ok(None) => match(string_in(t, "version-name", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+        Ok(None) =>
+            string_in(t, "version-name", "[android]") else { e => @read_android_table(Err(e)) },
         Err(e) => @read_android_table(Err(e))
     };
-    match(vname_s) { Some(s) => cfg.version_name = s, None => () };
-    match(toml::member(t, "abis")) {
-        None => (),
-        Some(av) => match(av.as_array()) {
-            None => @read_android_table(Err(text("`abis` in [android] is not an array"))),
-            Some(items) =>
-                if(items.len() == 0) { @read_android_table(Err(text("`abis` in [android] must not be empty"))) };
-                let mut out: Vec<String> = Vec::new();
-                for(0..items.len()) { k =>
+    if(vname_s) { s => cfg.version_name = s };
+    if(toml::member(t, "abis")) { av => match(av.as_array()) {
+        None => @read_android_table(Err(text("`abis` in [android] is not an array"))),
+        Some(items) =>
+            if(items.len() == 0) {
+                @read_android_table(Err(text("`abis` in [android] must not be empty")))
+            };
+            let mut out: Vec<String> = Vec::new();
+            for(0..items.len()) {
+                k =>
                     match(items[k].as_str()) {
                         Some(s) =>
                             if(s == "arm64-v8a" or { s == "x86_64" }) { out.push(text(s)) }
-                            else { @read_android_table(Err(text("unsupported Android ABI ") + tick(s).as_str() + " in [android] (supported: `arm64-v8a`, `x86_64`)")) },
-                        None => @read_android_table(Err(text("`abis` in [android] is not an array of strings")))
+                            else {
+                                @read_android_table(Err(text("unsupported Android ABI ")
+                                    + tick(s).as_str()
+                                    + " in [android] (supported: `arm64-v8a`, `x86_64`)"))
+                            },
+                        None =>
+                            @read_android_table(Err(text(
+                                "`abis` in [android] is not an array of strings"
+                            )))
                     }
-                };
-                cfg.abis = out
-        }
-    };
-    match(toml::member(t, "permissions")) {
-        None => (),
-        Some(pv) => match(pv.as_array()) {
-            None => @read_android_table(Err(text("`permissions` in [android] is not an array"))),
-            Some(items) =>
-                let mut out: Vec<String> = Vec::new();
-                for(0..items.len()) { k =>
+            };
+            cfg.abis = out
+    } };
+    if(toml::member(t, "permissions")) { pv => match(pv.as_array()) {
+        None => @read_android_table(Err(text("`permissions` in [android] is not an array"))),
+        Some(items) =>
+            let mut out: Vec<String> = Vec::new();
+            for(0..items.len()) {
+                k =>
                     match(items[k].as_str()) {
-                        Some(s) => if(s.len() > 0) { out.push(text(s)) } else { @read_android_table(Err(text("empty permission in [android]"))) },
-                        None => @read_android_table(Err(text("`permissions` in [android] is not an array of strings")))
+                        Some(s) =>
+                            if(s.len() > 0) { out.push(text(s)) } else {
+                                @read_android_table(Err(text("empty permission in [android]")))
+                            },
+                        None =>
+                            @read_android_table(Err(text(
+                                "`permissions` in [android] is not an array of strings"
+                            )))
                     }
-                };
-                cfg.permissions = out
-        }
-    };
-    match(toml::member(t, "fullscreen")) {
-        None => (),
-        Some(fv) => match(fv.as_bool()) {
-            Some(b) => cfg.fullscreen = b,
-            None => @read_android_table(Err(text("`fullscreen` in [android] is ") + fv.kind() + ", not a boolean"))
-        }
-    };
+            };
+            cfg.permissions = out
+    } };
+    if(toml::member(t, "fullscreen")) { fv => match(fv.as_bool()) {
+        Some(b) => cfg.fullscreen = b,
+        None =>
+            @read_android_table(Err(text("`fullscreen` in [android] is ") + fv.kind()
+                + ", not a boolean"))
+    } };
     match(string_in(t, "orientation", "[android]")) {
         Ok(Some(o)) =>
             let ov = o.as_str();
-            if(ov == "portrait" or { ov == "landscape" } or { ov == "sensor" } or { ov == "unspecified" }
-               or { ov == "sensorLandscape" } or { ov == "sensorPortrait" } or { ov == "fullSensor" }) { cfg.orientation = Some(o) }
-            else { @read_android_table(Err(text("invalid `orientation` ") + tick(ov).as_str() + " in [android] (expected portrait, landscape, sensor, or unspecified)")) },
+            if(ov == "portrait" or { ov == "landscape" } or { ov == "sensor" }
+                or { ov == "unspecified" } or { ov == "sensorLandscape" }
+                or { ov == "sensorPortrait" } or { ov == "fullSensor" }) {
+                cfg.orientation = Some(o)
+            }
+            else {
+                @read_android_table(Err(text("invalid `orientation` ") + tick(ov).as_str()
+                    + " in [android] (expected portrait, landscape, sensor, or unspecified)"))
+            },
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
     };
-    match(string_in(t, "icon", "[android]")) { Ok(v) => cfg.icon = v, Err(e) => @read_android_table(Err(e)) };
-    match(string_in(t, "keystore", "[android]")) { Ok(v) => cfg.keystore = v, Err(e) => @read_android_table(Err(e)) };
+    match(string_in(t, "icon", "[android]")) {
+        Ok(v) => cfg.icon = v,
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(string_in(t, "keystore", "[android]")) {
+        Ok(v) => cfg.keystore = v,
+        Err(e) => @read_android_table(Err(e))
+    };
     let ka_s = match(string_in(t, "key_alias", "[android]")) {
         Ok(Some(s)) => Some(s),
-        Ok(None) => match(string_in(t, "key-alias", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+        Ok(None) =>
+            string_in(t, "key-alias", "[android]") else { e => @read_android_table(Err(e)) },
         Err(e) => @read_android_table(Err(e))
     };
     cfg.key_alias = ka_s;
     match(string_in(t, "entry", "[android]")) {
         Ok(Some(e)) =>
-            match(check_entry(e.as_str())) { Ok(_) => (), Err(err) => @read_android_table(Err(err)) };
+            match(check_entry(e.as_str())) {
+                Ok(_) => (),
+                Err(err) => @read_android_table(Err(err))
+            };
             cfg.entry = Some(e),
         Ok(None) => (),
         Err(e) => @read_android_table(Err(e))
@@ -306,39 +373,45 @@ fn read_android_table(v: &Value, pkg_name: &str, pkg_version: &str) -> Result<An
 
 // Parse `[android]` if present in `Glorious.toml`.
 pub fn read_android(source: &str) -> Result<Option<AndroidConfig>, String> {
-    let doc = match(toml::parse(source)) {
-        Ok(d) => d,
-        Err(e) => @read_android(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    let doc = toml::parse(source) else {
+        e =>
+            @read_android(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": "
+                + e.what.as_str()))
     };
     let mut pkg_name = text("app");
     let mut pkg_ver = text("1.0");
-    match(doc.get("package")) {
-        Some(pv) => match(pv.as_table()) {
-            Some(pt) =>
-                match(string_in(pt, "name", "[package]")) { Ok(Some(n)) => pkg_name = n, _ => () };
-                match(string_in(pt, "version", "[package]")) { Ok(Some(v)) => pkg_ver = v, _ => () },
-            None => ()
-        },
-        None => ()
-    };
+    if(doc.get("package")) { pv => if(pv.as_table()) { pt =>
+        match(string_in(pt, "name", "[package]")) { Ok(Some(n)) => pkg_name = n, _ => () };
+        match(string_in(pt, "version", "[package]")) {
+            Ok(Some(v)) => pkg_ver = v,
+            _ => ()
+        } } };
     match(doc.get("android")) {
         None => Ok(None),
-        Some(av) => match(read_android_table(av, pkg_name.as_str(), pkg_ver.as_str())) { Ok(c) => Ok(Some(c)), Err(e) => Err(e) }
+        Some(av) =>
+            match(read_android_table(av, pkg_name.as_str(), pkg_ver.as_str())) {
+                Ok(c) => Ok(Some(c)),
+                Err(e) => Err(e)
+            }
     }
 }
 
 // Parse `[workspace]` if present in `Glorious.toml` (for virtual workspaces or root packages with members).
 pub fn read_workspace(source: &str) -> Result<Option<WorkspaceManifest>, String> {
-    let doc = match(toml::parse(source)) {
-        Ok(d) => d,
-        Err(e) => @read_workspace(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    let doc = toml::parse(source) else {
+        e =>
+            @read_workspace(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": "
+                + e.what.as_str()))
     };
-    let top = match(doc.as_table()) { Some(t) => t, None => @read_workspace(Err(text("not a table"))) };
-    for(0..top.len()) { i =>
-        let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" } and { k != "native" } and { k != "target" }) {
-            @read_workspace(Err(text("unknown section ") + tick(k).as_str()))
-        };
+    let top = doc.as_table() else { @read_workspace(Err(text("not a table"))) };
+    for(0..top.len()) {
+        i =>
+            let k = top[i].0.as_str();
+            if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" }
+                and { k != "build" } and { k != "profile" } and { k != "workspace" }
+                and { k != "android" } and { k != "native" } and { k != "target" }) {
+                @read_workspace(Err(text("unknown section ") + tick(k).as_str()))
+            };
     };
     match(doc.get("workspace")) {
         None => Ok(None),
@@ -353,44 +426,65 @@ pub fn has_package(source: &str) -> Bool {
 // The manifest a text is, or what is wrong with it (`line:col: why` where
 // it is not TOML).
 pub fn read_manifest(source: &str) -> Result<Manifest, String> {
-    let doc = match(toml::parse(source)) {
-        Ok(d) => d,
-        Err(e) => @read_manifest(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    let doc = toml::parse(source) else {
+        e =>
+            @read_manifest(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": "
+                + e.what.as_str()))
     };
-    let top = match(doc.as_table()) { Some(t) => t, None => @read_manifest(Err(text("not a table"))) };
-    for(0..top.len()) { i =>
-        let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" } and { k != "native" } and { k != "target" }) {
-            @read_manifest(Err(text("unknown section ") + tick(k).as_str()))
-        };
+    let top = doc.as_table() else { @read_manifest(Err(text("not a table"))) };
+    for(0..top.len()) {
+        i =>
+            let k = top[i].0.as_str();
+            if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" }
+                and { k != "build" } and { k != "profile" } and { k != "workspace" }
+                and { k != "android" } and { k != "native" } and { k != "target" }) {
+                @read_manifest(Err(text("unknown section ") + tick(k).as_str()))
+            };
     };
-    match(doc.get("workspace")) {
-        None => (),
-        Some(w) => match(read_workspace_table(w)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
+    if(doc.get("workspace")) {
+        w => match(read_workspace_table(w)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
     };
     let package = match(doc.get("package")) {
-        Some(p) => match(p.as_table()) { Some(t) => t, None => @read_manifest(Err(text("`package` is not a table"))) },
+        Some(p) =>
+            p.as_table() else { @read_manifest(Err(text("`package` is not a table"))) },
         None => @read_manifest(Err(text("no [package] section")))
     };
-    let known = ["name", "version", "entry", "description", "authors", "license", "build"];
-    for(0..package.len()) { j =>
-        let k = package[j].0.as_str();
-        if(not(any_of(known.len()) { n => known[n] == k })) { @read_manifest(Err(text("unknown key ") + tick(k).as_str() + " in [package]")) };
+    let known = [
+        "name",
+        "version",
+        "edition",
+        "entry",
+        "description",
+        "authors",
+        "license",
+        "build"
+    ];
+    for(0..package.len()) {
+        j =>
+            let k = package[j].0.as_str();
+            if(not(any_of(known.len()) { n => known[n] == k })) {
+                @read_manifest(Err(text("unknown key ") + tick(k).as_str() + " in [package]"))
+            };
     };
+    let _edition = string_in(package, "edition", "[package]") else { e => @read_manifest(Err(e)) };
     let name = match(string_in(package, "name", "[package]")) {
-        Ok(Some(n)) => n, Ok(None) => @read_manifest(Err(text("[package] has no `name`"))), Err(e) => @read_manifest(Err(e))
+        Ok(Some(n)) => n,
+        Ok(None) => @read_manifest(Err(text("[package] has no `name`"))),
+        Err(e) => @read_manifest(Err(e))
     };
     match(check_name(name.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
     let version = match(string_in(package, "version", "[package]")) {
-        Ok(Some(v)) => v, Ok(None) => @read_manifest(Err(text("[package] has no `version`"))), Err(e) => @read_manifest(Err(e))
+        Ok(Some(v)) => v,
+        Ok(None) => @read_manifest(Err(text("[package] has no `version`"))),
+        Err(e) => @read_manifest(Err(e))
     };
     if(not(is_version(version.as_str()))) {
-        @read_manifest(Err(text("the version ") + tick(version.as_str()).as_str() + " is not MAJOR.MINOR.PATCH"))
+        @read_manifest(Err(text("the version ") + tick(version.as_str()).as_str()
+            + " is not MAJOR.MINOR.PATCH"))
     };
-    let entry = match(string_in(package, "entry", "[package]")) { Ok(e) => e, Err(e) => @read_manifest(Err(e)) };
-    match(&entry) {
-        Some(e) => match(check_entry(e.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) },
-        None => ()
+    let entry = string_in(package, "entry", "[package]") else { e => @read_manifest(Err(e)) };
+    if(entry.as_ref()) {
+        e => match(check_entry(e.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
     };
     let build_script = match(toml::member(package, "build")) {
         None => BuildScript::Auto,
@@ -400,88 +494,117 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
                 Some(s) =>
                     match(check_entry(s)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
                     BuildScript::Path(text(s)),
-                None => @read_manifest(Err(text("`build` in [package] is ") + bv.kind() + ", not a string or boolean"))
+                None =>
+                    @read_manifest(Err(text("`build` in [package] is ") + bv.kind()
+                        + ", not a string or boolean"))
             }
         }
     };
     match(package_string_list(package)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
     let mut deps = Vec::new();
-    match(doc.get("dependencies")) {
-        None => (),
-        Some(d) => match(d.as_table()) {
-            None => @read_manifest(Err(text("`dependencies` is not a table"))),
-            Some(members) =>
-                for(0..members.len()) { k =>
+    if(doc.get("dependencies")) { d => match(d.as_table()) {
+        None => @read_manifest(Err(text("`dependencies` is not a table"))),
+        Some(members) =>
+            for(0..members.len()) {
+                k =>
                     let m = &members[k];
-                    match(dependency(m.0.as_str(), &m.1)) { Ok(dep) => deps.push(dep), Err(e) => @read_manifest(Err(e)) }
-                }
-        }
+                    match(dependency(m.0.as_str(), &m.1)) {
+                        Ok(dep) => deps.push(dep),
+                        Err(e) => @read_manifest(Err(e))
+                    }
+            }
+    } };
+    if(dep_named(&deps, name.as_str())) {
+        @read_manifest(Err(text("the package ") + tick(name.as_str()).as_str()
+            + " depends on itself"))
     };
-    if(dep_named(&deps, name.as_str())) { @read_manifest(Err(text("the package ") + tick(name.as_str()).as_str() + " depends on itself")) };
     let bins = match(doc.get("bin")) {
         None => Vec::new(),
-        Some(b) => match(read_bins(b, name.as_str())) { Ok(bs) => bs, Err(e) => @read_manifest(Err(e)) }
+        Some(b) =>
+            read_bins(b, name.as_str()) else { e => @read_manifest(Err(e)) }
     };
     let tests = match(doc.get("test")) {
         None => Vec::new(),
-        Some(tv) => match(read_tests(tv)) { Ok(ts) => ts, Err(e) => @read_manifest(Err(e)) }
+        Some(tv) => read_tests(tv) else { e => @read_manifest(Err(e)) }
     };
     let build_prof = match(doc.get("build")) {
         None => empty_profile(),
-        Some(b) => match(read_profile(b, "[build]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+        Some(b) =>
+            read_profile(b, "[build]") else { e => @read_manifest(Err(e)) }
     };
     let mut prof_dev = empty_profile();
     let mut prof_rel = empty_profile();
-    match(doc.get("profile")) {
-        None => (),
-        Some(pv) => match(pv.as_table()) {
-            None => @read_manifest(Err(text("`profile` is not a table"))),
-            Some(pt) =>
-                for(0..pt.len()) { pi =>
+    if(doc.get("profile")) { pv => match(pv.as_table()) {
+        None => @read_manifest(Err(text("`profile` is not a table"))),
+        Some(pt) =>
+            for(0..pt.len()) {
+                pi =>
                     let entry = &pt[pi];
                     let pk = entry.0.as_str();
                     if(pk == "dev") {
-                        prof_dev = match(read_profile(&entry.1, "[profile.dev]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+                        prof_dev = read_profile(&entry.1, "[profile.dev]") else {
+                            e => @read_manifest(Err(e))
+                        }
                     } else if(pk == "release") {
-                        prof_rel = match(read_profile(&entry.1, "[profile.release]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+                        prof_rel = read_profile(&entry.1, "[profile.release]") else {
+                            e => @read_manifest(Err(e))
+                        }
                     } else {
-                        @read_manifest(Err(text("unknown profile ") + tick(pk).as_str() + " in [profile]: `dev` and `release` are supported"))
+                        @read_manifest(Err(text("unknown profile ") + tick(pk).as_str()
+                            + " in [profile]: `dev` and `release` are supported"))
                     }
-                }
-        }
-    };
-    match(doc.get("android")) {
-        None => (),
-        Some(av) => match(read_android_table(av, name.as_str(), version.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
-    };
+            }
+    } };
+    if(doc.get("android")) { av => match(read_android_table(av, name.as_str(), version.as_str())) {
+        Ok(_) => (),
+        Err(e) => @read_manifest(Err(e))
+    } };
     let native_cfg = match(doc.get("native")) {
         None => empty_native_config(),
-        Some(nv) => match(read_native_table(nv, "[native]")) { Ok(nc) => nc, Err(e) => @read_manifest(Err(e)) }
+        Some(nv) =>
+            read_native_table(nv, "[native]") else { e => @read_manifest(Err(e)) }
     };
     let target_native = match(doc.get("target")) {
         None => Vec::new(),
-        Some(tv) => match(read_target_table(tv)) { Ok(tn) => tn, Err(e) => @read_manifest(Err(e)) }
+        Some(tv) => read_target_table(tv) else { e => @read_manifest(Err(e)) }
     };
     Ok(Manifest {
-        name: name, version: version, entry: entry, build_script: build_script, deps: deps, bins: bins, tests: tests,
+        name: name,
+        version: version,
+        entry: entry,
+        build_script: build_script,
+        deps: deps,
+        bins: bins,
+        tests: tests,
         build: build_prof, profile_dev: prof_dev, profile_release: prof_rel,
         native: native_cfg, target_native: target_native
     })
 }
 
-fn read_string_array(t: &Vec<(String, Value)>, key: &str, where_: &str, out: &mut Vec<String>) -> Result<(), String> {
+fn read_string_array(
+    t: &Vec<(String, Value)>,
+    key: &str,
+    where_: &str,
+    out: &mut Vec<String>
+) -> Result<(), String> {
     match(toml::member(t, key)) {
         None => Ok(()),
         Some(av) => match(av.as_array()) {
             None => Err(tick(key) + " in " + where_ + " is " + av.kind() + ", not an array"),
             Some(items) =>
-                for(0..items.len()) { i =>
-                    match(items[i].as_str()) {
-                        Some(s) =>
-                            if(s.len() == 0) { @read_string_array(Err(text("empty string in ") + tick(key).as_str() + " of " + where_)) }
-                            else { out.push(text(s)) },
-                        None => @read_string_array(Err(tick(key) + " in " + where_ + " is not an array of strings"))
-                    }
+                for(0..items.len()) {
+                    i =>
+                        match(items[i].as_str()) {
+                            Some(s) =>
+                                if(s.len() == 0) {
+                                    @read_string_array(Err(text("empty string in ")
+                                        + tick(key).as_str() + " of " + where_))
+                                }
+                                else { out.push(text(s)) },
+                            None =>
+                                @read_string_array(Err(tick(key) + " in " + where_
+                                    + " is not an array of strings"))
+                        }
                 };
                 Ok(())
         }
@@ -489,55 +612,112 @@ fn read_string_array(t: &Vec<(String, Value)>, key: &str, where_: &str, out: &mu
 }
 
 fn read_native_table(v: &Value, where_: &str) -> Result<NativeConfig, String> {
-    let t = match(v.as_table()) { Some(t) => t, None => @read_native_table(Err(text(where_) + " is not a table")) };
-    let keys = ["sources", "include-dirs", "include_dirs", "defines", "cflags", "cxxflags", "links", "link-dirs", "link_dirs", "link-args", "link_args"];
-    for(0..t.len()) { i =>
-        let k = t[i].0.as_str();
-        if(not(any_of(keys.len()) { n => keys[n] == k })) { @read_native_table(Err(text("unknown key ") + tick(k).as_str() + " in " + where_)) };
+    let t = v.as_table() else { @read_native_table(Err(text(where_) + " is not a table")) };
+    let keys = [
+        "sources",
+        "include-dirs",
+        "include_dirs",
+        "defines",
+        "cflags",
+        "cxxflags",
+        "links",
+        "link-dirs",
+        "link_dirs",
+        "link-args",
+        "link_args"
+    ];
+    for(0..t.len()) {
+        i =>
+            let k = t[i].0.as_str();
+            if(not(any_of(keys.len()) { n => keys[n] == k })) {
+                @read_native_table(Err(text("unknown key ") + tick(k).as_str() + " in " + where_))
+            };
     };
     let mut cfg = empty_native_config();
-    match(read_string_array(t, "sources", where_, &mut cfg.sources)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "include-dirs", where_, &mut cfg.include_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "include_dirs", where_, &mut cfg.include_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "defines", where_, &mut cfg.defines)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "cflags", where_, &mut cfg.cflags)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "cxxflags", where_, &mut cfg.cxxflags)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "links", where_, &mut cfg.links)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "link-dirs", where_, &mut cfg.link_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "link_dirs", where_, &mut cfg.link_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "link-args", where_, &mut cfg.link_args)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
-    match(read_string_array(t, "link_args", where_, &mut cfg.link_args)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "sources", where_, &mut cfg.sources)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "include-dirs", where_, &mut cfg.include_dirs)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "include_dirs", where_, &mut cfg.include_dirs)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "defines", where_, &mut cfg.defines)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "cflags", where_, &mut cfg.cflags)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "cxxflags", where_, &mut cfg.cxxflags)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "links", where_, &mut cfg.links)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "link-dirs", where_, &mut cfg.link_dirs)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "link_dirs", where_, &mut cfg.link_dirs)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "link-args", where_, &mut cfg.link_args)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
+    match(read_string_array(t, "link_args", where_, &mut cfg.link_args)) {
+        Ok(_) => (),
+        Err(e) => @read_native_table(Err(e))
+    };
     Ok(cfg)
 }
 
 fn read_target_table(v: &Value) -> Result<Vec<TargetNativeConfig>, String> {
-    let t = match(v.as_table()) { Some(t) => t, None => @read_target_table(Err(text("`target` is not a table"))) };
+    let t = v.as_table() else { @read_target_table(Err(text("`target` is not a table"))) };
     let mut out: Vec<TargetNativeConfig> = Vec::new();
-    for(0..t.len()) { i =>
-        let tkey = t[i].0.as_str();
-        let twhere = text("[target.") + tkey + "]";
-        let sub = match(t[i].1.as_table()) { Some(s) => s, None => @read_target_table(Err(twhere + " is not a table")) };
-        for(0..sub.len()) { j =>
-            let sk = sub[j].0.as_str();
-            if(sk != "native") { @read_target_table(Err(text("unknown key ") + tick(sk).as_str() + " in " + twhere.as_str())) };
-        };
-        match(toml::member(sub, "native")) {
-            None => (),
-            Some(nv) =>
+    for(0..t.len()) {
+        i =>
+            let tkey = t[i].0.as_str();
+            let twhere = text("[target.") + tkey + "]";
+            let sub = t[i].1.as_table() else {
+                @read_target_table(Err(twhere + " is not a table"))
+            };
+            for(0..sub.len()) {
+                j =>
+                    let sk = sub[j].0.as_str();
+                    if(sk != "native") {
+                        @read_target_table(Err(text("unknown key ") + tick(sk).as_str() + " in "
+                            + twhere.as_str()))
+                    };
+            };
+            if(toml::member(sub, "native")) { nv =>
                 let nwhere = text("[target.") + tkey + ".native]";
-                let nc = match(read_native_table(nv, nwhere.as_str())) { Ok(c) => c, Err(e) => @read_target_table(Err(e)) };
-                out.push(TargetNativeConfig { target: text(tkey), native: nc })
-        }
+                let nc = read_native_table(nv, nwhere.as_str()) else {
+                    e => @read_target_table(Err(e))
+                };
+                out.push(TargetNativeConfig { target: text(tkey), native: nc }) };
     };
     Ok(out)
 }
 
 fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
-    let t = match(v.as_table()) { Some(t) => t, None => @read_profile(Err(text(where_) + " is not a table")) };
+    let t = v.as_table() else { @read_profile(Err(text(where_) + " is not a table")) };
     let keys = ["lto", "opt", "opt-level", "cpu", "backend", "sm"];
-    for(0..t.len()) { i =>
-        let k = t[i].0.as_str();
-        if(not(any_of(keys.len()) { n => keys[n] == k })) { @read_profile(Err(text("unknown key ") + tick(k).as_str() + " in " + where_)) };
+    for(0..t.len()) {
+        i =>
+            let k = t[i].0.as_str();
+            if(not(any_of(keys.len()) { n => keys[n] == k })) {
+                @read_profile(Err(text("unknown key ") + tick(k).as_str() + " in " + where_))
+            };
     };
     let lto = match(toml::member(t, "lto")) {
         None => None,
@@ -548,30 +728,50 @@ fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
                     if(s == "none" or { s == "off" } or { s == "0" }) { Some(text("none")) }
                     else if(s == "thin" or { s == "1" }) { Some(text("thin")) }
                     else if(s == "full" or { s == "fat" }) { Some(text("full")) }
-                    else { @read_profile(Err(text("`lto` in ") + where_ + " must be `\"none\"`, `\"thin\"`, `\"full\"`, or a boolean")) },
-                None => @read_profile(Err(text("`lto` in ") + where_ + " is " + lv.kind() + ", not a string or boolean"))
+                    else {
+                        @read_profile(Err(text("`lto` in ") + where_
+                            + " must be `\"none\"`, `\"thin\"`, `\"full\"`, or a boolean"))
+                    },
+                None =>
+                    @read_profile(Err(text("`lto` in ") + where_ + " is " + lv.kind()
+                        + ", not a string or boolean"))
             }
         }
     };
-    let opt_v = match(toml::member(t, "opt")) { Some(x) => Some(x), None => toml::member(t, "opt-level") };
+    let opt_v = match(toml::member(t, "opt")) {
+        Some(x) => Some(x),
+        None => toml::member(t, "opt-level")
+    };
     let opt = match(opt_v) {
         None => None,
         Some(ov) => match(ov.as_int()) {
-            Some(n) => if(n >= 0 and { n <= 3 }) { Some(n.to_string()) } else { @read_profile(Err(text("`opt` in ") + where_ + " must be 0..=3")) },
+            Some(n) =>
+                if(n >= 0 and { n <= 3 }) { Some(n.to_string()) } else {
+                    @read_profile(Err(text("`opt` in ") + where_ + " must be 0..=3"))
+                },
             None => match(ov.as_str()) {
                 Some(s) =>
-                    if(s == "0" or { s == "1" } or { s == "2" } or { s == "3" } or { s == "s" } or { s == "z" }) { Some(text(s)) }
-                    else { @read_profile(Err(text("`opt` in ") + where_ + " must be 0, 1, 2, 3, \"s\", or \"z\"")) },
-                None => @read_profile(Err(text("`opt` in ") + where_ + " is " + ov.kind() + ", not an integer or string"))
+                    if(s == "0" or { s == "1" } or { s == "2" } or { s == "3" } or { s == "s" }
+                        or { s == "z" }) { Some(text(s)) }
+                    else {
+                        @read_profile(Err(text("`opt` in ") + where_
+                            + " must be 0, 1, 2, 3, \"s\", or \"z\""))
+                    },
+                None =>
+                    @read_profile(Err(text("`opt` in ") + where_ + " is " + ov.kind()
+                        + ", not an integer or string"))
             }
         }
     };
-    let cpu = match(string_in(t, "cpu", where_)) { Ok(c) => c, Err(e) => @read_profile(Err(e)) };
+    let cpu = string_in(t, "cpu", where_) else { e => @read_profile(Err(e)) };
     let backend = match(string_in(t, "backend", where_)) {
         Ok(None) => None,
         Ok(Some(b)) =>
             if(b.as_str() == "llvm" or { b.as_str() == "x86" }) { Some(b) }
-            else { @read_profile(Err(text("`backend` in ") + where_ + " must be `\"llvm\"` or `\"x86\"`")) },
+            else {
+                @read_profile(Err(text("`backend` in ") + where_
+                    + " must be `\"llvm\"` or `\"x86\"`"))
+            },
         Err(e) => @read_profile(Err(e))
     };
     let sm = match(string_in(t, "sm", where_)) {
@@ -579,9 +779,13 @@ fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
         Ok(Some(s)) =>
             let v = s.as_str();
             if(v == "sm_80" or { v == "sm_86" } or { v == "sm_87" } or { v == "sm_89" }
-               or { v == "sm_90" } or { v == "sm_90a" } or { v == "sm_100" } or { v == "sm_100a" }
-               or { v == "sm_120" } or { v == "sm_120a" }) { Some(s) }
-            else { @read_profile(Err(text("`sm` in ") + where_ + " has unsupported GPU architecture " + tick(v).as_str() + " (expected sm_80, sm_86, sm_87, sm_89, sm_90, sm_90a, sm_100a, or sm_120a)")) },
+                or { v == "sm_90" } or { v == "sm_90a" } or { v == "sm_100" } or { v == "sm_100a" }
+                or { v == "sm_120" } or { v == "sm_120a" }) { Some(s) }
+            else {
+                @read_profile(Err(text("`sm` in ") + where_ + " has unsupported GPU architecture "
+                    + tick(v).as_str()
+                    + " (expected sm_80, sm_86, sm_87, sm_89, sm_90, sm_90a, sm_100a, or sm_120a)"))
+            },
         Err(e) => @read_profile(Err(e))
     };
     Ok(BuildProfile { lto: lto, opt: opt, cpu: cpu, backend: backend, sm: sm })
@@ -590,26 +794,41 @@ fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
 // The `[[test]]` tables: each a `name` and an `entry`.
 fn read_tests(v: &Value) -> Result<Vec<BinDecl>, String> {
     let not_tables = fn() -> String { text("`test` is not an array of tables: write [[test]]") };
-    let items = match(v.as_array()) { Some(a) => a, None => @read_tests(Err(not_tables())) };
+    let items = v.as_array() else { @read_tests(Err(not_tables())) };
     let mut out: Vec<BinDecl> = Vec::new();
-    for(0..items.len()) { i =>
-        let t = match(items[i].as_table()) { Some(t) => t, None => @read_tests(Err(not_tables())) };
-        for(0..t.len()) { k =>
-            let key = t[k].0.as_str();
-            if(key != "name" and { key != "entry" }) { @read_tests(Err(text("unknown key ") + tick(key).as_str() + " in [[test]]")) };
-        };
-        let name = match(string_in(t, "name", "[[test]]")) { Ok(Some(n)) => n, Ok(None) => @read_tests(Err(text("a [[test]] has no `name`"))), Err(e) => @read_tests(Err(e)) };
-        let entry = match(string_in(t, "entry", "[[test]]")) {
-            Ok(Some(e)) => e, Ok(None) => @read_tests(Err(text("the [[test]] ") + tick(name.as_str()).as_str() + " has no `entry`")), Err(e) => @read_tests(Err(e))
-        };
-        match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_tests(Err(e)) };
-        if(not(is_bin_name(name.as_str()))) {
-            @read_tests(Err(text("the test name ") + tick(name.as_str()).as_str() + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
-        };
-        let mut taken = false;
-        for(0..out.len()) { j => if(out[j].name.as_str() == name.as_str()) { taken = true }; };
-        if(taken) { @read_tests(Err(text("two tests are named ") + tick(name.as_str()).as_str())) };
-        out.push(BinDecl { name: name, entry: entry })
+    for(0..items.len()) {
+        i =>
+            let t = items[i].as_table() else { @read_tests(Err(not_tables())) };
+            for(0..t.len()) {
+                k =>
+                    let key = t[k].0.as_str();
+                    if(key != "name" and { key != "entry" }) {
+                        @read_tests(Err(text("unknown key ") + tick(key).as_str() + " in [[test]]"))
+                    };
+            };
+            let name = match(string_in(t, "name", "[[test]]")) {
+                Ok(Some(n)) => n,
+                Ok(None) => @read_tests(Err(text("a [[test]] has no `name`"))),
+                Err(e) => @read_tests(Err(e))
+            };
+            let entry = match(string_in(t, "entry", "[[test]]")) {
+                Ok(Some(e)) => e,
+                Ok(None) =>
+                    @read_tests(Err(text("the [[test]] ") + tick(name.as_str()).as_str()
+                        + " has no `entry`")),
+                Err(e) => @read_tests(Err(e))
+            };
+            match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_tests(Err(e)) };
+            if(not(is_bin_name(name.as_str()))) {
+                @read_tests(Err(text("the test name ") + tick(name.as_str()).as_str()
+                    + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
+            };
+            let mut taken = false;
+            for(0..out.len()) { j => if(out[j].name.as_str() == name.as_str()) { taken = true }; };
+            if(taken) {
+                @read_tests(Err(text("two tests are named ") + tick(name.as_str()).as_str()))
+            };
+            out.push(BinDecl { name: name, entry: entry })
     };
     Ok(out)
 }
@@ -618,26 +837,41 @@ fn read_tests(v: &Value) -> Result<Vec<BinDecl>, String> {
 // `-`, a letter first; none the package's or another's) and an `entry`.
 fn read_bins(v: &Value, package: &str) -> Result<Vec<BinDecl>, String> {
     let not_tables = fn() -> String { text("`bin` is not an array of tables: write [[bin]]") };
-    let items = match(v.as_array()) { Some(a) => a, None => @read_bins(Err(not_tables())) };
+    let items = v.as_array() else { @read_bins(Err(not_tables())) };
     let mut out: Vec<BinDecl> = Vec::new();
-    for(0..items.len()) { i =>
-        let t = match(items[i].as_table()) { Some(t) => t, None => @read_bins(Err(not_tables())) };
-        for(0..t.len()) { k =>
-            let key = t[k].0.as_str();
-            if(key != "name" and { key != "entry" }) { @read_bins(Err(text("unknown key ") + tick(key).as_str() + " in [[bin]]")) };
-        };
-        let name = match(string_in(t, "name", "[[bin]]")) { Ok(Some(n)) => n, Ok(None) => @read_bins(Err(text("a [[bin]] has no `name`"))), Err(e) => @read_bins(Err(e)) };
-        let entry = match(string_in(t, "entry", "[[bin]]")) {
-            Ok(Some(e)) => e, Ok(None) => @read_bins(Err(text("the [[bin]] ") + tick(name.as_str()).as_str() + " has no `entry`")), Err(e) => @read_bins(Err(e))
-        };
-        match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_bins(Err(e)) };
-        if(not(is_bin_name(name.as_str()))) {
-            @read_bins(Err(text("the program name ") + tick(name.as_str()).as_str() + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
-        };
-        let mut taken = name.as_str() == package;
-        for(0..out.len()) { j => if(out[j].name.as_str() == name.as_str()) { taken = true }; };
-        if(taken) { @read_bins(Err(text("two programs are named ") + tick(name.as_str()).as_str())) };
-        out.push(BinDecl { name: name, entry: entry })
+    for(0..items.len()) {
+        i =>
+            let t = items[i].as_table() else { @read_bins(Err(not_tables())) };
+            for(0..t.len()) {
+                k =>
+                    let key = t[k].0.as_str();
+                    if(key != "name" and { key != "entry" }) {
+                        @read_bins(Err(text("unknown key ") + tick(key).as_str() + " in [[bin]]"))
+                    };
+            };
+            let name = match(string_in(t, "name", "[[bin]]")) {
+                Ok(Some(n)) => n,
+                Ok(None) => @read_bins(Err(text("a [[bin]] has no `name`"))),
+                Err(e) => @read_bins(Err(e))
+            };
+            let entry = match(string_in(t, "entry", "[[bin]]")) {
+                Ok(Some(e)) => e,
+                Ok(None) =>
+                    @read_bins(Err(text("the [[bin]] ") + tick(name.as_str()).as_str()
+                        + " has no `entry`")),
+                Err(e) => @read_bins(Err(e))
+            };
+            match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_bins(Err(e)) };
+            if(not(is_bin_name(name.as_str()))) {
+                @read_bins(Err(text("the program name ") + tick(name.as_str()).as_str()
+                    + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
+            };
+            let mut taken = name.as_str() == package;
+            for(0..out.len()) { j => if(out[j].name.as_str() == name.as_str()) { taken = true }; };
+            if(taken) {
+                @read_bins(Err(text("two programs are named ") + tick(name.as_str()).as_str()))
+            };
+            out.push(BinDecl { name: name, entry: entry })
     };
     Ok(out)
 }
@@ -645,7 +879,11 @@ fn read_bins(v: &Value, package: &str) -> Result<Vec<BinDecl>, String> {
 fn is_bin_name(n: &str) -> Bool {
     let s = n.as_bytes();
     let mut ok = s.len() > 0 and { is_lower(int(s[0])) };
-    for(0..s.len()) { i => let b = int(s[i]); if(not(is_lower(b) or { is_digit(b) } or { b == 95 } or { b == 45 })) { ok = false }; };
+    for(0..s.len()) {
+        i =>
+            let b = int(s[i]);
+            if(not(is_lower(b) or { is_digit(b) } or { b == 95 } or { b == 45 })) { ok = false };
+    };
     ok
 }
 
@@ -661,7 +899,14 @@ fn package_string_list(package: &Vec<(String, Value)>) -> Result<(), String> {
         Some(v) => match(v.as_array()) {
             None => Err(text("`authors` in [package] is not an array")),
             Some(items) =>
-                for(0..items.len()) { i => if(items[i].as_str().is_none()) { @package_string_list(Err(text("`authors` in [package] is not an array of strings"))) }; };
+                for(0..items.len()) {
+                    i =>
+                        if(items[i].as_str().is_none()) {
+                            @package_string_list(Err(text(
+                                "`authors` in [package] is not an array of strings"
+                            )))
+                        };
+                };
                 Ok(())
         }
     }
@@ -681,7 +926,8 @@ fn string_in(t: &Vec<(String, Value)>, key: &str, where_: &str) -> Result<Option
 pub fn check_subdir(raw: &str) -> Result<String, String> {
     if(raw.len() == 0) { @check_subdir(Err(text("`subdir` must not be empty"))) };
     if(raw.starts_with("/") or { raw.starts_with("\\") }) {
-        @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must be a relative path (no leading `/`)"))
+        @check_subdir(Err(text("`subdir` ") + tick(raw).as_str()
+            + " must be a relative path (no leading `/`)"))
     };
     if(raw.find(":").is_some()) {
         @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must be a relative path"))
@@ -689,48 +935,65 @@ pub fn check_subdir(raw: &str) -> Result<String, String> {
     // Normalize `\` to `/` and reject `..` traversal
     let bs = raw.as_bytes();
     let mut clean_raw = String::with_capacity(bs.len());
-    for(0..bs.len()) { i =>
-        if(bs[i] == 92u8) { clean_raw.push_str("/") } else { clean_raw.push_str(raw.slice(i, i + 1)) }
+    for(0..bs.len()) {
+        i =>
+            if(bs[i] == 92u8) { clean_raw.push_str("/") } else {
+                clean_raw.push_str(raw.slice(i, i + 1))
+            }
     };
     let segs = clean_raw.as_str().split("/");
     let mut out = String::new();
-    for(0..segs.len()) { i =>
-        let seg = segs[i];
-        if(seg == "..") {
-            @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must not contain `..` path traversal"))
-        };
-        if(seg.len() > 0 and { seg != "." }) {
-            if(out.len() > 0) { out.push_str("/") };
-            out.push_str(seg)
-        };
+    for(0..segs.len()) {
+        i =>
+            let seg = segs[i];
+            if(seg == "..") {
+                @check_subdir(Err(text("`subdir` ") + tick(raw).as_str()
+                    + " must not contain `..` path traversal"))
+            };
+            if(seg.len() > 0 and { seg != "." }) {
+                if(out.len() > 0) { out.push_str("/") };
+                out.push_str(seg)
+            };
     };
     if(out.len() == 0) { Err(text("`subdir` ") + tick(raw).as_str() + " must name a subdirectory") }
     else { Ok(out) }
 }
 
 fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
-    match(check_name(name)) { Ok(_) => (), Err(e) => @dependency(Err(text("dependency: ") + e.as_str())) };
-    let place = text("the dependency ") + tick(name).as_str();
-    match(v.as_str()) {
-        Some(req) =>
-            match(check_requirement(req)) { Ok(_) => (), Err(e) => @dependency(Err(place.clone() + ": " + e.as_str())) };
-            @dependency(Ok(Dependency { name: text(name), source: Source::Registry(text(req)), version: Some(text(req)) })),
-        None => ()
+    match(check_name(name)) {
+        Ok(_) => (),
+        Err(e) => @dependency(Err(text("dependency: ") + e.as_str()))
     };
-    let t = match(v.as_table()) { Some(t) => t, None => @dependency(Err(place.clone() + " is " + v.kind() + ", not a version or a table")) };
+    let place = text("the dependency ") + tick(name).as_str();
+    if(v.as_str()) { req =>
+        match(check_requirement(req)) {
+            Ok(_) => (),
+            Err(e) => @dependency(Err(place.clone() + ": " + e.as_str()))
+        };
+        @dependency(Ok(Dependency {
+            name: text(name),
+            source: Source::Registry(text(req)),
+            version: Some(text(req))
+        })) };
+    let t = v.as_table() else {
+        @dependency(Err(place.clone() + " is " + v.kind() + ", not a version or a table"))
+    };
     let keys = ["path", "git", "rev", "tag", "branch", "version", "subdir"];
-    for(0..t.len()) { i =>
-        let k = t[i].0.as_str();
-        if(not(any_of(keys.len()) { n => keys[n] == k })) { @dependency(Err(text("unknown key ") + tick(k).as_str() + " in " + place.as_str())) };
+    for(0..t.len()) {
+        i =>
+            let k = t[i].0.as_str();
+            if(not(any_of(keys.len()) { n => keys[n] == k })) {
+                @dependency(Err(text("unknown key ") + tick(k).as_str() + " in " + place.as_str()))
+            };
     };
     let field = fn(k: &str) -> Result<Option<String>, String> { string_in(t, k, place.as_str()) };
-    let path = match(field("path")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let git = match(field("git")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let version = match(field("version")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let rev = match(field("rev")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let tag = match(field("tag")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let branch = match(field("branch")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
-    let subdir_raw = match(field("subdir")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let path = field("path") else { e => @dependency(Err(e)) };
+    let git = field("git") else { e => @dependency(Err(e)) };
+    let version = field("version") else { e => @dependency(Err(e)) };
+    let rev = field("rev") else { e => @dependency(Err(e)) };
+    let tag = field("tag") else { e => @dependency(Err(e)) };
+    let branch = field("branch") else { e => @dependency(Err(e)) };
+    let subdir_raw = field("subdir") else { e => @dependency(Err(e)) };
     let subdir = match(subdir_raw) {
         None => None,
         Some(sr) => match(check_subdir(sr.as_str())) {
@@ -738,21 +1001,49 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
             Err(e) => @dependency(Err(place.clone() + ": " + e.as_str()))
         }
     };
-    match(&version) { Some(req) => match(check_requirement(req.as_str())) { Ok(_) => (), Err(e) => @dependency(Err(place.clone() + ": " + e.as_str())) }, None => () };
+    if(version.as_ref()) { req => match(check_requirement(req.as_str())) {
+        Ok(_) => (),
+        Err(e) => @dependency(Err(place.clone() + ": " + e.as_str()))
+    } };
     let pinned = count(&rev) + count(&tag) + count(&branch);
     match(git) {
         Some(url) =>
             if(path.is_some()) { @dependency(Err(place.clone() + " has both `path` and `git`")) };
-            if(pinned > 1) { @dependency(Err(place.clone() + " has more than one of `rev`, `tag` and `branch`")) };
-            let which = match(rev) { Some(r) => text("rev:") + r.as_str(), None => match(tag) { Some(g) => text("tag:") + g.as_str(), None => match(branch) { Some(b) => text("branch:") + b.as_str(), None => text("branch:") } } };
-            Ok(Dependency { name: text(name), source: Source::Git(url, which, subdir), version: version }),
+            if(pinned > 1) {
+                @dependency(Err(place.clone() + " has more than one of `rev`, `tag` and `branch`"))
+            };
+            let which = match(rev) {
+                Some(r) => text("rev:") + r.as_str(),
+                None =>
+                    match(tag) {
+                        Some(g) => text("tag:") + g.as_str(),
+                        None =>
+                            match(branch) {
+                                Some(b) => text("branch:") + b.as_str(),
+                                None => text("branch:")
+                            }
+                    }
+            };
+            Ok(Dependency {
+                name: text(name),
+                source: Source::Git(url, which, subdir),
+                version: version
+            }),
         None =>
-            if(pinned > 0) { @dependency(Err(place.clone() + ": `rev`, `tag` and `branch` go with `git`")) };
+            if(pinned > 0) {
+                @dependency(Err(place.clone() + ": `rev`, `tag` and `branch` go with `git`"))
+            };
             if(subdir.is_some()) { @dependency(Err(place.clone() + ": `subdir` goes with `git`")) };
             match(path) {
-                Some(p) => Ok(Dependency { name: text(name), source: Source::Path(p), version: version }),
+                Some(p) =>
+                    Ok(Dependency { name: text(name), source: Source::Path(p), version: version }),
                 None => match(version) {
-                    Some(req) => Ok(Dependency { name: text(name), source: Source::Registry(req.clone()), version: Some(req) }),
+                    Some(req) =>
+                        Ok(Dependency {
+                            name: text(name),
+                            source: Source::Registry(req.clone()),
+                            version: Some(req)
+                        }),
                     None => Err(place.clone() + " says neither `path`, `git` nor `version`")
                 }
             }
@@ -771,12 +1062,60 @@ pub fn check_name(name: &str) -> Result<(), String> {
     let ok = s.len() > 0 and { is_lower(int(s[0])) or { int(s[0]) == 95 } } and {
         all_of(s.len()) { i => let b = int(s[i]); is_lower(b) or { is_digit(b) } or { b == 95 } }
     };
-    if(not(ok)) { @check_name(Err(text("the name ") + tick(name).as_str() + " is not a lower-case identifier (`a-z`, `0-9`, `_`)")) };
-    let reserved = ["std", "core", "alloc", "prelude", "crate", "self", "super", "fn", "let", "mut", "if", "else", "match", "while",
-        "mod", "pub", "use", "struct", "enum", "impl", "trait", "type", "effect", "handle", "tail", "true", "false", "unsafe",
-        "extern", "where", "for", "in", "as", "loop", "static", "const", "dyn", "ref", "move", "return", "break", "continue", "main"];
-    for(0..reserved.len()) { k =>
-        if(reserved[k] == name) { @check_name(Err(text("the name ") + tick(name).as_str() + " is reserved")) };
+    if(not(ok)) {
+        @check_name(Err(text("the name ") + tick(name).as_str()
+            + " is not a lower-case identifier (`a-z`, `0-9`, `_`)"))
+    };
+    let reserved = [
+        "std",
+        "core",
+        "alloc",
+        "prelude",
+        "crate",
+        "self",
+        "super",
+        "fn",
+        "let",
+        "mut",
+        "if",
+        "else",
+        "match",
+        "while",
+        "mod",
+        "pub",
+        "use",
+        "struct",
+        "enum",
+        "impl",
+        "trait",
+        "type",
+        "effect",
+        "handle",
+        "tail",
+        "true",
+        "false",
+        "unsafe",
+        "extern",
+        "where",
+        "for",
+        "in",
+        "as",
+        "loop",
+        "static",
+        "const",
+        "dyn",
+        "ref",
+        "move",
+        "return",
+        "break",
+        "continue",
+        "main"
+    ];
+    for(0..reserved.len()) {
+        k =>
+            if(reserved[k] == name) {
+                @check_name(Err(text("the name ") + tick(name).as_str() + " is reserved"))
+            };
     };
     Ok(())
 }
@@ -805,7 +1144,9 @@ fn numbers(s: &str) -> Option<Vec<i64>> {
     let parts = s.split(".");
     if(parts.len() > 3) { @numbers(None) };
     let mut out: Vec<i64> = Vec::new();
-    for(0..parts.len()) { i => match(number(parts[i])) { Some(n) => out.push(n), None => @numbers(None) } };
+    for(0..parts.len()) {
+        i => match(number(parts[i])) { Some(n) => out.push(n), None => @numbers(None) }
+    };
     Some(out)
 }
 
@@ -813,21 +1154,34 @@ fn numbers(s: &str) -> Option<Vec<i64>> {
 // ignoring SemVer 2.0 `+build` metadata.
 fn version_of(v: &str) -> Option<(Vec<i64>, Bool)> {
     let no_build = match(v.find("+")) { Some(i) => v.slice(0, i), None => v };
-    let (core, pre) = match(no_build.find("-")) { Some(i) => (no_build.slice(0, i), true), None => (no_build, false) };
+    let (core, pre) = match(no_build.find("-")) {
+        Some(i) => (no_build.slice(0, i), true),
+        None => (no_build, false)
+    };
     if(pre and { no_build.len() == core.len() + 1 }) { @version_of(None) };
-    match(numbers(core)) { Some(ns) => if(ns.len() == 3) { Some((ns, pre)) } else { None }, None => None }
+    match(numbers(core)) {
+        Some(ns) => if(ns.len() == 3) { Some((ns, pre)) } else { None },
+        None => None
+    }
 }
 
 // One part of a requirement: the versions from `lo` (empty: any) up to,
 // not with, `hi` (empty: any); or, for a pre-release, the one written.
 struct Clause { lo: Vec<i64>, hi: Vec<i64>, exact: String }
 
-fn three(a: i64, b: i64, c: i64) -> Vec<i64> { let mut v = Vec::new(); v.push(a); v.push(b); v.push(c); v }
+fn three(a: i64, b: i64, c: i64) -> Vec<i64> {
+    let mut v = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    v
+}
 
 // `a` before `b`: less than nothing, the same: nothing, after: more.
 fn compare_numbers(a: &Vec<i64>, b: &Vec<i64>) -> i64 {
-    let mut i = 0;
-    while({ i < 3 }) { if(a[i] < b[i]) { @compare_numbers(0 - 1) } else if(a[i] > b[i]) { @compare_numbers(1) } else { () }; i = i + 1 };
+    for(0..3) { i =>
+        if(a[i] < b[i]) { @compare_numbers(0 - 1) }
+        else if(a[i] > b[i]) { @compare_numbers(1) } else { () } };
     0
 }
 
@@ -837,7 +1191,9 @@ pub fn compare_versions(a: &str, b: &str) -> i64 {
     match((version_of(a), version_of(b))) {
         (Some((x, xp)), Some((y, yp))) =>
             let c = compare_numbers(&x, &y);
-            if(c != 0) { c } else if(xp and { not(yp) }) { 0 - 1 } else if(yp and { not(xp) }) { 1 }
+            if(c != 0) { c }
+            else if(xp and { not(yp) }) { 0 - 1 }
+            else if(yp and { not(xp) }) { 1 }
             else if(a < b) { 0 - 1 } else if(a == b) { 0 } else { 1 },
         _ => 0
     }
@@ -852,32 +1208,54 @@ pub fn compare_versions(a: &str, b: &str) -> i64 {
 fn requirement(req: &str) -> Result<Vec<Clause>, String> {
     let mut out: Vec<Clause> = Vec::new();
     let parts = req.split(",");
-    for(0..parts.len()) { i =>
-        let c = parts[i].trim();
-        if(c == "*") { out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: String::new() }) } else {
-            let ops = [">=", "<=", "==", ">", "<", "=", "^", "~"];
-            let mut op = "^";
-            let mut k = 0;
-            while({ k < ops.len() }) { if(c.starts_with(ops[k])) { op = ops[k]; k = ops.len() } else { k = k + 1 } };
-            let rest = if(c.starts_with(op)) { c.slice(op.len(), c.len()).trim() } else { c };
-            let eff_op = if(op == "==") { "=" } else { op };
-            let pre = match(version_of(rest)) { Some((_, p)) => p, None => false };
-            if(pre) {
-                if(eff_op != "=") { @requirement(Err(text("the pre-release ") + tick(rest).as_str() + " is asked for only with `=`")) };
-                out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: text(rest) })
+    for(0..parts.len()) {
+        i =>
+            let c = parts[i].trim();
+            if(c == "*") {
+                out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: String::new() })
             } else {
-                let ns = match(numbers(rest)) { Some(ns) => if(ns.len() > 0) { ns } else { @requirement(Err(bad_requirement(req))) }, None => @requirement(Err(bad_requirement(req))) };
-                let n = ns.len();
-                let a = ns[0];
-                let b = if(n > 1) { ns[1] } else { 0 };
-                let p = if(n > 2) { ns[2] } else { 0 };
-                // (Where the versions allowed start, and where they stop.)
-                let (from, to) = if(eff_op == "^") { (1, 3) } else if(eff_op == "~") { (1, 4) } else if(eff_op == "=") { (1, 2) }
-                    else if(eff_op == ">=") { (1, 0) } else if(eff_op == ">") { (2, 0) } else if(eff_op == "<") { (0, 1) } else { (0, 2) };
-                let clause = Clause { lo: bound(from, n, a, b, p), hi: bound(to, n, a, b, p), exact: String::new() };
-                out.push(clause)
+                let ops = [">=", "<=", "==", ">", "<", "=", "^", "~"];
+                let mut op = "^";
+                let mut k = 0;
+                while({ k < ops.len() }) {
+                    if(c.starts_with(ops[k])) { op = ops[k]; k = ops.len() } else { k = k + 1 }
+                };
+                let rest = if(c.starts_with(op)) { c.slice(op.len(), c.len()).trim() } else { c };
+                let eff_op = if(op == "==") { "=" } else { op };
+                let pre = match(version_of(rest)) { Some((_, p)) => p, None => false };
+                if(pre) {
+                    if(eff_op != "=") {
+                        @requirement(Err(text("the pre-release ") + tick(rest).as_str()
+                            + " is asked for only with `=`"))
+                    };
+                    out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: text(rest) })
+                } else {
+                    let ns = match(numbers(rest)) {
+                        Some(ns) =>
+                            if(ns.len() > 0) { ns } else {
+                                @requirement(Err(bad_requirement(req)))
+                            },
+                        None => @requirement(Err(bad_requirement(req)))
+                    };
+                    let n = ns.len();
+                    let a = ns[0];
+                    let b = if(n > 1) { ns[1] } else { 0 };
+                    let p = if(n > 2) { ns[2] } else { 0 };
+                    // (Where the versions allowed start, and where they stop.)
+                    let (from, to) = if(eff_op == "^") { (1, 3) }
+                    else if(eff_op == "~") { (1, 4) }
+                    else if(eff_op == "=") { (1, 2) }
+                    else if(eff_op == ">=") { (1, 0) }
+                    else if(eff_op == ">") { (2, 0) }
+                    else if(eff_op == "<") { (0, 1) } else { (0, 2) };
+                    let clause = Clause {
+                        lo: bound(from, n, a, b, p),
+                        hi: bound(to, n, a, b, p),
+                        exact: String::new()
+                    };
+                    out.push(clause)
+                }
             }
-        }
     };
     Ok(out)
 }
@@ -888,27 +1266,40 @@ fn requirement(req: &str) -> Result<Vec<Clause>, String> {
 fn bound(kind: i64, n: usize, a: i64, b: i64, p: i64) -> Vec<i64> {
     if(kind == 0) { Vec::new() }
     else if(kind == 1) { three(a, b, p) }
-    else if(kind == 2) { if(n == 1) { three(a + 1, 0, 0) } else if(n == 2) { three(a, b + 1, 0) } else { three(a, b, p + 1) } }
-    else if(kind == 3) { if(a > 0 or { n == 1 }) { three(a + 1, 0, 0) } else if(b > 0 or { n == 2 }) { three(0, b + 1, 0) } else { three(0, 0, p + 1) } }
-    else { if(n == 1) { three(a + 1, 0, 0) } else { three(a, b + 1, 0) } }
+    else if(kind == 2) {
+        if(n == 1) { three(a + 1, 0, 0) }
+        else if(n == 2) { three(a, b + 1, 0) } else { three(a, b, p + 1) }
+    }
+    else if(kind == 3) {
+        if(a > 0 or { n == 1 }) { three(a + 1, 0, 0) }
+        else if(b > 0 or { n == 2 }) { three(0, b + 1, 0) } else { three(0, 0, p + 1) }
+    }
+    else if(n == 1) { three(a + 1, 0, 0) } else { three(a, b + 1, 0) }
 }
 
 fn bad_requirement(req: &str) -> String {
-    text("the version requirement ") + tick(req).as_str() + " is not one (`1.2`, `^1.2.3`, `~1.2`, `=1.2.3`, `>=1.2, <2`, `*`)"
+    text("the version requirement ") + tick(req).as_str()
+        + " is not one (`1.2`, `^1.2.3`, `~1.2`, `=1.2.3`, `>=1.2, <2`, `*`)"
 }
 
 // The requirement as it is, or what is wrong with it.
-pub fn check_requirement(req: &str) -> Result<(), String> { match(requirement(req)) { Ok(_) => Ok(()), Err(e) => Err(e) } }
+pub fn check_requirement(req: &str) -> Result<(), String> {
+    match(requirement(req)) { Ok(_) => Ok(()), Err(e) => Err(e) }
+}
 
 // Whether a version is one a requirement allows (`requirement`).
 pub fn allows(req: &str, version: &str) -> Bool {
-    let clauses = match(requirement(req)) { Ok(c) => c, Err(_) => @allows(false) };
-    let (ns, pre) = match(version_of(version)) { Some(v) => v, None => @allows(false) };
-    for(0..clauses.len()) { i =>
-        let c = &clauses[i];
-        let ok = if(c.exact.len() > 0) { c.exact.as_str() == version }
-            else { not(pre) and { c.lo.len() == 0 or { compare_numbers(&ns, &c.lo) >= 0 } } and { c.hi.len() == 0 or { compare_numbers(&ns, &c.hi) < 0 } } };
-        if(not(ok)) { @allows(false) };
+    let clauses = requirement(req) else { _ => @allows(false) };
+    let (ns, pre) = version_of(version) else { @allows(false) };
+    for(0..clauses.len()) {
+        i =>
+            let c = &clauses[i];
+            let ok = if(c.exact.len() > 0) { c.exact.as_str() == version }
+            else {
+                not(pre) and { c.lo.len() == 0 or { compare_numbers(&ns, &c.lo) >= 0 } }
+                    and { c.hi.len() == 0 or { compare_numbers(&ns, &c.hi) < 0 } }
+            };
+            if(not(ok)) { @allows(false) };
     };
     true
 }

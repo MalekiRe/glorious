@@ -9,17 +9,33 @@ use std::hash::{HashMap};
 
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
     fn below(r: &mut Rng, n: i64) -> i64 { r.next() % n }
 }
 
 fn push_int(out: &mut String, v: i64) { out.push_str(v.to_string().as_str()) }
-fn push_two(out: &mut String, v: i64) { if(v < 10) { out.push('0') } else { () }; push_int(out, v) }
+fn push_two(out: &mut String, v: i64) { if(v < 10) { out.push('0') }; push_int(out, v) }
 
 // ---- The log.
 
 fn generate(rng: &mut Rng, lines: i64) -> String {
-    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let months = [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec"
+    ];
     let methods = ["GET", "GET", "GET", "POST", "GET", "PUT", "GET", "DELETE"];
     let agents = [
         "Mozilla/5.0 (X11; Linux x86_64; rv:119.0) Gecko/20100101 Firefox/119.0",
@@ -30,8 +46,7 @@ fn generate(rng: &mut Rng, lines: i64) -> String {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1"
     ];
     let mut out = String::new();
-    let mut i = 0;
-    while({ i < lines }) {
+    for(0..lines) { i =>
         // Clients: a few busy ones, many quiet.
         let a = rng.below(5000);
         let host = if(rng.below(4) == 0) { a % 50 } else { a };
@@ -58,53 +73,89 @@ fn generate(rng: &mut Rng, lines: i64) -> String {
         let id = rng.below(20000);
         let kind = rng.below(20);
         if(kind < 6) { out.push_str("/api/v1/users/"); push_int(&mut out, id) }
-        else { if(kind < 9) { out.push_str("/api/v1/users/"); push_int(&mut out, id); out.push_str("/orders?page="); push_int(&mut out, rng.below(5)) }
-        else { if(kind < 12) { out.push_str("/products/"); push_int(&mut out, id % 3000); out.push_str("?ref=home") }
-        else { if(kind < 14) { out.push_str("/search?q=term"); push_int(&mut out, id % 100) }
-        else { if(kind < 16) { out.push_str(if(id % 2 == 0) { "/static/css/site.css" } else { "/static/img/logo.png" }) }
-        else { if(kind < 17) { out.push_str("/admin/reports/"); push_int(&mut out, 2020 + id % 4); out.push('/'); push_int(&mut out, 1 + id % 12) }
-        else { if(kind < 18) { out.push_str("/login") } else { out.push_str("/") } } } } } } };
+        else if(kind < 9) {
+            out.push_str("/api/v1/users/");
+            push_int(&mut out, id);
+            out.push_str("/orders?page=");
+            push_int(&mut out, rng.below(5))
+        }
+        else if(kind < 12) {
+            out.push_str("/products/");
+            push_int(&mut out, id % 3000);
+            out.push_str("?ref=home")
+        }
+        else if(kind < 14) { out.push_str("/search?q=term"); push_int(&mut out, id % 100) }
+        else if(kind < 16) {
+            out.push_str(if(id % 2 == 0) { "/static/css/site.css" } else { "/static/img/logo.png" })
+        }
+        else if(kind < 17) {
+            out.push_str("/admin/reports/");
+            push_int(&mut out, 2020 + id % 4);
+            out.push('/');
+            push_int(&mut out, 1 + id % 12)
+        }
+        else if(kind < 18) { out.push_str("/login") } else { out.push_str("/") };
         out.push_str(" HTTP/1.1\" ");
         let r = rng.below(100);
-        let status = if(r < 80) { 200 } else { if(r < 88) { 304 } else { if(r < 95) { 404 } else { if(r < 98) { 301 } else { 500 } } } };
+        let status = if(r < 80) { 200 }
+        else if(r < 88) { 304 } else if(r < 95) { 404 } else if(r < 98) { 301 } else { 500 };
         push_int(&mut out, status);
         out.push(' ');
         push_int(&mut out, if(status == 304) { 0 } else { 200 + rng.below(50000) });
-        out.push_str(if(rng.below(3) == 0) { " \"-\" \"" } else { " \"https://shop.example.com/products?from=email\" \"" });
+        out.push_str(if(rng.below(3) == 0) { " \"-\" \"" } else {
+            " \"https://shop.example.com/products?from=email\" \""
+        });
         out.push_str(agents[rng.below(6) as usize]);
         out.push_str("\"\n");
         // Now and then a line cut short.
-        if(i % 997 == 0) { out.push_str("10.0.0.1 - - [01/Jan/2023:00:00:00 +0000] \"GET /broken\n") } else { () };
-        i = i + 1
-    };
+        if(i % 997 == 0) {
+            out.push_str("10.0.0.1 - - [01/Jan/2023:00:00:00 +0000] \"GET /broken\n")
+        }; };
     out
 }
 
 // ---- One line.
 
-struct Entry<'a> { ip: &'a str, hour: i64, method: &'a str, path: &'a str, status: i64, bytes: i64, agent: &'a str }
+struct Entry<'a> {
+    ip: &'a str,
+    hour: i64,
+    method: &'a str,
+    path: &'a str,
+    status: i64,
+    bytes: i64,
+    agent: &'a str
+}
 
 fn parse_line<'a>(line: &'a str) -> Option<Entry<'a>> {
-    let (ip, rest) = match(line.split_once(" ")) { Some(p) => p, None => @parse_line(None) };
-    let (_, rest) = match(rest.split_once(" [")) { Some(p) => p, None => @parse_line(None) };
-    let (time, rest) = match(rest.split_once("] \"")) { Some(p) => p, None => @parse_line(None) };
-    let (request, rest) = match(rest.split_once("\" ")) { Some(p) => p, None => @parse_line(None) };
-    let (status, rest) = match(rest.split_once(" ")) { Some(p) => p, None => @parse_line(None) };
-    let (bytes, rest) = match(rest.split_once(" \"")) { Some(p) => p, None => @parse_line(None) };
-    let (_, agent) = match(rest.split_once("\" \"")) { Some(p) => p, None => @parse_line(None) };
-    let agent = match(agent.strip_suffix("\"")) { Some(a) => a, None => @parse_line(None) };
+    let (ip, rest) = line.split_once(" ") else { @parse_line(None) };
+    let (_, rest) = rest.split_once(" [") else { @parse_line(None) };
+    let (time, rest) = rest.split_once("] \"") else { @parse_line(None) };
+    let (request, rest) = rest.split_once("\" ") else { @parse_line(None) };
+    let (status, rest) = rest.split_once(" ") else { @parse_line(None) };
+    let (bytes, rest) = rest.split_once(" \"") else { @parse_line(None) };
+    let (_, agent) = rest.split_once("\" \"") else { @parse_line(None) };
+    let agent = agent.strip_suffix("\"") else { @parse_line(None) };
     let parts = request.split(" ");
-    if(parts.len() != 3 or { time.len() < 14 }) { @parse_line(None) } else { () };
-    let hour = match(time.slice(12, 14).parse_int()) { Some(h) => h, None => @parse_line(None) };
-    let status = match(status.parse_int()) { Some(s) => s, None => @parse_line(None) };
-    let bytes = match(bytes.parse_int()) { Some(b) => b, None => @parse_line(None) };
-    Some(Entry { ip: ip, hour: hour, method: parts[0], path: parts[1], status: status, bytes: bytes, agent: agent })
+    if(parts.len() != 3 or { time.len() < 14 }) { @parse_line(None) };
+    let hour = time.slice(12, 14).parse_int() else { @parse_line(None) };
+    let status = status.parse_int() else { @parse_line(None) };
+    let bytes = bytes.parse_int() else { @parse_line(None) };
+    Some(Entry {
+        ip: ip,
+        hour: hour,
+        method: parts[0],
+        path: parts[1],
+        status: status,
+        bytes: bytes,
+        agent: agent
+    })
 }
 
 fn all_digits(s: &str) -> Bool {
     let b = s.as_bytes();
-    let mut i = 0;
-    while({ i < b.len() }) { let c = int(b[i]); if(c < 48 or { c > 57 }) { @all_digits(false) } else { () }; i = i + 1 };
+    for(0..b.len()) { i =>
+        let c = int(b[i]);
+        if(c < 48 or { c > 57 }) { @all_digits(false) }; };
     b.len() > 0
 }
 
@@ -121,13 +172,15 @@ fn route(method: &str, path: &str) -> String {
         out.push_str(if(all_digits(segments[i])) { ":id" } else { segments[i] });
         i = i + 1
     };
-    if(segments.len() <= 1) { out.push('/') } else { () };
+    if(segments.len() <= 1) { out.push('/') };
     out
 }
 
 fn browser(agent: &str) -> usize {
-    if(agent.contains("bot")) { 4 } else { if(agent.starts_with("curl")) { 3 } else { if(agent.contains("Firefox")) { 0 }
-    else { if(agent.contains("Chrome")) { 1 } else { if(agent.contains("Safari")) { 2 } else { 5 } } } } }
+    if(agent.contains("bot")) { 4 }
+    else if(agent.starts_with("curl")) { 3 }
+    else if(agent.contains("Firefox")) { 0 }
+    else if(agent.contains("Chrome")) { 1 } else if(agent.contains("Safari")) { 2 } else { 5 }
 }
 
 struct Route { count: i64, bytes: i64, errors: i64 }
@@ -151,66 +204,83 @@ fn main() -> i64 {
     let mut bad = 0;
     let mut total = 0;
     let lines = text.as_str().lines();
-    let mut i = 0;
-    while({ i < lines.len() }) {
+    for(0..lines.len()) { i =>
         match(parse_line(lines[i])) {
             Some(e) =>
                 total = total + 1;
-                let r = routes.entry(route(e.method, e.path)).or_insert(Route { count: 0, bytes: 0, errors: 0 });
+                let r = routes
+                    .entry(route(e.method, e.path))
+                    .or_insert(Route { count: 0, bytes: 0, errors: 0 });
                 r.count = r.count + 1;
                 r.bytes = r.bytes + e.bytes;
-                if(e.status >= 500) { r.errors = r.errors + 1 } else { () };
+                if(e.status >= 500) { r.errors = r.errors + 1 };
                 let c = clients.entry(e.ip).or_insert(0);
                 *c = *c + 1;
                 statuses[(e.status / 100) as usize] = statuses[(e.status / 100) as usize] + 1;
                 hours[e.hour as usize] = hours[e.hour as usize] + 1;
                 let b = browser(e.agent);
                 browsers[b] = browsers[b] + 1;
-                if(e.status != 304) { sizes.push(e.bytes) } else { () },
+                if(e.status != 304) { sizes.push(e.bytes) };,
             None => bad = bad + 1
-        };
-        i = i + 1
-    };
-    println(String::from("requests ") + total.to_string().as_str() + ", bad lines " + bad.to_string().as_str()
-        + ", routes " + routes.len().to_string().as_str() + ", clients " + clients.len().to_string().as_str());
+        } };
+    println(String::from("requests ") + total.to_string().as_str() + ", bad lines "
+        + bad.to_string().as_str() + ", routes " + routes.len().to_string().as_str() + ", clients "
+        + clients.len().to_string().as_str());
 
     let mut ranked = routes.into_entries();
-    ranked.sort_by(fn(a, b) { a.1.count > b.1.count or { a.1.count == b.1.count and { a.0 < b.0 } } });
-    let mut k = 0;
-    while({ k < 10 }) {
-        let r = &ranked[k];
-        println(r.0.clone() + ": " + r.1.count.to_string().as_str() + " requests, " + (r.1.bytes / r.1.count).to_string().as_str() + " bytes each");
-        k = k + 1
+    ranked.sort_by(fn(a, b) {
+        a.1.count > b.1.count or { a.1.count == b.1.count and { a.0 < b.0 } }
+    });
+    for(0..10) {
+        k =>
+            let r = &ranked[k];
+            println(r.0.clone() + ": " + r.1.count.to_string().as_str() + " requests, "
+                + (r.1.bytes / r.1.count).to_string().as_str() + " bytes each")
     };
-    ranked.sort_by(fn(a, b) { a.1.errors > b.1.errors or { a.1.errors == b.1.errors and { a.0 < b.0 } } });
-    k = 0;
-    while({ k < 3 }) {
-        let r = &ranked[k];
-        println(String::from("errors: ") + r.0.as_str() + " " + r.1.errors.to_string().as_str() + " of " + r.1.count.to_string().as_str());
-        k = k + 1
+    ranked.sort_by(fn(a, b) {
+        a.1.errors > b.1.errors or { a.1.errors == b.1.errors and { a.0 < b.0 } }
+    });
+    for(0..3) {
+        k =>
+            let r = &ranked[k];
+            println(String::from("errors: ") + r.0.as_str() + " " + r.1.errors.to_string().as_str()
+                + " of " + r.1.count.to_string().as_str())
     };
 
     let mut busiest = clients.into_entries();
     busiest.sort_by(fn(a, b) { a.1 > b.1 or { a.1 == b.1 and { a.0 < b.0 } } });
-    k = 0;
-    while({ k < 5 }) { println(String::from(busiest[k].0) + " " + busiest[k].1.to_string().as_str()); k = k + 1 };
+    for(0..5) {
+        k =>
+            println(String::from(busiest[k].0) + " " + busiest[k].1.to_string().as_str())
+    };
 
     let mut line = String::from("status");
-    k = 1;
-    while({ k < 6 }) { line.push(' '); push_int(&mut line, k as i64); line.push_str("xx "); line.push_str(per_mille(statuses[k], total).as_str()); k = k + 1 };
+    for(1..6) {
+        k =>
+            line.push(' ');
+            push_int(&mut line, k as i64);
+            line.push_str("xx ");
+            line.push_str(per_mille(statuses[k], total).as_str())
+    };
     println(line);
     let mut peak = 0;
-    k = 1;
-    while({ k < 24 }) { if(hours[k] > hours[peak]) { peak = k } else { () }; k = k + 1 };
-    println(String::from("peak hour ") + peak.to_string().as_str() + " with " + hours[peak].to_string().as_str());
+    for(1..24) { k => if(hours[k] > hours[peak]) { peak = k }; };
+    println(String::from("peak hour ") + peak.to_string().as_str() + " with "
+        + hours[peak].to_string().as_str());
     let names = ["firefox", "chrome", "safari", "curl", "bot", "other"];
     let mut shares = String::from("browsers");
-    k = 0;
-    while({ k < 6 }) { shares.push(' '); shares.push_str(names[k]); shares.push(' '); shares.push_str(per_mille(browsers[k], total).as_str()); k = k + 1 };
+    for(0..6) {
+        k =>
+            shares.push(' ');
+            shares.push_str(names[k]);
+            shares.push(' ');
+            shares.push_str(per_mille(browsers[k], total).as_str())
+    };
     println(shares);
     sizes.sort();
     let n = sizes.len();
-    println(String::from("bytes p50 ") + sizes[n * 50 / 100].to_string().as_str() + " p90 " + sizes[n * 90 / 100].to_string().as_str()
-        + " p99 " + sizes[n * 99 / 100].to_string().as_str() + " max " + sizes[n - 1].to_string().as_str());
+    println(String::from("bytes p50 ") + sizes[n * 50 / 100].to_string().as_str() + " p90 "
+        + sizes[n * 90 / 100].to_string().as_str() + " p99 "
+        + sizes[n * 99 / 100].to_string().as_str() + " max " + sizes[n - 1].to_string().as_str());
     total
 }

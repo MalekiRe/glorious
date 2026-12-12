@@ -19,7 +19,8 @@ struct Value(i64)
 struct Link(Entity)
 struct Seen(Vec<usize>)
 
-fn spawn_pair<S>(spawners: &Column<Spawner>, commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Get<Link> {
+fn spawn_pair<S>(spawners: &Column<Spawner>, commands: &mut Commands<S>)
+where S: ecs::Get<Value>, S: ecs::Get<Link> {
     let child = commands.spawn((Value(1),));
     let parent = commands.spawn((Value(2),));
     commands.insert(child, (Link(parent),));
@@ -44,20 +45,18 @@ fn main() -> i64 {
     let mut child_value = 0;
     let mut parent_value = 0;
     let all = app.world.entities();
-    for(0..len_at(&all)) { i =>
-        match(app.world.get<Link>(all[i])) {
-            Some(link) =>
-                match(app.world.get<Value>(all[i])) { Some(v) => child_value = v.0, None => () };
-                match(app.world.get<Value>(link.0)) { Some(v) => parent_value = v.0, None => () },
-            None => ()
-        };
-};
+    for(0..len_at(&all)) {
+        i =>
+            if(app.world.get<Link>(all[i])) { link =>
+                if(app.world.get<Value>(all[i])) { v => child_value = v.0 };
+                if(app.world.get<Value>(link.0)) { v => parent_value = v.0 } };
+    };
     print(child_value);
     print(parent_value);
     app.emit(&Update);
     // What `look` saw at each emit: nothing the first time, both the second.
     match(app.world.resource<Seen>()) {
-        Some(seen) => print(seen.0[0]); seen.0[1] as i64,
+        Some(seen) => print(seen.0 [0]); seen.0 [1] as i64,
         None => 99
     }
 }

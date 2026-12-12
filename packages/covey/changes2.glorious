@@ -66,18 +66,24 @@ fn values(q: &mut Query<(&Value,), (Changed<Value>,)>) -> Vec<i64> {
 }
 
 // `skipped_single_and_conditions_do_not_consume_pending_changes`
-fn gated(q: &mut Query<(&Value,), (Changed<Value>,)>, gate: &mut Single<(&Gate,), ()>) / Console { println(format_debug(&values(q))) }
+fn gated(q: &mut Query<(&Value,), (Changed<Value>,)>, gate: &mut Single<(&Gate,), ()>) / Console {
+    println(format_debug(&values(q)))
+}
 fn tagged(q: &mut Query<(&Tag,), ()>) -> Bool { q.count() > 0 }
 fn skipped() / Console {
-    let mut app = App::new().register<Value>().register<Tag>().register<Gate>()
-        .add_systems(Update, gated.run_if(tagged)).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .register<Gate>()
+        .add_systems(Update, gated.run_if(tagged))
+        .build();
     let value = app.world.spawn_bundle((Value(1),));
     let gate = app.world.spawn_bundle(());
     app.emit(&Update);
     discard(app.world.insert(gate, Tag));
     // The condition holds; the `Single` has no row.
     app.emit(&Update);
-    match(app.world.get_mut<Value>(value)) { Some(mut m) => m.0 = 9;, None => () };
+    if(app.world.get_mut<Value>(value)) { __v => let mut m = __v; m.0 = 9 };
     discard(app.world.insert(gate, Gate));
     app.emit(&Update);
     app.emit(&Update)
@@ -90,16 +96,19 @@ fn changed_or_tagged(q: &mut Query<(&Value,), (Or<(Changed<Value>, With<Tag>)>,)
     println(format_debug(&sort(out)))
 }
 fn bump(single: &mut Single<(&mut Value,), (Changed<Value>,)>) {
-    match(single.get_mut()) { Some((mut v,)) => v.0 = v.0 + 10;, None => () }
+    if(single.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 10 }; ()
 }
 fn composed() / Console {
-    let mut app = App::new().register<Value>().register<Tag>()
-        .add_systems(Update, (changed_or_tagged, bump).chain()).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .add_systems(Update, (changed_or_tagged, bump).chain())
+        .build();
     let a = app.world.spawn_bundle((Value(1), Tag));
     discard(app.world.spawn_bundle((Value(2),)));
     // Two changed rows: the `Single` is not run.
     app.emit(&Update);
-    match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 3;, None => () };
+    if(app.world.get_mut<Value>(a)) { __v => let mut m = __v; m.0 = 3 };
     // Still two changes since the `Single` has never run.
     app.emit(&Update);
     println(match(app.world.get<Value>(a)) { Some(v) => v.0, None => 0 })
@@ -110,17 +119,31 @@ fn added_values(q: &mut Query<(&Value,), (Added<Value>,)>, seen: &mut Count) {
     q.for_each() { (v,) => seen.0 = seen.0 * 10 + v.0; };
 }
 fn replaced() / Console {
-    let mut app = App::new().register<Value>().register<Tag>().insert_resource(Count(0))
-        .add_systems(Update, added_values).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .insert_resource(Count(0))
+        .add_systems(Update, added_values)
+        .build();
     discard(app.world.spawn_bundle((Value(1),)));
     for(0..10) { _ => app.emit(&Update); };
     let count = match(app.world.remove_resource<Count>()) { Some(c) => c.0, None => 0 };
-    app.world = App::new().register<Value>().register<Tag>().insert_resource(Count(count)).build().into_world();
+    app.world = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .insert_resource(Count(count))
+        .build()
+        .into_world();
     // The same place now holds another set of columns.
     discard(app.world.spawn_bundle((Tag,)));
     discard(app.world.spawn_bundle((Value(2),)));
     app.emit(&Update);
-    println(format_debug(&(match(app.world.resource<Count>()) { Some(c) => Vec::from_array([c.0 / 10, c.0 % 10]), None => Vec::new() })))
+    println(format_debug(
+        &(match(app.world.resource<Count>()) {
+            Some(c) => Vec::from_array([c.0 / 10, c.0 % 10]),
+            None => Vec::new()
+        })
+    ))
 }
 
 // `cached_matches_follow_new_tables_growth_and_repopulated_empty_tables`
@@ -131,8 +154,12 @@ fn all_values(q: &mut Query<(&Value,), ()>) / Console {
     if(n > 3) { println(n) } else { println(format_debug(&sort(out))) }
 }
 fn cached() / Console {
-    let mut app = App::new().register<Value>().register<Tag>().register<Gate>()
-        .add_systems(Update, all_values).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .register<Gate>()
+        .add_systems(Update, all_values)
+        .build();
     let original = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
     discard(app.world.despawn(original));
@@ -147,14 +174,21 @@ fn cached() / Console {
 }
 
 // `read_only_cursors_do_not_consume_subsequent_system_writes`
-fn before_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console { println(String::from("before ") + format_debug(&values(q)).as_str()) }
-fn write(value: &mut Single<(&mut Value,), ()>, gate: &mut Single<(&Gate,), ()>) {
-    match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () }
+fn before_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console {
+    println(String::from("before ") + format_debug(&values(q)).as_str())
 }
-fn after_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console { println(String::from("after ") + format_debug(&values(q)).as_str()) }
+fn write(value: &mut Single<(&mut Value,), ()>, gate: &mut Single<(&Gate,), ()>) {
+    if(value.get_mut()) { __v => let (mut v,) = __v; v.0 = v.0 + 1 }; ()
+}
+fn after_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console {
+    println(String::from("after ") + format_debug(&values(q)).as_str())
+}
 fn cursors() / Console {
-    let mut app = App::new().register<Value>().register<Gate>()
-        .add_systems(Update, (before_write, write, after_write).chain()).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Gate>()
+        .add_systems(Update, (before_write, write, after_write).chain())
+        .build();
     discard(app.world.spawn_bundle((Value(1),)));
     app.emit(&Update);
     app.emit(&Update);
@@ -167,14 +201,27 @@ fn cursors() / Console {
 
 // `parallel_writers_are_seen_exactly_once_by_readers_before_and_after_the_join`
 struct Seen { before: i64, after: i64 }
-fn count_before(q: &mut Query<(&Count,), (Changed<Count>,)>, seen: &mut Seen) { seen.before = seen.before + q.count() }
-fn add_a(a: &mut Single<(&mut Count,), ()>) { match(a.get_mut()) { Some((mut c,)) => c.0 = c.0 + 1;, None => () } }
-fn add_b(b: &mut Single<(&mut Other,), ()>) { match(b.get_mut()) { Some((mut o,)) => o.0 = o.0 + 1;, None => () } }
-fn count_after(a: &mut Query<(&Count,), (Changed<Count>,)>, b: &mut Query<(&Other,), (Changed<Other>,)>, seen: &mut Seen) {
+fn count_before(q: &mut Query<(&Count,), (Changed<Count>,)>, seen: &mut Seen) {
+    seen.before = seen.before + q.count()
+}
+fn add_a(a: &mut Single<(&mut Count,), ()>) {
+    if(a.get_mut()) { __v => let (mut c,) = __v; c.0 = c.0 + 1 }; ()
+}
+fn add_b(b: &mut Single<(&mut Other,), ()>) {
+    if(b.get_mut()) { __v => let (mut o,) = __v; o.0 = o.0 + 1 }; ()
+}
+fn count_after(
+    a: &mut Query<(&Count,), (Changed<Count>,)>,
+    b: &mut Query<(&Other,), (Changed<Other>,)>,
+    seen: &mut Seen
+) {
     seen.after = seen.after + a.count() + b.count()
 }
 fn joined() / Console {
-    let mut app = App::new().register<Count>().register<Other>().insert_resource(Seen { before: 0, after: 0 })
+    let mut app = App::new()
+        .register<Count>()
+        .register<Other>()
+        .insert_resource(Seen { before: 0, after: 0 })
         .add_systems(Update, count_before)
         // The longer branch makes more changes; the join keeps its clock.
         .add_systems(Update, parallel(((add_a, add_a, add_a).chain(), add_b)))
@@ -183,7 +230,8 @@ fn joined() / Console {
     let entity = app.world.spawn_bundle((Count(0), Other(0)));
     for(0..50) { _ => app.emit(&Update); };
     println(match(app.world.get<Count>(entity)) { Some(c) => c.0, None => 0 });
-    match(app.world.resource<Seen>()) { Some(seen) => println(seen.before); println(seen.after), None => () }
+    if(app.world.resource<Seen>()) { seen => println(seen.before); println(seen.after) };
+    ()
 }
 
 fn main() -> i64 {

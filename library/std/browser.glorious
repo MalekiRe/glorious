@@ -18,24 +18,20 @@
 //     arbitrary-length framed RPC channel over WASI `fd=100` (`FD_BROWSER_RPC`)
 //     implemented by `createBrowserHost(...)` in `stage2::wasm::bindgen`.
 
-use std::intrinsics::{f32_bits, f32_of, f64_bits, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_free, ptr_mut_address, ptr_read, vec_append_raw};
+use std::intrinsics::{f32_bits, f32_of, f64_bits, int_and, int_or, int_shl, int_shr,
+    int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_free, ptr_mut_address, ptr_read,
+    vec_append_raw};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::time::{Duration};
-use std::host::{
-    Console, Clock, Sleep, Entropy, Diagnostic,
-    FileRead, FileWrite, FileList, FileChange, FileAppend, FileRename,
-    FileKind, IoError
-};
+use std::host::{Console, Clock, Sleep, Entropy, Diagnostic, FileRead, FileWrite, FileList,
+    FileChange, FileAppend, FileRename, FileKind, IoError};
 
 // Re-export core host effects so browser apps can import them cleanly from `std::browser`.
-pub use std::host::{
-    Console, Clock, Sleep, Entropy, Diagnostic,
-    FileRead, FileWrite, FileList, FileChange, FileAppend, FileRename,
-    FileKind, IoError, print, println, eprint, eprintln, read_line, read_text, write_text,
-    read_file, write_file, write_file_atomic, list_dir, file_kind,
-    make_dir, remove_file, remove_dir, append_file, rename_path
-};
+pub use std::host::{Console, Clock, Sleep, Entropy, Diagnostic, FileRead, FileWrite, FileList,
+    FileChange, FileAppend, FileRename, FileKind, IoError, print, println, eprint, eprintln,
+    read_line, read_text, write_text, read_file, write_file, write_file_atomic, list_dir, file_kind,
+    make_dir, remove_file, remove_dir, append_file, rename_path};
 pub use std::time::{now, monotonic, sleep};
 
 // ================================================================
@@ -127,12 +123,25 @@ pub effect BrowserDom {
     [1, 1] dom_set_text(selector: String, text: String) -> Result<(), BrowserError>
     [1, 1] dom_get_text(selector: String) -> Result<String, BrowserError>
     [1, 1] dom_append_html(selector: String, html: String) -> Result<(), BrowserError>
-    [1, 1] canvas_draw_rect(selector: String, x: f64, y: f64, w: f64, h: f64, color: String) -> Result<(), BrowserError>
+    [1, 1] canvas_draw_rect(
+        selector: String,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: String
+    ) -> Result<(), BrowserError>
 }
 
 // Browser WebGPU WGSL Compute Dispatch effect (pairs directly with `stage2::wgsl`).
 pub effect BrowserWebGpu {
-    [1, 1] webgpu_dispatch_raw(wgsl_source: String, entry: String, workgroups_x: u32, in_buf: Vec<u8>, out_len: usize) -> Result<Vec<u8>, BrowserError>
+    [1, 1] webgpu_dispatch_raw(
+        wgsl_source: String,
+        entry: String,
+        workgroups_x: u32,
+        in_buf: Vec<u8>,
+        out_len: usize
+    ) -> Result<Vec<u8>, BrowserError>
 }
 
 // Browser Timer effect.
@@ -214,7 +223,13 @@ pub fn webgpu_dispatch_wgsl(
     let want_len = if(Vec::len(out_buf) > 0) { Vec::len(out_buf) } else { in_buf.len() };
     let mut req_in: Vec<u8> = Vec::with_capacity(in_buf.len());
     for(0..in_buf.len()) { i => Vec::push(&mut req_in, in_buf[i]) };
-    match(webgpu_dispatch_raw(String::from(wgsl_source), String::from(entry), workgroups_x, req_in, want_len)) {
+    match(webgpu_dispatch_raw(
+        String::from(wgsl_source),
+        String::from(entry),
+        workgroups_x,
+        req_in,
+        want_len
+    )) {
         Err(e) => Err(e),
         Ok(got) =>
             let n = Vec::len(&got);
@@ -232,7 +247,13 @@ pub fn webgpu_dispatch_f32(
     out_count: usize
 ) -> Result<Vec<f32>, BrowserError> / {BrowserWebGpu} {
     let in_bytes = f32_slice_to_bytes(in_f32);
-    match(webgpu_dispatch_raw(String::from(wgsl_source), String::from(entry), workgroups_x, in_bytes, out_count * 4)) {
+    match(webgpu_dispatch_raw(
+        String::from(wgsl_source),
+        String::from(entry),
+        workgroups_x,
+        in_bytes,
+        out_count * 4
+    )) {
         Err(e) => Err(e),
         Ok(got) => Ok(bytes_to_f32_vec(&got))
     }
@@ -247,7 +268,13 @@ pub fn webgpu_dispatch_u32(
     out_count: usize
 ) -> Result<Vec<u32>, BrowserError> / {BrowserWebGpu} {
     let in_bytes = u32_slice_to_bytes(in_u32);
-    match(webgpu_dispatch_raw(String::from(wgsl_source), String::from(entry), workgroups_x, in_bytes, out_count * 4)) {
+    match(webgpu_dispatch_raw(
+        String::from(wgsl_source),
+        String::from(entry),
+        workgroups_x,
+        in_bytes,
+        out_count * 4
+    )) {
         Err(e) => Err(e),
         Ok(got) => Ok(bytes_to_u32_vec(&got))
     }
@@ -286,11 +313,15 @@ unsafe fn fd_read_exact(fd: i32, buf: usize, len: usize) -> Result<usize, IoErro
 pub fn browser_write_fd(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> {
     let n = Vec::len(&bytes);
     if(n == 0) { Ok(0) }
-    else { unsafe { fd_write_all(fd, ptr_mut_address(Vec::as_mut_ptr(&bytes)), n) } }
+    else {
+        // SAFETY: `bytes` buffer is valid for `n` bytes passed to browser fd write import.
+        unsafe { fd_write_all(fd, ptr_mut_address(Vec::as_mut_ptr(&bytes)), n) }
+    }
 }
 
 pub fn browser_read_stdin(most: usize) -> Result<Vec<u8>, IoError> {
     let room = if(most < 1) { 1 } else { most };
+    // SAFETY: Browser WASM host RPC/FFI call with bounds-checked linear-memory buffers.
     unsafe {
         let buf = mem_alloc(room, 8);
         let k = int(raw::read(FD_STDIN, buf, room));
@@ -321,6 +352,7 @@ pub fn browser_eprintln(s: &str) {
 }
 
 pub fn browser_clock_ns(clock_id: i32) -> i64 {
+    // SAFETY: Browser WASM host RPC/FFI call with bounds-checked linear-memory buffers.
     unsafe {
         let ts = mem_alloc(16, 8);
         let rc = raw::clock_gettime(clock_id, ts);
@@ -337,6 +369,7 @@ pub fn browser_now_ms() -> i64 { browser_realtime_ns() / 1000000 }
 
 pub fn browser_random_bytes(n: usize) -> Result<Vec<u8>, IoError> {
     if(n == 0) { return(Ok(Vec::new()), @browser_random_bytes) };
+    // SAFETY: Browser WASM host RPC/FFI call with bounds-checked linear-memory buffers.
     unsafe {
         let buf = mem_alloc(n, 8);
         let k = int(raw::getrandom(buf, n, 0u32));
@@ -362,6 +395,7 @@ pub fn browser_random_u64() -> u64 {
 }
 
 pub fn browser_exit(code: i32) -> ! {
+    // SAFETY: Browser WASM runtime exit import terminates execution with `code`.
     unsafe { raw::_exit(code) };
     loop { () }
 }
@@ -403,15 +437,21 @@ fn rpc_call(
     push_slice_bytes(&mut frame, p1);
     push_slice_bytes(&mut frame, p2);
 
-    let wr = unsafe { fd_write_all(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&frame)), Vec::len(&frame)) };
+    // SAFETY: `bytes` buffer is valid for `n` bytes passed to browser fd write import.
+    let wr = unsafe {
+        fd_write_all(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&frame)), Vec::len(&frame))
+    };
     match(wr) {
         Err(e) => return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
         Ok(_) => ()
     };
 
     // Read 16-byte response header: [status: i32, val0: u32, val1: u32, body_len: u32].
-    let mut hdr_bytes: Vec<u8> = Vec::filled(16, 0u8);
-    let hr = unsafe { fd_read_exact(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&hdr_bytes)), 16) };
+    let hdr_bytes: Vec<u8> = Vec::filled(16, 0u8);
+    // SAFETY: Browser WASM host RPC/FFI call with bounds-checked linear-memory buffers.
+    let hr = unsafe {
+        fd_read_exact(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&hdr_bytes)), 16)
+    };
     match(hr) {
         Err(e) => return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
         Ok(got) => if(got < 16) { return(Err(61i32), @rpc_call) };
@@ -424,11 +464,14 @@ fn rpc_call(
 
     let mut body: Vec<u8> = Vec::new();
     if(body_len > 0) {
+        // SAFETY: Browser WASM host RPC/FFI call with bounds-checked linear-memory buffers.
         unsafe {
             let buf = mem_alloc(body_len, 8);
             let br = fd_read_exact(FD_BROWSER_RPC, buf, body_len);
             match(br) {
-                Err(e) => mem_free(buf); return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
+                Err(e) =>
+                    mem_free(buf);
+                    return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
                 Ok(got) =>
                     let mut out: Vec<u8> = Vec::with_capacity(got);
                     vec_append_raw(&mut out, buf, got);
@@ -441,21 +484,22 @@ fn rpc_call(
 }
 
 fn utf8_or_empty(bytes: Vec<u8>) -> String {
-    match(String::from_utf8(bytes)) { Ok(s) => s, Err(_) => String::new() }
+    String::from_utf8(bytes) else { _ => String::new() }
 }
 
 fn split_lines_bytes(bytes: &Vec<u8>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur: Vec<u8> = Vec::new();
-    for(0..Vec::len(bytes)) { i =>
-        let b = bytes[i];
-        if(b == 10u8) {
-            if(Vec::len(&cur) > 0) {
-                Vec::push(&mut out, utf8_or_empty(replace(&mut cur, Vec::new())))
-            };
-        } else {
-            Vec::push(&mut cur, b)
-        }
+    for(0..Vec::len(bytes)) {
+        i =>
+            let b = bytes[i];
+            if(b == 10u8) {
+                if(Vec::len(&cur) > 0) {
+                    Vec::push(&mut out, utf8_or_empty(replace(&mut cur, Vec::new())))
+                };
+            } else {
+                Vec::push(&mut cur, b)
+            }
     };
     if(Vec::len(&cur) > 0) {
         Vec::push(&mut out, utf8_or_empty(cur))
@@ -468,7 +512,15 @@ fn split_lines_bytes(bytes: &Vec<u8>) -> Vec<String> {
 
 fn rpc_fs_read(path: String) -> Result<Vec<u8>, IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_READ, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_READ,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(r.body) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -476,7 +528,15 @@ fn rpc_fs_read(path: String) -> Result<Vec<u8>, IoError> {
 
 fn rpc_fs_write(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_WRITE, 0u32, 0u32, 0u32, path.as_str().as_bytes(), Vec::as_slice(&bytes), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_WRITE,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        Vec::as_slice(&bytes),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -484,7 +544,15 @@ fn rpc_fs_write(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
 
 fn rpc_fs_append(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_APPEND, 0u32, 0u32, 0u32, path.as_str().as_bytes(), Vec::as_slice(&bytes), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_APPEND,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        Vec::as_slice(&bytes),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -492,7 +560,15 @@ fn rpc_fs_append(path: String, bytes: Vec<u8>) -> Result<(), IoError> {
 
 fn rpc_fs_remove(path: String) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_REMOVE, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_REMOVE,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -500,24 +576,53 @@ fn rpc_fs_remove(path: String) -> Result<(), IoError> {
 
 fn rpc_fs_list(path: String) -> Result<Vec<String>, IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_LIST, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_LIST,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
-        Ok(r) => if(r.status == 0i32) { Ok(split_lines_bytes(&r.body)) } else { Err(IoError { code: r.status as i64 }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(split_lines_bytes(&r.body)) } else {
+                Err(IoError { code: r.status as i64 })
+            }
     }
 }
 
 fn rpc_fs_kind(path: String) -> Result<FileKind, IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_KIND, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_KIND,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
-        Ok(r) => if(r.status == 0i32) { Ok(if(r.val0 == 1u32) { FileKind::Dir } else { FileKind::File }) }
-                 else { Err(IoError { code: r.status as i64 }) }
+        Ok(r) => if(r.status == 0i32) {
+            Ok(if(r.val0 == 1u32) { FileKind::Dir } else { FileKind::File })
+        }
+        else { Err(IoError { code: r.status as i64 }) }
     }
 }
 
 fn rpc_fs_mkdir(path: String) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_MKDIR, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_MKDIR,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -525,7 +630,15 @@ fn rpc_fs_mkdir(path: String) -> Result<(), IoError> {
 
 fn rpc_fs_rmdir(path: String) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_RMDIR, 0u32, 0u32, 0u32, path.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_RMDIR,
+        0u32,
+        0u32,
+        0u32,
+        path.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -533,7 +646,15 @@ fn rpc_fs_rmdir(path: String) -> Result<(), IoError> {
 
 fn rpc_fs_rename(from: String, to_p: String) -> Result<(), IoError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_FS_RENAME, 0u32, 0u32, 0u32, from.as_str().as_bytes(), to_p.as_str().as_bytes(), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_FS_RENAME,
+        0u32,
+        0u32,
+        0u32,
+        from.as_str().as_bytes(),
+        to_p.as_str().as_bytes(),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(IoError { code: c as i64 }),
         Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(IoError { code: r.status as i64 }) }
     }
@@ -541,86 +662,206 @@ fn rpc_fs_rename(from: String, to_p: String) -> Result<(), IoError> {
 
 fn rpc_storage_get(key: String) -> Option<String> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_STORAGE_GET, 0u32, 0u32, 0u32, key.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_STORAGE_GET,
+        0u32,
+        0u32,
+        0u32,
+        key.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(_) => None,
-        Ok(r) => if(r.status == 0i32 and { r.val0 == 1u32 }) { Some(utf8_or_empty(r.body)) } else { None }
+        Ok(r) =>
+            if(r.status == 0i32 and { r.val0 == 1u32 }) { Some(utf8_or_empty(r.body)) }
+            else { None }
     }
 }
 
 fn rpc_storage_set(key: String, value: String) -> Result<(), BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_STORAGE_SET, 0u32, 0u32, 0u32, key.as_str().as_bytes(), value.as_str().as_bytes(), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_STORAGE_SET,
+        0u32,
+        0u32,
+        0u32,
+        key.as_str().as_bytes(),
+        value.as_str().as_bytes(),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
 fn rpc_storage_del(key: String) -> Result<(), BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_STORAGE_DEL, 0u32, 0u32, 0u32, key.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_STORAGE_DEL,
+        0u32,
+        0u32,
+        0u32,
+        key.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
 fn rpc_dom_set_text(selector: String, text: String) -> Result<(), BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_DOM_SET_TEXT, 0u32, 0u32, 0u32, selector.as_str().as_bytes(), text.as_str().as_bytes(), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_DOM_SET_TEXT,
+        0u32,
+        0u32,
+        0u32,
+        selector.as_str().as_bytes(),
+        text.as_str().as_bytes(),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
 fn rpc_dom_get_text(selector: String) -> Result<String, BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_DOM_GET_TEXT, 0u32, 0u32, 0u32, selector.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_DOM_GET_TEXT,
+        0u32,
+        0u32,
+        0u32,
+        selector.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(utf8_or_empty(r.body)) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(utf8_or_empty(r.body)) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
 fn rpc_dom_append(selector: String, html: String) -> Result<(), BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_DOM_APPEND, 0u32, 0u32, 0u32, selector.as_str().as_bytes(), html.as_str().as_bytes(), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_DOM_APPEND,
+        0u32,
+        0u32,
+        0u32,
+        selector.as_str().as_bytes(),
+        html.as_str().as_bytes(),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
-fn rpc_canvas_rect(selector: String, x: f64, y: f64, w: f64, h: f64, color: String) -> Result<(), BrowserError> {
+fn rpc_canvas_rect(
+    selector: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: String
+) -> Result<(), BrowserError> {
     let mut coords: Vec<u8> = Vec::with_capacity(32);
     push_u64_le(&mut coords, f64_bits(x) as u64);
     push_u64_le(&mut coords, f64_bits(y) as u64);
     push_u64_le(&mut coords, f64_bits(w) as u64);
     push_u64_le(&mut coords, f64_bits(h) as u64);
-    match(rpc_call(BOP_CANVAS_RECT, 0u32, 0u32, 0u32, selector.as_str().as_bytes(), color.as_str().as_bytes(), Vec::as_slice(&coords))) {
+    match(rpc_call(
+        BOP_CANVAS_RECT,
+        0u32,
+        0u32,
+        0u32,
+        selector.as_str().as_bytes(),
+        color.as_str().as_bytes(),
+        Vec::as_slice(&coords)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
 fn rpc_http_get(url: String) -> Result<HttpResponse, BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_HTTP_GET, 0u32, 0u32, 0u32, url.as_str().as_bytes(), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_HTTP_GET,
+        0u32,
+        0u32,
+        0u32,
+        url.as_str().as_bytes(),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(HttpResponse { status: r.val0 as i32, body: utf8_or_empty(r.body) }) }
-                 else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) => if(r.status == 0i32) {
+            Ok(HttpResponse { status: r.val0 as i32, body: utf8_or_empty(r.body) })
+        }
+        else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
     }
 }
 
 fn rpc_http_post(url: String, body: String) -> Result<HttpResponse, BrowserError> {
     let empty: [u8; 0] = [];
-    match(rpc_call(BOP_HTTP_POST, 0u32, 0u32, 0u32, url.as_str().as_bytes(), body.as_str().as_bytes(), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_HTTP_POST,
+        0u32,
+        0u32,
+        0u32,
+        url.as_str().as_bytes(),
+        body.as_str().as_bytes(),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(HttpResponse { status: r.val0 as i32, body: utf8_or_empty(r.body) }) }
-                 else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) => if(r.status == 0i32) {
+            Ok(HttpResponse { status: r.val0 as i32, body: utf8_or_empty(r.body) })
+        }
+        else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
     }
 }
 
-fn rpc_webgpu_dispatch(wgsl_source: String, entry: String, workgroups_x: u32, in_buf: Vec<u8>, out_len: usize) -> Result<Vec<u8>, BrowserError> {
-    match(rpc_call(BOP_WEBGPU_DISPATCH, workgroups_x, out_len as u32, 0u32, wgsl_source.as_str().as_bytes(), entry.as_str().as_bytes(), Vec::as_slice(&in_buf))) {
+fn rpc_webgpu_dispatch(
+    wgsl_source: String,
+    entry: String,
+    workgroups_x: u32,
+    in_buf: Vec<u8>,
+    out_len: usize
+) -> Result<Vec<u8>, BrowserError> {
+    match(rpc_call(
+        BOP_WEBGPU_DISPATCH,
+        workgroups_x,
+        out_len as u32,
+        0u32,
+        wgsl_source.as_str().as_bytes(),
+        entry.as_str().as_bytes(),
+        Vec::as_slice(&in_buf)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(r.body) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(r.body) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
@@ -628,9 +869,20 @@ fn rpc_timer_sleep_ms(ms: u64) -> Result<(), BrowserError> {
     let empty: [u8; 0] = [];
     let lo = int_and(ms, 4294967295u64) as u32;
     let hi = int_and(int_shr(ms, 32u64), 4294967295u64) as u32;
-    match(rpc_call(BOP_TIMER_SLEEP, lo, hi, 0u32, fixed_slice(&empty), fixed_slice(&empty), fixed_slice(&empty))) {
+    match(rpc_call(
+        BOP_TIMER_SLEEP,
+        lo,
+        hi,
+        0u32,
+        fixed_slice(&empty),
+        fixed_slice(&empty),
+        fixed_slice(&empty)
+    )) {
         Err(c) => Err(BrowserError::new(c, "browser host unavailable")),
-        Ok(r) => if(r.status == 0i32) { Ok(()) } else { Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) }) }
+        Ok(r) =>
+            if(r.status == 0i32) { Ok(()) } else {
+                Err(BrowserError { code: r.status, message: utf8_or_empty(r.body) })
+            }
     }
 }
 
@@ -657,10 +909,9 @@ fn write_diag_stderr(text: String) -> Result<(), IoError> {
 // ================================================================
 
 pub fn run_browser_host<T, e: EffectRow>(
-    body: fn() -> T / Console + Clock + Entropy
-        + FileRead + FileWrite + FileList + FileChange + FileAppend + FileRename
-        + Sleep + Diagnostic
-        + BrowserHttp + BrowserStorage + BrowserDom + BrowserWebGpu + BrowserTimer + e
+    body: fn() -> T / Console + Clock + Entropy + FileRead + FileWrite + FileList + FileChange
+        + FileAppend + FileRename + Sleep + Diagnostic + BrowserHttp + BrowserStorage + BrowserDom
+        + BrowserWebGpu + BrowserTimer + e
 ) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(browser_write_fd(FD_STDOUT, bytes)),
@@ -692,7 +943,8 @@ pub fn run_browser_host<T, e: EffectRow>(
         dom_get_text(sel, k) => k(rpc_dom_get_text(sel)),
         dom_append_html(sel, html, k) => k(rpc_dom_append(sel, html)),
         canvas_draw_rect(sel, x, y, w, h, color, k) => k(rpc_canvas_rect(sel, x, y, w, h, color)),
-        webgpu_dispatch_raw(wgsl, entry, wgx, in_buf, out_len, k) => k(rpc_webgpu_dispatch(wgsl, entry, wgx, in_buf, out_len)),
+        webgpu_dispatch_raw(wgsl, entry, wgx, in_buf, out_len, k) =>
+            k(rpc_webgpu_dispatch(wgsl, entry, wgx, in_buf, out_len)),
         timer_sleep_ms(ms, k) => k(rpc_timer_sleep_ms(ms)),
         timer_now_ms(k) => k(browser_now_ms()),
         x => x
@@ -779,7 +1031,11 @@ fn mock_next_u64(st: &mut BrowserMockState) -> u64 {
     int_xor(z2, int_shr(z2, 31u64))
 }
 
-fn mock_write_out(st: &mut BrowserMockState, is_err: Bool, bytes: Vec<u8>) -> Result<usize, IoError> {
+fn mock_write_out(
+    st: &mut BrowserMockState,
+    is_err: Bool,
+    bytes: Vec<u8>
+) -> Result<usize, IoError> {
     let n = Vec::len(&bytes);
     let s = utf8_or_empty(bytes);
     if(is_err) { st.stderr.push_str(s.as_str()) } else { st.stdout.push_str(s.as_str()) };
@@ -877,7 +1133,11 @@ fn mock_http_get(st: &mut BrowserMockState, url: String) -> Result<HttpResponse,
     }
 }
 
-fn mock_http_post(st: &mut BrowserMockState, url: String, req_body: String) -> Result<HttpResponse, BrowserError> {
+fn mock_http_post(
+    st: &mut BrowserMockState,
+    url: String,
+    req_body: String
+) -> Result<HttpResponse, BrowserError> {
     match(HashMap::get(&st.http_routes, &url)) {
         Some(body) => Ok(HttpResponse { status: 200i32, body: clone(body) }),
         None => Ok(HttpResponse { status: 200i32, body: String::from("echo:") + req_body.as_str() })
@@ -888,7 +1148,11 @@ fn mock_storage_get(st: &mut BrowserMockState, key: String) -> Option<String> {
     match(HashMap::get(&st.storage, &key)) { Some(v) => Some(clone(v)), None => None }
 }
 
-fn mock_storage_set(st: &mut BrowserMockState, key: String, val: String) -> Result<(), BrowserError> {
+fn mock_storage_set(
+    st: &mut BrowserMockState,
+    key: String,
+    val: String
+) -> Result<(), BrowserError> {
     HashMap::insert(&mut st.storage, key, val);
     Ok(())
 }
@@ -910,25 +1174,49 @@ fn mock_dom_get(st: &mut BrowserMockState, sel: String) -> Result<String, Browse
     }
 }
 
-fn mock_dom_append(st: &mut BrowserMockState, sel: String, html: String) -> Result<(), BrowserError> {
+fn mock_dom_append(
+    st: &mut BrowserMockState,
+    sel: String,
+    html: String
+) -> Result<(), BrowserError> {
     let mut cur = match(HashMap::get(&st.dom, &sel)) { Some(v) => clone(v), None => String::new() };
     cur.push_str(html.as_str());
     HashMap::insert(&mut st.dom, sel, cur);
     Ok(())
 }
 
-fn mock_canvas_rect(st: &mut BrowserMockState, sel: String, x: f64, y: f64, w: f64, h: f64, color: String) -> Result<(), BrowserError> {
-    Vec::push(&mut st.canvas_ops, CanvasRectOp { selector: sel, x: x, y: y, w: w, h: h, color: color });
+fn mock_canvas_rect(
+    st: &mut BrowserMockState,
+    sel: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: String
+) -> Result<(), BrowserError> {
+    Vec::push(
+        &mut st.canvas_ops,
+        CanvasRectOp { selector: sel, x: x, y: y, w: w, h: h, color: color }
+    );
     Ok(())
 }
 
-fn mock_webgpu_dispatch(st: &mut BrowserMockState, wgsl: String, entry: String, wgx: u32, in_buf: Vec<u8>, out_len: usize) -> Result<Vec<u8>, BrowserError> {
+fn mock_webgpu_dispatch(
+    st: &mut BrowserMockState,
+    wgsl: String,
+    entry: String,
+    wgx: u32,
+    in_buf: Vec<u8>,
+    out_len: usize
+) -> Result<Vec<u8>, BrowserError> {
     let desc = entry.as_str() + "@" + wgx as usize + ":" + Vec::len(&in_buf) + "->" + out_len;
     Vec::push(&mut st.webgpu_dispatches, desc);
     let _ = wgsl;
     // Default pure-CPU mock: pass through / zero-pad to `out_len` bytes.
     let mut out: Vec<u8> = Vec::with_capacity(out_len);
-    for(0..out_len) { i => Vec::push(&mut out, if(i < Vec::len(&in_buf)) { in_buf[i] } else { 0u8 }) };
+    for(0..out_len) {
+        i => Vec::push(&mut out, if(i < Vec::len(&in_buf)) { in_buf[i] } else { 0u8 })
+    };
     Ok(out)
 }
 
@@ -972,24 +1260,24 @@ fn mock_fs_list(st: &mut BrowserMockState, dir: String) -> Result<Vec<String>, I
     if(not(prefix.is_empty()) and { not(prefix.as_str().ends_with("/")) }) { prefix.push('/') };
     let mut out: Vec<String> = Vec::new();
     let ks = HashMap::keys(&st.files);
-    for(0..Vec::len(&ks)) { i =>
-        let k = ks[i].as_str();
-        if(k.starts_with(prefix.as_str())) {
-            let rest = k.slice(prefix.len(), k.len());
-            if(not(rest.is_empty()) and { rest.find("/").is_none() }) {
-                Vec::push(&mut out, String::from(rest))
+    for(0..Vec::len(&ks)) {
+        i =>
+            let k = ks[i].as_str();
+            if(k.starts_with(prefix.as_str())) {
+                let rest = k.slice(prefix.len(), k.len());
+                if(not(rest.is_empty()) and { rest.find("/").is_none() }) {
+                    Vec::push(&mut out, String::from(rest))
+                };
             };
-        };
     };
     Ok(out)
 }
 
 pub fn run_browser_mock<T, e: EffectRow>(
     state: &mut BrowserMockState,
-    body: fn() -> T / Console + Clock + Entropy
-        + FileRead + FileWrite + FileList + FileChange + FileAppend + FileRename
-        + Sleep + Diagnostic
-        + BrowserHttp + BrowserStorage + BrowserDom + BrowserWebGpu + BrowserTimer + e
+    body: fn() -> T / Console + Clock + Entropy + FileRead + FileWrite + FileList + FileChange
+        + FileAppend + FileRename + Sleep + Diagnostic + BrowserHttp + BrowserStorage + BrowserDom
+        + BrowserWebGpu + BrowserTimer + e
 ) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(mock_write_out(state, false, bytes)),
@@ -1020,8 +1308,10 @@ pub fn run_browser_mock<T, e: EffectRow>(
         dom_set_text(sel, text, k) => k(mock_dom_set(state, sel, text)),
         dom_get_text(sel, k) => k(mock_dom_get(state, sel)),
         dom_append_html(sel, html, k) => k(mock_dom_append(state, sel, html)),
-        canvas_draw_rect(sel, x, y, w, h, color, k) => k(mock_canvas_rect(state, sel, x, y, w, h, color)),
-        webgpu_dispatch_raw(wgsl, entry, wgx, in_buf, out_len, k) => k(mock_webgpu_dispatch(state, wgsl, entry, wgx, in_buf, out_len)),
+        canvas_draw_rect(sel, x, y, w, h, color, k) =>
+            k(mock_canvas_rect(state, sel, x, y, w, h, color)),
+        webgpu_dispatch_raw(wgsl, entry, wgx, in_buf, out_len, k) =>
+            k(mock_webgpu_dispatch(state, wgsl, entry, wgx, in_buf, out_len)),
         timer_sleep_ms(ms, k) => k(mock_timer_sleep(state, ms)),
         timer_now_ms(k) => k(state.clock_realtime_ns / 1000000i64),
         x => x

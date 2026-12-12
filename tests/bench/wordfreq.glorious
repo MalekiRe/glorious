@@ -6,7 +6,10 @@ use std::hash::{HashMap};
 
 struct Rng { state: i64 }
 impl Rng {
-    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
 }
 
 fn vocabulary(rng: &mut Rng, n: usize) -> Vec<String> {
@@ -14,8 +17,7 @@ fn vocabulary(rng: &mut Rng, n: usize) -> Vec<String> {
     while({ words.len() < n }) {
         let len = 2 + rng.next() % 8;
         let mut w = String::new();
-        let mut k = 0;
-        while({ k < len }) { w.push(char_of(97 + rng.next() % 26)); k = k + 1 };
+        for(0..len) { k => w.push(char_of(97 + rng.next() % 26)) };
         words.push(w)
     };
     words
@@ -24,18 +26,20 @@ fn vocabulary(rng: &mut Rng, n: usize) -> Vec<String> {
 fn generate(rng: &mut Rng, words: &Vec<String>, count: i64) -> String {
     let mut text = String::new();
     let n = words.len() as i64;
-    let mut i = 0;
-    while({ i < count }) {
+    for(0..count) { i =>
         // Some words are far more common than others.
         let w = words[(rng.next() % (1 + rng.next() % n)) as usize].as_str();
         let style = rng.next() % 20;
         if(style == 0) { text.push_str(w.to_uppercase().as_str()) }
-        else { if(style < 3) { text.push(char_of(int(w.chars().next().unwrap()) - 32)); text.push_str(w.slice(1, w.len())) }
-        else { text.push_str(w) } };
+        else if(style < 3) {
+            text.push(char_of(int(w.chars().next().unwrap()) - 32));
+            text.push_str(w.slice(1, w.len()))
+        }
+        else { text.push_str(w) };
         let end = rng.next() % 16;
-        if(end == 0) { text.push_str(". ") } else { if(end == 1) { text.push_str(", ") } else { if(end == 2) { text.push('\n') } else { text.push(' ') } } };
-        i = i + 1
-    };
+        if(end == 0) { text.push_str(". ") }
+        else if(end == 1) { text.push_str(", ") }
+        else if(end == 2) { text.push('\n') } else { text.push(' ') } };
     text
 }
 
@@ -59,24 +63,18 @@ fn main() -> i64 {
     let mut counts: HashMap<String, i64> = HashMap::new();
     let mut total = 0;
     let pieces = text.as_str().split_whitespace();
-    let mut i = 0;
-    while({ i < pieces.len() }) {
+    for(0..pieces.len()) { i =>
         let w = trimmed(pieces[i]);
         if(not w.is_empty()) {
             let n = counts.entry(w.to_lowercase()).or_insert(0);
             *n = *n + 1;
             total = total + 1
-        };
-        i = i + 1
-    };
+        }; };
 
     let mut ranked = counts.into_entries();
     ranked.sort_by(fn(a, b) { a.1 > b.1 or { a.1 == b.1 and { a.0.as_str() < b.0.as_str() } } });
     println(total);
-    let mut k = 0;
-    while({ k < 10 }) {
-        println(ranked[k].0.clone() + " " + ranked[k].1.to_string().as_str());
-        k = k + 1
-    };
+    for(0..10) { k =>
+        println(ranked[k].0.clone() + " " + ranked[k].1.to_string().as_str()) };
     ranked.len() as i64
 }

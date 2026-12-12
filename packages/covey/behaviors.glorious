@@ -60,7 +60,8 @@
 // 0
 mod ecs;
 
-use ecs::{App, World, Entity, Commands, Query, Disabled, Behavior, Cx, Bridge, Schedule, Inbox, Instances, on, on_either, with, wait_for, me};
+use ecs::{App, World, Entity, Commands, Query, Disabled, Behavior, Cx, Bridge, Schedule, Inbox,
+    Instances, on, on_either, with, wait_for, me};
 use std::thread::{Shared, AtomicInt, spawn_detached, join};
 
 use std::vec::{Vec};
@@ -74,18 +75,30 @@ struct Polls(i64)
 struct Guard
 impl Drop for Guard { fn drop(g: &mut Guard) { run_main(fn() { println("dropped") }) } }
 
-fn add_count(q: &mut Query<(Entity, &mut Count), ()>, at: Entity, n: i64) { match(q.get_mut(at)) { Some((_, mut c)) => c.0 = c.0 + n;, None => () } }
-fn poll<S>(cx: &mut Cx<S>) / Console where S: ecs::Holds<Polls> { discard(with(cx, fn(p: &mut Polls) { p.0 = p.0 + 1 })) }
+fn add_count(q: &mut Query<(Entity, &mut Count), ()>, at: Entity, n: i64) {
+    if(q.get_mut(at)) { __v => let (_, mut c) = __v; c.0 = c.0 + n }; ()
+}
+fn poll<S>(cx: &mut Cx<S>) / Console where S: ecs::Holds<Polls> {
+    discard(with(cx, fn(p: &mut Polls) { p.0 = p.0 + 1 }))
+}
 
 struct Counter
-impl<S> Behavior<S> for Counter where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Polls>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
+impl<S> Behavior<S> for Counter
+where
+    S: ecs::Holds<Inbox<Press>>,
+    S: ecs::Holds<Polls>,
+    S: ecs::Get<Count>,
+    S: ecs::Hidden<(Entity, &mut Count), ()>
+{
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         poll(&mut cx);
         loop {
             let Press(n) = on<Press, S>(&mut cx);
             poll(&mut cx);
-            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
+            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) {
+                add_count(q, me, n)
+            }))
         };
         cx
     }
@@ -93,7 +106,13 @@ impl<S> Behavior<S> for Counter where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
 
 // (A counter whose run holds a guard: what is dropped with it is seen.)
 struct Guarded
-impl<S> Behavior<S> for Guarded where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Polls>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
+impl<S> Behavior<S> for Guarded
+where
+    S: ecs::Holds<Inbox<Press>>,
+    S: ecs::Holds<Polls>,
+    S: ecs::Get<Count>,
+    S: ecs::Hidden<(Entity, &mut Count), ()>
+{
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         let guard = Guard;
@@ -101,19 +120,32 @@ impl<S> Behavior<S> for Guarded where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
         loop {
             let Press(n) = on<Press, S>(&mut cx);
             poll(&mut cx);
-            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
+            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) {
+                add_count(q, me, n)
+            }))
         };
         cx
     }
 }
 
 struct Racer
-impl<S> Behavior<S> for Racer where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
+impl<S> Behavior<S> for Racer
+where
+    S: ecs::Holds<Inbox<Press>>,
+    S: ecs::Holds<Inbox<Release>>,
+    S: ecs::Get<Count>,
+    S: ecs::Hidden<(Entity, &mut Count), ()>
+{
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         loop {
-            let n = match(on_either<Press, Release, S>(&mut cx)) { Ok(Press(n)) => n, Err(_) => 100 };
-            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
+            let n = match(on_either<Press, Release, S>(&mut cx)) {
+                Ok(Press(n)) => n,
+                Err(_) => 100
+            };
+            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) {
+                add_count(q, me, n)
+            }))
         };
         cx
     }
@@ -121,10 +153,18 @@ impl<S> Behavior<S> for Racer where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<I
 
 struct Waiter
 struct Signal(AtomicInt)
-impl<S> Behavior<S> for Waiter where S: ecs::Get<Count>, S: ecs::Get<Signal>, S: ecs::Hidden<(Entity, &mut Count), ()>, S: ecs::Hidden<(Entity, &Signal), ()> {
+impl<S> Behavior<S> for Waiter
+where
+    S: ecs::Get<Count>,
+    S: ecs::Get<Signal>,
+    S: ecs::Hidden<(Entity, &mut Count), ()>,
+    S: ecs::Hidden<(Entity, &Signal), ()>
+{
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
-        let signal = match(with(&mut cx, fn(q: &mut Query<(Entity, &Signal), ()>) -> Option<AtomicInt> {
+        let signal = match(with(&mut cx, fn(
+            q: &mut Query<(Entity, &Signal), ()>
+        ) -> Option<AtomicInt> {
             match(q.get_mut(me)) { Some((_, s)) => Some(std::thread::share(&s.0)), None => None }
         })) { Ok(Some(s)) => s, _ => (AtomicInt::new(1)) };
         wait_for(&mut cx, fn() -> Bool { let held = signal; std::thread::load(&held) == 1 });
@@ -134,7 +174,8 @@ impl<S> Behavior<S> for Waiter where S: ecs::Get<Count>, S: ecs::Get<Signal>, S:
 }
 
 struct SelfDestruct
-impl<S> Behavior<S> for SelfDestruct where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Columns, S: ecs::Unlinks<S> {
+impl<S> Behavior<S> for SelfDestruct
+where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Columns, S: ecs::Unlinks<S> {
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         discard(on<Press, S>(&mut cx));
@@ -145,43 +186,67 @@ impl<S> Behavior<S> for SelfDestruct where S: ecs::Holds<Inbox<Press>>, S: ecs::
 }
 
 struct PressRelease
-impl<S> Behavior<S> for PressRelease where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
+impl<S> Behavior<S> for PressRelease
+where
+    S: ecs::Holds<Inbox<Press>>,
+    S: ecs::Holds<Inbox<Release>>,
+    S: ecs::Get<Count>,
+    S: ecs::Hidden<(Entity, &mut Count), ()>
+{
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         loop {
             let Press(n) = on<Press, S>(&mut cx);
             discard(on<Release, S>(&mut cx));
-            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
+            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) {
+                add_count(q, me, n)
+            }))
         };
         cx
     }
 }
 
 struct Echo
-impl<S> Behavior<S> for Echo where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
+impl<S> Behavior<S> for Echo
+where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         loop {
             let Press(n) = on<Press, S>(&mut cx);
-            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, 100 * n) }))
+            discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) {
+                add_count(q, me, 100 * n)
+            }))
         };
         cx
     }
 }
 
 fn flag(b: Bool) / Console { if(b) { println(1) } else { println(0) } }
-fn count_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Count> { match(world.get<Count>(e)) { Some(c) => c.0, None => 0 - 1 } }
+fn count_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Count> {
+    match(world.get<Count>(e)) { Some(c) => c.0, None => 0 - 1 }
+}
 fn polls<S>(world: &mut World<S>) -> i64 where S: ecs::Holds<Polls> {
     match(world.resource_mut<Polls>()) { Some(p) => let n = p.0; p.0 = 0; n, None => 0 - 1 }
 }
-fn waiting_of<E, S>(world: &World<S>, e: Entity) -> usize where S: ecs::Holds<Inbox<E>>, S: ecs::Holds<Instances> {
-    match((world.resource<Inbox<E>>(), world.resource<Instances>())) { (Some(inbox), Some(instances)) => inbox.waiters<S>(instances, e), _ => abort("the app keeps no inbox or instances") }
+fn waiting_of<E, S>(world: &World<S>, e: Entity) -> usize
+where S: ecs::Holds<Inbox<E>>, S: ecs::Holds<Instances> {
+    match((world.resource<Inbox<E>>(), world.resource<Instances>())) {
+        (Some(inbox), Some(instances)) => inbox.waiters<S>(instances, e),
+        _ => abort("the app keeps no inbox or instances")
+    }
 }
 
 fn main() -> i64 {
     // `a_delivery_polls_exactly_the_awaiting_behavior`
-    let mut app = App::new().register<Counter>().register<Count>().insert_resource(Polls(0))
-        .add_behaviors().add_inbox<Press>().add_inbox<Release>().add_behavior<Counter, Frame>().build();
+    let mut app = App::new()
+        .register<Counter>()
+        .register<Count>()
+        .insert_resource(Polls(0))
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_inbox<Release>()
+        .add_behavior<Counter, Frame>()
+        .build();
     let mut buttons = Vec::new();
     for(0..1000) { _ => Vec::push(&mut buttons, app.world.spawn_bundle((Counter, Count(0)))); };
     app.emit(&Frame);
@@ -194,13 +259,21 @@ fn main() -> i64 {
     println(polls(&mut app.world));
     println(count_of(&app.world, buttons[17]));
     let mut others = true;
-    for(0..1000) { i => if(i != 17) { if(count_of(&app.world, buttons[i]) != 0) { others = false }; }; };
+    for(0..1000) {
+        i => if(i != 17) { if(count_of(&app.world, buttons[i]) != 0) { others = false }; };
+    };
     flag(others);
     println("--");
 
     // `removing_the_marker_or_despawning_drops_the_future_and_its_waiters`
-    let mut app = App::new().register<Guarded>().register<Count>().insert_resource(Polls(0))
-        .add_behaviors().add_inbox<Press>().add_behavior<Guarded, Frame>().build();
+    let mut app = App::new()
+        .register<Guarded>()
+        .register<Count>()
+        .insert_resource(Polls(0))
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_behavior<Guarded, Frame>()
+        .build();
     let a = app.world.spawn_bundle((Guarded, Count(0)));
     let b = app.world.spawn_bundle((Guarded, Count(0)));
     app.emit(&Frame);
@@ -221,8 +294,15 @@ fn main() -> i64 {
     println("--");
 
     // `hidden_entities_freeze_their_behaviors_until_shown`
-    let mut app = App::new().register<Counter>().register<Count>().register<Disabled>().insert_resource(Polls(0))
-        .add_behaviors().add_inbox<Press>().add_behavior<Counter, Frame>().build();
+    let mut app = App::new()
+        .register<Counter>()
+        .register<Count>()
+        .register<Disabled>()
+        .insert_resource(Polls(0))
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_behavior<Counter, Frame>()
+        .build();
     let button = app.world.spawn_bundle((Counter, Count(0)));
     app.emit(&Frame);
     discard(app.world.insert(button, Disabled));
@@ -246,25 +326,39 @@ fn main() -> i64 {
     println("--");
 
     // `racing_events_leaves_no_stale_waiters`
-    let mut app = App::new().register<Racer>().register<Count>()
-        .add_behaviors().add_inbox<Press>().add_inbox<Release>().add_behavior<Racer, Frame>().build();
+    let mut app = App::new()
+        .register<Racer>()
+        .register<Count>()
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_inbox<Release>()
+        .add_behavior<Racer, Frame>()
+        .build();
     let racer = app.world.spawn_bundle((Racer, Count(0)));
     app.emit(&Frame);
     let mut stale = false;
-    for(0..50) { round =>
-        if(round % 2 == 0) { discard(app.world.deliver(racer, Press(1))) } else { discard(app.world.deliver(racer, Release)) };
-        app.emit(&Frame);
-        if(waiting_of<Press, _>(&app.world, racer) != 1) { stale = true };
-        if(waiting_of<Release, _>(&app.world, racer) != 1) { stale = true };
-};
+    for(0..50) {
+        round =>
+            if(round % 2 == 0) { discard(app.world.deliver(racer, Press(1))) } else {
+                discard(app.world.deliver(racer, Release))
+            };
+            app.emit(&Frame);
+            if(waiting_of<Press, _>(&app.world, racer) != 1) { stale = true };
+            if(waiting_of<Release, _>(&app.world, racer) != 1) { stale = true };
+    };
     flag(if(stale) { false } else { true });
     println(waiting_of<Press, _>(&app.world, racer));
     println(count_of(&app.world, racer));
     println("--");
 
     // `external_wakers_queue_the_behavior_and_call_wakeup`
-    let mut app = App::new().register<Waiter>().register<Count>().register<Signal>()
-        .add_behaviors().add_behavior<Waiter, Frame>().build();
+    let mut app = App::new()
+        .register<Waiter>()
+        .register<Count>()
+        .register<Signal>()
+        .add_behaviors()
+        .add_behavior<Waiter, Frame>()
+        .build();
     let flagged = (AtomicInt::new(0));
     let entity = app.world.spawn_bundle((Waiter, Count(0), Signal(std::thread::share(&flagged))));
     app.emit(&Frame);
@@ -277,8 +371,13 @@ fn main() -> i64 {
     println("--");
 
     // `a_behavior_may_despawn_its_own_entity`
-    let mut app = App::new().register<SelfDestruct>().register<Count>()
-        .add_behaviors().add_inbox<Press>().add_behavior<SelfDestruct, Frame>().build();
+    let mut app = App::new()
+        .register<SelfDestruct>()
+        .register<Count>()
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_behavior<SelfDestruct, Frame>()
+        .build();
     let entity = app.world.spawn_bundle((SelfDestruct, Count(0)));
     app.emit(&Frame);
     discard(app.world.deliver(entity, Press(0)));
@@ -288,8 +387,14 @@ fn main() -> i64 {
     println("--");
 
     // `a_burst_delivered_while_suspended_is_handled_in_order`
-    let mut app = App::new().register<PressRelease>().register<Count>()
-        .add_behaviors().add_inbox<Press>().add_inbox<Release>().add_behavior<PressRelease, Frame>().build();
+    let mut app = App::new()
+        .register<PressRelease>()
+        .register<Count>()
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_inbox<Release>()
+        .add_behavior<PressRelease, Frame>()
+        .build();
     let entity = app.world.spawn_bundle((PressRelease, Count(0)));
     app.emit(&Frame);
     discard(app.world.deliver(entity, Press(1)));
@@ -305,8 +410,14 @@ fn main() -> i64 {
     println("--");
 
     // `events_for_a_running_behavior_wait_even_before_it_first_awaits_their_type`
-    let mut app = App::new().register<PressRelease>().register<Count>()
-        .add_behaviors().add_inbox<Press>().add_inbox<Release>().add_behavior<PressRelease, Frame>().build();
+    let mut app = App::new()
+        .register<PressRelease>()
+        .register<Count>()
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_inbox<Release>()
+        .add_behavior<PressRelease, Frame>()
+        .build();
     let entity = app.world.spawn_bundle((PressRelease, Count(0)));
     app.emit(&Frame);
     flag(app.world.deliver(entity, Press(5)));
@@ -320,8 +431,16 @@ fn main() -> i64 {
     println("--");
 
     // `every_behavior_listening_on_an_entity_takes_each_event_once`
-    let mut app = App::new().register<Counter>().register<Echo>().register<Count>().insert_resource(Polls(0))
-        .add_behaviors().add_inbox<Press>().add_behavior<Counter, Frame>().add_behavior<Echo, Frame>().build();
+    let mut app = App::new()
+        .register<Counter>()
+        .register<Echo>()
+        .register<Count>()
+        .insert_resource(Polls(0))
+        .add_behaviors()
+        .add_inbox<Press>()
+        .add_behavior<Counter, Frame>()
+        .add_behavior<Echo, Frame>()
+        .build();
     let entity = app.world.spawn_bundle((Counter, Echo, Count(0)));
     app.emit(&Frame);
     discard(app.world.deliver(entity, Press(1)));

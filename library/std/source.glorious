@@ -24,7 +24,9 @@ struct Source { name: String, bytes: Vec<u8>, lines: Vec<usize> }
 // Texts, each given a number when it is put in. It reads no files.
 pub struct SourceMap { sources: Vec<Source> }
 
-fn byte_at(bytes: &Vec<u8>, i: usize) -> i64 { match(element(bytes, i)) { Some(b) => int(*b), None => 0 } }
+fn byte_at(bytes: &Vec<u8>, i: usize) -> i64 {
+    match(element(bytes, i)) { Some(b) => int(*b), None => 0 }
+}
 
 // Where each line starts: after each end of line, and at the start.
 fn line_starts(bytes: &Vec<u8>, i: usize, out: &mut Vec<usize>) {
@@ -33,7 +35,6 @@ fn line_starts(bytes: &Vec<u8>, i: usize, out: &mut Vec<usize>) {
         tail line_starts(bytes, i + 1, out)
     }
 }
-
 
 // Is a place between two characters, and not inside one? A byte that goes
 // on a character begun before it is `10` and six bits.
@@ -46,13 +47,18 @@ fn line_of(lines: &Vec<usize>, at: usize, low: usize, high: usize) -> usize {
     if(low + 1 >= high) { low } else {
         let mid = (low + high) / 2;
         match(element(lines, mid)) {
-            Some(start) => if(*start <= at) { tail line_of(lines, at, mid, high) } else { tail line_of(lines, at, low, mid) },
+            Some(start) =>
+                if(*start <= at) { tail line_of(lines, at, mid, high) } else {
+                    tail line_of(lines, at, low, mid)
+                },
             None => low
         }
     }
 }
 
-fn int_at(items: &Vec<usize>, i: usize) -> usize { match(element(items, i)) { Some(n) => *n, None => 0 } }
+fn int_at(items: &Vec<usize>, i: usize) -> usize {
+    match(element(items, i)) { Some(n) => *n, None => 0 }
+}
 
 // How many units of UTF-16 the characters from one place to another are: a
 // character of four bytes is two, any other one.
@@ -77,7 +83,9 @@ fn after_units(bytes: &Vec<u8>, at: usize, limit: usize, units: usize) -> Option
             if(b < 128) { tail after_units(bytes, at + 1, limit, units - 1) } else {
                 if(b < 224) { tail after_units(bytes, at + 2, limit, units - 1) } else {
                     if(b < 240) { tail after_units(bytes, at + 3, limit, units - 1) }
-                    else { if(units < 2) { None } else { tail after_units(bytes, at + 4, limit, units - 2) } }
+                    else if(units < 2) { None } else {
+                        tail after_units(bytes, at + 4, limit, units - 2)
+                    }
                 }
             }
         }
@@ -87,14 +95,25 @@ fn after_units(bytes: &Vec<u8>, at: usize, limit: usize, units: usize) -> Option
 impl SourceMap {
     pub fn new() -> Self { Self { sources: Vec::new() } }
     pub fn len(m: &Self) -> usize { len_at(&m.sources) }
-    pub fn insert(m: &mut Self, name: &str, text: &str) -> Result<SourceId, Rejected<(String, String), SourceError>> {
+    pub fn insert(m: &mut Self, name: &str, text: &str) -> Result<SourceId, Rejected<(
+        String,
+        String
+    ), SourceError>> {
         let n = len_at(&m.sources);
-        if(n > 4294967295) { Err(Rejected { value: (String::from(name), String::from(text)), error: SourceError::IndexOverflow }) } else {
+        if(n > 4294967295) {
+            Err(Rejected {
+                value: (String::from(name), String::from(text)),
+                error: SourceError::IndexOverflow
+            })
+        } else {
             let bytes = text.as_bytes().to_vec();
             let mut lines = Vec::new();
             Vec::push(&mut lines, 0);
             line_starts(&bytes, 0, &mut lines);
-            Vec::push(&mut m.sources, Source { name: String::from(name), bytes: bytes, lines: lines });
+            Vec::push(
+                &mut m.sources,
+                Source { name: String::from(name), bytes: bytes, lines: lines }
+            );
             Ok(SourceId(to(n)))
         }
     }
@@ -103,17 +122,30 @@ impl SourceMap {
         match(SourceMap::source(m, id)) { Some(s) => Some(String::as_str(&s.name)), None => None }
     }
     pub fn text<'a>(m: &'a Self, id: SourceId) -> Option<&'a str> {
-        match(SourceMap::source(m, id)) { Some(s) => match(from_utf8(Vec::as_slice(&s.bytes))) { Ok(text) => Some(text), Err(_) => None }, None => None }
+        match(SourceMap::source(m, id)) {
+            Some(s) =>
+                match(from_utf8(Vec::as_slice(&s.bytes))) {
+                    Ok(text) => Some(text),
+                    Err(_) => None
+                },
+            None => None
+        }
     }
     // The text of a stretch, which has to begin and end between characters.
     pub fn slice<'a>(m: &'a Self, span: SourceSpan) -> Result<&'a str, SourceError> {
         match(SourceMap::source(m, span.source)) {
             None => Err(SourceError::UnknownSource),
             Some(s) =>
-                if(span.start < 0 or { span.end < span.start or { span.end > len_at(&s.bytes) } }) { Err(SourceError::InvalidRange) } else {
+                if(span.start < 0 or { span.end < span.start or { span.end > len_at(&s.bytes) } }) {
+                    Err(SourceError::InvalidRange)
+                } else {
                     if(on_boundary(&s.bytes, span.start) and { on_boundary(&s.bytes, span.end) }) {
                         match(Vec::as_slice(&s.bytes).sub(span.start, span.end)) {
-                            Some(part) => match(from_utf8(part)) { Ok(text) => Ok(text), Err(_) => Err(SourceError::InvalidBoundary) },
+                            Some(part) =>
+                                match(from_utf8(part)) {
+                                    Ok(text) => Ok(text),
+                                    Err(_) => Err(SourceError::InvalidBoundary)
+                                },
                             None => Err(SourceError::InvalidRange)
                         }
                     } else { Err(SourceError::InvalidBoundary) }
@@ -125,10 +157,15 @@ impl SourceMap {
         match(SourceMap::source(m, id)) {
             None => Err(SourceError::UnknownSource),
             Some(s) =>
-                if(offset < 0 or { offset > len_at(&s.bytes) }) { Err(SourceError::InvalidRange) } else {
+                if(offset < 0 or { offset > len_at(&s.bytes) }) { Err(SourceError::InvalidRange) }
+                else {
                     if(on_boundary(&s.bytes, offset)) {
                         let line = line_of(&s.lines, offset, 0, len_at(&s.lines));
-                        Ok(SourceLocation { source: id, line: line, column_bytes: offset - int_at(&s.lines, line) })
+                        Ok(SourceLocation {
+                            source: id,
+                            line: line,
+                            column_bytes: offset - int_at(&s.lines, line)
+                        })
                     } else { Err(SourceError::InvalidBoundary) }
                 }
         }
@@ -138,20 +175,31 @@ impl SourceMap {
             Err(e) => Err(e),
             Ok(at) => match(SourceMap::source(m, id)) {
                 None => Err(SourceError::UnknownSource),
-                Some(s) => Ok(Utf16Location { line: at.line, column_units: units_between(&s.bytes, offset - at.column_bytes, offset, 0) })
+                Some(s) =>
+                    Ok(Utf16Location {
+                        line: at.line,
+                        column_units: units_between(&s.bytes, offset - at.column_bytes, offset, 0)
+                    })
             }
         }
     }
     // The place a line and a column of UTF-16 are: not one inside a
     // character that is two units, nor past the line's end.
-    pub fn from_utf16(m: &Self, id: SourceId, location: Utf16Location) -> Result<usize, SourceError> {
+    pub fn from_utf16(
+        m: &Self,
+        id: SourceId,
+        location: Utf16Location
+    ) -> Result<usize, SourceError> {
         match(SourceMap::line_range(m, id, location.line)) {
             Err(e) => Err(e),
             Ok((start, end)) => match(SourceMap::source(m, id)) {
                 None => Err(SourceError::UnknownSource),
                 Some(s) => match(after_units(&s.bytes, start, end, location.column_units)) {
                     Some(at) => Ok(at),
-                    None => Err(if(location.column_units > units_between(&s.bytes, start, end, 0)) { SourceError::InvalidRange } else { SourceError::InvalidBoundary })
+                    None =>
+                        Err(if(location.column_units > units_between(&s.bytes, start, end, 0)) {
+                            SourceError::InvalidRange
+                        } else { SourceError::InvalidBoundary })
                 }
             }
         }
@@ -161,9 +209,11 @@ impl SourceMap {
         match(SourceMap::source(m, id)) {
             None => Err(SourceError::UnknownSource),
             Some(s) =>
-                if(line < 0 or { line >= len_at(&s.lines) }) { Err(SourceError::InvalidRange) } else {
+                if(line < 0 or { line >= len_at(&s.lines) }) { Err(SourceError::InvalidRange) }
+                else {
                     let start = int_at(&s.lines, line);
-                    let next = if(line + 1 < len_at(&s.lines)) { int_at(&s.lines, line + 1) - 1 } else { len_at(&s.bytes) };
+                    let next = if(line + 1 < len_at(&s.lines)) { int_at(&s.lines, line + 1) - 1 }
+                    else { len_at(&s.bytes) };
                     Ok((start, next))
                 }
         }

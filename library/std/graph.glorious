@@ -18,10 +18,16 @@ pub enum GraphError<N> { Cycle(Cycle<N>), Limit(BudgetExceeded) }
 
 // More onto a stack so that the first of them comes off first.
 fn stacked<N>(stack: &mut Vec<N>, more: &mut Vec<N>) where N: Use<[0, *]> {
-    match(Vec::pop(more)) { Some(last) => Vec::push(stack, last); tail stacked(stack, more), None => () }
+    if(Vec::pop(more)) { last => Vec::push(stack, last); tail stacked(stack, more) };
 }
 
-fn reach<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, stack: &mut Vec<N>, seen: &mut HashSet<N>, out: &mut Vec<N>, budget: &mut StepBudget)
+fn reach<N: Eq + Hash, G: Graph<Node = N>>(
+    graph: &G,
+    stack: &mut Vec<N>,
+    seen: &mut HashSet<N>,
+    out: &mut Vec<N>,
+    budget: &mut StepBudget
+)
     -> Result<(), BudgetExceeded> where N: Use<[0, *]> {
     match(Vec::pop(stack)) {
         None => Ok(()),
@@ -45,11 +51,15 @@ pub fn reachable<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, start: N, budget: 
     Vec::push(&mut stack, start);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    match(reach(graph, &mut stack, &mut seen, &mut out, budget)) { Ok(_) => Ok(out), Err(e) => discard(out); Err(e) }
+    match(reach(graph, &mut stack, &mut seen, &mut out, budget)) {
+        Ok(_) => Ok(out),
+        Err(e) => discard(out); Err(e)
+    }
 }
 
 // The nodes on the way from one of them to the end of the way.
-fn way_from<N: Eq>(way: &Vec<N>, node: N, i: usize, found: Bool, out: &mut Vec<N>) where N: Use<[0, *]> {
+fn way_from<N: Eq>(way: &Vec<N>, node: N, i: usize, found: Bool, out: &mut Vec<N>)
+where N: Use<[0, *]> {
     if(i >= Vec::len(way)) { () } else {
         let at = *Vec::index(way, i);
         let here = found or { at == node };
@@ -62,7 +72,15 @@ fn way_from<N: Eq>(way: &Vec<N>, node: N, i: usize, found: Bool, out: &mut Vec<N
 // nodes done with, each after all it leads to. (A node is being looked at,
 // `1`, or done with, `2`; one met again while being looked at is on a way
 // that comes back to itself.)
-fn visit_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &Vec<N>, i: usize, state: &mut HashMap<N, usize>, done: &mut Vec<N>, way: &mut Vec<N>, budget: &mut StepBudget)
+fn visit_each<N: Eq + Hash, G: Graph<Node = N>>(
+    graph: &G,
+    nodes: &Vec<N>,
+    i: usize,
+    state: &mut HashMap<N, usize>,
+    done: &mut Vec<N>,
+    way: &mut Vec<N>,
+    budget: &mut StepBudget
+)
     -> Result<(), GraphError<N>> where N: Use<[0, *]> {
     if(i >= Vec::len(nodes)) { Ok(()) } else {
         let node = nodes[i];
@@ -70,7 +88,10 @@ fn visit_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &Vec<N>, i: us
             Err(e) => Err(GraphError::Limit(e)),
             Ok(_) => match(state_of(&*state, node)) {
                 Some(2) => visit_each(graph, nodes, i + 1, state, done, way, budget),
-                Some(_) => let mut found = Vec::new(); way_from(&*way, node, 0, false, &mut found); Err(GraphError::Cycle(Cycle { nodes: found })),
+                Some(_) =>
+                    let mut found = Vec::new();
+                    way_from(&*way, node, 0, false, &mut found);
+                    Err(GraphError::Cycle(Cycle { nodes: found })),
                 None =>
                     let next = successors(graph, node);
                     Vec::push(way, node);
@@ -78,7 +99,10 @@ fn visit_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &Vec<N>, i: us
                     let below = visit_each(graph, &next, 0, state, done, way, budget);
                     std::value::discard(Vec::pop(way));
                     match(below) {
-                        Ok(_) => Vec::push(done, node); std::value::discard(HashMap::insert(state, node, 2)); visit_each(graph, nodes, i + 1, state, done, way, budget),
+                        Ok(_) =>
+                            Vec::push(done, node);
+                            std::value::discard(HashMap::insert(state, node, 2));
+                            visit_each(graph, nodes, i + 1, state, done, way, budget),
                         Err(e) => Err(e)
                     }
             }
@@ -86,17 +110,22 @@ fn visit_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &Vec<N>, i: us
     }
 }
 
-fn state_of<N: Eq + Hash>(state: &HashMap<N, usize>, node: N) -> Option<usize> where N: Use<[0, *]> {
+fn state_of<N: Eq + Hash>(state: &HashMap<N, usize>, node: N) -> Option<usize>
+where N: Use<[0, *]> {
     match(HashMap::get(state, &node)) { Some(n) => Some(*n), None => None }
 }
 
 fn copied<'a, N>(nodes: &'a [N], i: usize, out: &mut Vec<N>) where N: Use<[0, *]> {
-    match(nodes.get(i)) { Some(node) => Vec::push(out, *node); tail copied(nodes, i + 1, out), None => () }
+    if(nodes.get(i)) { node => Vec::push(out, *node); tail copied(nodes, i + 1, out) };
 }
 
 // The nodes that can be got to from those given, each before every node it
 // leads to; or nodes that lead round in a circle, where there are some.
-pub fn topological_order<'a, N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &'a [N], budget: &mut StepBudget)
+pub fn topological_order<'a, N: Eq + Hash, G: Graph<Node = N>>(
+    graph: &G,
+    nodes: &'a [N],
+    budget: &mut StepBudget
+)
     -> Result<Vec<N>, GraphError<N>> where N: Use<[0, *]> {
     let mut given = Vec::new();
     copied(nodes, 0, &mut given);
@@ -111,9 +140,18 @@ pub fn topological_order<'a, N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes:
 
 // What is known while the groups are looked for: when each node was first
 // seen, the earliest it can get back to, the nodes not yet in a group.
-struct Search<N> { seen: HashMap<N, i64>, low: HashMap<N, i64>, open: HashMap<N, Bool>, stack: Vec<N>, next: i64, groups: Vec<Vec<N>> }
+struct Search<N> {
+    seen: HashMap<N, i64>,
+    low: HashMap<N, i64>,
+    open: HashMap<N, Bool>,
+    stack: Vec<N>,
+    next: i64,
+    groups: Vec<Vec<N>>
+}
 
-fn number<N: Eq + Hash>(m: &HashMap<N, i64>, node: N) -> i64 where N: Use<[0, *]> { match(HashMap::get(m, &node)) { Some(n) => *n, None => 0 - 1 } }
+fn number<N: Eq + Hash>(m: &HashMap<N, i64>, node: N) -> i64 where N: Use<[0, *]> {
+    match(HashMap::get(m, &node)) { Some(n) => *n, None => 0 - 1 }
+}
 
 fn lower<N: Eq + Hash>(s: &mut Search<N>, node: N, to: i64) where N: Use<[0, *]> {
     if(to < number(&s.low, node)) { std::value::discard(HashMap::insert(&mut s.low, node, to)) };
@@ -121,13 +159,10 @@ fn lower<N: Eq + Hash>(s: &mut Search<N>, node: N, to: i64) where N: Use<[0, *]>
 
 // The nodes at the top of the stack down to one of them, as a group.
 fn closed<N: Eq + Hash>(s: &mut Search<N>, root: N, group: &mut Vec<N>) where N: Use<[0, *]> {
-    match(Vec::pop(&mut s.stack)) {
-        None => (),
-        Some(node) =>
-            std::value::discard(HashMap::insert(&mut s.open, node, false));
-            Vec::push(group, node);
-            if(node == root) { () } else { tail closed(s, root, group) }
-    }
+    if(Vec::pop(&mut s.stack)) { node =>
+        std::value::discard(HashMap::insert(&mut s.open, node, false));
+        Vec::push(group, node);
+        if(node == root) { () } else { tail closed(s, root, group) } };
 }
 
 // A node seen for the first time: numbered, and not yet in a group.
@@ -141,12 +176,19 @@ fn entered<N: Eq + Hash>(s: &mut Search<N>, node: N) where N: Use<[0, *]> {
 }
 
 fn lowered<N: Eq + Hash>(s: &mut Search<N>, from: Option<N>, to: i64) where N: Use<[0, *]> {
-    match(from) { Some(node) => lower(s, node, to), None => () }
+    if(from) { node => lower(s, node, to) };
 }
 
 // Each of the nodes one leads to, in turn. One not seen before is gone into,
 // and is the root of a group if nothing under it gets back above it.
-fn search_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, from: Option<N>, nodes: &Vec<N>, i: usize, s: &mut Search<N>, budget: &mut StepBudget)
+fn search_each<N: Eq + Hash, G: Graph<Node = N>>(
+    graph: &G,
+    from: Option<N>,
+    nodes: &Vec<N>,
+    i: usize,
+    s: &mut Search<N>,
+    budget: &mut StepBudget
+)
     -> Result<(), BudgetExceeded> where N: Use<[0, *]> {
     if(i >= Vec::len(nodes)) { Ok(()) } else {
         let to = nodes[i];
@@ -181,13 +223,27 @@ fn search_each<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, from: Option<N>, nod
 // The nodes that can be got to from those given, in groups: two nodes are
 // in one group when each can be got to from the other. A group comes before
 // any group that leads to it.
-pub fn strongly_connected_components<'a, N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes: &'a [N], budget: &mut StepBudget)
+pub fn strongly_connected_components<'a, N: Eq + Hash, G: Graph<Node = N>>(
+    graph: &G,
+    nodes: &'a [N],
+    budget: &mut StepBudget
+)
     -> Result<Vec<Vec<N>>, BudgetExceeded> where N: Use<[0, *]> {
-    let mut s = Search { seen: HashMap::new(), low: HashMap::new(), open: HashMap::new(), stack: Vec::new(), next: 0, groups: Vec::new() };
+    let mut s = Search {
+        seen: HashMap::new(),
+        low: HashMap::new(),
+        open: HashMap::new(),
+        stack: Vec::new(),
+        next: 0,
+        groups: Vec::new()
+    };
     let mut given = Vec::new();
     copied(nodes, 0, &mut given);
     match(search_each(graph, None, &given, 0, &mut s, budget)) {
-        Ok(_) => match(s) { Search { seen: _, low: _, open: _, stack: _, next: _, groups } => Ok(groups) },
+        Ok(_) =>
+            match(s) {
+                Search { seen: _, low: _, open: _, stack: _, next: _, groups } => Ok(groups)
+            },
         Err(e) => discard(s); Err(e)
     }
 }

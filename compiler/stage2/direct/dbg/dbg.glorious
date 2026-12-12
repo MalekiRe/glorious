@@ -16,7 +16,12 @@ pub struct DbgVarEntry {
     pub fn_id: usize, pub slot: usize, pub arg_idx: usize, pub line: usize,
     pub ty_code: usize, pub is_cell: Bool, pub core_ty: usize, pub st: usize, pub name: String
 }
-pub struct DbgFieldDesc { pub name: String, pub ty_code: usize, pub off_bits: usize, pub size_bits: usize }
+pub struct DbgFieldDesc {
+    pub name: String,
+    pub ty_code: usize,
+    pub off_bits: usize,
+    pub size_bits: usize
+}
 pub enum DbgTypeDesc {
     Ptr(usize),
     Array(usize, usize, usize),
@@ -30,7 +35,13 @@ pub struct DbgTypeCtx {
     pub ctors_of: HashMap<usize, Vec<usize>>
 }
 
-pub fn intern_loc_byte_raw(p: &Source, loc_map: &mut HashMap<usize, usize>, loc_entries: &mut Vec<(usize, usize)>, file: usize, byte: usize) -> usize {
+pub fn intern_loc_byte_raw(
+    p: &Source,
+    loc_map: &mut HashMap<usize, usize>,
+    loc_entries: &mut Vec<(usize, usize)>,
+    file: usize,
+    byte: usize
+) -> usize {
     if(file >= p.files.len()) { return(NO, @intern_loc_byte_raw) };
     let fp = p.files[file].path.as_str();
     if(fp.is_empty() or { fp.starts_with("<") }) { return(NO, @intern_loc_byte_raw) };
@@ -55,9 +66,18 @@ pub fn format_loc_str(p: &Source, file: usize, byte: usize) -> String {
 }
 
 pub fn dbg_basic_ty_code(nm: &str) -> usize {
-    if(nm == "i8") { 1 } else if(nm == "i16") { 2 } else if(nm == "i32") { 3 } else if(nm == "i64") { 4 }
-    else if(nm == "u8") { 5 } else if(nm == "u16") { 6 } else if(nm == "u32") { 7 } else if(nm == "u64") { 8 }
-    else if(nm == "isize") { 9 } else if(nm == "usize") { 10 } else if(nm == "f32") { 11 } else if(nm == "f64") { 12 }
+    if(nm == "i8") { 1 }
+    else if(nm == "i16") { 2 }
+    else if(nm == "i32") { 3 }
+    else if(nm == "i64") { 4 }
+    else if(nm == "u8") { 5 }
+    else if(nm == "u16") { 6 }
+    else if(nm == "u32") { 7 }
+    else if(nm == "u64") { 8 }
+    else if(nm == "isize") { 9 }
+    else if(nm == "usize") { 10 }
+    else if(nm == "f32") { 11 }
+    else if(nm == "f64") { 12 }
     else if(nm == "Bool") { 13 } else if(nm == "char") { 14 } else { 0 }
 }
 
@@ -68,7 +88,8 @@ pub fn dbg_is_unit_st(cx: &Cx, st: usize) -> Bool {
 
 pub fn dbg_is_bool_st(cx: &Cx, bool_decl: usize, st: usize) -> Bool {
     let x = find(&cx.s, st);
-    x != NONE and { cx.s.nodes[x].k == T_CON } and { cx.s.heads[cx.s.nodes[x].h].name.as_str() == "Result" }
+    x != NONE and { cx.s.nodes[x].k == T_CON }
+        and { cx.s.heads[cx.s.nodes[x].h].name.as_str() == "Result" }
         and { cx.s.heads[cx.s.nodes[x].h].decl == bool_decl } and { cx.s.nodes[x].n == 2 }
         and { dbg_is_unit_st(cx, kid(&cx.s, x, 0)) } and { dbg_is_unit_st(cx, kid(&cx.s, x, 1)) }
 }
@@ -79,8 +100,18 @@ pub fn dbg_nat_of_st(cx: &Cx, st: usize, depth: usize) -> Option<usize> {
     if(x == NONE or { cx.s.nodes[x].k != T_CON }) { return(None, @dbg_nat_of_st) };
     let nm = cx.s.heads[cx.s.nodes[x].h].name.as_str();
     if(nm == "Z") { Some(0) }
-    else if(nm == "B0" and { cx.s.nodes[x].n == 1 }) { match(dbg_nat_of_st(cx, kid(&cx.s, x, 0), depth + 1)) { Some(v) => Some(v * 2), None => None } }
-    else if(nm == "B1" and { cx.s.nodes[x].n == 1 }) { match(dbg_nat_of_st(cx, kid(&cx.s, x, 0), depth + 1)) { Some(v) => Some(v * 2 + 1), None => None } }
+    else if(nm == "B0" and { cx.s.nodes[x].n == 1 }) {
+        match(dbg_nat_of_st(cx, kid(&cx.s, x, 0), depth + 1)) {
+            Some(v) => Some(v * 2),
+            None => None
+        }
+    }
+    else if(nm == "B1" and { cx.s.nodes[x].n == 1 }) {
+        match(dbg_nat_of_st(cx, kid(&cx.s, x, 0), depth + 1)) {
+            Some(v) => Some(v * 2 + 1),
+            None => None
+        }
+    }
     else { None }
 }
 
@@ -95,10 +126,11 @@ pub fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> Stri
         if(n.n == 0) { String::from("()") }
         else {
             let mut s = String::from("(");
-            for(0..n.n) { i =>
-                if(i > 0) { s.push_str(", ") };
-                let part = dbg_type_name(cx, bool_decl, kid(&cx.s, x, i), depth + 1);
-                s.push_str(part.as_str())
+            for(0..n.n) {
+                i =>
+                    if(i > 0) { s.push_str(", ") };
+                    let part = dbg_type_name(cx, bool_decl, kid(&cx.s, x, i), depth + 1);
+                    s.push_str(part.as_str())
             };
             s.push(')'); s
         }
@@ -108,8 +140,13 @@ pub fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> Stri
         if(nm == "Result" and { decl == bool_decl } and { n.n == 2 }) {
             let (a0, a1) = (kid(&cx.s, x, 0), kid(&cx.s, x, 1));
             if(dbg_is_unit_st(cx, a0) and { dbg_is_unit_st(cx, a1) }) { String::from("Bool") }
-            else if(dbg_is_unit_st(cx, a1)) { "Option<" + dbg_type_name(cx, bool_decl, a0, depth + 1).as_str() + ">" }
-            else { "Result<" + dbg_type_name(cx, bool_decl, a0, depth + 1).as_str() + ", " + dbg_type_name(cx, bool_decl, a1, depth + 1).as_str() + ">" }
+            else if(dbg_is_unit_st(cx, a1)) {
+                "Option<" + dbg_type_name(cx, bool_decl, a0, depth + 1).as_str() + ">"
+            }
+            else {
+                "Result<" + dbg_type_name(cx, bool_decl, a0, depth + 1).as_str() + ", "
+                    + dbg_type_name(cx, bool_decl, a1, depth + 1).as_str() + ">"
+            }
         } else if(nm == "StrRef") {
             String::from("StrRef")
         } else if(nm == "Fixed" and { n.n >= 2 }) {
@@ -123,16 +160,19 @@ pub fn dbg_type_name(cx: &Cx, bool_decl: usize, st: usize, depth: usize) -> Stri
             if(nm == "PtrMut") { "*mut " + el.as_str() } else { "*" + el.as_str() }
         } else {
             let mut args: Vec<String> = Vec::new();
-            for(0..n.n) { i =>
-                let ak = find(&cx.s, kid(&cx.s, x, i));
-                if(ak != NONE and { cx.s.nodes[ak].k != T_LIFE }) {
-                    Vec::push(&mut args, dbg_type_name(cx, bool_decl, ak, depth + 1))
-                };
+            for(0..n.n) {
+                i =>
+                    let ak = find(&cx.s, kid(&cx.s, x, i));
+                    if(ak != NONE and { cx.s.nodes[ak].k != T_LIFE }) {
+                        Vec::push(&mut args, dbg_type_name(cx, bool_decl, ak, depth + 1))
+                    };
             };
             if(args.len() == 0) { String::from(nm) }
             else {
                 let mut s = "" + nm + "<";
-                for(0..args.len()) { i => if(i > 0) { s.push_str(", ") }; s.push_str(args[i].as_str()) };
+                for(0..args.len()) {
+                    i => if(i > 0) { s.push_str(", ") }; s.push_str(args[i].as_str())
+                };
                 s.push('>'); s
             }
         }
@@ -155,16 +195,25 @@ pub fn dbg_ctor_field_names(p: &Source, ctor_decl: usize) -> Vec<String> {
     let (file, node) = (p.decls[ctor_decl].file, p.decls[ctor_decl].node);
     if(file != NAMES_NO) {
         let t = ftree(p, file);
-        if(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
-            let named = t.nodes[h].kind == Kind::RecordFields;
-            let mut fi = 0usize;
-            each_kid(t, h) { raw_fn =>
-                let fn_n = Tree::inner_item(t, raw_fn);
-                if(t.nodes[fn_n].kind == Kind::Field) {
-                    Vec::push(&mut out, if(named) { String::from(Tree::name_text(t, fn_n)) } else { fi.to_string() });
-                    fi = fi + 1
-                };
-            }
+        if(match(Tree::child(t, node, Kind::RecordFields)) {
+            Some(r) => Some(r),
+            None => Tree::child(t, node, Kind::TupleFields)
+        }) {
+            h =>
+                let named = t.nodes[h].kind == Kind::RecordFields;
+                let mut fi = 0usize;
+                each_kid(t, h) {
+                    raw_fn =>
+                        let fn_n = Tree::inner_item(t, raw_fn);
+                        if(t.nodes[fn_n].kind == Kind::Field) {
+                            Vec::push(
+                                &mut out,
+                                if(named) { String::from(Tree::name_text(t, fn_n)) }
+                                else { fi.to_string() }
+                            );
+                            fi = fi + 1
+                        };
+                }
         };
     };
     out
@@ -174,7 +223,10 @@ fn dbg_ptr_code_of(dt: &mut DbgTypeCtx, el_tc: usize) -> usize {
     if(el_tc >= 1 and { el_tc <= 14 }) { 16 + el_tc }
     else if(el_tc >= 32) {
         let pk = "P:" + el_tc;
-        match(HashMap::get(&dt.by_key, &pk)) { Some(tc) => *tc, None => dbg_push_type(dt, pk, DbgTypeDesc::Ptr(el_tc)) }
+        match(HashMap::get(&dt.by_key, &pk)) {
+            Some(tc) => *tc,
+            None => dbg_push_type(dt, pk, DbgTypeDesc::Ptr(el_tc))
+        }
     } else { 15 }
 }
 
@@ -193,8 +245,22 @@ pub fn intern_dbg_type(
             match(HashMap::get(&dt.by_key, &bkey)) {
                 Some(tc) => return(*tc, @intern_dbg_type),
                 None =>
-                    let fs = Vec::from_array([DbgFieldDesc { name: String::from("__tag"), ty_code: 5, off_bits: 0, size_bits: 8 }]);
-                    return(dbg_push_type(dt, bkey, DbgTypeDesc::Struct(String::from("Bool"), 8, 8, fs)), @intern_dbg_type)
+                    let fs = Vec::from_array([
+                        DbgFieldDesc {
+                            name: String::from("__tag"),
+                            ty_code: 5,
+                            off_bits: 0,
+                            size_bits: 8
+                        }
+                    ]);
+                    return(
+                        dbg_push_type(
+                            dt,
+                            bkey,
+                            DbgTypeDesc::Struct(String::from("Bool"), 8, 8, fs)
+                        ),
+                        @intern_dbg_type
+                    )
             }
         }
     };
@@ -204,8 +270,21 @@ pub fn intern_dbg_type(
     };
     if(n.k == T_REF and { n.n >= 1 }) {
         let inner_st = find(&cx.s, kid(&cx.s, x, 0));
-        let inner_core = if(core_ty < types.tys.len()) { match(types.tys[core_ty]) { Ty::Ref(c) => c, _ => 0 } } else { 0 };
-        let el_tc = intern_dbg_type(p, cx, prog, types, cache, dt, inner_core, inner_st, true, depth + 1);
+        let inner_core = if(core_ty < types.tys.len()) {
+            match(types.tys[core_ty]) { Ty::Ref(c) => c, _ => 0 }
+        } else { 0 };
+        let el_tc = intern_dbg_type(
+            p,
+            cx,
+            prog,
+            types,
+            cache,
+            dt,
+            inner_core,
+            inner_st,
+            true,
+            depth + 1
+        );
         dbg_ptr_code_of(dt, el_tc)
     } else if(n.k == T_TUPLE) {
         if(n.n == 0 or { core_ty >= types.tys.len() }) { return(0, @intern_dbg_type) };
@@ -221,16 +300,36 @@ pub fn intern_dbg_type(
         let mut fields: Vec<DbgFieldDesc> = Vec::new();
         let nf = if(n.n < ty_fs.len) { n.n } else { ty_fs.len };
         let nf2 = if(nf < lay_fs.len) { nf } else { lay_fs.len };
-        for(0..nf2) { fi =>
-            let f_core = types.lists[ty_fs.start + fi];
-            let f_st = find(&cx.s, kid(&cx.s, x, fi));
-            let f_laid = lay_of(prog, types, cache, f_core);
-            if(f_laid.size > 0) {
-                let f_off = prog.lay_fields[lay_fs.start + fi].0;
-                let ftc0 = intern_dbg_type(p, cx, prog, types, cache, dt, f_core, f_st, true, depth + 1);
-                let ftc = if(ftc0 > 0) { ftc0 } else { dbg_fallback_tc_for_size(f_laid.size) };
-                Vec::push(&mut fields, DbgFieldDesc { name: fi.to_string(), ty_code: ftc, off_bits: f_off * 8, size_bits: f_laid.size * 8 })
-            };
+        for(0..nf2) {
+            fi =>
+                let f_core = types.lists[ty_fs.start + fi];
+                let f_st = find(&cx.s, kid(&cx.s, x, fi));
+                let f_laid = lay_of(prog, types, cache, f_core);
+                if(f_laid.size > 0) {
+                    let f_off = prog.lay_fields[lay_fs.start + fi].0;
+                    let ftc0 = intern_dbg_type(
+                        p,
+                        cx,
+                        prog,
+                        types,
+                        cache,
+                        dt,
+                        f_core,
+                        f_st,
+                        true,
+                        depth + 1
+                    );
+                    let ftc = if(ftc0 > 0) { ftc0 } else { dbg_fallback_tc_for_size(f_laid.size) };
+                    Vec::push(
+                        &mut fields,
+                        DbgFieldDesc {
+                            name: fi.to_string(),
+                            ty_code: ftc,
+                            off_bits: f_off * 8,
+                            size_bits: f_laid.size * 8
+                        }
+                    )
+                };
         };
         HashMap::insert(&mut dt.visiting, clone(&key), false);
         dbg_push_type(dt, key, DbgTypeDesc::Struct(tname, laid.size * 8, laid.align * 8, fields))
@@ -239,9 +338,24 @@ pub fn intern_dbg_type(
         if((nm == "Ptr" or { nm == "PtrMut" }) and { n.n >= 1 }) {
             let inner_st = find(&cx.s, kid(&cx.s, x, 0));
             let inner_core = if(core_ty < types.tys.len()) {
-                match(types.tys[core_ty]) { Ty::Data(_, args_s) => if(args_s.len >= 1) { types.lists[args_s.start] } else { 0 }, _ => 0 }
+                match(types.tys[core_ty]) {
+                    Ty::Data(_, args_s) =>
+                        if(args_s.len >= 1) { types.lists[args_s.start] } else { 0 },
+                    _ => 0
+                }
             } else { 0 };
-            let el_tc = intern_dbg_type(p, cx, prog, types, cache, dt, inner_core, inner_st, true, depth + 1);
+            let el_tc = intern_dbg_type(
+                p,
+                cx,
+                prog,
+                types,
+                cache,
+                dt,
+                inner_core,
+                inner_st,
+                true,
+                depth + 1
+            );
             dbg_ptr_code_of(dt, el_tc)
         } else if(nm == "Fixed" and { core_ty < types.tys.len() }) {
             match(types.tys[core_ty]) {
@@ -249,23 +363,40 @@ pub fn intern_dbg_type(
                     if(dname == FIXED_NAME and { args_s.len >= 2 }) {
                         let el_core = types.lists[args_s.start];
                         let n_ty = types.lists[args_s.start + 1];
-                        let cnt = match(types.tys[n_ty]) { Ty::Data(raw, _) => if(raw >= LEN_BASE) { raw - LEN_BASE } else { 0 }, _ => 0 };
+                        let cnt = match(types.tys[n_ty]) {
+                            Ty::Data(raw, _) => if(raw >= LEN_BASE) { raw - LEN_BASE } else { 0 },
+                            _ => 0
+                        };
                         let laid = lay_of(prog, types, cache, core_ty);
                         let el_st = if(n.n >= 1) { find(&cx.s, kid(&cx.s, x, 0)) } else { NONE };
-                        let el_tc0 = intern_dbg_type(p, cx, prog, types, cache, dt, el_core, el_st, true, depth + 1);
+                        let el_tc0 = intern_dbg_type(
+                            p,
+                            cx,
+                            prog,
+                            types,
+                            cache,
+                            dt,
+                            el_core,
+                            el_st,
+                            true,
+                            depth + 1
+                        );
                         let el_tc = if(el_tc0 > 0) { el_tc0 } else { 5 };
                         let ak = "A:" + el_tc + ":" + cnt + ":" + laid.size;
                         match(HashMap::get(&dt.by_key, &ak)) {
                             Some(tc) => *tc,
-                            None => dbg_push_type(dt, ak, DbgTypeDesc::Array(el_tc, cnt, laid.size * 8))
+                            None =>
+                                dbg_push_type(dt, ak, DbgTypeDesc::Array(el_tc, cnt, laid.size * 8))
                         }
                     } else { 0 },
                 _ => 0
             }
         } else {
             let decl = cx.s.heads[n.h].decl;
-            let tdecl = if(decl != NONE and { p.decls[decl].kind == K_CTOR } and { p.decls[decl].owner != NAMES_NO }) { p.decls[decl].owner } else { decl };
-            if(tdecl == NONE or { p.decls[tdecl].kind != K_TYPE } or { core_ty >= types.tys.len() }) { return(0, @intern_dbg_type) };
+            let tdecl = if(decl != NONE and { p.decls[decl].kind == K_CTOR }
+                and { p.decls[decl].owner != NAMES_NO }) { p.decls[decl].owner } else { decl };
+            if(tdecl == NONE or { p.decls[tdecl].kind != K_TYPE }
+                or { core_ty >= types.tys.len() }) { return(0, @intern_dbg_type) };
             let laid = lay_of(prog, types, cache, core_ty);
             if(laid.size == 0) { return(0, @intern_dbg_type) };
             let tname = dbg_type_name(cx, dt.bool_decl, x, 0);
@@ -273,8 +404,11 @@ pub fn intern_dbg_type(
             if(HashMap::get(&dt.by_key, &key)) { tc => return(*tc, @intern_dbg_type) };
             if(HashMap::get_or(&dt.visiting, &key, false)) { return(0, @intern_dbg_type) };
             HashMap::insert(&mut dt.visiting, clone(&key), true);
-            let t_cs = match(find_data(types, core_ty)) { Some(cs) => cs, None => empty() };
-            let ctors = match(HashMap::get(&dt.ctors_of, &tdecl)) { Some(v) => clone(v), None => Vec::new() };
+            let t_cs = find_data(types, core_ty) else { empty() };
+            let ctors = match(HashMap::get(&dt.ctors_of, &tdecl)) {
+                Some(v) => clone(v),
+                None => Vec::new()
+            };
             let type_args = parts(&cx.s, x);
             let res_tc = match(prog.lays[laid.lay]) {
                 Lay::Fields(_, lay_fs) =>
@@ -282,65 +416,160 @@ pub fn intern_dbg_type(
                     let (fnames, ftys) = if(ctors.len() >= 1) {
                         let cd = ctors[0];
                         let ci = ctor_info(p, cx, cd);
-                        let ftup = if(type_args.len() > 0) { subst(&mut cx.s, ci.fields, &type_args) } else { ci.fields };
+                        let ftup = if(type_args.len() > 0) {
+                            subst(&mut cx.s, ci.fields, &type_args)
+                        } else { ci.fields };
                         (dbg_ctor_field_names(p, cd), parts(&cx.s, find(&cx.s, ftup)))
                     } else { (Vec::new(), Vec::new()) };
                     let mut fields: Vec<DbgFieldDesc> = Vec::new();
                     let nf = if(ty_fs.len < lay_fs.len) { ty_fs.len } else { lay_fs.len };
-                    for(0..nf) { fi =>
-                        let f_core = types.lists[ty_fs.start + fi];
-                        let f_st = if(fi < ftys.len()) { find(&cx.s, ftys[fi]) } else { NONE };
-                        let f_laid = lay_of(prog, types, cache, f_core);
-                        if(f_laid.size > 0) {
-                            let f_off = prog.lay_fields[lay_fs.start + fi].0;
-                            let ftc0 = intern_dbg_type(p, cx, prog, types, cache, dt, f_core, f_st, true, depth + 1);
-                            let ftc = if(ftc0 > 0) { ftc0 } else { dbg_fallback_tc_for_size(f_laid.size) };
-                            let fname = if(fi < fnames.len()) { clone(&fnames[fi]) } else { fi.to_string() };
-                            Vec::push(&mut fields, DbgFieldDesc { name: fname, ty_code: ftc, off_bits: f_off * 8, size_bits: f_laid.size * 8 })
-                        };
-                    };
-                    dbg_push_type(dt, clone(&key), DbgTypeDesc::Struct(tname, laid.size * 8, laid.align * 8, fields)),
-                Lay::Tagged(lay_cs) =>
-                    let is_opt = tdecl == dt.bool_decl and { tname.as_str().starts_with("Option<") };
-                    let mut fields: Vec<DbgFieldDesc> = Vec::new();
-                    match(niche_of_tagged(prog, lay_cs)) {
-                        Niche::NoNiche =>
-                            Vec::push(&mut fields, DbgFieldDesc { name: String::from("__tag"), ty_code: 5, off_bits: 0, size_bits: 8 }),
-                        Niche::NullPtr(_, _, boff) =>
-                            Vec::push(&mut fields, DbgFieldDesc { name: String::from("__niche_null_ptr"), ty_code: 10, off_bits: boff * 8, size_bits: 64 }),
-                        Niche::TagByte(_, boff, btag) =>
-                            Vec::push(&mut fields, DbgFieldDesc { name: "__niche_tag_" + btag, ty_code: 5, off_bits: boff * 8, size_bits: 8 })
-                    };
-                    let nv = if(lay_cs.len < t_cs.len) { lay_cs.len } else { t_cs.len };
-                    for(0..nv) { vi =>
-                        let v_lay_fs = prog.lay_ctors[lay_cs.start + vi].1;
-                        let v_ty_fs = types.ctors[t_cs.start + vi].1;
-                        let vname = if(is_opt and { vi == 0 }) { String::from("Some") }
-                            else if(is_opt and { vi == 1 }) { String::from("None") }
-                            else if(vi < ctors.len()) { clone(&p.decls[ctors[vi]].name) }
-                            else { "Variant" + vi };
-                        let ftys = if(vi < ctors.len()) {
-                            let ci = ctor_info(p, cx, ctors[vi]);
-                            let ftup = if(type_args.len() > 0) { subst(&mut cx.s, ci.fields, &type_args) } else { ci.fields };
-                            parts(&cx.s, find(&cx.s, ftup))
-                        } else { Vec::new() };
-                        let nf = if(v_ty_fs.len < v_lay_fs.len) { v_ty_fs.len } else { v_lay_fs.len };
-                        let mut nz = 0usize;
-                        for(0..nf) { fi => if(lay_of(prog, types, cache, types.lists[v_ty_fs.start + fi]).size > 0) { nz = nz + 1 }; };
-                        for(0..nf) { fi =>
-                            let f_core = types.lists[v_ty_fs.start + fi];
+                    for(0..nf) {
+                        fi =>
+                            let f_core = types.lists[ty_fs.start + fi];
                             let f_st = if(fi < ftys.len()) { find(&cx.s, ftys[fi]) } else { NONE };
                             let f_laid = lay_of(prog, types, cache, f_core);
                             if(f_laid.size > 0) {
-                                let f_off = prog.lay_fields[v_lay_fs.start + fi].0;
-                                let ftc0 = intern_dbg_type(p, cx, prog, types, cache, dt, f_core, f_st, true, depth + 1);
-                                let ftc = if(ftc0 > 0) { ftc0 } else { dbg_fallback_tc_for_size(f_laid.size) };
-                                let fname = if(nz == 1) { clone(&vname) } else { vname.as_str() + "_" + fi };
-                                Vec::push(&mut fields, DbgFieldDesc { name: fname, ty_code: ftc, off_bits: f_off * 8, size_bits: f_laid.size * 8 })
+                                let f_off = prog.lay_fields[lay_fs.start + fi].0;
+                                let ftc0 = intern_dbg_type(
+                                    p,
+                                    cx,
+                                    prog,
+                                    types,
+                                    cache,
+                                    dt,
+                                    f_core,
+                                    f_st,
+                                    true,
+                                    depth + 1
+                                );
+                                let ftc = if(ftc0 > 0) { ftc0 } else {
+                                    dbg_fallback_tc_for_size(f_laid.size)
+                                };
+                                let fname = if(fi < fnames.len()) { clone(&fnames[fi]) }
+                                else { fi.to_string() };
+                                Vec::push(
+                                    &mut fields,
+                                    DbgFieldDesc {
+                                        name: fname,
+                                        ty_code: ftc,
+                                        off_bits: f_off * 8,
+                                        size_bits: f_laid.size * 8
+                                    }
+                                )
                             };
-                        }
                     };
-                    dbg_push_type(dt, clone(&key), DbgTypeDesc::Struct(tname, laid.size * 8, laid.align * 8, fields)),
+                    dbg_push_type(
+                        dt,
+                        clone(&key),
+                        DbgTypeDesc::Struct(tname, laid.size * 8, laid.align * 8, fields)
+                    ),
+                Lay::Tagged(lay_cs) =>
+                    let is_opt = tdecl == dt.bool_decl
+                        and { tname.as_str().starts_with("Option<") };
+                    let mut fields: Vec<DbgFieldDesc> = Vec::new();
+                    match(niche_of_tagged(prog, lay_cs)) {
+                        Niche::NoNiche =>
+                            Vec::push(
+                                &mut fields,
+                                DbgFieldDesc {
+                                    name: String::from("__tag"),
+                                    ty_code: 5,
+                                    off_bits: 0,
+                                    size_bits: 8
+                                }
+                            ),
+                        Niche::NullPtr(_, _, boff) =>
+                            Vec::push(
+                                &mut fields,
+                                DbgFieldDesc {
+                                    name: String::from("__niche_null_ptr"),
+                                    ty_code: 10,
+                                    off_bits: boff * 8,
+                                    size_bits: 64
+                                }
+                            ),
+                        Niche::TagByte(_, boff, btag) =>
+                            Vec::push(
+                                &mut fields,
+                                DbgFieldDesc {
+                                    name: "__niche_tag_" + btag,
+                                    ty_code: 5,
+                                    off_bits: boff * 8,
+                                    size_bits: 8
+                                }
+                            )
+                    };
+                    let nv = if(lay_cs.len < t_cs.len) { lay_cs.len } else { t_cs.len };
+                    for(0..nv) {
+                        vi =>
+                            let v_lay_fs = prog.lay_ctors[lay_cs.start + vi].1;
+                            let v_ty_fs = types.ctors[t_cs.start + vi].1;
+                            let vname = if(is_opt and { vi == 0 }) { String::from("Some") }
+                            else if(is_opt and { vi == 1 }) { String::from("None") }
+                            else if(vi < ctors.len()) { clone(&p.decls[ctors[vi]].name) }
+                            else { "Variant" + vi };
+                            let ftys = if(vi < ctors.len()) {
+                                let ci = ctor_info(p, cx, ctors[vi]);
+                                let ftup = if(type_args.len() > 0) {
+                                    subst(&mut cx.s, ci.fields, &type_args)
+                                } else { ci.fields };
+                                parts(&cx.s, find(&cx.s, ftup))
+                            } else { Vec::new() };
+                            let nf = if(v_ty_fs.len < v_lay_fs.len) { v_ty_fs.len }
+                            else { v_lay_fs.len };
+                            let mut nz = 0usize;
+                            for(0..nf) {
+                                fi =>
+                                    if(lay_of(
+                                        prog,
+                                        types,
+                                        cache,
+                                        types.lists[v_ty_fs.start + fi]
+                                    ).size > 0) { nz = nz + 1 };
+                            };
+                            for(0..nf) {
+                                fi =>
+                                    let f_core = types.lists[v_ty_fs.start + fi];
+                                    let f_st = if(fi < ftys.len()) { find(&cx.s, ftys[fi]) }
+                                    else { NONE };
+                                    let f_laid = lay_of(prog, types, cache, f_core);
+                                    if(f_laid.size > 0) {
+                                        let f_off = prog.lay_fields[v_lay_fs.start + fi].0;
+                                        let ftc0 = intern_dbg_type(
+                                            p,
+                                            cx,
+                                            prog,
+                                            types,
+                                            cache,
+                                            dt,
+                                            f_core,
+                                            f_st,
+                                            true,
+                                            depth + 1
+                                        );
+                                        let ftc = if(ftc0 > 0) { ftc0 } else {
+                                            dbg_fallback_tc_for_size(f_laid.size)
+                                        };
+                                        let fname = if(nz == 1) { clone(&vname) } else {
+                                            vname.as_str() + "_" + fi
+                                        };
+                                        Vec::push(
+                                            &mut fields,
+                                            DbgFieldDesc {
+                                                name: fname,
+                                                ty_code: ftc,
+                                                off_bits: f_off * 8,
+                                                size_bits: f_laid.size * 8
+                                            }
+                                        )
+                                    };
+                            }
+                    };
+                    dbg_push_type(
+                        dt,
+                        clone(&key),
+                        DbgTypeDesc::Struct(tname, laid.size * 8, laid.align * 8, fields)
+                    ),
                 Lay::Addr => 15,
                 Lay::Pointer => 15,
                 Lay::Boxed(_) => 15,
@@ -361,44 +590,91 @@ pub fn emit_dbg_metadata(
         types: Vec::new(), by_key: HashMap::new(), visiting: HashMap::new(),
         bool_decl: dbg_bool_decl, ctors_of: dbg_ctors_of
     };
-    for(0..dbg_vars.len()) { i =>
-        if((dbg_vars[i].ty_code == 0 or { dbg_vars[i].ty_code == 15 }) and { dbg_vars[i].st != NONE }) {
-            let tc = intern_dbg_type(p, cx, prog, types, cache, &mut dt_ctx, dbg_vars[i].core_ty, dbg_vars[i].st, false, 0);
-            if(tc > 0) { dbg_vars[i].ty_code = tc };
-        };
+    for(0..dbg_vars.len()) {
+        i =>
+            if((dbg_vars[i].ty_code == 0 or { dbg_vars[i].ty_code == 15 })
+                and { dbg_vars[i].st != NONE }) {
+                let tc = intern_dbg_type(
+                    p,
+                    cx,
+                    prog,
+                    types,
+                    cache,
+                    &mut dt_ctx,
+                    dbg_vars[i].core_ty,
+                    dbg_vars[i].st,
+                    false,
+                    0
+                );
+                if(tc > 0) { dbg_vars[i].ty_code = tc };
+            };
     };
-    for(0..dt_ctx.types.len()) { ti =>
-        let s = match(&dt_ctx.types[ti]) {
-            DbgTypeDesc::Ptr(el) => "__glo_dt:" + ti + "|P|" + *el,
-            DbgTypeDesc::Array(el, cnt, tbits) => "__glo_dt:" + ti + "|A|" + *el + "|" + *cnt + "|" + *tbits,
-            DbgTypeDesc::Struct(nm, sbits, abits, fs) =>
-                let mut st = "__glo_dt:" + ti + "|S|" + *sbits + "|" + *abits + "|" + nm.as_str() + "|";
-                for(0..fs.len()) { fi =>
-                    let fld = &fs[fi];
-                    if(fi > 0) { st.push(';') };
-                    push_parts(&mut st, (fld.name.as_str(), ",", fld.ty_code, ",", fld.off_bits, ",", fld.size_bits))
-                };
-                st
-        };
-        Vec::push(&mut prog.texts, s)
+    for(0..dt_ctx.types.len()) {
+        ti =>
+            let s = match(&dt_ctx.types[ti]) {
+                DbgTypeDesc::Ptr(el) => "__glo_dt:" + ti + "|P|" + *el,
+                DbgTypeDesc::Array(el, cnt, tbits) =>
+                    "__glo_dt:" + ti + "|A|" + *el + "|" + *cnt + "|" + *tbits,
+                DbgTypeDesc::Struct(nm, sbits, abits, fs) =>
+                    let mut st = "__glo_dt:" + ti + "|S|" + *sbits + "|" + *abits + "|"
+                        + nm.as_str() + "|";
+                    for(0..fs.len()) {
+                        fi =>
+                            let fld = &fs[fi];
+                            if(fi > 0) { st.push(';') };
+                            push_parts(
+                                &mut st,
+                                (
+                                    fld.name.as_str(),
+                                    ",",
+                                    fld.ty_code,
+                                    ",",
+                                    fld.off_bits,
+                                    ",",
+                                    fld.size_bits
+                                )
+                            )
+                    };
+                    st
+            };
+            Vec::push(&mut prog.texts, s)
     };
     let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut fn_order: Vec<usize> = Vec::new();
-    for(0..dbg_vars.len()) { i =>
-        let fid = dbg_vars[i].fn_id;
-        if(not(HashMap::contains_key(&by_fn, &fid))) { Vec::push(&mut fn_order, fid) };
-        HashMap::push_at(&mut by_fn, fid, i)
+    for(0..dbg_vars.len()) {
+        i =>
+            let fid = dbg_vars[i].fn_id;
+            if(not(HashMap::contains_key(&by_fn, &fid))) { Vec::push(&mut fn_order, fid) };
+            HashMap::push_at(&mut by_fn, fid, i)
     };
-    for(0..fn_order.len()) { oi =>
-        let fid = fn_order[oi];
-        if(HashMap::get(&by_fn, &fid)) { idxs =>
-            let mut s = "__glo_dv:" + fid + "|";
-            for(0..idxs.len()) { k =>
-                let v = &dbg_vars[idxs[k]];
-                if(k > 0) { s.push(';') };
-                push_parts(&mut s, (v.slot, ",", v.arg_idx, ",", v.line, ",", v.ty_code, ",", if(v.is_cell) { 1usize } else { 0usize }, ",", v.name.as_str()))
+    for(0..fn_order.len()) {
+        oi =>
+            let fid = fn_order[oi];
+            if(HashMap::get(&by_fn, &fid)) {
+                idxs =>
+                    let mut s = "__glo_dv:" + fid + "|";
+                    for(0..idxs.len()) {
+                        k =>
+                            let v = &dbg_vars[idxs[k]];
+                            if(k > 0) { s.push(';') };
+                            push_parts(
+                                &mut s,
+                                (
+                                    v.slot,
+                                    ",",
+                                    v.arg_idx,
+                                    ",",
+                                    v.line,
+                                    ",",
+                                    v.ty_code,
+                                    ",",
+                                    if(v.is_cell) { 1usize } else { 0usize },
+                                    ",",
+                                    v.name.as_str()
+                                )
+                            )
+                    };
+                    Vec::push(&mut prog.texts, s)
             };
-            Vec::push(&mut prog.texts, s)
-        };
     }
 }

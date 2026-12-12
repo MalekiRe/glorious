@@ -13,8 +13,10 @@ fn saxpy_relu4(a: F32x4, x: F32x4, y: F32x4) -> F32x4 {
 
 #[gpu_kernel]
 pub fn gpu_simd_relu(a: f32, x_ptr: u64, y_ptr: u64, n4: u32) {
-    let x: GpuSlice<F32x4> = GpuSlice::new(x_ptr, n4);
-    let y: GpuMutSlice<F32x4> = GpuMutSlice::new(y_ptr, n4);
+    // SAFETY: Host launcher guarantees `x_ptr` and `y_ptr` are valid non-aliasing device buffers of length `n4`.
+    let (x, y): (GpuSlice<F32x4>, GpuMutSlice<F32x4>) = unsafe {
+        (GpuSlice::new(x_ptr, n4), GpuMutSlice::new(y_ptr, n4))
+    };
     let i = global_id_x();
     if(i < n4) {
         y.set(i, saxpy_relu4(F32x4::splat(a), x.get(i), y.get(i)))
@@ -26,6 +28,8 @@ fn main() / {Console} {
     let x = F32x4::new(-5.0f32, 3.0f32, -1.0f32, 4.0f32);
     let y = F32x4::new(4.0f32, 10.0f32, 5.0f32, -2.0f32);
     let out = saxpy_relu4(a, x, y); // [0, 16, 3, 6]
-    println("F32x4 ReLU(2*x+y) = [" + (out.x as i64).to_string() + ", " + (out.y as i64).to_string() + ", " + (out.z as i64).to_string() + ", " + (out.w as i64).to_string() + "]");
-    println("reduce_add = " + (out.reduce_add() as i64).to_string() + ", dot(x, y) = " + (x.dot(y) as i64).to_string())
+    println("F32x4 ReLU(2*x+y) = [" + (out.x as i64).to_string() + ", " + (out.y as i64).to_string()
+        + ", " + (out.z as i64).to_string() + ", " + (out.w as i64).to_string() + "]");
+    println("reduce_add = " + (out.reduce_add() as i64).to_string() + ", dot(x, y) = "
+        + (x.dot(y) as i64).to_string())
 }

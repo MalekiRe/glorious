@@ -9,8 +9,9 @@ use std::vec::{Vec};
 pub fn line_starts(src: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     Vec::push(&mut out, 0);
-    for(0..src.len()) { i =>
-        if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) };
+    for(0..src.len()) {
+        i =>
+            if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) };
     };
     out
 }
@@ -35,7 +36,8 @@ pub fn utf16_between(src: &[u8], from: usize, to: usize) -> usize {
         let b = int(src[i]);
         // (A character's first byte counts, one of four bytes twice; the
         // bytes that continue one do not.)
-        if(b < 128 or { b >= 192 and { b < 240 } }) { n = n + 1 } else if(b >= 240) { n = n + 2 } else { () };
+        if(b < 128 or { b >= 192 and { b < 240 } }) { n = n + 1 }
+        else if(b >= 240) { n = n + 2 } else { () };
         i = i + 1
     };
     n
@@ -51,7 +53,8 @@ pub fn position(src: &[u8], starts: &Vec<usize>, at: usize) -> (usize, usize) {
 // Where a line ends, its line feed not in it (nor a carriage return before
 // that).
 pub fn line_end(src: &[u8], starts: &Vec<usize>, line: usize) -> usize {
-    let mut end = if(line + 1 < Vec::len(starts)) { *Vec::index(starts, line + 1) - 1 } else { src.len() };
+    let mut end = if(line + 1 < Vec::len(starts)) { *Vec::index(starts, line + 1) - 1 }
+    else { src.len() };
     if(end > *Vec::index(starts, line) and { int(src[end - 1]) == 13 }) { end = end - 1 };
     end
 }
@@ -61,7 +64,8 @@ pub fn line_end(src: &[u8], starts: &Vec<usize>, line: usize) -> usize {
 // where the text is; a column inside a character (between the two units
 // of one of four bytes) at that character's start.
 pub fn byte_of(src: &[u8], starts: &Vec<usize>, line: i64, character: i64) -> usize {
-    if(line < 0) { 0 } else if((line as usize) >= Vec::len(starts)) { src.len() } else {
+    if(line < 0) { 0 }
+    else if((line as usize) >= Vec::len(starts)) { src.len() } else {
         let l = line as usize;
         let end = line_end(src, starts, l);
         let mut i = *Vec::index(starts, l);
@@ -80,7 +84,8 @@ pub fn byte_of(src: &[u8], starts: &Vec<usize>, line: i64, character: i64) -> us
 // line's end where the line is shorter, the text's where the text is.
 pub fn byte_at(src: &[u8], starts: &Vec<usize>, line: i64, col: i64) -> usize {
     let n = Vec::len(starts);
-    if(line < 1) { 0 } else if((line as usize) > n) { src.len() } else {
+    if(line < 1) { 0 }
+    else if((line as usize) > n) { src.len() } else {
         let l = (line - 1) as usize;
         let end = line_end(src, starts, l);
         let mut i = *Vec::index(starts, l);
@@ -112,7 +117,8 @@ pub fn uri_path(uri: &str) -> Option<String> {
         while({ i < b.len() and { int(b[i]) != 47 } }) { i = i + 1 };
         while({ i < b.len() }) {
             let c = int(b[i]);
-            if(c == 37 and { i + 2 < b.len() } and { hex(int(b[i + 1])) >= 0 } and { hex(int(b[i + 2])) >= 0 }) {
+            if(c == 37 and { i + 2 < b.len() } and { hex(int(b[i + 1])) >= 0 }
+                and { hex(int(b[i + 2])) >= 0 }) {
                 Vec::push(&mut out, u8(hex(int(b[i + 1])) * 16 + hex(int(b[i + 2]))));
                 i = i + 3
             } else { Vec::push(&mut out, b[i]); i = i + 1 }
@@ -122,5 +128,7 @@ pub fn uri_path(uri: &str) -> Option<String> {
 }
 
 fn hex(b: i64) -> i64 {
-    if(b >= 48 and { b <= 57 }) { b - 48 } else if(b >= 97 and { b <= 102 }) { b - 87 } else if(b >= 65 and { b <= 70 }) { b - 55 } else { 0 - 1 }
+    if(b >= 48 and { b <= 57 }) { b - 48 }
+    else if(b >= 97 and { b <= 102 }) { b - 87 }
+    else if(b >= 65 and { b <= 70 }) { b - 55 } else { 0 - 1 }
 }

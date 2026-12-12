@@ -8,7 +8,9 @@ enum List { Nil, Cons(i64, List) }
 
 // A list holds a list, so one is used once; a copy is made, link by link.
 impl Clone for List {
-    fn clone(list: &List) -> List { match(list) { &Nil => Nil, &Cons(head, rest) => Cons(*head, rest.clone()) } }
+    fn clone(list: &List) -> List {
+        match(list) { &Nil => Nil, &Cons(head, rest) => Cons(*head, rest.clone()) }
+    }
 }
 
 fn append(a: List, b: List) -> List {

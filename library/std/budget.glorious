@@ -17,7 +17,9 @@ impl StepBudget {
     pub fn remaining(b: &Self) -> i64 { b.left }
     // So many taken, or none of them if that is more than are left.
     pub fn charge(b: &mut Self, steps: i64) -> Result<(), BudgetExceeded> {
-        if(steps < 0 or { steps > b.left }) { Err(BudgetExceeded { kind: BudgetKind::Steps, requested: steps, remaining: b.left }) }
+        if(steps < 0 or { steps > b.left }) {
+            Err(BudgetExceeded { kind: BudgetKind::Steps, requested: steps, remaining: b.left })
+        }
         else { b.left = b.left - steps; Ok(()) }
     }
 }
@@ -30,18 +32,36 @@ impl Use<[1, 1]> for MemoryCharge {}
 
 impl MemoryBudget {
     // (`id` tells this budget's charges from another's: a release checks it.)
-    pub fn new(limit: i64) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: 0 } }
-    pub fn named(limit: i64, id: i64) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: id } }
+    pub fn new(limit: i64) -> Self {
+        Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: 0 }
+    }
+    pub fn named(limit: i64, id: i64) -> Self {
+        Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: id }
+    }
     pub fn remaining(b: &Self) -> i64 { b.left }
     pub fn charge(b: &mut Self, bytes: i64) -> Result<MemoryCharge, BudgetExceeded> {
-        if(bytes < 0 or { bytes > b.left }) { Err(BudgetExceeded { kind: BudgetKind::Memory, requested: bytes, remaining: b.left }) }
-        else { b.left = b.left - bytes; b.out = b.out + bytes; Ok(MemoryCharge { bytes: bytes, of: b.id }) }
+        if(bytes < 0 or { bytes > b.left }) {
+            Err(BudgetExceeded { kind: BudgetKind::Memory, requested: bytes, remaining: b.left })
+        }
+        else {
+            b.left = b.left - bytes;
+            b.out = b.out + bytes;
+            Ok(MemoryCharge { bytes: bytes, of: b.id })
+        }
     }
     // A charge given back; one that is another budget's comes back as it was.
-    pub fn release(b: &mut Self, charge: MemoryCharge) -> Result<(), Rejected<MemoryCharge, MarkError>> {
+    pub fn release(
+        b: &mut Self,
+        charge: MemoryCharge
+    ) -> Result<(), Rejected<MemoryCharge, MarkError>> {
         match(charge) {
             MemoryCharge { bytes, of } =>
-                if(of != b.id or { bytes > b.out }) { Err(Rejected { value: MemoryCharge { bytes: bytes, of: of }, error: MarkError::WrongOwner }) }
+                if(of != b.id or { bytes > b.out }) {
+                    Err(Rejected {
+                        value: MemoryCharge { bytes: bytes, of: of },
+                        error: MarkError::WrongOwner
+                    })
+                }
                 else { b.left = b.left + bytes; b.out = b.out - bytes; Ok(()) }
         }
     }
@@ -54,18 +74,37 @@ pub struct DepthPermit { level: i64, of: i64 }
 impl Use<[1, 1]> for DepthPermit {}
 
 impl DepthBudget {
-    pub fn new(limit: i64) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: 0 } }
-    pub fn named(limit: i64, id: i64) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: id } }
+    pub fn new(limit: i64) -> Self {
+        Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: 0 }
+    }
+    pub fn named(limit: i64, id: i64) -> Self {
+        Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: id }
+    }
     pub fn depth(b: &Self) -> i64 { b.depth }
     pub fn enter(b: &mut Self) -> Result<DepthPermit, BudgetExceeded> {
-        if(b.depth >= b.limit) { Err(BudgetExceeded { kind: BudgetKind::Depth, requested: 1, remaining: 0 }) }
+        if(b.depth >= b.limit) {
+            Err(BudgetExceeded { kind: BudgetKind::Depth, requested: 1, remaining: 0 })
+        }
         else { b.depth = b.depth + 1; Ok(DepthPermit { level: b.depth, of: b.id }) }
     }
-    pub fn leave(b: &mut Self, permit: DepthPermit) -> Result<(), Rejected<DepthPermit, MarkError>> {
+    pub fn leave(
+        b: &mut Self,
+        permit: DepthPermit
+    ) -> Result<(), Rejected<DepthPermit, MarkError>> {
         match(permit) {
             DepthPermit { level, of } =>
-                if(of != b.id) { Err(Rejected { value: DepthPermit { level: level, of: of }, error: MarkError::WrongOwner }) } else {
-                    if(level != b.depth) { Err(Rejected { value: DepthPermit { level: level, of: of }, error: MarkError::NotTop }) }
+                if(of != b.id) {
+                    Err(Rejected {
+                        value: DepthPermit { level: level, of: of },
+                        error: MarkError::WrongOwner
+                    })
+                } else {
+                    if(level != b.depth) {
+                        Err(Rejected {
+                            value: DepthPermit { level: level, of: of },
+                            error: MarkError::NotTop
+                        })
+                    }
                     else { b.depth = b.depth - 1; Ok(()) }
                 }
         }
@@ -84,10 +123,9 @@ pub struct UndoMark { length: usize }
 // So many of the last records taken off, the last made first.
 fn last_onto<T>(items: &mut Vec<T>, count: usize, taken: &mut Vec<T>) where T: Use<[1, 1]> {
     if(count <= 0) { () } else {
-        match(Vec::pop(items)) {
-            Some(last) => Vec::push(taken, last); tail last_onto(items, count - 1, taken),
-            None => ()
-        }
+        if(Vec::pop(items)) {
+            last => Vec::push(taken, last); tail last_onto(items, count - 1, taken)
+        };
     }
 }
 
@@ -97,7 +135,8 @@ impl<T> UndoLog<T> {
     pub fn mark(log: &Self) -> UndoMark { UndoMark { length: Vec::len(&log.records) } }
     pub fn push(log: &mut Self, item: T) where T: Use<[1, 1]> { Vec::push(&mut log.records, item) }
     // The records since a mark, the last made first, for undoing.
-    pub fn rollback_take(log: &mut Self, mark: UndoMark) -> Result<Vec<T>, MarkError> where T: Use<[1, 1]> {
+    pub fn rollback_take(log: &mut Self, mark: UndoMark) -> Result<Vec<T>, MarkError>
+    where T: Use<[1, 1]> {
         if(mark.length > Vec::len(&log.records)) { Err(MarkError::Stale) } else {
             let count = Vec::len(&log.records) - mark.length;
             let mut taken = Vec::new();
@@ -106,8 +145,12 @@ impl<T> UndoLog<T> {
         }
     }
     // The same records in the order they were made: no longer needed.
-    pub fn commit(log: &mut Self, mark: UndoMark) -> Result<Vec<T>, MarkError> where T: Use<[1, 1]> {
-        match(UndoLog::rollback_take(log, mark)) { Ok(taken) => let mut t = taken; Vec::reverse(&mut t); Ok(t), Err(e) => Err(e) }
+    pub fn commit(log: &mut Self, mark: UndoMark) -> Result<Vec<T>, MarkError>
+    where T: Use<[1, 1]> {
+        match(UndoLog::rollback_take(log, mark)) {
+            Ok(taken) => let mut t = taken; Vec::reverse(&mut t); Ok(t),
+            Err(e) => Err(e)
+        }
     }
     pub fn clear(log: &mut Self) where T: Use<[0, 1]> { Vec::clear(&mut log.records) }
 }

@@ -9,24 +9,30 @@ impl Use<[0, *]> for Body {}
 
 fn main() / {Console} {
     let mut cpu: SoaVec<Body> = SoaVec::with_capacity(50usize);
-    for(0usize..50usize) { i =>
-        let f = (i as i64) as f32;
-        cpu.push(Body { x: f, y: f * 2.0f32, vx: 1.0f32, vy: -1.0f32 })
+    for(0usize..50usize) {
+        i =>
+            let f = (i as i64) as f32;
+            cpu.push(Body { x: f, y: f * 2.0f32, vx: 1.0f32, vy: -1.0f32 })
     };
 
     let mut stats = SimVramStats::new();
     let mut padded_cap = 0usize;
-    with_cpu_sim_vram(&mut stats) {
-        // 50 items -> warp-32 padded capacity = 64, every column 256B aligned!
-        let gpu = GpuSoa::from_cpu(&cpu);
-        // Per-column DMA: download ONLY column 0 (`x`), leaving other columns untouched
-        let gpu = gpu.download_col(0usize, &mut cpu);
-        padded_cap = gpu.capacity();
-        // Linear teardown REQUIRED by compiler (`Use<[1, 1]>`):
-        gpu.free()
+    // SAFETY: All simulated VRAM allocations are freed linearly inside this scope.
+    unsafe {
+        with_cpu_sim_vram(&mut stats) {
+            // 50 items -> warp-32 padded capacity = 64, every column 256B aligned!
+            let gpu = GpuSoa::from_cpu(&cpu);
+            // Per-column DMA: download ONLY column 0 (`x`), leaving other columns untouched
+            let gpu = gpu.download_col(0usize, &mut cpu);
+            padded_cap = gpu.capacity();
+            // Linear teardown REQUIRED by compiler (`Use<[1, 1]>`):
+            gpu.free()
+        }
     };
     cpu.free();
 
-    println("len=50 -> warp-32 capacity=" + padded_cap.to_string() + ", 256B-aligned=" + format(&stats.all_aligned_256));
-    println("HtoD=" + stats.htod_bytes.to_string() + "B, DtoH(col0)=" + stats.dtoh_bytes.to_string() + "B, live_vram_leaks=" + stats.live_allocs.to_string())
+    println("len=50 -> warp-32 capacity=" + padded_cap.to_string() + ", 256B-aligned="
+        + format(&stats.all_aligned_256));
+    println("HtoD=" + stats.htod_bytes.to_string() + "B, DtoH(col0)=" + stats.dtoh_bytes.to_string()
+        + "B, live_vram_leaks=" + stats.live_allocs.to_string())
 }

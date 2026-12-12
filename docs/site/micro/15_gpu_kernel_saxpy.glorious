@@ -6,8 +6,10 @@ use std::gpu::{global_id_x, GpuSlice, GpuMutSlice, gpu_f32_fma};
 
 #[gpu_kernel]
 pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
-    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
-    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
+    // SAFETY: Host launcher guarantees `x_ptr` and `y_ptr` are valid non-aliasing device buffers of length `n`.
+    let (x, y): (GpuSlice<f32>, GpuMutSlice<f32>) = unsafe {
+        (GpuSlice::new(x_ptr, n), GpuMutSlice::new(y_ptr, n))
+    };
     let i = global_id_x();
     if(i < n) {
         y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
@@ -23,5 +25,6 @@ fn main() / {Console} {
     let mut y: [f32; 4] = [10.0f32, 20.0f32, 30.0f32, 40.0f32];
     saxpy_host_check(2.5f32, &x, &mut y);
     println("kernel saxpy(a=2.5, x=[1..4], y=[10..40]) -> PTX + WGSL emitted");
-    println("y = [" + (y[0] as i64).to_string() + ".5, " + (y[1] as i64).to_string() + ", " + (y[2] as i64).to_string() + ".5, " + (y[3] as i64).to_string() + "]")
+    println("y = [" + (y[0] as i64).to_string() + ".5, " + (y[1] as i64).to_string() + ", "
+        + (y[2] as i64).to_string() + ".5, " + (y[3] as i64).to_string() + "]")
 }

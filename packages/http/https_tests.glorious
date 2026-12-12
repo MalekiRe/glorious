@@ -18,18 +18,12 @@ use std::process::{Command};
 use std::thread::{spawn_os, join_os};
 use std::vec::{Vec};
 
-use http::{
-    Method, Headers, Request, Response, HttpNet, run_http_net_tcp,
-    http_listen, http_local_port, http_accept, http_connect, http_close
-};
-use h2::{
-    H2Frame, HpackTable, h2_encode_frame, h2_frame_data, h2_flag_end_stream,
-    hpack_huffman_decode, hpack_encode_headers, hpack_decode_block,
-    h2_client_handshake, h2_client_request, h2_serve_connection
-};
-use tls::{
-    tls_server_context, tls_context_free, https_request, https_serve_connection
-};
+use http::{Method, Headers, Request, Response, HttpNet, run_http_net_tcp, http_listen,
+    http_local_port, http_accept, http_connect, http_close};
+use h2::{H2Frame, HpackTable, h2_encode_frame, h2_frame_data, h2_flag_end_stream,
+    hpack_huffman_decode, hpack_encode_headers, hpack_decode_block, h2_client_handshake,
+    h2_client_request, h2_serve_connection};
+use tls::{tls_server_context, tls_context_free, https_request, https_serve_connection};
 
 fn check(name: &str, ok: Bool) -> Bool / {Console} {
     if(ok) {
@@ -69,11 +63,10 @@ fn test_hpack_encode_decode_roundtrip() -> Bool / {Console} {
     let mut dec = HpackTable::new(4096usize);
     let ok = match(hpack_decode_block(&mut dec, Vec::as_slice(&wire))) {
         Ok(out) =>
-            Vec::len(&out) == 5usize
-            and { String::as_str(&Vec::index(&out, 0usize).1) == "POST" }
-            and { String::as_str(&Vec::index(&out, 2usize).1) == "/api/v2/echo" }
-            and { String::as_str(&Vec::index(&out, 4usize).0) == "x-custom" }
-            and { String::as_str(&Vec::index(&out, 4usize).1) == "glorious-h2" },
+            Vec::len(&out) == 5usize and { String::as_str(&Vec::index(&out, 0usize).1) == "POST" }
+                and { String::as_str(&Vec::index(&out, 2usize).1) == "/api/v2/echo" }
+                and { String::as_str(&Vec::index(&out, 4usize).0) == "x-custom" }
+                and { String::as_str(&Vec::index(&out, 4usize).1) == "glorious-h2" },
         Err(_) => false
     };
     check("hpack_static_and_literal_roundtrip", ok)
@@ -87,10 +80,8 @@ fn test_h2_frame_codec() -> Bool / {Console} {
         payload: "hello".as_bytes().to_vec()
     };
     let wire = h2_encode_frame(&f);
-    let ok = Vec::len(&wire) == 14usize
-        and { *Vec::index(&wire, 2usize) == 5u8 }
-        and { *Vec::index(&wire, 3usize) == 0u8 }
-        and { *Vec::index(&wire, 4usize) == 1u8 }
+    let ok = Vec::len(&wire) == 14usize and { *Vec::index(&wire, 2usize) == 5u8 }
+        and { *Vec::index(&wire, 3usize) == 0u8 } and { *Vec::index(&wire, 4usize) == 1u8 }
         and { *Vec::index(&wire, 8usize) == 7u8 };
     check("h2_frame_9byte_header_encoding", ok)
 }
@@ -101,7 +92,7 @@ fn echo_handler(req: &Request) -> Response {
         Headers::set(&mut r.headers, "x-proto", String::as_str(&req.version));
         r
     } else if(String::as_str(&req.path) == "/echo") {
-        let body_s = match(String::from_utf8(clone(&req.body))) { Ok(s) => s, Err(_) => String::new() };
+        let body_s = String::from_utf8(clone(&req.body)) else { _ => String::new() };
         Response::json(201u16, String::as_str(&("{\"echo\":\"" + String::as_str(&body_s) + "\"}")))
     } else {
         Response::text(404u16, "not found")
@@ -116,8 +107,11 @@ fn test_h2c_loopback_get_and_post() -> Bool / {Console, Net} {
         }
     });
     if(lhandle < 0 or { port == 0u16 }) {
-        return(check("h2c_loopback_get_and_post_multistream", false), @test_h2c_loopback_get_and_post)
-    } else { () };
+        return(
+            check("h2c_loopback_get_and_post_multistream", false),
+            @test_h2c_loopback_get_and_post
+        )
+    };
 
     let srv = spawn_os(fn() -> Bool / {Console} {
         run_net(fn() -> Bool / {Net} {
@@ -145,16 +139,26 @@ fn test_h2c_loopback_get_and_post() -> Bool / {Console, Net} {
                         let r1 = Request::get("/ping");
                         let ok1 = match(h2_client_request(c, 1u32, "http", "localhost", &r1)) {
                             Ok(Response { version, status, reason: _, headers: _, body }) =>
-                                status == 200u16
-                                and { String::as_str(&version) == "HTTP/2" }
-                                and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "pong-h2", Err(_) => false } },
+                                status == 200u16 and { String::as_str(&version) == "HTTP/2" }
+                                    and {
+                                        match(String::from_utf8(body)) {
+                                            Ok(s) => String::as_str(&s) == "pong-h2",
+                                            Err(_) => false
+                                        }
+                                    },
                             Err(_) => false
                         };
                         let r2 = Request::post("/echo", "glorious".as_bytes().to_vec());
                         let ok2 = match(h2_client_request(c, 3u32, "http", "localhost", &r2)) {
                             Ok(Response { version: _, status, reason: _, headers: _, body }) =>
                                 status == 201u16
-                                and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "{\"echo\":\"glorious\"}", Err(_) => false } },
+                                    and {
+                                        match(String::from_utf8(body)) {
+                                            Ok(s) =>
+                                                String::as_str(&s) == "{\"echo\":\"glorious\"}",
+                                            Err(_) => false
+                                        }
+                                    },
                             Err(_) => false
                         };
                         ok1 and { ok2 }
@@ -183,10 +187,15 @@ fn test_https_h2_loopback_tls() -> Bool / {Console, Process, Net} {
     );
     match(gen) {
         Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls),
-        Ok(f) => if(not(f.success())) { return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) } else { () }
+        Ok(f) =>
+            if(not(f.success())) {
+                return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls)
+            };
     };
 
-    let listener = match(TcpListener::bind("127.0.0.1:0")) { Ok(l) => l, Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) };
+    let listener = TcpListener::bind("127.0.0.1:0") else {
+        _ => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls)
+    };
     let port = match(TcpListener::local_addr(&listener)) { Ok(a) => a.port, Err(_) => 0u16 };
     let listen_fd = TcpListener::as_raw_fd(&listener);
 
@@ -195,7 +204,10 @@ fn test_https_h2_loopback_tls() -> Bool / {Console, Process, Net} {
             match(socket_accept(listen_fd)) {
                 Err(_) => false,
                 Ok((cfd, _)) =>
-                    match(tls_server_context("/tmp/glo_http2_test_cert.pem", "/tmp/glo_http2_test_key.pem")) {
+                    match(tls_server_context(
+                        "/tmp/glo_http2_test_cert.pem",
+                        "/tmp/glo_http2_test_key.pem"
+                    )) {
                         Err(_) => false,
                         Ok(ctx) =>
                             let served = https_serve_connection(&ctx, cfd, echo_handler).is_ok();
@@ -209,9 +221,13 @@ fn test_https_h2_loopback_tls() -> Bool / {Console, Process, Net} {
     let req = Request::post("/echo", "tls-h2-ok".as_bytes().to_vec());
     let ok = match(https_request("127.0.0.1", port, &req, false)) {
         Ok(Response { version, status, reason: _, headers: _, body }) =>
-            status == 201u16
-            and { String::as_str(&version) == "HTTP/2" }
-            and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "{\"echo\":\"tls-h2-ok\"}", Err(_) => false } },
+            status == 201u16 and { String::as_str(&version) == "HTTP/2" }
+                and {
+                    match(String::from_utf8(body)) {
+                        Ok(s) => String::as_str(&s) == "{\"echo\":\"tls-h2-ok\"}",
+                        Err(_) => false
+                    }
+                },
         Err(_) => false
     };
     discard(join_os(srv));

@@ -19,7 +19,8 @@ pub enum MarkError { WrongOwner, Stale, OutOfRange, NotTop }
 impl Display for MarkError {
     fn fmt(e: &MarkError, out: &mut Formatter) {
         match(e) {
-            &MarkError::WrongOwner => Formatter::write_str(out, "mark belongs to a different owner"),
+            &MarkError::WrongOwner =>
+                Formatter::write_str(out, "mark belongs to a different owner"),
             &MarkError::Stale => Formatter::write_str(out, "mark is stale"),
             &MarkError::OutOfRange => Formatter::write_str(out, "mark is out of range"),
             &MarkError::NotTop => Formatter::write_str(out, "mark is not the top mark")
@@ -63,10 +64,14 @@ impl Error for RangeError {}
 // Room that could not be made.
 pub enum ReserveError { CapacityOverflow }
 impl Display for ReserveError {
-    fn fmt(_e: &ReserveError, out: &mut Formatter) { Formatter::write_str(out, "capacity overflow") }
+    fn fmt(_e: &ReserveError, out: &mut Formatter) {
+        Formatter::write_str(out, "capacity overflow")
+    }
 }
 impl Debug for ReserveError {
-    fn fmt(_e: &ReserveError, out: &mut Formatter) { Formatter::write_str(out, "ReserveError::CapacityOverflow") }
+    fn fmt(_e: &ReserveError, out: &mut Formatter) {
+        Formatter::write_str(out, "ReserveError::CapacityOverflow")
+    }
 }
 impl Error for ReserveError {}
 

@@ -2,6 +2,7 @@
 // Real `iroh-relay-v2` / `v1` BLAKE3 + Ed25519 challenge-response auth + binary datagram framing
 // + Real RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + X25519/Ed25519 mutual-auth AEAD streams!
 
+use std::intrinsics::{int_and, int_or, int_xor, ptr_read, ptr_write, mem_alloc, mem_free};
 pub mod crypto;
 pub mod wire;
 pub mod tls;
@@ -10,33 +11,24 @@ pub mod relay;
 
 use std::vec::{Vec};
 use std::ptr::{from_addr, from_addr_mut, as_mut, read, write};
-use crypto::{
-    add32, rotr32, shr8, shl16, load_be32, load_le32,
-    push_be32, push_be64, push_le32, push_bytes, slice_bytes, ct_eq,
-    to_hex, from_hex, sha256, x25519_public, ed25519_public, ed25519_sign
-};
-use wire::{
-    PKT_INITIAL, PKT_HANDSHAKE, PKT_1RTT, Frame,
-    peek_packet_header, unprotect_packet, decode_frames
-};
-use quic::{
-    SPACE_INITIAL, SPACE_HANDSHAKE, SPACE_APP, QuicConn,
-    new_quic_client, new_quic_server,
-    quic_poll_transmit, quic_on_datagram, quic_on_timeout,
-    quic_open_bidi, quic_stream_send, quic_stream_recv
-};
-use relay::{
-    RelayFrame, DiscoMessage, encode_relay_frame, decode_relay_frame,
-    disco_seal, disco_open
-};
+use crypto::{add32, rotr32, shr8, shl16, load_be32, load_le32, push_be32, push_be64, push_le32,
+    push_bytes, slice_bytes, ct_eq, to_hex, from_hex, sha256, x25519_public, ed25519_public,
+    ed25519_sign};
+use wire::{PKT_INITIAL, PKT_HANDSHAKE, PKT_1RTT, Frame, peek_packet_header, unprotect_packet,
+    decode_frames};
+use quic::{SPACE_INITIAL, SPACE_HANDSHAKE, SPACE_APP, QuicConn, new_quic_client, new_quic_server,
+    quic_poll_transmit, quic_on_datagram, quic_on_timeout, quic_open_bidi, quic_stream_send,
+    quic_stream_recv};
+use relay::{RelayFrame, DiscoMessage, encode_relay_frame, decode_relay_frame, disco_seal,
+    disco_open};
 
 // ---------------------------------------------------------------- Pure-Glorious BLAKE3 (derive_key)
 // Official BLAKE3 spec §2.2 & §5.1 — used by `iroh-relay-v1`/`v2`/`v3` ServerChallenge signatures.
 
-const B3_CHUNK_START: u32         = 1u32;
-const B3_CHUNK_END: u32           = 2u32;
-const B3_ROOT: u32                = 8u32;
-const B3_DERIVE_KEY_CONTEXT: u32  = 32u32;
+const B3_CHUNK_START: u32 = 1u32;
+const B3_CHUNK_END: u32 = 2u32;
+const B3_ROOT: u32 = 8u32;
+const B3_DERIVE_KEY_CONTEXT: u32 = 32u32;
 const B3_DERIVE_KEY_MATERIAL: u32 = 64u32;
 
 fn b3_iv() -> Vec<u32> {
@@ -83,13 +75,15 @@ fn b3_compress(cv: &Vec<u32>, block_words: &Vec<u32>, block_len: u32, flags: u32
     ]);
     let mut m = Vec::with_capacity(16);
     for(0..16) { i => Vec::push(&mut m, block_words[i]) };
-    for(0..7) { r =>
-        b3_round(&mut s, &m);
-        if(r < 6) { m = b3_permute(&m) };
+    for(0..7) {
+        r =>
+            b3_round(&mut s, &m);
+            if(r < 6) { m = b3_permute(&m) };
     };
-    for(0..8) { i =>
-        s[i] = int_xor(s[i], s[i + 8]);
-        s[i + 8] = int_xor(s[i + 8], cv[i])
+    for(0..8) {
+        i =>
+            s[i] = int_xor(s[i], s[i + 8]);
+            s[i + 8] = int_xor(s[i + 8], cv[i])
     };
     s
 }
@@ -99,21 +93,22 @@ fn b3_hash_chunk(key_words: &Vec<u32>, data: &Vec<u8>, base_flags: u32) -> Vec<u
     for(0..8) { i => Vec::push(&mut cv, key_words[i]) };
     let total = data.len();
     let n_blocks = if(total == 0) { 1 } else { (total + 63) / 64 };
-    for(0..n_blocks) { b =>
-        let start = b * 64;
-        let rem = if(total > start) { total - start } else { 0 };
-        let blen = if(rem < 64) { rem } else { 64 };
-        let mut blk = Vec::filled(64, 0u8);
-        for(0..blen) { k => blk[k] = data[start + k] };
-        let mut words = Vec::with_capacity(16);
-        for(0..16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
-        let mut f = base_flags;
-        if(b == 0) { f = int_or(f, B3_CHUNK_START) };
-        if(b + 1 == n_blocks) { f = int_or(f, int_or(B3_CHUNK_END, B3_ROOT)) };
-        let out = b3_compress(&cv, &words, blen as u32, f);
-        let mut next_cv = Vec::with_capacity(8);
-        for(0..8) { i => Vec::push(&mut next_cv, out[i]) };
-        cv = next_cv
+    for(0..n_blocks) {
+        b =>
+            let start = b * 64;
+            let rem = if(total > start) { total - start } else { 0 };
+            let blen = if(rem < 64) { rem } else { 64 };
+            let mut blk = Vec::filled(64, 0u8);
+            for(0..blen) { k => blk[k] = data[start + k] };
+            let mut words = Vec::with_capacity(16);
+            for(0..16) { w => Vec::push(&mut words, load_le32(&blk, w * 4)) };
+            let mut f = base_flags;
+            if(b == 0) { f = int_or(f, B3_CHUNK_START) };
+            if(b + 1 == n_blocks) { f = int_or(f, int_or(B3_CHUNK_END, B3_ROOT)) };
+            let out = b3_compress(&cv, &words, blen as u32, f);
+            let mut next_cv = Vec::with_capacity(8);
+            for(0..8) { i => Vec::push(&mut next_cv, out[i]) };
+            cv = next_cv
     };
     cv
 }
@@ -131,24 +126,24 @@ fn blake3_derive_key(context: &str, key_material: &Vec<u8>) -> Vec<u8> {
 // ---------------------------------------------------------------- Iroh Relay v1/v2 Wire Framing
 // Matches `n0-computer/iroh` `iroh-relay/src/protos/{common,handshake,relay}.rs` byte-for-byte.
 
-const FT_SERVER_CHALLENGE: u8      = 0x00u8;
-const FT_CLIENT_AUTH: u8           = 0x01u8;
-const FT_SERVER_CONFIRMS_AUTH: u8  = 0x02u8;
-const FT_SERVER_DENIES_AUTH: u8    = 0x03u8;
+const FT_SERVER_CHALLENGE: u8 = 0x00u8;
+const FT_CLIENT_AUTH: u8 = 0x01u8;
+const FT_SERVER_CONFIRMS_AUTH: u8 = 0x02u8;
+const FT_SERVER_DENIES_AUTH: u8 = 0x03u8;
 const FT_CLIENT_TO_RELAY_DGRAM: u8 = 0x04u8;
 const FT_CLIENT_TO_RELAY_BATCH: u8 = 0x05u8;
 const FT_RELAY_TO_CLIENT_DGRAM: u8 = 0x06u8;
 const FT_RELAY_TO_CLIENT_BATCH: u8 = 0x07u8;
-const FT_ENDPOINT_GONE: u8         = 0x08u8;
-const FT_PING: u8                  = 0x09u8;
-const FT_PONG: u8                  = 0x0au8;
-const FT_HEALTH: u8                = 0x0bu8;
-const FT_RESTARTING: u8            = 0x0cu8;
-const FT_STATUS: u8                = 0x0du8;
+const FT_ENDPOINT_GONE: u8 = 0x08u8;
+const FT_PING: u8 = 0x09u8;
+const FT_PONG: u8 = 0x0au8;
+const FT_HEALTH: u8 = 0x0bu8;
+const FT_RESTARTING: u8 = 0x0cu8;
+const FT_STATUS: u8 = 0x0du8;
 
 // App-level stream payload tags inside our QUIC v1 1-RTT bidirectional streams
-const APP_TEXT: u8       = 0x01u8;
-const APP_BURST: u8      = 0x02u8;
+const APP_TEXT: u8 = 0x01u8;
+const APP_BURST: u8 = 0x02u8;
 const APP_ECHO_REPLY: u8 = 0x03u8;
 
 const ALPN_LIVE: &str = "iroh/glorious-echo/1";
@@ -202,11 +197,12 @@ fn str_bytes(s: &str) -> Vec<u8> {
 
 fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
     let mut out = String::with_capacity(len);
-    for(0..len) { i =>
-        let c = bs[start + i];
-        if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
-        else if(c == 10u8) { out.push('\n') }
-        else { out.push('.') }
+    for(0..len) {
+        i =>
+            let c = bs[start + i];
+            if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
+            else if(c == 10u8) { out.push('\n') }
+            else { out.push('.') }
     };
     out
 }
@@ -214,15 +210,16 @@ fn bytes_to_ascii(bs: &Vec<u8>, start: usize, len: usize) -> String {
 fn json_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
-    for(0..bs.len()) { i =>
-        let c = bs[i];
-        if(c == 34u8) { out.push_str("\\\"") }
-        else if(c == 92u8) { out.push_str("\\\\") }
-        else if(c == 10u8) { out.push_str("\\n") }
-        else if(c == 13u8) { out.push_str("\\r") }
-        else if(c == 9u8) { out.push_str("\\t") }
-        else if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
-        else { out.push('?') }
+    for(0..bs.len()) {
+        i =>
+            let c = bs[i];
+            if(c == 34u8) { out.push_str("\\\"") }
+            else if(c == 92u8) { out.push_str("\\\\") }
+            else if(c == 10u8) { out.push_str("\\n") }
+            else if(c == 13u8) { out.push_str("\\r") }
+            else if(c == 9u8) { out.push_str("\\t") }
+            else if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
+            else { out.push('?') }
     };
     out
 }
@@ -243,8 +240,10 @@ fn derive_tag(label: &str, seed: &Vec<u8>, salt: i64) -> Vec<u8> {
 fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
     let n = if(len <= 0i32 or { ptr == 0i32 }) { 0 } else { len as usize };
     let mut out = Vec::with_capacity(n);
-    for(0..n) { i =>
-        Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) })
+    for(0..n) {
+        i =>
+            // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+            Vec::push(&mut out, unsafe { ptr_read<u8>((ptr as usize) + i, -8) })
     };
     out
 }
@@ -252,6 +251,7 @@ fn read_bytes_ptr(ptr: i32, len: i32) -> Vec<u8> {
 fn write_bytes_capped(out_ptr: i32, out_cap: i32, bs: &Vec<u8>) -> i32 {
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
@@ -260,6 +260,7 @@ fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
     let bs = s.as_bytes();
     let cap = if(out_cap <= 0i32 or { out_ptr == 0i32 }) { 0 } else { out_cap as usize };
     let n = if(bs.len() < cap) { bs.len() } else { cap };
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     for(0..n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
     n as i32
 }
@@ -270,13 +271,15 @@ fn frame_short_name(f: &Frame) -> String {
     match(f) {
         Frame::Padding => String::from("PADDING"),
         Frame::Ping => String::from("PING"),
-        Frame::Ack(largest, _, first_r, _) => "ACK(#" + *largest as i64 + ",r=" + *first_r as i64 + ")",
+        Frame::Ack(largest, _, first_r, _) =>
+            "ACK(#" + *largest as i64 + ",r=" + *first_r as i64 + ")",
         Frame::ResetStream(sid, _, _) => "RESET_STREAM(" + *sid as i64 + ")",
         Frame::StopSending(sid, _) => "STOP_SENDING(" + *sid as i64 + ")",
         Frame::Crypto(off, d) => "CRYPTO(off=" + *off as i64 + ",len=" + d.len() as i64 + ")",
         Frame::NewToken(_) => String::from("NEW_TOKEN"),
         Frame::Stream(sid, off, fin, d) =>
-            "STREAM(id=" + *sid as i64 + ",off=" + *off as i64 + ",len=" + d.len() as i64 + (if(*fin) { ",FIN)" } else { ")" }),
+            "STREAM(id=" + *sid as i64 + ",off=" + *off as i64 + ",len=" + d.len() as i64
+                + (if(*fin) { ",FIN)" } else { ")" }),
         Frame::MaxData(m) => "MAX_DATA(" + *m as i64 + ")",
         Frame::MaxStreamData(sid, m) => "MAX_STREAM_DATA(" + *sid as i64 + "," + *m as i64 + ")",
         Frame::MaxStreams(_, m) => "MAX_STREAMS(" + *m as i64 + ")",
@@ -290,26 +293,39 @@ fn frame_short_name(f: &Frame) -> String {
     }
 }
 
-fn append_frame_info(frames: &Vec<Frame>, kname: &str, pn: i64, summary: &mut String, frames_json: &mut String, fcount: &mut usize) {
-    for(0..frames.len()) { fi =>
-        let is_pad = match(&frames[fi]) { Frame::Padding => true, _ => false };
-        if(not(is_pad)) {
-            let nm = frame_short_name(&frames[fi]);
-            if(*fcount > 0) {
-                summary.push_str(" + ");
-                frames_json.push_str(",")
+fn append_frame_info(
+    frames: &Vec<Frame>,
+    kname: &str,
+    pn: i64,
+    summary: &mut String,
+    frames_json: &mut String,
+    fcount: &mut usize
+) {
+    for(0..frames.len()) {
+        fi =>
+            let is_pad = match(&frames[fi]) { Frame::Padding => true, _ => false };
+            if(not(is_pad)) {
+                let nm = frame_short_name(&frames[fi]);
+                if(*fcount > 0) {
+                    summary.push_str(" + ");
+                    frames_json.push_str(",")
+                };
+                summary.push_str(nm.as_str());
+                push_parts(frames_json, (
+                    "{\"space\":\"", kname, "\",\"pn\":", pn,
+                    ",\"frame\":\"", json_escape(nm.as_str()).as_str(), "\"}"
+                ));
+                *fcount = *fcount + 1
             };
-            summary.push_str(nm.as_str());
-            push_parts(frames_json, (
-                "{\"space\":\"", kname, "\",\"pn\":", pn,
-                ",\"frame\":\"", json_escape(nm.as_str()).as_str(), "\"}"
-            ));
-            *fcount = *fcount + 1
-        };
     }
 }
 
-fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (String, i64, String, String) {
+fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (
+    String,
+    i64,
+    String,
+    String
+) {
     let mut offset = 0usize;
     let mut kind = String::from("1-RTT");
     let mut first_pn = -1i64;
@@ -322,20 +338,20 @@ fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (String
 
     while({ keep and { offset < dgram.len() } and { iter < 4 } }) {
         iter = iter + 1;
-        let (ptype, _) = match(peek_packet_header(dgram, offset, cid_len)) {
-            Some(v) => v,
-            None => { keep = false; (PKT_1RTT, Vec::new()) }
+        let (ptype, _) = peek_packet_header(dgram, offset, cid_len) else {
+            { keep = false; (PKT_1RTT, Vec::new()) }
         };
         if(keep) {
             let sp_idx = if(ptype == PKT_INITIAL) { SPACE_INITIAL }
-                else if(ptype == PKT_HANDSHAKE) { SPACE_HANDSHAKE }
-                else { SPACE_APP };
+            else if(ptype == PKT_HANDSHAKE) { SPACE_HANDSHAKE }
+            else { SPACE_APP };
             let kname = if(ptype == PKT_INITIAL) { "Initial" }
-                else if(ptype == PKT_HANDSHAKE) { "Handshake" }
-                else { "1-RTT" };
+            else if(ptype == PKT_HANDSHAKE) { "Handshake" }
+            else { "1-RTT" };
             if(iter == 1) { kind = String::from(kname) };
             let lrx = if(is_tx) {
-                if(conn.spaces[sp_idx].next_pn > 0u64) { conn.spaces[sp_idx].next_pn - 1u64 } else { 0u64 }
+                if(conn.spaces[sp_idx].next_pn > 0u64) { conn.spaces[sp_idx].next_pn - 1u64 }
+                else { 0u64 }
             } else {
                 conn.spaces[sp_idx].largest_rx_pn
             };
@@ -355,8 +371,16 @@ fn describe_quic_dgram(dgram: &Vec<u8>, conn: &QuicConn, is_tx: Bool) -> (String
                 Some(dp) =>
                     if(first_pn < 0) { first_pn = dp.pn as i64 };
                     offset = dp.next_offset;
-                    if(decode_frames(&dp.payload)) { frames =>
-                        append_frame_info(&frames, kname, dp.pn as i64, &mut summary, &mut frames_json, &mut fcount)
+                    if(decode_frames(&dp.payload)) {
+                        frames =>
+                            append_frame_info(
+                                &frames,
+                                kname,
+                                dp.pn as i64,
+                                &mut summary,
+                                &mut frames_json,
+                                &mut fcount
+                            )
                     };
             }
         };
@@ -386,13 +410,13 @@ fn extract_initial_cids(dgram: &Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
 struct WireCapture {
     id: i64,
     ts_ms: i64,
-    dir: String,          // "tx" | "rx"
-    layer: String,        // "relay" | "quic"
+    dir: String, // "tx" | "rx"
+    layer: String, // "relay" | "quic"
     frame_type: String,
     quic_kind: String,
     pn: i64,
     size: usize,
-    aead_status: String,  // "n/a" | "sealed" | "verified" | "rejected" | "tampered"
+    aead_status: String, // "n/a" | "sealed" | "verified" | "rejected" | "tampered"
     summary: String,
     frames_json: String,
     wire_hex: String
@@ -442,7 +466,9 @@ fn push_event(node: &mut IrohNode, ev_json: String) {
     if(node.events.len() > 64) {
         let mut next_e: Vec<String> = Vec::with_capacity(64);
         let skip = node.events.len() - 64;
-        for(0..node.events.len() - skip) { i => Vec::push(&mut next_e, clone(&node.events[skip + i])) };
+        for(0..node.events.len() - skip) {
+            i => Vec::push(&mut next_e, clone(&node.events[skip + i]))
+        };
         node.events = next_e
     };
 }
@@ -480,15 +506,16 @@ fn push_capture(
     if(node.captures.len() > 48) {
         let mut trimmed: Vec<WireCapture> = Vec::with_capacity(48);
         let skip = node.captures.len() - 48;
-        for(0..node.captures.len() - skip) { i =>
-            let c = &node.captures[skip + i];
-            Vec::push(&mut trimmed, WireCapture {
-                id: c.id, ts_ms: c.ts_ms, dir: clone(&c.dir), layer: clone(&c.layer),
-                frame_type: clone(&c.frame_type), quic_kind: clone(&c.quic_kind),
-                pn: c.pn, size: c.size, aead_status: clone(&c.aead_status),
-                summary: clone(&c.summary), frames_json: clone(&c.frames_json),
-                wire_hex: clone(&c.wire_hex)
-            })
+        for(0..node.captures.len() - skip) {
+            i =>
+                let c = &node.captures[skip + i];
+                Vec::push(&mut trimmed, WireCapture {
+                    id: c.id, ts_ms: c.ts_ms, dir: clone(&c.dir), layer: clone(&c.layer),
+                    frame_type: clone(&c.frame_type), quic_kind: clone(&c.quic_kind),
+                    pn: c.pn, size: c.size, aead_status: clone(&c.aead_status),
+                    summary: clone(&c.summary), frames_json: clone(&c.frames_json),
+                    wire_hex: clone(&c.wire_hex)
+                })
         };
         node.captures = trimmed
     };
@@ -504,23 +531,26 @@ fn flush_quic_outbound(node: &mut IrohNode, now_ms: i64) -> i32 {
     if(not(node.has_peer)) { return(0i32, @flush_quic_outbound) };
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut queued = 0i32;
-    for(0..dgrams.len()) { i =>
-        let dg = &dgrams[i];
-        let (kind, pn, summary, fjson) = describe_quic_dgram(dg, &node.peer_conn, true);
-        let wire = encode_relay_dgram(&node.peer_id, dg);
-        push_capture(
-            node, now_ms, "tx", "quic", "ClientToRelayDatagram (0x04)",
-            kind.as_str(), pn, wire.len(), "sealed",
-            summary.as_str(), fjson.as_str(), &wire
-        );
-        queue_tx_frame(node, wire);
-        queued = queued + 1
+    for(0..dgrams.len()) {
+        i =>
+            let dg = &dgrams[i];
+            let (kind, pn, summary, fjson) = describe_quic_dgram(dg, &node.peer_conn, true);
+            let wire = encode_relay_dgram(&node.peer_id, dg);
+            push_capture(
+                node, now_ms, "tx", "quic", "ClientToRelayDatagram (0x04)",
+                kind.as_str(), pn, wire.len(), "sealed",
+                summary.as_str(), fjson.as_str(), &wire
+            );
+            queue_tx_frame(node, wire);
+            queued = queued + 1
     };
     queued
 }
 
 fn find_stream_slot(node: &mut IrohNode, sid: u64) -> usize {
-    for(0..node.stream_ids.len()) { i => if(node.stream_ids[i] == sid) { return(i, @find_stream_slot) }; };
+    for(0..node.stream_ids.len()) {
+        i => if(node.stream_ids[i] == sid) { return(i, @find_stream_slot) };
+    };
     let idx = node.stream_ids.len();
     Vec::push(&mut node.stream_ids, sid);
     Vec::push(&mut node.stream_bufs, Vec::new());
@@ -529,7 +559,9 @@ fn find_stream_slot(node: &mut IrohNode, sid: u64) -> usize {
 }
 
 fn send_app_stream(node: &mut IrohNode, app_tag: u8, payload: &Vec<u8>, now_ms: i64) -> i32 {
-    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @send_app_stream) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) {
+        return(-2i32, @send_app_stream)
+    };
     let sid = quic_open_bidi(&mut node.peer_conn);
     let mut framed = Vec::with_capacity(1 + payload.len());
     Vec::push(&mut framed, app_tag);
@@ -547,7 +579,12 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
     if(tag == APP_TEXT) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":false,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}");
+        push_event(
+            node,
+            "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":"
+                + sid as i64 + ",\"is_echo\":false,\"bytes\":" + (data.len() - 1) as i64
+                + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}"
+        );
         if(node.echo_mode) {
             let reply = "Echo via Live Iroh Relay: " + txt.as_str();
             let rbytes = str_bytes(reply.as_str());
@@ -556,7 +593,12 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
     } else if(tag == APP_ECHO_REPLY) {
         let txt = bytes_to_ascii(data, 1, data.len() - 1);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"is_echo\":true,\"bytes\":" + (data.len() - 1) as i64 + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}")
+        push_event(
+            node,
+            "{\"type\":\"message\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":"
+                + sid as i64 + ",\"is_echo\":true,\"bytes\":" + (data.len() - 1) as i64
+                + ",\"text\":\"" + json_escape(txt.as_str()).as_str() + "\"}"
+        )
     } else if(tag == APP_BURST and { data.len() >= 33 }) {
         let expected_sha = slice_bytes(data, 1, 32);
         let body = slice_bytes(data, 33, data.len() - 33);
@@ -564,10 +606,16 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
         let ok = ct_eq(&expected_sha, &actual_sha);
         let sha_hex = to_hex(&actual_sha);
         node.msgs_recv = node.msgs_recv + 1;
-        push_event(node, "{\"type\":\"burst_verified\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":" + sid as i64 + ",\"bytes\":" + body.len() as i64 + ",\"verified\":" + (if(ok) { "true" } else { "false" }) + ",\"sha256\":\"" + sha_hex.as_str() + "\"}");
+        push_event(
+            node,
+            "{\"type\":\"burst_verified\",\"from\":\"" + peer_hex.as_str() + "\",\"stream_id\":"
+                + sid as i64 + ",\"bytes\":" + body.len() as i64 + ",\"verified\":"
+                + (if(ok) { "true" } else { "false" }) + ",\"sha256\":\"" + sha_hex.as_str() + "\"}"
+        );
         if(node.echo_mode) {
             let short_sha = to_hex(&slice_bytes(&actual_sha, 0, 8));
-            let reply = "Verified " + body.len() as i64 + "B QUIC 1-RTT stream | SHA-256 " + short_sha.as_str() + "... (" + (if(ok) { "OK" } else { "MISMATCH" }) + ")";
+            let reply = "Verified " + body.len() as i64 + "B QUIC 1-RTT stream | SHA-256 "
+                + short_sha.as_str() + "... (" + (if(ok) { "OK" } else { "MISMATCH" }) + ")";
             let rbytes = str_bytes(reply.as_str());
             discard(send_app_stream(node, APP_ECHO_REPLY, &rbytes, now_ms))
         };
@@ -577,46 +625,73 @@ fn handle_completed_stream(node: &mut IrohNode, sid: u64, data: &Vec<u8>, now_ms
 fn drain_peer_streams(node: &mut IrohNode, now_ms: i64) {
     if(not(node.has_peer)) { return((), @drain_peer_streams) };
     let n_streams = node.peer_conn.streams.len();
-    for(0..n_streams) { i =>
-        let sid = node.peer_conn.streams[i].id;
-        let slot = find_stream_slot(node, sid);
-        if(not(node.stream_done[slot])) {
-            let (chunk, fin) = quic_stream_recv(&mut node.peer_conn, sid);
-            if(chunk.len() > 0) {
-                for(0..chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
+    for(0..n_streams) {
+        i =>
+            let sid = node.peer_conn.streams[i].id;
+            let slot = find_stream_slot(node, sid);
+            if(not(node.stream_done[slot])) {
+                let (chunk, fin) = quic_stream_recv(&mut node.peer_conn, sid);
+                if(chunk.len() > 0) {
+                    for(0..chunk.len()) { k => Vec::push(&mut node.stream_bufs[slot], chunk[k]) }
+                };
+                if(fin) {
+                    node.stream_done[slot] = true;
+                    let completed = slice_bytes(
+                        &node.stream_bufs[slot],
+                        0,
+                        node.stream_bufs[slot].len()
+                    );
+                    handle_completed_stream(node, sid, &completed, now_ms)
+                };
             };
-            if(fin) {
-                node.stream_done[slot] = true;
-                let completed = slice_bytes(&node.stream_bufs[slot], 0, node.stream_bufs[slot].len());
-                handle_completed_stream(node, sid, &completed, now_ms)
-            };
-        };
     }
 }
 
-fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Vec<u8>, wire_frame: &Vec<u8>, now_ms: i64) {
+fn process_incoming_quic_dgram(
+    node: &mut IrohNode,
+    src_id: &Vec<u8>,
+    dgram: &Vec<u8>,
+    wire_frame: &Vec<u8>,
+    now_ms: i64
+) {
     // Auto-accept incoming QUIC v1 Initial from any remote Iroh EndpointId!
-    if(extract_initial_cids(dgram)) { (in_dcid, in_scid) =>
-        let is_client_reply = node.has_peer and { not(node.peer_conn.is_server) } and { ct_eq(&node.peer_id, src_id) } and { ct_eq(&node.peer_conn.local_cid, &in_dcid) };
-        let same_server_conn = node.has_peer and { node.peer_conn.is_server } and { ct_eq(&node.peer_id, src_id) } and {
-            ct_eq(&node.peer_conn.orig_dcid, &in_dcid) or { ct_eq(&node.peer_conn.local_cid, &in_dcid) }
-        };
-        if(not(is_client_reply) and { not(same_server_conn) }) {
-            let srv_cid = slice_bytes(&derive_tag("srv-cid", &node.ed_seed, now_ms), 0, 8);
-            let x_sk = derive_tag("srv-x25519", &node.ed_seed, now_ms);
-            let rand32 = derive_tag("srv-rand", &node.ed_seed, now_ms);
-            let mut alpns: Vec<String> = Vec::new();
-            Vec::push(&mut alpns, String::from(ALPN_LIVE));
-            node.peer_conn = new_quic_server(&node.ed_seed, &x_sk, &rand32, &srv_cid, &in_dcid, &in_scid, alpns);
-            node.peer_id = slice_bytes(src_id, 0, 32);
-            node.has_peer = true;
-            node.peer_was_established = false;
-            node.stream_ids = Vec::new();
-            node.stream_bufs = Vec::new();
-            node.stream_done = Vec::new();
-            let src_hex = to_hex(src_id);
-            push_event(node, "{\"type\":\"peer_accepting\",\"peer_id\":\"" + src_hex.as_str() + "\"}")
-        };
+    if(extract_initial_cids(dgram)) {
+        (in_dcid, in_scid) =>
+            let is_client_reply = node.has_peer and { not(node.peer_conn.is_server) }
+                and { ct_eq(&node.peer_id, src_id) }
+                and { ct_eq(&node.peer_conn.local_cid, &in_dcid) };
+            let same_server_conn = node.has_peer and { node.peer_conn.is_server }
+                and { ct_eq(&node.peer_id, src_id) } and {
+                ct_eq(&node.peer_conn.orig_dcid, &in_dcid)
+                    or { ct_eq(&node.peer_conn.local_cid, &in_dcid) }
+            };
+            if(not(is_client_reply) and { not(same_server_conn) }) {
+                let srv_cid = slice_bytes(&derive_tag("srv-cid", &node.ed_seed, now_ms), 0, 8);
+                let x_sk = derive_tag("srv-x25519", &node.ed_seed, now_ms);
+                let rand32 = derive_tag("srv-rand", &node.ed_seed, now_ms);
+                let mut alpns: Vec<String> = Vec::new();
+                Vec::push(&mut alpns, String::from(ALPN_LIVE));
+                node.peer_conn = new_quic_server(
+                    &node.ed_seed,
+                    &x_sk,
+                    &rand32,
+                    &srv_cid,
+                    &in_dcid,
+                    &in_scid,
+                    alpns
+                );
+                node.peer_id = slice_bytes(src_id, 0, 32);
+                node.has_peer = true;
+                node.peer_was_established = false;
+                node.stream_ids = Vec::new();
+                node.stream_bufs = Vec::new();
+                node.stream_done = Vec::new();
+                let src_hex = to_hex(src_id);
+                push_event(
+                    node,
+                    "{\"type\":\"peer_accepting\",\"peer_id\":\"" + src_hex.as_str() + "\"}"
+                )
+            };
     };
 
     if(not(node.has_peer) or { not(ct_eq(&node.peer_id, src_id)) }) {
@@ -645,7 +720,13 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             let verified_ed = if(node.peer_conn.peer_node_id.len() == 32) {
                 ct_eq(&node.peer_conn.peer_node_id, &node.peer_id)
             } else { false };
-            push_event(node, "{\"type\":\"quic_established\",\"peer_id\":\"" + phex.as_str() + "\",\"alpn\":\"" + json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str() + "\",\"ed25519_verified\":" + (if(verified_ed) { "true" } else { "false" }) + ",\"srtt_ms\":" + node.peer_conn.srtt_ms + "}")
+            push_event(
+                node,
+                "{\"type\":\"quic_established\",\"peer_id\":\"" + phex.as_str() + "\",\"alpn\":\""
+                    + json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str()
+                    + "\",\"ed25519_verified\":" + (if(verified_ed) { "true" } else { "false" })
+                    + ",\"srtt_ms\":" + node.peer_conn.srtt_ms + "}"
+            )
         };
         drain_peer_streams(node, now_ms);
         discard(flush_quic_outbound(node, now_ms))
@@ -656,7 +737,11 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
             pre_kind.as_str(), pre_pn, wire_frame.len(), "rejected",
             "RFC 9001 AEAD TAG VERIFICATION FAILED — DROPPED", "[]", wire_frame
         );
-        push_event(node, "{\"type\":\"aead_rejected\",\"bytes\":" + dgram.len() as i64 + ",\"total_rejected\":" + node.aead_reject_cnt as i64 + "}")
+        push_event(
+            node,
+            "{\"type\":\"aead_rejected\",\"bytes\":" + dgram.len() as i64 + ",\"total_rejected\":"
+                + node.aead_reject_cnt as i64 + "}"
+        )
     }
 }
 
@@ -665,12 +750,16 @@ fn process_incoming_quic_dgram(node: &mut IrohNode, src_id: &Vec<u8>, dgram: &Ve
 #[export_name = "alloc"]
 pub extern "C" fn alloc(n: i32) -> i32 {
     let sz = if(n <= 0i32) { 1 } else { n as usize };
+    // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
     unsafe { mem_alloc(sz, 16) } as i32
 }
 
 #[export_name = "dealloc"]
 pub extern "C" fn dealloc(p: i32) {
-    if(p != 0i32) { unsafe { mem_free(p as usize) } };
+    if(p != 0i32) {
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
+        unsafe { mem_free(p as usize) }
+    };
 }
 
 #[export_name = "iroh_node_create"]
@@ -681,7 +770,14 @@ pub extern "C" fn iroh_node_create(seed_ptr: i32, seed_len: i32, echo_mode: i32)
     let x_sk = derive_tag("iroh-x25519", &ed_seed, 1);
     let x_pk = x25519_public(&x_sk);
     let dummy_cid = from_hex("0000000000000000");
-    let placeholder_conn = new_quic_client(&ed_seed, &x_sk, &ed_seed, &dummy_cid, &dummy_cid, ALPN_LIVE);
+    let placeholder_conn = new_quic_client(
+        &ed_seed,
+        &x_sk,
+        &ed_seed,
+        &dummy_cid,
+        &dummy_cid,
+        ALPN_LIVE
+    );
 
     let node = IrohNode {
         ed_seed: ed_seed,
@@ -719,7 +815,9 @@ pub extern "C" fn iroh_node_create(seed_ptr: i32, seed_len: i32, echo_mode: i32)
         burst_seq: 0
     };
 
+    // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
     let raw = unsafe { mem_alloc(size_of<IrohNode>(), align_of<IrohNode>()) };
+    // SAFETY: `raw`/`p` was just allocated with matching size and alignment for this state struct.
     unsafe { write(from_addr_mut<IrohNode>(raw), node) };
     raw as i32
 }
@@ -727,8 +825,10 @@ pub extern "C" fn iroh_node_create(seed_ptr: i32, seed_len: i32, echo_mode: i32)
 #[export_name = "iroh_node_destroy"]
 pub extern "C" fn iroh_node_destroy(h: i32) {
     if(h != 0i32) {
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
         let owned: IrohNode = unsafe { read(from_addr<IrohNode>(h as usize)) };
         discard(owned);
+        // SAFETY: Frees non-null WASM linear-memory allocation owned by the demo handle once.
         unsafe { mem_free(h as usize) }
     };
 }
@@ -736,6 +836,7 @@ pub extern "C" fn iroh_node_destroy(h: i32) {
 #[export_name = "iroh_set_echo_mode"]
 pub extern "C" fn iroh_set_echo_mode(h: i32, enabled: i32) {
     if(h == 0i32) { return((), @iroh_set_echo_mode) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     node.echo_mode = enabled != 0i32
 }
@@ -743,6 +844,7 @@ pub extern "C" fn iroh_set_echo_mode(h: i32, enabled: i32) {
 #[export_name = "iroh_get_node_id"]
 pub extern "C" fn iroh_get_node_id(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_get_node_id) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let hex_id = to_hex(&node.node_id);
     write_str_capped(out_ptr, out_cap, hex_id.as_str())
@@ -751,6 +853,7 @@ pub extern "C" fn iroh_get_node_id(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 #[export_name = "iroh_on_relay_frame"]
 pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, now_ms: i64) -> i32 {
     if(h == 0i32 or { frame_len <= 0i32 }) { return(0i32, @iroh_on_relay_frame) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let frame = read_bytes_ptr(frame_ptr, frame_len);
     node.rx_frames_cnt = node.rx_frames_cnt + 1;
@@ -792,13 +895,19 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
     } else if(tag == FT_SERVER_DENIES_AUTH) {
         node.relay_authed = false;
         node.relay_status = String::from("denied");
-        let reason = if(frame.len() > 2) { bytes_to_ascii(&frame, 2, frame.len() - 2) } else { String::from("denied") };
+        let reason = if(frame.len() > 2) { bytes_to_ascii(&frame, 2, frame.len() - 2) } else {
+            String::from("denied")
+        };
         push_capture(
             node, now_ms, "rx", "relay", "ServerDeniesAuth (0x03)",
             "-", -1, frame.len(), "rejected",
             reason.as_str(), "[]", &frame
         );
-        push_event(node, "{\"type\":\"relay_denied\",\"reason\":\"" + json_escape(reason.as_str()).as_str() + "\"}")
+        push_event(
+            node,
+            "{\"type\":\"relay_denied\",\"reason\":\"" + json_escape(reason.as_str()).as_str()
+                + "\"}"
+        )
     } else if(tag == FT_RELAY_TO_CLIENT_DGRAM and { frame.len() > 34 }) {
         let src_id = slice_bytes(&frame, 1, 32);
         let payload = slice_bytes(&frame, 34, frame.len() - 34);
@@ -848,7 +957,11 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
             "-", -1, frame.len(), "verified",
             ("RTT=" + node.relay_rtt_ms + "ms · token=" + tok_hex.as_str()).as_str(), "[]", &frame
         );
-        push_event(node, "{\"type\":\"pong\",\"rtt_ms\":" + node.relay_rtt_ms + ",\"token\":\"" + tok_hex.as_str() + "\"}")
+        push_event(
+            node,
+            "{\"type\":\"pong\",\"rtt_ms\":" + node.relay_rtt_ms + ",\"token\":\""
+                + tok_hex.as_str() + "\"}"
+        )
     } else if(tag == FT_ENDPOINT_GONE and { frame.len() >= 33 }) {
         let gone_hex = to_hex(&slice_bytes(&frame, 1, 32));
         push_capture(
@@ -860,16 +973,18 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
     } else if(tag == FT_STATUS and { frame.len() >= 2 }) {
         let code = frame[1];
         let label = if(code == 0u8) { "Healthy" }
-            else if(code == 1u8) { "SameEndpointIdConnected" }
-            else if(code == 2u8) { "RateLimited" }
-            else { "Unknown" };
+        else if(code == 1u8) { "SameEndpointIdConnected" }
+        else if(code == 2u8) { "RateLimited" }
+        else { "Unknown" };
         push_capture(
             node, now_ms, "rx", "relay", "Status (0x0d)",
             "-", -1, frame.len(), "n/a", label, "[]", &frame
         );
         push_event(node, "{\"type\":\"relay_status\",\"status\":\"" + label + "\"}")
     } else if(tag == FT_HEALTH) {
-        let msg = if(frame.len() > 1) { bytes_to_ascii(&frame, 1, frame.len() - 1) } else { String::from("ok") };
+        let msg = if(frame.len() > 1) { bytes_to_ascii(&frame, 1, frame.len() - 1) } else {
+            String::from("ok")
+        };
         push_capture(
             node, now_ms, "rx", "relay", "Health (0x0b)",
             "-", -1, frame.len(), "n/a", msg.as_str(), "[]", &frame
@@ -889,9 +1004,14 @@ pub extern "C" fn iroh_on_relay_frame(h: i32, frame_ptr: i32, frame_len: i32, no
 #[export_name = "iroh_send_ping"]
 pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_send_ping) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     node.ping_seq = node.ping_seq + 1u64;
-    let tok = slice_bytes(&derive_tag("ping", &node.ed_seed, now_ms + (node.ping_seq as i64)), 0, 8);
+    let tok = slice_bytes(
+        &derive_tag("ping", &node.ed_seed, now_ms + (node.ping_seq as i64)),
+        0,
+        8
+    );
     let tok_hex = to_hex(&tok);
     node.last_ping_ms = now_ms;
     node.last_ping_token = slice_bytes(&tok, 0, 8);
@@ -906,8 +1026,14 @@ pub extern "C" fn iroh_send_ping(h: i32, now_ms: i64) -> i32 {
 }
 
 #[export_name = "iroh_connect_peer"]
-pub extern "C" fn iroh_connect_peer(h: i32, peer_hex_ptr: i32, peer_hex_len: i32, now_ms: i64) -> i32 {
+pub extern "C" fn iroh_connect_peer(
+    h: i32,
+    peer_hex_ptr: i32,
+    peer_hex_len: i32,
+    now_ms: i64
+) -> i32 {
     if(h == 0i32) { return(-1i32, @iroh_connect_peer) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let raw = read_bytes_ptr(peer_hex_ptr, peer_hex_len);
     let hex_str = bytes_to_ascii(&raw, 0, raw.len());
@@ -919,7 +1045,14 @@ pub extern "C" fn iroh_connect_peer(h: i32, peer_hex_ptr: i32, peer_hex_len: i32
     let x_sk = derive_tag("cli-x25519", &node.ed_seed, now_ms);
     let rand32 = derive_tag("cli-rand", &node.ed_seed, now_ms);
 
-    node.peer_conn = new_quic_client(&node.ed_seed, &x_sk, &rand32, &local_cid, &init_dcid, ALPN_LIVE);
+    node.peer_conn = new_quic_client(
+        &node.ed_seed,
+        &x_sk,
+        &rand32,
+        &local_cid,
+        &init_dcid,
+        ALPN_LIVE
+    );
     node.peer_id = peer_bytes;
     node.has_peer = true;
     node.peer_was_established = false;
@@ -933,6 +1066,7 @@ pub extern "C" fn iroh_connect_peer(h: i32, peer_hex_ptr: i32, peer_hex_len: i32
 #[export_name = "iroh_send_message"]
 pub extern "C" fn iroh_send_message(h: i32, msg_ptr: i32, msg_len: i32, now_ms: i64) -> i32 {
     if(h == 0i32 or { msg_len <= 0i32 }) { return(-1i32, @iroh_send_message) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let payload = read_bytes_ptr(msg_ptr, msg_len);
     let sid = send_app_stream(node, APP_TEXT, &payload, now_ms);
@@ -943,8 +1077,11 @@ pub extern "C" fn iroh_send_message(h: i32, msg_ptr: i32, msg_len: i32, now_ms: 
 #[export_name = "iroh_send_4kb_burst"]
 pub extern "C" fn iroh_send_4kb_burst(h: i32, now_ms: i64) -> i32 {
     if(h == 0i32) { return(-1i32, @iroh_send_4kb_burst) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_4kb_burst) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) {
+        return(-2i32, @iroh_send_4kb_burst)
+    };
     node.burst_seq = node.burst_seq + 1;
     let mut body = Vec::with_capacity(4096);
     let bias = ((node.burst_seq * 29) % 251) as usize;
@@ -961,8 +1098,11 @@ pub extern "C" fn iroh_send_4kb_burst(h: i32, now_ms: i64) -> i32 {
 #[export_name = "iroh_send_tampered_probe"]
 pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
     if(h == 0i32) { return(-1i32, @iroh_send_tampered_probe) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
-    if(not(node.has_peer) or { not(node.peer_conn.established) }) { return(-2i32, @iroh_send_tampered_probe) };
+    if(not(node.has_peer) or { not(node.peer_conn.established) }) {
+        return(-2i32, @iroh_send_tampered_probe)
+    };
     // Build a real encrypted 1-RTT QUIC packet, then flip 1 byte in its AEAD tag before sending!
     let sid = quic_open_bidi(&mut node.peer_conn);
     let probe = str_bytes("AEAD-tamper-probe");
@@ -972,21 +1112,22 @@ pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
     quic_stream_send(&mut node.peer_conn, sid, &framed, true);
     let dgrams = quic_poll_transmit(&mut node.peer_conn, now_ms);
     let mut sent = 0i32;
-    for(0..dgrams.len()) { i =>
-        let mut dg = slice_bytes(&dgrams[i], 0, dgrams[i].len());
-        let (kind, pn, _, fjson) = describe_quic_dgram(&dg, &node.peer_conn, true);
-        if(dg.len() > 24) {
-            let off = dg.len() - 6;
-            dg[off] = int_xor(dg[off], 0xffu8)
-        };
-        let wire = encode_relay_dgram(&node.peer_id, &dg);
-        push_capture(
-            node, now_ms, "tx", "quic", "ClientToRelayDatagram (0x04)",
-            kind.as_str(), pn, wire.len(), "tampered",
-            "TAMPERED 1-RTT AEAD TAG (XOR 0xFF) — EXPECT PEER REJECT", fjson.as_str(), &wire
-        );
-        queue_tx_frame(node, wire);
-        sent = sent + 1
+    for(0..dgrams.len()) {
+        i =>
+            let mut dg = slice_bytes(&dgrams[i], 0, dgrams[i].len());
+            let (kind, pn, _, fjson) = describe_quic_dgram(&dg, &node.peer_conn, true);
+            if(dg.len() > 24) {
+                let off = dg.len() - 6;
+                dg[off] = int_xor(dg[off], 0xffu8)
+            };
+            let wire = encode_relay_dgram(&node.peer_id, &dg);
+            push_capture(
+                node, now_ms, "tx", "quic", "ClientToRelayDatagram (0x04)",
+                kind.as_str(), pn, wire.len(), "tampered",
+                "TAMPERED 1-RTT AEAD TAG (XOR 0xFF) — EXPECT PEER REJECT", fjson.as_str(), &wire
+            );
+            queue_tx_frame(node, wire);
+            sent = sent + 1
     };
     sent
 }
@@ -994,6 +1135,7 @@ pub extern "C" fn iroh_send_tampered_probe(h: i32, now_ms: i64) -> i32 {
 #[export_name = "iroh_tick"]
 pub extern "C" fn iroh_tick(h: i32, now_ms: i64) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_tick) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     if(not(node.has_peer)) { return(0i32, @iroh_tick) };
     quic_on_timeout(&mut node.peer_conn, now_ms);
@@ -1003,13 +1145,15 @@ pub extern "C" fn iroh_tick(h: i32, now_ms: i64) -> i32 {
 #[export_name = "iroh_pop_tx_frame"]
 pub extern "C" fn iroh_pop_tx_frame(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_pop_tx_frame) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     if(node.tx_frames.len() == 0) { return(0i32, @iroh_pop_tx_frame) };
     let n = write_bytes_capped(out_ptr, out_cap, &node.tx_frames[0]);
     let mut rest: Vec<Vec<u8>> = Vec::with_capacity(node.tx_frames.len() - 1);
-    for(0..node.tx_frames.len() - 1) { i =>
-        let src = &node.tx_frames[i + 1];
-        Vec::push(&mut rest, slice_bytes(src, 0, src.len()))
+    for(0..node.tx_frames.len() - 1) {
+        i =>
+            let src = &node.tx_frames[i + 1];
+            Vec::push(&mut rest, slice_bytes(src, 0, src.len()))
     };
     node.tx_frames = rest;
     n
@@ -1018,6 +1162,7 @@ pub extern "C" fn iroh_pop_tx_frame(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 #[export_name = "iroh_pop_event"]
 pub extern "C" fn iroh_pop_event(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_pop_event) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     if(node.events.len() == 0) { return(0i32, @iroh_pop_event) };
     let n = write_str_capped(out_ptr, out_cap, node.events[0].as_str());
@@ -1030,37 +1175,117 @@ pub extern "C" fn iroh_pop_event(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 #[export_name = "iroh_get_snapshot"]
 pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_get_snapshot) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
     let mut js = String::with_capacity(4096);
     let nid = to_hex(&node.node_id);
     let pid = if(node.has_peer) { to_hex(&node.peer_id) } else { String::new() };
-    let ed_ok = node.has_peer and { node.peer_conn.peer_node_id.len() == 32 } and { ct_eq(&node.peer_conn.peer_node_id, &node.peer_id) };
+    let ed_ok = node.has_peer and { node.peer_conn.peer_node_id.len() == 32 }
+        and { ct_eq(&node.peer_conn.peer_node_id, &node.peer_id) };
 
-    push_parts(&mut js, ("{\"node_id\":\"", nid.as_str(), "\",\"relay_authed\":", b(node.relay_authed)));
-    push_parts(&mut js, (",\"relay_status\":\"", json_escape(node.relay_status.as_str()).as_str(), "\""));
-    push_parts(&mut js, (",\"relay_rtt_ms\":", node.relay_rtt_ms, ",\"echo_mode\":", b(node.echo_mode)));
+    push_parts(
+        &mut js,
+        ("{\"node_id\":\"", nid.as_str(), "\",\"relay_authed\":", b(node.relay_authed))
+    );
+    push_parts(
+        &mut js,
+        (",\"relay_status\":\"", json_escape(node.relay_status.as_str()).as_str(), "\"")
+    );
+    push_parts(
+        &mut js,
+        (",\"relay_rtt_ms\":", node.relay_rtt_ms, ",\"echo_mode\":", b(node.echo_mode))
+    );
     push_parts(&mut js, (",\"challenge_hex\":\"", node.relay_challenge_hex.as_str(), "\""));
-    push_parts(&mut js, (",\"has_peer\":", b(node.has_peer), ",\"peer_id\":\"", pid.as_str(), "\""));
-    push_parts(&mut js, (",\"quic_established\":", b(node.has_peer and { node.peer_conn.established })));
+    push_parts(
+        &mut js,
+        (",\"has_peer\":", b(node.has_peer), ",\"peer_id\":\"", pid.as_str(), "\"")
+    );
+    push_parts(
+        &mut js,
+        (",\"quic_established\":", b(node.has_peer and { node.peer_conn.established }))
+    );
     push_parts(&mut js, (",\"ed25519_verified\":", b(ed_ok)));
-    push_parts(&mut js, (",\"alpn\":\"", json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str(), "\""));
-    push_parts(&mut js, (",\"cwnd\":", node.peer_conn.cwnd as i64, ",\"srtt_ms\":", node.peer_conn.srtt_ms));
-    push_parts(&mut js, (",\"tx_frames\":", node.tx_frames_cnt as i64, ",\"rx_frames\":", node.rx_frames_cnt as i64));
-    push_parts(&mut js, (",\"tx_bytes\":", node.tx_bytes as i64, ",\"rx_bytes\":", node.rx_bytes as i64));
-    push_parts(&mut js, (",\"quic_tx_pkts\":", node.peer_conn.stats_tx_pkts as i64, ",\"quic_rx_pkts\":", node.peer_conn.stats_rx_pkts as i64));
+    push_parts(
+        &mut js,
+        (",\"alpn\":\"", json_escape(node.peer_conn.negotiated_alpn.as_str()).as_str(), "\"")
+    );
+    push_parts(
+        &mut js,
+        (",\"cwnd\":", node.peer_conn.cwnd as i64, ",\"srtt_ms\":", node.peer_conn.srtt_ms)
+    );
+    push_parts(
+        &mut js,
+        (",\"tx_frames\":", node.tx_frames_cnt as i64, ",\"rx_frames\":", node.rx_frames_cnt as i64)
+    );
+    push_parts(
+        &mut js,
+        (",\"tx_bytes\":", node.tx_bytes as i64, ",\"rx_bytes\":", node.rx_bytes as i64)
+    );
+    push_parts(
+        &mut js,
+        (
+            ",\"quic_tx_pkts\":",
+            node.peer_conn.stats_tx_pkts as i64,
+            ",\"quic_rx_pkts\":",
+            node.peer_conn.stats_rx_pkts as i64
+        )
+    );
     push_parts(&mut js, (",\"retransmits\":", node.peer_conn.stats_retransmits as i64));
-    push_parts(&mut js, (",\"aead_ok\":", node.aead_ok_cnt as i64, ",\"aead_rejected\":", node.aead_reject_cnt as i64));
-    push_parts(&mut js, (",\"msgs_sent\":", node.msgs_sent as i64, ",\"msgs_recv\":", node.msgs_recv as i64));
+    push_parts(
+        &mut js,
+        (
+            ",\"aead_ok\":",
+            node.aead_ok_cnt as i64,
+            ",\"aead_rejected\":",
+            node.aead_reject_cnt as i64
+        )
+    );
+    push_parts(
+        &mut js,
+        (",\"msgs_sent\":", node.msgs_sent as i64, ",\"msgs_recv\":", node.msgs_recv as i64)
+    );
 
     js.push_str(",\"captures\":[");
-    for(0..node.captures.len()) { i =>
-        if(i > 0) { js.push_str(",") };
-        let c = &node.captures[i];
-        push_parts(&mut js, ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\""));
-        push_parts(&mut js, (",\"layer\":\"", c.layer.as_str(), "\",\"ft\":\"", json_escape(c.frame_type.as_str()).as_str(), "\""));
-        push_parts(&mut js, (",\"kind\":\"", c.quic_kind.as_str(), "\",\"pn\":", c.pn, ",\"size\":", c.size as i64));
-        push_parts(&mut js, (",\"aead\":\"", c.aead_status.as_str(), "\",\"summary\":\"", json_escape(c.summary.as_str()).as_str(), "\"}"));
+    for(0..node.captures.len()) {
+        i =>
+            if(i > 0) { js.push_str(",") };
+            let c = &node.captures[i];
+            push_parts(
+                &mut js,
+                ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\"")
+            );
+            push_parts(
+                &mut js,
+                (
+                    ",\"layer\":\"",
+                    c.layer.as_str(),
+                    "\",\"ft\":\"",
+                    json_escape(c.frame_type.as_str()).as_str(),
+                    "\""
+                )
+            );
+            push_parts(
+                &mut js,
+                (
+                    ",\"kind\":\"",
+                    c.quic_kind.as_str(),
+                    "\",\"pn\":",
+                    c.pn,
+                    ",\"size\":",
+                    c.size as i64
+                )
+            );
+            push_parts(
+                &mut js,
+                (
+                    ",\"aead\":\"",
+                    c.aead_status.as_str(),
+                    "\",\"summary\":\"",
+                    json_escape(c.summary.as_str()).as_str(),
+                    "\"}"
+                )
+            );
     };
     js.push_str("]}");
     write_str_capped(out_ptr, out_cap, js.as_str())
@@ -1069,19 +1294,61 @@ pub extern "C" fn iroh_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
 #[export_name = "iroh_inspect_capture"]
 pub extern "C" fn iroh_inspect_capture(h: i32, cap_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_inspect_capture) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     let target = cap_id as i64;
-    for(0..node.captures.len()) { i =>
-        if(node.captures[i].id == target) {
-            let c = &node.captures[i];
-            let mut js = String::with_capacity(1024);
-            push_parts(&mut js, ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\""));
-            push_parts(&mut js, (",\"layer\":\"", c.layer.as_str(), "\",\"ft\":\"", json_escape(c.frame_type.as_str()).as_str(), "\""));
-            push_parts(&mut js, (",\"kind\":\"", c.quic_kind.as_str(), "\",\"pn\":", c.pn, ",\"size\":", c.size as i64));
-            push_parts(&mut js, (",\"aead\":\"", c.aead_status.as_str(), "\",\"summary\":\"", json_escape(c.summary.as_str()).as_str(), "\""));
-            push_parts(&mut js, (",\"wire_hex\":\"", c.wire_hex.as_str(), "\",\"frames\":", c.frames_json.as_str(), "}"));
-            return(write_str_capped(out_ptr, out_cap, js.as_str()), @iroh_inspect_capture)
-        };
+    for(0..node.captures.len()) {
+        i =>
+            if(node.captures[i].id == target) {
+                let c = &node.captures[i];
+                let mut js = String::with_capacity(1024);
+                push_parts(
+                    &mut js,
+                    ("{\"id\":", c.id, ",\"ts\":", c.ts_ms, ",\"dir\":\"", c.dir.as_str(), "\"")
+                );
+                push_parts(
+                    &mut js,
+                    (
+                        ",\"layer\":\"",
+                        c.layer.as_str(),
+                        "\",\"ft\":\"",
+                        json_escape(c.frame_type.as_str()).as_str(),
+                        "\""
+                    )
+                );
+                push_parts(
+                    &mut js,
+                    (
+                        ",\"kind\":\"",
+                        c.quic_kind.as_str(),
+                        "\",\"pn\":",
+                        c.pn,
+                        ",\"size\":",
+                        c.size as i64
+                    )
+                );
+                push_parts(
+                    &mut js,
+                    (
+                        ",\"aead\":\"",
+                        c.aead_status.as_str(),
+                        "\",\"summary\":\"",
+                        json_escape(c.summary.as_str()).as_str(),
+                        "\""
+                    )
+                );
+                push_parts(
+                    &mut js,
+                    (
+                        ",\"wire_hex\":\"",
+                        c.wire_hex.as_str(),
+                        "\",\"frames\":",
+                        c.frames_json.as_str(),
+                        "}"
+                    )
+                );
+                return(write_str_capped(out_ptr, out_cap, js.as_str()), @iroh_inspect_capture)
+            };
     };
     write_str_capped(out_ptr, out_cap, "{\"error\":\"not_found\"}")
 }
@@ -1089,23 +1356,40 @@ pub extern "C" fn iroh_inspect_capture(h: i32, cap_id: i32, out_ptr: i32, out_ca
 #[export_name = "iroh_protocol_self_check"]
 pub extern "C" fn iroh_protocol_self_check(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
     if(h == 0i32) { return(0i32, @iroh_protocol_self_check) };
+    // SAFETY: Single-threaded WASM export receives the live opaque handle created by `init`/`new`.
     let node: &mut IrohNode = unsafe { as_mut(from_addr_mut<IrohNode>(h as usize)) };
     // Verify DERP frame codec + DISCO ChaCha20-Poly1305 seal/open + BLAKE3 derive_key!
     let sample_payload = str_bytes("iroh-live-wire-ok");
-    let derp_wire = encode_relay_frame(&RelayFrame::SendPacket(slice_bytes(&node.node_id, 0, 32), slice_bytes(&sample_payload, 0, sample_payload.len())));
+    let derp_wire = encode_relay_frame(
+        &RelayFrame::SendPacket(
+            slice_bytes(&node.node_id, 0, 32),
+            slice_bytes(&sample_payload, 0, sample_payload.len())
+        )
+    );
     let derp_ok = match(decode_relay_frame(&derp_wire, 0)) {
-        Some((RelayFrame::SendPacket(dst, body), _)) => ct_eq(&dst, &node.node_id) and { ct_eq(&body, &sample_payload) },
+        Some((RelayFrame::SendPacket(dst, body), _)) =>
+            ct_eq(&dst, &node.node_id) and { ct_eq(&body, &sample_payload) },
         _ => false
     };
     let nonce12 = from_hex("0102030405060708090a0b0c");
     let tx12 = from_hex("aabbccddeeff001122334455");
-    let disco_pkt = disco_seal(&node.x25519_pk, &node.x25519_sk, &node.x25519_pk, &nonce12, &DiscoMessage::Ping(tx12, slice_bytes(&node.node_id, 0, 32)));
+    let disco_pkt = disco_seal(
+        &node.x25519_pk,
+        &node.x25519_sk,
+        &node.x25519_pk,
+        &nonce12,
+        &DiscoMessage::Ping(tx12, slice_bytes(&node.node_id, 0, 32))
+    );
     let disco_ok = match(disco_open(&node.x25519_sk, &disco_pkt)) {
         Some((_, DiscoMessage::Ping(_, nid))) => ct_eq(&nid, &node.node_id),
         _ => false
     };
-    let b3 = blake3_derive_key("iroh-relay handshake v1 challenge signature", &from_hex("00112233445566778899aabbccddeeff"));
+    let b3 = blake3_derive_key(
+        "iroh-relay handshake v1 challenge signature",
+        &from_hex("00112233445566778899aabbccddeeff")
+    );
     let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
-    let out = "{\"derp_codec\":" + b(derp_ok) + ",\"disco_aead\":" + b(disco_ok) + ",\"blake3_hex\":\"" + to_hex(&b3).as_str() + "\"}";
+    let out = "{\"derp_codec\":" + b(derp_ok) + ",\"disco_aead\":" + b(disco_ok)
+        + ",\"blake3_hex\":\"" + to_hex(&b3).as_str() + "\"}";
     write_str_capped(out_ptr, out_cap, out.as_str())
 }

@@ -18,7 +18,10 @@ use std::vec::{Vec};
 trait Shape { fn area(&Self) -> i64; fn name(s: &Self) -> &'static str { "shape" } }
 struct Square(i64)
 struct Rect { w: i64, h: i64 }
-impl Shape for Square { fn area(s: &Square) -> i64 { s.0 * s.0 } fn name(s: &Square) -> &'static str { "square" } }
+impl Shape for Square {
+    fn area(s: &Square) -> i64 { s.0 * s.0 }
+    fn name(s: &Square) -> &'static str { "square" }
+}
 impl Shape for Rect { fn area(r: &Rect) -> i64 { r.w * r.h } }
 
 fn describe<S: Shape>(s: &S) -> String { "" + name(s) + " of " + area(s) }
@@ -29,7 +32,9 @@ struct Stack<T> { items: Vec<T> }
 impl<T> Stack<T> {
     fn new() -> Self { Self { items: Vec::new() } }
     fn push(s: &mut Self, item: T) { Vec::push(&mut s.items, item); }
-    fn pop(s: &mut Self) -> T / {Empty} { match(Vec::pop(&mut s.items)) { Some(item) => item, None => empty() } }
+    fn pop(s: &mut Self) -> T / {Empty} {
+        Vec::pop(&mut s.items) else { empty() }
+    }
     fn len(s: &Self) -> usize { Vec::len(&s.items) }
 }
 
@@ -43,8 +48,13 @@ fn sum_all(s: &mut Stack<i64>, total: i64) -> i64 / {Empty, Log} {
     }
 }
 
-fn is_prime(n: i64, d: i64) -> Bool { if(d * d > n) { true } else { if(n % d == 0) { false } else { is_prime(n, d + 1) } } }
-fn primes_from(n: i64) -> () / {Yield<i64, ()>} { if(is_prime(n, 2)) { yield(n) }; primes_from(n + 1) }
+fn is_prime(n: i64, d: i64) -> Bool {
+    if(d * d > n) { true } else if(n % d == 0) { false } else { is_prime(n, d + 1) }
+}
+fn primes_from(n: i64) -> () / {Yield<i64, ()>} {
+    if(is_prime(n, 2)) { yield(n) };
+    primes_from(n + 1)
+}
 
 fn main() -> i64 {
     println(describe(&Square(4)));
@@ -53,7 +63,9 @@ fn main() -> i64 {
     Stack::push(&mut stack, 3);
     Stack::push(&mut stack, 4);
     let mut lines = 0;
-    let total = handle (handle sum_all(&mut stack, 0) { log(text) => println(text); lines = lines + 1 }) { empty() => 0 - 1 };
+    let total = handle(handle sum_all(&mut stack, 0) {
+        log(text) => println(text); lines = lines + 1
+    }) { empty() => 0 - 1 };
     println(total);
     let none = handle Stack::pop(&mut stack) { empty() => 0 - 1 };
     println(none);

@@ -6,4 +6,8 @@ use ecs::{App, State};
 struct Game
 struct Menu
 impl State for Menu { type Group = Game; }
-fn main() -> i64 { let mut world = App::new().add_state<Menu>().init_state(Menu).build().into_world(); discard(world.insert_resource(Menu)); 0 }
+fn main() -> i64 {
+    let mut world = App::new().add_state<Menu>().init_state(Menu).build().into_world();
+    discard(world.insert_resource(Menu));
+    0
+}

@@ -588,13 +588,11 @@ fn decode_hex_bytes(toks: &Vec<String>, from: usize) -> Result<String, String> {
         if(bs.len() != 2) {
             return(Err("invalid hex byte `" + s + "` in #ELS"), @decode_hex_bytes)
         };
-        let hi = match(hex_nibble(int(bs[0]))) {
-            Some(v) => v,
-            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
+        let hi = hex_nibble(int(bs[0])) else {
+            return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
-        let lo = match(hex_nibble(int(bs[1]))) {
-            Some(v) => v,
-            None => return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
+        let lo = hex_nibble(int(bs[1])) else {
+            return(Err("invalid hex digit in `" + s + "`"), @decode_hex_bytes)
         };
         Vec::push(&mut bytes, hi * 16u8 + lo);
         k = k + 1
@@ -750,14 +748,10 @@ pub fn check_cert_text(env: &mut Env, text: &str) -> Result<usize, String> {
                         let _ = HashMap::insert(&mut et, id, ex); ()
                     } else if(tag == "#ELS") {
                         let id = tok_u(&toks, 1, ln).?(@check_cert_text);
-                        let s = match(decode_hex_bytes(&toks, 2)) {
-                            Ok(v) => v,
-                            Err(e) =>
-                                return(
-                                    Err("line " + ln + ": " + e.as_str()),
-                                    @check_cert_text
-                                )
-                        };
+                        let s = decode_hex_bytes(&toks, 2) else { e => return(
+                            Err("line " + ln + ": " + e.as_str()),
+                            @check_cert_text
+                        ) };
                         let _ = HashMap::insert(&mut et, id, mk_str_lit(env, s.as_str())); ()
                     } else if(tag == "#ESTR") {
                         let id = tok_u(&toks, 1, ln).?(@check_cert_text);

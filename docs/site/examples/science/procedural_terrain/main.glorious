@@ -9,6 +9,8 @@
 //     1 = Topographic Contours (hypsometric + iso-elevation contour lines)
 //     2 = Wireframe Mesh (hidden-surface fill + glowing grid edges)
 
+use std::intrinsics::{int_xor, int_shr, ptr_read, ptr_write, mem_alloc, mem_free, int_wrapping_add,
+    int_wrapping_mul, f32_of, f32_bits, f64_of, f64_bits};
 use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_sqrt};
 
 const STATE_SLOT: usize = 64usize;
@@ -28,10 +30,10 @@ const OFF_FB_W: usize = 56usize;
 const OFF_FB_H: usize = 64usize;
 
 // Large arrays inside arena
-const OFF_HMAP: usize = 128usize;       // 16384 * f32 (65536 B -> 65664)
-const OFF_CARVE: usize = 65664usize;    // 16384 * f32 (65536 B -> 131200)
-const OFF_PROJ_X: usize = 131200usize;  // 16384 * f32 (65536 B -> 196736)
-const OFF_PROJ_Y: usize = 196736usize;  // 16384 * f32 (65536 B -> 262272)
+const OFF_HMAP: usize = 128usize; // 16384 * f32 (65536 B -> 65664)
+const OFF_CARVE: usize = 65664usize; // 16384 * f32 (65536 B -> 131200)
+const OFF_PROJ_X: usize = 131200usize; // 16384 * f32 (65536 B -> 196736)
+const OFF_PROJ_Y: usize = 196736usize; // 16384 * f32 (65536 B -> 262272)
 const ARENA_BYTES: usize = 266240usize;
 
 const TAU: f64 = 6.28318530717958647692;
@@ -39,24 +41,45 @@ const INV_TAU: f64 = 0.15915494309189533577;
 
 // ---------------------------------------------------------------- Linear Memory Helpers
 
-fn ld_i64(addr: usize) -> i64 { unsafe { ptr_read<i64>(addr, 64) } }
-fn st_i64(addr: usize, v: i64) { unsafe { ptr_write(addr, 64, v) } }
-fn ld_u64(addr: usize) -> u64 { unsafe { ptr_read<u64>(addr, -64) } }
-fn st_u64(addr: usize, v: u64) { unsafe { ptr_write(addr, 64, v) } }
-fn ld_f64(addr: usize) -> f64 { f64_of(unsafe { ptr_read<i64>(addr, 64) }) }
-fn st_f64(addr: usize, v: f64) { unsafe { ptr_write(addr, 64, f64_bits(v)) } }
+fn ld_i64(addr: usize) -> i64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<i64>(addr, 64) }
+}
+fn st_i64(addr: usize, v: i64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, v) }
+}
+fn ld_u64(addr: usize) -> u64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<u64>(addr, -64) }
+}
+fn st_u64(addr: usize, v: u64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, v) }
+}
+fn ld_f64(addr: usize) -> f64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    f64_of(unsafe { ptr_read<i64>(addr, 64) })
+}
+fn st_f64(addr: usize, v: f64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, f64_bits(v)) }
+}
 
 fn ld_f32(addr: usize) -> f64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     let bits = unsafe { ptr_read<u32>(addr, -32) };
     widen(f32_of(bits as i64))
 }
 
 fn st_f32(addr: usize, v: f64) {
     let bits = f32_bits(narrow(v)) as u32;
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, bits) }
 }
 
 fn st_u32(addr: usize, v: u32) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
     unsafe { ptr_write(addr, 32, v) }
 }
 
@@ -95,14 +118,20 @@ fn sin_rad(rad: f64) -> f64 {
     let phase = rad * INV_TAU;
     let u = phase - f64_floor(phase);
     let x = if(u < 0.25) { u * TAU }
-        else if(u < 0.75) { (0.5 - u) * TAU }
-        else { (u - 1.0) * TAU };
+    else if(u < 0.75) { (0.5 - u) * TAU }
+    else { (u - 1.0) * TAU };
     let x2 = x * x;
-    x * (1.0 - x2 * (0.16666666666666666
-        - x2 * (0.008333333333333333
-        - x2 * (0.0001984126984126984
-        - x2 * (0.0000027557319223985893
-        - x2 * 0.00000002505210838544172)))))
+    x
+        * (1.0
+            - x2
+                * (0.16666666666666666
+                    - x2
+                        * (0.008333333333333333
+                            - x2
+                                * (0.0001984126984126984
+                                    - x2
+                                        * (0.0000027557319223985893
+                                            - x2 * 0.00000002505210838544172)))))
 }
 
 fn cos_rad(rad: f64) -> f64 {
@@ -161,11 +190,14 @@ fn value_noise_2d(x: f64, y: f64, seed: u64) -> f64 {
 
 fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
     let octs = if(octaves_in < 1i32) { 1usize }
-        else if(octaves_in > 8i32) { 8usize }
-        else { octaves_in as usize };
+    else if(octaves_in > 8i32) { 8usize }
+    else { octaves_in as usize };
     let scale = f64_max(0.8, f64_min(10.0, scale_in));
     let seed_u = ((seed as i64) + 2147483648i64) as u64;
-    let u_seed = int_wrapping_add(int_wrapping_mul(seed_u, 6364136223846793005u64), 1442695040888963407u64);
+    let u_seed = int_wrapping_add(
+        int_wrapping_mul(seed_u, 6364136223846793005u64),
+        1442695040888963407u64
+    );
 
     st_i64(st + OFF_SEED, seed as i64);
     st_u64(st + OFF_RNG, if(u_seed == 0u64) { 918273645u64 } else { u_seed });
@@ -179,64 +211,71 @@ fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
     let mut min_h = 1e9;
     let mut max_h = -1e9;
 
-    for(0..GRID) { y =>
-        let ny = (y as f64) * inv_g;
-        let dy = ny * 2.0 - 1.0;
-        for(0..GRID) { x =>
-            let nx = (x as f64) * inv_g;
-            let dx = nx * 2.0 - 1.0;
+    for(0..GRID) {
+        y =>
+            let ny = (y as f64) * inv_g;
+            let dy = ny * 2.0 - 1.0;
+            for(0..GRID) {
+                x =>
+                    let nx = (x as f64) * inv_g;
+                    let dx = nx * 2.0 - 1.0;
 
-            // Standard fBm + ridged multifractal alpine mountain blend
-            let mut fbm = 0.0;
-            let mut ridge = 0.0;
-            let mut amp = 0.55;
-            let mut freq = scale;
-            let mut amp_sum = 0.0;
-            let mut weight = 1.0;
+                    // Standard fBm + ridged multifractal alpine mountain blend
+                    let mut fbm = 0.0;
+                    let mut ridge = 0.0;
+                    let mut amp = 0.55;
+                    let mut freq = scale;
+                    let mut amp_sum = 0.0;
+                    let mut weight = 1.0;
 
-            for(0..octs) { o =>
-                let o_seed = int_wrapping_add(u_seed, (o as u64) * 1013904223u64);
-                let n = value_noise_2d(nx * freq + ox, ny * freq + oy, o_seed);
-                fbm = fbm + n * amp;
-                let r0 = 1.0 - f64_abs(n * 2.0 - 1.0);
-                let r = r0 * r0 * weight;
-                weight = clamp01(r * 1.7);
-                ridge = ridge + r * amp;
-                amp_sum = amp_sum + amp;
-                amp = amp * 0.5;
-                freq = freq * 2.03
-            };
+                    for(0..octs) {
+                        o =>
+                            let o_seed = int_wrapping_add(u_seed, (o as u64) * 1013904223u64);
+                            let n = value_noise_2d(nx * freq + ox, ny * freq + oy, o_seed);
+                            fbm = fbm + n * amp;
+                            let r0 = 1.0 - f64_abs(n * 2.0 - 1.0);
+                            let r = r0 * r0 * weight;
+                            weight = clamp01(r * 1.7);
+                            ridge = ridge + r * amp;
+                            amp_sum = amp_sum + amp;
+                            amp = amp * 0.5;
+                            freq = freq * 2.03
+                    };
 
-            let base = (fbm * 0.56 + ridge * 0.44) / amp_sum;
-            // Subtle island/mountain mass shaping so coastlines & central peaks look heroic
-            let dist2 = dx * dx + dy * dy;
-            let radial = clamp01(1.18 - dist2 * 0.48);
-            let h = base * (0.38 + 0.62 * radial);
+                    let base = (fbm * 0.56 + ridge * 0.44) / amp_sum;
+                    // Subtle island/mountain mass shaping so coastlines & central peaks look heroic
+                    let dist2 = dx * dx + dy * dy;
+                    let radial = clamp01(1.18 - dist2 * 0.48);
+                    let h = base * (0.38 + 0.62 * radial);
 
-            h_set(st, x, y, h);
-            st_f32(st + OFF_CARVE + (y * GRID + x) * 4usize, 0.0);
-            if(h < min_h) { min_h = h };
-            if(h > max_h) { max_h = h };
-        }
+                    h_set(st, x, y, h);
+                    st_f32(st + OFF_CARVE + (y * GRID + x) * 4usize, 0.0);
+                    if(h < min_h) { min_h = h };
+                    if(h > max_h) { max_h = h };
+            }
     };
 
     // Normalize nicely into [0.04, 0.96]
     let span = f64_max(1e-5, max_h - min_h);
-    for(0..GRID_CELLS) { i =>
-        let addr = st + OFF_HMAP + i * 4usize;
-        let h = (ld_f32(addr) - min_h) / span;
-        // Slight power curve sharpens peaks and opens valleys for erosion
-        let shaped = 0.04 + 0.92 * (h * (0.72 + 0.28 * h));
-        st_f32(addr, shaped)
+    for(0..GRID_CELLS) {
+        i =>
+            let addr = st + OFF_HMAP + i * 4usize;
+            let h = (ld_f32(addr) - min_h) / span;
+            // Slight power curve sharpens peaks and opens valleys for erosion
+            let shaped = 0.04 + 0.92 * (h * (0.72 + 0.28 * h));
+            st_f32(addr, shaped)
     }
 }
 
 fn ensure_state() -> usize {
+    // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
     let p = unsafe { ptr_read<u32>(STATE_SLOT, -32) } as usize;
     if(p != 0usize) {
         p
     } else {
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         let m = unsafe { mem_alloc(ARENA_BYTES, 16) };
+        // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
         unsafe { ptr_write(STATE_SLOT, 32, m as u32) };
         st_i64(m + OFF_MODE, 0i64);
         generate_terrain(m, 42i32, 6i32, 3.2);
@@ -259,28 +298,27 @@ fn sample_h_and_grad(st: usize, px: f64, py: f64) -> (f64, f64, f64) {
 
     let gx = (h10 - h00) * (1.0 - v) + (h11 - h01) * v;
     let gy = (h01 - h00) * (1.0 - u) + (h11 - h10) * u;
-    let h = h00 * (1.0 - u) * (1.0 - v)
-          + h10 * u * (1.0 - v)
-          + h01 * (1.0 - u) * v
-          + h11 * u * v;
+    let h = h00 * (1.0 - u) * (1.0 - v) + h10 * u * (1.0 - v) + h01 * (1.0 - u) * v + h11 * u * v;
     (h, gx, gy)
 }
 
 fn apply_brush(st: usize, cx: usize, cy: usize, delta: f64) {
     // Smooth 3x3 weighted brush prevents single-cell pitting and carves natural valleys
-    for(0..3usize) { y_off =>
-        for(0..3usize) { x_off =>
-            let tx = cx + x_off - 1usize;
-            let ty = cy + y_off - 1usize;
-            let w = if(x_off == 1usize and { y_off == 1usize }) { 0.36 }
-                else if(x_off == 1usize or { y_off == 1usize }) { 0.11 }
-                else { 0.05 };
-            let cur = h_get(st, tx, ty);
-            let next = f64_max(0.01, f64_min(0.99, cur + delta * w));
-            let actual = next - cur;
-            h_set(st, tx, ty, next);
-            carve_add(st, tx, ty, actual)
-        }
+    for(0..3usize) {
+        y_off =>
+            for(0..3usize) {
+                x_off =>
+                    let tx = cx + x_off - 1usize;
+                    let ty = cy + y_off - 1usize;
+                    let w = if(x_off == 1usize and { y_off == 1usize }) { 0.36 }
+                    else if(x_off == 1usize or { y_off == 1usize }) { 0.11 }
+                    else { 0.05 };
+                    let cur = h_get(st, tx, ty);
+                    let next = f64_max(0.01, f64_min(0.99, cur + delta * w));
+                    let actual = next - cur;
+                    h_set(st, tx, ty, next);
+                    carve_add(st, tx, ty, actual)
+            }
     }
 }
 
@@ -301,79 +339,95 @@ pub extern "C" fn erode_droplets(count: i32) {
 
     let mut moved_total = ld_f64(st + OFF_EROSION_SUM);
 
-    for(0..n_drops) { _ =>
-        let mut px = 1.5 + rng_f64(st) * (max_coord - 1.5);
-        let mut py = 1.5 + rng_f64(st) * (max_coord - 1.5);
-        let mut dir_x = 0.0;
-        let mut dir_y = 0.0;
-        let mut vel = 1.0;
-        let mut water = 1.0;
-        let mut sediment = 0.0;
+    for(0..n_drops) {
+        _ =>
+            let mut px = 1.5 + rng_f64(st) * (max_coord - 1.5);
+            let mut py = 1.5 + rng_f64(st) * (max_coord - 1.5);
+            let mut dir_x = 0.0;
+            let mut dir_y = 0.0;
+            let mut vel = 1.0;
+            let mut water = 1.0;
+            let mut sediment = 0.0;
 
-        let mut step = 0usize;
-        let mut alive = true;
-        while({ step < 44usize and { alive } }) {
-            let ix = f64_floor(px) as usize;
-            let iy = f64_floor(py) as usize;
-            let u = px - (ix as f64);
-            let v = py - (iy as f64);
+            let mut step = 0usize;
+            let mut alive = true;
+            while({ step < 44usize and { alive } }) {
+                let ix = f64_floor(px) as usize;
+                let iy = f64_floor(py) as usize;
+                let u = px - (ix as f64);
+                let v = py - (iy as f64);
 
-            let (old_h, gx, gy) = sample_h_and_grad(st, px, py);
+                let (old_h, gx, gy) = sample_h_and_grad(st, px, py);
 
-            dir_x = dir_x * inertia - gx * (1.0 - inertia);
-            dir_y = dir_y * inertia - gy * (1.0 - inertia);
-            let len = f64_sqrt(dir_x * dir_x + dir_y * dir_y);
-            if(len > 1e-6) {
-                dir_x = dir_x / len;
-                dir_y = dir_y / len
-            } else {
-                let ang = rng_f64(st) * TAU;
-                dir_x = cos_rad(ang);
-                dir_y = sin_rad(ang)
-            };
-
-            let nx = px + dir_x;
-            let ny = py + dir_y;
-
-            if(nx < 1.5 or { ny < 1.5 } or { nx >= max_coord } or { ny >= max_coord }) {
-                alive = false
-            } else {
-                let (new_h, _, _) = sample_h_and_grad(st, nx, ny);
-                let diff_h = new_h - old_h;
-                let cap = f64_max(-diff_h * vel * water * cap_factor, min_cap);
-
-                if(sediment > cap or { diff_h > 0.0 }) {
-                    // Deposit sediment (fill pits or shed excess)
-                    let dep = if(diff_h > 0.0) {
-                        f64_min(diff_h, sediment)
-                    } else {
-                        (sediment - cap) * deposit_speed
-                    };
-                    sediment = sediment - dep;
-                    // Bilinear deposit onto old cell's 4 corners
-                    h_set(st, ix, iy, h_get(st, ix, iy) + dep * (1.0 - u) * (1.0 - v));
-                    h_set(st, ix + 1usize, iy, h_get(st, ix + 1usize, iy) + dep * u * (1.0 - v));
-                    h_set(st, ix, iy + 1usize, h_get(st, ix, iy + 1usize) + dep * (1.0 - u) * v);
-                    h_set(st, ix + 1usize, iy + 1usize, h_get(st, ix + 1usize, iy + 1usize) + dep * u * v);
-                    carve_add(st, ix, iy, dep * 0.5)
+                dir_x = dir_x * inertia - gx * (1.0 - inertia);
+                dir_y = dir_y * inertia - gy * (1.0 - inertia);
+                let len = f64_sqrt(dir_x * dir_x + dir_y * dir_y);
+                if(len > 1e-6) {
+                    dir_x = dir_x / len;
+                    dir_y = dir_y / len
                 } else {
-                    // Erode terrain with smooth 3x3 brush
-                    let amt = f64_min((cap - sediment) * erode_speed, -diff_h * 0.95);
-                    if(amt > 0.0) {
-                        apply_brush(st, ix, iy, -amt);
-                        sediment = sediment + amt;
-                        moved_total = moved_total + amt
-                    };
+                    let ang = rng_f64(st) * TAU;
+                    dir_x = cos_rad(ang);
+                    dir_y = sin_rad(ang)
                 };
 
-                let v2 = vel * vel - diff_h * gravity;
-                vel = if(v2 > 0.01) { f64_sqrt(v2) } else { 0.1 };
-                water = water * (1.0 - evap_speed);
-                px = nx;
-                py = ny;
-                step = step + 1usize
+                let nx = px + dir_x;
+                let ny = py + dir_y;
+
+                if(nx < 1.5 or { ny < 1.5 } or { nx >= max_coord } or { ny >= max_coord }) {
+                    alive = false
+                } else {
+                    let (new_h, _, _) = sample_h_and_grad(st, nx, ny);
+                    let diff_h = new_h - old_h;
+                    let cap = f64_max(-diff_h * vel * water * cap_factor, min_cap);
+
+                    if(sediment > cap or { diff_h > 0.0 }) {
+                        // Deposit sediment (fill pits or shed excess)
+                        let dep = if(diff_h > 0.0) {
+                            f64_min(diff_h, sediment)
+                        } else {
+                            (sediment - cap) * deposit_speed
+                        };
+                        sediment = sediment - dep;
+                        // Bilinear deposit onto old cell's 4 corners
+                        h_set(st, ix, iy, h_get(st, ix, iy) + dep * (1.0 - u) * (1.0 - v));
+                        h_set(
+                            st,
+                            ix + 1usize,
+                            iy,
+                            h_get(st, ix + 1usize, iy) + dep * u * (1.0 - v)
+                        );
+                        h_set(
+                            st,
+                            ix,
+                            iy + 1usize,
+                            h_get(st, ix, iy + 1usize) + dep * (1.0 - u) * v
+                        );
+                        h_set(
+                            st,
+                            ix + 1usize,
+                            iy + 1usize,
+                            h_get(st, ix + 1usize, iy + 1usize) + dep * u * v
+                        );
+                        carve_add(st, ix, iy, dep * 0.5)
+                    } else {
+                        // Erode terrain with smooth 3x3 brush
+                        let amt = f64_min((cap - sediment) * erode_speed, -diff_h * 0.95);
+                        if(amt > 0.0) {
+                            apply_brush(st, ix, iy, -amt);
+                            sediment = sediment + amt;
+                            moved_total = moved_total + amt
+                        };
+                    };
+
+                    let v2 = vel * vel - diff_h * gravity;
+                    vel = if(v2 > 0.01) { f64_sqrt(v2) } else { 0.1 };
+                    water = water * (1.0 - evap_speed);
+                    px = nx;
+                    py = ny;
+                    step = step + 1usize
+                }
             }
-        }
     };
 
     st_i64(st + OFF_DROPLETS, ld_i64(st + OFF_DROPLETS) + (count as i64));
@@ -389,8 +443,12 @@ fn ensure_fb(st: usize, w: usize, h: usize) -> usize {
     let ptr = if(cur_ptr != 0usize and { cur_cap >= need }) {
         cur_ptr
     } else {
-        if(cur_ptr != 0usize) { unsafe { mem_free(cur_ptr) } };
+        if(cur_ptr != 0usize) {
+            // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
+            unsafe { mem_free(cur_ptr) }
+        };
         let alloc_px = if(need < 65536usize) { 65536usize } else { need };
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         let np = unsafe { mem_alloc(alloc_px * 4usize, 16) };
         st_i64(st + OFF_FB_PTR, np as i64);
         st_i64(st + OFF_FB_CAP, alloc_px as i64);
@@ -412,9 +470,13 @@ fn fill_tri(
     let max_yf = f64_max(y0, f64_max(y1, y2));
 
     let min_x = if(min_xf < 0.0) { 0i64 } else { f64_floor(min_xf) as i64 };
-    let max_x = if(max_xf >= ((w - 1i64) as f64)) { w - 1i64 } else { (f64_floor(max_xf) as i64) + 1i64 };
+    let max_x = if(max_xf >= ((w - 1i64) as f64)) { w - 1i64 } else {
+        (f64_floor(max_xf) as i64) + 1i64
+    };
     let min_y = if(min_yf < 0.0) { 0i64 } else { f64_floor(min_yf) as i64 };
-    let max_y = if(max_yf >= ((h - 1i64) as f64)) { h - 1i64 } else { (f64_floor(max_yf) as i64) + 1i64 };
+    let max_y = if(max_yf >= ((h - 1i64) as f64)) { h - 1i64 } else {
+        (f64_floor(max_yf) as i64) + 1i64
+    };
 
     if(min_x > max_x or { min_y > max_y }) { return((), @fill_tri) };
 
@@ -653,7 +715,8 @@ pub extern "C" fn get_avg_height() -> f64 {
 #[export_name = "render_iso"]
 pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_lvl: f64) -> i32 {
     let st = ensure_state();
-    let w = if(w_in < 64i32) { 64usize } else if(w_in > 1024i32) { 1024usize } else { w_in as usize };
+    let w = if(w_in < 64i32) { 64usize }
+    else if(w_in > 1024i32) { 1024usize } else { w_in as usize };
     let h = if(h_in < 64i32) { 64usize } else if(h_in > 768i32) { 768usize } else { h_in as usize };
     let fb = ensure_fb(st, w, h);
 
@@ -663,11 +726,12 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let hf = h as f64;
 
     // 1. Deep twilight sky background gradient
-    for(0..h) { y =>
-        let t = (y as f64) / hf;
-        let bg = pack_rgba(lerp(7.0, 15.0, t), lerp(12.0, 26.0, t), lerp(24.0, 48.0, t));
-        let row = fb + y * w * 4usize;
-        for(0..w) { x => st_u32(row + x * 4usize, bg) }
+    for(0..h) {
+        y =>
+            let t = (y as f64) / hf;
+            let bg = pack_rgba(lerp(7.0, 15.0, t), lerp(12.0, 26.0, t), lerp(24.0, 48.0, t));
+            let row = fb + y * w * 4usize;
+            for(0..w) { x => st_u32(row + x * 4usize, bg) }
     };
 
     let cy = cos_rad(yaw);
@@ -685,19 +749,21 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let mode = ld_i64(st + OFF_MODE);
 
     // 2. Project all 128x128 vertices once into screen space
-    for(0..GRID) { gy =>
-        let dy = (gy as f64) - half;
-        for(0..GRID) { gx =>
-            let dx = (gx as f64) - half;
-            let hv = f64_max(wl, h_get(st, gx, gy));
-            let rx = dx * cy - dy * sy;
-            let ry = dx * sy + dy * cy;
-            let sx = cx_scr + rx * scale_xy;
-            let sy_p = cy_scr + ry * scale_xy * sp - hv * height_scale * cp;
-            let idx = (gy * GRID + gx) * 4usize;
-            st_f32(st + OFF_PROJ_X + idx, sx);
-            st_f32(st + OFF_PROJ_Y + idx, sy_p)
-        }
+    for(0..GRID) {
+        gy =>
+            let dy = (gy as f64) - half;
+            for(0..GRID) {
+                gx =>
+                    let dx = (gx as f64) - half;
+                    let hv = f64_max(wl, h_get(st, gx, gy));
+                    let rx = dx * cy - dy * sy;
+                    let ry = dx * sy + dy * cy;
+                    let sx = cx_scr + rx * scale_xy;
+                    let sy_p = cy_scr + ry * scale_xy * sp - hv * height_scale * cp;
+                    let idx = (gy * GRID + gx) * 4usize;
+                    st_f32(st + OFF_PROJ_X + idx, sx);
+                    st_f32(st + OFF_PROJ_Y + idx, sy_p)
+            }
     };
 
     // 3. Exact back-to-front Painter's Order based on yaw quadrant
@@ -705,56 +771,66 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let y_asc = cy >= 0.0;
     let cells = GRID - 1usize;
 
-    for(0..cells) { yi =>
-        let gy = if(y_asc) { yi } else { cells - 1usize - yi };
-        for(0..cells) { xi =>
-            let gx = if(x_asc) { xi } else { cells - 1usize - xi };
+    for(0..cells) {
+        yi =>
+            let gy = if(y_asc) { yi } else { cells - 1usize - yi };
+            for(0..cells) {
+                xi =>
+                    let gx = if(x_asc) { xi } else { cells - 1usize - xi };
 
-            let i00 = (gy * GRID + gx) * 4usize;
-            let i10 = (gy * GRID + gx + 1usize) * 4usize;
-            let i11 = ((gy + 1usize) * GRID + gx + 1usize) * 4usize;
-            let i01 = ((gy + 1usize) * GRID + gx) * 4usize;
+                    let i00 = (gy * GRID + gx) * 4usize;
+                    let i10 = (gy * GRID + gx + 1usize) * 4usize;
+                    let i11 = ((gy + 1usize) * GRID + gx + 1usize) * 4usize;
+                    let i01 = ((gy + 1usize) * GRID + gx) * 4usize;
 
-            let x00 = ld_f32(st + OFF_PROJ_X + i00);
-            let y00 = ld_f32(st + OFF_PROJ_Y + i00);
-            let x10 = ld_f32(st + OFF_PROJ_X + i10);
-            let y10 = ld_f32(st + OFF_PROJ_Y + i10);
-            let x11 = ld_f32(st + OFF_PROJ_X + i11);
-            let y11 = ld_f32(st + OFF_PROJ_Y + i11);
-            let x01 = ld_f32(st + OFF_PROJ_X + i01);
-            let y01 = ld_f32(st + OFF_PROJ_Y + i01);
+                    let x00 = ld_f32(st + OFF_PROJ_X + i00);
+                    let y00 = ld_f32(st + OFF_PROJ_Y + i00);
+                    let x10 = ld_f32(st + OFF_PROJ_X + i10);
+                    let y10 = ld_f32(st + OFF_PROJ_Y + i10);
+                    let x11 = ld_f32(st + OFF_PROJ_X + i11);
+                    let y11 = ld_f32(st + OFF_PROJ_Y + i11);
+                    let x01 = ld_f32(st + OFF_PROJ_X + i01);
+                    let y01 = ld_f32(st + OFF_PROJ_Y + i01);
 
-            let h00 = h_get(st, gx, gy);
-            let h10 = h_get(st, gx + 1usize, gy);
-            let h11 = h_get(st, gx + 1usize, gy + 1usize);
-            let h01 = h_get(st, gx, gy + 1usize);
-            let hc = 0.25 * (h00 + h10 + h11 + h01);
+                    let h00 = h_get(st, gx, gy);
+                    let h10 = h_get(st, gx + 1usize, gy);
+                    let h11 = h_get(st, gx + 1usize, gy + 1usize);
+                    let h01 = h_get(st, gx, gy + 1usize);
+                    let hc = 0.25 * (h00 + h10 + h11 + h01);
 
-            // Finite-difference surface normal
-            let dxh = ((h10 + h11) - (h00 + h01)) * 11.5;
-            let dyh = ((h01 + h11) - (h00 + h10)) * 11.5;
-            let inv_n = 1.0 / f64_sqrt(dxh * dxh + dyh * dyh + 1.0);
-            let nx = -dxh * inv_n;
-            let ny = -dyh * inv_n;
-            let nz = inv_n;
+                    // Finite-difference surface normal
+                    let dxh = ((h10 + h11) - (h00 + h01)) * 11.5;
+                    let dyh = ((h01 + h11) - (h00 + h10)) * 11.5;
+                    let inv_n = 1.0 / f64_sqrt(dxh * dxh + dyh * dyh + 1.0);
+                    let nx = -dxh * inv_n;
+                    let ny = -dyh * inv_n;
+                    let nz = inv_n;
 
-            let carve = carve_get(st, gx, gy);
-            let col = shade_cell(hc, wl, nx, ny, nz, carve, mode);
+                    let carve = carve_get(st, gx, gy);
+                    let col = shade_cell(hc, wl, nx, ny, nz, carve, mode);
 
-            fill_quad(fb, wi, hi, x00, y00, x10, y10, x11, y11, x01, y01, col);
+                    fill_quad(fb, wi, hi, x00, y00, x10, y10, x11, y11, x01, y01, col);
 
-            // In Wireframe mode, draw crisp glowing grid edges every 2nd cell (clean & fast!)
-            if(mode == 2i64 and { (gx % 2usize == 0usize) or { gy % 2usize == 0usize } }) {
-                let wcol = if(hc <= wl) {
-                    pack_rgba(38.0, 152.0, 224.0)
-                } else {
-                    let e = clamp01(hc);
-                    pack_rgba(lerp(42.0, 225.0, e), lerp(218.0, 248.0, e), lerp(186.0, 255.0, e))
-                };
-                if(gy % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x10, y10, wcol) };
-                if(gx % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x01, y01, wcol) };
-            };
-        }
+                    // In Wireframe mode, draw crisp glowing grid edges every 2nd cell (clean & fast!)
+                    if(mode == 2i64 and { (gx % 2usize == 0usize) or { gy % 2usize == 0usize } }) {
+                        let wcol = if(hc <= wl) {
+                            pack_rgba(38.0, 152.0, 224.0)
+                        } else {
+                            let e = clamp01(hc);
+                            pack_rgba(
+                                lerp(42.0, 225.0, e),
+                                lerp(218.0, 248.0, e),
+                                lerp(186.0, 255.0, e)
+                            )
+                        };
+                        if(gy % 2usize == 0usize) {
+                            draw_line(fb, wi, hi, x00, y00, x10, y10, wcol)
+                        };
+                        if(gx % 2usize == 0usize) {
+                            draw_line(fb, wi, hi, x00, y00, x01, y01, wcol)
+                        };
+                    };
+            }
     };
 
     // 4. Draw 3D geological diorama cutaway walls on the two front-facing block edges
@@ -765,43 +841,71 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
     let front_x = if(x_asc) { GRID - 1usize } else { 0usize };
 
     // Front Y edge (along x)
-    for(0..cells) { gx =>
-        let dx0 = (gx as f64) - half;
-        let dx1 = ((gx + 1usize) as f64) - half;
-        let dy = (front_y as f64) - half;
-        let idx0 = (front_y * GRID + gx) * 4usize;
-        let idx1 = (front_y * GRID + gx + 1usize) * 4usize;
-        let tx0 = ld_f32(st + OFF_PROJ_X + idx0);
-        let ty0 = ld_f32(st + OFF_PROJ_Y + idx0);
-        let tx1 = ld_f32(st + OFF_PROJ_X + idx1);
-        let ty1 = ld_f32(st + OFF_PROJ_Y + idx1);
+    for(0..cells) {
+        gx =>
+            let dx0 = (gx as f64) - half;
+            let dx1 = ((gx + 1usize) as f64) - half;
+            let dy = (front_y as f64) - half;
+            let idx0 = (front_y * GRID + gx) * 4usize;
+            let idx1 = (front_y * GRID + gx + 1usize) * 4usize;
+            let tx0 = ld_f32(st + OFF_PROJ_X + idx0);
+            let ty0 = ld_f32(st + OFF_PROJ_Y + idx0);
+            let tx1 = ld_f32(st + OFF_PROJ_X + idx1);
+            let ty1 = ld_f32(st + OFF_PROJ_Y + idx1);
 
-        let ry0 = dx0 * sy + dy * cy;
-        let ry1 = dx1 * sy + dy * cy;
-        let by0 = cy_scr + ry0 * scale_xy * sp + 0.04 * height_scale * cp;
-        let by1 = cy_scr + ry1 * scale_xy * sp + 0.04 * height_scale * cp;
-        let is_w = h_get(st, gx, front_y) <= wl and { h_get(st, gx + 1usize, front_y) <= wl };
-        fill_quad(fb, wi, hi, tx0, ty0, tx1, ty1, tx1, by1, tx0, by0, if(is_w) { wall_water } else { wall_rock })
+            let ry0 = dx0 * sy + dy * cy;
+            let ry1 = dx1 * sy + dy * cy;
+            let by0 = cy_scr + ry0 * scale_xy * sp + 0.04 * height_scale * cp;
+            let by1 = cy_scr + ry1 * scale_xy * sp + 0.04 * height_scale * cp;
+            let is_w = h_get(st, gx, front_y) <= wl and { h_get(st, gx + 1usize, front_y) <= wl };
+            fill_quad(
+                fb,
+                wi,
+                hi,
+                tx0,
+                ty0,
+                tx1,
+                ty1,
+                tx1,
+                by1,
+                tx0,
+                by0,
+                if(is_w) { wall_water } else { wall_rock }
+            )
     };
 
     // Front X edge (along y)
-    for(0..cells) { gy =>
-        let dy0 = (gy as f64) - half;
-        let dy1 = ((gy + 1usize) as f64) - half;
-        let dx = (front_x as f64) - half;
-        let idx0 = (gy * GRID + front_x) * 4usize;
-        let idx1 = ((gy + 1usize) * GRID + front_x) * 4usize;
-        let tx0 = ld_f32(st + OFF_PROJ_X + idx0);
-        let ty0 = ld_f32(st + OFF_PROJ_Y + idx0);
-        let tx1 = ld_f32(st + OFF_PROJ_X + idx1);
-        let ty1 = ld_f32(st + OFF_PROJ_Y + idx1);
+    for(0..cells) {
+        gy =>
+            let dy0 = (gy as f64) - half;
+            let dy1 = ((gy + 1usize) as f64) - half;
+            let dx = (front_x as f64) - half;
+            let idx0 = (gy * GRID + front_x) * 4usize;
+            let idx1 = ((gy + 1usize) * GRID + front_x) * 4usize;
+            let tx0 = ld_f32(st + OFF_PROJ_X + idx0);
+            let ty0 = ld_f32(st + OFF_PROJ_Y + idx0);
+            let tx1 = ld_f32(st + OFF_PROJ_X + idx1);
+            let ty1 = ld_f32(st + OFF_PROJ_Y + idx1);
 
-        let ry0 = dx * sy + dy0 * cy;
-        let ry1 = dx * sy + dy1 * cy;
-        let by0 = cy_scr + ry0 * scale_xy * sp + 0.04 * height_scale * cp;
-        let by1 = cy_scr + ry1 * scale_xy * sp + 0.04 * height_scale * cp;
-        let is_w = h_get(st, front_x, gy) <= wl and { h_get(st, front_x, gy + 1usize) <= wl };
-        fill_quad(fb, wi, hi, tx0, ty0, tx1, ty1, tx1, by1, tx0, by0, if(is_w) { wall_water } else { wall_rock_dark })
+            let ry0 = dx * sy + dy0 * cy;
+            let ry1 = dx * sy + dy1 * cy;
+            let by0 = cy_scr + ry0 * scale_xy * sp + 0.04 * height_scale * cp;
+            let by1 = cy_scr + ry1 * scale_xy * sp + 0.04 * height_scale * cp;
+            let is_w = h_get(st, front_x, gy) <= wl and { h_get(st, front_x, gy + 1usize) <= wl };
+            fill_quad(
+                fb,
+                wi,
+                hi,
+                tx0,
+                ty0,
+                tx1,
+                ty1,
+                tx1,
+                by1,
+                tx0,
+                by0,
+                if(is_w) { wall_water } else { wall_rock_dark }
+            )
     };
 
     fb as i32

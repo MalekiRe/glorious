@@ -18,13 +18,14 @@ fn first_error(p: &Program, cx: &Cx) -> Option<String> {
     if(names.len() > 0) { Some(clone(&names[0])) } else {
         let errors = said(p, cx);
         let mut best = NO;
-        for(0..cx.errors.len()) { k =>
-            let e = &cx.errors[k];
-            if(best == NO) { best = k }
-            else {
-                let b = &cx.errors[best];
-                if(e.stmt < b.stmt and { e.file == b.file }) { best = k };
-            }
+        for(0..cx.errors.len()) {
+            k =>
+                let e = &cx.errors[k];
+                if(best == NO) { best = k }
+                else {
+                    let b = &cx.errors[best];
+                    if(e.stmt < b.stmt and { e.file == b.file }) { best = k };
+                }
         };
         if(best == NO) { None } else { Some(clone(&errors[best])) }
     }
@@ -34,7 +35,10 @@ fn dir_of(path: &str) -> String {
     let b = path.as_bytes();
     let mut k = b.len();
     let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) }; };
+    while({ found.is_none() and { k > 0 } }) {
+        k = k - 1;
+        if(int(b[k]) == 47) { found = Some(k) };
+    };
     match(found) { Some(at) => String::from(path.slice(0, at)), None => String::from(".") }
 }
 
@@ -47,7 +51,9 @@ fn library_for(file: &str) -> String / {std::host::FileRead} {
     while({ found.len() == 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
         let candidate = clone(&dir) + "/library";
-        if(read_text((clone(&candidate) + "/prelude/core.glorious").as_str())) { _ => found = candidate };
+        if(read_text((clone(&candidate) + "/prelude/core.glorious").as_str())) {
+            _ => found = candidate
+        };
         dir.push_str("/..")
     };
     found
@@ -70,7 +76,9 @@ fn colon_at(s: &str) -> usize {
 fn number(s: &str) -> usize {
     let b = s.as_bytes();
     let mut n = 0;
-    for(0..b.len()) { i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) }; };
+    for(0..b.len()) {
+        i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) };
+    };
     n
 }
 
@@ -79,26 +87,42 @@ fn main() -> i64 {
         match(args()) {
             Ok(given) =>
                 let mut a = given;
-                if(env(String::from("TYPECHECK_FILES"))) { opt =>
-                    if(opt) { list =>
-                        let b = list.as_bytes();
-                        let mut start = 0;
-                        for(0..b.len() + 1) { i =>
-                            if(i == b.len() or { int(b[i]) == 58 }) {
-                                if(i > start) { Vec::push(&mut a, String::from(list.as_str().slice(start, i))) };
-                                start = i + 1
-                            };
-                        }
-                    };
+                if(env(String::from("TYPECHECK_FILES"))) {
+                    opt =>
+                        if(opt) {
+                            list =>
+                                let b = list.as_bytes();
+                                let mut start = 0;
+                                for(0..b.len() + 1) {
+                                    i =>
+                                        if(i == b.len() or { int(b[i]) == 58 }) {
+                                            if(i > start) {
+                                                Vec::push(
+                                                    &mut a,
+                                                    String::from(list.as_str().slice(start, i))
+                                                )
+                                            };
+                                            start = i + 1
+                                        };
+                                }
+                        };
                 };
-                let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
+                let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) {
+                    Ok(Some(l)) => l,
+                    _ => String::new()
+                };
                 let mut all_errors = false;
                 let mut k = 1;
                 while({ k < a.len() }) {
                     if(a[k].as_str() == "--all-errors") { all_errors = true };
-                    if(a[k].as_str() == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 };
+                    if(a[k].as_str() == "--library" and { k + 1 < a.len() }) {
+                        library = clone(&a[k + 1]);
+                        k = k + 1
+                    };
                     if(a[k].as_str().ends_with(".glorious")) {
-                        let lib = if(library.len() > 0) { clone(&library) } else { library_for(a[k].as_str()) };
+                        let lib = if(library.len() > 0) { clone(&library) } else {
+                            library_for(a[k].as_str())
+                        };
                         let p = load(a[k].as_str(), lib.as_str());
                         let cx = check(&p);
                         let mut out = String::new();
@@ -108,17 +132,33 @@ fn main() -> i64 {
                             let line = number(place.slice(0, colon));
                             let col = number(place.slice(colon + 1, place.len()));
                             let at = byte_of(p.files[0].tree.text.as_str(), line, col);
-                            match(type_at(&cx, 0, at)) { Some(t) => out.push_str(t.as_str()); out.push_str("\n"), None => out.push_str("nothing\n") };
+                            match(type_at(&cx, 0, at)) {
+                                Some(t) => out.push_str(t.as_str()); out.push_str("\n"),
+                                None => out.push_str("nothing\n")
+                            };
                             k = k + 2
                         } else if(all_errors) {
                             let ns = names_said(&p);
-                            for(0..ns.len()) { ei => out.push_str("name_error "); out.push_str(ns[ei].as_str()); out.push_str("\n") };
+                            for(0..ns.len()) {
+                                ei =>
+                                    out.push_str("name_error ");
+                                    out.push_str(ns[ei].as_str());
+                                    out.push_str("\n")
+                            };
                             let es = said(&p, &cx);
-                            for(0..es.len()) { ei => out.push_str("type_error "); out.push_str(es[ei].as_str()); out.push_str("\n") };
+                            for(0..es.len()) {
+                                ei =>
+                                    out.push_str("type_error ");
+                                    out.push_str(es[ei].as_str());
+                                    out.push_str("\n")
+                            };
                             if(ns.len() == 0 and { es.len() == 0 }) { out.push_str("ok\n") };
                         } else {
                             match(first_error(&p, &cx)) {
-                                Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
+                                Some(e) =>
+                                    out.push_str("error ");
+                                    out.push_str(e.as_str());
+                                    out.push_str("\n"),
                                 None => out.push_str("ok\n")
                             }
                         };

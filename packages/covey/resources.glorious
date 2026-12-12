@@ -49,7 +49,7 @@ fn by_hand() / Console {
     println(had(world.remove_resource<Score>()));
     println(had(world.insert_resource(Score(1))));
     println(had(world.insert_resource(Score(2))));
-    match(world.resource_mut<Score>()) { Some(s) => s.0 = s.0 + 1;, None => () };
+    if(world.resource_mut<Score>()) { s => s.0 = s.0 + 1 };
     println(shown(world.resource<Score>()));
     world.init_resource<Score>();
     println(shown(world.resource<Score>()));
@@ -79,7 +79,7 @@ fn either(score: Option<Res<Score>>, tally: ResMut<Tally>) {
     tally.saw = tally.saw + match(score) { Some(s) => s.0, None => 100 }
 }
 fn tally_of<S, L>(app: &App<S, L>) / Console where S: ecs::Holds<Tally> {
-    match(app.world.resource<Tally>()) { Some(t) => println(t.ran); println(t.saw), None => () }
+    if(app.world.resource<Tally>()) { t => println(t.ran); println(t.saw) };
 }
 fn skipping() / Console {
     let mut app = App::new()
@@ -96,12 +96,19 @@ fn skipping() / Console {
     let _ = app.world.insert_resource(Speed(1));
     app.emit(&Update);
     app.emit(&Update);
-    match(app.world.resource<Tally>()) { Some(t) => println(t.ran), None => () };
-    match(app.world.resource<Speed>()) { Some(s) => println(s.0), None => () }
+    if(app.world.resource<Tally>()) { t => println(t.ran) };
+    if(app.world.resource<Speed>()) { s => println(s.0) };
+    ()
 }
 
 // `commands_insert_and_remove_resources_when_applied`
-fn toggle<S>(commands: &mut Commands<S>, score: Option<Res<Score>>, speed: Option<Res<Speed>>) where S: ecs::Holds<Score>, S: ecs::NotAState<Score>, S: ecs::Holds<Speed>, S: ecs::NotAState<Speed> {
+fn toggle<S>(commands: &mut Commands<S>, score: Option<Res<Score>>, speed: Option<Res<Speed>>)
+where
+    S: ecs::Holds<Score>,
+    S: ecs::NotAState<Score>,
+    S: ecs::Holds<Speed>,
+    S: ecs::NotAState<Speed>
+{
     match((score, speed)) {
         (None, _) => commands.insert_resource(Score(1)),
         (Some(_), None) => commands.insert_resource(Speed(2)),
@@ -117,7 +124,7 @@ fn commanded() -> i64 / Console {
     app.emit(&Update);
     println(shown(app.world.resource<Score>()));
     app.emit(&Update);
-    match(app.world.resource<Speed>()) { Some(s) => println(s.0), None => () };
+    if(app.world.resource<Speed>()) { s => println(s.0) };
     app.emit(&Update);
     println(shown(app.world.resource<Score>()));
     match(app.world.resource<Speed>()) { Some(s) => s.0, None => -1 }

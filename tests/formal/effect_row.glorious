@@ -33,8 +33,9 @@ fn run_both<E: EffectRow>(x: i64, f: fn(i64) -> i64 / Tick + Offset + E) -> i64 
 fn main() {
     print(run_both(2, bump));
     let mut sum = 0;
-    for(0..100) { i =>
-        if(sum >= 42) { break(()) } else { sum = sum + (i as i64) * 0 + 7 }
+    for(0..100) {
+        i =>
+            if(sum >= 42) { break(()) } else { sum = sum + (i as i64) * 0 + 7 }
     };
     print(sum)
 }

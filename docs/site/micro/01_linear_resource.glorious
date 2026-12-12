@@ -21,7 +21,8 @@ fn commit(tx: Tx) -> i64 / {Console} {
 
 fn rollback(tx: Tx, reason: &str) / {Console} {
     let Tx { id, balance } = tx;
-    println("tx#" + id.to_string() + " rolled back: " + reason + " (kept=" + balance.to_string() + ")")
+    println("tx#" + id.to_string() + " rolled back: " + reason + " (kept=" + balance.to_string()
+        + ")")
 }
 
 fn transfer(id: i64, balance: i64, amount: i64) -> Result<i64, &'static str> / {Console} {

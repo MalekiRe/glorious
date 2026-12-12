@@ -7,10 +7,10 @@ use crate::stage2::ssa::{STy};
 
 // WebAssembly 1.0 value & block types.
 pub const VAL_VOID: u8 = 0u8;
-pub const VAL_I32: u8 = 127u8;   // 0x7F
-pub const VAL_I64: u8 = 126u8;   // 0x7E
-pub const VAL_F32: u8 = 125u8;   // 0x7D
-pub const VAL_F64: u8 = 124u8;   // 0x7C
+pub const VAL_I32: u8 = 127u8; // 0x7F
+pub const VAL_I64: u8 = 126u8; // 0x7E
+pub const VAL_F32: u8 = 125u8; // 0x7D
+pub const VAL_F64: u8 = 124u8; // 0x7C
 pub const BLOCK_VOID: u8 = 64u8; // 0x40
 
 // Control flow opcodes.
@@ -241,25 +241,46 @@ pub fn push_custom_section(out: &mut Vec<u8>, name: &str, data: &Vec<u8>) {
 }
 
 pub fn push_op_u32(out: &mut Vec<u8>, op: u8, idx: u32) { push_u8(out, op); push_u32_leb(out, idx) }
-pub fn push_mem(out: &mut Vec<u8>, op: u8, align: u8) { push_u8(out, op); push_u8(out, align); push_u8(out, 0u8) }
-pub fn push_mem_off(out: &mut Vec<u8>, op: u8, align: u8, off: u32) { push_u8(out, op); push_u8(out, align); push_u32_leb(out, off) }
+pub fn push_mem(out: &mut Vec<u8>, op: u8, align: u8) {
+    push_u8(out, op);
+    push_u8(out, align);
+    push_u8(out, 0u8)
+}
+pub fn push_mem_off(out: &mut Vec<u8>, op: u8, align: u8, off: u32) {
+    push_u8(out, op);
+    push_u8(out, align);
+    push_u32_leb(out, off)
+}
 
 pub fn local_get(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_GET, idx) }
 pub fn local_set(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_SET, idx) }
 pub fn local_tee(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_TEE, idx) }
 pub fn global_get(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_GLOBAL_GET, idx) }
 pub fn global_set(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_GLOBAL_SET, idx) }
-pub fn i32_const(out: &mut Vec<u8>, v: i32) { push_u8(out, OP_I32_CONST); push_i64_leb(out, v as i64) }
+pub fn i32_const(out: &mut Vec<u8>, v: i32) {
+    push_u8(out, OP_I32_CONST);
+    push_i64_leb(out, v as i64)
+}
 pub fn i32_const_bits(out: &mut Vec<u8>, k: i64) {
     let low = int_and(k, 4294967295i64);
     let s = if(low >= 2147483648i64) { low - 4294967296i64 } else { low };
     push_u8(out, OP_I32_CONST); push_i64_leb(out, s)
 }
 pub fn i64_const(out: &mut Vec<u8>, v: i64) { push_u8(out, OP_I64_CONST); push_i64_leb(out, v) }
-pub fn f32_const_bits(out: &mut Vec<u8>, bits: u32) { push_u8(out, OP_F32_CONST); push_le(out, bits as u64, 4) }
-pub fn f64_const_bits(out: &mut Vec<u8>, bits: u64) { push_u8(out, OP_F64_CONST); push_le(out, bits, 8) }
+pub fn f32_const_bits(out: &mut Vec<u8>, bits: u32) {
+    push_u8(out, OP_F32_CONST);
+    push_le(out, bits as u64, 4)
+}
+pub fn f64_const_bits(out: &mut Vec<u8>, bits: u64) {
+    push_u8(out, OP_F64_CONST);
+    push_le(out, bits, 8)
+}
 pub fn call_fn(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_CALL, idx) }
-pub fn call_indirect(out: &mut Vec<u8>, type_idx: u32) { push_u8(out, OP_CALL_INDIRECT); push_u32_leb(out, type_idx); push_u8(out, 0u8) }
+pub fn call_indirect(out: &mut Vec<u8>, type_idx: u32) {
+    push_u8(out, OP_CALL_INDIRECT);
+    push_u32_leb(out, type_idx);
+    push_u8(out, 0u8)
+}
 pub fn block_void(out: &mut Vec<u8>) { push_u8(out, OP_BLOCK); push_u8(out, BLOCK_VOID) }
 pub fn loop_void(out: &mut Vec<u8>) { push_u8(out, OP_LOOP); push_u8(out, BLOCK_VOID) }
 pub fn if_void(out: &mut Vec<u8>) { push_u8(out, OP_IF); push_u8(out, BLOCK_VOID) }
@@ -273,7 +294,13 @@ pub fn drop_op(out: &mut Vec<u8>) { push_u8(out, OP_DROP) }
 pub fn unreachable_op(out: &mut Vec<u8>) { push_u8(out, OP_UNREACHABLE) }
 
 pub fn wasm_valtype(t: STy) -> u8 {
-    match(t) { STy::Void => VAL_VOID, STy::I64 => VAL_I64, STy::F32 => VAL_F32, STy::F64 => VAL_F64, _ => VAL_I32 }
+    match(t) {
+        STy::Void => VAL_VOID,
+        STy::I64 => VAL_I64,
+        STy::F32 => VAL_F32,
+        STy::F64 => VAL_F64,
+        _ => VAL_I32
+    }
 }
 
 pub fn emit_zero_val(out: &mut Vec<u8>, vt: u8) {
@@ -286,17 +313,33 @@ pub fn emit_zero_val(out: &mut Vec<u8>, vt: u8) {
 pub fn emit_coerce_vt(out: &mut Vec<u8>, src_vt: u8, dst_vt: u8, signed: Bool) {
     if(src_vt == dst_vt) { return((), @emit_coerce_vt) };
     if(src_vt == VAL_I64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I32_WRAP_I64) }
-    else if(src_vt == VAL_I32 and { dst_vt == VAL_I64 }) { push_u8(out, if(signed) { OP_I64_EXTEND_I32_S } else { OP_I64_EXTEND_I32_U }) }
+    else if(src_vt == VAL_I32 and { dst_vt == VAL_I64 }) {
+        push_u8(out, if(signed) { OP_I64_EXTEND_I32_S } else { OP_I64_EXTEND_I32_U })
+    }
     else if(src_vt == VAL_I64 and { dst_vt == VAL_F64 }) { push_u8(out, OP_F64_REINTERPRET_I64) }
     else if(src_vt == VAL_F64 and { dst_vt == VAL_I64 }) { push_u8(out, OP_I64_REINTERPRET_F64) }
     else if(src_vt == VAL_I32 and { dst_vt == VAL_F32 }) { push_u8(out, OP_F32_REINTERPRET_I32) }
     else if(src_vt == VAL_F32 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I32_REINTERPRET_F32) }
     else if(src_vt == VAL_F32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_F64_PROMOTE_F32) }
     else if(src_vt == VAL_F64 and { dst_vt == VAL_F32 }) { push_u8(out, OP_F32_DEMOTE_F64) }
-    else if(src_vt == VAL_F32 and { dst_vt == VAL_I64 }) { push_u8(out, OP_I32_REINTERPRET_F32); push_u8(out, OP_I64_EXTEND_I32_U) }
-    else if(src_vt == VAL_I64 and { dst_vt == VAL_F32 }) { push_u8(out, OP_I32_WRAP_I64); push_u8(out, OP_F32_REINTERPRET_I32) }
-    else if(src_vt == VAL_F64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I64_REINTERPRET_F64); push_u8(out, OP_I32_WRAP_I64) }
-    else { if(src_vt == VAL_I32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_I64_EXTEND_I32_U); push_u8(out, OP_F64_REINTERPRET_I64) }; }
+    else if(src_vt == VAL_F32 and { dst_vt == VAL_I64 }) {
+        push_u8(out, OP_I32_REINTERPRET_F32);
+        push_u8(out, OP_I64_EXTEND_I32_U)
+    }
+    else if(src_vt == VAL_I64 and { dst_vt == VAL_F32 }) {
+        push_u8(out, OP_I32_WRAP_I64);
+        push_u8(out, OP_F32_REINTERPRET_I32)
+    }
+    else if(src_vt == VAL_F64 and { dst_vt == VAL_I32 }) {
+        push_u8(out, OP_I64_REINTERPRET_F64);
+        push_u8(out, OP_I32_WRAP_I64)
+    }
+    else {
+        if(src_vt == VAL_I32 and { dst_vt == VAL_F64 }) {
+            push_u8(out, OP_I64_EXTEND_I32_U);
+            push_u8(out, OP_F64_REINTERPRET_I64)
+        };
+    }
 }
 
 // ---------------------------------------------------------------- Deduplicated Signature Pool
@@ -311,7 +354,8 @@ pub fn new_type_pool() -> TypePool {
 }
 
 fn vt_char(vt: u8) -> &'static str {
-    if(vt == VAL_I32) { "i" } else if(vt == VAL_I64) { "I" }
+    if(vt == VAL_I32) { "i" }
+    else if(vt == VAL_I64) { "I" }
     else if(vt == VAL_F32) { "f" } else if(vt == VAL_F64) { "F" } else { "v" }
 }
 
@@ -335,30 +379,37 @@ pub fn intern_sig(pool: &mut TypePool, params: &Vec<u8>, ret: u8) -> u32 {
 pub fn encode_type_section(pool: &TypePool) -> Vec<u8> {
     let mut s: Vec<u8> = Vec::with_capacity(pool.sigs.len() * 8 + 4);
     push_u32_leb(&mut s, pool.sigs.len() as u32);
-    for(0..pool.sigs.len()) { i =>
-        let ps = &pool.sigs[i].0;
-        let ret = pool.sigs[i].1;
-        push_op_u32(&mut s, 96u8, ps.len() as u32);
-        for(0..ps.len()) { pi => push_u8(&mut s, ps[pi]) };
-        if(ret == VAL_VOID) { push_u8(&mut s, 0u8) } else { push_u8(&mut s, 1u8); push_u8(&mut s, ret) }
+    for(0..pool.sigs.len()) {
+        i =>
+            let ps = &pool.sigs[i].0;
+            let ret = pool.sigs[i].1;
+            push_op_u32(&mut s, 96u8, ps.len() as u32);
+            for(0..ps.len()) { pi => push_u8(&mut s, ps[pi]) };
+            if(ret == VAL_VOID) { push_u8(&mut s, 0u8) } else {
+                push_u8(&mut s, 1u8);
+                push_u8(&mut s, ret)
+            }
     };
     s
 }
 
 pub fn finish_fn_body(extra_tys: &Vec<u8>, body: &Vec<u8>) -> Vec<u8> {
     let mut groups: Vec<(u32, u8)> = Vec::new();
-    for(0..extra_tys.len()) { i =>
-        let t = extra_tys[i];
-        if(groups.len() > 0 and { groups[groups.len() - 1].1 == t }) {
-            let last = groups.len() - 1;
-            groups[last] = (groups[last].0 + 1u32, t)
-        } else {
-            Vec::push(&mut groups, (1u32, t))
-        }
+    for(0..extra_tys.len()) {
+        i =>
+            let t = extra_tys[i];
+            if(groups.len() > 0 and { groups[groups.len() - 1].1 == t }) {
+                let last = groups.len() - 1;
+                groups[last] = (groups[last].0 + 1u32, t)
+            } else {
+                Vec::push(&mut groups, (1u32, t))
+            }
     };
     let mut full: Vec<u8> = Vec::with_capacity(body.len() + groups.len() * 3 + 4);
     push_u32_leb(&mut full, groups.len() as u32);
-    for(0..groups.len()) { i => push_u32_leb(&mut full, groups[i].0); push_u8(&mut full, groups[i].1) };
+    for(0..groups.len()) {
+        i => push_u32_leb(&mut full, groups[i].0); push_u8(&mut full, groups[i].1)
+    };
     push_bytes(&mut full, body);
     full
 }

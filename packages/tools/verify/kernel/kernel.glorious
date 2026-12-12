@@ -841,14 +841,8 @@ fn reduce_nat(
         or { s == "Nat.land" } or { s == "Nat.lor" } or { s == "Nat.xor" }
         or { s == "Nat.shiftLeft" } or { s == "Nat.shiftRight" };
     if(not(is_op)) { return(None, @reduce_nat) };
-    let a = match(nat_val_of(env, lctx, args[0])) {
-        Some(v) => v,
-        None => return(None, @reduce_nat)
-    };
-    let b = match(nat_val_of(env, lctx, args[1])) {
-        Some(v) => v,
-        None => return(None, @reduce_nat)
-    };
+    let a = nat_val_of(env, lctx, args[0]) else { return(None, @reduce_nat) };
+    let b = nat_val_of(env, lctx, args[1]) else { return(None, @reduce_nat) };
     if(s == "Nat.add") { Some(mk_nat_lit(env, a + b)) }
     else if(s == "Nat.sub") { Some(mk_nat_lit(env, if(a >= b) { a - b } else { 0u64 })) }
     else if(s == "Nat.mul") { Some(mk_nat_lit(env, a * b)) }
@@ -997,56 +991,57 @@ fn whnf_impl(env: &mut Env, lctx: &Vec<LocalEntry>, e0: usize, do_delta: Bool) -
         }
     };
     let mut e = e0;
-    let mut steps = 0usize;
-    let mut done = false;
-    while({ not(done) and { steps < 20000 } }) {
-        steps = steps + 1;
-        let (head, args) = unpack_app(env, e);
-        match(env.exprs[head]) {
-            Expr::Lam(_, _, body) =>
-                if(args.len() > 0) {
-                    let b1 = instantiate(env, body, args[0]);
-                    e = mk_apps(env, b1, &args, 1)
-                } else { done = true },
-            Expr::Let(_, _, val, body) =>
-                let b1 = instantiate(env, body, val);
-                e = mk_apps(env, b1, &args, 0),
-            Expr::Proj(snm, idx, se) =>
-                match(reduce_proj(env, lctx, snm, idx, se)) {
-                    Some(res) => e = mk_apps(env, res, &args, 0),
-                    None => done = true
-                },
-            Expr::FVar(id) => match(lctx_lookup(lctx, id)) {
-                Some(le) =>
-                    match(le.val) { Some(v) => e = mk_apps(env, v, &args, 0), None => done = true },
-                None => done = true
-            },
-            Expr::Const(nm, ls) => match(reduce_nat(env, lctx, nm, &args)) {
-                Some(res) => e = res,
-                None => match(lookup_decl(env, nm)) {
-                    Some(d) => match(d.kind) {
-                        DeclKind::Recursor(_, _, _, _, _, _, _) =>
-                            match(reduce_recursor(env, lctx, d, ls, &args)) {
-                                Some(r) => e = r,
-                                None => done = true
-                            },
-                        DeclKind::Quot(qk) =>
-                            match(reduce_quot(env, lctx, qk, &args)) {
-                                Some(r) => e = r,
-                                None => done = true
-                            },
-                        DeclKind::Def(val, _) =>
-                            if(do_delta) {
-                                let iv = inst_expr_levels(env, val, d.lparams, ls);
-                                e = mk_apps(env, iv, &args, 0)
-                            } else { done = true },
-                        _ => done = true
+    for(0usize..20000usize) {
+        _ =>
+            let (head, args) = unpack_app(env, e);
+            match(env.exprs[head]) {
+                Expr::Lam(_, _, body) =>
+                    if(args.len() > 0) {
+                        let b1 = instantiate(env, body, args[0]);
+                        e = mk_apps(env, b1, &args, 1)
+                    } else { break(()) },
+                Expr::Let(_, _, val, body) =>
+                    let b1 = instantiate(env, body, val);
+                    e = mk_apps(env, b1, &args, 0),
+                Expr::Proj(snm, idx, se) =>
+                    match(reduce_proj(env, lctx, snm, idx, se)) {
+                        Some(res) => e = mk_apps(env, res, &args, 0),
+                        None => break(())
                     },
-                    None => done = true
-                }
-            },
-            _ => done = true
-        }
+                Expr::FVar(id) => match(lctx_lookup(lctx, id)) {
+                    Some(le) =>
+                        match(le.val) {
+                            Some(v) => e = mk_apps(env, v, &args, 0),
+                            None => break(())
+                        },
+                    None => break(())
+                },
+                Expr::Const(nm, ls) => match(reduce_nat(env, lctx, nm, &args)) {
+                    Some(res) => e = res,
+                    None => match(lookup_decl(env, nm)) {
+                        Some(d) => match(d.kind) {
+                            DeclKind::Recursor(_, _, _, _, _, _, _) =>
+                                match(reduce_recursor(env, lctx, d, ls, &args)) {
+                                    Some(r) => e = r,
+                                    None => break(())
+                                },
+                            DeclKind::Quot(qk) =>
+                                match(reduce_quot(env, lctx, qk, &args)) {
+                                    Some(r) => e = r,
+                                    None => break(())
+                                },
+                            DeclKind::Def(val, _) =>
+                                if(do_delta) {
+                                    let iv = inst_expr_levels(env, val, d.lparams, ls);
+                                    e = mk_apps(env, iv, &args, 0)
+                                } else { break(()) },
+                            _ => break(())
+                        },
+                        None => break(())
+                    }
+                },
+                _ => break(())
+            }
     };
     if(can_cache) {
         if(do_delta) { let _ = HashMap::insert(&mut env.whnf_cache, ck, e); () }
@@ -1244,14 +1239,8 @@ fn is_def_eq_uncached(
                     }
                 }
                 else {
-                    match(unfold_head_once(env, t)) {
-                        Some(nt) => t = whnf_core(env, lctx, nt),
-                        None => ()
-                    };
-                    match(unfold_head_once(env, s)) {
-                        Some(ns) => s = whnf_core(env, lctx, ns),
-                        None => ()
-                    }
+                    if(unfold_head_once(env, t)) { nt => t = whnf_core(env, lctx, nt) };
+                    if(unfold_head_once(env, s)) { ns => s = whnf_core(env, lctx, ns) };
                 },
             (Some(_), None) =>
                 match(unfold_head_once(env, t)) {
@@ -1363,14 +1352,16 @@ fn infer_proj_type(
         Expr::Const(ind_nm, ls) =>
             if(ind_nm != snm) {
                 return(
-                    Err("projection `" + name_str(env, snm) + "." + idx + "` applied to value of type `" + name_str(env, ind_nm) + "`"),
+                    Err("projection `" + name_str(env, snm) + "." + idx
+                        + "` applied to value of type `" + name_str(env, ind_nm) + "`"),
                     @infer_proj_type
                 )
             };
             ls,
         _ =>
             return(
-                Err("projection `" + name_str(env, snm) + "." + idx + "` applied to non-inductive type `" + fmt_expr(env, wty).as_str() + "`"),
+                Err("projection `" + name_str(env, snm) + "." + idx
+                    + "` applied to non-inductive type `" + fmt_expr(env, wty).as_str() + "`"),
                 @infer_proj_type
             )
     };
@@ -1379,7 +1370,8 @@ fn infer_proj_type(
             DeclKind::Inductive(np, ni) => (np, ni),
             _ =>
                 return(
-                    Err("projection target `" + name_str(env, snm) + "` is not an inductive structure"),
+                    Err("projection target `" + name_str(env, snm)
+                        + "` is not an inductive structure"),
                     @infer_proj_type
                 )
         },
@@ -1401,22 +1393,14 @@ fn infer_proj_type(
             @infer_proj_type
         )
     };
-    let ctor_nm = match(single_ctor_of(env, snm)) {
-        Some(c) => c,
-        None =>
-            return(
-                Err("projection requires single-constructor structure `" + name_str(env, snm) + "`"),
-                @infer_proj_type
-            )
-    };
-    let ctor_d = match(lookup_decl(env, ctor_nm)) {
-        Some(d) => d,
-        None =>
-            return(
-                Err(String::from("internal error: missing structure constructor")),
-                @infer_proj_type
-            )
-    };
+    let ctor_nm = single_ctor_of(env, snm) else { return(
+        Err("projection requires single-constructor structure `" + name_str(env, snm) + "`"),
+        @infer_proj_type
+    ) };
+    let ctor_d = lookup_decl(env, ctor_nm) else { return(
+        Err(String::from("internal error: missing structure constructor")),
+        @infer_proj_type
+    ) };
     let nfields = match(ctor_d.kind) {
         DeclKind::Constructor(_, _, _, nf) => nf,
         _ =>
@@ -1427,7 +1411,8 @@ fn infer_proj_type(
     };
     if(idx >= nfields) {
         return(
-            Err("projection index " + idx + " out of bounds for `" + name_str(env, snm) + "` (" + nfields + " fields)"),
+            Err("projection index " + idx + " out of bounds for `" + name_str(env, snm) + "` ("
+                + nfields + " fields)"),
             @infer_proj_type
         )
     };
@@ -1452,7 +1437,8 @@ fn infer_proj_type(
                 Expr::Forall(_, dom, body) =>
                     if(ind_is_prop and { not(is_prop(env, lctx, dom)) }) {
                         return(
-                            Err("cannot project non-Prop field out of Prop structure `" + name_str(env, snm) + "`"),
+                            Err("cannot project non-Prop field out of Prop structure `"
+                                + name_str(env, snm) + "`"),
                             @infer_proj_type
                         )
                     };
@@ -1470,7 +1456,8 @@ fn infer_proj_type(
         Expr::Forall(_, field_ty, _) =>
             if(ind_is_prop and { not(is_prop(env, lctx, field_ty)) }) {
                 return(
-                    Err("cannot project non-Prop field " + idx + " out of Prop structure `" + name_str(env, snm) + "`"),
+                    Err("cannot project non-Prop field " + idx + " out of Prop structure `"
+                        + name_str(env, snm) + "`"),
                     @infer_proj_type
                 )
             };
@@ -1546,7 +1533,9 @@ fn infer_type_core(
                         let a_ty = infer_type_core(env, lctx, a, true).?(@infer_type_core);
                         if(not(is_def_eq(env, lctx, a_ty, dom))) {
                             return(
-                                Err("application type mismatch: expected `" + fmt_expr(env, dom).as_str() + "`, got `" + fmt_expr(env, a_ty).as_str() + "`"),
+                                Err("application type mismatch: expected `"
+                                    + fmt_expr(env, dom).as_str() + "`, got `"
+                                    + fmt_expr(env, a_ty).as_str() + "`"),
                                 @infer_type_core
                             )
                         };
@@ -1575,7 +1564,8 @@ fn infer_type_core(
                 let v_ty = infer_type_core(env, lctx, val, true).?(@infer_type_core);
                 if(not(is_def_eq(env, lctx, v_ty, ty))) {
                     return(
-                        Err("let type mismatch: expected `" + fmt_expr(env, ty).as_str() + "`, got `" + fmt_expr(env, v_ty).as_str() + "`"),
+                        Err("let type mismatch: expected `" + fmt_expr(env, ty).as_str()
+                            + "`, got `" + fmt_expr(env, v_ty).as_str() + "`"),
                         @infer_type_core
                     )
                 };
@@ -1622,13 +1612,15 @@ fn check_axiom_gate(env: &mut Env, nm: usize) -> Result<(), String> {
     if(env.in_prelude) { return(Ok(()), @check_axiom_gate) };
     match(env.axiom_policy) {
         AxiomPolicy::PureCIC =>
-            Err("axiom `" + s.as_str() + "` rejected by strict pure-CIC axiom gate (untrusted axiom not permitted)"),
+            Err("axiom `" + s.as_str()
+                + "` rejected by strict pure-CIC axiom gate (untrusted axiom not permitted)"),
         AxiomPolicy::StandardLean =>
             if(is_standard_lean_axiom(s.as_str())) {
                 Vec::push(&mut env.used_axioms, s);
                 Ok(())
             } else {
-                Err("unlisted untrusted axiom `" + s.as_str() + "` rejected by strict axiom gate (only propext, Classical.choice, Quot.sound permitted)")
+                Err("unlisted untrusted axiom `" + s.as_str()
+                    + "` rejected by strict axiom gate (only propext, Classical.choice, Quot.sound permitted)")
             }
     }
 }
@@ -1673,7 +1665,9 @@ fn check_strictly_positive(
             if(expr_mentions_const(env, dom, ind_nm)
                 or { expr_mentions_const(env, wdom, ind_nm) }) {
                 return(
-                    Err("strict positivity violation: `" + name_str(env, ind_nm) + "` occurs negatively in constructor field `" + fmt_expr(env, dom).as_str() + "`"),
+                    Err("strict positivity violation: `" + name_str(env, ind_nm)
+                        + "` occurs negatively in constructor field `" + fmt_expr(env, dom).as_str()
+                        + "`"),
                     @check_strictly_positive
                 )
             };
@@ -1686,7 +1680,8 @@ fn check_strictly_positive(
                 Expr::Const(nm, _) =>
                     if(nm != ind_nm) {
                         return(
-                            Err("strict positivity violation: `" + name_str(env, ind_nm) + "` nested inside `" + name_str(env, nm) + "`"),
+                            Err("strict positivity violation: `" + name_str(env, ind_nm)
+                                + "` nested inside `" + name_str(env, nm) + "`"),
                             @check_strictly_positive
                         )
                     };
@@ -1696,14 +1691,16 @@ fn check_strictly_positive(
                             if(expr_mentions_const(env, args[i], ind_nm)
                                 or { expr_mentions_const(env, wa, ind_nm) }) {
                                 return(
-                                    Err("strict positivity violation: `" + name_str(env, ind_nm) + "` occurs in its own index/param argument"),
+                                    Err("strict positivity violation: `" + name_str(env, ind_nm)
+                                        + "` occurs in its own index/param argument"),
                                     @check_strictly_positive
                                 )
                             };
                     };
                     Ok(()),
                 _ =>
-                    Err("strict positivity violation: `" + name_str(env, ind_nm) + "` occurs in non-positive position")
+                    Err("strict positivity violation: `" + name_str(env, ind_nm)
+                        + "` occurs in non-positive position")
             }
     }
 }
@@ -1726,7 +1723,8 @@ fn check_inductive_decl(
                     cur = instantiate(env, body, fv),
                 _ =>
                     return(
-                        Err("inductive `" + name_str(env, d.name) + "` expects " + (nparams + nindices) + " binders, got " + k),
+                        Err("inductive `" + name_str(env, d.name) + "` expects "
+                            + (nparams + nindices) + " binders, got " + k),
                         @check_inductive_decl
                     )
             }
@@ -1735,7 +1733,8 @@ fn check_inductive_decl(
     match(env.exprs[wres]) {
         Expr::Sort(lvl) => Ok(lvl),
         _ =>
-            Err("inductive `" + name_str(env, d.name) + "` must return a Sort, got `" + fmt_expr(env, wres).as_str() + "`")
+            Err("inductive `" + name_str(env, d.name) + "` must return a Sort, got `"
+                + fmt_expr(env, wres).as_str() + "`")
     }
 }
 
@@ -1746,31 +1745,31 @@ fn check_constructor_decl(
     nparams: usize,
     nfields: usize
 ) -> Result<(), String> {
-    let ind_d = match(lookup_decl(env, ind_nm)) {
-        Some(x) => x,
-        None =>
-            return(
-                Err("constructor `" + name_str(env, d.name) + "` references unknown inductive `" + name_str(env, ind_nm) + "`"),
-                @check_constructor_decl
-            )
-    };
+    let ind_d = lookup_decl(env, ind_nm) else { return(
+        Err("constructor `" + name_str(env, d.name) + "` references unknown inductive `"
+            + name_str(env, ind_nm) + "`"),
+        @check_constructor_decl
+    ) };
     let (ind_np, ind_ni) = match(ind_d.kind) {
         DeclKind::Inductive(np, ni) => (np, ni),
         _ =>
             return(
-                Err("constructor `" + name_str(env, d.name) + "` target `" + name_str(env, ind_nm) + "` is not an inductive"),
+                Err("constructor `" + name_str(env, d.name) + "` target `" + name_str(env, ind_nm)
+                    + "` is not an inductive"),
                 @check_constructor_decl
             )
     };
     if(nparams != ind_np) {
         return(
-            Err("constructor `" + name_str(env, d.name) + "` param count " + nparams + " != inductive param count " + ind_np),
+            Err("constructor `" + name_str(env, d.name) + "` param count " + nparams
+                + " != inductive param count " + ind_np),
             @check_constructor_decl
         )
     };
     if(d.lparams.len != ind_d.lparams.len) {
         return(
-            Err("constructor `" + name_str(env, d.name) + "` universe param count mismatch with `" + name_str(env, ind_nm) + "`"),
+            Err("constructor `" + name_str(env, d.name) + "` universe param count mismatch with `"
+                + name_str(env, ind_nm) + "`"),
             @check_constructor_decl
         )
     };
@@ -1801,7 +1800,8 @@ fn check_constructor_decl(
                     cur = instantiate(env, body, fv),
                 _ =>
                     return(
-                        Err("constructor `" + name_str(env, d.name) + "` missing parameter binder " + pi),
+                        Err("constructor `" + name_str(env, d.name) + "` missing parameter binder "
+                            + pi),
                         @check_constructor_decl
                     )
             }
@@ -1814,7 +1814,10 @@ fn check_constructor_decl(
                     let fl = infer_sort(env, &ctx, dom, true).?(@check_constructor_decl);
                     if(not(ind_is_prop) and { not(level_leq(env, fl, ind_lvl)) }) {
                         return(
-                            Err("universe violation in constructor `" + name_str(env, d.name) + "` field " + fi + ": field sort `" + fmt_level(env, fl).as_str() + "` exceeds inductive sort `" + fmt_level(env, ind_lvl).as_str() + "`"),
+                            Err("universe violation in constructor `" + name_str(env, d.name)
+                                + "` field " + fi + ": field sort `" + fmt_level(env, fl).as_str()
+                                + "` exceeds inductive sort `" + fmt_level(env, ind_lvl).as_str()
+                                + "`"),
                             @check_constructor_decl
                         )
                     };
@@ -1824,7 +1827,8 @@ fn check_constructor_decl(
                     cur = instantiate(env, body, fv),
                 _ =>
                     return(
-                        Err("constructor `" + name_str(env, d.name) + "` missing field binder " + fi),
+                        Err("constructor `" + name_str(env, d.name) + "` missing field binder "
+                            + fi),
                         @check_constructor_decl
                     )
             }
@@ -1835,7 +1839,8 @@ fn check_constructor_decl(
         Expr::Const(rnm, _) =>
             if(rnm != ind_nm) {
                 return(
-                    Err("constructor `" + name_str(env, d.name) + "` returns `" + name_str(env, rnm) + "` instead of `" + name_str(env, ind_nm) + "`"),
+                    Err("constructor `" + name_str(env, d.name) + "` returns `" + name_str(env, rnm)
+                        + "` instead of `" + name_str(env, ind_nm) + "`"),
                     @check_constructor_decl
                 )
             };
@@ -1849,14 +1854,16 @@ fn check_constructor_decl(
                 pi =>
                     if(not(is_def_eq(env, &ctx, rargs[pi], param_fvs[pi]))) {
                         return(
-                            Err("constructor `" + name_str(env, d.name) + "` parameter " + pi + " mismatch in return type"),
+                            Err("constructor `" + name_str(env, d.name) + "` parameter " + pi
+                                + " mismatch in return type"),
                             @check_constructor_decl
                         )
                     };
             };
             Ok(()),
         _ =>
-            Err("constructor `" + name_str(env, d.name) + "` must return `" + name_str(env, ind_nm) + "`")
+            Err("constructor `" + name_str(env, d.name) + "` must return `" + name_str(env, ind_nm)
+                + "`")
     }
 }
 
@@ -1867,10 +1874,7 @@ fn is_prop_subsingleton(env: &mut Env, ind_nm: usize) -> Bool {
     };
     if(ctors.len() == 0) { return(true, @is_prop_subsingleton) };
     if(ctors.len() > 1) { return(false, @is_prop_subsingleton) };
-    let cd = match(lookup_decl(env, ctors[0])) {
-        Some(d) => d,
-        None => return(false, @is_prop_subsingleton)
-    };
+    let cd = lookup_decl(env, ctors[0]) else { return(false, @is_prop_subsingleton) };
     let (np, nf) = match(cd.kind) {
         DeclKind::Constructor(_, _, p, f) => (p, f),
         _ => return(false, @is_prop_subsingleton)
@@ -1954,25 +1958,24 @@ fn check_recursor_decl(
     is_k: Bool,
     rules: Span
 ) -> Result<(), String> {
-    let ind_d = match(lookup_decl(env, ind_nm)) {
-        Some(x) => x,
-        None =>
-            return(
-                Err("recursor `" + name_str(env, d.name) + "` references unknown inductive `" + name_str(env, ind_nm) + "`"),
-                @check_recursor_decl
-            )
-    };
+    let ind_d = lookup_decl(env, ind_nm) else { return(
+        Err("recursor `" + name_str(env, d.name) + "` references unknown inductive `"
+            + name_str(env, ind_nm) + "`"),
+        @check_recursor_decl
+    ) };
     let (ind_np, ind_ni) = match(ind_d.kind) {
         DeclKind::Inductive(p, i) => (p, i),
         _ =>
             return(
-                Err("recursor `" + name_str(env, d.name) + "` target `" + name_str(env, ind_nm) + "` is not an inductive"),
+                Err("recursor `" + name_str(env, d.name) + "` target `" + name_str(env, ind_nm)
+                    + "` is not an inductive"),
                 @check_recursor_decl
             )
     };
     if(np != ind_np or { ni != ind_ni }) {
         return(
-            Err("recursor `" + name_str(env, d.name) + "` param/index mismatch with `" + name_str(env, ind_nm) + "`"),
+            Err("recursor `" + name_str(env, d.name) + "` param/index mismatch with `"
+                + name_str(env, ind_nm) + "`"),
             @check_recursor_decl
         )
     };
@@ -1984,7 +1987,8 @@ fn check_recursor_decl(
     };
     if(rules.len != nmi) {
         return(
-            Err("recursor `" + name_str(env, d.name) + "` rule count " + rules.len + " != nminors " + nmi),
+            Err("recursor `" + name_str(env, d.name) + "` rule count " + rules.len + " != nminors "
+                + nmi),
             @check_recursor_decl
         )
     };
@@ -1994,13 +1998,16 @@ fn check_recursor_decl(
     if(is_k) {
         if(not(ind_is_prop)) {
             return(
-                Err("recursor `" + name_str(env, d.name) + "` enables K-reduction on non-Prop inductive `" + name_str(env, ind_nm) + "`"),
+                Err("recursor `" + name_str(env, d.name)
+                    + "` enables K-reduction on non-Prop inductive `" + name_str(env, ind_nm)
+                    + "`"),
                 @check_recursor_decl
             )
         };
         if(rules.len > 1 or { rules.len == 1 and { env.rec_rules[rules.start].nfields != 0 } }) {
             return(
-                Err("recursor `" + name_str(env, d.name) + "` enables K-reduction on inductive with >0 fields or >1 ctors"),
+                Err("recursor `" + name_str(env, d.name)
+                    + "` enables K-reduction on inductive with >0 fields or >1 ctors"),
                 @check_recursor_decl
             )
         };
@@ -2011,7 +2018,9 @@ fn check_recursor_decl(
             mlvl =>
                 if(not(level_eq(env, mlvl, 0))) {
                     return(
-                        Err("large elimination rejected: non-subsingleton Prop inductive `" + name_str(env, ind_nm) + "` cannot eliminate into `Sort " + fmt_level(env, mlvl).as_str() + "`"),
+                        Err("large elimination rejected: non-subsingleton Prop inductive `"
+                            + name_str(env, ind_nm) + "` cannot eliminate into `Sort "
+                            + fmt_level(env, mlvl).as_str() + "`"),
                         @check_recursor_decl
                     )
                 };
@@ -2026,19 +2035,24 @@ fn check_recursor_decl(
                     DeclKind::Constructor(cind, _, cnp, cnf) =>
                         if(cind != ind_nm or { cnp != np } or { cnf != rule.nfields }) {
                             return(
-                                Err("recursor `" + name_str(env, d.name) + "` rule " + ri + " mismatch for constructor `" + name_str(env, rule.ctor_name) + "`"),
+                                Err("recursor `" + name_str(env, d.name) + "` rule " + ri
+                                    + " mismatch for constructor `" + name_str(env, rule.ctor_name)
+                                    + "`"),
                                 @check_recursor_decl
                             )
                         };,
                     _ =>
                         return(
-                            Err("recursor `" + name_str(env, d.name) + "` rule " + ri + " target `" + name_str(env, rule.ctor_name) + "` is not a constructor"),
+                            Err("recursor `" + name_str(env, d.name) + "` rule " + ri + " target `"
+                                + name_str(env, rule.ctor_name) + "` is not a constructor"),
                             @check_recursor_decl
                         )
                 },
                 None =>
                     return(
-                        Err("recursor `" + name_str(env, d.name) + "` rule " + ri + " references unknown constructor `" + name_str(env, rule.ctor_name) + "`"),
+                        Err("recursor `" + name_str(env, d.name) + "` rule " + ri
+                            + " references unknown constructor `" + name_str(env, rule.ctor_name)
+                            + "`"),
                         @check_recursor_decl
                     )
             }
@@ -2212,7 +2226,9 @@ pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
                 if(not(is_def_eq(env, &empty, vty, d.ty))) {
                     env.has_cur_lparams = false;
                     return(
-                        Err("def `" + name_str(env, d.name) + "` type mismatch: expected `" + fmt_expr(env, d.ty).as_str() + "`, got `" + fmt_expr(env, vty).as_str() + "`"),
+                        Err("def `" + name_str(env, d.name) + "` type mismatch: expected `"
+                            + fmt_expr(env, d.ty).as_str() + "`, got `"
+                            + fmt_expr(env, vty).as_str() + "`"),
                         @check_decl
                     )
                 };
@@ -2228,7 +2244,9 @@ pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
             Ok(vty) => if(not(is_def_eq(env, &empty, vty, d.ty))) {
                 env.has_cur_lparams = false;
                 return(
-                    Err("theorem `" + name_str(env, d.name) + "` proof mismatch: expected `" + fmt_expr(env, d.ty).as_str() + "`, got `" + fmt_expr(env, vty).as_str() + "`"),
+                    Err("theorem `" + name_str(env, d.name) + "` proof mismatch: expected `"
+                        + fmt_expr(env, d.ty).as_str() + "`, got `" + fmt_expr(env, vty).as_str()
+                        + "`"),
                     @check_decl
                 )
             };
@@ -2276,7 +2294,8 @@ pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
                             let _ = HashMap::remove(&mut env.decl_map, &d.name);
                             env.has_cur_lparams = false;
                             return(
-                                Err("in recursor `" + name_str(env, d.name) + "` rule " + ri + ": " + err.as_str()),
+                                Err("in recursor `" + name_str(env, d.name) + "` rule " + ri + ": "
+                                    + err.as_str()),
                                 @check_decl
                             ),
                         Ok(_) => ()
@@ -2330,11 +2349,14 @@ pub fn fmt_expr(env: &Env, e: usize) -> String {
         Expr::App(f, a) =>
             "(" + fmt_expr(env, f).as_str() + " " + fmt_expr(env, a).as_str() + ")",
         Expr::Lam(nm, ty, b) =>
-            "(λ " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + ", " + fmt_expr(env, b).as_str() + ")",
+            "(λ " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + ", "
+                + fmt_expr(env, b).as_str() + ")",
         Expr::Forall(nm, ty, b) =>
-            "(∀ " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + ", " + fmt_expr(env, b).as_str() + ")",
+            "(∀ " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + ", "
+                + fmt_expr(env, b).as_str() + ")",
         Expr::Let(nm, ty, v, b) =>
-            "(let " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + " := " + fmt_expr(env, v).as_str() + " in " + fmt_expr(env, b).as_str() + ")"
+            "(let " + name_str(env, nm) + " : " + fmt_expr(env, ty).as_str() + " := "
+                + fmt_expr(env, v).as_str() + " in " + fmt_expr(env, b).as_str() + ")"
     }
 }
 

@@ -25,23 +25,13 @@ pub use keyboard::{Keymap, Typed, insertable, MOD_SHIFT, MOD_CAPS, MOD_CONTROL, 
 pub use cursor::{CursorIcon, PointerLock};
 pub use clipboard::{Clipboard, ClipboardText};
 pub use framebuffer::{PixelRect, merge_rects, ShmPool, FrameTicket, CommittedFrame, Framebuffer};
-pub use event::{
-    Entity, Mutable, Immutable, Mutability,
-    Window, WindowMode, Minimize, Surface, WindowState,
-    KeyboardFocus, PointerOver, Animating,
-    FrameTime, WakeAt, Step, Redraw, CloseRequested, Resized, FocusChanged,
-    PointerMoved, PointerLeft, PointerButton, PointerDelta, Scroll,
-    KeyInput, TextInput, CompositorEvent
-};
-pub use effects::{
-    BufferCommit, WindowErr, fail_window, WindowBackend,
-    RecordedCommit, MockCompositor, with_mock_compositor, catch_window_err
-};
-pub use world::{
-    Column, ImmutableColumn, Inbox, WindowWorld, WindowPlugin, Flow, Stats, WindowLoop
-};
-pub use wayland::{
-    WlMsg, WlWriter, WlReader, WlGlobal, WaylandConn,
-    decode_wire_packet, read_u32_le, read_i32_le, fixed_to_f32, f32_to_fixed,
-    monotonic_now_ns, wayland_socket_path, with_wayland_backend
-};
+pub use event::{Entity, Mutable, Immutable, Mutability, Window, WindowMode, Minimize, Surface,
+    WindowState, KeyboardFocus, PointerOver, Animating, FrameTime, WakeAt, Step, Redraw,
+    CloseRequested, Resized, FocusChanged, PointerMoved, PointerLeft, PointerButton, PointerDelta,
+    Scroll, KeyInput, TextInput, CompositorEvent};
+pub use effects::{BufferCommit, WindowErr, fail_window, WindowBackend, RecordedCommit,
+    MockCompositor, with_mock_compositor, catch_window_err};
+pub use world::{Column, ImmutableColumn, Inbox, WindowWorld, WindowPlugin, Flow, Stats, WindowLoop};
+pub use wayland::{WlMsg, WlWriter, WlReader, WlGlobal, WaylandConn, decode_wire_packet, read_u32_le,
+    read_i32_le, fixed_to_f32, f32_to_fixed, monotonic_now_ns, wayland_socket_path,
+    with_wayland_backend};

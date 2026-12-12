@@ -65,5 +65,6 @@ fn main() / {Console} {
         }
     });
 
-    println("lines=" + Vec::len(&lines) + " first=" + first_sq + " ts=" + ts + " log=" + logs[0].as_str())
+    println("lines=" + Vec::len(&lines) + " first=" + first_sq + " ts=" + ts + " log="
+        + logs[0].as_str())
 }

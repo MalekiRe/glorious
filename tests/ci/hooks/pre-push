@@ -4,10 +4,13 @@
 # Enable once per clone/worktree:
 #   git config core.hooksPath tests/ci/hooks
 #
-# Checks ONLY files changed vs upstream (`@{u}` or `origin/master`):
-#   1. Changed `.glorious` files -> `tests/ci/pr-lint-fmt.sh --base "$BASE"`
-#      (runs `glorious-lint --deny-warnings` + `glorious-fmt --check`)
-#   2. Changed `.sh` files (and this hook) -> `sh -n` / `bash -n` (+ `shellcheck` if installed)
+# When any `.glorious` or `Glorious.toml` file changed vs upstream (`@{u}` or `origin/master`),
+# or when `PRE_PUSH_ALL=1` is set:
+#   1. Repo-wide lint & format -> `tests/ci/pr-lint-fmt.sh --all`
+#      (runs `glorious-lint --deny-warnings --max-line 140` + `glorious-fmt --check` on every real `.glorious` file)
+#   2. Repo-wide compile sweep -> `tests/ci/test-repo-sweep.sh`
+#      (CPU-only parallel typecheck across compiler, runtime, stdlib, packages, apps, tools, Covey, demos, book & site)
+#   3. Changed `.sh` files (and this hook) -> `sh -n` / `bash -n` (+ `shellcheck` if installed)
 #
 # Emergency bypass:
 #   git push --no-verify
@@ -51,24 +54,34 @@ fi
 
 failed=0
 
-# 1. Check changed .glorious files (skipping intentional broken/errcases fixtures).
-has_glorious=0
-while IFS= read -r rel; do
-    [ -n "$rel" ] || continue
-    case "$rel" in
-        tests/ci/errcases/*|*/tests/ci/errcases/*|*_broken.glorious)
-            continue
-            ;;
-    esac
-    if [ -f "$root/$rel" ]; then
-        has_glorious=1
-        break
-    fi
-done < <(git -C "$root" diff --name-only --diff-filter=ACMR "$base_ref"...HEAD -- '*.glorious')
+# 1 & 2. Whenever any `.glorious` or `Glorious.toml` file changed (or PRE_PUSH_ALL=1),
+# run BOTH the repo-wide lint/fmt gate AND the repo-wide compile sweep so modifying
+# the compiler, stdlib, or any library never silently breaks demos or packages.
+has_glorious_or_manifest=0
+if [ "${PRE_PUSH_ALL:-0}" = "1" ]; then
+    has_glorious_or_manifest=1
+else
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        case "$rel" in
+            tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|*_broken.glorious)
+                continue
+                ;;
+        esac
+        if [ -f "$root/$rel" ]; then
+            has_glorious_or_manifest=1
+            break
+        fi
+    done < <(git -C "$root" diff --name-only --diff-filter=ACMR "$base_ref"...HEAD -- '*.glorious' '*Glorious.toml')
+fi
 
-if [ "$has_glorious" -eq 1 ]; then
-    echo "pre-push: checking changed .glorious files against $base_ref..."
-    if ! bash "$root/tests/ci/pr-lint-fmt.sh" --base "$base_ref"; then
+if [ "$has_glorious_or_manifest" -eq 1 ]; then
+    echo "pre-push: running repo-wide lint & format check..."
+    if ! bash "$root/tests/ci/pr-lint-fmt.sh" --all; then
+        failed=1
+    fi
+    echo "pre-push: running repo-wide compile sweep..."
+    if ! bash "$root/tests/ci/test-repo-sweep.sh"; then
         failed=1
     fi
 fi

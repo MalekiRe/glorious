@@ -30,15 +30,33 @@ extern "C" {
     fn sqlite3_open(filename: usize, pp_db: usize) -> i32;
     fn sqlite3_close(db: usize) -> i32;
     fn sqlite3_exec(db: usize, sql: usize, callback: usize, arg: usize, errmsg: usize) -> i32;
-    fn sqlite3_prepare_v2(db: usize, sql: usize, n_byte: i32, pp_stmt: usize, pz_tail: usize) -> i32;
+    fn sqlite3_prepare_v2(
+        db: usize,
+        sql: usize,
+        n_byte: i32,
+        pp_stmt: usize,
+        pz_tail: usize
+    ) -> i32;
     fn sqlite3_step(stmt: usize) -> i32;
     fn sqlite3_reset(stmt: usize) -> i32;
     fn sqlite3_clear_bindings(stmt: usize) -> i32;
     fn sqlite3_finalize(stmt: usize) -> i32;
     fn sqlite3_bind_int64(stmt: usize, idx: i32, val: i64) -> i32;
     fn sqlite3_bind_double(stmt: usize, idx: i32, val: f64) -> i32;
-    fn sqlite3_bind_text(stmt: usize, idx: i32, text: usize, n_bytes: i32, destructor: usize) -> i32;
-    fn sqlite3_bind_blob(stmt: usize, idx: i32, blob: usize, n_bytes: i32, destructor: usize) -> i32;
+    fn sqlite3_bind_text(
+        stmt: usize,
+        idx: i32,
+        text: usize,
+        n_bytes: i32,
+        destructor: usize
+    ) -> i32;
+    fn sqlite3_bind_blob(
+        stmt: usize,
+        idx: i32,
+        blob: usize,
+        n_bytes: i32,
+        destructor: usize
+    ) -> i32;
     fn sqlite3_bind_null(stmt: usize, idx: i32) -> i32;
     fn sqlite3_column_count(stmt: usize) -> i32;
     fn sqlite3_column_type(stmt: usize, col: i32) -> i32;
@@ -80,7 +98,7 @@ unsafe fn db_error(db: usize, code: i32) -> SqliteError {
     let msg = if(db != 0usize) {
         let p = sqlite3_errmsg(db);
         if(p != 0usize) {
-            match(text_at(p)) { Some(s) => s, None => String::from("sqlite3 error") }
+            text_at(p) else { String::from("sqlite3 error") }
         } else { String::from("sqlite3 error") }
     } else { String::from("sqlite3 error (null handle)") };
     SqliteError { code: code, message: msg }
@@ -105,6 +123,7 @@ impl DbConn {
     // Open a SQLite3 database (`":memory:"` or a filesystem path).
     // Returns a linear `DbConn` that MUST be closed with `DbConn::close`.
     pub fn open(path: &str) -> Result<DbConn, SqliteError> {
+        // SAFETY: `cpath` is NUL-terminated and `pp_db` is an 8-byte aligned out-pointer freed before return.
         unsafe {
             let cpath = c_string(path);
             let pp_db = malloc(8usize);
@@ -117,7 +136,7 @@ impl DbConn {
                 Ok(DbConn { raw: raw })
             } else {
                 let err = db_error(raw, rc);
-                if(raw != 0usize) { discard(sqlite3_close(raw)) } else { () };
+                if(raw != 0usize) { discard(sqlite3_close(raw)) };
                 Err(err)
             }
         }
@@ -125,6 +144,7 @@ impl DbConn {
 
     // Execute one or more semicolon-separated SQL statements without result rows.
     pub fn exec(conn: &mut Self, sql: &str) -> Result<(), SqliteError> {
+        // SAFETY: `conn.raw` is a live `sqlite3*` handle; `csql` and `err_pp` are valid and freed before return.
         unsafe {
             let csql = c_string(sql);
             let err_pp = malloc(8usize);
@@ -134,11 +154,11 @@ impl DbConn {
             free(err_pp);
             free(csql);
             if(rc == SQLITE_OK) {
-                if(err_p != 0usize) { sqlite3_free(err_p) } else { () };
+                if(err_p != 0usize) { sqlite3_free(err_p) };
                 Ok(())
             } else {
                 let msg = if(err_p != 0usize) {
-                    let s = match(text_at(err_p)) { Some(t) => t, None => String::from("sqlite3_exec failed") };
+                    let s = text_at(err_p) else { String::from("sqlite3_exec failed") };
                     sqlite3_free(err_p);
                     s
                 } else {
@@ -152,6 +172,7 @@ impl DbConn {
     // Prepare a parameterized SQL statement.
     // Returns a linear `Stmt` that MUST be released with `Stmt::finalize`.
     pub fn prepare(conn: &Self, sql: &str) -> Result<Stmt, SqliteError> {
+        // SAFETY: `conn.raw` is a live `sqlite3*` handle; `csql` and `pp_stmt` are valid and freed before return.
         unsafe {
             let csql = c_string(sql);
             let pp_stmt = malloc(8usize);
@@ -169,10 +190,12 @@ impl DbConn {
     }
 
     pub fn changes(conn: &Self) -> i32 {
+        // SAFETY: `conn.raw` is a live `sqlite3*` handle owned by `conn`.
         unsafe { sqlite3_changes(conn.raw) }
     }
 
     pub fn last_insert_rowid(conn: &Self) -> i64 {
+        // SAFETY: `conn.raw` is a live `sqlite3*` handle owned by `conn`.
         unsafe { sqlite3_last_insert_rowid(conn.raw) }
     }
 
@@ -180,9 +203,12 @@ impl DbConn {
     pub fn close(conn: Self) -> Result<(), SqliteError> {
         match(conn) {
             DbConn { raw } =>
+                // SAFETY: `Connection` is linear and consumes `raw`, so `sqlite3_close` is called at most once.
                 unsafe {
                     let rc = sqlite3_close(raw);
-                    if(rc == SQLITE_OK) { Ok(()) } else { Err(SqliteError { code: rc, message: String::from("sqlite3_close failed") }) }
+                    if(rc == SQLITE_OK) { Ok(()) } else {
+                        Err(SqliteError { code: rc, message: String::from("sqlite3_close failed") })
+                    }
                 }
         }
     }
@@ -191,6 +217,7 @@ impl DbConn {
 impl Stmt {
     // Parameter indices are 1-based (`?1`, `?2`, ...), matching SQLite C API.
     pub fn bind_int64(stmt: &mut Self, idx: i32, val: i64) -> Result<(), SqliteError> {
+        // SAFETY: `stmt.raw` is a live prepared statement; any temporary buffer uses `SQLITE_TRANSIENT` and is freed after bind.
         unsafe {
             let rc = sqlite3_bind_int64(stmt.raw, idx, val);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -198,6 +225,7 @@ impl Stmt {
     }
 
     pub fn bind_double(stmt: &mut Self, idx: i32, val: f64) -> Result<(), SqliteError> {
+        // SAFETY: `stmt.raw` is a live prepared statement; any temporary buffer uses `SQLITE_TRANSIENT` and is freed after bind.
         unsafe {
             let rc = sqlite3_bind_double(stmt.raw, idx, val);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -205,13 +233,14 @@ impl Stmt {
     }
 
     pub fn bind_text(stmt: &mut Self, idx: i32, text: &str) -> Result<(), SqliteError> {
+        // SAFETY: SQLite C FFI call with live handle and valid owned buffers.
         unsafe {
             let n = text.len();
             let buf = malloc(if(n == 0usize) { 1usize } else { n });
             if(n > 0usize) {
                 let bytes = text.as_bytes().to_vec();
                 write_bytes(buf, &bytes)
-            } else { () };
+            };
             let rc = sqlite3_bind_text(stmt.raw, idx, buf, n as i32, SQLITE_TRANSIENT);
             free(buf);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -219,13 +248,14 @@ impl Stmt {
     }
 
     pub fn bind_blob(stmt: &mut Self, idx: i32, data: &[u8]) -> Result<(), SqliteError> {
+        // SAFETY: SQLite C FFI call with live handle and valid owned buffers.
         unsafe {
             let n = data.len();
             let buf = malloc(if(n == 0usize) { 1usize } else { n });
             if(n > 0usize) {
                 let bytes = data.to_vec();
                 write_bytes(buf, &bytes)
-            } else { () };
+            };
             let rc = sqlite3_bind_blob(stmt.raw, idx, buf, n as i32, SQLITE_TRANSIENT);
             free(buf);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -233,6 +263,7 @@ impl Stmt {
     }
 
     pub fn bind_null(stmt: &mut Self, idx: i32) -> Result<(), SqliteError> {
+        // SAFETY: `stmt.raw` is a live prepared statement; any temporary buffer uses `SQLITE_TRANSIENT` and is freed after bind.
         unsafe {
             let rc = sqlite3_bind_null(stmt.raw, idx);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -240,6 +271,7 @@ impl Stmt {
     }
 
     pub fn step(stmt: &mut Self) -> Result<StepResult, SqliteError> {
+        // SAFETY: `stmt.raw` is a live `sqlite3_stmt*` owned by `stmt`.
         unsafe {
             let rc = sqlite3_step(stmt.raw);
             if(rc == SQLITE_ROW) { Ok(StepResult::Row) }
@@ -249,6 +281,7 @@ impl Stmt {
     }
 
     pub fn reset(stmt: &mut Self) -> Result<(), SqliteError> {
+        // SAFETY: `stmt.raw` is a live `sqlite3_stmt*` owned by `stmt`.
         unsafe {
             let rc = sqlite3_reset(stmt.raw);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -256,6 +289,7 @@ impl Stmt {
     }
 
     pub fn clear_bindings(stmt: &mut Self) -> Result<(), SqliteError> {
+        // SAFETY: `stmt.raw` is a live `sqlite3_stmt*` owned by `stmt`.
         unsafe {
             let rc = sqlite3_clear_bindings(stmt.raw);
             if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(stmt.db, rc)) }
@@ -264,10 +298,12 @@ impl Stmt {
 
     // Column indices are 0-based.
     pub fn column_count(stmt: &Self) -> i32 {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe { sqlite3_column_count(stmt.raw) }
     }
 
     pub fn column_type(stmt: &Self, col: i32) -> ColumnType {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         let t = unsafe { sqlite3_column_type(stmt.raw, col) };
         if(t == SQLITE_INTEGER) { ColumnType::Integer }
         else if(t == SQLITE_FLOAT) { ColumnType::Float }
@@ -277,14 +313,17 @@ impl Stmt {
     }
 
     pub fn column_int64(stmt: &Self, col: i32) -> i64 {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe { sqlite3_column_int64(stmt.raw, col) }
     }
 
     pub fn column_double(stmt: &Self, col: i32) -> f64 {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe { sqlite3_column_double(stmt.raw, col) }
     }
 
     pub fn column_text(stmt: &Self, col: i32) -> Option<String> {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe {
             let p = sqlite3_column_text(stmt.raw, col);
             if(p == 0usize) { None } else {
@@ -300,6 +339,7 @@ impl Stmt {
     }
 
     pub fn column_blob(stmt: &Self, col: i32) -> Option<Vec<u8>> {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe {
             let p = sqlite3_column_blob(stmt.raw, col);
             let n = sqlite3_column_bytes(stmt.raw, col);
@@ -310,6 +350,7 @@ impl Stmt {
     }
 
     pub fn column_name(stmt: &Self, col: i32) -> Option<String> {
+        // SAFETY: `stmt.raw` is positioned on a valid row from `SQLITE_ROW`; column pointers are copied before stepping.
         unsafe {
             let p = sqlite3_column_name(stmt.raw, col);
             if(p == 0usize) { None } else { text_at(p) }
@@ -320,6 +361,7 @@ impl Stmt {
     pub fn finalize(stmt: Self) -> Result<(), SqliteError> {
         match(stmt) {
             Stmt { raw, db } =>
+                // SAFETY: `Statement` is linear and consumes `raw`, so `sqlite3_finalize` is called at most once.
                 unsafe {
                     let rc = sqlite3_finalize(raw);
                     if(rc == SQLITE_OK) { Ok(()) } else { Err(db_error(db, rc)) }

@@ -4,11 +4,17 @@
 // `Console`.
 
 pub use std::host::{Console, IoError, ErrorKind, print, println, eprint, eprintln, read_line};
-pub use std::stream::{Read, Write, Seek, SeekFrom, Stdout, Stderr, BufferReader, BufferWriter, MemoryCursor, WriteAllError, ReadExactError, read, write, flush, seek, write_all, write_str, read_to_end, read_exact, copy_stream};
+pub use std::stream::{Read, Write, Seek, SeekFrom, Stdout, Stderr, BufferReader, BufferWriter,
+    MemoryCursor, WriteAllError, ReadExactError, read, write, flush, seek, write_all, write_str,
+    read_to_end, read_exact, copy_stream};
 pub type BufReader<R> = BufferReader<R>;
 pub type BufWriter<W> = BufferWriter<W>;
-pub fn buf_reader<R>(reader: R) -> BufReader<R> where R: Use<[1, 1]> { BufferReader::new(reader, 8192) }
-pub fn buf_writer<W>(writer: W) -> BufWriter<W> where W: Use<[1, 1]> { BufferWriter::new(writer, 8192) }
+pub fn buf_reader<R>(reader: R) -> BufReader<R> where R: Use<[1, 1]> {
+    BufferReader::new(reader, 8192)
+}
+pub fn buf_writer<W>(writer: W) -> BufWriter<W> where W: Use<[1, 1]> {
+    BufferWriter::new(writer, 8192)
+}
 use std::host::{read_stdin};
 use std::vec::{Vec};
 
@@ -32,7 +38,10 @@ fn piece(bytes: &Vec<u8>, from: usize, upto: usize) -> Vec<u8> {
     out
 }
 fn newline_in(bytes: &Vec<u8>, from: usize) -> Option<usize> {
-    if(from >= Vec::len(bytes)) { None } else { if(int(*Vec::index(bytes, from)) == 10) { Some(from) } else { tail newline_in(bytes, from + 1) } }
+    if(from >= Vec::len(bytes)) { None }
+    else if(int(*Vec::index(bytes, from)) == 10) { Some(from) } else {
+        tail newline_in(bytes, from + 1)
+    }
 }
 fn text_of(bytes: Vec<u8>) -> Result<String, IoError> {
     match(String::from_utf8(bytes)) { Ok(text) => Ok(text), Err(_) => Err(IoError { code: 84 }) }
@@ -59,12 +68,14 @@ impl Stdin {
                     match(read_stdin(8192)) {
                         Err(e) => got = Some(Err(e)),
                         Ok(more) =>
-                            if(Vec::len(&more) == 0) { got = Some(Ok(replace(&mut value.held, Vec::new()))) }
+                            if(Vec::len(&more) == 0) {
+                                got = Some(Ok(replace(&mut value.held, Vec::new())))
+                            }
                             else { Vec::extend_from_slice(&mut value.held, &more) }
                     }
             }
         };
-        match(got) { Some(r) => r, None => Ok(Vec::new()) }
+        got else { Ok(Vec::new()) }
     }
     // The next line, its end (`\n`) with it, put after what `line` has:
     // how many bytes that was; none at the end of the input. Not UTF-8 is
@@ -74,7 +85,10 @@ impl Stdin {
             Err(e) => Err(e),
             Ok(bytes) =>
                 let n = Vec::len(&bytes);
-                match(text_of(bytes)) { Ok(text) => String::push_string(line, &text); Ok(n), Err(e) => Err(e) }
+                match(text_of(bytes)) {
+                    Ok(text) => String::push_string(line, &text); Ok(n),
+                    Err(e) => Err(e)
+                }
         }
     }
     // Everything left, as text.
@@ -85,15 +99,15 @@ impl Stdin {
         let mut out = piece(&value.held, value.at, Vec::len(&value.held));
         value.held = Vec::new();
         value.at = 0;
-        let mut failed = None;
-        let mut ended = false;
-        while({ not(ended) and { failed.is_none() } }) {
+        loop {
             match(read_stdin(65536)) {
-                Err(e) => failed = Some(e),
-                Ok(more) => if(Vec::len(&more) == 0) { ended = true } else { Vec::extend_from_slice(&mut out, &more) }
+                Err(e) => return(Err(e), @read_to_end),
+                Ok(more) =>
+                    if(Vec::len(&more) == 0) { return(Ok(out), @read_to_end) } else {
+                        Vec::extend_from_slice(&mut out, &more)
+                    }
             }
-        };
-        match(failed) { Some(e) => Err(e), None => Ok(out) }
+        }
     }
     // The lines that are left, one at a time.
     pub fn lines(value: Self) -> Lines { Lines { input: value } }
@@ -126,7 +140,10 @@ impl Lines {
                 if(Vec::len(&line) == 0) { None } else {
                     if(int(*Vec::index(&line, Vec::len(&line) - 1)) == 10) {
                         discard(Vec::pop(&mut line));
-                        if(Vec::len(&line) > 0 and { int(*Vec::index(&line, Vec::len(&line) - 1)) == 13 }) { discard(Vec::pop(&mut line)) };
+                        if(Vec::len(&line) > 0
+                            and { int(*Vec::index(&line, Vec::len(&line) - 1)) == 13 }) {
+                            discard(Vec::pop(&mut line))
+                        };
                     };
                     Some(text_of(line))
                 }
@@ -136,15 +153,12 @@ impl Lines {
     pub fn collect(value: Self) -> Result<Vec<String>, IoError> / {Console} {
         let mut lines = value;
         let mut out = Vec::new();
-        let mut failed = None;
-        let mut ended = false;
-        while({ not(ended) and { failed.is_none() } }) {
+        loop {
             match(Lines::next(&mut lines)) {
-                None => ended = true,
+                None => return(Ok(out), @collect),
                 Some(Ok(line)) => Vec::push(&mut out, line),
-                Some(Err(e)) => failed = Some(e)
+                Some(Err(e)) => return(Err(e), @collect)
             }
-        };
-        match(failed) { Some(e) => Err(e), None => Ok(out) }
+        }
     }
 }

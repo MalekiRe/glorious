@@ -28,13 +28,18 @@ fn main() -> i64 {
         .register<Position>()
         .register<Velocity>()
         .add_systems(Tick, movement)
-        .add_systems(Look, still).build();
+        .add_systems(Look, still)
+        .build();
     game.world.spawn_bundle((Position(100), Velocity(4)));
     game.world.spawn_bundle((Position(7),));
     game.emit(&Tick);
     game.emit(&Tick);
     game.emit(&Tick);
     game.emit(&Look);
-    print(game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 { if(p.0 > 50) { sum + p.0 } else { sum } }));
-    game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 { if(p.0 < 50) { sum + p.0 } else { sum } })
+    print(game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 {
+        if(p.0 > 50) { sum + p.0 } else { sum }
+    }));
+    game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 {
+        if(p.0 < 50) { sum + p.0 } else { sum }
+    })
 }

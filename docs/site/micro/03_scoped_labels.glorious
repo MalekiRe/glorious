@@ -11,14 +11,17 @@ where L: Label<T> {
 fn find_pair(limit: usize, target: usize) -> String / {Console} {
     @search {
         defer println("cleanup: released search cursor");
-        for(1usize..=limit) { a =>
-            for((a + 1)..=limit) { b =>
-                guard_if(
-                    a * b == target,
-                    "hit: " + a.to_string() + " * " + b.to_string() + " = " + target.to_string(),
-                    @search
-                )
-            }
+        for(1usize..=limit) {
+            a =>
+                for((a + 1)..=limit) {
+                    b =>
+                        guard_if(
+                            a * b == target,
+                            "hit: " + a.to_string() + " * " + b.to_string() + " = "
+                                + target.to_string(),
+                            @search
+                        )
+                }
         };
         String::from("miss")
     }

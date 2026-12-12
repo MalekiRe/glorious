@@ -4,7 +4,7 @@
 use std::vec::{Vec};
 
 effect AppClock { [1, 1] now_ms() -> i64 }
-effect Audit    { [1, 1] record(entry: String) -> () }
+effect Audit { [1, 1] record(entry: String) -> () }
 
 fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, Audit} {
     let ts = now_ms();
@@ -13,7 +13,7 @@ fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, Audit} {
 }
 
 fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Console + E {
-    handle (handle body() {
+    handle(handle body() {
         now_ms() => 1700000000
     }) {
         record(msg) => println("[PROD AUDIT] " + msg)
@@ -23,7 +23,7 @@ fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Cons
 fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<String>) / E {
     let mut clock = 1000i64;
     let mut logs: Vec<String> = Vec::new();
-    let res = handle (handle body() {
+    let res = handle(handle body() {
         now_ms() => { let t = clock; clock += 50; t }
     }) {
         record(msg) => { Vec::push(&mut logs, msg); () }
@@ -40,6 +40,9 @@ fn main() / {Console} {
         let b = place_order("gadget", 5);
         a + b
     });
-    println("test receipt: " + test_id.to_string() + ", captured=" + logs.len().to_string() + " logs");
-    for(0usize..logs.len()) { i => println("  captured[" + i.to_string() + "]: " + logs[i].as_str()) }
+    println("test receipt: " + test_id.to_string() + ", captured=" + logs.len().to_string()
+        + " logs");
+    for(0usize..logs.len()) {
+        i => println("  captured[" + i.to_string() + "]: " + logs[i].as_str())
+    }
 }

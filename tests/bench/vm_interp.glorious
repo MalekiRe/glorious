@@ -410,7 +410,7 @@ fn run_vm(code: &Vec<Op>) -> (i64, i64, usize) {
         }
     };
 
-    let result = match(stack.pop()) { Some(v) => v, None => 0 };
+    let result = stack.pop() else { 0 };
     (steps, result, heap.len())
 }
 

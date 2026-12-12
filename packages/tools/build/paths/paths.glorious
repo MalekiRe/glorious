@@ -18,8 +18,9 @@ fn to_slashes(p: &str) -> String {
     for(0..bs.len()) { i => if(bs[i] == 92u8) { has_bs = true }; };
     if(not(has_bs)) { @to_slashes(String::from(p)) };
     let mut out = String::with_capacity(bs.len());
-    for(0..bs.len()) { i =>
-        if(bs[i] == 92u8) { out.push_str("/") } else { out.push_str(p.slice(i, i + 1)) }
+    for(0..bs.len()) {
+        i =>
+            if(bs[i] == 92u8) { out.push_str("/") } else { out.push_str(p.slice(i, i + 1)) }
     };
     out
 }
@@ -27,13 +28,15 @@ fn to_slashes(p: &str) -> String {
 fn parts(p: &str) -> Vec<String> {
     let pieces = p.split("/");
     let mut out: Vec<String> = Vec::new();
-    for(0..pieces.len()) { i =>
-        let piece = pieces[i];
-        if(piece == "" or { piece == "." }) { () }
-        else if(piece == "..") {
-            let up = match(out.last()) { Some(last) => last.as_str() != "..", None => false };
-            if(up) { out.pop(); () } else if(p.starts_with("/")) { () } else { out.push(String::from("..")) }
-        } else { out.push(String::from(piece)) }
+    for(0..pieces.len()) {
+        i =>
+            let piece = pieces[i];
+            if(piece == "" or { piece == "." }) { () }
+            else if(piece == "..") {
+                let up = match(out.last()) { Some(last) => last.as_str() != "..", None => false };
+                if(up) { out.pop(); () }
+                else if(p.starts_with("/")) { () } else { out.push(String::from("..")) }
+            } else { out.push(String::from(piece)) }
     };
     out
 }
@@ -58,7 +61,9 @@ pub fn normalize(p: &str) -> String {
         let rest = ss.slice(2, ss.len());
         let ps = parts(rest);
         let body = joined(rest.starts_with("/"), &ps, 0);
-        if(body.as_str() == ".") { String::from(drv) + "/" } else { String::from(drv) + body.as_str() }
+        if(body.as_str() == ".") { String::from(drv) + "/" } else {
+            String::from(drv) + body.as_str()
+        }
     } else {
         let ps = parts(ss);
         joined(ss.starts_with("/"), &ps, 0)
@@ -87,7 +92,9 @@ pub fn relative(path: &str, base: &str) -> String {
     let to = parts(path);
     let from = parts(base);
     let mut same = 0;
-    while({ same < to.len() and { same < from.len() } and { to[same].as_str() == from[same].as_str() } }) { same = same + 1 };
+    while({
+        same < to.len() and { same < from.len() } and { to[same].as_str() == from[same].as_str() }
+    }) { same = same + 1 };
     let mut out: Vec<String> = Vec::new();
     let mut i = same;
     while({ i < from.len() }) { out.push(String::from("..")); i = i + 1 };

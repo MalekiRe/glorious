@@ -31,26 +31,30 @@ pub struct IndexVec<Tag, T> { items: Vec<T> }
 impl<Tag, T> IndexVec<Tag, T> {
     pub fn new() -> Self { Self { items: Vec::new() } }
     pub fn len(v: &Self) -> usize { Vec::len(&v.items) }
-    pub fn push(v: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn push(v: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         let n = Vec::len(&v.items);
         if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
             Vec::push(&mut v.items, item);
             Ok(numbered(n))
         }
     }
-    pub fn get<'a>(v: &'a Self, id: Id<Tag>) -> Option<&'a T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&v.items, to(id.0)) }
-    pub fn get_mut<'a>(v: &'a mut Self, id: Id<Tag>) -> Option<&'a mut T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get_mut(&mut v.items, to(id.0)) }
+    pub fn get<'a>(v: &'a Self, id: Id<Tag>) -> Option<&'a T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&v.items, to(id.0)) }
+    pub fn get_mut<'a>(v: &'a mut Self, id: Id<Tag>) -> Option<&'a mut T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get_mut(&mut v.items, to(id.0)) }
     pub fn as_slice<'a>(v: &'a Self) -> &'a [T] where T: Use<[1, 1]> { Vec::as_slice(&v.items) }
-    pub fn into_vec(v: Self) -> Vec<T> where T: Use<[1, 1]> { match(v) { IndexVec { items } => items } }
+    pub fn into_vec(v: Self) -> Vec<T> where T: Use<[1, 1]> {
+        match(v) { IndexVec { items } => items }
+    }
 }
 
 // The last so many of some things taken off, the last taken first.
 fn taken_from<T>(items: &mut Vec<T>, count: usize, taken: &mut Vec<T>) where T: Use<[1, 1]> {
     if(count <= 0) { () } else {
-        match(Vec::pop(items)) {
-            Some(last) => Vec::push(taken, last); tail taken_from(items, count - 1, taken),
-            None => ()
-        }
+        if(Vec::pop(items)) {
+            last => Vec::push(taken, last); tail taken_from(items, count - 1, taken)
+        };
     }
 }
 
@@ -64,18 +68,24 @@ pub struct ArenaMark<Tag> { length: usize }
 impl<Tag, T> Arena<Tag, T> {
     pub fn new() -> Self { Self { items: Vec::new() } }
     pub fn len(a: &Self) -> usize { Vec::len(&a.items) }
-    pub fn insert(a: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn insert(a: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         let n = Vec::len(&a.items);
         if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
             Vec::push(&mut a.items, item);
             Ok(numbered(n))
         }
     }
-    pub fn get<'a>(a: &'a Self, id: Id<Tag>) -> Option<&'a T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&a.items, to(id.0)) }
-    pub fn get_mut<'a>(a: &'a mut Self, id: Id<Tag>) -> Option<&'a mut T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get_mut(&mut a.items, to(id.0)) }
-    pub fn mark(a: &Self) -> ArenaMark<Tag> where Tag: Use<[1, 1]> { ArenaMark { length: Vec::len(&a.items) } }
+    pub fn get<'a>(a: &'a Self, id: Id<Tag>) -> Option<&'a T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&a.items, to(id.0)) }
+    pub fn get_mut<'a>(a: &'a mut Self, id: Id<Tag>) -> Option<&'a mut T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get_mut(&mut a.items, to(id.0)) }
+    pub fn mark(a: &Self) -> ArenaMark<Tag> where Tag: Use<[1, 1]> {
+        ArenaMark { length: Vec::len(&a.items) }
+    }
     // What was added since a mark, taken back out in the order it went in.
-    pub fn rollback_take(a: &mut Self, mark: ArenaMark<Tag>) -> Result<Vec<T>, MarkError> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn rollback_take(a: &mut Self, mark: ArenaMark<Tag>) -> Result<Vec<T>, MarkError>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         if(mark.length > Vec::len(&a.items)) { Err(MarkError::Stale) } else {
             let count = Vec::len(&a.items) - mark.length;
             let mut taken = Vec::new();
@@ -85,10 +95,13 @@ impl<Tag, T> Arena<Tag, T> {
         }
     }
     // The same, with what was added let go.
-    pub fn truncate(a: &mut Self, mark: ArenaMark<Tag>) -> Result<(), MarkError> where T: Use<[0, 1]>, Tag: Use<[1, 1]> {
+    pub fn truncate(a: &mut Self, mark: ArenaMark<Tag>) -> Result<(), MarkError>
+    where T: Use<[0, 1]>, Tag: Use<[1, 1]> {
         match(Arena::rollback_take(a, mark)) { Ok(_) => Ok(()), Err(e) => Err(e) }
     }
-    pub fn into_vec(a: Self) -> Vec<T> where T: Use<[1, 1]> { match(a) { Arena { items } => items } }
+    pub fn into_vec(a: Self) -> Vec<T> where T: Use<[1, 1]> {
+        match(a) { Arena { items } => items }
+    }
 }
 
 // A place in an arena whose places are used again: it says which use of
@@ -123,7 +136,8 @@ fn finished<T>(v: Vec<Slot<T>>, out: &mut Vec<T>) where T: Use<[1, 1]> {
 
 impl<Tag, T> GenArena<Tag, T> {
     pub fn new() -> Self { Self { slots: Vec::new(), free: Vec::new() } }
-    pub fn insert(a: &mut Self, item: T) -> Result<GenId<Tag>, Rejected<T, IndexOverflow>> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn insert(a: &mut Self, item: T) -> Result<GenId<Tag>, Rejected<T, IndexOverflow>>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         match(Vec::pop(&mut a.free)) {
             Some(i) =>
                 match(Vec::get_mut(&mut a.slots, i)) {
@@ -138,7 +152,8 @@ impl<Tag, T> GenArena<Tag, T> {
                         },
                     None => Err(Rejected { value: item, error: IndexOverflow })
                 },
-            None => let n = Vec::len(&a.slots);
+            None =>
+                let n = Vec::len(&a.slots);
                 if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
                     Vec::push(&mut a.slots, Slot::Full(0, item));
                     Ok(GenId { index: to(n), generation: 0u32 })
@@ -147,11 +162,16 @@ impl<Tag, T> GenArena<Tag, T> {
     }
     pub fn contains(a: &Self, id: GenId<Tag>) -> Bool where Tag: Use<[1, 1]> {
         match(Vec::get(&a.slots, to(id.index))) {
-            Some(slot) => match(slot) { &Slot::Full(g, _) => *g == to(id.generation), &Slot::Empty(_) => false },
+            Some(slot) =>
+                match(slot) {
+                    &Slot::Full(g, _) => *g == to(id.generation),
+                    &Slot::Empty(_) => false
+                },
             None => false
         }
     }
-    pub fn get<'a>(a: &'a Self, id: GenId<Tag>) -> Option<&'a T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn get<'a>(a: &'a Self, id: GenId<Tag>) -> Option<&'a T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         match(Vec::get(&a.slots, to(id.index))) {
             Some(slot) => match(slot) {
                 &Slot::Full(g, item) => if(*g == to(id.generation)) { Some(item) } else { None },
@@ -160,10 +180,12 @@ impl<Tag, T> GenArena<Tag, T> {
             None => None
         }
     }
-    pub fn get_mut<'a>(a: &'a mut Self, id: GenId<Tag>) -> Option<&'a mut T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn get_mut<'a>(a: &'a mut Self, id: GenId<Tag>) -> Option<&'a mut T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         match(Vec::get_mut(&mut a.slots, to(id.index))) {
             Some(slot) => match(slot) {
-                &mut Slot::Full(g, item) => if(*g == to(id.generation)) { Some(item) } else { None },
+                &mut Slot::Full(g, item) =>
+                    if(*g == to(id.generation)) { Some(item) } else { None },
                 &mut Slot::Empty(_) => None
             },
             None => None
@@ -171,7 +193,8 @@ impl<Tag, T> GenArena<Tag, T> {
     }
     // The thing taken out; its place is for another, and this name for it
     // is refused from now on.
-    pub fn remove(a: &mut Self, id: GenId<Tag>) -> Option<T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
+    pub fn remove(a: &mut Self, id: GenId<Tag>) -> Option<T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         if(GenArena::contains(&*a, id)) {
             let i = to(id.index);
             match(Vec::get_mut(&mut a.slots, i)) {
@@ -203,15 +226,22 @@ pub enum InternOutcome<Tag, T> { Inserted(Id<Tag>), Existing { id: Id<Tag>, unus
 pub struct Interner<Tag, T> { values: Vec<T>, places: HashMap<T, usize> }
 
 impl<Tag, T> Interner<Tag, T> where T: Eq + Hash {
-    pub fn new() -> Self where T: Use<[0, *]> { Self { values: Vec::new(), places: HashMap::new() } }
+    pub fn new() -> Self where T: Use<[0, *]> {
+        Self { values: Vec::new(), places: HashMap::new() }
+    }
     pub fn len(i: &Self) -> usize { Vec::len(&i.values) }
     pub fn find(i: &Self, item: T) -> Option<Id<Tag>> where T: Use<[0, *]>, Tag: Use<[1, 1]> {
         match(HashMap::get(&i.places, &item)) { Some(n) => Some(numbered(*n)), None => None }
     }
-    pub fn intern(i: &mut Self, item: T) -> Result<InternOutcome<Tag, T>, Rejected<T, IndexOverflow>> where T: Use<[0, *]>, Tag: Use<[1, 1]> {
+    pub fn intern(
+        i: &mut Self,
+        item: T
+    ) -> Result<InternOutcome<Tag, T>, Rejected<T, IndexOverflow>>
+    where T: Use<[0, *]>, Tag: Use<[1, 1]> {
         match(HashMap::get(&i.places, &item)) {
             Some(n) => Ok(InternOutcome::Existing { id: numbered(*n), unused: item }),
-            None => let n = Vec::len(&i.values);
+            None =>
+                let n = Vec::len(&i.values);
                 if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
                     Vec::push(&mut i.values, item);
                     std::value::discard(HashMap::insert(&mut i.places, item, n));
@@ -220,15 +250,19 @@ impl<Tag, T> Interner<Tag, T> where T: Eq + Hash {
         }
     }
     // The place alone, whichever it was.
-    pub fn intern_discarding(i: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>> where T: Use<[0, *]>, Tag: Use<[1, 1]> {
+    pub fn intern_discarding(i: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>>
+    where T: Use<[0, *]>, Tag: Use<[1, 1]> {
         match(Interner::intern(i, item)) {
             Ok(InternOutcome::Inserted(id)) => Ok(id),
             Ok(InternOutcome::Existing { id, unused: _ }) => Ok(id),
             Err(e) => Err(e)
         }
     }
-    pub fn get<'a>(i: &'a Self, id: Id<Tag>) -> Option<&'a T> where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&i.values, to(id.0)) }
-    pub fn into_values(i: Self) -> Vec<T> where T: Use<[1, 1]> { match(i) { Interner { values, places: _ } => values } }
+    pub fn get<'a>(i: &'a Self, id: Id<Tag>) -> Option<&'a T>
+    where Tag: Use<[1, 1]>, T: Use<[1, 1]> { Vec::get(&i.values, to(id.0)) }
+    pub fn into_values(i: Self) -> Vec<T> where T: Use<[1, 1]> {
+        match(i) { Interner { values, places: _ } => values }
+    }
 }
 
 // Texts kept once each.
@@ -239,7 +273,8 @@ pub struct StringInterner<Tag> { texts: Vec<String>, places: HashMap<i64, Vec<us
 impl<Tag> StringInterner<Tag> {
     pub fn new() -> Self { Self { texts: Vec::new(), places: HashMap::new() } }
     pub fn len(i: &Self) -> usize { Vec::len(&i.texts) }
-    pub fn intern(i: &mut Self, text: &str) -> Result<Id<Tag>, IndexOverflow> where Tag: Use<[1, 1]> {
+    pub fn intern(i: &mut Self, text: &str) -> Result<Id<Tag>, IndexOverflow>
+    where Tag: Use<[1, 1]> {
         match(StringInterner::find(&*i, text)) {
             Some(found) => Ok(found),
             None =>
@@ -247,7 +282,10 @@ impl<Tag> StringInterner<Tag> {
                 if(n > 4294967295) { Err(IndexOverflow) } else {
                     Vec::push(&mut i.texts, String::from(text));
                     let key = hash(&text);
-                    let mut at = match(HashMap::get(&i.places, &key)) { Some(places) => clone(places), None => Vec::new() };
+                    let mut at = match(HashMap::get(&i.places, &key)) {
+                        Some(places) => clone(places),
+                        None => Vec::new()
+                    };
                     Vec::push(&mut at, n);
                     HashMap::insert(&mut i.places, key, at);
                     Ok(numbered(n))
@@ -262,26 +300,33 @@ impl<Tag> StringInterner<Tag> {
                 let mut k = 0;
                 while({ found.is_none() and { k < Vec::len(places) } }) {
                     let n = *Vec::index(places, k);
-                    if(String::as_str(Vec::index(&i.texts, n)) == text) { found = Some(numbered(n)) };
+                    if(String::as_str(Vec::index(&i.texts, n)) == text) {
+                        found = Some(numbered(n))
+                    };
                     k = k + 1
                 };
                 found
         }
     }
     pub fn get<'a>(i: &'a Self, id: Id<Tag>) -> Option<&'a str> where Tag: Use<[1, 1]> {
-        match(Vec::get(&i.texts, to(id.0))) { Some(text) => Some(String::as_str(text)), None => None }
+        match(Vec::get(&i.texts, to(id.0))) {
+            Some(text) => Some(String::as_str(text)),
+            None => None
+        }
     }
 }
 
 // Whether a place of so many is in: one flag each.
 pub struct BitSet<Tag> { flags: Vec<Bool>, count: usize }
 
-fn flag_at(flags: &Vec<Bool>, i: usize) -> Bool { match(Vec::get(flags, i)) { Some(f) => *f, None => false } }
+fn flag_at(flags: &Vec<Bool>, i: usize) -> Bool {
+    match(Vec::get(flags, i)) { Some(f) => *f, None => false }
+}
 
 // The flag at a place set, the flags grown to have it.
 fn set_flag(flags: &mut Vec<Bool>, i: usize, flag: Bool) {
     if(Vec::len(&*flags) <= i) { Vec::resize(flags, i + 1, false) };
-    match(Vec::get_mut(flags, i)) { Some(f) => *f = flag, None => () }
+    if(Vec::get_mut(flags, i)) { f => *f = flag };
 }
 
 fn places_of<Tag>(flags: &Vec<Bool>, i: usize, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
@@ -293,7 +338,13 @@ fn places_of<Tag>(flags: &Vec<Bool>, i: usize, out: &mut Vec<Id<Tag>>) where Tag
 
 // One set changed by another, a place at a time: `keep(mine, theirs)` is
 // whether a place is in afterwards. How many places changed.
-fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: usize, changed: usize, keep: fn(Bool, Bool) -> Bool / e) -> usize / e {
+fn merged<e: EffectRow>(
+    mine: &mut Vec<Bool>,
+    theirs: &Vec<Bool>,
+    i: usize,
+    changed: usize,
+    keep: fn(Bool, Bool) -> Bool / e
+) -> usize / e {
     if(i >= Vec::len(&*mine) and { i >= Vec::len(theirs) }) { changed } else {
         let was = flag_at(&*mine, i);
         let now = keep(was, flag_at(theirs, i));
@@ -303,39 +354,67 @@ fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: usize, chan
 }
 
 fn counted(flags: &Vec<Bool>, i: usize, n: usize) -> usize {
-    if(i >= Vec::len(flags)) { n } else { tail counted(flags, i + 1, if(flag_at(flags, i)) { n + 1 } else { n }) }
+    if(i >= Vec::len(flags)) { n } else {
+        tail counted(flags, i + 1, if(flag_at(flags, i)) { n + 1 } else { n })
+    }
 }
 
 impl<Tag> BitSet<Tag> {
     pub fn new() -> Self { Self { flags: Vec::new(), count: 0 } }
     pub fn len(s: &Self) -> usize { s.count }
-    pub fn contains(s: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> { flag_at(&s.flags, to(id.0)) }
+    pub fn contains(s: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
+        flag_at(&s.flags, to(id.0))
+    }
     // Put in: whether it was not in before.
     pub fn insert(s: &mut Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
-        if(flag_at(&s.flags, to(id.0))) { false } else { set_flag(&mut s.flags, to(id.0), true); s.count = s.count + 1; true }
+        if(flag_at(&s.flags, to(id.0))) { false } else {
+            set_flag(&mut s.flags, to(id.0), true);
+            s.count = s.count + 1;
+            true
+        }
     }
     // Taken out: whether it was in.
     pub fn remove(s: &mut Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
-        if(flag_at(&s.flags, to(id.0))) { set_flag(&mut s.flags, to(id.0), false); s.count = s.count - 1; true } else { false }
+        if(flag_at(&s.flags, to(id.0))) {
+            set_flag(&mut s.flags, to(id.0), false);
+            s.count = s.count - 1;
+            true
+        } else { false }
     }
     pub fn clear(s: &mut Self) { Vec::clear(&mut s.flags); s.count = 0; }
-    fn merge<e: EffectRow>(s: &mut Self, other: &Self, keep: fn(Bool, Bool) -> Bool / e) -> Bool / e {
+    fn merge<e: EffectRow>(
+        s: &mut Self,
+        other: &Self,
+        keep: fn(Bool, Bool) -> Bool / e
+    ) -> Bool / e {
         let changed = merged(&mut s.flags, &other.flags, 0, 0, keep);
         s.count = counted(&s.flags, 0, 0);
         changed > 0
     }
     // Each says whether the set changed.
-    pub fn union_with(s: &mut Self, other: &Self) -> Bool { BitSet::merge(s, other, fn(mine, theirs) { mine or { theirs } }) }
-    pub fn intersect_with(s: &mut Self, other: &Self) -> Bool { BitSet::merge(s, other, fn(mine, theirs) { mine and { theirs } }) }
-    pub fn subtract(s: &mut Self, other: &Self) -> Bool { BitSet::merge(s, other, fn(mine, theirs) { mine and { not theirs } }) }
+    pub fn union_with(s: &mut Self, other: &Self) -> Bool {
+        BitSet::merge(s, other, fn(mine, theirs) { mine or { theirs } })
+    }
+    pub fn intersect_with(s: &mut Self, other: &Self) -> Bool {
+        BitSet::merge(s, other, fn(mine, theirs) { mine and { theirs } })
+    }
+    pub fn subtract(s: &mut Self, other: &Self) -> Bool {
+        BitSet::merge(s, other, fn(mine, theirs) { mine and { not theirs } })
+    }
     pub fn is_subset(s: &Self, other: &Self) -> Bool { subset_from(&s.flags, &other.flags, 0) }
     // The places in it, least first.
-    pub fn to_vec(s: &Self) -> Vec<Id<Tag>> where Tag: Use<[1, 1]> { let mut out = Vec::new(); places_of(&s.flags, 0, &mut out); out }
+    pub fn to_vec(s: &Self) -> Vec<Id<Tag>> where Tag: Use<[1, 1]> {
+        let mut out = Vec::new();
+        places_of(&s.flags, 0, &mut out);
+        out
+    }
 }
 
 fn subset_from(mine: &Vec<Bool>, theirs: &Vec<Bool>, i: usize) -> Bool {
     if(i >= Vec::len(mine)) { true } else {
-        if(flag_at(mine, i) and { not flag_at(theirs, i) }) { false } else { tail subset_from(mine, theirs, i + 1) }
+        if(flag_at(mine, i) and { not flag_at(theirs, i) }) { false } else {
+            tail subset_from(mine, theirs, i + 1)
+        }
     }
 }
 
@@ -343,16 +422,21 @@ fn subset_from(mine: &Vec<Bool>, theirs: &Vec<Bool>, i: usize) -> Bool {
 // it side by side, and for each place where it is among them.
 pub struct SparseSet<Tag> { dense: Vec<i64>, sparse: Vec<i64> }
 
-fn int_at(items: &Vec<i64>, i: usize) -> i64 { match(Vec::get(items, i)) { Some(n) => *n, None => 0 - 1 } }
+fn int_at(items: &Vec<i64>, i: usize) -> i64 {
+    match(Vec::get(items, i)) { Some(n) => *n, None => 0 - 1 }
+}
 
 // The number at a place set, the numbers grown with -1 to have it.
 fn set_int(items: &mut Vec<i64>, i: usize, n: i64) {
     if(Vec::len(&*items) <= i) { Vec::resize(items, i + 1, 0 - 1) };
-    match(Vec::get_mut(items, i)) { Some(x) => *x = n, None => () }
+    if(Vec::get_mut(items, i)) { x => *x = n };
 }
 
 fn ids_of<Tag>(items: &Vec<i64>, i: usize, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
-    if(i >= Vec::len(items)) { () } else { Vec::push(out, numbered(int_at(items, i) as usize)); tail ids_of(items, i + 1, out) }
+    if(i >= Vec::len(items)) { () } else {
+        Vec::push(out, numbered(int_at(items, i) as usize));
+        tail ids_of(items, i + 1, out)
+    }
 }
 
 impl<Tag> SparseSet<Tag> {
@@ -376,7 +460,9 @@ impl<Tag> SparseSet<Tag> {
             let at = int_at(&s.sparse, to(id.0));
             match(Vec::pop(&mut s.dense)) {
                 Some(last) =>
-                    if((at as usize) < Vec::len(&s.dense)) { set_int(&mut s.dense, at as usize, last) };
+                    if((at as usize) < Vec::len(&s.dense)) {
+                        set_int(&mut s.dense, at as usize, last)
+                    };
                     set_int(&mut s.sparse, last as usize, at);
                     set_int(&mut s.sparse, to(id.0), 0 - 1);
                     true,
@@ -385,7 +471,11 @@ impl<Tag> SparseSet<Tag> {
         } else { false }
     }
     pub fn clear(s: &mut Self) { Vec::clear(&mut s.dense); Vec::clear(&mut s.sparse); }
-    pub fn to_vec(s: &Self) -> Vec<Id<Tag>> where Tag: Use<[1, 1]> { let mut out = Vec::new(); ids_of(&s.dense, 0, &mut out); out }
+    pub fn to_vec(s: &Self) -> Vec<Id<Tag>> where Tag: Use<[1, 1]> {
+        let mut out = Vec::new();
+        ids_of(&s.dense, 0, &mut out);
+        out
+    }
 }
 
 // Places waiting to be seen to, first in first out, each waiting once.
@@ -393,7 +483,9 @@ pub struct WorkQueue<Tag> { waiting: Vec<usize>, next: usize, pending: Vec<Bool>
 
 impl<Tag> WorkQueue<Tag> {
     pub fn new() -> Self { Self { waiting: Vec::new(), next: 0, pending: Vec::new() } }
-    pub fn contains(q: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> { flag_at(&q.pending, to(id.0)) }
+    pub fn contains(q: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
+        flag_at(&q.pending, to(id.0))
+    }
     pub fn is_empty(q: &Self) -> Bool { q.next >= Vec::len(&q.waiting) }
     // Whether it was not already waiting.
     pub fn push(q: &mut Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
@@ -414,5 +506,9 @@ impl<Tag> WorkQueue<Tag> {
             Some(numbered(i))
         }
     }
-    pub fn clear(q: &mut Self) { Vec::clear(&mut q.waiting); q.next = 0; Vec::clear(&mut q.pending); }
+    pub fn clear(q: &mut Self) {
+        Vec::clear(&mut q.waiting);
+        q.next = 0;
+        Vec::clear(&mut q.pending);
+    }
 }

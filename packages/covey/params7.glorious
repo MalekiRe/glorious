@@ -27,21 +27,40 @@ struct Other
 struct Value(i64)
 struct Position(i64)
 
-fn tagged(query: &mut Query<(&mut Position,), (With<Tag>,)>) { query.for_each() { (mut p,) => p.0 = p.0 + 10; } }
-fn untagged(query: &mut Query<(&mut Position,), (Without<Tag>,)>) { query.for_each() { (mut p,) => p.0 = p.0 + 1; } }
+fn tagged(query: &mut Query<(&mut Position,), (With<Tag>,)>) {
+    query.for_each() { (mut p,) => p.0 = p.0 + 10; }
+}
+fn untagged(query: &mut Query<(&mut Position,), (Without<Tag>,)>) {
+    query.for_each() { (mut p,) => p.0 = p.0 + 1; }
+}
 
-fn either(values: &mut Query<(&mut Value,), (Or<(With<Tag>, With<Other>)>,)>) { values.for_each() { (mut v,) => v.0 = v.0 + 10; } }
-fn neither(values: &mut Query<(&mut Value,), (Without<Tag>, Without<Other>)>) { values.for_each() { (mut v,) => v.0 = v.0 + 1; } }
-fn together(tagged: &mut Query<(&mut Value,), (With<Tag>,)>, untagged: &mut Query<(&mut Value,), (Without<Tag>,)>) {
+fn either(values: &mut Query<(&mut Value,), (Or<(With<Tag>, With<Other>)>,)>) {
+    values.for_each() { (mut v,) => v.0 = v.0 + 10; }
+}
+fn neither(values: &mut Query<(&mut Value,), (Without<Tag>, Without<Other>)>) {
+    values.for_each() { (mut v,) => v.0 = v.0 + 1; }
+}
+fn together(
+    tagged: &mut Query<(&mut Value,), (With<Tag>,)>,
+    untagged: &mut Query<(&mut Value,), (Without<Tag>,)>
+) {
     tagged.for_each() { (mut v,) => v.0 = v.0 * 2; };
     untagged.for_each() { (mut v,) => v.0 = v.0 * 3; }
 }
 
-fn value<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Value> { match(world.get<Value>(e)) { Some(v) => v.0, None => 0 - 1 } }
-fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
+fn value<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Value> {
+    match(world.get<Value>(e)) { Some(v) => v.0, None => 0 - 1 }
+}
+fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> {
+    match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 }
+}
 
 fn main() -> i64 {
-    let mut app = App::new().register<Position>().register<Tag>().add_systems(Update, parallel((tagged, untagged))).build();
+    let mut app = App::new()
+        .register<Position>()
+        .register<Tag>()
+        .add_systems(Update, parallel((tagged, untagged)))
+        .build();
     let a = app.world.spawn_bundle((Position(0), Tag));
     let b = app.world.spawn_bundle((Position(100),));
     app.emit(&Update);
@@ -62,8 +81,15 @@ fn main() -> i64 {
     println(pos(&app.world, c));
     println("--");
 
-    let mut app = App::new().register<Value>().register<Tag>().register<Other>()
-        .add_systems(Update, (parallel(((either, either).chain(), (neither, neither).chain())), together).chain()).build();
+    let mut app = App::new()
+        .register<Value>()
+        .register<Tag>()
+        .register<Other>()
+        .add_systems(
+            Update,
+            (parallel(((either, either).chain(), (neither, neither).chain())), together).chain()
+        )
+        .build();
     let e0 = app.world.spawn_bundle((Value(0), Tag));
     let e1 = app.world.spawn_bundle((Value(0), Other));
     let e2 = app.world.spawn_bundle((Value(0),));

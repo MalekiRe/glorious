@@ -22,11 +22,13 @@ struct Life(i64)
 struct Tick
 
 // Every tick, each entity has one less; one with none left ends.
-fn age<S>(lives: &mut Column<Life>, commands: &mut Commands<S>) where S: ecs::Columns, S: ecs::Unlinks<S> {
-    for(0..len_at(&lives.dense)) { i =>
-        lives.dense[i] = Life(lives.dense[i].0 - 1);
-        if(lives.dense[i].0 <= 0) { commands.end(lives.owners[i]) };
-}
+fn age<S>(lives: &mut Column<Life>, commands: &mut Commands<S>)
+where S: ecs::Columns, S: ecs::Unlinks<S> {
+    for(0..len_at(&lives.dense)) {
+        i =>
+            lives.dense[i] = Life(lives.dense[i].0 - 1);
+            if(lives.dense[i].0 <= 0) { commands.end(lives.owners[i]) };
+    }
 }
 
 fn main() -> i64 {

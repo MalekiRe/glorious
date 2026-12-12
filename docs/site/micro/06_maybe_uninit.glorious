@@ -11,18 +11,21 @@ fn build_packet(ready: Bool) -> Option<Packet> {
     let mut slot: MaybeUninit<Packet> = MaybeUninit::uninit();
     if(ready) {
         slot.write(Packet { seq: 7, payload: 4096 });
+        // SAFETY: `slot` was explicitly initialized via `write` on the preceding line.
         let pkt = unsafe { assume_init(slot) };
         Some(pkt)
     } else {
         // Must explicitly dispose of the uninitialized slot on this path:
+        // SAFETY: `slot` is uninitialized (never written), so discarding it leaks no initialized resource.
         unsafe { discard_uninit(slot) };
         None
     }
 }
 
 fn main() / {Console} {
-    if(build_packet(true)) { p =>
-        println("initialized: seq=" + p.seq.to_string() + " payload=" + p.payload.to_string())
+    if(build_packet(true)) {
+        p =>
+            println("initialized: seq=" + p.seq.to_string() + " payload=" + p.payload.to_string())
     };
     let skipped = build_packet(false) and { _ => Some("ready") } else { "discarded cleanly" };
     println("uninit path: " + skipped)

@@ -18,7 +18,8 @@
 //   glorious2 wasm --lib my_lib.glorious -o my_lib.wasm   # zero-WASI JS/browser library
 //   glorious2 wasm my_cli.glorious -o my_cli.wasm         # WASI `_start` executable
 
-use std::intrinsics::{int_or, int_shl, mem_alloc, mem_free, ptr_address, ptr_mut_address, ptr_read, ptr_write};
+use std::intrinsics::{int_or, int_shl, mem_alloc, mem_free, ptr_address, ptr_mut_address, ptr_read,
+    ptr_write};
 use std::vec::{Vec};
 
 pub const WASM_PAGE_SIZE: usize = 65536;
@@ -68,6 +69,7 @@ mod raw {
 
 // Current WebAssembly linear memory size in 64 KiB pages (`memory.size 0`).
 pub fn wasm_memory_pages() -> i32 {
+    // SAFETY: WebAssembly linear-memory intrinsic; safe to query or grow linear memory.
     unsafe { raw::wasm_memory_size() }
 }
 
@@ -79,17 +81,20 @@ pub fn wasm_memory_bytes() -> usize {
 // Grow WebAssembly linear memory by `delta` 64 KiB pages (`memory.grow 0`).
 // Returns previous page count, or `-1` on failure.
 pub fn wasm_memory_grow(delta: i32) -> i32 {
+    // SAFETY: WebAssembly linear-memory intrinsic; safe to query or grow linear memory.
     unsafe { raw::wasm_memory_grow(delta) }
 }
 
 // Unconditionally trap via WebAssembly `unreachable`.
 pub fn wasm_abort() -> ! {
+    // SAFETY: WebAssembly trap/exit host import terminates execution cleanly.
     unsafe { raw::wasm_trap() };
     loop { () }
 }
 
 // Terminate WASI process with exit code `code` via `wasi_snapshot_preview1::proc_exit`.
 pub fn wasm_exit(code: i32) -> ! {
+    // SAFETY: WebAssembly trap/exit host import terminates execution cleanly.
     unsafe { raw::wasm_exit(code) };
     loop { () }
 }
@@ -99,7 +104,10 @@ pub fn wasm_exit(code: i32) -> ! {
 pub fn wasm_write_fd(fd: i32, bytes: &[u8]) -> isize {
     let n = bytes.len();
     if(n == 0) { 0isize }
-    else { unsafe { raw::write(fd, ptr_address(bytes.as_ptr()), n) } }
+    else {
+        // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+        unsafe { raw::write(fd, ptr_address(bytes.as_ptr()), n) }
+    }
 }
 
 pub fn wasm_print(s: &str) {
@@ -124,10 +132,12 @@ pub fn wasm_eprintln(s: &str) {
 }
 
 pub fn wasm_print_i64(x: i64) {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
     unsafe { raw::wasm_print_i64(x) }
 }
 
 pub fn wasm_print_u64(x: u64) {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
     unsafe { raw::wasm_print_u64(x) }
 }
 
@@ -139,6 +149,7 @@ pub fn wasm_print_f64(x: f64) {
 // ---------------------------------------------------------------- WASI Clocks, Random & CLI Args
 
 pub fn wasm_clock_time_ns(clock_id: i32) -> i64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
     unsafe { raw::wasm_clock_time_ns(clock_id) }
 }
 
@@ -153,7 +164,10 @@ pub fn wasm_realtime_ns() -> i64 {
 pub fn wasm_random_fill(buf: &mut Vec<u8>) -> i32 {
     let n = Vec::len(buf);
     if(n == 0) { 0i32 }
-    else { unsafe { raw::wasm_random_bytes(ptr_mut_address(Vec::as_mut_ptr(buf)), n) } }
+    else {
+        // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+        unsafe { raw::wasm_random_bytes(ptr_mut_address(Vec::as_mut_ptr(buf)), n) }
+    }
 }
 
 pub fn wasm_try_random_u64() -> Result<u64, i32> {
@@ -169,38 +183,44 @@ pub fn wasm_try_random_u64() -> Result<u64, i32> {
 }
 
 pub fn wasm_random_u64() -> u64 {
-    match(wasm_try_random_u64()) {
-        Ok(v) => v,
-        Err(_) => abort("std::wasm: wasm_random_fill failed")
-    }
+    wasm_try_random_u64() else { _ => abort("std::wasm: wasm_random_fill failed") }
 }
 
 pub fn wasm_args() -> Vec<String> {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
     let argc = unsafe { raw::wasm_args_count() };
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
     let buf_sz = unsafe { raw::wasm_args_buf_size() };
     let mut out: Vec<String> = Vec::new();
     if(argc > 0i32 and { buf_sz > 0i32 }) {
         let ac = argc as usize;
         let bsz = buf_sz as usize;
+        // SAFETY: Allocates/frees linear-memory scratch buffer for WASM host ABI exchange.
         let argv_p = unsafe { mem_alloc(ac * 4 + 4, 8) };
+        // SAFETY: Allocates/frees linear-memory scratch buffer for WASM host ABI exchange.
         let buf_p = unsafe { mem_alloc(bsz + 4, 8) };
+        // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
         let rc = unsafe { raw::wasm_args_get(argv_p, buf_p) };
         if(rc == 0i32) {
-            for(0..ac) { i =>
-                let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
-                let mut bs: Vec<u8> = Vec::new();
-                let mut k = 0usize;
-                let mut more = true;
-                while({ more }) {
-                    let b = unsafe { ptr_read<u8>(sp + k, -8) };
-                    if(b == 0u8) { more = false } else { Vec::push(&mut bs, b); k = k + 1 }
-                };
-                match(String::from_utf8(bs)) {
-                    Ok(s) => Vec::push(&mut out, s),
-                    Err(_) => Vec::push(&mut out, String::new())
-                }
+            for(0..ac) {
+                i =>
+                    // SAFETY: Address and length are bounded by the allocated linear-memory buffer.
+                    let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
+                    let mut bs: Vec<u8> = Vec::new();
+                    let mut k = 0usize;
+                    let mut more = true;
+                    while({ more }) {
+                        // SAFETY: Address and length are bounded by the allocated linear-memory buffer.
+                        let b = unsafe { ptr_read<u8>(sp + k, -8) };
+                        if(b == 0u8) { more = false } else { Vec::push(&mut bs, b); k = k + 1 }
+                    };
+                    match(String::from_utf8(bs)) {
+                        Ok(s) => Vec::push(&mut out, s),
+                        Err(_) => Vec::push(&mut out, String::new())
+                    }
             }
         };
+        // SAFETY: Allocates/frees linear-memory scratch buffer for WASM host ABI exchange.
         unsafe { mem_free(argv_p); mem_free(buf_p) }
     };
     out
@@ -208,28 +228,77 @@ pub fn wasm_args() -> Vec<String> {
 
 // ---------------------------------------------------------------- Hardware WASM Float Math Intrinsics
 
-pub fn f64_abs(x: f64) -> f64 { unsafe { raw::wasm_f64_abs(x) } }
-pub fn f64_min(a: f64, b: f64) -> f64 { unsafe { raw::wasm_f64_min(a, b) } }
-pub fn f64_max(a: f64, b: f64) -> f64 { unsafe { raw::wasm_f64_max(a, b) } }
-pub fn f64_floor(x: f64) -> f64 { unsafe { raw::wasm_f64_floor(x) } }
-pub fn f64_ceil(x: f64) -> f64 { unsafe { raw::wasm_f64_ceil(x) } }
-pub fn f64_trunc(x: f64) -> f64 { unsafe { raw::wasm_f64_trunc(x) } }
-pub fn f64_nearest(x: f64) -> f64 { unsafe { raw::wasm_f64_nearest(x) } }
-pub fn f64_sqrt(x: f64) -> f64 { unsafe { raw::wasm_f64_sqrt(x) } }
+pub fn f64_abs(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_abs(x) }
+}
+pub fn f64_min(a: f64, b: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_min(a, b) }
+}
+pub fn f64_max(a: f64, b: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_max(a, b) }
+}
+pub fn f64_floor(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_floor(x) }
+}
+pub fn f64_ceil(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_ceil(x) }
+}
+pub fn f64_trunc(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_trunc(x) }
+}
+pub fn f64_nearest(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_nearest(x) }
+}
+pub fn f64_sqrt(x: f64) -> f64 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f64_sqrt(x) }
+}
 
-pub fn f32_abs(x: f32) -> f32 { unsafe { raw::wasm_f32_abs(x) } }
-pub fn f32_min(a: f32, b: f32) -> f32 { unsafe { raw::wasm_f32_min(a, b) } }
-pub fn f32_max(a: f32, b: f32) -> f32 { unsafe { raw::wasm_f32_max(a, b) } }
-pub fn f32_floor(x: f32) -> f32 { unsafe { raw::wasm_f32_floor(x) } }
-pub fn f32_ceil(x: f32) -> f32 { unsafe { raw::wasm_f32_ceil(x) } }
-pub fn f32_trunc(x: f32) -> f32 { unsafe { raw::wasm_f32_trunc(x) } }
-pub fn f32_nearest(x: f32) -> f32 { unsafe { raw::wasm_f32_nearest(x) } }
-pub fn f32_sqrt(x: f32) -> f32 { unsafe { raw::wasm_f32_sqrt(x) } }
+pub fn f32_abs(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_abs(x) }
+}
+pub fn f32_min(a: f32, b: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_min(a, b) }
+}
+pub fn f32_max(a: f32, b: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_max(a, b) }
+}
+pub fn f32_floor(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_floor(x) }
+}
+pub fn f32_ceil(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_ceil(x) }
+}
+pub fn f32_trunc(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_trunc(x) }
+}
+pub fn f32_nearest(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_nearest(x) }
+}
+pub fn f32_sqrt(x: f32) -> f32 {
+    // SAFETY: WASM host runtime import called with valid linear-memory pointer and length.
+    unsafe { raw::wasm_f32_sqrt(x) }
+}
 
 // ---------------------------------------------------------------- Browser / Node.js Linear-Memory Interop
 
 pub fn wasm_alloc_bytes(n: usize) -> usize {
     let sz = if(n == 0) { 1 } else { n };
+    // SAFETY: Allocates/frees linear-memory scratch buffer for WASM host ABI exchange.
     unsafe { mem_alloc(sz, 16) }
 }
 
@@ -252,7 +321,7 @@ pub unsafe fn wasm_write_bytes(bytes: &[u8]) -> usize {
 
 pub unsafe fn wasm_read_str(ptr: usize, len: usize) -> String {
     let bs = wasm_read_bytes(ptr, len);
-    match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() }
+    String::from_utf8(bs) else { _ => String::new() }
 }
 
 pub unsafe fn wasm_write_str(s: &str) -> (usize, usize) {

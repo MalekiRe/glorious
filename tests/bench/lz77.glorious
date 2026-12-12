@@ -22,8 +22,7 @@ impl Rng {
 
 fn push_bytes(dst: &mut Vec<u8>, s: &str) {
     let b = s.as_bytes();
-    let mut i: usize = 0;
-    while({ i < b.len() }) { dst.push(b[i]); i = i + 1 }
+    for(0..b.len()) { i => dst.push(b[i]) }
 }
 
 fn push_digits(dst: &mut Vec<u8>, mut n: i64) {
@@ -59,16 +58,15 @@ fn generate_input(rng: &mut Rng, target_bytes: usize) -> Vec<u8> {
         push_bytes(&mut out, "\",\"status\":");
         let st = rng.next() % 10;
         if(st < 7) { push_bytes(&mut out, "200") }
-        else { if(st < 9) { push_bytes(&mut out, "404") }
-        else { push_bytes(&mut out, "500") } };
+        else if(st < 9) { push_bytes(&mut out, "404") }
+        else { push_bytes(&mut out, "500") };
         push_bytes(&mut out, ",\"latency_us\":");
         push_digits(&mut out, 100 + rng.next() % 4000);
         push_bytes(&mut out, ",\"agent\":\"");
         push_bytes(&mut out, agents[(rng.next() % 3) as usize]);
         push_bytes(&mut out, "\",\"tag\":\"");
         let tag_len = 4 + rng.next() % 10;
-        let mut k: i64 = 0;
-        while({ k < tag_len }) { out.push(u8(97 + rng.next() % 12)); k = k + 1 };
+        for(0..tag_len) { k => out.push(u8(97 + rng.next() % 12)) };
         push_bytes(&mut out, "\"}\n");
         seq = seq + 1
     };
@@ -164,15 +162,16 @@ fn compress(src: &Vec<u8>) -> Vec<u8> {
             if(pos < n) {
                 flag_pos = out.len();
                 out.push(0u8)
-            } else { () }
-        } else { () }
+            };
+        };
     };
     if(bit > 0u32) { out[flag_pos] = flags };
     out
 }
 
 fn decompress(comp: &Vec<u8>) -> Vec<u8> {
-    let orig_len = (int(comp[0]) + int_shl(int(comp[1]), 8) + int_shl(int(comp[2]), 16) + int_shl(int(comp[3]), 24)) as usize;
+    let orig_len = (int(comp[0]) + int_shl(int(comp[1]), 8) + int_shl(int(comp[2]), 16)
+        + int_shl(int(comp[3]), 24)) as usize;
     let mut out: Vec<u8> = Vec::with_capacity(orig_len);
     let mut idx: usize = 4;
     let mut flags: u8 = 0u8;
@@ -189,12 +188,9 @@ fn decompress(comp: &Vec<u8>) -> Vec<u8> {
             let len = int(comp[idx + 2]) as usize + MIN_MATCH;
             idx = idx + 3;
             let start = out.len() - d;
-            let mut k: usize = 0;
-            while({ k < len }) {
+            for(0..len) { k =>
                 let b = out[start + k];
-                out.push(b);
-                k = k + 1
-            }
+                out.push(b) }
         } else {
             out.push(comp[idx]);
             idx = idx + 1
@@ -213,18 +209,12 @@ fn main() -> i64 {
 
     let mut ok: i64 = if(decomp.len() == input.len()) { 1 } else { 0 };
     let mut checksum: i64 = 0;
-    let mut i: usize = 0;
-    while({ i < input.len() }) {
+    for(0..input.len()) { i =>
         if(decomp[i] != input[i]) { ok = 0 };
-        checksum = int_and(checksum * 31 + int(decomp[i]), 1099511627775);
-        i = i + 1
-    };
+        checksum = int_and(checksum * 31 + int(decomp[i]), 1099511627775) };
     let mut comp_hash: i64 = 0;
-    let mut j: usize = 0;
-    while({ j < comp.len() }) {
-        comp_hash = int_and(comp_hash * 131 + int(comp[j]), 1099511627775);
-        j = j + 1
-    };
+    for(0..comp.len()) { j =>
+        comp_hash = int_and(comp_hash * 131 + int(comp[j]), 1099511627775) };
     println(input.len());
     println(comp.len());
     println(ok);

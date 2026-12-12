@@ -4,11 +4,9 @@
 //   - Locks the `ANativeWindow` via a linear `Use<[1, 1]>` `LockedBuffer`, renders a colorful
 //     sunset/ocean gradient + glowing rounded badge, and unlocks/posts it to the Android screen!
 
-use std::android::{
-    NativeActivity, NativeWindow, LockedBuffer, WINDOW_FORMAT_RGBA_8888,
-    AndroidLog, log_info, log_warn, with_android_log,
-    window_lock, window_unlock_and_post, pack_rgba, put_pixel_rgba, resolve_sym
-};
+use std::android::{NativeActivity, NativeWindow, LockedBuffer, WINDOW_FORMAT_RGBA_8888, AndroidLog,
+    log_info, log_warn, with_android_log, window_lock, window_unlock_and_post, pack_rgba,
+    put_pixel_rgba, resolve_sym};
 
 const APP_TAG: &str = "GloriousAndroid";
 const APP_LIB: &str = "libglorious_app.so";
@@ -46,13 +44,19 @@ fn draw_pattern(buf: &mut LockedBuffer) {
     let badge_r = (min_dim * 6i32) / 100i32;
     let border = 8i32;
 
-    let mut y = 0i32;
-    while({ y < h }) {
+    for(0i32..h) { y =>
         let ty = (y * 255i32) / h;
-        let mut x = 0i32;
-        while({ x < w }) {
+        for(0i32..w) { x =>
             let tx = (x * 255i32) / w;
-            let in_outer = in_rounded_rect(x, y, cx, cy, badge_hx + border, badge_hy + border, badge_r + border);
+            let in_outer = in_rounded_rect(
+                x,
+                y,
+                cx,
+                cy,
+                badge_hx + border,
+                badge_hy + border,
+                badge_r + border
+            );
             let in_inner = in_rounded_rect(x, y, cx, cy, badge_hx, badge_hy, badge_r);
             let color = if(in_inner) {
                 // Warm golden-coral rounded badge interior with subtle sheen
@@ -70,11 +74,7 @@ fn draw_pattern(buf: &mut LockedBuffer) {
                 let b = clamp_u8(220i32 - (tx * 70i32) / 255i32 + (ty * 35i32) / 255i32);
                 pack_rgba(r, g, b, 255u8)
             };
-            put_pixel_rgba(buf, x, y, color);
-            x = x + 1i32
-        };
-        y = y + 1i32
-    }
+            put_pixel_rgba(buf, x, y, color) } }
 }
 
 fn render_window(win: NativeWindow) / AndroidLog {
@@ -109,6 +109,7 @@ pub extern "C" fn glorious_on_resume(_activity: usize) {
 pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
+        // SAFETY: `window_raw` is the live `ANativeWindow*` delivered by Android's `NativeActivity` callback.
         let win = unsafe { NativeWindow::from_raw(window_raw) };
         if(win.is_valid()) { render_window(win) };
     }
@@ -118,6 +119,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
 pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
+        // SAFETY: `window_raw` is the live `ANativeWindow*` delivered by Android's `NativeActivity` callback.
         let win = unsafe { NativeWindow::from_raw(window_raw) };
         if(win.is_valid()) { render_window(win) };
     }
@@ -140,15 +142,19 @@ pub extern "C" fn glorious_on_destroy(_activity: usize) {
 #[export_name = "ANativeActivity_onCreate"]
 pub extern "C" fn on_create(activity_raw: usize, _saved_state: usize, _saved_size: usize) {
     with_android_log(APP_TAG) {
-        let act = NativeActivity::from_raw(activity_raw);
-        let sdk = act.sdk_version();
-        log_info("Hello from Glorious NativeActivity! (Android SDK " + sdk as i64 + ")");
-        act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
-        act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
-        act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));
-        act.set_on_window_redraw_needed(resolve_sym(APP_LIB, "glorious_on_window_redraw"));
-        act.set_on_window_destroyed(resolve_sym(APP_LIB, "glorious_on_window_destroyed"));
-        act.set_on_destroy(resolve_sym(APP_LIB, "glorious_on_destroy"));
+        // SAFETY: Android runtime passes a valid `ANativeActivity*` pointer to `onCreate`,
+        // and all resolved callback symbols match the Android NativeActivity C ABI.
+        unsafe {
+            let act = NativeActivity::from_raw(activity_raw);
+            let sdk = act.sdk_version();
+            log_info("Hello from Glorious NativeActivity! (Android SDK " + sdk as i64 + ")");
+            act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
+            act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));
+            act.set_on_window_created(resolve_sym(APP_LIB, "glorious_on_window_created"));
+            act.set_on_window_redraw_needed(resolve_sym(APP_LIB, "glorious_on_window_redraw"));
+            act.set_on_window_destroyed(resolve_sym(APP_LIB, "glorious_on_window_destroyed"));
+            act.set_on_destroy(resolve_sym(APP_LIB, "glorious_on_destroy"));
+        };
         log_info(String::from("Glorious NativeActivity callbacks registered cleanly"))
     }
 }

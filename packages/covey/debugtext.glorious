@@ -17,12 +17,25 @@ use debugtext::{Value, VTuple, VStr, VFloat, parse_debug, get, shown};
 fn main() -> i64 {
     let parsed = parse_debug("(Some([1.5, -2.0]), \"a\\\"b\", 'x', [(\"k\", 3)], {1: \"one\"})");
     match(&parsed) {
-        VTuple(_, items) => println(shown(&items[0])); println(shown(&items[1])); println(shown(&items[2])); println(shown(&items[4]));
+        VTuple(_, items) =>
+            println(shown(&items[0]));
+            println(shown(&items[1]));
+            println(shown(&items[2]));
+            println(shown(&items[4]));
             match(&items[1]) { VStr(t) => println(t.as_str()), _ => println("not text") },
         _ => println("not a tuple")
     };
     let pos = parse_debug("Pos { x: 1e-9, tag: None }");
-    println(match(get(&pos, "x")) { Some(v) => match(v) { VFloat(f) => if(*f > 0.0) { if(*f < 0.000000002) { "true" } else { "false" } } else { "false" }, _ => "false" }, None => "false" });
+    println(match(get(&pos, "x")) {
+        Some(v) =>
+            match(v) {
+                VFloat(f) =>
+                    if(*f > 0.0) { if(*f < 0.000000002) { "true" } else { "false" } }
+                    else { "false" },
+                _ => "false"
+            },
+        None => "false"
+    });
     println(match(get(&pos, "tag")) { Some(v) => shown(v), None => String::from("none") });
     0
 }

@@ -30,7 +30,12 @@ impl Requires for Bird { type Required = (Pos, Vel); }
 impl Requires for Vel { type Required = (Mass,); }
 
 fn main() -> i64 {
-    let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>().build();
+    let mut app = App::new()
+        .register<Bird>()
+        .register<Pos>()
+        .register<Vel>()
+        .register<Mass>()
+        .build();
     // Spawned alone: what it requires, at its start.
     let plain = app.world.spawn_bundle((Bird,));
     match(app.world.get<Pos>(plain)) { Some(p) => println(p.0), None => println(9) };

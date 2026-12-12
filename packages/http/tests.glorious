@@ -24,22 +24,14 @@ use std::host::{Console, Process, run_host, println, eprintln, exit};
 use std::net::{run_net};
 use std::thread::{spawn_os, join_os};
 
-use http::{
-    Method, Headers, Request, Response, HttpError, HttpNet,
-    encode_chunked, decode_chunked, status_reason,
-    http_listen, http_local_port, http_accept, http_connect, http_close,
+use http::{Method, Headers, Request, Response, HttpError, HttpNet, encode_chunked, decode_chunked,
+    status_reason, http_listen, http_local_port, http_accept, http_connect, http_close,
     http_write_all, http_read_request, http_read_response, http_send_request, http_send_response,
-    run_http_net_tcp, run_http_net_memory
-};
-use router::{
-    Context, Router, ok_text, ok_json_str, ok_bytes,
-    serve_once, serve_n, run_deterministic_clock
-};
-use ws::{
-    WsOpcode, WsFrame, sha1, ws_accept_key,
-    ws_client_upgrade_request, ws_server_handshake, ws_verify_server_response,
-    ws_send_frame, ws_recv_frame
-};
+    run_http_net_tcp, run_http_net_memory};
+use router::{Context, Router, ok_text, ok_json_str, ok_bytes, serve_once, serve_n,
+    run_deterministic_clock};
+use ws::{WsOpcode, WsFrame, sha1, ws_accept_key, ws_client_upgrade_request, ws_server_handshake,
+    ws_verify_server_response, ws_send_frame, ws_recv_frame};
 
 struct TestStats {
     passed: i64,
@@ -59,12 +51,13 @@ fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
 // ---- Route Handlers & Middleware ----
 
 fn handle_user_post(ctx: &Context) -> Response {
-    let uid = match(Context::param(ctx, "id")) { Some(s) => s, None => "?" };
-    let pid = match(Context::param(ctx, "pid")) { Some(s) => s, None => "?" };
-    let fmt = match(Context::query(ctx, "fmt")) { Some(s) => s, None => "text" };
-    let req_id = match(Context::header(ctx, "x-request-id")) { Some(s) => s, None => "none" };
+    let uid = Context::param(ctx, "id") else { "?" };
+    let pid = Context::param(ctx, "pid") else { "?" };
+    let fmt = Context::query(ctx, "fmt") else { "text" };
+    let req_id = Context::header(ctx, "x-request-id") else { "none" };
     if(fmt == "json") {
-        let body = "{\"user\":\"" + uid + "\",\"post\":\"" + pid + "\",\"req_id\":\"" + req_id + "\"}";
+        let body = "{\"user\":\"" + uid + "\",\"post\":\"" + pid + "\",\"req_id\":\"" + req_id
+            + "\"}";
         ok_json_str(String::as_str(&body))
     } else {
         let body = "user=" + uid + ",post=" + pid;
@@ -76,7 +69,7 @@ fn handle_echo(ctx: &Context) -> Response {
     match(Context::json_body(ctx)) {
         Ok(val) =>
             let msg = match(Json::get(&val, "msg")) {
-                Some(v) => match(Json::as_str(v)) { Some(s) => s, None => "" },
+                Some(v) => Json::as_str(v) else { "" },
                 None => ""
             };
             let out = "{\"echo\":\"" + msg + "\"}";
@@ -90,7 +83,7 @@ fn handle_binary(_ctx: &Context) -> Response {
 }
 
 fn handle_static(ctx: &Context) -> Response {
-    let fp = match(Context::param(ctx, "filepath")) { Some(s) => s, None => "" };
+    let fp = Context::param(ctx, "filepath") else { "" };
     ok_text(fp)
 }
 
@@ -101,7 +94,10 @@ fn handle_secret(_ctx: &Context) -> Response {
 fn mw_auth_guard(req: &mut Request) -> Option<Response> {
     if(String::as_str(&req.path) == "/secret") {
         match(Request::header(req, "Authorization")) {
-            Some(v) => if(v == "Bearer glorious-token") { None } else { Some(Response::text(401u16, "Unauthorized")) },
+            Some(v) =>
+                if(v == "Bearer glorious-token") { None } else {
+                    Some(Response::text(401u16, "Unauthorized"))
+                },
             None => Some(Response::text(401u16, "Unauthorized"))
         }
     } else {
@@ -145,42 +141,87 @@ fn test_http11_codec(st: &mut TestStats) / {Console} {
         Ok(p) =>
             let m_ok = Method::equals(&p.method, &Method::Post);
             let path_ok = String::as_str(&p.path) == "/users/42/posts/7";
-            let q1_ok = match(Request::query_param(&p, "sort")) { Some(v) => v == "desc", None => false };
-            let q2_ok = match(Request::query_param(&p, "q")) { Some(v) => v == "hello world ok", None => false };
-            let q3_ok = match(Request::query_param(&p, "empty")) { Some(v) => v == "", None => false };
+            let q1_ok = match(Request::query_param(&p, "sort")) {
+                Some(v) => v == "desc",
+                None => false
+            };
+            let q2_ok = match(Request::query_param(&p, "q")) {
+                Some(v) => v == "hello world ok",
+                None => false
+            };
+            let q3_ok = match(Request::query_param(&p, "empty")) {
+                Some(v) => v == "",
+                None => false
+            };
             // Case-insensitive header lookup
-            let h1_ok = match(Request::header(&p, "host")) { Some(v) => v == "api.glorious.dev", None => false };
-            let h2_ok = match(Request::header(&p, "x-custom-token")) { Some(v) => v == "abc-123", None => false };
-            let b_ok = match(Request::body_str(&p)) { Some(s) => String::as_str(&s) == "{\"hello\":\"glorious\"}", None => false };
-            m_ok and { path_ok } and { q1_ok } and { q2_ok } and { q3_ok } and { h1_ok } and { h2_ok } and { b_ok },
+            let h1_ok = match(Request::header(&p, "host")) {
+                Some(v) => v == "api.glorious.dev",
+                None => false
+            };
+            let h2_ok = match(Request::header(&p, "x-custom-token")) {
+                Some(v) => v == "abc-123",
+                None => false
+            };
+            let b_ok = match(Request::body_str(&p)) {
+                Some(s) => String::as_str(&s) == "{\"hello\":\"glorious\"}",
+                None => false
+            };
+            m_ok and { path_ok } and { q1_ok } and { q2_ok } and { q3_ok } and { h1_ok }
+                and { h2_ok } and { b_ok },
         Err(_) => false
     };
     check(st, "http11_request_roundtrip_query_and_ci_headers", parsed_ok);
 
     // Response roundtrip
-    let resp = Response::with_header(Response::json(201u16, "{\"created\":true}"), "X-Trace", "t-99");
+    let resp = Response::with_header(
+        Response::json(201u16, "{\"created\":true}"),
+        "X-Trace",
+        "t-99"
+    );
     let rwire = Response::serialize(&resp);
     let rparsed_ok = match(Response::parse(Vec::as_slice(&rwire))) {
         Ok(p) =>
-            p.status == 201u16
-            and { String::as_str(&p.reason) == "Created" }
-            and { match(Response::header(&p, "content-type")) { Some(v) => v == "application/json; charset=utf-8", None => false } }
-            and { match(Response::header(&p, "x-trace")) { Some(v) => v == "t-99", None => false } }
-            and { match(Response::body_str(&p)) { Some(s) => String::as_str(&s) == "{\"created\":true}", None => false } },
+            p.status == 201u16 and { String::as_str(&p.reason) == "Created" }
+                and {
+                    match(Response::header(&p, "content-type")) {
+                        Some(v) => v == "application/json; charset=utf-8",
+                        None => false
+                    }
+                }
+                and {
+                    match(Response::header(&p, "x-trace")) { Some(v) => v == "t-99", None => false }
+                }
+                and {
+                    match(Response::body_str(&p)) {
+                        Some(s) => String::as_str(&s) == "{\"created\":true}",
+                        None => false
+                    }
+                },
         Err(_) => false
     };
     check(st, "http11_response_roundtrip_and_status_reason", rparsed_ok);
 
     // Malformed request rejection
     let bad_req = "GARBAGE_NO_SPACES\r\nHost: x\r\n\r\n".as_bytes();
-    let bad_rejected = match(Request::parse(bad_req)) { Err(HttpError::MalformedRequestLine) => true, _ => false };
+    let bad_rejected = match(Request::parse(bad_req)) {
+        Err(HttpError::MalformedRequestLine) => true,
+        _ => false
+    };
     check(st, "http11_reject_malformed_request_line", bad_rejected);
 
     // Invalid Content-Length rejection
     let bad_cl = "POST /x HTTP/1.1\r\nContent-Length: nope\r\n\r\n".as_bytes();
-    let cl_rejected = match(Request::parse(bad_cl)) { Err(HttpError::InvalidContentLength) => true, _ => false };
+    let cl_rejected = match(Request::parse(bad_cl)) {
+        Err(HttpError::InvalidContentLength) => true,
+        _ => false
+    };
     check(st, "http11_reject_invalid_content_length", cl_rejected);
-    check(st, "http11_status_reasons_known", status_reason(101u16) == "Switching Protocols" and { status_reason(405u16) == "Method Not Allowed" })
+    check(
+        st,
+        "http11_status_reasons_known",
+        status_reason(101u16) == "Switching Protocols"
+            and { status_reason(405u16) == "Method Not Allowed" }
+    )
 }
 
 // ---- Test 2: Chunked Transfer Encoding ----
@@ -191,7 +232,12 @@ fn test_chunked_encoding(st: &mut TestStats) / {Console} {
     let dec_ok = match(decode_chunked(Vec::as_slice(&encoded))) {
         Ok((decoded, consumed)) =>
             consumed == Vec::len(&encoded)
-            and { match(String::from_utf8(decoded)) { Ok(s) => String::as_str(&s) == payload, Err(_) => false } },
+                and {
+                    match(String::from_utf8(decoded)) {
+                        Ok(s) => String::as_str(&s) == payload,
+                        Err(_) => false
+                    }
+                },
         Err(_) => false
     };
     check(st, "chunked_encode_decode_multi_chunk", dec_ok);
@@ -201,17 +247,27 @@ fn test_chunked_encoding(st: &mut TestStats) / {Console} {
     let resp_ok = match(Response::parse(raw_wire.as_bytes())) {
         Ok(r) =>
             r.status == 200u16
-            and { match(Response::body_str(&r)) { Some(s) => String::as_str(&s) == "Hello, World", None => false } },
+                and {
+                    match(Response::body_str(&r)) {
+                        Some(s) => String::as_str(&s) == "Hello, World",
+                        None => false
+                    }
+                },
         Err(_) => false
     };
     check(st, "chunked_response_extensions_and_trailers", resp_ok);
 
     // Response::serialize_chunked -> Response::parse roundtrip
-    let big_resp = Response::text(200u16, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    let big_resp = Response::text(
+        200u16,
+        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    );
     let cwire = Response::serialize_chunked(&big_resp, 10usize);
     let crt_ok = match(Response::parse(Vec::as_slice(&cwire))) {
         Ok(r) => match(Response::body_str(&r)) {
-            Some(s) => String::as_str(&s) == "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            Some(s) =>
+                String::as_str(&s)
+                    == "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
             None => false
         },
         Err(_) => false
@@ -225,41 +281,91 @@ fn test_router(st: &mut TestStats) / {Console} {
     let r = build_demo_router();
 
     // Deterministic Clock: starts at 1000ns, ticks +250ns per monotonic() call -> elapsed = 250ns!
-    let (p_ok, bin_ok, wild_ok, auth_fail_ok, auth_pass_ok, nf_ok, mna_ok) =
-        run_deterministic_clock(1000, 250, fn() -> (Bool, Bool, Bool, Bool, Bool, Bool, Bool) / {std::time::Clock} {
-            let req1 = Request::with_header(Request::get("/users/42/posts/99?fmt=json"), "X-Request-Id", "req-7");
-            let res1 = Router::dispatch(&r, req1);
-            let ok1 = res1.status == 200u16
-                and { match(Response::body_str(&res1)) { Some(s) => String::as_str(&s) == "{\"user\":\"42\",\"post\":\"99\",\"req_id\":\"req-7\"}", None => false } }
-                and { match(Response::header(&res1, "x-powered-by")) { Some(v) => v == "Glorious-HTTP/1.1", None => false } }
-                and { match(Response::header(&res1, "x-response-time-ns")) { Some(v) => v == "250", None => false } };
+    let (
+        p_ok,
+        bin_ok,
+        wild_ok,
+        auth_fail_ok,
+        auth_pass_ok,
+        nf_ok,
+        mna_ok
+    ) = run_deterministic_clock(1000, 250, fn() -> (
+        Bool,
+        Bool,
+        Bool,
+        Bool,
+        Bool,
+        Bool,
+        Bool
+    ) / {std::time::Clock} {
+        let req1 = Request::with_header(
+            Request::get("/users/42/posts/99?fmt=json"),
+            "X-Request-Id",
+            "req-7"
+        );
+        let res1 = Router::dispatch(&r, req1);
+        let ok1 = res1.status == 200u16
+            and {
+                match(Response::body_str(&res1)) {
+                    Some(s) =>
+                        String::as_str(&s)
+                            == "{\"user\":\"42\",\"post\":\"99\",\"req_id\":\"req-7\"}",
+                    None => false
+                }
+            }
+            and {
+                match(Response::header(&res1, "x-powered-by")) {
+                    Some(v) => v == "Glorious-HTTP/1.1",
+                    None => false
+                }
+            }
+            and {
+                match(Response::header(&res1, "x-response-time-ns")) {
+                    Some(v) => v == "250",
+                    None => false
+                }
+            };
 
-            let res_bin = Router::dispatch(&r, Request::get("/bin"));
-            let ok_bin = res_bin.status == 200u16
-                and { Vec::len(&res_bin.body) == 4usize }
-                and { res_bin.body[0] == 0xdeu8 and { res_bin.body[3] == 0xefu8 } };
+        let res_bin = Router::dispatch(&r, Request::get("/bin"));
+        let ok_bin = res_bin.status == 200u16 and { Vec::len(&res_bin.body) == 4usize }
+            and { res_bin.body[0] == 0xdeu8 and { res_bin.body[3] == 0xefu8 } };
 
-            let res_wild = Router::dispatch(&r, Request::get("/static/assets/css/main.css"));
-            let ok_wild = res_wild.status == 200u16
-                and { match(Response::body_str(&res_wild)) { Some(s) => String::as_str(&s) == "assets/css/main.css", None => false } };
+        let res_wild = Router::dispatch(&r, Request::get("/static/assets/css/main.css"));
+        let ok_wild = res_wild.status == 200u16
+            and {
+                match(Response::body_str(&res_wild)) {
+                    Some(s) => String::as_str(&s) == "assets/css/main.css",
+                    None => false
+                }
+            };
 
-            let res_unauth = Router::dispatch(&r, Request::get("/secret"));
-            let ok_unauth = res_unauth.status == 401u16;
+        let res_unauth = Router::dispatch(&r, Request::get("/secret"));
+        let ok_unauth = res_unauth.status == 401u16;
 
-            let res_auth = Router::dispatch(&r, Request::with_header(Request::get("/secret"), "Authorization", "Bearer glorious-token"));
-            let ok_auth = res_auth.status == 200u16
-                and { match(Response::body_str(&res_auth)) { Some(s) => String::as_str(&s) == "top-secret", None => false } };
+        let res_auth = Router::dispatch(
+            &r,
+            Request::with_header(Request::get("/secret"), "Authorization", "Bearer glorious-token")
+        );
+        let ok_auth = res_auth.status == 200u16
+            and {
+                match(Response::body_str(&res_auth)) {
+                    Some(s) => String::as_str(&s) == "top-secret",
+                    None => false
+                }
+            };
 
-            let res_404 = Router::dispatch(&r, Request::get("/does/not/exist"));
-            let ok_404 = res_404.status == 404u16;
+        let res_404 = Router::dispatch(&r, Request::get("/does/not/exist"));
+        let ok_404 = res_404.status == 404u16;
 
-            // POST to GET-only route -> 405 Method Not Allowed with `Allow: GET`
-            let res_405 = Router::dispatch(&r, Request::new(Method::Post, "/users/1/posts/2"));
-            let ok_405 = res_405.status == 405u16
-                and { match(Response::header(&res_405, "Allow")) { Some(v) => v == "GET", None => false } };
+        // POST to GET-only route -> 405 Method Not Allowed with `Allow: GET`
+        let res_405 = Router::dispatch(&r, Request::new(Method::Post, "/users/1/posts/2"));
+        let ok_405 = res_405.status == 405u16
+            and {
+                match(Response::header(&res_405, "Allow")) { Some(v) => v == "GET", None => false }
+            };
 
-            (ok1, ok_bin, ok_wild, ok_unauth, ok_auth, ok_404, ok_405)
-        });
+        (ok1, ok_bin, ok_wild, ok_unauth, ok_auth, ok_404, ok_405)
+    });
 
     check(st, "router_params_query_json_and_clock_middleware", p_ok);
     check(st, "router_bytes_response_helper", bin_ok);
@@ -279,21 +385,37 @@ fn test_in_memory_transport(st: &mut TestStats) / {Console} {
             match(http_listen(String::from("127.0.0.1:0"))) {
                 Err(_) => false,
                 Ok(listener) =>
-                    let port = match(http_local_port(listener)) { Ok(p) => p, Err(_) => 0u16 };
+                    let port = http_local_port(listener) else { _ => 0u16 };
                     let addr = "127.0.0.1:" + int(port);
                     // Request 1: client connects & writes GET, server calls `serve_once`, client reads response!
                     let ok1 = match(http_connect(clone(&addr))) {
                         Err(_) => false,
                         Ok(cli) =>
-                            let req = Request::with_header(Request::get("/users/7/posts/13?fmt=json"), "X-Request-Id", "mem-1");
+                            let req = Request::with_header(
+                                Request::get("/users/7/posts/13?fmt=json"),
+                                "X-Request-Id",
+                                "mem-1"
+                            );
                             let w = Request::serialize(&req);
                             let wrote = http_write_all(cli, Vec::as_slice(&w)).is_ok();
                             let served = serve_once(listener, &router).is_ok();
                             let got = match(http_read_response(cli)) {
                                 Ok(resp) =>
                                     resp.status == 200u16
-                                    and { match(Response::body_str(&resp)) { Some(s) => String::as_str(&s) == "{\"user\":\"7\",\"post\":\"13\",\"req_id\":\"mem-1\"}", None => false } }
-                                    and { match(Response::header(&resp, "x-response-time-ns")) { Some(v) => v == "100", None => false } },
+                                        and {
+                                            match(Response::body_str(&resp)) {
+                                                Some(s) =>
+                                                    String::as_str(&s)
+                                                        == "{\"user\":\"7\",\"post\":\"13\",\"req_id\":\"mem-1\"}",
+                                                None => false
+                                            }
+                                        }
+                                        and {
+                                            match(Response::header(&resp, "x-response-time-ns")) {
+                                                Some(v) => v == "100",
+                                                None => false
+                                            }
+                                        },
                                 Err(_) => false
                             };
                             discard(http_close(cli));
@@ -303,14 +425,24 @@ fn test_in_memory_transport(st: &mut TestStats) / {Console} {
                     let ok2 = match(http_connect(clone(&addr))) {
                         Err(_) => false,
                         Ok(cli) =>
-                            let req = Request::with_body_str(Request::new(Method::Post, "/echo"), "{\"msg\":\"zero-sockets\"}");
+                            let req = Request::with_body_str(
+                                Request::new(Method::Post, "/echo"),
+                                "{\"msg\":\"zero-sockets\"}"
+                            );
                             let w = Request::serialize(&req);
                             let wrote = http_write_all(cli, Vec::as_slice(&w)).is_ok();
                             let served = serve_once(listener, &router).is_ok();
                             let got = match(http_read_response(cli)) {
                                 Ok(resp) =>
                                     resp.status == 201u16
-                                    and { match(Response::body_str(&resp)) { Some(s) => String::as_str(&s) == "{\"echo\":\"zero-sockets\"}", None => false } },
+                                        and {
+                                            match(Response::body_str(&resp)) {
+                                                Some(s) =>
+                                                    String::as_str(&s)
+                                                        == "{\"echo\":\"zero-sockets\"}",
+                                                None => false
+                                            }
+                                        },
                                 Err(_) => false
                             };
                             discard(http_close(cli));
@@ -329,21 +461,33 @@ fn test_in_memory_transport(st: &mut TestStats) / {Console} {
 fn test_websocket_rfc6455(st: &mut TestStats) / {Console} {
     // FIPS 180-4 SHA-1 vectors
     let sha_empty = hex_encode(Vec::as_slice(&sha1("".as_bytes())));
-    check(st, "sha1_empty_vector", String::as_str(&sha_empty) == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    check(
+        st,
+        "sha1_empty_vector",
+        String::as_str(&sha_empty) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    );
     let sha_abc = hex_encode(Vec::as_slice(&sha1("abc".as_bytes())));
-    check(st, "sha1_abc_vector", String::as_str(&sha_abc) == "a9993e364706816aba3e25717850c26c9cd0d89d");
+    check(
+        st,
+        "sha1_abc_vector",
+        String::as_str(&sha_abc) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
 
     // Exact RFC 6455 §1.3 / §4.2.2 WebSocket accept vector!
     let accept = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==");
-    check(st, "ws_rfc6455_accept_vector", String::as_str(&accept) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    check(
+        st,
+        "ws_rfc6455_accept_vector",
+        String::as_str(&accept) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
 
     // Full HTTP Upgrade <-> 101 Switching Protocols handshake
     let upg_req = ws_client_upgrade_request("/chat", "example.com", "dGhlIHNhbXBsZSBub25jZQ==");
     let hs_ok = match(ws_server_handshake(&upg_req)) {
         Ok(resp) =>
             resp.status == 101u16
-            and { ws_verify_server_response(&resp, "dGhlIHNhbXBsZSBub25jZQ==").is_ok() }
-            and { ws_verify_server_response(&resp, "wrong-client-key==").is_err() },
+                and { ws_verify_server_response(&resp, "dGhlIHNhbXBsZSBub25jZQ==").is_ok() }
+                and { ws_verify_server_response(&resp, "wrong-client-key==").is_err() },
         Err(_) => false
     };
     check(st, "ws_http101_handshake_and_verify", hs_ok);
@@ -353,58 +497,72 @@ fn test_websocket_rfc6455(st: &mut TestStats) / {Console} {
     let f_text = WsFrame::text("Hello", true, mask);
     let wire_text = WsFrame::encode(&f_text);
     // RFC 6455 §5.7 example: masked "Hello" with key 37 fa 21 3d -> 81 85 37 fa 21 3d 7f 9f 4d 51 58
-    let rfc_wire_ok = Vec::len(&wire_text) == 11usize
-        and { wire_text[0] == 0x81u8 }
-        and { wire_text[1] == 0x85u8 }
-        and { wire_text[6] == 0x7fu8 }
-        and { wire_text[7] == 0x9fu8 }
-        and { wire_text[8] == 0x4du8 }
-        and { wire_text[9] == 0x51u8 }
+    let rfc_wire_ok = Vec::len(&wire_text) == 11usize and { wire_text[0] == 0x81u8 }
+        and { wire_text[1] == 0x85u8 } and { wire_text[6] == 0x7fu8 } and { wire_text[7] == 0x9fu8 }
+        and { wire_text[8] == 0x4du8 } and { wire_text[9] == 0x51u8 }
         and { wire_text[10] == 0x58u8 };
     check(st, "ws_rfc6455_section57_masked_hello_wire_bytes", rfc_wire_ok);
 
     let dec_text_ok = match(WsFrame::decode(Vec::as_slice(&wire_text))) {
         Ok((df, used)) =>
-            used == Vec::len(&wire_text)
-            and { df.fin }
-            and { df.masked }
-            and { WsOpcode::equals(df.opcode, WsOpcode::Text) }
-            and { match(WsFrame::payload_str(&df)) { Some(s) => String::as_str(&s) == "Hello", None => false } },
+            used == Vec::len(&wire_text) and { df.fin } and { df.masked }
+                and { WsOpcode::equals(df.opcode, WsOpcode::Text) }
+                and {
+                    match(WsFrame::payload_str(&df)) {
+                        Some(s) => String::as_str(&s) == "Hello",
+                        None => false
+                    }
+                },
         Err(_) => false
     };
     check(st, "ws_masked_text_frame_decode", dec_text_ok);
 
     // Binary, Ping, Pong, Close frames
-    let f_ping = WsFrame::ping(Vec::from_array([1u8, 2u8, 3u8]), true, [0x11u8, 0x22u8, 0x33u8, 0x44u8]);
+    let f_ping = WsFrame::ping(
+        Vec::from_array([1u8, 2u8, 3u8]),
+        true,
+        [0x11u8, 0x22u8, 0x33u8, 0x44u8]
+    );
     let f_pong = WsFrame::pong(Vec::from_array([1u8, 2u8, 3u8]), false, [0u8, 0u8, 0u8, 0u8]);
     let f_close = WsFrame::close(1000u16, "normal closure", true, [0xaau8, 0xbbu8, 0xccu8, 0xddu8]);
     let w_ping = WsFrame::encode(&f_ping);
     let w_pong = WsFrame::encode(&f_pong);
     let w_close = WsFrame::encode(&f_close);
-    let ctrl_ok = match((WsFrame::decode(Vec::as_slice(&w_ping)), WsFrame::decode(Vec::as_slice(&w_pong)), WsFrame::decode(Vec::as_slice(&w_close)))) {
+    let ctrl_ok = match((
+        WsFrame::decode(Vec::as_slice(&w_ping)),
+        WsFrame::decode(Vec::as_slice(&w_pong)),
+        WsFrame::decode(Vec::as_slice(&w_close))
+    )) {
         (Ok((dp, _)), Ok((dq, _)), Ok((dc, _))) =>
             WsOpcode::equals(dp.opcode, WsOpcode::Ping)
-            and { Vec::len(&dp.payload) == 3usize and { dp.payload[2] == 3u8 } }
-            and { WsOpcode::equals(dq.opcode, WsOpcode::Pong) }
-            and { WsOpcode::equals(dc.opcode, WsOpcode::Close) }
-            and { match(WsFrame::close_code(&dc)) { Some(c) => c == 1000u16, None => false } }
-            and { match(WsFrame::close_reason(&dc)) { Some(s) => String::as_str(&s) == "normal closure", None => false } },
+                and { Vec::len(&dp.payload) == 3usize and { dp.payload[2] == 3u8 } }
+                and { WsOpcode::equals(dq.opcode, WsOpcode::Pong) }
+                and { WsOpcode::equals(dc.opcode, WsOpcode::Close) }
+                and { match(WsFrame::close_code(&dc)) { Some(c) => c == 1000u16, None => false } }
+                and {
+                    match(WsFrame::close_reason(&dc)) {
+                        Some(s) => String::as_str(&s) == "normal closure",
+                        None => false
+                    }
+                },
         _ => false
     };
     check(st, "ws_ping_pong_close_frames_roundtrip", ctrl_ok);
 
     // 16-bit extended payload length (300 bytes, masked)
     let mut p16 = Vec::with_capacity(300usize);
-    let mut i = 0usize;
-    while({ i < 300usize }) { Vec::push(&mut p16, ((i * 17usize + 5usize) % 256usize) as u8); i = i + 1usize };
+    for(0usize..300usize) { i =>
+        Vec::push(&mut p16, ((i * 17usize + 5usize) % 256usize) as u8) };
     let f16 = WsFrame::binary(clone(&p16), true, [0x5au8, 0xa5u8, 0x3cu8, 0xc3u8]);
     let w16 = WsFrame::encode(&f16);
     let ok16 = int_and(w16[1], 127u8) == 126u8 and {
         match(WsFrame::decode(Vec::as_slice(&w16))) {
             Ok((d, used)) =>
-                used == Vec::len(&w16)
-                and { Vec::len(&d.payload) == 300usize }
-                and { d.payload[0] == p16[0] and { d.payload[150] == p16[150] } and { d.payload[299] == p16[299] } },
+                used == Vec::len(&w16) and { Vec::len(&d.payload) == 300usize }
+                    and {
+                        d.payload[0] == p16[0] and { d.payload[150] == p16[150] }
+                            and { d.payload[299] == p16[299] }
+                    },
             Err(_) => false
         }
     };
@@ -413,16 +571,18 @@ fn test_websocket_rfc6455(st: &mut TestStats) / {Console} {
     // 64-bit extended payload length (70000 bytes, masked)
     let n64 = 70000usize;
     let mut p64 = Vec::with_capacity(n64);
-    let mut j = 0usize;
-    while({ j < n64 }) { Vec::push(&mut p64, ((j * 31usize + 7usize) % 256usize) as u8); j = j + 1usize };
+    for(0usize..n64) { j =>
+        Vec::push(&mut p64, ((j * 31usize + 7usize) % 256usize) as u8) };
     let f64 = WsFrame::binary(clone(&p64), true, [0xdeu8, 0xadu8, 0xbeu8, 0xefu8]);
     let w64 = WsFrame::encode(&f64);
     let ok64 = int_and(w64[1], 127u8) == 127u8 and {
         match(WsFrame::decode(Vec::as_slice(&w64))) {
             Ok((d, used)) =>
-                used == Vec::len(&w64)
-                and { Vec::len(&d.payload) == n64 }
-                and { d.payload[0] == p64[0] and { d.payload[32768] == p64[32768] } and { d.payload[69999] == p64[69999] } },
+                used == Vec::len(&w64) and { Vec::len(&d.payload) == n64 }
+                    and {
+                        d.payload[0] == p64[0] and { d.payload[32768] == p64[32768] }
+                            and { d.payload[69999] == p64[69999] }
+                    },
             Err(_) => false
         }
     };
@@ -434,7 +594,8 @@ fn test_websocket_rfc6455(st: &mut TestStats) / {Console} {
 // Runs a real loopback TCP server handling 2 HTTP/1.1 Router requests + 1 WebSocket session!
 fn run_loopback_server_worker(listener: i64) -> Bool / {Console} {
     run_net(fn() -> Bool / {std::net::Net, Console} {
-        run_deterministic_clock(10000, 50, fn() -> Bool / {std::time::Clock, std::net::Net, Console} {
+        run_deterministic_clock(10000, 50, fn() -> Bool / {std::time::Clock, std::net::Net,
+            Console} {
             run_http_net_tcp(fn() -> Bool / {HttpNet, std::time::Clock, std::net::Net, Console} {
                 let router = build_demo_router();
                 // Serve 2 HTTP/1.1 router requests
@@ -454,7 +615,11 @@ fn run_loopback_server_worker(listener: i64) -> Bool / {Console} {
                                             match(WsFrame::payload_str(&frame)) {
                                                 Some(txt) =>
                                                     let reply_s = "ws-echo:" + String::as_str(&txt);
-                                                    let reply = WsFrame::text(String::as_str(&reply_s), false, [0u8, 0u8, 0u8, 0u8]);
+                                                    let reply = WsFrame::text(
+                                                        String::as_str(&reply_s),
+                                                        false,
+                                                        [0u8, 0u8, 0u8, 0u8]
+                                                    );
                                                     ws_send_frame(conn, &reply).is_ok(),
                                                 None => false
                                             },
@@ -491,30 +656,60 @@ fn test_real_loopback_tcp(st: &mut TestStats) / {Console} {
         });
 
         let addr = "127.0.0.1:" + int(port);
-        let (http_get_ok, http_post_ok, ws_live_ok) = run_net(fn() -> (Bool, Bool, Bool) / {std::net::Net} {
+        let (http_get_ok, http_post_ok, ws_live_ok) = run_net(fn() -> (
+            Bool,
+            Bool,
+            Bool
+        ) / {std::net::Net} {
             run_http_net_tcp(fn() -> (Bool, Bool, Bool) / {HttpNet, std::net::Net} {
                 // 1. Live TCP HTTP/1.1 GET /users/42/posts/99?fmt=json
                 let req1 = Request::with_header(
-                    Request::with_header(Request::get("/users/42/posts/99?fmt=json"), "Host", String::as_str(&addr)),
+                    Request::with_header(
+                        Request::get("/users/42/posts/99?fmt=json"),
+                        "Host",
+                        String::as_str(&addr)
+                    ),
                     "X-Request-Id", "tcp-1"
                 );
                 let g_ok = match(http_send_request(String::as_str(&addr), &req1)) {
                     Ok(resp) =>
                         resp.status == 200u16
-                        and { match(Response::body_str(&resp)) { Some(s) => String::as_str(&s) == "{\"user\":\"42\",\"post\":\"99\",\"req_id\":\"tcp-1\"}", None => false } }
-                        and { match(Response::header(&resp, "x-powered-by")) { Some(v) => v == "Glorious-HTTP/1.1", None => false } },
+                            and {
+                                match(Response::body_str(&resp)) {
+                                    Some(s) =>
+                                        String::as_str(&s)
+                                            == "{\"user\":\"42\",\"post\":\"99\",\"req_id\":\"tcp-1\"}",
+                                    None => false
+                                }
+                            }
+                            and {
+                                match(Response::header(&resp, "x-powered-by")) {
+                                    Some(v) => v == "Glorious-HTTP/1.1",
+                                    None => false
+                                }
+                            },
                     Err(_) => false
                 };
 
                 // 2. Live TCP HTTP/1.1 POST /echo
                 let req2 = Request::with_body_str(
-                    Request::with_header(Request::new(Method::Post, "/echo"), "Host", String::as_str(&addr)),
+                    Request::with_header(
+                        Request::new(Method::Post, "/echo"),
+                        "Host",
+                        String::as_str(&addr)
+                    ),
                     "{\"msg\":\"real-loopback-tcp\"}"
                 );
                 let p_ok = match(http_send_request(String::as_str(&addr), &req2)) {
                     Ok(resp) =>
                         resp.status == 201u16
-                        and { match(Response::body_str(&resp)) { Some(s) => String::as_str(&s) == "{\"echo\":\"real-loopback-tcp\"}", None => false } },
+                            and {
+                                match(Response::body_str(&resp)) {
+                                    Some(s) =>
+                                        String::as_str(&s) == "{\"echo\":\"real-loopback-tcp\"}",
+                                    None => false
+                                }
+                            },
                     Err(_) => false
                 };
 
@@ -525,17 +720,31 @@ fn test_real_loopback_tcp(st: &mut TestStats) / {Console} {
                         let key = "dGhlIHNhbXBsZSBub25jZQ==";
                         let upg = ws_client_upgrade_request("/ws", String::as_str(&addr), key);
                         let wwire = Request::serialize(&upg);
-                        let ok_inner = if(http_write_all(conn, Vec::as_slice(&wwire)).is_err()) { false } else {
+                        let ok_inner = if(http_write_all(conn, Vec::as_slice(&wwire)).is_err()) {
+                            false
+                        } else {
                             match(http_read_response(conn)) {
                                 Err(_) => false,
                                 Ok(resp) =>
-                                    if(ws_verify_server_response(&resp, key).is_err()) { false } else {
-                                        let msg = WsFrame::text("glorious-ws-live!", true, [0x12u8, 0x34u8, 0x56u8, 0x78u8]);
+                                    if(ws_verify_server_response(&resp, key).is_err()) { false }
+                                    else {
+                                        let msg = WsFrame::text(
+                                            "glorious-ws-live!",
+                                            true,
+                                            [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+                                        );
                                         if(ws_send_frame(conn, &msg).is_err()) { false } else {
                                             match(ws_recv_frame(conn)) {
                                                 Ok(reply) =>
                                                     WsOpcode::equals(reply.opcode, WsOpcode::Text)
-                                                    and { match(WsFrame::payload_str(&reply)) { Some(s) => String::as_str(&s) == "ws-echo:glorious-ws-live!", None => false } },
+                                                        and {
+                                                            match(WsFrame::payload_str(&reply)) {
+                                                                Some(s) =>
+                                                                    String::as_str(&s)
+                                                                        == "ws-echo:glorious-ws-live!",
+                                                                None => false
+                                                            }
+                                                        },
                                                 Err(_) => false
                                             }
                                         }
@@ -554,7 +763,7 @@ fn test_real_loopback_tcp(st: &mut TestStats) / {Console} {
         check(st, "tcp_loopback_http11_post_json_roundtrip", http_post_ok);
         check(st, "tcp_loopback_websocket_upgrade_and_masked_echo", ws_live_ok);
         check(st, "tcp_loopback_server_worker_clean_exit", srv_ok)
-    } else { () }
+    };
 }
 
 fn main() / {Console} {
@@ -568,6 +777,6 @@ fn main() / {Console} {
         test_websocket_rfc6455(&mut st);
         test_real_loopback_tcp(&mut st);
         println(("HTTP SUITE: " + st.passed + " passed, " + st.failed + " failed").as_str());
-        if(st.failed != 0) { exit(1i32) } else { () }
+        if(st.failed != 0) { exit(1i32) };
     })
 }

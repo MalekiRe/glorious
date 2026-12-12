@@ -9,13 +9,16 @@
 use std::vec::{Vec};
 use std::json::{Json};
 use crate::front::syntax::{Kind, Tree, is_pattern};
-use crate::source::{Source, range, byte_at, owners, parents, token_under, is_name, is_named_fn, is_declaration, in_attr};
+use crate::source::{Source, range, byte_at, owners, parents, token_under, is_name, is_named_fn,
+    is_declaration, in_attr};
 use crate::rpc::{member};
 
 const READ: i64 = 2;
 const WRITE: i64 = 3;
 
-fn is_capital(word: &str) -> Bool { word.len() > 0 and { int(word.byte(0)) >= 65 } and { int(word.byte(0)) <= 90 } }
+fn is_capital(word: &str) -> Bool {
+    word.len() > 0 and { int(word.byte(0)) >= 65 } and { int(word.byte(0)) <= 90 }
+}
 
 // Whether the token `i`, in the node `n`, is written: bound by a pattern,
 // named by a declaration, or the place of an assignment.
@@ -23,36 +26,46 @@ pub fn written(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> Bool {
     let k = Tree::kind(t, n);
     let p = up[n];
     (is_pattern(k) and { not(is_capital(Tree::token_text(t, i))) })
-        or { is_declaration(k) and { match(Tree::name(t, n)) { Some(m) => m == i, None => false } } }
-        or { k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, p) == Kind::AssignStmt } and { p + 1 == n } }
+        or {
+            is_declaration(k) and { match(Tree::name(t, n)) { Some(m) => m == i, None => false } }
+        }
+        or {
+            k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, p) == Kind::AssignStmt }
+                and { p + 1 == n }
+        }
 }
 
 pub fn highlights(s: &Source, position: &Json) -> Json {
     let t = &s.tree;
     let mut out = Vec::new();
-    match(token_under(t, byte_at(s, position))) {
-        None => (),
-        Some(i) =>
-            if(is_name(t, i)) {
-                let owner = owners(t);
-                if(not(in_attr(t, &owner, i))) {
-                    let up = parents(t);
-                    // (The function it is in, named; or the file.)
-                    let mut scope = owner[i];
-                    while({ scope > 0 and { not(is_named_fn(Tree::kind(t, scope))) } }) { scope = up[scope] };
-                    let word = Tree::token_text(t, i);
-                    let kind = t.tokens[i].kind;
-                    let mut j = t.nodes[scope].start;
-                    while({ j < t.nodes[scope].end }) {
-                        let tok = t.tokens[j];
-                        if(tok.kind == kind and { not(in_attr(t, &owner, j)) } and { Tree::token_text(t, j) == word }) {
-                            let how = if(written(t, &up, owner[j], j)) { WRITE } else { READ };
-                            Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(s, tok.start, tok.end)), member("kind", Json::from_i64(how))])))
-                        };
-                        j = j + 1
-                    }
-                };
+    if(token_under(t, byte_at(s, position))) { i => if(is_name(t, i)) {
+        let owner = owners(t);
+        if(not(in_attr(t, &owner, i))) {
+            let up = parents(t);
+            // (The function it is in, named; or the file.)
+            let mut scope = owner[i];
+            while({ scope > 0 and { not(is_named_fn(Tree::kind(t, scope))) } }) {
+                scope = up[scope]
             };
-    };
+            let word = Tree::token_text(t, i);
+            let kind = t.tokens[i].kind;
+            let mut j = t.nodes[scope].start;
+            while({ j < t.nodes[scope].end }) {
+                let tok = t.tokens[j];
+                if(tok.kind == kind and { not(in_attr(t, &owner, j)) }
+                    and { Tree::token_text(t, j) == word }) {
+                    let how = if(written(t, &up, owner[j], j)) { WRITE } else { READ };
+                    Vec::push(
+                        &mut out,
+                        Json::Object(Vec::from_array([
+                            member("range", range(s, tok.start, tok.end)),
+                            member("kind", Json::from_i64(how))
+                        ]))
+                    )
+                };
+                j = j + 1
+            }
+        };
+    } };
     Json::Array(out)
 }

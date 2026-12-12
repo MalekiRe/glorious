@@ -7,10 +7,8 @@
 // Zero LLVM dependency. Operates on 100% coalesced Struct-of-Arrays (SoA)
 // storage buffers (`px`, `py`, `vx`, `vy`) with hardware FMA & rsqrt!
 
-use std::gpu::{
-    global_id_x, GpuMutSlice,
-    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_rsqrt
-};
+use std::gpu::{global_id_x, GpuMutSlice, gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma,
+    gpu_f32_rsqrt};
 
 // Symplectic Velocity-Verlet dual-galaxy gravitational integrator.
 // Each GPU thread updates one star across four coalesced SoA columns.

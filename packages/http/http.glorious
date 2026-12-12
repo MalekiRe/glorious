@@ -4,11 +4,8 @@
 // transport with both real `std::net` TCP and deterministic in-memory handlers.
 
 use std::vec::{Vec};
-use std::net::{
-    Net, SocketAddr, Shutdown,
-    to_socket_addrs, socket_listen, socket_accept, socket_connect,
-    socket_receive, socket_send, socket_address, socket_shutdown
-};
+use std::net::{Net, SocketAddr, Shutdown, to_socket_addrs, socket_listen, socket_accept,
+    socket_connect, socket_receive, socket_send, socket_address, socket_shutdown};
 
 extern "C" {
     fn close(fd: i32) -> i32;
@@ -117,7 +114,7 @@ pub fn ascii_eq_ignore_case(a: &str, b: &str) -> Bool {
         let mut i = 0usize;
         let mut same = true;
         while({ same and { i < ab.len() } }) {
-            if(ascii_lower_byte(ab[i]) != ascii_lower_byte(bb[i])) { same = false } else { () };
+            if(ascii_lower_byte(ab[i]) != ascii_lower_byte(bb[i])) { same = false };
             i = i + 1usize
         };
         same
@@ -132,18 +129,17 @@ pub fn ascii_contains_ignore_case(haystack: &str, needle: &str) -> Bool {
     else if(nlen > hb.len()) { false }
     else {
         let limit = hb.len() - nlen + 1usize;
-        let mut i = 0usize;
-        let mut found = false;
-        while({ not(found) and { i < limit } }) {
-            let mut j = 0usize;
-            let mut ok = true;
-            while({ ok and { j < nlen } }) {
-                if(ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j])) { ok = false } else { () };
-                j = j + 1usize
-            };
-            if(ok) { found = true } else { i = i + 1usize }
+        for(0usize..limit) {
+            i =>
+                let mut j = 0usize;
+                let mut ok = true;
+                while({ ok and { j < nlen } }) {
+                    if(ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j])) { ok = false };
+                    j = j + 1usize
+                };
+                if(ok) { return(true, @contains_ascii_icase) };
         };
-        found
+        false
     }
 }
 
@@ -269,7 +265,8 @@ fn find_header_end(bytes: &[u8]) -> Option<usize> {
         let mut i = 0usize;
         let mut found: Option<usize> = None;
         while({ found.is_none() and { i + 3usize < n } }) {
-            if(bytes[i] == 13u8 and { bytes[i + 1usize] == 10u8 } and { bytes[i + 2usize] == 13u8 } and { bytes[i + 3usize] == 10u8 }) {
+            if(bytes[i] == 13u8 and { bytes[i + 1usize] == 10u8 } and { bytes[i + 2usize] == 13u8 }
+                and { bytes[i + 3usize] == 10u8 }) {
                 found = Some(i)
             } else {
                 i = i + 1usize
@@ -349,7 +346,7 @@ impl Headers {
         };
         if(not(replaced)) {
             Headers::append(h, name, value)
-        } else { () }
+        };
     }
 
     pub fn get<'a>(h: &'a Self, name: &str) -> Option<&'a str> {
@@ -368,14 +365,11 @@ impl Headers {
 
     pub fn get_all(h: &Self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
-        let mut i = 0usize;
-        while({ i < Vec::len(&h.items) }) {
+        for(0usize..Vec::len(&h.items)) { i =>
             let item = Vec::index(&h.items, i);
             if(ascii_eq_ignore_case(String::as_str(&item.name), name)) {
                 Vec::push(&mut out, clone(&item.value))
-            } else { () };
-            i = i + 1usize
-        };
+            }; };
         out
     }
 
@@ -385,14 +379,11 @@ impl Headers {
 
     pub fn remove(h: &mut Self, name: &str) {
         let mut kept = Vec::new();
-        let mut i = 0usize;
-        while({ i < Vec::len(&h.items) }) {
+        for(0usize..Vec::len(&h.items)) { i =>
             let item = Vec::index(&h.items, i);
             if(not(ascii_eq_ignore_case(String::as_str(&item.name), name))) {
                 Vec::push(&mut kept, clone(item))
-            } else { () };
-            i = i + 1usize
-        };
+            }; };
         h.items = kept
     }
 }
@@ -435,10 +426,7 @@ pub fn percent_decode(s: &str) -> String {
             i = i + 1usize
         }
     };
-    match(String::from_utf8(out)) {
-        Ok(decoded) => decoded,
-        Err(_) => String::from(s)
-    }
+    String::from_utf8(out) else { _ => String::from(s) }
 }
 
 pub fn split_target(target: &str) -> (String, String) {
@@ -454,7 +442,10 @@ pub fn split_target(target: &str) -> (String, String) {
         }
     };
     if(qpos < bs.len()) {
-        (String::from(target.slice(0usize, qpos)), String::from(target.slice(qpos + 1usize, bs.len())))
+        (
+            String::from(target.slice(0usize, qpos)),
+            String::from(target.slice(qpos + 1usize, bs.len()))
+        )
     } else {
         (String::from(target), String::new())
     }
@@ -488,9 +479,9 @@ pub fn parse_query_string(q: &str) -> Vec<QueryParam> {
                             value: String::new()
                         })
                     }
-                } else { () };
+                };
                 start = i + 1usize
-            } else { () };
+            };
             i = i + 1usize
         };
         out
@@ -508,11 +499,8 @@ pub fn encode_chunked(data: &[u8], chunk_size: usize) -> Vec<u8> {
         let n = if(rem < step) { rem } else { step };
         push_hex_usize(&mut out, n);
         push_str_bytes(&mut out, "\r\n");
-        let mut j = 0usize;
-        while({ j < n }) {
-            Vec::push(&mut out, data[pos + j]);
-            j = j + 1usize
-        };
+        for(0usize..n) { j =>
+            Vec::push(&mut out, data[pos + j]) };
         push_str_bytes(&mut out, "\r\n");
         pos = pos + n
     };
@@ -524,68 +512,59 @@ pub fn encode_chunked(data: &[u8], chunk_size: usize) -> Vec<u8> {
 pub fn decode_chunked(data: &[u8]) -> Result<(Vec<u8>, usize), HttpError> {
     let mut out: Vec<u8> = Vec::new();
     let mut pos = 0usize;
-    let mut done = false;
-    let mut err: Option<HttpError> = None;
 
-    while({ not(done) and { err.is_none() } }) {
-        match(find_crlf(data, pos)) {
-            None => err = Some(HttpError::Incomplete),
-            Some(line_end) =>
-                match(slice_to_string(data, pos, line_end)) {
-                    Err(e) => err = Some(e),
-                    Ok(size_line) =>
-                        // Strip optional chunk extensions (`;ext=val`)
-                        let sl = String::as_str(&size_line);
-                        let sbs = sl.as_bytes();
-                        let mut semi = sbs.len();
-                        let mut k = 0usize;
-                        while({ k < sbs.len() }) {
-                            if(sbs[k] == 59u8) { semi = k; k = sbs.len() } else { k = k + 1usize }
-                        };
-                        let hex_part = sl.slice(0usize, semi);
-                        match(parse_uint_hex(hex_part)) {
-                            None => err = Some(HttpError::MalformedChunk),
-                            Some(chunk_len) =>
-                                pos = line_end + 2usize;
-                                if(chunk_len == 0) {
-                                    // Consume optional trailer headers until empty line `\r\n`
-                                    let mut trailer_done = false;
-                                    while({ not(trailer_done) and { err.is_none() } }) {
-                                        if(pos + 1usize >= data.len()) {
-                                            err = Some(HttpError::Incomplete)
-                                        } else if(data[pos] == 13u8 and { data[pos + 1usize] == 10u8 }) {
-                                            pos = pos + 2usize;
-                                            trailer_done = true
-                                        } else {
-                                            match(find_crlf(data, pos)) {
-                                                None => err = Some(HttpError::Incomplete),
-                                                Some(tend) => pos = tend + 2usize
-                                            }
-                                        }
-                                    };
-                                    done = true
-                                } else {
-                                    let avail = data.len() - pos;
-                                    if(chunk_len > avail or { avail - chunk_len < 2usize }) {
-                                        err = Some(HttpError::Incomplete)
-                                    } else if(data[pos + chunk_len] != 13u8 or { data[pos + chunk_len + 1usize] != 10u8 }) {
-                                        err = Some(HttpError::MalformedChunk)
-                                    } else {
-                                        for(0usize..chunk_len) { j =>
-                                            Vec::push(&mut out, data[pos + j])
-                                        };
-                                        pos += chunk_len + 2usize
-                                    }
-                                }
-                        }
+    loop {
+        let line_end = find_crlf(data, pos) else {
+            return(Err(HttpError::Incomplete), @decode_chunked)
+        };
+        let size_line = slice_to_string(data, pos, line_end) else {
+            e => return(Err(e), @decode_chunked)
+        };
+        // Strip optional chunk extensions (`;ext=val`)
+        let sl = String::as_str(&size_line);
+        let sbs = sl.as_bytes();
+        let mut semi = sbs.len();
+        for(0usize..sbs.len()) {
+            k =>
+                if(sbs[k] == 59u8) { semi = k; break(()) };
+        };
+        let hex_part = sl.slice(0usize, semi);
+        let chunk_len = parse_uint_hex(hex_part) else {
+            return(Err(HttpError::MalformedChunk), @decode_chunked)
+        };
+        pos = line_end + 2usize;
+        if(chunk_len == 0) {
+            // Consume optional trailer headers until empty line `\r\n`
+            loop {
+                if(pos + 1usize >= data.len()) {
+                    return(Err(HttpError::Incomplete), @decode_chunked)
+                } else if(data[pos] == 13u8 and { data[pos + 1usize] == 10u8 }) {
+                    pos = pos + 2usize;
+                    break(())
+                } else {
+                    let tend = find_crlf(data, pos) else {
+                        return(Err(HttpError::Incomplete), @decode_chunked)
+                    };
+                    pos = tend + 2usize
                 }
+            };
+            break(())
+        } else {
+            let avail = data.len() - pos;
+            if(chunk_len > avail or { avail - chunk_len < 2usize }) {
+                return(Err(HttpError::Incomplete), @decode_chunked)
+            } else if(data[pos + chunk_len] != 13u8 or { data[pos + chunk_len + 1usize] != 10u8 }) {
+                return(Err(HttpError::MalformedChunk), @decode_chunked)
+            } else {
+                for(0usize..chunk_len) {
+                    j =>
+                        Vec::push(&mut out, data[pos + j])
+                };
+                pos += chunk_len + 2usize
+            }
         }
     };
-
-    match(err) {
-        Some(e) => Err(e),
-        None => Ok((out, pos))
-    }
+    Ok((out, pos))
 }
 
 // Incremental / streaming RFC 9112 §7.1 chunked decoder.
@@ -630,17 +609,20 @@ impl ChunkedDecoder {
                 if(lb_len > 8192usize) {
                     return(Err(HttpError::MalformedChunk), @feed)
                 };
-                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 } and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
-                    let line_s = match(slice_to_string(Vec::as_slice(&dec.line_buf), 0usize, lb_len - 2usize)) {
-                        Ok(s) => s,
-                        Err(_) => return(Err(HttpError::MalformedChunk), @feed)
-                    };
+                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 }
+                    and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
+                    let line_s = slice_to_string(
+                        Vec::as_slice(&dec.line_buf),
+                        0usize,
+                        lb_len - 2usize
+                    ) else { _ => return(Err(HttpError::MalformedChunk), @feed) };
                     dec.line_buf = Vec::new();
                     let sl = String::as_str(&line_s);
                     let sbs = sl.as_bytes();
                     let mut semi = sbs.len();
-                    for(0usize..sbs.len()) { k =>
-                        if(semi == sbs.len() and { sbs[k] == 59u8 }) { semi = k };
+                    for(0usize..sbs.len()) {
+                        k =>
+                            if(semi == sbs.len() and { sbs[k] == 59u8 }) { semi = k };
                     };
                     let hex_part = sl.slice(0usize, semi);
                     match(parse_uint_hex(hex_part)) {
@@ -657,8 +639,9 @@ impl ChunkedDecoder {
             } else if(dec.state == 1) {
                 let avail = n - pos;
                 let take = if(avail < dec.rem) { avail } else { dec.rem };
-                for(0usize..take) { j =>
-                    Vec::push(out, input[pos + j])
+                for(0usize..take) {
+                    j =>
+                        Vec::push(out, input[pos + j])
                 };
                 pos += take;
                 dec.rem = dec.rem - take;
@@ -688,21 +671,24 @@ impl ChunkedDecoder {
                 if(lb_len > 8192usize) {
                     return(Err(HttpError::MalformedHeader), @feed)
                 };
-                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 } and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
+                if(lb_len >= 2usize and { dec.line_buf[lb_len - 2usize] == 13u8 }
+                    and { dec.line_buf[lb_len - 1usize] == 10u8 }) {
                     if(lb_len == 2usize) {
                         dec.line_buf = Vec::new();
                         dec.state = 4
                     } else {
-                        let line_s = match(slice_to_string(Vec::as_slice(&dec.line_buf), 0usize, lb_len - 2usize)) {
-                            Ok(s) => s,
-                            Err(_) => return(Err(HttpError::MalformedHeader), @feed)
-                        };
+                        let line_s = slice_to_string(
+                            Vec::as_slice(&dec.line_buf),
+                            0usize,
+                            lb_len - 2usize
+                        ) else { _ => return(Err(HttpError::MalformedHeader), @feed) };
                         dec.line_buf = Vec::new();
                         let ls = String::as_str(&line_s);
                         let lbs = ls.as_bytes();
                         let mut colon = lbs.len();
-                        for(0usize..lbs.len()) { k =>
-                            if(colon == lbs.len() and { lbs[k] == 58u8 }) { colon = k };
+                        for(0usize..lbs.len()) {
+                            k =>
+                                if(colon == lbs.len() and { lbs[k] == 58u8 }) { colon = k };
                         };
                         if(colon == 0usize or { colon >= lbs.len() }) {
                             return(Err(HttpError::MalformedHeader), @feed)
@@ -782,7 +768,7 @@ fn parse_headers_block(bytes: &[u8], start: usize, end: usize) -> Result<Headers
                         Headers::append(&mut headers, name, val)
                     }
             }
-        } else { () };
+        };
         pos = line_end + 2usize
     };
     match(err) {
@@ -898,21 +884,18 @@ impl Request {
         let has_cl = Headers::contains(&req.headers, "Content-Length");
         let chunked = is_chunked(&req.headers);
         let items = Headers::items(&req.headers);
-        let mut i = 0usize;
-        while({ i < Vec::len(items) }) {
+        for(0usize..Vec::len(items)) { i =>
             let h = Vec::index(items, i);
             push_str_bytes(&mut out, String::as_str(&h.name));
             push_str_bytes(&mut out, ": ");
             push_str_bytes(&mut out, String::as_str(&h.value));
-            push_str_bytes(&mut out, "\r\n");
-            i = i + 1usize
-        };
+            push_str_bytes(&mut out, "\r\n") };
         if(not(has_cl) and { not(chunked) } and { Vec::len(&req.body) > 0 }) {
             push_str_bytes(&mut out, "Content-Length: ");
             let cl_s = to_string(&Vec::len(&req.body));
             push_str_bytes(&mut out, String::as_str(&cl_s));
             push_str_bytes(&mut out, "\r\n")
-        } else { () };
+        };
         push_str_bytes(&mut out, "\r\n");
 
         if(chunked) {
@@ -940,16 +923,14 @@ impl Request {
                                 // Split into `METHOD SP request-target SP HTTP-version`
                                 let mut sp1 = lbs.len();
                                 let mut sp2 = lbs.len();
-                                let mut i = 0usize;
-                                while({ i < lbs.len() }) {
+                                for(0usize..lbs.len()) { i =>
                                     if(lbs[i] == 32u8) {
                                         if(sp1 == lbs.len()) { sp1 = i }
                                         else if(sp2 == lbs.len()) { sp2 = i }
                                         else { () }
-                                    } else { () };
-                                    i = i + 1usize
-                                };
-                                if(sp1 == 0 or { sp2 >= lbs.len() } or { sp2 <= sp1 + 1usize } or { sp2 + 1usize >= lbs.len() }) {
+                                    }; };
+                                if(sp1 == 0 or { sp2 >= lbs.len() } or { sp2 <= sp1 + 1usize }
+                                    or { sp2 + 1usize >= lbs.len() }) {
                                     Err(HttpError::MalformedRequestLine)
                                 } else {
                                     let method_s = ls.slice(0usize, sp1);
@@ -963,41 +944,50 @@ impl Request {
                                             Err(e) => Err(e),
                                             Ok(headers) =>
                                                 let body_start = hdr_end + 4usize;
-                                                let rest = match(bytes.sub(body_start, bytes.len())) {
-                                                    Some(s) => s,
-                                                    None => "".as_bytes()
+                                                let rest = bytes.sub(
+                                                    body_start,
+                                                    bytes.len()
+                                                ) else { "".as_bytes() };
+                                                let parsed_body: Result<(
+                                                    Vec<u8>,
+                                                    usize
+                                                ), HttpError> = if(is_chunked(&headers)) {
+                                                    decode_chunked(rest)
+                                                } else {
+                                                    match(content_length(&headers)) {
+                                                        Err(e) => Err(e),
+                                                        Ok(None) => Ok((Vec::new(), 0usize)),
+                                                        Ok(Some(cl)) =>
+                                                            if(rest.len() < cl) {
+                                                                Err(HttpError::Incomplete)
+                                                            }
+                                                            else {
+                                                                let mut b = Vec::with_capacity(cl);
+                                                                for(0usize..cl) { j =>
+                                                                    Vec::push(&mut b, rest[j]) };
+                                                                Ok((b, cl))
+                                                            }
+                                                    }
                                                 };
-                                                let parsed_body: Result<(Vec<u8>, usize), HttpError> =
-                                                    if(is_chunked(&headers)) {
-                                                        decode_chunked(rest)
-                                                    } else {
-                                                        match(content_length(&headers)) {
-                                                            Err(e) => Err(e),
-                                                            Ok(None) => Ok((Vec::new(), 0usize)),
-                                                            Ok(Some(cl)) =>
-                                                                if(rest.len() < cl) { Err(HttpError::Incomplete) }
-                                                                else {
-                                                                    let mut b = Vec::with_capacity(cl);
-                                                                    let mut j = 0usize;
-                                                                    while({ j < cl }) { Vec::push(&mut b, rest[j]); j = j + 1usize };
-                                                                    Ok((b, cl))
-                                                                }
-                                                        }
-                                                    };
                                                 match(parsed_body) {
                                                     Err(e) => Err(e),
                                                     Ok((body, body_consumed)) =>
                                                         let (path, qs) = split_target(target_s);
-                                                        let query = parse_query_string(String::as_str(&qs));
-                                                        Ok((Request {
-                                                            method: Method::parse(method_s),
-                                                            target: String::from(target_s),
-                                                            path: path,
-                                                            query: query,
-                                                            version: String::from(version_s),
-                                                            headers: headers,
-                                                            body: body
-                                                        }, body_start + body_consumed))
+                                                        let query = parse_query_string(String::as_str(
+                                                            &qs
+                                                        ));
+                                                        Ok((
+                                                            Request {
+                                                                method: Method::parse(method_s),
+                                                                target: String::from(target_s),
+                                                                path: path,
+                                                                query: query,
+                                                                version: String::from(version_s),
+                                                                headers: headers,
+                                                                body: body
+                                                            },
+                                                            body_start + body_consumed
+                                                        ))
                                                 }
                                         }
                                     }
@@ -1106,23 +1096,21 @@ impl Response {
 
         let has_cl = Headers::contains(&resp.headers, "Content-Length");
         let chunked = is_chunked(&resp.headers);
-        let no_body_status = resp.status == 101u16 or { resp.status == 204u16 } or { resp.status == 304u16 };
+        let no_body_status = resp.status == 101u16 or { resp.status == 204u16 }
+            or { resp.status == 304u16 };
         let items = Headers::items(&resp.headers);
-        let mut i = 0usize;
-        while({ i < Vec::len(items) }) {
+        for(0usize..Vec::len(items)) { i =>
             let h = Vec::index(items, i);
             push_str_bytes(&mut out, String::as_str(&h.name));
             push_str_bytes(&mut out, ": ");
             push_str_bytes(&mut out, String::as_str(&h.value));
-            push_str_bytes(&mut out, "\r\n");
-            i = i + 1usize
-        };
+            push_str_bytes(&mut out, "\r\n") };
         if(not(has_cl) and { not(chunked) } and { not(no_body_status) }) {
             push_str_bytes(&mut out, "Content-Length: ");
             let cl_s = to_string(&Vec::len(&resp.body));
             push_str_bytes(&mut out, String::as_str(&cl_s));
             push_str_bytes(&mut out, "\r\n")
-        } else { () };
+        };
         push_str_bytes(&mut out, "\r\n");
 
         if(chunked) {
@@ -1149,7 +1137,7 @@ impl Response {
         let out_len = Vec::len(&out);
         if(out_len >= 5usize) {
             Vec::truncate(&mut out, out_len - 5usize)
-        } else { () };
+        };
         let enc = encode_chunked(Vec::as_slice(&resp.body), chunk_size);
         push_slice_bytes(&mut out, Vec::as_slice(&enc));
         out
@@ -1176,7 +1164,7 @@ impl Response {
                                         if(sp1 == lbs.len()) { sp1 = i }
                                         else if(sp2 == lbs.len()) { sp2 = i; i = lbs.len() }
                                         else { () }
-                                    } else { () };
+                                    };
                                     i = i + 1usize
                                 };
                                 if(sp1 == 0 or { sp1 + 1usize >= lbs.len() }) {
@@ -1185,8 +1173,11 @@ impl Response {
                                     let version_s = ls.slice(0usize, sp1);
                                     let code_end = if(sp2 < lbs.len()) { sp2 } else { lbs.len() };
                                     let code_s = ls.slice(sp1 + 1usize, code_end);
-                                    let reason_s = if(sp2 + 1usize <= lbs.len()) { ls.slice(sp2 + 1usize, lbs.len()) } else { "" };
-                                    if(not(version_s.starts_with("HTTP/")) or { code_s.len() != 3usize }) {
+                                    let reason_s = if(sp2 + 1usize <= lbs.len()) {
+                                        ls.slice(sp2 + 1usize, lbs.len())
+                                    } else { "" };
+                                    if(not(version_s.starts_with("HTTP/"))
+                                        or { code_s.len() != 3usize }) {
                                         Err(HttpError::MalformedStatusLine)
                                     } else {
                                         match(parse_uint_dec(code_s)) {
@@ -1194,49 +1185,74 @@ impl Response {
                                             Some(code_n) =>
                                                 let status = code_n as u16;
                                                 let hdr_start = status_line_end + 2usize;
-                                                match(parse_headers_block(bytes, hdr_start, hdr_end)) {
+                                                match(parse_headers_block(
+                                                    bytes,
+                                                    hdr_start,
+                                                    hdr_end
+                                                )) {
                                                     Err(e) => Err(e),
                                                     Ok(headers) =>
                                                         let body_start = hdr_end + 4usize;
-                                                        let rest = match(bytes.sub(body_start, bytes.len())) {
-                                                            Some(s) => s,
-                                                            None => "".as_bytes()
+                                                        let rest = bytes.sub(
+                                                            body_start,
+                                                            bytes.len()
+                                                        ) else { "".as_bytes() };
+                                                        let no_body = status == 101u16
+                                                            or { status == 204u16 }
+                                                            or { status == 304u16 };
+                                                        let parsed_body: Result<(
+                                                            Vec<u8>,
+                                                            usize
+                                                        ), HttpError> = if(no_body) {
+                                                            Ok((Vec::new(), 0usize))
+                                                        } else if(is_chunked(&headers)) {
+                                                            decode_chunked(rest)
+                                                        } else {
+                                                            match(content_length(&headers)) {
+                                                                Err(e) => Err(e),
+                                                                Ok(Some(cl)) =>
+                                                                    if(rest.len() < cl) {
+                                                                        Err(HttpError::Incomplete)
+                                                                    }
+                                                                    else {
+                                                                        let mut b = Vec::with_capacity(
+                                                                            cl
+                                                                        );
+                                                                        for(0usize..cl) { j =>
+                                                                            Vec::push(
+                                                                                &mut b,
+                                                                                rest[j]
+                                                                            ) };
+                                                                        Ok((b, cl))
+                                                                    },
+                                                                Ok(None) =>
+                                                                    // EOF-delimited body
+                                                                    let mut b = Vec::with_capacity(rest.len());
+                                                                    let mut j = 0usize;
+                                                                    while({ j < rest.len() }) {
+                                                                        Vec::push(&mut b, rest[j]);
+                                                                        j = j + 1usize
+                                                                    };
+                                                                    Ok((b, rest.len()))
+                                                            }
                                                         };
-                                                        let no_body = status == 101u16 or { status == 204u16 } or { status == 304u16 };
-                                                        let parsed_body: Result<(Vec<u8>, usize), HttpError> =
-                                                            if(no_body) {
-                                                                Ok((Vec::new(), 0usize))
-                                                            } else if(is_chunked(&headers)) {
-                                                                decode_chunked(rest)
-                                                            } else {
-                                                                match(content_length(&headers)) {
-                                                                    Err(e) => Err(e),
-                                                                    Ok(Some(cl)) =>
-                                                                        if(rest.len() < cl) { Err(HttpError::Incomplete) }
-                                                                        else {
-                                                                            let mut b = Vec::with_capacity(cl);
-                                                                            let mut j = 0usize;
-                                                                            while({ j < cl }) { Vec::push(&mut b, rest[j]); j = j + 1usize };
-                                                                            Ok((b, cl))
-                                                                        },
-                                                                    Ok(None) =>
-                                                                        // EOF-delimited body
-                                                                        let mut b = Vec::with_capacity(rest.len());
-                                                                        let mut j = 0usize;
-                                                                        while({ j < rest.len() }) { Vec::push(&mut b, rest[j]); j = j + 1usize };
-                                                                        Ok((b, rest.len()))
-                                                                }
-                                                            };
                                                         match(parsed_body) {
                                                             Err(e) => Err(e),
                                                             Ok((body, body_consumed)) =>
-                                                                Ok((Response {
-                                                                    version: String::from(version_s),
-                                                                    status: status,
-                                                                    reason: String::from(reason_s),
-                                                                    headers: headers,
-                                                                    body: body
-                                                                }, body_start + body_consumed))
+                                                                Ok((
+                                                                    Response {
+                                                                        version: String::from(
+                                                                            version_s
+                                                                        ),
+                                                                        status: status,
+                                                                        reason: String::from(
+                                                                            reason_s
+                                                                        ),
+                                                                        headers: headers,
+                                                                        body: body
+                                                                    },
+                                                                    body_start + body_consumed
+                                                                ))
                                                         }
                                                 }
                                         }
@@ -1275,8 +1291,7 @@ pub fn http_write_all(conn: i64, data: &[u8]) -> Result<(), HttpError> / {HttpNe
     while({ off < data.len() and { err.is_none() } }) {
         let rem = data.len() - off;
         let mut chunk = Vec::with_capacity(rem);
-        let mut i = 0usize;
-        while({ i < rem }) { Vec::push(&mut chunk, data[off + i]); i = i + 1usize };
+        for(0usize..rem) { i => Vec::push(&mut chunk, data[off + i]) };
         match(http_write(conn, chunk)) {
             Err(e) => err = Some(e),
             Ok(sent) =>
@@ -1304,7 +1319,10 @@ pub fn http_read_exact(conn: i64, n: usize) -> Result<Vec<u8>, HttpError> / {Htt
 
 const MAX_HTTP_HEADER_BYTES: usize = 65536usize;
 
-pub fn http_read_request_with_leftover(conn: i64) -> Result<(Request, Vec<u8>), HttpError> / {HttpNet} {
+pub fn http_read_request_with_leftover(conn: i64) -> Result<(
+    Request,
+    Vec<u8>
+), HttpError> / {HttpNet} {
     let mut buf: Vec<u8> = Vec::new();
     let mut result: Option<Result<(Request, Vec<u8>), HttpError>> = None;
     while({ result.is_none() }) {
@@ -1316,7 +1334,8 @@ pub fn http_read_request_with_leftover(conn: i64) -> Result<(Request, Vec<u8>), 
                 };
                 result = Some(Ok((req, left))),
             Err(HttpError::Incomplete) =>
-                if(find_header_end(Vec::as_slice(&buf)).is_none() and { Vec::len(&buf) > MAX_HTTP_HEADER_BYTES }) {
+                if(find_header_end(Vec::as_slice(&buf)).is_none()
+                    and { Vec::len(&buf) > MAX_HTTP_HEADER_BYTES }) {
                     result = Some(Err(HttpError::HeaderTooLarge))
                 } else {
                     match(http_read(conn, 4096usize)) {
@@ -1332,7 +1351,7 @@ pub fn http_read_request_with_leftover(conn: i64) -> Result<(Request, Vec<u8>), 
             Err(e) => result = Some(Err(e))
         }
     };
-    match(result) { Some(r) => r, None => Err(HttpError::Incomplete) }
+    result else { Err(HttpError::Incomplete) }
 }
 
 pub fn http_read_request(conn: i64) -> Result<Request, HttpError> / {HttpNet} {
@@ -1342,7 +1361,10 @@ pub fn http_read_request(conn: i64) -> Result<Request, HttpError> / {HttpNet} {
     }
 }
 
-pub fn http_read_response_with_leftover(conn: i64) -> Result<(Response, Vec<u8>), HttpError> / {HttpNet} {
+pub fn http_read_response_with_leftover(conn: i64) -> Result<(
+    Response,
+    Vec<u8>
+), HttpError> / {HttpNet} {
     let mut buf: Vec<u8> = Vec::new();
     let mut result: Option<Result<(Response, Vec<u8>), HttpError>> = None;
     let mut eof = false;
@@ -1356,10 +1378,8 @@ pub fn http_read_response_with_leftover(conn: i64) -> Result<(Response, Vec<u8>)
                     match(Response::parse_with_len(Vec::as_slice(&buf))) {
                         Ok((r, _)) =>
                             let has_explicit = Headers::contains(&r.headers, "Content-Length")
-                                or { is_chunked(&r.headers) }
-                                or { r.status == 101u16 }
-                                or { r.status == 204u16 }
-                                or { r.status == 304u16 };
+                                or { is_chunked(&r.headers) } or { r.status == 101u16 }
+                                or { r.status == 204u16 } or { r.status == 304u16 };
                             has_explicit,
                         Err(_) => true
                     }
@@ -1392,7 +1412,8 @@ pub fn http_read_response_with_leftover(conn: i64) -> Result<(Response, Vec<u8>)
                     Err(e) => result = Some(Err(e)),
                     Ok(chunk) =>
                         if(Vec::len(&chunk) == 0) {
-                            if(eof) { result = Some(Err(HttpError::Incomplete)) } else { eof = true }
+                            if(eof) { result = Some(Err(HttpError::Incomplete)) }
+                            else { eof = true }
                         } else {
                             Vec::extend_from_slice(&mut buf, Vec::as_slice(&chunk))
                         }
@@ -1400,7 +1421,7 @@ pub fn http_read_response_with_leftover(conn: i64) -> Result<(Response, Vec<u8>)
             }
         }
     };
-    match(result) { Some(r) => r, None => Err(HttpError::Incomplete) }
+    result else { Err(HttpError::Incomplete) }
 }
 
 pub fn http_read_response(conn: i64) -> Result<Response, HttpError> / {HttpNet} {
@@ -1427,12 +1448,13 @@ pub fn http_send_request_head_chunked(
     push_str_bytes(&mut out, target);
     push_str_bytes(&mut out, " HTTP/1.1\r\n");
     let items = Headers::items(&hdrs);
-    for(0usize..Vec::len(items)) { i =>
-        let h = Vec::index(items, i);
-        push_str_bytes(&mut out, String::as_str(&h.name));
-        push_str_bytes(&mut out, ": ");
-        push_str_bytes(&mut out, String::as_str(&h.value));
-        push_str_bytes(&mut out, "\r\n")
+    for(0usize..Vec::len(items)) {
+        i =>
+            let h = Vec::index(items, i);
+            push_str_bytes(&mut out, String::as_str(&h.name));
+            push_str_bytes(&mut out, ": ");
+            push_str_bytes(&mut out, String::as_str(&h.value));
+            push_str_bytes(&mut out, "\r\n")
     };
     push_str_bytes(&mut out, "\r\n");
     http_write_all(conn, Vec::as_slice(&out))
@@ -1454,18 +1476,23 @@ pub fn http_send_response_head_chunked(
     push_str_bytes(&mut out, status_reason(status));
     push_str_bytes(&mut out, "\r\n");
     let items = Headers::items(&hdrs);
-    for(0usize..Vec::len(items)) { i =>
-        let h = Vec::index(items, i);
-        push_str_bytes(&mut out, String::as_str(&h.name));
-        push_str_bytes(&mut out, ": ");
-        push_str_bytes(&mut out, String::as_str(&h.value));
-        push_str_bytes(&mut out, "\r\n")
+    for(0usize..Vec::len(items)) {
+        i =>
+            let h = Vec::index(items, i);
+            push_str_bytes(&mut out, String::as_str(&h.name));
+            push_str_bytes(&mut out, ": ");
+            push_str_bytes(&mut out, String::as_str(&h.value));
+            push_str_bytes(&mut out, "\r\n")
     };
     push_str_bytes(&mut out, "\r\n");
     http_write_all(conn, Vec::as_slice(&out))
 }
 
-pub fn http_write_chunk_ext(conn: i64, data: &[u8], ext: &str) -> Result<(), HttpError> / {HttpNet} {
+pub fn http_write_chunk_ext(
+    conn: i64,
+    data: &[u8],
+    ext: &str
+) -> Result<(), HttpError> / {HttpNet} {
     if(data.len() == 0usize) {
         return(Ok(()), @http_write_chunk_ext)
     };
@@ -1489,12 +1516,13 @@ pub fn http_finish_chunked(conn: i64, trailers: &Headers) -> Result<(), HttpErro
     let mut out = Vec::with_capacity(32usize);
     push_str_bytes(&mut out, "0\r\n");
     let items = Headers::items(trailers);
-    for(0usize..Vec::len(items)) { i =>
-        let h = Vec::index(items, i);
-        push_str_bytes(&mut out, String::as_str(&h.name));
-        push_str_bytes(&mut out, ": ");
-        push_str_bytes(&mut out, String::as_str(&h.value));
-        push_str_bytes(&mut out, "\r\n")
+    for(0usize..Vec::len(items)) {
+        i =>
+            let h = Vec::index(items, i);
+            push_str_bytes(&mut out, String::as_str(&h.name));
+            push_str_bytes(&mut out, ": ");
+            push_str_bytes(&mut out, String::as_str(&h.value));
+            push_str_bytes(&mut out, "\r\n")
     };
     push_str_bytes(&mut out, "\r\n");
     http_write_all(conn, Vec::as_slice(&out))
@@ -1570,7 +1598,8 @@ fn first_socket_addr(addr: &str) -> Result<SocketAddr, HttpError> / {Net} {
     }
 }
 
-pub fn run_http_net_tcp<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T / Net + e where T: Use<[1, 1]> {
+pub fn run_http_net_tcp<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T / Net + e
+where T: Use<[1, 1]> {
     handle(main()) {
         http_listen(addr) =>
             match(first_socket_addr(String::as_str(&addr))) {
@@ -1610,6 +1639,7 @@ pub fn run_http_net_tcp<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T / N
             },
         http_close(fd) =>
             discard(socket_shutdown(fd as i32, Shutdown::Both));
+            // SAFETY: `fd` is an owned open socket descriptor closed once on drop/shutdown.
             unsafe { discard(close(fd as i32)) };
             Ok(()),
         x => x
@@ -1646,7 +1676,7 @@ fn mem_parse_port(addr: &str) -> u16 {
     let mut i = bs.len();
     while({ i > 0 }) {
         i = i - 1usize;
-        if(bs[i] == 58u8) { colon = i; i = 0usize } else { () }
+        if(bs[i] == 58u8) { colon = i; i = 0usize };
     };
     if(colon + 1usize < bs.len()) {
         match(parse_uint_dec(addr.slice(colon + 1usize, bs.len()))) {
@@ -1660,11 +1690,8 @@ fn mem_drain(buf: &Vec<u8>, pos: &mut usize, max_bytes: usize) -> Vec<u8> {
     let avail = Vec::len(buf) - *pos;
     let take = if(avail < max_bytes) { avail } else { max_bytes };
     let mut out = Vec::with_capacity(take);
-    let mut i = 0usize;
-    while({ i < take }) {
-        Vec::push(&mut out, *Vec::index(buf, *pos + i));
-        i = i + 1usize
-    };
+    for(0usize..take) { i =>
+        Vec::push(&mut out, *Vec::index(buf, *pos + i)) };
     *pos = *pos + take;
     out
 }
@@ -1675,7 +1702,8 @@ fn mem_drain(buf: &Vec<u8>, pos: &mut usize, max_bytes: usize) -> Vec<u8> {
 //   - Server conn handles: `1_000_000 + pipe_idx * 2 + 1`
 const MEM_CONN_BASE: i64 = 1000000;
 
-pub fn run_http_net_memory<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T / e where T: Use<[1, 1]> {
+pub fn run_http_net_memory<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T / e
+where T: Use<[1, 1]> {
     let mut st = MemNetState {
         listeners: Vec::new(),
         pipes: Vec::new(),
@@ -1725,7 +1753,11 @@ pub fn run_http_net_memory<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T 
             let mut i = 0usize;
             while({ found_idx.is_none() and { i < Vec::len(&st.listeners) } }) {
                 let l = Vec::index(&st.listeners, i);
-                if(not(l.closed) and { l.port == target_port or { String::as_str(&l.addr) == String::as_str(&addr) } }) {
+                if(not(l.closed)
+                    and {
+                        l.port == target_port
+                            or { String::as_str(&l.addr) == String::as_str(&addr) }
+                    }) {
                     found_idx = Some(i)
                 } else {
                     i = i + 1usize
@@ -1745,7 +1777,10 @@ pub fn run_http_net_memory<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T 
                     });
                     let client_h = MEM_CONN_BASE + pidx * 2;
                     let server_h = MEM_CONN_BASE + pidx * 2 + 1;
-                    Vec::push(&mut Vec::index_mut(&mut st.listeners, lidx).pending_server_conns, server_h);
+                    Vec::push(
+                        &mut Vec::index_mut(&mut st.listeners, lidx).pending_server_conns,
+                        server_h
+                    );
                     Ok(client_h)
             },
         http_read(conn, max_bytes) =>
@@ -1794,12 +1829,12 @@ pub fn run_http_net_memory<T, e: EffectRow>(main: fn() -> T / HttpNet + e) -> T 
                 if(pidx < Vec::len(&st.pipes)) {
                     let p = Vec::index_mut(&mut st.pipes, pidx);
                     if(is_server) { p.server_closed = true } else { p.client_closed = true }
-                } else { () }
+                };
             } else if(handle_id >= 1) {
                 let idx = (handle_id - 1) as usize;
                 if(idx < Vec::len(&st.listeners)) {
                     Vec::index_mut(&mut st.listeners, idx).closed = true
-                } else { () }
+                };
             } else { () };
             Ok(()),
         x => x

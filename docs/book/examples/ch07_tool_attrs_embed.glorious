@@ -2,13 +2,8 @@
 // attribute reflection, zero-macro `impl Debug / Eq / Clone / Hash for T {}`,
 // and compile-time asset embedding (`embed_str`, `embed_bytes`, `static_str`).
 
-use std::comptime::{
-    comptime_assert, for_fields, for_variants,
-    has_type_attr, type_attr,
-    has_field_attr, field_attr, field_attr_kv,
-    variant_attr,
-    embed_str, embed_bytes, static_str
-};
+use std::comptime::{comptime_assert, for_fields, for_variants, has_type_attr, type_attr,
+    has_field_attr, field_attr, field_attr_kv, variant_attr, embed_str, embed_bytes, static_str};
 use std::hash::{Hash};
 
 #[serde::container = "user_v1"]
@@ -49,15 +44,16 @@ impl JsonField for String {
 fn to_json<T>(val: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
-    for_fields(val) { fname, fval =>
-        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
-            if(not(first)) { out += "," };
-            first = false;
-            let renamed = field_attr::<T>(fname, "serde::rename");
-            let key = if(renamed.len() > 0) { renamed } else { fname };
-            push_parts(&mut out, ("\"", key, "\":"));
-            JsonField::write_json(fval, &mut out)
-        };
+    for_fields(val) {
+        fname, fval =>
+            if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+                if(not(first)) { out += "," };
+                first = false;
+                let renamed = field_attr::<T>(fname, "serde::rename");
+                let key = if(renamed.len() > 0) { renamed } else { fname };
+                push_parts(&mut out, ("\"", key, "\":"));
+                JsonField::write_json(fval, &mut out)
+            };
     };
     out += "}";
     out
@@ -65,9 +61,10 @@ fn to_json<T>(val: &T) -> String {
 
 fn event_tag<T>(ev: &T) -> &'static str {
     let mut tag: &'static str = "";
-    for_variants(ev) { vname, _payload =>
-        let custom = variant_attr::<T>(vname, "serde::tag");
-        tag = if(custom.len() > 0) { custom } else { vname }
+    for_variants(ev) {
+        vname, _payload =>
+            let custom = variant_attr::<T>(vname, "serde::tag");
+            tag = if(custom.len() > 0) { custom } else { vname }
     };
     tag
 }
@@ -91,5 +88,7 @@ fn main() / {Console} {
     let short_id = field_attr_kv::<User>("id", "cli::flag", "short");
     let ev = Event::Msg(42);
 
-    println("json=" + json.as_str() + " eq=" + format(&same) + " flag=-" + short_id + " tag=" + event_tag(&ev) + " cont=" + (type_attr::<User>("serde::container")) + " asset=" + TAGGED_BANNER + " bytes=" + BANNER_BYTES.len() + " raw=" + BANNER)
+    println("json=" + json.as_str() + " eq=" + format(&same) + " flag=-" + short_id + " tag="
+        + event_tag(&ev) + " cont=" + (type_attr::<User>("serde::container")) + " asset="
+        + TAGGED_BANNER + " bytes=" + BANNER_BYTES.len() + " raw=" + BANNER)
 }

@@ -7,7 +7,8 @@
 //   - Linear `Use<[1, 1]>` `OpenX86Fn` typestate guaranteeing balanced prologue/epilogue & label patching
 //   - Linear-scan register allocator (`regalloc`) + unified cycle-safe parallel-move resolver
 
-use std::intrinsics::{int_and, int_shr, int_wrapping_mul, int_xor, os_available_parallelism, par_join, ptr_mut_address, vec_append_raw};
+use std::intrinsics::{int_and, int_shr, int_wrapping_mul, int_xor, os_available_parallelism,
+    par_join, ptr_mut_address, vec_append_raw};
 pub mod enc;
 pub mod elf;
 pub mod regalloc;
@@ -16,29 +17,24 @@ pub mod meta;
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, EXP_C};
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, sty_tag, i64_bits, build_ssa, build_ssa_full};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, sty_tag,
+    i64_bits, build_ssa, build_ssa_full};
 use crate::stage2::ssa::ir::{new_sfn};
 use crate::stage2::ssa::opt::{opt_sfn_ex};
 use crate::stage2::native::binwriter::{BinWriter, patch_i32_le};
-use enc::{
-    RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15,
-    CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
-    R_X86_64_PC32, R_X86_64_PLT32, NO_FN_IDX, Reloc,
-    CodeBuf, new_code_buf, new_code_buf_cap, new_label, bind_label, patch_labels,
-    push_r, pop_r, ret_op, ud2, nop5, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm,
-    load_rbp64, load_rbp32, load_rbp16, load_rbp8_zx,
-    store_rbp64, store_rbp32, store_rbp16, store_rbp8, store_rsp64, lea_rbp, lea_disp,
-    load_mem64, load_mem32, load_mem16, load_mem8_zx,
-    store_mem64, store_mem32, store_mem16, store_mem8,
-    alu_ri, shift_ri, add_rr, sub_rr, and_rr, or_rr, xor_rr, cmp_rr, imul_rr, shift_cl,
-    cqo, cdq, idiv_r, udiv_r, umul_r, setcc_r, cmovcc_rr, test_rr,
-    movsxd_rax, zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax,
-    mov_xx, load_rbp_xmm, store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm,
-    sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
-    jmp_lbl, jcc_lbl, jmp_fwd, jcc_fwd, patch_fwd_here, call_sym, call_local, call_r, lea_rip_sym, lea_rip_local, tls_addr_rax,
-    mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem,
-    simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma
-};
+use enc::{RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15, CC_E, CC_NE, CC_B,
+    CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G, R_X86_64_PC32, R_X86_64_PLT32, NO_FN_IDX, Reloc,
+    CodeBuf, new_code_buf, new_code_buf_cap, new_label, bind_label, patch_labels, push_r, pop_r,
+    ret_op, ud2, nop5, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm, load_rbp64, load_rbp32,
+    load_rbp16, load_rbp8_zx, store_rbp64, store_rbp32, store_rbp16, store_rbp8, store_rsp64,
+    lea_rbp, lea_disp, load_mem64, load_mem32, load_mem16, load_mem8_zx, store_mem64, store_mem32,
+    store_mem16, store_mem8, alu_ri, shift_ri, add_rr, sub_rr, and_rr, or_rr, xor_rr, cmp_rr,
+    imul_rr, shift_cl, cqo, cdq, idiv_r, udiv_r, umul_r, setcc_r, cmovcc_rr, test_rr, movsxd_rax,
+    zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax, mov_xx, load_rbp_xmm,
+    store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm, sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si,
+    cvtss2sd, cvtsd2ss, jmp_lbl, jcc_lbl, jmp_fwd, jcc_fwd, patch_fwd_here, call_sym, call_local,
+    call_r, lea_rip_sym, lea_rip_local, tls_addr_rax, mfence, xchg_mem, lock_cmpxchg_mem,
+    lock_xadd_mem, simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma};
 use elf::{ElfSym, write_elf64_o, write_elf64_o_meta};
 use regalloc::{Loc, loc_eq, is_fp_ty, RegPlan, allocate_regs};
 use meta::{build_auto_meta_bytes};
@@ -59,7 +55,9 @@ fn close_x86_fn_code(c: CodeBuf, h: OpenX86Fn) -> FnCode {
 fn abort_x86_fn(h: OpenX86Fn) { let OpenX86Fn { name: _, start_off: _, is_global: _ } = h; () }
 
 fn is_f64_ty(t: STy) -> Bool { match(t) { STy::F64 => true, _ => false } }
-fn is_64_ty(t: STy) -> Bool { match(t) { STy::I64 => true, STy::Ptr => true, STy::F64 => true, _ => false } }
+fn is_64_ty(t: STy) -> Bool {
+    match(t) { STy::I64 => true, STy::Ptr => true, STy::F64 => true, _ => false }
+}
 fn fits_i32(n: i64) -> Bool { n >= -2147483648i64 and { n <= 2147483647i64 } }
 fn imm_i32(loc: Loc) -> Option<i32> {
     match(loc) { Loc::Imm(k) => if(fits_i32(k)) { Some(k as i32) } else { None }, _ => None }
@@ -83,63 +81,165 @@ fn int_cmp_cc(cop: SCmp) -> u8 {
 fn emit_load_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8, loc: Loc) {
     match(loc) {
         Loc::Reg(r) => mov_rr(c, dst, r), Loc::Spill(disp) => load_rbp64(c, dst, disp),
-        Loc::Xmm(x) => movq_gpr_xmm(c, dst, x), Loc::FrameAddr(disp) => lea_rbp(c, dst, disp), Loc::Imm(n) => mov_ri64(c, dst, n),
-        Loc::FnAddr(fi) => if(fi < sp.fns.len()) { lea_rip_local(c, dst, fi) } else { lea_rip_sym(c, dst, String::from("main"), 0i64) },
-        Loc::StaticAddr(idx) => lea_rip_sym(c, dst, String::from(".rodata"), if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 }),
-        Loc::GlobalAddr(gi) => lea_rip_sym(c, dst, if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else { String::from("glo3_main_result") }, 0i64)
+        Loc::Xmm(x) => movq_gpr_xmm(c, dst, x),
+        Loc::FrameAddr(disp) => lea_rbp(c, dst, disp),
+        Loc::Imm(n) => mov_ri64(c, dst, n),
+        Loc::FnAddr(fi) =>
+            if(fi < sp.fns.len()) { lea_rip_local(c, dst, fi) } else {
+                lea_rip_sym(c, dst, String::from("main"), 0i64)
+            },
+        Loc::StaticAddr(idx) =>
+            lea_rip_sym(
+                c,
+                dst,
+                String::from(".rodata"),
+                if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 }
+            ),
+        Loc::GlobalAddr(gi) =>
+            lea_rip_sym(
+                c,
+                dst,
+                if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else {
+                    String::from("glo3_main_result")
+                },
+                0i64
+            )
     }
 }
-fn emit_store_gpr(c: &mut CodeBuf, loc: Loc, src: u8) { match(loc) { Loc::Reg(r) => mov_rr(c, r, src), Loc::Spill(d) => store_rbp64(c, d, src), Loc::Xmm(x) => movq_xmm_gpr(c, x, src), _ => () } }
-fn emit_load_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8, loc: Loc) {
-    match(loc) { Loc::Xmm(x) => mov_xx(c, dst, x), Loc::Spill(d) => load_rbp_xmm(c, dst, d), Loc::Reg(r) => movq_xmm_gpr(c, dst, r), _ => emit_load_gpr(c, sp, static_offs, RAX, loc); movq_xmm_gpr(c, dst, RAX) }
+fn emit_store_gpr(c: &mut CodeBuf, loc: Loc, src: u8) {
+    match(loc) {
+        Loc::Reg(r) => mov_rr(c, r, src),
+        Loc::Spill(d) => store_rbp64(c, d, src),
+        Loc::Xmm(x) => movq_xmm_gpr(c, x, src),
+        _ => ()
+    }
 }
-fn emit_store_xmm(c: &mut CodeBuf, loc: Loc, src: u8) { match(loc) { Loc::Xmm(x) => mov_xx(c, x, src), Loc::Spill(d) => store_rbp_xmm(c, d, src), Loc::Reg(r) => movq_gpr_xmm(c, r, src), _ => () } }
-fn get_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 { match(loc) { Loc::Reg(r) => r, _ => emit_load_gpr(c, sp, static_offs, scratch, loc); scratch } }
-fn get_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 { match(loc) { Loc::Xmm(x) => x, _ => emit_load_xmm(c, sp, static_offs, scratch, loc); scratch } }
+fn emit_load_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8, loc: Loc) {
+    match(loc) {
+        Loc::Xmm(x) => mov_xx(c, dst, x),
+        Loc::Spill(d) => load_rbp_xmm(c, dst, d),
+        Loc::Reg(r) => movq_xmm_gpr(c, dst, r),
+        _ => emit_load_gpr(c, sp, static_offs, RAX, loc); movq_xmm_gpr(c, dst, RAX)
+    }
+}
+fn emit_store_xmm(c: &mut CodeBuf, loc: Loc, src: u8) {
+    match(loc) {
+        Loc::Xmm(x) => mov_xx(c, x, src),
+        Loc::Spill(d) => store_rbp_xmm(c, d, src),
+        Loc::Reg(r) => movq_gpr_xmm(c, r, src),
+        _ => ()
+    }
+}
+fn get_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 {
+    match(loc) { Loc::Reg(r) => r, _ => emit_load_gpr(c, sp, static_offs, scratch, loc); scratch }
+}
+fn get_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 {
+    match(loc) { Loc::Xmm(x) => x, _ => emit_load_xmm(c, sp, static_offs, scratch, loc); scratch }
+}
 
-fn emit_move_one(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: Loc, src: Loc, is_fp: Bool, mem_tmp: u8) {
+fn emit_move_one(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    dst: Loc,
+    src: Loc,
+    is_fp: Bool,
+    mem_tmp: u8
+) {
     if(loc_eq(dst, src)) { return((), @emit_move_one) };
     if(is_fp) {
         match((dst, src)) {
-            (Loc::Xmm(dx), Loc::Xmm(sx)) => mov_xx(c, dx, sx), (Loc::Xmm(dx), Loc::Spill(s)) => load_rbp_xmm(c, dx, s),
-            (Loc::Spill(dp), Loc::Xmm(sx)) => store_rbp_xmm(c, dp, sx), (Loc::Spill(dp), Loc::Spill(s)) => load_rbp_xmm(c, mem_tmp, s); store_rbp_xmm(c, dp, mem_tmp),
-            (Loc::Xmm(dx), _) => emit_load_gpr(c, sp, static_offs, RAX, src); movq_xmm_gpr(c, dx, RAX),
-            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, RAX, src); store_rbp64(c, dp, RAX), _ => ()
+            (Loc::Xmm(dx), Loc::Xmm(sx)) => mov_xx(c, dx, sx),
+            (Loc::Xmm(dx), Loc::Spill(s)) => load_rbp_xmm(c, dx, s),
+            (Loc::Spill(dp), Loc::Xmm(sx)) => store_rbp_xmm(c, dp, sx),
+            (Loc::Spill(dp), Loc::Spill(s)) =>
+                load_rbp_xmm(c, mem_tmp, s);
+                store_rbp_xmm(c, dp, mem_tmp),
+            (Loc::Xmm(dx), _) =>
+                emit_load_gpr(c, sp, static_offs, RAX, src);
+                movq_xmm_gpr(c, dx, RAX),
+            (Loc::Spill(dp), _) =>
+                emit_load_gpr(c, sp, static_offs, RAX, src);
+                store_rbp64(c, dp, RAX),
+            _ => ()
         }
     } else {
         match((dst, src)) {
-            (Loc::Reg(dr), _) => emit_load_gpr(c, sp, static_offs, dr, src), (Loc::Spill(dp), Loc::Reg(sr)) => store_rbp64(c, dp, sr),
-            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, mem_tmp, src); store_rbp64(c, dp, mem_tmp), _ => ()
+            (Loc::Reg(dr), _) => emit_load_gpr(c, sp, static_offs, dr, src),
+            (Loc::Spill(dp), Loc::Reg(sr)) => store_rbp64(c, dp, sr),
+            (Loc::Spill(dp), _) =>
+                emit_load_gpr(c, sp, static_offs, mem_tmp, src);
+                store_rbp64(c, dp, mem_tmp),
+            _ => ()
         }
     }
 }
 
-fn emit_parallel_moves(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dsts: &Vec<Loc>, srcs_in: &Vec<Loc>, is_fp: Bool, mem_tmp: u8) {
+fn emit_parallel_moves(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    dsts: &Vec<Loc>,
+    srcs_in: &Vec<Loc>,
+    is_fp: Bool,
+    mem_tmp: u8
+) {
     let n = dsts.len(); if(n == 0) { return((), @emit_parallel_moves) };
-    let (mut srcs, mut done, cyc_loc) = (map_n(n) { i => srcs_in[i] }, map_n(n) { i => loc_eq(dsts[i], srcs_in[i]) }, if(is_fp) { Loc::Xmm(XMM15) } else { Loc::Reg(R11) });
+    let (mut srcs, mut done, cyc_loc) = (
+        map_n(n) { i => srcs_in[i] },
+        map_n(n) { i => loc_eq(dsts[i], srcs_in[i]) },
+        if(is_fp) { Loc::Xmm(XMM15) } else { Loc::Reg(R11) }
+    );
     let mut rem = fold_n(n, 0usize) { acc, i => if(done[i]) { acc } else { acc + 1 } };
     while({ rem > 0 }) {
-        match(find_idx(n) { i => not(done[i]) and { not(any_of(n) { j => j != i and { not(done[j]) } and { loc_eq(srcs[j], dsts[i]) } }) } }) {
-            Some(i) => emit_move_one(c, sp, static_offs, dsts[i], srcs[i], is_fp, mem_tmp); done[i] = true; rem = rem - 1,
-            None => if(find_idx(n) { k => not(done[k]) }) { k =>
-                let saved = srcs[k]; emit_move_one(c, sp, static_offs, cyc_loc, saved, is_fp, mem_tmp);
-                for(0..n) { j => if(not(done[j]) and { loc_eq(srcs[j], saved) }) { srcs[j] = cyc_loc }; }
+        match(find_idx(n) {
+            i =>
+                not(done[i])
+                    and {
+                        not(any_of(n) {
+                            j => j != i and { not(done[j]) } and { loc_eq(srcs[j], dsts[i]) }
+                        })
+                    }
+        }) {
+            Some(i) =>
+                emit_move_one(c, sp, static_offs, dsts[i], srcs[i], is_fp, mem_tmp);
+                done[i] = true;
+                rem = rem - 1,
+            None => if(find_idx(n) { k => not(done[k]) }) {
+                k =>
+                    let saved = srcs[k];
+                    emit_move_one(c, sp, static_offs, cyc_loc, saved, is_fp, mem_tmp);
+                    for(0..n) {
+                        j => if(not(done[j]) and { loc_eq(srcs[j], saved) }) { srcs[j] = cyc_loc };
+                    }
             };
         }
     }
 }
 
-fn emit_edge_moves(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, dst_bb: usize, asp: Span) {
+fn emit_edge_moves(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    f: &SFn,
+    plan: &RegPlan,
+    dst_bb: usize,
+    asp: Span
+) {
     let params = &f.blocks[dst_bb].params;
     let n = if(asp.len < params.len()) { asp.len } else { params.len() };
     if(n == 0) { return((), @emit_edge_moves) };
     let (mut gd, mut gs, mut xd, mut xs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for(0..n) { i =>
-        let (dv, sv) = (params[i], f.args[asp.start + i]);
-        if(dv != sv and { plan.used[dv] }) {
-            if(is_fp_ty(f.val_tys[dv])) { Vec::push(&mut xd, plan.locs[dv]); Vec::push(&mut xs, plan.locs[sv]) }
-            else { Vec::push(&mut gd, plan.locs[dv]); Vec::push(&mut gs, plan.locs[sv]) }
-        };
+    for(0..n) {
+        i =>
+            let (dv, sv) = (params[i], f.args[asp.start + i]);
+            if(dv != sv and { plan.used[dv] }) {
+                if(is_fp_ty(f.val_tys[dv])) {
+                    Vec::push(&mut xd, plan.locs[dv]);
+                    Vec::push(&mut xs, plan.locs[sv])
+                }
+                else { Vec::push(&mut gd, plan.locs[dv]); Vec::push(&mut gs, plan.locs[sv]) }
+            };
     };
     emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, RAX);
     emit_parallel_moves(c, sp, static_offs, &xd, &xs, true, XMM0)
@@ -147,28 +247,57 @@ fn emit_edge_moves(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SF
 
 // ---------------------------------------------------------------- Instruction emission
 
-fn emit_sysv_call(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, asp: Span, local_fn: usize, sym: Option<String>, is_ext: Bool, fp_v: usize, res: usize, rty: STy) {
+fn emit_sysv_call(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    f: &SFn,
+    plan: &RegPlan,
+    asp: Span,
+    local_fn: usize,
+    sym: Option<String>,
+    is_ext: Bool,
+    fp_v: usize,
+    res: usize,
+    rty: STy
+) {
     let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
-    let (mut gd, mut gs, mut xd, mut xs, mut stk_vs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut gd, mut gs, mut xd, mut xs, mut stk_vs) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new()
+    );
     let (mut gi, mut xi) = (0usize, 0usize);
-    for(0..asp.len) { i =>
-        let av = f.args[asp.start + i];
-        if(is_fp_ty(f.val_tys[av])) {
-            if(xi < 8) { Vec::push(&mut xd, Loc::Xmm(xi as u8)); Vec::push(&mut xs, plan.locs[av]); xi = xi + 1 }
-            else { Vec::push(&mut stk_vs, av) }
-        } else {
-            if(gi < 6) { Vec::push(&mut gd, Loc::Reg(gpr_regs[gi])); Vec::push(&mut gs, plan.locs[av]); gi = gi + 1 }
-            else { Vec::push(&mut stk_vs, av) }
-        }
+    for(0..asp.len) {
+        i =>
+            let av = f.args[asp.start + i];
+            if(is_fp_ty(f.val_tys[av])) {
+                if(xi < 8) {
+                    Vec::push(&mut xd, Loc::Xmm(xi as u8));
+                    Vec::push(&mut xs, plan.locs[av]);
+                    xi = xi + 1
+                }
+                else { Vec::push(&mut stk_vs, av) }
+            } else {
+                if(gi < 6) {
+                    Vec::push(&mut gd, Loc::Reg(gpr_regs[gi]));
+                    Vec::push(&mut gs, plan.locs[av]);
+                    gi = gi + 1
+                }
+                else { Vec::push(&mut stk_vs, av) }
+            }
     };
     // Push extra stack args (>6 GPR / >8 XMM), keeping RSP 16-byte aligned!
     let stk_bytes = if(stk_vs.len() == 0) { 0 } else { ((stk_vs.len() * 8 + 15) / 16) * 16 };
     if(stk_bytes > 0) {
         sub_rsp_imm(c, stk_bytes as i32);
-        for(0..stk_vs.len()) { si =>
-            let av = stk_vs[si];
-            emit_load_gpr(c, sp, static_offs, RAX, plan.locs[av]);
-            store_rsp64(c, (si * 8) as i32, RAX)
+        for(0..stk_vs.len()) {
+            si =>
+                let av = stk_vs[si];
+                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[av]);
+                store_rsp64(c, (si * 8) as i32, RAX)
         }
     };
     let is_ind = local_fn == NO_FN_IDX and { match(&sym) { None => true, _ => false } };
@@ -193,14 +322,17 @@ fn emit_sysv_call(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn
     };
 }
 
-fn with_gpr_dst<F>(c: &mut CodeBuf, dloc: Loc, f: F) where F: for<'a> Fn<(&'a mut CodeBuf, u8), Output = ()> {
+fn with_gpr_dst<F>(c: &mut CodeBuf, dloc: Loc, f: F)
+where F: for<'a> Fn<(&'a mut CodeBuf, u8), Output = ()> {
     match(dloc) { Loc::Reg(dr) => f(c, dr), _ => f(c, RAX); emit_store_gpr(c, dloc, RAX) }
 }
-fn with_xmm_dst<F>(c: &mut CodeBuf, dloc: Loc, f: F) where F: for<'a> Fn<(&'a mut CodeBuf, u8), Output = ()> {
+fn with_xmm_dst<F>(c: &mut CodeBuf, dloc: Loc, f: F)
+where F: for<'a> Fn<(&'a mut CodeBuf, u8), Output = ()> {
     match(dloc) { Loc::Xmm(dx) => f(c, dx), _ => f(c, XMM0); emit_store_xmm(c, dloc, XMM0) }
 }
 fn zext_rax_sz(c: &mut CodeBuf, sz: usize) {
-    if(sz <= 1) { movzx8_rax(c) } else if(sz == 2) { movzx16_rax(c) } else { if(sz == 4) { zext32_rax(c) }; }
+    if(sz <= 1) { movzx8_rax(c) }
+    else if(sz == 2) { movzx16_rax(c) } else { if(sz == 4) { zext32_rax(c) }; }
 }
 fn load_mem_sz(c: &mut CodeBuf, dst: u8, rp: u8, sz: usize) {
     if(sz <= 1) { load_mem8_zx(c, dst, rp) }
@@ -214,16 +346,33 @@ fn load_rbp_sz(c: &mut CodeBuf, dst: u8, disp: i32, sz: usize) {
     else if(sz == 4) { load_rbp32(c, dst, disp) }
     else { load_rbp64(c, dst, disp) }
 }
-fn emit_cas_rmw(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, p_loc: Loc, v_loc: Loc, sz: usize, op_k: usize) {
+fn emit_cas_rmw(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    p_loc: Loc,
+    v_loc: Loc,
+    sz: usize,
+    op_k: usize
+) {
     emit_load_gpr(c, sp, static_offs, RCX, p_loc);
     emit_load_gpr(c, sp, static_offs, R11, v_loc);
-    if(sz <= 1) { load_mem8_zx(c, RAX, RCX) } else if(sz == 2) { load_mem16(c, RAX, RCX) } else if(sz == 4) { load_mem32(c, RAX, RCX) } else { load_mem64(c, RAX, RCX) };
+    if(sz <= 1) { load_mem8_zx(c, RAX, RCX) }
+    else if(sz == 2) { load_mem16(c, RAX, RCX) }
+    else if(sz == 4) { load_mem32(c, RAX, RCX) } else { load_mem64(c, RAX, RCX) };
     let lp = new_label(c); bind_label(c, lp);
     mov_rr(c, RDX, RAX);
-    if(op_k == 0) { and_rr(c, true, RDX, R11) } else if(op_k == 1) { or_rr(c, true, RDX, R11) } else { xor_rr(c, true, RDX, R11) };
+    if(op_k == 0) { and_rr(c, true, RDX, R11) }
+    else if(op_k == 1) { or_rr(c, true, RDX, R11) } else { xor_rr(c, true, RDX, R11) };
     lock_cmpxchg_mem(c, sz, RCX, RDX); jcc_lbl(c, CC_NE, lp)
 }
-fn emit_checked_bin_trap(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, k: usize, loc_sid: usize) {
+fn emit_checked_bin_trap(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    k: usize,
+    loc_sid: usize
+) {
     let ok_cc = if(k == 0 or { k == 2 } or { k == 4 }) { CC_AE } else { 1u8 };
     let ok_p = jcc_fwd(c, ok_cc);
     let pcode = if(k <= 1) { 4i64 } else if(k <= 3) { 5i64 } else { 6i64 };
@@ -238,36 +387,76 @@ fn emit_checked_bin_trap(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, 
     call_sym(c, String::from("glo3_panic_code"));
     patch_fwd_here(c, ok_p)
 }
-fn emit_atomic_rmw_dispatch(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, op_loc: Loc, p_loc: Loc, v_loc: Loc, sz: usize) {
+fn emit_atomic_rmw_dispatch(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    op_loc: Loc,
+    p_loc: Loc,
+    v_loc: Loc,
+    sz: usize
+) {
     let l_done = new_label(c);
     emit_load_gpr(c, sp, static_offs, RAX, op_loc);
-    for(0..6) { opk =>
-        if(opk < 5) {
-            alu_ri(c, true, 7u8, RAX, opk as i32);
-            let p_skip = jcc_fwd(c, CC_NE);
-            if(opk == 0) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RAX, v_loc); xchg_mem(c, sz, RCX, RAX) }
-            else if(opk == 1) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RAX, v_loc); lock_xadd_mem(c, sz, RCX, RAX) }
-            else if(opk == 2) { emit_load_gpr(c, sp, static_offs, RCX, p_loc); emit_load_gpr(c, sp, static_offs, RDX, v_loc); xor_rr(c, false, RAX, RAX); sub_rr(c, true, RAX, RDX); lock_xadd_mem(c, sz, RCX, RAX) }
-            else { emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3) };
-            jmp_lbl(c, l_done);
-            patch_fwd_here(c, p_skip)
-        } else {
-            emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3)
-        }
+    for(0..6) {
+        opk =>
+            if(opk < 5) {
+                alu_ri(c, true, 7u8, RAX, opk as i32);
+                let p_skip = jcc_fwd(c, CC_NE);
+                if(opk == 0) {
+                    emit_load_gpr(c, sp, static_offs, RCX, p_loc);
+                    emit_load_gpr(c, sp, static_offs, RAX, v_loc);
+                    xchg_mem(c, sz, RCX, RAX)
+                }
+                else if(opk == 1) {
+                    emit_load_gpr(c, sp, static_offs, RCX, p_loc);
+                    emit_load_gpr(c, sp, static_offs, RAX, v_loc);
+                    lock_xadd_mem(c, sz, RCX, RAX)
+                }
+                else if(opk == 2) {
+                    emit_load_gpr(c, sp, static_offs, RCX, p_loc);
+                    emit_load_gpr(c, sp, static_offs, RDX, v_loc);
+                    xor_rr(c, false, RAX, RAX);
+                    sub_rr(c, true, RAX, RDX);
+                    lock_xadd_mem(c, sz, RCX, RAX)
+                }
+                else { emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3) };
+                jmp_lbl(c, l_done);
+                patch_fwd_here(c, p_skip)
+            } else {
+                emit_cas_rmw(c, sp, static_offs, p_loc, v_loc, sz, opk - 3)
+            }
     };
     bind_label(c, l_done)
 }
-fn emit_c_call_gprs(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, gs: Vec<Loc>, sym: &str) {
+fn emit_c_call_gprs(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    gs: Vec<Loc>,
+    sym: &str
+) {
     let regs = [RDI, RSI, RDX];
     let gd = map_n(gs.len()) { i => Loc::Reg(regs[i]) };
     emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, R11);
     call_sym(c, String::from(sym))
 }
-fn emit_bin_gpr_rr<F>(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dloc: Loc, la: Loc, lb: Loc, emit_alu: F)
+fn emit_bin_gpr_rr<F>(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    dloc: Loc,
+    la: Loc,
+    lb: Loc,
+    emit_alu: F
+)
 where F: for<'a> Fn<(&'a mut CodeBuf, u8, u8), Output = ()> {
     match(dloc) {
         Loc::Reg(dr) =>
-            let rb = match(lb) { Loc::Reg(br) => if(br != dr) { br } else { mov_rr(c, RCX, br); RCX }, _ => emit_load_gpr(c, sp, static_offs, RCX, lb); RCX };
+            let rb = match(lb) {
+                Loc::Reg(br) => if(br != dr) { br } else { mov_rr(c, RCX, br); RCX },
+                _ => emit_load_gpr(c, sp, static_offs, RCX, lb); RCX
+            };
             emit_load_gpr(c, sp, static_offs, dr, la); emit_alu(c, dr, rb),
         _ =>
             emit_load_gpr(c, sp, static_offs, RAX, la);
@@ -291,52 +480,101 @@ fn emit_x86_inst(
     match(inst.op) {
         SOp::Nop => (),
         SOp::Copy(a) =>
-            if(is_fp_ty(inst.ty)) { emit_move_one(c, sp, static_offs, dloc, plan.locs[a], true, XMM0) }
+            if(is_fp_ty(inst.ty)) {
+                emit_move_one(c, sp, static_offs, dloc, plan.locs[a], true, XMM0)
+            }
             else { emit_move_one(c, sp, static_offs, dloc, plan.locs[a], false, RAX) },
         SOp::ConstInt(n) => with_gpr_dst(c, dloc) { c, r => mov_ri64(c, r, n) },
         SOp::ConstF32(b) => mov_ri64(c, RAX, b as i64); emit_store_gpr(c, dloc, RAX),
         SOp::ConstF64(b) => mov_ri64(c, RAX, i64_bits(b)); emit_store_gpr(c, dloc, RAX),
         SOp::Bin(op, a, b) =>
-            if(op is SBin::FAdd or { op is SBin::FSub } or { op is SBin::FMul } or { op is SBin::FDiv }) {
+            if(op is SBin::FAdd or { op is SBin::FSub } or { op is SBin::FMul }
+                or { op is SBin::FDiv }) {
                 let is_d = is_f64_ty(inst.ty);
-                let sop = match(op) { SBin::FAdd => 88u8, SBin::FSub => 92u8, SBin::FMul => 89u8, _ => 94u8 };
+                let sop = match(op) {
+                    SBin::FAdd => 88u8,
+                    SBin::FSub => 92u8,
+                    SBin::FMul => 89u8,
+                    _ => 94u8
+                };
                 match(dloc) {
                     Loc::Xmm(dx) =>
                         let rx = match(plan.locs[b]) {
                             Loc::Xmm(bx) => if(bx != dx) { bx } else { mov_xx(c, XMM1, bx); XMM1 },
                             _ => emit_load_xmm(c, sp, static_offs, XMM1, plan.locs[b]); XMM1
                         };
-                        emit_load_xmm(c, sp, static_offs, dx, plan.locs[a]); sse_bin(c, is_d, sop, dx, rx),
+                        emit_load_xmm(c, sp, static_offs, dx, plan.locs[a]);
+                        sse_bin(c, is_d, sop, dx, rx),
                     _ =>
                         emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
                         let rx = get_xmm(c, sp, static_offs, plan.locs[b], XMM1);
                         sse_bin(c, is_d, sop, XMM0, rx); emit_store_xmm(c, dloc, XMM0)
                 }
             } else if(op is SBin::Shl or { op is SBin::LShr } or { op is SBin::AShr }) {
-                let (w64, ext) = (is_64_ty(inst.ty), match(op) { SBin::Shl => 4u8, SBin::LShr => 5u8, _ => 7u8 });
-                let k_opt = match(imm_i32(plan.locs[b])) { Some(k) => if(k >= 0i32 and { k < 64i32 }) { Some(k as u8) } else { None }, None => None };
+                let (w64, ext) = (
+                    is_64_ty(inst.ty),
+                    match(op) { SBin::Shl => 4u8, SBin::LShr => 5u8, _ => 7u8 }
+                );
+                let k_opt = match(imm_i32(plan.locs[b])) {
+                    Some(k) => if(k >= 0i32 and { k < 64i32 }) { Some(k as u8) } else { None },
+                    None => None
+                };
                 match(k_opt) {
-                    Some(k) => with_gpr_dst(c, dloc) { c, r => emit_load_gpr(c, sp, static_offs, r, plan.locs[a]); shift_ri(c, w64, ext, r, k) },
-                    None => emit_load_gpr(c, sp, static_offs, RCX, plan.locs[b]); with_gpr_dst(c, dloc) { c, r => emit_load_gpr(c, sp, static_offs, r, plan.locs[a]); shift_cl(c, w64, ext, r) }
+                    Some(k) =>
+                        with_gpr_dst(c, dloc) {
+                            c, r =>
+                                emit_load_gpr(c, sp, static_offs, r, plan.locs[a]);
+                                shift_ri(c, w64, ext, r, k)
+                        },
+                    None =>
+                        emit_load_gpr(c, sp, static_offs, RCX, plan.locs[b]);
+                        with_gpr_dst(c, dloc) {
+                            c, r =>
+                                emit_load_gpr(c, sp, static_offs, r, plan.locs[a]);
+                                shift_cl(c, w64, ext, r)
+                        }
                 }
-            } else if(op is SBin::SDiv or { op is SBin::SRem } or { op is SBin::UDiv } or { op is SBin::URem }) {
+            } else if(op is SBin::SDiv or { op is SBin::SRem } or { op is SBin::UDiv }
+                or { op is SBin::URem }) {
                 let w64 = is_64_ty(inst.ty);
                 emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
                 let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX);
-                if(op is SBin::SDiv or { op is SBin::SRem }) { if(w64) { cqo(c) } else { cdq(c) }; idiv_r(c, w64, rb) }
+                if(op is SBin::SDiv or { op is SBin::SRem }) {
+                    if(w64) { cqo(c) } else { cdq(c) };
+                    idiv_r(c, w64, rb)
+                }
                 else { xor_rr(c, false, RDX, RDX); udiv_r(c, w64, rb) };
-                emit_store_gpr(c, dloc, if(op is SBin::SRem or { op is SBin::URem }) { RDX } else { RAX })
+                emit_store_gpr(
+                    c,
+                    dloc,
+                    if(op is SBin::SRem or { op is SBin::URem }) { RDX } else { RAX }
+                )
             } else {
                 let w64 = is_64_ty(inst.ty);
-                let imm_ext = match(op) { SBin::Add => 0u8, SBin::Or => 1u8, SBin::And => 4u8, SBin::Sub => 5u8, SBin::Xor => 6u8, _ => 255u8 };
+                let imm_ext = match(op) {
+                    SBin::Add => 0u8,
+                    SBin::Or => 1u8,
+                    SBin::And => 4u8,
+                    SBin::Sub => 5u8,
+                    SBin::Xor => 6u8,
+                    _ => 255u8
+                };
                 match(if(imm_ext != 255u8) { imm_i32(plan.locs[b]) } else { None }) {
-                    Some(k) => with_gpr_dst(c, dloc) { c, r => emit_load_gpr(c, sp, static_offs, r, plan.locs[a]); alu_ri(c, w64, imm_ext, r, k) },
-                    None => emit_bin_gpr_rr(c, sp, static_offs, dloc, plan.locs[a], plan.locs[b]) { c, dst, rhs =>
-                        match(op) {
-                            SBin::Add => add_rr(c, w64, dst, rhs), SBin::Sub => sub_rr(c, w64, dst, rhs),
-                            SBin::Mul => imul_rr(c, w64, dst, rhs), SBin::And => and_rr(c, w64, dst, rhs),
-                            SBin::Or => or_rr(c, w64, dst, rhs), _ => xor_rr(c, w64, dst, rhs)
-                        }
+                    Some(k) =>
+                        with_gpr_dst(c, dloc) {
+                            c, r =>
+                                emit_load_gpr(c, sp, static_offs, r, plan.locs[a]);
+                                alu_ri(c, w64, imm_ext, r, k)
+                        },
+                    None => emit_bin_gpr_rr(c, sp, static_offs, dloc, plan.locs[a], plan.locs[b]) {
+                        c, dst, rhs =>
+                            match(op) {
+                                SBin::Add => add_rr(c, w64, dst, rhs),
+                                SBin::Sub => sub_rr(c, w64, dst, rhs),
+                                SBin::Mul => imul_rr(c, w64, dst, rhs),
+                                SBin::And => and_rr(c, w64, dst, rhs),
+                                SBin::Or => or_rr(c, w64, dst, rhs), _ => xor_rr(c, w64, dst, rhs)
+                            }
                     }
                 }
             },
@@ -353,13 +591,18 @@ fn emit_x86_inst(
         SOp::Fma(a, b, cv) =>
             let is_d = is_f64_ty(inst.ty);
             emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
-            let rxb = get_xmm(c, sp, static_offs, plan.locs[b], XMM1); sse_bin(c, is_d, 89u8, XMM0, rxb);
-            let rxc = get_xmm(c, sp, static_offs, plan.locs[cv], XMM1); sse_bin(c, is_d, 88u8, XMM0, rxc);
+            let rxb = get_xmm(c, sp, static_offs, plan.locs[b], XMM1);
+            sse_bin(c, is_d, 89u8, XMM0, rxb);
+            let rxc = get_xmm(c, sp, static_offs, plan.locs[cv], XMM1);
+            sse_bin(c, is_d, 88u8, XMM0, rxc);
             emit_store_xmm(c, dloc, XMM0),
         SOp::Cmp(cop, a, b) =>
             let aty = f.val_tys[a];
             if(is_fp_ty(aty)) {
-                let (rxa, rxb) = (get_xmm(c, sp, static_offs, plan.locs[a], XMM0), get_xmm(c, sp, static_offs, plan.locs[b], XMM1));
+                let (rxa, rxb) = (
+                    get_xmm(c, sp, static_offs, plan.locs[a], XMM0),
+                    get_xmm(c, sp, static_offs, plan.locs[b], XMM1)
+                );
                 if(cop is SCmp::FOEq or { cop is SCmp::FONe }) {
                     ucomi(c, is_f64_ty(aty), rxa, rxb);
                     setcc_r(c, if(cop is SCmp::FOEq) { CC_E } else { CC_NE }, RAX);
@@ -378,7 +621,9 @@ fn emit_x86_inst(
                 let ra = get_gpr(c, sp, static_offs, plan.locs[a], RAX);
                 match(imm_i32(plan.locs[b])) {
                     Some(k) => alu_ri(c, is_64_ty(aty), 7u8, ra, k),
-                    None => let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX); cmp_rr(c, is_64_ty(aty), ra, rb)
+                    None =>
+                        let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX);
+                        cmp_rr(c, is_64_ty(aty), ra, rb)
                 };
                 let cc = int_cmp_cc(cop);
                 with_gpr_dst(c, dloc) { c, r => setcc_r(c, cc, r) }
@@ -387,22 +632,40 @@ fn emit_x86_inst(
             let (st, dt) = (f.val_tys[a], inst.ty);
             match(cop) {
                 SCast::Bitcast =>
-                    if(is_fp_ty(dt)) { emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]); emit_store_xmm(c, dloc, XMM0) }
-                    else { emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); emit_store_gpr(c, dloc, RAX) },
-                SCast::FPExt => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_xmm_dst(c, dloc) { c, dx => cvtss2sd(c, dx, rx) },
-                SCast::FPTrunc => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_xmm_dst(c, dloc) { c, dx => cvtsd2ss(c, dx, rx) },
+                    if(is_fp_ty(dt)) {
+                        emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
+                        emit_store_xmm(c, dloc, XMM0)
+                    }
+                    else {
+                        emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
+                        emit_store_gpr(c, dloc, RAX)
+                    },
+                SCast::FPExt =>
+                    let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0);
+                    with_xmm_dst(c, dloc) { c, dx => cvtss2sd(c, dx, rx) },
+                SCast::FPTrunc =>
+                    let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0);
+                    with_xmm_dst(c, dloc) { c, dx => cvtsd2ss(c, dx, rx) },
                 SCast::SIToFP =>
-                    emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); if(st is STy::I32) { movsxd_rax(c) };
+                    emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
+                    if(st is STy::I32) { movsxd_rax(c) };
                     with_xmm_dst(c, dloc) { c, dx => cvtsi2fp(c, is_f64_ty(dt), dx, RAX) },
                 SCast::UIToFP =>
-                    emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); if(st is STy::I32) { zext32_rax(c) };
+                    emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
+                    if(st is STy::I32) { zext32_rax(c) };
                     with_xmm_dst(c, dloc) { c, dx => cvtsi2fp(c, is_f64_ty(dt), dx, RAX) },
-                SCast::FPToSI => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) },
+                SCast::FPToSI =>
+                    let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0);
+                    with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) },
                 SCast::FPToUI =>
                     if(dt is STy::I64) {
                         let is_d = is_f64_ty(st);
                         emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
-                        mov_ri64(c, RAX, if(is_d) { 4890909195324358656i64 } else { 1593835520i64 });
+                        mov_ri64(
+                            c,
+                            RAX,
+                            if(is_d) { 4890909195324358656i64 } else { 1593835520i64 }
+                        );
                         movq_xmm_gpr(c, XMM1, RAX);
                         ucomi(c, is_d, XMM0, XMM1);
                         let p_big = jcc_fwd(c, CC_AE);
@@ -416,16 +679,25 @@ fn emit_x86_inst(
                         patch_fwd_here(c, p_done);
                         emit_store_gpr(c, dloc, RAX)
                     } else {
-                        let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) }
+                        let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0);
+                        with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) }
                     },
-                SCast::ZExt => emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); zext_rax_sz(c, sty_bytes(st)); emit_store_gpr(c, dloc, RAX),
+                SCast::ZExt =>
+                    emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
+                    zext_rax_sz(c, sty_bytes(st));
+                    emit_store_gpr(c, dloc, RAX),
                 SCast::SExt =>
                     emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
-                    if(st is STy::I8) { movsx8_rax(c) } else if(st is STy::I16) { movsx16_rax(c) } else { if(st is STy::I32) { movsxd_rax(c) }; };
+                    if(st is STy::I8) { movsx8_rax(c) }
+                    else if(st is STy::I16) { movsx16_rax(c) } else {
+                        if(st is STy::I32) { movsxd_rax(c) };
+                    };
                     emit_store_gpr(c, dloc, RAX),
                 SCast::Trunc =>
                     emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
-                    if(dt is STy::I1) { mov_ri64(c, RCX, 1i64); and_rr(c, true, RAX, RCX) } else { zext_rax_sz(c, sty_bytes(dt)) };
+                    if(dt is STy::I1) { mov_ri64(c, RCX, 1i64); and_rr(c, true, RAX, RCX) } else {
+                        zext_rax_sz(c, sty_bytes(dt))
+                    };
                     emit_store_gpr(c, dloc, RAX)
             },
         SOp::Select(cv, tv, fv) =>
@@ -443,22 +715,38 @@ fn emit_x86_inst(
         SOp::StackAddr(bi) => with_gpr_dst(c, dloc) { c, r => lea_rbp(c, r, plan.buf_disps[bi]) },
         SOp::PtrAdd(p, o) =>
             match(imm_i32(plan.locs[o])) {
-                Some(k) => let rp = get_gpr(c, sp, static_offs, plan.locs[p], RAX); with_gpr_dst(c, dloc) { c, r => lea_disp(c, r, rp, k) },
-                None => emit_bin_gpr_rr(c, sp, static_offs, dloc, plan.locs[p], plan.locs[o]) { c, dst, rhs => add_rr(c, true, dst, rhs) }
+                Some(k) =>
+                    let rp = get_gpr(c, sp, static_offs, plan.locs[p], RAX);
+                    with_gpr_dst(c, dloc) { c, r => lea_disp(c, r, rp, k) },
+                None =>
+                    emit_bin_gpr_rr(c, sp, static_offs, dloc, plan.locs[p], plan.locs[o]) {
+                        c, dst, rhs => add_rr(c, true, dst, rhs)
+                    }
             },
         SOp::Load(p, _) =>
             let sz = sty_bytes(inst.ty);
             match(plan.locs[p]) {
                 Loc::FrameAddr(disp) =>
                     if(is_fp_ty(inst.ty) and { sz == 8 }) {
-                        match(dloc) { Loc::Xmm(dx) => load_rbp_xmm(c, dx, disp), _ => load_rbp64(c, RAX, disp); emit_store_gpr(c, dloc, RAX) }
+                        match(dloc) {
+                            Loc::Xmm(dx) => load_rbp_xmm(c, dx, disp),
+                            _ => load_rbp64(c, RAX, disp); emit_store_gpr(c, dloc, RAX)
+                        }
                     } else {
-                        let dst_r = match(dloc) { Loc::Reg(dr) => if(sz != 2 and { not(is_fp_ty(inst.ty)) }) { dr } else { RAX }, _ => RAX };
+                        let dst_r = match(dloc) {
+                            Loc::Reg(dr) =>
+                                if(sz != 2 and { not(is_fp_ty(inst.ty)) }) { dr } else { RAX },
+                            _ => RAX
+                        };
                         load_rbp_sz(c, dst_r, disp, sz); emit_store_gpr(c, dloc, dst_r)
                     },
                 _ =>
                     let rp = get_gpr(c, sp, static_offs, plan.locs[p], RCX);
-                    let dst_r = match(dloc) { Loc::Reg(dr) => if(sz != 2 and { not(is_fp_ty(inst.ty)) }) { dr } else { RAX }, _ => RAX };
+                    let dst_r = match(dloc) {
+                        Loc::Reg(dr) =>
+                            if(sz != 2 and { not(is_fp_ty(inst.ty)) }) { dr } else { RAX },
+                        _ => RAX
+                    };
                     load_mem_sz(c, dst_r, rp, sz); emit_store_gpr(c, dloc, dst_r)
             },
         SOp::Store(p, v, _) =>
@@ -466,29 +754,77 @@ fn emit_x86_inst(
             match(plan.locs[p]) {
                 Loc::FrameAddr(disp) =>
                     if(is_fp_ty(f.val_tys[v]) and { sz == 8 }) {
-                        match(plan.locs[v]) { Loc::Xmm(vx) => store_rbp_xmm(c, disp, vx), _ => let rv = get_gpr(c, sp, static_offs, plan.locs[v], RAX); store_rbp64(c, disp, rv) }
+                        match(plan.locs[v]) {
+                            Loc::Xmm(vx) => store_rbp_xmm(c, disp, vx),
+                            _ =>
+                                let rv = get_gpr(c, sp, static_offs, plan.locs[v], RAX);
+                                store_rbp64(c, disp, rv)
+                        }
                     } else {
                         let rv = get_gpr(c, sp, static_offs, plan.locs[v], RAX);
-                        if(sz <= 1) { store_rbp8(c, disp, rv) } else if(sz == 2) { store_rbp16(c, disp, rv) } else if(sz == 4) { store_rbp32(c, disp, rv) } else { store_rbp64(c, disp, rv) }
+                        if(sz <= 1) { store_rbp8(c, disp, rv) }
+                        else if(sz == 2) { store_rbp16(c, disp, rv) }
+                        else if(sz == 4) { store_rbp32(c, disp, rv) } else {
+                            store_rbp64(c, disp, rv)
+                        }
                     },
                 _ =>
-                    let (rp, rv) = (get_gpr(c, sp, static_offs, plan.locs[p], RCX), get_gpr(c, sp, static_offs, plan.locs[v], RAX));
-                    if(sz <= 1) { store_mem8(c, rp, rv) } else if(sz == 2) { store_mem16(c, rp, rv) } else if(sz == 4) { store_mem32(c, rp, rv) } else { store_mem64(c, rp, rv) }
+                    let (rp, rv) = (
+                        get_gpr(c, sp, static_offs, plan.locs[p], RCX),
+                        get_gpr(c, sp, static_offs, plan.locs[v], RAX)
+                    );
+                    if(sz <= 1) { store_mem8(c, rp, rv) }
+                    else if(sz == 2) { store_mem16(c, rp, rv) }
+                    else if(sz == 4) { store_mem32(c, rp, rv) } else { store_mem64(c, rp, rv) }
             },
-        SOp::Alloc(sz, _) => emit_load_gpr(c, sp, static_offs, RSI, plan.locs[sz]); mov_ri64(c, RDI, 1i64); call_sym(c, String::from("calloc")); emit_store_gpr(c, dloc, RAX),
-        SOp::Free(p) => emit_load_gpr(c, sp, static_offs, RDI, plan.locs[p]); call_sym(c, String::from("free")),
-        SOp::Realloc(p, sz, _) => emit_c_call_gprs(c, sp, static_offs, Vec::from_array([plan.locs[p], plan.locs[sz]]), "realloc"); emit_store_gpr(c, dloc, RAX),
-        SOp::Memcpy(d, s, n) => emit_c_call_gprs(c, sp, static_offs, Vec::from_array([plan.locs[d], plan.locs[s], plan.locs[n]]), "memmove"),
+        SOp::Alloc(sz, _) =>
+            emit_load_gpr(c, sp, static_offs, RSI, plan.locs[sz]);
+            mov_ri64(c, RDI, 1i64);
+            call_sym(c, String::from("calloc"));
+            emit_store_gpr(c, dloc, RAX),
+        SOp::Free(p) =>
+            emit_load_gpr(c, sp, static_offs, RDI, plan.locs[p]);
+            call_sym(c, String::from("free")),
+        SOp::Realloc(p, sz, _) =>
+            emit_c_call_gprs(
+                c,
+                sp,
+                static_offs,
+                Vec::from_array([plan.locs[p], plan.locs[sz]]),
+                "realloc"
+            );
+            emit_store_gpr(c, dloc, RAX),
+        SOp::Memcpy(d, s, n) =>
+            emit_c_call_gprs(
+                c,
+                sp,
+                static_offs,
+                Vec::from_array([plan.locs[d], plan.locs[s], plan.locs[n]]),
+                "memmove"
+            ),
         SOp::MemDiffer(a, b, n) =>
-            emit_c_call_gprs(c, sp, static_offs, Vec::from_array([plan.locs[a], plan.locs[b], plan.locs[n]]), "memcmp");
+            emit_c_call_gprs(
+                c,
+                sp,
+                static_offs,
+                Vec::from_array([plan.locs[a], plan.locs[b], plan.locs[n]]),
+                "memcmp"
+            );
             xor_rr(c, false, RCX, RCX); cmp_rr(c, false, RAX, RCX);
             with_gpr_dst(c, dloc) { c, r => setcc_r(c, CC_NE, r) },
-        SOp::F64Sqrt(a) => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_xmm_dst(c, dloc) { c, dx => sqrtsd_xx(c, dx, rx) },
+        SOp::F64Sqrt(a) =>
+            let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0);
+            with_xmm_dst(c, dloc) { c, dx => sqrtsd_xx(c, dx, rx) },
         SOp::Ctpop(a) =>
             let is64 = not(inst.ty is STy::I32);
             let l_lp = new_label(c);
             emit_load_gpr(c, sp, static_offs, RCX, plan.locs[a]);
-            if(not(is64)) { zext_rax_sz(c, 4); mov_rr(c, RAX, RCX); zext_rax_sz(c, 4); mov_rr(c, RCX, RAX) };
+            if(not(is64)) {
+                zext_rax_sz(c, 4);
+                mov_rr(c, RAX, RCX);
+                zext_rax_sz(c, 4);
+                mov_rr(c, RCX, RAX)
+            };
             xor_rr(c, false, RAX, RAX);
             test_rr(c, RCX, RCX); let p_dn = jcc_fwd(c, CC_E);
             bind_label(c, l_lp);
@@ -503,31 +839,115 @@ fn emit_x86_inst(
             with_gpr_dst(c, dloc) { c, r => lea_rip_sym(c, r, String::from(".rodata"), soff) },
         SOp::FnAddr(fi) =>
             if(fi < sp.fns.len()) { with_gpr_dst(c, dloc) { c, r => lea_rip_local(c, r, fi) } }
-            else { with_gpr_dst(c, dloc) { c, r => lea_rip_sym(c, r, String::from("main"), 0i64) } },
+            else {
+                with_gpr_dst(c, dloc) { c, r => lea_rip_sym(c, r, String::from("main"), 0i64) }
+            },
         SOp::GlobalAddr(gi) =>
-            let nm = if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else { String::from("glo3_main_result") };
+            let nm = if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else {
+                String::from("glo3_main_result")
+            };
             with_gpr_dst(c, dloc) { c, r => lea_rip_sym(c, r, clone(&nm), 0i64) },
-        SOp::TlsAddr(off) => tls_addr_rax(c, String::from("glo3_tls"), off); emit_store_gpr(c, dloc, RAX),
+        SOp::TlsAddr(off) =>
+            tls_addr_rax(c, String::from("glo3_tls"), off);
+            emit_store_gpr(c, dloc, RAX),
         SOp::AtomicFence => mfence(c),
-        SOp::AtomicLoad(p, sz) => let rp = get_gpr(c, sp, static_offs, plan.locs[p], RCX); load_mem_sz(c, RAX, rp, sz); emit_store_gpr(c, dloc, RAX),
-        SOp::AtomicStore(p, v, sz) => emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); xchg_mem(c, sz, RCX, RAX),
+        SOp::AtomicLoad(p, sz) =>
+            let rp = get_gpr(c, sp, static_offs, plan.locs[p], RCX);
+            load_mem_sz(c, RAX, rp, sz);
+            emit_store_gpr(c, dloc, RAX),
+        SOp::AtomicStore(p, v, sz) =>
+            emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]);
+            emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]);
+            xchg_mem(c, sz, RCX, RAX),
         SOp::AtomicCas(p, ev, nv, sz) =>
             let gd = Vec::from_array([Loc::Reg(RCX), Loc::Reg(RAX), Loc::Reg(RDX)]);
             let gs = Vec::from_array([plan.locs[p], plan.locs[ev], plan.locs[nv]]);
             emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, R11);
             lock_cmpxchg_mem(c, sz, RCX, RDX); zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
         SOp::AtomicRmw(op_v, p, v, sz) =>
-            emit_atomic_rmw_dispatch(c, sp, static_offs, plan.locs[op_v], plan.locs[p], plan.locs[v], sz);
+            emit_atomic_rmw_dispatch(
+                c,
+                sp,
+                static_offs,
+                plan.locs[op_v],
+                plan.locs[p],
+                plan.locs[v],
+                sz
+            );
             zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
-        SOp::Call(cid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, cid, None, false, SNO, inst.res, inst.ty),
-        SOp::CallExt(eid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, Some(if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") }), true, SNO, inst.res, inst.ty),
-        SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, None, false, fp, inst.res, inst.ty),
+        SOp::Call(cid, asp) =>
+            emit_sysv_call(
+                c,
+                sp,
+                static_offs,
+                f,
+                plan,
+                asp,
+                cid,
+                None,
+                false,
+                SNO,
+                inst.res,
+                inst.ty
+            ),
+        SOp::CallExt(eid, asp) =>
+            emit_sysv_call(
+                c,
+                sp,
+                static_offs,
+                f,
+                plan,
+                asp,
+                NO_FN_IDX,
+                Some(if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else {
+                    String::from("abort")
+                }),
+                true,
+                SNO,
+                inst.res,
+                inst.ty
+            ),
+        SOp::CallInd(fp, asp) =>
+            emit_sysv_call(
+                c,
+                sp,
+                static_offs,
+                f,
+                plan,
+                asp,
+                NO_FN_IDX,
+                None,
+                false,
+                fp,
+                inst.res,
+                inst.ty
+            ),
         SOp::GpuMem(k, asp) =>
-            let ld = fn(r: u8, i: usize) { emit_load_gpr(c, sp, static_offs, r, plan.locs[f.args[asp.start + i]]) };
-            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) { ld(RDX, 0); ld(RAX, 1); ld(RCX, 2); simd_sse_f32x4_bin(c, k - 46) }
-            else if((k == 49 or { k == 51 }) and { asp.len == 4 }) { ld(R11, 0); ld(RAX, 1); ld(RCX, 2); ld(RDX, 3); if(k == 49) { simd_sse_f32x4_fma(c) } else { simd_avx2_f32x8_fma(c) } }
-            else if(k == 50 and { asp.len == 2 }) { ld(RAX, 0); ld(RCX, 1); simd_sse_f32x4_dot(c); emit_store_xmm(c, dloc, XMM0) }
-            else { fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend")) },
+            let ld = fn(r: u8, i: usize) {
+                emit_load_gpr(c, sp, static_offs, r, plan.locs[f.args[asp.start + i]])
+            };
+            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
+                ld(RDX, 0);
+                ld(RAX, 1);
+                ld(RCX, 2);
+                simd_sse_f32x4_bin(c, k - 46)
+            }
+            else if((k == 49 or { k == 51 }) and { asp.len == 4 }) {
+                ld(R11, 0);
+                ld(RAX, 1);
+                ld(RCX, 2);
+                ld(RDX, 3);
+                if(k == 49) { simd_sse_f32x4_fma(c) } else { simd_avx2_f32x8_fma(c) }
+            }
+            else if(k == 50 and { asp.len == 2 }) {
+                ld(RAX, 0);
+                ld(RCX, 1);
+                simd_sse_f32x4_dot(c);
+                emit_store_xmm(c, dloc, XMM0)
+            }
+            else {
+                fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend"))
+            },
         _ => fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend"))
     }
 }
@@ -537,39 +957,59 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
     let nv = f.val_tys.len();
     let mut cnt = Vec::filled(nv, 0usize);
     let bump = fn(v: usize) { if(v < nv) { cnt[v] = cnt[v] + 1 }; };
-    for(0..rpo.len()) { ri =>
-        let blk = &f.blocks[rpo[ri]];
-        for(0..blk.insts.len()) { k =>
-            let inst = f.insts[blk.insts[k]];
-            if(not(inst.dead)) {
-                match(inst.op) {
-                    SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(p, _) => bump(p),
-                    SOp::Free(p) => bump(p), SOp::F64Sqrt(a) => bump(a), SOp::Ctpop(a) => bump(a),
-                    SOp::Bin(_, a, b) => bump(a); bump(b), SOp::CheckedBin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
-                    SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
-                    SOp::Alloc(a, b) => bump(a); bump(b), SOp::Select(a, b, cv) => bump(a); bump(b); bump(cv),
-                    SOp::Fma(a, b, cv) => bump(a); bump(b); bump(cv), SOp::Memcpy(a, b, n) => bump(a); bump(b); bump(n),
-                    SOp::Realloc(a, b, n) => bump(a); bump(b); bump(n), SOp::MemDiffer(a, b, n) => bump(a); bump(b); bump(n),
-                    SOp::AtomicLoad(p, _) => bump(p), SOp::AtomicStore(p, v, _) => bump(p); bump(v),
-                    SOp::AtomicCas(p, e, x, _) => bump(p); bump(e); bump(x), SOp::AtomicRmw(op, p, v, _) => bump(op); bump(p); bump(v),
-                    SOp::Call(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
-                    SOp::CallExt(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
-                    SOp::GpuMem(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
-                    SOp::CallInd(fp, sp) => bump(fp); for(0..sp.len) { i => bump(f.args[sp.start + i]) },
-                    _ => ()
-                }
+    for(0..rpo.len()) {
+        ri =>
+            let blk = &f.blocks[rpo[ri]];
+            for(0..blk.insts.len()) {
+                k =>
+                    let inst = f.insts[blk.insts[k]];
+                    if(not(inst.dead)) {
+                        match(inst.op) {
+                            SOp::Copy(a) => bump(a),
+                            SOp::Cast(_, a) => bump(a),
+                            SOp::Load(p, _) => bump(p),
+                            SOp::Free(p) => bump(p),
+                            SOp::F64Sqrt(a) => bump(a),
+                            SOp::Ctpop(a) => bump(a),
+                            SOp::Bin(_, a, b) => bump(a); bump(b),
+                            SOp::CheckedBin(_, a, b) => bump(a); bump(b),
+                            SOp::Cmp(_, a, b) => bump(a); bump(b),
+                            SOp::PtrAdd(a, b) => bump(a); bump(b),
+                            SOp::Store(a, b, _) => bump(a); bump(b),
+                            SOp::Alloc(a, b) => bump(a); bump(b),
+                            SOp::Select(a, b, cv) => bump(a); bump(b); bump(cv),
+                            SOp::Fma(a, b, cv) => bump(a); bump(b); bump(cv),
+                            SOp::Memcpy(a, b, n) => bump(a); bump(b); bump(n),
+                            SOp::Realloc(a, b, n) => bump(a); bump(b); bump(n),
+                            SOp::MemDiffer(a, b, n) => bump(a); bump(b); bump(n),
+                            SOp::AtomicLoad(p, _) => bump(p),
+                            SOp::AtomicStore(p, v, _) => bump(p); bump(v),
+                            SOp::AtomicCas(p, e, x, _) => bump(p); bump(e); bump(x),
+                            SOp::AtomicRmw(op, p, v, _) => bump(op); bump(p); bump(v),
+                            SOp::Call(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
+                            SOp::CallExt(_, sp) =>
+                                for(0..sp.len) { i => bump(f.args[sp.start + i]) },
+                            SOp::GpuMem(_, sp) =>
+                                for(0..sp.len) { i => bump(f.args[sp.start + i]) },
+                            SOp::CallInd(fp, sp) =>
+                                bump(fp);
+                                for(0..sp.len) { i => bump(f.args[sp.start + i]) },
+                            _ => ()
+                        }
+                    };
             };
-        };
-        match(blk.term) {
-            STerm::Ret(v) => if(v != SNO) { bump(v) };,
-            STerm::Br(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
-            STerm::CondBr(cv, _, tsp, _, fsp) =>
-                bump(cv);
-                for(0..tsp.len) { i => bump(f.args[tsp.start + i]) };
-                for(0..fsp.len) { i => bump(f.args[fsp.start + i]) },
-            STerm::Switch(v, _, dsp, _) => bump(v); for(0..dsp.len) { i => bump(f.args[dsp.start + i]) },
-            STerm::Unreachable => ()
-        }
+            match(blk.term) {
+                STerm::Ret(v) => if(v != SNO) { bump(v) };,
+                STerm::Br(_, sp) => for(0..sp.len) { i => bump(f.args[sp.start + i]) },
+                STerm::CondBr(cv, _, tsp, _, fsp) =>
+                    bump(cv);
+                    for(0..tsp.len) { i => bump(f.args[tsp.start + i]) };
+                    for(0..fsp.len) { i => bump(f.args[fsp.start + i]) },
+                STerm::Switch(v, _, dsp, _) =>
+                    bump(v);
+                    for(0..dsp.len) { i => bump(f.args[dsp.start + i]) },
+                STerm::Unreachable => ()
+            }
     };
     cnt
 }
@@ -577,20 +1017,35 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
 fn emit_epilogue(c: &mut CodeBuf, plan: &RegPlan, no_frame: Bool) {
     if(not(no_frame)) {
         let k = plan.saved_gprs.len();
-        if(plan.local_sz > 0) { if(k == 0) { mov_rr(c, RSP, RBP) } else { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) } };
+        if(plan.local_sz > 0) {
+            if(k == 0) { mov_rr(c, RSP, RBP) } else { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) }
+        };
         for(0..k) { i => pop_r(c, plan.saved_gprs[k - 1 - i]) }; pop_r(c, RBP)
     };
     ret_op(c)
 }
 
-fn emit_cond_jcc(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, fused_ii: usize, fused_cc: u8, cv: usize, invert: Bool, target: usize) {
+fn emit_cond_jcc(
+    c: &mut CodeBuf,
+    sp: &SProg,
+    static_offs: &Vec<usize>,
+    f: &SFn,
+    plan: &RegPlan,
+    fused_ii: usize,
+    fused_cc: u8,
+    cv: usize,
+    invert: Bool,
+    target: usize
+) {
     if(fused_ii != SNO) {
         match(f.insts[fused_ii].op) {
             SOp::Cmp(_, a, b) =>
                 let ra = get_gpr(c, sp, static_offs, plan.locs[a], RAX);
                 match(imm_i32(plan.locs[b])) {
                     Some(k) => alu_ri(c, is_64_ty(f.val_tys[a]), 7u8, ra, k),
-                    None => let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX); cmp_rr(c, is_64_ty(f.val_tys[a]), ra, rb)
+                    None =>
+                        let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX);
+                        cmp_rr(c, is_64_ty(f.val_tys[a]), ra, rb)
                 };
                 jcc_lbl(c, if(invert) { int_xor(fused_cc, 1u8) } else { fused_cc }, target),
             _ => ()
@@ -603,83 +1058,172 @@ fn emit_cond_jcc(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn,
 }
 
 fn emit_x86_blocks(
-    c: &mut CodeBuf, sp: &SProg, f: &SFn, plan: &RegPlan, use_cnt: &Vec<usize>, bb_lbls: &Vec<usize>, static_offs: &Vec<usize>, no_frame: Bool
+    c: &mut CodeBuf,
+    sp: &SProg,
+    f: &SFn,
+    plan: &RegPlan,
+    use_cnt: &Vec<usize>,
+    bb_lbls: &Vec<usize>,
+    static_offs: &Vec<usize>,
+    no_frame: Bool
 ) / {X86Err} {
     let nl = plan.rpo.len();
-    for(0..nl) { ri =>
-        let bi = plan.rpo[ri];
-        let next_bb = if(ri + 1 < nl) { plan.rpo[ri + 1] } else { SNO };
-        let blk = &f.blocks[bi];
-        bind_label(c, bb_lbls[bi]);
+    for(0..nl) {
+        ri =>
+            let bi = plan.rpo[ri];
+            let next_bb = if(ri + 1 < nl) { plan.rpo[ri + 1] } else { SNO };
+            let blk = &f.blocks[bi];
+            bind_label(c, bb_lbls[bi]);
 
-        // Check if last live inst is a single-use integer Cmp fused directly with CondBr!
-        let mut fused_ii = SNO;
-        let mut fused_cc = CC_NE;
-        match(blk.term) {
-            STerm::CondBr(cv, _, _, _, _) =>
-                if(cv < use_cnt.len() and { use_cnt[cv] == 1 } and { blk.insts.len() > 0 }) {
-                    let li = blk.insts[blk.insts.len() - 1];
-                    let linst = f.insts[li];
-                    if(not(linst.dead) and { linst.res == cv }) {
-                        match(linst.op) {
-                            SOp::Cmp(cop, a, _) => if(not(is_fp_ty(f.val_tys[a]))) { fused_ii = li; fused_cc = int_cmp_cc(cop) };,
-                            _ => ()
+            // Check if last live inst is a single-use integer Cmp fused directly with CondBr!
+            let mut fused_ii = SNO;
+            let mut fused_cc = CC_NE;
+            match(blk.term) {
+                STerm::CondBr(cv, _, _, _, _) =>
+                    if(cv < use_cnt.len() and { use_cnt[cv] == 1 } and { blk.insts.len() > 0 }) {
+                        let li = blk.insts[blk.insts.len() - 1];
+                        let linst = f.insts[li];
+                        if(not(linst.dead) and { linst.res == cv }) {
+                            match(linst.op) {
+                                SOp::Cmp(cop, a, _) =>
+                                    if(not(is_fp_ty(f.val_tys[a]))) {
+                                        fused_ii = li;
+                                        fused_cc = int_cmp_cc(cop)
+                                    };,
+                                _ => ()
+                            }
+                        };
+                    };,
+                _ => ()
+            };
+
+            for(0..blk.insts.len()) {
+                k =>
+                    let ii = blk.insts[k];
+                    if(ii != fused_ii) { emit_x86_inst(c, sp, f, plan, static_offs, ii) };
+            };
+
+            match(blk.term) {
+                STerm::Unreachable => ud2(c),
+                STerm::Ret(v) =>
+                    if(v != SNO) {
+                        if(is_fp_ty(f.val_tys[v])) {
+                            emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[v])
                         }
+                        else { emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]) }
                     };
-                };,
-            _ => ()
-        };
-
-        for(0..blk.insts.len()) { k =>
-            let ii = blk.insts[k];
-            if(ii != fused_ii) { emit_x86_inst(c, sp, f, plan, static_offs, ii) };
-        };
-
-        match(blk.term) {
-            STerm::Unreachable => ud2(c),
-            STerm::Ret(v) =>
-                if(v != SNO) {
-                    if(is_fp_ty(f.val_tys[v])) { emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[v]) }
-                    else { emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]) }
-                };
-                emit_epilogue(c, plan, no_frame),
-            STerm::Br(tb, asp) =>
-                emit_edge_moves(c, sp, static_offs, f, plan, tb, asp);
-                if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };,
-            STerm::CondBr(cv, tb, tsp, fb, fsp) =>
-                let (t_empty, f_empty) = (tsp.len == 0, fsp.len == 0);
-                if(t_empty and { f_empty }) {
-                    if(fb == next_bb) { emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, false, bb_lbls[tb]) }
-                    else if(tb == next_bb) { emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, true, bb_lbls[fb]) }
-                    else { emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, false, bb_lbls[tb]); jmp_lbl(c, bb_lbls[fb]) }
-                } else if(f_empty) {
-                    emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, true, bb_lbls[fb]);
-                    emit_edge_moves(c, sp, static_offs, f, plan, tb, tsp);
-                    if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };
-                } else if(t_empty) {
-                    emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, false, bb_lbls[tb]);
-                    emit_edge_moves(c, sp, static_offs, f, plan, fb, fsp);
-                    if(fb != next_bb) { jmp_lbl(c, bb_lbls[fb]) };
-                } else {
-                    let l_true = new_label(c);
-                    emit_cond_jcc(c, sp, static_offs, f, plan, fused_ii, fused_cc, cv, false, l_true);
-                    emit_edge_moves(c, sp, static_offs, f, plan, fb, fsp);
-                    jmp_lbl(c, bb_lbls[fb]);
-                    bind_label(c, l_true);
-                    emit_edge_moves(c, sp, static_offs, f, plan, tb, tsp);
-                    if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };
-                },
-            STerm::Switch(vv, db, dsp, cs) =>
-                let rv = get_gpr(c, sp, static_offs, plan.locs[vv], RAX);
-                for(0..cs.len) { j =>
-                    let (cv, tb) = f.sw_cases[cs.start + j];
-                    if(fits_i32(cv)) { alu_ri(c, true, 7u8, rv, cv as i32) }
-                    else { mov_ri64(c, RCX, cv); cmp_rr(c, true, rv, RCX) };
-                    jcc_lbl(c, CC_E, bb_lbls[tb])
-                };
-                emit_edge_moves(c, sp, static_offs, f, plan, db, dsp);
-                if(db != next_bb) { jmp_lbl(c, bb_lbls[db]) };
-        }
+                    emit_epilogue(c, plan, no_frame),
+                STerm::Br(tb, asp) =>
+                    emit_edge_moves(c, sp, static_offs, f, plan, tb, asp);
+                    if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };,
+                STerm::CondBr(cv, tb, tsp, fb, fsp) =>
+                    let (t_empty, f_empty) = (tsp.len == 0, fsp.len == 0);
+                    if(t_empty and { f_empty }) {
+                        if(fb == next_bb) {
+                            emit_cond_jcc(
+                                c,
+                                sp,
+                                static_offs,
+                                f,
+                                plan,
+                                fused_ii,
+                                fused_cc,
+                                cv,
+                                false,
+                                bb_lbls[tb]
+                            )
+                        }
+                        else if(tb == next_bb) {
+                            emit_cond_jcc(
+                                c,
+                                sp,
+                                static_offs,
+                                f,
+                                plan,
+                                fused_ii,
+                                fused_cc,
+                                cv,
+                                true,
+                                bb_lbls[fb]
+                            )
+                        }
+                        else {
+                            emit_cond_jcc(
+                                c,
+                                sp,
+                                static_offs,
+                                f,
+                                plan,
+                                fused_ii,
+                                fused_cc,
+                                cv,
+                                false,
+                                bb_lbls[tb]
+                            );
+                            jmp_lbl(c, bb_lbls[fb])
+                        }
+                    } else if(f_empty) {
+                        emit_cond_jcc(
+                            c,
+                            sp,
+                            static_offs,
+                            f,
+                            plan,
+                            fused_ii,
+                            fused_cc,
+                            cv,
+                            true,
+                            bb_lbls[fb]
+                        );
+                        emit_edge_moves(c, sp, static_offs, f, plan, tb, tsp);
+                        if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };
+                    } else if(t_empty) {
+                        emit_cond_jcc(
+                            c,
+                            sp,
+                            static_offs,
+                            f,
+                            plan,
+                            fused_ii,
+                            fused_cc,
+                            cv,
+                            false,
+                            bb_lbls[tb]
+                        );
+                        emit_edge_moves(c, sp, static_offs, f, plan, fb, fsp);
+                        if(fb != next_bb) { jmp_lbl(c, bb_lbls[fb]) };
+                    } else {
+                        let l_true = new_label(c);
+                        emit_cond_jcc(
+                            c,
+                            sp,
+                            static_offs,
+                            f,
+                            plan,
+                            fused_ii,
+                            fused_cc,
+                            cv,
+                            false,
+                            l_true
+                        );
+                        emit_edge_moves(c, sp, static_offs, f, plan, fb, fsp);
+                        jmp_lbl(c, bb_lbls[fb]);
+                        bind_label(c, l_true);
+                        emit_edge_moves(c, sp, static_offs, f, plan, tb, tsp);
+                        if(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) };
+                    },
+                STerm::Switch(vv, db, dsp, cs) =>
+                    let rv = get_gpr(c, sp, static_offs, plan.locs[vv], RAX);
+                    for(0..cs.len) {
+                        j =>
+                            let (cv, tb) = f.sw_cases[cs.start + j];
+                            if(fits_i32(cv)) { alu_ri(c, true, 7u8, rv, cv as i32) }
+                            else { mov_ri64(c, RCX, cv); cmp_rr(c, true, rv, RCX) };
+                            jcc_lbl(c, CC_E, bb_lbls[tb])
+                    };
+                    emit_edge_moves(c, sp, static_offs, f, plan, db, dsp);
+                    if(db != next_bb) { jmp_lbl(c, bb_lbls[db]) };
+            }
     }
 }
 
@@ -703,7 +1247,8 @@ fn emit_x86_fn_body_res(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<
 fn emit_x86_fn_body(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<usize>) / {X86Err} {
     let plan = allocate_regs(f);
     let use_cnt = count_val_uses(f, &plan.rpo);
-    let no_frame = not(plan.has_calls) and { plan.local_sz == 0 } and { plan.saved_gprs.len() == 0 } and { f.params.len() <= 6 };
+    let no_frame = not(plan.has_calls) and { plan.local_sz == 0 } and { plan.saved_gprs.len() == 0 }
+        and { f.params.len() <= 6 };
 
     // 5-byte single-instruction NOP (`0F 1F 44 00 00`): 0-cycle live-patchable function entry!
     nop5(c);
@@ -720,15 +1265,40 @@ fn emit_x86_fn_body(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<usiz
     let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
     let (mut gd, mut gs, mut xd, mut xs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut gi, mut xi, mut stk_i) = (0usize, 0usize, 0usize);
-    for(0..f.params.len()) { i =>
-        let pv = f.params[i];
-        if(is_fp_ty(f.val_tys[pv])) {
-            if(xi < 8) { if(plan.used[pv]) { Vec::push(&mut xd, plan.locs[pv]); Vec::push(&mut xs, Loc::Xmm(xi as u8)) }; xi = xi + 1 }
-            else { if(plan.used[pv]) { Vec::push(&mut xd, plan.locs[pv]); Vec::push(&mut xs, Loc::Spill(16i32 + (stk_i * 8) as i32)) }; stk_i = stk_i + 1 }
-        } else {
-            if(gi < 6) { if(plan.used[pv]) { Vec::push(&mut gd, plan.locs[pv]); Vec::push(&mut gs, Loc::Reg(gpr_regs[gi])) }; gi = gi + 1 }
-            else { if(plan.used[pv]) { Vec::push(&mut gd, plan.locs[pv]); Vec::push(&mut gs, Loc::Spill(16i32 + (stk_i * 8) as i32)) }; stk_i = stk_i + 1 }
-        }
+    for(0..f.params.len()) {
+        i =>
+            let pv = f.params[i];
+            if(is_fp_ty(f.val_tys[pv])) {
+                if(xi < 8) {
+                    if(plan.used[pv]) {
+                        Vec::push(&mut xd, plan.locs[pv]);
+                        Vec::push(&mut xs, Loc::Xmm(xi as u8))
+                    };
+                    xi = xi + 1
+                }
+                else {
+                    if(plan.used[pv]) {
+                        Vec::push(&mut xd, plan.locs[pv]);
+                        Vec::push(&mut xs, Loc::Spill(16i32 + (stk_i * 8) as i32))
+                    };
+                    stk_i = stk_i + 1
+                }
+            } else {
+                if(gi < 6) {
+                    if(plan.used[pv]) {
+                        Vec::push(&mut gd, plan.locs[pv]);
+                        Vec::push(&mut gs, Loc::Reg(gpr_regs[gi]))
+                    };
+                    gi = gi + 1
+                }
+                else {
+                    if(plan.used[pv]) {
+                        Vec::push(&mut gd, plan.locs[pv]);
+                        Vec::push(&mut gs, Loc::Spill(16i32 + (stk_i * 8) as i32))
+                    };
+                    stk_i = stk_i + 1
+                }
+            }
     };
     emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, RAX);
     emit_parallel_moves(c, sp, static_offs, &xd, &xs, true, XMM15);
@@ -737,7 +1307,10 @@ fn emit_x86_fn_body(c: &mut CodeBuf, sp: &SProg, f: &SFn, static_offs: &Vec<usiz
     emit_x86_blocks(c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs, no_frame)
 }
 
-fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec<usize>) -> (Vec<FnCode>, String) {
+fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec<usize>) -> (
+    Vec<FnCode>,
+    String
+) {
     if(not(par) or { hi - lo <= 64 }) {
         let (mut out, mut err) = (Vec::with_capacity(hi - lo), String::new());
         handle {
@@ -749,10 +1322,24 @@ fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec
         (out, err)
     } else {
         let mid = lo + (hi - lo) / 2;
-        let ((mut lout, mut lerr), (mut rout, mut rerr)) = ((Vec::new(), String::new()), (Vec::new(), String::new()));
+        let ((mut lout, mut lerr), (mut rout, mut rerr)) = (
+            (Vec::new(), String::new()),
+            (Vec::new(), String::new())
+        );
+        // SAFETY: Both parallel closures touch disjoint output slices/ranges with immutable shared inputs.
         unsafe { par_join(
-            fn() -> i64 { let r = emit_x86_range(lo, mid, true, sp, static_offs); lout = r.0; lerr = r.1; 0 },
-            fn() -> i64 { let r = emit_x86_range(mid, hi, true, sp, static_offs); rout = r.0; rerr = r.1; 0 }
+            fn() -> i64 {
+                let r = emit_x86_range(lo, mid, true, sp, static_offs);
+                lout = r.0;
+                lerr = r.1;
+                0
+            },
+            fn() -> i64 {
+                let r = emit_x86_range(mid, hi, true, sp, static_offs);
+                rout = r.0;
+                rerr = r.1;
+                0
+            }
         ) };
         if(not(lerr.is_empty())) { (Vec::new(), lerr) }
         else if(not(rerr.is_empty())) { (Vec::new(), rerr) }
@@ -765,12 +1352,18 @@ fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec
 fn build_rodata(sp: &SProg) -> (Vec<u8>, Vec<usize>) {
     let mut rodata: Vec<u8> = Vec::new();
     let mut static_offs: Vec<usize> = Vec::with_capacity(sp.statics.len());
-    for(0..sp.statics.len()) { i =>
-        while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
-        Vec::push(&mut static_offs, rodata.len());
-        let st = &sp.statics[i];
-        if(st.len() > 0) { unsafe { vec_append_raw(&mut rodata, ptr_mut_address(Vec::as_mut_ptr(st)), st.len()) } };
-        Vec::push(&mut rodata, 0u8)
+    for(0..sp.statics.len()) {
+        i =>
+            while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
+            Vec::push(&mut static_offs, rodata.len());
+            let st = &sp.statics[i];
+            if(st.len() > 0) {
+                // SAFETY: Source `Vec<u8>` buffer is valid and non-overlapping with destination `Vec<u8>`.
+                unsafe {
+                    vec_append_raw(&mut rodata, ptr_mut_address(Vec::as_mut_ptr(st)), st.len())
+                }
+            };
+            Vec::push(&mut rodata, 0u8)
     };
     (rodata, static_offs)
 }
@@ -778,39 +1371,78 @@ fn build_rodata(sp: &SProg) -> (Vec<u8>, Vec<usize>) {
 fn make_c_main_code(target_sym: String) -> FnCode {
     let mut mc = new_code_buf_cap(64);
     let h = OpenX86Fn { name: String::from("main"), start_off: 0, is_global: true };
-    push_r(&mut mc, RBP); mov_rr(&mut mc, RBP, RSP); call_sym(&mut mc, target_sym); pop_r(&mut mc, RBP); ret_op(&mut mc);
+    push_r(&mut mc, RBP);
+    mov_rr(&mut mc, RBP, RSP);
+    call_sym(&mut mc, target_sym);
+    pop_r(&mut mc, RBP);
+    ret_op(&mut mc);
     close_x86_fn_code(mc, h)
 }
 fn add_bss_and_tls_syms(sp: &SProg, syms: &mut Vec<ElfSym>, sharded: Bool) -> (usize, usize) {
     let mut bss_sz = 0usize;
-    for(0..sp.globals.len()) { i =>
-        let g = &sp.globals[i];
-        bss_sz = ((bss_sz + 7) / 8) * 8;
-        Vec::push(syms, ElfSym { name: clone(&g.name), sec: 8u16, off: bss_sz as u64, size: g.size as u64, is_global: if(sharded) { true } else { g.is_global }, is_hidden: sharded and { not(g.is_global) }, is_func: false, is_tls: false });
-        bss_sz = bss_sz + (if(g.size > 0) { g.size } else { 8 })
+    for(0..sp.globals.len()) {
+        i =>
+            let g = &sp.globals[i];
+            bss_sz = ((bss_sz + 7) / 8) * 8;
+            Vec::push(
+                syms,
+                ElfSym {
+                    name: clone(&g.name),
+                    sec: 8u16,
+                    off: bss_sz as u64,
+                    size: g.size as u64,
+                    is_global: if(sharded) { true } else { g.is_global },
+                    is_hidden: sharded and { not(g.is_global) },
+                    is_func: false,
+                    is_tls: false
+                }
+            );
+            bss_sz = bss_sz + (if(g.size > 0) { g.size } else { 8 })
     };
     let tbss_sz = if(sp.has_tls) {
-        Vec::push(syms, ElfSym { name: String::from("glo3_tls"), sec: 9u16, off: 0u64, size: 64u64, is_global: sharded, is_hidden: sharded, is_func: false, is_tls: true }); 64usize
+        Vec::push(
+            syms,
+            ElfSym {
+                name: String::from("glo3_tls"),
+                sec: 9u16,
+                off: 0u64,
+                size: 64u64,
+                is_global: sharded,
+                is_hidden: sharded,
+                is_func: false,
+                is_tls: true
+            }
+        );
+        64usize
     } else { 0usize };
     (bss_sz, tbss_sz)
 }
 fn layout_text_codes(fcodes: &Vec<FnCode>) -> (Vec<usize>, Vec<u8>) {
     let nf = fcodes.len();
     let (mut fn_off, mut cur_off) = (Vec::with_capacity(nf), 0usize);
-    for(0..nf) { i =>
-        let r = cur_off % 16; if(r != 0) { cur_off = cur_off + (16 - r) };
-        Vec::push(&mut fn_off, cur_off); cur_off = cur_off + fcodes[i].bytes.len()
+    for(0..nf) {
+        i =>
+            let r = cur_off % 16; if(r != 0) { cur_off = cur_off + (16 - r) };
+            Vec::push(&mut fn_off, cur_off); cur_off = cur_off + fcodes[i].bytes.len()
     };
     let mut text: Vec<u8> = Vec::with_capacity(cur_off + 16);
-    for(0..nf) { i =>
-        while({ text.len() < fn_off[i] }) { Vec::push(&mut text, 144u8) };
-        let bs = &fcodes[i].bytes;
-        if(bs.len() > 0) { unsafe { vec_append_raw(&mut text, ptr_mut_address(Vec::as_mut_ptr(bs)), bs.len()) } };
+    for(0..nf) {
+        i =>
+            while({ text.len() < fn_off[i] }) { Vec::push(&mut text, 144u8) };
+            let bs = &fcodes[i].bytes;
+            if(bs.len() > 0) {
+                // SAFETY: Source `Vec<u8>` buffer is valid and non-overlapping with destination `Vec<u8>`.
+                unsafe { vec_append_raw(&mut text, ptr_mut_address(Vec::as_mut_ptr(bs)), bs.len()) }
+            };
     };
     (fn_off, text)
 }
 
-pub fn emit_x86_sprog_with_meta(sp: &SProg, lib_mode: Bool, meta_bytes: &Vec<u8>) -> Result<Vec<u8>, String> {
+pub fn emit_x86_sprog_with_meta(
+    sp: &SProg,
+    lib_mode: Bool,
+    meta_bytes: &Vec<u8>
+) -> Result<Vec<u8>, String> {
     let (rodata, static_offs) = build_rodata(sp);
     let mut syms: Vec<ElfSym> = Vec::new();
     let (bss_sz, tbss_sz) = add_bss_and_tls_syms(sp, &mut syms, false);
@@ -824,22 +1456,62 @@ pub fn emit_x86_sprog_with_meta(sp: &SProg, lib_mode: Bool, meta_bytes: &Vec<u8>
     let nf = fcodes.len();
     // Emit ELF symbols for ALL functions (global for pub/C-export, local for internal)
     // so live hotpatching can resolve every function's linked runtime address via `.symtab`.
-    for(0..nf) { i =>
-        let fc = &fcodes[i];
-        Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: fn_off[i] as u64, size: fc.bytes.len() as u64, is_global: fc.is_global, is_hidden: false, is_func: true, is_tls: false })
+    for(0..nf) {
+        i =>
+            let fc = &fcodes[i];
+            Vec::push(
+                &mut syms,
+                ElfSym {
+                    name: clone(&fc.name),
+                    sec: 1u16,
+                    off: fn_off[i] as u64,
+                    size: fc.bytes.len() as u64,
+                    is_global: fc.is_global,
+                    is_hidden: false,
+                    is_func: true,
+                    is_tls: false
+                }
+            )
     };
     let mut relocs: Vec<Reloc> = Vec::new();
-    for(0..nf) { i =>
-        let base = fn_off[i];
-        let rs = &fcodes[i].relocs;
-        for(0..rs.len()) { j =>
-            let (r, abs_off) = (&rs[j], base + rs[j].off);
-            if(r.fn_idx < nf) {
-                let disp = (fn_off[r.fn_idx] as i64) + r.addend - (abs_off as i64);
-                if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) { patch_i32_le(&mut text, abs_off, disp as i32) }
-                else { let fcnm = &fcodes[r.fn_idx].name; Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(fcnm), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
-            } else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
-        }
+    for(0..nf) {
+        i =>
+            let base = fn_off[i];
+            let rs = &fcodes[i].relocs;
+            for(0..rs.len()) {
+                j =>
+                    let (r, abs_off) = (&rs[j], base + rs[j].off);
+                    if(r.fn_idx < nf) {
+                        let disp = (fn_off[r.fn_idx] as i64) + r.addend - (abs_off as i64);
+                        if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) {
+                            patch_i32_le(&mut text, abs_off, disp as i32)
+                        }
+                        else {
+                            let fcnm = &fcodes[r.fn_idx].name;
+                            Vec::push(
+                                &mut relocs,
+                                Reloc {
+                                    off: abs_off,
+                                    sym: clone(fcnm),
+                                    fn_idx: NO_FN_IDX,
+                                    rtype: r.rtype,
+                                    addend: r.addend
+                                }
+                            )
+                        }
+                    } else {
+                        Vec::push(
+                            &mut relocs,
+                            Reloc {
+                                off: abs_off,
+                                sym: clone(&r.sym),
+                                fn_idx: NO_FN_IDX,
+                                rtype: r.rtype,
+                                addend: r.addend
+                            }
+                        )
+                    }
+            }
     };
     Ok(write_elf64_o_meta(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms, meta_bytes))
 }
@@ -857,26 +1529,66 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     };
     let (fn_off, mut text) = layout_text_codes(&fcodes);
     let nf = fcodes.len();
-    for(0..nf) { i =>
-        let fc = &fcodes[i];
-        Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: fn_off[i] as u64, size: fc.bytes.len() as u64, is_global: fc.is_global, is_hidden: false, is_func: true, is_tls: false })
+    for(0..nf) {
+        i =>
+            let fc = &fcodes[i];
+            Vec::push(
+                &mut syms,
+                ElfSym {
+                    name: clone(&fc.name),
+                    sec: 1u16,
+                    off: fn_off[i] as u64,
+                    size: fc.bytes.len() as u64,
+                    is_global: fc.is_global,
+                    is_hidden: false,
+                    is_func: true,
+                    is_tls: false
+                }
+            )
     };
     let fn_syms: Vec<String> = map_n(n_user) { i => clone(&fcodes[i].name) };
     let fn_offs: Vec<usize> = map_n(n_user) { i => fn_off[i] };
     let fn_sizes: Vec<usize> = map_n(n_user) { i => fcodes[i].bytes.len() };
     let meta_bytes = build_auto_meta_bytes(sp, &fn_syms, &fn_offs, &fn_sizes, lib_mode);
     let mut relocs: Vec<Reloc> = Vec::new();
-    for(0..nf) { i =>
-        let base = fn_off[i];
-        let rs = &fcodes[i].relocs;
-        for(0..rs.len()) { j =>
-            let (r, abs_off) = (&rs[j], base + rs[j].off);
-            if(r.fn_idx < nf) {
-                let disp = (fn_off[r.fn_idx] as i64) + r.addend - (abs_off as i64);
-                if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) { patch_i32_le(&mut text, abs_off, disp as i32) }
-                else { let fcnm = &fcodes[r.fn_idx].name; Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(fcnm), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
-            } else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
-        }
+    for(0..nf) {
+        i =>
+            let base = fn_off[i];
+            let rs = &fcodes[i].relocs;
+            for(0..rs.len()) {
+                j =>
+                    let (r, abs_off) = (&rs[j], base + rs[j].off);
+                    if(r.fn_idx < nf) {
+                        let disp = (fn_off[r.fn_idx] as i64) + r.addend - (abs_off as i64);
+                        if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) {
+                            patch_i32_le(&mut text, abs_off, disp as i32)
+                        }
+                        else {
+                            let fcnm = &fcodes[r.fn_idx].name;
+                            Vec::push(
+                                &mut relocs,
+                                Reloc {
+                                    off: abs_off,
+                                    sym: clone(fcnm),
+                                    fn_idx: NO_FN_IDX,
+                                    rtype: r.rtype,
+                                    addend: r.addend
+                                }
+                            )
+                        }
+                    } else {
+                        Vec::push(
+                            &mut relocs,
+                            Reloc {
+                                off: abs_off,
+                                sym: clone(&r.sym),
+                                fn_idx: NO_FN_IDX,
+                                rtype: r.rtype,
+                                addend: r.addend
+                            }
+                        )
+                    }
+            }
     };
     Ok(write_elf64_o_meta(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms, &meta_bytes))
 }
@@ -885,7 +1597,10 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
 // whose symbols are exported under `patch_sym_names` and whose references to
 // unpatched functions resolve to their live binary symbol names via `live_sym_map`.
 pub fn emit_x86_patch_o(
-    sp: &SProg, patch_fn_ids: &Vec<usize>, patch_sym_names: &Vec<String>, live_sym_map: &HashMap<usize, String>
+    sp: &SProg,
+    patch_fn_ids: &Vec<usize>,
+    patch_sym_names: &Vec<String>,
+    live_sym_map: &HashMap<usize, String>
 ) -> Result<Vec<u8>, String> {
     let (rodata, static_offs) = build_rodata(sp);
     let cnt = patch_fn_ids.len();
@@ -893,41 +1608,88 @@ pub fn emit_x86_patch_o(
     for(0..cnt) { li => HashMap::insert(&mut id_to_local, patch_fn_ids[li], li); () };
     let (mut fcodes, mut err): (Vec<FnCode>, String) = (Vec::with_capacity(cnt), String::new());
     handle {
-        for(0..cnt) { li =>
-            let fi = patch_fn_ids[li];
-            Vec::push(&mut fcodes, emit_x86_fn_code(sp, &sp.fns[fi], &static_offs))
+        for(0..cnt) {
+            li =>
+                let fi = patch_fn_ids[li];
+                Vec::push(&mut fcodes, emit_x86_fn_code(sp, &sp.fns[fi], &static_offs))
         }
     }() { _ => (), fail_x86(msg) => err = msg };
     if(not(err.is_empty())) { return(Err(err), @emit_x86_patch_o) };
     let (fn_off, mut text) = layout_text_codes(&fcodes);
     let mut syms: Vec<ElfSym> = Vec::with_capacity(cnt);
-    for(0..cnt) { li =>
-        let nm = if(li < patch_sym_names.len()) { clone(&patch_sym_names[li]) } else { clone(&fcodes[li].name) };
-        Vec::push(&mut syms, ElfSym { name: nm, sec: 1u16, off: fn_off[li] as u64, size: fcodes[li].bytes.len() as u64, is_global: true, is_hidden: false, is_func: true, is_tls: false })
+    for(0..cnt) {
+        li =>
+            let nm = if(li < patch_sym_names.len()) { clone(&patch_sym_names[li]) } else {
+                clone(&fcodes[li].name)
+            };
+            Vec::push(
+                &mut syms,
+                ElfSym {
+                    name: nm,
+                    sec: 1u16,
+                    off: fn_off[li] as u64,
+                    size: fcodes[li].bytes.len() as u64,
+                    is_global: true,
+                    is_hidden: false,
+                    is_func: true,
+                    is_tls: false
+                }
+            )
     };
     let mut relocs: Vec<Reloc> = Vec::new();
-    for(0..cnt) { li =>
-        let base = fn_off[li];
-        let rs = &fcodes[li].relocs;
-        for(0..rs.len()) { j =>
-            let (r, abs_off) = (&rs[j], base + rs[j].off);
-            if(r.fn_idx < sp.fns.len()) {
-                match(HashMap::get(&id_to_local, &r.fn_idx)) {
-                    Some(tli) =>
-                        let disp = (fn_off[*tli] as i64) + r.addend - (abs_off as i64);
-                        if(fits_i32(disp)) { patch_i32_le(&mut text, abs_off, disp as i32) }
-                        else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&patch_sym_names[*tli]), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) },
-                    None =>
-                        let target_sym = match(HashMap::get(live_sym_map, &r.fn_idx)) {
-                            Some(s) => clone(s),
-                            None => fn_sym_name(&sp.fns[r.fn_idx])
-                        };
-                        Vec::push(&mut relocs, Reloc { off: abs_off, sym: target_sym, fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
-                }
-            } else {
-                Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
+    for(0..cnt) {
+        li =>
+            let base = fn_off[li];
+            let rs = &fcodes[li].relocs;
+            for(0..rs.len()) {
+                j =>
+                    let (r, abs_off) = (&rs[j], base + rs[j].off);
+                    if(r.fn_idx < sp.fns.len()) {
+                        match(HashMap::get(&id_to_local, &r.fn_idx)) {
+                            Some(tli) =>
+                                let disp = (fn_off[*tli] as i64) + r.addend - (abs_off as i64);
+                                if(fits_i32(disp)) { patch_i32_le(&mut text, abs_off, disp as i32) }
+                                else {
+                                    Vec::push(
+                                        &mut relocs,
+                                        Reloc {
+                                            off: abs_off,
+                                            sym: clone(&patch_sym_names[*tli]),
+                                            fn_idx: NO_FN_IDX,
+                                            rtype: r.rtype,
+                                            addend: r.addend
+                                        }
+                                    )
+                                },
+                            None =>
+                                let target_sym = match(HashMap::get(live_sym_map, &r.fn_idx)) {
+                                    Some(s) => clone(s),
+                                    None => fn_sym_name(&sp.fns[r.fn_idx])
+                                };
+                                Vec::push(
+                                    &mut relocs,
+                                    Reloc {
+                                        off: abs_off,
+                                        sym: target_sym,
+                                        fn_idx: NO_FN_IDX,
+                                        rtype: r.rtype,
+                                        addend: r.addend
+                                    }
+                                )
+                        }
+                    } else {
+                        Vec::push(
+                            &mut relocs,
+                            Reloc {
+                                off: abs_off,
+                                sym: clone(&r.sym),
+                                fn_idx: NO_FN_IDX,
+                                rtype: r.rtype,
+                                addend: r.addend
+                            }
+                        )
+                    }
             }
-        }
     };
     let empty_meta: Vec<u8> = Vec::new();
     Ok(write_elf64_o_meta(&text, &rodata, 0, 0, &relocs, &syms, &empty_meta))
@@ -937,12 +1699,24 @@ pub fn emit_x86_patch_o(
 
 struct ShHash { h1: i64, h2: i64 }
 fn sh_new(h1: i64) -> ShHash { ShHash { h1: h1, h2: 3735928559i64 } }
-fn sh_m(h: &mut ShHash, v: i64) { h.h1 = int_wrapping_mul(int_xor(h.h1, v), 1099511628211i64); h.h2 = int_wrapping_mul(int_xor(h.h2, v), 6364136223846793005i64) }
+fn sh_m(h: &mut ShHash, v: i64) {
+    h.h1 = int_wrapping_mul(int_xor(h.h1, v), 1099511628211i64);
+    h.h2 = int_wrapping_mul(int_xor(h.h2, v), 6364136223846793005i64)
+}
 fn sh_u(h: &mut ShHash, v: usize) { sh_m(h, int_and(v, 9223372036854775807usize) as i64) }
 fn sh_u1(h: &mut ShHash, t: i64, a: usize) { sh_m(h, t); sh_u(h, a) }
 fn sh_u2(h: &mut ShHash, t: i64, a: usize, b: usize) { sh_m(h, t); sh_u(h, a); sh_u(h, b) }
-fn sh_u3(h: &mut ShHash, t: i64, a: usize, b: usize, c: usize) { sh_m(h, t); sh_u(h, a); sh_u(h, b); sh_u(h, c) }
-fn sh_str(h: &mut ShHash, s: &str) { let bs = s.as_bytes(); sh_u(h, bs.len()); for(0..bs.len()) { i => sh_m(h, int(bs[i])) } }
+fn sh_u3(h: &mut ShHash, t: i64, a: usize, b: usize, c: usize) {
+    sh_m(h, t);
+    sh_u(h, a);
+    sh_u(h, b);
+    sh_u(h, c)
+}
+fn sh_str(h: &mut ShHash, s: &str) {
+    let bs = s.as_bytes();
+    sh_u(h, bs.len());
+    for(0..bs.len()) { i => sh_m(h, int(bs[i])) }
+}
 fn sh_sp(h: &mut ShHash, sp: Span) { sh_u(h, sp.start); sh_u(h, sp.len) }
 fn sh_callee(h: &mut ShHash, callee: usize, fn_syms: &Vec<String>, g2l: &HashMap<usize, usize>) {
     if(callee < fn_syms.len()) {
@@ -951,16 +1725,71 @@ fn sh_callee(h: &mut ShHash, callee: usize, fn_syms: &Vec<String>, g2l: &HashMap
     } else { sh_m(h, 0i64) }
 }
 
-fn sbin_tag(b: SBin) -> i64 { match(b) { SBin::Add => 1, SBin::Sub => 2, SBin::Mul => 3, SBin::SDiv => 4, SBin::UDiv => 5, SBin::SRem => 6, SBin::URem => 7, SBin::And => 8, SBin::Or => 9, SBin::Xor => 10, SBin::Shl => 11, SBin::LShr => 12, SBin::AShr => 13, SBin::FAdd => 14, SBin::FSub => 15, SBin::FMul => 16, SBin::FDiv => 17 } }
-fn scmp_tag(c: SCmp) -> i64 { match(c) { SCmp::Eq => 1, SCmp::Ne => 2, SCmp::SLt => 3, SCmp::SLe => 4, SCmp::SGt => 5, SCmp::SGe => 6, SCmp::ULt => 7, SCmp::ULe => 8, SCmp::UGt => 9, SCmp::UGe => 10, SCmp::FOEq => 11, SCmp::FONe => 12, SCmp::FOLt => 13, SCmp::FOLe => 14, SCmp::FOGt => 15, SCmp::FOGe => 16 } }
-fn scast_tag(c: SCast) -> i64 { match(c) { SCast::ZExt => 1, SCast::SExt => 2, SCast::Trunc => 3, SCast::Bitcast => 4, SCast::SIToFP => 5, SCast::UIToFP => 6, SCast::FPToSI => 7, SCast::FPToUI => 8, SCast::FPExt => 9, SCast::FPTrunc => 10 } }
+fn sbin_tag(b: SBin) -> i64 {
+    match(b) {
+        SBin::Add => 1,
+        SBin::Sub => 2,
+        SBin::Mul => 3,
+        SBin::SDiv => 4,
+        SBin::UDiv => 5,
+        SBin::SRem => 6,
+        SBin::URem => 7,
+        SBin::And => 8,
+        SBin::Or => 9,
+        SBin::Xor => 10,
+        SBin::Shl => 11,
+        SBin::LShr => 12,
+        SBin::AShr => 13,
+        SBin::FAdd => 14,
+        SBin::FSub => 15,
+        SBin::FMul => 16,
+        SBin::FDiv => 17
+    }
+}
+fn scmp_tag(c: SCmp) -> i64 {
+    match(c) {
+        SCmp::Eq => 1,
+        SCmp::Ne => 2,
+        SCmp::SLt => 3,
+        SCmp::SLe => 4,
+        SCmp::SGt => 5,
+        SCmp::SGe => 6,
+        SCmp::ULt => 7,
+        SCmp::ULe => 8,
+        SCmp::UGt => 9,
+        SCmp::UGe => 10,
+        SCmp::FOEq => 11,
+        SCmp::FONe => 12,
+        SCmp::FOLt => 13,
+        SCmp::FOLe => 14,
+        SCmp::FOGt => 15,
+        SCmp::FOGe => 16
+    }
+}
+fn scast_tag(c: SCast) -> i64 {
+    match(c) {
+        SCast::ZExt => 1,
+        SCast::SExt => 2,
+        SCast::Trunc => 3,
+        SCast::Bitcast => 4,
+        SCast::SIToFP => 5,
+        SCast::UIToFP => 6,
+        SCast::FPToSI => 7,
+        SCast::FPToUI => 8,
+        SCast::FPExt => 9,
+        SCast::FPTrunc => 10
+    }
+}
 
 fn sh_hex16(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(16);
     let mut sh = 60i64;
-    while({ sh >= 0i64 }) { Vec::push(&mut out, digits[int_and(int_shr(v, sh), 15i64) as usize]); sh = sh - 4i64 };
-    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0") }
+    while({ sh >= 0i64 }) {
+        Vec::push(&mut out, digits[int_and(int_shr(v, sh), 15i64) as usize]);
+        sh = sh - 4i64
+    };
+    String::from_utf8(out) else { _ => String::from("0") }
 }
 fn str_lt_x86(a: &str, b: &str) -> Bool {
     let (ab, bb) = (a.as_bytes(), b.as_bytes());
@@ -970,71 +1799,157 @@ fn str_lt_x86(a: &str, b: &str) -> Bool {
 }
 
 fn compute_static_syms(sp: &SProg) -> Vec<String> {
-    map_n(sp.statics.len()) { i =>
-        let (st, mut h) = (&sp.statics[i], sh_new(1469598103934665603i64));
-        sh_u(&mut h, st.len()); for(0..st.len()) { j => sh_m(&mut h, int(st[j])) };
-        "__gs_" + sh_hex16(h.h1).as_str() + "_" + sh_hex16(h.h2).as_str() + "_" + st.len()
+    map_n(sp.statics.len()) {
+        i =>
+            let (st, mut h) = (&sp.statics[i], sh_new(1469598103934665603i64));
+            sh_u(&mut h, st.len()); for(0..st.len()) { j => sh_m(&mut h, int(st[j])) };
+            "__gs_" + sh_hex16(h.h1).as_str() + "_" + sh_hex16(h.h2).as_str() + "_" + st.len()
     }
 }
 
-fn hash_sfn_body(sp: &SProg, f: &SFn, static_syms: &Vec<String>, fn_syms: &Vec<String>, g2l: &HashMap<usize, usize>, with_callees: Bool) -> (i64, i64) {
+fn hash_sfn_body(
+    sp: &SProg,
+    f: &SFn,
+    static_syms: &Vec<String>,
+    fn_syms: &Vec<String>,
+    g2l: &HashMap<usize, usize>,
+    with_callees: Bool
+) -> (i64, i64) {
     let mut h = sh_new(1469598103934665603i64);
     sh_u(&mut h, f.export_kind); sh_m(&mut h, if(f.is_pub) { 1i64 } else { 0i64 });
     if(f.export_kind == EXP_C) { sh_str(&mut h, f.export_sym.as_str()) };
     sh_m(&mut h, sty_tag(f.ret_ty));
     sh_u(&mut h, f.params.len()); for(0..f.params.len()) { i => sh_u(&mut h, f.params[i]) };
-    sh_u(&mut h, f.val_tys.len()); for(0..f.val_tys.len()) { i => sh_m(&mut h, sty_tag(f.val_tys[i])) };
+    sh_u(&mut h, f.val_tys.len());
+    for(0..f.val_tys.len()) { i => sh_m(&mut h, sty_tag(f.val_tys[i])) };
     sh_u(&mut h, f.args.len()); for(0..f.args.len()) { i => sh_u(&mut h, f.args[i]) };
-    sh_u(&mut h, f.sw_cases.len()); for(0..f.sw_cases.len()) { i => sh_m(&mut h, f.sw_cases[i].0); sh_u(&mut h, f.sw_cases[i].1) };
-    sh_u(&mut h, f.slots.len()); for(0..f.slots.len()) { i => sh_m(&mut h, sty_tag(f.slots[i].ty)); sh_m(&mut h, if(f.slots[i].init_zero) { 1i64 } else { 0i64 }) };
-    sh_u(&mut h, f.frame_bufs.len()); for(0..f.frame_bufs.len()) { i => sh_u(&mut h, f.frame_bufs[i].size); sh_u(&mut h, f.frame_bufs[i].align) };
+    sh_u(&mut h, f.sw_cases.len());
+    for(0..f.sw_cases.len()) { i => sh_m(&mut h, f.sw_cases[i].0); sh_u(&mut h, f.sw_cases[i].1) };
+    sh_u(&mut h, f.slots.len());
+    for(0..f.slots.len()) {
+        i =>
+            sh_m(&mut h, sty_tag(f.slots[i].ty));
+            sh_m(&mut h, if(f.slots[i].init_zero) { 1i64 } else { 0i64 })
+    };
+    sh_u(&mut h, f.frame_bufs.len());
+    for(0..f.frame_bufs.len()) {
+        i => sh_u(&mut h, f.frame_bufs[i].size); sh_u(&mut h, f.frame_bufs[i].align)
+    };
     sh_u(&mut h, f.blocks.len());
-    for(0..f.blocks.len()) { bi =>
-        let blk = &f.blocks[bi];
-        sh_u(&mut h, blk.params.len()); for(0..blk.params.len()) { i => sh_u(&mut h, blk.params[i]) };
-        sh_u(&mut h, blk.insts.len());
-        for(0..blk.insts.len()) { ii =>
-            let inst = &f.insts[blk.insts[ii]];
-            sh_u(&mut h, inst.res); sh_m(&mut h, sty_tag(inst.ty)); sh_m(&mut h, if(inst.dead) { 1i64 } else { 0i64 });
-            match(inst.op) {
-                SOp::Nop => sh_m(&mut h, 1i64), SOp::Copy(a) => sh_u1(&mut h, 2i64, a),
-                SOp::ConstInt(k) => sh_m(&mut h, 3i64); sh_m(&mut h, k), SOp::ConstF32(b) => sh_m(&mut h, 4i64); sh_m(&mut h, int(b)),
-                SOp::ConstF64(b) => sh_m(&mut h, 5i64); sh_m(&mut h, i64_bits(b)),
-                SOp::Bin(op, a, b) => sh_m(&mut h, 6i64); sh_m(&mut h, sbin_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
-                SOp::CheckedBin(k, a, b) =>
-                    sh_m(&mut h, 43i64); sh_u(&mut h, k); sh_u(&mut h, a); sh_u(&mut h, b);
-                    sh_str(&mut h, if(inst.loc_sid != SNO and { inst.loc_sid < static_syms.len() }) { static_syms[inst.loc_sid].as_str() } else { "" }),
-                SOp::Cmp(op, a, b) => sh_m(&mut h, 7i64); sh_m(&mut h, scmp_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
-                SOp::Cast(op, a) => sh_m(&mut h, 8i64); sh_m(&mut h, scast_tag(op)); sh_u(&mut h, a),
-                SOp::Select(c, a, b) => sh_u3(&mut h, 9i64, c, a, b), SOp::Fma(a, b, c) => sh_u3(&mut h, 10i64, a, b, c),
-                SOp::SlotLoad(s) => sh_u1(&mut h, 11i64, s), SOp::SlotStore(s, v) => sh_u2(&mut h, 12i64, s, v),
-                SOp::StackAddr(s) => sh_u1(&mut h, 13i64, s), SOp::PtrAdd(p, o) => sh_u2(&mut h, 14i64, p, o),
-                SOp::Load(p, sz) => sh_u2(&mut h, 15i64, p, sz), SOp::Store(p, v, sz) => sh_u3(&mut h, 16i64, p, v, sz),
-                SOp::Memcpy(d, s, n) => sh_u3(&mut h, 17i64, d, s, n), SOp::Alloc(n, al) => sh_u2(&mut h, 18i64, n, al),
-                SOp::Free(p) => sh_u1(&mut h, 19i64, p), SOp::Realloc(p, o, n) => sh_u3(&mut h, 20i64, p, o, n),
-                SOp::MemDiffer(a, b, n) => sh_u3(&mut h, 21i64, a, b, n), SOp::F64Sqrt(a) => sh_u1(&mut h, 22i64, a), SOp::Ctpop(a) => sh_u1(&mut h, 35i64, a),
-                SOp::StaticAddr(idx) => sh_m(&mut h, 23i64); sh_str(&mut h, if(idx < static_syms.len()) { static_syms[idx].as_str() } else { "" }),
-                SOp::FnAddr(callee) => sh_m(&mut h, 24i64); if(with_callees) { sh_callee(&mut h, callee, fn_syms, g2l) };,
-                SOp::GlobalAddr(gi) => sh_m(&mut h, 25i64); sh_str(&mut h, if(gi < sp.globals.len()) { sp.globals[gi].name.as_str() } else { "glo3_main_result" }),
-                SOp::TlsAddr(off) => sh_u1(&mut h, 26i64, off), SOp::AtomicLoad(p, sz) => sh_u2(&mut h, 27i64, p, sz),
-                SOp::AtomicStore(p, v, sz) => sh_u3(&mut h, 28i64, p, v, sz),
-                SOp::AtomicCas(p, e, n, sz) => sh_u3(&mut h, 29i64, p, e, n); sh_u(&mut h, sz),
-                SOp::AtomicRmw(k, p, v, sz) => sh_u3(&mut h, 30i64, k, p, v); sh_u(&mut h, sz),
-                SOp::AtomicFence => sh_m(&mut h, 31i64),
-                SOp::Call(callee, asp) => sh_m(&mut h, 32i64); sh_sp(&mut h, asp); if(with_callees) { sh_callee(&mut h, callee, fn_syms, g2l) };,
-                SOp::CallExt(eid, asp) => sh_m(&mut h, 33i64); sh_str(&mut h, if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "abort" }); sh_sp(&mut h, asp),
-                SOp::CallInd(fp, asp) => sh_u1(&mut h, 34i64, fp); sh_sp(&mut h, asp),
-                SOp::GpuPrim(k, asp) => sh_u1(&mut h, 35i64, k); sh_sp(&mut h, asp),
-                SOp::GpuMem(k, asp) => sh_u1(&mut h, 36i64, k); sh_sp(&mut h, asp),
-                SOp::GpuMemOut(a, b) => sh_u2(&mut h, 37i64, a, b)
+    for(0..f.blocks.len()) {
+        bi =>
+            let blk = &f.blocks[bi];
+            sh_u(&mut h, blk.params.len());
+            for(0..blk.params.len()) { i => sh_u(&mut h, blk.params[i]) };
+            sh_u(&mut h, blk.insts.len());
+            for(0..blk.insts.len()) {
+                ii =>
+                    let inst = &f.insts[blk.insts[ii]];
+                    sh_u(&mut h, inst.res);
+                    sh_m(&mut h, sty_tag(inst.ty));
+                    sh_m(&mut h, if(inst.dead) { 1i64 } else { 0i64 });
+                    match(inst.op) {
+                        SOp::Nop => sh_m(&mut h, 1i64), SOp::Copy(a) => sh_u1(&mut h, 2i64, a),
+                        SOp::ConstInt(k) => sh_m(&mut h, 3i64); sh_m(&mut h, k),
+                        SOp::ConstF32(b) => sh_m(&mut h, 4i64); sh_m(&mut h, int(b)),
+                        SOp::ConstF64(b) => sh_m(&mut h, 5i64); sh_m(&mut h, i64_bits(b)),
+                        SOp::Bin(op, a, b) =>
+                            sh_m(&mut h, 6i64);
+                            sh_m(&mut h, sbin_tag(op));
+                            sh_u(&mut h, a);
+                            sh_u(&mut h, b),
+                        SOp::CheckedBin(k, a, b) =>
+                            sh_m(&mut h, 43i64); sh_u(&mut h, k); sh_u(&mut h, a); sh_u(&mut h, b);
+                            sh_str(
+                                &mut h,
+                                if(inst.loc_sid != SNO and { inst.loc_sid < static_syms.len() }) {
+                                    static_syms[inst.loc_sid].as_str()
+                                } else { "" }
+                            ),
+                        SOp::Cmp(op, a, b) =>
+                            sh_m(&mut h, 7i64);
+                            sh_m(&mut h, scmp_tag(op));
+                            sh_u(&mut h, a);
+                            sh_u(&mut h, b),
+                        SOp::Cast(op, a) =>
+                            sh_m(&mut h, 8i64);
+                            sh_m(&mut h, scast_tag(op));
+                            sh_u(&mut h, a),
+                        SOp::Select(c, a, b) => sh_u3(&mut h, 9i64, c, a, b),
+                        SOp::Fma(a, b, c) => sh_u3(&mut h, 10i64, a, b, c),
+                        SOp::SlotLoad(s) => sh_u1(&mut h, 11i64, s),
+                        SOp::SlotStore(s, v) => sh_u2(&mut h, 12i64, s, v),
+                        SOp::StackAddr(s) => sh_u1(&mut h, 13i64, s),
+                        SOp::PtrAdd(p, o) => sh_u2(&mut h, 14i64, p, o),
+                        SOp::Load(p, sz) => sh_u2(&mut h, 15i64, p, sz),
+                        SOp::Store(p, v, sz) => sh_u3(&mut h, 16i64, p, v, sz),
+                        SOp::Memcpy(d, s, n) => sh_u3(&mut h, 17i64, d, s, n),
+                        SOp::Alloc(n, al) => sh_u2(&mut h, 18i64, n, al),
+                        SOp::Free(p) => sh_u1(&mut h, 19i64, p),
+                        SOp::Realloc(p, o, n) => sh_u3(&mut h, 20i64, p, o, n),
+                        SOp::MemDiffer(a, b, n) => sh_u3(&mut h, 21i64, a, b, n),
+                        SOp::F64Sqrt(a) => sh_u1(&mut h, 22i64, a),
+                        SOp::Ctpop(a) => sh_u1(&mut h, 35i64, a),
+                        SOp::StaticAddr(idx) =>
+                            sh_m(&mut h, 23i64);
+                            sh_str(
+                                &mut h,
+                                if(idx < static_syms.len()) { static_syms[idx].as_str() }
+                                else { "" }
+                            ),
+                        SOp::FnAddr(callee) =>
+                            sh_m(&mut h, 24i64);
+                            if(with_callees) { sh_callee(&mut h, callee, fn_syms, g2l) };,
+                        SOp::GlobalAddr(gi) =>
+                            sh_m(&mut h, 25i64);
+                            sh_str(
+                                &mut h,
+                                if(gi < sp.globals.len()) { sp.globals[gi].name.as_str() } else {
+                                    "glo3_main_result"
+                                }
+                            ),
+                        SOp::TlsAddr(off) => sh_u1(&mut h, 26i64, off),
+                        SOp::AtomicLoad(p, sz) => sh_u2(&mut h, 27i64, p, sz),
+                        SOp::AtomicStore(p, v, sz) => sh_u3(&mut h, 28i64, p, v, sz),
+                        SOp::AtomicCas(p, e, n, sz) =>
+                            sh_u3(&mut h, 29i64, p, e, n);
+                            sh_u(&mut h, sz),
+                        SOp::AtomicRmw(k, p, v, sz) =>
+                            sh_u3(&mut h, 30i64, k, p, v);
+                            sh_u(&mut h, sz),
+                        SOp::AtomicFence => sh_m(&mut h, 31i64),
+                        SOp::Call(callee, asp) =>
+                            sh_m(&mut h, 32i64);
+                            sh_sp(&mut h, asp);
+                            if(with_callees) { sh_callee(&mut h, callee, fn_syms, g2l) };,
+                        SOp::CallExt(eid, asp) =>
+                            sh_m(&mut h, 33i64);
+                            sh_str(
+                                &mut h,
+                                if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() }
+                                else { "abort" }
+                            );
+                            sh_sp(&mut h, asp),
+                        SOp::CallInd(fp, asp) => sh_u1(&mut h, 34i64, fp); sh_sp(&mut h, asp),
+                        SOp::GpuPrim(k, asp) => sh_u1(&mut h, 35i64, k); sh_sp(&mut h, asp),
+                        SOp::GpuMem(k, asp) => sh_u1(&mut h, 36i64, k); sh_sp(&mut h, asp),
+                        SOp::GpuMemOut(a, b) => sh_u2(&mut h, 37i64, a, b)
+                    }
+            };
+            match(blk.term) {
+                STerm::Unreachable => sh_m(&mut h, 101i64),
+                STerm::Ret(v) => sh_u1(&mut h, 102i64, v),
+                STerm::Br(tb, asp) => sh_u1(&mut h, 103i64, tb); sh_sp(&mut h, asp),
+                STerm::CondBr(cv, tb, tsp, fb, fsp) =>
+                    sh_u2(&mut h, 104i64, cv, tb);
+                    sh_sp(&mut h, tsp);
+                    sh_u(&mut h, fb);
+                    sh_sp(&mut h, fsp),
+                STerm::Switch(vv, db, dsp, cs) =>
+                    sh_u2(&mut h, 105i64, vv, db);
+                    sh_sp(&mut h, dsp);
+                    sh_sp(&mut h, cs)
             }
-        };
-        match(blk.term) {
-            STerm::Unreachable => sh_m(&mut h, 101i64), STerm::Ret(v) => sh_u1(&mut h, 102i64, v),
-            STerm::Br(tb, asp) => sh_u1(&mut h, 103i64, tb); sh_sp(&mut h, asp),
-            STerm::CondBr(cv, tb, tsp, fb, fsp) => sh_u2(&mut h, 104i64, cv, tb); sh_sp(&mut h, tsp); sh_u(&mut h, fb); sh_sp(&mut h, fsp),
-            STerm::Switch(vv, db, dsp, cs) => sh_u2(&mut h, 105i64, vv, db); sh_sp(&mut h, dsp); sh_sp(&mut h, cs)
-        }
     };
     (h.h1, h.h2)
 }
@@ -1043,10 +1958,20 @@ fn base_hash_range_par(sp: &SProg, static_syms: &Vec<String>, lo: usize, hi: usi
     if(hi <= lo) { Vec::new() }
     else if(hi - lo <= 64) {
         let (es, em): (Vec<String>, HashMap<usize, usize>) = (Vec::new(), HashMap::new());
-        map_n(hi - lo) { k => let (h1, h2) = hash_sfn_body(sp, &sp.fns[lo + k], static_syms, &es, &em, false); int_xor(h1, int_wrapping_mul(h2, 1099511628211i64)) }
+        map_n(hi - lo) {
+            k =>
+                let (h1, h2) = hash_sfn_body(sp, &sp.fns[lo + k], static_syms, &es, &em, false);
+                int_xor(h1, int_wrapping_mul(h2, 1099511628211i64))
+        }
     } else {
         let (mid, mut l, mut r) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
-        unsafe { par_join(fn() -> i64 { l = base_hash_range_par(sp, static_syms, lo, mid); 0 }, fn() -> i64 { r = base_hash_range_par(sp, static_syms, mid, hi); 0 }) };
+        // SAFETY: Both parallel closures touch disjoint output slices/ranges with immutable shared inputs.
+        unsafe {
+            par_join(
+                fn() -> i64 { l = base_hash_range_par(sp, static_syms, lo, mid); 0 },
+                fn() -> i64 { r = base_hash_range_par(sp, static_syms, mid, hi); 0 }
+            )
+        };
         Vec::append(&mut l, r); l
     }
 }
@@ -1055,39 +1980,81 @@ fn refine_hash_range_par(sp: &SProg, h0: &Vec<i64>, lo: usize, hi: usize) -> Vec
     if(hi <= lo) { Vec::new() }
     else if(hi - lo <= 64) {
         let nf = h0.len();
-        map_n(hi - lo) { k =>
-            let (f, mut h) = (&sp.fns[lo + k], sh_new(h0[lo + k]));
-            for(0..f.blocks.len()) { bi => for(0..f.blocks[bi].insts.len()) { ii => match(f.insts[f.blocks[bi].insts[ii]].op) {
-                SOp::Call(c, _) => if(c < nf) { sh_m(&mut h, h0[c]) };, SOp::FnAddr(c) => if(c < nf) { sh_m(&mut h, h0[c]) };, _ => ()
-            } } };
-            int_xor(h.h1, h.h2)
+        map_n(hi - lo) {
+            k =>
+                let (f, mut h) = (&sp.fns[lo + k], sh_new(h0[lo + k]));
+                for(0..f.blocks.len()) { bi => for(0..f.blocks[bi].insts.len()) { ii => match(
+                    f.insts[f.blocks[bi].insts[ii]].op
+                ) {
+                    SOp::Call(c, _) => if(c < nf) { sh_m(&mut h, h0[c]) };,
+                    SOp::FnAddr(c) => if(c < nf) { sh_m(&mut h, h0[c]) };,
+                    _ => ()
+                } } };
+                int_xor(h.h1, h.h2)
         }
     } else {
         let (mid, mut l, mut r) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
-        unsafe { par_join(fn() -> i64 { l = refine_hash_range_par(sp, h0, lo, mid); 0 }, fn() -> i64 { r = refine_hash_range_par(sp, h0, mid, hi); 0 }) };
+        // SAFETY: Both parallel closures touch disjoint output slices/ranges with immutable shared inputs.
+        unsafe {
+            par_join(
+                fn() -> i64 { l = refine_hash_range_par(sp, h0, lo, mid); 0 },
+                fn() -> i64 { r = refine_hash_range_par(sp, h0, mid, hi); 0 }
+            )
+        };
         Vec::append(&mut l, r); l
     }
 }
 
-fn hash_x86_code_shard(sp: &SProg, fn_syms: &Vec<String>, static_syms: &Vec<String>, fn_ids: &Vec<usize>, large: Bool) -> (i64, i64) {
+fn hash_x86_code_shard(
+    sp: &SProg,
+    fn_syms: &Vec<String>,
+    static_syms: &Vec<String>,
+    fn_ids: &Vec<usize>,
+    large: Bool
+) -> (i64, i64) {
     let mut g2l: HashMap<usize, usize> = HashMap::new();
     for(0..fn_ids.len()) { li => HashMap::insert(&mut g2l, fn_ids[li], li); () };
     let mut h = sh_new(1469598103934665603i64);
-    sh_str(&mut h, "x86-s3"); sh_m(&mut h, if(large) { 1i64 } else { 0i64 }); sh_u(&mut h, fn_ids.len());
-    for(0..fn_ids.len()) { li =>
-        let fi = fn_ids[li]; sh_str(&mut h, fn_syms[fi].as_str());
-        let (bh1, bh2) = hash_sfn_body(sp, &sp.fns[fi], static_syms, fn_syms, &g2l, true);
-        sh_m(&mut h, bh1); sh_m(&mut h, bh2)
+    sh_str(&mut h, "x86-s3");
+    sh_m(&mut h, if(large) { 1i64 } else { 0i64 });
+    sh_u(&mut h, fn_ids.len());
+    for(0..fn_ids.len()) {
+        li =>
+            let fi = fn_ids[li]; sh_str(&mut h, fn_syms[fi].as_str());
+            let (bh1, bh2) = hash_sfn_body(sp, &sp.fns[fi], static_syms, fn_syms, &g2l, true);
+            sh_m(&mut h, bh1); sh_m(&mut h, bh2)
     };
     (h.h1, h.h2)
 }
 
-fn hash_shards_par_x86(sp: &SProg, fn_syms: &Vec<String>, static_syms: &Vec<String>, buckets: &Vec<Vec<usize>>, large: Bool, s_lo: usize, s_hi: usize) -> Vec<(i64, i64)> {
+fn hash_shards_par_x86(
+    sp: &SProg,
+    fn_syms: &Vec<String>,
+    static_syms: &Vec<String>,
+    buckets: &Vec<Vec<usize>>,
+    large: Bool,
+    s_lo: usize,
+    s_hi: usize
+) -> Vec<(i64, i64)> {
     if(s_hi <= s_lo) { Vec::new() }
-    else if(s_hi - s_lo == 1) { Vec::from_array([hash_x86_code_shard(sp, fn_syms, static_syms, &buckets[s_lo], large)]) }
+    else if(s_hi - s_lo == 1) {
+        Vec::from_array([hash_x86_code_shard(sp, fn_syms, static_syms, &buckets[s_lo], large)])
+    }
     else {
         let (mid, mut l, mut r) = (s_lo + (s_hi - s_lo) / 2, Vec::new(), Vec::new());
-        unsafe { par_join(fn() -> i64 { l = hash_shards_par_x86(sp, fn_syms, static_syms, buckets, large, s_lo, mid); 0 }, fn() -> i64 { r = hash_shards_par_x86(sp, fn_syms, static_syms, buckets, large, mid, s_hi); 0 }) };
+        // SAFETY: Both parallel closures touch disjoint output slices/ranges with immutable shared inputs.
+        unsafe {
+            par_join(
+                fn() -> i64 {
+                    l = hash_shards_par_x86(sp, fn_syms, static_syms, buckets, large, s_lo, mid);
+                    0
+                },
+                fn() -> i64 {
+                    r = hash_shards_par_x86(sp, fn_syms, static_syms, buckets, large, mid, s_hi);
+                    0
+                }
+            )
+        };
         Vec::append(&mut l, r); l
     }
 }
@@ -1099,115 +2066,329 @@ pub struct X86ShardPlan {
 }
 
 pub fn plan_x86_shards(sp: SProg, n_shards: usize, lib_mode: Bool) -> X86ShardPlan {
-    let ((rodata, static_offs), static_syms, nf) = (build_rodata(&sp), compute_static_syms(&sp), sp.fns.len());
+    let ((rodata, static_offs), static_syms, nf) = (
+        build_rodata(&sp),
+        compute_static_syms(&sp),
+        sp.fns.len()
+    );
     let h0 = base_hash_range_par(&sp, &static_syms, 0, nf);
     let h1 = refine_hash_range_par(&sp, &h0, 0, nf);
-    let (mut fn_syms, mut used_syms): (Vec<String>, HashMap<String, usize>) = (Vec::with_capacity(nf), HashMap::new());
-    for(0..nf) { fi =>
-        let f = &sp.fns[fi];
-        let base = if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) } else { "__gx_" + sh_hex16(h1[fi]).as_str() };
-        let sym = match(HashMap::get(&used_syms, &base)) {
-            None => HashMap::insert(&mut used_syms, clone(&base), 1usize); base,
-            Some(c) => let next = *c + 1usize; HashMap::insert(&mut used_syms, clone(&base), next); base.as_str() + "_" + next
-        };
-        Vec::push(&mut fn_syms, sym)
+    let (mut fn_syms, mut used_syms): (Vec<String>, HashMap<String, usize>) = (
+        Vec::with_capacity(nf),
+        HashMap::new()
+    );
+    for(0..nf) {
+        fi =>
+            let f = &sp.fns[fi];
+            let base = if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) {
+                clone(&f.export_sym)
+            } else { "__gx_" + sh_hex16(h1[fi]).as_str() };
+            let sym = match(HashMap::get(&used_syms, &base)) {
+                None => HashMap::insert(&mut used_syms, clone(&base), 1usize); base,
+                Some(c) =>
+                    let next = *c + 1usize;
+                    HashMap::insert(&mut used_syms, clone(&base), next);
+                    base.as_str() + "_" + next
+            };
+            Vec::push(&mut fn_syms, sym)
     };
     let mut dh = sh_new(1469598103934665603i64);
-    sh_str(&mut dh, "x86-d3"); sh_u(&mut dh, rodata.len()); for(0..rodata.len()) { i => sh_m(&mut dh, int(rodata[i])) };
+    sh_str(&mut dh, "x86-d3");
+    sh_u(&mut dh, rodata.len());
+    for(0..rodata.len()) { i => sh_m(&mut dh, int(rodata[i])) };
     sh_u(&mut dh, sp.globals.len());
-    for(0..sp.globals.len()) { i => sh_str(&mut dh, sp.globals[i].name.as_str()); sh_u(&mut dh, sp.globals[i].size); sh_m(&mut dh, if(sp.globals[i].is_global) { 1i64 } else { 0i64 }) };
+    for(0..sp.globals.len()) {
+        i =>
+            sh_str(&mut dh, sp.globals[i].name.as_str());
+            sh_u(&mut dh, sp.globals[i].size);
+            sh_m(&mut dh, if(sp.globals[i].is_global) { 1i64 } else { 0i64 })
+    };
     sh_m(&mut dh, if(sp.has_tls) { 1i64 } else { 0i64 });
-    let has_c_main = not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO };
+    let has_c_main = not(lib_mode) and { not(sp.raw_main) } and { sp.has_main }
+        and { sp.main_fn != SNO };
     sh_m(&mut dh, if(has_c_main) { 1i64 } else { 0i64 });
-    if(has_c_main and { sp.main_fn < fn_syms.len() }) { sh_str(&mut dh, fn_syms[sp.main_fn].as_str()) };
-    let k = if(nf == 0) { 0 } else if(n_shards <= 1 or { nf < 128 }) { 1 } else if(n_shards > nf) { nf } else { n_shards };
+    if(has_c_main and { sp.main_fn < fn_syms.len() }) {
+        sh_str(&mut dh, fn_syms[sp.main_fn].as_str())
+    };
+    let k = if(nf == 0) { 0 }
+    else if(n_shards <= 1 or { nf < 128 }) { 1 } else if(n_shards > nf) { nf } else { n_shards };
     let mut raw_buckets: Vec<Vec<usize>> = map_n(k) { _ => Vec::new() };
-    for(0..nf) { fi => Vec::push(&mut raw_buckets[(int_and(int_shr(h1[fi], 16i64), 9223372036854775807i64) as usize) % k], fi) };
+    for(0..nf) {
+        fi =>
+            Vec::push(
+                &mut raw_buckets[(int_and(int_shr(h1[fi], 16i64), 9223372036854775807i64) as usize)
+                    % k],
+                fi
+            )
+    };
     let mut shard_fns: Vec<Vec<usize>> = Vec::with_capacity(k);
-    for(0..k) { s =>
-        let mut bk = replace(&mut raw_buckets[s], Vec::new());
-        if(bk.len() > 0) { Vec::sort_by(&mut bk, fn(a, b) { str_lt_x86(fn_syms[*a].as_str(), fn_syms[*b].as_str()) }); Vec::push(&mut shard_fns, bk) };
+    for(0..k) {
+        s =>
+            let mut bk = replace(&mut raw_buckets[s], Vec::new());
+            if(bk.len() > 0) {
+                Vec::sort_by(&mut bk, fn(a, b) {
+                    str_lt_x86(fn_syms[*a].as_str(), fn_syms[*b].as_str())
+                });
+                Vec::push(&mut shard_fns, bk)
+            };
     };
     let large = nf >= 2048;
     let shard_hashes = if(shard_fns.len() >= 2 and { os_available_parallelism() > 1i64 }) {
         hash_shards_par_x86(&sp, &fn_syms, &static_syms, &shard_fns, large, 0, shard_fns.len())
-    } else { map_n(shard_fns.len()) { s => hash_x86_code_shard(&sp, &fn_syms, &static_syms, &shard_fns[s], large) } };
-    X86ShardPlan { sp: sp, rodata: rodata, static_offs: static_offs, static_syms: static_syms, fn_syms: fn_syms, data_hash: (dh.h1, dh.h2), shard_fns: shard_fns, shard_hashes: shard_hashes, large: large, lib_mode: lib_mode }
+    } else {
+        map_n(shard_fns.len()) {
+            s => hash_x86_code_shard(&sp, &fn_syms, &static_syms, &shard_fns[s], large)
+        }
+    };
+    X86ShardPlan {
+        sp: sp,
+        rodata: rodata,
+        static_offs: static_offs,
+        static_syms: static_syms,
+        fn_syms: fn_syms,
+        data_hash: (dh.h1, dh.h2),
+        shard_fns: shard_fns,
+        shard_hashes: shard_hashes,
+        large: large,
+        lib_mode: lib_mode
+    }
 }
 
 pub fn emit_x86_data_shard(plan: &X86ShardPlan) -> Vec<u8> {
-    let (sp, mut syms, mut seen_st): (&SProg, Vec<ElfSym>, HashMap<String, Bool>) = (&plan.sp, Vec::new(), HashMap::new());
-    for(0..plan.static_syms.len()) { i =>
-        let sn = &plan.static_syms[i];
-        if(not(HashMap::contains_key(&seen_st, sn))) {
-            HashMap::insert(&mut seen_st, clone(sn), true);
-            Vec::push(&mut syms, ElfSym { name: clone(sn), sec: 2u16, off: plan.static_offs[i] as u64, size: (sp.statics[i].len() + 1) as u64, is_global: true, is_hidden: true, is_func: false, is_tls: false })
-        };
+    let (sp, mut syms, mut seen_st): (&SProg, Vec<ElfSym>, HashMap<String, Bool>) = (
+        &plan.sp,
+        Vec::new(),
+        HashMap::new()
+    );
+    for(0..plan.static_syms.len()) {
+        i =>
+            let sn = &plan.static_syms[i];
+            if(not(HashMap::contains_key(&seen_st, sn))) {
+                HashMap::insert(&mut seen_st, clone(sn), true);
+                Vec::push(
+                    &mut syms,
+                    ElfSym {
+                        name: clone(sn),
+                        sec: 2u16,
+                        off: plan.static_offs[i] as u64,
+                        size: (sp.statics[i].len() + 1) as u64,
+                        is_global: true,
+                        is_hidden: true,
+                        is_func: false,
+                        is_tls: false
+                    }
+                )
+            };
     };
     let (bss_sz, tbss_sz) = add_bss_and_tls_syms(sp, &mut syms, true);
     let (mut text, mut relocs): (Vec<u8>, Vec<Reloc>) = (Vec::new(), Vec::new());
     if(not(plan.lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
-        let FnCode { name: fc_name, is_global: _, bytes: fc_bytes, relocs: fc_relocs } = make_c_main_code(clone(&plan.fn_syms[sp.main_fn]));
-        Vec::push(&mut syms, ElfSym { name: fc_name, sec: 1u16, off: 0u64, size: fc_bytes.len() as u64, is_global: true, is_hidden: false, is_func: true, is_tls: false });
+        let FnCode {
+            name: fc_name,
+            is_global: _,
+            bytes: fc_bytes,
+            relocs: fc_relocs
+        } = make_c_main_code(clone(&plan.fn_syms[sp.main_fn]));
+        Vec::push(
+            &mut syms,
+            ElfSym {
+                name: fc_name,
+                sec: 1u16,
+                off: 0u64,
+                size: fc_bytes.len() as u64,
+                is_global: true,
+                is_hidden: false,
+                is_func: true,
+                is_tls: false
+            }
+        );
         text = fc_bytes; relocs = fc_relocs
     };
     let zero_offs: Vec<usize> = Vec::filled(sp.fns.len(), 0usize);
-    let meta_bytes = build_auto_meta_bytes(sp, &plan.fn_syms, &zero_offs, &zero_offs, plan.lib_mode);
+    let meta_bytes = build_auto_meta_bytes(
+        sp,
+        &plan.fn_syms,
+        &zero_offs,
+        &zero_offs,
+        plan.lib_mode
+    );
     write_elf64_o_meta(&text, &plan.rodata, bss_sz, tbss_sz, &relocs, &syms, &meta_bytes)
 }
 
-fn emit_one_code_shard(sp: &SProg, fn_syms: &Vec<String>, static_offs: &Vec<usize>, off_to_st: &HashMap<i64, String>, fn_ids: &Vec<usize>, large: Bool, mut fns: Vec<SFn>) -> Result<Vec<u8>, String> {
+fn emit_one_code_shard(
+    sp: &SProg,
+    fn_syms: &Vec<String>,
+    static_offs: &Vec<usize>,
+    off_to_st: &HashMap<i64, String>,
+    fn_ids: &Vec<usize>,
+    large: Bool,
+    mut fns: Vec<SFn>
+) -> Result<Vec<u8>, String> {
     let (nf, cnt, mut g2l) = (fn_syms.len(), fns.len(), HashMap::new());
     for(0..cnt) { li => HashMap::insert(&mut g2l, fn_ids[li], li); () };
     let (mut fcodes, mut err) = (Vec::with_capacity(cnt), String::new());
-    handle { for(0..cnt) { i => opt_sfn_ex(&mut fns[i], large); Vec::push(&mut fcodes, emit_x86_fn_code(sp, &fns[i], static_offs)) } }() { _ => (), fail_x86(msg) => err = msg };
+    handle {
+        for(0..cnt) {
+            i =>
+                opt_sfn_ex(&mut fns[i], large);
+                Vec::push(&mut fcodes, emit_x86_fn_code(sp, &fns[i], static_offs))
+        }
+    }() { _ => (), fail_x86(msg) => err = msg };
     if(not(err.is_empty())) { return(Err(err), @emit_one_code_shard) };
     let (fn_off, mut text) = layout_text_codes(&fcodes);
-    let syms = map_n(cnt) { i => ElfSym { name: clone(&fn_syms[fn_ids[i]]), sec: 1u16, off: fn_off[i] as u64, size: fcodes[i].bytes.len() as u64, is_global: true, is_hidden: not(fcodes[i].is_global), is_func: true, is_tls: false } };
+    let syms = map_n(cnt) {
+        i =>
+            ElfSym {
+                name: clone(&fn_syms[fn_ids[i]]),
+                sec: 1u16,
+                off: fn_off[i] as u64,
+                size: fcodes[i].bytes.len() as u64,
+                is_global: true,
+                is_hidden: not(fcodes[i].is_global),
+                is_func: true,
+                is_tls: false
+            }
+    };
     let mut relocs: Vec<Reloc> = Vec::new();
-    for(0..cnt) { i =>
-        let base = fn_off[i];
-        let rs = &fcodes[i].relocs;
-        for(0..rs.len()) { j =>
-            let (r, abs_off) = (&rs[j], base + rs[j].off);
-            if(r.fn_idx < nf) {
-                let mut patched = false;
-                if(HashMap::get(&g2l, &r.fn_idx)) { li_ref =>
-                    let (li, disp) = (*li_ref, (fn_off[*li_ref] as i64) + r.addend - (abs_off as i64));
-                    if(not(fcodes[li].is_global) and { fits_i32(disp) }) { patch_i32_le(&mut text, abs_off, disp as i32); patched = true };
-                };
-                if(not(patched)) { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&fn_syms[r.fn_idx]), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) };
-            } else if(r.sym.as_str() == ".rodata") {
-                match(HashMap::get(off_to_st, &r.addend)) {
-                    Some(sn) => Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(sn), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: -4i64 }),
-                    None => Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
-                }
-            } else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
-        }
+    for(0..cnt) {
+        i =>
+            let base = fn_off[i];
+            let rs = &fcodes[i].relocs;
+            for(0..rs.len()) {
+                j =>
+                    let (r, abs_off) = (&rs[j], base + rs[j].off);
+                    if(r.fn_idx < nf) {
+                        let mut patched = false;
+                        if(HashMap::get(&g2l, &r.fn_idx)) {
+                            li_ref =>
+                                let (li, disp) = (
+                                    *li_ref,
+                                    (fn_off[*li_ref] as i64) + r.addend - (abs_off as i64)
+                                );
+                                if(not(fcodes[li].is_global) and { fits_i32(disp) }) {
+                                    patch_i32_le(&mut text, abs_off, disp as i32);
+                                    patched = true
+                                };
+                        };
+                        if(not(patched)) {
+                            Vec::push(
+                                &mut relocs,
+                                Reloc {
+                                    off: abs_off,
+                                    sym: clone(&fn_syms[r.fn_idx]),
+                                    fn_idx: NO_FN_IDX,
+                                    rtype: r.rtype,
+                                    addend: r.addend
+                                }
+                            )
+                        };
+                    } else if(r.sym.as_str() == ".rodata") {
+                        match(HashMap::get(off_to_st, &r.addend)) {
+                            Some(sn) =>
+                                Vec::push(
+                                    &mut relocs,
+                                    Reloc {
+                                        off: abs_off,
+                                        sym: clone(sn),
+                                        fn_idx: NO_FN_IDX,
+                                        rtype: r.rtype,
+                                        addend: -4i64
+                                    }
+                                ),
+                            None =>
+                                Vec::push(
+                                    &mut relocs,
+                                    Reloc {
+                                        off: abs_off,
+                                        sym: clone(&r.sym),
+                                        fn_idx: NO_FN_IDX,
+                                        rtype: r.rtype,
+                                        addend: r.addend
+                                    }
+                                )
+                        }
+                    } else {
+                        Vec::push(
+                            &mut relocs,
+                            Reloc {
+                                off: abs_off,
+                                sym: clone(&r.sym),
+                                fn_idx: NO_FN_IDX,
+                                rtype: r.rtype,
+                                addend: r.addend
+                            }
+                        )
+                    }
+            }
     };
     let empty_ro: Vec<u8> = Vec::new();
     Ok(write_elf64_o(&text, &empty_ro, 0, 0, &relocs, &syms))
 }
 
-fn emit_shards_par_x86(sp: &SProg, fn_syms: &Vec<String>, static_offs: &Vec<usize>, off_to_st: &HashMap<i64, String>, large: Bool, mut work: Vec<(usize, Vec<usize>, Vec<SFn>)>) -> (Vec<(usize, Vec<u8>)>, String) {
+fn emit_shards_par_x86(
+    sp: &SProg,
+    fn_syms: &Vec<String>,
+    static_offs: &Vec<usize>,
+    off_to_st: &HashMap<i64, String>,
+    large: Bool,
+    mut work: Vec<(usize, Vec<usize>, Vec<SFn>)>
+) -> (Vec<(usize, Vec<u8>)>, String) {
     let n = work.len();
     if(n == 0) { (Vec::new(), String::new()) }
     else if(n == 1) {
-        if(Vec::pop(&mut work)) { (si, fn_ids, fns) =>
-            match(emit_one_code_shard(sp, fn_syms, static_offs, off_to_st, &fn_ids, large, fns)) {
-                Ok(bs) => return((Vec::from_array([(si, bs)]), String::new()), @emit_shards_par_x86),
-                Err(e) => return((Vec::new(), e), @emit_shards_par_x86)
-            }
+        if(Vec::pop(&mut work)) {
+            (si, fn_ids, fns) =>
+                match(emit_one_code_shard(
+                    sp,
+                    fn_syms,
+                    static_offs,
+                    off_to_st,
+                    &fn_ids,
+                    large,
+                    fns
+                )) {
+                    Ok(bs) =>
+                        return((Vec::from_array([(si, bs)]), String::new()), @emit_shards_par_x86),
+                    Err(e) => return((Vec::new(), e), @emit_shards_par_x86)
+                }
         };
         (Vec::new(), String::new())
     } else {
         let mid = n / 2;
         let mut l_in = work;
-        let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
-        let ((mut lo_, mut le), (mut ro_, mut re)) = ((Vec::new(), String::new()), (Vec::new(), String::new()));
+        let mut r_in = Vec::split_off(&mut l_in, mid) else { _ => Vec::new() };
+        let ((mut lo_, mut le), (mut ro_, mut re)) = (
+            (Vec::new(), String::new()),
+            (Vec::new(), String::new())
+        );
+        // SAFETY: Both parallel closures touch disjoint output slices/ranges with immutable shared inputs.
         unsafe { par_join(
-            fn() -> i64 { let r = emit_shards_par_x86(sp, fn_syms, static_offs, off_to_st, large, replace(&mut l_in, Vec::new())); lo_ = r.0; le = r.1; 0 },
-            fn() -> i64 { let r = emit_shards_par_x86(sp, fn_syms, static_offs, off_to_st, large, replace(&mut r_in, Vec::new())); ro_ = r.0; re = r.1; 0 }
+            fn() -> i64 {
+                let r = emit_shards_par_x86(
+                    sp,
+                    fn_syms,
+                    static_offs,
+                    off_to_st,
+                    large,
+                    replace(&mut l_in, Vec::new())
+                );
+                lo_ = r.0;
+                le = r.1;
+                0
+            },
+            fn() -> i64 {
+                let r = emit_shards_par_x86(
+                    sp,
+                    fn_syms,
+                    static_offs,
+                    off_to_st,
+                    large,
+                    replace(&mut r_in, Vec::new())
+                );
+                ro_ = r.0;
+                re = r.1;
+                0
+            }
         ) };
         if(not(le.is_empty())) { (Vec::new(), le) }
         else if(not(re.is_empty())) { (Vec::new(), re) }
@@ -1215,46 +2396,91 @@ fn emit_shards_par_x86(sp: &SProg, fn_syms: &Vec<String>, static_offs: &Vec<usiz
     }
 }
 
-pub fn emit_x86_code_shards(plan: &mut X86ShardPlan, miss_indices: &Vec<usize>) -> Result<Vec<(usize, Vec<u8>)>, String> {
+pub fn emit_x86_code_shards(plan: &mut X86ShardPlan, miss_indices: &Vec<usize>) -> Result<Vec<(
+    usize,
+    Vec<u8>
+)>, String> {
     let mut off_to_st: HashMap<i64, String> = HashMap::new();
-    for(0..plan.static_offs.len()) { i =>
-        HashMap::insert(&mut off_to_st, (plan.static_offs[i] as i64) - 4i64, clone(&plan.static_syms[i])); ()
+    for(0..plan.static_offs.len()) {
+        i =>
+            HashMap::insert(
+                &mut off_to_st,
+                (plan.static_offs[i] as i64) - 4i64,
+                clone(&plan.static_syms[i])
+            );
+            ()
     };
     let mut work: Vec<(usize, Vec<usize>, Vec<SFn>)> = Vec::with_capacity(miss_indices.len());
-    for(0..miss_indices.len()) { i =>
-        let si = miss_indices[i];
-        let fn_ids = clone(&plan.shard_fns[si]);
-        let mut fns: Vec<SFn> = Vec::with_capacity(fn_ids.len());
-        for(0..fn_ids.len()) { j =>
-            Vec::push(&mut fns, replace(&mut plan.sp.fns[fn_ids[j]], new_sfn(0, 0, String::new(), STy::Void)))
-        };
-        Vec::push(&mut work, (si, fn_ids, fns))
+    for(0..miss_indices.len()) {
+        i =>
+            let si = miss_indices[i];
+            let fn_ids = clone(&plan.shard_fns[si]);
+            let mut fns: Vec<SFn> = Vec::with_capacity(fn_ids.len());
+            for(0..fn_ids.len()) {
+                j =>
+                    Vec::push(
+                        &mut fns,
+                        replace(
+                            &mut plan.sp.fns[fn_ids[j]],
+                            new_sfn(0, 0, String::new(), STy::Void)
+                        )
+                    )
+            };
+            Vec::push(&mut work, (si, fn_ids, fns))
     };
     if(work.len() >= 2 and { os_available_parallelism() > 1i64 }) {
-        let (out, err) = emit_shards_par_x86(&plan.sp, &plan.fn_syms, &plan.static_offs, &off_to_st, plan.large, work);
+        let (out, err) = emit_shards_par_x86(
+            &plan.sp,
+            &plan.fn_syms,
+            &plan.static_offs,
+            &off_to_st,
+            plan.large,
+            work
+        );
         if(err.is_empty()) { Ok(out) } else { Err(err) }
     } else {
         let mut out: Vec<(usize, Vec<u8>)> = Vec::with_capacity(work.len());
         Vec::reverse(&mut work);
-        while({ work.len() > 0 }) { if(Vec::pop(&mut work)) { (si, fn_ids, fns) =>
-            match(emit_one_code_shard(&plan.sp, &plan.fn_syms, &plan.static_offs, &off_to_st, &fn_ids, plan.large, fns)) {
-                Ok(bs) => Vec::push(&mut out, (si, bs)),
-                Err(e) => return(Err(e), @emit_x86_code_shards)
-            }
+        while({ work.len() > 0 }) { if(Vec::pop(&mut work)) {
+            (si, fn_ids, fns) =>
+                match(emit_one_code_shard(
+                    &plan.sp,
+                    &plan.fn_syms,
+                    &plan.static_offs,
+                    &off_to_st,
+                    &fn_ids,
+                    plan.large,
+                    fns
+                )) {
+                    Ok(bs) => Vec::push(&mut out, (si, bs)),
+                    Err(e) => return(Err(e), @emit_x86_code_shards)
+                }
         }; };
         Ok(out)
     }
 }
 
-pub fn emit_x86_elf(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<Vec<u8>, String> {
-    let sp = match(build_ssa(p, ctors, lib_mode, true)) {
-        Ok(s) => s,
-        Err(_) => match(build_ssa_full(p, ctors, lib_mode, false, true)) { Err(e) => return(Err(e), @emit_x86_elf), Ok(s) => s }
+pub fn emit_x86_elf(
+    p: &mut Program,
+    ctors: &Vec<String>,
+    lib_mode: Bool
+) -> Result<Vec<u8>, String> {
+    let sp = build_ssa(p, ctors, lib_mode, true) else {
+        _ =>
+            build_ssa_full(p, ctors, lib_mode, false, true) else {
+                e => return(Err(e), @emit_x86_elf)
+            }
     };
     emit_x86_sprog(&sp, lib_mode)
 }
 
-pub fn emit_x86_native_elf(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<Vec<u8>, String> {
-    let sp = match(build_ssa_full(p, ctors, lib_mode, false, true)) { Err(e) => return(Err(e), @emit_x86_native_elf), Ok(s) => s };
+pub fn emit_x86_native_elf(
+    p: &mut Program,
+    ctors: &Vec<String>,
+    lib_mode: Bool
+) -> Result<Vec<u8>, String> {
+    let sp = build_ssa_full(p, ctors, lib_mode, false, true) else {
+        e => return(Err(e), @emit_x86_native_elf)
+    };
     emit_x86_sprog(&sp, lib_mode)
 }

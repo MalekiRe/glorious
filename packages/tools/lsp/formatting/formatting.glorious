@@ -11,7 +11,9 @@ use crate::format::{format, format_range};
 use crate::source::{Source, text, range, byte_at};
 use crate::rpc::{member};
 
-fn continues(b: &[u8], i: usize) -> Bool { i < b.len() and { int(b[i]) >= 128 } and { int(b[i]) < 192 } }
+fn continues(b: &[u8], i: usize) -> Bool {
+    i < b.len() and { int(b[i]) >= 128 } and { int(b[i]) < 192 }
+}
 
 // The edits that make the bytes `from..to` of the source `new`.
 fn edits(s: &Source, from: usize, to: usize, new: &str) -> Json {
@@ -20,11 +22,17 @@ fn edits(s: &Source, from: usize, to: usize, new: &str) -> Json {
     let n = to - from;
     // (What is the same at the start, and at the end, left as it is.)
     let mut head = 0;
-    while({ head < n and { head < fresh.len() } and { old[from + head] == fresh[head] } }) { head = head + 1 };
-    while({ head > 0 and { continues(old, from + head) or { continues(fresh, head) } } }) { head = head - 1 };
+    while({ head < n and { head < fresh.len() } and { old[from + head] == fresh[head] } }) {
+        head = head + 1
+    };
+    while({ head > 0 and { continues(old, from + head) or { continues(fresh, head) } } }) {
+        head = head - 1
+    };
     let room = if(n < fresh.len()) { n - head } else { fresh.len() - head };
     let mut back = 0;
-    while({ back < room and { old[to - back - 1] == fresh[fresh.len() - back - 1] } }) { back = back + 1 };
+    while({ back < room and { old[to - back - 1] == fresh[fresh.len() - back - 1] } }) {
+        back = back + 1
+    };
     while({ back > 0 and { continues(fresh, fresh.len() - back) } }) { back = back - 1 };
     if(head == n and { head == fresh.len() }) { Json::Array(Vec::new()) } else {
         let edit = Json::Object(Vec::from_array([

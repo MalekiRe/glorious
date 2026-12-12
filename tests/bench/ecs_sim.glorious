@@ -66,7 +66,7 @@ impl World {
             w.vx.push(vx);
             w.vy.push(vy);
             w.rad.push(rad)
-        } else { () }
+        };
     }
 
     fn despawn(w: &mut World, id: usize) {
@@ -90,54 +90,52 @@ impl World {
             w.vy.pop();
             w.rad.pop();
             ()
-        } else { () }
+        };
     }
 
     fn step(w: &mut World) -> i64 {
         let n = w.dense_id.len();
 
         // 1. Velocity integration and boundary bounce.
-        let mut i: usize = 0;
-        while({ i < n }) {
+        for(0..n) { i =>
             let mut x = w.px[i] + w.vx[i] * DT;
             let mut y = w.py[i] + w.vy[i] * DT;
             let r = w.rad[i];
             if(x < r) { x = r; w.vx[i] = 0.0 - w.vx[i] }
-            else { if(x > WORLD - r) { x = WORLD - r; w.vx[i] = 0.0 - w.vx[i] } else { () } };
+            else { if(x > WORLD - r) { x = WORLD - r; w.vx[i] = 0.0 - w.vx[i] }; };
             if(y < r) { y = r; w.vy[i] = 0.0 - w.vy[i] }
-            else { if(y > WORLD - r) { y = WORLD - r; w.vy[i] = 0.0 - w.vy[i] } else { () } };
+            else { if(y > WORLD - r) { y = WORLD - r; w.vy[i] = 0.0 - w.vy[i] }; };
             w.px[i] = x;
-            w.py[i] = y;
-            i = i + 1
-        };
+            w.py[i] = y };
 
         // 2. Rebuild uniform spatial hash grid.
-        let mut c: usize = 0;
-        while({ c < GRID_CELLS }) { w.cell_head[c] = -1i32; c = c + 1 };
+        for(0..GRID_CELLS) { c => w.cell_head[c] = -1i32 };
 
-        let mut i: usize = 0;
-        while({ i < n }) {
-            let mut cx = int(w.px[i] * INV_CELL);
-            let mut cy = int(w.py[i] * INV_CELL);
-            if(cx < 0) { cx = 0 } else { if(cx >= GRID_DIM as i64) { cx = GRID_DIM as i64 - 1 } else { () } };
-            if(cy < 0) { cy = 0 } else { if(cy >= GRID_DIM as i64) { cy = GRID_DIM as i64 - 1 } else { () } };
-            let cell = cy as usize * GRID_DIM + cx as usize;
-            w.next_in_cell[i] = w.cell_head[cell];
-            w.cell_head[cell] = i as i32;
-            i = i + 1
+        for(0usize..n) {
+            i =>
+                let mut cx = int(w.px[i] * INV_CELL);
+                let mut cy = int(w.py[i] * INV_CELL);
+                if(cx < 0) { cx = 0 } else {
+                    if(cx >= GRID_DIM as i64) { cx = GRID_DIM as i64 - 1 };
+                };
+                if(cy < 0) { cy = 0 } else {
+                    if(cy >= GRID_DIM as i64) { cy = GRID_DIM as i64 - 1 };
+                };
+                let cell = cy as usize * GRID_DIM + cx as usize;
+                w.next_in_cell[i] = w.cell_head[cell];
+                w.cell_head[cell] = i as i32
         };
 
         // 3. Spatial-cell neighbor collision accumulation.
         let mut collisions: i64 = 0;
-        let mut i: usize = 0;
-        while({ i < n }) {
+        for(0..n) { i =>
             let xi = w.px[i];
             let yi = w.py[i];
             let ri = w.rad[i];
             let mut cx = int(xi * INV_CELL);
             let mut cy = int(yi * INV_CELL);
-            if(cx < 0) { cx = 0 } else { if(cx >= GRID_DIM as i64) { cx = GRID_DIM as i64 - 1 } else { () } };
-            if(cy < 0) { cy = 0 } else { if(cy >= GRID_DIM as i64) { cy = GRID_DIM as i64 - 1 } else { () } };
+            if(cx < 0) { cx = 0 } else { if(cx >= GRID_DIM as i64) { cx = GRID_DIM as i64 - 1 }; };
+            if(cy < 0) { cy = 0 } else { if(cy >= GRID_DIM as i64) { cy = GRID_DIM as i64 - 1 }; };
 
             let min_cy = if(cy > 0) { cy - 1 } else { 0 };
             let max_cy = if(cy + 1 < GRID_DIM as i64) { cy + 1 } else { GRID_DIM as i64 - 1 };
@@ -172,17 +170,15 @@ impl World {
                                     w.vy[i] = w.vy[i] - imp * nrm_y;
                                     w.vx[j] = w.vx[j] + imp * nrm_x;
                                     w.vy[j] = w.vy[j] + imp * nrm_y
-                                } else { () }
-                            } else { () }
-                        } else { () };
+                                };
+                            };
+                        };
                         cur = w.next_in_cell[j]
                     };
                     nx = nx + 1
                 };
                 ny = ny + 1
-            };
-            i = i + 1
-        };
+            } };
         collisions
     }
 }
@@ -191,27 +187,22 @@ fn main() -> i64 {
     let mut rng = Rng { state: 5150 };
     let mut world = World::new();
 
-    let mut id: usize = 0;
-    while({ id < INIT_ENTITIES }) {
+    for(0..INIT_ENTITIES) { id =>
         let x = 2.0 + rng.uniform() * (WORLD - 4.0);
         let y = 2.0 + rng.uniform() * (WORLD - 4.0);
         let vx = rng.uniform() * 16.0 - 8.0;
         let vy = rng.uniform() * 16.0 - 8.0;
         let rad = 0.45 + rng.uniform() * 0.45;
-        world.spawn(id, x, y, vx, vy, rad);
-        id = id + 1
-    };
+        world.spawn(id, x, y, vx, vy, rad) };
 
     let mut next_spawn_id: usize = INIT_ENTITIES;
     let mut total_collisions: i64 = 0;
-    let mut tick: i64 = 0;
-    while({ tick < TICKS }) {
+    for(0..TICKS) { tick =>
         total_collisions = total_collisions + world.step();
 
         // Every 15 ticks, churn 256 entities through the sparse set.
         if(tick % 15 == 14) {
-            let mut k: usize = 0;
-            while({ k < 256 }) {
+            for(0..256) { k =>
                 let victim = (rng.next() as usize) % MAX_ENTITIES;
                 world.despawn(victim);
                 let sid = next_spawn_id % MAX_ENTITIES;
@@ -221,21 +212,14 @@ fn main() -> i64 {
                 let vx = rng.uniform() * 16.0 - 8.0;
                 let vy = rng.uniform() * 16.0 - 8.0;
                 let rad = 0.45 + rng.uniform() * 0.45;
-                world.spawn(sid, x, y, vx, vy, rad);
-                k = k + 1
-            }
-        };
-        tick = tick + 1
-    };
+                world.spawn(sid, x, y, vx, vy, rad) }
+        }; };
 
     let mut pos_sum = 0.0;
     let mut vel_energy = 0.0;
-    let mut i: usize = 0;
-    while({ i < world.dense_id.len() }) {
+    for(0..world.dense_id.len()) { i =>
         pos_sum = pos_sum + world.px[i] * 0.01 + world.py[i] * 0.02;
-        vel_energy = vel_energy + world.vx[i] * world.vx[i] + world.vy[i] * world.vy[i];
-        i = i + 1
-    };
+        vel_energy = vel_energy + world.vx[i] * world.vx[i] + world.vy[i] * world.vy[i] };
 
     println(world.dense_id.len());
     println(total_collisions);

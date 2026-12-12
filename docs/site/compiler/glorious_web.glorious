@@ -9,6 +9,7 @@
 // Build:
 //   glorious2-base wasm --lib --library library docs/site/compiler/glorious_web.glorious -o docs/site/compiler/gloriousc.wasm
 
+use std::intrinsics::{ptr_read, ptr_write};
 pub mod front;
 pub mod stage2;
 pub mod arch;
@@ -18,16 +19,16 @@ pub mod report;
 
 use std::vec::{Vec};
 use std::host::{FileRead, FileList, FileKind, Clock, IoError};
-use std::wasm::{wasm_alloc_bytes, wasm_free_bytes, wasm_read_bytes, wasm_write_bytes, wasm_read_str};
+use std::wasm::{wasm_alloc_bytes, wasm_free_bytes, wasm_read_bytes, wasm_write_bytes,
+    wasm_read_str};
 use front::syntax::{Tree};
 use front::names::{Program as Source, said as names_said};
 use front::names::model::{K_FN};
 use front::types::{Cx, load as front_load, check_fast as check_types, said as types_said};
 use front::uses::{check_uses_with, said as uses_said};
-use front::render::{
-    RichDiag, syntax_rich_diags, names_rich_diags, types_rich_diags, uses_rich_diags,
-    render_front_syntax, render_front_names, render_front_types, render_front_uses
-};
+use front::render::{RichDiag, syntax_rich_diags, names_rich_diags, types_rich_diags,
+    uses_rich_diags, render_front_syntax, render_front_names, render_front_types,
+    render_front_uses};
 use stage2::core::{Program, EXP_GPU_KERNEL, new_program};
 use stage2::core::exchange::{write as write_core};
 use stage2::direct::{lower_direct_with_fs};
@@ -39,20 +40,16 @@ use stage2::spirv::{emit_spirv_module};
 use stage2::cgen::{emit_c_module};
 use arch::{ArchSpec, arch_spec, compute_occupancy, fmt_pct_x10};
 use ptx::{PtxKernelStats, InstMix, empty_ptx_stats, analyze_ptx_module};
-use analyze::{
-    KernelSource, Finding, discover_gpu_kernels, analyze_sfn, empty_ssa_analysis,
-    analyze_kernel_ast, make_spill_finding, make_kernel_finding
-};
-use report::{
-    TargetSummary, KernelReport, inspect_spirv_bytes, inspect_wgsl_text,
-    render_text_report, render_json_report
-};
+use analyze::{KernelSource, Finding, discover_gpu_kernels, analyze_sfn, empty_ssa_analysis,
+    analyze_kernel_ast, make_spill_finding, make_kernel_finding};
+use report::{TargetSummary, KernelReport, inspect_spirv_bytes, inspect_wgsl_text,
+    render_text_report, render_json_report};
 
 // ================================================================
 // 1. LINEAR-MEMORY STATE SLOTS (zero-initialized bytes 64..128 < ADDR_WASI_IOV=256)
 // ================================================================
 
-const SLOT_VFS_PTR: usize = 64;   // array of 16-byte entries: (path_ptr, path_len, data_ptr, data_len)
+const SLOT_VFS_PTR: usize = 64; // array of 16-byte entries: (path_ptr, path_len, data_ptr, data_len)
 const SLOT_VFS_LEN: usize = 72;
 const SLOT_VFS_CAP: usize = 80;
 const SLOT_RES_PTR: usize = 88;
@@ -124,14 +121,11 @@ unsafe fn vfs_find(norm_path: &str) -> Option<usize> {
     let base = slot_get(SLOT_VFS_PTR);
     let len = slot_get(SLOT_VFS_LEN);
     let pb = norm_path.as_bytes();
-    let mut i = 0usize;
-    while({ i < len }) {
+    for(0usize..len) { i =>
         let ent = base + i * 16;
         let ep = ptr_read<u32>(ent, -32) as usize;
         let el = ptr_read<u32>(ent + 4, -32) as usize;
-        if(bytes_eq_mem(pb, ep, el)) { return(Some(i), @vfs_find) };
-        i = i + 1
-    };
+        if(bytes_eq_mem(pb, ep, el)) { return(Some(i), @vfs_find) }; };
     None
 }
 
@@ -155,9 +149,10 @@ unsafe fn vfs_put_bytes(path_str: &str, data: &[u8]) {
                 let new_cap = if(cap == 0) { 128usize } else { cap * 2 };
                 let new_base = wasm_alloc_bytes(new_cap * 16);
                 if(base != 0 and { len > 0 }) {
-                    for(0..len * 4) { w =>
-                        let v = ptr_read<u32>(base + w * 4, -32);
-                        ptr_write(new_base + w * 4, 32, v as i64)
+                    for(0..len * 4) {
+                        w =>
+                            let v = ptr_read<u32>(base + w * 4, -32);
+                            ptr_write(new_base + w * 4, 32, v as i64)
                     };
                     wasm_free_bytes(base)
                 };
@@ -180,12 +175,13 @@ unsafe fn vfs_reset_all() {
     let base = slot_get(SLOT_VFS_PTR);
     let len = slot_get(SLOT_VFS_LEN);
     if(base != 0) {
-        for(0..len) { i =>
-            let ent = base + i * 16;
-            let pp = ptr_read<u32>(ent, -32) as usize;
-            let dp = ptr_read<u32>(ent + 8, -32) as usize;
-            if(pp != 0) { wasm_free_bytes(pp) };
-            if(dp != 0) { wasm_free_bytes(dp) };
+        for(0..len) {
+            i =>
+                let ent = base + i * 16;
+                let pp = ptr_read<u32>(ent, -32) as usize;
+                let dp = ptr_read<u32>(ent + 8, -32) as usize;
+                if(pp != 0) { wasm_free_bytes(pp) };
+                if(dp != 0) { wasm_free_bytes(dp) };
         };
         wasm_free_bytes(base)
     };
@@ -196,6 +192,7 @@ unsafe fn vfs_reset_all() {
 
 fn vfs_read_owned(path: String) -> Result<Vec<u8>, IoError> {
     let norm = normalize_path(path.as_str());
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe {
         match(vfs_find(norm.as_str())) {
             Some(idx) =>
@@ -215,26 +212,28 @@ fn vfs_list_owned(path: String) -> Result<Vec<String>, IoError> {
     let pfx = norm.as_str();
     let mut out: Vec<String> = Vec::new();
     let mut found_any = false;
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe {
         let base = slot_get(SLOT_VFS_PTR);
         let len = slot_get(SLOT_VFS_LEN);
-        for(0..len) { i =>
-            let ent = base + i * 16;
-            let pp = ptr_read<u32>(ent, -32) as usize;
-            let pl = ptr_read<u32>(ent + 4, -32) as usize;
-            let full = wasm_read_str(pp, pl);
-            let fs = full.as_str();
-            if(fs.starts_with(pfx) and { fs.len() > pfx.len() }) {
-                found_any = true;
-                let rest = fs.slice(pfx.len(), fs.len());
-                let name = match(rest.find("/")) {
-                    Some(sl) => String::from(rest.slice(0, sl)),
-                    None => String::from(rest)
+        for(0..len) {
+            i =>
+                let ent = base + i * 16;
+                let pp = ptr_read<u32>(ent, -32) as usize;
+                let pl = ptr_read<u32>(ent + 4, -32) as usize;
+                let full = wasm_read_str(pp, pl);
+                let fs = full.as_str();
+                if(fs.starts_with(pfx) and { fs.len() > pfx.len() }) {
+                    found_any = true;
+                    let rest = fs.slice(pfx.len(), fs.len());
+                    let name = match(rest.find("/")) {
+                        Some(sl) => String::from(rest.slice(0, sl)),
+                        None => String::from(rest)
+                    };
+                    if(not(name.is_empty()) and { not(out.contains(&name)) }) {
+                        Vec::push(&mut out, name)
+                    };
                 };
-                if(not(name.is_empty()) and { not(out.contains(&name)) }) {
-                    Vec::push(&mut out, name)
-                };
-            };
         }
     };
     if(found_any) { Ok(out) } else { Err(IoError { code: 2 }) }
@@ -242,6 +241,7 @@ fn vfs_list_owned(path: String) -> Result<Vec<String>, IoError> {
 
 fn vfs_kind_owned(path: String) -> Result<FileKind, IoError> {
     let norm = normalize_path(path.as_str());
+    // SAFETY: WASM playground VFS operates on validated host-provided pointer/length ranges.
     unsafe {
         if(vfs_find(norm.as_str()).is_some()) { return(Ok(FileKind::File), @vfs_kind_owned) };
         let mut pfx_s = clone(&norm);
@@ -249,12 +249,13 @@ fn vfs_kind_owned(path: String) -> Result<FileKind, IoError> {
         let pfx = pfx_s.as_str();
         let base = slot_get(SLOT_VFS_PTR);
         let len = slot_get(SLOT_VFS_LEN);
-        for(0..len) { i =>
-            let ent = base + i * 16;
-            let pp = ptr_read<u32>(ent, -32) as usize;
-            let pl = ptr_read<u32>(ent + 4, -32) as usize;
-            let full = wasm_read_str(pp, pl);
-            if(full.as_str().starts_with(pfx)) { return(Ok(FileKind::Dir), @vfs_kind_owned) };
+        for(0..len) {
+            i =>
+                let ent = base + i * 16;
+                let pp = ptr_read<u32>(ent, -32) as usize;
+                let pl = ptr_read<u32>(ent + 4, -32) as usize;
+                let full = wasm_read_str(pp, pl);
+                if(full.as_str().starts_with(pfx)) { return(Ok(FileKind::Dir), @vfs_kind_owned) };
         }
     };
     Err(IoError { code: 2 })
@@ -279,45 +280,52 @@ fn run_vfs<T>(f: fn() -> T / FileRead + FileList + Clock) -> T where T: Use<[1, 
 fn push_json_escaped(out: &mut String, s: &str) {
     out.push('"');
     let bs = s.as_bytes();
-    for(0..bs.len()) { i =>
-        let b = int(bs[i]);
-        if(b == 34) { out.push_str("\\\"") }
-        else if(b == 92) { out.push_str("\\\\") }
-        else if(b == 10) { out.push_str("\\n") }
-        else if(b == 13) { out.push_str("\\r") }
-        else if(b == 9) { out.push_str("\\t") }
-        else if(b < 32) { out.push(' ') }
-        else { out.push(char(b) else { '?' }) }
+    for(0..bs.len()) {
+        i =>
+            let b = int(bs[i]);
+            if(b == 34) { out.push_str("\\\"") }
+            else if(b == 92) { out.push_str("\\\\") }
+            else if(b == 10) { out.push_str("\\n") }
+            else if(b == 13) { out.push_str("\\r") }
+            else if(b == 9) { out.push_str("\\t") }
+            else if(b < 32) { out.push(' ') }
+            else { out.push(char(b) else { '?' }) }
     };
     out.push('"')
 }
 
 fn diags_to_json(p: &Source, diags: &Vec<RichDiag>) -> String {
     let mut out = String::from("[");
-    for(0..diags.len()) { i =>
-        if(i > 0) { out.push(',') };
-        let d = &diags[i];
-        let (mut line, mut col) = (1usize, 1usize);
-        let mut found = false;
-        for(0..d.labels.len()) { li =>
-            if(not(found) and { d.labels[li].primary } and { d.labels[li].file < p.files.len() }) {
-                let (l, c) = Tree::line_col_at(&p.files[d.labels[li].file].tree, d.labels[li].start);
-                line = l; col = c; found = true
+    for(0..diags.len()) {
+        i =>
+            if(i > 0) { out.push(',') };
+            let d = &diags[i];
+            let (mut line, mut col) = (1usize, 1usize);
+            let mut found = false;
+            for(0..d.labels.len()) {
+                li =>
+                    if(not(found) and { d.labels[li].primary }
+                        and { d.labels[li].file < p.files.len() }) {
+                        let (l, c) = Tree::line_col_at(
+                            &p.files[d.labels[li].file].tree,
+                            d.labels[li].start
+                        );
+                        line = l; col = c; found = true
+                    };
             };
-        };
-        if(not(found) and { d.labels.len() > 0 } and { d.labels[0].file < p.files.len() }) {
-            let (l, c) = Tree::line_col_at(&p.files[d.labels[0].file].tree, d.labels[0].start);
-            line = l; col = c
-        };
-        out.push_str("{\"line\":");
-        out.push_str((line as i64).to_string().as_str());
-        out.push_str(",\"col\":");
-        out.push_str((col as i64).to_string().as_str());
-        out.push_str(",\"code\":");
-        push_json_escaped(&mut out, d.code.as_str());
-        out.push_str(",\"message\":");
-        push_json_escaped(&mut out, d.message.as_str());
-        out.push('}')
+            if(not(found) and { d.labels.len() > 0 } and { d.labels[0].file < p.files.len() }) {
+                let (l, c) = Tree::line_col_at(&p.files[d.labels[0].file].tree, d.labels[0].start);
+                line = l; col = c
+            };
+            out.push_str("{\"line\":");
+            out.push_str((line as i64).to_string().as_str());
+            out.push_str(",\"col\":");
+            out.push_str((col as i64).to_string().as_str());
+            out.push_str(",\"code\":");
+            push_json_escaped(&mut out, d.code.as_str());
+            out.push_str(",\"message\":");
+            push_json_escaped(&mut out, d.message.as_str());
+            out.push('}')
     };
     out.push(']');
     out
@@ -328,7 +336,11 @@ fn has_syntax_errors(p: &Source) -> Bool {
 }
 
 fn has_root_main(p: &Source) -> Bool {
-    any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
+    any_of(p.decls.len()) {
+        k =>
+            p.decls[k].kind == K_FN and { p.decls[k].file == 0 }
+                and { p.decls[k].global.as_str() == "main" }
+    }
 }
 
 // Run Glorious front-end on `MAIN_PATH` using the in-memory VFS.
@@ -362,7 +374,10 @@ fn run_front_web() -> Result<(Source, Cx), (String, String)> {
     Ok((p, cx))
 }
 
-fn lower_to_core(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Result<(Program, Vec<String>), String> {
+fn lower_to_core(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Result<(
+    Program,
+    Vec<String>
+), String> {
     let mut d = run_vfs(fn() -> _ / {FileRead, FileList, Clock} {
         lower_direct_with_fs(p, cx, lib_mode)
     });
@@ -380,23 +395,41 @@ fn lower_to_core(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> Result<(Program
 
 fn clone_ptx_stats(src_p: &PtxKernelStats) -> PtxKernelStats {
     PtxKernelStats {
-        name: clone(&src_p.name), ptx_version: clone(&src_p.ptx_version), ptx_target: clone(&src_p.ptx_target),
+        name: clone(&src_p.name),
+        ptx_version: clone(&src_p.ptx_version),
+        ptx_target: clone(&src_p.ptx_target),
         declared_vregs: src_p.declared_vregs, vreg_b32: src_p.vreg_b32, vreg_b64: src_p.vreg_b64,
-        vreg_f32: src_p.vreg_f32, vreg_f64: src_p.vreg_f64, vreg_b16: src_p.vreg_b16, vreg_pred: src_p.vreg_pred,
-        unique_regs_used: src_p.unique_regs_used, peak_live_regs: src_p.peak_live_regs, peak_live_preds: src_p.peak_live_preds,
+        vreg_f32: src_p.vreg_f32,
+        vreg_f64: src_p.vreg_f64,
+        vreg_b16: src_p.vreg_b16,
+        vreg_pred: src_p.vreg_pred,
+        unique_regs_used: src_p.unique_regs_used,
+        peak_live_regs: src_p.peak_live_regs,
+        peak_live_preds: src_p.peak_live_preds,
         est_phys_regs: src_p.est_phys_regs, high_reg_pressure: src_p.high_reg_pressure,
         smem_bytes: src_p.smem_bytes, local_bytes: src_p.local_bytes, local_allocs: Vec::new(),
-        has_spills: src_p.has_spills, req_threads: src_p.req_threads, max_threads: src_p.max_threads,
+        has_spills: src_p.has_spills,
+        req_threads: src_p.req_threads,
+        max_threads: src_p.max_threads,
         max_nreg: src_p.max_nreg, min_blocks: src_p.min_blocks, num_blocks: src_p.num_blocks,
         mix: InstMix {
-            fp32: src_p.mix.fp32, fp16_bf16: src_p.mix.fp16_bf16, fma: src_p.mix.fma, dp4a: src_p.mix.dp4a,
+            fp32: src_p.mix.fp32,
+            fp16_bf16: src_p.mix.fp16_bf16,
+            fma: src_p.mix.fma,
+            dp4a: src_p.mix.dp4a,
             int_ops: src_p.mix.int_ops, ldg: src_p.mix.ldg, stg: src_p.mix.stg,
-            ldg_v4: src_p.mix.ldg_v4, stg_v4: src_p.mix.stg_v4, lds: src_p.mix.lds, sts: src_p.mix.sts,
+            ldg_v4: src_p.mix.ldg_v4,
+            stg_v4: src_p.mix.stg_v4,
+            lds: src_p.mix.lds,
+            sts: src_p.mix.sts,
             atomics: src_p.mix.atomics, shuffles: src_p.mix.shuffles, barriers: src_p.mix.barriers,
-            branches: src_p.mix.branches, local_loads: src_p.mix.local_loads, local_stores: src_p.mix.local_stores,
+            branches: src_p.mix.branches,
+            local_loads: src_p.mix.local_loads,
+            local_stores: src_p.mix.local_stores,
             local_cvta: src_p.mix.local_cvta, total_insts: src_p.mix.total_insts,
             flops_est: src_p.mix.flops_est, gmem_bytes_est: src_p.mix.gmem_bytes_est,
-            arith_intensity_x100: src_p.mix.arith_intensity_x100, roofline_class: clone(&src_p.mix.roofline_class)
+            arith_intensity_x100: src_p.mix.arith_intensity_x100,
+            roofline_class: clone(&src_p.mix.roofline_class)
         }
     }
 }
@@ -412,16 +445,20 @@ fn build_web_kernel_report(
     ptx_stats_list: &Vec<PtxKernelStats>,
     ssa_res: &Result<stage2::ssa::SProg, String>
 ) -> KernelReport {
-    let ptx_st = match(find_idx(ptx_stats_list.len()) { pi => ptx_stats_list[pi].name.as_str() == ks.name.as_str() }) {
+    let ptx_st = match(find_idx(ptx_stats_list.len()) {
+        pi => ptx_stats_list[pi].name.as_str() == ks.name.as_str()
+    }) {
         Some(pi) => clone_ptx_stats(&ptx_stats_list[pi]),
         None => empty_ptx_stats(clone(&ks.name))
     };
     let ssa_a = match(ssa_res) {
         Ok(sp) =>
-            match(find_idx(sp.fns.len()) { si =>
-                let sf = &sp.fns[si];
-                let sn = if(not(sf.export_sym.is_empty())) { sf.export_sym.as_str() } else { sf.name.as_str() };
-                sn == ks.name.as_str()
+            match(find_idx(sp.fns.len()) {
+                si =>
+                    let sf = &sp.fns[si];
+                    let sn = if(not(sf.export_sym.is_empty())) { sf.export_sym.as_str() }
+                    else { sf.name.as_str() };
+                    sn == ks.name.as_str()
             }) {
                 Some(si) => analyze_sfn(&sp.fns[si]),
                 None => empty_ssa_analysis()
@@ -432,7 +469,14 @@ fn build_web_kernel_report(
 
     let (ptx_est_regs, ptx_smem_b, ptx_loc_b, ptx_loc_st, ptx_loc_ld, ptx_has_sp) = {
         let r = &ptx_st;
-        (r.est_phys_regs, r.smem_bytes, r.local_bytes, r.mix.local_stores, r.mix.local_loads, r.has_spills)
+        (
+            r.est_phys_regs,
+            r.smem_bytes,
+            r.local_bytes,
+            r.mix.local_stores,
+            r.mix.local_loads,
+            r.has_spills
+        )
     };
     let eff_regs = ptx_est_regs;
     let eff_smem = if(ptx_smem_b > 0) { ptx_smem_b } else { ks.smem_attr };
@@ -448,66 +492,93 @@ fn build_web_kernel_report(
     let has_cat = fn(fs: &Vec<Finding>, cat: &str) -> Bool {
         any_of(fs.len()) { i => fs[i].category.as_str() == cat }
     };
-    for(0..ast_a.findings.len()) { fi =>
-        let f = &ast_a.findings[fi];
-        Vec::push(&mut findings, Finding {
-            code: clone(&f.code), severity: clone(&f.severity), category: clone(&f.category),
-            message: clone(&f.message), file_idx: f.file_idx, start: f.start, end: f.end,
-            line: f.line, col: f.col, primary_label: clone(&f.primary_label),
-            has_sec: f.has_sec, sec_start: f.sec_start, sec_end: f.sec_end,
-            sec_label: clone(&f.sec_label), note: clone(&f.note), help: clone(&f.help)
-        })
+    for(0..ast_a.findings.len()) {
+        fi =>
+            let f = &ast_a.findings[fi];
+            Vec::push(&mut findings, Finding {
+                code: clone(&f.code), severity: clone(&f.severity), category: clone(&f.category),
+                message: clone(&f.message), file_idx: f.file_idx, start: f.start, end: f.end,
+                line: f.line, col: f.col, primary_label: clone(&f.primary_label),
+                has_sec: f.has_sec, sec_start: f.sec_start, sec_end: f.sec_end,
+                sec_label: clone(&f.sec_label), note: clone(&f.note), help: clone(&f.help)
+            })
     };
     if(has_spill) {
-        Vec::push(&mut findings, make_spill_finding(src, ks, &ast_a, eff_local, eff_sp_st, eff_sp_ld, false))
+        Vec::push(
+            &mut findings,
+            make_spill_finding(src, ks, &ast_a, eff_local, eff_sp_st, eff_sp_ld, false)
+        )
     };
     if(ssa_a.smem_bank_conflict_ops > 0 and { not(has_cat(&findings, "smem_bank_conflict")) }) {
         let ways = ssa_a.max_smem_conflict_ways;
         let sw = ssa_a.max_smem_stride_words;
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU002", "warning", "smem_bank_conflict",
-            "" + ways + "-way shared memory bank conflict detected in SSA for kernel `" + ks.name.as_str() + "` (stride " + sw + " words)",
-            "" + ssa_a.smem_bank_conflict_ops + " strided SMEM access(es) with " + ways + "-way bank conflict",
-            String::from("NVIDIA shared memory has 32 banks x 4 bytes; even word strides serialize warp memory transactions"),
-            "add +1 element padding to the SMEM row stride (" + sw + " -> " + (sw + 1) + ") or use `smem_padded_stride`"
+            "" + ways + "-way shared memory bank conflict detected in SSA for kernel `"
+                + ks.name.as_str() + "` (stride " + sw + " words)",
+            "" + ssa_a.smem_bank_conflict_ops + " strided SMEM access(es) with " + ways
+                + "-way bank conflict",
+            String::from(
+                "NVIDIA shared memory has 32 banks x 4 bytes; even word strides serialize warp memory transactions"
+            ),
+            "add +1 element padding to the SMEM row stride (" + sw + " -> " + (sw + 1)
+                + ") or use `smem_padded_stride`"
         ))
     };
     if(ssa_a.uncoalesced_gmem_ops > 0 and { not(has_cat(&findings, "coalescing")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU003", "warning", "coalescing",
-            "uncoalesced strided global memory access in kernel `" + ks.name.as_str() + "` (max stride " + ssa_a.max_gmem_stride + " elements)",
+            "uncoalesced strided global memory access in kernel `" + ks.name.as_str()
+                + "` (max stride " + ssa_a.max_gmem_stride + " elements)",
             "" + ssa_a.uncoalesced_gmem_ops + " strided AoS global access(es) detected in SSA",
             String::from("strided per-thread global accesses waste DRAM cache-line bandwidth"),
-            String::from("convert data layout to SoA (unit stride) or vectorize with `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
+            String::from(
+                "convert data layout to SoA (unit stride) or vectorize with `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)"
+            )
         ))
     };
     if(ssa_a.divergent_barriers > 0 and { not(has_cat(&findings, "divergent_barrier")) }) {
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU004", "error", "divergent_barrier",
-            "potential deadlock: barrier reachable inside divergent SSA control flow in kernel `" + ks.name.as_str() + "`",
-            "" + ssa_a.divergent_barriers + " barrier block(s) not post-dominating a thread-dependent branch",
-            String::from("divergent `bar.sync` / `gpu_syncthreads` causes undefined behavior or GPU warp deadlock"),
-            String::from("hoist barriers to uniform control flow or enforce uniformity with linear `BlockToken<P>`")
+            "potential deadlock: barrier reachable inside divergent SSA control flow in kernel `"
+                + ks.name.as_str() + "`",
+            "" + ssa_a.divergent_barriers
+                + " barrier block(s) not post-dominating a thread-dependent branch",
+            String::from(
+                "divergent `bar.sync` / `gpu_syncthreads` causes undefined behavior or GPU warp deadlock"
+            ),
+            String::from(
+                "hoist barriers to uniform control flow or enforce uniformity with linear `BlockToken<P>`"
+            )
         ))
     };
     if(eff_smem > spec.std_smem_per_block) {
         let sev = if(eff_smem > spec.max_smem_per_block) { "error" } else { "warning" };
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU006", sev, "smem_budget",
-            "shared memory usage (" + eff_smem + " B) exceeds standard 48 KB static limit on " + spec.id.as_str() + " (max " + spec.max_smem_per_block + " B/block)",
+            "shared memory usage (" + eff_smem + " B) exceeds standard 48 KB static limit on "
+                + spec.id.as_str() + " (max " + spec.max_smem_per_block + " B/block)",
             "static SMEM = " + eff_smem + " B (limits SM concurrency)",
-            "on " + spec.id.as_str() + ", max SMEM/SM is " + spec.max_smem_per_sm + " B and max SMEM/block is " + spec.max_smem_per_block + " B",
-            String::from("reduce tile footprint or use dynamic shared memory with opt-in `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`")
+            "on " + spec.id.as_str() + ", max SMEM/SM is " + spec.max_smem_per_sm
+                + " B and max SMEM/block is " + spec.max_smem_per_block + " B",
+            String::from(
+                "reduce tile footprint or use dynamic shared memory with opt-in `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`"
+            )
         ))
     };
     if(eff_regs > 64) {
         let occ_s = fmt_pct_x10(occ_pct);
         Vec::push(&mut findings, make_kernel_finding(
             src, ks, "GPU007", "warning", "register_pressure",
-            "high register pressure in kernel `" + ks.name.as_str() + "`: " + eff_regs + " regs/thread (occupancy " + occ_s.as_str() + " on " + spec.id.as_str() + ")",
+            "high register pressure in kernel `" + ks.name.as_str() + "`: " + eff_regs
+                + " regs/thread (occupancy " + occ_s.as_str() + " on " + spec.id.as_str() + ")",
             "" + eff_regs + " registers/thread (" + occ_s.as_str() + " occupancy)",
-            String::from("exceeding 64 registers/thread caps occupancy below 50% on 64-warp SMs and risks register spilling"),
-            String::from("shorten live ranges, split fused loops, or add `#[maxnreg(64)]` / `#[launch_bounds(256, 2)]`")
+            String::from(
+                "exceeding 64 registers/thread caps occupancy below 50% on 64-warp SMs and risks register spilling"
+            ),
+            String::from(
+                "shorten live ranges, split fused loops, or add `#[maxnreg(64)]` / `#[launch_bounds(256, 2)]`"
+            )
         ))
     };
 
@@ -535,44 +606,56 @@ pub extern "C" fn web_alloc(len: i32) -> i32 {
 
 #[export_name = "web_free"]
 pub extern "C" fn web_free(ptr: i32) {
-    if(ptr != 0i32) { unsafe { wasm_free_bytes(ptr as usize) } };
+    if(ptr != 0i32) {
+        // SAFETY: `ptr` is non-zero and was allocated by `wasm_alloc` for the JS host.
+        unsafe { wasm_free_bytes(ptr as usize) }
+    };
 }
 
 #[export_name = "web_result_ptr"]
 pub extern "C" fn web_result_ptr() -> i32 {
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe { slot_get(SLOT_RES_PTR) as i32 }
 }
 
 #[export_name = "web_result_len"]
 pub extern "C" fn web_result_len() -> i32 {
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe { slot_get(SLOT_RES_LEN) as i32 }
 }
 
 #[export_name = "web_json_ptr"]
 pub extern "C" fn web_json_ptr() -> i32 {
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe { slot_get(SLOT_JSON_PTR) as i32 }
 }
 
 #[export_name = "web_json_len"]
 pub extern "C" fn web_json_len() -> i32 {
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe { slot_get(SLOT_JSON_LEN) as i32 }
 }
 
 #[export_name = "web_status"]
 pub extern "C" fn web_status() -> i32 {
+    // SAFETY: Reads fixed WASM ABI output slot in static linear memory.
     unsafe { slot_get_i32(SLOT_STATUS) }
 }
 
 #[export_name = "web_vfs_reset"]
 pub extern "C" fn web_vfs_reset() {
+    // SAFETY: WASM playground VFS operates on validated host-provided pointer/length ranges.
     unsafe { vfs_reset_all() }
 }
 
 #[export_name = "web_vfs_put"]
 pub extern "C" fn web_vfs_put(path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32) -> i32 {
+    // SAFETY: WASM compiler bridge accesses host-provided linear-memory buffers within `(ptr, len)` bounds.
     unsafe {
         let path = wasm_read_str(path_ptr as usize, path_len as usize);
-        let data = if(data_len <= 0i32) { Vec::new() } else { wasm_read_bytes(data_ptr as usize, data_len as usize) };
+        let data = if(data_len <= 0i32) { Vec::new() } else {
+            wasm_read_bytes(data_ptr as usize, data_len as usize)
+        };
         vfs_put_bytes(path.as_str(), data.as_slice());
         0i32
     }
@@ -580,8 +663,11 @@ pub extern "C" fn web_vfs_put(path_ptr: i32, path_len: i32, data_ptr: i32, data_
 
 #[export_name = "web_check"]
 pub extern "C" fn web_check(src_ptr: i32, src_len: i32) -> i32 {
+    // SAFETY: WASM playground VFS operates on validated host-provided pointer/length ranges.
     unsafe {
-        let src_bytes = if(src_len <= 0i32) { Vec::new() } else { wasm_read_bytes(src_ptr as usize, src_len as usize) };
+        let src_bytes = if(src_len <= 0i32) { Vec::new() } else {
+            wasm_read_bytes(src_ptr as usize, src_len as usize)
+        };
         vfs_put_bytes(MAIN_PATH, src_bytes.as_slice());
         match(run_front_web()) {
             Ok(_) =>
@@ -598,8 +684,11 @@ pub extern "C" fn web_check(src_ptr: i32, src_len: i32) -> i32 {
 
 #[export_name = "web_compile_wasm"]
 pub extern "C" fn web_compile_wasm(src_ptr: i32, src_len: i32) -> i32 {
+    // SAFETY: WASM playground VFS operates on validated host-provided pointer/length ranges.
     unsafe {
-        let src_bytes = if(src_len <= 0i32) { Vec::new() } else { wasm_read_bytes(src_ptr as usize, src_len as usize) };
+        let src_bytes = if(src_len <= 0i32) { Vec::new() } else {
+            wasm_read_bytes(src_ptr as usize, src_len as usize)
+        };
         vfs_put_bytes(MAIN_PATH, src_bytes.as_slice());
         match(run_front_web()) {
             Err((ariadne, err_json)) =>
@@ -627,15 +716,24 @@ pub extern "C" fn web_compile_wasm(src_ptr: i32, src_len: i32) -> i32 {
 }
 
 #[export_name = "web_compile_target"]
-pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, tgt_len: i32) -> i32 {
+pub extern "C" fn web_compile_target(
+    src_ptr: i32,
+    src_len: i32,
+    tgt_ptr: i32,
+    tgt_len: i32
+) -> i32 {
+    // SAFETY: WASM compiler bridge accesses host-provided linear-memory buffers within `(ptr, len)` bounds.
     unsafe {
-        let src_bytes = if(src_len <= 0i32) { Vec::new() } else { wasm_read_bytes(src_ptr as usize, src_len as usize) };
+        let src_bytes = if(src_len <= 0i32) { Vec::new() } else {
+            wasm_read_bytes(src_ptr as usize, src_len as usize)
+        };
         let tgt = wasm_read_str(tgt_ptr as usize, tgt_len as usize);
         let t = tgt.as_str();
         let is_gpu = t == "wgsl" or { t == "ptx" } or { t == "ptx_sm120a" } or { t == "spirv" };
         let valid_tgt = is_gpu or { t == "core" } or { t == "ssa" } or { t == "c" };
         if(not(valid_tgt)) {
-            let msg = "gloriousc: unsupported target `" + t + "` (expected wgsl, ptx, ptx_sm120a, spirv, core, ssa, c)";
+            let msg = "gloriousc: unsupported target `" + t
+                + "` (expected wgsl, ptx, ptx_sm120a, spirv, core, ssa, c)";
             set_result_str(2i32, msg.as_str());
             set_json_str("[]");
             return(2i32, @web_compile_target)
@@ -653,7 +751,10 @@ pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, t
                     Ok((mut prog, ctors)) =>
                         if(t == "spirv") {
                             match(emit_spirv_module(&mut prog, &ctors)) {
-                                Ok(bs) => set_result_bytes(0i32, bs.as_slice()); set_json_str("[]"); 0i32,
+                                Ok(bs) =>
+                                    set_result_bytes(0i32, bs.as_slice());
+                                    set_json_str("[]");
+                                    0i32,
                                 Err(e) => set_result_str(1i32, e.as_str()); set_json_str("[]"); 1i32
                             }
                         } else {
@@ -669,7 +770,13 @@ pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, t
                             } else if(t == "ssa") {
                                 match(build_ssa(&mut prog, &ctors, lib_mode, true)) {
                                     Ok(sp) => Ok(format_ssa(&sp)),
-                                    Err(_) => match(build_ssa_full(&mut prog, &ctors, lib_mode, false, true)) {
+                                    Err(_) => match(build_ssa_full(
+                                        &mut prog,
+                                        &ctors,
+                                        lib_mode,
+                                        false,
+                                        true
+                                    )) {
                                         Ok(sp) => Ok(format_ssa(&sp)),
                                         Err(e) => Err(e)
                                     }
@@ -678,7 +785,10 @@ pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, t
                                 emit_c_module(&mut prog, &ctors, lib_mode, false)
                             };
                             match(res) {
-                                Ok(txt) => set_result_str(0i32, txt.as_str()); set_json_str("[]"); 0i32,
+                                Ok(txt) =>
+                                    set_result_str(0i32, txt.as_str());
+                                    set_json_str("[]");
+                                    0i32,
                                 Err(e) => set_result_str(1i32, e.as_str()); set_json_str("[]"); 1i32
                             }
                         }
@@ -689,17 +799,21 @@ pub extern "C" fn web_compile_target(src_ptr: i32, src_len: i32, tgt_ptr: i32, t
 
 #[export_name = "web_gpu_inspect"]
 pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arch_len: i32) -> i32 {
+    // SAFETY: WASM compiler bridge accesses host-provided linear-memory buffers within `(ptr, len)` bounds.
     unsafe {
-        let src_bytes = if(src_len <= 0i32) { Vec::new() } else { wasm_read_bytes(src_ptr as usize, src_len as usize) };
-        let arch_raw = if(arch_len <= 0i32) { String::from("sm_86") } else { wasm_read_str(arch_ptr as usize, arch_len as usize) };
+        let src_bytes = if(src_len <= 0i32) { Vec::new() } else {
+            wasm_read_bytes(src_ptr as usize, src_len as usize)
+        };
+        let arch_raw = if(arch_len <= 0i32) { String::from("sm_86") } else {
+            wasm_read_str(arch_ptr as usize, arch_len as usize)
+        };
         let arch_name = if(arch_raw.is_empty()) { "sm_86" } else { arch_raw.as_str() };
-        let spec = match(arch_spec(arch_name)) {
-            Some(s) => s,
-            None =>
-                let msg = "glorious-gpu-inspect: unsupported arch `" + arch_name + "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)";
-                set_result_str(2i32, msg.as_str());
-                set_json_str("");
-                return(2i32, @web_gpu_inspect)
+        let spec = arch_spec(arch_name) else {
+            let msg = "glorious-gpu-inspect: unsupported arch `" + arch_name
+                + "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)";
+            set_result_str(2i32, msg.as_str());
+            set_json_str("");
+            return(2i32, @web_gpu_inspect)
         };
         vfs_put_bytes(MAIN_PATH, src_bytes.as_slice());
         match(run_front_web()) {
@@ -708,14 +822,20 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                 set_json_str(err_json.as_str());
                 1i32,
             Ok((mut src, mut cx)) =>
-                let sources: Vec<(String, String)> = map_n(src.files.len()) { f =>
-                    let disp = if(f == 0) { String::from(MAIN_PATH) } else { clone(&src.files[f].path) };
-                    let txt = clone(&src.files[f].tree.text);
-                    (disp, txt)
+                let sources: Vec<(String, String)> = map_n(src.files.len()) {
+                    f =>
+                        let disp = if(f == 0) { String::from(MAIN_PATH) } else {
+                            clone(&src.files[f].path)
+                        };
+                        let txt = clone(&src.files[f].tree.text);
+                        (disp, txt)
                 };
                 let ksources = discover_gpu_kernels(&src);
                 if(ksources.len() == 0) {
-                    set_result_str(1i32, "glorious-gpu-inspect: no `#[gpu_kernel]` or `#[spirv_*]` kernels found");
+                    set_result_str(
+                        1i32,
+                        "glorious-gpu-inspect: no `#[gpu_kernel]` or `#[spirv_*]` kernels found"
+                    );
                     set_json_str("");
                     return(1i32, @web_gpu_inspect)
                 };
@@ -730,12 +850,29 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                 };
                 let ssa_res = build_ssa_gpu(&mut d.program, &d.ctors, true);
                 let mut targets = TargetSummary {
-                    ptx_requested: true, ptx_ok: false, ptx_bytes: 0, ptx_kernels: 0, ptx_err: String::new(),
-                    spirv_requested: false, spirv_ok: false, spirv_bytes: 0, spirv_words: 0, spirv_version: String::new(), spirv_bound: 0, spirv_err: String::new(),
-                    wgsl_requested: false, wgsl_ok: false, wgsl_bytes: 0, wgsl_lines: 0, wgsl_entries: 0, wgsl_err: String::new()
+                    ptx_requested: true,
+                    ptx_ok: false,
+                    ptx_bytes: 0,
+                    ptx_kernels: 0,
+                    ptx_err: String::new(),
+                    spirv_requested: false,
+                    spirv_ok: false,
+                    spirv_bytes: 0,
+                    spirv_words: 0,
+                    spirv_version: String::new(),
+                    spirv_bound: 0,
+                    spirv_err: String::new(),
+                    wgsl_requested: false,
+                    wgsl_ok: false,
+                    wgsl_bytes: 0,
+                    wgsl_lines: 0,
+                    wgsl_entries: 0,
+                    wgsl_err: String::new()
                 };
                 let mut ptx_stats_list: Vec<PtxKernelStats> = Vec::new();
-                let has_cuda = any_of(ksources.len()) { i => ksources[i].export_kind == EXP_GPU_KERNEL };
+                let has_cuda = any_of(ksources.len()) {
+                    i => ksources[i].export_kind == EXP_GPU_KERNEL
+                };
                 if(has_cuda) {
                     match(emit_ptx_module(&mut d.program, &d.ctors, spec.ptx_sm.as_str())) {
                         Ok(txt) =>
@@ -752,13 +889,45 @@ pub extern "C" fn web_gpu_inspect(src_ptr: i32, src_len: i32, arch_ptr: i32, arc
                 };
                 let block_size = 256usize;
                 let mut reports: Vec<KernelReport> = Vec::with_capacity(ksources.len());
-                for(0..ksources.len()) { ki =>
-                    let ks = &ksources[ki];
-                    let fpath = if(ks.file_idx < sources.len()) { clone(&sources[ks.file_idx].0) } else { String::from(MAIN_PATH) };
-                    Vec::push(&mut reports, build_web_kernel_report(&src, ks, fpath, &spec, block_size, &ptx_stats_list, &ssa_res))
+                for(0..ksources.len()) {
+                    ki =>
+                        let ks = &ksources[ki];
+                        let fpath = if(ks.file_idx < sources.len()) {
+                            clone(&sources[ks.file_idx].0)
+                        } else { String::from(MAIN_PATH) };
+                        Vec::push(
+                            &mut reports,
+                            build_web_kernel_report(
+                                &src,
+                                ks,
+                                fpath,
+                                &spec,
+                                block_size,
+                                &ptx_stats_list,
+                                &ssa_res
+                            )
+                        )
                 };
-                let txt_rep = render_text_report(MAIN_PATH, &spec, block_size, "ptx", "", &targets, &reports, &sources, false);
-                let json_rep = render_json_report(MAIN_PATH, &spec, block_size, "ptx", "", &targets, &reports);
+                let txt_rep = render_text_report(
+                    MAIN_PATH,
+                    &spec,
+                    block_size,
+                    "ptx",
+                    "",
+                    &targets,
+                    &reports,
+                    &sources,
+                    false
+                );
+                let json_rep = render_json_report(
+                    MAIN_PATH,
+                    &spec,
+                    block_size,
+                    "ptx",
+                    "",
+                    &targets,
+                    &reports
+                );
                 set_result_str(0i32, txt_rep.as_str());
                 set_json_str(json_rep.as_str());
                 0i32

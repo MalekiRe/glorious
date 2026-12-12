@@ -3,6 +3,8 @@
 // discovery with closed-form OLS linear scaling, constant hill-climbing,
 // parsimony pressure, and bottom-up algebraic simplification.
 
+use std::intrinsics::{int_xor, int_shr, ptr_read, ptr_write, ptr_mut_address, mem_alloc, mem_copy,
+    int_wrapping_add, int_wrapping_mul, f64_of, f64_bits};
 use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_nearest, f64_sqrt};
 
 const STATE_SLOT: usize = 64usize;
@@ -27,35 +29,35 @@ const OP_MUL: i64 = 9i64;
 const OP_DIV: i64 = 10i64;
 
 // Arena memory layout
-const OFF_GEN: usize = 0usize;         // i64 generation counter
-const OFF_PRESET: usize = 8usize;      // i64 current preset id
-const OFF_RNG: usize = 16usize;        // u64 xorshift64* state
+const OFF_GEN: usize = 0usize; // i64 generation counter
+const OFF_PRESET: usize = 8usize; // i64 current preset id
+const OFF_RNG: usize = 16usize; // u64 xorshift64* state
 const OFF_TARGET_VAR: usize = 24usize; // f64 variance of target y (for R^2)
-const OFF_TARGET_MEAN: usize = 32usize;// f64 mean of target y
-const OFF_POP_SIZE: usize = 40usize;   // i64 active population size (64..4096)
-const OFF_EVALS: usize = 48usize;      // i64 total tree evaluations counter
+const OFF_TARGET_MEAN: usize = 32usize; // f64 mean of target y
+const OFF_POP_SIZE: usize = 40usize; // i64 active population size (64..4096)
+const OFF_EVALS: usize = 48usize; // i64 total tree evaluations counter
 
-const OFF_XS: usize = 64usize;         // 64 * f64 (512 bytes -> 576)
-const OFF_YS: usize = 576usize;        // 64 * f64 (512 bytes -> 1088)
-const OFF_TMP_RAW: usize = 1088usize;  // 64 * f64 (512 bytes -> 1600)
+const OFF_XS: usize = 64usize; // 64 * f64 (512 bytes -> 576)
+const OFF_YS: usize = 576usize; // 64 * f64 (512 bytes -> 1088)
+const OFF_TMP_RAW: usize = 1088usize; // 64 * f64 (512 bytes -> 1600)
 const OFF_OUT_PRED: usize = 1600usize; // 64 * f64 (512 bytes -> 2112)
-const OFF_FMT_BUF: usize = 2112usize;  // 512 bytes UTF-8 scratch (-> 2624)
+const OFF_FMT_BUF: usize = 2112usize; // 512 bytes UTF-8 scratch (-> 2624)
 
-const OFF_CHAMP: usize = 2624usize;    // 320 bytes (-> 2944)
-const OFF_SIMP: usize = 2944usize;     // 320 bytes (-> 3264)
-const OFF_SCRATCH: usize = 3264usize;  // 320 bytes (-> 3584)
-const OFF_POP_A: usize = 3584usize;       // 4096 * 320 = 1310720 bytes (-> 1314304)
-const OFF_POP_B: usize = 1314304usize;    // 4096 * 320 = 1310720 bytes (-> 2625024)
+const OFF_CHAMP: usize = 2624usize; // 320 bytes (-> 2944)
+const OFF_SIMP: usize = 2944usize; // 320 bytes (-> 3264)
+const OFF_SCRATCH: usize = 3264usize; // 320 bytes (-> 3584)
+const OFF_POP_A: usize = 3584usize; // 4096 * 320 = 1310720 bytes (-> 1314304)
+const OFF_POP_B: usize = 1314304usize; // 4096 * 320 = 1310720 bytes (-> 2625024)
 const ARENA_BYTES: usize = 2629632usize;
 
 // Per-individual field offsets
-const IND_OPS: usize = 0usize;         // 15 * i64 (120 bytes)
-const IND_VALS: usize = 120usize;      // 15 * f64 (120 bytes)
-const IND_SCALE: usize = 240usize;     // f64
-const IND_BIAS: usize = 248usize;      // f64
-const IND_MSE: usize = 256usize;       // f64
-const IND_FIT: usize = 264usize;       // f64
-const IND_COMP: usize = 272usize;      // i64
+const IND_OPS: usize = 0usize; // 15 * i64 (120 bytes)
+const IND_VALS: usize = 120usize; // 15 * f64 (120 bytes)
+const IND_SCALE: usize = 240usize; // f64
+const IND_BIAS: usize = 248usize; // f64
+const IND_MSE: usize = 256usize; // f64
+const IND_FIT: usize = 264usize; // f64
+const IND_COMP: usize = 272usize; // i64
 
 const PI: f64 = 3.14159265358979323846;
 const TAU: f64 = 6.28318530717958647692;
@@ -65,13 +67,34 @@ const INV_LN2: f64 = 1.44269504088896340736;
 
 // ---------------------------------------------------------------- Linear Memory Accessors
 
-fn ld_i64(addr: usize) -> i64 { unsafe { ptr_read<i64>(addr, 64) } }
-fn st_i64(addr: usize, v: i64) { unsafe { ptr_write(addr, 64, v) } }
-fn ld_u64(addr: usize) -> u64 { unsafe { ptr_read<u64>(addr, -64) } }
-fn st_u64(addr: usize, v: u64) { unsafe { ptr_write(addr, 64, v) } }
-fn ld_f64(addr: usize) -> f64 { f64_of(unsafe { ptr_read<i64>(addr, 64) }) }
-fn st_f64(addr: usize, v: f64) { unsafe { ptr_write(addr, 64, f64_bits(v)) } }
-fn st_u8(addr: usize, b: u8) { unsafe { ptr_write(addr, 8, b) } }
+fn ld_i64(addr: usize) -> i64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<i64>(addr, 64) }
+}
+fn st_i64(addr: usize, v: i64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, v) }
+}
+fn ld_u64(addr: usize) -> u64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_read<u64>(addr, -64) }
+}
+fn st_u64(addr: usize, v: u64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, v) }
+}
+fn ld_f64(addr: usize) -> f64 {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    f64_of(unsafe { ptr_read<i64>(addr, 64) })
+}
+fn st_f64(addr: usize, v: f64) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 64, f64_bits(v)) }
+}
+fn st_u8(addr: usize, b: u8) {
+    // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+    unsafe { ptr_write(addr, 8, b) }
+}
 
 fn ind_op(ind: usize, node: usize) -> i64 { ld_i64(ind + IND_OPS + node * 8usize) }
 fn set_ind_op(ind: usize, node: usize, op: i64) { st_i64(ind + IND_OPS + node * 8usize, op) }
@@ -82,10 +105,12 @@ fn pop_a(st: usize, i: usize) -> usize { st + OFF_POP_A + i * IND_STRIDE }
 fn pop_b(st: usize, i: usize) -> usize { st + OFF_POP_B + i * IND_STRIDE }
 fn active_pop(st: usize) -> usize {
     let n = ld_i64(st + OFF_POP_SIZE);
-    if(n < 64i64) { DEFAULT_POP_SIZE } else if(n > (MAX_POP_SIZE as i64)) { MAX_POP_SIZE } else { n as usize }
+    if(n < 64i64) { DEFAULT_POP_SIZE }
+    else if(n > (MAX_POP_SIZE as i64)) { MAX_POP_SIZE } else { n as usize }
 }
 
 fn copy_ind(dst: usize, src: usize) {
+    // SAFETY: Source and destination slices are non-overlapping and within allocated WASM arena bounds.
     unsafe { mem_copy(dst, src, IND_STRIDE) }
 }
 
@@ -95,14 +120,20 @@ fn sin_rad(rad: f64) -> f64 {
     let phase = rad * INV_TAU;
     let u = phase - f64_floor(phase);
     let x = if(u < 0.25) { u * TAU }
-        else if(u < 0.75) { (0.5 - u) * TAU }
-        else { (u - 1.0) * TAU };
+    else if(u < 0.75) { (0.5 - u) * TAU }
+    else { (u - 1.0) * TAU };
     let x2 = x * x;
-    x * (1.0 - x2 * (0.16666666666666666
-        - x2 * (0.008333333333333333
-        - x2 * (0.0001984126984126984
-        - x2 * (0.0000027557319223985893
-        - x2 * 0.00000002505210838544172)))))
+    x
+        * (1.0
+            - x2
+                * (0.16666666666666666
+                    - x2
+                        * (0.008333333333333333
+                            - x2
+                                * (0.0001984126984126984
+                                    - x2
+                                        * (0.0000027557319223985893
+                                            - x2 * 0.00000002505210838544172)))))
 }
 
 fn cos_rad(rad: f64) -> f64 {
@@ -114,11 +145,20 @@ fn fast_exp(x: f64) -> f64 {
     let kf = f64_nearest(xc * INV_LN2);
     let mut k = kf as i64;
     let r = xc - kf * LN2;
-    let mut poly = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666
-        + r * (0.041666666666666664
-        + r * (0.008333333333333333
-        + r * (0.001388888888888889
-        + r * 0.0001984126984126984))))));
+    let mut poly = 1.0
+        + r
+            * (1.0
+                + r
+                    * (0.5
+                        + r
+                            * (0.16666666666666666
+                                + r
+                                    * (0.041666666666666664
+                                        + r
+                                            * (0.008333333333333333
+                                                + r
+                                                    * (0.001388888888888889
+                                                        + r * 0.0001984126984126984))))));
     while({ k > 0i64 }) { poly = poly * 2.0; k = k - 1i64 };
     while({ k < 0i64 }) { poly = poly * 0.5; k = k + 1i64 };
     poly
@@ -203,7 +243,10 @@ fn count_nodes(ind: usize, node: usize) -> i64 {
         let ar = op_arity(op);
         if(ar == 0i64) { 1i64 }
         else if(ar == 1i64) { 1i64 + count_nodes(ind, node * 2usize + 1usize) }
-        else { 1i64 + count_nodes(ind, node * 2usize + 1usize) + count_nodes(ind, node * 2usize + 2usize) }
+        else {
+            1i64 + count_nodes(ind, node * 2usize + 1usize)
+                + count_nodes(ind, node * 2usize + 2usize)
+        }
     }
 }
 
@@ -219,20 +262,21 @@ fn evaluate_ind(st: usize, ind: usize) {
     let mut sum_y = 0.0;
     let mut bad = false;
 
-    for(0..N_PTS) { i =>
-        let x = ld_f64(xs + i * 8usize);
-        let y = ld_f64(ys + i * 8usize);
-        let f = eval_node(ind, 0usize, x);
-        if(is_bad(f)) {
-            bad = true;
-            st_f64(raw + i * 8usize, 0.0)
-        } else {
-            st_f64(raw + i * 8usize, f);
-            sum_f = sum_f + f;
-            sum_f2 = sum_f2 + f * f;
-            sum_fy = sum_fy + f * y;
-            sum_y = sum_y + y
-        }
+    for(0..N_PTS) {
+        i =>
+            let x = ld_f64(xs + i * 8usize);
+            let y = ld_f64(ys + i * 8usize);
+            let f = eval_node(ind, 0usize, x);
+            if(is_bad(f)) {
+                bad = true;
+                st_f64(raw + i * 8usize, 0.0)
+            } else {
+                st_f64(raw + i * 8usize, f);
+                sum_f = sum_f + f;
+                sum_f2 = sum_f2 + f * f;
+                sum_fy = sum_fy + f * y;
+                sum_y = sum_y + y
+            }
     };
 
     let comp = count_nodes(ind, 0usize);
@@ -254,18 +298,20 @@ fn evaluate_ind(st: usize, ind: usize) {
 
         // Snap near-identity affine scaling to exact (1, 0) if MSE stays essentially unchanged
         let mut mse = 0.0;
-        for(0..N_PTS) { i =>
-            let err = (scale * ld_f64(raw + i * 8usize) + bias) - ld_f64(ys + i * 8usize);
-            mse = mse + err * err
+        for(0..N_PTS) {
+            i =>
+                let err = (scale * ld_f64(raw + i * 8usize) + bias) - ld_f64(ys + i * 8usize);
+                mse = mse + err * err
         };
         mse = mse / nf;
 
         // Check if unscaled tree (scale=1, bias=0) is nearly identical
         if(f64_abs(scale - 1.0) < 0.04 and { f64_abs(bias) < 0.04 }) {
             let mut mse_raw = 0.0;
-            for(0..N_PTS) { i =>
-                let err = ld_f64(raw + i * 8usize) - ld_f64(ys + i * 8usize);
-                mse_raw = mse_raw + err * err
+            for(0..N_PTS) {
+                i =>
+                    let err = ld_f64(raw + i * 8usize) - ld_f64(ys + i * 8usize);
+                    mse_raw = mse_raw + err * err
             };
             mse_raw = mse_raw / nf;
             if(mse_raw <= mse * 1.02 + 1e-6) {
@@ -344,8 +390,12 @@ fn copy_subtree(dst: usize, dst_node: usize, src: usize, src_node: usize) {
         set_ind_op(dst, dst_node, op);
         set_ind_val(dst, dst_node, ind_val(src, src_node));
         let ar = op_arity(op);
-        if(ar >= 1i64) { copy_subtree(dst, dst_node * 2usize + 1usize, src, src_node * 2usize + 1usize) };
-        if(ar >= 2i64) { copy_subtree(dst, dst_node * 2usize + 2usize, src, src_node * 2usize + 2usize) };
+        if(ar >= 1i64) {
+            copy_subtree(dst, dst_node * 2usize + 1usize, src, src_node * 2usize + 1usize)
+        };
+        if(ar >= 2i64) {
+            copy_subtree(dst, dst_node * 2usize + 2usize, src, src_node * 2usize + 2usize)
+        };
     }
 }
 
@@ -353,16 +403,17 @@ fn copy_subtree(dst: usize, dst_node: usize, src: usize, src_node: usize) {
 fn pick_active_node(st: usize, ind: usize) -> usize {
     let mut cur = 0usize;
     let steps = rng_usize(st, 4usize);
-    for(0..steps) { _ =>
-        let ar = op_arity(ind_op(ind, cur));
-        if(ar > 0i64 and { cur < 7usize }) {
-            let next = if(ar == 1i64) {
-                cur * 2usize + 1usize
-            } else {
-                cur * 2usize + 1usize + rng_usize(st, 2usize)
+    for(0..steps) {
+        _ =>
+            let ar = op_arity(ind_op(ind, cur));
+            if(ar > 0i64 and { cur < 7usize }) {
+                let next = if(ar == 1i64) {
+                    cur * 2usize + 1usize
+                } else {
+                    cur * 2usize + 1usize + rng_usize(st, 2usize)
+                };
+                if(next < MAX_NODES) { cur = next };
             };
-            if(next < MAX_NODES) { cur = next };
-        };
     };
     cur
 }
@@ -384,7 +435,8 @@ fn mutate_ind(st: usize, ind: usize) {
         let ar = op_arity(op);
         if(op == OP_CONST) {
             let cur = ind_val(ind, target);
-            let delta = if(rng_usize(st, 2usize) == 0usize) { rng_sym(st, 0.35) } else { rng_sym(st, 1.5) };
+            let delta = if(rng_usize(st, 2usize) == 0usize) { rng_sym(st, 0.35) }
+            else { rng_sym(st, 1.5) };
             set_ind_val(ind, target, f64_max(-8.0, f64_min(8.0, cur + delta)))
         } else if(op == OP_X) {
             set_ind_op(ind, target, OP_CONST);
@@ -428,11 +480,12 @@ fn mutate_ind(st: usize, ind: usize) {
         };
     } else {
         // Constant polish across all constant nodes
-        for(0..MAX_NODES) { i =>
-            if(ind_op(ind, i) == OP_CONST) {
-                let v = ind_val(ind, i) + rng_sym(st, 0.25);
-                set_ind_val(ind, i, f64_max(-8.0, f64_min(8.0, v)))
-            };
+        for(0..MAX_NODES) {
+            i =>
+                if(ind_op(ind, i) == OP_CONST) {
+                    let v = ind_val(ind, i) + rng_sym(st, 0.25);
+                    set_ind_val(ind, i, f64_max(-8.0, f64_min(8.0, v)))
+                };
         }
     }
 }
@@ -444,31 +497,34 @@ fn polish_champion(st: usize) {
 
     // Collect whether champion has any constant nodes
     let mut has_const = false;
-    for(0..MAX_NODES) { i =>
-        if(ind_op(champ, i) == OP_CONST) { has_const = true };
+    for(0..MAX_NODES) {
+        i =>
+            if(ind_op(champ, i) == OP_CONST) { has_const = true };
     };
     if(not(has_const)) { return((), @polish_champion) };
 
-    for(0..12usize) { step =>
-        copy_ind(scratch, champ);
-        let mag = if(step < 4usize) { 0.4 } else if(step < 8usize) { 0.08 } else { 0.015 };
-        // Perturb one random constant node
-        let start = rng_usize(st, MAX_NODES);
-        let mut done = false;
-        for(0..MAX_NODES) { k =>
-            if(not(done)) {
-                let idx = (start + k) % MAX_NODES;
-                if(ind_op(scratch, idx) == OP_CONST) {
-                    let nv = ind_val(scratch, idx) + rng_sym(st, mag);
-                    set_ind_val(scratch, idx, f64_max(-8.0, f64_min(8.0, nv)));
-                    done = true
-                };
+    for(0..12usize) {
+        step =>
+            copy_ind(scratch, champ);
+            let mag = if(step < 4usize) { 0.4 } else if(step < 8usize) { 0.08 } else { 0.015 };
+            // Perturb one random constant node
+            let start = rng_usize(st, MAX_NODES);
+            let mut done = false;
+            for(0..MAX_NODES) {
+                k =>
+                    if(not(done)) {
+                        let idx = (start + k) % MAX_NODES;
+                        if(ind_op(scratch, idx) == OP_CONST) {
+                            let nv = ind_val(scratch, idx) + rng_sym(st, mag);
+                            set_ind_val(scratch, idx, f64_max(-8.0, f64_min(8.0, nv)));
+                            done = true
+                        };
+                    };
             };
-        };
-        evaluate_ind(st, scratch);
-        if(ld_f64(scratch + IND_FIT) < ld_f64(champ + IND_FIT)) {
-            copy_ind(champ, scratch)
-        };
+            evaluate_ind(st, scratch);
+            if(ld_f64(scratch + IND_FIT) < ld_f64(champ + IND_FIT)) {
+                copy_ind(champ, scratch)
+            };
     }
 }
 
@@ -476,13 +532,14 @@ fn tournament_pick(st: usize) -> usize {
     let pop = active_pop(st);
     let mut best = rng_usize(st, pop);
     let mut best_fit = ld_f64(pop_a(st, best) + IND_FIT);
-    for(0..4usize) { _ =>
-        let cand = rng_usize(st, pop);
-        let cf = ld_f64(pop_a(st, cand) + IND_FIT);
-        if(cf < best_fit) {
-            best = cand;
-            best_fit = cf
-        };
+    for(0..4usize) {
+        _ =>
+            let cand = rng_usize(st, pop);
+            let cf = ld_f64(pop_a(st, cand) + IND_FIT);
+            if(cf < best_fit) {
+                best = cand;
+                best_fit = cf
+            };
     };
     best
 }
@@ -496,9 +553,10 @@ fn recompute_target_stats(st: usize) {
     for(0..N_PTS) { i => sum = sum + ld_f64(ys + i * 8usize) };
     let mean = sum / nf;
     let mut vsum = 0.0;
-    for(0..N_PTS) { i =>
-        let d = ld_f64(ys + i * 8usize) - mean;
-        vsum = vsum + d * d
+    for(0..N_PTS) {
+        i =>
+            let d = ld_f64(ys + i * 8usize) - mean;
+            vsum = vsum + d * d
     };
     st_f64(st + OFF_TARGET_MEAN, mean);
     st_f64(st + OFF_TARGET_VAR, f64_max(1e-9, vsum / nf))
@@ -509,26 +567,27 @@ fn load_preset_curve(st: usize, preset: i32) {
     let ys = st + OFF_YS;
     let p = preset as i64;
     st_i64(st + OFF_PRESET, p);
-    for(0..N_PTS) { i =>
-        let x = ld_f64(xs + i * 8usize);
-        let y = if(p == 0i64) {
-            // Chirp Wave: sin(x^2) + 0.3*x
-            sin_rad(x * x) + 0.3 * x
-        } else if(p == 1i64) {
-            // Gaussian Bell: exp(-x^2)
-            fast_exp(-(x * x))
-        } else if(p == 2i64) {
-            // Damped Harmonic Oscillator: exp(-0.3*x) * cos(2.5*x)
-            fast_exp(-0.3 * x) * cos_rad(2.5 * x)
-        } else if(p == 3i64) {
-            // Lorentzian Resonance Peak: 1 / (1 + x^2)
-            1.0 / (1.0 + x * x)
-        } else {
-            // Double-Well Potential: 0.15 * (x^2 - 3)^2 - 0.65
-            let u = x * x - 3.0;
-            0.15 * u * u - 0.65
-        };
-        st_f64(ys + i * 8usize, y)
+    for(0..N_PTS) {
+        i =>
+            let x = ld_f64(xs + i * 8usize);
+            let y = if(p == 0i64) {
+                // Chirp Wave: sin(x^2) + 0.3*x
+                sin_rad(x * x) + 0.3 * x
+            } else if(p == 1i64) {
+                // Gaussian Bell: exp(-x^2)
+                fast_exp(-(x * x))
+            } else if(p == 2i64) {
+                // Damped Harmonic Oscillator: exp(-0.3*x) * cos(2.5*x)
+                fast_exp(-0.3 * x) * cos_rad(2.5 * x)
+            } else if(p == 3i64) {
+                // Lorentzian Resonance Peak: 1 / (1 + x^2)
+                1.0 / (1.0 + x * x)
+            } else {
+                // Double-Well Potential: 0.15 * (x^2 - 3)^2 - 0.65
+                let u = x * x - 3.0;
+                0.15 * u * u - 0.65
+            };
+            st_f64(ys + i * 8usize, y)
     };
     recompute_target_stats(st)
 }
@@ -538,15 +597,16 @@ fn reset_population(st: usize) {
     st_i64(st + OFF_GEN, 0i64);
     let mut best_idx = 0usize;
     let mut best_fit = 1e18;
-    for(0..pop) { i =>
-        let ind = pop_a(st, i);
-        init_random_ind(st, ind);
-        evaluate_ind(st, ind);
-        let fit = ld_f64(ind + IND_FIT);
-        if(fit < best_fit) {
-            best_fit = fit;
-            best_idx = i
-        };
+    for(0..pop) {
+        i =>
+            let ind = pop_a(st, i);
+            init_random_ind(st, ind);
+            evaluate_ind(st, ind);
+            let fit = ld_f64(ind + IND_FIT);
+            if(fit < best_fit) {
+                best_fit = fit;
+                best_idx = i
+            };
     };
     st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64));
     copy_ind(st + OFF_CHAMP, pop_a(st, best_idx))
@@ -557,32 +617,37 @@ fn reevaluate_all(st: usize) {
     let champ = st + OFF_CHAMP;
     evaluate_ind(st, champ);
     let mut best_fit = ld_f64(champ + IND_FIT);
-    for(0..pop) { i =>
-        let ind = pop_a(st, i);
-        evaluate_ind(st, ind);
-        let fit = ld_f64(ind + IND_FIT);
-        if(fit < best_fit) {
-            best_fit = fit;
-            copy_ind(champ, ind)
-        };
+    for(0..pop) {
+        i =>
+            let ind = pop_a(st, i);
+            evaluate_ind(st, ind);
+            let fit = ld_f64(ind + IND_FIT);
+            if(fit < best_fit) {
+                best_fit = fit;
+                copy_ind(champ, ind)
+            };
     };
     st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
 }
 
 fn ensure_state() -> usize {
+    // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
     let p = unsafe { ptr_read<u32>(STATE_SLOT, -32) } as usize;
     if(p != 0usize) {
         p
     } else {
+        // SAFETY: Allocates aligned WASM linear-memory arena/object owned by the demo handle.
         let m = unsafe { mem_alloc(ARENA_BYTES, 16) };
+        // SAFETY: `STATE_SLOT` is a dedicated aligned 4-byte slot in WASM linear memory holding the arena pointer.
         unsafe { ptr_write(STATE_SLOT, 32, m as u32) };
         st_u64(m + OFF_RNG, 98765432101234567u64);
         st_i64(m + OFF_POP_SIZE, DEFAULT_POP_SIZE as i64);
         st_i64(m + OFF_EVALS, 0i64);
         // Populate x grid in [-3.0, 3.0]
         let step = 6.0 / ((N_PTS - 1usize) as f64);
-        for(0..N_PTS) { i =>
-            st_f64(m + OFF_XS + i * 8usize, -3.0 + (i as f64) * step)
+        for(0..N_PTS) {
+            i =>
+                st_f64(m + OFF_XS + i * 8usize, -3.0 + (i as f64) * step)
         };
         load_preset_curve(m, 0i32);
         reset_population(m);
@@ -609,10 +674,10 @@ fn simplify_node(ind: usize, node: usize) {
     if(ar == 1i64) {
         if(lop == OP_CONST) {
             let cv = if(op == OP_SIN) { sin_rad(lval) }
-                else if(op == OP_COS) { cos_rad(lval) }
-                else if(op == OP_EXP) { fast_exp(lval) }
-                else if(op == OP_SQ) { lval * lval }
-                else { -lval };
+            else if(op == OP_COS) { cos_rad(lval) }
+            else if(op == OP_EXP) { fast_exp(lval) }
+            else if(op == OP_SQ) { lval * lval }
+            else { -lval };
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, cv)
         } else if(op == OP_NEG and { lop == OP_NEG }) {
@@ -629,12 +694,13 @@ fn simplify_node(ind: usize, node: usize) {
         let rval = ind_val(ind, r);
         if(lop == OP_CONST and { rop == OP_CONST }) {
             let cv = if(op == OP_ADD) { lval + rval }
-                else if(op == OP_SUB) { lval - rval }
-                else if(op == OP_MUL) { lval * rval }
-                else {
-                    let d = if(f64_abs(rval) < 0.05) { if(rval >= 0.0) { 0.05 } else { -0.05 } } else { rval };
-                    lval / d
-                };
+            else if(op == OP_SUB) { lval - rval }
+            else if(op == OP_MUL) { lval * rval }
+            else {
+                let d = if(f64_abs(rval) < 0.05) { if(rval >= 0.0) { 0.05 } else { -0.05 } }
+                else { rval };
+                lval / d
+            };
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, cv)
         } else if(op == OP_ADD and { rop == OP_CONST } and { f64_abs(rval) < 0.005 }) {
@@ -646,7 +712,11 @@ fn simplify_node(ind: usize, node: usize) {
         } else if(op == OP_SUB and { lop == OP_X } and { rop == OP_X }) {
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, 0.0)
-        } else if(op == OP_MUL and { (lop == OP_CONST and { f64_abs(lval) < 0.005 }) or { rop == OP_CONST and { f64_abs(rval) < 0.005 } } }) {
+        } else if(op == OP_MUL
+            and {
+                (lop == OP_CONST and { f64_abs(lval) < 0.005 })
+                    or { rop == OP_CONST and { f64_abs(rval) < 0.005 } }
+            }) {
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, 0.0)
         } else if(op == OP_MUL and { rop == OP_CONST } and { f64_abs(rval - 1.0) < 0.005 }) {
@@ -680,9 +750,11 @@ fn push_byte(buf: usize, len: &mut usize, cap: usize, b: u8) {
 fn push_ascii(buf: usize, len: &mut usize, cap: usize, s: &str) {
     let n = s.len();
     let base = ptr_mut_address(s.as_bytes().as_ptr());
-    for(0..n) { i =>
-        let b = unsafe { ptr_read<u8>(base + i, -8) };
-        push_byte(buf, len, cap, b)
+    for(0..n) {
+        i =>
+            // SAFETY: Address and offset are aligned and within the WASM linear-memory buffer allocated for this demo.
+            let b = unsafe { ptr_read<u8>(base + i, -8) };
+            push_byte(buf, len, cap, b)
     }
 }
 
@@ -837,7 +909,10 @@ pub extern "C" fn set_target(preset: i32) {
 pub extern "C" fn reset_evolution(seed: i32) {
     let st = ensure_state();
     let seed_u = ((seed as i64) + 2147483648i64) as u64;
-    let s = int_wrapping_add(int_wrapping_mul(seed_u, 6364136223846793005u64), 1442695040888963407u64);
+    let s = int_wrapping_add(
+        int_wrapping_mul(seed_u, 6364136223846793005u64),
+        1442695040888963407u64
+    );
     st_u64(st + OFF_RNG, if(s == 0u64) { 123456789u64 } else { s });
     reset_population(st)
 }
@@ -856,6 +931,7 @@ pub extern "C" fn set_custom_point(i: i32, y: f64) {
 #[export_name = "get_target"]
 pub extern "C" fn get_target(ptr: i32) {
     let st = ensure_state();
+    // SAFETY: Source and destination slices are non-overlapping and within allocated WASM arena bounds.
     unsafe { mem_copy(ptr as usize, st + OFF_YS, N_PTS * 8usize) }
 }
 
@@ -865,90 +941,95 @@ pub extern "C" fn evolve_step(n_gens: i32) {
     let gens = if(n_gens <= 0i32) { 1usize } else { n_gens as usize };
     let champ = st + OFF_CHAMP;
 
-    for(0..gens) { _ =>
-        // Find top 4 distinct elites in pop_a
-        let mut e0 = 0usize;
-        let mut e1 = 1usize;
-        let mut e2 = 2usize;
-        let mut e3 = 3usize;
-        let mut f0 = 1e18;
-        let mut f1 = 1e18;
-        let mut f2 = 1e18;
-        let mut f3 = 1e18;
+    for(0..gens) {
+        _ =>
+            // Find top 4 distinct elites in pop_a
+            let mut e0 = 0usize;
+            let mut e1 = 1usize;
+            let mut e2 = 2usize;
+            let mut e3 = 3usize;
+            let mut f0 = 1e18;
+            let mut f1 = 1e18;
+            let mut f2 = 1e18;
+            let mut f3 = 1e18;
 
-        let pop = active_pop(st);
-        for(0..pop) { i =>
-            let fit = ld_f64(pop_a(st, i) + IND_FIT);
-            if(fit < f0) {
-                f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = f0; e1 = e0; f0 = fit; e0 = i
-            } else if(fit < f1) {
-                f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = fit; e1 = i
-            } else if(fit < f2) {
-                f3 = f2; e3 = e2; f2 = fit; e2 = i
-            } else {
-                if(fit < f3) { f3 = fit; e3 = i };
-            }
-        };
-
-        // Update champion if e0 beats it
-        if(f0 < ld_f64(champ + IND_FIT)) {
-            copy_ind(champ, pop_a(st, e0))
-        };
-
-        // Polish champion's numerical constants
-        polish_champion(st);
-
-        // Elitism: copy champion + top 3 elites into pop_b[0..4]
-        copy_ind(pop_b(st, 0usize), champ);
-        copy_ind(pop_b(st, 1usize), pop_a(st, e1));
-        copy_ind(pop_b(st, 2usize), pop_a(st, e2));
-        copy_ind(pop_b(st, 3usize), pop_a(st, e3));
-
-        // Breed remaining individuals
-        for(4usize..pop) { slot =>
-            let dst = pop_b(st, slot);
-            let roll = rng_usize(st, 100usize);
-            if(roll < 12usize) {
-                // Fresh random individual for global exploration
-                init_random_ind(st, dst)
-            } else if(roll < 28usize) {
-                // Mutant of champion for fast local refinement
-                copy_ind(dst, champ);
-                mutate_ind(st, dst)
-            } else if(roll < 68usize) {
-                // Tournament subtree crossover + light mutation
-                let p1 = tournament_pick(st);
-                let p2 = tournament_pick(st);
-                copy_ind(dst, pop_a(st, p1));
-                let n1 = pick_active_node(st, dst);
-                let n2 = pick_active_node(st, pop_a(st, p2));
-                copy_subtree(dst, n1, pop_a(st, p2), n2);
-                if(rng_usize(st, 100usize) < 30usize) {
-                    mutate_ind(st, dst)
-                };
-            } else {
-                // Tournament mutation
-                let p1 = tournament_pick(st);
-                copy_ind(dst, pop_a(st, p1));
-                mutate_ind(st, dst)
+            let pop = active_pop(st);
+            for(0..pop) {
+                i =>
+                    let fit = ld_f64(pop_a(st, i) + IND_FIT);
+                    if(fit < f0) {
+                        f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = f0; e1 = e0; f0 = fit; e0 = i
+                    } else if(fit < f1) {
+                        f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = fit; e1 = i
+                    } else if(fit < f2) {
+                        f3 = f2; e3 = e2; f2 = fit; e2 = i
+                    } else {
+                        if(fit < f3) { f3 = fit; e3 = i };
+                    }
             };
-            evaluate_ind(st, dst);
-            if(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
-                copy_ind(champ, dst)
-            };
-        };
 
-        // Copy next generation pop_b -> pop_a
-        unsafe { mem_copy(st + OFF_POP_A, st + OFF_POP_B, pop * IND_STRIDE) };
-        st_i64(st + OFF_GEN, ld_i64(st + OFF_GEN) + 1i64);
-        st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
+            // Update champion if e0 beats it
+            if(f0 < ld_f64(champ + IND_FIT)) {
+                copy_ind(champ, pop_a(st, e0))
+            };
+
+            // Polish champion's numerical constants
+            polish_champion(st);
+
+            // Elitism: copy champion + top 3 elites into pop_b[0..4]
+            copy_ind(pop_b(st, 0usize), champ);
+            copy_ind(pop_b(st, 1usize), pop_a(st, e1));
+            copy_ind(pop_b(st, 2usize), pop_a(st, e2));
+            copy_ind(pop_b(st, 3usize), pop_a(st, e3));
+
+            // Breed remaining individuals
+            for(4usize..pop) {
+                slot =>
+                    let dst = pop_b(st, slot);
+                    let roll = rng_usize(st, 100usize);
+                    if(roll < 12usize) {
+                        // Fresh random individual for global exploration
+                        init_random_ind(st, dst)
+                    } else if(roll < 28usize) {
+                        // Mutant of champion for fast local refinement
+                        copy_ind(dst, champ);
+                        mutate_ind(st, dst)
+                    } else if(roll < 68usize) {
+                        // Tournament subtree crossover + light mutation
+                        let p1 = tournament_pick(st);
+                        let p2 = tournament_pick(st);
+                        copy_ind(dst, pop_a(st, p1));
+                        let n1 = pick_active_node(st, dst);
+                        let n2 = pick_active_node(st, pop_a(st, p2));
+                        copy_subtree(dst, n1, pop_a(st, p2), n2);
+                        if(rng_usize(st, 100usize) < 30usize) {
+                            mutate_ind(st, dst)
+                        };
+                    } else {
+                        // Tournament mutation
+                        let p1 = tournament_pick(st);
+                        copy_ind(dst, pop_a(st, p1));
+                        mutate_ind(st, dst)
+                    };
+                    evaluate_ind(st, dst);
+                    if(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
+                        copy_ind(champ, dst)
+                    };
+            };
+
+            // Copy next generation pop_b -> pop_a
+            // SAFETY: Source and destination slices are non-overlapping and within allocated WASM arena bounds.
+            unsafe { mem_copy(st + OFF_POP_A, st + OFF_POP_B, pop * IND_STRIDE) };
+            st_i64(st + OFF_GEN, ld_i64(st + OFF_GEN) + 1i64);
+            st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
     }
 }
 
 #[export_name = "set_pop_size"]
 pub extern "C" fn set_pop_size(n: i32) {
     let st = ensure_state();
-    let clamped = if(n < 64i32) { 64i64 } else if(n > (MAX_POP_SIZE as i32)) { MAX_POP_SIZE as i64 } else { n as i64 };
+    let clamped = if(n < 64i32) { 64i64 }
+    else if(n > (MAX_POP_SIZE as i32)) { MAX_POP_SIZE as i64 } else { n as i64 };
     st_i64(st + OFF_POP_SIZE, clamped);
     reset_population(st)
 }
@@ -987,10 +1068,11 @@ pub extern "C" fn eval_best(ptr: i32) {
     let bias = ld_f64(champ + IND_BIAS);
     let xs = st + OFF_XS;
     let dst = ptr as usize;
-    for(0..N_PTS) { i =>
-        let x = ld_f64(xs + i * 8usize);
-        let y = scale * eval_node(champ, 0usize, x) + bias;
-        st_f64(dst + i * 8usize, if(is_bad(y)) { 0.0 } else { y })
+    for(0..N_PTS) {
+        i =>
+            let x = ld_f64(xs + i * 8usize);
+            let y = scale * eval_node(champ, 0usize, x) + bias;
+            st_f64(dst + i * 8usize, if(is_bad(y)) { 0.0 } else { y })
     }
 }
 

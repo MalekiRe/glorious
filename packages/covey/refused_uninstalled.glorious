@@ -13,7 +13,11 @@ struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 
 fn main() -> i64 {
-    let mut world = App::new().register<Relates<Likes>>().register<Sources<Likes>>().build().into_world();
+    let mut world = App::new()
+        .register<Relates<Likes>>()
+        .register<Sources<Likes>>()
+        .build()
+        .into_world();
     let a = world.spawn_bundle(());
     let b = world.spawn_bundle(());
     discard(world.relate(a, Likes, b));

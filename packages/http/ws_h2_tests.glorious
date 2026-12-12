@@ -23,35 +23,21 @@ use std::host::{Console, Process, run_host, println, eprintln, exit};
 use std::net::{Net, run_net};
 use std::thread::{spawn_os, join_os};
 
-use http::{
-    Method, Headers, Request, Response, HttpError, HttpNet,
-    encode_chunked, decode_chunked, ChunkedDecoder,
-    http_listen, http_local_port, http_accept, http_connect, http_close,
-    http_write_all, http_read_request, http_read_response,
-    http_send_request_head_chunked, http_send_response_head_chunked,
-    http_write_chunk, http_write_chunk_ext, http_finish_chunked,
-    run_http_net_tcp
-};
-use ws::{
-    WsError, WsOpcode, WsFrame, WsRole, WsMessage, WsConn,
-    ws_accept_key, ws_client_upgrade_request, ws_server_handshake, ws_verify_server_response,
-    ws_send_frame, ws_connect, ws_accept
-};
-use h2::{
-    H2Frame, H2Conn, HpackTable,
-    H2_ERR_NO_ERROR, H2_ERR_CANCEL,
-    H2_SETTINGS_MAX_FRAME_SIZE, H2_SETTINGS_INITIAL_WINDOW_SIZE,
-    h2_encode_frame, h2_decode_frame,
-    h2_settings_with_pairs, h2_parse_settings,
-    h2_ping, h2_ping_ack, h2_rst_stream, h2_parse_rst_stream,
-    h2_window_update, h2_parse_window_update,
-    h2_goaway_with_debug, h2_parse_goaway,
-    hpack_huffman_encode, hpack_huffman_decode,
-    hpack_encode_int, hpack_decode_int,
-    hpack_encode_table_size_update,
-    hpack_encode_literal_without_indexing, hpack_encode_literal_never_indexed,
-    hpack_encode_block, hpack_decode_block
-};
+use http::{Method, Headers, Request, Response, HttpError, HttpNet, encode_chunked, decode_chunked,
+    ChunkedDecoder, http_listen, http_local_port, http_accept, http_connect, http_close,
+    http_write_all, http_read_request, http_read_response, http_send_request_head_chunked,
+    http_send_response_head_chunked, http_write_chunk, http_write_chunk_ext, http_finish_chunked,
+    run_http_net_tcp};
+use ws::{WsError, WsOpcode, WsFrame, WsRole, WsMessage, WsConn, ws_accept_key,
+    ws_client_upgrade_request, ws_server_handshake, ws_verify_server_response, ws_send_frame,
+    ws_connect, ws_accept};
+use h2::{H2Frame, H2Conn, HpackTable, H2_ERR_NO_ERROR, H2_ERR_CANCEL, H2_SETTINGS_MAX_FRAME_SIZE,
+    H2_SETTINGS_INITIAL_WINDOW_SIZE, h2_encode_frame, h2_decode_frame, h2_settings_with_pairs,
+    h2_parse_settings, h2_ping, h2_ping_ack, h2_rst_stream, h2_parse_rst_stream, h2_window_update,
+    h2_parse_window_update, h2_goaway_with_debug, h2_parse_goaway, hpack_huffman_encode,
+    hpack_huffman_decode, hpack_encode_int, hpack_decode_int, hpack_encode_table_size_update,
+    hpack_encode_literal_without_indexing, hpack_encode_literal_never_indexed, hpack_encode_block,
+    hpack_decode_block};
 
 struct TestStats {
     passed: i64,
@@ -69,10 +55,7 @@ fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
 }
 
 fn hex_bytes(hex: &str) -> Vec<u8> {
-    match(hex_decode(hex)) {
-        Ok(v) => v,
-        Err(_) => Vec::new()
-    }
+    hex_decode(hex) else { _ => Vec::new() }
 }
 
 fn pairs_eq(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool {
@@ -80,12 +63,14 @@ fn pairs_eq(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool {
         return(false, @pairs_eq)
     };
     let mut same = true;
-    for(0usize..Vec::len(a)) { i =>
-        let pa = Vec::index(a, i);
-        let pb = Vec::index(b, i);
-        if(String::as_str(&pa.0) != String::as_str(&pb.0) or { String::as_str(&pa.1) != String::as_str(&pb.1) }) {
-            same = false
-        };
+    for(0usize..Vec::len(a)) {
+        i =>
+            let pa = Vec::index(a, i);
+            let pb = Vec::index(b, i);
+            if(String::as_str(&pa.0) != String::as_str(&pb.0)
+                or { String::as_str(&pa.1) != String::as_str(&pb.1) }) {
+                same = false
+            };
     };
     same
 }
@@ -93,16 +78,18 @@ fn pairs_eq(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool {
 fn bytes_eq(a: &[u8], b: &[u8]) -> Bool {
     if(a.len() != b.len()) { return(false, @bytes_eq) };
     let mut same = true;
-    for(0usize..a.len()) { i =>
-        if(a[i] != b[i]) { same = false };
+    for(0usize..a.len()) {
+        i =>
+            if(a[i] != b[i]) { same = false };
     };
     same
 }
 
 fn make_pattern(n: usize, mult: usize, add: usize) -> Vec<u8> {
     let mut v = Vec::with_capacity(n);
-    for(0usize..n) { i =>
-        Vec::push(&mut v, ((i * mult + add) % 251usize) as u8)
+    for(0usize..n) {
+        i =>
+            Vec::push(&mut v, ((i * mult + add) % 251usize) as u8)
     };
     v
 }
@@ -125,11 +112,19 @@ fn bind_loopback() -> (i64, u16) {
 fn test_ws_unit_rfc6455(st: &mut TestStats) / {Console} {
     // 1. RFC 6455 §1.3 exact Sec-WebSocket-Accept test vector
     let accept = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==");
-    check(st, "ws_rfc6455_section13_accept_key_vector", String::as_str(&accept) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    check(
+        st,
+        "ws_rfc6455_section13_accept_key_vector",
+        String::as_str(&accept) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
 
     // 2. Handshake validation rejects bad Upgrade/Connection/Version/Method/Accept
     let bad_method = Request::new(Method::Post, "/ws");
-    let bad_ver = Request::with_header(ws_client_upgrade_request("/ws", "localhost", "dGhlIHNhbXBsZSBub25jZQ=="), "Sec-WebSocket-Version", "12");
+    let bad_ver = Request::with_header(
+        ws_client_upgrade_request("/ws", "localhost", "dGhlIHNhbXBsZSBub25jZQ=="),
+        "Sec-WebSocket-Version",
+        "12"
+    );
     let mut bad_resp = Response::new(101u16);
     Headers::set(&mut bad_resp.headers, "Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     // Missing Upgrade/Connection headers on 101 response must fail!
@@ -162,7 +157,11 @@ fn test_ws_unit_rfc6455(st: &mut TestStats) / {Console} {
         mask_key: [0u8, 0u8, 0u8, 0u8],
         payload: Vec::new()
     };
-    let big_ping = WsFrame::ping(make_pattern(126usize, 3usize, 1usize), false, [0u8, 0u8, 0u8, 0u8]);
+    let big_ping = WsFrame::ping(
+        make_pattern(126usize, 3usize, 1usize),
+        false,
+        [0u8, 0u8, 0u8, 0u8]
+    );
     let rsv_frame = WsFrame {
         fin: true,
         rsv: 1u8,
@@ -171,16 +170,28 @@ fn test_ws_unit_rfc6455(st: &mut TestStats) / {Console} {
         mask_key: [0u8, 0u8, 0u8, 0u8],
         payload: Vec::new()
     };
-    let ctrl_rej = match(WsFrame::validate(&frag_ping, false, false)) { Err(WsError::FragmentedControlFrame) => true, _ => false }
-        and { match(WsFrame::validate(&big_ping, false, false)) { Err(WsError::ControlFrameTooLarge) => true, _ => false } }
-        and { match(WsFrame::validate(&rsv_frame, false, false)) { Err(WsError::NonZeroRsv) => true, _ => false } };
+    let ctrl_rej = match(WsFrame::validate(&frag_ping, false, false)) {
+        Err(WsError::FragmentedControlFrame) => true,
+        _ => false
+    }
+        and {
+            match(WsFrame::validate(&big_ping, false, false)) {
+                Err(WsError::ControlFrameTooLarge) => true,
+                _ => false
+            }
+        }
+        and {
+            match(WsFrame::validate(&rsv_frame, false, false)) {
+                Err(WsError::NonZeroRsv) => true,
+                _ => false
+            }
+        };
     check(st, "ws_validate_rejects_fragmented_or_oversized_control_and_rsv", ctrl_rej)
 }
 
 fn ws_server_echo_loop(ws: &mut WsConn) -> Bool / {HttpNet} {
     let mut ok = true;
-    let mut done = false;
-    while({ ok and { not(done) } }) {
+    while({ ok }) {
         match(WsConn::recv_message(ws)) {
             Ok(WsMessage::Text(txt)) =>
                 let reply = "echo:" + String::as_str(&txt);
@@ -190,8 +201,9 @@ fn ws_server_echo_loop(ws: &mut WsConn) -> Bool / {HttpNet} {
             Ok(WsMessage::Pong(_)) => (),
             Ok(WsMessage::Close(code, _reason)) =>
                 let c_ok = match(code) { Some(c) => c == 1000u16, None => false };
-                ok = ok and { c_ok } and { ws.pings_received >= 2usize } and { ws.pongs_sent >= 2usize };
-                done = true,
+                ok = ok and { c_ok } and { ws.pings_received >= 2usize }
+                    and { ws.pongs_sent >= 2usize };
+                break(()),
             Err(_) => ok = false
         }
     };
@@ -251,13 +263,19 @@ fn test_ws_loopback_tcp(st: &mut TestStats) / {Console} {
             let ok1 = match(http_connect(clone(&addr))) {
                 Err(_) => false,
                 Ok(conn) =>
-                    let r = match(ws_connect(conn, "/chat", String::as_str(&addr), "dGhlIHNhbXBsZSBub25jZQ==")) {
+                    let r = match(ws_connect(
+                        conn,
+                        "/chat",
+                        String::as_str(&addr),
+                        "dGhlIHNhbXBsZSBub25jZQ=="
+                    )) {
                         Err(_) => false,
                         Ok(mut ws) =>
                             // 1a. Small text (<126B)
                             let t_ok = WsConn::send_text(&mut ws, "hello-rfc6455").is_ok() and {
                                 match(WsConn::recv_message(&mut ws)) {
-                                    Ok(WsMessage::Text(s)) => String::as_str(&s) == "echo:hello-rfc6455",
+                                    Ok(WsMessage::Text(s)) =>
+                                        String::as_str(&s) == "echo:hello-rfc6455",
                                     _ => false
                                 }
                             };
@@ -265,7 +283,8 @@ fn test_ws_loopback_tcp(st: &mut TestStats) / {Console} {
                             let bin16 = make_pattern(512usize, 17usize, 3usize);
                             let b16_ok = WsConn::send_binary(&mut ws, clone(&bin16)).is_ok() and {
                                 match(WsConn::recv_message(&mut ws)) {
-                                    Ok(WsMessage::Binary(got)) => bytes_eq(Vec::as_slice(&got), Vec::as_slice(&bin16)),
+                                    Ok(WsMessage::Binary(got)) =>
+                                        bytes_eq(Vec::as_slice(&got), Vec::as_slice(&bin16)),
                                     _ => false
                                 }
                             };
@@ -273,41 +292,75 @@ fn test_ws_loopback_tcp(st: &mut TestStats) / {Console} {
                             let bin64 = make_pattern(70000usize, 31usize, 7usize);
                             let b64_ok = WsConn::send_binary(&mut ws, clone(&bin64)).is_ok() and {
                                 match(WsConn::recv_message(&mut ws)) {
-                                    Ok(WsMessage::Binary(got)) => bytes_eq(Vec::as_slice(&got), Vec::as_slice(&bin64)),
+                                    Ok(WsMessage::Binary(got)) =>
+                                        bytes_eq(Vec::as_slice(&got), Vec::as_slice(&bin64)),
                                     _ => false
                                 }
                             };
                             // 1d. Fragmented multi-frame Text with interleaved Ping control frame!
-                            let f1 = WsFrame::fragment(WsOpcode::Text, false, "frag-part-1|".as_bytes().to_vec(), true, [0x11u8, 0x22u8, 0x33u8, 0x44u8]);
-                            let f_ping_mid = WsFrame::ping("mid-ping".as_bytes().to_vec(), true, [0x55u8, 0x66u8, 0x77u8, 0x88u8]);
-                            let f2 = WsFrame::continuation(false, "frag-part-2|".as_bytes().to_vec(), true, [0x99u8, 0xaau8, 0xbbu8, 0xccu8]);
-                            let f3 = WsFrame::continuation(true, "frag-part-3".as_bytes().to_vec(), true, [0x12u8, 0x34u8, 0x56u8, 0x78u8]);
+                            let f1 = WsFrame::fragment(
+                                WsOpcode::Text,
+                                false,
+                                "frag-part-1|".as_bytes().to_vec(),
+                                true,
+                                [0x11u8, 0x22u8, 0x33u8, 0x44u8]
+                            );
+                            let f_ping_mid = WsFrame::ping(
+                                "mid-ping".as_bytes().to_vec(),
+                                true,
+                                [0x55u8, 0x66u8, 0x77u8, 0x88u8]
+                            );
+                            let f2 = WsFrame::continuation(
+                                false,
+                                "frag-part-2|".as_bytes().to_vec(),
+                                true,
+                                [0x99u8, 0xaau8, 0xbbu8, 0xccu8]
+                            );
+                            let f3 = WsFrame::continuation(
+                                true,
+                                "frag-part-3".as_bytes().to_vec(),
+                                true,
+                                [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+                            );
                             let frag_sent = WsConn::send_frame(&mut ws, &f1).is_ok()
                                 and { WsConn::send_frame(&mut ws, &f_ping_mid).is_ok() }
                                 and { WsConn::send_frame(&mut ws, &f2).is_ok() }
                                 and { WsConn::send_frame(&mut ws, &f3).is_ok() };
                             // Server auto-replies Pong for mid-ping, then echoes full reassembled text!
                             let mid_pong_ok = match(WsConn::recv_message(&mut ws)) {
-                                Ok(WsMessage::Pong(p)) => bytes_eq(Vec::as_slice(&p), "mid-ping".as_bytes()),
+                                Ok(WsMessage::Pong(p)) =>
+                                    bytes_eq(Vec::as_slice(&p), "mid-ping".as_bytes()),
                                 _ => false
                             };
                             let frag_echo_ok = match(WsConn::recv_message(&mut ws)) {
-                                Ok(WsMessage::Text(s)) => String::as_str(&s) == "echo:frag-part-1|frag-part-2|frag-part-3",
+                                Ok(WsMessage::Text(s)) =>
+                                    String::as_str(&s)
+                                        == "echo:frag-part-1|frag-part-2|frag-part-3",
                                 _ => false
                             };
                             // 1e. Explicit Ping -> automatic Pong
-                            let ping_ok = WsConn::send_ping(&mut ws, "ping-42".as_bytes().to_vec()).is_ok() and {
+                            let ping_ok = WsConn::send_ping(
+                                &mut ws,
+                                "ping-42".as_bytes().to_vec()
+                            ).is_ok() and {
                                 match(WsConn::recv_message(&mut ws)) {
-                                    Ok(WsMessage::Pong(p)) => bytes_eq(Vec::as_slice(&p), "ping-42".as_bytes()),
+                                    Ok(WsMessage::Pong(p)) =>
+                                        bytes_eq(Vec::as_slice(&p), "ping-42".as_bytes()),
                                     _ => false
                                 }
                             };
                             // 1f. Clean Close(1000, "goodbye") handshake
-                            let close_ok = match(WsConn::close_handshake(&mut ws, 1000u16, "goodbye")) {
-                                Ok((Some(c), r)) => c == 1000u16 and { String::as_str(&r) == "goodbye" },
+                            let close_ok = match(WsConn::close_handshake(
+                                &mut ws,
+                                1000u16,
+                                "goodbye"
+                            )) {
+                                Ok((Some(c), r)) =>
+                                    c == 1000u16 and { String::as_str(&r) == "goodbye" },
                                 _ => false
                             };
-                            t_ok and { b16_ok } and { b64_ok } and { frag_sent } and { mid_pong_ok } and { frag_echo_ok } and { ping_ok } and { close_ok }
+                            t_ok and { b16_ok } and { b64_ok } and { frag_sent } and { mid_pong_ok }
+                                and { frag_echo_ok } and { ping_ok } and { close_ok }
                     };
                     discard(http_close(conn));
                     r
@@ -317,10 +370,19 @@ fn test_ws_loopback_tcp(st: &mut TestStats) / {Console} {
             let ok2 = match(http_connect(clone(&addr))) {
                 Err(_) => false,
                 Ok(conn) =>
-                    let r = match(ws_connect(conn, "/chat", String::as_str(&addr), "dGhlIHNhbXBsZSBub25jZQ==")) {
+                    let r = match(ws_connect(
+                        conn,
+                        "/chat",
+                        String::as_str(&addr),
+                        "dGhlIHNhbXBsZSBub25jZQ=="
+                    )) {
                         Err(_) => false,
                         Ok(mut ws) =>
-                            let bad_unmasked = WsFrame::text("unmasked-illegal", false, [0u8, 0u8, 0u8, 0u8]);
+                            let bad_unmasked = WsFrame::text(
+                                "unmasked-illegal",
+                                false,
+                                [0u8, 0u8, 0u8, 0u8]
+                            );
                             let sent = ws_send_frame(conn, &bad_unmasked).is_ok();
                             let got_close_1002 = match(WsConn::recv_message(&mut ws)) {
                                 Ok(WsMessage::Close(Some(c), _)) => c == 1002u16,
@@ -423,7 +485,11 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
             Ok(out) => pairs_eq(&out, &c24_hdrs) and { HpackTable::size(&c24_dec) == 0usize },
             Err(_) => false
         } };
-    check(st, "hpack_rfc7541_c2_representations", c21_ok and { c22_ok } and { c23_ok } and { c24_ok });
+    check(
+        st,
+        "hpack_rfc7541_c2_representations",
+        c21_ok and { c22_ok } and { c23_ok } and { c24_ok }
+    );
 
     // Shared request header lists for C.3 (plain) and C.4 (Huffman)
     let mut req1: Vec<(String, String)> = Vec::new();
@@ -470,8 +536,7 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     let c3_ok = String::as_str(&hex_encode(Vec::as_slice(&e31))) == c31_hex
         and { String::as_str(&hex_encode(Vec::as_slice(&e32))) == c32_hex }
         and { String::as_str(&hex_encode(Vec::as_slice(&e33))) == c33_hex }
-        and { HpackTable::size(&c3_enc) == 164usize }
-        and { d31_ok } and { d32_ok } and { d33_ok };
+        and { HpackTable::size(&c3_enc) == 164usize } and { d31_ok } and { d32_ok } and { d33_ok };
     check(st, "hpack_rfc7541_c3_requests_without_huffman", c3_ok);
 
     // C.4 Request Examples WITH Huffman Coding
@@ -498,8 +563,7 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     let c4_ok = String::as_str(&hex_encode(Vec::as_slice(&e41))) == c41_hex
         and { String::as_str(&hex_encode(Vec::as_slice(&e42))) == c42_hex }
         and { String::as_str(&hex_encode(Vec::as_slice(&e43))) == c43_hex }
-        and { HpackTable::size(&c4_enc) == 164usize }
-        and { d41_ok } and { d42_ok } and { d43_ok };
+        and { HpackTable::size(&c4_enc) == 164usize } and { d41_ok } and { d42_ok } and { d43_ok };
     check(st, "hpack_rfc7541_c4_requests_with_huffman", c4_ok);
 
     // Shared response header lists for C.5 (plain) and C.6 (Huffman), max_size = 256 (tests eviction!)
@@ -521,7 +585,13 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     Vec::push(&mut resp3, (String::from("date"), String::from("Mon, 21 Oct 2013 20:13:22 GMT")));
     Vec::push(&mut resp3, (String::from("location"), String::from("https://www.example.com")));
     Vec::push(&mut resp3, (String::from("content-encoding"), String::from("gzip")));
-    Vec::push(&mut resp3, (String::from("set-cookie"), String::from("foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1")));
+    Vec::push(
+        &mut resp3,
+        (
+            String::from("set-cookie"),
+            String::from("foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1")
+        )
+    );
 
     // C.5 Response Examples without Huffman Coding (max_size = 256)
     let c51_hex = "4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d";
@@ -537,18 +607,21 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
         Err(_) => false
     };
     let d52_ok = match(hpack_decode_block(&mut c5_dec, Vec::as_slice(&hex_bytes(c52_hex)))) {
-        Ok(o) => pairs_eq(&o, &resp2) and { HpackTable::size(&c5_dec) == 222usize } and { HpackTable::len(&c5_dec) == 4usize },
+        Ok(o) =>
+            pairs_eq(&o, &resp2) and { HpackTable::size(&c5_dec) == 222usize }
+                and { HpackTable::len(&c5_dec) == 4usize },
         Err(_) => false
     };
     let d53_ok = match(hpack_decode_block(&mut c5_dec, Vec::as_slice(&hex_bytes(c53_hex)))) {
-        Ok(o) => pairs_eq(&o, &resp3) and { HpackTable::size(&c5_dec) == 215usize } and { HpackTable::len(&c5_dec) == 3usize },
+        Ok(o) =>
+            pairs_eq(&o, &resp3) and { HpackTable::size(&c5_dec) == 215usize }
+                and { HpackTable::len(&c5_dec) == 3usize },
         Err(_) => false
     };
     let c5_ok = String::as_str(&hex_encode(Vec::as_slice(&e51))) == c51_hex
         and { String::as_str(&hex_encode(Vec::as_slice(&e52))) == c52_hex }
         and { String::as_str(&hex_encode(Vec::as_slice(&e53))) == c53_hex }
-        and { HpackTable::size(&c5_enc) == 215usize }
-        and { d51_ok } and { d52_ok } and { d53_ok };
+        and { HpackTable::size(&c5_enc) == 215usize } and { d51_ok } and { d52_ok } and { d53_ok };
     check(st, "hpack_rfc7541_c5_responses_without_huffman_eviction", c5_ok);
 
     // C.6 Response Examples WITH Huffman Coding (max_size = 256)
@@ -569,14 +642,15 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
         Err(_) => false
     };
     let d63_ok = match(hpack_decode_block(&mut c6_dec, Vec::as_slice(&hex_bytes(c63_hex)))) {
-        Ok(o) => pairs_eq(&o, &resp3) and { HpackTable::size(&c6_dec) == 215usize } and { HpackTable::len(&c6_dec) == 3usize },
+        Ok(o) =>
+            pairs_eq(&o, &resp3) and { HpackTable::size(&c6_dec) == 215usize }
+                and { HpackTable::len(&c6_dec) == 3usize },
         Err(_) => false
     };
     let c6_ok = String::as_str(&hex_encode(Vec::as_slice(&e61))) == c61_hex
         and { String::as_str(&hex_encode(Vec::as_slice(&e62))) == c62_hex }
         and { String::as_str(&hex_encode(Vec::as_slice(&e63))) == c63_hex }
-        and { HpackTable::size(&c6_enc) == 215usize }
-        and { d61_ok } and { d62_ok } and { d63_ok };
+        and { HpackTable::size(&c6_enc) == 215usize } and { d61_ok } and { d62_ok } and { d63_ok };
     check(st, "hpack_rfc7541_c6_responses_with_huffman_eviction", c6_ok);
 
     // Dynamic table size updates & RFC 7541 §4.2 validation
@@ -587,7 +661,9 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     let mut t_upd_enc = HpackTable::new(256usize);
     hpack_encode_table_size_update(&mut upd_wire, &mut t_upd_enc, 40usize);
     let shrink_ok = match(hpack_decode_block(&mut t_upd, Vec::as_slice(&upd_wire))) {
-        Ok(_) => HpackTable::max_size(&t_upd) == 40usize and { HpackTable::len(&t_upd) == 1usize } and { HpackTable::size(&t_upd) == 34usize },
+        Ok(_) =>
+            HpackTable::max_size(&t_upd) == 40usize and { HpackTable::len(&t_upd) == 1usize }
+                and { HpackTable::size(&t_upd) == 34usize },
         Err(_) => false
     };
     // Size update exceeding protocol max_size (256) must fail!
@@ -596,7 +672,11 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     let rej_big = hpack_decode_block(&mut t_upd, Vec::as_slice(&bad_big)).is_err();
     // Size update AFTER a header field (`82` = :method GET, then `20` = size update 0) must fail!
     let rej_after = hpack_decode_block(&mut t_upd, Vec::as_slice(&hex_bytes("8220"))).is_err();
-    check(st, "hpack_dynamic_table_size_update_and_validation", shrink_ok and { rej_big } and { rej_after });
+    check(
+        st,
+        "hpack_dynamic_table_size_update_and_validation",
+        shrink_ok and { rej_big } and { rej_after }
+    );
 
     // Huffman encode + decode roundtrip across ALL 256 byte values (0x00..=0xFF) + invalid padding rejection
     let mut all256 = Vec::with_capacity(256usize);
@@ -609,7 +689,11 @@ fn test_hpack_rfc7541_appendix_c(st: &mut TestStats) / {Console} {
     // Invalid padding (0x00 has 0-bit padding instead of all-1s EOS prefix)
     let bad_pad: [u8; 1] = [0x00u8];
     let h_pad_rej = hpack_huffman_decode(&bad_pad).is_err();
-    check(st, "hpack_huffman_all_256_bytes_roundtrip_and_invalid_padding", h_all_ok and { h_pad_rej })
+    check(
+        st,
+        "hpack_huffman_all_256_bytes_roundtrip_and_invalid_padding",
+        h_all_ok and { h_pad_rej }
+    )
 }
 
 // ============================================================
@@ -627,9 +711,16 @@ fn test_h2_frame_unit(st: &mut TestStats) / {Console} {
         Ok((df, used)) =>
             used == Vec::len(&sw) and {
                 match(h2_parse_settings(Vec::as_slice(&df.payload))) {
-                    Ok(ps) => Vec::len(&ps) == 2usize
-                        and { Vec::index(&ps, 0usize).0 == H2_SETTINGS_MAX_FRAME_SIZE and { Vec::index(&ps, 0usize).1 == 32768u32 } }
-                        and { Vec::index(&ps, 1usize).0 == H2_SETTINGS_INITIAL_WINDOW_SIZE and { Vec::index(&ps, 1usize).1 == 131072u32 } },
+                    Ok(ps) =>
+                        Vec::len(&ps) == 2usize
+                            and {
+                                Vec::index(&ps, 0usize).0 == H2_SETTINGS_MAX_FRAME_SIZE
+                                    and { Vec::index(&ps, 0usize).1 == 32768u32 }
+                            }
+                            and {
+                                Vec::index(&ps, 1usize).0 == H2_SETTINGS_INITIAL_WINDOW_SIZE
+                                    and { Vec::index(&ps, 1usize).1 == 131072u32 }
+                            },
                     Err(_) => false
                 }
             },
@@ -642,7 +733,10 @@ fn test_h2_frame_unit(st: &mut TestStats) / {Console} {
     let ww = h2_encode_frame(&wf);
     let w_ok = match(h2_decode_frame(Vec::as_slice(&ww))) {
         Ok((df, _)) => df.stream_id == 3u32 and {
-            match(h2_parse_window_update(Vec::as_slice(&df.payload))) { Ok(v) => v == 65536u32, Err(_) => false }
+            match(h2_parse_window_update(Vec::as_slice(&df.payload))) {
+                Ok(v) => v == 65536u32,
+                Err(_) => false
+            }
         },
         Err(_) => false
     };
@@ -650,17 +744,27 @@ fn test_h2_frame_unit(st: &mut TestStats) / {Console} {
 
     // RST_STREAM & GOAWAY & PING roundtrips
     let rf = h2_rst_stream(5u32, H2_ERR_CANCEL);
-    let r_ok = match(h2_parse_rst_stream(Vec::as_slice(&rf.payload))) { Ok(c) => c == H2_ERR_CANCEL, Err(_) => false };
+    let r_ok = match(h2_parse_rst_stream(Vec::as_slice(&rf.payload))) {
+        Ok(c) => c == H2_ERR_CANCEL,
+        Err(_) => false
+    };
     let gf = h2_goaway_with_debug(7u32, H2_ERR_NO_ERROR, "bye".as_bytes());
     let g_ok = match(h2_parse_goaway(Vec::as_slice(&gf.payload))) {
-        Ok((lsid, ec, dbg)) => lsid == 7u32 and { ec == H2_ERR_NO_ERROR } and { bytes_eq(Vec::as_slice(&dbg), "bye".as_bytes()) },
+        Ok((lsid, ec, dbg)) =>
+            lsid == 7u32 and { ec == H2_ERR_NO_ERROR }
+                and { bytes_eq(Vec::as_slice(&dbg), "bye".as_bytes()) },
         Err(_) => false
     };
     let pf = h2_ping("12345678".as_bytes());
     let pa = h2_ping_ack("12345678".as_bytes());
-    let p_ok = pf.flags == 0u8 and { pa.flags == 1u8 } and { bytes_eq(Vec::as_slice(&pf.payload), "12345678".as_bytes()) };
+    let p_ok = pf.flags == 0u8 and { pa.flags == 1u8 }
+        and { bytes_eq(Vec::as_slice(&pf.payload), "12345678".as_bytes()) };
 
-    check(st, "h2_frame_codecs_settings_ping_rst_window_goaway", s_ok and { bad_s } and { w_ok } and { bad_wu_zero } and { r_ok } and { g_ok } and { p_ok })
+    check(
+        st,
+        "h2_frame_codecs_settings_ping_rst_window_goaway",
+        s_ok and { bad_s } and { w_ok } and { bad_wu_zero } and { r_ok } and { g_ok } and { p_ok }
+    )
 }
 
 fn h2_app_handler(req: &Request) -> Response {
@@ -670,7 +774,7 @@ fn h2_app_handler(req: &Request) -> Response {
         Headers::set(&mut r.headers, "x-handler", "ping");
         r
     } else if(path == "/echo") {
-        let s = match(Request::body_str(req)) { Some(t) => t, None => String::new() };
+        let s = Request::body_str(req) else { String::new() };
         let out = "echo:" + String::as_str(&s);
         let mut r = Response::text(200u16, String::as_str(&out));
         Headers::set(&mut r.headers, "x-handler", "echo");
@@ -689,28 +793,26 @@ fn h2_server_rst_and_goaway(h2: &mut H2Conn) -> Bool / {HttpNet} {
     while({ ok and { not(handled1 and { handled3 }) } }) {
         match(H2Conn::step(h2)) {
             Ok(true) =>
-                match(H2Conn::find_stream_idx(h2, 1u32)) {
-                    Some(idx) =>
-                        let ready1 = not(handled1) and { Vec::index(&h2.streams, idx).headers_complete };
-                        if(ready1) {
-                            handled1 = true;
-                            if(H2Conn::send_rst_stream(h2, 1u32, H2_ERR_CANCEL).is_err()) { ok = false };
-                        };,
-                    None => ()
-                };
-                match(H2Conn::find_stream_idx(h2, 3u32)) {
-                    Some(idx) =>
-                        let ready3 = {
-                            let st3 = Vec::index(&h2.streams, idx);
-                            not(handled3) and { st3.headers_complete } and { st3.end_stream_recv }
+                if(H2Conn::find_stream_idx(h2, 1u32)) { idx =>
+                    let ready1 = not(handled1)
+                        and { Vec::index(&h2.streams, idx).headers_complete };
+                    if(ready1) {
+                        handled1 = true;
+                        if(H2Conn::send_rst_stream(h2, 1u32, H2_ERR_CANCEL).is_err()) {
+                            ok = false
                         };
-                        if(ready3) {
-                            handled3 = true;
-                            let resp = Response::text(200u16, "pong-after-rst");
-                            if(H2Conn::send_response(h2, 3u32, &resp).is_err()) { ok = false };
-                        };,
-                    None => ()
-                },
+                    }; };
+                if(H2Conn::find_stream_idx(h2, 3u32)) { idx =>
+                    let ready3 = {
+                        let st3 = Vec::index(&h2.streams, idx);
+                        not(handled3) and { st3.headers_complete } and { st3.end_stream_recv }
+                    };
+                    if(ready3) {
+                        handled3 = true;
+                        let resp = Response::text(200u16, "pong-after-rst");
+                        if(H2Conn::send_response(h2, 3u32, &resp).is_err()) { ok = false };
+                    }; };
+                (),
             _ => ok = false
         }
     };
@@ -731,11 +833,10 @@ fn h2_server_rst_and_goaway(h2: &mut H2Conn) -> Bool / {HttpNet} {
 }
 
 fn h2_wait_goaway(h2: &mut H2Conn) -> Option<(u32, u32)> / {HttpNet} {
-    let mut eof = false;
-    while({ h2.goaway_received.is_none() and { not(eof) } }) {
+    while({ h2.goaway_received.is_none() }) {
         match(H2Conn::step(h2)) {
             Ok(true) => (),
-            _ => eof = true
+            _ => break(())
         }
     };
     h2.goaway_received
@@ -752,10 +853,15 @@ fn h2_mux_server_worker(listener: i64) -> Bool / {Console} {
                         Err(_) => false,
                         Ok(mut h2) =>
                             let served = H2Conn::serve(&mut h2, h2_app_handler).is_ok();
-                            served
-                                and { h2.settings_acks_received >= 1usize }
+                            served and { h2.settings_acks_received >= 1usize }
                                 and { h2.pings_received >= 1usize }
-                                and { match(h2.goaway_received) { Some((lsid, ec)) => lsid == 5u32 and { ec == H2_ERR_NO_ERROR }, None => false } }
+                                and {
+                                    match(h2.goaway_received) {
+                                        Some((lsid, ec)) =>
+                                            lsid == 5u32 and { ec == H2_ERR_NO_ERROR },
+                                        None => false
+                                    }
+                                }
                     };
                     discard(http_close(conn));
                     r
@@ -769,7 +875,8 @@ fn h2_mux_server_worker(listener: i64) -> Bool / {Console} {
                         Err(_) => false,
                         Ok(mut h2) =>
                             let served = H2Conn::serve(&mut h2, h2_app_handler).is_ok();
-                            served and { h2.window_updates_sent >= 4usize } and { h2.window_updates_received >= 4usize }
+                            served and { h2.window_updates_sent >= 4usize }
+                                and { h2.window_updates_received >= 4usize }
                     };
                     discard(http_close(conn));
                     r
@@ -811,31 +918,107 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
                     let r = match(H2Conn::client_handshake(conn)) {
                         Err(_) => false,
                         Ok(mut h2) =>
-                            let ping_sent = H2Conn::send_ping(&mut h2, "glo-h2!!".as_bytes()).is_ok();
+                            let ping_sent = H2Conn::send_ping(
+                                &mut h2,
+                                "glo-h2!!".as_bytes()
+                            ).is_ok();
                             // Open streams 1, 3, 5 concurrently!
-                            let s1_res = H2Conn::start_request(&mut h2, "http", "localhost", &Request::new(Method::Post, "/echo"), false);
-                            let s3_res = H2Conn::start_request(&mut h2, "http", "localhost", &Request::new(Method::Post, "/echo"), false);
-                            let s5_res = H2Conn::start_request(&mut h2, "http", "localhost", &Request::get("/ping"), true);
+                            let s1_res = H2Conn::start_request(
+                                &mut h2,
+                                "http",
+                                "localhost",
+                                &Request::new(Method::Post, "/echo"),
+                                false
+                            );
+                            let s3_res = H2Conn::start_request(
+                                &mut h2,
+                                "http",
+                                "localhost",
+                                &Request::new(Method::Post, "/echo"),
+                                false
+                            );
+                            let s5_res = H2Conn::start_request(
+                                &mut h2,
+                                "http",
+                                "localhost",
+                                &Request::get("/ping"),
+                                true
+                            );
                             match((s1_res, s3_res, s5_res)) {
                                 (Ok(s1), Ok(s3), Ok(s5)) =>
                                     let ids_ok = s1 == 1u32 and { s3 == 3u32 } and { s5 == 5u32 };
                                     // Interleave DATA frames across stream 3 and stream 1!
-                                    let inter_ok = H2Conn::send_data(&mut h2, s3, "three-A-".as_bytes(), false).is_ok()
-                                        and { H2Conn::send_data(&mut h2, s1, "one-A-".as_bytes(), false).is_ok() }
-                                        and { H2Conn::send_data(&mut h2, s3, "three-B".as_bytes(), true).is_ok() }
-                                        and { H2Conn::send_data(&mut h2, s1, "one-B".as_bytes(), true).is_ok() };
-                                    let wait_ok = match(H2Conn::wait_all_streams(&mut h2, &[s1, s3, s5])) {
+                                    let inter_ok = H2Conn::send_data(
+                                        &mut h2,
+                                        s3,
+                                        "three-A-".as_bytes(),
+                                        false
+                                    ).is_ok()
+                                        and {
+                                            H2Conn::send_data(
+                                                &mut h2,
+                                                s1,
+                                                "one-A-".as_bytes(),
+                                                false
+                                            ).is_ok()
+                                        }
+                                        and {
+                                            H2Conn::send_data(
+                                                &mut h2,
+                                                s3,
+                                                "three-B".as_bytes(),
+                                                true
+                                            ).is_ok()
+                                        }
+                                        and {
+                                            H2Conn::send_data(
+                                                &mut h2,
+                                                s1,
+                                                "one-B".as_bytes(),
+                                                true
+                                            ).is_ok()
+                                        };
+                                    let wait_ok = match(H2Conn::wait_all_streams(
+                                        &mut h2,
+                                        &[s1, s3, s5]
+                                    )) {
                                         Ok(resps) =>
                                             let r1_ok = match(Vec::index(&resps, 0usize)) {
-                                                Ok(resp) => resp.status == 200u16 and { match(Response::body_str(resp)) { Some(s) => String::as_str(&s) == "echo:one-A-one-B", None => false } },
+                                                Ok(resp) =>
+                                                    resp.status == 200u16
+                                                        and {
+                                                            match(Response::body_str(resp)) {
+                                                                Some(s) =>
+                                                                    String::as_str(&s)
+                                                                        == "echo:one-A-one-B",
+                                                                None => false
+                                                            }
+                                                        },
                                                 Err(_) => false
                                             };
                                             let r3_ok = match(Vec::index(&resps, 1usize)) {
-                                                Ok(resp) => resp.status == 200u16 and { match(Response::body_str(resp)) { Some(s) => String::as_str(&s) == "echo:three-A-three-B", None => false } },
+                                                Ok(resp) =>
+                                                    resp.status == 200u16
+                                                        and {
+                                                            match(Response::body_str(resp)) {
+                                                                Some(s) =>
+                                                                    String::as_str(&s)
+                                                                        == "echo:three-A-three-B",
+                                                                None => false
+                                                            }
+                                                        },
                                                 Err(_) => false
                                             };
                                             let r5_ok = match(Vec::index(&resps, 2usize)) {
-                                                Ok(resp) => resp.status == 200u16 and { match(Response::body_str(resp)) { Some(s) => String::as_str(&s) == "pong-h2", None => false } },
+                                                Ok(resp) =>
+                                                    resp.status == 200u16
+                                                        and {
+                                                            match(Response::body_str(resp)) {
+                                                                Some(s) =>
+                                                                    String::as_str(&s) == "pong-h2",
+                                                                None => false
+                                                            }
+                                                        },
                                                 Err(_) => false
                                             };
                                             r1_ok and { r3_ok } and { r5_ok },
@@ -844,9 +1027,22 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
                                     // Verify SETTINGS ACK and PING ACK arrived!
                                     let acks_ok = h2.settings_acks_received >= 1usize
                                         and { Vec::len(&h2.ping_acks_received) >= 1usize }
-                                        and { bytes_eq(Vec::as_slice(Vec::index(&h2.ping_acks_received, 0usize)), "glo-h2!!".as_bytes()) };
-                                    let ga_ok = H2Conn::send_goaway(&mut h2, 5u32, H2_ERR_NO_ERROR).is_ok();
-                                    ping_sent and { ids_ok } and { inter_ok } and { wait_ok } and { acks_ok } and { ga_ok },
+                                        and {
+                                            bytes_eq(
+                                                Vec::as_slice(Vec::index(
+                                                    &h2.ping_acks_received,
+                                                    0usize
+                                                )),
+                                                "glo-h2!!".as_bytes()
+                                            )
+                                        };
+                                    let ga_ok = H2Conn::send_goaway(
+                                        &mut h2,
+                                        5u32,
+                                        H2_ERR_NO_ERROR
+                                    ).is_ok();
+                                    ping_sent and { ids_ok } and { inter_ok } and { wait_ok }
+                                        and { acks_ok } and { ga_ok },
                                 _ => false
                             }
                     };
@@ -866,14 +1062,20 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
                             match(H2Conn::send_request(&mut h2, "http", "localhost", &req)) {
                                 Err(_) => false,
                                 Ok(sid) =>
-                                    // Immediately after send_request, 65535B were sent and remaining 32769B are queued waiting for WINDOW_UPDATE!
-                                    let stalled_at_window = H2Conn::has_pending_writes(&h2) and { h2.conn_send_window == 0 };
+                                    // Immediately after send_request, 65535B were sent and
+                                    // remaining 32769B are queued waiting for WINDOW_UPDATE!
+                                    let stalled_at_window = H2Conn::has_pending_writes(&h2)
+                                        and { h2.conn_send_window == 0 };
                                     let got_ok = match(H2Conn::wait_stream(&mut h2, sid)) {
                                         Ok(resp) =>
                                             resp.status == 200u16
-                                            and { bytes_eq(Vec::as_slice(&resp.body), Vec::as_slice(&big_body)) }
-                                            and { h2.window_updates_received >= 4usize }
-                                            and { h2.window_updates_sent >= 4usize },
+                                                and {
+                                                    bytes_eq(
+                                                        Vec::as_slice(&resp.body),
+                                                        Vec::as_slice(&big_body)
+                                                    )
+                                                } and { h2.window_updates_received >= 4usize }
+                                                and { h2.window_updates_sent >= 4usize },
                                         Err(_) => false
                                     };
                                     discard(H2Conn::send_goaway(&mut h2, sid, H2_ERR_NO_ERROR));
@@ -891,19 +1093,40 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
                     let r = match(H2Conn::client_handshake(conn)) {
                         Err(_) => false,
                         Ok(mut h2) =>
-                            let s1_r = H2Conn::send_request(&mut h2, "http", "localhost", &Request::get("/reset_me"));
-                            let s3_r = H2Conn::send_request(&mut h2, "http", "localhost", &Request::get("/ping"));
+                            let s1_r = H2Conn::send_request(
+                                &mut h2,
+                                "http",
+                                "localhost",
+                                &Request::get("/reset_me")
+                            );
+                            let s3_r = H2Conn::send_request(
+                                &mut h2,
+                                "http",
+                                "localhost",
+                                &Request::get("/ping")
+                            );
                             match((s1_r, s3_r)) {
                                 (Ok(s1), Ok(s3)) =>
-                                    let wait_ok = match(H2Conn::wait_all_streams(&mut h2, &[s1, s3])) {
+                                    let wait_ok = match(H2Conn::wait_all_streams(
+                                        &mut h2,
+                                        &[s1, s3]
+                                    )) {
                                         Ok(resps) =>
                                             let r1_reset = match(Vec::index(&resps, 0usize)) {
                                                 Err(HttpError::Protocol(_)) => true,
                                                 _ => false
                                             };
                                             let r3_ok = match(Vec::index(&resps, 1usize)) {
-                                                Ok(resp) => resp.status == 200u16
-                                                    and { match(Response::body_str(resp)) { Some(s) => String::as_str(&s) == "pong-after-rst", None => false } },
+                                                Ok(resp) =>
+                                                    resp.status == 200u16
+                                                        and {
+                                                            match(Response::body_str(resp)) {
+                                                                Some(s) =>
+                                                                    String::as_str(&s)
+                                                                        == "pong-after-rst",
+                                                                None => false
+                                                            }
+                                                        },
                                                 Err(_) => false
                                             };
                                             r1_reset and { r3_ok },
@@ -911,7 +1134,8 @@ fn test_h2_loopback_tcp(st: &mut TestStats) / {Console} {
                                     };
                                     // Pump until GOAWAY arrives
                                     let ga_ok = match(h2_wait_goaway(&mut h2)) {
-                                        Some((lsid, ec)) => lsid == 3u32 and { ec == H2_ERR_NO_ERROR },
+                                        Some((lsid, ec)) =>
+                                            lsid == 3u32 and { ec == H2_ERR_NO_ERROR },
                                         None => false
                                     };
                                     wait_ok and { ga_ok },
@@ -948,26 +1172,59 @@ fn test_http11_chunked_unit(st: &mut TestStats) / {Console} {
     let mut dec = ChunkedDecoder::new();
     let mut out = Vec::new();
     let mut feed_ok = true;
-    for(0usize..wire.len()) { i =>
-        let one: [u8; 1] = [wire[i]];
-        match(ChunkedDecoder::feed(&mut dec, &one, &mut out)) {
-            Ok(c) => if(c != 1usize) { feed_ok = false };,
-            Err(_) => feed_ok = false
-        }
+    for(0usize..wire.len()) {
+        i =>
+            let one: [u8; 1] = [wire[i]];
+            match(ChunkedDecoder::feed(&mut dec, &one, &mut out)) {
+                Ok(c) => if(c != 1usize) { feed_ok = false };,
+                Err(_) => feed_ok = false
+            }
     };
-    let stream_ok = feed_ok
-        and { ChunkedDecoder::is_done(&dec) }
-        and { match(String::from_utf8(out)) { Ok(s) => String::as_str(&s) == "Wikipedia in\r\n\r\nchunks.", Err(_) => false } }
-        and { match(Headers::get(ChunkedDecoder::trailers(&dec), "x-trailer-a")) { Some(v) => v == "alpha", None => false } }
-        and { match(Headers::get(ChunkedDecoder::trailers(&dec), "x-trailer-b")) { Some(v) => v == "beta", None => false } };
+    let stream_ok = feed_ok and { ChunkedDecoder::is_done(&dec) }
+        and {
+            match(String::from_utf8(out)) {
+                Ok(s) => String::as_str(&s) == "Wikipedia in\r\n\r\nchunks.",
+                Err(_) => false
+            }
+        }
+        and {
+            match(Headers::get(ChunkedDecoder::trailers(&dec), "x-trailer-a")) {
+                Some(v) => v == "alpha",
+                None => false
+            }
+        }
+        and {
+            match(Headers::get(ChunkedDecoder::trailers(&dec), "x-trailer-b")) {
+                Some(v) => v == "beta",
+                None => false
+            }
+        };
 
     // 3. Invalid chunk size & malformed chunk rejections
-    let rej_bad_hex = match(decode_chunked("ZZ\r\nab\r\n0\r\n\r\n".as_bytes())) { Err(HttpError::MalformedChunk) => true, _ => false };
-    let rej_lead_sp = match(decode_chunked(" 5\r\nHello\r\n0\r\n\r\n".as_bytes())) { Err(HttpError::MalformedChunk) => true, _ => false };
-    let rej_empty_sz = match(decode_chunked("\r\n0\r\n\r\n".as_bytes())) { Err(HttpError::MalformedChunk) => true, _ => false };
-    let rej_overflow = match(decode_chunked("fffffffffffffffff\r\nabc\r\n0\r\n\r\n".as_bytes())) { Err(HttpError::MalformedChunk) => true, _ => false };
-    let rej_no_crlf = match(decode_chunked("5\r\nHelloXX0\r\n\r\n".as_bytes())) { Err(HttpError::MalformedChunk) => true, _ => false };
-    let rej_trunc = match(decode_chunked("5\r\nHel".as_bytes())) { Err(HttpError::Incomplete) => true, _ => false };
+    let rej_bad_hex = match(decode_chunked("ZZ\r\nab\r\n0\r\n\r\n".as_bytes())) {
+        Err(HttpError::MalformedChunk) => true,
+        _ => false
+    };
+    let rej_lead_sp = match(decode_chunked(" 5\r\nHello\r\n0\r\n\r\n".as_bytes())) {
+        Err(HttpError::MalformedChunk) => true,
+        _ => false
+    };
+    let rej_empty_sz = match(decode_chunked("\r\n0\r\n\r\n".as_bytes())) {
+        Err(HttpError::MalformedChunk) => true,
+        _ => false
+    };
+    let rej_overflow = match(decode_chunked("fffffffffffffffff\r\nabc\r\n0\r\n\r\n".as_bytes())) {
+        Err(HttpError::MalformedChunk) => true,
+        _ => false
+    };
+    let rej_no_crlf = match(decode_chunked("5\r\nHelloXX0\r\n\r\n".as_bytes())) {
+        Err(HttpError::MalformedChunk) => true,
+        _ => false
+    };
+    let rej_trunc = match(decode_chunked("5\r\nHel".as_bytes())) {
+        Err(HttpError::Incomplete) => true,
+        _ => false
+    };
 
     let mut dec_bad = ChunkedDecoder::new();
     let mut bad_out = Vec::new();
@@ -977,8 +1234,11 @@ fn test_http11_chunked_unit(st: &mut TestStats) / {Console} {
     };
 
     check(st, "http11_chunked_streaming_1byte_extensions_trailers", empty_ok and { stream_ok });
-    check(st, "http11_chunked_invalid_size_and_malformed_rejection",
-        rej_bad_hex and { rej_lead_sp } and { rej_empty_sz } and { rej_overflow } and { rej_no_crlf } and { rej_trunc } and { dec_rej })
+    check(
+        st, "http11_chunked_invalid_size_and_malformed_rejection",
+        rej_bad_hex and { rej_lead_sp } and { rej_empty_sz } and { rej_overflow }
+            and { rej_no_crlf } and { rej_trunc } and { dec_rej }
+    )
 }
 
 fn chunked_server_worker(listener: i64) -> Bool / {Console} {
@@ -993,7 +1253,12 @@ fn chunked_server_worker(listener: i64) -> Bool / {Console} {
                             let want_req = "chunk-one+chunk-two+chunk-three!";
                             let req_ok = Method::equals(&req.method, &Method::Post)
                                 and { String::as_str(&req.path) == "/stream" }
-                                and { match(Request::body_str(&req)) { Some(s) => String::as_str(&s) == want_req, None => false } };
+                                and {
+                                    match(Request::body_str(&req)) {
+                                        Some(s) => String::as_str(&s) == want_req,
+                                        None => false
+                                    }
+                                };
                             let mut hdrs = Headers::new();
                             Headers::set(&mut hdrs, "Content-Type", "text/plain");
                             Headers::set(&mut hdrs, "Trailer", "X-Stream-Done");
@@ -1001,8 +1266,13 @@ fn chunked_server_worker(listener: i64) -> Bool / {Console} {
                             Headers::set(&mut trailers, "X-Stream-Done", "yes");
                             let sent = http_send_response_head_chunked(conn, 200u16, &hdrs).is_ok()
                                 and { http_write_chunk(conn, "resp-A+".as_bytes()).is_ok() }
-                                and { http_write_chunk_ext(conn, "resp-B+".as_bytes(), "sig=ok").is_ok() }
-                                and { http_write_chunk(conn, "resp-C".as_bytes()).is_ok() }
+                                and {
+                                    http_write_chunk_ext(
+                                        conn,
+                                        "resp-B+".as_bytes(),
+                                        "sig=ok"
+                                    ).is_ok()
+                                } and { http_write_chunk(conn, "resp-C".as_bytes()).is_ok() }
                                 and { http_finish_chunked(conn, &trailers).is_ok() };
                             req_ok and { sent }
                     };
@@ -1034,17 +1304,30 @@ fn test_http11_chunked_loopback_tcp(st: &mut TestStats) / {Console} {
                     Headers::set(&mut hdrs, "Content-Type", "text/plain");
                     let mut trailers = Headers::new();
                     Headers::set(&mut trailers, "X-Checksum", "crc-ok");
-                    let sent = http_send_request_head_chunked(conn, &Method::Post, "/stream", &hdrs).is_ok()
-                        and { http_write_chunk(conn, "chunk-one+".as_bytes()).is_ok() }
-                        and { http_write_chunk_ext(conn, "chunk-two+".as_bytes(), "part=2").is_ok() }
-                        and { http_write_chunk(conn, "".as_bytes()).is_ok() } // 0-len chunk must be a no-op!
+                    let sent = http_send_request_head_chunked(
+                        conn,
+                        &Method::Post,
+                        "/stream",
+                        &hdrs
+                    ).is_ok() and { http_write_chunk(conn, "chunk-one+".as_bytes()).is_ok() }
+                        and {
+                            http_write_chunk_ext(conn, "chunk-two+".as_bytes(), "part=2").is_ok()
+                        }
+                        and {
+                            http_write_chunk(conn, "".as_bytes()).is_ok()
+                        } // 0-len chunk must be a no-op!
                         and { http_write_chunk(conn, "chunk-three!".as_bytes()).is_ok() }
                         and { http_finish_chunked(conn, &trailers).is_ok() };
                     let want_resp = "resp-A+resp-B+resp-C";
                     let recv_ok = match(http_read_response(conn)) {
                         Ok(resp) =>
                             resp.status == 200u16
-                            and { match(Response::body_str(&resp)) { Some(s) => String::as_str(&s) == want_resp, None => false } },
+                                and {
+                                    match(Response::body_str(&resp)) {
+                                        Some(s) => String::as_str(&s) == want_resp,
+                                        None => false
+                                    }
+                                },
                         Err(_) => false
                     };
                     discard(http_close(conn));
@@ -1068,7 +1351,9 @@ fn main() / {Console} {
         test_h2_loopback_tcp(&mut st);
         test_http11_chunked_unit(&mut st);
         test_http11_chunked_loopback_tcp(&mut st);
-        println(String::as_str(&("WS/H2/CHUNKED SUITE: " + st.passed + " passed, " + st.failed + " failed")));
-        if(st.failed != 0) { exit(1i32) } else { () }
+        println(String::as_str(
+            &("WS/H2/CHUNKED SUITE: " + st.passed + " passed, " + st.failed + " failed")
+        ));
+        if(st.failed != 0) { exit(1i32) };
     })
 }

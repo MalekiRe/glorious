@@ -166,7 +166,8 @@ pub fn glorious_ty_to_lean(raw: &str) -> String {
         let parts = split_top_level_commas(inner);
         if(parts.len() == 2) {
             return(
-                "(Except " + glorious_ty_to_lean(parts[1].as_str()).as_str() + " " + glorious_ty_to_lean(parts[0].as_str()).as_str() + ")",
+                "(Except " + glorious_ty_to_lean(parts[1].as_str()).as_str() + " "
+                    + glorious_ty_to_lean(parts[0].as_str()).as_str() + ")",
                 @glorious_ty_to_lean
             )
         };
@@ -291,13 +292,13 @@ fn collect_fn_spec(t: &Tree, n: usize) -> FnSpec {
                 for(0..a.args.len()) {
                     j =>
                         let arg = &a.args[j];
-                        match(&arg.key) {
-                            Some(k) =>
-                                if(k.as_str() == "file") { f_opt = Some(clone(&arg.value)) }
-                                else if(k.as_str() == "theorem") { t_opt = Some(clone(&arg.value)) }
-                                else { if(k.as_str() == "cert") { c_opt = Some(clone(&arg.value)) }; },
-                            None => ()
+                        if(arg.key.as_ref()) { k => if(k.as_str() == "file") {
+                            f_opt = Some(clone(&arg.value))
                         }
+                        else if(k.as_str() == "theorem") { t_opt = Some(clone(&arg.value)) }
+                        else {
+                            if(k.as_str() == "cert") { c_opt = Some(clone(&arg.value)) };
+                        } };
                 };
                 Vec::push(&mut lean_attrs, VerifyLeanAttr {
                     file: f_opt, theorem: t_opt, cert: c_opt,
@@ -530,7 +531,8 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     else if(is_mem) { "(" + spec.name.as_str() + " " + "m" + ")" }
     else { clone(&call_expr) };
 
-    let mut out = "-- Auto-generated specification from #[verify::requires] / #[verify::ensures] for `" + spec.name.as_str() + "`\n";
+    let mut out = "-- Auto-generated specification from #[verify::requires] / #[verify::ensures] for `"
+        + spec.name.as_str() + "`\n";
     out.push_str("def ");
     out.push_str(spec.name.as_str());
     out.push_str("_spec");
@@ -558,7 +560,9 @@ pub fn emit_lean_spec_obligation(spec: &FnSpec, is_mem: Bool) -> String {
     } else if(is_mem) {
         out.push_str("∃ r m', ");
         out.push_str(spec.name.as_str());
-        for(0..spec.params.len()) { i => out.push(' '); out.push_str(spec.params[i].name.as_str()) };
+        for(0..spec.params.len()) {
+            i => out.push(' '); out.push_str(spec.params[i].name.as_str())
+        };
         out.push_str(" m = some (r, m')");
         for(0..spec.ensures.len()) {
             ei =>

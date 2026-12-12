@@ -5,7 +5,8 @@
 // None of these types implement `ThreadSafe`: the compiler statically rejects
 // sending or sharing them across OS threads via `spawn_os`.
 
-use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref,
+    ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::mem::{forget};
 
 // ============================================================================
@@ -25,10 +26,12 @@ impl<T> Cell<T> {
     }
 
     pub fn get(self: &Cell<T>) -> T where T: Use<[0, *]> {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe { read_out(ptr_ref(unsafe_cell_get(&self.value))) }
     }
 
     pub fn replace(self: &Cell<T>, value: T) -> T {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe {
             let p = unsafe_cell_get(&self.value);
             let old: T = read_out(ptr_ref(p));
@@ -46,6 +49,7 @@ impl<T> Cell<T> {
         let pa = unsafe_cell_get(&self.value);
         let pb = unsafe_cell_get(&other.value);
         if(ptr_mut_address(pa) != ptr_mut_address(pb)) {
+            // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
             unsafe {
                 let a: T = read_out(ptr_ref(pa));
                 let b: T = read_out(ptr_ref(pb));
@@ -63,6 +67,7 @@ impl<T> Cell<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut Cell<T>) -> &'a mut T {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }
     }
 
@@ -71,6 +76,7 @@ impl<T> Cell<T> {
     }
 
     pub fn into_inner(self: Cell<T>) -> T {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe {
             let v: T = read_out(ptr_ref(unsafe_cell_get(&self.value)));
             forget(self);
@@ -113,10 +119,12 @@ impl<'a, T> Use<[1, 1]> for RefMut<'a, T> {}
 impl<'a, T> !ThreadSafe for RefMut<'a, T> {}
 
 fn refcell_flag<T>(c: &RefCell<T>) -> isize {
+    // SAFETY: `RefCell` runtime borrow flag enforces aliasing rules for single-threaded interior mutability.
     unsafe { *ptr_ref(unsafe_cell_get(&c.borrow)) }
 }
 
 fn refcell_set_flag<T>(c: &RefCell<T>, v: isize) {
+    // SAFETY: `RefCell` runtime borrow flag enforces aliasing rules for single-threaded interior mutability.
     unsafe { *ptr_mut_ref(unsafe_cell_get(&c.borrow)) = v }
 }
 
@@ -135,10 +143,7 @@ impl<T> RefCell<T> {
     }
 
     pub fn borrow<'a>(self: &'a RefCell<T>) -> Ref<'a, T> {
-        match(RefCell::try_borrow(self)) {
-            Some(g) => g,
-            None => abort("RefCell already mutably borrowed")
-        }
+        RefCell::try_borrow(self) else { abort("RefCell already mutably borrowed") }
     }
 
     pub fn try_borrow_mut<'a>(self: &'a RefCell<T>) -> Option<RefMut<'a, T>> {
@@ -151,10 +156,7 @@ impl<T> RefCell<T> {
     }
 
     pub fn borrow_mut<'a>(self: &'a RefCell<T>) -> RefMut<'a, T> {
-        match(RefCell::try_borrow_mut(self)) {
-            Some(g) => g,
-            None => abort("RefCell already borrowed")
-        }
+        RefCell::try_borrow_mut(self) else { abort("RefCell already borrowed") }
     }
 
     pub fn with_borrow<R, F, E: EffectRow>(self: &RefCell<T>, f: F) -> R / E
@@ -163,6 +165,7 @@ impl<T> RefCell<T> {
         if(cur < 0isize) { abort("RefCell already mutably borrowed") };
         refcell_set_flag(self, cur + 1isize);
         defer { refcell_set_flag(self, refcell_flag(self) - 1isize) };
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) })
     }
 
@@ -172,11 +175,13 @@ impl<T> RefCell<T> {
         if(cur != 0isize) { abort("RefCell already borrowed") };
         refcell_set_flag(self, -1isize);
         defer { refcell_set_flag(self, 0isize) };
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
     }
 
     pub fn replace(self: &RefCell<T>, value: T) -> T {
-        let mut g = RefCell::borrow_mut(self);
+        let g = RefCell::borrow_mut(self);
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         let old = unsafe {
             let p = unsafe_cell_get(&g.cell.value);
             let prev: T = read_out(ptr_ref(p));
@@ -188,6 +193,7 @@ impl<T> RefCell<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut RefCell<T>) -> &'a mut T {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }
     }
 
@@ -196,6 +202,7 @@ impl<T> RefCell<T> {
     }
 
     pub fn into_inner(self: RefCell<T>) -> T {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe {
             let v: T = read_out(ptr_ref(unsafe_cell_get(&self.value)));
             forget(self);
@@ -206,6 +213,7 @@ impl<T> RefCell<T> {
 
 impl<'a, T> Ref<'a, T> {
     pub fn get<'b>(self: &'b Ref<'a, T>) -> &'b T {
+        // SAFETY: `RefCell` runtime borrow flag enforces aliasing rules for single-threaded interior mutability.
         unsafe { ptr_ref(unsafe_cell_get(&self.cell.value)) }
     }
 
@@ -223,10 +231,12 @@ impl<'a, T> Deref for Ref<'a, T> {
 
 impl<'a, T> RefMut<'a, T> {
     pub fn get<'b>(self: &'b RefMut<'a, T>) -> &'b T {
+        // SAFETY: `RefCell` runtime borrow flag enforces aliasing rules for single-threaded interior mutability.
         unsafe { ptr_ref(unsafe_cell_get(&self.cell.value)) }
     }
 
     pub fn get_mut<'b>(self: &'b mut RefMut<'a, T>) -> &'b mut T {
+        // SAFETY: `RefCell` runtime borrow flag enforces aliasing rules for single-threaded interior mutability.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.cell.value)) }
     }
 
@@ -270,13 +280,26 @@ pub struct RcWeak<T> {
 impl<T> Use<[0, 1]> for RcWeak<T> {}
 impl<T> !ThreadSafe for RcWeak<T> {}
 
-fn rc_get_strong<T>(inner: &RcInner<T>) -> usize { unsafe { *ptr_ref(unsafe_cell_get(&inner.strong)) } }
-fn rc_set_strong<T>(inner: &RcInner<T>, v: usize) { unsafe { *ptr_mut_ref(unsafe_cell_get(&inner.strong)) = v } }
-fn rc_get_weak<T>(inner: &RcInner<T>) -> usize { unsafe { *ptr_ref(unsafe_cell_get(&inner.weak)) } }
-fn rc_set_weak<T>(inner: &RcInner<T>, v: usize) { unsafe { *ptr_mut_ref(unsafe_cell_get(&inner.weak)) = v } }
+fn rc_get_strong<T>(inner: &RcInner<T>) -> usize {
+    // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
+    unsafe { *ptr_ref(unsafe_cell_get(&inner.strong)) }
+}
+fn rc_set_strong<T>(inner: &RcInner<T>, v: usize) {
+    // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
+    unsafe { *ptr_mut_ref(unsafe_cell_get(&inner.strong)) = v }
+}
+fn rc_get_weak<T>(inner: &RcInner<T>) -> usize {
+    // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
+    unsafe { *ptr_ref(unsafe_cell_get(&inner.weak)) }
+}
+fn rc_set_weak<T>(inner: &RcInner<T>, v: usize) {
+    // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
+    unsafe { *ptr_mut_ref(unsafe_cell_get(&inner.weak)) = v }
+}
 
 impl<T> Rc<T> {
     pub fn new(value: T) -> Rc<T> {
+        // SAFETY: `Cell`/`RefCell` is single-threaded (`!Sync`); interior access to `UnsafeCell` obeys aliasing invariants.
         unsafe {
             let raw = mem_alloc(size_of<RcInner<T>>(), align_of<RcInner<T>>());
             let p: *mut RcInner<T> = ptr_mut_at(raw);
@@ -290,6 +313,7 @@ impl<T> Rc<T> {
     }
 
     pub fn clone(self: &Rc<T>) -> Rc<T> {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let cur = rc_get_strong(inner);
@@ -300,6 +324,7 @@ impl<T> Rc<T> {
     }
 
     pub fn as_ref<'a>(self: &'a Rc<T>) -> &'a T {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe {
             let inner = ptr_ref(self.ptr);
             ptr_ref(unsafe_cell_get(&inner.value))
@@ -307,10 +332,12 @@ impl<T> Rc<T> {
     }
 
     pub fn strong_count(self: &Rc<T>) -> usize {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe { rc_get_strong(ptr_ref(self.ptr)) }
     }
 
     pub fn weak_count(self: &Rc<T>) -> usize {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let w = rc_get_weak(inner);
@@ -319,6 +346,7 @@ impl<T> Rc<T> {
     }
 
     pub fn downgrade(self: &Rc<T>) -> RcWeak<T> {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let w = rc_get_weak(inner);
@@ -328,6 +356,7 @@ impl<T> Rc<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut Rc<T>) -> Option<&'a mut T> {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         unsafe {
             let inner = ptr_ref(self.ptr);
             if(rc_get_strong(inner) == 1usize and { rc_get_weak(inner) == 1usize }) {
@@ -337,8 +366,10 @@ impl<T> Rc<T> {
     }
 
     pub fn try_unwrap(self: Rc<T>) -> Result<T, Rc<T>> {
+        // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
         let is_sole = unsafe { rc_get_strong(ptr_ref(self.ptr)) == 1usize };
         if(is_sole) {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let p = self.ptr;
                 let inner = ptr_ref(p);
@@ -371,6 +402,7 @@ impl<T> Drop for Rc<T> {
     fn drop(self: &mut Rc<T>) {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
@@ -398,6 +430,7 @@ impl<T> RcWeak<T> {
     pub fn clone(self: &RcWeak<T>) -> RcWeak<T> {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 rc_set_weak(inner, rc_get_weak(inner) + 1usize)
@@ -410,6 +443,7 @@ impl<T> RcWeak<T> {
         let addr = ptr_mut_address(self.ptr);
         if(addr == 0usize) { None }
         else {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let cur = rc_get_strong(inner);
@@ -424,12 +458,16 @@ impl<T> RcWeak<T> {
 
     pub fn strong_count(self: &RcWeak<T>) -> usize {
         if(ptr_mut_address(self.ptr) == 0usize) { 0usize }
-        else { unsafe { rc_get_strong(ptr_ref(self.ptr)) } }
+        else {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
+            unsafe { rc_get_strong(ptr_ref(self.ptr)) }
+        }
     }
 
     pub fn weak_count(self: &RcWeak<T>) -> usize {
         if(ptr_mut_address(self.ptr) == 0usize) { 0usize }
         else {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let s = rc_get_strong(inner);
@@ -448,6 +486,7 @@ impl<T> Drop for RcWeak<T> {
     fn drop(self: &mut RcWeak<T>) {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: `Rc`/`Weak` pointer is non-null, aligned, and single-threaded interior mutability prevents data races.
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
