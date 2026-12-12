@@ -599,7 +599,8 @@ fn unsafe_block_needs_unsafe(t: &Tree, u: usize) -> Bool {
     let mut q = u + 1;
     while({ q <= ulast }) {
         let qk = Tree::kind(t, q);
-        if(qk == Kind::CallExpr or { qk == Kind::DerefExpr } or { qk == Kind::UnsafeBlock }) {
+        if(qk == Kind::CallExpr or { qk == Kind::QualifiedExpr } or { qk == Kind::DerefExpr }
+            or { qk == Kind::UnsafeBlock }) {
             return(true, @unsafe_block_needs_unsafe)
         };
         q = q + 1

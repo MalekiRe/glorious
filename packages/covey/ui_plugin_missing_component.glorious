@@ -1,4 +1,5 @@
-// Upstream's tests/ui/plugin_missing_component.rs, refused when compiled: a plugin's system that reads a component the plugin does not declare.
+// Upstream's tests/ui/plugin_missing_component.rs, refused when compiled:
+// a plugin's system that reads a component the plugin does not declare.
 // expect:
 // error containing: does not implement `ecs::entity::Get<Vel>`
 mod ecs;
@@ -10,7 +11,15 @@ fn step(q: &mut Query<(&mut Pos, &Vel), ()>) { q.for_each() { mut p, v => p.0 = 
 struct Physics
 impl<S, L> Plugin<S, L> for Physics {
     type Components = (Pos,);
-    type Out = App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>, L)>;
-    fn build(p: Physics, app: App<<(Pos,) as ecs::Registers<S>>::Out, L>) -> App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>, L)> { app.add_systems(Update, step) }
+    type Out = App<<(Pos,) as ecs::Registers<S>>::Out, (
+        ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>,
+        L
+    )>;
+    fn build(p: Physics, app: App<<(Pos,) as ecs::Registers<S>>::Out, L>) -> App<<(
+        Pos,
+    ) as ecs::Registers<S>>::Out, (
+        ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>,
+        L
+    )> { app.add_systems(Update, step) }
 }
 fn main() -> i64 { let mut app = App::new().add_plugins(Physics).build(); app.emit(&Update); 0 }

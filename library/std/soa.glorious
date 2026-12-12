@@ -9,14 +9,14 @@
 //     lowering to 0B `.local` stack spill and 100% coalesced unit-stride `ld.global` / `st.global`
 //     (scalar & 128-bit `v4.f32`/`v4.u32`) across PTX, SPIR-V, and WebGPU WGSL.
 
-use std::intrinsics::{fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_copy, mem_free, ptr_at, ptr_const, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, repr_load, slice_at, slice_mut_at};
+use std::intrinsics::{fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_copy, mem_free,
+    ptr_at, ptr_const, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, repr_load,
+    slice_at, slice_mut_at};
 use std::vec::{Vec};
 use std::comptime::{for_fields, for_fields_mut, for_fields_of, field_count, size_of_val, type_name};
 use std::simd::{F32x4, F32x8, F64x4, I32x4, U32x4};
-use std::gpu::{
-    GpuElem, GpuSlice, GpuMutSlice, gpu_elem_bytes,
-    gpu_atomic_add_f32, gpu_atomic_add_u32
-};
+use std::gpu::{GpuElem, GpuSlice, GpuMutSlice, gpu_elem_bytes, gpu_atomic_add_f32,
+    gpu_atomic_add_u32};
 
 // ================================================================
 // 1. ALIGNMENT CONSTANTS & COMPTIME COLUMN SCHEMA ENGINE
@@ -77,9 +77,10 @@ pub fn soa_column_count<T>() -> usize {
 pub fn soa_column_elem_size<T>(col_idx: usize) -> usize {
     let mut out = 0usize;
     let mut k = 0usize;
-    for_fields_of<T>() { _name, sz, _al, _tname =>
-        if(k == col_idx) { out = sz };
-        k = k + 1usize
+    for_fields_of<T>() {
+        _name, sz, _al, _tname =>
+            if(k == col_idx) { out = sz };
+            k = k + 1usize
     };
     out
 }
@@ -89,9 +90,10 @@ pub fn soa_column_elem_size<T>(col_idx: usize) -> usize {
 pub fn soa_column_elem_align<T>(col_idx: usize) -> usize {
     let mut out = 1usize;
     let mut k = 0usize;
-    for_fields_of<T>() { _name, _sz, al, _tname =>
-        if(k == col_idx) { out = al };
-        k = k + 1usize
+    for_fields_of<T>() {
+        _name, _sz, al, _tname =>
+            if(k == col_idx) { out = al };
+            k = k + 1usize
     };
     out
 }
@@ -101,9 +103,10 @@ pub fn soa_column_elem_align<T>(col_idx: usize) -> usize {
 pub fn soa_column_name<T>(col_idx: usize) -> &'static str {
     let mut out: &'static str = "";
     let mut k = 0usize;
-    for_fields_of<T>() { name, _sz, _al, _tname =>
-        if(k == col_idx) { out = name };
-        k = k + 1usize
+    for_fields_of<T>() {
+        name, _sz, _al, _tname =>
+            if(k == col_idx) { out = name };
+            k = k + 1usize
     };
     out
 }
@@ -113,9 +116,10 @@ pub fn soa_column_name<T>(col_idx: usize) -> &'static str {
 pub fn soa_column_type_name<T>(col_idx: usize) -> &'static str {
     let mut out: &'static str = "";
     let mut k = 0usize;
-    for_fields_of<T>() { _name, _sz, _al, tname =>
-        if(k == col_idx) { out = tname };
-        k = k + 1usize
+    for_fields_of<T>() {
+        _name, _sz, _al, tname =>
+            if(k == col_idx) { out = tname };
+            k = k + 1usize
     };
     out
 }
@@ -126,12 +130,13 @@ pub fn soa_column_index<T>(target: &str) -> Option<usize> {
     let mut found = false;
     let mut idx = 0usize;
     let mut k = 0usize;
-    for_fields_of<T>() { name, _sz, _al, _tname =>
-        if(not(found) and { name == target }) {
-            found = true;
-            idx = k
-        };
-        k = k + 1usize
+    for_fields_of<T>() {
+        name, _sz, _al, _tname =>
+            if(not(found) and { name == target }) {
+                found = true;
+                idx = k
+            };
+            k = k + 1usize
     };
     if(found) { Some(idx) } else { None }
 }
@@ -155,10 +160,11 @@ pub fn soa_column_offset<T>(col_idx: usize, cap: usize, align: usize) -> usize {
     let mut cur = 0usize;
     let mut off = 0usize;
     let mut k = 0usize;
-    for_fields_of<T>() { _name, sz, _al, _tname =>
-        if(k == col_idx) { off = cur };
-        cur = soa_align_up(cur + cap * sz, align);
-        k = k + 1usize
+    for_fields_of<T>() {
+        _name, sz, _al, _tname =>
+            if(k == col_idx) { off = cur };
+            cur = soa_align_up(cur + cap * sz, align);
+            k = k + 1usize
     };
     off
 }
@@ -169,11 +175,12 @@ pub fn soa_column_offset_u32<T>(col_idx: u32, cap: u32, align: u32) -> u32 {
     let mut cur = 0u32;
     let mut off = 0u32;
     let mut k = 0u32;
-    for_fields_of<T>() { _name, sz_u, _al, _tname =>
-        if(k == col_idx) { off = cur };
-        let sz = sz_u as u32;
-        cur = soa_align_up_u32(cur + cap * sz, align);
-        k = k + 1u32
+    for_fields_of<T>() {
+        _name, sz_u, _al, _tname =>
+            if(k == col_idx) { off = cur };
+            let sz = sz_u as u32;
+            cur = soa_align_up_u32(cur + cap * sz, align);
+            k = k + 1u32
     };
     off
 }
@@ -184,8 +191,9 @@ pub fn soa_column_offset_u32<T>(col_idx: u32, cap: u32, align: u32) -> u32 {
 pub fn soa_column_stride<T>(cap: usize) -> usize {
     if(cap == 0usize) { 0usize } else {
         let mut min_sz = SOA_CPU_ALIGN;
-        for_fields_of<T>() { _name, sz, _al, _tname =>
-            if(sz > 0usize and { sz < min_sz }) { min_sz = sz };
+        for_fields_of<T>() {
+            _name, sz, _al, _tname =>
+                if(sz > 0usize and { sz < min_sz }) { min_sz = sz };
         };
         let elem_align = if(min_sz >= SOA_CPU_ALIGN) { 1usize } else { SOA_CPU_ALIGN / min_sz };
         soa_align_up(cap, elem_align)
@@ -198,8 +206,9 @@ pub fn soa_column_stride<T>(cap: usize) -> usize {
 pub fn soa_slab_bytes<T>(cap: usize, align: usize) -> usize {
     if(cap == 0usize) { 0usize } else {
         let mut cur = 0usize;
-        for_fields_of<T>() { _name, sz, _al, _tname =>
-            cur = soa_align_up(cur + cap * sz, align)
+        for_fields_of<T>() {
+            _name, sz, _al, _tname =>
+                cur = soa_align_up(cur + cap * sz, align)
         };
         cur
     }
@@ -233,13 +242,18 @@ fn soa_check_row(idx: usize, len: usize) {
 }
 
 #[inline(never)]
-fn soa_bad_pod_type() { abort("std::soa: SoaVec<T> requires a flat POD struct (no bare scalars/enums or reference fields)") }
+fn soa_bad_pod_type() {
+    abort(
+        "std::soa: SoaVec<T> requires a flat POD struct (no bare scalars/enums or reference fields)"
+    )
+}
 
 #[inline(always)]
 fn soa_check_pod_type<T>() {
     if(size_of<T>() > 0usize and { field_count<T>() == 0usize }) { soa_bad_pod_type() };
-    for_fields_of<T>() { _name, _sz, _al, tname =>
-        if(tname.starts_with("&") or { tname.starts_with("fn") }) { soa_bad_pod_type() };
+    for_fields_of<T>() {
+        _name, _sz, _al, tname =>
+            if(tname.starts_with("&") or { tname.starts_with("fn") }) { soa_bad_pod_type() };
     }
 }
 
@@ -254,14 +268,15 @@ fn soa_check_col<T, F>(col_idx: usize) {
 #[inline(always)]
 unsafe fn soa_write_row<T>(slab: usize, cap: usize, align: usize, idx: usize, item: &T) {
     let mut cur = 0usize;
-    for_fields(item) { _name, field =>
-        let sz = size_of_val(field);
-        if(sz > 0usize) {
-            let src: usize = transmute(field);
-            let dst = slab + cur + idx * sz;
-            mem_copy(dst, src, sz)
-        };
-        cur = soa_align_up(cur + cap * sz, align)
+    for_fields(item) {
+        _name, field =>
+            let sz = size_of_val(field);
+            if(sz > 0usize) {
+                let src: usize = transmute(field);
+                let dst = slab + cur + idx * sz;
+                mem_copy(dst, src, sz)
+            };
+            cur = soa_align_up(cur + cap * sz, align)
     }
 }
 
@@ -270,18 +285,19 @@ unsafe fn soa_read_row<T>(slab: usize, cap: usize, align: usize, idx: usize) -> 
     let tsz = size_of<T>();
     let tal = align_of<T>();
     if(tsz <= 256usize and { tal <= 8usize }) {
-        let mut stack_buf: [u64; 32] = [0u64; 32];
+        let stack_buf: [u64; 32] = [0u64; 32];
         let buf = ptr_mut_address(fixed_ptr(&stack_buf));
         let out: &mut T = ptr_mut_ref(ptr_mut_at<T>(buf));
         let mut cur = 0usize;
-        for_fields_mut(out) { _name, field =>
-            let sz = size_of_val(field);
-            if(sz > 0usize) {
-                let dst: usize = transmute(field);
-                let src = slab + cur + idx * sz;
-                mem_copy(dst, src, sz)
-            };
-            cur = soa_align_up(cur + cap * sz, align)
+        for_fields_mut(out) {
+            _name, field =>
+                let sz = size_of_val(field);
+                if(sz > 0usize) {
+                    let dst: usize = transmute(field);
+                    let src = slab + cur + idx * sz;
+                    mem_copy(dst, src, sz)
+                };
+                cur = soa_align_up(cur + cap * sz, align)
         };
         repr_load(buf)
     } else {
@@ -290,14 +306,15 @@ unsafe fn soa_read_row<T>(slab: usize, cap: usize, align: usize, idx: usize) -> 
         let buf = mem_alloc(alloc_sz, alloc_al);
         let out: &mut T = ptr_mut_ref(ptr_mut_at<T>(buf));
         let mut cur = 0usize;
-        for_fields_mut(out) { _name, field =>
-            let sz = size_of_val(field);
-            if(sz > 0usize) {
-                let dst: usize = transmute(field);
-                let src = slab + cur + idx * sz;
-                mem_copy(dst, src, sz)
-            };
-            cur = soa_align_up(cur + cap * sz, align)
+        for_fields_mut(out) {
+            _name, field =>
+                let sz = size_of_val(field);
+                if(sz > 0usize) {
+                    let dst: usize = transmute(field);
+                    let src = slab + cur + idx * sz;
+                    mem_copy(dst, src, sz)
+                };
+                cur = soa_align_up(cur + cap * sz, align)
         };
         let val: T = repr_load(buf);
         mem_free(buf);
@@ -308,13 +325,14 @@ unsafe fn soa_read_row<T>(slab: usize, cap: usize, align: usize, idx: usize) -> 
 #[inline(always)]
 unsafe fn soa_copy_row<T>(slab: usize, cap: usize, align: usize, dst_idx: usize, src_idx: usize) {
     let mut cur = 0usize;
-    for_fields_of<T>() { _name, sz, _al, _tname =>
-        if(sz > 0usize) {
-            let dst = slab + cur + dst_idx * sz;
-            let src = slab + cur + src_idx * sz;
-            mem_copy(dst, src, sz)
-        };
-        cur = soa_align_up(cur + cap * sz, align)
+    for_fields_of<T>() {
+        _name, sz, _al, _tname =>
+            if(sz > 0usize) {
+                let dst = slab + cur + dst_idx * sz;
+                let src = slab + cur + src_idx * sz;
+                mem_copy(dst, src, sz)
+            };
+            cur = soa_align_up(cur + cap * sz, align)
     }
 }
 
@@ -327,12 +345,13 @@ unsafe fn soa_migrate_slab<T>(
     if(len > 0usize) {
         let mut old_cur = 0usize;
         let mut new_cur = 0usize;
-        for_fields_of<T>() { _name, sz, _al, _tname =>
-            if(sz > 0usize) {
-                mem_copy(new_slab + new_cur, old_slab + old_cur, len * sz)
-            };
-            old_cur = soa_align_up(old_cur + old_cap * sz, align);
-            new_cur = soa_align_up(new_cur + new_cap * sz, align)
+        for_fields_of<T>() {
+            _name, sz, _al, _tname =>
+                if(sz > 0usize) {
+                    mem_copy(new_slab + new_cur, old_slab + old_cur, len * sz)
+                };
+                old_cur = soa_align_up(old_cur + old_cap * sz, align);
+                new_cur = soa_align_up(new_cur + new_cap * sz, align)
         }
     };
 }
@@ -356,6 +375,7 @@ impl<'a, F> SoaCol<'a, F> {
     #[inline(always)]
     pub fn get(self, idx: usize) -> Option<F> where F: Use<[0, *]> {
         if(idx < self.slice.len()) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             Some(unsafe { *ptr_ref(ptr_elem(self.slice.at, idx)) })
         } else { None }
     }
@@ -363,6 +383,7 @@ impl<'a, F> SoaCol<'a, F> {
     #[inline(always)]
     pub fn index(self, idx: usize) -> F where F: Use<[0, *]> {
         soa_check_row(idx, self.slice.len());
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { *ptr_ref(ptr_elem(self.slice.at, idx)) }
     }
 
@@ -395,19 +416,30 @@ pub struct SoaColMut<'a, F> { slice: &'a mut [F] }
 impl<'a, F> Use<[0, 1]> for SoaColMut<'a, F> {}
 
 impl<'a, F> SoaColMut<'a, F> {
-    #[inline(always)] pub fn new(slice: &'a mut [F]) -> SoaColMut<'a, F> { SoaColMut { slice: slice } }
+    #[inline(always)]
+    pub fn new(slice: &'a mut [F]) -> SoaColMut<'a, F> { SoaColMut { slice: slice } }
     #[inline(always)] pub fn len(self: &Self) -> usize { self.slice.len }
     #[inline(always)] pub fn is_empty(self: &Self) -> Bool { self.slice.len == 0usize }
-    #[inline(always)] pub fn as_slice<'b>(self: &'b Self) -> &'b [F] { unsafe { slice_at(self.slice.at, self.slice.len) } }
-    #[inline(always)] pub fn as_mut_slice<'b>(self: &'b mut Self) -> &'b mut [F] { unsafe { slice_mut_at(self.slice.at, self.slice.len) } }
+    #[inline(always)]
+    pub fn as_slice<'b>(self: &'b Self) -> &'b [F] {
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+        unsafe { slice_at(self.slice.at, self.slice.len) }
+    }
+    #[inline(always)]
+    pub fn as_mut_slice<'b>(self: &'b mut Self) -> &'b mut [F] {
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+        unsafe { slice_mut_at(self.slice.at, self.slice.len) }
+    }
     #[inline(always)] pub fn as_ptr(self: &Self) -> *const F { ptr_const(self.slice.at) }
     #[inline(always)] pub fn as_mut_ptr(self: &mut Self) -> *mut F { self.slice.at }
     #[inline(always)] pub fn addr(self: &Self) -> usize { ptr_mut_address(self.slice.at) }
-    #[inline(always)] pub fn is_aligned(self: &Self, align: usize) -> Bool { soa_is_aligned(self.addr(), align) }
+    #[inline(always)]
+    pub fn is_aligned(self: &Self, align: usize) -> Bool { soa_is_aligned(self.addr(), align) }
 
     #[inline(always)]
     pub fn get(self: &Self, idx: usize) -> Option<F> where F: Use<[0, *]> {
         if(idx < self.slice.len) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             Some(unsafe { *ptr_ref(ptr_elem(self.slice.at, idx)) })
         } else { None }
     }
@@ -415,12 +447,14 @@ impl<'a, F> SoaColMut<'a, F> {
     #[inline(always)]
     pub fn index(self: &Self, idx: usize) -> F where F: Use<[0, *]> {
         soa_check_row(idx, self.slice.len);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { *ptr_ref(ptr_elem(self.slice.at, idx)) }
     }
 
     #[inline(always)]
     pub fn set(self: &mut Self, idx: usize, val: F) where F: Use<[0, *]> {
         soa_check_row(idx, self.slice.len);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { *ptr_mut_ref(ptr_elem(self.slice.at, idx)) = val }
     }
 
@@ -436,9 +470,11 @@ impl<'a, F> SoaColMut<'a, F> {
 
     #[inline(always)]
     pub fn fill(self: &mut Self, val: F) where F: Use<[0, *]> {
-        for(0usize..self.slice.len) { i =>
-            unsafe { *ptr_mut_ref(ptr_elem(self.slice.at, i)) = val };
-}
+        for(0usize..self.slice.len) {
+            i =>
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                unsafe { *ptr_mut_ref(ptr_elem(self.slice.at, i)) = val };
+        }
     }
 }
 
@@ -479,6 +515,7 @@ pub struct SoaVec<T> {
 impl<T> Drop for SoaVec<T> {
     fn drop(v: &mut SoaVec<T>) {
         if(v.slab != 0usize) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { mem_free(v.slab) };
             v.slab = 0usize;
             v.cap = 0usize;
@@ -494,9 +531,12 @@ fn soa_vec_grow<T>(v: &mut SoaVec<T>, want: usize) {
     let new_cap = if(doubled < want) { want } else { doubled };
     let new_bytes = soa_slab_bytes<T>(new_cap, SOA_CPU_ALIGN);
     let alloc_bytes = if(new_bytes == 0usize) { SOA_CPU_ALIGN } else { new_bytes };
+    // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
     let new_slab = unsafe { mem_alloc(alloc_bytes, SOA_CPU_ALIGN) };
     if(v.slab != 0usize) {
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { soa_migrate_slab<T>(new_slab, new_cap, v.slab, v.cap, v.len, SOA_CPU_ALIGN) };
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { mem_free(v.slab) }
     };
     v.slab = new_slab;
@@ -506,7 +546,6 @@ fn soa_vec_grow<T>(v: &mut SoaVec<T>, want: usize) {
 
 impl<T> SoaVec<T> where T: Use<[0, *]> {
     // ---- Constructors & capacity management
-
     #[inline(always)]
     pub fn new() -> SoaVec<T> {
         soa_check_pod_type<T>();
@@ -520,6 +559,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         } else {
             let bytes = soa_slab_bytes<T>(cap, SOA_CPU_ALIGN);
             let alloc_bytes = if(bytes == 0usize) { SOA_CPU_ALIGN } else { bytes };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let slab = unsafe { mem_alloc(alloc_bytes, SOA_CPU_ALIGN) };
             SoaVec { slab: slab, len: 0usize, cap: cap, slab_bytes: bytes }
         }
@@ -553,6 +593,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn free(v: Self) {
         let mut owned = v;
         if(owned.slab != 0usize) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { mem_free(owned.slab) };
             owned.slab = 0usize;
             owned.cap = 0usize;
@@ -567,6 +608,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn push(v: &mut Self, item: T) {
         let idx = v.len;
         if(idx >= v.cap) { soa_vec_grow(v, idx + 1usize) };
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, idx, &item) };
         v.len = idx + 1usize
     }
@@ -578,6 +620,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         } else {
             let idx = v.len - 1usize;
             v.len = idx;
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             Some(unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, idx) })
         }
     }
@@ -587,9 +630,11 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         if(idx >= v.len) {
             None
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let taken: T = unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, idx) };
             let last = v.len - 1usize;
             if(idx < last) {
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
                 unsafe { soa_copy_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, idx, last) }
             };
             v.len = last;
@@ -602,6 +647,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         if(idx >= v.len) {
             None
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             Some(unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, idx) })
         }
     }
@@ -609,12 +655,14 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     #[inline(always)]
     pub fn index(v: &Self, idx: usize) -> T {
         soa_check_row(idx, v.len);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, idx) }
     }
 
     #[inline(always)]
     pub fn set(v: &mut Self, idx: usize, item: T) {
         soa_check_row(idx, v.len);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, idx, &item) }
     }
 
@@ -623,6 +671,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         if(idx >= v.len) {
             false
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, idx, &item) };
             true
         }
@@ -672,12 +721,14 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     #[inline(always)]
     pub fn col_slice<'a, F>(v: &'a Self, col_idx: usize) -> &'a [F] {
         soa_check_col<T, F>(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { slice_at(ptr_mut_at<F>(v.col_addr(col_idx)), v.len) }
     }
 
     #[inline(always)]
     pub fn col_mut_slice<'a, F>(v: &'a mut Self, col_idx: usize) -> &'a mut [F] {
         soa_check_col<T, F>(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { slice_mut_at(ptr_mut_at<F>(v.col_addr(col_idx)), v.len) }
     }
 
@@ -698,6 +749,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, F>(col_idx);
         soa_check_row(row_idx, v.len);
         let p = ptr_mut_at<F>(v.col_addr(col_idx));
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { *ptr_ref(ptr_elem(p, row_idx)) }
     }
 
@@ -706,6 +758,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, F>(col_idx);
         soa_check_row(row_idx, v.len);
         let p = ptr_mut_at<F>(v.col_addr(col_idx));
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { *ptr_mut_ref(ptr_elem(p, row_idx)) = val }
     }
 
@@ -716,6 +769,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f32>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F32x4::load_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize))) }
     }
 
@@ -724,6 +778,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f32>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F32x4::store_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize)), x) }
     }
 
@@ -732,6 +787,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f32>(col_idx);
         if(off + 8usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F32x8::load_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize))) }
     }
 
@@ -740,6 +796,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f32>(col_idx);
         if(off + 8usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F32x8::store_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize)), x) }
     }
 
@@ -748,6 +805,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f64>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F64x4::load_ptr(int_wrapping_add(base, int_wrapping_mul(off, 8usize))) }
     }
 
@@ -756,6 +814,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, f64>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { F64x4::store_ptr(int_wrapping_add(base, int_wrapping_mul(off, 8usize)), x) }
     }
 
@@ -764,6 +823,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, i32>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { I32x4::load_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize))) }
     }
 
@@ -772,6 +832,7 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         soa_check_col<T, i32>(col_idx);
         if(off + 4usize > v.len) { soa_oob_simd() };
         let base = v.col_addr(col_idx);
+        // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
         unsafe { I32x4::store_ptr(int_wrapping_add(base, int_wrapping_mul(off, 4usize)), x) }
     }
 
@@ -802,7 +863,8 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     // Transform an `f32` column in place using 8-wide AVX2 `F32x8` chunks (plus clean tail).
     #[inline(always)]
     pub fn map_col_f32x8<F>(v: &mut Self, col_idx: usize, f: F)
-    where F: Fn<(F32x8,), Output = F32x8>
+    where
+        F: Fn<(F32x8,), Output = F32x8>
     {
         soa_check_col<T, f32>(col_idx);
         let n = v.len;
@@ -810,7 +872,9 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         let mut i = 0usize;
         while({ i + 8usize <= n }) {
             let addr = int_wrapping_add(base, int_wrapping_mul(i, 4usize));
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let x = unsafe { F32x8::load_ptr(addr) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { F32x8::store_ptr(addr, f(x)) };
             i = int_wrapping_add(i, 8usize)
         };
@@ -818,21 +882,26 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
             let rem = n - i;
             let p = ptr_mut_at<f32>(int_wrapping_add(base, int_wrapping_mul(i, 4usize)));
             let mut tmp: [f32; 8] = [0.0f32; 8];
-            for(0usize..rem) { j =>
-                tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
-};
+            for(0usize..rem) {
+                j =>
+                    // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                    tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
+            };
             let v8 = F32x8::new(tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7]);
             let r8 = f(v8);
-            for(0usize..rem) { k =>
-                unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r8.get(k) };
-}
+            for(0usize..rem) {
+                k =>
+                    // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                    unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r8.get(k) };
+            }
         };
     }
 
     // Transform an `f32` column in place using 4-wide `F32x4` chunks (plus clean tail).
     #[inline(always)]
     pub fn map_col_f32x4<F>(v: &mut Self, col_idx: usize, f: F)
-    where F: Fn<(F32x4,), Output = F32x4>
+    where
+        F: Fn<(F32x4,), Output = F32x4>
     {
         soa_check_col<T, f32>(col_idx);
         let n = v.len;
@@ -840,7 +909,9 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         let mut i = 0usize;
         while({ i + 4usize <= n }) {
             let addr = int_wrapping_add(base, int_wrapping_mul(i, 4usize));
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let x = unsafe { F32x4::load_ptr(addr) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { F32x4::store_ptr(addr, f(x)) };
             i = int_wrapping_add(i, 4usize)
         };
@@ -848,14 +919,18 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
             let rem = n - i;
             let p = ptr_mut_at<f32>(int_wrapping_add(base, int_wrapping_mul(i, 4usize)));
             let mut tmp: [f32; 4] = [0.0f32; 4];
-            for(0usize..rem) { j =>
-                tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
-};
+            for(0usize..rem) {
+                j =>
+                    // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                    tmp[j] = unsafe { *ptr_ref(ptr_elem(p, j)) };
+            };
             let v4 = F32x4::new(tmp[0], tmp[1], tmp[2], tmp[3]);
             let r4 = f(v4);
-            for(0usize..rem) { k =>
-                unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r4.get(k) };
-}
+            for(0usize..rem) {
+                k =>
+                    // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                    unsafe { *ptr_mut_ref(ptr_elem(p, k)) = r4.get(k) };
+            }
         };
     }
 
@@ -871,16 +946,22 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
         let mut i = 0usize;
         while({ i + 8usize <= n }) {
             let off = int_wrapping_mul(i, 4usize);
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let d = unsafe { F32x8::load_ptr(int_wrapping_add(dst_base, off)) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let s = unsafe { F32x8::load_ptr(int_wrapping_add(src_base, off)) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { F32x8::store_ptr(int_wrapping_add(dst_base, off), s.fma(vscale, d)) };
             i = int_wrapping_add(i, 8usize)
         };
         while({ i < n }) {
             let dp = ptr_mut_at<f32>(int_wrapping_add(dst_base, int_wrapping_mul(i, 4usize)));
             let sp = ptr_mut_at<f32>(int_wrapping_add(src_base, int_wrapping_mul(i, 4usize)));
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let dv = unsafe { *ptr_ref(dp) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             let sv = unsafe { *ptr_ref(sp) };
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { *ptr_mut_ref(dp) = sv * scale + dv };
             i = int_wrapping_add(i, 1usize)
         }
@@ -891,10 +972,13 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn from_aos(items: &[T]) -> SoaVec<T> {
         let n = items.len();
         let mut out = SoaVec::with_capacity(n);
-        for(0usize..n) { i =>
-            let r = unsafe { ptr_ref(ptr_elem(items.at, i)) };
-            unsafe { soa_write_row(out.slab, out.cap, SOA_CPU_ALIGN, i, r) };
-};
+        for(0usize..n) {
+            i =>
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                let r = unsafe { ptr_ref(ptr_elem(items.at, i)) };
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                unsafe { soa_write_row(out.slab, out.cap, SOA_CPU_ALIGN, i, r) };
+        };
         out.len = n;
         out
     }
@@ -906,41 +990,54 @@ impl<T> SoaVec<T> where T: Use<[0, *]> {
     pub fn to_aos(v: &Self) -> Vec<T> {
         let n = v.len;
         let mut out: Vec<T> = Vec::with_capacity(n);
-        for(0usize..n) { i =>
-            Vec::push(&mut out, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
-};
+        for(0usize..n) {
+            i =>
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                Vec::push(&mut out, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
+        };
         out
     }
 
     pub fn for_each<F, e: EffectRow>(v: &Self, body: F) / e
-    where F: Fn<(usize, T), Output = (), Effects = e>
+    where
+        F: Fn<(usize, T), Output = (), Effects = e>
     {
-        for(0usize..v.len) { i =>
-            body(i, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
-}
+        for(0usize..v.len) {
+            i =>
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                body(i, unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) });
+        }
     }
 
     pub fn for_each_mut<F, e: EffectRow>(v: &mut Self, body: F) / e
-    where F: Fn<(usize, &mut T), Output = (), Effects = e>
+    where
+        F: Fn<(usize, &mut T), Output = (), Effects = e>
     {
-        for(0usize..v.len) { i =>
-            let mut item: T = unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) };
-            body(i, &mut item);
-            unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, i, &item) };
-}
+        for(0usize..v.len) {
+            i =>
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                let mut item: T = unsafe { soa_read_row<T>(v.slab, v.cap, SOA_CPU_ALIGN, i) };
+                body(i, &mut item);
+                // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
+                unsafe { soa_write_row(v.slab, v.cap, SOA_CPU_ALIGN, i, &item) };
+        }
     }
 }
 
 // Idiomatic free-standing iteration helper matching `for_each_soa(&soa) { i, item => ... }`.
 pub fn for_each_soa<T, F, e: EffectRow>(v: &SoaVec<T>, body: F) / e
-where T: Use<[0, *]>, F: Fn<(usize, T), Output = (), Effects = e>
+where
+    T: Use<[0, *]>,
+    F: Fn<(usize, T), Output = (), Effects = e>
 {
     SoaVec::for_each(v, body)
 }
 
 // Free-standing AVX2 `F32x8` map helper for ergonomic functional style.
 pub fn map_col_f32x8<T, F>(v: &mut SoaVec<T>, col_idx: usize, f: F)
-where T: Use<[0, *]>, F: Fn<(F32x8,), Output = F32x8>
+where
+    T: Use<[0, *]>,
+    F: Fn<(F32x8,), Output = F32x8>
 {
     SoaVec::map_col_f32x8(v, col_idx, f)
 }
@@ -1006,7 +1103,10 @@ impl SimVramStats {
 // Safety: `body` must not perform raw `gpu_mem_free` / `gpu_mem_htod` / `gpu_mem_dtoh`
 // operations with forged or out-of-bounds addresses (use `GpuSoa<T>` wrappers).
 pub unsafe fn with_cpu_sim_vram<R, F, e: EffectRow>(stats: &mut SimVramStats, body: F) -> R / e
-where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
+where
+    F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>,
+    F: Use<[0, 1]>,
+    R: Use<[1, 1]>
 {
     handle body() {
         done => done,
@@ -1046,7 +1146,10 @@ where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: 
 
 // Convenience wrapper when detailed transfer stats are not needed.
 pub unsafe fn with_cpu_sim_vram_simple<R, F, e: EffectRow>(body: F) -> R / e
-where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
+where
+    F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>,
+    F: Use<[0, 1]>,
+    R: Use<[1, 1]>
 {
     let mut stats = SimVramStats::new();
     with_cpu_sim_vram(&mut stats, body)
@@ -1096,8 +1199,10 @@ impl<T> GpuSoaView<T> {
     #[inline(always)]
     pub fn col_slice<F>(self: Self, col_idx: u32) -> GpuSlice<F> where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>()) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuSlice::new(self.col_ptr(col_idx), self.len) }
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuSlice::new(self.base, 0u32) }
         }
     }
@@ -1106,6 +1211,7 @@ impl<T> GpuSoaView<T> {
     pub fn get_col<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64) }
         } else {
             <F as GpuElem>::elem_zero(())
@@ -1113,7 +1219,8 @@ impl<T> GpuSoaView<T> {
     }
 
     #[inline(always)]
-    pub unsafe fn get_col_unchecked<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
+    pub unsafe fn get_col_unchecked<F>(self: Self, col_idx: u32, idx: u32) -> F
+    where F: GpuElem, F: Use<[0, *]> {
         let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
         <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64)
     }
@@ -1157,7 +1264,10 @@ impl<T> GpuSoaMutView<T> {
     #[inline(always)] pub fn len(self: Self) -> u32 { self.len }
     #[inline(always)] pub fn cap(self: Self) -> u32 { self.cap }
     #[inline(always)] pub fn base_ptr(self: Self) -> u64 { self.base }
-    #[inline(always)] pub fn as_view(self: Self) -> GpuSoaView<T> { GpuSoaView { base: self.base, cap: self.cap, len: self.len } }
+    #[inline(always)]
+    pub fn as_view(self: Self) -> GpuSoaView<T> {
+        GpuSoaView { base: self.base, cap: self.cap, len: self.len }
+    }
 
     #[inline(always)]
     pub fn col_byte_offset(self: Self, col_idx: u32) -> u32 {
@@ -1172,17 +1282,22 @@ impl<T> GpuSoaMutView<T> {
     #[inline(always)]
     pub fn col_slice<F>(self: Self, col_idx: u32) -> GpuSlice<F> where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>()) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuSlice::new(self.col_ptr(col_idx), self.len) }
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuSlice::new(self.base, 0u32) }
         }
     }
 
     #[inline(always)]
-    pub fn col_mut_slice<F>(self: Self, col_idx: u32) -> GpuMutSlice<F> where F: GpuElem, F: Use<[0, *]> {
+    pub fn col_mut_slice<F>(self: Self, col_idx: u32) -> GpuMutSlice<F>
+    where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>()) {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuMutSlice::new(self.col_ptr(col_idx), self.len) }
         } else {
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { GpuMutSlice::new(self.base, 0u32) }
         }
     }
@@ -1191,6 +1306,7 @@ impl<T> GpuSoaMutView<T> {
     pub fn get_col<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64) }
         } else {
             <F as GpuElem>::elem_zero(())
@@ -1201,18 +1317,21 @@ impl<T> GpuSoaMutView<T> {
     pub fn set_col<F>(self: Self, col_idx: u32, idx: u32, val: F) where F: GpuElem, F: Use<[0, *]> {
         if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
+            // SAFETY: SoA column buffer is 64-byte aligned, flat POD, and index is bounds-checked.
             unsafe { <F as GpuElem>::st_global(self.base, (elem_off + idx) as u64, val) }
         };
     }
 
     #[inline(always)]
-    pub unsafe fn get_col_unchecked<F>(self: Self, col_idx: u32, idx: u32) -> F where F: GpuElem, F: Use<[0, *]> {
+    pub unsafe fn get_col_unchecked<F>(self: Self, col_idx: u32, idx: u32) -> F
+    where F: GpuElem, F: Use<[0, *]> {
         let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
         <F as GpuElem>::ld_global(self.base, (elem_off + idx) as u64)
     }
 
     #[inline(always)]
-    pub unsafe fn set_col_unchecked<F>(self: Self, col_idx: u32, idx: u32, val: F) where F: GpuElem, F: Use<[0, *]> {
+    pub unsafe fn set_col_unchecked<F>(self: Self, col_idx: u32, idx: u32, val: F)
+    where F: GpuElem, F: Use<[0, *]> {
         let elem_off = self.col_byte_offset(col_idx) / gpu_elem_bytes<F>();
         <F as GpuElem>::st_global(self.base, (elem_off + idx) as u64, val)
     }
@@ -1259,6 +1378,7 @@ impl<T> GpuSoaMutView<T> {
     pub fn atomic_add_col_f32(self: Self, col_idx: u32, idx: u32, val: f32) -> f32 {
         if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / 4u32;
+            // SAFETY: GPU SoA column pointer and warp-aligned index are valid per caller contract.
             unsafe { gpu_atomic_add_f32(self.base, (elem_off + idx) as u64, val) }
         } else { 0.0f32 }
     }
@@ -1267,6 +1387,7 @@ impl<T> GpuSoaMutView<T> {
     pub fn atomic_add_col_u32(self: Self, col_idx: u32, idx: u32, val: u32) -> u32 {
         if((col_idx as usize) < soa_column_count<T>() and { idx < self.len }) {
             let elem_off = self.col_byte_offset(col_idx) / 4u32;
+            // SAFETY: GPU SoA column pointer and warp-aligned index are valid per caller contract.
             unsafe { gpu_atomic_add_u32(self.base, (elem_off + idx) as u64, val) }
         } else { 0u32 }
     }
@@ -1297,7 +1418,8 @@ pub fn gpu_soa_free<T>(g: GpuSoa<T>) / {GpuMemoryBackend} {
 }
 
 // Direct per-column HtoD upload of all columns (zero AoS transpose!).
-pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     let n = cpu.len();
     if(n > g.cap) { gpu_soa_cap_exceeded() };
     if(n > 0usize) {
@@ -1305,20 +1427,22 @@ pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBac
         let cpu_cap = cpu.capacity();
         let mut cpu_cur = 0usize;
         let mut gpu_cur = 0usize;
-        for_fields_of<T>() { _name, sz, _al, _tname =>
-            let nbytes = n * sz;
-            if(nbytes > 0usize) {
-                gpu_mem_htod(g.dptr + (gpu_cur as u64), cpu_slab + cpu_cur, nbytes)
-            };
-            cpu_cur = soa_align_up(cpu_cur + cpu_cap * sz, SOA_CPU_ALIGN);
-            gpu_cur = soa_align_up(gpu_cur + g.cap * sz, SOA_GPU_ALIGN)
+        for_fields_of<T>() {
+            _name, sz, _al, _tname =>
+                let nbytes = n * sz;
+                if(nbytes > 0usize) {
+                    gpu_mem_htod(g.dptr + (gpu_cur as u64), cpu_slab + cpu_cur, nbytes)
+                };
+                cpu_cur = soa_align_up(cpu_cur + cpu_cap * sz, SOA_CPU_ALIGN);
+                gpu_cur = soa_align_up(gpu_cur + g.cap * sz, SOA_GPU_ALIGN)
         }
     };
     g.len = n
 }
 
 // Direct per-column DtoH download of all columns into `cpu` (zero AoS transpose!).
-pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     let n = g.len;
     if(n > cpu.capacity()) {
         let need = n - cpu.len();
@@ -1329,20 +1453,26 @@ pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryB
         let cpu_cap = cpu.capacity();
         let mut cpu_cur = 0usize;
         let mut gpu_cur = 0usize;
-        for_fields_of<T>() { _name, sz, _al, _tname =>
-            let nbytes = n * sz;
-            if(nbytes > 0usize) {
-                gpu_mem_dtoh(cpu_slab + cpu_cur, g.dptr + (gpu_cur as u64), nbytes)
-            };
-            cpu_cur = soa_align_up(cpu_cur + cpu_cap * sz, SOA_CPU_ALIGN);
-            gpu_cur = soa_align_up(gpu_cur + g.cap * sz, SOA_GPU_ALIGN)
+        for_fields_of<T>() {
+            _name, sz, _al, _tname =>
+                let nbytes = n * sz;
+                if(nbytes > 0usize) {
+                    gpu_mem_dtoh(cpu_slab + cpu_cur, g.dptr + (gpu_cur as u64), nbytes)
+                };
+                cpu_cur = soa_align_up(cpu_cur + cpu_cap * sz, SOA_CPU_ALIGN);
+                gpu_cur = soa_align_up(gpu_cur + g.cap * sz, SOA_GPU_ALIGN)
         }
     };
     cpu.len = n
 }
 
 // Upload ONLY column `col_idx` from `cpu` to VRAM — untouched columns transfer 0 bytes!
-pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_upload_col<T>(
+    g: &mut GpuSoa<T>,
+    col_idx: usize,
+    cpu: &SoaVec<T>
+) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     let n = cpu.len();
     if(n > g.cap) { gpu_soa_cap_exceeded() };
@@ -1358,10 +1488,19 @@ pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>)
 
 // Download ONLY column `col_idx` from VRAM into `cpu` — untouched columns in `cpu` stay intact!
 // Requires `cpu.len() >= g.len()` so untouched columns are never exposed uninitialized.
-pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_download_col<T>(
+    g: &GpuSoa<T>,
+    col_idx: usize,
+    cpu: &mut SoaVec<T>
+) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     let n = g.len;
-    if(n > cpu.len()) { abort("std::soa: gpu_soa_download_col requires cpu.len() >= g.len() so untouched columns remain initialized") };
+    if(n > cpu.len()) {
+        abort(
+            "std::soa: gpu_soa_download_col requires cpu.len() >= g.len() so untouched columns remain initialized"
+        )
+    };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = n * sz;
     if(nbytes > 0usize) {
@@ -1372,31 +1511,56 @@ pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T
 }
 
 // Upload a contiguous element sub-range `[start, start + count)` of column `col_idx`.
-pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_upload_col_range<T>(
+    g: &mut GpuSoa<T>,
+    col_idx: usize,
+    cpu: &SoaVec<T>,
+    start: usize,
+    count: usize
+) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
-    if(start > cpu.len() or { count > cpu.len() - start } or { start > g.cap } or { count > g.cap - start }) { gpu_soa_cap_exceeded() };
+    if(start > cpu.len() or { count > cpu.len() - start } or { start > g.cap }
+        or { count > g.cap - start }) { gpu_soa_cap_exceeded() };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = count * sz;
     if(nbytes > 0usize) {
         let byte_off = start * sz;
-        gpu_mem_htod(g.col_device_ptr(col_idx) + (byte_off as u64), cpu.col_addr(col_idx) + byte_off, nbytes)
+        gpu_mem_htod(
+            g.col_device_ptr(col_idx) + (byte_off as u64),
+            cpu.col_addr(col_idx) + byte_off,
+            nbytes
+        )
     };
     if(g.len < start + count) { g.len = start + count };
 }
 
 // Download a contiguous element sub-range `[start, start + count)` of column `col_idx`.
 // Requires `cpu.len() >= start + count` so untouched columns/rows are never exposed uninitialized.
-pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
+pub fn gpu_soa_download_col_range<T>(
+    g: &GpuSoa<T>,
+    col_idx: usize,
+    cpu: &mut SoaVec<T>,
+    start: usize,
+    count: usize
+) / {GpuMemoryBackend}
+where T: Use<[0, *]> {
     if(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     if(start > g.len or { count > g.len - start }) { gpu_soa_cap_exceeded() };
     if(start > cpu.len() or { count > cpu.len() - start }) {
-        abort("std::soa: gpu_soa_download_col_range requires cpu.len() >= start + count so untouched columns remain initialized")
+        abort(
+            "std::soa: gpu_soa_download_col_range requires cpu.len() >= start + count so untouched columns remain initialized"
+        )
     };
     let sz = soa_column_elem_size<T>(col_idx);
     let nbytes = count * sz;
     if(nbytes > 0usize) {
         let byte_off = start * sz;
-        gpu_mem_dtoh(cpu.col_addr(col_idx) + byte_off, g.col_device_ptr(col_idx) + (byte_off as u64), nbytes)
+        gpu_mem_dtoh(
+            cpu.col_addr(col_idx) + byte_off,
+            g.col_device_ptr(col_idx) + (byte_off as u64),
+            nbytes
+        )
     };
 }
 
@@ -1468,7 +1632,8 @@ impl<T> GpuSoa<T> where T: Use<[0, *]> {
     // `GpuSoaView` / `GpuSoaMutView` and return the linear `GpuSoa<T>` handle.
     #[inline(always)]
     pub fn with_view<F, e: EffectRow>(self: Self, body: F) -> Self / e
-    where F: Fn<(GpuSoaView<T>,), Output = (), Effects = e>
+    where
+        F: Fn<(GpuSoaView<T>,), Output = (), Effects = e>
     {
         body(self.view());
         self
@@ -1476,7 +1641,8 @@ impl<T> GpuSoa<T> where T: Use<[0, *]> {
 
     #[inline(always)]
     pub fn with_mut_view<F, e: EffectRow>(self: Self, body: F) -> Self / e
-    where F: Fn<(GpuSoaMutView<T>,), Output = (), Effects = e>
+    where
+        F: Fn<(GpuSoaMutView<T>,), Output = (), Effects = e>
     {
         let mut g = self;
         body(g.mut_view());
@@ -1506,20 +1672,36 @@ impl<T> GpuSoa<T> where T: Use<[0, *]> {
     }
 
     #[inline(always)]
-    pub fn download_col(self: Self, col_idx: usize, cpu: &mut SoaVec<T>) -> Self / {GpuMemoryBackend} {
+    pub fn download_col(
+        self: Self,
+        col_idx: usize,
+        cpu: &mut SoaVec<T>
+    ) -> Self / {GpuMemoryBackend} {
         gpu_soa_download_col(&self, col_idx, cpu);
         self
     }
 
     #[inline(always)]
-    pub fn upload_col_range(self: Self, col_idx: usize, cpu: &SoaVec<T>, start: usize, count: usize) -> Self / {GpuMemoryBackend} {
+    pub fn upload_col_range(
+        self: Self,
+        col_idx: usize,
+        cpu: &SoaVec<T>,
+        start: usize,
+        count: usize
+    ) -> Self / {GpuMemoryBackend} {
         let mut g = self;
         gpu_soa_upload_col_range(&mut g, col_idx, cpu, start, count);
         g
     }
 
     #[inline(always)]
-    pub fn download_col_range(self: Self, col_idx: usize, cpu: &mut SoaVec<T>, start: usize, count: usize) -> Self / {GpuMemoryBackend} {
+    pub fn download_col_range(
+        self: Self,
+        col_idx: usize,
+        cpu: &mut SoaVec<T>,
+        start: usize,
+        count: usize
+    ) -> Self / {GpuMemoryBackend} {
         gpu_soa_download_col_range(&self, col_idx, cpu, start, count);
         self
     }

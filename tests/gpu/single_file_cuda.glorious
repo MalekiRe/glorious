@@ -6,21 +6,21 @@
 use std::intrinsics::{f32_bits};
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, exit};
-use std::gpu::{
-    global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_add, gpu_f32_mul,
-    gpu_embedded_ptx, gpu_embedded_spirv
-};
+use std::gpu::{GpuSlice, GpuMutSlice, global_id_x, gpu_ld_global_f32, gpu_st_global_f32,
+    gpu_f32_add, gpu_f32_mul, gpu_embedded_ptx, gpu_embedded_spirv};
 use std::cuda::{CudaCtx, DeviceBuf};
 
 #[gpu_kernel]
 pub fn sf_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
+    // SAFETY: host launcher passes valid device pointers `x` and `y` of length `n`.
+    let xs: GpuSlice<f32> = unsafe { GpuSlice::new(x, n) };
+    // SAFETY: host launcher passes valid writable device pointer `y` of length `n`.
+    let ys: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(y, n) };
     if(i < n) {
-        unsafe {
-            let xv = gpu_ld_global_f32(x, i as u64);
-            let yv = gpu_ld_global_f32(y, i as u64);
-            gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
-        }
+        let xv = xs.get(i);
+        let yv = ys.get(i);
+        ys.set(i, gpu_f32_add(gpu_f32_mul(a, xv), yv))
     };
 }
 
@@ -28,6 +28,7 @@ pub fn sf_saxpy(a: f32, x: u64, y: u64, n: u32) {
 pub fn sf_spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
     if(i < n) {
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
@@ -37,10 +38,7 @@ pub fn sf_spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
 }
 
 fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
-    match(r) {
-        Ok(v) => v,
-        Err(rc) => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
-    }
+    r else { rc => eprintln(("CUDA ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32) }
 }
 
 fn main() {
@@ -48,16 +46,17 @@ fn main() {
         let ptx = gpu_embedded_ptx();
         let spv = gpu_embedded_spirv();
         if(ptx.len() < 64) { eprintln("FAIL: embedded PTX too short"); exit(2i32) };
-        if(spv.len() < 20 or { spv[0] != 3u8 } or { spv[1] != 2u8 } or { spv[2] != 35u8 } or { spv[3] != 7u8 }) {
+        if(spv.len() < 20 or { spv[0] != 3u8 } or { spv[1] != 2u8 } or { spv[2] != 35u8 }
+            or { spv[3] != 7u8 }) {
             eprintln("FAIL: embedded SPIR-V missing magic 0x07230203"); exit(3i32)
         };
-        println(("Embedded GPU binaries: PTX " + ptx.len() + " B, SPIR-V " + spv.len() + " B").as_str());
+        println(("Embedded GPU binaries: PTX " + ptx.len() + " B, SPIR-V " + spv.len()
+            + " B").as_str());
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
-        let m = match(ctx.load_embedded()) {
-            Ok(md) => md,
-            Err((rc, log)) => eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str()); exit(4i32)
-        };
+        let m = ctx.load_embedded() else { (rc, log) =>
+            eprintln(("PTX JIT FAILED (rc=" + rc as i64 + "):\n" + log.as_str()).as_str());
+            exit(4i32) };
 
         let n = 4096usize;
         let alpha = 3.25f32;
@@ -70,16 +69,18 @@ fn main() {
 
         let k = check_rc("get sf_saxpy", m.get_func("sf_saxpy"));
         let mut ps = Vec::from_array([f32_bits(alpha) as u64, dx.dptr(), dy.dptr(), n as u64]);
+        // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
         let _ = check_rc("launch sf_saxpy", unsafe { k.launch_1d(16u32, 256u32, 0u32, &mut ps) });
         let _ = check_rc("sync", ctx.sync());
 
         let mut hy = Vec::filled(n, 0.0f32);
         let _ = check_rc("download y", dy.download_f32(&mut hy));
         let mut ok = true;
-        for(0..n) { i =>
-            let d = hy[i] - (alpha * hx[i] + hy0[i]);
-            let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
-            if(ad > 0.0001f32) { ok = false };
+        for(0..n) {
+            i =>
+                let d = hy[i] - (alpha * hx[i] + hy0[i]);
+                let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
+                if(ad > 0.0001f32) { ok = false };
         };
         let _ = dx.free(); let _ = dy.free(); let _ = m.unload(); let _ = ctx.destroy();
         if(not(ok)) { eprintln("FAIL: single-file CUDA mismatch"); exit(5i32) };

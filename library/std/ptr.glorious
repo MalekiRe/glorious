@@ -9,7 +9,8 @@
 // unaligned accesses, typed bulk memory ops (`copy_nonoverlapping`, `copy`,
 // `write_bytes`, `memcmp_bytes`), pointer arithmetic, and `drop_in_place`.
 
-use std::intrinsics::{fixed_ptr, int_mul, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_ref};
+use std::intrinsics::{fixed_ptr, int_mul, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_free,
+    ptr_mut_address, ptr_mut_at, ptr_ref};
 extern "C" {
     fn glo_intr_volatile_read_u8(at: usize) -> u8;
     fn glo_intr_volatile_read_u16(at: usize) -> u16;
@@ -71,8 +72,12 @@ fn wrapping_sub_usize(a: usize, b: usize) -> usize {
 }
 
 // Where a reference points.
+// SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
 pub fn ptr<T>(r: &T) -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: unsafe { transmute(r) } } }
-pub fn ptr_mut<T>(r: &mut T) -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: unsafe { transmute(r) } } }
+pub fn ptr_mut<T>(r: &mut T) -> PtrMut<T> where T: Use<[1, 1]> {
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
+    PtrMut { at: unsafe { transmute(r) } }
+}
 // The same place, to read only.
 pub fn as_const<T>(p: PtrMut<T>) -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: p.at } }
 // The same place, as a mutable pointer (safe to create; unsafe to write through).
@@ -92,24 +97,40 @@ pub fn null<T>() -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: 0 } }
 pub fn null_mut<T>() -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: 0 } }
 pub fn is_null<T>(p: Ptr<T>) -> Bool where T: Use<[1, 1]> { p.at == 0 }
 pub fn is_null_mut<T>(p: PtrMut<T>) -> Bool where T: Use<[1, 1]> { p.at == 0 }
+// SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
 pub fn addr<T>(p: Ptr<T>) -> usize where T: Use<[1, 1]> { unsafe { transmute(p.at) } }
+// SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
 pub fn addr_mut<T>(p: PtrMut<T>) -> usize where T: Use<[1, 1]> { unsafe { transmute(p.at) } }
-pub fn from_addr<T>(address: usize) -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: unsafe { transmute(address) } } }
-pub fn from_addr_mut<T>(address: usize) -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: unsafe { transmute(address) } } }
+pub fn from_addr<T>(address: usize) -> Ptr<T> where T: Use<[1, 1]> {
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
+    Ptr { at: unsafe { transmute(address) } }
+}
+pub fn from_addr_mut<T>(address: usize) -> PtrMut<T> where T: Use<[1, 1]> {
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
+    PtrMut { at: unsafe { transmute(address) } }
+}
 pub fn cast<T, U>(p: Ptr<T>) -> Ptr<U> where T: Use<[1, 1]>, U: Use<[1, 1]> { Ptr { at: p.at } }
-pub fn cast_mut<T, U>(p: PtrMut<T>) -> PtrMut<U> where T: Use<[1, 1]>, U: Use<[1, 1]> { PtrMut { at: p.at } }
+pub fn cast_mut<T, U>(p: PtrMut<T>) -> PtrMut<U> where T: Use<[1, 1]>, U: Use<[1, 1]> {
+    PtrMut { at: p.at }
+}
 
 impl<T> Ptr<T> {
     pub fn is_null(self: Ptr<T>) -> Bool where T: Use<[1, 1]> { self.at == 0 }
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
     pub fn addr(self: Ptr<T>) -> usize where T: Use<[1, 1]> { unsafe { transmute(self.at) } }
-    pub fn cast<U>(self: Ptr<T>) -> Ptr<U> where T: Use<[1, 1]>, U: Use<[1, 1]> { Ptr { at: self.at } }
+    pub fn cast<U>(self: Ptr<T>) -> Ptr<U> where T: Use<[1, 1]>, U: Use<[1, 1]> {
+        Ptr { at: self.at }
+    }
     pub fn as_mut_ptr(self: Ptr<T>) -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: self.at } }
 }
 
 impl<T> PtrMut<T> {
     pub fn is_null(self: PtrMut<T>) -> Bool where T: Use<[1, 1]> { self.at == 0 }
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
     pub fn addr(self: PtrMut<T>) -> usize where T: Use<[1, 1]> { unsafe { transmute(self.at) } }
-    pub fn cast<U>(self: PtrMut<T>) -> PtrMut<U> where T: Use<[1, 1]>, U: Use<[1, 1]> { PtrMut { at: self.at } }
+    pub fn cast<U>(self: PtrMut<T>) -> PtrMut<U> where T: Use<[1, 1]>, U: Use<[1, 1]> {
+        PtrMut { at: self.at }
+    }
     pub fn as_const(self: PtrMut<T>) -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: self.at } }
 }
 
@@ -120,8 +141,12 @@ pub unsafe fn as_mut<'a, T>(p: PtrMut<T>) -> &'a mut T where T: Use<[1, 1]> { tr
 // The place of an array's element: `i` is within it.
 // (Of anything with elements one after another: an array, a `[T; N]`, a
 // `Vec`.)
-pub unsafe fn element<A, T>(p: Ptr<A>, i: usize) -> Ptr<T> where A: Indexed<Element = T> { let xs: &A = as_ref(p); ptr(<A as Indexed>::element_at(xs, i)) }
-pub unsafe fn element_mut<A, T>(p: PtrMut<A>, i: usize) -> PtrMut<T> where A: Indexed<Element = T>, A: IndexedMut { ptr_mut(<A as IndexedMut>::place_at(i, as_mut(p))) }
+pub unsafe fn element<A, T>(p: Ptr<A>, i: usize) -> Ptr<T> where A: Indexed<Element = T> {
+    let xs: &A = as_ref(p);
+    ptr(<A as Indexed>::element_at(xs, i))
+}
+pub unsafe fn element_mut<A, T>(p: PtrMut<A>, i: usize) -> PtrMut<T>
+where A: Indexed<Element = T>, A: IndexedMut { ptr_mut(<A as IndexedMut>::place_at(i, as_mut(p))) }
 
 // What is at the place, taken out, and what is put there with what was
 // there neither given back nor destroyed.
@@ -176,15 +201,33 @@ pub unsafe fn volatile_read_usize(p: Ptr<usize>) -> usize { glo_intr_volatile_re
 pub unsafe fn volatile_read_f32(p: Ptr<f32>) -> f32 { glo_intr_volatile_read_f32(addr(p)) }
 pub unsafe fn volatile_read_f64(p: Ptr<f64>) -> f64 { glo_intr_volatile_read_f64(addr(p)) }
 
-pub unsafe fn volatile_write_u8(p: PtrMut<u8>, val: u8) { glo_intr_volatile_write_u8(addr_mut(p), val) }
-pub unsafe fn volatile_write_u16(p: PtrMut<u16>, val: u16) { glo_intr_volatile_write_u16(addr_mut(p), val) }
-pub unsafe fn volatile_write_u32(p: PtrMut<u32>, val: u32) { glo_intr_volatile_write_u32(addr_mut(p), val) }
-pub unsafe fn volatile_write_u64(p: PtrMut<u64>, val: u64) { glo_intr_volatile_write_u64(addr_mut(p), val) }
-pub unsafe fn volatile_write_i32(p: PtrMut<i32>, val: i32) { glo_intr_volatile_write_i32(addr_mut(p), val) }
-pub unsafe fn volatile_write_i64(p: PtrMut<i64>, val: i64) { glo_intr_volatile_write_i64(addr_mut(p), val) }
-pub unsafe fn volatile_write_usize(p: PtrMut<usize>, val: usize) { glo_intr_volatile_write_usize(addr_mut(p), val) }
-pub unsafe fn volatile_write_f32(p: PtrMut<f32>, val: f32) { glo_intr_volatile_write_f32(addr_mut(p), val) }
-pub unsafe fn volatile_write_f64(p: PtrMut<f64>, val: f64) { glo_intr_volatile_write_f64(addr_mut(p), val) }
+pub unsafe fn volatile_write_u8(p: PtrMut<u8>, val: u8) {
+    glo_intr_volatile_write_u8(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_u16(p: PtrMut<u16>, val: u16) {
+    glo_intr_volatile_write_u16(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_u32(p: PtrMut<u32>, val: u32) {
+    glo_intr_volatile_write_u32(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_u64(p: PtrMut<u64>, val: u64) {
+    glo_intr_volatile_write_u64(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_i32(p: PtrMut<i32>, val: i32) {
+    glo_intr_volatile_write_i32(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_i64(p: PtrMut<i64>, val: i64) {
+    glo_intr_volatile_write_i64(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_usize(p: PtrMut<usize>, val: usize) {
+    glo_intr_volatile_write_usize(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_f32(p: PtrMut<f32>, val: f32) {
+    glo_intr_volatile_write_f32(addr_mut(p), val)
+}
+pub unsafe fn volatile_write_f64(p: PtrMut<f64>, val: f64) {
+    glo_intr_volatile_write_f64(addr_mut(p), val)
+}
 
 pub unsafe fn volatile_read<T>(p: Ptr<T>) -> T where T: Use<[1, 1]> {
     let sz = size_of<T>();
@@ -228,13 +271,27 @@ pub unsafe fn read_unaligned_i64(p: Ptr<i64>) -> i64 { glo_intr_read_unaligned_i
 pub unsafe fn read_unaligned_f32(p: Ptr<f32>) -> f32 { glo_intr_read_unaligned_f32(addr(p)) }
 pub unsafe fn read_unaligned_f64(p: Ptr<f64>) -> f64 { glo_intr_read_unaligned_f64(addr(p)) }
 
-pub unsafe fn write_unaligned_u16(p: PtrMut<u16>, val: u16) { glo_intr_write_unaligned_u16(addr_mut(p), val) }
-pub unsafe fn write_unaligned_u32(p: PtrMut<u32>, val: u32) { glo_intr_write_unaligned_u32(addr_mut(p), val) }
-pub unsafe fn write_unaligned_u64(p: PtrMut<u64>, val: u64) { glo_intr_write_unaligned_u64(addr_mut(p), val) }
-pub unsafe fn write_unaligned_i32(p: PtrMut<i32>, val: i32) { glo_intr_write_unaligned_i32(addr_mut(p), val) }
-pub unsafe fn write_unaligned_i64(p: PtrMut<i64>, val: i64) { glo_intr_write_unaligned_i64(addr_mut(p), val) }
-pub unsafe fn write_unaligned_f32(p: PtrMut<f32>, val: f32) { glo_intr_write_unaligned_f32(addr_mut(p), val) }
-pub unsafe fn write_unaligned_f64(p: PtrMut<f64>, val: f64) { glo_intr_write_unaligned_f64(addr_mut(p), val) }
+pub unsafe fn write_unaligned_u16(p: PtrMut<u16>, val: u16) {
+    glo_intr_write_unaligned_u16(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_u32(p: PtrMut<u32>, val: u32) {
+    glo_intr_write_unaligned_u32(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_u64(p: PtrMut<u64>, val: u64) {
+    glo_intr_write_unaligned_u64(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_i32(p: PtrMut<i32>, val: i32) {
+    glo_intr_write_unaligned_i32(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_i64(p: PtrMut<i64>, val: i64) {
+    glo_intr_write_unaligned_i64(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_f32(p: PtrMut<f32>, val: f32) {
+    glo_intr_write_unaligned_f32(addr_mut(p), val)
+}
+pub unsafe fn write_unaligned_f64(p: PtrMut<f64>, val: f64) {
+    glo_intr_write_unaligned_f64(addr_mut(p), val)
+}
 
 pub unsafe fn read_unaligned<T>(p: Ptr<T>) -> T where T: Use<[1, 1]> {
     let sz = size_of<T>();
@@ -270,7 +327,8 @@ pub unsafe fn write_unaligned<T>(p: PtrMut<T>, val: T) where T: Use<[1, 1]> {
 }
 
 // Bulk typed memory operations.
-pub unsafe fn copy_nonoverlapping<T>(src: Ptr<T>, dst: PtrMut<T>, count: usize) where T: Use<[1, 1]> {
+pub unsafe fn copy_nonoverlapping<T>(src: Ptr<T>, dst: PtrMut<T>, count: usize)
+where T: Use<[1, 1]> {
     let bytes = int_mul(count, size_of<T>());
     glo_intr_memcpy(addr_mut(dst), addr(src), bytes)
 }

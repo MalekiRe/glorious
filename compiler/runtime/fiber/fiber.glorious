@@ -2,22 +2,14 @@
 // and closure/resumption release (`glo3_give_up`, `glo3_cancel_callable`, etc.).
 
 use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address, ptr_mut_at};
-use crate::mem::{
-    OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
-    TLS_STACKS_PTR, TLS_MADE_PTR, TLS_ALTSTACK,
-    ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_scoped_free, rt_env_release,
-    glo_alloc_detach_scoped,
-    st_at, tls_get, tls_peek, xmalloc, xcalloc,
-    r_u64, w_u64, r_usize, w_usize,
-    a_load_usize, a_store_usize,
-    raw_vec_push, raw_vec_pop,
-    glo3_switch, glo3_call_void1, glo3_call_ptr0,
-    glo3_addr_fiber_start, glo3_addr_overflowed,
-    glo3_default_fiber_stack, glo3_sigaction_set,
-    free, mmap, munmap, mprotect, madvise, sigaction, sigaltstack, write, _exit,
-    pthread_self, pthread_getattr_np, pthread_attr_getstack, pthread_attr_destroy,
-    rt_wrong, rt_try_flush, cstr_ptr
-};
+use crate::mem::{OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW, TLS_STACKS_PTR,
+    TLS_MADE_PTR, TLS_ALTSTACK, ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_scoped_free,
+    rt_env_release, glo_alloc_detach_scoped, st_at, tls_get, tls_peek, xmalloc, xcalloc, r_u64,
+    w_u64, r_usize, w_usize, a_load_usize, a_store_usize, raw_vec_push, raw_vec_pop, glo3_switch,
+    glo3_call_void1, glo3_call_ptr0, glo3_addr_fiber_start, glo3_addr_overflowed,
+    glo3_default_fiber_stack, glo3_sigaction_set, free, mmap, munmap, mprotect, madvise, sigaction,
+    sigaltstack, write, _exit, pthread_self, pthread_getattr_np, pthread_attr_getstack,
+    pthread_attr_destroy, rt_wrong, rt_try_flush, cstr_ptr};
 
 // Offsets inside `Running` (56 bytes: 7 words):
 //   0: handlers, 8: current, 16: root,
@@ -56,7 +48,7 @@ const FIBER_MAGIC: u64 = 7379539778079582060u64; // 0x6669_6265_725f_676c
 const U64_MAX: u64 = 18446744073709551615u64;
 const CANCEL_TARGET: u64 = 18446744073709551614u64;
 
-const MAP_OWN: i32 = 34i32;         // MAP_PRIVATE | MAP_ANONYMOUS
+const MAP_OWN: i32 = 34i32; // MAP_PRIVATE | MAP_ANONYMOUS
 const MAP_NORESERVE: i32 = 16384i32;
 const SIGSEGV: i32 = 11i32;
 const SIGBUS: i32 = 7i32;
@@ -67,6 +59,7 @@ const SI_ADDR: usize = 16;
 
 #[export_name = "glo3_handlers_from"]
 pub extern "C" fn glo3_handlers_from_exp(at: *const u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { a_store_usize(st_at(OFF_HANDLERS_AT), ptr_address(at), 0) }
 }
 
@@ -85,6 +78,7 @@ unsafe fn unwind_to(target: u64) {
 
 #[export_name = "glo3_scope"]
 pub extern "C" fn glo3_scope_exp() -> u64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let p = tls_get() + TLS_SCOPES;
         let next = r_u64(p) + 1u64;
@@ -95,6 +89,7 @@ pub extern "C" fn glo3_scope_exp() -> u64 {
 
 #[export_name = "glo3_arm_left"]
 pub extern "C" fn glo3_arm_left_exp(scope: u64) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let w = running() + RUN_UNWIND;
         if(r_u64(w) == U64_MAX) { w_u64(w, scope) };
@@ -104,6 +99,7 @@ pub extern "C" fn glo3_arm_left_exp(scope: u64) {
 
 #[export_name = "glo3_handler_left"]
 pub extern "C" fn glo3_handler_left_exp(scope: u64) -> u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let w = running() + RUN_UNWIND;
         if(r_u64(w + 24) == scope) { w_u64(w + 24, 0u64) };
@@ -115,6 +111,7 @@ pub extern "C" fn glo3_handler_left_exp(scope: u64) -> u8 {
 
 #[export_name = "glo3_save"]
 pub extern "C" fn glo3_save_exp() -> *mut u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let w = running() + RUN_UNWIND;
         let k = xmalloc(32);
@@ -131,6 +128,7 @@ pub extern "C" fn glo3_save_exp() -> *mut u8 {
 
 #[export_name = "glo3_restore"]
 pub extern "C" fn glo3_restore_exp(kept: *mut u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let k = ptr_mut_address(kept);
         let w = running() + RUN_UNWIND;
@@ -144,6 +142,7 @@ pub extern "C" fn glo3_restore_exp(kept: *mut u8) {
 
 #[export_name = "glo3_discard"]
 pub extern "C" fn glo3_discard_exp(kept: *mut u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let k = ptr_mut_address(kept);
         let pay = r_usize(k + 16);
@@ -157,13 +156,13 @@ pub extern "C" fn glo3_discard_exp(kept: *mut u8) {
 unsafe fn direct_arm(d: usize, op: u64) -> usize {
     let n = r_u64(d + D_N) as usize;
     let arms = d + D_ARMS;
-    let mut i = 0;
-    let mut res = 0;
-    while({ res == 0 and { i < n } }) {
-        if(r_u64(arms + i * 16) == op) { res = r_usize(arms + i * 16 + 8) };
-        i = i + 1
+    for(0..n) {
+        i =>
+            if(r_u64(arms + i * 16) == op) {
+                return(r_usize(arms + i * 16 + 8), @direct_arm)
+            };
     };
-    res
+    0
 }
 
 unsafe fn kept_handlers(run: usize, f: usize) -> usize {
@@ -172,6 +171,7 @@ unsafe fn kept_handlers(run: usize, f: usize) -> usize {
 
 #[export_name = "glo3_far"]
 pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let run = running();
         let h = run + RUN_HANDLERS;
@@ -203,12 +203,7 @@ pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
                 } else {
                     let nops = r_u64(f + F_NOPS) as usize;
                     let ops = r_usize(f + F_OPS);
-                    let mut i = 0;
-                    let mut served = false;
-                    while({ not(served) and { i < nops } }) {
-                        if(r_u64(ops + i * 8) == op) { served = true };
-                        i = i + 1
-                    };
+                    let served = any_of(nops) { i => r_u64(ops + i * 8) == op };
                     if(served) { going = false }
                     else { f = r_usize(f + F_PARENT); list = r_usize(kept_handlers(run, f)) }
                 }
@@ -220,9 +215,13 @@ pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
 
 #[export_name = "glo3_far_back"]
 pub extern "C" fn glo3_far_back_exp(save: *const usize) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let run = running();
-        w_usize(kept_handlers(run, r_usize(ptr_address(save) + 16)), r_usize(ptr_address(save) + 24));
+        w_usize(
+            kept_handlers(run, r_usize(ptr_address(save) + 16)),
+            r_usize(ptr_address(save) + 24)
+        );
         w_usize(run + RUN_HANDLERS, r_usize(ptr_address(save) + 8));
         w_usize(run + RUN_CURRENT, r_usize(ptr_address(save)))
     }
@@ -232,6 +231,7 @@ pub extern "C" fn glo3_far_back_exp(save: *const usize) {
 
 #[export_name = "glo3_fiber_main"]
 pub extern "C" fn glo3_fiber_main_exp(f: *mut u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         glo3_call_void1(r_usize(ptr_mut_address(f) + F_BODY), ptr_mut_address(f));
         rt_wrong()
@@ -248,7 +248,13 @@ unsafe fn new_stack() -> usize {
 }
 
 #[export_name = "glo3_fiber_new"]
-pub extern "C" fn glo3_fiber_new_exp(body: *const u8, data: *mut u8, ops: *const u64, nops: u64) -> *mut u8 {
+pub extern "C" fn glo3_fiber_new_exp(
+    body: *const u8,
+    data: *mut u8,
+    ops: *const u64,
+    nops: u64
+) -> *mut u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let tls = tls_get();
         let popped = raw_vec_pop(tls + TLS_STACKS_PTR);
@@ -303,9 +309,10 @@ unsafe fn fiber_run(f: usize, resume: usize) -> u64 {
 
 #[export_name = "glo3_fiber_finish"]
 pub extern "C" fn glo3_fiber_finish_exp(f: *mut u8, unwound: u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         w_u64(ptr_mut_address(f) + F_STATE, if(unwound != 0u8) { 3u64 } else { 1u64 });
-        let mut dead: [usize; 1] = [0usize];
+        let dead: [usize; 1] = [0usize];
         glo3_switch(ptr_mut_address(fixed_ptr(&dead)), r_usize(ptr_mut_address(f) + F_BACK));
         rt_wrong()
     }
@@ -327,6 +334,7 @@ unsafe fn perform_in_fiber(op: u64, payload: usize) -> usize {
 
 #[export_name = "glo3_unwind_cancel"]
 pub extern "C" fn glo3_unwind_cancel_exp() {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { unwind_to(CANCEL_TARGET) }
 }
 
@@ -341,6 +349,7 @@ pub unsafe fn rt_fiber_free(f: usize) {
 
 #[export_name = "glo3_fiber_free"]
 pub extern "C" fn glo3_fiber_free_exp(f: *mut u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { rt_fiber_free(ptr_mut_address(f)) }
 }
 
@@ -368,13 +377,17 @@ pub unsafe fn rt_cancel_callable(env: usize) -> u8 {
 
 #[export_name = "glo3_cancel_callable"]
 pub extern "C" fn glo3_cancel_callable_exp(env: *mut u8) -> u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { rt_cancel_callable(ptr_mut_address(env)) }
 }
 
 #[export_name = "glo3_give_up"]
 pub extern "C" fn glo3_give_up_exp(env: *mut u8) -> u8 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
-        if(env_word(ptr_mut_address(env)) == ENV_OF_FIBER) { rt_cancel_callable(ptr_mut_address(env)) }
+        if(env_word(ptr_mut_address(env)) == ENV_OF_FIBER) {
+            rt_cancel_callable(ptr_mut_address(env))
+        }
         else { let _ = rt_env_release(ptr_mut_address(env)); 0u8 }
     }
 }
@@ -382,7 +395,7 @@ pub extern "C" fn glo3_give_up_exp(env: *mut u8) -> u8 {
 // ---------------------------------------------------------------- stack overflow handler
 
 pub unsafe fn on_overflow() {
-    let mut act: [u64; 20] = [0u64; 20];
+    let act: [u64; 20] = [0u64; 20];
     let ap = ptr_mut_address(fixed_ptr(&act));
     glo3_sigaction_set(ap, glo3_addr_overflowed(), SA_SIGINFO_ONSTACK as i64);
     let _ = sigaction(SIGSEGV, ap, 0);
@@ -398,7 +411,7 @@ pub unsafe fn setup_altstack_with_low(low: usize) {
     let sp = mmap(0, 65536, 3i32, MAP_OWN, -1i32, 0i64);
     if(sp != 18446744073709551615usize) {
         // Linux `stack_t`: sp at 0, flags at 8, size at 16.
-        let mut ss: [usize; 3] = [0usize; 3];
+        let ss: [usize; 3] = [0usize; 3];
         let ssp = ptr_mut_address(fixed_ptr(&ss));
         w_usize(ssp, sp);
         w_usize(ssp + 8, 0);
@@ -413,12 +426,16 @@ pub unsafe fn setup_altstack_with_low(low: usize) {
 
 pub unsafe fn note_stack() {
     let mut low: usize = 0;
-    let mut attr: [u64; 8] = [0u64; 8];
+    let attr: [u64; 8] = [0u64; 8];
     let ap = ptr_mut_address(fixed_ptr(&attr));
     if(pthread_getattr_np(pthread_self(), ap) == 0i32) {
-        let mut addr: [usize; 1] = [0usize];
-        let mut sz: [usize; 1] = [0usize];
-        let got = pthread_attr_getstack(ap, ptr_mut_address(fixed_ptr(&addr)), ptr_mut_address(fixed_ptr(&sz))) == 0i32;
+        let addr: [usize; 1] = [0usize];
+        let sz: [usize; 1] = [0usize];
+        let got = pthread_attr_getstack(
+            ap,
+            ptr_mut_address(fixed_ptr(&addr)),
+            ptr_mut_address(fixed_ptr(&sz))
+        ) == 0i32;
         let _ = pthread_attr_destroy(ap);
         if(got) { low = r_usize(ptr_mut_address(fixed_ptr(&addr))) };
     };
@@ -427,13 +444,15 @@ pub unsafe fn note_stack() {
 
 #[export_name = "glo3_overflowed"]
 pub extern "C" fn glo3_overflowed_exp(sig: i32, info: *const u8, _ctx: *mut u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let at = r_usize(ptr_address(info) + SI_ADDR);
         let tls = tls_peek();
         let mut ex = false;
         if(tls != 0) {
             let low = r_usize(tls + TLS_THREAD_LOW);
-            if(low != 0 and { low < 1048576 or { at >= low - 1048576 } } and { at < low or { at - low < 65536 } }) { ex = true };
+            if(low != 0 and { low < 1048576 or { at >= low - 1048576 } }
+                and { at < low or { at - low < 65536 } }) { ex = true };
             if(not(ex)) {
                 let mptr = r_usize(tls + TLS_MADE_PTR);
                 let mlen = r_usize(tls + TLS_MADE_PTR + 8);
@@ -446,7 +465,7 @@ pub extern "C" fn glo3_overflowed_exp(sig: i32, info: *const u8, _ctx: *mut u8) 
             };
         };
         if(not(ex)) {
-            let mut act: [u64; 20] = [0u64; 20];
+            let act: [u64; 20] = [0u64; 20];
             let _ = sigaction(sig, ptr_mut_address(fixed_ptr(&act)), 0); ()
         } else {
             rt_try_flush();

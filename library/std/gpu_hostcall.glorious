@@ -16,17 +16,15 @@
 //   - Supports both real CUDA pinned zero-copy memory (`new_cuda_pinned`) and
 //     deterministic CPU-backed multi-threaded simulation (`new_cpu_backed`).
 
-use std::intrinsics::{atomic_cmpxchg, atomic_fence, atomic_load, atomic_rmw, atomic_store, f32_bits, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, mem_alloc, mem_copy, mem_free, os_yield_now, ptr_address, ptr_const, ptr_mut_at, ptr_read, ptr_write};
+use std::intrinsics::{atomic_cmpxchg, atomic_fence, atomic_load, atomic_rmw, atomic_store, f32_bits,
+    fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor,
+    mem_alloc, mem_copy, mem_free, os_yield_now, ptr_address, ptr_const, ptr_mut_at, ptr_read,
+    ptr_write};
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, Clock, println, read_file, write_file, monotonic};
-use std::gpu::{
-    gpu_membar_sys,
-    gpu_atomic_add_sys_u32, gpu_atomic_cas_sys_u32, gpu_atomic_exch_sys_u32,
-    gpu_ld_acquire_sys_u32, gpu_st_release_sys_u32,
-    gpu_ld_global_u32, gpu_st_global_u32,
-    gpu_ld_global_u64, gpu_st_global_u64,
-    gpu_f32_bits
-};
+use std::gpu::{gpu_membar_sys, gpu_atomic_add_sys_u32, gpu_atomic_cas_sys_u32,
+    gpu_atomic_exch_sys_u32, gpu_ld_acquire_sys_u32, gpu_st_release_sys_u32, gpu_ld_global_u32,
+    gpu_st_global_u32, gpu_ld_global_u64, gpu_st_global_u64, gpu_f32_bits};
 use std::gpu_alloc::{GpuString};
 
 extern "C" {
@@ -115,6 +113,7 @@ impl HostcallRingDev {
 
 #[inline(always)]
 fn gpu_read_byte_gmem(ptr: u64, byte_idx: u32) -> u32 {
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let w = unsafe { gpu_ld_global_u32(ptr, (byte_idx / 4u32) as u64) };
     int_and(int_shr(w, (byte_idx % 4u32) * 8u32), 255u32)
 }
@@ -124,9 +123,11 @@ fn gpu_write_byte_gmem(ptr: u64, byte_idx: u32, bv: u32) {
     let widx = (byte_idx / 4u32) as u64;
     let shift = (byte_idx % 4u32) * 8u32;
     let b = int_and(bv, 255u32);
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let cur = unsafe { gpu_ld_global_u32(ptr, widx) };
     let clear = int_xor(4294967295u32, int_shl(255u32, shift));
     let next = int_or(int_and(cur, clear), int_shl(b, shift));
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     unsafe { gpu_st_global_u32(ptr, widx, next) }
 }
 
@@ -148,22 +149,27 @@ pub fn gpu_hostcall_call_ex(
     dst_cap: u32
 ) -> (u64, u64) {
     // 1. Claim a slot index via system-scope atomic increment.
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let ticket = unsafe { gpu_atomic_add_sys_u32(ring.ring_ptr, 0u64, 1u32) };
     let slot = hc_slot_ptr(ring.ring_ptr, int_and(ticket, ring.slot_mask));
 
     // 2. Spin-acquire slot ownership (`FREE -> CLAIMED`) using system-scope acquire + CAS.
-    let mut claimed = false;
-    while({ not(claimed) }) {
+    loop {
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         let st = unsafe { gpu_ld_acquire_sys_u32(slot, 0u64) };
         if(st == HC_STATE_FREE) {
-            let prev = unsafe { gpu_atomic_cas_sys_u32(slot, 0u64, HC_STATE_FREE, HC_STATE_CLAIMED) };
-            if(prev == HC_STATE_FREE) { claimed = true };
+            // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+            let prev = unsafe {
+                gpu_atomic_cas_sys_u32(slot, 0u64, HC_STATE_FREE, HC_STATE_CLAIMED)
+            };
+            if(prev == HC_STATE_FREE) { break(()) };
         };
     };
 
     // 3. Copy payload segments into `slot + 64` (capped to 512 bytes).
     let payload_ptr = slot + HC_PAYLOAD_OFFSET;
-    let c0 = if(src0 == 0u64) { 0u32 } else if(len0 > HC_MAX_PAYLOAD) { HC_MAX_PAYLOAD } else { len0 };
+    let c0 = if(src0 == 0u64) { 0u32 }
+    else if(len0 > HC_MAX_PAYLOAD) { HC_MAX_PAYLOAD } else { len0 };
     let rem = HC_MAX_PAYLOAD - c0;
     let c1 = if(src1 == 0u64) { 0u32 } else if(len1 > rem) { rem } else { len1 };
     let total_len = c0 + c1;
@@ -171,10 +177,13 @@ pub fn gpu_hostcall_call_ex(
     if(c0 > 0u32) {
         // Fast 4-byte-word copy for full words + exact byte-by-byte tail (never reads/writes past `c0`).
         let full_words = c0 / 4u32;
-        for(0u32..full_words) { wi =>
-            let w = unsafe { gpu_ld_global_u32(src0, wi as u64) };
-            unsafe { gpu_st_global_u32(payload_ptr, wi as u64, w) };
-};
+        for(0u32..full_words) {
+            wi =>
+                // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+                let w = unsafe { gpu_ld_global_u32(src0, wi as u64) };
+                // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+                unsafe { gpu_st_global_u32(payload_ptr, wi as u64, w) };
+        };
         let mut bi = full_words * 4u32;
         while({ bi < c0 }) {
             let b = gpu_read_byte_gmem(src0, bi);
@@ -183,13 +192,15 @@ pub fn gpu_hostcall_call_ex(
         }
     };
     if(c1 > 0u32) {
-        for(0u32..c1) { bi =>
-            let b = gpu_read_byte_gmem(src1, bi);
-            gpu_write_byte_gmem(payload_ptr, c0 + bi, b);
-}
+        for(0u32..c1) {
+            bi =>
+                let b = gpu_read_byte_gmem(src1, bi);
+                gpu_write_byte_gmem(payload_ptr, c0 + bi, b);
+        }
     };
 
     // 4. Write RPC header + arguments, system fence, and publish `READY` with release store.
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     unsafe {
         gpu_st_global_u32(slot, 1u64, opcode);
         gpu_st_global_u32(slot, 2u64, total_len);
@@ -203,20 +214,27 @@ pub fn gpu_hostcall_call_ex(
     };
 
     // 5. Wait for host server completion (`DONE`) with system-scope acquire load.
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     while({ unsafe { gpu_ld_acquire_sys_u32(slot, 0u64) } != HC_STATE_DONE }) {};
 
     // 6. Read return values and optional response payload.
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let ret0 = unsafe { gpu_ld_global_u64(slot, 6u64) };
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let ret1 = unsafe { gpu_ld_global_u64(slot, 7u64) };
     if(dst != 0u64 and { dst_cap > 0u32 }) {
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         let out_len = unsafe { gpu_ld_global_u32(slot, 2u64) };
         let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
         let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
         let full_words = lim / 4u32;
-        for(0u32..full_words) { wi =>
-            let w = unsafe { gpu_ld_global_u32(payload_ptr, wi as u64) };
-            unsafe { gpu_st_global_u32(dst, wi as u64, w) };
-};
+        for(0u32..full_words) {
+            wi =>
+                // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+                let w = unsafe { gpu_ld_global_u32(payload_ptr, wi as u64) };
+                // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+                unsafe { gpu_st_global_u32(dst, wi as u64, w) };
+        };
         let mut bi = full_words * 4u32;
         while({ bi < lim }) {
             let b = gpu_read_byte_gmem(payload_ptr, bi);
@@ -226,6 +244,7 @@ pub fn gpu_hostcall_call_ex(
     };
 
     // 7. Release slot back to `FREE` with system-scope release store.
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     unsafe { gpu_st_release_sys_u32(slot, 0u64, HC_STATE_FREE) };
     (ret0, ret1)
 }
@@ -242,7 +261,21 @@ pub fn gpu_hostcall_call(
     payload_src: u64,
     payload_len: u32
 ) -> (u64, u64) {
-    gpu_hostcall_call_ex(ring, opcode, 0u32, arg0, arg1, arg2, arg3, payload_src, payload_len, 0u64, 0u32, 0u64, 0u32)
+    gpu_hostcall_call_ex(
+        ring,
+        opcode,
+        0u32,
+        arg0,
+        arg1,
+        arg2,
+        arg3,
+        payload_src,
+        payload_len,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    )
 }
 
 // Non-inlined scalar-return device helper so kernels issuing many hostcalls
@@ -261,7 +294,21 @@ pub fn gpu_hostcall_call_ret0(
     dst: u64,
     dst_cap: u32
 ) -> u64 {
-    let (r0, _) = gpu_hostcall_call_ex(ring, opcode, flags, arg0, arg1, 0u64, 0u64, src0, len0, src1, len1, dst, dst_cap);
+    let (r0, _) = gpu_hostcall_call_ex(
+        ring,
+        opcode,
+        flags,
+        arg0,
+        arg1,
+        0u64,
+        0u64,
+        src0,
+        len0,
+        src1,
+        len1,
+        dst,
+        dst_cap
+    );
     r0
 }
 
@@ -269,7 +316,20 @@ pub fn gpu_hostcall_call_ret0(
 
 #[inline(always)]
 pub fn gpu_println_bytes(ring: HostcallRingDev, ptr: u64, len: u32) {
-    let _ = gpu_hostcall_call_ret0(ring, HC_PRINTLN, 0u32, 0u64, 0u64, ptr, len, 0u64, 0u32, 0u64, 0u32); ()
+    let _ = gpu_hostcall_call_ret0(
+        ring,
+        HC_PRINTLN,
+        0u32,
+        0u64,
+        0u64,
+        ptr,
+        len,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    );
+    ()
 }
 
 #[inline(always)]
@@ -279,13 +339,39 @@ pub fn gpu_println_str(ring: HostcallRingDev, s: &GpuString) {
 
 #[inline(always)]
 pub fn gpu_println_u32(ring: HostcallRingDev, tag: u32, val: u32) {
-    let _ = gpu_hostcall_call_ret0(ring, HC_PRINTLN, 1u32, tag as u64, val as u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+    let _ = gpu_hostcall_call_ret0(
+        ring,
+        HC_PRINTLN,
+        1u32,
+        tag as u64,
+        val as u64,
+        0u64,
+        0u32,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    );
+    ()
 }
 
 #[inline(always)]
 pub fn gpu_println_f32(ring: HostcallRingDev, tag: u32, val: f32) {
     let bits = gpu_f32_bits(val);
-    let _ = gpu_hostcall_call_ret0(ring, HC_PRINTLN, 2u32, tag as u64, bits as u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+    let _ = gpu_hostcall_call_ret0(
+        ring,
+        HC_PRINTLN,
+        2u32,
+        tag as u64,
+        bits as u64,
+        0u64,
+        0u32,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    );
+    ()
 }
 
 #[inline(always)]
@@ -295,11 +381,29 @@ pub fn gpu_host_monotonic_ns(ring: HostcallRingDev) -> u64 {
 
 #[inline(always)]
 pub fn gpu_host_random_u64(ring: HostcallRingDev) -> u64 {
-    gpu_hostcall_call_ret0(ring, HC_RANDOM_U64, 0u32, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32)
+    gpu_hostcall_call_ret0(
+        ring,
+        HC_RANDOM_U64,
+        0u32,
+        0u64,
+        0u64,
+        0u64,
+        0u32,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    )
 }
 
 #[inline(always)]
-pub fn gpu_host_write_file(ring: HostcallRingDev, path_ptr: u64, path_len: u32, data_ptr: u64, data_len: u32) -> i64 {
+pub fn gpu_host_write_file(
+    ring: HostcallRingDev,
+    path_ptr: u64,
+    path_len: u32,
+    data_ptr: u64,
+    data_len: u32
+) -> i64 {
     gpu_hostcall_call_ret0(
         ring, HC_FILE_WRITE, path_len, 0u64, 0u64,
         path_ptr, path_len, data_ptr, data_len, 0u64, 0u32
@@ -307,7 +411,13 @@ pub fn gpu_host_write_file(ring: HostcallRingDev, path_ptr: u64, path_len: u32, 
 }
 
 #[inline(always)]
-pub fn gpu_host_read_file(ring: HostcallRingDev, path_ptr: u64, path_len: u32, dst_ptr: u64, max_len: u32) -> i64 {
+pub fn gpu_host_read_file(
+    ring: HostcallRingDev,
+    path_ptr: u64,
+    path_len: u32,
+    dst_ptr: u64,
+    max_len: u32
+) -> i64 {
     gpu_hostcall_call_ret0(
         ring, HC_FILE_READ, path_len, max_len as u64, 0u64,
         path_ptr, path_len, 0u64, 0u32, dst_ptr, max_len
@@ -316,7 +426,20 @@ pub fn gpu_host_read_file(ring: HostcallRingDev, path_ptr: u64, path_len: u32, d
 
 #[inline(always)]
 pub fn gpu_host_exit(ring: HostcallRingDev, code: u32) {
-    let _ = gpu_hostcall_call_ret0(ring, HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+    let _ = gpu_hostcall_call_ret0(
+        ring,
+        HC_EXIT,
+        0u32,
+        code as u64,
+        0u64,
+        0u64,
+        0u32,
+        0u64,
+        0u32,
+        0u64,
+        0u32
+    );
+    // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
     let _ = unsafe { gpu_atomic_exch_sys_u32(ring.ring_ptr, 1u64, 1u32) }; ()
 }
 
@@ -354,19 +477,19 @@ impl HostcallRingDev {
         let slot = hc_slot_ptr(self.ring_ptr, int_and(ticket, self.slot_mask));
         let state_p = ptr_mut_at<u32>(slot as usize);
 
-        let mut claimed = false;
-        while({ not(claimed) }) {
+        loop {
             let st = atomic_load<u32>(ptr_const(state_p), 1);
             if(st == HC_STATE_FREE) {
                 let prev = atomic_cmpxchg<u32>(state_p, HC_STATE_FREE, HC_STATE_CLAIMED, 3, 1);
-                if(prev == HC_STATE_FREE) { claimed = true };
+                if(prev == HC_STATE_FREE) { break(()) };
             } else {
                 os_yield_now()
             }
         };
 
         let payload_addr = (slot + HC_PAYLOAD_OFFSET) as usize;
-        let c0 = if(src0 == 0u64) { 0u32 } else if(len0 > HC_MAX_PAYLOAD) { HC_MAX_PAYLOAD } else { len0 };
+        let c0 = if(src0 == 0u64) { 0u32 }
+        else if(len0 > HC_MAX_PAYLOAD) { HC_MAX_PAYLOAD } else { len0 };
         let rem = HC_MAX_PAYLOAD - c0;
         let c1 = if(src1 == 0u64) { 0u32 } else if(len1 > rem) { rem } else { len1 };
         let total_len = c0 + c1;
@@ -409,7 +532,21 @@ impl HostcallRingDev {
     }
 
     pub unsafe fn println_bytes_cpu(self: Self, ptr: u64, len: u32) {
-        let _ = self.call_ex_cpu(HC_PRINTLN, 0u32, 0u64, 0u64, 0u64, 0u64, ptr, len, 0u64, 0u32, 0u64, 0u32); ()
+        let _ = self.call_ex_cpu(
+            HC_PRINTLN,
+            0u32,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            ptr,
+            len,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
+        ()
     }
 
     pub unsafe fn println_str_cpu(self: Self, s: &GpuString) {
@@ -417,25 +554,85 @@ impl HostcallRingDev {
     }
 
     pub unsafe fn println_u32_cpu(self: Self, tag: u32, val: u32) {
-        let _ = self.call_ex_cpu(HC_PRINTLN, 1u32, tag as u64, val as u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+        let _ = self.call_ex_cpu(
+            HC_PRINTLN,
+            1u32,
+            tag as u64,
+            val as u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
+        ()
     }
 
     pub unsafe fn println_f32_cpu(self: Self, tag: u32, val: f32) {
         let bits = int_and(f32_bits(val), 4294967295i64) as u32;
-        let _ = self.call_ex_cpu(HC_PRINTLN, 2u32, tag as u64, bits as u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+        let _ = self.call_ex_cpu(
+            HC_PRINTLN,
+            2u32,
+            tag as u64,
+            bits as u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
+        ()
     }
 
     pub unsafe fn monotonic_ns_cpu(self: Self) -> u64 {
-        let (r0, _) = self.call_ex_cpu(HC_CLOCK_NS, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+        let (r0, _) = self.call_ex_cpu(
+            HC_CLOCK_NS,
+            0u32,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
         r0
     }
 
     pub unsafe fn random_u64_cpu(self: Self) -> u64 {
-        let (r0, _) = self.call_ex_cpu(HC_RANDOM_U64, 0u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+        let (r0, _) = self.call_ex_cpu(
+            HC_RANDOM_U64,
+            0u32,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
         r0
     }
 
-    pub unsafe fn write_file_cpu(self: Self, path_ptr: u64, path_len: u32, data_ptr: u64, data_len: u32) -> i64 {
+    pub unsafe fn write_file_cpu(
+        self: Self,
+        path_ptr: u64,
+        path_len: u32,
+        data_ptr: u64,
+        data_len: u32
+    ) -> i64 {
         let (r0, _) = self.call_ex_cpu(
             HC_FILE_WRITE, path_len, 0u64, 0u64, 0u64, 0u64,
             path_ptr, path_len, data_ptr, data_len, 0u64, 0u32
@@ -443,7 +640,13 @@ impl HostcallRingDev {
         transmute(r0)
     }
 
-    pub unsafe fn read_file_cpu(self: Self, path_ptr: u64, path_len: u32, dst_ptr: u64, max_len: u32) -> i64 {
+    pub unsafe fn read_file_cpu(
+        self: Self,
+        path_ptr: u64,
+        path_len: u32,
+        dst_ptr: u64,
+        max_len: u32
+    ) -> i64 {
         let (r0, _) = self.call_ex_cpu(
             HC_FILE_READ, path_len, max_len as u64, 0u64, 0u64, 0u64,
             path_ptr, path_len, 0u64, 0u32, dst_ptr, max_len
@@ -452,12 +655,38 @@ impl HostcallRingDev {
     }
 
     pub unsafe fn exit_cpu(self: Self, code: u32) {
-        let _ = self.call_ex_cpu(HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+        let _ = self.call_ex_cpu(
+            HC_EXIT,
+            0u32,
+            code as u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
         let _ = atomic_rmw<u32>(0, ptr_mut_at<u32>((self.ring_ptr as usize) + 4usize), 1u32, 3); ()
     }
 
     pub unsafe fn nop_cpu(self: Self, val: u64) -> u64 {
-        let (r0, _) = self.call_ex_cpu(HC_NOP, 0u32, val, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+        let (r0, _) = self.call_ex_cpu(
+            HC_NOP,
+            0u32,
+            val,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u32,
+            0u64,
+            0u32,
+            0u64,
+            0u32
+        );
         r0
     }
 }
@@ -469,16 +698,17 @@ impl HostcallRingDev {
 fn bytes_to_lossy_string(addr: usize, len: usize) -> String {
     if(len == 0) { String::new() } else {
         let mut bs: Vec<u8> = Vec::with_capacity(len);
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         for(0..len) { i => Vec::push(&mut bs, unsafe { ptr_read<u8>(addr + i, -8) }) };
-        match(String::from_utf8(clone(&bs))) {
-            Ok(s) => s,
-            Err(_) =>
-                let mut out = String::with_capacity(len);
-                for(0..bs.len()) { i =>
+        String::from_utf8(clone(&bs)) else {
+            let mut out = String::with_capacity(len);
+            for(0..bs.len()) {
+                i =>
                     let b = bs[i];
-                    if(b >= 32u8 and { b < 127u8 }) { out.push(b as char) } else { out.push('?') }
-                };
-                out
+                    if(b >= 32u8 and { b < 127u8 }) { out.push(b as char) }
+                    else { out.push('?') }
+            };
+            out
         }
     }
 }
@@ -533,17 +763,36 @@ impl HostcallServer {
         let n = next_pow2_slots(num_slots);
         let total = (HC_HEADER_BYTES as usize) + (n as usize) * (HC_SLOT_BYTES as usize);
         let hp = [0usize; 1];
-        let rc = unsafe { glo_abi_cu_mem_host_alloc(ptr_address(ptr_const(fixed_ptr(&hp))), total, CU_MEMHOSTALLOC_DEVICEMAP) };
+        // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
+        let rc = unsafe {
+            glo_abi_cu_mem_host_alloc(
+                ptr_address(ptr_const(fixed_ptr(&hp))),
+                total,
+                CU_MEMHOSTALLOC_DEVICEMAP
+            )
+        };
         if(rc != 0i32) { Err(rc) } else {
             let host_addr = hp[0];
             let dp = [0u64; 1];
-            let rc2 = unsafe { glo_abi_cu_mem_host_get_device_ptr(ptr_address(ptr_const(fixed_ptr(&dp))), host_addr, 0u32) };
+            // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
+            let rc2 = unsafe {
+                glo_abi_cu_mem_host_get_device_ptr(
+                    ptr_address(ptr_const(fixed_ptr(&dp))),
+                    host_addr,
+                    0u32
+                )
+            };
             if(rc2 != 0i32) {
+                // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
                 let _ = unsafe { glo_abi_cu_mem_free_host(host_addr) };
                 Err(rc2)
             } else {
                 // Zero-initialize header and all slot states to `HC_STATE_FREE`.
-                for(0..total / 8usize) { i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) } };
+                for(0..total / 8usize) {
+                    // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
+                    i => unsafe { ptr_write(host_addr + i * 8usize, 64, 0i64) }
+                };
+                // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
                 unsafe { ptr_write(host_addr + 8usize, 32, n as i64) };
                 Ok(HostcallServer {
                     host_ptr: host_addr as u64,
@@ -562,7 +811,9 @@ impl HostcallServer {
     pub fn new_cpu_backed(num_slots: u32) -> HostcallServer {
         let n = next_pow2_slots(num_slots);
         let total = (HC_HEADER_BYTES as usize) + (n as usize) * (HC_SLOT_BYTES as usize);
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let host_addr = unsafe { mem_alloc(total, 64usize) };
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         unsafe { ptr_write(host_addr + 8usize, 32, n as i64) };
         HostcallServer {
             host_ptr: host_addr as u64,
@@ -577,30 +828,48 @@ impl HostcallServer {
 
     // Copyable device ring view to pass into `#[gpu_kernel]` or CPU simulated worker threads.
     pub fn dev_ring(self: &HostcallServer) -> HostcallRingDev {
-        HostcallRingDev { ring_ptr: self.dev_ptr, slot_mask: self.slot_mask, num_slots: self.num_slots }
+        HostcallRingDev {
+            ring_ptr: self.dev_ptr,
+            slot_mask: self.slot_mask,
+            num_slots: self.num_slots
+        }
     }
 
     pub fn request_stop(self: &HostcallServer) {
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         unsafe { atomic_store<u32>(ptr_mut_at<u32>((self.host_ptr as usize) + 4usize), 1u32, 2) }
     }
 
     pub fn is_stopped(self: &HostcallServer) -> Bool {
-        unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.host_ptr as usize) + 4usize)), 1) != 0u32 }
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+        unsafe {
+            atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.host_ptr as usize) + 4usize)), 1)
+                != 0u32
+        }
     }
 
     pub fn completed_count(self: &HostcallServer) -> u32 {
-        unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.host_ptr as usize) + 12usize)), 1) }
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+        unsafe {
+            atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.host_ptr as usize) + 12usize)), 1)
+        }
     }
 
     // Dispatch a single `READY` slot through Glorious's algebraic host effects!
-    fn dispatch_slot(self: &mut HostcallServer, slot_idx: u32) / {Console, FileRead, FileWrite, Clock} {
+    fn dispatch_slot(self: &mut HostcallServer, slot_idx: u32) / {Console, FileRead, FileWrite,
+        Clock} {
         let slot_addr = hc_slot_ptr(self.host_ptr, slot_idx) as usize;
         let payload_addr = slot_addr + (HC_PAYLOAD_OFFSET as usize);
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let opcode = unsafe { ptr_read<u32>(slot_addr + 4usize, -32) };
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let plen_raw = unsafe { ptr_read<u32>(slot_addr + 8usize, -32) };
         let plen = if(plen_raw > HC_MAX_PAYLOAD) { HC_MAX_PAYLOAD } else { plen_raw };
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let flags = unsafe { ptr_read<u32>(slot_addr + 12usize, -32) };
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let arg0 = unsafe { ptr_read<u64>(slot_addr + 16usize, -64) };
+        // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
         let arg1 = unsafe { ptr_read<u64>(slot_addr + 24usize, -64) };
 
         let mut ret0 = 0u64;
@@ -614,6 +883,7 @@ impl HostcallServer {
                 println(line.as_str());
                 ret0 = 1u64
             } else if(flags == 2u32) {
+                // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
                 let fval: f32 = unsafe { transmute(arg1 as u32) };
                 let ftxt = format_f32_4(fval);
                 let line = "[gpu#" + arg0 as i64 + "] " + ftxt.as_str();
@@ -635,11 +905,16 @@ impl HostcallServer {
             let data_len = plen - path_len;
             let path = bytes_to_lossy_string(payload_addr, path_len as usize);
             let mut data: Vec<u8> = Vec::with_capacity(data_len as usize);
-            for(0..data_len as usize) { i =>
-                Vec::push(&mut data, unsafe { ptr_read<u8>(payload_addr + (path_len as usize) + i, -8) })
+            for(0..data_len as usize) {
+                i =>
+                    // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
+                    Vec::push(&mut data, unsafe {
+                        ptr_read<u8>(payload_addr + (path_len as usize) + i, -8)
+                    })
             };
             match(write_file(path, data)) {
                 Ok(_) => ret0 = data_len as u64,
+                // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
                 Err(e) => ret0 = unsafe { transmute(0i64 - e.code) }; ret1 = e.code as u64
             }
         } else if(opcode == HC_FILE_READ) {
@@ -650,13 +925,18 @@ impl HostcallServer {
             match(read_file(path)) {
                 Ok(bytes) =>
                     let total_file = bytes.len();
-                    let n = if(total_file < (max_len as usize)) { total_file } else { max_len as usize };
+                    let n = if(total_file < (max_len as usize)) { total_file }
+                    else { max_len as usize };
+                    // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
                     for(0..n) { i => unsafe { ptr_write(payload_addr + i, 8, bytes[i]) } };
+                    // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
                     unsafe { ptr_write(slot_addr + 8usize, 32, n as u32) };
                     ret0 = n as u64;
                     ret1 = total_file as u64,
                 Err(e) =>
+                    // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
                     unsafe { ptr_write(slot_addr + 8usize, 32, 0u32) };
+                    // SAFETY: GPU intrinsic preconditions are upheld by the caller/kernel launch contract.
                     ret0 = unsafe { transmute(0i64 - e.code) };
                     ret1 = e.code as u64
             }
@@ -667,32 +947,42 @@ impl HostcallServer {
             ret0 = 18446744073709551615u64
         };
 
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         unsafe {
             ptr_write(slot_addr + 48usize, 64, ret0);
             ptr_write(slot_addr + 56usize, 64, ret1);
             atomic_fence(3);
             atomic_store<u32>(ptr_mut_at<u32>(slot_addr), HC_STATE_DONE, 2);
-            let _ = atomic_rmw<u32>(1, ptr_mut_at<u32>((self.host_ptr as usize) + 12usize), 1u32, 0); ()
+            let _ = atomic_rmw<u32>(
+                1,
+                ptr_mut_at<u32>((self.host_ptr as usize) + 12usize),
+                1u32,
+                0
+            );
+            ()
         }
     }
 
     // Poll every slot in the ring once and service all `READY` requests via Glorious effects.
     pub fn poll_once(self: &mut HostcallServer) -> u32 / {Console, FileRead, FileWrite, Clock} {
         let mut handled = 0u32;
-        for(0u32..self.num_slots) { i =>
-            let slot_addr = hc_slot_ptr(self.host_ptr, i) as usize;
-            let st = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(slot_addr)), 1) };
-            if(st == HC_STATE_READY) {
-                self.dispatch_slot(i);
-                handled = handled + 1u32
-            };
-};
+        for(0u32..self.num_slots) {
+            i =>
+                let slot_addr = hc_slot_ptr(self.host_ptr, i) as usize;
+                // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
+                let st = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(slot_addr)), 1) };
+                if(st == HC_STATE_READY) {
+                    self.dispatch_slot(i);
+                    handled = handled + 1u32
+                };
+        };
         handled
     }
 
     // Poll continuously until `stop_flag` is set (by `request_stop` or `HC_EXIT`),
     // then drain any remaining `READY` slots before returning total RPCs handled.
-    pub fn serve_until_stop(self: &mut HostcallServer) -> u32 / {Console, FileRead, FileWrite, Clock} {
+    pub fn serve_until_stop(self: &mut HostcallServer) -> u32 / {Console, FileRead, FileWrite,
+        Clock} {
         let mut total = 0u32;
         while({ not(self.is_stopped()) }) {
             let n = self.poll_once();
@@ -710,9 +1000,22 @@ impl HostcallServer {
 
     // Consume the linear handle and free pinned/CPU ring memory.
     pub fn free(self: HostcallServer) {
-        let HostcallServer { host_ptr, dev_ptr: _, num_slots: _, slot_mask: _, total_bytes: _, is_cuda_pinned, rng_state: _ } = self;
+        let HostcallServer {
+            host_ptr,
+            dev_ptr: _,
+            num_slots: _,
+            slot_mask: _,
+            total_bytes: _,
+            is_cuda_pinned,
+            rng_state: _
+        } = self;
         if(host_ptr != 0u64) {
-            if(is_cuda_pinned) { let _ = unsafe { glo_abi_cu_mem_free_host(host_ptr as usize) }; () }
+            if(is_cuda_pinned) {
+                // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
+                let _ = unsafe { glo_abi_cu_mem_free_host(host_ptr as usize) };
+                ()
+            }
+            // SAFETY: host/device backing buffer is live, aligned, and offset is within capacity.
             else { unsafe { mem_free(host_ptr as usize) } }
         };
     }

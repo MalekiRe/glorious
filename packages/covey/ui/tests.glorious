@@ -19,26 +19,18 @@ use std::fs;
 use std::host::{run_host, FileRead, FileWrite};
 use std::thread::{Shared, share, with_shared_mut};
 
-use layout::{
-    LayoutArena, OpenElem, ElemConfig, SizingAxis, Padding, Direction,
-    AlignX, AlignY, AttachPoint, AttachTo, PointerCapture, Floating, Clip,
-    TextConfig, WrapMode, TextAlign, TextMeasure, monospace_measure,
-    Size, Vec2, Rect, Color, CornerRadius, BorderWidth, RenderCmd, RenderCmdKind,
-    unpack_text_start, unpack_text_len
-};
-use ui::{
-    UiApp, UiWorld, UiStyle, UiBg, UiBorder, UiText, UiFloating, UiScroll, UiOverlay,
-    UiInteractive, UiState, Entity, Column, RawInput, KeyCode, UiEvent, AttachTarget,
-    UiClock, EaseKind, Transition, TransitionProp,
-    Cx, Bridge, on_any, EV_CLICK, EV_KEY,
-    spawn_button, spawn_toggle, spawn_slider, spawn_text_input, spawn_scroll_view,
-    spawn_tabs, attach_tooltip, spawn_modal, spawn_dropdown,
-    dropdown_selected, dropdown_is_open, dropdown_change_count, hit_test
-};
-use raster::{
-    Canvas, ClipGuard, TtfFont, GlyphCache, PaintStats, decode_utf8_at,
-    pack_argb, paint_cmds_full, paint_cmds_damaged, write_ppm
-};
+use layout::{LayoutArena, OpenElem, ElemConfig, SizingAxis, Padding, Direction, AlignX, AlignY,
+    AttachPoint, AttachTo, PointerCapture, Floating, Clip, TextConfig, WrapMode, TextAlign,
+    TextMeasure, monospace_measure, Size, Vec2, Rect, Color, CornerRadius, BorderWidth, RenderCmd,
+    RenderCmdKind, unpack_text_start, unpack_text_len};
+use ui::{UiApp, UiWorld, UiStyle, UiBg, UiBorder, UiText, UiFloating, UiScroll, UiOverlay,
+    UiInteractive, UiState, Entity, Column, RawInput, KeyCode, UiEvent, AttachTarget, UiClock,
+    EaseKind, Transition, TransitionProp, Cx, Bridge, on_any, EV_CLICK, EV_KEY, spawn_button,
+    spawn_toggle, spawn_slider, spawn_text_input, spawn_scroll_view, spawn_tabs, attach_tooltip,
+    spawn_modal, spawn_dropdown, dropdown_selected, dropdown_is_open, dropdown_change_count,
+    hit_test};
+use raster::{Canvas, ClipGuard, TtfFont, GlyphCache, PaintStats, decode_utf8_at, pack_argb,
+    paint_cmds_full, paint_cmds_damaged, write_ppm};
 
 fn assert_true(cond: Bool, msg: &str) / Console {
     if(not(cond)) {
@@ -69,23 +61,50 @@ fn test_clay_sizing_and_direction() / Console {
     // Row with padding 10, gap 20: Fixed(100), Grow, Grow(max 200), Percent(0.25)
     let row_cfg = ElemConfig::with_gap(
         ElemConfig::with_padding(
-            ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(800.0f32)), SizingAxis::fixed(100.0f32)),
+            ElemConfig::with_height(
+                ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(800.0f32)),
+                SizingAxis::fixed(100.0f32)
+            ),
             Padding::all(10.0f32)
         ),
         20.0f32
     );
     let h_row = LayoutArena::open_elem(&mut arena, row_cfg);
 
-    let h_fixed = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32)));
+    let h_fixed = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)),
+            SizingAxis::fixed(40.0f32)
+        )
+    );
     let i_fixed = LayoutArena::close_elem(&mut arena, h_fixed);
 
-    let h_grow1 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow_auto()), SizingAxis::grow_auto()));
+    let h_grow1 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow_auto()),
+            SizingAxis::grow_auto()
+        )
+    );
     let i_grow1 = LayoutArena::close_elem(&mut arena, h_grow1);
 
-    let h_grow2 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(0.0f32, 150.0f32)), SizingAxis::fixed(50.0f32)));
+    let h_grow2 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(0.0f32, 150.0f32)),
+            SizingAxis::fixed(50.0f32)
+        )
+    );
     let i_grow2 = LayoutArena::close_elem(&mut arena, h_grow2);
 
-    let h_pct = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::percent(0.25f32)), SizingAxis::percent(0.5f32)));
+    let h_pct = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::percent(0.25f32)),
+            SizingAxis::percent(0.5f32)
+        )
+    );
     let i_pct = LayoutArena::close_elem(&mut arena, h_pct);
 
     let i_row = LayoutArena::close_elem(&mut arena, h_row);
@@ -103,8 +122,14 @@ fn test_clay_sizing_and_direction() / Console {
     // Fixed = 100. Remaining for Grow1 + Grow2 = 720 - 100 - 180 = 440.
     // Grow2 caps at max 150, so Grow1 gets 290!
     assert_true(near(r_row.width, 800.0f32, 0.1f32), "row width 800");
-    assert_true(near(r_fixed.x, 10.0f32, 0.1f32) and { near(r_fixed.width, 100.0f32, 0.1f32) }, "fixed child");
-    assert_true(near(r_pct.width, 180.0f32, 0.1f32) and { near(r_pct.height, 40.0f32, 0.1f32) }, "percent child");
+    assert_true(
+        near(r_fixed.x, 10.0f32, 0.1f32) and { near(r_fixed.width, 100.0f32, 0.1f32) },
+        "fixed child"
+    );
+    assert_true(
+        near(r_pct.width, 180.0f32, 0.1f32) and { near(r_pct.height, 40.0f32, 0.1f32) },
+        "percent child"
+    );
     assert_true(near(r_grow2.width, 150.0f32, 0.1f32), "grow2 capped at max 150");
     assert_true(near(r_grow1.width, 290.0f32, 0.1f32), "grow1 gets remaining 290");
     assert_true(near(r_grow1.height, 80.0f32, 0.1f32), "grow1 cross-axis fills 100 - 20 = 80");
@@ -120,27 +145,66 @@ fn test_clay_align_fit_and_overflow_shrink() / Console {
 
     // Column centered X/Y with a Fit child containing two children
     let col_cfg = ElemConfig::with_align(
-        ElemConfig::with_height(ElemConfig::with_width(ElemConfig::column(), SizingAxis::fixed(400.0f32)), SizingAxis::fixed(300.0f32)),
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::column(), SizingAxis::fixed(400.0f32)),
+            SizingAxis::fixed(300.0f32)
+        ),
         AlignX::Center, AlignY::Center
     );
     let h_col = LayoutArena::open_elem(&mut arena, col_cfg);
 
-    let fit_cfg = ElemConfig::with_gap(ElemConfig::with_padding(ElemConfig::row(), Padding::all(10.0f32)), 10.0f32);
+    let fit_cfg = ElemConfig::with_gap(
+        ElemConfig::with_padding(ElemConfig::row(), Padding::all(10.0f32)),
+        10.0f32
+    );
     let h_fit = LayoutArena::open_elem(&mut arena, fit_cfg);
-    let hb1 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(60.0f32)), SizingAxis::fixed(40.0f32)));
+    let hb1 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(60.0f32)),
+            SizingAxis::fixed(40.0f32)
+        )
+    );
     discard(LayoutArena::close_elem(&mut arena, hb1));
-    let hb2 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(80.0f32)), SizingAxis::fixed(20.0f32)));
+    let hb2 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(80.0f32)),
+            SizingAxis::fixed(20.0f32)
+        )
+    );
     discard(LayoutArena::close_elem(&mut arena, hb2));
     let i_fit = LayoutArena::close_elem(&mut arena, h_fit);
 
     // Overflowing row (width 100) with two Grow children (min 30 and min 20, initial fit 80 and 80)
-    let sh_cfg = ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32));
+    let sh_cfg = ElemConfig::with_height(
+        ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)),
+        SizingAxis::fixed(40.0f32)
+    );
     let h_sh = LayoutArena::open_elem(&mut arena, sh_cfg);
-    let hs1 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(30.0f32, 200.0f32)), SizingAxis::fixed(40.0f32)));
-    let hc1 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fit(20.0f32, 200.0f32)), SizingAxis::fixed(20.0f32)));
+    let hs1 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(30.0f32, 200.0f32)),
+            SizingAxis::fixed(40.0f32)
+        )
+    );
+    let hc1 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fit(20.0f32, 200.0f32)),
+            SizingAxis::fixed(20.0f32)
+        )
+    );
     discard(LayoutArena::close_elem(&mut arena, hc1));
     let i_s1 = LayoutArena::close_elem(&mut arena, hs1);
-    let hs2 = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(20.0f32, 200.0f32)), SizingAxis::fixed(40.0f32)));
+    let hs2 = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::grow(20.0f32, 200.0f32)),
+            SizingAxis::fixed(40.0f32)
+        )
+    );
     let i_s2 = LayoutArena::close_elem(&mut arena, hs2);
     discard(LayoutArena::close_elem(&mut arena, h_sh));
 
@@ -157,8 +221,14 @@ fn test_clay_align_fit_and_overflow_shrink() / Console {
     // Total column height = 60 + 40 = 100 => centered in 300 => y = 100
     assert_true(near(r_fit.y, 100.0f32, 0.1f32), "centered align_y = 100");
     // Equalized Grow children in 100px => 50 + 50
-    assert_true(near(LayoutArena::rect(&arena, i_s1).width, 50.0f32, 0.5f32), "grow equalized s1=50");
-    assert_true(near(LayoutArena::rect(&arena, i_s2).width, 50.0f32, 0.5f32), "grow equalized s2=50");
+    assert_true(
+        near(LayoutArena::rect(&arena, i_s1).width, 50.0f32, 0.5f32),
+        "grow equalized s1=50"
+    );
+    assert_true(
+        near(LayoutArena::rect(&arena, i_s2).width, 50.0f32, 0.5f32),
+        "grow equalized s2=50"
+    );
     println("PASS: test_clay_align_fit_and_overflow_shrink");
 }
 
@@ -167,11 +237,17 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     LayoutArena::begin(&mut arena, 600.0f32, 400.0f32);
 
     // Anchor parent at (20, 30) size 100x40
-    let pad_root = ElemConfig::with_padding(ElemConfig::column(), Padding::ltrb(20.0f32, 30.0f32, 0.0f32, 0.0f32));
+    let pad_root = ElemConfig::with_padding(
+        ElemConfig::column(),
+        Padding::ltrb(20.0f32, 30.0f32, 0.0f32, 0.0f32)
+    );
     let h_root = LayoutArena::open_elem(&mut arena, pad_root);
 
     let host_cfg = ElemConfig::with_bg(
-        ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32)),
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)),
+            SizingAxis::fixed(40.0f32)
+        ),
         Color::rgb(200u8, 200u8, 200u8), CornerRadius::zero()
     );
     let h_host = LayoutArena::open_elem(&mut arena, host_cfg);
@@ -185,7 +261,10 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     fl_hi.z_index = 20i32;
     let hi_cfg = ElemConfig::with_bg(
         ElemConfig::with_floating(
-            ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(60.0f32)), SizingAxis::fixed(24.0f32)),
+            ElemConfig::with_height(
+                ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(60.0f32)),
+                SizingAxis::fixed(24.0f32)
+            ),
             fl_hi
         ),
         Color::rgb(255u8, 0u8, 0u8), CornerRadius::zero()
@@ -199,7 +278,10 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     fl_lo.z_index = 5i32;
     let lo_cfg = ElemConfig::with_bg(
         ElemConfig::with_floating(
-            ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(50.0f32)), SizingAxis::fixed(50.0f32)),
+            ElemConfig::with_height(
+                ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(50.0f32)),
+                SizingAxis::fixed(50.0f32)
+            ),
             fl_lo
         ),
         Color::rgb(0u8, 255u8, 0u8), CornerRadius::zero()
@@ -211,11 +293,20 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
 
     // Clipping scroll container (height 50, scroll_y 25) with 120px child
     let clip_cfg = ElemConfig::with_clip(
-        ElemConfig::with_height(ElemConfig::with_width(ElemConfig::column(), SizingAxis::fixed(120.0f32)), SizingAxis::fixed(50.0f32)),
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::column(), SizingAxis::fixed(120.0f32)),
+            SizingAxis::fixed(50.0f32)
+        ),
         Clip { clip_x: false, clip_y: true, scroll_x: 0.0f32, scroll_y: 25.0f32 }
     );
     let h_clip = LayoutArena::open_elem(&mut arena, clip_cfg);
-    let h_tall = LayoutArena::open_elem(&mut arena, ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(120.0f32)));
+    let h_tall = LayoutArena::open_elem(
+        &mut arena,
+        ElemConfig::with_height(
+            ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(100.0f32)),
+            SizingAxis::fixed(120.0f32)
+        )
+    );
     let i_tall = LayoutArena::close_elem(&mut arena, h_tall);
     let i_clip = LayoutArena::close_elem(&mut arena, h_clip);
 
@@ -231,7 +322,11 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     // "hello world glorious layout" -> wraps across multiple lines!
     let tw_cfg = ElemConfig::with_width(ElemConfig::column(), SizingAxis::fixed(100.0f32));
     let h_tw = LayoutArena::open_elem(&mut arena, tw_cfg);
-    let i_txt = LayoutArena::add_text(&mut arena, "hello world glorious layout", TextConfig::new(16.0f32, Color::black()));
+    let i_txt = LayoutArena::add_text(
+        &mut arena,
+        "hello world glorious layout",
+        TextConfig::new(16.0f32, Color::black())
+    );
     let i_tw = LayoutArena::close_elem(&mut arena, h_tw);
 
     discard(LayoutArena::close_elem(&mut arena, h_root));
@@ -251,8 +346,14 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     // hi is 60x24 with CenterTop + offset_y 6 -> (70 - 30, 70 + 6) = (40, 76)
     let r_host = LayoutArena::rect(&arena, i_host);
     let r_hi = LayoutArena::rect(&arena, i_hi);
-    assert_true(near(r_host.x, 20.0f32, 0.1f32) and { near(r_host.y, 30.0f32, 0.1f32) }, "host rect");
-    assert_true(near(r_hi.x, 40.0f32, 0.1f32) and { near(r_hi.y, 76.0f32, 0.1f32) }, "floating anchor pos");
+    assert_true(
+        near(r_host.x, 20.0f32, 0.1f32) and { near(r_host.y, 30.0f32, 0.1f32) },
+        "host rect"
+    );
+    assert_true(
+        near(r_hi.x, 40.0f32, 0.1f32) and { near(r_hi.y, 76.0f32, 0.1f32) },
+        "floating anchor pos"
+    );
 
     // Check z-order of paint roots: root(z=0), lo(z=5), hi(z=20)
     assert_true(LayoutArena::paint_root_count(&arena) == 3, "3 paint roots");
@@ -265,28 +366,38 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     let r_tall = LayoutArena::rect(&arena, i_tall);
     assert_true(near(r_tall.height, 120.0f32, 0.1f32), "clip parent does not shrink child");
     assert_true(near(r_tall.y, r_clip.y - 25.0f32, 0.1f32), "scroll offset applied");
-    assert_true(near(LayoutArena::content_size(&arena, i_clip).height, 120.0f32, 0.1f32), "content_size = 120");
+    assert_true(
+        near(LayoutArena::content_size(&arena, i_clip).height, 120.0f32, 0.1f32),
+        "content_size = 120"
+    );
 
     // Check aspect ratio: width 100, ratio 2.0 => height 50
     let r_ar = LayoutArena::rect(&arena, i_ar);
-    assert_true(near(r_ar.width, 100.0f32, 0.1f32) and { near(r_ar.height, 50.0f32, 0.1f32) }, "aspect ratio 2:1");
+    assert_true(
+        near(r_ar.width, 100.0f32, 0.1f32) and { near(r_ar.height, 50.0f32, 0.1f32) },
+        "aspect ratio 2:1"
+    );
 
     // Check text wrapping: multiple lines & container height grew to fit wrapped text!
     let lc = LayoutArena::line_count(&arena, i_txt);
     assert_true(lc >= 3, "text wrapped into >= 3 lines");
-    assert_true(near(LayoutArena::rect(&arena, i_tw).height, (lc as f32) * 20.0f32, 0.5f32), "parent grew to wrapped height");
+    assert_true(
+        near(LayoutArena::rect(&arena, i_tw).height, (lc as f32) * 20.0f32, 0.5f32),
+        "parent grew to wrapped height"
+    );
 
     // Check ScissorStart / ScissorEnd emitted in RenderCmds
     let cmds = LayoutArena::cmds(&arena);
     let mut sc_starts = 0;
     let mut sc_ends = 0;
-    for(0..Vec::len(cmds)) { i =>
-        match((*Vec::index(cmds, i)).kind) {
-            RenderCmdKind::ScissorStart => sc_starts = sc_starts + 1,
-            RenderCmdKind::ScissorEnd => sc_ends = sc_ends + 1,
-            _ => ()
-        };
-};
+    for(0..Vec::len(cmds)) {
+        i =>
+            match((*Vec::index(cmds, i)).kind) {
+                RenderCmdKind::ScissorStart => sc_starts = sc_starts + 1,
+                RenderCmdKind::ScissorEnd => sc_ends = sc_ends + 1,
+                _ => ()
+            };
+    };
     assert_true(sc_starts == 1 and { sc_ends == 1 }, "balanced ScissorStart/ScissorEnd cmds");
     println("PASS: test_clay_floating_clip_aspect_and_text_wrap");
 }
@@ -296,102 +407,193 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
 // =========================================================================
 
 fn test_ecs_hiding_pruning_transitions_and_damage() / Console {
-    UiApp::scope(640.0f32, 400.0f32) { app =>
-        let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-            UiStyle::with_gap(UiStyle::with_padding(UiStyle::row(), Padding::all(10.0f32)), 20.0f32));
+    UiApp::scope(640.0f32, 400.0f32) {
+        app =>
+            let root = UiWorld::spawn_node(
+                &mut app.world, Entity::none(),
+                UiStyle::with_gap(
+                    UiStyle::with_padding(UiStyle::row(), Padding::all(10.0f32)),
+                    20.0f32
+                )
+            );
 
-        // Left panel with a button + an already-closed inner badge (tests nested close preservation!)
-        let left_panel = UiWorld::spawn_node(&mut app.world, root,
-            UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
-        UiWorld::set_bg(&mut app.world, left_panel, UiBg::rounded(Color::rgb(235u8, 238u8, 245u8), 6.0f32));
-        let btn_left = spawn_button(app, left_panel, "LeftBtn");
-        let nested_closed = UiWorld::spawn_node(&mut app.world, left_panel,
-            UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(30.0f32)), SizingAxis::fixed(20.0f32)));
-        UiWorld::set_bg(&mut app.world, nested_closed, UiBg::solid(Color::rgb(255u8, 100u8, 100u8)));
-        UiWorld::close_subtree(&mut app.world, nested_closed);
+            // Left panel with a button + an already-closed inner badge (tests nested close preservation!)
+            let left_panel = UiWorld::spawn_node(
+                &mut app.world, root,
+                UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32))
+            );
+            UiWorld::set_bg(
+                &mut app.world,
+                left_panel,
+                UiBg::rounded(Color::rgb(235u8, 238u8, 245u8), 6.0f32)
+            );
+            let btn_left = spawn_button(app, left_panel, "LeftBtn");
+            let nested_closed = UiWorld::spawn_node(
+                &mut app.world, left_panel,
+                UiStyle::with_height(
+                    UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(30.0f32)),
+                    SizingAxis::fixed(20.0f32)
+                )
+            );
+            UiWorld::set_bg(
+                &mut app.world,
+                nested_closed,
+                UiBg::solid(Color::rgb(255u8, 100u8, 100u8))
+            );
+            UiWorld::close_subtree(&mut app.world, nested_closed);
 
-        // Right panel with a target box that will animate via Transition
-        let right_panel = UiWorld::spawn_node(&mut app.world, root,
-            UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
-        let anim_box = UiWorld::spawn_node(&mut app.world, right_panel,
-            UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32)));
-        UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(0u8, 0u8, 0u8), 4.0f32));
+            // Right panel with a target box that will animate via Transition
+            let right_panel = UiWorld::spawn_node(
+                &mut app.world, root,
+                UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32))
+            );
+            let anim_box = UiWorld::spawn_node(
+                &mut app.world, right_panel,
+                UiStyle::with_height(
+                    UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(100.0f32)),
+                    SizingAxis::fixed(40.0f32)
+                )
+            );
+            UiWorld::set_bg(
+                &mut app.world,
+                anim_box,
+                UiBg::rounded(Color::rgb(0u8, 0u8, 0u8), 4.0f32)
+            );
 
-        // Frame 1: initial layout + damage
-        UiApp::update_frame_monospace(app);
-        let runs1 = app.world.output.layout_runs;
-        assert_true(runs1 == 1u64, "initial layout ran once");
-        assert_true(Vec::len(&app.world.output.dirty_rects) > 0, "initial frame has damage");
+            // Frame 1: initial layout + damage
+            UiApp::update_frame_monospace(app);
+            let runs1 = app.world.output.layout_runs;
+            assert_true(runs1 == 1u64, "initial layout ran once");
+            assert_true(Vec::len(&app.world.output.dirty_rects) > 0, "initial frame has damage");
 
-        // Frame 2: IDLE frame — ZERO layout runs, ZERO dirty rects!
-        UiApp::update_frame_monospace(app);
-        assert_true(app.world.output.layout_runs == runs1, "idle frame runs 0 layouts");
-        assert_true(Vec::len(&app.world.output.dirty_rects) == 0, "idle frame produces 0 dirty rects");
+            // Frame 2: IDLE frame — ZERO layout runs, ZERO dirty rects!
+            UiApp::update_frame_monospace(app);
+            assert_true(app.world.output.layout_runs == runs1, "idle frame runs 0 layouts");
+            assert_true(
+                Vec::len(&app.world.output.dirty_rects) == 0,
+                "idle frame produces 0 dirty rects"
+            );
 
-        // Small style edit on anim_box -> tight dirty rect (just anim_box, NOT full 640x400!)
-        UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(10u8, 20u8, 30u8), 4.0f32));
-        UiApp::update_frame_monospace(app);
-        assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "single edit -> 1 tight dirty rect");
-        let dr = *Vec::index(&app.world.output.dirty_rects, 0);
-        let ab = UiWorld::box_of(&app.world, anim_box);
-        assert_true(near(dr.x, ab.x, 0.5f32) and { near(dr.width, ab.width, 0.5f32) }, "dirty rect matches anim_box tightly");
+            // Small style edit on anim_box -> tight dirty rect (just anim_box, NOT full 640x400!)
+            UiWorld::set_bg(
+                &mut app.world,
+                anim_box,
+                UiBg::rounded(Color::rgb(10u8, 20u8, 30u8), 4.0f32)
+            );
+            UiApp::update_frame_monospace(app);
+            assert_true(
+                Vec::len(&app.world.output.dirty_rects) == 1,
+                "single edit -> 1 tight dirty rect"
+            );
+            let dr = *Vec::index(&app.world.output.dirty_rects, 0);
+            let ab = UiWorld::box_of(&app.world, anim_box);
+            assert_true(
+                near(dr.x, ab.x, 0.5f32) and { near(dr.width, ab.width, 0.5f32) },
+                "dirty rect matches anim_box tightly"
+            );
 
-        // Subtree-pruned hit testing:
-        // 1. Clicking anim_box (in right_panel, checked first in reverse order) hits anim_box directly
-        let hit = hit_test(&mut app.world, Vec2::new(ab.x + 10.0f32, ab.y + 10.0f32));
-        assert_true(match(hit) { Some(e) => e == anim_box, None => false }, "hit_test finds anim_box");
-        // 2. Clicking btn_left (in left_panel, checked AFTER right_panel) PRUNES right_panel's subtree!
-        let lb_pos = UiWorld::box_of(&app.world, btn_left);
-        let before_pruned = app.world.output.hit_nodes_pruned;
-        let hit_l = hit_test(&mut app.world, Vec2::new(lb_pos.x + 5.0f32, lb_pos.y + 5.0f32));
-        assert_true(hit_l.is_some(), "hit_test finds left button or its label");
-        assert_true(app.world.output.hit_nodes_pruned > before_pruned, "hit_test pruned non-overlapping right_panel subtree");
+            // Subtree-pruned hit testing:
+            // 1. Clicking anim_box (in right_panel, checked first in reverse order) hits anim_box directly
+            let hit = hit_test(&mut app.world, Vec2::new(ab.x + 10.0f32, ab.y + 10.0f32));
+            assert_true(
+                match(hit) { Some(e) => e == anim_box, None => false },
+                "hit_test finds anim_box"
+            );
+            // 2. Clicking btn_left (in left_panel, checked AFTER right_panel) PRUNES right_panel's subtree!
+            let lb_pos = UiWorld::box_of(&app.world, btn_left);
+            let before_pruned = app.world.output.hit_nodes_pruned;
+            let hit_l = hit_test(&mut app.world, Vec2::new(lb_pos.x + 5.0f32, lb_pos.y + 5.0f32));
+            assert_true(hit_l.is_some(), "hit_test finds left button or its label");
+            assert_true(
+                app.world.output.hit_nodes_pruned > before_pruned,
+                "hit_test pruned non-overlapping right_panel subtree"
+            );
 
-        // Close left_panel -> disappears from layout, hit testing, and behavior polling!
-        let lb_before = UiWorld::box_of(&app.world, btn_left);
-        let elems_before = LayoutArena::len(&app.world.arena);
-        UiWorld::close_subtree(&mut app.world, left_panel);
-        UiApp::update_frame_monospace(app);
-        assert_true(LayoutArena::len(&app.world.arena) < elems_before, "closed panel removed from flattened tree");
-        // Clicking where btn_left used to be does NOT hit btn_left!
-        let hit_closed = hit_test(&mut app.world, Vec2::new(lb_before.x + 5.0f32, lb_before.y + 5.0f32));
-        assert_true(match(hit_closed) { Some(e) => not(e == btn_left), None => true }, "closed button not hit-tested");
-        // Delivering event to closed button does NOT poll its behavior!
-        let polls_before = app.world.output.behavior_polls;
-        assert_true(not(UiApp::deliver(app, btn_left, UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn_left })), "closed behavior ignores delivery");
-        UiApp::update_frame_monospace(app);
-        assert_true(app.world.output.behavior_polls == polls_before, "0 behavior polls for closed panel");
+            // Close left_panel -> disappears from layout, hit testing, and behavior polling!
+            let lb_before = UiWorld::box_of(&app.world, btn_left);
+            let elems_before = LayoutArena::len(&app.world.arena);
+            UiWorld::close_subtree(&mut app.world, left_panel);
+            UiApp::update_frame_monospace(app);
+            assert_true(
+                LayoutArena::len(&app.world.arena) < elems_before,
+                "closed panel removed from flattened tree"
+            );
+            // Clicking where btn_left used to be does NOT hit btn_left!
+            let hit_closed = hit_test(
+                &mut app.world,
+                Vec2::new(lb_before.x + 5.0f32, lb_before.y + 5.0f32)
+            );
+            assert_true(
+                match(hit_closed) { Some(e) => not(e == btn_left), None => true },
+                "closed button not hit-tested"
+            );
+            // Delivering event to closed button does NOT poll its behavior!
+            let polls_before = app.world.output.behavior_polls;
+            assert_true(
+                not(UiApp::deliver(
+                    app,
+                    btn_left,
+                    UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn_left }
+                )),
+                "closed behavior ignores delivery"
+            );
+            UiApp::update_frame_monospace(app);
+            assert_true(
+                app.world.output.behavior_polls == polls_before,
+                "0 behavior polls for closed panel"
+            );
 
-        // Reopen left_panel -> btn_left returns, AND nested_closed STAYS closed!
-        UiWorld::open_subtree(&mut app.world, left_panel);
-        UiApp::update_frame_monospace(app);
-        assert_true(not(UiWorld::is_hidden(&app.world, btn_left)), "btn_left visible again");
-        assert_true(UiWorld::is_hidden(&app.world, nested_closed), "nested_closed stayed closed!");
+            // Reopen left_panel -> btn_left returns, AND nested_closed STAYS closed!
+            UiWorld::open_subtree(&mut app.world, left_panel);
+            UiApp::update_frame_monospace(app);
+            assert_true(not(UiWorld::is_hidden(&app.world, btn_left)), "btn_left visible again");
+            assert_true(
+                UiWorld::is_hidden(&app.world, nested_closed),
+                "nested_closed stayed closed!"
+            );
 
-        // UiClock + Transition animation stepping: Width 100 -> 200 over 100ms (Linear)
-        UiWorld::set_transition(&mut app.world, anim_box, Transition::new(
-            TransitionProp::Width { from: 100.0f32, to: 200.0f32 },
-            100, EaseKind::Linear
-        ));
-        UiApp::update_frame_monospace(app); // t=0ms
-        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 100.0f32, 0.5f32), "transition t=0 -> 100");
-        UiClock::advance_ms(&mut app.world.clock, 50);
-        UiApp::update_frame_monospace(app); // t=50ms
-        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 150.0f32, 1.0f32), "transition t=50ms -> 150");
-        UiClock::advance_ms(&mut app.world.clock, 60);
-        UiApp::update_frame_monospace(app); // t=110ms -> finished at 200 & transition removed
-        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 200.0f32, 0.5f32), "transition t=110ms -> 200");
-        assert_true(not(Column::has(&app.world.transitions, anim_box)), "completed transition removed");
+            // UiClock + Transition animation stepping: Width 100 -> 200 over 100ms (Linear)
+            UiWorld::set_transition(&mut app.world, anim_box, Transition::new(
+                TransitionProp::Width { from: 100.0f32, to: 200.0f32 },
+                100, EaseKind::Linear
+            ));
+            UiApp::update_frame_monospace(app); // t=0ms
+            assert_true(
+                near(UiWorld::box_of(&app.world, anim_box).width, 100.0f32, 0.5f32),
+                "transition t=0 -> 100"
+            );
+            UiClock::advance_ms(&mut app.world.clock, 50);
+            UiApp::update_frame_monospace(app); // t=50ms
+            assert_true(
+                near(UiWorld::box_of(&app.world, anim_box).width, 150.0f32, 1.0f32),
+                "transition t=50ms -> 150"
+            );
+            UiClock::advance_ms(&mut app.world.clock, 60);
+            UiApp::update_frame_monospace(app); // t=110ms -> finished at 200 & transition removed
+            assert_true(
+                near(UiWorld::box_of(&app.world, anim_box).width, 200.0f32, 0.5f32),
+                "transition t=110ms -> 200"
+            );
+            assert_true(
+                not(Column::has(&app.world.transitions, anim_box)),
+                "completed transition removed"
+            );
 
-        // Exit transition (then_close = true): animates BgColor over 50ms then closes anim_box!
-        UiWorld::set_transition(&mut app.world, anim_box, Transition::closing(
-            TransitionProp::BgColor { from: Color::rgb(0u8, 0u8, 0u8), to: Color::rgb(200u8, 100u8, 50u8) },
-            50, EaseKind::EaseInOut
-        ));
-        UiApp::update_frame_monospace(app);
-        UiClock::advance_ms(&mut app.world.clock, 60);
-        UiApp::update_frame_monospace(app);
-        assert_true(UiWorld::is_hidden(&app.world, anim_box), "exit transition closed anim_box");
+            // Exit transition (then_close = true): animates BgColor over 50ms then closes anim_box!
+            UiWorld::set_transition(&mut app.world, anim_box, Transition::closing(
+                TransitionProp::BgColor {
+                    from: Color::rgb(0u8, 0u8, 0u8),
+                    to: Color::rgb(200u8, 100u8, 50u8)
+                },
+                50, EaseKind::EaseInOut
+            ));
+            UiApp::update_frame_monospace(app);
+            UiClock::advance_ms(&mut app.world.clock, 60);
+            UiApp::update_frame_monospace(app);
+            assert_true(
+                UiWorld::is_hidden(&app.world, anim_box),
+                "exit transition closed anim_box"
+            );
     };
     println("PASS: test_ecs_hiding_pruning_transitions_and_damage");
 }
@@ -403,23 +605,42 @@ fn test_ecs_hiding_pruning_transitions_and_damage() / Console {
 fn test_widget_behaviors() / Console {
     let mut app = UiApp::new(640.0f32, 400.0f32);
     defer { UiApp::close(app) };
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-        UiStyle::with_gap(UiStyle::with_padding(UiStyle::column(), Padding::all(12.0f32)), 10.0f32));
+    let root = UiWorld::spawn_node(
+        &mut app.world, Entity::none(),
+        UiStyle::with_gap(UiStyle::with_padding(UiStyle::column(), Padding::all(12.0f32)), 10.0f32)
+    );
 
     let btn = spawn_button(&mut app, root, "Submit");
     let tog = spawn_toggle(&mut app, root, false);
     let sld = spawn_slider(&mut app, root, 200.0f32, 0.0f32, 100.0f32, 25.0f32);
     let inp = spawn_text_input(&mut app, root, 180.0f32, "H");
     let sv = spawn_scroll_view(&mut app, root, 160.0f32, 40.0f32);
-    discard(UiWorld::spawn_node(&mut app.world, sv,
-        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(140.0f32)), SizingAxis::fixed(140.0f32))));
+    discard(UiWorld::spawn_node(
+        &mut app.world, sv,
+        UiStyle::with_height(
+            UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(140.0f32)),
+            SizingAxis::fixed(140.0f32)
+        )
+    ));
 
     let mut titles = Vec::new();
     Vec::push(&mut titles, "Tab A");
     Vec::push(&mut titles, "Tab B");
     let (tabs_root, tab_btns, tab_panels) = spawn_tabs(&mut app, root, &titles);
-    let p0_lbl = UiWorld::spawn_text(&mut app.world, *Vec::index(&tab_panels, 0), "Panel Zero", 14.0f32, Color::black());
-    let p1_lbl = UiWorld::spawn_text(&mut app.world, *Vec::index(&tab_panels, 1), "Panel One", 14.0f32, Color::black());
+    let p0_lbl = UiWorld::spawn_text(
+        &mut app.world,
+        *Vec::index(&tab_panels, 0),
+        "Panel Zero",
+        14.0f32,
+        Color::black()
+    );
+    let p1_lbl = UiWorld::spawn_text(
+        &mut app.world,
+        *Vec::index(&tab_panels, 1),
+        "Panel One",
+        14.0f32,
+        Color::black()
+    );
 
     let tip_popup = attach_tooltip(&mut app, btn, "Tooltip Info");
     let (modal_bd, _modal_dlg) = spawn_modal(&mut app, "Confirm Action");
@@ -439,12 +660,18 @@ fn test_widget_behaviors() / Console {
 
     UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
     UiApp::update_frame_monospace(&mut app);
-    assert_true(match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count == 1u32, None => false }, "button clicked once");
+    assert_true(
+        match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count == 1u32, None => false },
+        "button clicked once"
+    );
 
     // Button is now focused -> Enter activates it again!
     UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Enter, shift: false });
     UiApp::update_frame_monospace(&mut app);
-    assert_true(match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count == 2u32, None => false }, "button activated by Enter");
+    assert_true(
+        match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count == 2u32, None => false },
+        "button activated by Enter"
+    );
 
     // --- Toggle click + Space ---
     let rt = UiWorld::box_of(&app.world, tog);
@@ -452,10 +679,16 @@ fn test_widget_behaviors() / Console {
     UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
     UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
     UiApp::update_frame_monospace(&mut app);
-    assert_true(match(Column::get(&app.world.checked, tog)) { Some(c) => c.value, None => false }, "toggle flipped true on click");
+    assert_true(
+        match(Column::get(&app.world.checked, tog)) { Some(c) => c.value, None => false },
+        "toggle flipped true on click"
+    );
     UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Space, shift: false });
     UiApp::update_frame_monospace(&mut app);
-    assert_true(match(Column::get(&app.world.checked, tog)) { Some(c) => not(c.value), None => false }, "toggle flipped false on Space");
+    assert_true(
+        match(Column::get(&app.world.checked, tog)) { Some(c) => not(c.value), None => false },
+        "toggle flipped false on Space"
+    );
 
     // --- Slider straight-line drag sequence (DragStart -> DragMove -> DragEnd) ---
     let rs = UiWorld::box_of(&app.world, sld);
@@ -467,13 +700,19 @@ fn test_widget_behaviors() / Console {
     // Drag past DRAG_THRESHOLD to midpoint of travel (x = rs.x + 100 -> 50.0)
     UiApp::send_input(&mut app, RawInput::PointerMove { x: rs.x + 100.0f32, y: mid_y });
     UiApp::update_frame_monospace(&mut app);
-    let v_mid = match(Column::get(&app.world.sliders, sld)) { Some(s) => s.value, None => 0.0f32 - 1.0f32 };
+    let v_mid = match(Column::get(&app.world.sliders, sld)) {
+        Some(s) => s.value,
+        None => 0.0f32 - 1.0f32
+    };
     assert_true(near(v_mid, 50.0f32, 1.0f32), "slider dragged to ~50");
     // Drag to far right (clamps at 100.0) and release
     UiApp::send_input(&mut app, RawInput::PointerMove { x: rs.x + 220.0f32, y: mid_y });
     UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
     UiApp::update_frame_monospace(&mut app);
-    let v_end = match(Column::get(&app.world.sliders, sld)) { Some(s) => s.value, None => 0.0f32 - 1.0f32 };
+    let v_end = match(Column::get(&app.world.sliders, sld)) {
+        Some(s) => s.value,
+        None => 0.0f32 - 1.0f32
+    };
     assert_true(near(v_end, 100.0f32, 0.5f32), "slider clamped at 100");
 
     // --- TextInput typing + Backspace + Left + Insert + Delete ---
@@ -483,12 +722,21 @@ fn test_widget_behaviors() / Console {
     UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
     UiApp::send_input(&mut app, RawInput::TextChar { ch: 'i' });
     UiApp::send_input(&mut app, RawInput::TextChar { ch: '!' });
-    UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Backspace, shift: false }); // "Hi"
-    UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Left, shift: false });      // cursor at 1
-    UiApp::send_input(&mut app, RawInput::TextChar { ch: 'e' });                              // "Hei"
-    UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Delete, shift: false });    // "He"
+    UiApp::send_input(
+        &mut app,
+        RawInput::KeyDown { key: KeyCode::Backspace, shift: false }
+    ); // "Hi"
+    UiApp::send_input(
+        &mut app,
+        RawInput::KeyDown { key: KeyCode::Left, shift: false }
+    ); // cursor at 1
+    UiApp::send_input(&mut app, RawInput::TextChar { ch: 'e' }); // "Hei"
+    UiApp::send_input(&mut app, RawInput::KeyDown { key: KeyCode::Delete, shift: false }); // "He"
     UiApp::update_frame_monospace(&mut app);
-    let final_txt = match(Column::get(&app.world.text_inputs, inp)) { Some(ti) => clone(&ti.text), None => String::new() };
+    let final_txt = match(Column::get(&app.world.text_inputs, inp)) {
+        Some(ti) => clone(&ti.text),
+        None => String::new()
+    };
     assert_true(String::as_str(&final_txt) == "He", "TextInput edited cleanly to 'He'");
 
     // --- ScrollView wheel clamping ---
@@ -497,11 +745,17 @@ fn test_widget_behaviors() / Console {
     UiApp::send_input(&mut app, RawInput::Wheel { dx: 0.0f32, dy: 500.0f32 });
     UiApp::update_frame_monospace(&mut app);
     // content_h = 140, view h = 40 => max scroll = 100
-    let sy = match(Column::get(&app.world.scrolls, sv)) { Some(s) => s.offset_y, None => 0.0f32 - 1.0f32 };
+    let sy = match(Column::get(&app.world.scrolls, sv)) {
+        Some(s) => s.offset_y,
+        None => 0.0f32 - 1.0f32
+    };
     assert_true(near(sy, 100.0f32, 0.5f32), "ScrollView clamped at max 100");
     UiApp::send_input(&mut app, RawInput::Wheel { dx: 0.0f32, dy: 0.0f32 - 200.0f32 });
     UiApp::update_frame_monospace(&mut app);
-    let sy0 = match(Column::get(&app.world.scrolls, sv)) { Some(s) => s.offset_y, None => 0.0f32 - 1.0f32 };
+    let sy0 = match(Column::get(&app.world.scrolls, sv)) {
+        Some(s) => s.offset_y,
+        None => 0.0f32 - 1.0f32
+    };
     assert_true(near(sy0, 0.0f32, 0.5f32), "ScrollView clamped at min 0");
 
     // --- Tabs switching panels via disable_subtree / enable_subtree ---
@@ -513,7 +767,10 @@ fn test_widget_behaviors() / Console {
     UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
     UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
     UiApp::update_frame_monospace(&mut app);
-    assert_true(match(Column::get(&app.world.tabs, tabs_root)) { Some(t) => t.active == 1, None => false }, "ActiveTab == 1");
+    assert_true(
+        match(Column::get(&app.world.tabs, tabs_root)) { Some(t) => t.active == 1, None => false },
+        "ActiveTab == 1"
+    );
     assert_true(UiWorld::is_hidden(&app.world, p0_lbl), "Tab 0 panel disabled after switch");
     assert_true(not(UiWorld::is_hidden(&app.world, p1_lbl)), "Tab 1 panel enabled after switch");
 
@@ -522,7 +779,11 @@ fn test_widget_behaviors() / Console {
     UiWorld::open_subtree(&mut app.world, modal_bd);
     UiApp::update_frame_monospace(&mut app);
     assert_true(not(UiWorld::is_hidden(&app.world, modal_bd)), "modal opened");
-    discard(UiApp::deliver(&mut app, modal_bd, UiEvent::Key { key: KeyCode::Escape, shift: false }));
+    discard(UiApp::deliver(
+        &mut app,
+        modal_bd,
+        UiEvent::Key { key: KeyCode::Escape, shift: false }
+    ));
     UiApp::update_frame_monospace(&mut app);
     assert_true(UiWorld::is_hidden(&app.world, modal_bd), "modal closed on Escape");
 
@@ -536,28 +797,49 @@ fn test_widget_behaviors() / Console {
 fn test_rasterizer_full_scene_and_damage() / Console {
     let mut app = UiApp::new(640.0f32, 400.0f32);
     defer { UiApp::close(app) };
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
+    let root = UiWorld::spawn_node(
+        &mut app.world, Entity::none(),
         UiStyle::with_gap(
             UiStyle::with_padding(
-                UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(640.0f32)), SizingAxis::fixed(400.0f32)),
+                UiStyle::with_height(
+                    UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(640.0f32)),
+                    SizingAxis::fixed(400.0f32)
+                ),
                 Padding::all(16.0f32)
             ),
             12.0f32
-        ));
+        )
+    );
     UiWorld::set_bg(&mut app.world, root, UiBg::solid(Color::rgb(245u8, 247u8, 252u8)));
 
     // Header bar with rounded corners + border
-    let header = UiWorld::spawn_node(&mut app.world, root,
+    let header = UiWorld::spawn_node(
+        &mut app.world, root,
         UiStyle::with_padding(
             UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()),
             Padding::xy(14.0f32, 10.0f32)
-        ));
+        )
+    );
     UiWorld::set_bg(&mut app.world, header, UiBg::rounded(Color::rgb(42u8, 86u8, 198u8), 10.0f32));
-    UiWorld::set_border(&mut app.world, header, UiBorder::all(Color::rgb(25u8, 55u8, 140u8), 2u16, 10.0f32));
-    discard(UiWorld::spawn_text(&mut app.world, header, "Glorious Covey UI", 20.0f32, Color::white()));
+    UiWorld::set_border(
+        &mut app.world,
+        header,
+        UiBorder::all(Color::rgb(25u8, 55u8, 140u8), 2u16, 10.0f32)
+    );
+    discard(UiWorld::spawn_text(
+        &mut app.world,
+        header,
+        "Glorious Covey UI",
+        20.0f32,
+        Color::white()
+    ));
 
     // Row with Button, Toggle, Slider, TextInput
-    let controls = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_gap(UiStyle::row(), 14.0f32));
+    let controls = UiWorld::spawn_node(
+        &mut app.world,
+        root,
+        UiStyle::with_gap(UiStyle::row(), 14.0f32)
+    );
     let btn = spawn_button(&mut app, controls, "Run");
     discard(spawn_toggle(&mut app, controls, true));
     discard(spawn_slider(&mut app, controls, 180.0f32, 0.0f32, 100.0f32, 65.0f32));
@@ -565,10 +847,9 @@ fn test_rasterizer_full_scene_and_damage() / Console {
 
     // Load LiberationSans-Regular.ttf if present!
     let ttf_bytes = run_host(fn() -> Vec<u8> / {FileRead} {
-        match(fs::read("/tmp/unstable_covey/crates/static-ui-raster/fonts/LiberationSans-Regular.ttf")) {
-            Ok(b) => b,
-            Err(_) => Vec::new()
-        }
+        fs::read(
+            "/tmp/unstable_covey/crates/static-ui-raster/fonts/LiberationSans-Regular.ttf"
+        ) else { Vec::new() }
     });
     let ttf_opt = TtfFont::parse(ttf_bytes);
 
@@ -577,7 +858,14 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     let clear = Color::rgb(245u8, 247u8, 252u8);
     let mut canvas_builtin = Canvas::new(640, 400);
     let mut cache = GlyphCache::new(256);
-    let st_builtin = paint_cmds_full(&mut canvas_builtin, &app.world.output.cmds, &app.world.arena, None, &mut cache, clear);
+    let st_builtin = paint_cmds_full(
+        &mut canvas_builtin,
+        &app.world.output.cmds,
+        &app.world.arena,
+        None,
+        &mut cache,
+        clear
+    );
     assert_true(st_builtin.cmds_drawn > 5u64, "builtin scene drew >5 cmds");
 
     // Verify anti-aliased rounded corner pixel on header (header at x=16, y=16, r=10)
@@ -585,12 +873,18 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     let bg_px = pack_argb(clear);
     let hdr_px = pack_argb(Color::rgb(42u8, 86u8, 198u8));
     let mut aa_found = false;
-    for(0usize..12) { dy =>
-        for(0usize..12) { dx =>
-            let p = Canvas::pixel_at(&canvas_builtin, (hdr_r.x as usize) + dx, (hdr_r.y as usize) + dy);
-            if(p != bg_px and { p != hdr_px }) { aa_found = true };
-};
-};
+    for(0usize..12) {
+        dy =>
+            for(0usize..12) {
+                dx =>
+                    let p = Canvas::pixel_at(
+                        &canvas_builtin,
+                        (hdr_r.x as usize) + dx,
+                        (hdr_r.y as usize) + dy
+                    );
+                    if(p != bg_px and { p != hdr_px }) { aa_found = true };
+            };
+    };
     assert_true(aa_found, "antialiased rounded-rect corner pixels present");
 
     // Verify non-zero white text pixels inside header
@@ -616,12 +910,25 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     let mut clip_canvas = Canvas::new(64, 64);
     Canvas::clear_all(&mut clip_canvas, Color::black());
     let cg = Canvas::push_clip(&mut clip_canvas, Rect::new(10.0f32, 10.0f32, 20.0f32, 20.0f32));
-    Canvas::fill_rounded_rect(&mut clip_canvas, Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32),
-        Color::rgb(255u8, 0u8, 0u8), CornerRadius::zero(), Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32));
+    Canvas::fill_rounded_rect(
+        &mut clip_canvas, Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32),
+        Color::rgb(255u8, 0u8, 0u8),
+        CornerRadius::zero(),
+        Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32)
+    );
     Canvas::pop_clip(&mut clip_canvas, cg);
-    assert_true(Canvas::pixel_at(&clip_canvas, 5, 5) == pack_argb(Color::black()), "ClipGuard kept outside black");
-    assert_true(Canvas::pixel_at(&clip_canvas, 15, 15) == pack_argb(Color::rgb(255u8, 0u8, 0u8)), "ClipGuard drew inside red");
-    assert_true(Canvas::pixel_at(&clip_canvas, 35, 35) == pack_argb(Color::black()), "ClipGuard kept far outside black");
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 5, 5) == pack_argb(Color::black()),
+        "ClipGuard kept outside black"
+    );
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 15, 15) == pack_argb(Color::rgb(255u8, 0u8, 0u8)),
+        "ClipGuard drew inside red"
+    );
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 35, 35) == pack_argb(Color::black()),
+        "ClipGuard kept far outside black"
+    );
 
     // 4C. Test Damage-Rect-Only Repaint Matches Full Repaint BIT-FOR-BIT!
     // Mutate button color -> compute tight dirty_rects -> repaint ONLY damaged area on `canvas_builtin`,
@@ -630,19 +937,32 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     UiApp::update_frame_monospace(&mut app);
     assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "button restyle -> 1 dirty rect");
 
-    let st_dmg = paint_cmds_damaged(&mut canvas_builtin, &app.world.output.cmds, &app.world.arena,
-        None, &mut cache, clear, &app.world.output.dirty_rects);
+    let st_dmg = paint_cmds_damaged(
+        &mut canvas_builtin, &app.world.output.cmds, &app.world.arena,
+        None, &mut cache, clear, &app.world.output.dirty_rects
+    );
     assert_true(st_dmg.cmds_skipped > 0u64, "damaged paint skipped untouched commands");
-    assert_true(st_dmg.pixels_touched < 20000u64, "damaged paint touched tiny fraction of 256k pixels");
+    assert_true(
+        st_dmg.pixels_touched < 20000u64,
+        "damaged paint touched tiny fraction of 256k pixels"
+    );
 
     let mut canvas_ref = Canvas::new(640, 400);
-    discard(paint_cmds_full(&mut canvas_ref, &app.world.output.cmds, &app.world.arena, None, &mut cache, clear));
+    discard(paint_cmds_full(
+        &mut canvas_ref,
+        &app.world.output.cmds,
+        &app.world.arena,
+        None,
+        &mut cache,
+        clear
+    ));
     let mut diffs = 0usize;
-    for(0usize..640 * 400) { pi =>
-        if(*Vec::index(&canvas_builtin.pixels, pi) != *Vec::index(&canvas_ref.pixels, pi)) {
-            diffs = diffs + 1;
-        };
-};
+    for(0usize..640 * 400) {
+        pi =>
+            if(*Vec::index(&canvas_builtin.pixels, pi) != *Vec::index(&canvas_ref.pixels, pi)) {
+                diffs = diffs + 1;
+            };
+    };
     assert_true(diffs == 0, "paint_cmds_damaged matches paint_cmds_full BIT-FOR-BIT!");
 
     // 4D. Test Real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU GlyphCache + PPM export!
@@ -650,11 +970,25 @@ fn test_rasterizer_full_scene_and_damage() / Console {
         &Some(font) =>
             let mut canvas_ttf = Canvas::new(640, 400);
             let mut ttf_cache = GlyphCache::new(256);
-            discard(paint_cmds_full(&mut canvas_ttf, &app.world.output.cmds, &app.world.arena, Some(font), &mut ttf_cache, clear));
+            discard(paint_cmds_full(
+                &mut canvas_ttf,
+                &app.world.output.cmds,
+                &app.world.arena,
+                Some(font),
+                &mut ttf_cache,
+                clear
+            ));
             assert_true(ttf_cache.misses >= 10u64, "TTF rasterized >= 10 unique glyphs");
             // Second paint should hit LRU glyph cache!
             let hits_before = ttf_cache.hits;
-            discard(paint_cmds_full(&mut canvas_ttf, &app.world.output.cmds, &app.world.arena, Some(font), &mut ttf_cache, clear));
+            discard(paint_cmds_full(
+                &mut canvas_ttf,
+                &app.world.output.cmds,
+                &app.world.arena,
+                Some(font),
+                &mut ttf_cache,
+                clear
+            ));
             assert_true(ttf_cache.hits > hits_before, "TTF LRU GlyphCache served cached glyphs");
 
             // Verify non-zero TTF text pixels in header
@@ -692,22 +1026,31 @@ fn test_rasterizer_full_scene_and_damage() / Console {
 // =========================================================================
 
 fn populate_27_interactive_widgets(app: &mut UiApp) -> Entity {
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-        UiStyle::with_gap(UiStyle::column(), 4.0f32));
-    for(0..9) { i =>
-        let row = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_gap(UiStyle::row(), 6.0f32));
-        discard(spawn_button(app, row, "Btn"));
-        discard(spawn_toggle(app, row, i % 2 == 0));
-        discard(spawn_slider(app, row, 120.0f32, 0.0f32, 100.0f32, 50.0f32));
-};
+    let root = UiWorld::spawn_node(
+        &mut app.world, Entity::none(),
+        UiStyle::with_gap(UiStyle::column(), 4.0f32)
+    );
+    for(0..9) {
+        i =>
+            let row = UiWorld::spawn_node(
+                &mut app.world,
+                root,
+                UiStyle::with_gap(UiStyle::row(), 6.0f32)
+            );
+            discard(spawn_button(app, row, "Btn"));
+            discard(spawn_toggle(app, row, i % 2 == 0));
+            discard(spawn_slider(app, row, 120.0f32, 0.0f32, 100.0f32, 50.0f32));
+    };
     root
 }
 
+fn close_opt_ui_app(opt: Option<UiApp>) {
+    let a = opt else { return((), @close_opt_ui_app) };
+    UiApp::close(a)
+}
+
 fn put_ui_app(slot: &mut Option<UiApp>, next: UiApp) {
-    match(replace(slot, Some(next))) {
-        Some(old) => UiApp::close(old),
-        None => ()
-    }
+    close_opt_ui_app(replace(slot, Some(next)))
 }
 
 fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
@@ -715,65 +1058,79 @@ fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
     // (using linear `Option<UiApp>` + `replace` + `UiApp::reset` + `defer` teardown)
     let mut slot: Option<UiApp> = Some(UiApp::new(640.0f32, 400.0f32));
     defer {
-        match(replace(&mut slot, None)) {
-            Some(a) => UiApp::close(a),
-            None => ()
-        }
+        close_opt_ui_app(replace(&mut slot, None))
     };
-    for(0..150) { _ =>
-        let mut app = match(replace(&mut slot, None)) {
-            Some(a) => a,
-            None => abort("missing UiApp in slot")
-        };
-        discard(populate_27_interactive_widgets(&mut app));
-        UiApp::update_frame_monospace(&mut app);
-        let n_active = UiApp::active_behavior_count(&app);
-        put_ui_app(&mut slot, UiApp::reset(app, 640.0f32, 400.0f32));
-        assert_true(n_active == 27, "27 active suspended widget fibers before reset");
-};
+    for(0..150) {
+        _ =>
+            let mut app = replace(&mut slot, None) else { abort("missing UiApp in slot") };
+            discard(populate_27_interactive_widgets(&mut app));
+            UiApp::update_frame_monospace(&mut app);
+            let n_active = UiApp::active_behavior_count(&app);
+            put_ui_app(&mut slot, UiApp::reset(app, 640.0f32, 400.0f32));
+            assert_true(n_active == 27, "27 active suspended widget fibers before reset");
+    };
 
     // Part B: 100 UiApp::scope cycles x 27 active suspended widgets = 2,700 more fiber lifecycles
     // (Total = 250 full UiApp rebuilds with 27 suspended widget fibers each!)
-    for(0..100) { _ =>
-        let count = UiApp::scope(640.0f32, 400.0f32) { scoped_app =>
-            discard(populate_27_interactive_widgets(scoped_app));
-            UiApp::update_frame_monospace(scoped_app);
-            UiApp::active_behavior_count(scoped_app)
-        };
-        assert_true(count == 27, "27 active suspended widget fibers inside scope");
-};
+    for(0..100) {
+        _ =>
+            let count = UiApp::scope(640.0f32, 400.0f32) {
+                scoped_app =>
+                    discard(populate_27_interactive_widgets(scoped_app));
+                    UiApp::update_frame_monospace(scoped_app);
+                    UiApp::active_behavior_count(scoped_app)
+            };
+            assert_true(count == 27, "27 active suspended widget fibers inside scope");
+    };
 
     // Part C: 100 subtree despawn + reset_in_place cycles x 27 active suspended widgets
-    UiApp::scope(640.0f32, 400.0f32) { live_app =>
-        for(0..100) { _ =>
-            let panel = populate_27_interactive_widgets(live_app);
-            UiApp::update_frame_monospace(live_app);
-            assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before despawn_subtree");
-            UiApp::despawn_subtree(live_app, panel);
-            assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after despawn_subtree");
-            assert_true(not(UiWorld::is_alive(&live_app.world, panel)), "despawned panel is no longer alive");
-};
-        for(0..50) { _ =>
-            discard(populate_27_interactive_widgets(live_app));
-            UiApp::update_frame_monospace(live_app);
-            assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before reset_in_place");
-            UiApp::reset_in_place(live_app, 640.0f32, 400.0f32);
-            assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after reset_in_place");
-}
+    UiApp::scope(640.0f32, 400.0f32) {
+        live_app =>
+            for(0..100) {
+                _ =>
+                    let panel = populate_27_interactive_widgets(live_app);
+                    UiApp::update_frame_monospace(live_app);
+                    assert_true(
+                        UiApp::active_behavior_count(live_app) == 27,
+                        "27 active fibers before despawn_subtree"
+                    );
+                    UiApp::despawn_subtree(live_app, panel);
+                    assert_true(
+                        UiApp::active_behavior_count(live_app) == 0,
+                        "0 active fibers after despawn_subtree"
+                    );
+                    assert_true(
+                        not(UiWorld::is_alive(&live_app.world, panel)),
+                        "despawned panel is no longer alive"
+                    );
+            };
+            for(0..50) {
+                _ =>
+                    discard(populate_27_interactive_widgets(live_app));
+                    UiApp::update_frame_monospace(live_app);
+                    assert_true(
+                        UiApp::active_behavior_count(live_app) == 27,
+                        "27 active fibers before reset_in_place"
+                    );
+                    UiApp::reset_in_place(live_app, 640.0f32, 400.0f32);
+                    assert_true(
+                        UiApp::active_behavior_count(live_app) == 0,
+                        "0 active fibers after reset_in_place"
+                    );
+            }
     };
     println("PASS: test_issue20_uiapp_rebuild_no_fiber_leak");
 }
 
 fn test_issue20_defer_runs_on_cancel() / Console {
     let cleanups = Shared::new(0i64);
-    let read_cleanups = fn(m: &Shared<i64>) -> i64 { with_shared_mut(m, fn(v: &mut i64) -> i64 { *v }) };
+    let read_cleanups = fn(m: &Shared<i64>) -> i64 {
+        with_shared_mut(m, fn(v: &mut i64) -> i64 { *v })
+    };
 
     let mut slot: Option<UiApp> = Some(UiApp::new(640.0f32, 400.0f32));
     defer {
-        match(replace(&mut slot, None)) {
-            Some(a) => UiApp::close(a),
-            None => ()
-        }
+        close_opt_ui_app(replace(&mut slot, None))
     };
 
     // Helper scope operating on the live UiApp in `slot`
@@ -824,20 +1181,36 @@ fn test_issue20_defer_runs_on_cancel() / Console {
 
             // 1. UiApp::despawn_subtree cancels BOTH sub_panel and sub_child immediately!
             UiApp::despawn_subtree(app, sub_panel);
-            assert_true(read_cleanups(&cleanups) == 2, "defer ran for both parent & nested child on despawn_subtree");
-            assert_true(UiApp::active_behavior_count(app) == 3, "3 behaviors remain after despawn_subtree");
-            assert_true(not(UiWorld::is_alive(&app.world, sub_panel)) and { not(UiWorld::is_alive(&app.world, sub_child)) }, "subtree entities marked dead");
+            assert_true(
+                read_cleanups(&cleanups) == 2,
+                "defer ran for both parent & nested child on despawn_subtree"
+            );
+            assert_true(
+                UiApp::active_behavior_count(app) == 3,
+                "3 behaviors remain after despawn_subtree"
+            );
+            assert_true(
+                not(UiWorld::is_alive(&app.world, sub_panel))
+                    and { not(UiWorld::is_alive(&app.world, sub_child)) },
+                "subtree entities marked dead"
+            );
 
             // 2. UiApp::close_behaviors_for cancels sibling's fiber while keeping sibling alive!
             UiApp::close_behaviors_for(app, sibling);
             assert_true(read_cleanups(&cleanups) == 3, "defer ran on close_behaviors_for");
-            assert_true(UiWorld::is_alive(&app.world, sibling), "close_behaviors_for keeps entity alive");
+            assert_true(
+                UiWorld::is_alive(&app.world, sibling),
+                "close_behaviors_for keeps entity alive"
+            );
             assert_true(UiApp::active_behavior_count(app) == 2, "2 behaviors remain");
 
             // 3. Direct UiWorld::despawn_subtree is reaped on next update_frame!
             UiWorld::despawn_subtree(&mut app.world, lazy_dead);
             UiApp::update_frame_monospace(app);
-            assert_true(read_cleanups(&cleanups) == 4, "defer ran when step_behaviors reaped dead entity");
+            assert_true(
+                read_cleanups(&cleanups) == 4,
+                "defer ran when step_behaviors reaped dead entity"
+            );
             assert_true(UiApp::active_behavior_count(app) == 1, "1 behavior remains");
             (sub_panel, sub_child, sibling, lazy_dead),
         &mut None => abort("missing UiApp")
@@ -845,10 +1218,7 @@ fn test_issue20_defer_runs_on_cancel() / Console {
     discard(sub_panel); discard(sub_child); discard(sibling); discard(lazy_dead);
 
     // 4. UiApp::reset cancels survivor's suspended fiber before returning fresh app!
-    let old_app = match(replace(&mut slot, None)) {
-        Some(a) => a,
-        None => abort("missing UiApp before reset")
-    };
+    let old_app = replace(&mut slot, None) else { abort("missing UiApp before reset") };
     let mut fresh_app = UiApp::reset(old_app, 640.0f32, 400.0f32);
     // Attach one more fiber on the reset app and verify UiApp::close cancels it!
     let fresh_ent = UiWorld::spawn_node(&mut fresh_app.world, Entity::none(), UiStyle::row());
@@ -860,36 +1230,43 @@ fn test_issue20_defer_runs_on_cancel() / Console {
     });
     UiApp::update_frame_monospace(&mut fresh_app);
     put_ui_app(&mut slot, fresh_app);
-    assert_true(read_cleanups(&cleanups) == 5, "defer ran on UiApp::reset and fresh fiber still suspended");
+    assert_true(
+        read_cleanups(&cleanups) == 5,
+        "defer ran on UiApp::reset and fresh fiber still suspended"
+    );
 
     // 5. Explicit UiApp::close cancels the remaining fresh fiber!
-    match(replace(&mut slot, None)) {
-        Some(a) => UiApp::close(a),
-        None => ()
-    };
+    close_opt_ui_app(replace(&mut slot, None));
     assert_true(read_cleanups(&cleanups) == 6, "defer ran on UiApp::close");
     println("PASS: test_issue20_defer_runs_on_cancel");
 }
 
 fn test_issue20_scoped_uiapp() / Console {
     let cleanups = Shared::new(0i64);
-    let read_cleanups = fn(m: &Shared<i64>) -> i64 { with_shared_mut(m, fn(v: &mut i64) -> i64 { *v }) };
+    let read_cleanups = fn(m: &Shared<i64>) -> i64 {
+        with_shared_mut(m, fn(v: &mut i64) -> i64 { *v })
+    };
 
     // 1. Normal return from UiApp::scope returns computed value & runs fiber defers
     let c1 = share(&cleanups);
-    let clicks = UiApp::scope(800.0f32, 600.0f32) { app =>
-        let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
-        let btn = spawn_button(app, root, "Scoped");
-        let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
-        UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-            defer { with_shared_mut(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
-            discard(on_any(&mut cx, EV_CLICK));
-            cx
-        });
-        UiApp::update_frame_monospace(app);
-        discard(UiApp::deliver(app, btn, UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn }));
-        UiApp::update_frame_monospace(app);
-        match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count as i64, None => 0i64 }
+    let clicks = UiApp::scope(800.0f32, 600.0f32) {
+        app =>
+            let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
+            let btn = spawn_button(app, root, "Scoped");
+            let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+            UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { with_shared_mut(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+            UiApp::update_frame_monospace(app);
+            discard(UiApp::deliver(
+                app,
+                btn,
+                UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn }
+            ));
+            UiApp::update_frame_monospace(app);
+            match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count as i64, None => 0i64 }
     };
     assert_true(clicks == 1i64, "UiApp::scope returned computed value");
     assert_true(read_cleanups(&cleanups) == 1i64, "UiApp::scope ran fiber defer on normal exit");
@@ -897,18 +1274,19 @@ fn test_issue20_scoped_uiapp() / Console {
     // 2. Early exit from inside UiApp::scope STILL closes UiApp & runs fiber defers!
     let c2 = share(&cleanups);
     let early_val = @early {
-        UiApp::scope(800.0f32, 600.0f32) { app =>
-            let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
-            discard(spawn_button(app, root, "EarlyBtn"));
-            let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
-            UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-                defer { with_shared_mut(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
-                discard(on_any(&mut cx, EV_CLICK));
-                cx
-            });
-            UiApp::update_frame_monospace(app);
-            return(77i64, @early);
-            0i64
+        UiApp::scope(800.0f32, 600.0f32) {
+            app =>
+                let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
+                discard(spawn_button(app, root, "EarlyBtn"));
+                let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+                UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                    defer { with_shared_mut(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
+                    discard(on_any(&mut cx, EV_CLICK));
+                    cx
+                });
+                UiApp::update_frame_monospace(app);
+                return(77i64, @early);
+                0i64
         }
     };
     assert_true(early_val == 77i64, "UiApp::scope propagated early exit value");
@@ -922,7 +1300,10 @@ fn test_utf8_decoding() / Console {
     Vec::push(&mut b, 65u8);
     Vec::push(&mut b, 194u8); Vec::push(&mut b, 183u8);
     Vec::push(&mut b, 226u8); Vec::push(&mut b, 128u8); Vec::push(&mut b, 148u8);
-    Vec::push(&mut b, 240u8); Vec::push(&mut b, 159u8); Vec::push(&mut b, 152u8); Vec::push(&mut b, 128u8);
+    Vec::push(&mut b, 240u8);
+    Vec::push(&mut b, 159u8);
+    Vec::push(&mut b, 152u8);
+    Vec::push(&mut b, 128u8);
     Vec::push(&mut b, 255u8); // invalid byte -> U+FFFD
     let n = Vec::len(&b);
     let (c0, s0) = decode_utf8_at(&b, 0usize, n);
@@ -939,53 +1320,71 @@ fn test_utf8_decoding() / Console {
 }
 
 fn test_dropdown_widget() / Console {
-    UiApp::scope(400.0f32, 300.0f32) { app =>
-        let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-            UiStyle::with_padding(UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(400.0f32)), SizingAxis::fixed(300.0f32)), Padding::all(16.0f32)));
-        let mut opts: Vec<String> = Vec::new();
-        Vec::push(&mut opts, String::from("720p"));
-        Vec::push(&mut opts, String::from("1080p"));
-        Vec::push(&mut opts, String::from("1440p"));
-        let dd = spawn_dropdown(app, root, SizingAxis::fixed(180.0f32), &opts, 0usize);
-        UiApp::update_frame_monospace(app);
-        assert_true(not(dropdown_is_open(app, dd)), "dropdown starts closed");
-        assert_true(dropdown_selected(app, dd) == 0usize, "dropdown initial index 0");
+    UiApp::scope(400.0f32, 300.0f32) {
+        app =>
+            let root = UiWorld::spawn_node(
+                &mut app.world, Entity::none(),
+                UiStyle::with_padding(
+                    UiStyle::with_height(
+                        UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(400.0f32)),
+                        SizingAxis::fixed(300.0f32)
+                    ),
+                    Padding::all(16.0f32)
+                )
+            );
+            let mut opts: Vec<String> = Vec::new();
+            Vec::push(&mut opts, String::from("720p"));
+            Vec::push(&mut opts, String::from("1080p"));
+            Vec::push(&mut opts, String::from("1440p"));
+            let dd = spawn_dropdown(app, root, SizingAxis::fixed(180.0f32), &opts, 0usize);
+            UiApp::update_frame_monospace(app);
+            assert_true(not(dropdown_is_open(app, dd)), "dropdown starts closed");
+            assert_true(dropdown_selected(app, dd) == 0usize, "dropdown initial index 0");
 
-        // Click trigger to open popup
-        let trig = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => s.trigger, None => Entity::none() };
-        let tr = UiWorld::box_of(&app.world, trig);
-        let tx = tr.x + tr.width * 0.5f32;
-        let ty = tr.y + tr.height * 0.5f32;
-        UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
-        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
-        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
-        UiApp::update_frame_monospace(app);
-        assert_true(dropdown_is_open(app, dd), "dropdown opens on trigger click");
+            // Click trigger to open popup
+            let trig = match(Column::get(&app.world.dropdowns, dd)) {
+                Some(s) => s.trigger,
+                None => Entity::none()
+            };
+            let tr = UiWorld::box_of(&app.world, trig);
+            let tx = tr.x + tr.width * 0.5f32;
+            let ty = tr.y + tr.height * 0.5f32;
+            UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
+            UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+            UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+            UiApp::update_frame_monospace(app);
+            assert_true(dropdown_is_open(app, dd), "dropdown opens on trigger click");
 
-        // Click 2nd item ("1080p")
-        let item1 = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => *Vec::index(&s.items, 1usize), None => Entity::none() };
-        let ir = UiWorld::box_of(&app.world, item1);
-        let ix = ir.x + ir.width * 0.5f32;
-        let iy = ir.y + ir.height * 0.5f32;
-        UiApp::send_input(app, RawInput::PointerMove { x: ix, y: iy });
-        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
-        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
-        UiApp::update_frame_monospace(app);
-        assert_true(dropdown_selected(app, dd) == 1usize, "dropdown selected item 1");
-        assert_true(dropdown_change_count(app, dd) == 1u32, "dropdown change_count incremented");
-        assert_true(not(dropdown_is_open(app, dd)), "dropdown closes after selection");
+            // Click 2nd item ("1080p")
+            let item1 = match(Column::get(&app.world.dropdowns, dd)) {
+                Some(s) => *Vec::index(&s.items, 1usize),
+                None => Entity::none()
+            };
+            let ir = UiWorld::box_of(&app.world, item1);
+            let ix = ir.x + ir.width * 0.5f32;
+            let iy = ir.y + ir.height * 0.5f32;
+            UiApp::send_input(app, RawInput::PointerMove { x: ix, y: iy });
+            UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+            UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+            UiApp::update_frame_monospace(app);
+            assert_true(dropdown_selected(app, dd) == 1usize, "dropdown selected item 1");
+            assert_true(
+                dropdown_change_count(app, dd) == 1u32,
+                "dropdown change_count incremented"
+            );
+            assert_true(not(dropdown_is_open(app, dd)), "dropdown closes after selection");
 
-        // Re-open and click outside to dismiss
-        UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
-        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
-        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
-        UiApp::update_frame_monospace(app);
-        assert_true(dropdown_is_open(app, dd), "dropdown re-opens on trigger click");
-        UiApp::send_input(app, RawInput::PointerMove { x: 380.0f32, y: 280.0f32 });
-        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
-        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
-        UiApp::update_frame_monospace(app);
-        assert_true(not(dropdown_is_open(app, dd)), "dropdown closes on click outside");
+            // Re-open and click outside to dismiss
+            UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
+            UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+            UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+            UiApp::update_frame_monospace(app);
+            assert_true(dropdown_is_open(app, dd), "dropdown re-opens on trigger click");
+            UiApp::send_input(app, RawInput::PointerMove { x: 380.0f32, y: 280.0f32 });
+            UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+            UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+            UiApp::update_frame_monospace(app);
+            assert_true(not(dropdown_is_open(app, dd)), "dropdown closes on click outside");
     };
     println("PASS: test_dropdown_widget");
 }

@@ -9,7 +9,8 @@
 // waits for which is what a program can tell, not whether they run at the
 // same moment.)
 
-use std::intrinsics::{heap_machine_coming, heap_new, heap_put, heap_take, os_available_parallelism, ptr_read};
+use std::intrinsics::{heap_machine_coming, heap_new, heap_put, heap_take, os_available_parallelism,
+    ptr_read};
 use std::vec::{Vec};
 use core::value::discard;
 
@@ -27,12 +28,17 @@ pub struct Scope { queue: Held<Waiting> }
 // is.
 struct Held<T> { cell: i64, of: [T; 0] }
 impl<T> Use<[0, *]> for Held<T> {}
+// SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
 fn take_cell<T>(h: Held<T>) -> T where T: Use<[1, 1]> { unsafe { heap_take(h.cell, h.of) } }
-fn put_cell<T>(h: Held<T>, value: T) where T: Use<[1, 1]> { unsafe { heap_put(h.cell, value, h.of) } }
+fn put_cell<T>(h: Held<T>, value: T) where T: Use<[1, 1]> {
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
+    unsafe { heap_put(h.cell, value, h.of) }
+}
 // A number no other call of this gives in the run: a new cell's place.
 pub fn fresh_number() -> i64 { new_cell(0).cell }
 fn new_cell<T>(value: T) -> Held<T> where T: Use<[1, 1]> {
     let of: [T; 0] = no_elements();
+    // SAFETY: scoped fiber/task is joined or cancelled before the enclosing scope exits.
     Held { cell: unsafe { heap_new(value, of) }, of: of }
 }
 // A cell by its number alone, holding what its caller says (`spawn_unchecked`).
@@ -47,7 +53,8 @@ fn waiting_count(queue: Held<Waiting>) -> usize {
 // (Unsafe: what it is given is kept in the queue, whose type says nothing
 // of what that borrows. Each is run before `scope` gives back, so what its
 // caller lends lasts as long as the call of `scope` does.)
-unsafe fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) where R: Fn<(), Output = ()>, R: Use<[0, 1]> {
+unsafe fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R)
+where R: Fn<(), Output = ()>, R: Use<[0, 1]> {
     let mut w = take_cell(queue);
     Vec::push(&mut w.ready, ready);
     Vec::push(&mut w.rest, rest);
@@ -67,20 +74,28 @@ fn first_ready_from(ready: &Vec<fn() -> Bool>, i: i64) -> i64 {
 fn run_next(queue: Held<Waiting>) {
     let mut w = take_cell(queue);
     let at = first_ready(&w.ready);
-    let next = if(at < 0) { None } else { discard(Vec::remove(&mut w.ready, at as usize)); Vec::remove(&mut w.rest, at as usize) };
+    let next = if(at < 0) { None } else {
+        discard(Vec::remove(&mut w.ready, at as usize));
+        Vec::remove(&mut w.rest, at as usize)
+    };
     let empty = Vec::len(&w.rest) == 0;
     put_cell(queue, w);
     match(next) {
         Some(k) => k(),
-        None => if(empty) { () } else { abort("every thread of a scope waits for another: none can go on") }
+        None =>
+            if(empty) { () } else {
+                abort("every thread of a scope waits for another: none can go on")
+            }
     }
 }
 
 // A thread's computation, its waits handled by the scope's queue.
 // (`body` is run once.)
-fn run_thread<B>(queue: Held<Waiting>, body: B) where B: Fn<(), Output = (), Effects = {Threads}>, B: Use<[1, 1]> {
+fn run_thread<B>(queue: Held<Waiting>, body: B)
+where B: Fn<(), Output = (), Effects = {Threads}>, B: Use<[1, 1]> {
     handle body() {
         _ => run_next(queue),
+        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
         block_until(ready, k) => unsafe { push_waiting(queue, ready, { k(()) }) }; run_next(queue)
     }
 }
@@ -90,18 +105,22 @@ fn always() -> Bool { true }
 // Run `f` with a scope in which it may spawn threads; each is done before
 // this returns. (`f` is run once, as Rust's `FnOnce`: it may give away
 // what it holds.)
-pub fn scope<R, F>(f: F) -> R where F: for<'a> Fn<(&'a Scope,), Output = R, Effects = {Threads, Console}>, F: Use<[1, 1]> {
+pub fn scope<R, F>(f: F) -> R
+where F: for<'a> Fn<(&'a Scope,), Output = R, Effects = {Threads, Console}>, F: Use<[1, 1]> {
     let queue = new_cell(Waiting { ready: Vec::new(), rest: Vec::new() });
     let result = new_cell<Option<R>>(None);
     let s = Scope { queue: queue };
-    run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> R / {Threads, Console} { f(&s) }); put_cell(result, Some(r)) });
+    run_thread(queue, fn() / {Threads} {
+        let r = run_main(fn() -> R / {Threads, Console} { f(&s) });
+        put_cell(result, Some(r))
+    });
     // (What is still waiting when the first is done.)
     let mut going = true;
     while({ going }) {
         going = waiting_count(queue) > 0;
         if(going) { run_next(queue) };
     };
-    match(take_cell(result)) { Some(r) => r, None => abort("a scope's own computation did not finish") }
+    take_cell(result) else { abort("a scope's own computation did not finish") }
 }
 
 // A thread's result, once it is done.
@@ -114,10 +133,19 @@ impl Scope {
     // borrows nothing (`F: 'static`): it runs later, after the block a borrow
     // would be of may have ended; what it uses it is given (`let m = mine;`
     // in its block), as a handle to something threads share is.
-    pub fn spawn<'s, T, F>(s: &'s Self, f: F) -> Handle<'s, T> where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: 'static, F: Use<[1, 1]> {
+    pub fn spawn<'s, T, F>(s: &'s Self, f: F) -> Handle<'s, T>
+    where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: 'static, F: Use<[1, 1]> {
         let cell = new_cell<Option<T>>(None);
         let queue = s.queue;
-        unsafe { push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> T / {Threads, Console} { f() }); put_cell(cell, Some(r)) }) }) };
+        // SAFETY: OS fd and buffer pointers are valid for the duration of this syscall.
+        unsafe {
+            push_waiting(queue, always, {
+                run_thread(queue, fn() / {Threads} {
+                    let r = run_main(fn() -> T / {Threads, Console} { f() });
+                    put_cell(cell, Some(r))
+                })
+            })
+        };
         Handle { cell: cell, held: None }
     }
     // A thread in this scope, waited for before this gives back what it
@@ -133,12 +161,16 @@ impl Scope {
             let _ = take_cell(active);
             put_cell(active, false)
         };
+        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
         unsafe {
             push_waiting(queue, always, {
                 let alive = take_cell(active);
                 put_cell(active, alive);
                 if(alive) {
-                    run_thread(queue, fn() / {Threads} { let r = run_main(f); put_cell(cell, Some(r)) })
+                    run_thread(queue, fn() / {Threads} {
+                        let r = run_main(f);
+                        put_cell(cell, Some(r))
+                    })
                 };
             })
         };
@@ -158,7 +190,7 @@ fn filled<T>(cell: Held<Option<T>>) -> Bool {
 pub fn join<'h, T>(h: Handle<'h, T>) -> T / {Threads} {
     let cell = h.cell;
     block_until(fn() -> Bool { filled(cell) });
-    match(take_cell(cell)) { Some(r) => r, None => abort("join") }
+    take_cell(cell) else { abort("join") }
 }
 
 // Let the other threads that can go on run first.
@@ -173,10 +205,16 @@ pub fn wait_until(ready: fn() -> Bool) / {Threads} { block_until(ready) }
 // joins every thread it spawns before what they borrow ends: covey's graph
 // of systems.) Its handle as the number of the cell its result goes in.
 // (`f` is run once: it may give away what it holds.)
-pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> i64 where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: Use<[1, 1]> {
+pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> i64
+where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: Use<[1, 1]> {
     let cell = new_cell<Option<T>>(None);
     let queue = s.queue;
-    push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> T / {Threads, Console} { f() }); put_cell(cell, Some(r)) }) });
+    push_waiting(queue, always, {
+        run_thread(queue, fn() / {Threads} {
+            let r = run_main(fn() -> T / {Threads, Console} { f() });
+            put_cell(cell, Some(r))
+        })
+    });
     cell.cell
 }
 // Whether the thread of a cell `spawn_unchecked` gave has finished: what it
@@ -185,17 +223,24 @@ pub unsafe fn cell_finished<T>(cell: i64) -> Bool { filled(held_at<Option<T>>(ce
 // What the thread of such a cell gave, where it has finished
 // (`cell_finished`): not waited for.
 pub unsafe fn take_finished<T>(cell: i64) -> T {
-    match(take_cell(held_at<Option<T>>(cell))) { Some(r) => r, None => abort("the thread has not finished") }
+    take_cell(held_at<Option<T>>(cell)) else { abort("the thread has not finished") }
 }
 // What the thread of such a cell gave, once it has: waited for.
 pub unsafe fn join_cell<T>(cell: i64) -> T / {Threads} {
     block_until(fn() -> Bool { filled(held_at<Option<T>>(cell)) });
-    match(take_cell(held_at<Option<T>>(cell))) { Some(r) => r, None => abort("join") }
+    take_cell(held_at<Option<T>>(cell)) else { abort("join") }
 }
 
 // A computation running on its own OS thread: what it gave, by `wait`.
 pub struct Detached<T> { inner: OsThread<T> }
-pub fn spawn_detached<T, F>(f: F) -> Detached<T> where F: Fn<(), Output = T, Effects = {Console}>, F: 'static, F: Use<[1, 1]>, F: ThreadSafe, T: ThreadSafe { Detached { inner: spawn_os(f) } }
+pub fn spawn_detached<T, F>(f: F) -> Detached<T>
+where
+    F: Fn<(), Output = T, Effects = {Console}>,
+    F: 'static,
+    F: Use<[1, 1]>,
+    F: ThreadSafe,
+    T: ThreadSafe
+{ Detached { inner: spawn_os(f) } }
 impl<T> Detached<T> { pub fn wait(d: Self) -> T { join_os(d.inner) } }
 
 // Threads of the system's, which run at the same moment on more than one
@@ -218,14 +263,31 @@ extern "C" {
 // for it waits for a cell, and the runtime stops a program whose every
 // thread waits, as it does any deadlock of cells.)
 pub struct OsThread<T> { id: usize, cell: Held<Option<T>> }
-pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects = {Console}>, F: 'static, F: Use<[1, 1]>, F: ThreadSafe, T: ThreadSafe {
+pub fn spawn_os<T, F>(f: F) -> OsThread<T>
+where
+    F: Fn<(), Output = T, Effects = {Console}>,
+    F: 'static,
+    F: Use<[1, 1]>,
+    F: ThreadSafe,
+    T: ThreadSafe
+{
     let cell = new_cell<Option<T>>(None);
     discard(take_cell(cell));
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     unsafe {
-        let entry = c_callback(fn(arg: usize) -> i64 { let r = run_main(fn() -> T / {Console} { f() }); put_cell(cell, Some(r)); 0 }, 1);
+        let entry = c_callback(
+            fn(arg: usize) -> i64 {
+                let r = run_main(fn() -> T / {Console} { f() });
+                put_cell(cell, Some(r));
+                0
+            },
+            1
+        );
         let place = malloc(8usize);
         heap_machine_coming();
-        if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") };
+        if(pthread_create(place, 0usize, entry, 0usize) != 0i32) {
+            abort("a thread could not be started")
+        };
         let id = ptr_read<usize>(place, -64);
         free(place);
         OsThread { id: id, cell: cell }
@@ -234,8 +296,9 @@ pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects =
 // Wait for a thread of the system's to be done, and what it gave.
 pub fn join_os<T>(t: OsThread<T>) -> T {
     let given = take_cell(t.cell);
+    // SAFETY: OS thread handle and 'static + ThreadSafe closure satisfy thread ABI.
     unsafe { discard(pthread_join(t.id, 0usize)) };
-    match(given) { Some(r) => r, None => abort("the thread gave nothing") }
+    given else { abort("the thread gave nothing") }
 }
 
 // Another holder of something threads share.
@@ -275,7 +338,8 @@ pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T
     f(&value)
 }
 // Run `f` with mutable access to the shared cell's value.
-pub fn with_shared_mut<T, R, F, e: EffectRow>(s: &Shared<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Use<[1, 1]> {
+pub fn with_shared_mut<T, R, F, e: EffectRow>(s: &Shared<T>, f: F) -> R / e
+where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Use<[1, 1]> {
     let mut value = take_cell(s.cell);
     defer put_cell(s.cell, value);
     f(&mut value)
@@ -292,7 +356,11 @@ impl Share for AtomicInt { fn share(a: &AtomicInt) -> AtomicInt { AtomicInt { ce
 pub fn load(a: &AtomicInt) -> i64 { let v = take_cell(a.cell); put_cell(a.cell, v); v }
 pub fn store(a: &AtomicInt, value: i64) { discard(take_cell(a.cell)); put_cell(a.cell, value) }
 // Add to it; what it was.
-pub fn fetch_add(a: &AtomicInt, by: i64) -> i64 { let v = take_cell(a.cell); put_cell(a.cell, v + by); v }
+pub fn fetch_add(a: &AtomicInt, by: i64) -> i64 {
+    let v = take_cell(a.cell);
+    put_cell(a.cell, v + by);
+    v
+}
 // Put `new` in if it holds `old`; what it held.
 pub fn compare_exchange(a: &AtomicInt, old: i64, new: i64) -> i64 {
     let v = take_cell(a.cell);

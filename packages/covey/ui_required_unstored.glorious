@@ -3,7 +3,8 @@
 // error containing: does not implement `ecs::entity::Get<Mass>`
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
+use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if,
+    exclusive, node, ready};
 
 struct Update
 struct Value(i64)
@@ -20,4 +21,8 @@ impl Default for Mass { fn default() -> Mass { Mass } }
 struct Bird
 impl Requires for Bird { type Required = (Pos,); }
 impl Requires for Pos { type Required = (Mass,); }
-fn main() -> i64 { let mut world = App::new().register<Bird>().register<Pos>().build().into_world(); discard(world.spawn_bundle((Bird,))); 0 }
+fn main() -> i64 {
+    let mut world = App::new().register<Bird>().register<Pos>().build().into_world();
+    discard(world.spawn_bundle((Bird,)));
+    0
+}

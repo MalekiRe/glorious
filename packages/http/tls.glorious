@@ -12,13 +12,9 @@ use std::c::{c_string, text_at, read_bytes, malloc, free};
 use std::net::{Net, to_socket_addrs, socket_connect};
 use std::vec::{Vec};
 
-use super::http::{
-    Request, Response, HttpError, HttpNet, Headers,
-    http_write_all, http_read_request, http_read_response, http_send_response
-};
-use super::h2::{
-    h2_client_handshake, h2_client_request, h2_serve_connection
-};
+use super::http::{Request, Response, HttpError, HttpNet, Headers, http_write_all, http_read_request,
+    http_read_response, http_send_response};
+use super::h2::{h2_client_handshake, h2_client_request, h2_serve_connection};
 
 extern "C" {
     fn glo_abi_tls_client_ctx(verify_peer: i32) -> usize;
@@ -46,6 +42,7 @@ pub struct TlsStream {
 impl Use<[1, 1]> for TlsStream {}
 
 pub fn tls_client_context(verify_peer: Bool) -> Result<TlsContext, HttpError> {
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     let p = unsafe { glo_abi_tls_client_ctx(if(verify_peer) { 1i32 } else { 0i32 }) };
     if(p == 0usize) {
         Err(HttpError::Protocol(String::from("TLS client context initialization failed")))
@@ -55,6 +52,7 @@ pub fn tls_client_context(verify_peer: Bool) -> Result<TlsContext, HttpError> {
 }
 
 pub fn tls_server_context(cert_path: &str, key_path: &str) -> Result<TlsContext, HttpError> {
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     unsafe {
         let cert_c = c_string(cert_path);
         let key_c = c_string(key_path);
@@ -62,7 +60,9 @@ pub fn tls_server_context(cert_path: &str, key_path: &str) -> Result<TlsContext,
         free(cert_c);
         free(key_c);
         if(p == 0usize) {
-            Err(HttpError::Protocol(String::from("failed to initialize TLS server context or load certificate")))
+            Err(HttpError::Protocol(String::from(
+                "failed to initialize TLS server context or load certificate"
+            )))
         } else {
             Ok(TlsContext { ptr: p })
         }
@@ -72,14 +72,26 @@ pub fn tls_server_context(cert_path: &str, key_path: &str) -> Result<TlsContext,
 pub fn tls_context_free(c: TlsContext) {
     match(c) {
         TlsContext { ptr } =>
+            // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
             if(ptr != 0usize) { unsafe { glo_abi_tls_ctx_free(ptr) } };
     }
 }
 
-pub fn tls_connect_fd(ctx: &TlsContext, fd: i32, host: &str, verify_host: Bool) -> Result<TlsStream, HttpError> {
+pub fn tls_connect_fd(
+    ctx: &TlsContext,
+    fd: i32,
+    host: &str,
+    verify_host: Bool
+) -> Result<TlsStream, HttpError> {
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     unsafe {
         let host_c = c_string(host);
-        let st = glo_abi_tls_connect_fd(ctx.ptr, fd, host_c, if(verify_host) { 1i32 } else { 0i32 });
+        let st = glo_abi_tls_connect_fd(
+            ctx.ptr,
+            fd,
+            host_c,
+            if(verify_host) { 1i32 } else { 0i32 }
+        );
         free(host_c);
         if(st == 0usize) {
             Err(HttpError::Protocol(String::from("TLS client handshake failed")))
@@ -89,23 +101,30 @@ pub fn tls_connect_fd(ctx: &TlsContext, fd: i32, host: &str, verify_host: Bool) 
     }
 }
 
-pub fn tls_connect(ctx: &TlsContext, host: &str, port: u16, verify_host: Bool) -> Result<TlsStream, HttpError> / {Net} {
+pub fn tls_connect(
+    ctx: &TlsContext,
+    host: &str,
+    port: u16,
+    verify_host: Bool
+) -> Result<TlsStream, HttpError> / {Net} {
     let target = "" + host + ":" + format(&int(port));
-    let addrs = match(to_socket_addrs(String::as_str(&target))) {
-        Ok(a) => a,
-        Err(e) => return(Err(HttpError::Io(e.code)), @tls_connect)
+    let addrs = to_socket_addrs(String::as_str(&target)) else {
+        e => return(Err(HttpError::Io(e.code)), @tls_connect)
     };
     if(Vec::len(&addrs) == 0usize) {
-        return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @tls_connect)
+        return(
+            Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))),
+            @tls_connect
+        )
     };
-    let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
-        Ok(f) => f,
-        Err(e) => return(Err(HttpError::Io(e.code)), @tls_connect)
+    let fd = socket_connect(*Vec::index(&addrs, 0usize), None) else {
+        e => return(Err(HttpError::Io(e.code)), @tls_connect)
     };
     tls_connect_fd(ctx, fd, host, verify_host)
 }
 
 pub fn tls_accept(ctx: &TlsContext, tcp_fd: i32) -> Result<TlsStream, HttpError> {
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     let st = unsafe { glo_abi_tls_accept_fd(ctx.ptr, tcp_fd) };
     if(st == 0usize) {
         Err(HttpError::Protocol(String::from("TLS server handshake failed")))
@@ -115,11 +134,12 @@ pub fn tls_accept(ctx: &TlsContext, tcp_fd: i32) -> Result<TlsStream, HttpError>
 }
 
 pub fn tls_alpn(s: &TlsStream) -> String {
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     unsafe {
         let buf = malloc(64usize);
         let n = glo_abi_tls_alpn(s.ptr, buf, 64usize);
         let out = if(n > 0i32) {
-            match(text_at(buf)) { Some(t) => t, None => String::new() }
+            text_at(buf) else { String::new() }
         } else { String::new() };
         free(buf);
         out
@@ -127,7 +147,9 @@ pub fn tls_alpn(s: &TlsStream) -> String {
 }
 
 fn tls_read_ptr(ptr: usize, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
-    let cap = if(max_bytes < 1usize) { 1usize } else { if(max_bytes > 65536usize) { 65536usize } else { max_bytes } };
+    let cap = if(max_bytes < 1usize) { 1usize }
+    else if(max_bytes > 65536usize) { 65536usize } else { max_bytes };
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     unsafe {
         let buf = malloc(cap);
         let n = glo_abi_tls_read(ptr, buf, cap);
@@ -150,8 +172,9 @@ pub fn tls_read(s: &TlsStream, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
 fn tls_write_ptr(ptr: usize, bytes: &[u8]) -> Result<usize, HttpError> {
     let n = bytes.len();
     if(n == 0usize) { return(Ok(0usize), @tls_write_ptr) };
+    // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
     unsafe {
-        let mut copy = bytes.to_vec();
+        let copy = bytes.to_vec();
         let bptr = ptr_mut_address(Vec::as_mut_ptr(&copy));
         let k = glo_abi_tls_write(ptr, bptr, n);
         let _ = copy;
@@ -166,6 +189,7 @@ pub fn tls_write(s: &TlsStream, bytes: &[u8]) -> Result<usize, HttpError> {
 pub fn tls_close(s: TlsStream) {
     match(s) {
         TlsStream { ptr } =>
+            // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
             if(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } };
     }
 }
@@ -178,10 +202,16 @@ pub fn run_http_net_tls<T, e: EffectRow>(
 ) -> T / e where T: Use<[1, 1]> {
     let ptr = tls.ptr;
     handle(main()) {
-        http_listen(_addr) => Err(HttpError::Protocol(String::from("http_listen unsupported on active TlsStream"))),
-        http_local_port(_l) => Err(HttpError::Protocol(String::from("http_local_port unsupported on active TlsStream"))),
-        http_accept(_l) => Err(HttpError::Protocol(String::from("http_accept unsupported on active TlsStream"))),
-        http_connect(_addr) => Err(HttpError::Protocol(String::from("http_connect unsupported on active TlsStream"))),
+        http_listen(_addr) =>
+            Err(HttpError::Protocol(String::from("http_listen unsupported on active TlsStream"))),
+        http_local_port(_l) =>
+            Err(HttpError::Protocol(String::from(
+                "http_local_port unsupported on active TlsStream"
+            ))),
+        http_accept(_l) =>
+            Err(HttpError::Protocol(String::from("http_accept unsupported on active TlsStream"))),
+        http_connect(_addr) =>
+            Err(HttpError::Protocol(String::from("http_connect unsupported on active TlsStream"))),
         http_read(_c, max_bytes) => tls_read_ptr(ptr, max_bytes),
         http_write(_c, bytes) => tls_write_ptr(ptr, Vec::as_slice(&bytes)),
         http_close(_c) => Ok(()),
@@ -198,16 +228,17 @@ pub fn https_request(
     verify_peer: Bool
 ) -> Result<Response, HttpError> / {Net} {
     let target = "" + host + ":" + format(&int(port));
-    let addrs = match(to_socket_addrs(String::as_str(&target))) {
-        Ok(a) => a,
-        Err(e) => return(Err(HttpError::Io(e.code)), @https_request)
+    let addrs = to_socket_addrs(String::as_str(&target)) else {
+        e => return(Err(HttpError::Io(e.code)), @https_request)
     };
     if(Vec::len(&addrs) == 0usize) {
-        return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @https_request)
+        return(
+            Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))),
+            @https_request
+        )
     };
-    let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
-        Ok(f) => f,
-        Err(e) => return(Err(HttpError::Io(e.code)), @https_request)
+    let fd = socket_connect(*Vec::index(&addrs, 0usize), None) else {
+        e => return(Err(HttpError::Io(e.code)), @https_request)
     };
     https_request_on_fd(fd, host, port, req, verify_peer)
 }
@@ -219,18 +250,17 @@ pub fn https_request_on_fd(
     req: &Request,
     verify_peer: Bool
 ) -> Result<Response, HttpError> {
-    let ctx = match(tls_client_context(verify_peer)) {
-        Ok(c) => c,
-        Err(e) => unsafe { discard(glo_abi_close(fd)) }; return(Err(e), @https_request_on_fd)
+    let ctx = tls_client_context(verify_peer) else {
+        // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
+        e => unsafe { discard(glo_abi_close(fd)) }; return(Err(e), @https_request_on_fd)
     };
     defer { tls_context_free(ctx) };
     let stream_res = tls_connect_fd(&ctx, fd, host, verify_peer);
-    let stream = match(stream_res) {
-        Ok(s) => s,
-        Err(e) => return(Err(e), @https_request_on_fd)
-    };
+    let stream = stream_res else { e => return(Err(e), @https_request_on_fd) };
     let alpn = tls_alpn(&stream);
-    let authority = if(port == 443u16) { String::from(host) } else { "" + host + ":" + format(&int(port)) };
+    let authority = if(port == 443u16) { String::from(host) } else {
+        "" + host + ":" + format(&int(port))
+    };
 
     let resp = if(String::as_str(&alpn) == "h2") {
         run_http_net_tls(&stream, fn() -> Result<Response, HttpError> / {HttpNet} {
@@ -266,10 +296,7 @@ pub fn https_serve_connection(
     tcp_fd: i32,
     handler: fn(&Request) -> Response
 ) -> Result<(), HttpError> {
-    let stream = match(tls_accept(ctx, tcp_fd)) {
-        Ok(s) => s,
-        Err(err) => return(Err(err), @https_serve_connection)
-    };
+    let stream = tls_accept(ctx, tcp_fd) else { err => return(Err(err), @https_serve_connection) };
     let alpn = tls_alpn(&stream);
     let res = if(String::as_str(&alpn) == "h2") {
         run_http_net_tls(&stream, fn() -> Result<(), HttpError> / {HttpNet} {

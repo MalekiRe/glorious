@@ -7,24 +7,23 @@
 // Glorious's linear `Use<[1, 1]>` `ProducerSlot` / `ConsumerSlot` typestate.
 
 use std::intrinsics::{int_xor};
-use std::gpu::{
-    SmemChannel, ProducerSlot, ConsumerSlot,
-    gpu_tid_x, gpu_warp_id, gpu_elect_sync, gpu_syncthreads,
-    gpu_setmaxnreg_dec, gpu_setmaxnreg_inc, gpu_fence_proxy_async,
-    gpu_mbar_init, gpu_mbar_wait_parity,
-    gpu_ld_shared_u32, gpu_st_global_u32,
-    gpu_tcgen05_alloc, gpu_tcgen05_dealloc, gpu_tcgen05_mma, gpu_tcgen05_commit
-};
+use std::gpu::{GpuMutSlice, SmemChannel, ProducerSlot, ConsumerSlot, gpu_tid_x, gpu_warp_id,
+    gpu_elect_sync, gpu_syncthreads, gpu_setmaxnreg_dec, gpu_setmaxnreg_inc, gpu_fence_proxy_async,
+    gpu_mbar_init, gpu_mbar_wait_parity, gpu_ld_shared_u32, gpu_tcgen05_alloc, gpu_tcgen05_dealloc,
+    gpu_tcgen05_mma, gpu_tcgen05_commit};
 
 #[gpu_kernel]
 pub fn blackwell_warp_spec_gemm(a_gmem: u64, b_desc: u64, out_tmem_dbg: u64, k_tiles: u32) {
+    // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
     let mut ch = unsafe { SmemChannel::new(0u32, 3u32, 4096u32) };
     let mma_mbar = 128u32;
     let tmem_slot = 136u32;
     if(gpu_tid_x() == 0u32) {
         ch.init(1u32, 1u32);
+        // SAFETY: all participating GPU threads reach this barrier/fence uniformly.
         unsafe { gpu_mbar_init(mma_mbar, 1u32) }
     };
+    // SAFETY: all participating GPU threads reach this barrier/fence uniformly.
     unsafe {
         gpu_fence_proxy_async();
         gpu_syncthreads()
@@ -33,37 +32,47 @@ pub fn blackwell_warp_spec_gemm(a_gmem: u64, b_desc: u64, out_tmem_dbg: u64, k_t
     let wid = gpu_warp_id();
     if(wid == 0u32) {
         // Producer warp: shed registers down to 40, drive TMA bulk copies via linear `ProducerSlot`!
+        // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
         unsafe { gpu_setmaxnreg_dec(40u32) };
-        let mut k = 0u32;
-        while({ k < k_tiles }) {
+        for(0u32..k_tiles) { k =>
             let slot = SmemChannel::acquire_produce(&mut ch, k >= 3u32);
-            SmemChannel::commit_produce_tma(slot, a_gmem + (k as u64) * 4096u64, 4096u32);
-            k = k + 1u32
-        }
+            SmemChannel::commit_produce_tma(slot, a_gmem + (k as u64) * 4096u64, 4096u32) }
     } else { if(wid == 1u32) {
         // Consumer / MMA warp: claim 232 registers, allocate Blackwell TMEM, issue `tcgen05.mma`!
+        // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
         unsafe {
             gpu_setmaxnreg_inc(232u32);
             gpu_tcgen05_alloc(tmem_slot, 128u32)
         };
+        // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
         let d_tmem = unsafe { gpu_ld_shared_u32(tmem_slot) };
-        let mut k = 0u32;
         let mut par = 0u32;
-        while({ k < k_tiles }) {
+        for(0u32..k_tiles) { k =>
             let slot = SmemChannel::acquire_consume(&mut ch);
             if(gpu_elect_sync() != 0u32) {
                 let a_desc = slot.data_off as u64;
+                // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
                 unsafe {
-                    gpu_tcgen05_mma(d_tmem, a_desc, b_desc, 0u32, if(k == 0u32) { 0u32 } else { 1u32 });
+                    gpu_tcgen05_mma(
+                        d_tmem,
+                        a_desc,
+                        b_desc,
+                        0u32,
+                        if(k == 0u32) { 0u32 } else { 1u32 }
+                    );
                     gpu_tcgen05_commit(mma_mbar)
                 }
             };
+            // SAFETY: all participating GPU threads reach this barrier/fence uniformly.
             unsafe { gpu_mbar_wait_parity(mma_mbar, par) };
             par = int_xor(par, 1u32);
-            SmemChannel::release_consume(slot);
-            k = k + 1u32
+            SmemChannel::release_consume(slot) };
+        if(gpu_elect_sync() != 0u32) {
+            // SAFETY: host launcher passes valid writable `out_tmem_dbg` buffer of at least 1 u32.
+            let dbg_out: GpuMutSlice<u32> = unsafe { GpuMutSlice::new(out_tmem_dbg, 1u32) };
+            dbg_out.set(0u32, d_tmem)
         };
-        if(gpu_elect_sync() != 0u32) { unsafe { gpu_st_global_u32(out_tmem_dbg, 0u64, d_tmem) } };
+        // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
         unsafe { gpu_tcgen05_dealloc(d_tmem, 128u32) }
     }; }
 }

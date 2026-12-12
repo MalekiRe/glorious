@@ -3,7 +3,8 @@
 // error containing: `ecs::entity::Immutable` does not implement `ecs::entity::InPlace`
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};
+use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources,
+    To, From, parallel};
 
 struct Update
 struct Value(i64)

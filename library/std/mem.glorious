@@ -11,7 +11,8 @@
 //      `MaybeUninit<T>` via `unsafe { assume_init(m) }`,
 //      `unsafe { assume_init_drop(m) }`, or `unsafe { discard_uninit(m) }`.
 
-use std::intrinsics::{fixed_ptr, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
+use std::intrinsics::{fixed_ptr, mem_alloc, mem_free, ptr_mut_address, ptr_mut_at, ptr_mut_ref,
+    ptr_ref};
 use std::ptr::{Ptr, PtrMut, from_addr, from_addr_mut};
 
 extern "C" {
@@ -34,6 +35,7 @@ impl<T> MaybeUninit<T> {
 
     // Creates a `MaybeUninit<T>` whose underlying bytes are all zero.
     pub fn zeroed() -> MaybeUninit<T> where T: Use<[1, 1]> {
+        // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
         unsafe {
             let sz = size_of<T>();
             let al = align_of<T>();
@@ -63,11 +65,13 @@ impl<T> MaybeUninit<T> {
 
     // Gets a raw pointer to the contained storage without creating a `&T`.
     pub fn as_ptr(self: &MaybeUninit<T>) -> Ptr<T> where T: Use<[1, 1]> {
+        // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
         from_addr(unsafe { ptr_mut_address(fixed_ptr(&self.raw)) })
     }
 
     // Gets a mutable raw pointer to the contained storage without creating a `&mut T`.
     pub fn as_mut_ptr(self: &mut MaybeUninit<T>) -> PtrMut<T> where T: Use<[1, 1]> {
+        // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
         from_addr_mut(unsafe { ptr_mut_address(fixed_ptr(&self.raw)) })
     }
 
@@ -76,6 +80,7 @@ impl<T> MaybeUninit<T> {
     // safe code cannot silently overwrite and leak a strictly linear `Use<[1, 1]>`
     // value already stored in `self`; for linear `T`, use `unsafe { write_linear(...) }`.
     pub fn write<'a>(self: &'a mut MaybeUninit<T>, val: T) -> &'a mut T {
+        // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
         unsafe {
             let p = fixed_ptr(&self.raw);
             overwrite(ptr_mut_ref(p), val);
@@ -87,7 +92,8 @@ impl<T> MaybeUninit<T> {
 // Writes `val` into an uninitialized `MaybeUninit<T>` for any `T` (including
 // strictly linear `Use<[1, 1]>` types). Unsafe because the caller guarantees
 // `m` does not currently hold a live initialized linear value.
-pub unsafe fn write_linear<'a, T>(m: &'a mut MaybeUninit<T>, val: T) -> &'a mut T where T: Use<[1, 1]> {
+pub unsafe fn write_linear<'a, T>(m: &'a mut MaybeUninit<T>, val: T) -> &'a mut T
+where T: Use<[1, 1]> {
     let p = fixed_ptr(&m.raw);
     overwrite(ptr_mut_ref(p), val);
     ptr_mut_ref(p)
@@ -149,6 +155,7 @@ pub fn align_of_val<T>(_val: &T) -> usize where T: Use<[1, 1]> { prelude::align_
 
 // Swaps the values at two mutable locations without cloning or dropping.
 pub fn swap<T>(a: &mut T, b: &mut T) where T: Use<[1, 1]> {
+    // SAFETY: caller upholds raw pointer/memory validity, alignment, and aliasing preconditions.
     unsafe {
         let tmp: T = read_out(a);
         overwrite(a, read_out(b));

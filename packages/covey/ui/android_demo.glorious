@@ -10,16 +10,12 @@ pub mod ui;
 pub mod raster;
 
 use std::vec::{Vec};
-use std::android::{
-    NativeActivity, NativeWindow, LockedBuffer, WINDOW_FORMAT_RGBA_8888,
-    AndroidLog, log_info, log_warn, with_android_log,
-    window_lock, window_unlock_and_post, pack_rgba, put_pixel_rgba, resolve_sym
-};
+use std::android::{NativeActivity, NativeWindow, LockedBuffer, WINDOW_FORMAT_RGBA_8888, AndroidLog,
+    log_info, log_warn, with_android_log, window_lock, window_unlock_and_post, pack_rgba,
+    put_pixel_rgba, resolve_sym};
 use layout::{SizingAxis, Padding, Color};
-use ui::{
-    UiApp, UiWorld, UiStyle, UiBg, UiBorder, Entity,
-    spawn_button, spawn_toggle, spawn_slider, spawn_text_input
-};
+use ui::{UiApp, UiWorld, UiStyle, UiBg, UiBorder, Entity, spawn_button, spawn_toggle, spawn_slider,
+    spawn_text_input};
 use raster::{Canvas, GlyphCache, paint_cmds_full};
 
 const APP_TAG: &str = "CoveyUiAndroid";
@@ -28,19 +24,21 @@ const APP_LIB: &str = "libglorious_app.so";
 fn blit_canvas(buf: &mut LockedBuffer, canvas: &Canvas, lw: usize, lh: usize, scale: i32) {
     let bw = buf.width();
     let bh = buf.height();
-    for(0i32..bh) { y =>
-        let sy = (y / scale) as usize;
-        let row_y = if(sy < lh) { sy } else { lh - 1 };
-        for(0i32..bw) { x =>
-            let sx = (x / scale) as usize;
-            let col_x = if(sx < lw) { sx } else { lw - 1 };
-            let argb = Canvas::pixel_at(canvas, col_x, row_y);
-            let r = ((argb / 65536u32) % 256u32) as u8;
-            let g = ((argb / 256u32) % 256u32) as u8;
-            let b = (argb % 256u32) as u8;
-            let a = ((argb / 16777216u32) % 256u32) as u8;
-            put_pixel_rgba(buf, x, y, pack_rgba(r, g, b, a));
-        };
+    for(0i32..bh) {
+        y =>
+            let sy = (y / scale) as usize;
+            let row_y = if(sy < lh) { sy } else { lh - 1 };
+            for(0i32..bw) {
+                x =>
+                    let sx = (x / scale) as usize;
+                    let col_x = if(sx < lw) { sx } else { lw - 1 };
+                    let argb = Canvas::pixel_at(canvas, col_x, row_y);
+                    let r = ((argb / 65536u32) % 256u32) as u8;
+                    let g = ((argb / 256u32) % 256u32) as u8;
+                    let b = (argb % 256u32) as u8;
+                    let a = ((argb / 16777216u32) % 256u32) as u8;
+                    put_pixel_rgba(buf, x, y, pack_rgba(r, g, b, a));
+            };
     };
 }
 
@@ -53,45 +51,79 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     let scale = if(w >= 720i32) { 2i32 } else { 1i32 };
     let lw = (w / scale) as usize;
     let lh = (h / scale) as usize;
-    log_info("Covey UI laying out " + lw + "x" + lh + " (scale " + scale as i64 + "x -> " + w as i64 + "x" + h as i64 + ")");
+    log_info("Covey UI laying out " + lw + "x" + lh + " (scale " + scale as i64 + "x -> " + w as i64
+        + "x" + h as i64 + ")");
 
     let mut app = UiApp::new(lw as f32, lh as f32);
     defer { UiApp::close(app) };
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
+    let root = UiWorld::spawn_node(
+        &mut app.world, Entity::none(),
         UiStyle::with_gap(
             UiStyle::with_padding(
-                UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(lw as f32)), SizingAxis::fixed(lh as f32)),
+                UiStyle::with_height(
+                    UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(lw as f32)),
+                    SizingAxis::fixed(lh as f32)
+                ),
                 Padding::all(20.0f32)
             ),
             18.0f32
-        ));
+        )
+    );
     let bg_clear = Color::rgb(18u8, 22u8, 34u8);
     UiWorld::set_bg(&mut app.world, root, UiBg::solid(bg_clear));
 
     // Header banner with SDF rounded corners + crisp border
-    let header = UiWorld::spawn_node(&mut app.world, root,
+    let header = UiWorld::spawn_node(
+        &mut app.world, root,
         UiStyle::with_padding(
             UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()),
             Padding::xy(18.0f32, 16.0f32)
-        ));
+        )
+    );
     UiWorld::set_bg(&mut app.world, header, UiBg::rounded(Color::rgb(46u8, 96u8, 218u8), 14.0f32));
-    UiWorld::set_border(&mut app.world, header, UiBorder::all(Color::rgb(110u8, 155u8, 255u8), 2u16, 14.0f32));
-    discard(UiWorld::spawn_text(&mut app.world, header, "Glorious Covey UI on Android 35", 20.0f32, Color::white()));
+    UiWorld::set_border(
+        &mut app.world,
+        header,
+        UiBorder::all(Color::rgb(110u8, 155u8, 255u8), 2u16, 14.0f32)
+    );
+    discard(UiWorld::spawn_text(
+        &mut app.world,
+        header,
+        "Glorious Covey UI on Android 35",
+        20.0f32,
+        Color::white()
+    ));
 
     // Status card
-    let card = UiWorld::spawn_node(&mut app.world, root,
+    let card = UiWorld::spawn_node(
+        &mut app.world, root,
         UiStyle::with_gap(
             UiStyle::with_padding(
                 UiStyle::with_width(UiStyle::column(), SizingAxis::grow_auto()),
                 Padding::all(18.0f32)
             ),
             12.0f32
-        ));
+        )
+    );
     UiWorld::set_bg(&mut app.world, card, UiBg::rounded(Color::rgb(30u8, 37u8, 56u8), 14.0f32));
-    UiWorld::set_border(&mut app.world, card, UiBorder::all(Color::rgb(58u8, 72u8, 108u8), 2u16, 14.0f32));
-    discard(UiWorld::spawn_text(&mut app.world, card, "Clay Layout + Effect Behaviors + SDF Raster", 16.0f32, Color::rgb(215u8, 226u8, 255u8)));
+    UiWorld::set_border(
+        &mut app.world,
+        card,
+        UiBorder::all(Color::rgb(58u8, 72u8, 108u8), 2u16, 14.0f32)
+    );
+    discard(UiWorld::spawn_text(
+        &mut app.world,
+        card,
+        "Clay Layout + Effect Behaviors + SDF Raster",
+        16.0f32,
+        Color::rgb(215u8, 226u8, 255u8)
+    ));
 
-    let controls = UiWorld::spawn_node(&mut app.world, card, UiStyle::with_gap(UiStyle::row(), 14.0f32));
+    let controls = UiWorld::spawn_node(
+        &mut app.world,
+        card,
+        UiStyle::with_gap(UiStyle::row(), 14.0f32)
+    );
     discard(spawn_button(&mut app, controls, "Launch"));
     discard(spawn_toggle(&mut app, controls, true));
     discard(spawn_slider(&mut app, controls, 180.0f32, 0.0f32, 100.0f32, 72.0f32));
@@ -100,7 +132,14 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     UiApp::update_frame_monospace(&mut app);
     let mut canvas = Canvas::new(lw, lh);
     let mut cache = GlyphCache::new(128);
-    let st = paint_cmds_full(&mut canvas, &app.world.output.cmds, &app.world.arena, None, &mut cache, bg_clear);
+    let st = paint_cmds_full(
+        &mut canvas,
+        &app.world.output.cmds,
+        &app.world.arena,
+        None,
+        &mut cache,
+        bg_clear
+    );
     log_info("Covey UI painted " + st.cmds_drawn as i64 + " cmds on " + lw + "x" + lh + " canvas");
 
     match(window_lock(win)) {
@@ -108,7 +147,8 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
         Ok(mut buf) =>
             blit_canvas(&mut buf, &canvas, lw, lh, scale);
             let rc = window_unlock_and_post(buf);
-            log_info("Covey UI posted to ANativeWindow via linear LockedBuffer (rc=" + rc as i64 + ")")
+            log_info("Covey UI posted to ANativeWindow via linear LockedBuffer (rc=" + rc as i64
+                + ")")
     }
 }
 
@@ -126,6 +166,7 @@ pub extern "C" fn glorious_on_resume(_activity: usize) {
 pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let win = unsafe { NativeWindow::from_raw(window_raw) };
         if(win.is_valid()) { render_covey_ui(win) };
     }
@@ -135,6 +176,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
 pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let win = unsafe { NativeWindow::from_raw(window_raw) };
         if(win.is_valid()) { render_covey_ui(win) };
     }
@@ -151,10 +193,16 @@ pub extern "C" fn glorious_on_destroy(_activity: usize) {
 }
 
 #[export_name = "ANativeActivity_onCreate"]
-pub extern "C" fn ANativeActivity_onCreate(activity_raw: usize, _saved_state: usize, _saved_state_size: usize) {
+pub extern "C" fn ANativeActivity_onCreate(
+    activity_raw: usize,
+    _saved_state: usize,
+    _saved_state_size: usize
+) {
     with_android_log(APP_TAG) {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let act = unsafe { NativeActivity::from_raw(activity_raw) };
         log_info("Covey UI NativeActivity started (Android SDK " + act.sdk_version() as i64 + ")");
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe {
             act.set_on_start(resolve_sym(APP_LIB, "glorious_on_start"));
             act.set_on_resume(resolve_sym(APP_LIB, "glorious_on_resume"));

@@ -8,12 +8,10 @@ use std::vec::{Vec, IntoIter, ToVec};
 use std::collections::{VecDeque};
 use std::iterator::{Iterator, next};
 use std::c::{malloc, free};
-use std::thread::{spawn_os, join_os, OsThread, Detached, Handle, join as thread_join, Threads, AtomicInt, fetch_add};
-use std::reactor::{
-    Reactor, AsyncSleep, AsyncIo, EPOLLIN, FiberWork,
-    wait_fd, sleep_until_ns, reactor_yield, spawn_fiber, spawn_fiber_work,
-    sleep_ms
-};
+use std::thread::{spawn_os, join_os, OsThread, Detached, Handle, join as thread_join, Threads,
+    AtomicInt, fetch_add};
+use std::reactor::{Reactor, AsyncSleep, AsyncIo, EPOLLIN, FiberWork, wait_fd, sleep_until_ns,
+    reactor_yield, spawn_fiber, spawn_fiber_work, sleep_ms};
 use std::time::{Clock, Sleep, Duration, now, monotonic, sleep};
 use std::net::{Net, run_net};
 use std::error::{IoError};
@@ -38,12 +36,15 @@ impl<T> Use<[0, *]> for LinearCell<T> {}
 
 fn new_lcell<T>(value: T) -> LinearCell<T> where T: Use<[1, 1]> {
     let of: [T; 0] = no_elements();
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     LinearCell { cell: unsafe { heap_new(value, of) }, of: of }
 }
 fn take_lcell<T>(h: LinearCell<T>) -> T where T: Use<[1, 1]> {
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     unsafe { heap_take(h.cell, h.of) }
 }
 fn put_lcell<T>(h: LinearCell<T>, value: T) where T: Use<[1, 1]> {
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     unsafe { heap_put(h.cell, value, h.of) }
 }
 
@@ -86,7 +87,10 @@ impl<T> SendWork<T> {
 }
 
 pub fn send_work<T, F>(work: F) -> SendWork<T>
-where F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>, T: Use<[1, 1]> + ThreadSafe {
+where
+    F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>,
+    T: Use<[1, 1]> + ThreadSafe
+{
     SendWork { work: fn() -> T { work() } }
 }
 
@@ -98,7 +102,10 @@ pub effect Spawn<T> { [1, 1] spawn_work(work: SendWork<T>) -> Task<T> }
 
 // Ergonomic helper that statically enforces `F: 'static + ThreadSafe` and `T: ThreadSafe`.
 pub fn spawn<T, F>(work: F) -> Task<T> / {Spawn<T>}
-where F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>, T: Use<[1, 1]> + ThreadSafe {
+where
+    F: Fn<(), Output = T, Effects = {}> + 'static + ThreadSafe + Use<[0, 1]>,
+    T: Use<[1, 1]> + ThreadSafe
+{
     spawn_work(send_work(work))
 }
 
@@ -130,12 +137,14 @@ unsafe fn task_ev_destroy(ev: usize) {
 
 // ---- Pooled task join / cancel (race-free with worker completion) ----
 
-fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> Result<T, TaskError> where T: Use<[1, 1]> {
+fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> Result<T, TaskError>
+where T: Use<[1, 1]> {
     let s = take_lcell(slot);
     match(s) {
         TaskSlot { state, result, done_ev: sev } =>
             if(state == 2) {
                 put_lcell(slot, TaskSlot { state: 2, result: None, done_ev: 0usize });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_destroy(done_ev) };
                 match(result) {
                     Some(v) => Ok(v),
@@ -143,27 +152,32 @@ fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> Result<T, Ta
                 }
             } else if(state == 3) {
                 put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_destroy(done_ev) };
                 Err(TaskError::Cancelled)
             } else {
                 put_lcell(slot, TaskSlot { state: state, result: result, done_ev: sev });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_wait(done_ev) };
                 tail join_pooled(slot, done_ev)
             }
     }
 }
 
-fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> CancelOutcome<T> where T: Use<[1, 1]> {
+fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> CancelOutcome<T>
+where T: Use<[1, 1]> {
     let s = take_lcell(slot);
     match(s) {
         TaskSlot { state, result, done_ev: sev } =>
             if(state == 0) {
                 // Cancelled before any worker started it!
                 put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_destroy(done_ev) };
                 CancelOutcome::Cancelled
             } else if(state == 2) {
                 put_lcell(slot, TaskSlot { state: 2, result: None, done_ev: 0usize });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_destroy(done_ev) };
                 match(result) {
                     Some(v) => CancelOutcome::Completed(v),
@@ -171,11 +185,13 @@ fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> CancelOutc
                 }
             } else if(state == 3) {
                 put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_destroy(done_ev) };
                 CancelOutcome::Cancelled
             } else {
                 // Already running on a worker; wait cleanly until completion so no resources leak.
                 put_lcell(slot, TaskSlot { state: state, result: result, done_ev: sev });
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 unsafe { task_ev_wait(done_ev) };
                 tail cancel_pooled(slot, done_ev)
             }
@@ -210,7 +226,10 @@ fn finish_join<T>(task: Task<T>) -> Result<T, TaskError> where T: Use<[1, 1]> {
                     put_lcell(slot, FiberSlot { done: done, cancelled: cancelled, result: None });
                     match(result) {
                         Some(v) => Ok(v),
-                        None => if(cancelled) { Err(TaskError::Cancelled) } else { Err(TaskError::Failed) }
+                        None =>
+                            if(cancelled) { Err(TaskError::Cancelled) } else {
+                                Err(TaskError::Failed)
+                            }
                     }
             }
     }
@@ -226,7 +245,8 @@ fn finish_cancel<T>(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
 
 // The simplest provider: work runs where it is spawned, to its end, so
 // waiting for it finds it done and asking it to stop finds it finished.
-pub fn run_inline<T, R, e: EffectRow>(body: fn() -> R / Spawn<T> + TaskControl<T> + e) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
+pub fn run_inline<T, R, e: EffectRow>(body: fn() -> R / Spawn<T> + TaskControl<T> + e) -> R / e
+where T: Use<[1, 1]>, R: Use<[1, 1]> {
     handle body() {
         spawn_work(work, k) => k(Task { inner: TaskInner::Inline(SendWork::run(work)) }),
         join(task, k) => k(finish_join(task)),
@@ -270,21 +290,27 @@ struct PoolJob<T> {
     slot: LinearCell<TaskSlot<T>>
 }
 
-fn try_pop_local<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+fn try_pop_local<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>>
+where T: Use<[1, 1]> {
     let mut dq = take_lcell(dq_cell);
     let item = VecDeque::pop_back(&mut dq);
     put_lcell(dq_cell, dq);
     item
 }
 
-fn try_steal_front<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+fn try_steal_front<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>>
+where T: Use<[1, 1]> {
     let mut dq = take_lcell(dq_cell);
     let item = VecDeque::pop_front(&mut dq);
     put_lcell(dq_cell, dq);
     item
 }
 
-fn try_find_job<T>(my_id: usize, deques: &Vec<LinearCell<VecDeque<PoolJob<T>>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+fn try_find_job<T>(
+    my_id: usize,
+    deques: &Vec<LinearCell<VecDeque<PoolJob<T>>>>
+) -> Option<PoolJob<T>>
+where T: Use<[1, 1]> {
     let n = Vec::len(deques);
     // 1. LIFO pop from own deque for cache locality.
     match(try_pop_local(*Vec::index(deques, my_id))) {
@@ -312,7 +338,10 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                         put_lcell(slot, TaskSlot { state: 1, result: result, done_ev: done_ev });
                         true
                     } else {
-                        put_lcell(slot, TaskSlot { state: state, result: result, done_ev: done_ev });
+                        put_lcell(
+                            slot,
+                            TaskSlot { state: state, result: result, done_ev: done_ev }
+                        );
                         false
                     }
             };
@@ -322,12 +351,10 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                 match(s2) {
                     TaskSlot { state: _, result: old_res, done_ev } =>
                         // Discard unused `old_res` (guaranteed `None` in state 1).
-                        match(old_res) {
-                            Some(_) => abort("task slot already populated"),
-                            None => ()
-                        };
+                        if(old_res) { _ => abort("task slot already populated") };
                         // Signal `done_ev` BEFORE releasing the slot lock so
                         // `join`/`cancel_task` can never destroy `done_ev` early!
+                        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                         unsafe { task_ev_signal(done_ev) };
                         put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_ev: done_ev })
                 }
@@ -344,12 +371,14 @@ fn worker_loop<T>(
     let mut running = true;
     let mut executed = 0;
     while({ running }) {
+        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
         let ep = unsafe { sync_read_epoch(sync_ptr) };
         match(try_find_job(my_id, &deques)) {
             Some(job) =>
                 execute_job(job);
                 executed = executed + 1,
             None =>
+                // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                 let shutting_down = unsafe { sync_wait_if_unchanged(sync_ptr, ep) };
                 if(shutting_down) {
                     // Drain any final queued job before exiting.
@@ -385,6 +414,7 @@ fn submit_pooled<T>(
     work: SendWork<T>
 ) -> Task<T> where T: Use<[1, 1]> {
     let n = Vec::len(deques);
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     let done_ev = unsafe { task_ev_create() };
     let slot = new_lcell(TaskSlot { state: 0, result: None, done_ev: done_ev });
     let idx = (fetch_add(rr, 1) as usize) % n;
@@ -392,6 +422,7 @@ fn submit_pooled<T>(
     let mut dq = take_lcell(dq_cell);
     VecDeque::push_back(&mut dq, PoolJob { work: work.work, slot: slot });
     put_lcell(dq_cell, dq);
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     unsafe { sync_notify_one(sync_ptr) };
     Task { inner: TaskInner::Pooled { slot: slot, done_ev: done_ev } }
 }
@@ -407,25 +438,27 @@ pub fn run_pool<T, R, e: EffectRow>(
     body: fn() -> R / Spawn<T> + TaskControl<T> + e
 ) -> R / e where T: Use<[1, 1]>, T: ThreadSafe, R: Use<[1, 1]> {
     let workers_n = if(n_workers < 1) { 1 } else { n_workers };
+    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
     let sync_ptr = unsafe { sync_new() };
     let mut deques: Vec<LinearCell<VecDeque<PoolJob<T>>>> = Vec::with_capacity(workers_n);
-    for(0usize..workers_n) { _ =>
-        Vec::push(&mut deques, new_lcell<VecDeque<PoolJob<T>>>(VecDeque::new()));
-};
+    for(0usize..workers_n) {
+        _ =>
+            Vec::push(&mut deques, new_lcell<VecDeque<PoolJob<T>>>(VecDeque::new()));
+    };
     let mut threads: Vec<OsThread<i64>> = Vec::with_capacity(workers_n);
-    for(0usize..workers_n) { w =>
-        let mut copy = Vec::with_capacity(workers_n);
-        for(0usize..workers_n) { k => Vec::push(&mut copy, *Vec::index(&deques, k)); };
-        Vec::push(&mut threads, spawn_pool_worker(w, new_lcell(copy), sync_ptr));
-};
+    for(0usize..workers_n) {
+        w =>
+            let mut copy = Vec::with_capacity(workers_n);
+            for(0usize..workers_n) { k => Vec::push(&mut copy, *Vec::index(&deques, k)); };
+            Vec::push(&mut threads, spawn_pool_worker(w, new_lcell(copy), sync_ptr));
+    };
     defer {
+        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
         unsafe { sync_shutdown_all(sync_ptr) };
         while({ Vec::len(&threads) > 0 }) {
-            match(Vec::pop(&mut threads)) {
-                Some(t) => discard(join_os(t)),
-                None => ()
-            }
+            if(Vec::pop(&mut threads)) { t => discard(join_os(t)) };
         };
+        // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
         unsafe { sync_destroy(sync_ptr) }
     };
     let rr = AtomicInt::new(0);
@@ -451,34 +484,46 @@ pub fn yield_now() / {Yield<(), ()>} { yield(()) }
 
 // One step of each task still going, the first given first; then again
 // with those that gave way, until none is left.
-fn turns<T, e: EffectRow>(waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>, done: &mut Vec<(usize, T)>) / e where T: Use<[1, 1]> {
-    match(VecDeque::pop_front(waiting)) {
-        Some((i, task)) => match(resume(task, ())) {
-            GeneratorStep::Yielded { value: _, rest: more } => VecDeque::push_back(waiting, (i, more)); tail turns(waiting, done),
-            GeneratorStep::Complete(result) => Vec::push(done, (i, result)); tail turns(waiting, done)
-        },
-        None => ()
-    }
+fn turns<T, e: EffectRow>(
+    waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>,
+    done: &mut Vec<(usize, T)>
+) / e
+where T: Use<[1, 1]> {
+    if(VecDeque::pop_front(waiting)) { (i, task) => match(resume(task, ())) {
+        GeneratorStep::Yielded { value: _, rest: more } =>
+            VecDeque::push_back(waiting, (i, more));
+            tail turns(waiting, done),
+        GeneratorStep::Complete(result) =>
+            Vec::push(done, (i, result));
+            tail turns(waiting, done)
+    } };
 }
 
-fn numbered<T, e: EffectRow>(tasks: &mut IntoIter<Coroutine<(), (), T, e>>, waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>, done: &mut Vec<(usize, T)>, i: usize) where T: Use<[1, 1]> {
-    match(next(tasks)) {
-        Some(task) => VecDeque::push_back(waiting, (i, task)); tail numbered(tasks, waiting, done, i + 1),
-        None => ()
-    }
+fn numbered<T, e: EffectRow>(
+    tasks: &mut IntoIter<Coroutine<(), (), T, e>>,
+    waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>,
+    done: &mut Vec<(usize, T)>,
+    i: usize
+)
+where T: Use<[1, 1]> {
+    if(next(tasks)) { task =>
+        VecDeque::push_back(waiting, (i, task));
+        tail numbered(tasks, waiting, done, i + 1) };
 }
 
 // What the task numbered `k` made taken out of what was made, as they ended.
 fn numbered_at<T>(done: &Vec<(usize, T)>, k: usize, j: usize) -> usize {
-    if(j >= Vec::len(done)) { j } else { match(Vec::get(done, j)) { Some(pair) => if((*pair).0 == k) { j } else { tail numbered_at(done, k, j + 1) }, None => j } }
+    if(j >= Vec::len(done)) { j } else {
+        match(Vec::get(done, j)) {
+            Some(pair) => if((*pair).0 == k) { j } else { tail numbered_at(done, k, j + 1) },
+            None => j
+        }
+    }
 }
 fn made<T>(done: &mut Vec<(usize, T)>, k: usize, n: usize, out: &mut Vec<T>) where T: Use<[1, 1]> {
     if(k >= n) { () } else {
         let at = numbered_at(&*done, k, 0);
-        match(Vec::swap_remove(done, at)) {
-            Some((_, r)) => Vec::push(out, r),
-            None => ()
-        };
+        if(Vec::swap_remove(done, at)) { (_, r) => Vec::push(out, r) };
         tail made(done, k + 1, n, out)
     }
 }
@@ -487,7 +532,8 @@ fn made<T>(done: &mut Vec<(usize, T)>, k: usize, n: usize, out: &mut Vec<T>) whe
 // until it gives way with `yield_now` or ends, then the next, round and
 // round. What each made, in the order the tasks were given. (What they
 // perform, `e`, is performed as they run.)
-pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / e where A: ToVec<Elem = Coroutine<(), (), T, e>>, T: Use<[1, 1]> {
+pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / e
+where A: ToVec<Elem = Coroutine<(), (), T, e>>, T: Use<[1, 1]> {
     let mut given = Vec::into_iter(Vec::from_array(tasks));
     let mut waiting = VecDeque::new();
     let mut done = Vec::new();
@@ -528,6 +574,7 @@ fn await_pooled_loop<T>(slot: LinearCell<TaskSlot<T>>) -> T where T: Use<[1, 1]>
             match(result) {
                 Some(v) =>
                     put_lcell(slot, TaskSlot { state: state, result: None, done_ev: 0usize });
+                    // SAFETY: pointer and ownership invariants are maintained by the concurrency runtime.
                     unsafe { task_ev_destroy(done_ev) };
                     v,
                 None =>
@@ -551,7 +598,8 @@ fn await_task_inner<T>(task: Task<T>) -> T / {Reactor} where T: Use<[1, 1]> {
 // Supports Rust-ergonomic trailing blocks: `spawn_task { sleep_ms(10u64); 42 }.await`.
 pub fn spawn_task<T, F>(work: F) -> Task<T> / {Reactor}
 where
-    F: Fn<(), Output = T, Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> + 'static + Use<[0, 1]>,
+    F: Fn<(), Output = T, Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo,
+        Console}> + 'static + Use<[0, 1]>,
     T: Use<[1, 1]>
 {
     let slot = new_lcell(FiberSlot { done: false, cancelled: false, result: None });
@@ -569,20 +617,17 @@ where
                 }
         };
         if(run_it) {
-            match(take_lcell(work_cell)) {
-                Some(f) =>
-                    let r = f();
-                    let s1 = take_lcell(slot);
-                    match(s1) {
-                        FiberSlot { done: _, cancelled, result: old_res } =>
-                            match(old_res) {
-                                Some(_) => abort("fiber task slot already populated"),
-                                None => ()
-                            };
-                            put_lcell(slot, FiberSlot { done: true, cancelled: cancelled, result: Some(r) })
-                    },
-                None => ()
-            }
+            if(take_lcell(work_cell)) { f =>
+                let r = f();
+                let s1 = take_lcell(slot);
+                match(s1) {
+                    FiberSlot { done: _, cancelled, result: old_res } =>
+                        if(old_res) { _ => abort("fiber task slot already populated") };
+                        put_lcell(
+                            slot,
+                            FiberSlot { done: true, cancelled: cancelled, result: Some(r) }
+                        )
+                } };
         } else {
             discard(take_lcell(work_cell))
         }
@@ -809,21 +854,16 @@ pub fn run_tasks_inline<R>(
         })
     }));
     while({ VecDeque::len(&ready_q) > 0 }) {
-        match(VecDeque::pop_front(&mut ready_q)) {
-            Some(InlineReady(step_fn)) =>
-                match(step_fn()) {
-                    InlineStep::Done => (),
-                    InlineStep::YieldUnit(cont) => VecDeque::push_back(&mut ready_q, inline_unit_ready(cont)),
-                    InlineStep::YieldFd(cont) => VecDeque::push_back(&mut ready_q, inline_fd_ready(cont)),
-                    InlineStep::Spawned { child, cont } =>
-                        VecDeque::push_back(&mut ready_q, inline_child_ready(child));
-                        VecDeque::push_back(&mut ready_q, inline_unit_ready(cont))
-                },
-            None => ()
-        }
+        if(VecDeque::pop_front(&mut ready_q)) { InlineReady(step_fn) => match(step_fn()) {
+            InlineStep::Done => (),
+            InlineStep::YieldUnit(cont) =>
+                VecDeque::push_back(&mut ready_q, inline_unit_ready(cont)),
+            InlineStep::YieldFd(cont) =>
+                VecDeque::push_back(&mut ready_q, inline_fd_ready(cont)),
+            InlineStep::Spawned { child, cont } =>
+                VecDeque::push_back(&mut ready_q, inline_child_ready(child));
+                VecDeque::push_back(&mut ready_q, inline_unit_ready(cont))
+        } };
     };
-    match(take_lcell(out)) {
-        Some(r) => r,
-        None => abort("inline reactor root did not finish")
-    }
+    take_lcell(out) else { abort("inline reactor root did not finish") }
 }

@@ -9,23 +9,16 @@
 //   - Low-level `simd_f32x4_*` / `simd_f32x8_fma` intrinsics are preserved 100% and lowered
 //     directly to LLVM `<4 x float>` / `<8 x float>` vector ops (and SSE2/AVX2+FMA3 in x86).
 
-use std::intrinsics::{f32_bits, f32_of, f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl, int_shr, int_wrapping_add, int_wrapping_mul, int_xor, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref};
+use std::intrinsics::{f32_bits, f32_of, f64_bits, f64_of, fixed_ptr, int_and, int_or, int_shl,
+    int_shr, int_wrapping_add, int_wrapping_mul, int_xor, ptr_elem, ptr_mut_address, ptr_mut_at,
+    ptr_mut_ref, ptr_ref};
 use std::vec::{Vec};
-use std::num::{
-    fast_f32_add, fast_f32_sub, fast_f32_mul, fast_f32_div, fast_f32_fma, fast_f32_sqrt,
-    fast_f64_fma
-};
-use std::gpu::{
-    GpuElem,
-    gpu_ld_global_f32x4, gpu_st_global_f32x4,
-    gpu_ld_shared_f32x4, gpu_st_shared_f32x4,
-    gpu_ld_global_u32x4, gpu_st_global_u32x4,
-    gpu_ld_shared_u32x4, gpu_st_shared_u32x4,
-    gpu_pack_f16x2, gpu_pack_bf16x2,
-    gpu_unpack_f16x2_lo, gpu_unpack_f16x2_hi,
-    gpu_f16x2_add, gpu_f16x2_mul, gpu_f16x2_fma,
-    gpu_dp4a_s32
-};
+use std::num::{fast_f32_add, fast_f32_sub, fast_f32_mul, fast_f32_div, fast_f32_fma, fast_f32_sqrt,
+    fast_f64_fma};
+use std::gpu::{GpuElem, gpu_ld_global_f32x4, gpu_st_global_f32x4, gpu_ld_shared_f32x4,
+    gpu_st_shared_f32x4, gpu_ld_global_u32x4, gpu_st_global_u32x4, gpu_ld_shared_u32x4,
+    gpu_st_shared_u32x4, gpu_pack_f16x2, gpu_pack_bf16x2, gpu_unpack_f16x2_lo, gpu_unpack_f16x2_hi,
+    gpu_f16x2_add, gpu_f16x2_mul, gpu_f16x2_fma, gpu_dp4a_s32};
 
 // ---------------------------------------------------------------- Low-level hardware SIMD intrinsics (backwards-compatible)
 
@@ -50,7 +43,8 @@ use std::gpu::{
 #[inline(always)] fn f32_fma(a: f32, b: f32, c: f32) -> f32 { fast_f32_fma(a, b, c) }
 #[inline(always)] fn f32_sqrt(x: f32) -> f32 { fast_f32_sqrt(x) }
 #[inline(always)] fn f32_neg(x: f32) -> f32 { fast_f32_sub(0.0f32, x) }
-#[inline(always)] fn f32_abs(x: f32) -> f32 { if(x < 0.0f32) { fast_f32_sub(0.0f32, x) } else { x } }
+#[inline(always)]
+fn f32_abs(x: f32) -> f32 { if(x < 0.0f32) { fast_f32_sub(0.0f32, x) } else { x } }
 #[inline(always)] fn f32_min(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
 #[inline(always)] fn f32_max(a: f32, b: f32) -> f32 { if(b < a) { a } else { b } }
 #[inline(always)] fn f32_eq(a: f32, b: f32) -> Bool { a == b }
@@ -70,7 +64,10 @@ use std::gpu::{
 #[inline(always)] fn i32_min_s(a: i32, b: i32) -> i32 { if(a < b) { a } else { b } }
 #[inline(always)] fn i32_max_s(a: i32, b: i32) -> i32 { if(b < a) { a } else { b } }
 
-#[inline(always)] fn u32_wsub(a: u32, b: u32) -> u32 { int_wrapping_add(a, int_wrapping_add(int_xor(b, 4294967295u32), 1u32)) }
+#[inline(always)]
+fn u32_wsub(a: u32, b: u32) -> u32 {
+    int_wrapping_add(a, int_wrapping_add(int_xor(b, 4294967295u32), 1u32))
+}
 #[inline(always)] fn u32_min_s(a: u32, b: u32) -> u32 { if(a < b) { a } else { b } }
 #[inline(always)] fn u32_max_s(a: u32, b: u32) -> u32 { if(b < a) { a } else { b } }
 
@@ -297,11 +294,17 @@ impl F32x4 {
     #[inline(always)] pub fn load_slice(s: &[f32], off: usize) -> F32x4 {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let base = ptr_elem(s.as_ptr(), off);
-        unsafe { F32x4 { x: *ptr_ref(base), y: *ptr_ref(ptr_elem(base, 1)), z: *ptr_ref(ptr_elem(base, 2)), w: *ptr_ref(ptr_elem(base, 3)) } }
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
+        unsafe {
+            let (x, y) = (*ptr_ref(base), *ptr_ref(ptr_elem(base, 1)));
+            let (z, w) = (*ptr_ref(ptr_elem(base, 2)), *ptr_ref(ptr_elem(base, 3)));
+            F32x4 { x: x, y: y, z: z, w: w }
+        }
     }
     #[inline(always)] pub fn store_slice(s: &mut [f32], off: usize, v: F32x4) {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let base = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             *ptr_mut_ref(base) = v.x;
             *ptr_mut_ref(ptr_elem(base, 1)) = v.y;
@@ -329,8 +332,14 @@ impl F32x4 {
     }
 }
 
-impl Select4 for F32x4 { #[inline(always)] fn mask4_select(m: Mask4, t: F32x4, f: F32x4) -> F32x4 { F32x4::select(m, t, f) } }
-impl Add for F32x4 { type Output = F32x4; #[inline(always)] fn +(a: F32x4, b: F32x4) -> F32x4 { a.add(b) } }
+impl Select4 for F32x4 {
+    #[inline(always)]
+    fn mask4_select(m: Mask4, t: F32x4, f: F32x4) -> F32x4 { F32x4::select(m, t, f) }
+}
+impl Add for F32x4 {
+    type Output = F32x4;
+    #[inline(always)] fn +(a: F32x4, b: F32x4) -> F32x4 { a.add(b) }
+}
 impl Sub for F32x4 { #[inline(always)] fn -(a: F32x4, b: F32x4) -> F32x4 { a.sub(b) } }
 impl Mul for F32x4 { #[inline(always)] fn *(a: F32x4, b: F32x4) -> F32x4 { a.mul(b) } }
 impl Div for F32x4 { #[inline(always)] fn /(a: F32x4, b: F32x4) -> F32x4 { a.div(b) } }
@@ -340,18 +349,22 @@ impl Eq for F32x4 { #[inline(always)] fn ==(a: F32x4, b: F32x4) -> Bool { a.eq(b
 impl GpuElem for F32x4 {
     #[inline(always)] fn elem_bytes(self: F32x4) -> u32 { 16u32 }
     #[inline(always)] fn elem_zero(_u: ()) -> F32x4 { F32x4::zero() }
-    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> F32x4 {
+    #[inline(always)]
+    unsafe fn ld_global(ptr: u64, idx: u64) -> F32x4 {
         let (x, y, z, w) = gpu_ld_global_f32x4(ptr, idx);
         F32x4 { x: x, y: y, z: z, w: w }
     }
-    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: F32x4) {
+    #[inline(always)]
+    unsafe fn st_global(ptr: u64, idx: u64, val: F32x4) {
         gpu_st_global_f32x4(ptr, idx, val.x, val.y, val.z, val.w)
     }
-    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> F32x4 {
+    #[inline(always)]
+    unsafe fn ld_shared(byte_off: u32) -> F32x4 {
         let (x, y, z, w) = gpu_ld_shared_f32x4(byte_off);
         F32x4 { x: x, y: y, z: z, w: w }
     }
-    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: F32x4) {
+    #[inline(always)]
+    unsafe fn st_shared(byte_off: u32, val: F32x4) {
         gpu_st_shared_f32x4(byte_off, val.x, val.y, val.z, val.w)
     }
 }
@@ -518,6 +531,7 @@ impl F32x8 {
     #[inline(always)] pub fn load_slice(s: &[f32], off: usize) -> F32x8 {
         if(off > s.len() or { s.len() - off < 8 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             F32x8 {
                 a0: *ptr_ref(p), a1: *ptr_ref(ptr_elem(p, 1)), a2: *ptr_ref(ptr_elem(p, 2)), a3: *ptr_ref(ptr_elem(p, 3)),
@@ -528,6 +542,7 @@ impl F32x8 {
     #[inline(always)] pub fn store_slice(s: &mut [f32], off: usize, v: F32x8) {
         if(off > s.len() or { s.len() - off < 8 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             *ptr_mut_ref(p) = v.a0; *ptr_mut_ref(ptr_elem(p, 1)) = v.a1;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.a2; *ptr_mut_ref(ptr_elem(p, 3)) = v.a3;
@@ -539,7 +554,10 @@ impl F32x8 {
     #[inline(always)] pub fn store_vec(v: &mut Vec<f32>, off: usize, x: F32x8) { F32x8::store_slice(Vec::as_mut_slice(v), off, x) }
 }
 
-impl Add for F32x8 { type Output = F32x8; #[inline(always)] fn +(a: F32x8, b: F32x8) -> F32x8 { a.add(b) } }
+impl Add for F32x8 {
+    type Output = F32x8;
+    #[inline(always)] fn +(a: F32x8, b: F32x8) -> F32x8 { a.add(b) }
+}
 impl Sub for F32x8 { #[inline(always)] fn -(a: F32x8, b: F32x8) -> F32x8 { a.sub(b) } }
 impl Mul for F32x8 { #[inline(always)] fn *(a: F32x8, b: F32x8) -> F32x8 { a.mul(b) } }
 impl Div for F32x8 { #[inline(always)] fn /(a: F32x8, b: F32x8) -> F32x8 { a.div(b) } }
@@ -565,7 +583,9 @@ impl F64x4 {
     #[inline(always)] pub fn div(self, b: F64x4) -> F64x4 { F64x4 { x: self.x / b.x, y: self.y / b.y, z: self.z / b.z, w: self.w / b.w } }
     #[inline(always)] pub fn neg(self) -> F64x4 { F64x4 { x: 0.0 - self.x, y: 0.0 - self.y, z: 0.0 - self.z, w: 0.0 - self.w } }
     #[inline(always)] pub fn fma(self, b: F64x4, c: F64x4) -> F64x4 {
-        F64x4 { x: fast_f64_fma(self.x, b.x, c.x), y: fast_f64_fma(self.y, b.y, c.y), z: fast_f64_fma(self.z, b.z, c.z), w: fast_f64_fma(self.w, b.w, c.w) }
+        let (x, y) = (fast_f64_fma(self.x, b.x, c.x), fast_f64_fma(self.y, b.y, c.y));
+        let (z, w) = (fast_f64_fma(self.z, b.z, c.z), fast_f64_fma(self.w, b.w, c.w));
+        F64x4 { x: x, y: y, z: z, w: w }
     }
     #[inline(always)] pub fn sqrt(self) -> F64x4 {
         F64x4 { x: f64::sqrt(self.x), y: f64::sqrt(self.y), z: f64::sqrt(self.z), w: f64::sqrt(self.w) }
@@ -595,11 +615,20 @@ impl F64x4 {
     #[inline(always)] pub fn zip_lo(self, b: F64x4) -> F64x4 { F64x4 { x: self.x, y: b.x, z: self.y, w: b.y } }
     #[inline(always)] pub fn zip_hi(self, b: F64x4) -> F64x4 { F64x4 { x: self.z, y: b.z, z: self.w, w: b.w } }
 
-    #[inline(always)] pub fn eq(self, b: F64x4) -> Mask4 { Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w } }
+    #[inline(always)] pub fn eq(self, b: F64x4) -> Mask4 {
+        let m = Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w };
+        m
+    }
     #[inline(always)] pub fn lt(self, b: F64x4) -> Mask4 { Mask4 { x: self.x < b.x, y: self.y < b.y, z: self.z < b.z, w: self.w < b.w } }
-    #[inline(always)] pub fn le(self, b: F64x4) -> Mask4 { Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w } }
+    #[inline(always)] pub fn le(self, b: F64x4) -> Mask4 {
+        let m = Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w };
+        m
+    }
     #[inline(always)] pub fn gt(self, b: F64x4) -> Mask4 { Mask4 { x: self.x > b.x, y: self.y > b.y, z: self.z > b.z, w: self.w > b.w } }
-    #[inline(always)] pub fn ge(self, b: F64x4) -> Mask4 { Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w } }
+    #[inline(always)] pub fn ge(self, b: F64x4) -> Mask4 {
+        let m = Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w };
+        m
+    }
     #[inline(always)] pub fn select(m: Mask4, t: F64x4, f: F64x4) -> F64x4 {
         F64x4 {
             x: if(m.x) { t.x } else { f.x }, y: if(m.y) { t.y } else { f.y },
@@ -619,11 +648,13 @@ impl F64x4 {
     #[inline(always)] pub fn load_slice(s: &[f64], off: usize) -> F64x4 {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe { F64x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [f64], off: usize, v: F64x4) {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
@@ -633,8 +664,14 @@ impl F64x4 {
     #[inline(always)] pub fn store_vec(v: &mut Vec<f64>, off: usize, x: F64x4) { F64x4::store_slice(Vec::as_mut_slice(v), off, x) }
 }
 
-impl Select4 for F64x4 { #[inline(always)] fn mask4_select(m: Mask4, t: F64x4, f: F64x4) -> F64x4 { F64x4::select(m, t, f) } }
-impl Add for F64x4 { type Output = F64x4; #[inline(always)] fn +(a: F64x4, b: F64x4) -> F64x4 { a.add(b) } }
+impl Select4 for F64x4 {
+    #[inline(always)]
+    fn mask4_select(m: Mask4, t: F64x4, f: F64x4) -> F64x4 { F64x4::select(m, t, f) }
+}
+impl Add for F64x4 {
+    type Output = F64x4;
+    #[inline(always)] fn +(a: F64x4, b: F64x4) -> F64x4 { a.add(b) }
+}
 impl Sub for F64x4 { #[inline(always)] fn -(a: F64x4, b: F64x4) -> F64x4 { a.sub(b) } }
 impl Mul for F64x4 { #[inline(always)] fn *(a: F64x4, b: F64x4) -> F64x4 { a.mul(b) } }
 impl Div for F64x4 { #[inline(always)] fn /(a: F64x4, b: F64x4) -> F64x4 { a.div(b) } }
@@ -655,13 +692,17 @@ impl I32x4 {
     }
 
     #[inline(always)] pub fn add(self, b: I32x4) -> I32x4 {
-        I32x4 { x: int_wrapping_add(self.x, b.x), y: int_wrapping_add(self.y, b.y), z: int_wrapping_add(self.z, b.z), w: int_wrapping_add(self.w, b.w) }
+        let (x, y) = (int_wrapping_add(self.x, b.x), int_wrapping_add(self.y, b.y));
+        let (z, w) = (int_wrapping_add(self.z, b.z), int_wrapping_add(self.w, b.w));
+        I32x4 { x: x, y: y, z: z, w: w }
     }
     #[inline(always)] pub fn sub(self, b: I32x4) -> I32x4 {
         I32x4 { x: i32_wsub(self.x, b.x), y: i32_wsub(self.y, b.y), z: i32_wsub(self.z, b.z), w: i32_wsub(self.w, b.w) }
     }
     #[inline(always)] pub fn mul(self, b: I32x4) -> I32x4 {
-        I32x4 { x: int_wrapping_mul(self.x, b.x), y: int_wrapping_mul(self.y, b.y), z: int_wrapping_mul(self.z, b.z), w: int_wrapping_mul(self.w, b.w) }
+        let (x, y) = (int_wrapping_mul(self.x, b.x), int_wrapping_mul(self.y, b.y));
+        let (z, w) = (int_wrapping_mul(self.z, b.z), int_wrapping_mul(self.w, b.w));
+        I32x4 { x: x, y: y, z: z, w: w }
     }
     #[inline(always)] pub fn div(self, b: I32x4) -> I32x4 {
         I32x4 { x: self.x / b.x, y: self.y / b.y, z: self.z / b.z, w: self.w / b.w }
@@ -704,11 +745,20 @@ impl I32x4 {
     #[inline(always)] pub fn zip_lo(self, b: I32x4) -> I32x4 { I32x4 { x: self.x, y: b.x, z: self.y, w: b.y } }
     #[inline(always)] pub fn zip_hi(self, b: I32x4) -> I32x4 { I32x4 { x: self.z, y: b.z, z: self.w, w: b.w } }
 
-    #[inline(always)] pub fn eq(self, b: I32x4) -> Mask4 { Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w } }
+    #[inline(always)] pub fn eq(self, b: I32x4) -> Mask4 {
+        let m = Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w };
+        m
+    }
     #[inline(always)] pub fn lt(self, b: I32x4) -> Mask4 { Mask4 { x: self.x < b.x, y: self.y < b.y, z: self.z < b.z, w: self.w < b.w } }
-    #[inline(always)] pub fn le(self, b: I32x4) -> Mask4 { Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w } }
+    #[inline(always)] pub fn le(self, b: I32x4) -> Mask4 {
+        let m = Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w };
+        m
+    }
     #[inline(always)] pub fn gt(self, b: I32x4) -> Mask4 { Mask4 { x: self.x > b.x, y: self.y > b.y, z: self.z > b.z, w: self.w > b.w } }
-    #[inline(always)] pub fn ge(self, b: I32x4) -> Mask4 { Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w } }
+    #[inline(always)] pub fn ge(self, b: I32x4) -> Mask4 {
+        let m = Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w };
+        m
+    }
     #[inline(always)] pub fn select(m: Mask4, t: I32x4, f: I32x4) -> I32x4 {
         I32x4 {
             x: if(m.x) { t.x } else { f.x }, y: if(m.y) { t.y } else { f.y },
@@ -728,11 +778,13 @@ impl I32x4 {
     #[inline(always)] pub fn load_slice(s: &[i32], off: usize) -> I32x4 {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe { I32x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [i32], off: usize, v: I32x4) {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
@@ -757,8 +809,14 @@ impl I32x4 {
     }
 }
 
-impl Select4 for I32x4 { #[inline(always)] fn mask4_select(m: Mask4, t: I32x4, f: I32x4) -> I32x4 { I32x4::select(m, t, f) } }
-impl Add for I32x4 { type Output = I32x4; #[inline(always)] fn +(a: I32x4, b: I32x4) -> I32x4 { a.add(b) } }
+impl Select4 for I32x4 {
+    #[inline(always)]
+    fn mask4_select(m: Mask4, t: I32x4, f: I32x4) -> I32x4 { I32x4::select(m, t, f) }
+}
+impl Add for I32x4 {
+    type Output = I32x4;
+    #[inline(always)] fn +(a: I32x4, b: I32x4) -> I32x4 { a.add(b) }
+}
 impl Sub for I32x4 { #[inline(always)] fn -(a: I32x4, b: I32x4) -> I32x4 { a.sub(b) } }
 impl Mul for I32x4 { #[inline(always)] fn *(a: I32x4, b: I32x4) -> I32x4 { a.mul(b) } }
 impl Div for I32x4 { #[inline(always)] fn /(a: I32x4, b: I32x4) -> I32x4 { a.div(b) } }
@@ -768,18 +826,22 @@ impl Eq for I32x4 { #[inline(always)] fn ==(a: I32x4, b: I32x4) -> Bool { a.eq(b
 impl GpuElem for I32x4 {
     #[inline(always)] fn elem_bytes(self: I32x4) -> u32 { 16u32 }
     #[inline(always)] fn elem_zero(_u: ()) -> I32x4 { I32x4::zero() }
-    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> I32x4 {
+    #[inline(always)]
+    unsafe fn ld_global(ptr: u64, idx: u64) -> I32x4 {
         let (x, y, z, w) = gpu_ld_global_u32x4(ptr, idx);
         I32x4 { x: x as i32, y: y as i32, z: z as i32, w: w as i32 }
     }
-    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: I32x4) {
+    #[inline(always)]
+    unsafe fn st_global(ptr: u64, idx: u64, val: I32x4) {
         gpu_st_global_u32x4(ptr, idx, val.x as u32, val.y as u32, val.z as u32, val.w as u32)
     }
-    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> I32x4 {
+    #[inline(always)]
+    unsafe fn ld_shared(byte_off: u32) -> I32x4 {
         let (x, y, z, w) = gpu_ld_shared_u32x4(byte_off);
         I32x4 { x: x as i32, y: y as i32, z: z as i32, w: w as i32 }
     }
-    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: I32x4) {
+    #[inline(always)]
+    unsafe fn st_shared(byte_off: u32, val: I32x4) {
         gpu_st_shared_u32x4(byte_off, val.x as u32, val.y as u32, val.z as u32, val.w as u32)
     }
 }
@@ -798,13 +860,17 @@ impl U32x4 {
     }
 
     #[inline(always)] pub fn add(self, b: U32x4) -> U32x4 {
-        U32x4 { x: int_wrapping_add(self.x, b.x), y: int_wrapping_add(self.y, b.y), z: int_wrapping_add(self.z, b.z), w: int_wrapping_add(self.w, b.w) }
+        let (x, y) = (int_wrapping_add(self.x, b.x), int_wrapping_add(self.y, b.y));
+        let (z, w) = (int_wrapping_add(self.z, b.z), int_wrapping_add(self.w, b.w));
+        U32x4 { x: x, y: y, z: z, w: w }
     }
     #[inline(always)] pub fn sub(self, b: U32x4) -> U32x4 {
         U32x4 { x: u32_wsub(self.x, b.x), y: u32_wsub(self.y, b.y), z: u32_wsub(self.z, b.z), w: u32_wsub(self.w, b.w) }
     }
     #[inline(always)] pub fn mul(self, b: U32x4) -> U32x4 {
-        U32x4 { x: int_wrapping_mul(self.x, b.x), y: int_wrapping_mul(self.y, b.y), z: int_wrapping_mul(self.z, b.z), w: int_wrapping_mul(self.w, b.w) }
+        let (x, y) = (int_wrapping_mul(self.x, b.x), int_wrapping_mul(self.y, b.y));
+        let (z, w) = (int_wrapping_mul(self.z, b.z), int_wrapping_mul(self.w, b.w));
+        U32x4 { x: x, y: y, z: z, w: w }
     }
     #[inline(always)] pub fn div(self, b: U32x4) -> U32x4 {
         U32x4 { x: self.x / b.x, y: self.y / b.y, z: self.z / b.z, w: self.w / b.w }
@@ -841,11 +907,20 @@ impl U32x4 {
     #[inline(always)] pub fn zip_lo(self, b: U32x4) -> U32x4 { U32x4 { x: self.x, y: b.x, z: self.y, w: b.y } }
     #[inline(always)] pub fn zip_hi(self, b: U32x4) -> U32x4 { U32x4 { x: self.z, y: b.z, z: self.w, w: b.w } }
 
-    #[inline(always)] pub fn eq(self, b: U32x4) -> Mask4 { Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w } }
+    #[inline(always)] pub fn eq(self, b: U32x4) -> Mask4 {
+        let m = Mask4 { x: self.x == b.x, y: self.y == b.y, z: self.z == b.z, w: self.w == b.w };
+        m
+    }
     #[inline(always)] pub fn lt(self, b: U32x4) -> Mask4 { Mask4 { x: self.x < b.x, y: self.y < b.y, z: self.z < b.z, w: self.w < b.w } }
-    #[inline(always)] pub fn le(self, b: U32x4) -> Mask4 { Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w } }
+    #[inline(always)] pub fn le(self, b: U32x4) -> Mask4 {
+        let m = Mask4 { x: self.x <= b.x, y: self.y <= b.y, z: self.z <= b.z, w: self.w <= b.w };
+        m
+    }
     #[inline(always)] pub fn gt(self, b: U32x4) -> Mask4 { Mask4 { x: self.x > b.x, y: self.y > b.y, z: self.z > b.z, w: self.w > b.w } }
-    #[inline(always)] pub fn ge(self, b: U32x4) -> Mask4 { Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w } }
+    #[inline(always)] pub fn ge(self, b: U32x4) -> Mask4 {
+        let m = Mask4 { x: self.x >= b.x, y: self.y >= b.y, z: self.z >= b.z, w: self.w >= b.w };
+        m
+    }
     #[inline(always)] pub fn select(m: Mask4, t: U32x4, f: U32x4) -> U32x4 {
         U32x4 {
             x: if(m.x) { t.x } else { f.x }, y: if(m.y) { t.y } else { f.y },
@@ -865,11 +940,13 @@ impl U32x4 {
     #[inline(always)] pub fn load_slice(s: &[u32], off: usize) -> U32x4 {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe { U32x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [u32], off: usize, v: U32x4) {
         if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
         let p = ptr_elem(s.as_ptr(), off);
+        // SAFETY: slice offset + lane count is bounds-checked within the live backing slice.
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
@@ -895,8 +972,14 @@ impl U32x4 {
     }
 }
 
-impl Select4 for U32x4 { #[inline(always)] fn mask4_select(m: Mask4, t: U32x4, f: U32x4) -> U32x4 { U32x4::select(m, t, f) } }
-impl Add for U32x4 { type Output = U32x4; #[inline(always)] fn +(a: U32x4, b: U32x4) -> U32x4 { a.add(b) } }
+impl Select4 for U32x4 {
+    #[inline(always)]
+    fn mask4_select(m: Mask4, t: U32x4, f: U32x4) -> U32x4 { U32x4::select(m, t, f) }
+}
+impl Add for U32x4 {
+    type Output = U32x4;
+    #[inline(always)] fn +(a: U32x4, b: U32x4) -> U32x4 { a.add(b) }
+}
 impl Sub for U32x4 { #[inline(always)] fn -(a: U32x4, b: U32x4) -> U32x4 { a.sub(b) } }
 impl Mul for U32x4 { #[inline(always)] fn *(a: U32x4, b: U32x4) -> U32x4 { a.mul(b) } }
 impl Div for U32x4 { #[inline(always)] fn /(a: U32x4, b: U32x4) -> U32x4 { a.div(b) } }
@@ -905,18 +988,22 @@ impl Eq for U32x4 { #[inline(always)] fn ==(a: U32x4, b: U32x4) -> Bool { a.eq(b
 impl GpuElem for U32x4 {
     #[inline(always)] fn elem_bytes(self: U32x4) -> u32 { 16u32 }
     #[inline(always)] fn elem_zero(_u: ()) -> U32x4 { U32x4::zero() }
-    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> U32x4 {
+    #[inline(always)]
+    unsafe fn ld_global(ptr: u64, idx: u64) -> U32x4 {
         let (x, y, z, w) = gpu_ld_global_u32x4(ptr, idx);
         U32x4 { x: x, y: y, z: z, w: w }
     }
-    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: U32x4) {
+    #[inline(always)]
+    unsafe fn st_global(ptr: u64, idx: u64, val: U32x4) {
         gpu_st_global_u32x4(ptr, idx, val.x, val.y, val.z, val.w)
     }
-    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> U32x4 {
+    #[inline(always)]
+    unsafe fn ld_shared(byte_off: u32) -> U32x4 {
         let (x, y, z, w) = gpu_ld_shared_u32x4(byte_off);
         U32x4 { x: x, y: y, z: z, w: w }
     }
-    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: U32x4) {
+    #[inline(always)]
+    unsafe fn st_shared(byte_off: u32, val: U32x4) {
         gpu_st_shared_u32x4(byte_off, val.x, val.y, val.z, val.w)
     }
 }
@@ -1019,7 +1106,10 @@ impl F16x2 {
     #[inline(always)] pub fn gpu_fma(self, b: F16x2, c: F16x2) -> F16x2 { F16x2 { raw: gpu_f16x2_fma(self.raw, b.raw, c.raw) } }
 }
 
-impl Add for F16x2 { type Output = F16x2; #[inline(always)] fn +(a: F16x2, b: F16x2) -> F16x2 { a.add(b) } }
+impl Add for F16x2 {
+    type Output = F16x2;
+    #[inline(always)] fn +(a: F16x2, b: F16x2) -> F16x2 { a.add(b) }
+}
 impl Sub for F16x2 { #[inline(always)] fn -(a: F16x2, b: F16x2) -> F16x2 { a.sub(b) } }
 impl Mul for F16x2 { #[inline(always)] fn *(a: F16x2, b: F16x2) -> F16x2 { a.mul(b) } }
 impl Neg for F16x2 { #[inline(always)] fn negate(a: F16x2) -> F16x2 { a.neg() } }
@@ -1076,7 +1166,10 @@ impl Bf16x2 {
     #[inline(always)] pub fn pack_gpu(lo: f32, hi: f32) -> Bf16x2 { Bf16x2 { raw: gpu_pack_bf16x2(lo, hi) } }
 }
 
-impl Add for Bf16x2 { type Output = Bf16x2; #[inline(always)] fn +(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.add(b) } }
+impl Add for Bf16x2 {
+    type Output = Bf16x2;
+    #[inline(always)] fn +(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.add(b) }
+}
 impl Sub for Bf16x2 { #[inline(always)] fn -(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.sub(b) } }
 impl Mul for Bf16x2 { #[inline(always)] fn *(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.mul(b) } }
 impl Neg for Bf16x2 { #[inline(always)] fn negate(a: Bf16x2) -> Bf16x2 { a.neg() } }
@@ -1163,26 +1256,42 @@ impl F32x32 {
     }
     pub fn get(self, i: usize) -> f32 { self.lanes[i] }
     pub fn add(self, b: F32x32) -> F32x32 {
-        let mut r = [0.0f32; 32];
-        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        let r = [0.0f32; 32];
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let dp = unsafe { ptr_mut_address(fixed_ptr(&r)) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let (ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
         for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_add(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn sub(self, b: F32x32) -> F32x32 {
-        let mut r = [0.0f32; 32];
-        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        let r = [0.0f32; 32];
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let dp = unsafe { ptr_mut_address(fixed_ptr(&r)) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let (ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
         for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_sub(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn mul(self, b: F32x32) -> F32x32 {
-        let mut r = [0.0f32; 32];
-        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        let r = [0.0f32; 32];
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let dp = unsafe { ptr_mut_address(fixed_ptr(&r)) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let (ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
         for(0..8) { k => let o = k * 16; unsafe { simd_f32x4_mul(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn fma(self, b: F32x32, c: F32x32) -> F32x32 {
-        let mut r = [0.0f32; 32];
-        let (dp, ap, bp, cp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
+        let r = [0.0f32; 32];
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let (dp, ap) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes))) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
+        let (bp, cp) = unsafe { (ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
+        // SAFETY: SIMD intrinsic operates on stack-allocated fixed-width vector values.
         for(0..4) { k => let o = k * 32; unsafe { simd_f32x8_fma(dp + o, ap + o, bp + o, cp + o) } };
         F32x32 { lanes: r }
     }

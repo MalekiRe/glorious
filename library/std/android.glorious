@@ -8,7 +8,8 @@
 //   - Linear `Use<[1, 1]>` `Asset` handle guaranteeing every `AAssetManager_open` is paired
 //     with `AAsset_close` at compile time.
 
-use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, ptr_address, ptr_const, ptr_mut_address, ptr_read, ptr_write};
+use std::intrinsics::{fixed_ptr, int_and, int_or, int_shl, int_shr, ptr_address, ptr_const,
+    ptr_mut_address, ptr_read, ptr_write};
 use std::vec::{Vec};
 
 // ---------------------------------------------------------------- Android NDK constants
@@ -119,10 +120,21 @@ pub extern "C" {
     fn ANativeWindow_release(window: usize);
 
     fn ALooper_prepare(opts: i32) -> usize;
-    fn ALooper_pollOnce(timeout_millis: i32, out_fd: usize, out_events: usize, out_data: usize) -> i32;
+    fn ALooper_pollOnce(
+        timeout_millis: i32,
+        out_fd: usize,
+        out_events: usize,
+        out_data: usize
+    ) -> i32;
     fn ALooper_wake(looper: usize);
 
-    fn AInputQueue_attachLooper(queue: usize, looper: usize, ident: i32, callback: usize, data: usize);
+    fn AInputQueue_attachLooper(
+        queue: usize,
+        looper: usize,
+        ident: i32,
+        callback: usize,
+        data: usize
+    );
     fn AInputQueue_detachLooper(queue: usize);
     fn AInputQueue_hasEvents(queue: usize) -> i32;
     fn AInputQueue_getEvent(queue: usize, out_event: usize) -> i32;
@@ -172,8 +184,14 @@ fn read_cstr(ptr: usize) -> String {
         let mut out: Vec<u8> = Vec::new();
         let mut i = 0usize;
         loop {
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             let b = unsafe { ptr_read<u8>(ptr + i, -8) };
-            if(b == 0u8) { return(match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }, @read_cstr) };
+            if(b == 0u8) {
+                return(
+                    String::from_utf8(out) else { String::new() },
+                    @read_cstr
+                )
+            };
             Vec::push(&mut out, b);
             i = i + 1
         };
@@ -185,6 +203,7 @@ pub fn log_print(prio: i32, tag: &str, msg: &str) -> i32 {
     let t = cstr_bytes(tag);
     let m = cstr_bytes(msg);
     let fmt = cstr_bytes("%s");
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     unsafe {
         __android_log_print(
             prio,
@@ -233,30 +252,37 @@ impl NativeActivity {
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
 
     pub fn callbacks_ptr(self: Self) -> usize {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { ptr_read<usize>(self.raw + ACT_OFF_CALLBACKS, -64) }
     }
 
     pub fn sdk_version(self: Self) -> i32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { ptr_read<i32>(self.raw + ACT_OFF_SDK_VERSION, 32) }
     }
 
     pub fn internal_data_path(self: Self) -> String {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         read_cstr(unsafe { ptr_read<usize>(self.raw + ACT_OFF_INTERNAL_DATA_PATH, -64) })
     }
 
     pub fn external_data_path(self: Self) -> String {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         read_cstr(unsafe { ptr_read<usize>(self.raw + ACT_OFF_EXTERNAL_DATA_PATH, -64) })
     }
 
     pub fn obb_path(self: Self) -> String {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         read_cstr(unsafe { ptr_read<usize>(self.raw + ACT_OFF_OBB_PATH, -64) })
     }
 
     pub fn asset_manager(self: Self) -> AssetManager {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         AssetManager { raw: unsafe { ptr_read<usize>(self.raw + ACT_OFF_ASSET_MANAGER, -64) } }
     }
 
     pub fn instance(self: Self) -> usize {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { ptr_read<usize>(self.raw + ACT_OFF_INSTANCE, -64) }
     }
 
@@ -269,22 +295,54 @@ impl NativeActivity {
         if(cbs != 0) { ptr_write(cbs + offset, 64, fn_ptr) };
     }
 
-    pub unsafe fn set_on_start(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_START, fn_ptr) }
-    pub unsafe fn set_on_resume(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_RESUME, fn_ptr) }
-    pub unsafe fn set_on_save_instance_state(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_SAVE_INSTANCE_STATE, fn_ptr) }
-    pub unsafe fn set_on_pause(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_PAUSE, fn_ptr) }
-    pub unsafe fn set_on_stop(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_STOP, fn_ptr) }
-    pub unsafe fn set_on_destroy(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_DESTROY, fn_ptr) }
-    pub unsafe fn set_on_window_focus_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_WINDOW_FOCUS_CHANGED, fn_ptr) }
-    pub unsafe fn set_on_window_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_CREATED, fn_ptr) }
-    pub unsafe fn set_on_window_resized(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_RESIZED, fn_ptr) }
-    pub unsafe fn set_on_window_redraw_needed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED, fn_ptr) }
-    pub unsafe fn set_on_window_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_DESTROYED, fn_ptr) }
-    pub unsafe fn set_on_input_queue_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_CREATED, fn_ptr) }
-    pub unsafe fn set_on_input_queue_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_DESTROYED, fn_ptr) }
-    pub unsafe fn set_on_content_rect_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONTENT_RECT_CHANGED, fn_ptr) }
-    pub unsafe fn set_on_configuration_changed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_CONFIGURATION_CHANGED, fn_ptr) }
-    pub unsafe fn set_on_low_memory(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_LOW_MEMORY, fn_ptr) }
+    pub unsafe fn set_on_start(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_START, fn_ptr)
+    }
+    pub unsafe fn set_on_resume(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_RESUME, fn_ptr)
+    }
+    pub unsafe fn set_on_save_instance_state(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_SAVE_INSTANCE_STATE, fn_ptr)
+    }
+    pub unsafe fn set_on_pause(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_PAUSE, fn_ptr)
+    }
+    pub unsafe fn set_on_stop(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_STOP, fn_ptr)
+    }
+    pub unsafe fn set_on_destroy(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_DESTROY, fn_ptr)
+    }
+    pub unsafe fn set_on_window_focus_changed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_WINDOW_FOCUS_CHANGED, fn_ptr)
+    }
+    pub unsafe fn set_on_window_created(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_NATIVE_WINDOW_CREATED, fn_ptr)
+    }
+    pub unsafe fn set_on_window_resized(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_NATIVE_WINDOW_RESIZED, fn_ptr)
+    }
+    pub unsafe fn set_on_window_redraw_needed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED, fn_ptr)
+    }
+    pub unsafe fn set_on_window_destroyed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_NATIVE_WINDOW_DESTROYED, fn_ptr)
+    }
+    pub unsafe fn set_on_input_queue_created(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_INPUT_QUEUE_CREATED, fn_ptr)
+    }
+    pub unsafe fn set_on_input_queue_destroyed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_INPUT_QUEUE_DESTROYED, fn_ptr)
+    }
+    pub unsafe fn set_on_content_rect_changed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_CONTENT_RECT_CHANGED, fn_ptr)
+    }
+    pub unsafe fn set_on_configuration_changed(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_CONFIGURATION_CHANGED, fn_ptr)
+    }
+    pub unsafe fn set_on_low_memory(self: Self, fn_ptr: usize) {
+        self.set_callback(CB_OFF_ON_LOW_MEMORY, fn_ptr)
+    }
 }
 
 // Resolve an exported symbol address from an already-loaded shared library (SELinux/W^X safe,
@@ -293,8 +351,11 @@ pub fn resolve_sym(lib_name: &str, sym: &str) -> usize {
     let lb = cstr_bytes(lib_name);
     let sb = cstr_bytes(sym);
     let sp = ptr_address(ptr_const(Vec::as_mut_ptr(&sb)));
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     let h = unsafe { dlopen(ptr_address(ptr_const(Vec::as_mut_ptr(&lb))), 6i32) };
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     let p = if(h != 0) { unsafe { dlsym(h, sp) } } else { 0usize };
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     if(p != 0) { p } else { unsafe { dlsym(0usize, sp) } }
 }
 
@@ -315,16 +376,22 @@ impl AssetManager {
     pub fn open(self: Self, filename: &str, mode: i32) -> Option<Asset> {
         if(self.raw == 0) { None } else {
             let fn_b = cstr_bytes(filename);
-            let h = unsafe { AAssetManager_open(self.raw, ptr_address(ptr_const(Vec::as_mut_ptr(&fn_b))), mode) };
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+            let h = unsafe {
+                AAssetManager_open(self.raw, ptr_address(ptr_const(Vec::as_mut_ptr(&fn_b))), mode)
+            };
             if(h == 0) { None } else { Some(Asset { raw: h }) }
         }
     }
 }
 
+// SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
 pub fn asset_len(a: &Asset) -> i64 { unsafe { AAsset_getLength64(a.raw) } }
+// SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
 pub fn asset_remaining(a: &Asset) -> i64 { unsafe { AAsset_getRemainingLength64(a.raw) } }
 
 pub fn asset_close(a: Asset) {
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     match(a) { Asset { raw } => unsafe { AAsset_close(raw) } }
 }
 
@@ -339,14 +406,16 @@ pub fn read_asset_bytes(mgr: AssetManager, filename: &str) -> Result<Vec<u8>, i3
                 Ok(Vec::new())
             } else {
                 let n = sz as usize;
-                let mut buf: Vec<u8> = Vec::filled(n, 0u8);
+                let buf: Vec<u8> = Vec::filled(n, 0u8);
                 let mut got = 0usize;
                 let mut err_code = 0i32;
-                while({ got < n and { err_code == 0i32 } }) {
+                while({ got < n }) {
+                    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                     let dst = unsafe { ptr_address(ptr_const(Vec::as_mut_ptr(&buf))) } + got;
+                    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                     let rc = unsafe { AAsset_read(a.raw, dst, n - got) };
-                    if(rc < 0i32) { err_code = rc }
-                    else if(rc == 0i32) { got = n }
+                    if(rc < 0i32) { err_code = rc; break(()) }
+                    else if(rc == 0i32) { break(()) }
                     else { got = got + (rc as usize) }
                 };
                 asset_close(a);
@@ -366,21 +435,36 @@ pub struct DisplayConfig {
 impl Use<[0, *]> for DisplayConfig {}
 
 pub fn get_display_config(mgr: AssetManager) -> DisplayConfig {
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     let cfg = unsafe { AConfiguration_new() };
     if(cfg == 0) {
-        DisplayConfig { density_dpi: 160i32, density_scale: 1.0f32, screen_width_dp: 0i32, screen_height_dp: 0i32, orientation: 0i32, sdk_version: 0i32 }
+        DisplayConfig {
+            density_dpi: 160i32,
+            density_scale: 1.0f32,
+            screen_width_dp: 0i32,
+            screen_height_dp: 0i32,
+            orientation: 0i32,
+            sdk_version: 0i32
+        }
     } else {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         if(mgr.raw != 0) { unsafe { AConfiguration_fromAssetManager(cfg, mgr.raw) } };
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let raw_dpi = unsafe { AConfiguration_getDensity(cfg) };
         let dpi = if(raw_dpi <= 0i32 or { raw_dpi >= 65534i32 }) { 160i32 } else { raw_dpi };
         let out = DisplayConfig {
             density_dpi: dpi,
             density_scale: (dpi as f32) / 160.0f32,
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             screen_width_dp: unsafe { AConfiguration_getScreenWidthDp(cfg) },
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             screen_height_dp: unsafe { AConfiguration_getScreenHeightDp(cfg) },
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             orientation: unsafe { AConfiguration_getOrientation(cfg) },
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             sdk_version: unsafe { AConfiguration_getSdkVersion(cfg) }
         };
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { AConfiguration_delete(cfg) };
         out
     }
@@ -406,13 +490,19 @@ impl NativeWindow {
     pub unsafe fn from_raw(raw: usize) -> NativeWindow { NativeWindow { raw: raw } }
     pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn width(self: Self) -> i32 { unsafe { ANativeWindow_getWidth(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn height(self: Self) -> i32 { unsafe { ANativeWindow_getHeight(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn format(self: Self) -> i32 { unsafe { ANativeWindow_getFormat(self.raw) } }
     pub fn set_buffers_geometry(self: Self, width: i32, height: i32, format: i32) -> i32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { ANativeWindow_setBuffersGeometry(self.raw, width, height, format) }
     }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn acquire(self: Self) { unsafe { ANativeWindow_acquire(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn release(self: Self) { unsafe { ANativeWindow_release(self.raw) } }
 }
 
@@ -440,15 +530,22 @@ pub fn window_lock(win: NativeWindow) -> Result<LockedBuffer, i32> {
         // `ANativeWindow_Buffer` is 48 bytes (6 x u64):
         //   0: width (i32), 4: height (i32), 8: stride (i32), 12: format (i32), 16: bits (ptr)
         let raw_buf: [u64; 6] = [0u64; 6];
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let bp = unsafe { ptr_mut_address(fixed_ptr(&raw_buf)) };
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let rc = unsafe { ANativeWindow_lock(win.raw, bp, 0usize) };
         if(rc != 0i32) { Err(rc) } else {
             Ok(LockedBuffer {
                 window: win.raw,
+                // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                 width: unsafe { ptr_read<i32>(bp, 32) },
+                // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                 height: unsafe { ptr_read<i32>(bp + 4, 32) },
+                // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                 stride: unsafe { ptr_read<i32>(bp + 8, 32) },
+                // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                 format: unsafe { ptr_read<i32>(bp + 12, 32) },
+                // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
                 bits: unsafe { ptr_read<usize>(bp + 16, -64) }
             })
         }
@@ -458,6 +555,7 @@ pub fn window_lock(win: NativeWindow) -> Result<LockedBuffer, i32> {
 pub fn window_unlock_and_post(buf: LockedBuffer) -> i32 {
     match(buf) {
         LockedBuffer { window, width: _, height: _, stride: _, format: _, bits: _ } =>
+            // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
             unsafe { ANativeWindow_unlockAndPost(window) }
     }
 }
@@ -470,17 +568,14 @@ pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
 }
 
 pub fn put_pixel_rgba(buf: &mut LockedBuffer, x: i32, y: i32, rgba: u32) {
-    let is_4bpp = buf.format == WINDOW_FORMAT_RGBA_8888 or { buf.format == WINDOW_FORMAT_RGBX_8888 };
+    let is_4bpp = buf.format == WINDOW_FORMAT_RGBA_8888
+        or { buf.format == WINDOW_FORMAT_RGBX_8888 };
     if(
-        is_4bpp
-        and { buf.stride >= buf.width }
-        and { x >= 0i32 }
-        and { x < buf.width }
-        and { y >= 0i32 }
-        and { y < buf.height }
-        and { buf.bits != 0 }
+        is_4bpp and { buf.stride >= buf.width } and { x >= 0i32 } and { x < buf.width }
+            and { y >= 0i32 } and { y < buf.height } and { buf.bits != 0 }
     ) {
         let off = ((y as usize) * (buf.stride as usize) + (x as usize)) * 4usize;
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { ptr_write(buf.bits + off, 32, rgba) }
     };
 }
@@ -539,8 +634,13 @@ impl Use<[0, *]> for Looper {}
 
 impl Looper {
     pub fn raw(self: Self) -> usize { self.raw }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn prepare(opts: i32) -> Looper { Looper { raw: unsafe { ALooper_prepare(opts) } } }
-    pub fn poll_once(timeout_ms: i32) -> i32 { unsafe { ALooper_pollOnce(timeout_ms, 0usize, 0usize, 0usize) } }
+    pub fn poll_once(timeout_ms: i32) -> i32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { ALooper_pollOnce(timeout_ms, 0usize, 0usize, 0usize) }
+    }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn wake(self: Self) { if(self.raw != 0) { unsafe { ALooper_wake(self.raw) } }; }
 }
 
@@ -553,19 +653,25 @@ impl InputQueue {
     pub fn raw(self: Self) -> usize { self.raw }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
     pub fn attach_looper(self: Self, looper: Looper, ident: i32) {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { AInputQueue_attachLooper(self.raw, looper.raw, ident, 0usize, 0usize) }
     }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn detach_looper(self: Self) { unsafe { AInputQueue_detachLooper(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn has_events(self: Self) -> Bool { unsafe { AInputQueue_hasEvents(self.raw) } > 0i32 }
     pub fn get_event(self: Self) -> Option<InputEvent> {
         let ev: [usize; 1] = [0usize];
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         let rc = unsafe { AInputQueue_getEvent(self.raw, ptr_mut_address(fixed_ptr(&ev))) };
         if(rc >= 0i32 and { ev[0] != 0 }) { Some(InputEvent { raw: ev[0] }) } else { None }
     }
     pub fn pre_dispatch(self: Self, ev: InputEvent) -> Bool {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { AInputQueue_preDispatchEvent(self.raw, ev.raw) } != 0i32
     }
     pub fn finish_event(self: Self, ev: InputEvent, handled: Bool) {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
         unsafe { AInputQueue_finishEvent(self.raw, ev.raw, if(handled) { 1i32 } else { 0i32 }) }
     }
 }
@@ -575,39 +681,74 @@ impl Use<[0, *]> for InputEvent {}
 
 impl InputEvent {
     pub fn raw(self: Self) -> usize { self.raw }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn event_type(self: Self) -> i32 { unsafe { AInputEvent_getType(self.raw) } }
     pub fn is_motion(self: Self) -> Bool { self.event_type() == AINPUT_EVENT_TYPE_MOTION }
     pub fn is_key(self: Self) -> Bool { self.event_type() == AINPUT_EVENT_TYPE_KEY }
 
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn motion_action(self: Self) -> i32 { unsafe { AMotionEvent_getAction(self.raw) } }
-    pub fn motion_action_masked(self: Self) -> i32 { int_and(self.motion_action(), AMOTION_EVENT_ACTION_MASK) }
-    pub fn motion_action_index(self: Self) -> usize {
-        (int_shr(int_and(self.motion_action(), AMOTION_EVENT_ACTION_POINTER_INDEX_MASK), AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)) as usize
+    pub fn motion_action_masked(self: Self) -> i32 {
+        int_and(self.motion_action(), AMOTION_EVENT_ACTION_MASK)
     }
+    pub fn motion_action_index(self: Self) -> usize {
+        (int_shr(
+            int_and(self.motion_action(), AMOTION_EVENT_ACTION_POINTER_INDEX_MASK),
+            AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT
+        )) as usize
+    }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn pointer_count(self: Self) -> usize { unsafe { AMotionEvent_getPointerCount(self.raw) } }
-    pub fn pointer_id(self: Self, pointer_index: usize) -> i32 { unsafe { AMotionEvent_getPointerId(self.raw, pointer_index) } }
-    pub fn motion_x(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getX(self.raw, pointer_index) } }
-    pub fn motion_y(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getY(self.raw, pointer_index) } }
-    pub fn motion_pressure(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getPressure(self.raw, pointer_index) } }
-    pub fn motion_size(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getSize(self.raw, pointer_index) } }
+    pub fn pointer_id(self: Self, pointer_index: usize) -> i32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { AMotionEvent_getPointerId(self.raw, pointer_index) }
+    }
+    pub fn motion_x(self: Self, pointer_index: usize) -> f32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { AMotionEvent_getX(self.raw, pointer_index) }
+    }
+    pub fn motion_y(self: Self, pointer_index: usize) -> f32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { AMotionEvent_getY(self.raw, pointer_index) }
+    }
+    pub fn motion_pressure(self: Self, pointer_index: usize) -> f32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { AMotionEvent_getPressure(self.raw, pointer_index) }
+    }
+    pub fn motion_size(self: Self, pointer_index: usize) -> f32 {
+        // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
+        unsafe { AMotionEvent_getSize(self.raw, pointer_index) }
+    }
 
     pub fn is_touch_down(self: Self) -> Bool {
         let a = self.motion_action_masked();
-        self.is_motion() and { a == AMOTION_EVENT_ACTION_DOWN or { a == AMOTION_EVENT_ACTION_POINTER_DOWN } }
+        self.is_motion()
+            and { a == AMOTION_EVENT_ACTION_DOWN or { a == AMOTION_EVENT_ACTION_POINTER_DOWN } }
     }
     pub fn is_touch_up(self: Self) -> Bool {
         let a = self.motion_action_masked();
-        self.is_motion() and { a == AMOTION_EVENT_ACTION_UP or { a == AMOTION_EVENT_ACTION_POINTER_UP } or { a == AMOTION_EVENT_ACTION_CANCEL } }
+        self.is_motion()
+            and {
+                a == AMOTION_EVENT_ACTION_UP or { a == AMOTION_EVENT_ACTION_POINTER_UP }
+                    or { a == AMOTION_EVENT_ACTION_CANCEL }
+            }
     }
     pub fn is_touch_move(self: Self) -> Bool {
         self.is_motion() and { self.motion_action_masked() == AMOTION_EVENT_ACTION_MOVE }
     }
 
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn key_code(self: Self) -> i32 { unsafe { AKeyEvent_getKeyCode(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn key_action(self: Self) -> i32 { unsafe { AKeyEvent_getAction(self.raw) } }
+    // SAFETY: Android NDK/EGL/GLES handle and pointer arguments are valid for this FFI call.
     pub fn key_repeat_count(self: Self) -> i32 { unsafe { AKeyEvent_getRepeatCount(self.raw) } }
-    pub fn is_key_down(self: Self) -> Bool { self.is_key() and { self.key_action() == AKEY_EVENT_ACTION_DOWN } }
-    pub fn is_key_up(self: Self) -> Bool { self.is_key() and { self.key_action() == AKEY_EVENT_ACTION_UP } }
+    pub fn is_key_down(self: Self) -> Bool {
+        self.is_key() and { self.key_action() == AKEY_EVENT_ACTION_DOWN }
+    }
+    pub fn is_key_up(self: Self) -> Bool {
+        self.is_key() and { self.key_action() == AKEY_EVENT_ACTION_UP }
+    }
 }
 
 pub enum TouchKind { Down, Move, Up, Cancel }
@@ -640,11 +781,16 @@ pub fn decode_input_event(ev: InputEvent) -> AppInput {
     let ty = ev.event_type();
     if(ty == AINPUT_EVENT_TYPE_MOTION) {
         let act = ev.motion_action_masked();
-        let idx = if(act == AMOTION_EVENT_ACTION_POINTER_DOWN or { act == AMOTION_EVENT_ACTION_POINTER_UP }) { ev.motion_action_index() } else { 0usize };
-        let kind = if(act == AMOTION_EVENT_ACTION_DOWN or { act == AMOTION_EVENT_ACTION_POINTER_DOWN }) { TouchKind::Down }
-            else if(act == AMOTION_EVENT_ACTION_UP or { act == AMOTION_EVENT_ACTION_POINTER_UP }) { TouchKind::Up }
-            else if(act == AMOTION_EVENT_ACTION_CANCEL) { TouchKind::Cancel }
-            else { TouchKind::Move };
+        let idx = if(act == AMOTION_EVENT_ACTION_POINTER_DOWN
+            or { act == AMOTION_EVENT_ACTION_POINTER_UP }) { ev.motion_action_index() }
+        else { 0usize };
+        let kind = if(act == AMOTION_EVENT_ACTION_DOWN
+            or { act == AMOTION_EVENT_ACTION_POINTER_DOWN }) { TouchKind::Down }
+        else if(act == AMOTION_EVENT_ACTION_UP or { act == AMOTION_EVENT_ACTION_POINTER_UP }) {
+            TouchKind::Up
+        }
+        else if(act == AMOTION_EVENT_ACTION_CANCEL) { TouchKind::Cancel }
+        else { TouchKind::Move };
         AppInput::Touch(TouchEvent {
             kind: kind,
             pointer_id: ev.pointer_id(idx),

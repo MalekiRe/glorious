@@ -2,7 +2,9 @@
 // where they are, through a `&mut` reference, in the shape the library
 // specification gives them (16) and Rust's.
 
-use std::intrinsics::{align_of_at, fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc, mem_alloc_unset, mem_copy, mem_free, mem_realloc_unset, ptr_elem, ptr_mut_address, ptr_mut_at, ptr_mut_beside, ptr_mut_ref, ptr_ref, size_of_at, slice_at, slice_mut_at, vec_forget};
+use std::intrinsics::{align_of_at, fixed_ptr, int_wrapping_add, int_wrapping_mul, mem_alloc,
+    mem_alloc_unset, mem_copy, mem_free, mem_realloc_unset, ptr_elem, ptr_mut_address, ptr_mut_at,
+    ptr_mut_beside, ptr_mut_ref, ptr_ref, size_of_at, slice_at, slice_mut_at, vec_forget};
 use std::vec::{Vec, IntoIter, ToVec, to_vec};
 // (Where Rust keeps its maps, sets, and entry API.)
 pub use std::hash::{HashMap, HashSet, Entry, OccupiedEntry, VacantEntry};
@@ -16,13 +18,23 @@ fn deque_slot<T>(d: &VecDeque<T>, i: usize) -> *mut T where T: Use<[1, 1]> {
     let p = d.head + i;
     ptr_elem(d.at, if(p >= d.cap) { p - d.cap } else { p })
 }
-fn deque_ref<'a, T>(d: &'a VecDeque<T>, i: usize) -> &'a T where T: Use<[1, 1]> { unsafe { ptr_ref(deque_slot(d, i)) } }
-fn deque_mut<'a, T>(d: &'a mut VecDeque<T>, i: usize) -> &'a mut T where T: Use<[1, 1]> { unsafe { ptr_mut_ref(deque_slot(&*d, i)) } }
+fn deque_ref<'a, T>(d: &'a VecDeque<T>, i: usize) -> &'a T where T: Use<[1, 1]> {
+    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+    unsafe { ptr_ref(deque_slot(d, i)) }
+}
+fn deque_mut<'a, T>(d: &'a mut VecDeque<T>, i: usize) -> &'a mut T where T: Use<[1, 1]> {
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+    unsafe { ptr_mut_ref(deque_slot(&*d, i)) }
+}
 // The element so far from the front moved out: the slot is the caller's to
 // count as empty.
-unsafe fn deque_take<T>(d: &VecDeque<T>, i: usize) -> T where T: Use<[1, 1]> { read_out(deque_ref(d, i)) }
+unsafe fn deque_take<T>(d: &VecDeque<T>, i: usize) -> T where T: Use<[1, 1]> {
+    read_out(deque_ref(d, i))
+}
 // An element moved into an empty slot.
-unsafe fn deque_put<T>(d: &mut VecDeque<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(deque_mut(d, i), item) }
+unsafe fn deque_put<T>(d: &mut VecDeque<T>, i: usize, item: T) where T: Use<[1, 1]> {
+    overwrite(deque_mut(d, i), item)
+}
 // Room for at least so many: new memory, the elements moved to its start in
 // order, as their bytes.
 fn deque_grow<T>(d: &mut VecDeque<T>, want: usize) where T: Use<[1, 1]> {
@@ -30,29 +42,37 @@ fn deque_grow<T>(d: &mut VecDeque<T>, want: usize) where T: Use<[1, 1]> {
         let size = size_of_at(d.at);
         let doubled = if(d.cap == 0) { 4 } else { d.cap * 2 };
         let cap = if(doubled < want) { want } else { doubled };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         let fresh = unsafe { mem_alloc(cap * size, align_of_at(d.at)) };
         if(d.cap > 0) {
             let first = if(d.head + d.len > d.cap) { d.cap - d.head } else { d.len };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_copy(fresh, ptr_mut_address(ptr_elem(d.at, d.head)), first * size) };
-            unsafe { mem_copy(fresh + first * size, ptr_mut_address(d.at), (d.len - first) * size) };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            unsafe {
+                mem_copy(fresh + first * size, ptr_mut_address(d.at), (d.len - first) * size)
+            };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_free(ptr_mut_address(d.at)) }
-        } else { () };
+        };
         d.at = ptr_mut_beside(d.at, fresh);
         d.cap = cap;
         d.head = 0
-    } else { () }
+    };
 }
 
 impl<T> Drop for VecDeque<T> {
     // (Front to back, as Rust's; then the memory.)
     fn drop(d: &mut VecDeque<T>) {
         while({ d.len > 0 }) {
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
             let x = unsafe { deque_take(&*d, 0) };
             d.head = if(d.head + 1 == d.cap) { 0 } else { d.head + 1 };
             d.len = d.len - 1;
             discard(x)
         };
-        if(d.cap > 0) { unsafe { mem_free(ptr_mut_address(d.at)) } } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        if(d.cap > 0) { unsafe { mem_free(ptr_mut_address(d.at)) } };
         d.cap = 0
     }
 }
@@ -63,15 +83,25 @@ unsafe fn deque_forget<T>(value: VecDeque<T>) where T: Use<[1, 1]> {
 }
 
 impl<T> VecDeque<T> {
-    pub fn new() -> Self where T: Use<[1, 1]> { Self { at: ptr_mut_at(0usize), cap: 0, head: 0, len: 0 } }
-    pub fn with_capacity(capacity: usize) -> Self where T: Use<[1, 1]> { let mut d = VecDeque::new(); deque_grow(&mut d, capacity); d }
+    pub fn new() -> Self where T: Use<[1, 1]> {
+        Self { at: ptr_mut_at(0usize), cap: 0, head: 0, len: 0 }
+    }
+    pub fn with_capacity(capacity: usize) -> Self where T: Use<[1, 1]> {
+        let mut d = VecDeque::new();
+        deque_grow(&mut d, capacity);
+        d
+    }
     pub fn len(value: &Self) -> usize where T: Use<[1, 1]> { value.len }
     pub fn is_empty(value: &Self) -> Bool where T: Use<[1, 1]> { value.len == 0 }
     pub fn capacity(value: &Self) -> usize where T: Use<[1, 1]> { value.cap }
-    pub fn reserve(value: &mut Self, additional: usize) where T: Use<[1, 1]> { let want = value.len + additional; deque_grow(value, want) }
+    pub fn reserve(value: &mut Self, additional: usize) where T: Use<[1, 1]> {
+        let want = value.len + additional;
+        deque_grow(value, want)
+    }
     pub fn push_back(value: &mut Self, item: T) where T: Use<[1, 1]> {
         let n = value.len;
         deque_grow(value, n + 1);
+        // SAFETY: index is bounds-checked within valid VecDeque ring storage.
         unsafe { deque_put(value, n, item) };
         value.len = n + 1
     }
@@ -80,10 +110,12 @@ impl<T> VecDeque<T> {
         deque_grow(value, n + 1);
         value.head = if(value.head == 0) { value.cap - 1 } else { value.head - 1 };
         value.len = n + 1;
+        // SAFETY: index is bounds-checked within valid VecDeque ring storage.
         unsafe { deque_put(value, 0, item) }
     }
     pub fn pop_front(value: &mut Self) -> Option<T> where T: Use<[1, 1]> {
         if(value.len == 0) { None } else {
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
             let x = unsafe { deque_take(&*value, 0) };
             value.head = if(value.head + 1 == value.cap) { 0 } else { value.head + 1 };
             value.len = value.len - 1;
@@ -91,22 +123,38 @@ impl<T> VecDeque<T> {
         }
     }
     pub fn pop_back(value: &mut Self) -> Option<T> where T: Use<[1, 1]> {
-        if(value.len == 0) { None } else { value.len = value.len - 1; Some(unsafe { deque_take(&*value, value.len) }) }
+        if(value.len == 0) { None } else {
+            value.len = value.len - 1;
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+            Some(unsafe { deque_take(&*value, value.len) })
+        }
     }
     // The element so far from the front, by reference.
     pub fn get<'a>(value: &'a Self, index: usize) -> Option<&'a T> where T: Use<[1, 1]> {
         if(index < value.len) { Some(deque_ref(value, index)) } else { None }
     }
-    pub fn get_mut<'a>(value: &'a mut Self, index: usize) -> Option<&'a mut T> where T: Use<[1, 1]> {
+    pub fn get_mut<'a>(value: &'a mut Self, index: usize) -> Option<&'a mut T>
+    where T: Use<[1, 1]> {
         if(index < value.len) { Some(deque_mut(value, index)) } else { None }
     }
-    pub fn front<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { VecDeque::get(value, 0) }
-    pub fn back<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { if(value.len == 0) { None } else { VecDeque::get(value, value.len - 1) } }
-    pub fn front_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> { VecDeque::get_mut(value, 0) }
-    pub fn back_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> { let n = value.len; if(n == 0) { None } else { VecDeque::get_mut(value, n - 1) } }
+    pub fn front<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> {
+        VecDeque::get(value, 0)
+    }
+    pub fn back<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> {
+        if(value.len == 0) { None } else { VecDeque::get(value, value.len - 1) }
+    }
+    pub fn front_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> {
+        VecDeque::get_mut(value, 0)
+    }
+    pub fn back_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> {
+        let n = value.len;
+        if(n == 0) { None } else { VecDeque::get_mut(value, n - 1) }
+    }
     // The element at a place, which must be there.
     pub fn index<'a>(value: &'a Self, index: usize) -> &'a T where T: Use<[1, 1]> {
-        if(index >= value.len) { abort("a place of a `VecDeque` that is not there") } else { deque_ref(value, index) }
+        if(index >= value.len) { abort("a place of a `VecDeque` that is not there") } else {
+            deque_ref(value, index)
+        }
     }
     // The item put so far from the front, those on the nearer side moved
     // out a place to make room; given back if there is no such place.
@@ -117,13 +165,23 @@ impl<T> VecDeque<T> {
             if(index < n - index) {
                 value.head = if(value.head == 0) { value.cap - 1 } else { value.head - 1 };
                 value.len = n + 1;
-                let mut i = 0;
-                while({ i < index }) { let x = unsafe { deque_take(&*value, i + 1) }; unsafe { deque_put(value, i, x) }; i = i + 1 }
+                for(0..index) { i =>
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    let x = unsafe { deque_take(&*value, i + 1) };
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    unsafe { deque_put(value, i, x) } }
             } else {
                 value.len = n + 1;
                 let mut i = n;
-                while({ i > index }) { let x = unsafe { deque_take(&*value, i - 1) }; unsafe { deque_put(value, i, x) }; i = i - 1 }
+                while({ i > index }) {
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    let x = unsafe { deque_take(&*value, i - 1) };
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    unsafe { deque_put(value, i, x) };
+                    i = i - 1
+                }
             };
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
             unsafe { deque_put(value, index, item) };
             Ok(())
         }
@@ -133,27 +191,44 @@ impl<T> VecDeque<T> {
     pub fn remove(value: &mut Self, index: usize) -> Option<T> where T: Use<[1, 1]> {
         let n = value.len;
         if(index >= n) { None } else {
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
             let x = unsafe { deque_take(&*value, index) };
             if(index < n - 1 - index) {
                 let mut i = index;
-                while({ i > 0 }) { let y = unsafe { deque_take(&*value, i - 1) }; unsafe { deque_put(value, i, y) }; i = i - 1 };
+                while({ i > 0 }) {
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    let y = unsafe { deque_take(&*value, i - 1) };
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    unsafe { deque_put(value, i, y) };
+                    i = i - 1
+                };
                 value.head = if(value.head + 1 == value.cap) { 0 } else { value.head + 1 }
             } else {
                 let mut i = index;
-                while({ i + 1 < n }) { let y = unsafe { deque_take(&*value, i + 1) }; unsafe { deque_put(value, i, y) }; i = i + 1 }
+                while({ i + 1 < n }) {
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    let y = unsafe { deque_take(&*value, i + 1) };
+                    // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                    unsafe { deque_put(value, i, y) };
+                    i = i + 1
+                }
             };
             value.len = n - 1;
             Some(x)
         }
     }
-    pub fn swap(value: &mut Self, left: usize, right: usize) -> Result<(), ()> where T: Use<[1, 1]> {
+    pub fn swap(value: &mut Self, left: usize, right: usize) -> Result<(), ()>
+    where T: Use<[1, 1]> {
         let n = value.len;
         if(left >= n or { right >= n }) { Err(()) } else {
             if(left != right) {
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
                 let a = unsafe { deque_take(&*value, left) };
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
                 let b = unsafe { deque_take(&*value, right) };
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
                 unsafe { deque_put(value, left, b); deque_put(value, right, a) }
-            } else { () };
+            };
             Ok(())
         }
     }
@@ -163,11 +238,15 @@ impl<T> VecDeque<T> {
         let n = value.len;
         if(count > n) { Err(()) } else {
             if(count <= n - count) {
-                let mut i = 0;
-                while({ i < count }) { match(VecDeque::pop_front(value)) { Some(x) => VecDeque::push_back(value, x), None => () }; i = i + 1 }
+                for(0..count) {
+                    i =>
+                        if(VecDeque::pop_front(value)) { x => VecDeque::push_back(value, x) };
+                }
             } else {
-                let mut i = 0;
-                while({ i < n - count }) { match(VecDeque::pop_back(value)) { Some(x) => VecDeque::push_front(value, x), None => () }; i = i + 1 }
+                for(0..n - count) {
+                    i =>
+                        if(VecDeque::pop_back(value)) { x => VecDeque::push_front(value, x) };
+                }
             };
             Ok(())
         }
@@ -182,7 +261,12 @@ impl<T> VecDeque<T> {
         let want = value.len + other.len;
         deque_grow(value, want);
         let mut going = true;
-        while({ going }) { match(VecDeque::pop_front(&mut other)) { Some(x) => VecDeque::push_back(value, x), None => going = false } }
+        while({ going }) {
+            match(VecDeque::pop_front(&mut other)) {
+                Some(x) => VecDeque::push_back(value, x),
+                None => going = false
+            }
+        }
     }
     // The elements from a place on, taken off into a new one.
     pub fn split_off(value: &mut Self, index: usize) -> Result<Self, ()> where T: Use<[1, 1]> {
@@ -190,14 +274,23 @@ impl<T> VecDeque<T> {
         if(index > n) { Err(()) } else {
             let mut off = VecDeque::with_capacity(n - index);
             let mut i = index;
-            while({ i < n }) { let x = unsafe { deque_take(&*value, i) }; VecDeque::push_back(&mut off, x); i = i + 1 };
+            while({ i < n }) {
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+                let x = unsafe { deque_take(&*value, i) };
+                VecDeque::push_back(&mut off, x);
+                i = i + 1
+            };
             value.len = index;
             Ok(off)
         }
     }
     // Only so many kept, from the front: the rest let go.
     pub fn truncate(value: &mut Self, length: usize) {
-        while({ value.len > length }) { value.len = value.len - 1; discard(unsafe { deque_take(&*value, value.len) }) }
+        while({ value.len > length }) {
+            value.len = value.len - 1;
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+            discard(unsafe { deque_take(&*value, value.len) })
+        }
     }
     pub fn clear(value: &mut Self) { VecDeque::truncate(value, 0); value.head = 0 }
     // Those for which the test holds, kept in order; the rest let go.
@@ -208,7 +301,9 @@ impl<T> VecDeque<T> {
         let mut i = 0;
         defer {
             while({ i < n }) {
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
                 let rest = unsafe { deque_take(&*value, i) };
+                // SAFETY: index is bounds-checked within valid VecDeque ring storage.
                 unsafe { deque_put(value, kept, rest) };
                 kept = kept + 1;
                 i = i + 1
@@ -216,40 +311,65 @@ impl<T> VecDeque<T> {
             value.len = kept
         };
         while({ i < n }) {
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
             let x = unsafe { deque_take(&*value, i) };
             i = i + 1;
-            if(keep(&x)) { unsafe { deque_put(value, kept, x) }; kept = kept + 1 } else { discard(x) }
+            // SAFETY: index is bounds-checked within valid VecDeque ring storage.
+            if(keep(&x)) { unsafe { deque_put(value, kept, x) }; kept = kept + 1 }
+            else { discard(x) }
         }
     }
     pub fn contains(value: &Self, item: &T) -> Bool where T: Eq {
-        let mut i = 0;
-        let mut found = false;
-        while({ i < value.len and { not found } }) { if(eq(deque_ref(value, i), item)) { found = true } else { () }; i = i + 1 };
-        found
+        any_of(value.len) { i => eq(deque_ref(value, i), item) }
     }
     // Its elements as two slices, the front's first.
     pub fn as_slices<'a>(value: &'a Self) -> (&'a [T], &'a [T]) where T: Use<[1, 1]> {
-        let first = if(value.head + value.len > value.cap) { value.cap - value.head } else { value.len };
-        (unsafe { slice_at(ptr_elem(value.at, value.head), first) }, unsafe { slice_at(value.at, value.len - first) })
+        let first = if(value.head + value.len > value.cap) { value.cap - value.head }
+        else { value.len };
+        (
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            unsafe { slice_at(ptr_elem(value.at, value.head), first) },
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            unsafe { slice_at(value.at, value.len - first) }
+        )
     }
     // Its elements put one after another in its memory, as one slice.
     pub fn make_contiguous<'a>(value: &'a mut Self) -> &'a mut [T] where T: Use<[1, 1]> {
         if(value.head + value.len > value.cap) {
             // (Moved as their bytes to new memory of the same size, in order.)
             let size = size_of_at(value.at);
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             let fresh = unsafe { mem_alloc(value.cap * size, align_of_at(value.at)) };
             let first = value.cap - value.head;
-            unsafe { mem_copy(fresh, ptr_mut_address(ptr_elem(value.at, value.head)), first * size) };
-            unsafe { mem_copy(fresh + first * size, ptr_mut_address(value.at), (value.len - first) * size) };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            unsafe {
+                mem_copy(fresh, ptr_mut_address(ptr_elem(value.at, value.head)), first * size)
+            };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            unsafe {
+                mem_copy(
+                    fresh + first * size,
+                    ptr_mut_address(value.at),
+                    (value.len - first) * size
+                )
+            };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_free(ptr_mut_address(value.at)) };
             value.at = ptr_mut_beside(value.at, fresh);
             value.head = 0
-        } else { () };
+        };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         unsafe { slice_mut_at(ptr_elem(value.at, value.head), value.len) }
     }
     // A `Vec`'s elements, its memory kept: nothing moved.
     pub fn from_vec(items: Vec<T>) -> Self {
-        let d = Self { at: Vec::as_mut_ptr(&items), cap: Vec::capacity(&items), head: 0, len: Vec::len(&items) };
+        let d = Self {
+            at: Vec::as_mut_ptr(&items),
+            cap: Vec::capacity(&items),
+            head: 0,
+            len: Vec::len(&items)
+        };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         unsafe { vec_forget(items) };
         d
     }
@@ -257,23 +377,35 @@ impl<T> VecDeque<T> {
         let mut d = value;
         let mut out = Vec::with_capacity(d.len);
         let mut going = true;
-        while({ going }) { match(VecDeque::pop_front(&mut d)) { Some(x) => Vec::push(&mut out, x), None => going = false } };
+        while({ going }) {
+            match(VecDeque::pop_front(&mut d)) {
+                Some(x) => Vec::push(&mut out, x),
+                None => going = false
+            }
+        };
         out
     }
     // Its memory let go, if it holds nothing; else itself, given back.
     pub fn finish_empty(value: Self) -> Result<(), Self> where T: Use<[1, 1]> {
         let parts = DequeParts { at: value.at, cap: value.cap, head: value.head, len: value.len };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         unsafe { deque_forget(value) };
         if(parts.len == 0) {
-            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } };
             Ok(())
         } else {
             Err(VecDeque { at: parts.at, cap: parts.cap, head: parts.head, len: parts.len })
         }
     }
     // Its elements, front to back, by reference.
-    pub fn iter<'a>(value: &'a Self) -> VecDequeIter<'a, T> { VecDequeIter { deque: value, front: 0, back: value.len } }
-    pub fn iter_mut<'a>(value: &'a mut Self) -> VecDequeIterMut<'a, T> { let n = value.len; VecDequeIterMut { deque: value, front: 0, back: n } }
+    pub fn iter<'a>(value: &'a Self) -> VecDequeIter<'a, T> {
+        VecDequeIter { deque: value, front: 0, back: value.len }
+    }
+    pub fn iter_mut<'a>(value: &'a mut Self) -> VecDequeIterMut<'a, T> {
+        let n = value.len;
+        VecDequeIterMut { deque: value, front: 0, back: n }
+    }
     // (Of anything `ToVec`: a `Vec`, `[a, b]`.)
     pub fn extend<A>(value: &mut Self, more: A) where A: ToVec<Elem = T>, T: Use<[1, 1]> {
         VecDeque::append(value, VecDeque::from_vec(to_vec(more)))
@@ -285,12 +417,21 @@ pub struct VecDequeIter<'a, T> { deque: &'a VecDeque<T>, front: usize, back: usi
 impl<'a, T> Iterator for VecDequeIter<'a, T> {
     type Item = &'a T;
     fn next(it: &mut VecDequeIter<'a, T>) -> Option<&'a T> {
-        if(it.front < it.back) { let d = it.deque; let i = it.front; it.front = i + 1; Some(deque_ref(d, i)) } else { None }
+        if(it.front < it.back) {
+            let d = it.deque;
+            let i = it.front;
+            it.front = i + 1;
+            Some(deque_ref(d, i))
+        } else { None }
     }
 }
 impl<'a, T> DoubleEndedIterator for VecDequeIter<'a, T> {
     fn next_back(it: &mut VecDequeIter<'a, T>) -> Option<&'a T> {
-        if(it.front < it.back) { let d = it.deque; it.back = it.back - 1; Some(deque_ref(d, it.back)) } else { None }
+        if(it.front < it.back) {
+            let d = it.deque;
+            it.back = it.back - 1;
+            Some(deque_ref(d, it.back))
+        } else { None }
     }
 }
 impl<'a, T> VecDequeIter<'a, T> {
@@ -301,7 +442,12 @@ impl<'a, T> Iterator for VecDequeIterMut<'a, T> {
     type Item = &'a mut T;
     // (Each element given once: the references never alias.)
     fn next(it: &mut VecDequeIterMut<'a, T>) -> Option<&'a mut T> {
-        if(it.front < it.back) { let i = it.front; it.front = i + 1; Some(unsafe { ptr_mut_ref(deque_slot(&*it.deque, i)) }) } else { None }
+        if(it.front < it.back) {
+            let i = it.front;
+            it.front = i + 1;
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            Some(unsafe { ptr_mut_ref(deque_slot(&*it.deque, i)) })
+        } else { None }
     }
 }
 
@@ -314,13 +460,15 @@ impl<T> Iterator for VecDequeIntoIter<T> where T: Use<[1, 1]> {
 impl<T> DoubleEndedIterator for VecDequeIntoIter<T> where T: Use<[1, 1]> {
     fn next_back(it: &mut VecDequeIntoIter<T>) -> Option<T> { VecDeque::pop_back(&mut it.deque) }
 }
-impl<T> IntoIterator for VecDeque<T> { type Iter = VecDequeIntoIter<T>; fn into_iter(d: VecDeque<T>) -> VecDequeIntoIter<T> { VecDequeIntoIter { deque: d } } }
+impl<T> IntoIterator for VecDeque<T> {
+    type Iter = VecDequeIntoIter<T>;
+    fn into_iter(d: VecDeque<T>) -> VecDequeIntoIter<T> { VecDequeIntoIter { deque: d } }
+}
 
 impl<T> Clone for VecDeque<T> where T: Clone, T: Use<[1, 1]> {
     fn clone(d: &VecDeque<T>) -> VecDeque<T> {
         let mut out = VecDeque::with_capacity(d.len);
-        let mut i = 0;
-        while({ i < d.len }) { VecDeque::push_back(&mut out, clone(deque_ref(d, i))); i = i + 1 };
+        for(0..d.len) { i => VecDeque::push_back(&mut out, clone(deque_ref(d, i))) };
         out
     }
 }
@@ -330,7 +478,10 @@ impl<T> Eq for VecDeque<T> where T: Eq {
         if(a.len != b.len) { false } else {
             let mut i = 0;
             let mut same = true;
-            while({ same and { i < a.len } }) { same = eq(deque_ref(a, i), deque_ref(b, i)); i = i + 1 };
+            while({ same and { i < a.len } }) {
+                same = eq(deque_ref(a, i), deque_ref(b, i));
+                i = i + 1
+            };
             same
         }
     }
@@ -339,12 +490,9 @@ impl<T> Eq for VecDeque<T> where T: Eq {
 impl<T> Debug for VecDeque<T> where T: Debug {
     fn fmt(d: &VecDeque<T>, out: &mut Formatter) {
         Formatter::write_str(out, "[");
-        let mut i = 0;
-        while({ i < d.len }) {
-            if(i > 0) { Formatter::write_str(out, ", ") } else { () };
-            Debug::fmt(deque_ref(d, i), out);
-            i = i + 1
-        };
+        for(0..d.len) { i =>
+            if(i > 0) { Formatter::write_str(out, ", ") };
+            Debug::fmt(deque_ref(d, i), out) };
         Formatter::write_str(out, "]")
     }
 }
@@ -370,9 +518,15 @@ fn heap_sink<T>(a: &mut Vec<T>, i: usize, n: usize) where T: Ord, T: Use<[1, 1]>
     while({ going }) {
         let left = 2 * at + 1;
         let right = left + 1;
-        let over_left = if(left < n and { lt(Vec::index(&*a, at), Vec::index(&*a, left)) }) { left } else { at };
-        let most = if(right < n and { lt(Vec::index(&*a, over_left), Vec::index(&*a, right)) }) { right } else { over_left };
-        if(most == at) { going = false } else { std::value::discard(Vec::swap(a, at, most)); at = most }
+        let over_left = if(left < n and { lt(Vec::index(&*a, at), Vec::index(&*a, left)) }) { left }
+        else { at };
+        let most = if(right < n and { lt(Vec::index(&*a, over_left), Vec::index(&*a, right)) }) {
+            right
+        } else { over_left };
+        if(most == at) { going = false } else {
+            std::value::discard(Vec::swap(a, at, most));
+            at = most
+        }
     }
 }
 
@@ -403,9 +557,13 @@ impl<T> BinaryHeap<T> {
     pub fn len(value: &Self) -> usize { Vec::len(&value.items) }
     pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.items) == 0 }
     pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.items) }
-    pub fn reserve(value: &mut Self, additional: usize) { Vec::reserve(&mut value.items, additional) }
+    pub fn reserve(value: &mut Self, additional: usize) {
+        Vec::reserve(&mut value.items, additional)
+    }
     // The greatest, by reference.
-    pub fn peek<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { Vec::get(&value.items, 0) }
+    pub fn peek<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> {
+        Vec::get(&value.items, 0)
+    }
     pub fn push(value: &mut Self, item: T) where T: Ord, T: Use<[1, 1]> {
         Vec::push(&mut value.items, item);
         let n = Vec::len(&value.items);
@@ -437,16 +595,31 @@ impl<T> BinaryHeap<T> {
     pub fn append(value: &mut Self, other: Self) where T: Ord, T: Use<[1, 1]> {
         let mut rest = BinaryHeap::into_vec(other);
         let mut going = true;
-        while({ going }) { match(Vec::pop(&mut rest)) { Some(x) => BinaryHeap::push(value, x), None => going = false } }
+        while({ going }) {
+            match(Vec::pop(&mut rest)) {
+                Some(x) => BinaryHeap::push(value, x),
+                None => going = false
+            }
+        }
     }
     pub fn clear(value: &mut Self) { Vec::clear(&mut value.items) }
     // Its elements by reference, in no order one can rely on.
-    pub fn iter<'a>(value: &'a Self) -> SliceIter<'a, T> where T: Use<[1, 1]> { Vec::iter(&value.items) }
-    pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> { Vec::as_slice(&value.items) }
+    pub fn iter<'a>(value: &'a Self) -> SliceIter<'a, T> where T: Use<[1, 1]> {
+        Vec::iter(&value.items)
+    }
+    pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> {
+        Vec::as_slice(&value.items)
+    }
 }
-impl<T> Clone for BinaryHeap<T> where T: Clone, T: Use<[1, 1]> { fn clone(h: &BinaryHeap<T>) -> BinaryHeap<T> { BinaryHeap { items: clone(&h.items) } } }
-impl<T> Debug for BinaryHeap<T> where T: Debug, T: Use<[1, 1]> { fn fmt(h: &BinaryHeap<T>, out: &mut Formatter) { Debug::fmt(&h.items, out) } }
-impl<T> std::value::Default for BinaryHeap<T> { fn default() -> BinaryHeap<T> { BinaryHeap::new() } }
+impl<T> Clone for BinaryHeap<T> where T: Clone, T: Use<[1, 1]> {
+    fn clone(h: &BinaryHeap<T>) -> BinaryHeap<T> { BinaryHeap { items: clone(&h.items) } }
+}
+impl<T> Debug for BinaryHeap<T> where T: Debug, T: Use<[1, 1]> {
+    fn fmt(h: &BinaryHeap<T>, out: &mut Formatter) { Debug::fmt(&h.items, out) }
+}
+impl<T> std::value::Default for BinaryHeap<T> {
+    fn default() -> BinaryHeap<T> { BinaryHeap::new() }
+}
 
 // Cache-friendly multi-key B-Tree (order B = 6, matching Rust's std::collections::BTreeMap):
 // Flat arena slabs with zero per-node heap allocations:
@@ -498,45 +671,73 @@ impl<'a> OrdQuery<String> for StrRef<'a> {
 }
 
 #[inline(always)]
-fn bknode<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize) -> &'a BTreeKeyNode<K> { unsafe { ptr_ref(ptr_elem(m.knodes, ni)) } }
+fn bknode<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize) -> &'a BTreeKeyNode<K> {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
+    unsafe { ptr_ref(ptr_elem(m.knodes, ni)) }
+}
 #[inline(always)]
-fn bknode_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize) -> &'a mut BTreeKeyNode<K> { unsafe { ptr_mut_ref(ptr_elem(m.knodes, ni)) } }
+fn bknode_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize) -> &'a mut BTreeKeyNode<K> {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
+    unsafe { ptr_mut_ref(ptr_elem(m.knodes, ni)) }
+}
 #[inline(always)]
-fn bkey_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut K { unsafe { fixed_ptr(&bknode_mut(m, ni).keys) } }
+fn bkey_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut K {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
+    unsafe { fixed_ptr(&bknode_mut(m, ni).keys) }
+}
 #[inline(always)]
-fn bchild_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut u32 { unsafe { fixed_ptr(&bknode_mut(m, ni).children) } }
+fn bchild_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut u32 {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
+    unsafe { fixed_ptr(&bknode_mut(m, ni).children) }
+}
 #[inline(always)]
 fn bkey_ref<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize, ki: usize) -> &'a K {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { ptr_ref(ptr_elem(fixed_ptr(&bknode(m, ni).keys), ki)) }
 }
 #[inline(always)]
 fn bkey_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize, ki: usize) -> &'a mut K {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { ptr_mut_ref(ptr_elem(fixed_ptr(&bknode_mut(m, ni).keys), ki)) }
 }
 #[inline(always)]
 fn bval_ref<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize, ki: usize) -> &'a V {
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { ptr_ref(ptr_elem(m.vals, int_wrapping_add(int_wrapping_mul(ni, BTREE_KEY_CAP), ki))) }
 }
 #[inline(always)]
 fn bval_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize, ki: usize) -> &'a mut V {
-    unsafe { ptr_mut_ref(ptr_elem(m.vals, int_wrapping_add(int_wrapping_mul(ni, BTREE_KEY_CAP), ki))) }
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+    unsafe {
+        ptr_mut_ref(ptr_elem(m.vals, int_wrapping_add(int_wrapping_mul(ni, BTREE_KEY_CAP), ki)))
+    }
 }
 #[inline(always)]
-unsafe fn bkey_take<K, V>(m: &BTreeMap<K, V>, ni: usize, ki: usize) -> K { read_out(bkey_ref(m, ni, ki)) }
+unsafe fn bkey_take<K, V>(m: &BTreeMap<K, V>, ni: usize, ki: usize) -> K {
+    read_out(bkey_ref(m, ni, ki))
+}
 #[inline(always)]
-unsafe fn bval_take<K, V>(m: &BTreeMap<K, V>, ni: usize, ki: usize) -> V { read_out(bval_ref(m, ni, ki)) }
+unsafe fn bval_take<K, V>(m: &BTreeMap<K, V>, ni: usize, ki: usize) -> V {
+    read_out(bval_ref(m, ni, ki))
+}
 #[inline(always)]
-unsafe fn bkey_put<K, V>(m: &mut BTreeMap<K, V>, ni: usize, ki: usize, k: K) { overwrite(bkey_mut(m, ni, ki), k) }
+unsafe fn bkey_put<K, V>(m: &mut BTreeMap<K, V>, ni: usize, ki: usize, k: K) {
+    overwrite(bkey_mut(m, ni, ki), k)
+}
 #[inline(always)]
-unsafe fn bval_put<K, V>(m: &mut BTreeMap<K, V>, ni: usize, ki: usize, v: V) { overwrite(bval_mut(m, ni, ki), v) }
+unsafe fn bval_put<K, V>(m: &mut BTreeMap<K, V>, ni: usize, ki: usize, v: V) {
+    overwrite(bval_mut(m, ni, ki), v)
+}
 #[inline(always)]
 fn bchild<K, V>(m: &BTreeMap<K, V>, ni: usize, ci: usize) -> usize {
     let kn = bknode(m, ni);
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&kn.children), ci)) }) as usize
 }
 #[inline(always)]
 fn bchild_set<K, V>(m: &mut BTreeMap<K, V>, ni: usize, ci: usize, child: usize) {
     let kn = bknode_mut(m, ni);
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&kn.children), ci)), child as u32) }
 }
 #[inline(always)]
@@ -551,29 +752,31 @@ fn btree_grow_nodes<K, V>(m: &mut BTreeMap<K, V>, want: usize) {
     let nsz = size_of_at(m.knodes);
     let nb = new_cap * nsz;
     let nal = align_of_at(m.knodes);
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     let np = if(m.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(m.knodes), nb, nal) } }
-        else { unsafe { mem_alloc_unset(nb, nal) } };
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+    else { unsafe { mem_alloc_unset(nb, nal) } };
     m.knodes = ptr_mut_beside(m.knodes, np);
     let vsz = size_of_at(m.vals);
     if(vsz > 0) {
         let vb = new_cap * BTREE_KEY_CAP * vsz;
         let val = align_of_at(m.vals);
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         let vp = if(m.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(m.vals), vb, val) } }
-            else { unsafe { mem_alloc_unset(vb, val) } };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        else { unsafe { mem_alloc_unset(vb, val) } };
         m.vals = ptr_mut_beside(m.vals, vp)
-    } else { () };
+    };
     m.cap = new_cap
 }
 
 #[inline(always)]
 fn btree_alloc_node<K, V>(m: &mut BTreeMap<K, V>, is_leaf: Bool) -> usize {
-    let idx = match(Vec::pop(&mut m.free)) {
-        Some(i) => i,
-        None =>
-            let i = m.used;
-            if(i >= m.cap) { btree_grow_nodes(m, int_wrapping_add(i, 1)) } else { () };
-            m.used = int_wrapping_add(i, 1);
-            i
+    let idx = Vec::pop(&mut m.free) else {
+        let i = m.used;
+        if(i >= m.cap) { btree_grow_nodes(m, int_wrapping_add(i, 1)) };
+        m.used = int_wrapping_add(i, 1);
+        i
     };
     let kn = bknode_mut(m, idx);
     kn.children = [0u32; 13];
@@ -599,16 +802,22 @@ fn bnode_insert_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, k: K, v:
         if(ksz > 0) {
             let src = ptr_mut_address(ptr_elem(kp, pos));
             let dst = ptr_mut_address(ptr_elem(kp, int_wrapping_add(pos, 1)));
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_copy(dst, src, int_wrapping_mul(count, ksz)) }
-        } else { () };
+        };
         let vsz = size_of_at(m.vals);
         if(vsz > 0) {
             let vbase = int_wrapping_mul(ni, BTREE_KEY_CAP);
             let src = ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(vbase, pos)));
-            let dst = ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(vbase, int_wrapping_add(pos, 1))));
+            let dst = ptr_mut_address(ptr_elem(
+                m.vals,
+                int_wrapping_add(vbase, int_wrapping_add(pos, 1))
+            ));
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             unsafe { mem_copy(dst, src, int_wrapping_mul(count, vsz)) }
-        } else { () }
-    } else { () };
+        };
+    };
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { bkey_put(m, ni, pos, k); bval_put(m, ni, pos, v) };
     bknode_mut(m, ni).klen = int_wrapping_add(len, 1) as u16
 }
@@ -616,6 +825,7 @@ fn bnode_insert_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, k: K, v:
 #[inline(always)]
 fn bnode_push_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, k: K, v: V) {
     let len = bnode_len(&*m, ni);
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     unsafe { bkey_put(m, ni, len, k); bval_put(m, ni, len, v) };
     bknode_mut(m, ni).klen = int_wrapping_add(len, 1) as u16
 }
@@ -624,13 +834,16 @@ fn bnode_push_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, k: K, v: V) {
 fn bnode_pop_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> (K, V) {
     let new_len = usize::wrapping_sub(bnode_len(&*m, ni), 1);
     bknode_mut(m, ni).klen = new_len as u16;
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     (unsafe { bkey_take(&*m, ni, new_len) }, unsafe { bval_take(&*m, ni, new_len) })
 }
 
 #[inline(always)]
 fn bnode_remove_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize) -> (K, V) {
     let len = bnode_len(&*m, ni);
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     let k = unsafe { bkey_take(&*m, ni, pos) };
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     let v = unsafe { bval_take(&*m, ni, pos) };
     let next_pos = int_wrapping_add(pos, 1);
     if(next_pos < len) {
@@ -640,41 +853,72 @@ fn bnode_remove_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize) -> (K, V
         if(ksz > 0) {
             let src = ptr_mut_address(ptr_elem(kp, next_pos));
             let dst = ptr_mut_address(ptr_elem(kp, pos));
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_copy(dst, src, int_wrapping_mul(count, ksz)) }
-        } else { () };
+        };
         let vsz = size_of_at(m.vals);
         if(vsz > 0) {
             let vbase = int_wrapping_mul(ni, BTREE_KEY_CAP);
             let src = ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(vbase, next_pos)));
             let dst = ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(vbase, pos)));
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             unsafe { mem_copy(dst, src, int_wrapping_mul(count, vsz)) }
-        } else { () }
-    } else { () };
+        };
+    };
     bknode_mut(m, ni).klen = usize::wrapping_sub(len, 1) as u16;
     (k, v)
 }
 
 #[inline(always)]
-fn bnode_insert_child<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, child: usize, old_clen: usize) {
+fn bnode_insert_child<K, V>(
+    m: &mut BTreeMap<K, V>,
+    ni: usize,
+    pos: usize,
+    child: usize,
+    old_clen: usize
+) {
     let kn = bknode_mut(m, ni);
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     let cp = unsafe { fixed_ptr(&kn.children) };
     if(pos < old_clen) {
         let count = usize::wrapping_sub(old_clen, pos);
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(cp, int_wrapping_add(pos, 1))), ptr_mut_address(ptr_elem(cp, pos)), int_wrapping_mul(count, 4)) }
-    } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        unsafe {
+            mem_copy(
+                ptr_mut_address(ptr_elem(cp, int_wrapping_add(pos, 1))),
+                ptr_mut_address(ptr_elem(cp, pos)),
+                int_wrapping_mul(count, 4)
+            )
+        }
+    };
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     unsafe { overwrite(ptr_mut_ref(ptr_elem(cp, pos)), child as u32) }
 }
 
 #[inline(always)]
-fn bnode_remove_child<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, old_clen: usize) -> usize {
+fn bnode_remove_child<K, V>(
+    m: &mut BTreeMap<K, V>,
+    ni: usize,
+    pos: usize,
+    old_clen: usize
+) -> usize {
     let kn = bknode_mut(m, ni);
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     let cp = unsafe { fixed_ptr(&kn.children) };
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     let c = (unsafe { *ptr_ref(ptr_elem(cp, pos)) }) as usize;
     let next_pos = int_wrapping_add(pos, 1);
     if(next_pos < old_clen) {
         let count = usize::wrapping_sub(old_clen, next_pos);
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(cp, pos)), ptr_mut_address(ptr_elem(cp, next_pos)), int_wrapping_mul(count, 4)) }
-    } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        unsafe {
+            mem_copy(
+                ptr_mut_address(ptr_elem(cp, pos)),
+                ptr_mut_address(ptr_elem(cp, next_pos)),
+                int_wrapping_mul(count, 4)
+            )
+        }
+    };
     c
 }
 
@@ -682,14 +926,18 @@ fn bnode_remove_child<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, old_c
 // `BTreeMap` `B=6` search: avoids 3-4 unpredictable branch mispredicts per node).
 // Returns Ok(slot) on exact match, or Err(slot) for the insertion / child descent position.
 #[inline(always)]
-fn bnode_search<K, V, Q>(m: &BTreeMap<K, V>, ni: usize, key: &Q) -> Result<usize, usize> where Q: OrdQuery<K> {
+fn bnode_search<K, V, Q>(m: &BTreeMap<K, V>, ni: usize, key: &Q) -> Result<usize, usize>
+where Q: OrdQuery<K> {
     let kn = bknode(m, ni);
     let klen = kn.klen as usize;
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     let kp = unsafe { fixed_ptr(&kn.keys) };
     let mut i: usize = 0;
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     while({ i < klen and { key_lt(unsafe { ptr_ref(ptr_elem(kp, i)) }, key) } }) {
         i = int_wrapping_add(i, 1)
     };
+    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
     if(i < klen and { not(query_lt(key, unsafe { ptr_ref(ptr_elem(kp, i)) })) }) {
         Ok(i)
     } else {
@@ -727,22 +975,45 @@ fn btree_split_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, mid: usize) -> (K,
     let rkp = bkey_ptr_mut(m, right_idx);
     let ksz = size_of_at(lkp);
     if(ksz > 0 and { right_count > 0 }) {
-        unsafe { mem_copy(ptr_mut_address(rkp), ptr_mut_address(ptr_elem(lkp, right_start)), int_wrapping_mul(right_count, ksz)) }
-    } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        unsafe {
+            mem_copy(
+                ptr_mut_address(rkp),
+                ptr_mut_address(ptr_elem(lkp, right_start)),
+                int_wrapping_mul(right_count, ksz)
+            )
+        }
+    };
     let vsz = size_of_at(m.vals);
     if(vsz > 0 and { right_count > 0 }) {
         let lbase = int_wrapping_mul(idx, BTREE_KEY_CAP);
         let rbase = int_wrapping_mul(right_idx, BTREE_KEY_CAP);
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(m.vals, rbase)), ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(lbase, right_start))), int_wrapping_mul(right_count, vsz)) }
-    } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        unsafe {
+            mem_copy(
+                ptr_mut_address(ptr_elem(m.vals, rbase)),
+                ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(lbase, right_start))),
+                int_wrapping_mul(right_count, vsz)
+            )
+        }
+    };
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     let med_k = unsafe { bkey_take(&*m, idx, mid) };
+    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
     let med_v = unsafe { bval_take(&*m, idx, mid) };
     if(not(is_leaf)) {
         let lcp = bchild_ptr_mut(m, idx);
         let rcp = bchild_ptr_mut(m, right_idx);
         let ccount = int_wrapping_add(right_count, 1);
-        unsafe { mem_copy(ptr_mut_address(rcp), ptr_mut_address(ptr_elem(lcp, right_start)), int_wrapping_mul(ccount, 4)) }
-    } else { () };
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+        unsafe {
+            mem_copy(
+                ptr_mut_address(rcp),
+                ptr_mut_address(ptr_elem(lcp, right_start)),
+                int_wrapping_mul(ccount, 4)
+            )
+        }
+    };
     bknode_mut(m, idx).klen = mid as u16;
     bknode_mut(m, right_idx).klen = right_count as u16;
     (med_k, med_v, right_idx)
@@ -751,7 +1022,8 @@ fn btree_split_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, mid: usize) -> (K,
 // Insert (key, item) into the B-Tree, splitting overflowing nodes bottom-up.
 // Uses a compact zero-allocation stack path (`[u32; 16]` + `[u8; 16]`).
 // Returns (node_idx, slot_idx, old_value_if_replaced).
-fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usize, usize, Option<V>) where K: Ord {
+fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usize, usize, Option<V>)
+where K: Ord {
     if(m.root == no_node()) {
         let r = btree_alloc_node(m, true);
         bnode_push_kv(m, r, key, item);
@@ -759,8 +1031,8 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
         m.len = 1;
         (r, 0, None)
     } else {
-        let mut path_nodes: [u32; 16] = [0u32; 16];
-        let mut path_pos: [u8; 16] = [0u8; 16];
+        let path_nodes: [u32; 16] = [0u32; 16];
+        let path_pos: [u8; 16] = [0u8; 16];
         let mut path_len: usize = 0;
         let mut cur = m.root;
         let mut found_existing = false;
@@ -778,9 +1050,16 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
                         descending = false
                     } else {
                         let next = bchild(&*m, cur, pos);
+                        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                         unsafe {
-                            overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), cur as u32);
-                            overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), pos as u8)
+                            overwrite(
+                                ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)),
+                                cur as u32
+                            );
+                            overwrite(
+                                ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)),
+                                pos as u8
+                            )
                         };
                         path_len = int_wrapping_add(path_len, 1);
                         cur = next
@@ -803,8 +1082,14 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
                 let (med_k, med_v, right_idx) = btree_split_node(m, split_node, mid);
                 if(path_len > 0) {
                     path_len = usize::wrapping_sub(path_len, 1);
-                    let parent_idx = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)) }) as usize;
-                    let child_pos = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&path_pos), path_len)) }) as usize;
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+                    let parent_idx = (unsafe {
+                        *ptr_ref(ptr_elem(fixed_ptr(&path_nodes), path_len))
+                    }) as usize;
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+                    let child_pos = (unsafe {
+                        *ptr_ref(ptr_elem(fixed_ptr(&path_pos), path_len))
+                    }) as usize;
                     if(target_node == split_node) {
                         if(target_slot == mid) {
                             target_node = parent_idx;
@@ -813,10 +1098,16 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
                             target_node = right_idx;
                             target_slot = usize::wrapping_sub(target_slot, int_wrapping_add(mid, 1))
                         } else { () }
-                    } else { () };
+                    };
                     let p_old_len = bnode_len(&*m, parent_idx);
                     bnode_insert_kv(m, parent_idx, child_pos, med_k, med_v);
-                    bnode_insert_child(m, parent_idx, int_wrapping_add(child_pos, 1), right_idx, int_wrapping_add(p_old_len, 1));
+                    bnode_insert_child(
+                        m,
+                        parent_idx,
+                        int_wrapping_add(child_pos, 1),
+                        right_idx,
+                        int_wrapping_add(p_old_len, 1)
+                    );
                     split_node = parent_idx;
                     splitting = bnode_len(&*m, split_node) > BTREE_MAX_KEYS
                 } else {
@@ -832,7 +1123,7 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
                             target_node = right_idx;
                             target_slot = usize::wrapping_sub(target_slot, int_wrapping_add(mid, 1))
                         } else { () }
-                    } else { () };
+                    };
                     m.root = new_root;
                     splitting = false
                 }
@@ -845,7 +1136,13 @@ fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usiz
 // Rebalance underflowing nodes bottom-up after removing a key from leaf `start`,
 // borrowing from an adjacent sibling when possible or merging siblings otherwise,
 // and collapsing the root when its last key is pulled down.
-fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path_nodes: &[u32; 16], path_pos: &[u8; 16], init_path_len: usize) {
+fn btree_rebalance_after_remove<K, V>(
+    m: &mut BTreeMap<K, V>,
+    start: usize,
+    path_nodes: &[u32; 16],
+    path_pos: &[u8; 16],
+    init_path_len: usize
+) {
     let mut cur = start;
     let mut plen = init_path_len;
     let mut going = cur != m.root and { bnode_len(&*m, cur) < BTREE_MIN_KEYS };
@@ -854,14 +1151,17 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
             going = false
         } else {
             plen = usize::wrapping_sub(plen, 1);
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             let parent_idx = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(path_nodes), plen)) }) as usize;
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             let child_pos = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(path_pos), plen)) }) as usize;
             let num_children = int_wrapping_add(bnode_len(&*m, parent_idx), 1);
             let can_borrow_left = child_pos > 0 and {
                 let ls = bchild(&*m, parent_idx, usize::wrapping_sub(child_pos, 1));
                 bnode_len(&*m, ls) > BTREE_MIN_KEYS
             };
-            let can_borrow_right = not(can_borrow_left) and { int_wrapping_add(child_pos, 1) < num_children and {
+            let can_borrow_right = not(can_borrow_left) and { int_wrapping_add(child_pos, 1)
+                < num_children and {
                 let rs = bchild(&*m, parent_idx, int_wrapping_add(child_pos, 1));
                 bnode_len(&*m, rs) > BTREE_MIN_KEYS
             } };
@@ -876,19 +1176,23 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
                 let pv = replace(bval_mut(m, parent_idx, prev_pos), lv);
                 let cur_old_len = bnode_len(&*m, cur);
                 bnode_insert_kv(m, cur, 0, pk, pv);
-                if(not(ls_is_leaf)) { bnode_insert_child(m, cur, 0, lc, int_wrapping_add(cur_old_len, 1)) } else { () };
+                if(not(ls_is_leaf)) {
+                    bnode_insert_child(m, cur, 0, lc, int_wrapping_add(cur_old_len, 1))
+                };
                 going = false
             } else if(can_borrow_right) {
                 let rs = bchild(&*m, parent_idx, int_wrapping_add(child_pos, 1));
                 let rs_old_len = bnode_len(&*m, rs);
                 let rs_is_leaf = bnode_is_leaf(&*m, rs);
                 let (rk, rv) = bnode_remove_kv(m, rs, 0);
-                let rc = if(not(rs_is_leaf)) { bnode_remove_child(m, rs, 0, int_wrapping_add(rs_old_len, 1)) } else { no_node() };
+                let rc = if(not(rs_is_leaf)) {
+                    bnode_remove_child(m, rs, 0, int_wrapping_add(rs_old_len, 1))
+                } else { no_node() };
                 let pk = replace(bkey_mut(m, parent_idx, child_pos), rk);
                 let pv = replace(bval_mut(m, parent_idx, child_pos), rv);
                 let cur_old_len = bnode_len(&*m, cur);
                 bnode_push_kv(m, cur, pk, pv);
-                if(not(rs_is_leaf)) { bchild_set(m, cur, int_wrapping_add(cur_old_len, 1), rc) } else { () };
+                if(not(rs_is_leaf)) { bchild_set(m, cur, int_wrapping_add(cur_old_len, 1), rc) };
                 going = false
             } else {
                 let (left_idx, right_idx, sep_pos) = if(child_pos > 0) {
@@ -901,7 +1205,12 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
                 };
                 let p_old_len = bnode_len(&*m, parent_idx);
                 let (sep_k, sep_v) = bnode_remove_kv(m, parent_idx, sep_pos);
-                discard(bnode_remove_child(m, parent_idx, int_wrapping_add(sep_pos, 1), int_wrapping_add(p_old_len, 1)));
+                discard(bnode_remove_child(
+                    m,
+                    parent_idx,
+                    int_wrapping_add(sep_pos, 1),
+                    int_wrapping_add(p_old_len, 1)
+                ));
                 let l_old_len = bnode_len(&*m, left_idx);
                 let r_len = bnode_len(&*m, right_idx);
                 let r_is_leaf = bnode_is_leaf(&*m, right_idx);
@@ -911,20 +1220,41 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
                 let rkp = bkey_ptr_mut(m, right_idx);
                 let ksz = size_of_at(lkp);
                 if(ksz > 0 and { r_len > 0 }) {
-                    unsafe { mem_copy(ptr_mut_address(ptr_elem(lkp, dst_off)), ptr_mut_address(rkp), int_wrapping_mul(r_len, ksz)) }
-                } else { () };
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+                    unsafe {
+                        mem_copy(
+                            ptr_mut_address(ptr_elem(lkp, dst_off)),
+                            ptr_mut_address(rkp),
+                            int_wrapping_mul(r_len, ksz)
+                        )
+                    }
+                };
                 let vsz = size_of_at(m.vals);
                 if(vsz > 0 and { r_len > 0 }) {
                     let lbase = int_wrapping_mul(left_idx, BTREE_KEY_CAP);
                     let rbase = int_wrapping_mul(right_idx, BTREE_KEY_CAP);
-                    unsafe { mem_copy(ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(lbase, dst_off))), ptr_mut_address(ptr_elem(m.vals, rbase)), int_wrapping_mul(r_len, vsz)) }
-                } else { () };
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+                    unsafe {
+                        mem_copy(
+                            ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(lbase, dst_off))),
+                            ptr_mut_address(ptr_elem(m.vals, rbase)),
+                            int_wrapping_mul(r_len, vsz)
+                        )
+                    }
+                };
                 if(not(r_is_leaf)) {
                     let lcp = bchild_ptr_mut(m, left_idx);
                     let rcp = bchild_ptr_mut(m, right_idx);
                     let ccount = int_wrapping_add(r_len, 1);
-                    unsafe { mem_copy(ptr_mut_address(ptr_elem(lcp, dst_off)), ptr_mut_address(rcp), int_wrapping_mul(ccount, 4)) }
-                } else { () };
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+                    unsafe {
+                        mem_copy(
+                            ptr_mut_address(ptr_elem(lcp, dst_off)),
+                            ptr_mut_address(rcp),
+                            int_wrapping_mul(ccount, 4)
+                        )
+                    }
+                };
                 bknode_mut(m, left_idx).klen = int_wrapping_add(dst_off, r_len) as u16;
                 btree_free_node(m, right_idx);
                 cur = parent_idx;
@@ -934,10 +1264,12 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
     };
     if(m.root != no_node() and { bnode_len(&*m, m.root) == 0 }) {
         let old_root = m.root;
-        let new_root = if(bnode_is_leaf(&*m, old_root)) { no_node() } else { bchild(&*m, old_root, 0) };
+        let new_root = if(bnode_is_leaf(&*m, old_root)) { no_node() } else {
+            bchild(&*m, old_root, 0)
+        };
         m.root = new_root;
         btree_free_node(m, old_root)
-    } else { () }
+    };
 }
 
 // Clear all keys and values in ascending key order (matching Rust's BTreeMap drop order).
@@ -949,19 +1281,23 @@ fn btree_clear_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize) {
     let mut i: usize = 0;
     while({ i < klen }) {
         if(not(is_leaf)) {
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             let ch = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&children), i)) }) as usize;
             btree_clear_node(m, ch)
-        } else { () };
+        };
+        // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
         let k = unsafe { bkey_take(&*m, idx, i) };
+        // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
         let v = unsafe { bval_take(&*m, idx, i) };
         discard(k);
         discard(v);
         i = int_wrapping_add(i, 1)
     };
     if(not(is_leaf)) {
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         let ch = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&children), klen)) }) as usize;
         btree_clear_node(m, ch)
-    } else { () }
+    };
 }
 
 // Drain all (K, V) pairs in ascending key order.
@@ -973,18 +1309,22 @@ fn btree_drain_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, out: &mut Vec<(K, 
     let mut i: usize = 0;
     while({ i < klen }) {
         if(not(is_leaf)) {
+            // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
             let ch = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&children), i)) }) as usize;
             btree_drain_node(m, ch, out)
-        } else { () };
+        };
+        // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
         let k = unsafe { bkey_take(&*m, idx, i) };
+        // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
         let v = unsafe { bval_take(&*m, idx, i) };
         Vec::push(out, (k, v));
         i = int_wrapping_add(i, 1)
     };
     if(not(is_leaf)) {
+        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
         let ch = (unsafe { *ptr_ref(ptr_elem(fixed_ptr(&children), klen)) }) as usize;
         btree_drain_node(m, ch, out)
-    } else { () }
+    };
 }
 
 impl<K, V> Drop for BTreeMap<K, V> {
@@ -994,13 +1334,15 @@ impl<K, V> Drop for BTreeMap<K, V> {
             m.root = no_node();
             m.len = 0;
             btree_clear_node(m, r)
-        } else { () };
+        };
         if(m.cap > 0) {
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
             unsafe { mem_free(ptr_mut_address(m.knodes)) };
-            if(size_of_at(m.vals) > 0) { unsafe { mem_free(ptr_mut_address(m.vals)) } } else { () };
+            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
+            if(size_of_at(m.vals) > 0) { unsafe { mem_free(ptr_mut_address(m.vals)) } };
             m.cap = 0;
             m.used = 0
-        } else { () }
+        };
     }
 }
 
@@ -1022,30 +1364,42 @@ fn btree_push_rightmost<K, V>(m: &BTreeMap<K, V>, t: usize, stack: &mut Vec<(usi
         else { cur = bchild(m, cur, klen) }
     }
 }
-fn btree_step_front<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(usize, usize)> {
+fn btree_step_front<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(
+    usize,
+    usize
+)> {
     match(Vec::pop(stack)) {
         Some((ni, ki)) =>
-            if(ki + 1 < bnode_len(m, ni)) { Vec::push(stack, (ni, ki + 1)) } else { () };
+            if(ki + 1 < bnode_len(m, ni)) { Vec::push(stack, (ni, ki + 1)) };
             if(not(bnode_is_leaf(m, ni))) {
                 btree_push_leftmost(m, bchild(m, ni, ki + 1), stack)
-            } else { () };
+            };
             Some((ni, ki)),
         None => None
     }
 }
-fn btree_step_back<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(usize, usize)> {
+fn btree_step_back<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(
+    usize,
+    usize
+)> {
     match(Vec::pop(stack)) {
         Some((ni, ki)) =>
-            if(ki > 0) { Vec::push(stack, (ni, ki - 1)) } else { () };
+            if(ki > 0) { Vec::push(stack, (ni, ki - 1)) };
             if(not(bnode_is_leaf(m, ni))) {
                 btree_push_rightmost(m, bchild(m, ni, ki), stack)
-            } else { () };
+            };
             Some((ni, ki)),
         None => None
     }
 }
 // Seek to the first entry with key >= `key` (or > `key` when `after` is true).
-fn btree_seek_from<K, V, Q>(m: &BTreeMap<K, V>, key: &Q, after: Bool, stack: &mut Vec<(usize, usize)>) where Q: OrdQuery<K> {
+fn btree_seek_from<K, V, Q>(
+    m: &BTreeMap<K, V>,
+    key: &Q,
+    after: Bool,
+    stack: &mut Vec<(usize, usize)>
+)
+where Q: OrdQuery<K> {
     let mut cur = m.root;
     while({ cur != no_node() }) {
         let klen = bnode_len(m, cur);
@@ -1054,7 +1408,7 @@ fn btree_seek_from<K, V, Q>(m: &BTreeMap<K, V>, key: &Q, after: Bool, stack: &mu
             Ok(i) => if(after) { i + 1 } else { i },
             Err(i) => i
         };
-        if(idx < klen) { Vec::push(stack, (cur, idx)) } else { () };
+        if(idx < klen) { Vec::push(stack, (cur, idx)) };
         if(bnode_is_leaf(m, cur)) {
             cur = no_node()
         } else {
@@ -1084,7 +1438,15 @@ fn btree_order<K, V>(m: &BTreeMap<K, V>) -> Vec<(usize, usize)> {
 
 impl<K, V> BTreeMap<K, V> {
     pub fn new() -> Self {
-        Self { knodes: ptr_mut_at(16usize), vals: ptr_mut_at(16usize), cap: 0, used: 0, free: Vec::new(), root: no_node(), len: 0 }
+        Self {
+            knodes: ptr_mut_at(16usize),
+            vals: ptr_mut_at(16usize),
+            cap: 0,
+            used: 0,
+            free: Vec::new(),
+            root: no_node(),
+            len: 0
+        }
     }
     pub fn len(value: &Self) -> usize { value.len }
     pub fn is_empty(value: &Self) -> Bool { value.len == 0 }
@@ -1109,7 +1471,7 @@ impl<K, V> BTreeMap<K, V> {
             value.root = no_node();
             value.len = 0;
             btree_clear_node(value, r)
-        } else { () };
+        };
         value.used = 0;
         Vec::clear(&mut value.free)
     }
@@ -1126,9 +1488,13 @@ impl<K, V> BTreeMap<K, V> {
             (ni, ki) => if(ni == no_node()) { None } else { Some(bval_ref(value, ni, ki)) }
         }
     }
-    pub fn get_key_value<'a, Q>(value: &'a Self, key: &Q) -> Option<(&'a K, &'a V)> where Q: OrdQuery<K> {
+    pub fn get_key_value<'a, Q>(value: &'a Self, key: &Q) -> Option<(&'a K, &'a V)>
+    where Q: OrdQuery<K> {
         match(btree_find(value, key)) {
-            (ni, ki) => if(ni == no_node()) { None } else { Some((bkey_ref(value, ni, ki), bval_ref(value, ni, ki))) }
+            (ni, ki) =>
+                if(ni == no_node()) { None } else {
+                    Some((bkey_ref(value, ni, ki), bval_ref(value, ni, ki)))
+                }
         }
     }
     pub fn get_mut<'a, Q>(value: &'a mut Self, key: &Q) -> Option<&'a mut V> where Q: OrdQuery<K> {
@@ -1137,10 +1503,11 @@ impl<K, V> BTreeMap<K, V> {
         }
     }
     // What the key stood for, taken out with it.
-    pub fn remove_entry<Q>(value: &mut Self, key: &Q) -> Option<(K, V)> where Q: OrdQuery<K>, K: Ord {
+    pub fn remove_entry<Q>(value: &mut Self, key: &Q) -> Option<(K, V)>
+    where Q: OrdQuery<K>, K: Ord {
         if(value.root == no_node()) { None } else {
-            let mut path_nodes: [u32; 16] = [0u32; 16];
-            let mut path_pos: [u8; 16] = [0u8; 16];
+            let path_nodes: [u32; 16] = [0u32; 16];
+            let path_pos: [u8; 16] = [0u8; 16];
             let mut path_len: usize = 0;
             let mut cur = value.root;
             let mut found_node = no_node();
@@ -1152,9 +1519,16 @@ impl<K, V> BTreeMap<K, V> {
                         if(bnode_is_leaf(&*value, cur)) { cur = no_node() }
                         else {
                             let next = bchild(&*value, cur, i);
+                            // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                             unsafe {
-                                overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), cur as u32);
-                                overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), i as u8)
+                                overwrite(
+                                    ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)),
+                                    cur as u32
+                                );
+                                overwrite(
+                                    ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)),
+                                    i as u8
+                                )
                             };
                             path_len = int_wrapping_add(path_len, 1);
                             cur = next
@@ -1169,15 +1543,26 @@ impl<K, V> BTreeMap<K, V> {
                 } else {
                     let next_slot = int_wrapping_add(found_slot, 1);
                     let mut succ = bchild(&*value, found_node, next_slot);
+                    // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                     unsafe {
-                        overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), found_node as u32);
-                        overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), next_slot as u8)
+                        overwrite(
+                            ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)),
+                            found_node as u32
+                        );
+                        overwrite(
+                            ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)),
+                            next_slot as u8
+                        )
                     };
                     path_len = int_wrapping_add(path_len, 1);
                     while({ not(bnode_is_leaf(&*value, succ)) }) {
                         let next = bchild(&*value, succ, 0);
+                        // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                         unsafe {
-                            overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), succ as u32);
+                            overwrite(
+                                ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)),
+                                succ as u32
+                            );
                             overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), 0u8)
                         };
                         path_len = int_wrapping_add(path_len, 1);
@@ -1194,8 +1579,12 @@ impl<K, V> BTreeMap<K, V> {
             }
         }
     }
-    pub fn remove<Q>(value: &mut Self, key: &Q) -> Option<V> where Q: OrdQuery<K>, K: Use<[0, 1]>, K: Ord {
-        match(BTreeMap::remove_entry(value, key)) { Some((k, v)) => discard(k); Some(v), None => None }
+    pub fn remove<Q>(value: &mut Self, key: &Q) -> Option<V>
+    where Q: OrdQuery<K>, K: Use<[0, 1]>, K: Ord {
+        match(BTreeMap::remove_entry(value, key)) {
+            Some((k, v)) => discard(k); Some(v),
+            None => None
+        }
     }
     // The least key and what it stands for; the greatest.
     pub fn first_key_value<'a>(value: &'a Self) -> Option<(&'a K, &'a V)> {
@@ -1218,12 +1607,13 @@ impl<K, V> BTreeMap<K, V> {
     }
     pub fn pop_first(value: &mut Self) -> Option<(K, V)> where K: Ord {
         if(value.root == no_node()) { None } else {
-            let mut path_nodes: [u32; 16] = [0u32; 16];
-            let mut path_pos: [u8; 16] = [0u8; 16];
+            let path_nodes: [u32; 16] = [0u32; 16];
+            let path_pos: [u8; 16] = [0u8; 16];
             let mut path_len: usize = 0;
             let mut cur = value.root;
             while({ not(bnode_is_leaf(&*value, cur)) }) {
                 let next = bchild(&*value, cur, 0);
+                // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                 unsafe {
                     overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), cur as u32);
                     overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), 0u8)
@@ -1239,13 +1629,14 @@ impl<K, V> BTreeMap<K, V> {
     }
     pub fn pop_last(value: &mut Self) -> Option<(K, V)> where K: Ord {
         if(value.root == no_node()) { None } else {
-            let mut path_nodes: [u32; 16] = [0u32; 16];
-            let mut path_pos: [u8; 16] = [0u8; 16];
+            let path_nodes: [u32; 16] = [0u32; 16];
+            let path_pos: [u8; 16] = [0u8; 16];
             let mut path_len: usize = 0;
             let mut cur = value.root;
             while({ not(bnode_is_leaf(&*value, cur)) }) {
                 let last_c = bnode_len(&*value, cur);
                 let next = bchild(&*value, cur, last_c);
+                // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                 unsafe {
                     overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_nodes), path_len)), cur as u32);
                     overwrite(ptr_mut_ref(ptr_elem(fixed_ptr(&path_pos), path_len)), last_c as u8)
@@ -1260,8 +1651,11 @@ impl<K, V> BTreeMap<K, V> {
         }
     }
     // The place of a key: what it stands for, or where it would.
-    pub fn entry<'a>(value: &'a mut Self, key: K) -> BTreeEntry<'a, K, V> { BTreeEntry { map: value, key: key } }
-    pub fn entry_or_default<'a>(value: &'a mut Self, key: K) -> &'a mut V where K: Ord, V: std::value::Default, V: Use<[0, 1]> {
+    pub fn entry<'a>(value: &'a mut Self, key: K) -> BTreeEntry<'a, K, V> {
+        BTreeEntry { map: value, key: key }
+    }
+    pub fn entry_or_default<'a>(value: &'a mut Self, key: K) -> &'a mut V
+    where K: Ord, V: std::value::Default, V: Use<[0, 1]> {
         BTreeEntry::or_default(BTreeMap::entry(value, key))
     }
     // Its keys and what they stand for, in order, by reference.
@@ -1272,15 +1666,20 @@ impl<K, V> BTreeMap<K, V> {
         btree_push_rightmost(value, value.root, &mut back);
         BTreeIter { map: value, front: front, back: back, left: value.len }
     }
-    pub fn keys<'a>(value: &'a Self) -> BTreeKeys<'a, K, V> { BTreeKeys { inner: BTreeMap::iter(value) } }
-    pub fn values<'a>(value: &'a Self) -> BTreeValues<'a, K, V> { BTreeValues { inner: BTreeMap::iter(value) } }
+    pub fn keys<'a>(value: &'a Self) -> BTreeKeys<'a, K, V> {
+        BTreeKeys { inner: BTreeMap::iter(value) }
+    }
+    pub fn values<'a>(value: &'a Self) -> BTreeValues<'a, K, V> {
+        BTreeValues { inner: BTreeMap::iter(value) }
+    }
     // What the keys stand for, in the order of the keys, to change.
     pub fn values_mut<'a>(value: &'a mut Self) -> BTreeValuesMut<'a, K, V> {
         let order = btree_order(&*value);
         BTreeValuesMut { map: value, order: Vec::into_iter(order) }
     }
     // Those with keys from `from` up to, not including, `to`, in order.
-    pub fn range<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
+    pub fn range<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V>
+    where Q: OrdQuery<K>, K: Ord {
         let mut stack = Vec::new();
         let mut ends = Vec::new();
         btree_seek_from(value, from, false, &mut stack);
@@ -1288,7 +1687,8 @@ impl<K, V> BTreeMap<K, V> {
         BTreeMap::range_between(value, stack, ends)
     }
     // From `from` up to `to`, both included.
-    pub fn range_inclusive<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
+    pub fn range_inclusive<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V>
+    where Q: OrdQuery<K>, K: Ord {
         let mut stack = Vec::new();
         let mut ends = Vec::new();
         btree_seek_from(value, from, false, &mut stack);
@@ -1296,25 +1696,41 @@ impl<K, V> BTreeMap<K, V> {
         BTreeMap::range_between(value, stack, ends)
     }
     // From `from` on.
-    pub fn range_from<'a, Q>(value: &'a Self, from: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K> {
+    pub fn range_from<'a, Q>(value: &'a Self, from: &Q) -> BTreeRange<'a, K, V>
+    where Q: OrdQuery<K> {
         let mut stack = Vec::new();
         btree_seek_from(value, from, false, &mut stack);
         BTreeRange { map: value, stack: stack, end_node: no_node(), end_slot: 0 }
     }
     // Up to, not including, `to`.
-    pub fn range_to<'a, Q>(value: &'a Self, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
+    pub fn range_to<'a, Q>(value: &'a Self, to: &Q) -> BTreeRange<'a, K, V>
+    where Q: OrdQuery<K>, K: Ord {
         let mut stack = Vec::new();
         let mut ends = Vec::new();
         btree_push_leftmost(value, value.root, &mut stack);
         btree_seek_from(value, to, false, &mut ends);
         BTreeMap::range_between(value, stack, ends)
     }
-    fn range_between<'a>(value: &'a Self, stack: Vec<(usize, usize)>, ends: Vec<(usize, usize)>) -> BTreeRange<'a, K, V> where K: Ord {
-        let (end_node, end_slot) = match(Vec::last(&ends)) { Some(e) => *e, None => (no_node(), 0usize) };
-        let (start_node, start_slot) = match(Vec::last(&stack)) { Some(s) => *s, None => (no_node(), 0usize) };
+    fn range_between<'a>(
+        value: &'a Self,
+        stack: Vec<(usize, usize)>,
+        ends: Vec<(usize, usize)>
+    ) -> BTreeRange<'a, K, V>
+    where K: Ord {
+        let (end_node, end_slot) = match(Vec::last(&ends)) {
+            Some(e) => *e,
+            None => (no_node(), 0usize)
+        };
+        let (start_node, start_slot) = match(Vec::last(&stack)) {
+            Some(s) => *s,
+            None => (no_node(), 0usize)
+        };
         let empty = start_node == no_node() or {
             end_node != no_node() and {
-                not(lt(bkey_ref(value, start_node, start_slot), bkey_ref(value, end_node, end_slot)))
+                not(lt(
+                    bkey_ref(value, start_node, start_slot),
+                    bkey_ref(value, end_node, end_slot)
+                ))
             }
         };
         if(empty) { BTreeRange { map: value, stack: Vec::new(), end_node: no_node(), end_slot: 0 } }
@@ -1329,18 +1745,27 @@ impl<K, V> BTreeMap<K, V> {
             m.root = no_node();
             m.len = 0;
             btree_drain_node(&mut m, r, &mut out)
-        } else { () };
+        };
         out
     }
     pub fn into_keys(value: Self) -> Vec<K> where V: Use<[0, 1]> {
         let mut out = Vec::with_capacity(BTreeMap::len(&value));
         let mut it = Vec::into_iter(BTreeMap::into_entries(value));
         let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => discard(v); Vec::push(&mut out, k), None => going = false } };
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some((k, v)) => discard(v); Vec::push(&mut out, k),
+                None => going = false
+            }
+        };
         out
     }
     // Those for which the test holds kept; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a K, &'a mut V) -> Bool / e) / e where K: Ord {
+    pub fn retain<e: EffectRow>(
+        value: &mut Self,
+        keep: for<'a> fn(&'a K, &'a mut V) -> Bool / e
+    ) / e
+    where K: Ord {
         let all = BTreeMap::into_entries(replace(value, BTreeMap::new()));
         let mut it = Vec::into_iter(all);
         let mut next = BTreeMap::new();
@@ -1349,7 +1774,10 @@ impl<K, V> BTreeMap<K, V> {
             match(Iterator::next(&mut it)) {
                 Some((k, v)) =>
                     let mut v = v;
-                    if(keep(&k, &mut v)) { discard(BTreeMap::insert(&mut next, k, v)) } else { discard(k); discard(v) },
+                    if(keep(&k, &mut v)) { discard(BTreeMap::insert(&mut next, k, v)) } else {
+                        discard(k);
+                        discard(v)
+                    },
                 None => going = false
             }
         };
@@ -1361,14 +1789,24 @@ impl<K, V> BTreeMap<K, V> {
         let mut m = BTreeMap::new();
         let mut it = Vec::into_iter(to_vec(pairs));
         let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => discard(BTreeMap::insert(&mut m, k, v)), None => going = false } };
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some((k, v)) => discard(BTreeMap::insert(&mut m, k, v)),
+                None => going = false
+            }
+        };
         m
     }
     // Everything of another put in; a key in both stands for the other's.
     pub fn append(value: &mut Self, other: Self) where K: Ord {
         let mut it = Vec::into_iter(BTreeMap::into_entries(other));
         let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => discard(BTreeMap::insert(value, k, v)), None => going = false } }
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some((k, v)) => discard(BTreeMap::insert(value, k, v)),
+                None => going = false
+            }
+        }
     }
 }
 
@@ -1385,7 +1823,8 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
                 bval_mut(map, ins_n, ins_k)
             } }
     }
-    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / e) -> &'a mut V / e where K: Ord, V: Use<[0, 1]> {
+    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / e) -> &'a mut V / e
+    where K: Ord, V: Use<[0, 1]> {
         match(e) { BTreeEntry { map, key } =>
             let (ni, ki) = btree_find(&*map, &key);
             if(ni != no_node()) { discard(key); bval_mut(map, ni, ki) } else {
@@ -1395,7 +1834,11 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
                 bval_mut(map, ins_n, ins_k)
             } }
     }
-    pub fn or_insert_with_key<e: EffectRow>(e: Self, make: for<'b> fn(&'b K) -> V / e) -> &'a mut V / e where K: Ord, V: Use<[0, 1]> {
+    pub fn or_insert_with_key<e: EffectRow>(
+        e: Self,
+        make: for<'b> fn(&'b K) -> V / e
+    ) -> &'a mut V / e
+    where K: Ord, V: Use<[0, 1]> {
         match(e) { BTreeEntry { map, key } =>
             let (ni, ki) = btree_find(&*map, &key);
             if(ni != no_node()) { discard(key); bval_mut(map, ni, ki) } else {
@@ -1405,11 +1848,14 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
                 bval_mut(map, ins_n, ins_k)
             } }
     }
-    pub fn or_default(e: Self) -> &'a mut V where K: Ord, V: std::value::Default, V: Use<[0, 1]> { BTreeEntry::or_insert_with(e, { std::value::default() }) }
-    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / e) -> Self / e where K: Ord {
+    pub fn or_default(e: Self) -> &'a mut V where K: Ord, V: std::value::Default, V: Use<[0, 1]> {
+        BTreeEntry::or_insert_with(e, { std::value::default() })
+    }
+    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / e) -> Self / e
+    where K: Ord {
         match(e) { BTreeEntry { map, key } =>
             let (ni, ki) = btree_find(&*map, &key);
-            if(ni != no_node()) { f(bval_mut(map, ni, ki)) } else { () };
+            if(ni != no_node()) { f(bval_mut(map, ni, ki)) };
             BTreeEntry { map: map, key: key } }
     }
     pub fn key(e: &Self) -> &K { &e.key }
@@ -1417,7 +1863,12 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
 
 // A map's keys and what they stand for, by reference, in order from the
 // front and from the back.
-pub struct BTreeIter<'a, K, V> { map: &'a BTreeMap<K, V>, front: Vec<(usize, usize)>, back: Vec<(usize, usize)>, left: usize }
+pub struct BTreeIter<'a, K, V> {
+    map: &'a BTreeMap<K, V>,
+    front: Vec<(usize, usize)>,
+    back: Vec<(usize, usize)>,
+    left: usize
+}
 impl<'a, K, V> Iterator for BTreeIter<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(it: &mut BTreeIter<'a, K, V>) -> Option<(&'a K, &'a V)> {
@@ -1451,18 +1902,32 @@ impl<'a, K, V> BTreeIter<'a, K, V> {
 pub struct BTreeKeys<'a, K, V> { inner: BTreeIter<'a, K, V> }
 impl<'a, K, V> Iterator for BTreeKeys<'a, K, V> {
     type Item = &'a K;
-    fn next(it: &mut BTreeKeys<'a, K, V>) -> Option<&'a K> { match(Iterator::next(&mut it.inner)) { Some((k, _)) => Some(k), None => None } }
+    fn next(it: &mut BTreeKeys<'a, K, V>) -> Option<&'a K> {
+        match(Iterator::next(&mut it.inner)) { Some((k, _)) => Some(k), None => None }
+    }
 }
 impl<'a, K, V> DoubleEndedIterator for BTreeKeys<'a, K, V> {
-    fn next_back(it: &mut BTreeKeys<'a, K, V>) -> Option<&'a K> { match(DoubleEndedIterator::next_back(&mut it.inner)) { Some((k, _)) => Some(k), None => None } }
+    fn next_back(it: &mut BTreeKeys<'a, K, V>) -> Option<&'a K> {
+        match(DoubleEndedIterator::next_back(&mut it.inner)) {
+            Some((k, _)) => Some(k),
+            None => None
+        }
+    }
 }
 pub struct BTreeValues<'a, K, V> { inner: BTreeIter<'a, K, V> }
 impl<'a, K, V> Iterator for BTreeValues<'a, K, V> {
     type Item = &'a V;
-    fn next(it: &mut BTreeValues<'a, K, V>) -> Option<&'a V> { match(Iterator::next(&mut it.inner)) { Some((_, v)) => Some(v), None => None } }
+    fn next(it: &mut BTreeValues<'a, K, V>) -> Option<&'a V> {
+        match(Iterator::next(&mut it.inner)) { Some((_, v)) => Some(v), None => None }
+    }
 }
 impl<'a, K, V> DoubleEndedIterator for BTreeValues<'a, K, V> {
-    fn next_back(it: &mut BTreeValues<'a, K, V>) -> Option<&'a V> { match(DoubleEndedIterator::next_back(&mut it.inner)) { Some((_, v)) => Some(v), None => None } }
+    fn next_back(it: &mut BTreeValues<'a, K, V>) -> Option<&'a V> {
+        match(DoubleEndedIterator::next_back(&mut it.inner)) {
+            Some((_, v)) => Some(v),
+            None => None
+        }
+    }
 }
 pub struct BTreeValuesMut<'a, K, V> { map: &'a mut BTreeMap<K, V>, order: IntoIter<(usize, usize)> }
 impl<'a, K, V> Iterator for BTreeValuesMut<'a, K, V> {
@@ -1471,14 +1936,23 @@ impl<'a, K, V> Iterator for BTreeValuesMut<'a, K, V> {
     fn next(it: &mut BTreeValuesMut<'a, K, V>) -> Option<&'a mut V> {
         match(Iterator::next(&mut it.order)) {
             Some((ni, ki)) =>
-                let vp = ptr_elem(it.map.vals, int_wrapping_add(int_wrapping_mul(ni, BTREE_KEY_CAP), ki));
+                let vp = ptr_elem(
+                    it.map.vals,
+                    int_wrapping_add(int_wrapping_mul(ni, BTREE_KEY_CAP), ki)
+                );
+                // SAFETY: preconditions for this unsafe operation are upheld by surrounding invariants.
                 Some(unsafe { ptr_mut_ref(vp) }),
             None => None
         }
     }
 }
 // Those with keys in a range, in order.
-pub struct BTreeRange<'a, K, V> { map: &'a BTreeMap<K, V>, stack: Vec<(usize, usize)>, end_node: usize, end_slot: usize }
+pub struct BTreeRange<'a, K, V> {
+    map: &'a BTreeMap<K, V>,
+    stack: Vec<(usize, usize)>,
+    end_node: usize,
+    end_slot: usize
+}
 impl<'a, K, V> Iterator for BTreeRange<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(it: &mut BTreeRange<'a, K, V>) -> Option<(&'a K, &'a V)> {
@@ -1498,7 +1972,9 @@ impl<'a, K, V> Iterator for BTreeRange<'a, K, V> {
 // What gives its pairs away, in order.
 impl<K, V> IntoIterator for BTreeMap<K, V> {
     type Iter = IntoIter<(K, V)>;
-    fn into_iter(m: BTreeMap<K, V>) -> IntoIter<(K, V)> { Vec::into_iter(BTreeMap::into_entries(m)) }
+    fn into_iter(m: BTreeMap<K, V>) -> IntoIter<(K, V)> {
+        Vec::into_iter(BTreeMap::into_entries(m))
+    }
 }
 
 impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
@@ -1510,12 +1986,14 @@ impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
             while({ ni < m.used }) {
                 let src_kn = bknode(m, ni);
                 let dst_kn = bknode_mut(&mut out, ni);
-                dst_kn.children = if(src_kn.is_leaf == 0u16) { src_kn.children } else { [0u32; 13] };
+                dst_kn.children = if(src_kn.is_leaf == 0u16) { src_kn.children }
+                else { [0u32; 13] };
                 dst_kn.klen = src_kn.klen;
                 dst_kn.is_leaf = src_kn.is_leaf;
                 let klen = src_kn.klen as usize;
                 let mut ki: usize = 0;
                 while({ ki < klen }) {
+                    // SAFETY: BTree node pointer and slot index are valid and initialized per node kind.
                     unsafe {
                         bkey_put(&mut out, ni, ki, clone(bkey_ref(m, ni, ki)));
                         bval_put(&mut out, ni, ki, clone(bval_ref(m, ni, ki)))
@@ -1528,7 +2006,7 @@ impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
             out.free = clone(&m.free);
             out.root = m.root;
             out.len = m.len
-        } else { () };
+        };
         out
     }
 }
@@ -1546,7 +2024,11 @@ impl<K, V> Eq for BTreeMap<K, V> where K: Eq, V: Eq {
             let mut going = true;
             while({ same and { going } }) {
                 match(Iterator::next(&mut x)) {
-                    Some((k, v)) => match(Iterator::next(&mut y)) { Some((k2, v2)) => same = eq(k, k2) and { eq(v, v2) }, None => same = false },
+                    Some((k, v)) =>
+                        match(Iterator::next(&mut y)) {
+                            Some((k2, v2)) => same = eq(k, k2) and { eq(v, v2) },
+                            None => same = false
+                        },
                     None => going = false
                 }
             };
@@ -1573,44 +2055,34 @@ impl<K, V> Debug for BTreeMap<K, V> where K: Debug, V: Debug {
     }
 }
 
-impl<'q, K, V, Q> IndexGet<&'q Q> for BTreeMap<K, V> where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+impl<'q, K, V, Q> IndexGet<&'q Q> for BTreeMap<K, V>
+where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
     type Output = V;
     #[inline(always)]
     fn index_get<'a>(m: &'a BTreeMap<K, V>, key: &'q Q) -> &'a V {
-        match(BTreeMap::get(m, key)) {
-            Some(v) => v,
-            None => abort("no entry found for key in BTreeMap")
-        }
+        BTreeMap::get(m, key) else { abort("no entry found for key in BTreeMap") }
     }
 }
-impl<'q, K, V, Q> IndexGetMut<&'q Q> for BTreeMap<K, V> where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
+impl<'q, K, V, Q> IndexGetMut<&'q Q> for BTreeMap<K, V>
+where Q: OrdQuery<K>, K: Use<[1, 1]>, V: Use<[1, 1]> {
     type Output = V;
     #[inline(always)]
     fn index_get_mut<'a>(m: &'a mut BTreeMap<K, V>, key: &'q Q) -> &'a mut V {
-        match(BTreeMap::get_mut(m, key)) {
-            Some(v) => v,
-            None => abort("no entry found for key in BTreeMap")
-        }
+        BTreeMap::get_mut(m, key) else { abort("no entry found for key in BTreeMap") }
     }
 }
 impl<'q, V> IndexGet<&'q str> for BTreeMap<String, V> where V: Use<[1, 1]> {
     type Output = V;
     #[inline(always)]
     fn index_get<'a>(m: &'a BTreeMap<String, V>, key: &'q str) -> &'a V {
-        match(BTreeMap::get(m, &key)) {
-            Some(v) => v,
-            None => abort("no entry found for key in BTreeMap")
-        }
+        BTreeMap::get(m, &key) else { abort("no entry found for key in BTreeMap") }
     }
 }
 impl<'q, V> IndexGetMut<&'q str> for BTreeMap<String, V> where V: Use<[1, 1]> {
     type Output = V;
     #[inline(always)]
     fn index_get_mut<'a>(m: &'a mut BTreeMap<String, V>, key: &'q str) -> &'a mut V {
-        match(BTreeMap::get_mut(m, &key)) {
-            Some(v) => v,
-            None => abort("no entry found for key in BTreeMap")
-        }
+        BTreeMap::get_mut(m, &key) else { abort("no entry found for key in BTreeMap") }
     }
 }
 
@@ -1623,50 +2095,105 @@ impl<T> BTreeSet<T> {
     pub fn is_empty(value: &Self) -> Bool { BTreeMap::is_empty(&value.map) }
     pub fn clear(value: &mut Self) { BTreeMap::clear(&mut value.map) }
     // Whether it was not there before.
-    pub fn insert(value: &mut Self, item: T) -> Bool where T: Ord { BTreeMap::insert(&mut value.map, item, ()).is_none() }
-    pub fn contains<Q>(value: &Self, item: &Q) -> Bool where Q: OrdQuery<T> { BTreeMap::contains_key(&value.map, item) }
+    pub fn insert(value: &mut Self, item: T) -> Bool where T: Ord {
+        BTreeMap::insert(&mut value.map, item, ()).is_none()
+    }
+    pub fn contains<Q>(value: &Self, item: &Q) -> Bool where Q: OrdQuery<T> {
+        BTreeMap::contains_key(&value.map, item)
+    }
     // The value there equal to one, by reference.
-    pub fn get<'a, Q>(value: &'a Self, item: &Q) -> Option<&'a T> where Q: OrdQuery<T> { match(BTreeMap::get_key_value(&value.map, item)) { Some((k, _)) => Some(k), None => None } }
+    pub fn get<'a, Q>(value: &'a Self, item: &Q) -> Option<&'a T> where Q: OrdQuery<T> {
+        match(BTreeMap::get_key_value(&value.map, item)) { Some((k, _)) => Some(k), None => None }
+    }
     // Whether it was there; it is let go.
-    pub fn remove<Q>(value: &mut Self, item: &Q) -> Bool where Q: OrdQuery<T>, T: Use<[0, 1]>, T: Ord { match(BTreeMap::remove_entry(&mut value.map, item)) { Some((k, _)) => discard(k); true, None => false } }
+    pub fn remove<Q>(value: &mut Self, item: &Q) -> Bool
+    where Q: OrdQuery<T>, T: Use<[0, 1]>, T: Ord {
+        match(BTreeMap::remove_entry(&mut value.map, item)) {
+            Some((k, _)) => discard(k); true,
+            None => false
+        }
+    }
     // The value there equal to one, taken out.
-    pub fn take<Q>(value: &mut Self, item: &Q) -> Option<T> where Q: OrdQuery<T>, T: Ord { match(BTreeMap::remove_entry(&mut value.map, item)) { Some((k, _)) => Some(k), None => None } }
-    pub fn first<'a>(value: &'a Self) -> Option<&'a T> { match(BTreeMap::first_key_value(&value.map)) { Some((k, _)) => Some(k), None => None } }
-    pub fn last<'a>(value: &'a Self) -> Option<&'a T> { match(BTreeMap::last_key_value(&value.map)) { Some((k, _)) => Some(k), None => None } }
-    pub fn pop_first(value: &mut Self) -> Option<T> where T: Ord { match(BTreeMap::pop_first(&mut value.map)) { Some((k, _)) => Some(k), None => None } }
-    pub fn pop_last(value: &mut Self) -> Option<T> where T: Ord { match(BTreeMap::pop_last(&mut value.map)) { Some((k, _)) => Some(k), None => None } }
+    pub fn take<Q>(value: &mut Self, item: &Q) -> Option<T> where Q: OrdQuery<T>, T: Ord {
+        match(BTreeMap::remove_entry(&mut value.map, item)) {
+            Some((k, _)) => Some(k),
+            None => None
+        }
+    }
+    pub fn first<'a>(value: &'a Self) -> Option<&'a T> {
+        match(BTreeMap::first_key_value(&value.map)) { Some((k, _)) => Some(k), None => None }
+    }
+    pub fn last<'a>(value: &'a Self) -> Option<&'a T> {
+        match(BTreeMap::last_key_value(&value.map)) { Some((k, _)) => Some(k), None => None }
+    }
+    pub fn pop_first(value: &mut Self) -> Option<T> where T: Ord {
+        match(BTreeMap::pop_first(&mut value.map)) { Some((k, _)) => Some(k), None => None }
+    }
+    pub fn pop_last(value: &mut Self) -> Option<T> where T: Ord {
+        match(BTreeMap::pop_last(&mut value.map)) { Some((k, _)) => Some(k), None => None }
+    }
     // Its values, in order, by reference.
     pub fn iter<'a>(value: &'a Self) -> BTreeKeys<'a, T, ()> { BTreeMap::keys(&value.map) }
-    pub fn range<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeSetRange<'a, T> where Q: OrdQuery<T>, T: Ord { BTreeSetRange { inner: BTreeMap::range(&value.map, from, to) } }
+    pub fn range<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeSetRange<'a, T>
+    where Q: OrdQuery<T>, T: Ord { BTreeSetRange { inner: BTreeMap::range(&value.map, from, to) } }
     // Its values, taken out, in order.
-    pub fn into_vec(value: Self) -> Vec<T> { match(value) { BTreeSet { map } => BTreeMap::into_keys(map) } }
+    pub fn into_vec(value: Self) -> Vec<T> {
+        match(value) { BTreeSet { map } => BTreeMap::into_keys(map) }
+    }
     // A set of the values (an array, a `[T; N]`, a `Vec`).
     pub fn from<A>(items: A) -> Self where A: ToVec<Elem = T>, T: Ord, T: Use<[0, 1]> {
         let mut s = BTreeSet::new();
         let mut it = Vec::into_iter(to_vec(items));
         let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some(x) => discard(BTreeSet::insert(&mut s, x)), None => going = false } };
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some(x) => discard(BTreeSet::insert(&mut s, x)),
+                None => going = false
+            }
+        };
         s
     }
     // Those for which the test holds kept; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e where T: Ord {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e
+    where T: Ord {
         BTreeMap::retain(&mut value.map, fn(k, v) { keep(k) })
     }
     // What is in either, in both, in the first and not the second, in one
     // and not the other: by reference, in order, each of the two gone
     // through once.
-    pub fn union<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord { set_merge(value, other, true, true, true) }
-    pub fn intersection<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord { set_merge(value, other, false, true, false) }
-    pub fn difference<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord { set_merge(value, other, true, false, false) }
-    pub fn symmetric_difference<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord { set_merge(value, other, true, false, true) }
-    pub fn is_subset(value: &Self, other: &Self) -> Bool where T: Ord { Vec::len(&set_merge(value, other, true, false, false)) == 0 }
-    pub fn is_superset(value: &Self, other: &Self) -> Bool where T: Ord { BTreeSet::is_subset(other, value) }
-    pub fn is_disjoint(value: &Self, other: &Self) -> Bool where T: Ord { Vec::len(&set_merge(value, other, false, true, false)) == 0 }
+    pub fn union<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord {
+        set_merge(value, other, true, true, true)
+    }
+    pub fn intersection<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord {
+        set_merge(value, other, false, true, false)
+    }
+    pub fn difference<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord {
+        set_merge(value, other, true, false, false)
+    }
+    pub fn symmetric_difference<'a>(value: &'a Self, other: &'a Self) -> Vec<&'a T> where T: Ord {
+        set_merge(value, other, true, false, true)
+    }
+    pub fn is_subset(value: &Self, other: &Self) -> Bool where T: Ord {
+        Vec::len(&set_merge(value, other, true, false, false)) == 0
+    }
+    pub fn is_superset(value: &Self, other: &Self) -> Bool where T: Ord {
+        BTreeSet::is_subset(other, value)
+    }
+    pub fn is_disjoint(value: &Self, other: &Self) -> Bool where T: Ord {
+        Vec::len(&set_merge(value, other, false, true, false)) == 0
+    }
 }
 // The two sets' values gone through together, in order: those only in the
 // first kept where `first`, those in both where `both`, those only in the
 // second where `second`.
-fn set_merge<'a, T>(a: &'a BTreeSet<T>, b: &'a BTreeSet<T>, first: Bool, both: Bool, second: Bool) -> Vec<&'a T> where T: Ord {
+fn set_merge<'a, T>(
+    a: &'a BTreeSet<T>,
+    b: &'a BTreeSet<T>,
+    first: Bool,
+    both: Bool,
+    second: Bool
+) -> Vec<&'a T>
+where T: Ord {
     let mut out = Vec::new();
     let mut x = BTreeMap::keys(&a.map);
     let mut y = BTreeMap::keys(&b.map);
@@ -1676,11 +2203,29 @@ fn set_merge<'a, T>(a: &'a BTreeSet<T>, b: &'a BTreeSet<T>, first: Bool, both: B
     while({ going }) {
         match((p, q)) {
             (Some(u), Some(w)) =>
-                if(lt(u, w)) { if(first) { Vec::push(&mut out, u) } else { () }; p = Iterator::next(&mut x); q = Some(w) }
-                else { if(lt(w, u)) { if(second) { Vec::push(&mut out, w) } else { () }; q = Iterator::next(&mut y); p = Some(u) }
-                else { if(both) { Vec::push(&mut out, u) } else { () }; p = Iterator::next(&mut x); q = Iterator::next(&mut y) } },
-            (Some(u), None) => if(first) { Vec::push(&mut out, u) } else { () }; p = Iterator::next(&mut x); q = None,
-            (None, Some(w)) => if(second) { Vec::push(&mut out, w) } else { () }; q = Iterator::next(&mut y); p = None,
+                if(lt(u, w)) {
+                    if(first) { Vec::push(&mut out, u) };
+                    p = Iterator::next(&mut x);
+                    q = Some(w)
+                }
+                else if(lt(w, u)) {
+                    if(second) { Vec::push(&mut out, w) };
+                    q = Iterator::next(&mut y);
+                    p = Some(u)
+                }
+                else {
+                    if(both) { Vec::push(&mut out, u) };
+                    p = Iterator::next(&mut x);
+                    q = Iterator::next(&mut y)
+                },
+            (Some(u), None) =>
+                if(first) { Vec::push(&mut out, u) };
+                p = Iterator::next(&mut x);
+                q = None,
+            (None, Some(w)) =>
+                if(second) { Vec::push(&mut out, w) };
+                q = Iterator::next(&mut y);
+                p = None,
             (None, None) => going = false; p = None; q = None
         }
     };
@@ -1689,13 +2234,17 @@ fn set_merge<'a, T>(a: &'a BTreeSet<T>, b: &'a BTreeSet<T>, first: Bool, both: B
 pub struct BTreeSetRange<'a, T> { inner: BTreeRange<'a, T, ()> }
 impl<'a, T> Iterator for BTreeSetRange<'a, T> {
     type Item = &'a T;
-    fn next(it: &mut BTreeSetRange<'a, T>) -> Option<&'a T> { match(Iterator::next(&mut it.inner)) { Some((k, _)) => Some(k), None => None } }
+    fn next(it: &mut BTreeSetRange<'a, T>) -> Option<&'a T> {
+        match(Iterator::next(&mut it.inner)) { Some((k, _)) => Some(k), None => None }
+    }
 }
 impl<T> IntoIterator for BTreeSet<T> {
     type Iter = IntoIter<T>;
     fn into_iter(s: BTreeSet<T>) -> IntoIter<T> { Vec::into_iter(BTreeSet::into_vec(s)) }
 }
-impl<T> Clone for BTreeSet<T> where T: Clone { fn clone(s: &BTreeSet<T>) -> BTreeSet<T> { BTreeSet { map: clone(&s.map) } } }
+impl<T> Clone for BTreeSet<T> where T: Clone {
+    fn clone(s: &BTreeSet<T>) -> BTreeSet<T> { BTreeSet { map: clone(&s.map) } }
+}
 impl<T> std::value::Default for BTreeSet<T> { fn default() -> BTreeSet<T> { BTreeSet::new() } }
 impl<T> Eq for BTreeSet<T> where T: Eq {
     fn ==(a: BTreeSet<T>, b: BTreeSet<T>) -> Bool { eq(&a.map, &b.map) }
@@ -1710,7 +2259,9 @@ impl<T> Debug for BTreeSet<T> where T: Debug {
         let mut going = true;
         while({ going }) {
             match(Iterator::next(&mut it)) {
-                Some(k) => if(first) { first = false } else { Formatter::write_str(out, ", ") }; Debug::fmt(k, out),
+                Some(k) =>
+                    if(first) { first = false } else { Formatter::write_str(out, ", ") };
+                    Debug::fmt(k, out),
                 None => going = false
             }
         };

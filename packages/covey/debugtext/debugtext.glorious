@@ -5,7 +5,6 @@
 use std::vec::{Vec};
 use std::text::{join};
 
-
 pub enum Value {
     VUnit, VBool(Bool), VInt(i64), VFloat(f64), VChar(char), VStr(String),
     // Named fields: `Pos { x: 1.0 }`; positional, `Hp(3)`, a tuple where
@@ -27,7 +26,9 @@ fn chars_of(text: &str) -> Vec<char> {
 }
 
 fn at(cs: &Vec<char>, i: usize) -> char { if(i < cs.len()) { cs[i] } else { '\u{0}' } }
-fn skip_space(cs: &Vec<char>, i: usize) -> usize { if(std::char::is_space(at(cs, i))) { skip_space(cs, i + 1) } else { i } }
+fn skip_space(cs: &Vec<char>, i: usize) -> usize {
+    if(std::char::is_space(at(cs, i))) { skip_space(cs, i + 1) } else { i }
+}
 fn name_char(c: char) -> Bool { std::char::is_alphanumeric(c) or { c == '_' } or { c == ':' } }
 
 // A whole number or a float, from `i`; and where it ends.
@@ -35,14 +36,21 @@ fn number(cs: &Vec<char>, i: usize) -> (Value, usize) {
     let negative = at(cs, i) == '-';
     let mut j = if(negative) { i + 1 } else { i };
     let mut whole = 0;
-    while({ std::char::is_digit(at(cs, j)) }) { whole = whole * 10 + (int(at(cs, j)) - int('0')); j = j + 1 };
+    while({ std::char::is_digit(at(cs, j)) }) {
+        whole = whole * 10 + (int(at(cs, j)) - int('0'));
+        j = j + 1
+    };
     let mut float = false;
     let mut value = f64(whole);
     if(at(cs, j) == '.') {
         float = true;
         j = j + 1;
         let mut scale = 0.1;
-        while({ std::char::is_digit(at(cs, j)) }) { value = value + scale * f64(int(at(cs, j)) - int('0')); scale = scale / 10.0; j = j + 1 }
+        while({ std::char::is_digit(at(cs, j)) }) {
+            value = value + scale * f64(int(at(cs, j)) - int('0'));
+            scale = scale / 10.0;
+            j = j + 1
+        }
     };
     if(at(cs, j) == 'e' or { at(cs, j) == 'E' }) {
         float = true;
@@ -50,10 +58,15 @@ fn number(cs: &Vec<char>, i: usize) -> (Value, usize) {
         let down = at(cs, j) == '-';
         if(down or { at(cs, j) == '+' }) { j = j + 1 };
         let mut power = 0;
-        while({ std::char::is_digit(at(cs, j)) }) { power = power * 10 + (int(at(cs, j)) - int('0')); j = j + 1 };
+        while({ std::char::is_digit(at(cs, j)) }) {
+            power = power * 10 + (int(at(cs, j)) - int('0'));
+            j = j + 1
+        };
         for(0..power) { _ => value = if(down) { value / 10.0 } else { value * 10.0 }; }
     };
-    if(float) { (VFloat(if(negative) { 0.0 - value } else { value }), j) } else { (VInt(if(negative) { 0 - whole } else { whole }), j) }
+    if(float) { (VFloat(if(negative) { 0.0 - value } else { value }), j) } else {
+        (VInt(if(negative) { 0 - whole } else { whole }), j)
+    }
 }
 
 // Text between quotes, its escapes read; and where it ends.
@@ -73,7 +86,10 @@ fn quoted(cs: &Vec<char>, i: usize, close: char) -> (String, usize) {
 // The value written from `i`, and where it ends. (One function: what a
 // list holds is read by it again.)
 // One character, or the text as it is.
-fn char_or_raw(t: String) -> Value { let one = chars_of(t.as_str()); if(one.len() == 1) { VChar(one[0]) } else { VRaw(t) } }
+fn char_or_raw(t: String) -> Value {
+    let one = chars_of(t.as_str());
+    if(one.len() == 1) { VChar(one[0]) } else { VRaw(t) }
+}
 // What a list closed by `c` is, of its values or its pairs.
 fn made_of(c: char, vs: Vec<Value>, pairs: Vec<(Value, Value)>) -> Value {
     match(c) {
@@ -124,7 +140,10 @@ fn value_at(cs: &Vec<char>, i: usize) -> (Value, usize) {
                 let mut e = skip_space(cs, k + 1);
                 while({ e < cs.len() and { at(cs, e) != '}' } }) {
                     let mut field = String::new();
-                    while({ std::char::is_alphanumeric(at(cs, e)) or { at(cs, e) == '_' } }) { field.push(at(cs, e)); e = e + 1 };
+                    while({ std::char::is_alphanumeric(at(cs, e)) or { at(cs, e) == '_' } }) {
+                        field.push(at(cs, e));
+                        e = e + 1
+                    };
                     e = skip_space(cs, e);
                     if(at(cs, e) == ':') { e = e + 1 };
                     let (v, e2) = value_at(cs, e);
@@ -153,29 +172,36 @@ pub fn parse_debug(text: &str) -> Value {
 pub fn get<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     let steps = path.split(".");
     let mut at_: Option<&'a Value> = Some(value);
-    for(0..steps.len()) { k =>
-        let step = steps[k];
-        let place = step.parse_int();
-        if(step != "") {
-            at_ = match(at_) {
-                Some(v) => match(v) {
-                    VStruct(_, fs) => field_of(fs, step),
-                    VTuple(_, vs) => item_of(vs, place),
-                    VList(vs) => item_of(vs, place),
-                    _ => None
-                },
-                None => None
-            }
-        };
+    for(0..steps.len()) {
+        k =>
+            let step = steps[k];
+            let place = step.parse_int();
+            if(step != "") {
+                at_ = match(at_) {
+                    Some(v) => match(v) {
+                        VStruct(_, fs) => field_of(fs, step),
+                        VTuple(_, vs) => item_of(vs, place),
+                        VList(vs) => item_of(vs, place),
+                        _ => None
+                    },
+                    None => None
+                }
+            };
     };
     at_
 }
 fn item_of<'a>(vs: &'a Vec<Value>, place: Option<i64>) -> Option<&'a Value> {
-    match(place) { Some(p) => if(p >= 0 and { (p as usize) < vs.len() }) { Some(&vs[p as usize]) } else { None }, None => None }
+    match(place) {
+        Some(p) =>
+            if(p >= 0 and { (p as usize) < vs.len() }) { Some(&vs[p as usize]) } else { None },
+        None => None
+    }
 }
 fn field_of<'a>(fs: &'a Vec<(String, Value)>, name: &str) -> Option<&'a Value> {
     let mut found: Option<&'a Value> = None;
-    for(0..fs.len()) { i => let pair = &fs[i]; if(pair.0.as_str() == name) { found = Some(&pair.1) }; };
+    for(0..fs.len()) {
+        i => let pair = &fs[i]; if(pair.0.as_str() == name) { found = Some(&pair.1) };
+    };
     found
 }
 
@@ -195,13 +221,17 @@ pub fn shown(value: &Value) -> String {
         VStr(t) => String::from("\"") + escaped(t.as_str()).as_str() + "\"",
         VStruct(n, fs) =>
             let mut out = Vec::new();
-            for(0..fs.len()) { i => let pair = &fs[i]; out.push(pair.0.clone() + ": " + shown(&pair.1).as_str()); };
+            for(0..fs.len()) {
+                i => let pair = &fs[i]; out.push(pair.0.clone() + ": " + shown(&pair.1).as_str());
+            };
             n.clone() + " { " + join(out, ", ").as_str() + " }",
         VTuple(n, vs) => n.clone() + "(" + shown_all(vs).as_str() + ")",
         VList(vs) => String::from("[") + shown_all(vs).as_str() + "]",
         VMap(ps) =>
             let mut out = Vec::new();
-            for(0..ps.len()) { i => let pair = &ps[i]; out.push(shown(&pair.0) + ": " + shown(&pair.1).as_str()); };
+            for(0..ps.len()) {
+                i => let pair = &ps[i]; out.push(shown(&pair.0) + ": " + shown(&pair.1).as_str());
+            };
             String::from("{") + join(out, ", ").as_str() + "}",
         VName(n) => n.clone(),
         VRaw(t) => t.clone()
@@ -210,10 +240,11 @@ pub fn shown(value: &Value) -> String {
 fn escaped(t: &str) -> String {
     let mut out = String::new();
     let cs = chars_of(t);
-    for(0..cs.len()) { i =>
-        let c = cs[i];
-        if(c == '"' or { c == '\\' }) { out.push('\\') };
-        out.push(c);
-};
+    for(0..cs.len()) {
+        i =>
+            let c = cs[i];
+            if(c == '"' or { c == '\\' }) { out.push('\\') };
+            out.push(c);
+    };
     out
 }

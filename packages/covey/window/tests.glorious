@@ -50,16 +50,36 @@ fn check(cond: Bool, label: &str, pass_count: &mut i64, fail_count: &mut i64) / 
 // ---- Test 1: Exact Fractional Scale (120ths) ----
 fn test_scale(pass: &mut i64, fail: &mut i64) / Console {
     check(Scale::to_pixels(Scale::ONE, 801u32) == 801u32, "scale 1x to_pixels", pass, fail);
-    check(Scale::to_pixels(Scale::integer(2u32), 801u32) == 1602u32, "scale 2x to_pixels", pass, fail);
+    check(
+        Scale::to_pixels(Scale::integer(2u32), 801u32) == 1602u32,
+        "scale 2x to_pixels",
+        pass,
+        fail
+    );
     // 1.25x (150/120) * 801 = 1001.25 -> rounds up to 1002
     check(Scale::to_pixels(Scale::new(150u32), 801u32) == 1002u32, "scale 1.25x ceil", pass, fail);
     check(Scale::to_pixels(Scale::new(150u32), 800u32) == 1000u32, "scale 1.25x exact", pass, fail);
     // 1.5x (180/120) * 800 = 1200
-    check(Scale::to_pixels(Scale::new(180u32), 800u32) == 1200u32, "scale 1.5x to_pixels", pass, fail);
-    check(Scale::to_logical(Scale::new(180u32), 1200u32) == 800u32, "scale 1.5x to_logical", pass, fail);
+    check(
+        Scale::to_pixels(Scale::new(180u32), 800u32) == 1200u32,
+        "scale 1.5x to_pixels",
+        pass,
+        fail
+    );
+    check(
+        Scale::to_logical(Scale::new(180u32), 1200u32) == 800u32,
+        "scale 1.5x to_logical",
+        pass,
+        fail
+    );
     check(Scale::is_integer(Scale::integer(3u32)), "scale 3x is_integer", pass, fail);
     check(not(Scale::is_integer(Scale::new(180u32))), "scale 1.5x not integer", pass, fail);
-    check(Scale::ceiling_factor(Scale::new(180u32)) == 2u32, "scale 1.5x ceiling_factor", pass, fail);
+    check(
+        Scale::ceiling_factor(Scale::new(180u32)) == 2u32,
+        "scale 1.5x ceiling_factor",
+        pass,
+        fail
+    );
     check(Scale::factor(Scale::new(180u32)) == 1.5f32, "scale 1.5x factor", pass, fail);
     let surf = Surface::new(800u32, 600u32, Scale::new(180u32));
     let (pw, ph) = Surface::pixel_size(surf);
@@ -77,45 +97,79 @@ fn test_framebuffer(pass: &mut i64, fail: &mut i64) / Console {
     Vec::push(&mut rects, PixelRect::new(19u32, 9u32, 2u32, 2u32)); // touches merged (0..20, 0..10)
     merge_rects(&mut rects);
     check(Vec::len(&rects) == 2usize, "merge_rects collapsed to 2 disjoint rects", pass, fail);
-    let has_big = (rects[0] == PixelRect::new(0u32, 0u32, 21u32, 11u32)) or { rects[1] == PixelRect::new(0u32, 0u32, 21u32, 11u32) };
-    let has_small = (rects[0] == PixelRect::new(50u32, 50u32, 5u32, 5u32)) or { rects[1] == PixelRect::new(50u32, 50u32, 5u32, 5u32) };
+    let has_big = (rects[0] == PixelRect::new(0u32, 0u32, 21u32, 11u32))
+        or { rects[1] == PixelRect::new(0u32, 0u32, 21u32, 11u32) };
+    let has_small = (rects[0] == PixelRect::new(50u32, 50u32, 5u32, 5u32))
+        or { rects[1] == PixelRect::new(50u32, 50u32, 5u32, 5u32) };
     check(has_big and { has_small }, "merge_rects exact bounds", pass, fail);
 
     // Clipping
-    check(PixelRect::clip(PixelRect::new(90u32, 90u32, 20u32, 20u32), 100u32, 100u32) == PixelRect::new(90u32, 90u32, 10u32, 10u32), "clip partial", pass, fail);
-    check(PixelRect::is_empty(PixelRect::clip(PixelRect::new(120u32, 0u32, 5u32, 5u32), 100u32, 100u32)), "clip outside empty", pass, fail);
+    check(
+        PixelRect::clip(PixelRect::new(90u32, 90u32, 20u32, 20u32), 100u32, 100u32)
+            == PixelRect::new(90u32, 90u32, 10u32, 10u32),
+        "clip partial",
+        pass,
+        fail
+    );
+    check(
+        PixelRect::is_empty(PixelRect::clip(
+            PixelRect::new(120u32, 0u32, 5u32, 5u32),
+            100u32,
+            100u32
+        )),
+        "clip outside empty",
+        pass,
+        fail
+    );
 
     // Double-buffered Framebuffer with linear FrameTicket (Use<[1, 1]>)
     let mut fb = Framebuffer::new();
-    check(Framebuffer::ensure_pool(&mut fb, 64u32, 64u32, Scale::ONE, 1u32), "fb allocate SHM", pass, fail);
+    check(
+        Framebuffer::ensure_pool(&mut fb, 64u32, 64u32, Scale::ONE, 1u32),
+        "fb allocate SHM",
+        pass,
+        fail
+    );
 
     // Frame 1: acquire buffer 0 (full damage), draw pixel, linearly commit (no effectful calls while holding linear ticket!)
-    let mut t0 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 0") };
+    let mut t0 = Framebuffer::acquire_frame(&mut fb) else { abort("expected ticket 0") };
     let t0_idx = FrameTicket::buf_idx(&t0);
     let t0_regs = FrameTicket::regions(&t0);
-    let t0_full = Vec::len(t0_regs) == 1usize and { t0_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
+    let t0_full = Vec::len(t0_regs) == 1usize
+        and { t0_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
     FrameTicket::put_pixel(&mut t0, 5u32, 5u32, 4294901760u32); // 0xFFFF0000
     let t0_px = FrameTicket::get_pixel(&t0, 5u32, 5u32);
     let c0 = Framebuffer::commit_frame(&mut fb, t0);
     check(t0_idx == 0usize, "frame 1 gets buffer 0", pass, fail);
     check(t0_full, "frame 1 full damage", pass, fail);
     check(t0_px == 4294901760u32, "ticket put/get pixel", pass, fail);
-    check(c0.buf_idx == 0usize and { Framebuffer::is_busy(&fb, 0usize) }, "buffer 0 now busy", pass, fail);
+    check(
+        c0.buf_idx == 0usize and { Framebuffer::is_busy(&fb, 0usize) },
+        "buffer 0 now busy",
+        pass,
+        fail
+    );
 
     // Request damage R1 while buffer 0 is STILL busy with compositor -> folded into BOTH A & B!
     Framebuffer::request(&mut fb, PixelRect::new(10u32, 10u32, 8u32, 8u32));
     Framebuffer::take_requests(&mut fb);
 
     // Frame 2: buffer 0 is busy, so acquire picks buffer 1 (still has initial full damage + R1 -> merged to full 64x64)
-    let mut t1 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 1") };
+    let mut t1 = Framebuffer::acquire_frame(&mut fb) else { abort("expected ticket 1") };
     let t1_idx = FrameTicket::buf_idx(&t1);
     let t1_regs = FrameTicket::regions(&t1);
-    let t1_full = Vec::len(t1_regs) == 1usize and { t1_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
+    let t1_full = Vec::len(t1_regs) == 1usize
+        and { t1_regs[0] == PixelRect::new(0u32, 0u32, 64u32, 64u32) };
     FrameTicket::clear(&mut t1, 4278255360u32); // 0xFF00FF00
     let c1 = Framebuffer::commit_frame(&mut fb, t1);
     check(t1_idx == 1usize, "frame 2 gets buffer 1 while 0 busy", pass, fail);
     check(t1_full, "buffer 1 merged initial + R1", pass, fail);
-    check(c1.buf_idx == 1usize and { Framebuffer::is_busy(&fb, 1usize) }, "buffer 1 now busy", pass, fail);
+    check(
+        c1.buf_idx == 1usize and { Framebuffer::is_busy(&fb, 1usize) },
+        "buffer 1 now busy",
+        pass,
+        fail
+    );
 
     // Release buffer 0, request disjoint damage R2 -> buffer 0 MUST see BOTH R1 (missed during frame 2!) AND R2!
     Framebuffer::release_buffer(&mut fb, 1u32, 0usize);
@@ -123,17 +177,22 @@ fn test_framebuffer(pass: &mut i64, fail: &mut i64) / Console {
     Framebuffer::request(&mut fb, PixelRect::new(40u32, 40u32, 6u32, 6u32));
     Framebuffer::take_requests(&mut fb);
 
-    let t2 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 2") };
+    let t2 = Framebuffer::acquire_frame(&mut fb) else { abort("expected ticket 2") };
     let t2_idx = t2.buf_idx;
     let t2_n = Vec::len(&t2.regions);
     // Test cancel_frame restores pending damage cleanly and linearly consumes ticket
     Framebuffer::cancel_frame(&mut fb, t2);
     check(t2_idx == 0usize, "frame 3 reuses buffer 0", pass, fail);
     check(t2_n == 2usize, "buffer 0 sees BOTH R1 and R2 independently", pass, fail);
-    check(Framebuffer::pending_count(&fb, 0usize) == 2usize, "cancel_frame restored 2 regions", pass, fail);
+    check(
+        Framebuffer::pending_count(&fb, 0usize) == 2usize,
+        "cancel_frame restored 2 regions",
+        pass,
+        fail
+    );
 
     // Re-acquire and commit after cancel
-    let t3 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 3") };
+    let t3 = Framebuffer::acquire_frame(&mut fb) else { abort("expected ticket 3") };
     let t3_ok = t3.buf_idx == 0usize and { Vec::len(&t3.regions) == 2usize };
     let _c3 = Framebuffer::commit_frame(&mut fb, t3);
     check(t3_ok, "re-acquired buffer 0 has both R1+R2", pass, fail);
@@ -142,8 +201,9 @@ fn test_framebuffer(pass: &mut i64, fail: &mut i64) / Console {
     Framebuffer::release_buffer(&mut fb, 1u32, 1usize);
     Framebuffer::request(&mut fb, PixelRect::new(42u32, 42u32, 4u32, 4u32)); // overlaps R2
     Framebuffer::take_requests(&mut fb);
-    let t4 = match(Framebuffer::acquire_frame(&mut fb)) { Some(t) => t, None => abort("expected ticket 4") };
-    let t4_ok = t4.buf_idx == 1usize and { Vec::len(&t4.regions) == 1usize } and { t4.regions[0] == PixelRect::new(40u32, 40u32, 6u32, 6u32) };
+    let t4 = Framebuffer::acquire_frame(&mut fb) else { abort("expected ticket 4") };
+    let t4_ok = t4.buf_idx == 1usize and { Vec::len(&t4.regions) == 1usize }
+        and { t4.regions[0] == PixelRect::new(40u32, 40u32, 6u32, 6u32) };
     let _c4 = Framebuffer::commit_frame(&mut fb, t4);
     check(t4_ok, "buffer 1 tracks independent damage R2 only", pass, fail)
 }
@@ -155,17 +215,32 @@ fn test_pacer(pass: &mut i64, fail: &mut i64) / Console {
     Pacer::set_refresh(&mut p, refresh);
 
     // Before first presentation report: returns zero (caller uses wall clock)
-    check(Pacer::next(&mut p, 1u64, 0u64) == Paced::zero(), "pacer before anchor returns zero", pass, fail);
+    check(
+        Pacer::next(&mut p, 1u64, 0u64) == Paced::zero(),
+        "pacer before anchor returns zero",
+        pass,
+        fail
+    );
 
     // Anchor at seq 1 -> predicts seq 2 at 11*refresh (dt_ns = 0 on first prediction)
     Pacer::presented(&mut p, 1u64, 10u64 * refresh);
     let a = Pacer::next(&mut p, 2u64, 10u64 * refresh + 1u64);
-    check(a.display_ns == 11u64 * refresh and { a.dt_ns == 0u64 }, "pacer first prediction", pass, fail);
+    check(
+        a.display_ns == 11u64 * refresh and { a.dt_ns == 0u64 },
+        "pacer first prediction",
+        pass,
+        fail
+    );
 
     // Steady next frame: exactly 1 refresh step
     Pacer::presented(&mut p, 2u64, 11u64 * refresh);
     let b = Pacer::next(&mut p, 3u64, 11u64 * refresh + 1u64);
-    check(b.display_ns == 12u64 * refresh and { b.dt_ns == refresh }, "pacer steady 1-refresh step", pass, fail);
+    check(
+        b.display_ns == 12u64 * refresh and { b.dt_ns == refresh },
+        "pacer steady 1-refresh step",
+        pass,
+        fail
+    );
 
     // Stall recovery: 5 refreshes pass without a report -> lands on refresh after now
     let mut p2 = Pacer::new();
@@ -190,7 +265,12 @@ fn test_pacer(pass: &mut i64, fail: &mut i64) / Console {
     // Unknown refresh period predicts nothing
     let mut p3 = Pacer::new();
     Pacer::presented(&mut p3, 1u64, 1000u64);
-    check(Pacer::next(&mut p3, 2u64, 2000u64) == Paced::zero(), "pacer unknown refresh returns zero", pass, fail)
+    check(
+        Pacer::next(&mut p3, 2u64, 2000u64) == Paced::zero(),
+        "pacer unknown refresh returns zero",
+        pass,
+        fail
+    )
 }
 
 // ---- Test 4: KeyRepeat & Evdev Keymap / Keys / Pointer ----
@@ -199,17 +279,45 @@ fn test_repeat_and_input(pass: &mut i64, fail: &mut i64) / Console {
     let mut r = KeyRepeat::new();
     KeyRepeat::set_info(&mut r, 10i32, 300i32); // 10/s (100ms interval), 300ms delay
     KeyRepeat::press(&mut r, 30u32, true, 0u64);
-    check(KeyRepeat::due(&mut r, 299u64 * NS_PER_MS).is_none(), "repeat not due at 299ms", pass, fail);
-    check(match(KeyRepeat::due(&mut r, 300u64 * NS_PER_MS)) { Some(c) => c == 30u32, None => false }, "repeat due at 300ms", pass, fail);
-    check(match(KeyRepeat::deadline(&r)) { Some(d) => d == 400u64 * NS_PER_MS, None => false }, "repeat next deadline 400ms", pass, fail);
+    check(
+        KeyRepeat::due(&mut r, 299u64 * NS_PER_MS).is_none(),
+        "repeat not due at 299ms",
+        pass,
+        fail
+    );
+    check(
+        match(KeyRepeat::due(&mut r, 300u64 * NS_PER_MS)) { Some(c) => c == 30u32, None => false },
+        "repeat due at 300ms",
+        pass,
+        fail
+    );
+    check(
+        match(KeyRepeat::deadline(&r)) { Some(d) => d == 400u64 * NS_PER_MS, None => false },
+        "repeat next deadline 400ms",
+        pass,
+        fail
+    );
 
     // Stall gives ONE repeat and preserves original cadence (1050ms -> next at 1100ms)
     let mut r2 = KeyRepeat::new();
     KeyRepeat::set_info(&mut r2, 10i32, 300i32);
     KeyRepeat::press(&mut r2, 30u32, true, 0u64);
-    check(match(KeyRepeat::due(&mut r2, 1050u64 * NS_PER_MS)) { Some(c) => c == 30u32, None => false }, "stall gives 1 repeat", pass, fail);
+    check(
+        match(KeyRepeat::due(&mut r2, 1050u64 * NS_PER_MS)) {
+            Some(c) => c == 30u32,
+            None => false
+        },
+        "stall gives 1 repeat",
+        pass,
+        fail
+    );
     check(KeyRepeat::due(&mut r2, 1050u64 * NS_PER_MS).is_none(), "stall no burst", pass, fail);
-    check(match(KeyRepeat::deadline(&r2)) { Some(d) => d == 1100u64 * NS_PER_MS, None => false }, "stall keeps 1100ms cadence", pass, fail);
+    check(
+        match(KeyRepeat::deadline(&r2)) { Some(d) => d == 1100u64 * NS_PER_MS, None => false },
+        "stall keeps 1100ms cadence",
+        pass,
+        fail
+    );
 
     // Only newest key repeats; releasing older key keeps newer repeating
     let mut r3 = KeyRepeat::new();
@@ -217,7 +325,12 @@ fn test_repeat_and_input(pass: &mut i64, fail: &mut i64) / Console {
     KeyRepeat::press(&mut r3, 30u32, true, 0u64);
     KeyRepeat::press(&mut r3, 31u32, true, 100u64 * NS_PER_MS);
     KeyRepeat::release(&mut r3, 30u32);
-    check(match(KeyRepeat::due(&mut r3, 400u64 * NS_PER_MS)) { Some(c) => c == 31u32, None => false }, "newest key still repeats", pass, fail);
+    check(
+        match(KeyRepeat::due(&mut r3, 400u64 * NS_PER_MS)) { Some(c) => c == 31u32, None => false },
+        "newest key still repeats",
+        pass,
+        fail
+    );
     KeyRepeat::press(&mut r3, 42u32, false, 450u64 * NS_PER_MS); // modifier stops repeat
     check(KeyRepeat::deadline(&r3).is_none(), "modifier stops repeat", pass, fail);
 
@@ -225,7 +338,12 @@ fn test_repeat_and_input(pass: &mut i64, fail: &mut i64) / Console {
     let mut keys = Keys::new();
     check(Keys::set(&mut keys, KeyCode::LEFT_SHIFT, true), "left shift down", pass, fail);
     check(Keys::set(&mut keys, KeyCode::RIGHT_SHIFT, true), "right shift down", pass, fail);
-    check(not(Keys::set(&mut keys, KeyCode::RIGHT_SHIFT, true)), "duplicate down ignored", pass, fail);
+    check(
+        not(Keys::set(&mut keys, KeyCode::RIGHT_SHIFT, true)),
+        "duplicate down ignored",
+        pass,
+        fail
+    );
     let _ = Keys::set(&mut keys, KeyCode::LEFT_SHIFT, false);
     check(Keys::modifiers(&keys).shift, "right shift keeps shift active", pass, fail);
     let _ = Keys::set(&mut keys, KeyCode::RIGHT_SHIFT, false);
@@ -234,36 +352,86 @@ fn test_repeat_and_input(pass: &mut i64, fail: &mut i64) / Console {
     let _ = Keys::set(&mut keys, KeyCode::C, true);
     let _ = Keys::set(&mut keys, KeyCode::new(767u16), true);
     let mut rel_count = 0i64;
-    let mut done_rel = false;
-    while({ not(done_rel) }) {
+    loop {
         match(Keys::release_one(&mut keys)) {
             Some(_) => rel_count = rel_count + 1,
-            None => done_rel = true
+            None => break(())
         }
     };
-    check(rel_count == 3 and { not(Keys::pressed(&keys, KeyCode::C)) }, "release_one drains all held keys", pass, fail);
+    check(
+        rel_count == 3 and { not(Keys::pressed(&keys, KeyCode::C)) },
+        "release_one drains all held keys",
+        pass,
+        fail
+    );
 
     // Keymap: US-QWERTY shift, control suppression, special keys
     let mut km = Keymap::us_qwerty();
     check(Keymap::key(&km, 30u32) == Key::Char('a'), "keymap 'a'", pass, fail);
-    check(Keymap::typed(&mut km, 30u32) == Typed::Text and { Keymap::text(&km) == "a" }, "keymap types 'a'", pass, fail);
+    check(
+        Keymap::typed(&mut km, 30u32) == Typed::Text and { Keymap::text(&km) == "a" },
+        "keymap types 'a'",
+        pass,
+        fail
+    );
     Keymap::set_modifiers(&mut km, MOD_SHIFT, 0u32, 0u32, 0u32);
     check(Keymap::key(&km, 30u32) == Key::Char('A'), "keymap shift 'A'", pass, fail);
-    check(Keymap::typed(&mut km, 30u32) == Typed::Text and { Keymap::text(&km) == "A" }, "keymap types 'A'", pass, fail);
+    check(
+        Keymap::typed(&mut km, 30u32) == Typed::Text and { Keymap::text(&km) == "A" },
+        "keymap types 'A'",
+        pass,
+        fail
+    );
     Keymap::set_modifiers(&mut km, MOD_CONTROL, 0u32, 0u32, 0u32);
     check(Keymap::key(&km, 30u32) == Key::Char('a'), "Ctrl+A still Key::Char('a')", pass, fail);
-    check(Keymap::typed(&mut km, 30u32) == Typed::Nothing, "Ctrl+A types no control text", pass, fail);
+    check(
+        Keymap::typed(&mut km, 30u32) == Typed::Nothing,
+        "Ctrl+A types no control text",
+        pass,
+        fail
+    );
     Keymap::set_modifiers(&mut km, 0u32, 0u32, 0u32, 0u32);
-    check(Keymap::key(&km, 28u32) == Key::Enter and { Keymap::typed(&mut km, 28u32) == Typed::Nothing }, "Enter is key only", pass, fail);
+    check(
+        Keymap::key(&km, 28u32) == Key::Enter
+            and { Keymap::typed(&mut km, 28u32) == Typed::Nothing },
+        "Enter is key only",
+        pass,
+        fail
+    );
     check(Keymap::key(&km, 63u32) == Key::F(5u8), "F5 decoded", pass, fail);
-    check(Keymap::repeats(&km, 30u32) and { not(Keymap::repeats(&km, 42u32)) }, "letter repeats, shift does not", pass, fail);
-    check(insertable("hello") and { not(insertable("")) } and { not(insertable("\r")) }, "insertable filter", pass, fail);
+    check(
+        Keymap::repeats(&km, 30u32) and { not(Keymap::repeats(&km, 42u32)) },
+        "letter repeats, shift does not",
+        pass,
+        fail
+    );
+    check(
+        insertable("hello") and { not(insertable("")) } and { not(insertable("\r")) },
+        "insertable filter",
+        pass,
+        fail
+    );
 
     // US-International dead-key compose (' + e -> é)
     let mut kmi = Keymap::us_intl();
-    check(Keymap::key(&kmi, 40u32) == Key::Unidentified, "dead acute reports Unidentified", pass, fail);
-    check(Keymap::typed(&mut kmi, 40u32) == Typed::Composing, "dead acute enters Composing", pass, fail);
-    check(Keymap::typed(&mut kmi, 18u32) == Typed::Text and { Keymap::text(&kmi) == "é" }, "dead acute + e -> é", pass, fail);
+    check(
+        Keymap::key(&kmi, 40u32) == Key::Unidentified,
+        "dead acute reports Unidentified",
+        pass,
+        fail
+    );
+    check(
+        Keymap::typed(&mut kmi, 40u32) == Typed::Composing,
+        "dead acute enters Composing",
+        pass,
+        fail
+    );
+    check(
+        Keymap::typed(&mut kmi, 18u32) == Typed::Text and { Keymap::text(&kmi) == "é" },
+        "dead acute + e -> é",
+        pass,
+        fail
+    );
 
     // Pointer delta accumulation & buttons
     let mut ptr = Pointer::new();
@@ -275,7 +443,14 @@ fn test_repeat_and_input(pass: &mut i64, fail: &mut i64) / Console {
     check(dx2 == 0.0f32 and { dy2 == 0.0f32 }, "pointer take_delta resets", pass, fail);
     Pointer::set_button(&mut ptr, MouseButton::Left, true);
     Pointer::set_button(&mut ptr, MouseButton::Forward, true);
-    check(Pointer::pressed(&ptr, MouseButton::Left) and { Pointer::pressed(&ptr, MouseButton::Forward) } and { not(Pointer::pressed(&ptr, MouseButton::Right)) }, "pointer buttons", pass, fail)
+    check(
+        Pointer::pressed(&ptr, MouseButton::Left)
+            and { Pointer::pressed(&ptr, MouseButton::Forward) }
+            and { not(Pointer::pressed(&ptr, MouseButton::Right)) },
+        "pointer buttons",
+        pass,
+        fail
+    )
 }
 
 // ---- Test 5: Wayland Wire-Protocol Packet Encode/Decode Roundtrip ----
@@ -301,7 +476,12 @@ fn test_wayland_wire(pass: &mut i64, fail: &mut i64) / Console {
     WlWriter::arg_array(&mut w2, &arr);
     WlWriter::arg_fd(&mut w2, 42i32);
     let (b2, fds2) = WlWriter::encode_parts(w2);
-    check(Vec::len(&fds2) == 1usize and { fds2[0] == 42i32 }, "wire fd recorded out-of-band", pass, fail);
+    check(
+        Vec::len(&fds2) == 1usize and { fds2[0] == 42i32 },
+        "wire fd recorded out-of-band",
+        pass,
+        fail
+    );
 
     // Concatenate both packets into one stream buffer and decode back-to-back!
     let mut stream = Vec::new();
@@ -311,23 +491,46 @@ fn test_wayland_wire(pass: &mut i64, fail: &mut i64) / Console {
     match(decode_wire_packet(&stream, 0usize)) {
         None => check(false, "decode packet 1", pass, fail),
         Some((m1, off1)) =>
-            check(m1.object_id == 2u32 and { m1.opcode == 0u16 } and { off1 == 32usize }, "packet 1 header roundtrip", pass, fail);
+            check(
+                m1.object_id == 2u32 and { m1.opcode == 0u16 } and { off1 == 32usize },
+                "packet 1 header roundtrip",
+                pass,
+                fail
+            );
             let mut r1 = WlReader::from_payload(&m1.payload);
             let name = WlReader::read_u32(&mut r1);
             let iface = WlReader::read_str(&mut r1);
             let ver = WlReader::read_u32(&mut r1);
             let nid = WlReader::read_u32(&mut r1);
-            check(name == 7u32 and { iface.as_str() == "wl_shm" } and { ver == 1u32 } and { nid == 4u32 }, "packet 1 args roundtrip", pass, fail);
+            check(
+                name == 7u32 and { iface.as_str() == "wl_shm" } and { ver == 1u32 }
+                    and { nid == 4u32 },
+                "packet 1 args roundtrip",
+                pass,
+                fail
+            );
 
             match(decode_wire_packet(&stream, off1)) {
                 None => check(false, "decode packet 2", pass, fail),
                 Some((m2, off2)) =>
-                    check(m2.object_id == 9u32 and { m2.opcode == 3u16 } and { off2 == Vec::len(&stream) }, "packet 2 header roundtrip", pass, fail);
+                    check(
+                        m2.object_id == 9u32 and { m2.opcode == 3u16 }
+                            and { off2 == Vec::len(&stream) },
+                        "packet 2 header roundtrip",
+                        pass,
+                        fail
+                    );
                     let mut r2 = WlReader::from_payload(&m2.payload);
                     let fx = WlReader::read_fixed(&mut r2);
                     let got_arr = WlReader::read_array(&mut r2);
                     check(fx == 12.5f32, "packet 2 fixed 24.8 roundtrip", pass, fail);
-                    check(Vec::len(&got_arr) == 5usize and { got_arr[0] == 1u8 } and { got_arr[4] == 5u8 }, "packet 2 padded array roundtrip", pass, fail)
+                    check(
+                        Vec::len(&got_arr) == 5usize and { got_arr[0] == 1u8 }
+                            and { got_arr[4] == 5u8 },
+                        "packet 2 padded array roundtrip",
+                        pass,
+                        fail
+                    )
             }
     }
 }
@@ -350,7 +553,8 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
 
     // Step 1: creates window on MockCompositor
     let f1 = with_mock_compositor(&mut mock, {
-        WindowLoop::step_with(&mut lp, &mut world, 0i32,
+        WindowLoop::step_with(
+            &mut lp, &mut world, 0i32,
             fn(w: &mut WindowWorld) { step_runs = step_runs + 1 },
             fn(_w: &mut WindowWorld, _e: Entity, mut ticket: FrameTicket) -> FrameTicket {
                 redraw_runs = redraw_runs + 1;
@@ -361,8 +565,14 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
     });
     check(f1 == Flow::Continue, "step 1 Flow::Continue", pass, fail);
     check(step_runs == 1, "step 1 ran Step", pass, fail);
-    check(Vec::len(&mock.created_ids) == 1usize and { mock.created_titles[0].as_str() == "Covey Notes" }, "mock created window", pass, fail);
-    let wid = match(WindowLoop::backend_id_of(&lp, win_entity)) { Some(id) => id, None => 0u32 };
+    check(
+        Vec::len(&mock.created_ids) == 1usize
+            and { mock.created_titles[0].as_str() == "Covey Notes" },
+        "mock created window",
+        pass,
+        fail
+    );
+    let wid = WindowLoop::backend_id_of(&lp, win_entity) else { 0u32 };
     check(wid == 1u32, "backend_id_of assigned 1", pass, fail);
 
     // Inject initial Configure (800x600 activated) + 1.5x fractional scale + presentation refresh
@@ -370,12 +580,16 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
     let mut active_st = WindowState::empty();
     active_st.activated = true;
     MockCompositor::push_event(&mut mock, CompositorEvent::ScaleChanged(wid, Scale::new(180u32)));
-    MockCompositor::push_event(&mut mock, CompositorEvent::Configure(wid, 800u32, 600u32, active_st));
+    MockCompositor::push_event(
+        &mut mock,
+        CompositorEvent::Configure(wid, 800u32, 600u32, active_st)
+    );
     MockCompositor::push_event(&mut mock, CompositorEvent::OutputRefresh(wid, 16666666u64));
 
     // Step 2: applies Configure -> Surface (800x600 @ 1.5x => 1200x900 px), allocates SHM, acquires linear FrameTicket, draws, commits!
     let f2 = with_mock_compositor(&mut mock, {
-        WindowLoop::step_with(&mut lp, &mut world, 0i32,
+        WindowLoop::step_with(
+            &mut lp, &mut world, 0i32,
             fn(_w: &mut WindowWorld) { step_runs = step_runs + 1 },
             fn(_w: &mut WindowWorld, _e: Entity, mut ticket: FrameTicket) -> FrameTicket {
                 redraw_runs = redraw_runs + 1;
@@ -387,30 +601,58 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
     check(f2 == Flow::Continue, "step 2 Flow::Continue", pass, fail);
     check(redraw_runs == 1, "step 2 drew initial frame via linear FrameTicket", pass, fail);
     check(Vec::len(&world.resized) == 0usize, "first configure does NOT emit Resized", pass, fail);
-    check(match(WindowWorld::surface(&world, win_entity)) {
-        Some(s) => s.width == 800u32 and { s.height == 600u32 } and { s.scale == Scale::new(180u32) },
-        None => false
-    }, "Immutable Surface updated to 800x600@1.5x", pass, fail);
-    check(match(WindowWorld::window_state(&world, win_entity)) { Some(st) => st.activated, None => false }, "Immutable WindowState activated", pass, fail);
-    check(Vec::len(&mock.commits) == 1usize and { mock.commits[0].width == 1200u32 } and { mock.commits[0].height == 900u32 } and { mock.commits[0].first_pixel == 4294902015u32 }, "mock received 1200x900 commit with drawn pixel", pass, fail);
+    check(
+        match(WindowWorld::surface(&world, win_entity)) {
+            Some(s) =>
+                s.width == 800u32 and { s.height == 600u32 } and { s.scale == Scale::new(180u32) },
+            None => false
+        },
+        "Immutable Surface updated to 800x600@1.5x",
+        pass,
+        fail
+    );
+    check(
+        match(WindowWorld::window_state(&world, win_entity)) {
+            Some(st) => st.activated,
+            None => false
+        },
+        "Immutable WindowState activated",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&mock.commits) == 1usize and { mock.commits[0].width == 1200u32 }
+            and { mock.commits[0].height == 900u32 }
+            and { mock.commits[0].first_pixel == 4294902015u32 },
+        "mock received 1200x900 commit with drawn pixel",
+        pass,
+        fail
+    );
 
-    // Step 3: Inject Resize (1000x700), Focus, Shift+A keystroke, PointerEnter/Motion/Button, Clipboard set & request, CursorIcon, PointerLock
+    // Step 3: Inject Resize (1000x700), Focus, Shift+A keystroke,
+    // PointerEnter/Motion/Button, Clipboard set & request, CursorIcon, PointerLock
     MockCompositor::advance_ns(&mut mock, 16666666u64);
-    MockCompositor::push_event(&mut mock, CompositorEvent::Configure(wid, 1000u32, 700u32, active_st));
+    MockCompositor::push_event(
+        &mut mock,
+        CompositorEvent::Configure(wid, 1000u32, 700u32, active_st)
+    );
     MockCompositor::push_event(&mut mock, CompositorEvent::KeyboardEnter(wid));
     MockCompositor::push_event(&mut mock, CompositorEvent::Key(wid, 42u32, true)); // LEFT_SHIFT
     MockCompositor::push_event(&mut mock, CompositorEvent::Key(wid, 30u32, true)); // A -> 'A'
     MockCompositor::push_event(&mut mock, CompositorEvent::PointerEnter(wid, 42.5f32, 88.0f32));
-    MockCompositor::push_event(&mut mock, CompositorEvent::PointerButton(wid, MouseButton::Left, true));
+    MockCompositor::push_event(
+        &mut mock,
+        CompositorEvent::PointerButton(wid, MouseButton::Left, true)
+    );
 
     let f3 = with_mock_compositor(&mut mock, {
-        WindowLoop::step_with(&mut lp, &mut world, 0i32,
+        WindowLoop::step_with(
+            &mut lp, &mut world, 0i32,
             fn(w: &mut WindowWorld) {
                 step_runs = step_runs + 1;
                 // Update window title, mode, cursor, clipboard during Step!
-                match(WindowWorld::window_mut(w, win_entity)) {
-                    Some(win) => win.title = String::from("Covey Updated"),
-                    None => ()
+                if(WindowWorld::window_mut(w, win_entity)) {
+                    win => win.title = String::from("Covey Updated")
                 };
                 WindowWorld::set_mode(w, win_entity, WindowMode::Maximized);
                 WindowWorld::request_minimize(w, win_entity);
@@ -426,29 +668,92 @@ fn test_ecs_window_loop(pass: &mut i64, fail: &mut i64) / Console {
         )
     });
     check(f3 == Flow::Continue, "step 3 Flow::Continue", pass, fail);
-    check(Vec::len(&world.resized) == 1usize and { world.resized[0].surface.width == 1000u32 }, "Resized event emitted on size change", pass, fail);
-    check(WindowWorld::has_keyboard_focus(&world, win_entity), "KeyboardFocus marker inserted", pass, fail);
-    check(WindowWorld::has_pointer_over(&world, win_entity), "PointerOver marker inserted", pass, fail);
-    check(Keys::pressed(&world.keys, KeyCode::A) and { Keys::modifiers(&world.keys).shift }, "Keys resource tracks Shift+A", pass, fail);
-    check(Vec::len(&world.text_inputs) == 1usize and { world.text_inputs[0].text.as_str() == "A" }, "TextInput received 'A'", pass, fail);
-    check(Pointer::pressed(&world.pointer, MouseButton::Left) and { world.pointer.x == 42.5f32 }, "Pointer resource updated", pass, fail);
-    check(Vec::len(&mock.updated_ids) == 1usize, "window title/mode/minimize update sent", pass, fail);
-    check(Vec::len(&mock.clipboard_sets) == 1usize and { mock.clipboard_requests == 1u64 }, "clipboard set + request sent", pass, fail);
-    check(Vec::len(&world.inbox_key.events) == 2usize and { Vec::len(&world.inbox_resized.events) == 1usize }, "entity inboxes populated for behaviors", pass, fail);
+    check(
+        Vec::len(&world.resized) == 1usize and { world.resized[0].surface.width == 1000u32 },
+        "Resized event emitted on size change",
+        pass,
+        fail
+    );
+    check(
+        WindowWorld::has_keyboard_focus(&world, win_entity),
+        "KeyboardFocus marker inserted",
+        pass,
+        fail
+    );
+    check(
+        WindowWorld::has_pointer_over(&world, win_entity),
+        "PointerOver marker inserted",
+        pass,
+        fail
+    );
+    check(
+        Keys::pressed(&world.keys, KeyCode::A) and { Keys::modifiers(&world.keys).shift },
+        "Keys resource tracks Shift+A",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&world.text_inputs) == 1usize and { world.text_inputs[0].text.as_str() == "A" },
+        "TextInput received 'A'",
+        pass,
+        fail
+    );
+    check(
+        Pointer::pressed(&world.pointer, MouseButton::Left) and { world.pointer.x == 42.5f32 },
+        "Pointer resource updated",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&mock.updated_ids) == 1usize,
+        "window title/mode/minimize update sent",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&mock.clipboard_sets) == 1usize and { mock.clipboard_requests == 1u64 },
+        "clipboard set + request sent",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&world.inbox_key.events) == 2usize
+            and { Vec::len(&world.inbox_resized.events) == 1usize },
+        "entity inboxes populated for behaviors",
+        pass,
+        fail
+    );
 
     // Step 4: Verify ClipboardText arrives & CloseRequested triggers auto-despawn -> Flow::Done!
     MockCompositor::advance_ns(&mut mock, 16666666u64);
     MockCompositor::push_event(&mut mock, CompositorEvent::Close(wid));
     let f4 = with_mock_compositor(&mut mock, {
-        WindowLoop::step_with(&mut lp, &mut world, 0i32,
+        WindowLoop::step_with(
+            &mut lp, &mut world, 0i32,
             fn(_w: &mut WindowWorld) { step_runs = step_runs + 1 },
             fn(_w: &mut WindowWorld, _e: Entity, ticket: FrameTicket) -> FrameTicket { ticket }
         )
     });
-    check(Vec::len(&world.clipboard_texts) == 1usize and { world.clipboard_texts[0].text.as_str() == "glorious-clipboard" }, "ClipboardText roundtrip received", pass, fail);
+    check(
+        Vec::len(&world.clipboard_texts) == 1usize
+            and { world.clipboard_texts[0].text.as_str() == "glorious-clipboard" },
+        "ClipboardText roundtrip received",
+        pass,
+        fail
+    );
     check(Vec::len(&world.close_requested) == 1usize, "CloseRequested emitted", pass, fail);
-    check(not(WindowWorld::contains(&world, win_entity)), "close_on_request despawned window entity", pass, fail);
-    check(Vec::len(&mock.destroyed_ids) == 1usize and { mock.destroyed_ids[0] == wid }, "backend_destroy_window called on close", pass, fail);
+    check(
+        not(WindowWorld::contains(&world, win_entity)),
+        "close_on_request despawned window entity",
+        pass,
+        fail
+    );
+    check(
+        Vec::len(&mock.destroyed_ids) == 1usize and { mock.destroyed_ids[0] == wid },
+        "backend_destroy_window called on close",
+        pass,
+        fail
+    );
     check(f4 == Flow::Done, "Flow::Done once no windows remain", pass, fail)
 }
 
@@ -466,13 +771,36 @@ fn test_live_wayland_smoke(pass: &mut i64, fail: &mut i64) / Console {
                     check(false, "live Wayland connect", pass, fail),
                 Ok(conn) =>
                     let n_globals = Vec::len(&conn.globals);
-                    println(String::from("Live Wayland connected! Globals discovered: ") + n_globals.to_string().as_str());
+                    println(String::from("Live Wayland connected! Globals discovered: ")
+                        + n_globals.to_string().as_str());
                     check(n_globals > 0usize, "live Wayland discovered globals", pass, fail);
-                    check(WaylandConn::has_global(&conn, "wl_compositor") and { conn.compositor_id != 0u32 }, "live Wayland bound wl_compositor", pass, fail);
-                    check(WaylandConn::has_global(&conn, "wl_shm") and { conn.shm_id != 0u32 }, "live Wayland bound wl_shm", pass, fail);
-                    check(WaylandConn::has_global(&conn, "xdg_wm_base") and { conn.xdg_wm_base_id != 0u32 }, "live Wayland bound xdg_wm_base", pass, fail);
-                    check(not(conn.disconnected), "live Wayland stayed cleanly connected", pass, fail)
-                    // `conn` drops cleanly here, closing socket fd!
+                    check(
+                        WaylandConn::has_global(&conn, "wl_compositor")
+                            and { conn.compositor_id != 0u32 },
+                        "live Wayland bound wl_compositor",
+                        pass,
+                        fail
+                    );
+                    check(
+                        WaylandConn::has_global(&conn, "wl_shm") and { conn.shm_id != 0u32 },
+                        "live Wayland bound wl_shm",
+                        pass,
+                        fail
+                    );
+                    check(
+                        WaylandConn::has_global(&conn, "xdg_wm_base")
+                            and { conn.xdg_wm_base_id != 0u32 },
+                        "live Wayland bound xdg_wm_base",
+                        pass,
+                        fail
+                    );
+                    check(
+                        not(conn.disconnected),
+                        "live Wayland stayed cleanly connected",
+                        pass,
+                        fail
+                    )
+                // `conn` drops cleanly here, closing socket fd!
             }
     }
 }
@@ -489,6 +817,7 @@ fn main() -> i64 {
     test_ecs_window_loop(&mut pass, &mut fail);
     test_live_wayland_smoke(&mut pass, &mut fail);
 
-    println(String::from("COVEY WINDOW TESTS: ") + pass.to_string().as_str() + " passed, " + fail.to_string().as_str() + " failed");
+    println(String::from("COVEY WINDOW TESTS: ") + pass.to_string().as_str() + " passed, "
+        + fail.to_string().as_str() + " failed");
     if(fail == 0i64) { 0i64 } else { 1i64 }
 }

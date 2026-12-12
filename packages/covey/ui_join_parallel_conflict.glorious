@@ -3,7 +3,8 @@
 // error containing: ecs::conflict::AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};
+use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources,
+    To, From, parallel};
 
 struct Update
 struct Value(i64)
@@ -15,4 +16,12 @@ struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 fn joins(q: &mut Query<(To<Docked, (&mut Value,)>,), ()>) { () }
 fn reads(q: &mut Query<(&Value,), ()>) { () }
-fn main() -> i64 { let app = App::new().relation<Docked>().register<Value>().add_systems(Update, parallel((joins, reads))).build(); discard(app); 0 }
+fn main() -> i64 {
+    let app = App::new()
+        .relation<Docked>()
+        .register<Value>()
+        .add_systems(Update, parallel((joins, reads)))
+        .build();
+    discard(app);
+    0
+}

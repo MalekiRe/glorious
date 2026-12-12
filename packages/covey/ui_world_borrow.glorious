@@ -3,7 +3,8 @@
 // error containing: `world` is borrowed with `&mut` while `query` holds
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
+use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if,
+    exclusive, node, ready};
 
 struct Update
 struct Value(i64)

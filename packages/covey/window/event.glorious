@@ -16,7 +16,11 @@ impl Use<[0, *]> for Entity {}
 impl Eq for Entity {}
 
 impl Entity {
-    pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
+    pub const PLACEHOLDER: Entity = Entity {
+        index: 18446744073709551615usize,
+        generation: 0,
+        world: 0
+    };
 
     // Stable 64-bit packed identifier for backend protocol tagging.
     pub fn raw_id(e: Entity) -> u64 {
@@ -97,20 +101,13 @@ impl Window {
     }
 
     pub fn equals(a: &Window, b: &Window) -> Bool {
-        a.title.as_str() == b.title.as_str()
-            and { a.app_id.as_str() == b.app_id.as_str() }
-            and { a.width == b.width }
-            and { a.height == b.height }
-            and { a.has_min_size == b.has_min_size }
-            and { a.min_width == b.min_width }
-            and { a.min_height == b.min_height }
-            and { a.has_max_size == b.has_max_size }
-            and { a.max_width == b.max_width }
-            and { a.max_height == b.max_height }
-            and { a.resizable == b.resizable }
-            and { a.decorated == b.decorated }
-            and { a.close_on_request == b.close_on_request }
-            and { a.passthrough == b.passthrough }
+        a.title.as_str() == b.title.as_str() and { a.app_id.as_str() == b.app_id.as_str() }
+            and { a.width == b.width } and { a.height == b.height }
+            and { a.has_min_size == b.has_min_size } and { a.min_width == b.min_width }
+            and { a.min_height == b.min_height } and { a.has_max_size == b.has_max_size }
+            and { a.max_width == b.max_width } and { a.max_height == b.max_height }
+            and { a.resizable == b.resizable } and { a.decorated == b.decorated }
+            and { a.close_on_request == b.close_on_request } and { a.passthrough == b.passthrough }
     }
 
     pub fn with_size(mut w: Window, width: u32, height: u32) -> Window {

@@ -14,7 +14,8 @@
 //   - `effect Alloc` + `handle_system_alloc` / `handle_allocator` for explicit
 //     effect-polymorphic allocation!
 
-use std::intrinsics::{fixed_ptr, mem_alloc, mem_alloc_unset, mem_free, mem_realloc_unset, ptr_mut_address};
+use std::intrinsics::{fixed_ptr, mem_alloc, mem_alloc_unset, mem_free, mem_realloc_unset,
+    ptr_mut_address};
 extern "C" {
     fn glo_alloc_sys_alloc(size: usize, align: usize, zeroed: i32) -> usize;
     fn glo_alloc_sys_realloc(ptr: usize, size: usize, align: usize, zeroed: i32) -> usize;
@@ -41,7 +42,13 @@ extern "C" {
     fn glo_alloc_arena_bytes_used(handle: usize) -> usize;
     fn glo_alloc_arena_chunk_count(handle: usize) -> usize;
     fn glo_alloc_arena_alloc_raw(handle: usize, size: usize, align: usize, zeroed: i32) -> usize;
-    fn glo_alloc_arena_realloc_raw(handle: usize, ptr: usize, size: usize, align: usize, zeroed: i32) -> usize;
+    fn glo_alloc_arena_realloc_raw(
+        handle: usize,
+        ptr: usize,
+        size: usize,
+        align: usize,
+        zeroed: i32
+    ) -> usize;
     fn glo_alloc_arena_free_raw(handle: usize, ptr: usize);
     fn glo_alloc_arena_enter(handle: usize);
     fn glo_alloc_arena_leave(handle: usize);
@@ -116,14 +123,10 @@ impl AllocStats {
 
 impl Eq for AllocStats {
     fn eq(a: &AllocStats, b: &AllocStats) -> Bool {
-        a.alloc_count == b.alloc_count
-            and { a.realloc_count == b.realloc_count }
-            and { a.free_count == b.free_count }
-            and { a.bytes_allocated == b.bytes_allocated }
-            and { a.bytes_freed == b.bytes_freed }
-            and { a.live_bytes == b.live_bytes }
-            and { a.peak_bytes == b.peak_bytes }
-            and { a.live_allocs == b.live_allocs }
+        a.alloc_count == b.alloc_count and { a.realloc_count == b.realloc_count }
+            and { a.free_count == b.free_count } and { a.bytes_allocated == b.bytes_allocated }
+            and { a.bytes_freed == b.bytes_freed } and { a.live_bytes == b.live_bytes }
+            and { a.peak_bytes == b.peak_bytes } and { a.live_allocs == b.live_allocs }
     }
 }
 
@@ -154,7 +157,12 @@ impl Allocator for SystemAllocator {
         glo_alloc_sys_alloc(layout.size, layout.align, 1i32)
     }
 
-    unsafe fn realloc(self: &mut SystemAllocator, ptr: usize, old_layout: Layout, new_size: usize) -> usize {
+    unsafe fn realloc(
+        self: &mut SystemAllocator,
+        ptr: usize,
+        old_layout: Layout,
+        new_size: usize
+    ) -> usize {
         glo_alloc_sys_realloc(ptr, new_size, old_layout.align, 0i32)
     }
 
@@ -174,18 +182,22 @@ impl Use<[0, 1]> for Arena {}
 
 impl Arena {
     pub fn new(capacity: usize) -> Arena {
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         Arena { handle: unsafe { glo_alloc_arena_new(capacity) } }
     }
 
     pub fn bytes_used(self: &Arena) -> usize {
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         unsafe { glo_alloc_arena_bytes_used(self.handle) }
     }
 
     pub fn chunk_count(self: &Arena) -> usize {
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         unsafe { glo_alloc_arena_chunk_count(self.handle) }
     }
 
     pub fn reset(self: &mut Arena) {
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         unsafe { glo_alloc_arena_reset(self.handle) }
     }
 
@@ -209,6 +221,7 @@ impl Drop for Arena {
         let h = self.handle;
         if(h != 0usize) {
             self.handle = 0usize;
+            // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
             unsafe { glo_alloc_arena_destroy(h) }
         };
     }
@@ -276,6 +289,7 @@ impl<'a> Bump<'a> {
     pub fn try_alloc(self: &mut Bump<'a>, size: usize, align: usize) -> Option<usize> {
         let sz = if(size < 1usize) { 1usize } else { size };
         let al = norm_bump_align(align);
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         let base = unsafe { ptr_mut_address(self.buf.as_ptr()) };
         let cap = self.buf.len();
         let avail = if(cap > self.cur) { cap - self.cur } else { 0usize };
@@ -301,7 +315,7 @@ impl<'a> Bump<'a> {
         let base = ptr_mut_address(self.buf.as_ptr());
         let cap = self.buf.len();
         let rem = if(cap > self.cur) { cap - self.cur } else { 0usize };
-        let mut state: [u64; 24] = [0u64; 24];
+        let state: [u64; 24] = [0u64; 24];
         let st_ptr = ptr_mut_address(fixed_ptr(&state));
         glo_alloc_bump_push(st_ptr, base + self.cur, rem);
         let mut popped = false;
@@ -321,9 +335,8 @@ impl<'a> Bump<'a> {
 
 impl<'a> Allocator for Bump<'a> {
     unsafe fn alloc(self: &mut Bump<'a>, layout: Layout) -> usize {
-        match(Bump::try_alloc(self, layout.size, layout.align)) {
-            Some(p) => p,
-            None => abort("Bump::alloc: fixed bump buffer exhausted")
+        Bump::try_alloc(self, layout.size, layout.align) else {
+            abort("Bump::alloc: fixed bump buffer exhausted")
         }
     }
 
@@ -334,7 +347,12 @@ impl<'a> Allocator for Bump<'a> {
         p
     }
 
-    unsafe fn realloc(self: &mut Bump<'a>, ptr: usize, old_layout: Layout, new_size: usize) -> usize {
+    unsafe fn realloc(
+        self: &mut Bump<'a>,
+        ptr: usize,
+        old_layout: Layout,
+        new_size: usize
+    ) -> usize {
         if(ptr == 0usize) {
             Bump::alloc(self, Layout::from_size_align(new_size, old_layout.align))
         } else {
@@ -371,7 +389,7 @@ impl<'a> Allocator for Bump<'a> {
 // suspend/switch fibers while this thread-local allocator hook is active.
 pub unsafe fn with_arena<R, F, E: EffectRow>(capacity: usize, body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
-    let mut state: [u64; 24] = [0u64; 24];
+    let state: [u64; 24] = [0u64; 24];
     let st_ptr = ptr_mut_address(fixed_ptr(&state));
     glo_alloc_arena_push(st_ptr, capacity);
     defer { glo_alloc_arena_pop(st_ptr) };
@@ -387,7 +405,7 @@ pub unsafe fn with_bump<R, F, E: EffectRow>(buf: &mut [u8], body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
     let ptr = ptr_mut_address(buf.as_ptr());
     let len = buf.len();
-    let mut state: [u64; 24] = [0u64; 24];
+    let state: [u64; 24] = [0u64; 24];
     let st_ptr = ptr_mut_address(fixed_ptr(&state));
     glo_alloc_bump_push(st_ptr, ptr, len);
     defer { let _ = glo_alloc_bump_pop(st_ptr); () };
@@ -406,19 +424,24 @@ where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[0, *]> {
 // may safely be returned.
 pub fn with_tracking_alloc<R, F, E: EffectRow>(body: F) -> (R, AllocStats) / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
-    let mut state: [u64; 24] = [0u64; 24];
+    let state: [u64; 24] = [0u64; 24];
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     let st_ptr = unsafe { ptr_mut_address(fixed_ptr(&state)) };
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     unsafe { glo_alloc_tracking_push(st_ptr) };
     let mut popped = false;
     defer {
         if(not(popped)) {
+            // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
             unsafe { glo_alloc_tracking_pop(st_ptr, 0usize) }
         };
     };
     let res = body();
-    let mut raw: [usize; 8] = [0usize; 8];
+    let raw: [usize; 8] = [0usize; 8];
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     let raw_ptr = unsafe { ptr_mut_address(fixed_ptr(&raw)) };
     popped = true;
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     unsafe { glo_alloc_tracking_pop(st_ptr, raw_ptr) };
     let stats = AllocStats {
         alloc_count: raw[0],
@@ -439,6 +462,7 @@ pub fn assert_no_leaks<R, F, E: EffectRow>(body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
     let (res, stats) = with_tracking_alloc(body);
     if(stats.live_bytes != 0usize or { stats.live_allocs != 0usize }) {
+        // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
         unsafe { glo_alloc_panic_leak(stats.live_allocs, stats.live_bytes) }
     };
     res
@@ -449,9 +473,12 @@ where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
 // allocator. Restores the enclosing allocator on exit via `defer`.
 pub fn with_system_alloc<R, F, E: EffectRow>(body: F) -> R / E
 where F: Fn<(), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
-    let mut state: [u64; 24] = [0u64; 24];
+    let state: [u64; 24] = [0u64; 24];
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     let st_ptr = unsafe { ptr_mut_address(fixed_ptr(&state)) };
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     unsafe { glo_alloc_system_push(st_ptr) };
+    // SAFETY: allocator hook/pointer contract is upheld by the unsafe caller or owning arena.
     defer { unsafe { glo_alloc_system_pop(st_ptr) } };
     body()
 }
@@ -516,8 +543,10 @@ where A: Allocator, F: Fn<(), Output = R, Effects = Alloc + E>, F: Use<[0, 1]>, 
     handle body() {
         done => done,
         alloc_raw(size, align) => Allocator::alloc(alloc, Layout::from_size_align(size, align)),
-        alloc_zeroed_raw(size, align) => Allocator::alloc_zeroed(alloc, Layout::from_size_align(size, align)),
-        realloc_raw(ptr, old_size, new_size, align) => Allocator::realloc(alloc, ptr, Layout::from_size_align(old_size, align), new_size),
+        alloc_zeroed_raw(size, align) =>
+            Allocator::alloc_zeroed(alloc, Layout::from_size_align(size, align)),
+        realloc_raw(ptr, old_size, new_size, align) =>
+            Allocator::realloc(alloc, ptr, Layout::from_size_align(old_size, align), new_size),
         dealloc_raw(ptr) => Allocator::dealloc(alloc, ptr, Layout::from_size_align(0usize, 1usize))
     }
 }

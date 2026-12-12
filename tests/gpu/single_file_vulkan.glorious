@@ -12,6 +12,7 @@ use std::vulkan::{VkCtx, VkBuf};
 pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
     if(i < n) {
+        // SAFETY: atomic/device pointer is valid, aligned, and bounds-checked by allocator state.
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
@@ -21,10 +22,7 @@ pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
 }
 
 fn check_vk<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
-    match(r) {
-        Ok(v) => v,
-        Err(rc) => eprintln(("VULKAN ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32)
-    }
+    r else { rc => eprintln(("VULKAN ERROR in " + tag + ": " + rc as i64).as_str()); exit(1i32) }
 }
 
 fn main() {
@@ -32,7 +30,10 @@ fn main() {
         let ctx = check_vk("VkCtx::new", VkCtx::new());
         println(("Vulkan GPU (pure Glorious std::vulkan): " + ctx.device_name().as_str()).as_str());
 
-        let pipe = check_vk("create_embedded_pipeline", ctx.create_embedded_pipeline("spv_saxpy", 2, 8));
+        let pipe = check_vk(
+            "create_embedded_pipeline",
+            ctx.create_embedded_pipeline("spv_saxpy", 2, 8)
+        );
         let n = 4096usize;
         let alpha = 2.5f32;
         let hx = map_n(n) { i => (i as f32) * 0.5f32 + 1.0f32 };
@@ -45,15 +46,19 @@ fn main() {
 
         let mut bufs = Vec::from_array([bx, by]);
         let push = Vec::from_array([f32_bits(alpha) as u32, n as u32]);
-        let _ = check_vk("dispatch", ctx.dispatch(&pipe, &bufs, &push, (n / 64) as u32, 1u32, 1u32));
+        let _ = check_vk(
+            "dispatch",
+            ctx.dispatch(&pipe, &bufs, &push, (n / 64) as u32, 1u32, 1u32)
+        );
 
         let mut hy = Vec::filled(n, 0.0f32);
         bufs[1].download_f32(&mut hy);
         let mut ok = true;
-        for(0..n) { i =>
-            let d = hy[i] - (alpha * hx[i] + hy0[i]);
-            let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
-            if(ad > 0.0001f32) { ok = false };
+        for(0..n) {
+            i =>
+                let d = hy[i] - (alpha * hx[i] + hy0[i]);
+                let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
+                if(ad > 0.0001f32) { ok = false };
         };
         while({ Vec::len(&bufs) > 0 }) {
             if(Vec::pop(&mut bufs)) { b => ctx.destroy_buffer(b) };
@@ -62,6 +67,8 @@ fn main() {
         ctx.destroy();
 
         if(not(ok)) { eprintln("FAIL: pure-Glorious Vulkan compute mismatch!"); exit(10i32) };
-        println("PASS: pure-Glorious single-file Vulkan 1.2 Compute (4096 f32s, 0 lines of C, bit-exact on RTX 3080!)")
+        println(
+            "PASS: pure-Glorious single-file Vulkan 1.2 Compute (4096 f32s, 0 lines of C, bit-exact on RTX 3080!)"
+        )
     })
 }

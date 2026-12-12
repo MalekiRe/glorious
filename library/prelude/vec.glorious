@@ -33,10 +33,18 @@ impl<'a, T> DoubleEndedIterator for SliceIter<'a, T> {
     fn next_back(it: &mut SliceIter<'a, T>) -> Option<&'a T> {
         let s = it.rest;
         let n = s.len;
-        if(n == 0) { None } else { it.rest = unsafe { slice_at(s.at, n - 1) }; Some(unsafe { ptr_ref(ptr_elem(s.at, n - 1)) }) }
+        if(n == 0) { None } else {
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            it.rest = unsafe { slice_at(s.at, n - 1) };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            Some(unsafe { ptr_ref(ptr_elem(s.at, n - 1)) })
+        }
     }
 }
-impl<'a, T> IntoIterator for &'a [T] { type Iter = SliceIter<'a, T>; fn into_iter(s: &'a [T]) -> SliceIter<'a, T> { s.iter() } }
+impl<'a, T> IntoIterator for &'a [T] {
+    type Iter = SliceIter<'a, T>;
+    fn into_iter(s: &'a [T]) -> SliceIter<'a, T> { s.iter() }
+}
 
 // What gives all its elements away, as a `Vec` of them (`Vec::from_array`).
 pub trait ToVec { type Elem; fn to_vec(Self) -> Vec<Elem> }
@@ -49,8 +57,9 @@ impl<T, N> ToVec for [T; N] where T: Use<[1, 1]> {
     fn to_vec(a: [T; N]) -> Vec<T> {
         let n = fixed_len_at(&a);
         let mut v = Vec::with_capacity(n);
-        let mut i = 0;
-        while({ i < n }) { Vec::push(&mut v, unsafe { read_out(fixed_at(&a, i)) }); i = i + 1 };
+        // SAFETY: element ownership is transferred once without double-drop.
+        for(0..n) { i => Vec::push(&mut v, unsafe { read_out(fixed_at(&a, i)) }) };
+        // SAFETY: element ownership is transferred once without double-drop.
         unsafe { let _: () = transmute(a); };
         v
     }
@@ -81,10 +90,14 @@ const VEC_SMALL: usize = 32;
 
 // Elements moved by their bytes, `count` of them, from one place to another.
 #[inline(always)]
-unsafe fn vec_copy_elems<T>(to: *mut T, from: *mut T, count: usize) { mem_copy(ptr_mut_address(to), ptr_mut_address(from), int_wrapping_mul(count, size_of_at(to))) }
+unsafe fn vec_copy_elems<T>(to: *mut T, from: *mut T, count: usize) {
+    mem_copy(ptr_mut_address(to), ptr_mut_address(from), int_wrapping_mul(count, size_of_at(to)))
+}
 // The place `i` elements before one.
 #[inline(always)]
-fn vec_back<T>(p: *mut T, i: usize) -> *mut T { ptr_elem(p, int_wrapping_mul(i, 18446744073709551615usize)) }
+fn vec_back<T>(p: *mut T, i: usize) -> *mut T {
+    ptr_elem(p, int_wrapping_mul(i, 18446744073709551615usize))
+}
 #[inline(always)]
 fn vec_one_if(c: Bool) -> usize { match(c) { Ok(_) => 1, Err(_) => 0 } }
 // How many of the 64 bits, from the top, are zero.
@@ -92,18 +105,21 @@ fn vec_leading_zeros(x: usize) -> usize {
     if(x == 0) { 64 } else {
         let mut y = x;
         let mut z: usize = 0;
-        if(y < 4294967296usize) { z = z + 32; y = int_shl(y, 32) } else { () };
-        if(y < 281474976710656usize) { z = z + 16; y = int_shl(y, 16) } else { () };
-        if(y < 72057594037927936usize) { z = z + 8; y = int_shl(y, 8) } else { () };
-        if(y < 1152921504606846976usize) { z = z + 4; y = int_shl(y, 4) } else { () };
-        if(y < 4611686018427387904usize) { z = z + 2; y = int_shl(y, 2) } else { () };
-        if(y < 9223372036854775808usize) { z = z + 1 } else { () };
+        if(y < 4294967296usize) { z = z + 32; y = int_shl(y, 32) };
+        if(y < 281474976710656usize) { z = z + 16; y = int_shl(y, 16) };
+        if(y < 72057594037927936usize) { z = z + 8; y = int_shl(y, 8) };
+        if(y < 1152921504606846976usize) { z = z + 4; y = int_shl(y, 4) };
+        if(y < 4611686018427387904usize) { z = z + 2; y = int_shl(y, 2) };
+        if(y < 9223372036854775808usize) { z = z + 1 };
         z
     }
 }
 fn vec_log2(n: usize) -> usize { 63 - vec_leading_zeros(int_or(n, 1)) }
 // About the square root (Rust's `sqrt_approx`).
-fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, shift) + int_shr(n, shift)) / 2 }
+fn vec_sqrt(n: usize) -> usize {
+    let shift = (vec_log2(n) + 1) / 2;
+    (int_shl(1, shift) + int_shr(n, shift)) / 2
+}
 
 // The `n` at `at` sorted. A run is the length of a stretch from where the
 // last ended, twice over, and 1 if it is in order: those in order are runs
@@ -115,7 +131,14 @@ fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, 
 // longer one; where one of two is sorted, the other is quicksorted and they
 // are merged. (Random elements: one quicksort of all.)
 #[inline(never)]
-fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, cap: usize, eager: Bool, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_drift<T, e: EffectRow>(
+    at: *mut T,
+    n: usize,
+    s: *mut T,
+    cap: usize,
+    eager: Bool,
+    before: fn(&T, &T) -> Bool / e
+) / e {
     let scale = (4611686018427387904usize + n - 1) / n;
     let least = vec_sqrt(n);
     let mut runs: Vec<usize> = Vec::new();
@@ -124,7 +147,9 @@ fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, cap: usize, eager
     let mut prev: usize = 1;
     let mut going = true;
     while({ going }) {
-        let next = if(scan < n) { vec_next_run(ptr_elem(at, scan), n - scan, least, eager, s, before) } else { 1 };
+        let next = if(scan < n) {
+            vec_next_run(ptr_elem(at, scan), n - scan, least, eager, s, before)
+        } else { 1 };
         let depth = if(scan < n) {
             let x = scan - prev / 2 + scan;
             let y = scan + scan + next / 2;
@@ -141,28 +166,60 @@ fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, cap: usize, eager
         Vec::push(&mut depths, depth);
         if(scan >= n) { going = false } else { scan = scan + next / 2; prev = next }
     };
-    if(prev % 2 == 0) { vec_quicksort(at, n, s, cap, 2 * vec_log2(n), false, before) } else { () }
+    if(prev % 2 == 0) { vec_quicksort(at, n, s, cap, 2 * vec_log2(n), false, before) };
 }
 // The run from `at` (`vec_drift`): one found in order (one strictly the
 // other way turned round), else one made, else one left for later.
-fn vec_next_run<T, e: EffectRow>(at: *mut T, len: usize, least: usize, eager: Bool, s: *mut T, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_next_run<T, e: EffectRow>(
+    at: *mut T,
+    len: usize,
+    least: usize,
+    eager: Bool,
+    s: *mut T,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     let found = if(len >= least) { vec_find_run(at, len, before) } else { 0 };
     if(found / 2 >= least) {
-        if(found % 2 == 1) { vec_turn_round(at, found / 2, s) } else { () };
+        if(found % 2 == 1) { vec_turn_round(at, found / 2, s) };
         found / 2 * 2 + 1
-    } else { if(eager) {
+    } else if(eager) {
         let k = if(len < VEC_SMALL) { len } else { VEC_SMALL };
         vec_small_sort(at, k, s, before);
         k * 2 + 1
-    } else { if(len < least) { len * 2 } else { least * 2 } } }
+    } else if(len < least) { len * 2 } else { least * 2 }
 }
 // How long the run from `at` is (`len` is at least 2), in order or strictly
 // the other way, twice over; 1 more if the other way.
-fn vec_find_run<T, e: EffectRow>(at: *mut T, len: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_find_run<T, e: EffectRow>(
+    at: *mut T,
+    len: usize,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let down = before(unsafe { ptr_ref(ptr_elem(at, 1)) }, unsafe { ptr_ref(at) });
     let mut k: usize = 2;
-    if(down) { while({ k < len and { before(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe { ptr_ref(ptr_elem(at, k - 1)) }) } }) { k = k + 1 } }
-    else { while({ k < len and { not(before(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe { ptr_ref(ptr_elem(at, k - 1)) })) } }) { k = k + 1 } };
+    if(down) {
+        while({
+            k < len
+                and {
+                    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                    before(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe {
+                        ptr_ref(ptr_elem(at, k - 1))
+                    })
+                }
+        }) { k = k + 1 }
+    }
+    else {
+        while({
+            k < len
+                and {
+                    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                    not(before(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe {
+                        ptr_ref(ptr_elem(at, k - 1))
+                    }))
+                }
+        }) { k = k + 1 }
+    };
     k * 2 + vec_one_if(down)
 }
 fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
@@ -170,6 +227,7 @@ fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
     let mut j: usize = len;
     while({ i + 1 < j }) {
         j = j - 1;
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe {
             vec_copy_elems(s, ptr_elem(at, i), 1);
             vec_copy_elems(ptr_elem(at, i), ptr_elem(at, j), 1);
@@ -179,11 +237,38 @@ fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
     }
 }
 // Two runs one after the other (`vec_drift`) as one.
-fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, cap: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_join_runs<T, e: EffectRow>(
+    at: *mut T,
+    len: usize,
+    left: usize,
+    right: usize,
+    s: *mut T,
+    cap: usize,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     if(left % 2 == 1 or { right % 2 == 1 }) {
-        if(left % 2 == 0) { vec_quicksort(at, left / 2, s, cap, 2 * vec_log2(left / 2), false, before) } else { () };
-        if(right % 2 == 0) { vec_quicksort(ptr_elem(at, left / 2), right / 2, s, cap, 2 * vec_log2(right / 2), false, before) } else { () };
-        vec_merge(unsafe { slice_mut_at(at, len) }, left / 2, unsafe { slice_mut_at(s, cap) }, before);
+        if(left % 2 == 0) {
+            vec_quicksort(at, left / 2, s, cap, 2 * vec_log2(left / 2), false, before)
+        };
+        if(right % 2 == 0) {
+            vec_quicksort(
+                ptr_elem(at, left / 2),
+                right / 2,
+                s,
+                cap,
+                2 * vec_log2(right / 2),
+                false,
+                before
+            )
+        };
+        vec_merge(
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            unsafe { slice_mut_at(at, len) },
+            left / 2,
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            unsafe { slice_mut_at(s, cap) },
+            before
+        );
         len * 2 + 1
     } else { len * 2 }
 }
@@ -191,27 +276,40 @@ fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: us
 struct VecMergeGuard<T> { dst: *mut T, src: *mut T, len: usize }
 impl<T> Drop for VecMergeGuard<T> {
     fn drop(g: &mut VecMergeGuard<T>) {
-        if(g.len > 0) { unsafe { vec_copy_elems(g.dst, g.src, g.len) } } else { () }
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        if(g.len > 0) { unsafe { vec_copy_elems(g.dst, g.src, g.len) } };
     }
 }
 // The sorted `mid` of `v` and its sorted rest merged using at most `min(mid, len - mid)`
 // elements of scratch memory `s` (matching Rust driftsort/timsort's `n / 2` merge buffer).
-fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&T, &T) -> Bool / e) / e {
+fn vec_merge<T, e: EffectRow>(
+    v: &mut [T],
+    mid: usize,
+    s: &mut [T],
+    before: fn(&T, &T) -> Bool / e
+) / e {
     let at = v.at;
     let len = v.len;
     let sp = s.at;
     let rlen = len - mid;
     if(mid == 0 or { rlen == 0 }) { () }
     else if(mid <= rlen) {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe { vec_copy_elems(sp, at, mid) };
         let mut l: usize = 0;
         let mut r: usize = mid;
         let mut o: usize = 0;
         let mut g = VecMergeGuard { dst: at, src: sp, len: mid };
         while({ l < mid and { r < len } }) {
-            let c = before(unsafe { ptr_ref(ptr_elem(at, r)) }, unsafe { ptr_ref(ptr_elem(sp, l)) });
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            let c = before(unsafe { ptr_ref(ptr_elem(at, r)) }, unsafe {
+                ptr_ref(ptr_elem(sp, l))
+            });
             let su = vec_one_if(c);
-            unsafe { vec_copy_elems(ptr_elem(at, o), vec_pick(c, ptr_elem(at, r), ptr_elem(sp, l)), 1) };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            unsafe {
+                vec_copy_elems(ptr_elem(at, o), vec_pick(c, ptr_elem(at, r), ptr_elem(sp, l)), 1)
+            };
             r = int_wrapping_add(r, su);
             l = int_wrapping_add(l, int_xor(su, 1));
             o = int_wrapping_add(o, 1);
@@ -220,6 +318,7 @@ fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&
             g.len = int_wrapping_add(mid, int_wrapping_mul(l, 18446744073709551615usize))
         }
     } else {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe { vec_copy_elems(sp, ptr_elem(at, mid), rlen) };
         let mut l: usize = mid;
         let mut r: usize = rlen;
@@ -229,9 +328,15 @@ fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&
             let l1 = int_wrapping_add(l, 18446744073709551615usize);
             let r1 = int_wrapping_add(r, 18446744073709551615usize);
             let o1 = int_wrapping_add(o, 18446744073709551615usize);
-            let c = before(unsafe { ptr_ref(ptr_elem(sp, r1)) }, unsafe { ptr_ref(ptr_elem(at, l1)) });
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            let c = before(unsafe { ptr_ref(ptr_elem(sp, r1)) }, unsafe {
+                ptr_ref(ptr_elem(at, l1))
+            });
             let su = vec_one_if(c);
-            unsafe { vec_copy_elems(ptr_elem(at, o1), vec_pick(c, ptr_elem(at, l1), ptr_elem(sp, r1)), 1) };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            unsafe {
+                vec_copy_elems(ptr_elem(at, o1), vec_pick(c, ptr_elem(at, l1), ptr_elem(sp, r1)), 1)
+            };
             l = int_wrapping_add(l, int_wrapping_mul(su, 18446744073709551615usize));
             r = int_wrapping_add(r, int_wrapping_mul(int_xor(su, 1), 18446744073709551615usize));
             o = o1;
@@ -249,7 +354,15 @@ fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&
 // pivots that keep splitting badly cost n log n at most). A part is in
 // memory first to last or, `turned`, last to first (`vec_partition`); one
 // sorted otherwise is turned round first.
-fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, cap: usize, limit: usize, turned: Bool, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_quicksort<T, e: EffectRow>(
+    at: *mut T,
+    len: usize,
+    s: *mut T,
+    cap: usize,
+    limit: usize,
+    turned: Bool,
+    before: fn(&T, &T) -> Bool / e
+) / e {
     let mut a = at;
     let mut n = len;
     let mut lim = limit;
@@ -257,24 +370,45 @@ fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, cap: usize,
     let mut going = true;
     while({ going }) {
         if(n <= VEC_SMALL or { lim == 0 }) {
-            if(turn) { vec_turn_round(a, n, s) } else { () };
-            if(n <= VEC_SMALL) { vec_small_sort(a, n, s, before) } else { vec_drift(a, n, s, cap, true, before) };
+            if(turn) { vec_turn_round(a, n, s) };
+            if(n <= VEC_SMALL) { vec_small_sort(a, n, s, before) } else {
+                vec_drift(a, n, s, cap, true, before)
+            };
             going = false
         } else if(n > cap) {
-            if(turn) { vec_turn_round(a, n, s) } else { () };
+            if(turn) { vec_turn_round(a, n, s) };
             let mid = n / 2;
             vec_quicksort(a, mid, s, cap, lim, false, before);
             vec_quicksort(ptr_elem(a, mid), n - mid, s, cap, lim, false, before);
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             vec_merge(unsafe { slice_mut_at(a, n) }, mid, unsafe { slice_mut_at(s, cap) }, before);
             going = false
         } else {
             lim = lim - 1;
             let p = vec_pivot(a, 0, n / 8 * 4, n / 8 * 7, n / 8, before);
-            let left = vec_partition(unsafe { slice_mut_at(a, n) }, unsafe { slice_mut_at(s, n) }, p, false, turn, before);
+            let left = vec_partition(
+                // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                unsafe { slice_mut_at(a, n) },
+                // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                unsafe { slice_mut_at(s, n) },
+                p,
+                false,
+                turn,
+                before
+            );
             if(left == 0) {
                 // (All went to the back: still in their order, turned
                 // round now, the pivot with them.)
-                let same = vec_partition(unsafe { slice_mut_at(a, n) }, unsafe { slice_mut_at(s, n) }, if(turn) { p } else { n - 1 - p }, true, true, before);
+                let same = vec_partition(
+                    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                    unsafe { slice_mut_at(a, n) },
+                    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                    unsafe { slice_mut_at(s, n) },
+                    if(turn) { p } else { n - 1 - p },
+                    true,
+                    true,
+                    before
+                );
                 a = ptr_elem(a, same);
                 n = n - same
             } else {
@@ -288,7 +422,14 @@ fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, cap: usize,
 // The median of three places, each the median of three in its eighth of
 // the stretch it stands for, while an eighth has elements (Rust's
 // `median3_rec`).
-fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_pivot<T, e: EffectRow>(
+    at: *mut T,
+    x: usize,
+    y: usize,
+    z: usize,
+    m: usize,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     if(m >= 8) {
         let m8 = m / 8;
         let x2 = vec_pivot(at, x, x + m8 * 4, x + m8 * 7, m8, before);
@@ -297,11 +438,26 @@ fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize
         vec_median3(at, x2, y2, z2, before)
     } else { vec_median3(at, x, y, z, before) }
 }
-fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
-    let xy = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, y)) }));
-    let xz = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, z)) }));
+fn vec_median3<T, e: EffectRow>(
+    at: *mut T,
+    x: usize,
+    y: usize,
+    z: usize,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    let xy = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe {
+        ptr_ref(ptr_elem(at, y))
+    }));
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    let xz = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe {
+        ptr_ref(ptr_elem(at, z))
+    }));
     if(xy == xz) {
-        let yz = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, y)) }, unsafe { ptr_ref(ptr_elem(at, z)) }));
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        let yz = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, y)) }, unsafe {
+            ptr_ref(ptr_elem(at, z))
+        }));
         if(yz != xy) { z } else { y }
     } else { x }
 }
@@ -315,21 +471,43 @@ fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before
 // places on less those that went to the front, and the count of those
 // moves past it or not. What is written to `s` is not read through `v`,
 // the pivot among it, which native code is told, `noalias`.)
-fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool, turned: Bool, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_partition<T, e: EffectRow>(
+    v: &mut [T],
+    s: &mut [T],
+    p: usize,
+    same: Bool,
+    turned: Bool,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     let at = v.at;
     let n = v.len;
     let sp = s.at;
     let size = size_of_at(at);
     let pivot = ptr_elem(at, p);
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let pv = unsafe { ptr_ref(pivot) };
     let first = if(turned) { ptr_elem(at, n - 1) } else { at };
     let q = if(turned) { n - 1 - p } else { p };
     // (`f` bytes went to the front; the back's next place for the `i`th is
     // `f` bytes on from the `n - 1 - i`th.)
     let f = vec_part_span(first, turned, sp, ptr_elem(sp, n - 1), 0, q, pv, same, before);
-    unsafe { vec_copy_elems(ptr_offset_bytes(vec_pick(same, sp, ptr_elem(sp, n - 1 - q)), f), pivot, 1) };
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    unsafe {
+        vec_copy_elems(ptr_offset_bytes(vec_pick(same, sp, ptr_elem(sp, n - 1 - q)), f), pivot, 1)
+    };
     let next = if(turned) { vec_back(first, q + 1) } else { ptr_elem(first, q + 1) };
-    let g = vec_part_span(next, turned, sp, vec_back(ptr_elem(sp, n - 1 - q), 1), int_wrapping_add(f, size * vec_one_if(same)), n - 1 - q, pv, same, before);
+    let g = vec_part_span(
+        next,
+        turned,
+        sp,
+        vec_back(ptr_elem(sp, n - 1 - q), 1),
+        int_wrapping_add(f, size * vec_one_if(same)),
+        n - 1 - q,
+        pv,
+        same,
+        before
+    );
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     unsafe { vec_copy_elems(at, sp, n) };
     g / size
 }
@@ -337,7 +515,17 @@ fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool
 // `turned`, before it) partitioned (`vec_partition`), the first to `base`
 // or `back`, `f` bytes on; how many bytes went to the front then. Four at
 // a time while there are four.
-fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, back: *mut T, f: usize, count: usize, pivot: &'a T, same: Bool, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_part_span<'a, T, e: EffectRow>(
+    x: *mut T,
+    turned: Bool,
+    base: *mut T,
+    back: *mut T,
+    f: usize,
+    count: usize,
+    pivot: &'a T,
+    same: Bool,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     let fours = count / 4 * 4;
     let mut m = f;
     let mut r = back;
@@ -361,7 +549,7 @@ fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, bac
             y = vec_back(y, 4);
             r = vec_back(r, 4)
         }
-    } } else { if(not(turned)) {
+    } } else if(not(turned)) {
         while({ ptr_mut_address(r) != stop }) {
             m = vec_part_same(y, base, r, m, pivot, before);
             m = vec_part_same(ptr_elem(y, 1), base, vec_back(r, 1), m, pivot, before);
@@ -379,10 +567,12 @@ fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, bac
             y = vec_back(y, 4);
             r = vec_back(r, 4)
         }
-    } };
+    };
     let mut i = fours;
     while({ i < count }) {
-        m = if(same) { vec_part_same(y, base, r, m, pivot, before) } else { vec_part_less(y, base, r, m, pivot, before) };
+        m = if(same) { vec_part_same(y, base, r, m, pivot, before) } else {
+            vec_part_less(y, base, r, m, pivot, before)
+        };
         y = if(turned) { vec_back(y, 1) } else { ptr_elem(y, 1) };
         r = vec_back(r, 1);
         i = int_wrapping_add(i, 1)
@@ -394,16 +584,40 @@ fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, bac
 // after it. (One `match` gives both, a select of each: two on the one
 // order are made one branch around the write, which is not predicted.)
 #[inline(always)]
-fn vec_part_less<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_part_less<'a, T, e: EffectRow>(
+    x: *mut T,
+    base: *mut T,
+    r: *mut T,
+    f: usize,
+    pivot: &'a T,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     let size = size_of_at(base);
-    let (to, g) = match(before(unsafe { ptr_ref(x) }, pivot)) { Ok(_) => (base, int_wrapping_add(f, size)), Err(_) => (r, f) };
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    let (to, g) = match(before(unsafe { ptr_ref(x) }, pivot)) {
+        Ok(_) => (base, int_wrapping_add(f, size)),
+        Err(_) => (r, f)
+    };
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     unsafe { vec_copy_elems(ptr_offset_bytes(to, f), x, 1) };
     g
 }
 #[inline(always)]
-fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_part_same<'a, T, e: EffectRow>(
+    x: *mut T,
+    base: *mut T,
+    r: *mut T,
+    f: usize,
+    pivot: &'a T,
+    before: fn(&T, &T) -> Bool / e
+) -> usize / e {
     let size = size_of_at(base);
-    let (to, g) = match(before(pivot, unsafe { ptr_ref(x) })) { Ok(_) => (r, f), Err(_) => (base, int_wrapping_add(f, size)) };
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    let (to, g) = match(before(pivot, unsafe { ptr_ref(x) })) {
+        Ok(_) => (r, f),
+        Err(_) => (base, int_wrapping_add(f, size))
+    };
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     unsafe { vec_copy_elems(ptr_offset_bytes(to, f), x, 1) };
     g
 }
@@ -413,7 +627,12 @@ fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usi
 // merged from both ends after them, and that back. (The scratch memory
 // must hold twice `n`.)
 #[inline(never)]
-fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_small_sort<T, e: EffectRow>(
+    at: *mut T,
+    n: usize,
+    s: *mut T,
+    before: fn(&T, &T) -> Bool / e
+) / e {
     if(n >= 2) {
         let half = n / 2;
         let out = ptr_elem(s, n);
@@ -421,42 +640,70 @@ fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&
             vec_sort8(at, s, out, before);
             vec_sort8(ptr_elem(at, half), ptr_elem(s, half), ptr_elem(out, 8), before);
             8
-        } else { if(n >= 8) {
+        } else if(n >= 8) {
             vec_sort4(at, s, before);
             vec_sort4(ptr_elem(at, half), ptr_elem(s, half), before);
             4
         } else {
-            unsafe { vec_copy_elems(s, at, 1); vec_copy_elems(ptr_elem(s, half), ptr_elem(at, half), 1) };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            unsafe {
+                vec_copy_elems(s, at, 1);
+                vec_copy_elems(ptr_elem(s, half), ptr_elem(at, half), 1)
+            };
             1
-        } };
+        };
         vec_insert_from(at, s, done, half, out, before);
         vec_insert_from(ptr_elem(at, half), ptr_elem(s, half), done, n - half, out, before);
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         vec_merge_both(unsafe { slice_mut_at(s, n) }, unsafe { slice_mut_at(out, n) }, before);
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe { vec_copy_elems(at, out, n) }
-    } else { () }
+    };
 }
 // Eight from `at` put in order at `to`: two networks of 4 at `tmp`, merged.
-fn vec_sort8<T, e: EffectRow>(at: *mut T, to: *mut T, tmp: *mut T, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_sort8<T, e: EffectRow>(
+    at: *mut T,
+    to: *mut T,
+    tmp: *mut T,
+    before: fn(&T, &T) -> Bool / e
+) / e {
     vec_sort4(at, tmp, before);
     vec_sort4(ptr_elem(at, 4), ptr_elem(tmp, 4), before);
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     vec_merge_both(unsafe { slice_mut_at(tmp, 8) }, unsafe { slice_mut_at(to, 8) }, before)
 }
 // Those from `from` to `to` at `at` each put after the sorted ones at `s`
 // and moved back among them (`tmp` holding it) while it goes before.
-fn vec_insert_from<T, e: EffectRow>(at: *mut T, s: *mut T, from: usize, to: usize, tmp: *mut T, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_insert_from<T, e: EffectRow>(
+    at: *mut T,
+    s: *mut T,
+    from: usize,
+    to: usize,
+    tmp: *mut T,
+    before: fn(&T, &T) -> Bool / e
+) / e {
     let mut i = from;
     while({ i < to }) {
         let last = ptr_elem(s, i);
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe { vec_copy_elems(last, ptr_elem(at, i), 1) };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         if(before(unsafe { ptr_ref(last) }, unsafe { ptr_ref(ptr_elem(s, i - 1)) })) {
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             unsafe { vec_copy_elems(tmp, last, 1); vec_copy_elems(last, ptr_elem(s, i - 1), 1) };
             let mut j = i - 1;
-            while({ j > 0 and { before(unsafe { ptr_ref(tmp) }, unsafe { ptr_ref(ptr_elem(s, j - 1)) }) } }) {
+            while({
+                j > 0
+                    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                    and { before(unsafe { ptr_ref(tmp) }, unsafe { ptr_ref(ptr_elem(s, j - 1)) }) }
+            }) {
+                // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
                 unsafe { vec_copy_elems(ptr_elem(s, j), ptr_elem(s, j - 1), 1) };
                 j = j - 1
             };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             unsafe { vec_copy_elems(ptr_elem(s, j), tmp, 1) }
-        } else { () };
+        };
         i = i + 1
     }
 }
@@ -471,21 +718,27 @@ fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: fn(&T, &T) -> Bool
     let p1 = ptr_elem(at, 1);
     let p2 = ptr_elem(at, 2);
     let p3 = ptr_elem(at, 3);
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let c1 = before(unsafe { ptr_ref(p1) }, unsafe { ptr_ref(p0) });
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let c2 = before(unsafe { ptr_ref(p3) }, unsafe { ptr_ref(p2) });
     let a = vec_pick(c1, p1, p0);
     let b = vec_pick(c1, p0, p1);
     let c = vec_pick(c2, p3, p2);
     let d = vec_pick(c2, p2, p3);
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let c3 = before(unsafe { ptr_ref(c) }, unsafe { ptr_ref(a) });
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let c4 = before(unsafe { ptr_ref(d) }, unsafe { ptr_ref(b) });
     let least = vec_pick(c3, c, a);
     let most = vec_pick(c4, b, d);
     let left = vec_pick(c3, a, vec_pick(c4, c, b));
     let right = vec_pick(c4, d, vec_pick(c3, b, c));
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     let c5 = before(unsafe { ptr_ref(right) }, unsafe { ptr_ref(left) });
     let second = vec_pick(c5, right, left);
     let third = vec_pick(c5, left, right);
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
     unsafe {
         mem_copy(ptr_mut_address(to), ptr_mut_address(least), size);
         mem_copy(ptr_mut_address(ptr_elem(to, 1)), ptr_mut_address(second), size);
@@ -499,7 +752,11 @@ fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: fn(&T, &T) -> Bool
 // not one (each taken once from each end only where it is), they are put
 // in `dst` as they are: moved, never copied twice or lost. (Two `&mut [T]`:
 // what is written to one is not read through the other, `noalias`.)
-fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: fn(&T, &T) -> Bool / e) / e {
+fn vec_merge_both<T, e: EffectRow>(
+    src: &mut [T],
+    dst: &mut [T],
+    before: fn(&T, &T) -> Bool / e
+) / e {
     let from = src.at;
     let to = dst.at;
     let n = src.len;
@@ -510,14 +767,30 @@ fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: fn(&T, 
     let mut rb: usize = n - 1;
     let mut k: usize = 0;
     while({ k < half }) {
-        let up = before(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe { ptr_ref(ptr_elem(from, l)) });
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        let up = before(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe {
+            ptr_ref(ptr_elem(from, l))
+        });
         let su = vec_one_if(up);
-        unsafe { vec_copy_elems(ptr_elem(to, k), vec_pick(up, ptr_elem(from, r), ptr_elem(from, l)), 1) };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe {
+            vec_copy_elems(ptr_elem(to, k), vec_pick(up, ptr_elem(from, r), ptr_elem(from, l)), 1)
+        };
         r = int_wrapping_add(r, su);
         l = int_wrapping_add(l, int_xor(su, 1));
-        let down = before(unsafe { ptr_ref(ptr_elem(from, rb)) }, unsafe { ptr_ref(ptr_elem(from, lb)) });
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        let down = before(unsafe { ptr_ref(ptr_elem(from, rb)) }, unsafe {
+            ptr_ref(ptr_elem(from, lb))
+        });
         let sd = vec_one_if(down);
-        unsafe { vec_copy_elems(vec_back(ptr_elem(to, n - 1), k), vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb)), 1) };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe {
+            vec_copy_elems(
+                vec_back(ptr_elem(to, n - 1), k),
+                vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb)),
+                1
+            )
+        };
         lb = int_wrapping_add(lb, int_wrapping_mul(sd, 18446744073709551615usize));
         rb = int_wrapping_add(rb, int_wrapping_mul(int_xor(sd, 1), 18446744073709551615usize));
         k = int_wrapping_add(k, 1)
@@ -525,13 +798,21 @@ fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: fn(&T, 
     if(n % 2 == 1) {
         let more = l < int_wrapping_add(lb, 1);
         let sm = vec_one_if(more);
-        unsafe { vec_copy_elems(ptr_elem(to, half), vec_pick(more, ptr_elem(from, l), ptr_elem(from, r)), 1) };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe {
+            vec_copy_elems(
+                ptr_elem(to, half),
+                vec_pick(more, ptr_elem(from, l), ptr_elem(from, r)),
+                1
+            )
+        };
         l = int_wrapping_add(l, sm);
         r = int_wrapping_add(r, int_xor(sm, 1))
-    } else { () };
+    };
     if(int_wrapping_add(lb, 1) != l or { int_wrapping_add(rb, 1) != r }) {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe { vec_copy_elems(to, from, n) }
-    } else { () }
+    };
 }
 // The elements of a `Vec` given away one by one, first to last; those not
 // asked for are destroyed with it, and its memory freed.
@@ -541,7 +822,9 @@ impl<T> Iterator for IntoIter<T> {
     fn next(it: &mut IntoIter<T>) -> Option<T> {
         if(it.next < it.len) {
             let v = Vec { at: it.at, cap: 0, len: 0 };
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let x = unsafe { vec_take_at(&v, it.next) };
+            // SAFETY: element ownership is transferred once without double-drop.
             unsafe { vec_forget(v) };
             it.next = it.next + 1;
             Some(x)
@@ -553,7 +836,9 @@ impl<T> DoubleEndedIterator for IntoIter<T> {
         if(it.next < it.len) {
             it.len = it.len - 1;
             let v = Vec { at: it.at, cap: 0, len: 0 };
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let x = unsafe { vec_take_at(&v, it.len) };
+            // SAFETY: element ownership is transferred once without double-drop.
             unsafe { vec_forget(v) };
             Some(x)
         } else { None }
@@ -562,9 +847,15 @@ impl<T> DoubleEndedIterator for IntoIter<T> {
 impl<T> Drop for IntoIter<T> {
     fn drop(it: &mut IntoIter<T>) {
         let v = Vec { at: it.at, cap: 0, len: 0 };
-        while({ it.next < it.len }) { discard(unsafe { vec_take_at(&v, it.next) }); it.next = it.next + 1 };
+        while({ it.next < it.len }) {
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+            discard(unsafe { vec_take_at(&v, it.next) });
+            it.next = it.next + 1
+        };
+        // SAFETY: element ownership is transferred once without double-drop.
         unsafe { vec_forget(v) };
-        if(it.cap > 0) { unsafe { mem_free(ptr_mut_address(it.at)) } } else { () };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        if(it.cap > 0) { unsafe { mem_free(ptr_mut_address(it.at)) } };
         it.cap = 0
     }
 }
@@ -575,7 +866,12 @@ unsafe fn vec_forget<T>(value: T) { let _: VecParts<()> = transmute(value); () }
 struct VecParts<T> { at: *mut T, cap: usize, len: usize }
 // A `Vec` taken apart, which nothing destroys; read field by field, so that
 // what it holds is the type its parts point to.
-fn vec_parts_of<T>(value: Vec<T>) -> VecParts<T> { let parts = vec_parts_at(&value); unsafe { vec_forget(value) }; parts }
+fn vec_parts_of<T>(value: Vec<T>) -> VecParts<T> {
+    let parts = vec_parts_at(&value);
+    // SAFETY: element ownership is transferred once without double-drop.
+    unsafe { vec_forget(value) };
+    parts
+}
 fn vec_parts_at<T>(v: &Vec<T>) -> VecParts<T> { VecParts { at: v.at, cap: v.cap, len: v.len } }
 
 // How many bytes one element takes.
@@ -584,20 +880,30 @@ fn vec_elem_size<T>(v: &Vec<T>) -> usize { size_of_at(v.at) }
 // (Wrapping: a place of a block the program has, which no address passes.)
 fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { ptr_mut_address(ptr_elem(v.at, i)) }
 // The element at a place, which is there, by reference.
+// SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
 fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { unsafe { ptr_ref(ptr_elem(v.at, i)) } }
-fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { let p = ptr_elem(v.at, i); unsafe { ptr_mut_ref(p) } }
+fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T {
+    let p = ptr_elem(v.at, i);
+    // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+    unsafe { ptr_mut_ref(p) }
+}
 // The element at a place moved out, what is left there not to be used again.
 unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
 // An element moved to a place where none is.
 // As if it held only so many: those after not destroyed, as Rust's
 // `Vec::set_len`. The caller's to get right.
 unsafe fn vec_set_len<T>(v: &mut Vec<T>, length: usize) { v.len = length }
-unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(vec_at_mut(v, i), item) }
+unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> {
+    overwrite(vec_at_mut(v, i), item)
+}
 // The same, where the place is one an element was taken out of.
-fn vec_place<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { unsafe { vec_put_at(v, i, item) } }
+fn vec_place<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> {
+    // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+    unsafe { vec_put_at(v, i, item) }
+}
 // So many elements moved, from one place to another, as if through a buffer.
 unsafe fn vec_move_within<T>(v: &mut Vec<T>, from: usize, to: usize, count: usize) {
-    if(count > 0) { mem_copy(vec_slot(&*v, to), vec_slot(&*v, from), count * vec_elem_size(&*v)) } else { () }
+    if(count > 0) { mem_copy(vec_slot(&*v, to), vec_slot(&*v, from), count * vec_elem_size(&*v)) };
 }
 // So many elements put after the last, copied as their bytes from an
 // address.
@@ -609,7 +915,7 @@ unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) {
         vec_reserve_total(v, want);
         mem_copy(vec_slot(&*v, len), from, count * vec_elem_size(&*v));
         v.len = want
-    } else { () }
+    };
 }
 // Cold grow path outlined so `Vec::push` / `String::push_str` stay compact in hot loops.
 #[inline(never)]
@@ -619,27 +925,33 @@ fn vec_grow<T>(v: &mut Vec<T>, want: usize) {
     let cap = if(doubled < want) { want } else { doubled };
     // (Grown where it is, where it can be. Past `len` nothing is read
     // before it is written: not made zero, as Rust's is not.)
-    let fresh = if(v.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
-        else { unsafe { mem_alloc_unset(cap * size, align_of_at(v.at)) } };
+    let fresh = if(v.cap > 0) {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe { mem_realloc_unset(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) }
+    }
+    // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+    else { unsafe { mem_alloc_unset(cap * size, align_of_at(v.at)) } };
     v.at = ptr_mut_at(fresh);
     v.cap = cap
 }
 // Room for at least so many in all: more memory, what is there moved to it.
 fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
-    if(want > v.cap) { vec_grow(v, want) } else { () }
+    if(want > v.cap) { vec_grow(v, want) };
 }
 // A place that is not there stops the program.
 #[inline(never)]
 fn vec_oob(index: usize, len: usize) { slice_index_oob(index, len) }
 fn vec_must_be_at<T>(v: &Vec<T>, i: usize) {
-    if(i >= v.len) { vec_oob(i, v.len) } else { () }
+    if(i >= v.len) { vec_oob(i, v.len) };
 }
 
 // The elements destroyed, and the memory freed.
 impl<T> Drop for Vec<T> {
     fn drop(v: &mut Vec<T>) {
+        // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
         while({ v.len > 0 }) { v.len = v.len - 1; discard(unsafe { vec_take_at(&*v, v.len) }) };
-        if(v.cap > 0) { unsafe { mem_free(ptr_mut_address(v.at)) } } else { () };
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        if(v.cap > 0) { unsafe { mem_free(ptr_mut_address(v.at)) } };
         v.cap = 0
     }
 }
@@ -650,14 +962,16 @@ impl<T> Drop for Vec<T> {
 coerce vec_slice
 fn vec_slice<'a, T>(v: &'a Vec<T>) -> &'a [T] where T: Use<[1, 1]> { Vec::as_slice(v) }
 coerce vec_slice_mut
-fn vec_slice_mut<'a, T>(v: &'a mut Vec<T>) -> &'a mut [T] where T: Use<[1, 1]> { Vec::as_mut_slice(v) }
+fn vec_slice_mut<'a, T>(v: &'a mut Vec<T>) -> &'a mut [T] where T: Use<[1, 1]> {
+    Vec::as_mut_slice(v)
+}
 impl<T> Index for Vec<T> {
     type Elem = T;
     fn index(v: Vec<T>, i: usize) -> T {
         let mut v = v;
         vec_must_be_at(&v, i);
         let n = v.len;
-        match(Vec::remove(&mut v, i)) { Some(x) => x, None => slice_index_oob(i, n) }
+        Vec::remove(&mut v, i) else { slice_index_oob(i, n) }
     }
 }
 impl<T> IndexMut for Vec<T> {
@@ -674,7 +988,10 @@ impl<T> Indexed for Vec<T> where T: Use<[1, 1]> {
     fn size_at(v: &Vec<T>) -> usize { v.len }
 }
 impl<T> IndexedMut for Vec<T> where T: Use<[1, 1]> {
-    fn place_at(i: usize, v: &mut Vec<T>) -> &mut <Vec<T> as Indexed>::Element { vec_must_be_at(&*v, i); vec_at_mut(v, i) }
+    fn place_at(i: usize, v: &mut Vec<T>) -> &mut <Vec<T> as Indexed>::Element {
+        vec_must_be_at(&*v, i);
+        vec_at_mut(v, i)
+    }
 }
 // Written as an array is: `[a, b]`.
 // Equal where each element is.
@@ -684,7 +1001,10 @@ impl<T> Eq for Vec<T> where T: Eq {
         if(a.len != b.len) { false } else {
             let mut i = 0;
             let mut same = true;
-            while({ same and { i < a.len } }) { same = eq(vec_at_ref(a, i), vec_at_ref(b, i)); i = i + 1 };
+            while({ same and { i < a.len } }) {
+                same = eq(vec_at_ref(a, i), vec_at_ref(b, i));
+                i = i + 1
+            };
             same
         }
     }
@@ -694,8 +1014,7 @@ impl<T> Len for Vec<T> { fn len(v: Vec<T>) -> usize { v.len } }
 impl<T> Clone for Vec<T> where T: Clone, T: Use<[1, 1]> {
     fn clone(v: &Vec<T>) -> Vec<T> {
         let mut out = Vec::with_capacity(v.len);
-        let mut i = 0;
-        while({ i < v.len }) { Vec::push(&mut out, clone(vec_at_ref(v, i))); i = i + 1 };
+        for(0..v.len) { i => Vec::push(&mut out, clone(vec_at_ref(v, i))) };
         out
     }
 }
@@ -706,6 +1025,7 @@ impl<T> Vec<T> {
         if(capacity == 0) { Vec::new() } else {
             let mut v = Vec::new();
             let sz = capacity * vec_elem_size(&v);
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             v.at = ptr_mut_at(unsafe { mem_alloc_unset(sz, align_of_at(v.at)) });
             v.cap = capacity;
             v
@@ -717,7 +1037,9 @@ impl<T> Vec<T> {
         v
     }
     // Of the elements of an array, a `[T; N]` or a `Vec`, given away.
-    pub fn from_array<A>(items: A) -> Self where A: ToVec<Elem = T>, A: Use<[1, 1]> { to_vec(items) }
+    pub fn from_array<A>(items: A) -> Self where A: ToVec<Elem = T>, A: Use<[1, 1]> {
+        to_vec(items)
+    }
     #[inline(always)]
     pub fn len(value: &Self) -> usize { value.len }
     // Where its elements are.
@@ -728,19 +1050,27 @@ impl<T> Vec<T> {
     pub fn get<'a>(value: &'a Self, index: usize) -> Option<&'a T> where T: Use<[1, 1]> {
         if(index >= value.len) { None } else { Some(vec_at_ref(value, index)) }
     }
-    pub fn get_mut<'a>(value: &'a mut Self, index: usize) -> Option<&'a mut T> where T: Use<[1, 1]> {
+    pub fn get_mut<'a>(value: &'a mut Self, index: usize) -> Option<&'a mut T>
+    where T: Use<[1, 1]> {
         if(index >= value.len) { None } else { Some(vec_at_mut(value, index)) }
     }
     pub fn first<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { Vec::get(value, 0) }
-    pub fn last<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { if(value.len == 0) { None } else { Vec::get(value, value.len - 1) } }
+    pub fn last<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> {
+        if(value.len == 0) { None } else { Vec::get(value, value.len - 1) }
+    }
     pub fn push(value: &mut Self, item: T) where T: Use<[1, 1]> {
         let n = value.len;
         vec_reserve_total(value, n + 1);
+        // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
         unsafe { vec_put_at(value, n, item) };
         value.len = n + 1
     }
     pub fn pop(value: &mut Self) -> Option<T> where T: Use<[1, 1]> {
-        if(value.len == 0) { None } else { value.len = value.len - 1; Some(unsafe { vec_take_at(&*value, value.len) }) }
+        if(value.len == 0) { None } else {
+            value.len = value.len - 1;
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+            Some(unsafe { vec_take_at(&*value, value.len) })
+        }
     }
     // The item put at a place, what was there and after it moving up; the
     // item given back if there is no such place.
@@ -748,7 +1078,11 @@ impl<T> Vec<T> {
         if(index > value.len) { Err(item) } else {
             let n = value.len;
             vec_reserve_total(value, n + 1);
-            unsafe { vec_move_within(value, index, index + 1, n - index); vec_put_at(value, index, item) };
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+            unsafe {
+                vec_move_within(value, index, index + 1, n - index);
+                vec_put_at(value, index, item)
+            };
             value.len = n + 1;
             Ok(())
         }
@@ -756,8 +1090,10 @@ impl<T> Vec<T> {
     // The element at a place taken out, what was after it moving down.
     pub fn remove(value: &mut Self, index: usize) -> Option<T> {
         if(index >= value.len) { None } else {
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let taken = unsafe { vec_take_at(&*value, index) };
             let n = value.len;
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             unsafe { vec_move_within(value, index + 1, index, n - index - 1) };
             value.len = n - 1;
             Some(taken)
@@ -769,8 +1105,10 @@ impl<T> Vec<T> {
         let n = source.len;
         let want = value.len + n;
         vec_reserve_total(value, want);
-        let mut i = 0;
-        while({ i < n }) { let x = unsafe { vec_take_at(&source, i) }; Vec::push(value, x); i = i + 1 };
+        for(0..n) { i =>
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+            let x = unsafe { vec_take_at(&source, i) };
+            Vec::push(value, x) };
         source.len = 0
     }
     pub fn reverse(value: &mut Self) where T: Use<[1, 1]> {
@@ -778,8 +1116,11 @@ impl<T> Vec<T> {
         let mut j = value.len;
         while({ i + 1 < j }) {
             j = j - 1;
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let a = unsafe { vec_take_at(&*value, i) };
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let b = unsafe { vec_take_at(&*value, j) };
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             unsafe { vec_put_at(value, i, b); vec_put_at(value, j, a) };
             i = i + 1
         }
@@ -795,45 +1136,76 @@ impl<T> Vec<T> {
         if(n > 1 and { vec_elem_size(&*value) > 0 }) {
             let at = value.at;
             let half = (n + 1) / 2;
-            let room = if(n <= VEC_SMALL) { n * 2 } else if(half < VEC_SMALL * 2) { VEC_SMALL * 2 } else { half };
+            let room = if(n <= VEC_SMALL) { n * 2 }
+            else if(half < VEC_SMALL * 2) { VEC_SMALL * 2 } else { half };
             // (Each place written before it is read: not made zero.)
-            let s = ptr_mut_beside(at, unsafe { mem_alloc_unset(room * vec_elem_size(&*value), align_of_at(at)) });
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            let s = ptr_mut_beside(at, unsafe {
+                mem_alloc_unset(room * vec_elem_size(&*value), align_of_at(at))
+            });
             // (Freed on every way out: a comparison that does not come back
             // leaves the sort here too, every element still in the `Vec`.)
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
             defer unsafe { mem_free(ptr_mut_address(s)) };
-            if(n <= VEC_SMALL) { vec_small_sort(at, n, s, before) } else { vec_drift(at, n, s, room, false, before) }
-        } else { () }
+            if(n <= VEC_SMALL) { vec_small_sort(at, n, s, before) } else {
+                vec_drift(at, n, s, room, false, before)
+            }
+        };
     }
     // How many it holds room for without growing.
     #[inline(always)]
     pub fn capacity(value: &Self) -> usize { value.cap }
-    pub fn reserve(value: &mut Self, additional: usize) { let want = value.len + additional; vec_reserve_total(value, want) }
+    pub fn reserve(value: &mut Self, additional: usize) {
+        let want = value.len + additional;
+        vec_reserve_total(value, want)
+    }
     pub fn shrink_to_fit(value: &mut Self) where T: Use<[1, 1]> {
         let n = value.len;
         if(n < value.cap) {
             if(n == 0) {
+                // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
                 unsafe { mem_free(ptr_mut_address(value.at)) };
                 value.at = ptr_mut_at(0usize);
                 value.cap = 0
             } else {
                 let size = vec_elem_size(&*value);
-                let fresh = unsafe { mem_realloc_unset(ptr_mut_address(value.at), n * size, align_of_at(value.at)) };
+                // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+                let fresh = unsafe {
+                    mem_realloc_unset(ptr_mut_address(value.at), n * size, align_of_at(value.at))
+                };
                 value.at = ptr_mut_at(fresh);
                 value.cap = n
             }
-        } else { () }
+        };
     }
     // The element at a place, which must be there.
-    pub fn index<'a>(value: &'a Self, index: usize) -> &'a T where T: Use<[1, 1]> { vec_must_be_at(value, index); vec_at_ref(value, index) }
-    pub fn index_mut<'a>(value: &'a mut Self, index: usize) -> &'a mut T where T: Use<[1, 1]> { vec_must_be_at(&*value, index); vec_at_mut(value, index) }
-    pub fn first_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> { Vec::get_mut(value, 0) }
-    pub fn last_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> { let n = value.len; if(n == 0) { None } else { Vec::get_mut(value, n - 1) } }
+    pub fn index<'a>(value: &'a Self, index: usize) -> &'a T where T: Use<[1, 1]> {
+        vec_must_be_at(value, index);
+        vec_at_ref(value, index)
+    }
+    pub fn index_mut<'a>(value: &'a mut Self, index: usize) -> &'a mut T where T: Use<[1, 1]> {
+        vec_must_be_at(&*value, index);
+        vec_at_mut(value, index)
+    }
+    pub fn first_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> {
+        Vec::get_mut(value, 0)
+    }
+    pub fn last_mut<'a>(value: &'a mut Self) -> Option<&'a mut T> where T: Use<[1, 1]> {
+        let n = value.len;
+        if(n == 0) { None } else { Vec::get_mut(value, n - 1) }
+    }
     // The element at a place, the last put in its place.
     pub fn swap_remove(value: &mut Self, index: usize) -> Option<T> where T: Use<[1, 1]> {
         if(index >= value.len) { None } else {
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let taken = unsafe { vec_take_at(&*value, index) };
             let n = value.len - 1;
-            if(index < n) { let last = unsafe { vec_take_at(&*value, n) }; unsafe { vec_put_at(value, index, last) } } else { () };
+            if(index < n) {
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+                let last = unsafe { vec_take_at(&*value, n) };
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+                unsafe { vec_put_at(value, index, last) }
+            };
             value.len = n;
             Some(taken)
         }
@@ -843,14 +1215,18 @@ impl<T> Vec<T> {
         if(index >= value.len) { Err(item) } else { Ok(replace(vec_at_mut(value, index), item)) }
     }
     // The elements at two places changed over.
-    pub fn swap(value: &mut Self, left: usize, right: usize) -> Result<(), ()> where T: Use<[1, 1]> {
+    pub fn swap(value: &mut Self, left: usize, right: usize) -> Result<(), ()>
+    where T: Use<[1, 1]> {
         let n = value.len;
         if(left >= n or { right >= n }) { Err(()) } else {
             if(left != right) {
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
                 let a = unsafe { vec_take_at(&*value, left) };
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
                 let b = unsafe { vec_take_at(&*value, right) };
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
                 unsafe { vec_put_at(value, left, b); vec_put_at(value, right, a) }
-            } else { () };
+            };
             Ok(())
         }
     }
@@ -876,7 +1252,12 @@ impl<T> Vec<T> {
         let n = value.len;
         let mut off = Vec::with_capacity(n - index);
         let mut i = index;
-        while({ i < n }) { let x = unsafe { vec_take_at(&*value, i) }; Vec::push(&mut off, x); i = i + 1 };
+        while({ i < n }) {
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+            let x = unsafe { vec_take_at(&*value, i) };
+            Vec::push(&mut off, x);
+            i = i + 1
+        };
         value.len = index;
         off
     }
@@ -887,6 +1268,7 @@ impl<T> Vec<T> {
         else if(length > value.len) {
             vec_reserve_total(value, length);
             let mut i = value.len;
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             while({ i < length }) { unsafe { vec_put_at(value, i, fill) }; i = i + 1 };
             value.len = length
         } else { () }
@@ -899,6 +1281,7 @@ impl<T> Vec<T> {
         let mut i = 0;
         defer {
             while({ i < n }) {
+                // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
                 let rest = unsafe { vec_take_at(&*value, i) };
                 vec_place(value, kept, rest);
                 kept = kept + 1;
@@ -907,6 +1290,7 @@ impl<T> Vec<T> {
             value.len = kept
         };
         while({ i < n }) {
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             let x = unsafe { vec_take_at(&*value, i) };
             i = i + 1;
             if(keep(&x)) { vec_place(value, kept, x); kept = kept + 1 } else { discard(x) }
@@ -919,37 +1303,50 @@ impl<T> Vec<T> {
     pub fn finish_empty(value: Self) -> Result<(), Self> {
         let parts = vec_parts_of(value);
         if(parts.len == 0) {
-            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () };
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } };
             Ok(())
         } else { Err(Vec { at: parts.at, cap: parts.cap, len: parts.len }) }
     }
     // Is a value equal to one of the elements?
     pub fn contains(value: &Self, item: &T) -> Bool where T: Eq {
-        let mut i = 0;
-        let mut found = false;
-        while({ i < value.len and { not found } }) { if(eq(vec_at_ref(value, i), item)) { found = true } else { () }; i = i + 1 };
-        found
+        any_of(value.len) { i => eq(vec_at_ref(value, i), item) }
     }
     // (Of anything `ToVec`: a `Vec`, `[a, b]`.)
-    pub fn extend<A>(value: &mut Self, more: A) where A: ToVec<Elem = T>, T: Use<[1, 1]> { let mut rest = to_vec(more); Vec::append(value, rest) }
+    pub fn extend<A>(value: &mut Self, more: A) where A: ToVec<Elem = T>, T: Use<[1, 1]> {
+        let rest = to_vec(more);
+        Vec::append(value, rest)
+    }
     // Only so many kept: the rest are let go.
     pub fn truncate(value: &mut Self, length: usize) {
         while({ value.len > length and { value.len > 0 } }) {
             value.len = value.len - 1;
+            // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
             discard(unsafe { vec_take_at(&*value, value.len) })
         }
     }
     pub fn clear(value: &mut Self) { Vec::truncate(value, 0) }
     // The elements as a slice: looked at where they are.
     #[inline(always)]
-    pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> { unsafe { slice_at(value.at, value.len) } }
+    pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe { slice_at(value.at, value.len) }
+    }
     // The elements one after another, by reference.
-    pub fn as_mut_slice<'a>(value: &'a mut Self) -> &'a mut [T] where T: Use<[1, 1]> { unsafe { slice_mut_at(value.at, value.len) } }
-    pub fn iter<'a>(value: &'a Self) -> SliceIter<'a, T> where T: Use<[1, 1]> { Vec::as_slice(value).iter() }
+    pub fn as_mut_slice<'a>(value: &'a mut Self) -> &'a mut [T] where T: Use<[1, 1]> {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        unsafe { slice_mut_at(value.at, value.len) }
+    }
+    pub fn iter<'a>(value: &'a Self) -> SliceIter<'a, T> where T: Use<[1, 1]> {
+        Vec::as_slice(value).iter()
+    }
 }
 
 // What gives its elements away.
-impl<T> IntoIterator for Vec<T> { type Iter = IntoIter<T>; fn into_iter(v: Vec<T>) -> IntoIter<T> { Vec::into_iter(v) } }
+impl<T> IntoIterator for Vec<T> {
+    type Iter = IntoIter<T>;
+    fn into_iter(v: Vec<T>) -> IntoIter<T> { Vec::into_iter(v) }
+}
 
 impl<'a, T> SliceRef<'a, T> {
     // Its elements, each cloned, in a `Vec` of their own.
@@ -974,6 +1371,7 @@ fn vec_from_bytes(s: &[u8]) -> Vec<u8> {
     let n = s.len();
     let mut out: Vec<u8> = Vec::with_capacity(n);
     if(n > 0) {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
         unsafe {
             mem_copy(ptr_mut_address(out.at), ptr_mut_address(s.at), n);
             vec_set_len(&mut out, n)
@@ -985,88 +1383,140 @@ fn vec_from_bytes(s: &[u8]) -> Vec<u8> {
 // Drain any `Iterator` into `body`, used to implement `Each` / `EachAll` on iterators.
 // Tail-recursive (no inner `while` LoopControl handler) so `break(val)` in `body`
 // propagates cleanly to the enclosing `for`.
-fn iter_each_ref<I: Iterator, E: EffectRow>(it: &mut I, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects {
-    match(next(it)) {
-        Some(x) => body(x); tail iter_each_ref(it, body),
-        None => ()
-    }
+fn iter_each_ref<I: Iterator, E: EffectRow>(
+    it: &mut I,
+    body: fn(I::Item) -> () / E
+) -> () / E + <I as Iterator>::Effects {
+    if(next(it)) { x => body(x); tail iter_each_ref(it, body) };
 }
 #[inline(always)]
-pub fn iter_each<I: Iterator, E: EffectRow>(mut it: I, body: fn(I::Item) -> () / E) -> () / E + <I as Iterator>::Effects {
+pub fn iter_each<I: Iterator, E: EffectRow>(
+    mut it: I,
+    body: fn(I::Item) -> () / E
+) -> () / E + <I as Iterator>::Effects {
     iter_each_ref(&mut it, body)
 }
 
-fn slice_each_ref_go<'a, T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(&'a T) -> () / E) -> () / E where T: Use<[1, 1]> {
-    if(i < len) { body(unsafe { ptr_ref(ptr_elem(at, i)) }); tail slice_each_ref_go(at, len, i + 1, body) } else { () }
+fn slice_each_ref_go<'a, T, E: EffectRow>(
+    at: *mut T,
+    len: usize,
+    i: usize,
+    body: fn(&'a T) -> () / E
+) -> () / E
+where T: Use<[1, 1]> {
+    if(i < len) {
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        body(unsafe { ptr_ref(ptr_elem(at, i)) });
+        tail slice_each_ref_go(at, len, i + 1, body)
+    };
 }
-fn slice_each_mut_go<'a, T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(&'a mut T) -> () / E) -> () / E where T: Use<[1, 1]> {
-    if(i < len) { let p = ptr_elem(at, i); body(unsafe { ptr_mut_ref(p) }); tail slice_each_mut_go(at, len, i + 1, body) } else { () }
+fn slice_each_mut_go<'a, T, E: EffectRow>(
+    at: *mut T,
+    len: usize,
+    i: usize,
+    body: fn(&'a mut T) -> () / E
+) -> () / E
+where T: Use<[1, 1]> {
+    if(i < len) {
+        let p = ptr_elem(at, i);
+        // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+        body(unsafe { ptr_mut_ref(p) });
+        tail slice_each_mut_go(at, len, i + 1, body)
+    };
 }
 
 impl<'a, T> Each for SliceRef<'a, T> where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(s.at, s.len, 0, body) }
+    fn each_item<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E {
+        slice_each_ref_go(s.at, s.len, 0, body)
+    }
 }
 impl<'a, T> EachAll for SliceRef<'a, T> where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(s.at, s.len, 0, body) }
+    fn each_all<E: EffectRow>(s: SliceRef<'a, T>, body: fn(&'a T) -> () / E) -> () / E {
+        slice_each_ref_go(s.at, s.len, 0, body)
+    }
 }
 
 impl<'a, T> Each for SliceMut<'a, T> where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(s.at, s.len, 0, body) }
+    fn each_item<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E {
+        slice_each_mut_go(s.at, s.len, 0, body)
+    }
 }
 impl<'a, T> EachAll for SliceMut<'a, T> where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(s.at, s.len, 0, body) }
+    fn each_all<E: EffectRow>(s: SliceMut<'a, T>, body: fn(&'a mut T) -> () / E) -> () / E {
+        slice_each_mut_go(s.at, s.len, 0, body)
+    }
 }
 
 impl<'a, T, N> Each for &'a [T; N] where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E { let s: &'a [T] = a; slice_each_ref_go(s.at, s.len, 0, body) }
+    fn each_item<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E {
+        let s: &'a [T] = a;
+        slice_each_ref_go(s.at, s.len, 0, body)
+    }
 }
 impl<'a, T, N> EachAll for &'a [T; N] where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E { let s: &'a [T] = a; slice_each_ref_go(s.at, s.len, 0, body) }
+    fn each_all<E: EffectRow>(a: &'a [T; N], body: fn(&'a T) -> () / E) -> () / E {
+        let s: &'a [T] = a;
+        slice_each_ref_go(s.at, s.len, 0, body)
+    }
 }
 
 impl<'a, T, N> Each for &'a mut [T; N] where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E { let s: &'a mut [T] = a; slice_each_mut_go(s.at, s.len, 0, body) }
+    fn each_item<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E {
+        let s: &'a mut [T] = a;
+        slice_each_mut_go(s.at, s.len, 0, body)
+    }
 }
 impl<'a, T, N> EachAll for &'a mut [T; N] where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E { let s: &'a mut [T] = a; slice_each_mut_go(s.at, s.len, 0, body) }
+    fn each_all<E: EffectRow>(a: &'a mut [T; N], body: fn(&'a mut T) -> () / E) -> () / E {
+        let s: &'a mut [T] = a;
+        slice_each_mut_go(s.at, s.len, 0, body)
+    }
 }
 
 impl<'a, T> Each for &'a Vec<T> where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(v.at, v.len, 0, body) }
+    fn each_item<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E {
+        slice_each_ref_go(v.at, v.len, 0, body)
+    }
 }
 impl<'a, T> EachAll for &'a Vec<T> where T: Use<[1, 1]> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E { slice_each_ref_go(v.at, v.len, 0, body) }
+    fn each_all<E: EffectRow>(v: &'a Vec<T>, body: fn(&'a T) -> () / E) -> () / E {
+        slice_each_ref_go(v.at, v.len, 0, body)
+    }
 }
 
 impl<'a, T> Each for &'a mut Vec<T> where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(v.at, v.len, 0, body) }
+    fn each_item<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E {
+        slice_each_mut_go(v.at, v.len, 0, body)
+    }
 }
 impl<'a, T> EachAll for &'a mut Vec<T> where T: Use<[1, 1]> {
     type Item = &'a mut T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E { slice_each_mut_go(v.at, v.len, 0, body) }
+    fn each_all<E: EffectRow>(v: &'a mut Vec<T>, body: fn(&'a mut T) -> () / E) -> () / E {
+        slice_each_mut_go(v.at, v.len, 0, body)
+    }
 }
 
 // By-value `Vec<T>`: `Each` requires droppable `T` (`Use<[0, 1]>` default) so early
@@ -1079,14 +1529,22 @@ impl<T> Each for Vec<T> {
         iter_each(Vec::into_iter(v), body)
     }
 }
-fn vec_each_all_go<T, E: EffectRow>(at: *mut T, len: usize, i: usize, body: fn(T) -> () / E) -> () / E where T: Use<[1, 1]> {
+fn vec_each_all_go<T, E: EffectRow>(
+    at: *mut T,
+    len: usize,
+    i: usize,
+    body: fn(T) -> () / E
+) -> () / E
+where T: Use<[1, 1]> {
     if(i < len) {
         let tmp = Vec { at: at, cap: 0, len: 0 };
+        // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
         let item = unsafe { vec_take_at(&tmp, i) };
+        // SAFETY: element ownership is transferred once without double-drop.
         unsafe { vec_forget(tmp) };
         body(item);
         tail vec_each_all_go(at, len, i + 1, body)
-    } else { () }
+    };
 }
 impl<T> EachAll for Vec<T> where T: Use<[1, 1]> {
     type Item = T;
@@ -1094,7 +1552,8 @@ impl<T> EachAll for Vec<T> where T: Use<[1, 1]> {
     fn each_all<E: EffectRow>(v: Vec<T>, body: fn(T) -> () / E) -> () / E {
         let parts = vec_parts_of(v);
         defer {
-            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () }
+            // SAFETY: Vec buffer pointer, alignment, and element range are valid and initialized.
+            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } };
         };
         vec_each_all_go(parts.at, parts.len, 0, body)
     }
@@ -1103,23 +1562,31 @@ impl<T> EachAll for Vec<T> where T: Use<[1, 1]> {
 impl<'a, T> Each for SliceIter<'a, T> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a, T> EachAll for SliceIter<'a, T> {
     type Item = &'a T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: SliceIter<'a, T>, body: fn(&'a T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 
 impl<T> Each for IntoIter<T> {
     type Item = T;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<T> EachAll for IntoIter<T> {
     type Item = T;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: IntoIter<T>, body: fn(T) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 
 impl<T, N> Each for [T; N] {

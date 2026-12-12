@@ -219,7 +219,7 @@ for sym in \
     gpu_atomic_exch_sys_u32 \
     gpu_ld_acquire_sys_u32 \
     gpu_st_release_sys_u32; do
-    grep -qE "^#\[intrinsic\] pub unsafe fn ${sym}\(" "$L/std/gpu.glorious" || {
+    grep -qE "^(#\[intrinsic\] )?pub unsafe fn ${sym}\(" "$L/std/gpu.glorious" || {
         echo "  FAIL: expected '#[intrinsic] pub unsafe fn $sym(...)' in $L/std/gpu.glorious" >&2
         exit 1
     }

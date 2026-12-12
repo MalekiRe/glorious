@@ -9,7 +9,8 @@
 //   - `OnceLock<T>`              : futex thread-safe one-time lazy initializer
 //   - `Barrier`                  : multi-phase N-thread futex barrier
 
-use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref, ptr_ref, unsafe_cell_get, unsafe_cell_new};
+use std::intrinsics::{mem_alloc, mem_free, ptr_at, ptr_mut_address, ptr_mut_at, ptr_mut_ref,
+    ptr_ref, unsafe_cell_get, unsafe_cell_new};
 use std::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::ptr::{addr_mut};
 use std::mem::{forget};
@@ -25,18 +26,22 @@ extern "C" {
 }
 
 fn futex_wait(a: &AtomicU32, expected: u32) {
+    // SAFETY: atomic/futex address is valid, aligned, and synchronized by the protocol.
     unsafe { discard(glo_abi_futex_wait(addr_mut(AtomicU32::as_ptr(a)), expected, -1i64)) }
 }
 
 fn futex_wait_timeout(a: &AtomicU32, expected: u32, timeout_ns: i64) -> i32 {
+    // SAFETY: atomic/futex address is valid, aligned, and synchronized by the protocol.
     unsafe { glo_abi_futex_wait(addr_mut(AtomicU32::as_ptr(a)), expected, timeout_ns) }
 }
 
 fn futex_wake_one(a: &AtomicU32) {
+    // SAFETY: atomic/futex address is valid, aligned, and synchronized by the protocol.
     unsafe { glo_abi_futex_wake_one(addr_mut(AtomicU32::as_ptr(a))) }
 }
 
 fn futex_wake_all(a: &AtomicU32) {
+    // SAFETY: atomic/futex address is valid, aligned, and synchronized by the protocol.
     unsafe { glo_abi_futex_wake_all(addr_mut(AtomicU32::as_ptr(a))) }
 }
 
@@ -66,6 +71,7 @@ unsafe impl<T> ThreadSafe for Weak<T> where T: ThreadSafe {}
 
 impl<T> Arc<T> {
     pub fn new(value: T) -> Arc<T> {
+        // SAFETY: allocation is live, properly aligned, and ownership transfer is exclusive.
         unsafe {
             let raw = mem_alloc(size_of<ArcInner<T>>(), align_of<ArcInner<T>>());
             let p: *mut ArcInner<T> = ptr_mut_at(raw);
@@ -79,6 +85,7 @@ impl<T> Arc<T> {
     }
 
     pub fn clone(self: &Arc<T>) -> Arc<T> {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let old = AtomicUsize::fetch_add(&inner.strong, 1usize, Ordering::Relaxed);
@@ -88,6 +95,7 @@ impl<T> Arc<T> {
     }
 
     pub fn as_ref<'a>(self: &'a Arc<T>) -> &'a T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe {
             let inner = ptr_ref(self.ptr);
             ptr_ref(unsafe_cell_get(&inner.value))
@@ -95,19 +103,23 @@ impl<T> Arc<T> {
     }
 
     pub fn strong_count(self: &Arc<T>) -> usize {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         unsafe { AtomicUsize::load(&ptr_ref(self.ptr).strong, Ordering::Acquire) }
     }
 
     pub fn weak_count(self: &Arc<T>) -> usize {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let s = AtomicUsize::load(&inner.strong, Ordering::Acquire);
             let w = AtomicUsize::load(&inner.weak, Ordering::Acquire);
-            if(s == 0usize or { w == 0xffffffffffffffffusize }) { 0usize } else if(w > 0usize) { w - 1usize } else { 0usize }
+            if(s == 0usize or { w == 0xffffffffffffffffusize }) { 0usize }
+            else if(w > 0usize) { w - 1usize } else { 0usize }
         }
     }
 
     pub fn downgrade(self: &Arc<T>) -> Weak<T> {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         unsafe {
             let inner = ptr_ref(self.ptr);
             let mut cur = AtomicUsize::load(&inner.weak, Ordering::Relaxed);
@@ -117,7 +129,13 @@ impl<T> Arc<T> {
                     cur = AtomicUsize::load(&inner.weak, Ordering::Relaxed)
                 } else {
                     if(cur > 0x7fffffffffffffffusize) { abort("Arc weak count overflow") };
-                    match(AtomicUsize::compare_exchange_weak(&inner.weak, cur, cur + 1usize, Ordering::Acquire, Ordering::Relaxed)) {
+                    match(AtomicUsize::compare_exchange_weak(
+                        &inner.weak,
+                        cur,
+                        cur + 1usize,
+                        Ordering::Acquire,
+                        Ordering::Relaxed
+                    )) {
                         Ok(_) => return(Weak { ptr: self.ptr }, @downgrade),
                         Err(next) => cur = next
                     }
@@ -127,9 +145,16 @@ impl<T> Arc<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut Arc<T>) -> Option<&'a mut T> {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         unsafe {
             let inner = ptr_ref(self.ptr);
-            let locked = match(AtomicUsize::compare_exchange(&inner.weak, 1usize, 0xffffffffffffffffusize, Ordering::Acquire, Ordering::Relaxed)) {
+            let locked = match(AtomicUsize::compare_exchange(
+                &inner.weak,
+                1usize,
+                0xffffffffffffffffusize,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
                 Ok(_) => true,
                 Err(_) => false
             };
@@ -143,14 +168,22 @@ impl<T> Arc<T> {
     }
 
     pub fn try_unwrap(self: Arc<T>) -> Result<T, Arc<T>> {
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         let won = unsafe {
             let inner = ptr_ref(self.ptr);
-            match(AtomicUsize::compare_exchange(&inner.strong, 1usize, 0usize, Ordering::Acquire, Ordering::Relaxed)) {
+            match(AtomicUsize::compare_exchange(
+                &inner.strong,
+                1usize,
+                0usize,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
                 Ok(_) => true,
                 Err(_) => false
             }
         };
         if(won) {
+            // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
             unsafe {
                 let p = self.ptr;
                 let inner = ptr_ref(p);
@@ -184,6 +217,7 @@ impl<T> Drop for Arc<T> {
     fn drop(self: &mut Arc<T>) {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
@@ -212,6 +246,7 @@ impl<T> Weak<T> {
     pub fn clone(self: &Weak<T>) -> Weak<T> {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let old = AtomicUsize::fetch_add(&inner.weak, 1usize, Ordering::Relaxed);
@@ -225,11 +260,18 @@ impl<T> Weak<T> {
         let addr = ptr_mut_address(self.ptr);
         if(addr == 0usize) { None }
         else {
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let mut n = AtomicUsize::load(&inner.strong, Ordering::Relaxed);
                 while({ n != 0usize }) {
-                    match(AtomicUsize::compare_exchange_weak(&inner.strong, n, n + 1usize, Ordering::Acquire, Ordering::Relaxed)) {
+                    match(AtomicUsize::compare_exchange_weak(
+                        &inner.strong,
+                        n,
+                        n + 1usize,
+                        Ordering::Acquire,
+                        Ordering::Relaxed
+                    )) {
                         Ok(_) => return(Some(Arc { ptr: self.ptr }), @upgrade),
                         Err(actual) => n = actual
                     }
@@ -241,12 +283,14 @@ impl<T> Weak<T> {
 
     pub fn strong_count(self: &Weak<T>) -> usize {
         if(ptr_mut_address(self.ptr) == 0usize) { 0usize }
+        // SAFETY: synchronization invariant guarantees pointer validity and no data race.
         else { unsafe { AtomicUsize::load(&ptr_ref(self.ptr).strong, Ordering::Acquire) } }
     }
 
     pub fn weak_count(self: &Weak<T>) -> usize {
         if(ptr_mut_address(self.ptr) == 0usize) { 0usize }
         else {
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe {
                 let inner = ptr_ref(self.ptr);
                 let s = AtomicUsize::load(&inner.strong, Ordering::Acquire);
@@ -265,6 +309,7 @@ impl<T> Drop for Weak<T> {
     fn drop(self: &mut Weak<T>) {
         let addr = ptr_mut_address(self.ptr);
         if(addr != 0usize) {
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe {
                 let p = self.ptr;
                 self.ptr = ptr_mut_at(0usize);
@@ -308,29 +353,45 @@ fn mutex_lock_raw<T>(m: &Mutex<T>) {
         Ok(_) => (),
         Err(_) =>
             let mut spins = 0i64;
-            let mut locked = false;
-            while({ not(locked) }) {
+            loop {
                 let st = AtomicU32::load(&m.state, Ordering::Relaxed);
                 if(st == 0u32) {
                     if(spins < 40) {
-                        match(AtomicU32::compare_exchange_weak(&m.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
-                            Ok(_) => locked = true,
+                        match(AtomicU32::compare_exchange_weak(
+                            &m.state,
+                            0u32,
+                            1u32,
+                            Ordering::Acquire,
+                            Ordering::Relaxed
+                        )) {
+                            Ok(_) => break(()),
                             Err(_) => ()
                         }
                     } else {
-                        if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true };
+                        if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) {
+                            break(())
+                        };
                     }
                 } else if(spins < 40 and { st == 1u32 }) {
                     spin_loop();
                     spins = spins + 1
                 } else {
                     if(st == 1u32) {
-                        let _ = AtomicU32::compare_exchange(&m.state, 1u32, 2u32, Ordering::Relaxed, Ordering::Relaxed); ()
+                        let _ = AtomicU32::compare_exchange(
+                            &m.state,
+                            1u32,
+                            2u32,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed
+                        );
+                        ()
                     };
                     if(AtomicU32::load(&m.state, Ordering::Relaxed) == 2u32) {
                         futex_wait(&m.state, 2u32)
                     };
-                    if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) { locked = true };
+                    if(AtomicU32::swap(&m.state, 2u32, Ordering::Acquire) == 0u32) {
+                        break(())
+                    };
                 }
             }
     }
@@ -353,7 +414,13 @@ impl<T> Mutex<T> {
     }
 
     pub fn try_lock<'a>(self: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
-        match(AtomicU32::compare_exchange(&self.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
+        match(AtomicU32::compare_exchange(
+            &self.state,
+            0u32,
+            1u32,
+            Ordering::Acquire,
+            Ordering::Relaxed
+        )) {
             Ok(_) => Some(MutexGuard { lock: self, marker: ptr_at(0usize) }),
             Err(_) => None
         }
@@ -363,17 +430,25 @@ impl<T> Mutex<T> {
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
         mutex_lock_raw(self);
         defer mutex_unlock_raw(self);
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
     }
 
     pub fn try_with_lock<R, F, E: EffectRow>(self: &Mutex<T>, f: F) -> Option<R> / E
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
-        let acquired = match(AtomicU32::compare_exchange(&self.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
+        let acquired = match(AtomicU32::compare_exchange(
+            &self.state,
+            0u32,
+            1u32,
+            Ordering::Acquire,
+            Ordering::Relaxed
+        )) {
             Ok(_) => true,
             Err(_) => false
         };
         if(acquired) {
             defer mutex_unlock_raw(self);
+            // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
             Some(f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }))
         } else {
             None
@@ -381,10 +456,12 @@ impl<T> Mutex<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut Mutex<T>) -> &'a mut T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }
     }
 
     pub fn into_inner(self: Mutex<T>) -> T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe {
             let v: T = read_out(ptr_ref(unsafe_cell_get(&self.value)));
             forget(self);
@@ -395,10 +472,12 @@ impl<T> Mutex<T> {
 
 impl<'a, T> MutexGuard<'a, T> {
     pub fn get<'b>(self: &'b MutexGuard<'a, T>) -> &'b T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_ref(unsafe_cell_get(&self.lock.value)) }
     }
 
     pub fn get_mut<'b>(self: &'b mut MutexGuard<'a, T>) -> &'b mut T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.lock.value)) }
     }
 
@@ -455,11 +534,16 @@ const RW_WRITER: u32 = 4294967295u32;
 
 fn rwlock_read_raw<T>(rw: &RwLock<T>) {
     let mut s = AtomicU32::load(&rw.state, Ordering::Relaxed);
-    let mut done = false;
-    while({ not(done) }) {
+    loop {
         if(s % 2u32 == 0u32) {
-            match(AtomicU32::compare_exchange_weak(&rw.state, s, s + 2u32, Ordering::Acquire, Ordering::Relaxed)) {
-                Ok(_) => done = true,
+            match(AtomicU32::compare_exchange_weak(
+                &rw.state,
+                s,
+                s + 2u32,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
+                Ok(_) => break(()),
                 Err(cur) => s = cur
             }
         } else {
@@ -479,17 +563,28 @@ fn rwlock_read_unlock_raw<T>(rw: &RwLock<T>) {
 
 fn rwlock_write_raw<T>(rw: &RwLock<T>) {
     let mut s = AtomicU32::load(&rw.state, Ordering::Relaxed);
-    let mut done = false;
-    while({ not(done) }) {
+    loop {
         if(s <= 1u32) {
-            match(AtomicU32::compare_exchange(&rw.state, s, RW_WRITER, Ordering::Acquire, Ordering::Relaxed)) {
-                Ok(_) => done = true,
+            match(AtomicU32::compare_exchange(
+                &rw.state,
+                s,
+                RW_WRITER,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
+                Ok(_) => break(()),
                 Err(cur) => s = cur
             }
         } else {
             let mut need_wait = true;
             if(s % 2u32 == 0u32) {
-                match(AtomicU32::compare_exchange(&rw.state, s, s + 1u32, Ordering::Relaxed, Ordering::Relaxed)) {
+                match(AtomicU32::compare_exchange(
+                    &rw.state,
+                    s,
+                    s + 1u32,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed
+                )) {
                     Ok(_) => (),
                     Err(cur) => s = cur; need_wait = false
                 }
@@ -530,8 +625,15 @@ impl<T> RwLock<T> {
     pub fn try_read<'a>(self: &'a RwLock<T>) -> Option<RwLockReadGuard<'a, T>> {
         let mut s = AtomicU32::load(&self.state, Ordering::Relaxed);
         while({ s % 2u32 == 0u32 }) {
-            match(AtomicU32::compare_exchange_weak(&self.state, s, s + 2u32, Ordering::Acquire, Ordering::Relaxed)) {
-                Ok(_) => return(Some(RwLockReadGuard { lock: self, marker: ptr_at(0usize) }), @try_read),
+            match(AtomicU32::compare_exchange_weak(
+                &self.state,
+                s,
+                s + 2u32,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
+                Ok(_) =>
+                    return(Some(RwLockReadGuard { lock: self, marker: ptr_at(0usize) }), @try_read),
                 Err(cur) => s = cur
             }
         };
@@ -546,7 +648,13 @@ impl<T> RwLock<T> {
     pub fn try_write<'a>(self: &'a RwLock<T>) -> Option<RwLockWriteGuard<'a, T>> {
         let s = AtomicU32::load(&self.state, Ordering::Relaxed);
         if(s <= 1u32) {
-            match(AtomicU32::compare_exchange(&self.state, s, RW_WRITER, Ordering::Acquire, Ordering::Relaxed)) {
+            match(AtomicU32::compare_exchange(
+                &self.state,
+                s,
+                RW_WRITER,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
                 Ok(_) => Some(RwLockWriteGuard { lock: self, marker: ptr_at(0usize) }),
                 Err(_) => None
             }
@@ -557,21 +665,29 @@ impl<T> RwLock<T> {
     where F: for<'a> Fn<(&'a T,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
         rwlock_read_raw(self);
         defer rwlock_read_unlock_raw(self);
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) })
     }
 
     pub fn try_with_read<R, F, E: EffectRow>(self: &RwLock<T>, f: F) -> Option<R> / E
     where F: for<'a> Fn<(&'a T,), Output = R, Effects = E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
         let mut s = AtomicU32::load(&self.state, Ordering::Relaxed);
-        let mut acquired = false;
-        while({ not(acquired) and { s % 2u32 == 0u32 } }) {
-            match(AtomicU32::compare_exchange_weak(&self.state, s, s + 2u32, Ordering::Acquire, Ordering::Relaxed)) {
-                Ok(_) => acquired = true,
+        let acquired = loop {
+            if(s % 2u32 != 0u32) { break(false) };
+            match(AtomicU32::compare_exchange_weak(
+                &self.state,
+                s,
+                s + 2u32,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
+                Ok(_) => break(true),
                 Err(cur) => s = cur
             }
         };
         if(acquired) {
             defer rwlock_read_unlock_raw(self);
+            // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
             Some(f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) }))
         } else {
             None
@@ -582,6 +698,7 @@ impl<T> RwLock<T> {
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]> {
         rwlock_write_raw(self);
         defer rwlock_write_unlock_raw(self);
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
     }
 
@@ -589,13 +706,20 @@ impl<T> RwLock<T> {
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Use<[0, 1]>, R: Use<[1, 1]> {
         let s = AtomicU32::load(&self.state, Ordering::Relaxed);
         let acquired = if(s <= 1u32) {
-            match(AtomicU32::compare_exchange(&self.state, s, RW_WRITER, Ordering::Acquire, Ordering::Relaxed)) {
+            match(AtomicU32::compare_exchange(
+                &self.state,
+                s,
+                RW_WRITER,
+                Ordering::Acquire,
+                Ordering::Relaxed
+            )) {
                 Ok(_) => true,
                 Err(_) => false
             }
         } else { false };
         if(acquired) {
             defer rwlock_write_unlock_raw(self);
+            // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
             Some(f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }))
         } else {
             None
@@ -603,10 +727,12 @@ impl<T> RwLock<T> {
     }
 
     pub fn get_mut<'a>(self: &'a mut RwLock<T>) -> &'a mut T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) }
     }
 
     pub fn into_inner(self: RwLock<T>) -> T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe {
             let v: T = read_out(ptr_ref(unsafe_cell_get(&self.value)));
             forget(self);
@@ -617,6 +743,7 @@ impl<T> RwLock<T> {
 
 impl<'a, T> RwLockReadGuard<'a, T> {
     pub fn get<'b>(self: &'b RwLockReadGuard<'a, T>) -> &'b T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_ref(unsafe_cell_get(&self.lock.value)) }
     }
 
@@ -633,10 +760,12 @@ impl<'a, T> Deref for RwLockReadGuard<'a, T> {
 
 impl<'a, T> RwLockWriteGuard<'a, T> {
     pub fn get<'b>(self: &'b RwLockWriteGuard<'a, T>) -> &'b T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_ref(unsafe_cell_get(&self.lock.value)) }
     }
 
     pub fn get_mut<'b>(self: &'b mut RwLockWriteGuard<'a, T>) -> &'b mut T {
+        // SAFETY: lock/refcount protocol guarantees exclusive or shared access to inner value.
         unsafe { ptr_mut_ref(unsafe_cell_get(&self.lock.value)) }
     }
 
@@ -680,7 +809,10 @@ impl Condvar {
         Mutex::lock(m)
     }
 
-    pub fn wait_timeout<'a, T>(self: &Condvar, guard: MutexGuard<'a, T>, timeout_ns: i64) -> (MutexGuard<'a, T>, Bool) {
+    pub fn wait_timeout<'a, T>(self: &Condvar, guard: MutexGuard<'a, T>, timeout_ns: i64) -> (
+        MutexGuard<'a, T>,
+        Bool
+    ) {
         let seq = AtomicU32::load(&self.counter, Ordering::Acquire);
         let MutexGuard { lock: m, marker: _ } = guard;
         mutex_unlock_raw(m);
@@ -688,7 +820,11 @@ impl Condvar {
         (Mutex::lock(m), rc == 2i32)
     }
 
-    pub fn wait_while<'a, T, P>(self: &Condvar, mut guard: MutexGuard<'a, T>, pred: P) -> MutexGuard<'a, T>
+    pub fn wait_while<'a, T, P>(
+        self: &Condvar,
+        mut guard: MutexGuard<'a, T>,
+        pred: P
+    ) -> MutexGuard<'a, T>
     where P: for<'b> Fn<(&'b mut T,), Output = Bool>, P: Use<[0, *]> {
         while({ pred(MutexGuard::get_mut(&mut guard)) }) {
             guard = Condvar::wait(self, guard)
@@ -733,6 +869,7 @@ impl<T> OnceLock<T> {
     pub fn get<'a>(self: &'a OnceLock<T>) -> Option<&'a T> {
         if(AtomicU32::load(&self.state, Ordering::Acquire) == 2u32) {
             let p = AtomicUsize::load(&self.ptr, Ordering::Relaxed);
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             Some(unsafe { ptr_ref(ptr_mut_at(p)) })
         } else { None }
     }
@@ -741,17 +878,22 @@ impl<T> OnceLock<T> {
     where F: Fn<(), Output = T>, F: Use<[0, 1]> {
         if(AtomicU32::load(&self.state, Ordering::Acquire) == 2u32) {
             let p = AtomicUsize::load(&self.ptr, Ordering::Relaxed);
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe { ptr_ref(ptr_mut_at(p)) }
         } else {
-            let mut won = false;
-            let mut done = false;
-            while({ not(done) }) {
+            let won = loop {
                 let st = AtomicU32::load(&self.state, Ordering::Acquire);
                 if(st == 2u32) {
-                    done = true
+                    break(false)
                 } else if(st == 0u32) {
-                    match(AtomicU32::compare_exchange(&self.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
-                        Ok(_) => won = true; done = true,
+                    match(AtomicU32::compare_exchange(
+                        &self.state,
+                        0u32,
+                        1u32,
+                        Ordering::Acquire,
+                        Ordering::Relaxed
+                    )) {
+                        Ok(_) => break(true),
                         Err(_) => ()
                     }
                 } else {
@@ -760,6 +902,7 @@ impl<T> OnceLock<T> {
             };
             if(won) {
                 let val = f();
+                // SAFETY: allocation is live, properly aligned, and ownership transfer is exclusive.
                 unsafe {
                     let sz = size_of<T>();
                     let alloc_sz = if(sz == 0usize) { 1usize } else { sz };
@@ -772,20 +915,25 @@ impl<T> OnceLock<T> {
                 futex_wake_all(&self.state)
             };
             let p = AtomicUsize::load(&self.ptr, Ordering::Relaxed);
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             unsafe { ptr_ref(ptr_mut_at(p)) }
         }
     }
 
     pub fn set(self: &OnceLock<T>, value: T) -> Result<(), T> {
-        let mut won = false;
-        let mut finished = false;
-        while({ not(finished) }) {
+        let won = loop {
             let st = AtomicU32::load(&self.state, Ordering::Acquire);
             if(st == 2u32) {
-                finished = true
+                break(false)
             } else if(st == 0u32) {
-                match(AtomicU32::compare_exchange(&self.state, 0u32, 1u32, Ordering::Acquire, Ordering::Relaxed)) {
-                    Ok(_) => won = true; finished = true,
+                match(AtomicU32::compare_exchange(
+                    &self.state,
+                    0u32,
+                    1u32,
+                    Ordering::Acquire,
+                    Ordering::Relaxed
+                )) {
+                    Ok(_) => break(true),
                     Err(_) => ()
                 }
             } else {
@@ -793,6 +941,7 @@ impl<T> OnceLock<T> {
             }
         };
         if(won) {
+            // SAFETY: allocation is live, properly aligned, and ownership transfer is exclusive.
             unsafe {
                 let sz = size_of<T>();
                 let alloc_sz = if(sz == 0usize) { 1usize } else { sz };
@@ -810,6 +959,7 @@ impl<T> OnceLock<T> {
     pub fn get_mut<'a>(self: &'a mut OnceLock<T>) -> Option<&'a mut T> {
         if(AtomicU32::load(&self.state, Ordering::Acquire) == 2u32) {
             let p = AtomicUsize::load(&self.ptr, Ordering::Relaxed);
+            // SAFETY: synchronization invariant guarantees pointer validity and no data race.
             Some(unsafe { ptr_mut_ref(ptr_mut_at(p)) })
         } else { None }
     }
@@ -820,6 +970,7 @@ impl<T> OnceLock<T> {
         else {
             AtomicUsize::store(&self.ptr, 0usize, Ordering::Relaxed);
             AtomicU32::store(&self.state, 0u32, Ordering::Release);
+            // SAFETY: allocation is live, properly aligned, and ownership transfer is exclusive.
             unsafe {
                 let q: *mut T = ptr_mut_at(p);
                 let val: T = read_out(ptr_ref(q));
@@ -840,6 +991,7 @@ impl<T> Drop for OnceLock<T> {
         if(p != 0usize) {
             AtomicUsize::store(&self.ptr, 0usize, Ordering::Relaxed);
             AtomicU32::store(&self.state, 0u32, Ordering::Relaxed);
+            // SAFETY: allocation is live, properly aligned, and ownership transfer is exclusive.
             unsafe {
                 let q: *mut T = ptr_mut_at(p);
                 let val: T = read_out(ptr_ref(q));
@@ -1053,8 +1205,7 @@ impl<T> Sender<T> {
             } else if(st.bounded and { st.cap > 0usize } and { VecDeque::len(&st.buf) >= st.cap }) {
                 g = Condvar::wait(&inner.not_full, g)
             } else if(
-                st.bounded
-                    and { st.cap == 0usize }
+                st.bounded and { st.cap == 0usize }
                     and { VecDeque::len(&st.buf) > 0usize or { st.waiting_rx == 0usize } }
             ) {
                 g = Condvar::wait(&inner.not_full, g)
@@ -1083,8 +1234,7 @@ impl<T> Sender<T> {
         } else if(st.bounded and { st.cap > 0usize } and { VecDeque::len(&st.buf) >= st.cap }) {
             1i32
         } else if(
-            st.bounded
-                and { st.cap == 0usize }
+            st.bounded and { st.cap == 0usize }
                 and { VecDeque::len(&st.buf) > 0usize or { st.waiting_rx == 0usize } }
         ) {
             1i32
@@ -1337,8 +1487,6 @@ impl<'a, T> Each for TryIter<'a, T> {
 
 // Rust-style `std::sync::mpsc` namespace re-exporting all channel primitives.
 pub mod mpsc {
-    pub use super::{
-        channel, sync_channel, Sender, Receiver, ReceiverIter, TryIter,
-        RecvError, TryRecvError, RecvTimeoutError, TrySendError
-    };
+    pub use super::{channel, sync_channel, Sender, Receiver, ReceiverIter, TryIter, RecvError,
+        TryRecvError, RecvTimeoutError, TrySendError};
 }

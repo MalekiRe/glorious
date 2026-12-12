@@ -42,51 +42,90 @@ pub struct Damage(pub i64)
 impl Clone for Damage {}
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
-fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
+fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) {
+    q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; }
+}
 
 // The text of a tool's reply; whether it is marked an error.
 fn reply_text(r: Receiver<String>) -> String {
     match(try_recv(&r)) {
-        Some(t) => let reply = parse_json(t.as_str()); match(field(&reply, "result")) {
-            Some(result) => match(field(result, "content")) {
-                Some(content) => match(Json::as_array(content)) { Some(items) => match(field(&items[0], "text")) { Some(x) => match(Json::as_str(x)) { Some(s) => String::from(s), None => String::new() }, None => String::new() }, None => String::new() },
+        Some(t) =>
+            let reply = parse_json(t.as_str());
+            match(field(&reply, "result")) {
+                Some(result) => match(field(result, "content")) {
+                    Some(content) =>
+                        match(Json::as_array(content)) {
+                            Some(items) =>
+                                match(field(&items[0], "text")) {
+                                    Some(x) =>
+                                        match(Json::as_str(x)) {
+                                            Some(s) => String::from(s),
+                                            None => String::new()
+                                        },
+                                    None => String::new()
+                                },
+                            None => String::new()
+                        },
+                    None => String::new()
+                },
                 None => String::new()
             },
-            None => String::new()
-        },
         None => String::from("no reply")
     }
 }
-fn is_error(r: Receiver<String>) -> Bool { match(try_recv(&r)) { Some(t) => t.as_str().contains("\"isError\":true"), None => false } }
+fn is_error(r: Receiver<String>) -> Bool {
+    match(try_recv(&r)) { Some(t) => t.as_str().contains("\"isError\":true"), None => false }
+}
 // The first `n` bytes of a text, or all of it.
 fn leading(text: &str, n: usize) -> &str { if(text.len() <= n) { text } else { text.slice(0, n) } }
 fn args(pairs: Vec<(&str, &str)>) -> Json {
     let mut out = Vec::new();
     let mut each = pairs.into_iter();
     let mut more = true;
-    while({ more }) { match(each.next()) { Some((k, v)) => Vec::push(&mut out, (k, jstr(v))), None => more = false } };
+    while({ more }) {
+        match(each.next()) {
+            Some((k, v)) => Vec::push(&mut out, (k, jstr(v))),
+            None => more = false
+        }
+    };
     object(out)
 }
 
 fn main() -> i64 {
-    let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
+    let mut app = App::new()
+        .register<Hp>()
+        .register<Damage>()
+        .add_systems(Update, (ramp, apply_damage).chain())
+        .build();
     let e = app.world.spawn_bundle((Hp(50), Damage(0)));
     let (mut session, mut client) = session_channel();
     session.label("Update", Update);
 
-    let init = client.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}");
+    let init = client.send(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"
+    );
     let list = client.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     let none = client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
     session.pump(&mut app);
-    println(match(try_recv(&init)) { Some(t) => t.as_str().contains("\"serverInfo\""), None => false });
-    let tools = match(try_recv(&list)) { Some(t) => t, None => String::new() };
+    println(match(try_recv(&init)) {
+        Some(t) => t.as_str().contains("\"serverInfo\""),
+        None => false
+    });
+    let tools = try_recv(&list) else { String::new() };
     let wanted = ["overview", "explain", "history", "step", "what_if", "why_not", "asm"];
     let mut all_there = true;
-    for(0..7) { k => let named = String::from("\"name\":\"") + wanted[k] + "\""; if(tools.as_str().contains(named.as_str())) { () } else { all_there = false }; };
+    for(0..7) {
+        k =>
+            let named = String::from("\"name\":\"") + wanted[k] + "\"";
+            if(tools.as_str().contains(named.as_str())) { () } else { all_there = false };
+    };
     println(all_there);
     println(match(try_recv(&none)) { Some(_) => false, None => true });
 
-    let emitted = client.call("emit", object(Vec::from_array([("label", jstr("Update")), ("count", jnum(3))])));
+    let emitted = client.call(
+        "emit",
+        object(Vec::from_array([("label", jstr("Update")), ("count", jnum(3))]))
+    );
     session.pump(&mut app);
     println(reply_text(emitted));
     println(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
@@ -95,8 +134,14 @@ fn main() -> i64 {
     let entity = entity_text.as_str();
     let overview = client.call("overview", args(Vec::new()));
     let shown_entity = client.call("entity", args(Vec::from_array([("id", entity)])));
-    let explained = client.call("explain", args(Vec::from_array([("entity", entity), ("component", "Hp")])));
-    let first = client.call("history", args(Vec::from_array([("component", "Hp"), ("condition", "< 48"), ("mode", "first")])));
+    let explained = client.call(
+        "explain",
+        args(Vec::from_array([("entity", entity), ("component", "Hp")]))
+    );
+    let first = client.call(
+        "history",
+        args(Vec::from_array([("component", "Hp"), ("condition", "< 48"), ("mode", "first")]))
+    );
     let stepped = client.call("step", args(Vec::from_array([("label", "Update")])));
     let missing = client.call("entity", args(Vec::from_array([("id", "999v0")])));
     session.pump(&mut app);
@@ -105,7 +150,8 @@ fn main() -> i64 {
     println(overview.as_str().contains("labels you can emit/step: Update"));
     println(reply_text(shown_entity).as_str().contains("Hp = Hp(44)"));
     let explained = reply_text(explained);
-    println(explained.as_str().contains("apply_damage") and { explained.as_str().contains("reads:") } and { explained.as_str().contains("ramp") });
+    println(explained.as_str().contains("apply_damage")
+        and { explained.as_str().contains("reads:") } and { explained.as_str().contains("ramp") });
     let first_text = reply_text(first);
     println(leading(first_text.as_str(), 16));
     let stepped_text = reply_text(stepped);
@@ -113,12 +159,25 @@ fn main() -> i64 {
     println(is_error(missing));
 
     // (With Damage raised, Hp drops further in the edited copy only.)
-    let what_if = client.call("what_if", object(Vec::from_array([("label", jstr("Update")), ("frames", jnum(1)),
-        ("edits", jarr(Vec::from_array([args(Vec::from_array([("entity", entity), ("component", "Damage"), ("field", "0"), ("value", "20")]))])))])));
+    let what_if = client.call("what_if", object(Vec::from_array([
+        ("label", jstr("Update")), ("frames", jnum(1)),
+        (
+            "edits",
+            jarr(Vec::from_array([
+                args(Vec::from_array([
+                    ("entity", entity),
+                    ("component", "Damage"),
+                    ("field", "0"),
+                    ("value", "20")
+                ]))
+            ]))
+        )
+    ])));
     let before = match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 };
     session.pump(&mut app);
     let what_if = reply_text(what_if);
-    println(what_if.as_str().contains("Hp: Hp(") and { what_if.as_str().contains("Damage: Damage(") });
+    println(what_if.as_str().contains("Hp: Hp(")
+        and { what_if.as_str().contains("Damage: Damage(") });
     println(match(app.world.get<Hp>(e)) { Some(h) => h.0 == before, None => false });
     println(what_if.as_str().contains("Hp: Hp(23)"));
 

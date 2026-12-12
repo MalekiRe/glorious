@@ -18,10 +18,8 @@ use std::text::{String};
 use std::fs;
 use std::host::{FileWrite, IoError};
 use std::simd::{U32x4};
-use super::layout::{
-    LayoutArena, Rect, Color, CornerRadius, BorderWidth, RenderCmd, RenderCmdKind,
-    WrappedLine, unpack_text_start, unpack_text_len
-};
+use super::layout::{LayoutArena, Rect, Color, CornerRadius, BorderWidth, RenderCmd, RenderCmdKind,
+    WrappedLine, unpack_text_start, unpack_text_len};
 
 fn fmax(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
 fn fmin(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
@@ -34,20 +32,24 @@ fn fsqrt(x: f32) -> f32 { sqrt(x) }
 
 // ---------------------------------------------------------------- Pixel Packing & SIMD Blending
 
-#[inline(always)] fn div255(x: u32) -> u32 {
+#[inline(always)]
+fn div255(x: u32) -> u32 {
     let t = x + 128u32;
     (t + (t >> 8u32)) >> 8u32
 }
 
-#[inline(always)] fn u32x4_shr(v: U32x4, s: u32) -> U32x4 {
+#[inline(always)]
+fn u32x4_shr(v: U32x4, s: u32) -> U32x4 {
     U32x4::new(v.x >> s, v.y >> s, v.z >> s, v.w >> s)
 }
 
-#[inline(always)] fn u32x4_shl(v: U32x4, s: u32) -> U32x4 {
+#[inline(always)]
+fn u32x4_shl(v: U32x4, s: u32) -> U32x4 {
     U32x4::new(v.x << s, v.y << s, v.z << s, v.w << s)
 }
 
-#[inline(always)] fn div255_u32x4(x: U32x4) -> U32x4 {
+#[inline(always)]
+fn div255_u32x4(x: U32x4) -> U32x4 {
     let t = x.add(U32x4::splat(128u32));
     u32x4_shr(t.add(u32x4_shr(t, 8u32)), 8u32)
 }
@@ -114,7 +116,10 @@ fn blend_span_u32(pixels: &mut Vec<u32>, row: usize, x0: usize, x1: usize, col: 
         let ng = div255_u32x4(v_sg.add(dg.mul(v_inv)));
         let nb = div255_u32x4(v_sb.add(db.mul(v_inv)));
         let na = v_sa.add(div255_u32x4(da.mul(v_inv))).min(mask);
-        let packed = u32x4_shl(na, 24u32).bit_or(u32x4_shl(nr, 16u32)).bit_or(u32x4_shl(ng, 8u32)).bit_or(nb);
+        let packed = u32x4_shl(na, 24u32)
+            .bit_or(u32x4_shl(nr, 16u32))
+            .bit_or(u32x4_shl(ng, 8u32))
+            .bit_or(nb);
         U32x4::store_vec(pixels, off, packed);
         x = x + 4usize
     };
@@ -230,11 +235,20 @@ impl Canvas {
     }
 
     // Anti-aliased SDF rounded rectangle with opaque/translucent interior fast path!
-    pub fn fill_rounded_rect(c: &mut Canvas, rect: Rect, color: Color, radius: CornerRadius, clip: Rect) {
+    pub fn fill_rounded_rect(
+        c: &mut Canvas,
+        rect: Rect,
+        color: Color,
+        radius: CornerRadius,
+        clip: Rect
+    ) {
         if(color.a == 0u8) { () } else {
             let sp = Canvas::span(c, rect, clip);
             if(Span::is_empty(sp)) { () } else {
-                let max_r = fmax(fmax(radius.top_left, radius.top_right), fmax(radius.bottom_left, radius.bottom_right));
+                let max_r = fmax(
+                    fmax(radius.top_left, radius.top_right),
+                    fmax(radius.bottom_left, radius.bottom_right)
+                );
                 let ix0f = fmax(sp.x0 as f32, fceil(rect.x + max_r));
                 let ix1f = fmax(0.0f32, ffloor(rect.x + rect.width - max_r));
                 let inner_x0 = ix0f as usize;
@@ -254,7 +268,8 @@ impl Canvas {
                         and { fy >= rect.y } and { fy + 1.0f32 <= rect.y + rect.height };
                     let mut x = sp.x0;
                     while({ x < sp.x1 }) {
-                        if(interior_row and { x >= inner_x0 } and { x < inner_x1 } and { (x as f32) >= rect.x }) {
+                        if(interior_row and { x >= inner_x0 } and { x < inner_x1 }
+                            and { (x as f32) >= rect.x }) {
                             let end = inner_x1;
                             if(opaque) {
                                 fill_span_u32(&mut c.pixels, row, x, end, val)
@@ -280,7 +295,14 @@ impl Canvas {
     }
 
     // Anti-aliased SDF rounded border (outer minus inner coverage, interior-band skip!)
-    pub fn stroke_rounded_rect(c: &mut Canvas, rect: Rect, bw: BorderWidth, color: Color, radius: CornerRadius, clip: Rect) {
+    pub fn stroke_rounded_rect(
+        c: &mut Canvas,
+        rect: Rect,
+        bw: BorderWidth,
+        color: Color,
+        radius: CornerRadius,
+        clip: Rect
+    ) {
         if(color.a == 0u8) { () } else {
             let bl = bw.left as f32;
             let br = bw.right as f32;
@@ -300,7 +322,10 @@ impl Canvas {
             };
             let sp = Canvas::span(c, rect, clip);
             if(Span::is_empty(sp)) { () } else {
-                let max_r = fmax(fmax(radius.top_left, radius.top_right), fmax(radius.bottom_left, radius.bottom_right));
+                let max_r = fmax(
+                    fmax(radius.top_left, radius.top_right),
+                    fmax(radius.bottom_left, radius.bottom_right)
+                );
                 let band_top = fceil(inner.y + max_r);
                 let band_bot = ffloor(inner.y + inner.height - max_r);
                 let skip_x0 = fmax(0.0f32, fceil(inner.x + max_r)) as usize;
@@ -316,7 +341,8 @@ impl Canvas {
                             x = skip_x1;
                         } else {
                             let fx = x as f32;
-                            let cov = rounded_coverage(rect, radius, fx, fy) - rounded_coverage(inner, ir, fx, fy);
+                            let cov = rounded_coverage(rect, radius, fx, fy)
+                                - rounded_coverage(inner, ir, fx, fy);
                             if(cov > 0.0f32) {
                                 let a = (cov * (color.a as f32) + 0.5f32) as u32;
                                 let p = *Vec::index(&c.pixels, row + x);
@@ -333,7 +359,17 @@ impl Canvas {
     }
 
     // Blend an 8-bit coverage bitmap (glyph) onto the canvas!
-    pub fn blit_glyph(c: &mut Canvas, cov: &Vec<u8>, start: usize, gw: usize, gh: usize, gx: i32, gy: i32, color: Color, clip: Rect) {
+    pub fn blit_glyph(
+        c: &mut Canvas,
+        cov: &Vec<u8>,
+        start: usize,
+        gw: usize,
+        gh: usize,
+        gx: i32,
+        gy: i32,
+        color: Color,
+        clip: Rect
+    ) {
         if(gw == 0 or { gh == 0 } or { color.a == 0u8 }) { () } else {
             let bounds = Rect::new(gx as f32, gy as f32, gw as f32, gh as f32);
             let sp = Canvas::span(c, bounds, clip);
@@ -351,7 +387,11 @@ impl Canvas {
                         if(cv != 0u32) {
                             let alpha = (cv * ca + 127u32) / 255u32;
                             let dst = *Vec::index(&c.pixels, dst_row + px);
-                            *Vec::index_mut(&mut c.pixels, dst_row + px) = blend_argb(dst, color, alpha);
+                            *Vec::index_mut(&mut c.pixels, dst_row + px) = blend_argb(
+                                dst,
+                                color,
+                                alpha
+                            );
                         };
                         px = px + 1
                     };
@@ -375,7 +415,8 @@ fn corner_cov(r: f32, cx: f32, cy: f32, ox: f32, oy: f32) -> f32 {
 }
 
 fn rounded_coverage(rect: Rect, rad: CornerRadius, px: f32, py: f32) -> f32 {
-    let base = overlap_1d(px, rect.x, rect.x + rect.width) * overlap_1d(py, rect.y, rect.y + rect.height);
+    let base = overlap_1d(px, rect.x, rect.x + rect.width)
+        * overlap_1d(py, rect.y, rect.y + rect.height);
     if(base <= 0.0f32) { 0.0f32 } else {
         let cx = px + 0.5f32;
         let cy = py + 0.5f32;
@@ -387,14 +428,38 @@ fn rounded_coverage(rect: Rect, rad: CornerRadius, px: f32, py: f32) -> f32 {
         if(rad.top_left > 0.0f32 and { cx < left + rad.top_left } and { cy < top + rad.top_left }) {
             c = fmin(c, corner_cov(rad.top_left, cx, cy, left + rad.top_left, top + rad.top_left));
         } else {
-            if(rad.top_right > 0.0f32 and { cx > right - rad.top_right } and { cy < top + rad.top_right }) {
-                c = fmin(c, corner_cov(rad.top_right, cx, cy, right - rad.top_right, top + rad.top_right));
+            if(rad.top_right > 0.0f32 and { cx > right - rad.top_right }
+                and { cy < top + rad.top_right }) {
+                c = fmin(
+                    c,
+                    corner_cov(rad.top_right, cx, cy, right - rad.top_right, top + rad.top_right)
+                );
             } else {
-                if(rad.bottom_left > 0.0f32 and { cx < left + rad.bottom_left } and { cy > bot - rad.bottom_left }) {
-                    c = fmin(c, corner_cov(rad.bottom_left, cx, cy, left + rad.bottom_left, bot - rad.bottom_left));
+                if(rad.bottom_left > 0.0f32 and { cx < left + rad.bottom_left }
+                    and { cy > bot - rad.bottom_left }) {
+                    c = fmin(
+                        c,
+                        corner_cov(
+                            rad.bottom_left,
+                            cx,
+                            cy,
+                            left + rad.bottom_left,
+                            bot - rad.bottom_left
+                        )
+                    );
                 } else {
-                    if(rad.bottom_right > 0.0f32 and { cx > right - rad.bottom_right } and { cy > bot - rad.bottom_right }) {
-                        c = fmin(c, corner_cov(rad.bottom_right, cx, cy, right - rad.bottom_right, bot - rad.bottom_right));
+                    if(rad.bottom_right > 0.0f32 and { cx > right - rad.bottom_right }
+                        and { cy > bot - rad.bottom_right }) {
+                        c = fmin(
+                            c,
+                            corner_cov(
+                                rad.bottom_right,
+                                cx,
+                                cy,
+                                right - rad.bottom_right,
+                                bot - rad.bottom_right
+                            )
+                        );
                     };
                 }
             }
@@ -410,7 +475,8 @@ fn rounded_coverage(rect: Rect, rad: CornerRadius, px: f32, py: f32) -> f32 {
 // =========================================================================
 
 fn pack8(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64) -> u64 {
-    (((((((r0 * 256u64 + r1) * 256u64 + r2) * 256u64 + r3) * 256u64 + r4) * 256u64 + r5) * 256u64 + r6) * 256u64 + r7)
+    (((((((r0 * 256u64 + r1) * 256u64 + r2) * 256u64 + r3) * 256u64 + r4) * 256u64 + r5) * 256u64
+        + r6) * 256u64 + r7)
 }
 
 fn builtin_glyph_bits(code: u32) -> u64 {
@@ -525,7 +591,8 @@ pub fn decode_utf8_at(buf: &Vec<u8>, pos: usize, end: usize) -> (u32, usize) {
         let b1 = *Vec::index(buf, pos + 1usize);
         let b2 = *Vec::index(buf, pos + 2usize);
         let b3 = *Vec::index(buf, pos + 3usize);
-        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 } and { bit_and(b3, 192u8) == 128u8 }) {
+        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 }
+            and { bit_and(b3, 192u8) == 128u8 }) {
             let cp = bit_or(
                 bit_or(shl((bit_and(b0, 7u8)) as u32, 18), shl((bit_and(b1, 63u8)) as u32, 12)),
                 bit_or(shl((bit_and(b2, 63u8)) as u32, 6), (bit_and(b3, 63u8)) as u32)
@@ -537,7 +604,17 @@ pub fn decode_utf8_at(buf: &Vec<u8>, pos: usize, end: usize) -> (u32, usize) {
     }
 }
 
-pub fn draw_builtin_text(c: &mut Canvas, buf: &Vec<u8>, start: usize, len: usize, x: f32, y: f32, font_size: f32, color: Color, clip: Rect) {
+pub fn draw_builtin_text(
+    c: &mut Canvas,
+    buf: &Vec<u8>,
+    start: usize,
+    len: usize,
+    x: f32,
+    y: f32,
+    font_size: f32,
+    color: Color,
+    clip: Rect
+) {
     let cell_w = fmax(4.0f32, font_size * 0.5f32);
     let cell_h = fmax(8.0f32, font_size);
     let y_pad = (font_size * 1.25f32 - cell_h) * 0.5f32;
@@ -570,7 +647,11 @@ pub fn draw_builtin_text(c: &mut Canvas, buf: &Vec<u8>, start: usize, len: usize
                         let bit_shift = 7 - col_idx;
                         if(((row_byte >> (bit_shift as i64)) & 1) != 0) {
                             let dst = *Vec::index(&c.pixels, dst_row + px);
-                            *Vec::index_mut(&mut c.pixels, dst_row + px) = blend_argb(dst, color, color.a as u32);
+                            *Vec::index_mut(&mut c.pixels, dst_row + px) = blend_argb(
+                                dst,
+                                color,
+                                color.a as u32
+                            );
                             c.touched = c.touched + 1u64;
                         };
                         px = px + 1
@@ -638,17 +719,32 @@ impl TtfFont {
                 let mut loca_off = 0usize;
                 let mut glyf_off = 0usize;
                 let mut cmap_off = 0usize;
-                for(0..num_tables) { i =>
-                    let rec = 12 + i * 16;
-                    let off = read_u32_be(&data, rec + 8) as usize;
-                    if(tag_eq(&data, rec, 104u8, 101u8, 97u8, 100u8)) { head_off = off }; // 'head'
-                    if(tag_eq(&data, rec, 104u8, 104u8, 101u8, 97u8)) { hhea_off = off }; // 'hhea'
-                    if(tag_eq(&data, rec, 109u8, 97u8, 120u8, 112u8)) { maxp_off = off }; // 'maxp'
-                    if(tag_eq(&data, rec, 104u8, 109u8, 116u8, 120u8)) { hmtx_off = off }; // 'hmtx'
-                    if(tag_eq(&data, rec, 108u8, 111u8, 99u8, 97u8)) { loca_off = off };  // 'loca'
-                    if(tag_eq(&data, rec, 103u8, 108u8, 121u8, 102u8)) { glyf_off = off }; // 'glyf'
-                    if(tag_eq(&data, rec, 99u8, 109u8, 97u8, 112u8)) { cmap_off = off };  // 'cmap'
-};
+                for(0..num_tables) {
+                    i =>
+                        let rec = 12 + i * 16;
+                        let off = read_u32_be(&data, rec + 8) as usize;
+                        if(tag_eq(&data, rec, 104u8, 101u8, 97u8, 100u8)) {
+                            head_off = off
+                        }; // 'head'
+                        if(tag_eq(&data, rec, 104u8, 104u8, 101u8, 97u8)) {
+                            hhea_off = off
+                        }; // 'hhea'
+                        if(tag_eq(&data, rec, 109u8, 97u8, 120u8, 112u8)) {
+                            maxp_off = off
+                        }; // 'maxp'
+                        if(tag_eq(&data, rec, 104u8, 109u8, 116u8, 120u8)) {
+                            hmtx_off = off
+                        }; // 'hmtx'
+                        if(tag_eq(&data, rec, 108u8, 111u8, 99u8, 97u8)) {
+                            loca_off = off
+                        }; // 'loca'
+                        if(tag_eq(&data, rec, 103u8, 108u8, 121u8, 102u8)) {
+                            glyf_off = off
+                        }; // 'glyf'
+                        if(tag_eq(&data, rec, 99u8, 109u8, 97u8, 112u8)) {
+                            cmap_off = off
+                        }; // 'cmap'
+                };
                 if(head_off == 0 or { hhea_off == 0 } or { maxp_off == 0 } or { hmtx_off == 0 }
                     or { loca_off == 0 } or { glyf_off == 0 } or { cmap_off == 0 }) {
                     None
@@ -664,18 +760,20 @@ impl TtfFont {
                     // Find cmap format 4 subtable (prefer platform 3 encoding 1, fallback platform 0)
                     let num_sub = read_u16_be(&data, cmap_off + 2) as usize;
                     let mut cmap_sub = 0usize;
-                    for(0..num_sub) { si =>
-                        let srec = cmap_off + 4 + si * 8;
-                        let plat = read_u16_be(&data, srec);
-                        let enc = read_u16_be(&data, srec + 2);
-                        let rel = read_u32_be(&data, srec + 4) as usize;
-                        let sub_off = cmap_off + rel;
-                        if(sub_off + 2 <= n and { read_u16_be(&data, sub_off) == 4u16 }) {
-                            if((plat == 3u16 and { enc == 1u16 }) or { cmap_sub == 0 and { plat == 0u16 } }) {
-                                cmap_sub = sub_off;
-                            }
-                        };
-};
+                    for(0..num_sub) {
+                        si =>
+                            let srec = cmap_off + 4 + si * 8;
+                            let plat = read_u16_be(&data, srec);
+                            let enc = read_u16_be(&data, srec + 2);
+                            let rel = read_u32_be(&data, srec + 4) as usize;
+                            let sub_off = cmap_off + rel;
+                            if(sub_off + 2 <= n and { read_u16_be(&data, sub_off) == 4u16 }) {
+                                if((plat == 3u16 and { enc == 1u16 })
+                                    or { cmap_sub == 0 and { plat == 0u16 } }) {
+                                    cmap_sub = sub_off;
+                                }
+                            };
+                    };
                     if(cmap_sub == 0) { None } else {
                         Some(TtfFont {
                             data: data,
@@ -706,7 +804,8 @@ impl TtfFont {
     }
 
     pub fn line_height(font: &TtfFont, size_px: f32) -> f32 {
-        ((font.ascender as f32) - (font.descender as f32) + (font.line_gap as f32)) * TtfFont::scale(font, size_px)
+        ((font.ascender as f32) - (font.descender as f32) + (font.line_gap as f32))
+            * TtfFont::scale(font, size_px)
     }
 
     // cmap Format 4 lookup: Unicode BMP codepoint -> glyph ID!
@@ -720,35 +819,36 @@ impl TtfFont {
             let delta_base = start_base + seg_count_x2;
             let range_base = delta_base + seg_count_x2;
             let c = cp as u16;
-            let mut found = 0u16;
-            let mut done = false;
-            let mut i = 0;
-            while({ i < seg_count and { not(done) } }) {
-                let end_c = read_u16_be(&font.data, end_base + i * 2);
-                if(c <= end_c) {
-                    let start_c = read_u16_be(&font.data, start_base + i * 2);
-                    if(c >= start_c) {
-                        let delta = read_i16_be(&font.data, delta_base + i * 2) as i32;
-                        let roff = read_u16_be(&font.data, range_base + i * 2) as usize;
-                        if(roff == 0) {
-                            let gid = ((c as i32) + delta) % 65536i32;
-                            found = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
-                        } else {
-                            let idx_off = range_base + i * 2 + roff + ((c - start_c) as usize) * 2;
-                            if(idx_off + 2 <= Vec::len(&font.data)) {
-                                let raw = read_u16_be(&font.data, idx_off) as i32;
-                                if(raw != 0i32) {
-                                    let gid = (raw + delta) % 65536i32;
-                                    found = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
+            for(0..seg_count) {
+                i =>
+                    let end_c = read_u16_be(&font.data, end_base + i * 2);
+                    if(c <= end_c) {
+                        let start_c = read_u16_be(&font.data, start_base + i * 2);
+                        if(c >= start_c) {
+                            let delta = read_i16_be(&font.data, delta_base + i * 2) as i32;
+                            let roff = read_u16_be(&font.data, range_base + i * 2) as usize;
+                            if(roff == 0) {
+                                let gid = ((c as i32) + delta) % 65536i32;
+                                let g = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
+                                return(g, @glyph_id)
+                            } else {
+                                let idx_off = range_base + i * 2 + roff
+                                    + ((c - start_c) as usize) * 2;
+                                if(idx_off + 2 <= Vec::len(&font.data)) {
+                                    let raw = read_u16_be(&font.data, idx_off) as i32;
+                                    if(raw != 0i32) {
+                                        let gid = (raw + delta) % 65536i32;
+                                        let g = (if(gid < 0i32) { gid + 65536i32 }
+                                        else { gid }) as u16;
+                                        return(g, @glyph_id)
+                                    };
                                 };
-                            };
-                        }
+                            }
+                        };
+                        return(0u16, @glyph_id)
                     };
-                    done = true;
-                };
-                i = i + 1
             };
-            found
+            0u16
         }
     }
 
@@ -760,7 +860,10 @@ impl TtfFont {
         aw * TtfFont::scale(font, size_px)
     }
 
-    pub fn measure_slice(font: &TtfFont, buf: &Vec<u8>, start: usize, len: usize, size_px: f32) -> (f32, f32) {
+    pub fn measure_slice(font: &TtfFont, buf: &Vec<u8>, start: usize, len: usize, size_px: f32) -> (
+        f32,
+        f32
+    ) {
         let mut w = 0.0f32;
         let end = start + len;
         let mut pos = start;
@@ -817,7 +920,7 @@ impl ScanRaster {
 
     fn add_cell(r: &mut ScanRaster, idx: i64, val: f32) {
         let last = (Vec::len(&r.accum) as i64) - 1;
-        let ci = if(idx < 0) { 0usize } else { if(idx > last) { last as usize } else { idx as usize } };
+        let ci = if(idx < 0) { 0usize } else if(idx > last) { last as usize } else { idx as usize };
         let prev = *Vec::index(&r.accum, ci);
         *Vec::index_mut(&mut r.accum, ci) = prev + val;
     }
@@ -902,16 +1005,25 @@ impl ScanRaster {
     pub fn emit_coverage(r: &ScanRaster, out: &mut Vec<u8>) {
         let total = r.width * r.height;
         let mut sum = 0.0f32;
-        for(0..total) { i =>
-            sum = sum + *Vec::index(&r.accum, i);
-            let c = fmin(1.0f32, fabs(sum));
-            Vec::push(out, (c * 255.0f32 + 0.5f32) as u8);
-}
+        for(0..total) {
+            i =>
+                sum = sum + *Vec::index(&r.accum, i);
+                let c = fmin(1.0f32, fabs(sum));
+                Vec::push(out, (c * 255.0f32 + 0.5f32) as u8);
+        }
     }
 }
 
 // Outline a TrueType simple glyph (and compound glyphs via recursion depth <= 2)
-fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, raster: &mut ScanRaster, depth: usize) {
+fn outline_ttf_glyph(
+    font: &TtfFont,
+    gid: u16,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    raster: &mut ScanRaster,
+    depth: usize
+) {
     if(depth > 2) { () } else {
         let (r0, r1) = TtfFont::glyf_range(font, gid);
         if(r1 <= r0 + 10) { () } else {
@@ -920,9 +1032,10 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
             if(n_contours >= 0i16) {
                 let nc = n_contours as usize;
                 let mut ends = Vec::with_capacity(nc);
-                for(0..nc) { ci =>
-                    Vec::push(&mut ends, read_u16_be(&font.data, base + 10 + ci * 2) as usize);
-};
+                for(0..nc) {
+                    ci =>
+                        Vec::push(&mut ends, read_u16_be(&font.data, base + 10 + ci * 2) as usize);
+                };
                 if(nc == 0) { () } else {
                     let n_pts = *Vec::index(&ends, nc - 1) + 1;
                     let instr_off = base + 10 + nc * 2;
@@ -947,99 +1060,104 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                     // Unpack X coordinates
                     let mut xs = Vec::with_capacity(n_pts);
                     let mut cur_x = 0i32;
-                    for(0..n_pts) { pi =>
-                        let f = (*Vec::index(&flags, pi)) as i64;
-                        let x_short = (f & 2) != 0;
-                        let x_same = (f & 16) != 0;
-                        if(x_short) {
-                            let b = (*Vec::index(&font.data, p)) as i32;
-                            p = p + 1;
-                            cur_x = if(x_same) { cur_x + b } else { cur_x - b };
-                        } else {
-                            if(not(x_same)) {
-                                let d = read_i16_be(&font.data, p) as i32;
-                                p = p + 2;
-                                cur_x = cur_x + d;
+                    for(0..n_pts) {
+                        pi =>
+                            let f = (*Vec::index(&flags, pi)) as i64;
+                            let x_short = (f & 2) != 0;
+                            let x_same = (f & 16) != 0;
+                            if(x_short) {
+                                let b = (*Vec::index(&font.data, p)) as i32;
+                                p = p + 1;
+                                cur_x = if(x_same) { cur_x + b } else { cur_x - b };
+                            } else {
+                                if(not(x_same)) {
+                                    let d = read_i16_be(&font.data, p) as i32;
+                                    p = p + 2;
+                                    cur_x = cur_x + d;
+                                };
                             };
-                        };
-                        Vec::push(&mut xs, cur_x);
-};
+                            Vec::push(&mut xs, cur_x);
+                    };
                     // Unpack Y coordinates
                     let mut ys = Vec::with_capacity(n_pts);
                     let mut cur_y = 0i32;
-                    for(0..n_pts) { pi =>
-                        let f = (*Vec::index(&flags, pi)) as i64;
-                        let y_short = (f & 4) != 0;
-                        let y_same = (f & 32) != 0;
-                        if(y_short) {
-                            let b = (*Vec::index(&font.data, p)) as i32;
-                            p = p + 1;
-                            cur_y = if(y_same) { cur_y + b } else { cur_y - b };
-                        } else {
-                            if(not(y_same)) {
-                                let d = read_i16_be(&font.data, p) as i32;
-                                p = p + 2;
-                                cur_y = cur_y + d;
+                    for(0..n_pts) {
+                        pi =>
+                            let f = (*Vec::index(&flags, pi)) as i64;
+                            let y_short = (f & 4) != 0;
+                            let y_same = (f & 32) != 0;
+                            if(y_short) {
+                                let b = (*Vec::index(&font.data, p)) as i32;
+                                p = p + 1;
+                                cur_y = if(y_same) { cur_y + b } else { cur_y - b };
+                            } else {
+                                if(not(y_same)) {
+                                    let d = read_i16_be(&font.data, p) as i32;
+                                    p = p + 2;
+                                    cur_y = cur_y + d;
+                                };
                             };
-                        };
-                        Vec::push(&mut ys, cur_y);
-};
+                            Vec::push(&mut ys, cur_y);
+                    };
 
                     // Trace each contour with implied on-curve midpoints!
                     let mut cstart = 0usize;
-                    for(0usize..nc) { ci =>
-                        let cend = *Vec::index(&ends, ci);
-                        let clen = cend - cstart + 1;
-                        if(clen >= 2) {
-                            let pt_of = fn(idx: usize) -> Pt {
-                                let gx = (*Vec::index(&xs, idx)) as f32;
-                                let gy = (*Vec::index(&ys, idx)) as f32;
-                                Pt::new(gx * scale + dx, (0.0f32 - gy) * scale + dy)
-                            };
-                            let on_of = fn(idx: usize) -> Bool {
-                                (((*Vec::index(&flags, idx)) as i64) & 1) != 0
-                            };
-                            let p_first = pt_of(cstart);
-                            let p_last = pt_of(cend);
-                            let on_first = on_of(cstart);
-                            let on_last = on_of(cend);
-                            let start_pt = if(on_first) { p_first }
-                                else { if(on_last) { p_last } else { Pt::lerp(p_last, 0.5f32, p_first) } };
-                            let mut cur = start_pt;
-                            let mut has_ctrl = false;
-                            let mut ctrl = start_pt;
-                            let first_i = if(on_first) { 1usize } else { 0usize };
-                            let mut step = first_i;
-                            while({ step < clen }) {
-                                let idx = cstart + step;
-                                let pt = pt_of(idx);
-                                if(on_of(idx)) {
-                                    if(has_ctrl) {
-                                        ScanRaster::quad(raster, cur, ctrl, pt);
-                                        has_ctrl = false;
-                                    } else {
-                                        ScanRaster::line(raster, cur, pt);
-                                    };
-                                    cur = pt;
-                                } else {
-                                    if(has_ctrl) {
-                                        let mid = Pt::lerp(ctrl, 0.5f32, pt);
-                                        ScanRaster::quad(raster, cur, ctrl, mid);
-                                        cur = mid;
-                                    };
-                                    ctrl = pt;
-                                    has_ctrl = true;
+                    for(0usize..nc) {
+                        ci =>
+                            let cend = *Vec::index(&ends, ci);
+                            let clen = cend - cstart + 1;
+                            if(clen >= 2) {
+                                let pt_of = fn(idx: usize) -> Pt {
+                                    let gx = (*Vec::index(&xs, idx)) as f32;
+                                    let gy = (*Vec::index(&ys, idx)) as f32;
+                                    Pt::new(gx * scale + dx, (0.0f32 - gy) * scale + dy)
                                 };
-                                step = step + 1
+                                let on_of = fn(idx: usize) -> Bool {
+                                    (((*Vec::index(&flags, idx)) as i64) & 1) != 0
+                                };
+                                let p_first = pt_of(cstart);
+                                let p_last = pt_of(cend);
+                                let on_first = on_of(cstart);
+                                let on_last = on_of(cend);
+                                let start_pt = if(on_first) { p_first }
+                                else if(on_last) { p_last } else {
+                                    Pt::lerp(p_last, 0.5f32, p_first)
+                                };
+                                let mut cur = start_pt;
+                                let mut has_ctrl = false;
+                                let mut ctrl = start_pt;
+                                let first_i = if(on_first) { 1usize } else { 0usize };
+                                let mut step = first_i;
+                                while({ step < clen }) {
+                                    let idx = cstart + step;
+                                    let pt = pt_of(idx);
+                                    if(on_of(idx)) {
+                                        if(has_ctrl) {
+                                            ScanRaster::quad(raster, cur, ctrl, pt);
+                                            has_ctrl = false;
+                                        } else {
+                                            ScanRaster::line(raster, cur, pt);
+                                        };
+                                        cur = pt;
+                                    } else {
+                                        if(has_ctrl) {
+                                            let mid = Pt::lerp(ctrl, 0.5f32, pt);
+                                            ScanRaster::quad(raster, cur, ctrl, mid);
+                                            cur = mid;
+                                        };
+                                        ctrl = pt;
+                                        has_ctrl = true;
+                                    };
+                                    step = step + 1
+                                };
+                                if(has_ctrl) {
+                                    ScanRaster::quad(raster, cur, ctrl, start_pt);
+                                } else {
+                                    ScanRaster::line(raster, cur, start_pt);
+                                };
                             };
-                            if(has_ctrl) {
-                                ScanRaster::quad(raster, cur, ctrl, start_pt);
-                            } else {
-                                ScanRaster::line(raster, cur, start_pt);
-                            };
-                        };
-                        cstart = cend + 1;
-}
+                            cstart = cend + 1;
+                    }
                 }
             } else {
                 // Compound glyph: iterate component references
@@ -1057,14 +1175,20 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                         let a1 = read_i16_be(&font.data, p);
                         let a2 = read_i16_be(&font.data, p + 2);
                         p = p + 4;
-                        if(args_xy) { ox = (a1 as f32) * scale; oy = (0.0f32 - (a2 as f32)) * scale };
+                        if(args_xy) {
+                            ox = (a1 as f32) * scale;
+                            oy = (0.0f32 - (a2 as f32)) * scale
+                        };
                     } else {
                         let b1 = (*Vec::index(&font.data, p)) as i32;
                         let b2 = (*Vec::index(&font.data, p + 1)) as i32;
                         p = p + 2;
                         let s1 = if(b1 >= 128i32) { b1 - 256i32 } else { b1 };
                         let s2 = if(b2 >= 128i32) { b2 - 256i32 } else { b2 };
-                        if(args_xy) { ox = (s1 as f32) * scale; oy = (0.0f32 - (s2 as f32)) * scale };
+                        if(args_xy) {
+                            ox = (s1 as f32) * scale;
+                            oy = (0.0f32 - (s2 as f32)) * scale
+                        };
                     };
                     if((cflags & 8) != 0) { p = p + 2 }
                     else if((cflags & 64) != 0) { p = p + 4 }
@@ -1114,9 +1238,17 @@ impl GlyphCache {
         }
     }
 
-    pub fn get_or_raster(cache: &mut GlyphCache, font: &TtfFont, font_id: u16, gid: u16, size_px: u16, subpixel: u8) -> CachedGlyph {
+    pub fn get_or_raster(
+        cache: &mut GlyphCache,
+        font: &TtfFont,
+        font_id: u16,
+        gid: u16,
+        size_px: u16,
+        subpixel: u8
+    ) -> CachedGlyph {
         cache.clock = cache.clock + 1u64;
-        let key = (((font_id as u64) * 65536u64 + (gid as u64)) * 65536u64 + (size_px as u64)) * 4u64 + ((subpixel % 4u8) as u64);
+        let key = (((font_id as u64) * 65536u64 + (gid as u64)) * 65536u64 + (size_px as u64))
+            * 4u64 + ((subpixel % 4u8) as u64);
         let n = Vec::len(&cache.entries);
         let mut i = 0;
         let mut found = n;
@@ -1145,7 +1277,15 @@ impl GlyphCache {
             };
             let (r0, r1) = TtfFont::glyf_range(font, gid);
             let glyph = if(r1 <= r0 + 10) {
-                CachedGlyph { key: key, width: 0, height: 0, left: 0i32, top: 0i32, start: 0, last_used: cache.clock }
+                CachedGlyph {
+                    key: key,
+                    width: 0,
+                    height: 0,
+                    left: 0i32,
+                    top: 0i32,
+                    start: 0,
+                    last_used: cache.clock
+                }
             } else {
                 let base = font.glyf_off + r0;
                 let xmin = read_i16_be(&font.data, base + 2) as f32;
@@ -1176,7 +1316,22 @@ impl GlyphCache {
     }
 }
 
-pub fn draw_ttf_text(c: &mut Canvas, font: &TtfFont, cache: &mut GlyphCache, buf: &Vec<u8>, start: usize, len: usize, x: f32, y: f32, line_h: f32, font_id: u16, font_size: f32, letter_spacing: f32, color: Color, clip: Rect) {
+pub fn draw_ttf_text(
+    c: &mut Canvas,
+    font: &TtfFont,
+    cache: &mut GlyphCache,
+    buf: &Vec<u8>,
+    start: usize,
+    len: usize,
+    x: f32,
+    y: f32,
+    line_h: f32,
+    font_id: u16,
+    font_size: f32,
+    letter_spacing: f32,
+    color: Color,
+    clip: Rect
+) {
     let sz_u16 = fmax(1.0f32, fround(font_size)) as u16;
     let asc = TtfFont::ascent(font, font_size);
     let nat = TtfFont::line_height(font, font_size);
@@ -1194,7 +1349,17 @@ pub fn draw_ttf_text(c: &mut Canvas, font: &TtfFont, cache: &mut GlyphCache, buf
         let sub = fmin(3.0f32, ffloor(frac * 4.0f32)) as u8;
         let g = GlyphCache::get_or_raster(cache, font, font_id, gid, sz_u16, sub);
         if(g.width > 0 and { g.height > 0 }) {
-            Canvas::blit_glyph(c, &cache.pixels, g.start, g.width, g.height, (px as i32) + g.left, baseline + g.top, color, clip);
+            Canvas::blit_glyph(
+                c,
+                &cache.pixels,
+                g.start,
+                g.width,
+                g.height,
+                (px as i32) + g.left,
+                baseline + g.top,
+                color,
+                clip
+            );
         };
         pen = pen + adv + letter_spacing;
         pos = pos + step
@@ -1226,50 +1391,109 @@ pub fn paint_cmds_damaged(
     let mut skipped = 0u64;
     let dn = Vec::len(dirty_rects);
     let cn = Vec::len(cmds);
-    for(0..dn) { di =>
-        let raw_area = *Vec::index(dirty_rects, di);
-        let sp = Canvas::span(canvas, raw_area, raw_area);
-        if(not(Span::is_empty(sp))) {
-            let area = Rect::new(sp.x0 as f32, sp.y0 as f32, (sp.x1 - sp.x0) as f32, (sp.y1 - sp.y0) as f32);
-            Canvas::clear_span(canvas, sp, clear);
-            let clip_guard = Canvas::push_clip(canvas, area);
-            for(0..cn) { ci =>
-                let cmd = *Vec::index(cmds, ci);
-                match(cmd.kind) {
-                    RenderCmdKind::ScissorStart => (),
-                    RenderCmdKind::ScissorEnd => (),
-                    _ =>
-                        let eff_clip = Rect::intersect(cmd.clip, area);
-                        if(Rect::is_empty(Rect::intersect(cmd.rect, eff_clip))) {
-                            skipped = skipped + 1u64;
-                        } else {
-                            drawn = drawn + 1u64;
-                            match(cmd.kind) {
-                                RenderCmdKind::Rect { color, radius } =>
-                                    Canvas::fill_rounded_rect(canvas, cmd.rect, color, radius, eff_clip),
-                                RenderCmdKind::Border { color, width, radius } =>
-                                    Canvas::stroke_rounded_rect(canvas, cmd.rect, width, color, radius, eff_clip),
-                                RenderCmdKind::Overlay { color } =>
-                                    Canvas::fill_rounded_rect(canvas, cmd.rect, color, CornerRadius::zero(), eff_clip),
-                                RenderCmdKind::Text { elem_idx, line, color, font_id, font_size, letter_spacing } =>
-                                    let (tstart, _) = LayoutArena::text_range(arena, elem_idx);
-                                    let bytes = LayoutArena::text_bytes(arena);
-                                    match(ttf_opt) {
-                                        Some(font) =>
-                                            draw_ttf_text(canvas, font, cache, bytes, tstart + line.start, line.len,
-                                                cmd.rect.x, cmd.rect.y, cmd.rect.height, font_id, font_size, letter_spacing, color, eff_clip),
-                                        None =>
-                                            draw_builtin_text(canvas, bytes, tstart + line.start, line.len,
-                                                cmd.rect.x, cmd.rect.y, font_size, color, eff_clip)
-                                    },
-                                _ => ()
-                            }
-                        }
+    for(0..dn) {
+        di =>
+            let raw_area = *Vec::index(dirty_rects, di);
+            let sp = Canvas::span(canvas, raw_area, raw_area);
+            if(not(Span::is_empty(sp))) {
+                let area = Rect::new(
+                    sp.x0 as f32,
+                    sp.y0 as f32,
+                    (sp.x1 - sp.x0) as f32,
+                    (sp.y1 - sp.y0) as f32
+                );
+                Canvas::clear_span(canvas, sp, clear);
+                let clip_guard = Canvas::push_clip(canvas, area);
+                for(0..cn) {
+                    ci =>
+                        let cmd = *Vec::index(cmds, ci);
+                        match(cmd.kind) {
+                            RenderCmdKind::ScissorStart => (),
+                            RenderCmdKind::ScissorEnd => (),
+                            _ =>
+                                let eff_clip = Rect::intersect(cmd.clip, area);
+                                if(Rect::is_empty(Rect::intersect(cmd.rect, eff_clip))) {
+                                    skipped = skipped + 1u64;
+                                } else {
+                                    drawn = drawn + 1u64;
+                                    match(cmd.kind) {
+                                        RenderCmdKind::Rect { color, radius } =>
+                                            Canvas::fill_rounded_rect(
+                                                canvas,
+                                                cmd.rect,
+                                                color,
+                                                radius,
+                                                eff_clip
+                                            ),
+                                        RenderCmdKind::Border { color, width, radius } =>
+                                            Canvas::stroke_rounded_rect(
+                                                canvas,
+                                                cmd.rect,
+                                                width,
+                                                color,
+                                                radius,
+                                                eff_clip
+                                            ),
+                                        RenderCmdKind::Overlay { color } =>
+                                            Canvas::fill_rounded_rect(
+                                                canvas,
+                                                cmd.rect,
+                                                color,
+                                                CornerRadius::zero(),
+                                                eff_clip
+                                            ),
+                                        RenderCmdKind::Text {
+                                            elem_idx,
+                                            line,
+                                            color,
+                                            font_id,
+                                            font_size,
+                                            letter_spacing
+                                        } =>
+                                            let (tstart, _) = LayoutArena::text_range(
+                                                arena,
+                                                elem_idx
+                                            );
+                                            let bytes = LayoutArena::text_bytes(arena);
+                                            match(ttf_opt) {
+                                                Some(font) =>
+                                                    draw_ttf_text(
+                                                        canvas,
+                                                        font,
+                                                        cache,
+                                                        bytes,
+                                                        tstart + line.start,
+                                                        line.len,
+                                                        cmd.rect.x,
+                                                        cmd.rect.y,
+                                                        cmd.rect.height,
+                                                        font_id,
+                                                        font_size,
+                                                        letter_spacing,
+                                                        color,
+                                                        eff_clip
+                                                    ),
+                                                None =>
+                                                    draw_builtin_text(
+                                                        canvas,
+                                                        bytes,
+                                                        tstart + line.start,
+                                                        line.len,
+                                                        cmd.rect.x,
+                                                        cmd.rect.y,
+                                                        font_size,
+                                                        color,
+                                                        eff_clip
+                                                    )
+                                            },
+                                        _ => ()
+                                    }
+                                }
+                        };
                 };
-};
-            Canvas::pop_clip(canvas, clip_guard);
-        };
-};
+                Canvas::pop_clip(canvas, clip_guard);
+            };
+    };
     PaintStats {
         cmds_drawn: drawn,
         cmds_skipped: skipped,
@@ -1322,14 +1546,16 @@ pub fn write_ppm(path: &str, canvas: &Canvas) -> Result<(), IoError> / {FileWrit
     Vec::push(&mut out, 53u8); // '5'
     Vec::push(&mut out, 53u8); // '5'
     Vec::push(&mut out, 10u8); // '\n'
-    for(0..canvas.height) { y =>
-        let row = y * canvas.stride;
-        for(0..canvas.width) { x =>
-            let p = *Vec::index(&canvas.pixels, row + x);
-            Vec::push(&mut out, ((p / 65536u32) % 256u32) as u8);
-            Vec::push(&mut out, ((p / 256u32) % 256u32) as u8);
-            Vec::push(&mut out, (p % 256u32) as u8);
-};
-};
+    for(0..canvas.height) {
+        y =>
+            let row = y * canvas.stride;
+            for(0..canvas.width) {
+                x =>
+                    let p = *Vec::index(&canvas.pixels, row + x);
+                    Vec::push(&mut out, ((p / 65536u32) % 256u32) as u8);
+                    Vec::push(&mut out, ((p / 256u32) % 256u32) as u8);
+                    Vec::push(&mut out, (p % 256u32) as u8);
+            };
+    };
     fs::write(path, Vec::as_slice(&out))
 }

@@ -243,10 +243,13 @@ impl Keys {
     }
 
     fn derive(k: &Keys) -> Modifiers {
-        let shift = Keys::pressed(k, KeyCode::LEFT_SHIFT) or { Keys::pressed(k, KeyCode::RIGHT_SHIFT) };
-        let control = Keys::pressed(k, KeyCode::LEFT_CONTROL) or { Keys::pressed(k, KeyCode::RIGHT_CONTROL) };
+        let shift = Keys::pressed(k, KeyCode::LEFT_SHIFT)
+            or { Keys::pressed(k, KeyCode::RIGHT_SHIFT) };
+        let control = Keys::pressed(k, KeyCode::LEFT_CONTROL)
+            or { Keys::pressed(k, KeyCode::RIGHT_CONTROL) };
         let alt = Keys::pressed(k, KeyCode::LEFT_ALT) or { Keys::pressed(k, KeyCode::RIGHT_ALT) };
-        let super_ = Keys::pressed(k, KeyCode::LEFT_SUPER) or { Keys::pressed(k, KeyCode::RIGHT_SUPER) };
+        let super_ = Keys::pressed(k, KeyCode::LEFT_SUPER)
+            or { Keys::pressed(k, KeyCode::RIGHT_SUPER) };
         Modifiers { shift: shift, control: control, alt: alt, super_: super_ }
     }
 
@@ -274,20 +277,13 @@ impl Keys {
     // Release one held key (lowest evdev code first), updating modifiers.
     // Used when keyboard focus leaves so no key stays stuck down.
     pub fn release_one(k: &mut Keys) -> Option<KeyCode> {
-        let mut found = false;
-        let mut out = KeyCode::new(0u16);
-        let mut wi = 0usize;
-        while({ wi < 12usize and { not(found) } }) {
-            let w = k.pressed_words[wi];
-            if(w != 0u64) {
-                let bit = ctz64(w);
-                out = KeyCode::new((wi * 64usize + bit) as u16);
-                let _ = Keys::set(k, out, false);
-                found = true
-            };
-            wi = wi + 1usize
+        let wi = find_idx(12usize) { i => k.pressed_words[i] != 0u64 } else {
+            return(None, @release_one)
         };
-        if(found) { Some(out) } else { None }
+        let bit = ctz64(k.pressed_words[wi]);
+        let out = KeyCode::new((wi * 64usize + bit) as u16);
+        let _ = Keys::set(k, out, false);
+        Some(out)
     }
 }
 

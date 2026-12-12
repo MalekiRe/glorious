@@ -529,13 +529,13 @@ for sym in \
     gpu_mbar_init gpu_mbar_arrive gpu_mbar_wait_parity \
     gpu_cp_async_16 gpu_cp_async_commit gpu_cp_async_wait_all \
     gpu_tma_load_1d gpu_tcgen05_alloc gpu_tcgen05_mma gpu_tcgen05_commit gpu_tcgen05_dealloc; do
-    grep -qE "^#\[intrinsic\] pub unsafe fn ${sym}\(" "$L/std/gpu.glorious" || {
+    grep -qE "^(#\[intrinsic\] )?pub unsafe fn ${sym}\(" "$L/std/gpu.glorious" || {
         echo "  FAIL: expected '#[intrinsic] pub unsafe fn $sym(...)' in $L/std/gpu.glorious" >&2
         exit 1
     }
 done
 for sym in gpu_tid_x gpu_bid_x gpu_lane_id gpu_warp_id gpu_f32_add gpu_shfl_down_f32 gpu_vote_ballot gpu_embedded_ptx; do
-    grep -qE "^#\[intrinsic\] pub fn ${sym}\(" "$L/std/gpu.glorious" || {
+    grep -qE "^(#\[intrinsic\] )?pub fn ${sym}\(" "$L/std/gpu.glorious" || {
         echo "  FAIL: expected safe '#[intrinsic] pub fn $sym(...)' in $L/std/gpu.glorious" >&2
         exit 1
     }

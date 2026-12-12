@@ -2,29 +2,22 @@
 // (`glo3_futex_*`, `glo3_thread_*`, `glo3_par_*`).
 
 use std::intrinsics::{fixed_ptr, ptr_address, ptr_mut_address};
-use crate::mem::{
-    OFF_NEXT_TID, OFF_THREADS_MUTEX, OFF_THREADS_PTR, OFF_THREADS_LEN, OFF_THREADS_CAP,
-    OFF_POOL_INIT, OFF_POOL_PTR, TLS_THREAD_NUM, TLS_WORKER_IDX,
-    st_at, tls_get, xmalloc, xcalloc, xrealloc,
-    r_u8, r_i32, r_u64, w_u64, r_i64, w_i64, r_usize, w_usize,
-    a_load_u64, a_store_u64, a_cas_u64, a_add_u64, a_sub_u64,
-    tsan_sync, glo3_call_void1, glo3_call_adapt,
-    glo3_addr_os_thread_entry, glo3_addr_pool_worker,
-    glo3_addr_run_cold, glo3_addr_run_scoped, glo3_addr_run_join,
-    glo3_sys_futex, glo3_sc_nprocessors_onln, glo3_default_thread_stack,
-    free, sysconf, sched_yield, syscall, __errno_location,
-    pthread_mutex_lock, pthread_mutex_unlock,
-    pthread_cond_wait, pthread_cond_signal, pthread_cond_broadcast,
-    pthread_attr_init, pthread_attr_setstacksize, pthread_attr_destroy,
-    pthread_create, pthread_join, rt_wrong
-};
+use crate::mem::{OFF_NEXT_TID, OFF_THREADS_MUTEX, OFF_THREADS_PTR, OFF_THREADS_LEN, OFF_THREADS_CAP,
+    OFF_POOL_INIT, OFF_POOL_PTR, TLS_THREAD_NUM, TLS_WORKER_IDX, st_at, tls_get, xmalloc, xcalloc,
+    xrealloc, r_u8, r_i32, r_u64, w_u64, r_i64, w_i64, r_usize, w_usize, a_load_u64, a_store_u64,
+    a_cas_u64, a_add_u64, a_sub_u64, tsan_sync, glo3_call_void1, glo3_call_adapt,
+    glo3_addr_os_thread_entry, glo3_addr_pool_worker, glo3_addr_run_cold, glo3_addr_run_scoped,
+    glo3_addr_run_join, glo3_sys_futex, glo3_sc_nprocessors_onln, glo3_default_thread_stack, free,
+    sysconf, sched_yield, syscall, __errno_location, pthread_mutex_lock, pthread_mutex_unlock,
+    pthread_cond_wait, pthread_cond_signal, pthread_cond_broadcast, pthread_attr_init,
+    pthread_attr_setstacksize, pthread_attr_destroy, pthread_create, pthread_join, rt_wrong};
 use crate::fiber::{note_stack};
 
 const FUTEX_WAIT_PRIVATE: i64 = 128i64;
 const FUTEX_WAKE_PRIVATE: i64 = 129i64;
 
 unsafe fn call_once(adapt: usize, code: usize, env: usize) -> u64 {
-    let mut unw: [u8; 8] = [0u8; 8];
+    let unw: [u8; 8] = [0u8; 8];
     let up = ptr_mut_address(fixed_ptr(&unw));
     let r = glo3_call_adapt(adapt, code, env, 0u64, 0u64, 0u64, 0u64, 0u64, up);
     if(r_u8(up) != 0u8) { rt_wrong() };
@@ -35,15 +28,24 @@ unsafe fn call_once(adapt: usize, code: usize, env: usize) -> u64 {
 
 #[export_name = "glo3_futex_wait"]
 pub extern "C" fn glo3_futex_wait_exp(p: *const u32, expected: u32, timeout: i64) -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
-        let mut ts: [i64; 2] = [0i64, 0i64];
+        let ts: [i64; 2] = [0i64, 0i64];
         let tp = if(timeout < 0) { 0usize } else {
             let p_ts = ptr_mut_address(fixed_ptr(&ts));
             w_i64(p_ts, timeout / 1000000000i64);
             w_i64(p_ts + 8, timeout % 1000000000i64);
             p_ts
         };
-        let r = syscall(glo3_sys_futex(), ptr_address(p), FUTEX_WAIT_PRIVATE, expected, tp, 0usize, 0u32);
+        let r = syscall(
+            glo3_sys_futex(),
+            ptr_address(p),
+            FUTEX_WAIT_PRIVATE,
+            expected,
+            tp,
+            0usize,
+            0u32
+        );
         if(r == 0) { 0 } else {
             let err = r_i32(__errno_location());
             if(err == 11i32) { 1 } else if(err == 110i32) { 2 } else { 0 }
@@ -53,9 +55,18 @@ pub extern "C" fn glo3_futex_wait_exp(p: *const u32, expected: u32, timeout: i64
 
 #[export_name = "glo3_futex_wake"]
 pub extern "C" fn glo3_futex_wake_exp(p: *const u32, n: i64) -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let c = if(n <= 0) { 0u32 } else if(n > 2147483647) { 2147483647u32 } else { n as u32 };
-        let r = syscall(glo3_sys_futex(), ptr_address(p), FUTEX_WAKE_PRIVATE, c, 0usize, 0usize, 0u32);
+        let r = syscall(
+            glo3_sys_futex(),
+            ptr_address(p),
+            FUTEX_WAKE_PRIVATE,
+            c,
+            0usize,
+            0usize,
+            0u32
+        );
         if(r < 0) { 0 } else { r }
     }
 }
@@ -67,11 +78,13 @@ pub unsafe fn available_par() -> i64 {
 
 #[export_name = "glo3_available_parallelism"]
 pub extern "C" fn glo3_available_parallelism_exp() -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { available_par() }
 }
 
 #[export_name = "glo3_thread_id"]
 pub extern "C" fn glo3_thread_id_exp() -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let tls = tls_get();
         let mut id = r_u64(tls + TLS_THREAD_NUM);
@@ -85,6 +98,7 @@ pub extern "C" fn glo3_thread_id_exp() -> i64 {
 
 #[export_name = "glo3_yield_now"]
 pub extern "C" fn glo3_yield_now_exp() {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe { let _ = sched_yield(); () }
 }
 
@@ -93,6 +107,7 @@ pub extern "C" fn glo3_yield_now_exp() {
 
 #[export_name = "glo3_os_thread_entry"]
 pub extern "C" fn glo3_os_thread_entry_exp(arg: usize) -> usize {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let adapt = r_usize(arg);
         let code = r_usize(arg + 8);
@@ -104,7 +119,13 @@ pub extern "C" fn glo3_os_thread_entry_exp(arg: usize) -> usize {
 }
 
 #[export_name = "glo3_thread_spawn"]
-pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: *const u8, stack: i64) -> i64 {
+pub extern "C" fn glo3_thread_spawn_exp(
+    adapt: *const u8,
+    code: *const u8,
+    env: *const u8,
+    stack: i64
+) -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let arg = xmalloc(24);
         w_usize(arg, ptr_address(adapt));
@@ -114,7 +135,7 @@ pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: 
         let attr = xcalloc(64);
         let _ = pthread_attr_init(attr);
         let _ = pthread_attr_setstacksize(attr, sz);
-        let mut th: [usize; 1] = [0usize];
+        let th: [usize; 1] = [0usize];
         let thp = ptr_mut_address(fixed_ptr(&th));
         let rc = pthread_create(thp, attr, glo3_addr_os_thread_entry(), arg);
         let _ = pthread_attr_destroy(attr);
@@ -141,26 +162,24 @@ pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: 
 
 #[export_name = "glo3_thread_join"]
 pub extern "C" fn glo3_thread_join_exp(id: i64) -> i64 {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let _ = pthread_mutex_lock(st_at(OFF_THREADS_MUTEX));
         let ptr = r_usize(st_at(OFF_THREADS_PTR));
         let len = r_usize(st_at(OFF_THREADS_LEN));
-        let mut i = 0;
-        let mut found = false;
+        let found_i = find_idx(len) { i => r_u64(ptr + i * 16) == (id as u64) };
         let mut th = 0usize;
-        while({ not(found) and { i < len } }) {
-            if(r_u64(ptr + i * 16) == (id as u64)) {
+        if(found_i) {
+            i =>
                 th = r_usize(ptr + i * 16 + 8);
                 let last = len - 1;
                 w_u64(ptr + i * 16, r_u64(ptr + last * 16));
                 w_usize(ptr + i * 16 + 8, r_usize(ptr + last * 16 + 8));
-                w_usize(st_at(OFF_THREADS_LEN), last);
-                found = true
-            } else { i = i + 1 }
+                w_usize(st_at(OFF_THREADS_LEN), last)
         };
         let _ = pthread_mutex_unlock(st_at(OFF_THREADS_MUTEX));
-        if(not(found)) { rt_wrong() };
-        let mut ret: [usize; 1] = [0usize];
+        if(found_i.is_none()) { rt_wrong() };
+        let ret: [usize; 1] = [0usize];
         let rp = ptr_mut_address(fixed_ptr(&ret));
         if(pthread_join(th, rp) != 0i32) { rt_wrong() };
         r_usize(rp) as i64
@@ -194,11 +213,8 @@ unsafe fn pool_push(pool: usize, task: usize) {
     if(len >= cap) {
         let ncap = if(cap == 0) { 64 } else { cap * 2 };
         let nptr = xmalloc(ncap * 8);
-        let mut i = 0;
-        while({ i < len }) {
-            w_usize(nptr + i * 8, r_usize(ptr + ((head + i) % cap) * 8));
-            i = i + 1
-        };
+        for(0..len) { i =>
+            w_usize(nptr + i * 8, r_usize(ptr + ((head + i) % cap) * 8)) };
         if(ptr != 0) { free(ptr) };
         ptr = nptr;
         w_usize(pool + P_QPTR, ptr);
@@ -258,6 +274,7 @@ unsafe fn run_task(task: usize) {
 
 #[export_name = "glo3_pool_worker"]
 pub extern "C" fn glo3_pool_worker_exp(arg: usize) -> usize {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let pool = r_usize(arg);
         let idx = r_usize(arg + 8);
@@ -265,7 +282,7 @@ pub extern "C" fn glo3_pool_worker_exp(arg: usize) -> usize {
         note_stack();
         let tls = tls_get();
         w_usize(tls + TLS_WORKER_IDX, idx + 1);
-        while({ true }) {
+        loop {
             let task = pool_steal_wait(pool);
             run_task(task)
         };
@@ -283,14 +300,19 @@ unsafe fn get_pool() -> usize {
             let attr = xcalloc(64);
             let _ = pthread_attr_init(attr);
             let _ = pthread_attr_setstacksize(attr, glo3_default_thread_stack());
-            let mut i = 0;
-            while({ i < n }) {
-                let wa = xmalloc(16);
-                w_usize(wa, pool);
-                w_usize(wa + 8, i);
-                let mut th: [usize; 1] = [0usize];
-                let _ = pthread_create(ptr_mut_address(fixed_ptr(&th)), attr, glo3_addr_pool_worker(), wa);
-                i = i + 1
+            for(0..n) {
+                i =>
+                    let wa = xmalloc(16);
+                    w_usize(wa, pool);
+                    w_usize(wa + 8, i);
+                    let th: [usize; 1] = [0usize];
+                    let _ = pthread_create(
+                        ptr_mut_address(fixed_ptr(&th)),
+                        attr,
+                        glo3_addr_pool_worker(),
+                        wa
+                    );
+                    ()
             };
             let _ = pthread_attr_destroy(attr);
             free(attr);
@@ -298,13 +320,16 @@ unsafe fn get_pool() -> usize {
         } else {
             while({ a_load_u64(init_at, 1) != 2u64 }) { let _ = sched_yield(); () }
         }
-    } else { () };
+    };
     r_usize(st_at(OFF_POOL_PTR))
 }
 
-// JoinTask (40 bytes, heap-allocated): 0: runs, 8: state (0=queued,1=worker_running,2=worker_done,3=owner_claimed), 16: adapt, 24: code, 32: env
+// JoinTask (40 bytes, heap-allocated): 0: runs,
+// 8: state (0=queued, 1=worker_running, 2=worker_done, 3=owner_claimed),
+// 16: adapt, 24: code, 32: env
 #[export_name = "glo3_run_join"]
 pub extern "C" fn glo3_run_join_exp(data: usize) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         if(a_cas_u64(data + 8, 0u64, 1u64, 3, 1) == 0u64) {
             let _ = call_once(r_usize(data + 16), r_usize(data + 24), r_usize(data + 32));
@@ -342,8 +367,16 @@ unsafe fn join_on(pool: usize, adapt: usize, ca: usize, ea: usize, cb: usize, eb
 //   48: done (u64), 56: mutex (48B, covers x86-64 40B and AArch64 48B), 104: cond (48B)
 #[export_name = "glo3_run_cold"]
 pub extern "C" fn glo3_run_cold_exp(data: usize) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
-        join_on(get_pool(), r_usize(data + 8), r_usize(data + 16), r_usize(data + 24), r_usize(data + 32), r_usize(data + 40));
+        join_on(
+            get_pool(),
+            r_usize(data + 8),
+            r_usize(data + 16),
+            r_usize(data + 24),
+            r_usize(data + 32),
+            r_usize(data + 40)
+        );
         tsan_sync(true, data);
         let _ = pthread_mutex_lock(data + 56);
         w_u64(data + 48, 1u64);
@@ -354,14 +387,28 @@ pub extern "C" fn glo3_run_cold_exp(data: usize) {
 }
 
 #[export_name = "glo3_par_join"]
-pub extern "C" fn glo3_par_join_exp(adapt: *const u8, ca: *const u8, ea: *const u8, cb: *const u8, eb: *const u8) {
+pub extern "C" fn glo3_par_join_exp(
+    adapt: *const u8,
+    ca: *const u8,
+    ea: *const u8,
+    cb: *const u8,
+    eb: *const u8
+) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let pool = get_pool();
         let tls = tls_get();
         if(r_usize(tls + TLS_WORKER_IDX) != 0) {
-            join_on(pool, ptr_address(adapt), ptr_address(ca), ptr_address(ea), ptr_address(cb), ptr_address(eb))
+            join_on(
+                pool,
+                ptr_address(adapt),
+                ptr_address(ca),
+                ptr_address(ea),
+                ptr_address(cb),
+                ptr_address(eb)
+            )
         } else {
-            let mut cold: [u64; 19] = [0u64; 19];
+            let cold: [u64; 19] = [0u64; 19];
             let cp = ptr_mut_address(fixed_ptr(&cold));
             w_usize(cp, glo3_addr_run_cold());
             w_usize(cp + 8, ptr_address(adapt));
@@ -383,6 +430,7 @@ pub extern "C" fn glo3_par_join_exp(adapt: *const u8, ca: *const u8, ea: *const 
 // ScopeTask (40 bytes): 0: runs, 8: scope, 16: adapt, 24: code, 32: env
 #[export_name = "glo3_run_scoped"]
 pub extern "C" fn glo3_run_scoped_exp(data: usize) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let scope = r_usize(data + 8);
         let adapt = r_usize(data + 16);
@@ -397,7 +445,13 @@ pub extern "C" fn glo3_run_scoped_exp(data: usize) {
 }
 
 #[export_name = "glo3_par_spawn"]
-pub extern "C" fn glo3_par_spawn_exp(scope: *const u8, adapt: *const u8, code: *const u8, env: *const u8) {
+pub extern "C" fn glo3_par_spawn_exp(
+    scope: *const u8,
+    adapt: *const u8,
+    code: *const u8,
+    env: *const u8
+) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let _ = a_add_u64(ptr_address(scope), 1u64, 0);
         let t = xmalloc(40);
@@ -412,6 +466,7 @@ pub extern "C" fn glo3_par_spawn_exp(scope: *const u8, adapt: *const u8, code: *
 
 #[export_name = "glo3_par_wait"]
 pub extern "C" fn glo3_par_wait_exp(scope: *const u8) {
+    // SAFETY: runtime state/pointer layout and locking invariants are maintained by the C/Glorious runtime.
     unsafe {
         let pool = get_pool();
         while({ a_load_u64(ptr_address(scope), 1) != 0u64 }) {

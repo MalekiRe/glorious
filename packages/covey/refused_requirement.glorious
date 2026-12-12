@@ -22,7 +22,13 @@ impl OneOf for Dead { type Groups = (Life,); }
 impl Requires for Rider { type Required = (Walking,); }
 
 fn main() -> i64 {
-    let mut world = App::new().register<Rider>().register<Running>().register<Dead>().register<Walking>().build().into_world();
+    let mut world = App::new()
+        .register<Rider>()
+        .register<Running>()
+        .register<Dead>()
+        .register<Walking>()
+        .build()
+        .into_world();
     discard(world.spawn_bundle((Rider, Running(1))));
     println("not refused");
     0

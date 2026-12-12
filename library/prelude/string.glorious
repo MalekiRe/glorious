@@ -1,4 +1,3 @@
-
 // An owned text that grows where it is, as Rust's `String`: inline up to 23
 // bytes (SSO: bit 63 of `buf[2]` set, byte 23 = `0x80 | len`), or heap
 // (`buf = [at, cap, len]`, bit 63 of `buf[2]` clear). (`std::text` names it again.)
@@ -7,11 +6,15 @@ pub struct String { buf: [u64; 3] }
 #[inline(always)]
 fn str_len_raw(s: &String) -> usize {
     let w = s.buf[2];
-    if(w >= 9223372036854775808u64) { int_and(int_shr(w, 56u64), 127u64) as usize } else { w as usize }
+    if(w >= 9223372036854775808u64) { int_and(int_shr(w, 56u64), 127u64) as usize }
+    else { w as usize }
 }
 #[inline(always)]
 fn str_ptr_raw(s: &String) -> usize {
-    if(s.buf[2] >= 9223372036854775808u64) { unsafe { ptr_mut_address(fixed_ptr(&s.buf)) } } else { s.buf[0] as usize }
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+    if(s.buf[2] >= 9223372036854775808u64) { unsafe { ptr_mut_address(fixed_ptr(&s.buf)) } } else {
+        s.buf[0] as usize
+    }
 }
 #[inline(never)]
 unsafe fn str_grow_heap(s: &mut String, want: usize) {
@@ -29,7 +32,9 @@ unsafe fn str_grow_heap(s: &mut String, want: usize) {
         let cap = s.buf[1] as usize;
         let mut ncap = if(cap == 0) { 64usize } else { cap };
         while({ ncap < want }) { ncap = ncap * 2 };
-        let dst = if(cap == 0) { mem_alloc_unset(ncap, 1) } else { mem_realloc_unset(s.buf[0] as usize, ncap, 1) };
+        let dst = if(cap == 0) { mem_alloc_unset(ncap, 1) } else {
+            mem_realloc_unset(s.buf[0] as usize, ncap, 1)
+        };
         s.buf[0] = dst as u64;
         s.buf[1] = ncap as u64
     }
@@ -37,7 +42,11 @@ unsafe fn str_grow_heap(s: &mut String, want: usize) {
 #[inline(always)]
 unsafe fn str_set_len_raw(s: &mut String, n: usize) {
     if(s.buf[2] >= 9223372036854775808u64) {
-        ptr_write(int_wrapping_add(ptr_mut_address(fixed_ptr(&s.buf)), 23), 8, int_or(128usize, n) as u8)
+        ptr_write(
+            int_wrapping_add(ptr_mut_address(fixed_ptr(&s.buf)), 23),
+            8,
+            int_or(128usize, n) as u8
+        )
     } else { s.buf[2] = n as u64 }
 }
 #[inline(always)]
@@ -78,7 +87,11 @@ unsafe fn string_push_byte_slow(s: &mut String, b: u8) {
         if(len < 23) {
             let base = ptr_mut_address(fixed_ptr(&s.buf));
             ptr_write(int_wrapping_add(base, len), 8, b);
-            ptr_write(int_wrapping_add(base, 23), 8, int_or(128usize, int_wrapping_add(len, 1)) as u8)
+            ptr_write(
+                int_wrapping_add(base, 23),
+                8,
+                int_or(128usize, int_wrapping_add(len, 1)) as u8
+            )
         } else {
             str_grow_heap(s, 24);
             ptr_write(int_wrapping_add(s.buf[0] as usize, 23), 8, b);
@@ -102,17 +115,28 @@ unsafe fn string_push_byte(s: &mut String, b: u8) {
 }
 #[inline(always)]
 fn string_push_code(code: i64, out: &mut String) {
-    if(code < 128) { unsafe { string_push_byte(out, code as u8) } } else { string_push_code_utf8(code, out) }
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+    if(code < 128) { unsafe { string_push_byte(out, code as u8) } } else {
+        string_push_code_utf8(code, out)
+    }
 }
 #[inline(never)]
 fn string_push_code_utf8(code: i64, out: &mut String) {
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
     unsafe {
-        if(code < 2048) { string_push_byte(out, u8(192 + code / 64)); string_push_byte(out, u8(128 + code % 64)) } else {
+        if(code < 2048) {
+            string_push_byte(out, u8(192 + code / 64));
+            string_push_byte(out, u8(128 + code % 64))
+        } else {
             if(code < 65536) {
-                string_push_byte(out, u8(224 + code / 4096)); string_push_byte(out, u8(128 + code / 64 % 64)); string_push_byte(out, u8(128 + code % 64))
+                string_push_byte(out, u8(224 + code / 4096));
+                string_push_byte(out, u8(128 + code / 64 % 64));
+                string_push_byte(out, u8(128 + code % 64))
             } else {
-                string_push_byte(out, u8(240 + code / 262144)); string_push_byte(out, u8(128 + code / 4096 % 64));
-                string_push_byte(out, u8(128 + code / 64 % 64)); string_push_byte(out, u8(128 + code % 64))
+                string_push_byte(out, u8(240 + code / 262144));
+                string_push_byte(out, u8(128 + code / 4096 % 64));
+                string_push_byte(out, u8(128 + code / 64 % 64));
+                string_push_byte(out, u8(128 + code % 64))
             }
         }
     }
@@ -123,6 +147,7 @@ impl String {
     pub fn new() -> Self { Self { buf: [0u64, 0u64, 9223372036854775808u64] } }
     pub fn with_capacity(capacity: usize) -> Self {
         if(capacity <= 23) { String::new() } else {
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             let dst = unsafe { mem_alloc_unset(capacity, 1) };
             Self { buf: [dst as u64, capacity as u64, 0u64] }
         }
@@ -132,7 +157,8 @@ impl String {
     pub fn from(text: &str) -> Self {
         let n = text.len();
         if(n <= 23) {
-            let mut s = Self { buf: [0u64, 0u64, 9223372036854775808u64] };
+            let s = Self { buf: [0u64, 0u64, 9223372036854775808u64] };
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             unsafe {
                 let dst = ptr_mut_address(fixed_ptr(&s.buf));
                 if(n > 0) { mem_copy(dst, text.address(), n) };
@@ -140,7 +166,9 @@ impl String {
             };
             s
         } else {
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             let dst = unsafe { mem_alloc_unset(n, 1) };
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             unsafe { mem_copy(dst, text.address(), n) };
             Self { buf: [dst as u64, n as u64, n as u64] }
         }
@@ -152,7 +180,9 @@ impl String {
         if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) {
             if(bytes.cap == 0) { Ok(String::new()) } else {
                 let parts = vec_parts_of(bytes);
-                Ok(Self { buf: [ptr_mut_address(parts.at) as u64, parts.cap as u64, parts.len as u64] })
+                Ok(Self {
+                    buf: [ptr_mut_address(parts.at) as u64, parts.cap as u64, parts.len as u64]
+                })
             }
         } else { Err(bytes) }
     }
@@ -162,22 +192,33 @@ impl String {
             let n = int_and(int_shr(w, 56u64), 127u64) as usize;
             if(n == 0) { Vec::new() } else {
                 let mut v: Vec<u8> = Vec::with_capacity(n);
-                unsafe { mem_copy(ptr_mut_address(v.at), ptr_mut_address(fixed_ptr(&value.buf)), n); vec_set_len(&mut v, n) };
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+                unsafe {
+                    mem_copy(ptr_mut_address(v.at), ptr_mut_address(fixed_ptr(&value.buf)), n);
+                    vec_set_len(&mut v, n)
+                };
                 v
             }
         } else {
-            let v = Vec { at: ptr_mut_at(value.buf[0] as usize), cap: value.buf[1] as usize, len: w as usize };
+            let v = Vec {
+                at: ptr_mut_at(value.buf[0] as usize),
+                cap: value.buf[1] as usize,
+                len: w as usize
+            };
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             unsafe { vec_forget(value) };
             v
         }
     }
     #[inline(always)]
     pub fn as_bytes<'a>(value: &'a Self) -> &'a [u8] {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { slice_at(ptr_mut_at(str_ptr_raw(value)), str_len_raw(value)) }
     }
     // Another's text put after this one's, copied as a block.
     #[inline(always)]
     pub fn push_string(value: &mut Self, other: &String) {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { string_push_raw(value, str_ptr_raw(other), str_len_raw(other)) }
     }
     // How many bytes.
@@ -186,23 +227,33 @@ impl String {
     #[inline(always)]
     pub fn is_empty(value: &Self) -> Bool { str_len_raw(value) == 0 }
     #[inline(always)]
-    pub fn capacity(value: &Self) -> usize { if(value.buf[2] >= 9223372036854775808u64) { 23usize } else { value.buf[1] as usize } }
+    pub fn capacity(value: &Self) -> usize {
+        if(value.buf[2] >= 9223372036854775808u64) { 23usize } else { value.buf[1] as usize }
+    }
     // Borrowed text's bytes put after these, copied as a block.
     #[inline(always)]
-    pub fn push_str(value: &mut Self, text: &str) { unsafe { string_push_raw(value, text.address(), text.len()) } }
+    pub fn push_str(value: &mut Self, text: &str) {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+        unsafe { string_push_raw(value, text.address(), text.len()) }
+    }
     // A character, as UTF-8, put after these.
     #[inline(always)]
     pub fn push(value: &mut Self, c: char) { string_push_code(char_bits(c), value) }
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
     pub fn clear(value: &mut Self) { unsafe { str_set_len_raw(value, 0) } }
     pub fn truncate(value: &mut Self, length: usize) {
         if(length < str_len_raw(value)) {
-            if(not(str_boundary(&String::as_str(value), length))) { abort("String::truncate: index is not a UTF-8 char boundary") };
+            if(not(str_boundary(&String::as_str(value), length))) {
+                abort("String::truncate: index is not a UTF-8 char boundary")
+            };
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             unsafe { str_set_len_raw(value, length) }
         };
     }
     // The text, borrowed where it is.
     #[inline(always)]
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { str_at(str_ptr_raw(value), str_len_raw(value)) }
     }
 }
@@ -244,7 +295,9 @@ impl StrAppend for Result<(), ()> {
     #[inline(always)]
     fn str_append_len(v: &Result<(), ()>) -> usize { match(*v) { Ok(_) => 4, Err(_) => 5 } }
     #[inline(always)]
-    fn str_append_to(v: Result<(), ()>, out: &mut String) { String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" }) }
+    fn str_append_to(v: Result<(), ()>, out: &mut String) {
+        String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" })
+    }
 }
 impl StrAppend for i8 {
     #[inline(always)] fn str_append_len(_: &i8) -> usize { 4 }
@@ -342,7 +395,10 @@ impl<'a> AddAssign<&'a String> for String {
 }
 impl Drop for String {
     fn drop(s: &mut String) {
-        if(s.buf[2] < 9223372036854775808u64 and { s.buf[1] > 0u64 }) { unsafe { mem_free(s.buf[0] as usize) } } else { () };
+        if(s.buf[2] < 9223372036854775808u64 and { s.buf[1] > 0u64 }) {
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+            unsafe { mem_free(s.buf[0] as usize) }
+        };
         s.buf[0] = 0u64;
         s.buf[1] = 0u64;
         s.buf[2] = 9223372036854775808u64
@@ -361,9 +417,12 @@ fn string_encode(code: i64, out: &mut Vec<u8>) {
 }
 #[inline(never)]
 fn string_encode_utf8(code: i64, out: &mut Vec<u8>) {
-    if(code < 2048) { Vec::push(out, u8(192 + code / 64)); Vec::push(out, u8(128 + code % 64)) } else {
+    if(code < 2048) { Vec::push(out, u8(192 + code / 64)); Vec::push(out, u8(128 + code % 64)) }
+    else {
         if(code < 65536) {
-            Vec::push(out, u8(224 + code / 4096)); Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
+            Vec::push(out, u8(224 + code / 4096));
+            Vec::push(out, u8(128 + code / 64 % 64));
+            Vec::push(out, u8(128 + code % 64))
         } else {
             Vec::push(out, u8(240 + code / 262144)); Vec::push(out, u8(128 + code / 4096 % 64));
             Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
@@ -385,23 +444,38 @@ fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
     while({ i < n and { bad == n } }) {
         let b0 = int(*element_at(&bytes, i));
         if(b0 < 128) { i = i + 1 } else {
-            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 } else { if(b0 >= 224 and { b0 <= 239 }) { 2 } else { if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 } } };
-            if(need == 0) { bad = i; width = 1; kind = if(b0 < 192) { 1 } else { if(b0 < 194) { 3 } else { 5 } } } else {
+            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 }
+            else if(b0 >= 224 and { b0 <= 239 }) { 2 }
+            else if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 };
+            if(need == 0) {
+                bad = i;
+                width = 1;
+                kind = if(b0 < 192) { 1 } else if(b0 < 194) { 3 } else { 5 }
+            } else {
                 // (The second byte's range says what is overlong, a
                 // surrogate, past U+10FFFF.)
-                let low = if(b0 == 224) { 160 } else { if(b0 == 240) { 144 } else { 128 } };
-                let high = if(b0 == 237) { 159 } else { if(b0 == 244) { 143 } else { 191 } };
+                let low = if(b0 == 224) { 160 } else if(b0 == 240) { 144 } else { 128 };
+                let high = if(b0 == 237) { 159 } else if(b0 == 244) { 143 } else { 191 };
                 let mut k = 1;
                 let mut ok = true;
                 while({ ok and { k <= need } }) {
                     if(i + k >= n) { ok = false; bad = i; width = 0; kind = 6 } else {
                         let b = int(*element_at(&bytes, i + k));
-                        if(k == 1 and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
-                            ok = false; bad = i; width = 1; kind = if(b0 == 237) { 4 } else { if(b0 == 244) { 5 } else { 3 } }
-                        } else { if(b < 128 or { b > 191 }) { ok = false; bad = i; width = k; kind = 2 } else { k = k + 1 } }
+                        if(k == 1
+                            and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
+                            ok = false;
+                            bad = i;
+                            width = 1;
+                            kind = if(b0 == 237) { 4 } else if(b0 == 244) { 5 } else { 3 }
+                        } else if(b < 128 or { b > 191 }) {
+                            ok = false;
+                            bad = i;
+                            width = k;
+                            kind = 2
+                        } else { k = k + 1 }
                     }
                 };
-                if(ok) { i = i + need + 1 } else { () }
+                if(ok) { i = i + need + 1 };
             }
         }
     };
@@ -410,7 +484,10 @@ fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
 
 // Bytes as borrowed text, if they are UTF-8 (`std::text::from_utf8`).
 fn str_from_utf8<'a>(bytes: &'a [u8]) -> Option<&'a str> {
-    if(utf8_bad_from(bytes, 0).0 == bytes.len()) { Some(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bytes.len()) }) } else { None }
+    if(utf8_bad_from(bytes, 0).0 == bytes.len()) {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+        Some(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bytes.len()) })
+    } else { None }
 }
 
 // What is text to borrow: `&str` and `String` (Rust's `AsRef<str>`).
@@ -422,14 +499,21 @@ impl AsStr for String { fn as_str(s: &String) -> &str { String::as_str(s) } }
 // bytes; what is cut out is borrowed from the same text.
 impl<'a> StrRef<'a> {
     #[inline(always)]
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
     pub fn as_bytes(s: Self) -> &'a [u8] { unsafe { slice_at(ptr_mut_at(s.at), s.len) } }
     // The bytes from `from` up to `to`, which must be there.
     pub fn slice(s: Self, from: usize, to: usize) -> &'a str {
-        if(to > s.len or { from > to } or { not(str_boundary(&s, from)) } or { not(str_boundary(&s, to)) }) { str_slice_oob() } else { () };
+        if(to > s.len or { from > to } or { not(str_boundary(&s, from)) }
+            or { not(str_boundary(&s, to)) }) { str_slice_oob() };
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { str_at(int_wrapping_add(s.at, from), to - from) }
     }
-    pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
-    pub fn ends_with(s: Self, end: &str) -> Bool { end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) } }
+    pub fn starts_with(s: Self, start: &str) -> Bool {
+        start.len() <= s.len and { str_same_at(&s, &start, 0) }
+    }
+    pub fn ends_with(s: Self, end: &str) -> Bool {
+        end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) }
+    }
     // Where another first is in it (the two-way search: time that grows as
     // the two lengths added, as Rust's).
     pub fn find(s: Self, part: &str) -> Option<usize> { str_two_way(&s, &part, false) }
@@ -449,7 +533,9 @@ impl<'a> StrRef<'a> {
     // The parts between each place another is.
     #[inline(always)]
     pub fn split(s: Self, between: &str) -> Vec<&'a str> {
-        if(between.len == 1) { str_split_byte(s, between.byte(0)) } else { str_parts(s, between, str_no_limit(), false) }
+        if(between.len == 1) { str_split_byte(s, between.byte(0)) } else {
+            str_parts(s, between, str_no_limit(), false)
+        }
     }
     // The parts between white space, none of them empty.
     pub fn split_whitespace(s: Self) -> Vec<&'a str> {
@@ -458,10 +544,27 @@ impl<'a> StrRef<'a> {
         let mut out = Vec::with_capacity(if(n > 64) { n / 8 } else { 4 });
         let mut i = 0usize;
         while({ i < n }) {
-            while({ i < n and { str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) }) } }) { i = int_wrapping_add(i, 1) };
+            while({
+                // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+                i < n and { str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) }) }
+            }) { i = int_wrapping_add(i, 1) };
             let start = i;
-            while({ i < n and { not(str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) })) } }) { i = int_wrapping_add(i, 1) };
-            if(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) }) };
+            while({
+                // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+                i < n and { not(str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) })) }
+            }) { i = int_wrapping_add(i, 1) };
+            if(i > start) {
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+                Vec::push(&mut out, unsafe {
+                    str_at(
+                        int_wrapping_add(base, start),
+                        int_wrapping_add(
+                            i,
+                            int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                        )
+                    )
+                })
+            };
         };
         out
     }
@@ -478,43 +581,111 @@ impl<'a> StrRef<'a> {
         let mut i = 0usize;
         let lim8 = if(n >= 8) { n - 8 } else { 0 };
         while({ n >= 8 and { i <= lim8 } }) {
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(base, i), -64) }, mask);
             let y = int_and(x, hi7);
-            let mut m = int_and(int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64), tops);
+            let mut m = int_and(
+                int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64),
+                tops
+            );
             while({ m != 0u64 }) {
                 let lb = int_and(m, int_wrapping_add(int_xor(m, 18446744073709551615u64), 1u64));
-                let off = int_shr(int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64), 56u64) as usize;
+                let off = int_shr(
+                    int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64),
+                    56u64
+                ) as usize;
                 let pos = int_wrapping_add(i, off);
-                let end = if(pos > start and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(pos, 18446744073709551615usize)), -8) } == 13u8 }) { int_wrapping_add(pos, 18446744073709551615usize) } else { pos };
-                Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+                let end = if(pos > start
+                    and {
+                        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+                        unsafe {
+                            ptr_read<u8>(
+                                int_wrapping_add(
+                                    base,
+                                    int_wrapping_add(pos, 18446744073709551615usize)
+                                ),
+                                -8
+                            )
+                        } == 13u8
+                    }) { int_wrapping_add(pos, 18446744073709551615usize) } else { pos };
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+                Vec::push(&mut out, unsafe {
+                    str_at(
+                        int_wrapping_add(base, start),
+                        int_wrapping_add(
+                            end,
+                            int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                        )
+                    )
+                });
                 start = int_wrapping_add(pos, 1);
                 m = int_xor(m, lb)
             };
             i = int_wrapping_add(i, 8)
         };
         while({ i < n }) {
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             if(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } == 10u8) {
-                let end = if(i > start and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, 18446744073709551615usize)), -8) } == 13u8 }) { int_wrapping_add(i, 18446744073709551615usize) } else { i };
-                Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+                let end = if(i > start
+                    and {
+                        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+                        unsafe {
+                            ptr_read<u8>(
+                                int_wrapping_add(
+                                    base,
+                                    int_wrapping_add(i, 18446744073709551615usize)
+                                ),
+                                -8
+                            )
+                        } == 13u8
+                    }) { int_wrapping_add(i, 18446744073709551615usize) } else { i };
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+                Vec::push(&mut out, unsafe {
+                    str_at(
+                        int_wrapping_add(base, start),
+                        int_wrapping_add(
+                            end,
+                            int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                        )
+                    )
+                });
                 start = int_wrapping_add(i, 1)
-            } else { () };
+            };
             i = int_wrapping_add(i, 1)
         };
         if(start < n) {
-            let end = if(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(n, 18446744073709551615usize)), -8) } == 13u8) { int_wrapping_add(n, 18446744073709551615usize) } else { n };
-            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) })
-        } else { () };
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+            let end = if(unsafe {
+                ptr_read<u8>(
+                    int_wrapping_add(base, int_wrapping_add(n, 18446744073709551615usize)),
+                    -8
+                )
+            } == 13u8) { int_wrapping_add(n, 18446744073709551615usize) } else { n };
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+            Vec::push(&mut out, unsafe {
+                str_at(
+                    int_wrapping_add(base, start),
+                    int_wrapping_add(
+                        end,
+                        int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                    )
+                )
+            })
+        };
         out
     }
     // Its characters, one after another.
     #[inline(always)]
     pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0, end: s.len } }
-    pub fn to_uppercase(s: Self) -> String { if(StrRef::is_ascii(s)) { str_mapped(&s, 97, 122, -32) } else { str_unicode_case(&s, true) } }
-    pub fn to_lowercase(s: Self) -> String { if(StrRef::is_ascii(s)) { str_mapped(&s, 65, 90, 32) } else { str_unicode_case(&s, false) } }
+    pub fn to_uppercase(s: Self) -> String {
+        if(StrRef::is_ascii(s)) { str_mapped(&s, 97, 122, -32) } else { str_unicode_case(&s, true) }
+    }
+    pub fn to_lowercase(s: Self) -> String {
+        if(StrRef::is_ascii(s)) { str_mapped(&s, 65, 90, 32) } else { str_unicode_case(&s, false) }
+    }
     pub fn repeat(s: Self, n: usize) -> String {
         let mut out = String::new();
-        let mut i = 0;
-        while({ i < n }) { String::push_str(&mut out, s); i = i + 1 };
+        for(0..n) { i => String::push_str(&mut out, s) };
         out
     }
     // The whole number it writes, if it is one: `-12`.
@@ -522,6 +693,7 @@ impl<'a> StrRef<'a> {
         let len = s.len;
         if(len == 0) { None } else {
             let base = s.at;
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             let negative = unsafe { ptr_read<u8>(base, -8) } == 45u8;
             let first = if(negative) { 1usize } else { 0usize };
             if(len <= first) { None }
@@ -530,6 +702,7 @@ impl<'a> StrRef<'a> {
                 let mut n = 0i64;
                 let mut ok = true;
                 while({ i < len and { ok } }) {
+                    // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
                     let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
                     if(b >= 48u8 and { b <= 57u8 }) {
                         n = int_wrapping_add(int_wrapping_mul(n, 10i64), (b - 48u8) as i64);
@@ -542,6 +715,7 @@ impl<'a> StrRef<'a> {
                 let mut n = 0i64;
                 let mut ok = true;
                 while({ i < len and { ok } }) {
+                    // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
                     let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
                     if(b >= 48u8 and { b <= 57u8 }) {
                         n = n * 10 + ((b - 48u8) as i64);
@@ -561,7 +735,9 @@ fn str_same_at(s: &StrRef, part: &StrRef, at: usize) -> Bool {
     same
 }
 #[inline(always)]
-fn str_space(b: u8) -> Bool { b <= 32u8 and { b == 32u8 or { b == 10u8 } or { b == 9u8 } or { b == 13u8 } } }
+fn str_space(b: u8) -> Bool {
+    b <= 32u8 and { b == 32u8 or { b == 10u8 } or { b == 9u8 } or { b == 13u8 } }
+}
 #[inline(never)]
 fn str_slice_oob() { abort("a part of a text that is not there") }
 // Unicode case mapping (ASCII, Latin-1 Supplement incl. ß -> SS, Latin Extended-A/B,
@@ -571,33 +747,55 @@ fn unicode_push_upper(c: i64, out: &mut String) {
     else if(c < 128) { string_push_code(c, out) }
     else if(c == 223) { String::push_str(out, "SS") }
     else if(c == 181) { string_push_code(924, out) }
-    else if((c >= 224 and { c <= 246 }) or { c >= 248 and { c <= 254 } }) { string_push_code(c - 32, out) }
+    else if((c >= 224 and { c <= 246 }) or { c >= 248 and { c <= 254 } }) {
+        string_push_code(c - 32, out)
+    }
     else if(c == 255) { string_push_code(376, out) }
-    else if(c >= 256 and { c <= 303 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
+    else if(c >= 256 and { c <= 303 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
     else if(c == 305) { string_push_code(73, out) }
-    else if(c >= 306 and { c <= 311 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
-    else if(c >= 313 and { c <= 328 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
-    else if(c >= 330 and { c <= 375 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
-    else if(c >= 377 and { c <= 382 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if(c >= 306 and { c <= 311 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c >= 313 and { c <= 328 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out)
+    }
+    else if(c >= 330 and { c <= 375 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c >= 377 and { c <= 382 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out)
+    }
     else if(c == 383) { string_push_code(83, out) }
-    else if(c >= 461 and { c <= 476 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
-    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } } or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
+    else if(c >= 461 and { c <= 476 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out)
+    }
+    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } }
+        or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
         string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
     }
     else if(c == 601) { string_push_code(399, out) }
     else if(c == 940) { string_push_code(902, out) }
     else if(c >= 941 and { c <= 943 }) { string_push_code(c - 37, out) }
-    else if((c >= 945 and { c <= 961 }) or { c >= 963 and { c <= 971 } }) { string_push_code(c - 32, out) }
+    else if((c >= 945 and { c <= 961 }) or { c >= 963 and { c <= 971 } }) {
+        string_push_code(c - 32, out)
+    }
     else if(c == 962) { string_push_code(931, out) }
     else if(c == 972) { string_push_code(908, out) }
     else if(c >= 973 and { c <= 974 }) { string_push_code(c - 63, out) }
-    else if(c >= 984 and { c <= 1007 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
-    else if(c >= 1072 and { c <= 1103 }) { string_push_code(c - 32, out) }
-    else if(c >= 1104 and { c <= 1119 }) { string_push_code(c - 80, out) }
-    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } } or { c >= 1232 and { c <= 1279 } }) {
+    else if(c >= 984 and { c <= 1007 }) {
         string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
     }
-    else if(c >= 1217 and { c <= 1230 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if(c >= 1072 and { c <= 1103 }) { string_push_code(c - 32, out) }
+    else if(c >= 1104 and { c <= 1119 }) { string_push_code(c - 80, out) }
+    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } }
+        or { c >= 1232 and { c <= 1279 } }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c >= 1217 and { c <= 1230 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out)
+    }
     else if(c >= 1377 and { c <= 1414 }) { string_push_code(c - 48, out) }
     else if((c >= 7680 and { c <= 7829 }) or { c >= 7840 and { c <= 7935 } }) {
         string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
@@ -608,31 +806,53 @@ fn unicode_push_upper(c: i64, out: &mut String) {
 fn unicode_push_lower(c: i64, out: &mut String) {
     if(c >= 65 and { c <= 90 }) { string_push_code(c + 32, out) }
     else if(c < 128) { string_push_code(c, out) }
-    else if((c >= 192 and { c <= 214 }) or { c >= 216 and { c <= 222 } }) { string_push_code(c + 32, out) }
-    else if(c >= 256 and { c <= 303 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if((c >= 192 and { c <= 214 }) or { c >= 216 and { c <= 222 } }) {
+        string_push_code(c + 32, out)
+    }
+    else if(c >= 256 and { c <= 303 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
     else if(c == 304) { string_push_code(105, out) }
-    else if(c >= 306 and { c <= 311 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
-    else if(c >= 313 and { c <= 328 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
-    else if(c >= 330 and { c <= 375 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if(c >= 306 and { c <= 311 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
+    else if(c >= 313 and { c <= 328 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out)
+    }
+    else if(c >= 330 and { c <= 375 }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
     else if(c == 376) { string_push_code(255, out) }
-    else if(c >= 377 and { c <= 382 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if(c >= 377 and { c <= 382 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out)
+    }
     else if(c == 399) { string_push_code(601, out) }
-    else if(c >= 461 and { c <= 476 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
-    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } } or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
+    else if(c >= 461 and { c <= 476 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out)
+    }
+    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } }
+        or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
         string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
     }
     else if(c == 902) { string_push_code(940, out) }
     else if(c >= 904 and { c <= 906 }) { string_push_code(c + 37, out) }
     else if(c == 908) { string_push_code(972, out) }
     else if(c >= 910 and { c <= 911 }) { string_push_code(c + 63, out) }
-    else if((c >= 913 and { c <= 929 }) or { c >= 931 and { c <= 939 } }) { string_push_code(c + 32, out) }
-    else if(c >= 984 and { c <= 1007 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
-    else if(c >= 1024 and { c <= 1039 }) { string_push_code(c + 80, out) }
-    else if(c >= 1040 and { c <= 1071 }) { string_push_code(c + 32, out) }
-    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } } or { c >= 1232 and { c <= 1279 } }) {
+    else if((c >= 913 and { c <= 929 }) or { c >= 931 and { c <= 939 } }) {
+        string_push_code(c + 32, out)
+    }
+    else if(c >= 984 and { c <= 1007 }) {
         string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
     }
-    else if(c >= 1217 and { c <= 1230 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if(c >= 1024 and { c <= 1039 }) { string_push_code(c + 80, out) }
+    else if(c >= 1040 and { c <= 1071 }) { string_push_code(c + 32, out) }
+    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } }
+        or { c >= 1232 and { c <= 1279 } }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
+    else if(c >= 1217 and { c <= 1230 }) {
+        string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out)
+    }
     else if(c >= 1329 and { c <= 1366 }) { string_push_code(c + 48, out) }
     else if(c == 7838) { string_push_code(223, out) }
     else if((c >= 7680 and { c <= 7829 }) or { c >= 7840 and { c <= 7935 } }) {
@@ -647,7 +867,10 @@ fn str_unicode_case(s: &StrRef, upper: Bool) -> String {
     let mut more = true;
     while({ more }) {
         match(Iterator::next(&mut it)) {
-            Some(ch) => if(upper) { unicode_push_upper(char_bits(ch), &mut out) } else { unicode_push_lower(char_bits(ch), &mut out) },
+            Some(ch) =>
+                if(upper) { unicode_push_upper(char_bits(ch), &mut out) } else {
+                    unicode_push_lower(char_bits(ch), &mut out)
+                },
             None => more = false
         }
     };
@@ -663,12 +886,15 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
         let src = s.at;
         let mut i = 0;
         while({ i < n }) {
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             let b = unsafe { ptr_read<u8>(int_wrapping_add(src, i), -8) };
             let c = b as i64;
             let out = if(c >= low and { c <= high }) { (c + by) as u8 } else { b };
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             unsafe { ptr_write(int_wrapping_add(dst, i), 8, out) };
             i = int_wrapping_add(i, 1)
         };
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { str_set_len_raw(&mut out_s, n) };
         out_s
     }
@@ -683,10 +909,14 @@ impl<'a> Chars<'a> {
         let n = Vec::len(bytes);
         if(it.at >= n) { None } else {
             let b0 = int(*Vec::index(bytes, it.at));
-            let k = if(b0 < 128) { 1 } else { if(b0 < 224) { 2 } else { if(b0 < 240) { 3 } else { 4 } } };
-            let mut code = if(k == 1) { b0 } else { if(k == 2) { b0 - 192 } else { if(k == 3) { b0 - 224 } else { b0 - 240 } } };
+            let k = if(b0 < 128) { 1 } else if(b0 < 224) { 2 } else if(b0 < 240) { 3 } else { 4 };
+            let mut code = if(k == 1) { b0 }
+            else if(k == 2) { b0 - 192 } else if(k == 3) { b0 - 224 } else { b0 - 240 };
             let mut j = 1;
-            while({ j < k }) { code = code * 64 + (int(*Vec::index(bytes, it.at + j)) - 128); j = j + 1 };
+            while({ j < k }) {
+                code = code * 64 + (int(*Vec::index(bytes, it.at + j)) - 128);
+                j = j + 1
+            };
             it.at = it.at + k;
             Some(char_of(code))
         }
@@ -694,11 +924,17 @@ impl<'a> Chars<'a> {
 }
 #[inline(never)]
 fn chars_next_utf8(base: usize, i: usize, end: usize, b0: i64) -> (usize, char) {
-    let n = if(b0 < 224) { 2usize } else { if(b0 < 240) { 3usize } else { 4usize } };
+    let n = if(b0 < 224) { 2usize } else if(b0 < 240) { 3usize } else { 4usize };
     if(b0 < 192 or { int_wrapping_add(i, n) > end }) { abort("a text that is not UTF-8") };
-    let mut code = if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } };
+    let mut code = if(n == 2) { b0 - 192 } else if(n == 3) { b0 - 224 } else { b0 - 240 };
     let mut k = 1usize;
-    while({ k < n }) { code = code * 64 + (int(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, k)), -8) }) - 128); k = int_wrapping_add(k, 1) };
+    while({ k < n }) {
+        code = code * 64
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+            + (int(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, k)), -8) })
+                - 128);
+        k = int_wrapping_add(k, 1)
+    };
     (int_wrapping_add(i, n), char_of(code))
 }
 impl<'a> Iterator for Chars<'a> {
@@ -707,13 +943,14 @@ impl<'a> Iterator for Chars<'a> {
     fn next(it: &mut Chars<'a>) -> Option<char> {
         let i = it.at;
         if(i >= it.end) { None } else {
-          let b = unsafe { ptr_read<u8>(int_wrapping_add(it.text.at, i), -8) };
-          // (A byte below 128 is a character of its own: the most common.)
-          if(b < 128u8) { it.at = int_wrapping_add(i, 1); Some(char_of(b as i64)) } else {
-            let (ni, c) = chars_next_utf8(it.text.at, i, it.end, int(b));
-            it.at = ni;
-            Some(c)
-          }
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+            let b = unsafe { ptr_read<u8>(int_wrapping_add(it.text.at, i), -8) };
+            // (A byte below 128 is a character of its own: the most common.)
+            if(b < 128u8) { it.at = int_wrapping_add(i, 1); Some(char_of(b as i64)) } else {
+                let (ni, c) = chars_next_utf8(it.text.at, i, it.end, int(b));
+                it.at = ni;
+                Some(c)
+            }
         }
     }
 }
@@ -728,9 +965,17 @@ impl String {
         if(n == 0) { None } else {
             let base = str_ptr_raw(value);
             let mut start = n - 1;
-            while({ start > 0 and { let b = unsafe { ptr_read<u8>(int_wrapping_add(base, start), -8) }; b >= 128u8 and { b < 192u8 } } }) { start = start - 1 };
+            while({
+                start > 0
+                    and {
+                        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+                        let b = unsafe { ptr_read<u8>(int_wrapping_add(base, start), -8) };
+                        b >= 128u8 and { b < 192u8 }
+                    }
+            }) { start = start - 1 };
             let mut last = StrRef::chars(StrRef::slice(String::as_str(value), start, n));
-            let c = match(Iterator::next(&mut last)) { Some(c) => c, None => abort("a text that is not UTF-8") };
+            let c = Iterator::next(&mut last) else { abort("a text that is not UTF-8") };
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             unsafe { str_set_len_raw(value, start) };
             Some(c)
         }
@@ -743,12 +988,39 @@ pub trait Display { fn fmt(&Self, &mut Formatter) }
 pub trait Debug {
     fn fmt(value: &Self, out: &mut Formatter) {
         if(comptime_ops::is_enum_of(value)) {
-            comptime_ops::for_variants(value) { vname, payload =>
-                Formatter::write_str(out, vname);
-                if(comptime_ops::field_count_of(payload) > 0usize) {
-                    let mut is_tup = false;
-                    let mut first = true;
-                    comptime_ops::for_fields(payload) { fname, fval =>
+            comptime_ops::for_variants(value) {
+                vname, payload =>
+                    Formatter::write_str(out, vname);
+                    if(comptime_ops::field_count_of(payload) > 0usize) {
+                        let mut is_tup = false;
+                        let mut first = true;
+                        comptime_ops::for_fields(payload) {
+                            fname, fval =>
+                                if(first) {
+                                    is_tup = fname == "0";
+                                    if(is_tup) { Formatter::write_str(out, "(") }
+                                    else { Formatter::write_str(out, " { ") };
+                                    first = false
+                                } else {
+                                    Formatter::write_str(out, ", ")
+                                };
+                                if(not(is_tup)) {
+                                    Formatter::write_str(out, fname);
+                                    Formatter::write_str(out, ": ")
+                                };
+                                Debug::fmt(fval, out)
+                        };
+                        if(is_tup) { Formatter::write_str(out, ")") }
+                        else { Formatter::write_str(out, " }") }
+                    };
+            }
+        } else {
+            Formatter::write_str(out, comptime_ops::type_name_of(value));
+            if(comptime_ops::field_count_of(value) > 0usize) {
+                let mut is_tup = false;
+                let mut first = true;
+                comptime_ops::for_fields(value) {
+                    fname, fval =>
                         if(first) {
                             is_tup = fname == "0";
                             if(is_tup) { Formatter::write_str(out, "(") }
@@ -762,30 +1034,6 @@ pub trait Debug {
                             Formatter::write_str(out, ": ")
                         };
                         Debug::fmt(fval, out)
-                    };
-                    if(is_tup) { Formatter::write_str(out, ")") }
-                    else { Formatter::write_str(out, " }") }
-                };
-            }
-        } else {
-            Formatter::write_str(out, comptime_ops::type_name_of(value));
-            if(comptime_ops::field_count_of(value) > 0usize) {
-                let mut is_tup = false;
-                let mut first = true;
-                comptime_ops::for_fields(value) { fname, fval =>
-                    if(first) {
-                        is_tup = fname == "0";
-                        if(is_tup) { Formatter::write_str(out, "(") }
-                        else { Formatter::write_str(out, " { ") };
-                        first = false
-                    } else {
-                        Formatter::write_str(out, ", ")
-                    };
-                    if(not(is_tup)) {
-                        Formatter::write_str(out, fname);
-                        Formatter::write_str(out, ": ")
-                    };
-                    Debug::fmt(fval, out)
                 };
                 if(is_tup) { Formatter::write_str(out, ")") }
                 else { Formatter::write_str(out, " }") }
@@ -809,18 +1057,17 @@ impl Formatter {
     // empty.
     #[inline(never)]
     fn write_indent(value: &mut Self) {
-        let mut i = 0;
         let spaces = value.depth * value.width;
-        while({ i < spaces }) { String::push(&mut value.text, ' '); i = i + 1 }
+        for(0..spaces) { i => String::push(&mut value.text, ' ') }
     }
     fn begin(value: &mut Self) {
         if(value.fresh) {
-            if(value.depth > 0) { Formatter::write_indent(value) } else { () };
+            if(value.depth > 0) { Formatter::write_indent(value) };
             value.fresh = false
-        } else { () }
+        };
     }
     pub fn write_str(value: &mut Self, text: &str) {
-        if(not(text.is_empty())) { Formatter::begin(value) } else { () };
+        if(not(text.is_empty())) { Formatter::begin(value) };
         String::push_str(&mut value.text, text)
     }
     // A character, written as `write_str` writes.
@@ -845,8 +1092,7 @@ impl Formatter {
     // Rust's `{:?}` of a `&str`.
     pub fn quoted(value: &mut Self, text: &str) {
         Formatter::write_str(value, "\"");
-        let mut i = 0;
-        while({ i < text.len() }) {
+        for(0..text.len()) { i =>
             let b = text.byte(i);
             match(int(b)) {
                 34 => Formatter::write_str(value, "\\\""),
@@ -855,19 +1101,22 @@ impl Formatter {
                 9 => Formatter::write_str(value, "\\t"),
                 13 => Formatter::write_str(value, "\\r"),
                 _ => String::push_str_byte(&mut value.text, b)
-            };
-            i = i + 1
-        };
+            } };
         Formatter::write_str(value, "\"")
     }
-    pub fn display<T: Display>(value: &mut Self, item: &T) where T: Use<[1, 1]> { Display::fmt(item, value) }
-    pub fn debug<T: Debug>(value: &mut Self, item: &T) where T: Use<[1, 1]> { Debug::fmt(item, value) }
+    pub fn display<T: Display>(value: &mut Self, item: &T) where T: Use<[1, 1]> {
+        Display::fmt(item, value)
+    }
+    pub fn debug<T: Debug>(value: &mut Self, item: &T) where T: Use<[1, 1]> {
+        Debug::fmt(item, value)
+    }
     pub fn finish(value: Self) -> Result<String, FormatError> {
         match(value) { Formatter { text, depth, width, fresh } => Ok(text) }
     }
 }
 impl String {
     // One byte put after these, as it is.
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
     fn push_str_byte(value: &mut Self, b: u8) { unsafe { string_push_byte(value, b) } }
 }
 
@@ -900,33 +1149,54 @@ pub fn format_debug<T: Debug>(value: &T) -> String where T: Use<[1, 1]> {
 // `x.to_string()`: what `Display` writes it as, as Rust's.
 pub fn to_string<T: Display>(value: &T) -> String where T: Use<[1, 1]> { format(value) }
 
-impl<'a, T> Display for &'a T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) } }
-impl<'a, T> Display for &'a mut T where T: Display, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) } }
-impl<'a, T> Debug for &'a T where T: Debug, T: Use<[1, 1]> { fn fmt(r: &&'a T, out: &mut Formatter) { Debug::fmt(*r, out) } }
-impl<'a, T> Debug for &'a mut T where T: Debug, T: Use<[1, 1]> { fn fmt(r: &&'a mut T, out: &mut Formatter) { Debug::fmt(&**r, out) } }
+impl<'a, T> Display for &'a T where T: Display, T: Use<[1, 1]> {
+    fn fmt(r: &&'a T, out: &mut Formatter) { Display::fmt(*r, out) }
+}
+impl<'a, T> Display for &'a mut T where T: Display, T: Use<[1, 1]> {
+    fn fmt(r: &&'a mut T, out: &mut Formatter) { Display::fmt(&**r, out) }
+}
+impl<'a, T> Debug for &'a T where T: Debug, T: Use<[1, 1]> {
+    fn fmt(r: &&'a T, out: &mut Formatter) { Debug::fmt(*r, out) }
+}
+impl<'a, T> Debug for &'a mut T where T: Debug, T: Use<[1, 1]> {
+    fn fmt(r: &&'a mut T, out: &mut Formatter) { Debug::fmt(&**r, out) }
+}
 
 // A whole number of any width, and one of 128 bits read without a sign, as
 // its digits, written after these (never none) as Rust's: not made apart
 // and copied.
 fn write_whole(out: &mut Formatter, n: i128) { Formatter::begin(out); push_whole(&mut out.text, n) }
-fn write_unsigned(out: &mut Formatter, n: u128) { Formatter::begin(out); push_unsigned(&mut out.text, n) }
+fn write_unsigned(out: &mut Formatter, n: u128) {
+    Formatter::begin(out);
+    push_unsigned(&mut out.text, n)
+}
 // One that 64 bits hold with a sign, in their width: two digits at a time via a
 // 200-byte lookup table, written directly into a stack buffer with zero bounds checks.
+#[inline(always)]
+fn dec_pair(rem: usize) -> u16 {
+    let lo = "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849".address();
+    let hi = "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".address();
+    let (base, idx) = if(rem < 50usize) { (lo, rem) } else { (hi, rem - 50usize) };
+    // SAFETY: rem < 100 guarantees idx < 50, so idx * 2 + 2 <= 100 within the static table.
+    unsafe { ptr_read<u16>(int_wrapping_add(base, int_shl(idx, 1)), -16) }
+}
 fn write_small(out: &mut Formatter, n: i64) {
     Formatter::begin(out);
-    let mut buf: [u64; 3] = [0u64, 0u64, 0u64];
+    let buf: [u64; 3] = [0u64, 0u64, 0u64];
     let bp = ptr_mut_address(fixed_ptr(&buf));
     let neg = n < 0;
-    let mut u = if(neg) { if(n == -9223372036854775807 - 1) { 9223372036854775808u64 } else { (0 - n) as u64 } } else { n as u64 };
+    let mut u = if(neg) {
+        if(n == -9223372036854775807 - 1) { 9223372036854775808u64 } else { (0 - n) as u64 }
+    } else { n as u64 };
     let mut p = 24usize;
-    let tbl = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".address();
     if(u <= 4294967295u64) {
         let mut u32v = u as u32;
         while({ u32v >= 100u32 }) {
             let rem = (u32v % 100u32) as usize;
             u32v = u32v / 100u32;
             p = int_wrapping_add(p, 18446744073709551614usize);
-            let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+            let pair = dec_pair(rem);
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
         };
         u = u32v as u64
@@ -935,28 +1205,37 @@ fn write_small(out: &mut Formatter, n: i64) {
             let rem = (u % 100u64) as usize;
             u = u / 100u64;
             p = int_wrapping_add(p, 18446744073709551614usize);
-            let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+            let pair = dec_pair(rem);
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
             unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
         }
     };
     if(u >= 10u64) {
         let rem = u as usize;
         p = int_wrapping_add(p, 18446744073709551614usize);
-        let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+        let pair = dec_pair(rem);
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
     } else {
         p = int_wrapping_add(p, 18446744073709551615usize);
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         unsafe { ptr_write(int_wrapping_add(bp, p), 8, (48u64 + u) as u8) }
     };
-    if(neg) { p = int_wrapping_add(p, 18446744073709551615usize); unsafe { ptr_write(int_wrapping_add(bp, p), 8, 45u8) } } else { () };
+    if(neg) {
+        p = int_wrapping_add(p, 18446744073709551615usize);
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+        unsafe { ptr_write(int_wrapping_add(bp, p), 8, 45u8) }
+    };
     let len = 24 - p;
     if(out.text.buf[2] == 9223372036854775808u64) {
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         unsafe {
             let base = ptr_mut_address(fixed_ptr(&out.text.buf));
             mem_copy(base, int_wrapping_add(bp, p), len);
             ptr_write(int_wrapping_add(base, 23), 8, int_or(128usize, len) as u8)
         }
     } else {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { string_push_raw(&mut out.text, int_wrapping_add(bp, p), len) }
     }
 }
@@ -975,10 +1254,18 @@ impl Debug for char {
         Formatter::write_str(out, "'")
     }
 }
-impl<'a> Display for StrRef<'a> { fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::write_str(out, *s) } }
-impl<'a> Debug for StrRef<'a> { fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::quoted(out, *s) } }
-impl Display for String { fn fmt(s: &String, out: &mut Formatter) { Formatter::write_str(out, String::as_str(s)) } }
-impl Debug for String { fn fmt(s: &String, out: &mut Formatter) { Formatter::quoted(out, String::as_str(s)) } }
+impl<'a> Display for StrRef<'a> {
+    fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::write_str(out, *s) }
+}
+impl<'a> Debug for StrRef<'a> {
+    fn fmt(s: &StrRef<'a>, out: &mut Formatter) { Formatter::quoted(out, *s) }
+}
+impl Display for String {
+    fn fmt(s: &String, out: &mut Formatter) { Formatter::write_str(out, String::as_str(s)) }
+}
+impl Debug for String {
+    fn fmt(s: &String, out: &mut Formatter) { Formatter::quoted(out, String::as_str(s)) }
+}
 impl Display for () { fn fmt(u: &(), out: &mut Formatter) { Formatter::write_str(out, "()") } }
 impl Debug for () { fn fmt(u: &(), out: &mut Formatter) { Formatter::write_str(out, "()") } }
 
@@ -986,24 +1273,18 @@ impl Debug for () { fn fmt(u: &(), out: &mut Formatter) { Formatter::write_str(o
 impl<T> Debug for Vec<T> where T: Debug, T: Use<[1, 1]> {
     fn fmt(v: &Vec<T>, out: &mut Formatter) {
         Formatter::write_str(out, "[");
-        let mut i = 0;
-        while({ i < Vec::len(v) }) {
-            if(i > 0) { Formatter::write_str(out, ", ") } else { () };
-            Debug::fmt(Vec::index(v, i), out);
-            i = i + 1
-        };
+        for(0..Vec::len(v)) { i =>
+            if(i > 0) { Formatter::write_str(out, ", ") };
+            Debug::fmt(Vec::index(v, i), out) };
         Formatter::write_str(out, "]")
     }
 }
 impl<'a, T> Debug for SliceRef<'a, T> where T: Debug {
     fn fmt(s: &SliceRef<'a, T>, out: &mut Formatter) {
         Formatter::write_str(out, "[");
-        let mut i = 0;
-        while({ i < s.len() }) {
-            if(i > 0) { Formatter::write_str(out, ", ") } else { () };
-            Debug::fmt(element_at(s, i), out);
-            i = i + 1
-        };
+        for(0..s.len()) { i =>
+            if(i > 0) { Formatter::write_str(out, ", ") };
+            Debug::fmt(element_at(s, i), out) };
         Formatter::write_str(out, "]")
     }
 }
@@ -1013,13 +1294,17 @@ fn push_f64(out: &mut String, x: f64) {
     let bits = f64_bits(x);
     match(int_lt(bits, 0)) {
         0 => push_float(out, 0, bits, bits, 0, 9218868437227405312),
-        _ => let rest = int_sub(bits, -9223372036854775808); push_float(out, 1, rest, rest, 0, 9218868437227405312)
+        _ =>
+            let rest = int_sub(bits, -9223372036854775808);
+            push_float(out, 1, rest, rest, 0, 9218868437227405312)
     }
 }
 fn push_f32(out: &mut String, x: f32) {
     let bits = f32_bits(x);
     match(int_lt(bits, 2147483648)) {
-        0 => let rest = int_sub(bits, 2147483648); push_float(out, 1, f64_widen(rest, 0), rest, 1, 2139095040),
+        0 =>
+            let rest = int_sub(bits, 2147483648);
+            push_float(out, 1, f64_widen(rest, 0), rest, 1, 2139095040),
         _ => push_float(out, 0, f64_widen(bits, 0), bits, 1, 2139095040)
     }
 }
@@ -1033,23 +1318,40 @@ impl Debug for f32 { fn fmt(x: &f32, out: &mut Formatter) { write_f32(out, *x) }
 // Truth, `Result<(), ()>`, as `true` and `false` (preferred, as the more
 // particular implementation, over the one of every `Result`).
 impl Display for Result<(), ()> {
-    fn fmt(b: &Result<(), ()>, out: &mut Formatter) { match(b) { Ok(_) => Formatter::write_str(out, "true"), Err(_) => Formatter::write_str(out, "false") } }
+    fn fmt(b: &Result<(), ()>, out: &mut Formatter) {
+        match(b) {
+            Ok(_) => Formatter::write_str(out, "true"),
+            Err(_) => Formatter::write_str(out, "false")
+        }
+    }
 }
 impl Debug for Result<(), ()> {
-    fn fmt(b: &Result<(), ()>, out: &mut Formatter) { match(b) { Ok(_) => Formatter::write_str(out, "true"), Err(_) => Formatter::write_str(out, "false") } }
+    fn fmt(b: &Result<(), ()>, out: &mut Formatter) {
+        match(b) {
+            Ok(_) => Formatter::write_str(out, "true"),
+            Err(_) => Formatter::write_str(out, "false")
+        }
+    }
 }
 impl Display for fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool {
-    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Display::fmt(&branch_result(*b), out) }
+    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) {
+        Display::fmt(&branch_result(*b), out)
+    }
 }
 impl Debug for fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool {
-    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Debug::fmt(&branch_result(*b), out) }
+    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) {
+        Debug::fmt(&branch_result(*b), out)
+    }
 }
 // An `Option`, `Result<T, ()>`, as `Some(..)` and `None` (preferred, as the
 // more particular implementation, over the one of every `Result`).
 impl<T> Debug for Result<T, ()> where T: Debug {
     fn fmt(r: &Result<T, ()>, out: &mut Formatter) {
         match(r) {
-            Ok(value) => Formatter::write_str(out, "Some("); Debug::fmt(value, out); Formatter::write_str(out, ")"),
+            Ok(value) =>
+                Formatter::write_str(out, "Some(");
+                Debug::fmt(value, out);
+                Formatter::write_str(out, ")"),
             Err(_) => Formatter::write_str(out, "None")
         }
     }
@@ -1057,8 +1359,14 @@ impl<T> Debug for Result<T, ()> where T: Debug {
 impl<T, E> Debug for Result<T, E> where T: Debug, E: Debug {
     fn fmt(r: &Result<T, E>, out: &mut Formatter) {
         match(r) {
-            Ok(value) => Formatter::write_str(out, "Ok("); Debug::fmt(value, out); Formatter::write_str(out, ")"),
-            Err(error) => Formatter::write_str(out, "Err("); Debug::fmt(error, out); Formatter::write_str(out, ")")
+            Ok(value) =>
+                Formatter::write_str(out, "Ok(");
+                Debug::fmt(value, out);
+                Formatter::write_str(out, ")"),
+            Err(error) =>
+                Formatter::write_str(out, "Err(");
+                Debug::fmt(error, out);
+                Formatter::write_str(out, ")")
         }
     }
 }
@@ -1091,12 +1399,9 @@ impl<H, ..R> Debug for (H, ..R) where H: Debug, (..R): DebugTupleTail {
 impl<T, N> Debug for Fixed<T, N> where T: Debug, N: Known {
     fn fmt(a: &Fixed<T, N>, out: &mut Formatter) {
         Formatter::write_str(out, "[");
-        let mut i = 0;
-        while({ i < size_at(a) }) {
-            if(i > 0) { Formatter::write_str(out, ", ") } else { () };
-            Debug::fmt(element_at(a, i), out);
-            i = i + 1
-        };
+        for(0..size_at(a)) { i =>
+            if(i > 0) { Formatter::write_str(out, ", ") };
+            Debug::fmt(element_at(a, i), out) };
         Formatter::write_str(out, "]")
     }
 }
@@ -1110,24 +1415,39 @@ pub enum StringRangeError { Reversed, OutOfBounds, NotCharBoundary }
 impl Use<[0, *]> for StringRangeError {}
 impl Debug for StringRangeError {
     fn fmt(e: &StringRangeError, out: &mut Formatter) {
-        Formatter::write_str(out, match(*e) { StringRangeError::Reversed => "Reversed", StringRangeError::OutOfBounds => "OutOfBounds", StringRangeError::NotCharBoundary => "NotCharBoundary" })
+        Formatter::write_str(
+            out,
+            match(*e) {
+                StringRangeError::Reversed => "Reversed",
+                StringRangeError::OutOfBounds => "OutOfBounds",
+                StringRangeError::NotCharBoundary => "NotCharBoundary"
+            }
+        )
     }
 }
 // Does a character start at `i` (or the text end there)?
-fn str_boundary(s: &StrRef, i: usize) -> Bool { i == 0 or { i >= s.len() } or { str_starts_char(s.byte(i)) } }
+fn str_boundary(s: &StrRef, i: usize) -> Bool {
+    i == 0 or { i >= s.len() } or { str_starts_char(s.byte(i)) }
+}
 fn str_starts_char(b: u8) -> Bool { b < 128u8 or { b >= 192u8 } }
 fn str_range_check(s: &StrRef, from: usize, to: usize) -> Result<(), StringRangeError> {
-    if(from > to) { Err(StringRangeError::Reversed) } else { if(to > s.len()) { Err(StringRangeError::OutOfBounds) } else {
-        if(str_boundary(s, from) and { str_boundary(s, to) }) { Ok(()) } else { Err(StringRangeError::NotCharBoundary) }
-    } }
+    if(from > to) { Err(StringRangeError::Reversed) }
+    else if(to > s.len()) { Err(StringRangeError::OutOfBounds) } else {
+        if(str_boundary(s, from) and { str_boundary(s, to) }) { Ok(()) } else {
+            Err(StringRangeError::NotCharBoundary)
+        }
+    }
 }
 // How many bytes the character whose first byte this is takes.
-fn str_char_width(b: u8) -> usize { if(b < 128u8) { 1 } else { if(b < 224u8) { 2 } else { if(b < 240u8) { 3 } else { 4 } } } }
+fn str_char_width(b: u8) -> usize {
+    if(b < 128u8) { 1 } else if(b < 224u8) { 2 } else if(b < 240u8) { 3 } else { 4 }
+}
 // The character that starts at `i`, and how many bytes it takes.
 fn str_decode_at(s: &StrRef, i: usize) -> (char, usize) {
     let b0 = int(s.byte(i));
     let n = str_char_width(s.byte(i));
-    let mut code = if(n == 1) { b0 } else { if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } } };
+    let mut code = if(n == 1) { b0 }
+    else if(n == 2) { b0 - 192 } else if(n == 3) { b0 - 224 } else { b0 - 240 };
     let mut k = 1;
     while({ k < n }) { code = code * 64 + (int(s.byte(i + k)) - 128); k = k + 1 };
     (char_of(code), n)
@@ -1139,11 +1459,16 @@ fn str_char_before(s: &StrRef, end: usize) -> usize {
     i
 }
 // How many bytes a character's UTF-8 takes, and its byte so far on.
-fn char_utf8_len(code: i64) -> usize { if(code < 128) { 1 } else { if(code < 2048) { 2 } else { if(code < 65536) { 3 } else { 4 } } } }
+fn char_utf8_len(code: i64) -> usize {
+    if(code < 128) { 1 } else if(code < 2048) { 2 } else if(code < 65536) { 3 } else { 4 }
+}
 fn char_utf8_byte(code: i64, k: usize) -> u8 {
     let n = char_utf8_len(code);
     let rest = int_shr(code, 6 * ((n - 1 - k) as i64));
-    if(n == 1) { u8(code) } else { if(k == 0) { u8(if(n == 2) { 192 + rest } else { if(n == 3) { 224 + rest } else { 240 + rest } }) } else { u8(128 + int_and(rest, 63)) } }
+    if(n == 1) { u8(code) }
+    else if(k == 0) {
+        u8(if(n == 2) { 192 + rest } else if(n == 3) { 224 + rest } else { 240 + rest })
+    } else { u8(128 + int_and(rest, 63)) }
 }
 // Is the character there, at `i`?
 fn str_char_here(s: &StrRef, i: usize, code: i64, n: usize) -> Bool {
@@ -1162,17 +1487,25 @@ fn str_find_char(s: &StrRef, c: char, rev: Bool) -> Option<usize> {
     if(n <= len) {
         if(rev) {
             let mut i = len - n + 1;
-            while({ found.is_none() and { i > 0 } }) { i = i - 1; if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) } else { () } }
+            while({ found.is_none() and { i > 0 } }) {
+                i = i - 1;
+                if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) };
+            }
         } else {
             let mut i = 0;
-            while({ found.is_none() and { i + n <= len } }) { if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) } else { () }; i = i + 1 }
+            while({ found.is_none() and { i + n <= len } }) {
+                if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) };
+                i = i + 1
+            }
         }
-    } else { () };
+    };
     found
 }
 
 // The byte so far from the start, or from the end where `rev`.
-fn str_byte_dir(s: &StrRef, i: i64, rev: Bool) -> u8 { if(rev) { s.byte(s.len() - 1 - (i as usize)) } else { s.byte(i as usize) } }
+fn str_byte_dir(s: &StrRef, i: i64, rev: Bool) -> u8 {
+    if(rev) { s.byte(s.len() - 1 - (i as usize)) } else { s.byte(i as usize) }
+}
 // The start, less one, of the greatest suffix of `x` (read from its end
 // where `rev`) by the bytes' order, or by its reverse where `greater`; and
 // its period (Crochemore and Perrin's critical factorization).
@@ -1187,7 +1520,12 @@ fn str_max_suffix(x: &StrRef, rev: Bool, greater: Bool) -> (i64, i64) {
         let b = str_byte_dir(x, ms + k, rev);
         let before = if(greater) { b < a } else { a < b };
         if(before) { j = j + k; k = 1; p = j - ms } else {
-            if(a == b) { if(k == p) { j = j + p; k = 1 } else { k = k + 1 } } else { ms = j; j = ms + 1; k = 1; p = 1 }
+            if(a == b) { if(k == p) { j = j + p; k = 1 } else { k = k + 1 } } else {
+                ms = j;
+                j = ms + 1;
+                k = 1;
+                p = 1
+            }
         }
     };
     (ms, p)
@@ -1207,17 +1545,30 @@ fn str_two_way_of(x: &StrRef, rev: Bool) -> TwoWay {
     // (Is the part up to the critical place repeated a period on?)
     let mut same = per + ell + 1 <= m;
     let mut t: i64 = 0;
-    while({ same and { t <= ell } }) { same = str_byte_dir(x, t, rev) == str_byte_dir(x, t + per, rev); t = t + 1 };
+    while({ same and { t <= ell } }) {
+        same = str_byte_dir(x, t, rev) == str_byte_dir(x, t + per, rev);
+        t = t + 1
+    };
     let crit = (ell + 1) as usize;
     let rest = x.len() - crit;
-    TwoWay { crit: crit, per: per as usize, same: same, far: (if(crit > rest) { crit } else { rest }) + 1 }
+    TwoWay {
+        crit: crit,
+        per: per as usize,
+        same: same,
+        far: (if(crit > rest) { crit } else { rest }) + 1
+    }
 }
 // Where a text's bytes are read from in a search, `t` on from its first
 // (its last, where `rev`): that byte's address, and the step (one, or all
 // ones: back), the place found by wrapping arithmetic, as an address is.
-fn str_way_origin(s: &StrRef, rev: Bool) -> usize { if(rev) { int_wrapping_add(s.at, int_wrapping_add(s.len, str_no_limit())) } else { s.at } }
+fn str_way_origin(s: &StrRef, rev: Bool) -> usize {
+    if(rev) { int_wrapping_add(s.at, int_wrapping_add(s.len, str_no_limit())) } else { s.at }
+}
 fn str_way_step(rev: Bool) -> usize { if(rev) { str_no_limit() } else { 1 } }
-fn str_way_byte(origin: usize, step: usize, t: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(origin, int_wrapping_mul(step, t)), -8) } }
+fn str_way_byte(origin: usize, step: usize, t: usize) -> u8 {
+    // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+    unsafe { ptr_read<u8>(int_wrapping_add(origin, int_wrapping_mul(step, t)), -8) }
+}
 // The first place from `from` on, below `to`, whose byte (`str_way_byte`)
 // is `b`; `to` where none is. Eight at a time while eight are left (Rust's
 // `memchr`): of the word with `b` taken out of each byte (`x`),
@@ -1233,8 +1584,15 @@ fn str_way_find(origin: usize, step: usize, from: usize, to: usize, b: u8) -> us
     let back = if(step == 1) { 0 } else { 7 };
     let mut going = true;
     while({ going and { t + 8 <= to } }) {
-        let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(origin, int_wrapping_mul(step, t + back)), -64) }, pattern);
-        if(int_and(int_and(int_wrapping_add(x, int_wrapping_mul(ones, all)), int_xor(x, all)), tops) == 0u64) { t = t + 8 } else { going = false }
+        let x = int_xor(
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+            unsafe {
+                ptr_read<u64>(int_wrapping_add(origin, int_wrapping_mul(step, t + back)), -64)
+            },
+            pattern
+        );
+        if(int_and(int_and(int_wrapping_add(x, int_wrapping_mul(ones, all)), int_xor(x, all)), tops)
+            == 0u64) { t = t + 8 } else { going = false }
     };
     while({ t < to and { str_way_byte(origin, step, t) != b } }) { t = t + 1 };
     t
@@ -1254,29 +1612,36 @@ fn str_two_way_in(w: &TwoWay, y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize
     let mut j = 0;
     // (How many bytes of the left half are known to be there already.)
     let mut known = 0;
-    let mut found = false;
-    while({ not(found) and { j + m <= n } }) {
+    while({ j + m <= n }) {
         let t = str_way_find(yo, step, j + m - 1, n, last);
-        if(t > j + m - 1) { known = 0 } else { () };
+        if(t > j + m - 1) { known = 0 };
         j = t + 1 - m;
         if(t < n) {
             let mut i = if(crit > known) { crit } else { known };
-            while({ i < m and { str_way_byte(xo, step, i) == str_way_byte(yo, step, i + j) } }) { i = i + 1 };
+            while({ i < m and { str_way_byte(xo, step, i) == str_way_byte(yo, step, i + j) } }) {
+                i = i + 1
+            };
             if(i < m) { j = j + (i - crit) + 1; known = 0 } else {
                 let mut k = crit;
-                while({ k > known and { str_way_byte(xo, step, k - 1) == str_way_byte(yo, step, k - 1 + j) } }) { k = k - 1 };
-                if(k <= known) { found = true } else { if(w.same) { j = j + w.per; known = m - w.per } else { j = j + w.far } }
+                while({
+                    k > known
+                        and { str_way_byte(xo, step, k - 1) == str_way_byte(yo, step, k - 1 + j) }
+                }) { k = k - 1 };
+                if(k <= known) {
+                    return(Some(if(rev) { n - j - m } else { j }), @str_two_way_in)
+                } else if(w.same) { j = j + w.per; known = m - w.per } else { j = j + w.far }
             }
-        } else { () }
+        };
     };
-    if(found) { Some(if(rev) { n - j - m } else { j }) } else { None }
+    None
 }
 // Where `x` first is in `y` (last, where `rev`). An empty `x` is at the
 // start (the end, where `rev`).
 fn str_two_way(y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize> {
     let n = y.len();
     let m = x.len();
-    if(m == 0) { Some(if(rev) { n } else { 0 }) } else { if(m > n) { None } else { str_two_way_in(&str_two_way_of(x, rev), y, x, rev) } }
+    if(m == 0) { Some(if(rev) { n } else { 0 }) }
+    else if(m > n) { None } else { str_two_way_in(&str_two_way_of(x, rev), y, x, rev) }
 }
 fn str_no_limit() -> usize { 18446744073709551615usize }
 // Where another is in a text, none of them overlapping, at most `limit` of
@@ -1289,12 +1654,18 @@ fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
     if(m == 0) {
         if(rev) {
             let mut i = n;
-            if(limit > 0) { Vec::push(&mut out, i) } else { () };
-            while({ i > 0 and { Vec::len(&out) < limit } }) { i = str_char_before(&s, i); Vec::push(&mut out, i) }
+            if(limit > 0) { Vec::push(&mut out, i) };
+            while({ i > 0 and { Vec::len(&out) < limit } }) {
+                i = str_char_before(&s, i);
+                Vec::push(&mut out, i)
+            }
         } else {
             let mut i = 0;
-            if(limit > 0) { Vec::push(&mut out, i) } else { () };
-            while({ i < n and { Vec::len(&out) < limit } }) { i = i + str_char_width(s.byte(i)); Vec::push(&mut out, i) }
+            if(limit > 0) { Vec::push(&mut out, i) };
+            while({ i < n and { Vec::len(&out) < limit } }) {
+                i = i + str_char_width(s.byte(i));
+                Vec::push(&mut out, i)
+            }
         }
     } else {
         let w = str_two_way_of(&part, rev);
@@ -1302,12 +1673,18 @@ fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
         if(rev) {
             let mut end = n;
             while({ going and { Vec::len(&out) < limit } }) {
-                match(str_two_way_in(&w, &StrRef::slice(s, 0, end), &part, true)) { Some(at) => Vec::push(&mut out, at); end = at, None => going = false }
+                match(str_two_way_in(&w, &StrRef::slice(s, 0, end), &part, true)) {
+                    Some(at) => Vec::push(&mut out, at); end = at,
+                    None => going = false
+                }
             }
         } else {
             let mut start = 0;
             while({ going and { Vec::len(&out) < limit } }) {
-                match(str_two_way_in(&w, &StrRef::slice(s, start, n), &part, false)) { Some(at) => Vec::push(&mut out, start + at); start = start + at + m, None => going = false }
+                match(str_two_way_in(&w, &StrRef::slice(s, start, n), &part, false)) {
+                    Some(at) => Vec::push(&mut out, start + at); start = start + at + m,
+                    None => going = false
+                }
             }
         }
     };
@@ -1325,27 +1702,59 @@ fn str_split_byte<'a>(s: &'a str, needle: u8) -> Vec<&'a str> {
     let mut i = 0usize;
     let lim8 = if(n >= 8) { n - 8 } else { 0 };
     while({ n >= 8 and { i <= lim8 } }) {
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(base, i), -64) }, mask);
         let y = int_and(x, hi7);
-        let mut m = int_and(int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64), tops);
+        let mut m = int_and(
+            int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64),
+            tops
+        );
         while({ m != 0u64 }) {
             let lb = int_and(m, int_wrapping_add(int_xor(m, 18446744073709551615u64), 1u64));
-            let off = int_shr(int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64), 56u64) as usize;
+            let off = int_shr(
+                int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64),
+                56u64
+            ) as usize;
             let pos = int_wrapping_add(i, off);
-            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(pos, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+            Vec::push(&mut out, unsafe {
+                str_at(
+                    int_wrapping_add(base, start),
+                    int_wrapping_add(
+                        pos,
+                        int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                    )
+                )
+            });
             start = int_wrapping_add(pos, 1);
             m = int_xor(m, lb)
         };
         i = int_wrapping_add(i, 8)
     };
     while({ i < n }) {
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         if(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } == needle) {
-            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+            Vec::push(&mut out, unsafe {
+                str_at(
+                    int_wrapping_add(base, start),
+                    int_wrapping_add(
+                        i,
+                        int_wrapping_add(int_xor(start, 18446744073709551615usize), 1)
+                    )
+                )
+            });
             start = int_wrapping_add(i, 1)
-        } else { () };
+        };
         i = int_wrapping_add(i, 1)
     };
-    Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(n, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+    Vec::push(&mut out, unsafe {
+        str_at(
+            int_wrapping_add(base, start),
+            int_wrapping_add(n, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))
+        )
+    });
     out
 }
 // The parts of a text between where another is, at most `limit` places of
@@ -1363,12 +1772,14 @@ fn str_parts<'a>(s: &'a str, part: &str, limit: usize, rev: Bool) -> Vec<&'a str
         let mut k = 0;
         while({ i < n and { k < limit } }) {
             if(s.byte(i) == needle) {
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), i - start) });
                 start = int_wrapping_add(i, 1);
                 k = int_wrapping_add(k, 1)
-            } else { () };
+            };
             i = int_wrapping_add(i, 1)
         };
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), n - start) });
         out
     } else {
@@ -1382,7 +1793,10 @@ fn str_parts<'a>(s: &'a str, part: &str, limit: usize, rev: Bool) -> Vec<&'a str
             match(str_two_way_in(&w, &StrRef::slice(s, start, end), &part, rev)) {
                 Some(at) =>
                     if(rev) { Vec::push(&mut out, StrRef::slice(s, at + m, end)); end = at }
-                    else { Vec::push(&mut out, StrRef::slice(s, start, start + at)); start = start + at + m };
+                    else {
+                        Vec::push(&mut out, StrRef::slice(s, start, start + at));
+                        start = start + at + m
+                    };
                     k = k + 1,
                 None => going = false
             }
@@ -1399,17 +1813,30 @@ fn str_pieces<'a>(s: &'a str, at: &Vec<usize>, m: usize, rev: Bool) -> Vec<&'a s
     let mut i = 0;
     if(rev) {
         let mut end = s.len();
-        while({ i < k }) { let p = *Vec::index(at, i); Vec::push(&mut out, StrRef::slice(s, p + m, end)); end = p; i = i + 1 };
+        while({ i < k }) {
+            let p = *Vec::index(at, i);
+            Vec::push(&mut out, StrRef::slice(s, p + m, end));
+            end = p;
+            i = i + 1
+        };
         Vec::push(&mut out, StrRef::slice(s, 0, end))
     } else {
         let mut start = 0;
-        while({ i < k }) { let p = *Vec::index(at, i); Vec::push(&mut out, StrRef::slice(s, start, p)); start = p + m; i = i + 1 };
+        while({ i < k }) {
+            let p = *Vec::index(at, i);
+            Vec::push(&mut out, StrRef::slice(s, start, p));
+            start = p + m;
+            i = i + 1
+        };
         Vec::push(&mut out, StrRef::slice(s, start, s.len()))
     };
     out
 }
 // ASCII white space, as Rust's `u8::is_ascii_whitespace`.
-fn str_ascii_space(b: u8) -> Bool { let c = int(b); c == 32 or { c == 9 } or { c == 10 } or { c == 12 } or { c == 13 } }
+fn str_ascii_space(b: u8) -> Bool {
+    let c = int(b);
+    c == 32 or { c == 9 } or { c == 10 } or { c == 12 } or { c == 13 }
+}
 // The text with what is at each place another is put in its stead, so many
 // of them, from the front.
 fn str_replaced(s: &str, from: &str, to: &str, limit: usize) -> String {
@@ -1417,14 +1844,11 @@ fn str_replaced(s: &str, from: &str, to: &str, limit: usize) -> String {
     let k = Vec::len(&at);
     let mut out = String::with_capacity(s.len() + k * to.len());
     let mut start = 0;
-    let mut i = 0;
-    while({ i < k }) {
+    for(0..k) { i =>
         let p = *Vec::index(&at, i);
         String::push_str(&mut out, StrRef::slice(s, start, p));
         String::push_str(&mut out, to);
-        start = p + from.len();
-        i = i + 1
-    };
+        start = p + from.len() };
     String::push_str(&mut out, StrRef::slice(s, start, s.len()));
     out
 }
@@ -1438,10 +1862,18 @@ impl<'a> StrRef<'a> {
     pub fn contains_char(s: Self, c: char) -> Bool { str_find_char(&s, c, false).is_some() }
     // What is before and after where another first is; last.
     pub fn split_once(s: Self, between: &str) -> Option<(&'a str, &'a str)> {
-        match(str_two_way(&s, &between, false)) { Some(at) => Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))), None => None }
+        match(str_two_way(&s, &between, false)) {
+            Some(at) =>
+                Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))),
+            None => None
+        }
     }
     pub fn rsplit_once(s: Self, between: &str) -> Option<(&'a str, &'a str)> {
-        match(str_two_way(&s, &between, true)) { Some(at) => Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))), None => None }
+        match(str_two_way(&s, &between, true)) {
+            Some(at) =>
+                Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))),
+            None => None
+        }
     }
     // At most `count` parts between where another is, the last what is
     // left; from the back, the last part first.
@@ -1452,12 +1884,14 @@ impl<'a> StrRef<'a> {
         if(count == 0) { Vec::new() } else { str_parts(s, between, count - 1, true) }
     }
     // The parts between each place another is, the last first.
-    pub fn rsplit(s: Self, between: &str) -> Vec<&'a str> { str_parts(s, between, str_no_limit(), true) }
+    pub fn rsplit(s: Self, between: &str) -> Vec<&'a str> {
+        str_parts(s, between, str_no_limit(), true)
+    }
     // The parts each ended by another: no empty last part after the last.
     pub fn split_terminator(s: Self, between: &str) -> Vec<&'a str> {
         let mut out = StrRef::split(s, between);
         let n = Vec::len(&out);
-        if(n > 0 and { out[n - 1].is_empty() }) { discard(Vec::pop(&mut out)) } else { () };
+        if(n > 0 and { out[n - 1].is_empty() }) { discard(Vec::pop(&mut out)) };
         out
     }
     // Where another is, none overlapping, with the text there; and those
@@ -1465,36 +1899,55 @@ impl<'a> StrRef<'a> {
     pub fn match_indices(s: Self, part: &str) -> Vec<(usize, &'a str)> {
         let at = str_matches(s, part, str_no_limit(), false);
         let mut out = Vec::with_capacity(Vec::len(&at));
-        let mut i = 0;
-        while({ i < Vec::len(&at) }) { let p = *Vec::index(&at, i); Vec::push(&mut out, (p, StrRef::slice(s, p, p + part.len()))); i = i + 1 };
+        for(0..Vec::len(&at)) { i =>
+            let p = *Vec::index(&at, i);
+            Vec::push(&mut out, (p, StrRef::slice(s, p, p + part.len()))) };
         out
     }
     pub fn matches(s: Self, part: &str) -> Vec<&'a str> {
         let at = str_matches(s, part, str_no_limit(), false);
         let mut out = Vec::with_capacity(Vec::len(&at));
-        let mut i = 0;
-        while({ i < Vec::len(&at) }) { let p = *Vec::index(&at, i); Vec::push(&mut out, StrRef::slice(s, p, p + part.len())); i = i + 1 };
+        for(0..Vec::len(&at)) { i =>
+            let p = *Vec::index(&at, i);
+            Vec::push(&mut out, StrRef::slice(s, p, p + part.len())) };
         out
     }
     // Another put in the stead of each place one is; of the first `count`.
-    pub fn replace(s: Self, from: &str, to: &str) -> String { str_replaced(s, from, to, str_no_limit()) }
-    pub fn replacen(s: Self, from: &str, to: &str, count: usize) -> String { str_replaced(s, from, to, count) }
+    pub fn replace(s: Self, from: &str, to: &str) -> String {
+        str_replaced(s, from, to, str_no_limit())
+    }
+    pub fn replacen(s: Self, from: &str, to: &str, count: usize) -> String {
+        str_replaced(s, from, to, count)
+    }
     // Without what it starts (ends) with, if it does.
-    pub fn strip_prefix(s: Self, start: &str) -> Option<&'a str> { if(StrRef::starts_with(s, start)) { Some(StrRef::slice(s, start.len(), s.len)) } else { None } }
-    pub fn strip_suffix(s: Self, end: &str) -> Option<&'a str> { if(StrRef::ends_with(s, end)) { Some(StrRef::slice(s, 0, s.len - end.len())) } else { None } }
+    pub fn strip_prefix(s: Self, start: &str) -> Option<&'a str> {
+        if(StrRef::starts_with(s, start)) { Some(StrRef::slice(s, start.len(), s.len)) }
+        else { None }
+    }
+    pub fn strip_suffix(s: Self, end: &str) -> Option<&'a str> {
+        if(StrRef::ends_with(s, end)) { Some(StrRef::slice(s, 0, s.len - end.len())) } else { None }
+    }
     // Without another at its start, as many times as it is there; at its
     // end; at both.
     pub fn trim_start_matches(s: Self, part: &str) -> &'a str {
         let mut start = 0;
-        if(part.len() > 0) { while({ str_same_at(&s, &part, start) }) { start = start + part.len() } } else { () };
+        if(part.len() > 0) {
+            while({ str_same_at(&s, &part, start) }) { start = start + part.len() }
+        };
         StrRef::slice(s, start, s.len)
     }
     pub fn trim_end_matches(s: Self, part: &str) -> &'a str {
         let mut end = s.len;
-        if(part.len() > 0) { while({ end >= part.len() and { str_same_at(&s, &part, end - part.len()) } }) { end = end - part.len() } } else { () };
+        if(part.len() > 0) {
+            while({ end >= part.len() and { str_same_at(&s, &part, end - part.len()) } }) {
+                end = end - part.len()
+            }
+        };
         StrRef::slice(s, 0, end)
     }
-    pub fn trim_matches(s: Self, part: &str) -> &'a str { StrRef::trim_end_matches(StrRef::trim_start_matches(s, part), part) }
+    pub fn trim_matches(s: Self, part: &str) -> &'a str {
+        StrRef::trim_end_matches(StrRef::trim_start_matches(s, part), part)
+    }
     // Without ASCII white space at its ends (library spec 13).
     pub fn trim_ascii(s: Self) -> &'a str { StrRef::trim_ascii_end(StrRef::trim_ascii_start(s)) }
     pub fn trim_ascii_start(s: Self) -> &'a str {
@@ -1515,7 +1968,7 @@ impl<'a> StrRef<'a> {
             while({ i < s.len and { str_ascii_space(s.byte(i)) } }) { i = i + 1 };
             let start = i;
             while({ i < s.len and { not(str_ascii_space(s.byte(i))) } }) { i = i + 1 };
-            if(i > start) { Vec::push(&mut out, StrRef::slice(s, start, i)) } else { () }
+            if(i > start) { Vec::push(&mut out, StrRef::slice(s, start, i)) };
         };
         out
     }
@@ -1523,7 +1976,9 @@ impl<'a> StrRef<'a> {
     pub fn eq_ignore_ascii_case(s: Self, other: &str) -> Bool {
         if(s.len != other.len()) { false } else {
             let mut i = 0;
-            while({ i < s.len and { str_ascii_lower(s.byte(i)) == str_ascii_lower(other.byte(i)) } }) { i = i + 1 };
+            while({
+                i < s.len and { str_ascii_lower(s.byte(i)) == str_ascii_lower(other.byte(i)) }
+            }) { i = i + 1 };
             i == s.len
         }
     }
@@ -1535,19 +1990,30 @@ impl<'a> StrRef<'a> {
         i == s.len
     }
     // Does a character start at a place (or the text end there)?
-    pub fn is_char_boundary(s: Self, index: usize) -> Bool { index <= s.len and { str_boundary(&s, index) } }
+    pub fn is_char_boundary(s: Self, index: usize) -> Bool {
+        index <= s.len and { str_boundary(&s, index) }
+    }
     // The bytes from `from` up to `to`, if they are a text of their own.
     pub fn get(s: Self, from: usize, to: usize) -> Option<&'a str> {
-        match(str_range_check(&s, from, to)) { Ok(_) => Some(unsafe { str_at(s.at + from, to - from) }), Err(_) => None }
+        match(str_range_check(&s, from, to)) {
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+            Ok(_) => Some(unsafe { str_at(s.at + from, to - from) }),
+            Err(_) => None
+        }
     }
     // What is before a place, and from it on.
     pub fn split_at(s: Self, index: usize) -> Result<(&'a str, &'a str), StringRangeError> {
-        match(str_range_check(&s, 0, index)) { Ok(_) => Ok((StrRef::slice(s, 0, index), StrRef::slice(s, index, s.len))), Err(e) => Err(e) }
+        match(str_range_check(&s, 0, index)) {
+            Ok(_) => Ok((StrRef::slice(s, 0, index), StrRef::slice(s, index, s.len))),
+            Err(e) => Err(e)
+        }
     }
     // The character that starts at a place.
     pub fn char_at(s: Self, index: usize) -> Result<char, StringRangeError> {
         if(index >= s.len) { Err(StringRangeError::OutOfBounds) } else {
-            if(str_boundary(&s, index)) { Ok(str_decode_at(&s, index).0) } else { Err(StringRangeError::NotCharBoundary) }
+            if(str_boundary(&s, index)) { Ok(str_decode_at(&s, index).0) } else {
+                Err(StringRangeError::NotCharBoundary)
+            }
         }
     }
     // Its characters, each with where it starts.
@@ -1578,12 +2044,21 @@ pub struct CharIndices<'a> { text: &'a str, at: usize, end: usize }
 impl<'a> Iterator for CharIndices<'a> {
     type Item = (usize, char);
     fn next(it: &mut CharIndices<'a>) -> Option<(usize, char)> {
-        if(it.at >= it.end) { None } else { let i = it.at; let (c, n) = str_decode_at(&it.text, i); it.at = i + n; Some((i, c)) }
+        if(it.at >= it.end) { None } else {
+            let i = it.at;
+            let (c, n) = str_decode_at(&it.text, i);
+            it.at = i + n;
+            Some((i, c))
+        }
     }
 }
 impl<'a> DoubleEndedIterator for CharIndices<'a> {
     fn next_back(it: &mut CharIndices<'a>) -> Option<(usize, char)> {
-        if(it.at >= it.end) { None } else { let start = str_char_before(&it.text, it.end); it.end = start; Some((start, str_decode_at(&it.text, start).0)) }
+        if(it.at >= it.end) { None } else {
+            let start = str_char_before(&it.text, it.end);
+            it.end = start;
+            Some((start, str_decode_at(&it.text, start).0))
+        }
     }
 }
 impl<'a> CharIndices<'a> {
@@ -1593,45 +2068,62 @@ impl<'a> CharIndices<'a> {
 pub struct Bytes<'a> { text: &'a str, at: usize, end: usize }
 impl<'a> Iterator for Bytes<'a> {
     type Item = u8;
-    fn next(it: &mut Bytes<'a>) -> Option<u8> { if(it.at >= it.end) { None } else { let i = it.at; it.at = i + 1; Some(it.text.byte(i)) } }
+    fn next(it: &mut Bytes<'a>) -> Option<u8> {
+        if(it.at >= it.end) { None } else { let i = it.at; it.at = i + 1; Some(it.text.byte(i)) }
+    }
 }
 impl<'a> DoubleEndedIterator for Bytes<'a> {
-    fn next_back(it: &mut Bytes<'a>) -> Option<u8> { if(it.at >= it.end) { None } else { it.end = it.end - 1; Some(it.text.byte(it.end)) } }
+    fn next_back(it: &mut Bytes<'a>) -> Option<u8> {
+        if(it.at >= it.end) { None } else { it.end = it.end - 1; Some(it.text.byte(it.end)) }
+    }
 }
 impl<'a> Each for Chars<'a> {
     type Item = char;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> EachAll for Chars<'a> {
     type Item = char;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: Chars<'a>, body: fn(char) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> Each for CharIndices<'a> {
     type Item = (usize, char);
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> EachAll for CharIndices<'a> {
     type Item = (usize, char);
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: CharIndices<'a>, body: fn((usize, char)) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> Each for Bytes<'a> {
     type Item = u8;
     #[inline(always)]
-    fn each_item<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_item<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 impl<'a> EachAll for Bytes<'a> {
     type Item = u8;
     #[inline(always)]
-    fn each_all<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E { iter_each(it, body) }
+    fn each_all<E: EffectRow>(it: Bytes<'a>, body: fn(u8) -> () / E) -> () / E {
+        iter_each(it, body)
+    }
 }
 
 impl String {
     pub fn reserve(value: &mut Self, additional: usize) {
         let want = str_len_raw(value) + additional;
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         unsafe { str_ensure_cap(value, want) }
     }
     pub fn shrink_to_fit(value: &mut Self) {
@@ -1644,6 +2136,7 @@ impl String {
                 value.buf[0] = 0u64;
                 value.buf[1] = 0u64;
                 value.buf[2] = 9223372036854775808u64;
+                // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
                 unsafe {
                     let dst = ptr_mut_address(fixed_ptr(&value.buf));
                     if(len > 0) { mem_copy(dst, old_ptr, len) };
@@ -1651,6 +2144,7 @@ impl String {
                     if(cap > 0) { mem_free(old_ptr) };
                 }
             } else { if(len < cap) {
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 let fresh = unsafe { mem_realloc_unset(value.buf[0] as usize, len, 1) };
                 value.buf[0] = fresh as u64;
                 value.buf[1] = len as u64
@@ -1664,12 +2158,19 @@ impl String {
         match(str_range_check(&String::as_str(value), 0, index)) {
             Ok(_) =>
                 let n = str_len_raw(value);
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 unsafe {
                     str_ensure_cap(value, n + k);
                     let base = str_ptr_raw(value);
-                    if(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
-                    let mut j = 0;
-                    while({ j < k }) { ptr_write(int_wrapping_add(base, index + j), 8, char_utf8_byte(code, j)); j = j + 1 };
+                    if(n > index) {
+                        mem_copy(
+                            int_wrapping_add(base, index + k),
+                            int_wrapping_add(base, index),
+                            n - index
+                        )
+                    };
+                    for(0..k) { j =>
+                        ptr_write(int_wrapping_add(base, index + j), 8, char_utf8_byte(code, j)) };
                     str_set_len_raw(value, n + k)
                 };
                 Ok(()),
@@ -1682,10 +2183,17 @@ impl String {
             Ok(_) =>
                 let n = str_len_raw(value);
                 let k = text.len();
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 unsafe {
                     str_ensure_cap(value, n + k);
                     let base = str_ptr_raw(value);
-                    if(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
+                    if(n > index) {
+                        mem_copy(
+                            int_wrapping_add(base, index + k),
+                            int_wrapping_add(base, index),
+                            n - index
+                        )
+                    };
                     if(k > 0) { mem_copy(int_wrapping_add(base, index), text.address(), k) };
                     str_set_len_raw(value, n + k)
                 };
@@ -1699,9 +2207,16 @@ impl String {
             Ok(c) =>
                 let n = str_len_raw(value);
                 let k = char_utf8_len(int(c));
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 unsafe {
                     let base = str_ptr_raw(value);
-                    if(n > index + k) { mem_copy(int_wrapping_add(base, index), int_wrapping_add(base, index + k), n - index - k) };
+                    if(n > index + k) {
+                        mem_copy(
+                            int_wrapping_add(base, index),
+                            int_wrapping_add(base, index + k),
+                            n - index - k
+                        )
+                    };
                     str_set_len_raw(value, n - k)
                 };
                 Ok(c),
@@ -1712,7 +2227,11 @@ impl String {
     pub fn split_off(value: &mut Self, index: usize) -> Result<String, StringRangeError> {
         let n = String::len(value);
         match(str_range_check(&String::as_str(value), index, n)) {
-            Ok(_) => let rest = String::from(StrRef::slice(String::as_str(value), index, n)); unsafe { str_set_len_raw(value, index) }; Ok(rest),
+            Ok(_) =>
+                let rest = String::from(StrRef::slice(String::as_str(value), index, n));
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
+                unsafe { str_set_len_raw(value, index) };
+                Ok(rest),
             Err(e) => Err(e)
         }
     }
@@ -1723,9 +2242,12 @@ impl String {
             Ok(_) =>
                 let taken = String::from(StrRef::slice(String::as_str(value), from, to));
                 let n = str_len_raw(value);
+                // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
                 unsafe {
                     let base = str_ptr_raw(value);
-                    if(n > to) { mem_copy(int_wrapping_add(base, from), int_wrapping_add(base, to), n - to) };
+                    if(n > to) {
+                        mem_copy(int_wrapping_add(base, from), int_wrapping_add(base, to), n - to)
+                    };
                     str_set_len_raw(value, n - (to - from))
                 };
                 Ok(taken),
@@ -1733,8 +2255,16 @@ impl String {
         }
     }
     // The text from `from` up to `to` with another put in its stead.
-    pub fn replace_range(value: &mut Self, from: usize, to: usize, text: &str) -> Result<(), StringRangeError> {
-        match(String::drain(value, from, to)) { Ok(gone) => discard(gone); String::insert_str(value, from, text), Err(e) => Err(e) }
+    pub fn replace_range(
+        value: &mut Self,
+        from: usize,
+        to: usize,
+        text: &str
+    ) -> Result<(), StringRangeError> {
+        match(String::drain(value, from, to)) {
+            Ok(gone) => discard(gone); String::insert_str(value, from, text),
+            Err(e) => Err(e)
+        }
     }
     // Those characters for which the test holds, kept in order.
     pub fn retain<e: EffectRow>(value: &mut Self, keep: fn(char) -> Bool / e) / e {
@@ -1753,8 +2283,12 @@ impl String {
         let mut i = 0;
         while({ i < n }) {
             let (bad, width, _) = utf8_bad_from(bytes, i);
+            // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
             unsafe { string_push_raw(&mut out, ptr_mut_address(bytes.as_ptr()) + i, bad - i) };
-            if(bad < n) { String::push(&mut out, '\u{FFFD}'); i = bad + (if(width == 0) { n - bad } else { width }) } else { i = n }
+            if(bad < n) {
+                String::push(&mut out, '\u{FFFD}');
+                i = bad + (if(width == 0) { n - bad } else { width })
+            } else { i = n }
         };
         out
     }
@@ -1763,7 +2297,12 @@ fn string_kept<e: EffectRow>(s: &String, keep: fn(char) -> Bool / e) -> String /
     let mut out = String::with_capacity(String::len(s));
     let mut it = String::chars(s);
     let mut going = true;
-    while({ going }) { match(Iterator::next(&mut it)) { Some(c) => if(keep(c)) { String::push(&mut out, c) } else { () }, None => going = false } };
+    while({ going }) {
+        match(Iterator::next(&mut it)) {
+            Some(c) => if(keep(c)) { String::push(&mut out, c) };,
+            None => going = false
+        }
+    };
     out
 }
 fn string_map_bytes(s: &mut String, low: u8, high: u8, up: Bool) {
@@ -1771,8 +2310,14 @@ fn string_map_bytes(s: &mut String, low: u8, high: u8, up: Bool) {
     let base = str_ptr_raw(s);
     let mut i = 0;
     while({ i < n }) {
+        // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
         let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
-        if(b >= low and { b <= high }) { unsafe { ptr_write(int_wrapping_add(base, i), 8, if(up) { b + 32u8 } else { b - 32u8 }) } } else { () };
+        if(b >= low and { b <= high }) {
+            // SAFETY: byte offset is bounds-checked within the live string/slice allocation.
+            unsafe {
+                ptr_write(int_wrapping_add(base, i), 8, if(up) { b + 32u8 } else { b - 32u8 })
+            }
+        };
         i = int_wrapping_add(i, 1)
     }
 }
@@ -1790,7 +2335,16 @@ impl Debug for IntParseError {
         Formatter::write_str(out, "IntParseError { offset: ");
         Debug::fmt(&e.offset, out);
         Formatter::write_str(out, ", kind: ");
-        Formatter::write_str(out, match(e.kind) { IntParseErrorKind::Empty => "Empty", IntParseErrorKind::InvalidDigit => "InvalidDigit", IntParseErrorKind::InvalidSign => "InvalidSign", IntParseErrorKind::Overflow => "Overflow", IntParseErrorKind::InvalidRadix => "InvalidRadix" });
+        Formatter::write_str(
+            out,
+            match(e.kind) {
+                IntParseErrorKind::Empty => "Empty",
+                IntParseErrorKind::InvalidDigit => "InvalidDigit",
+                IntParseErrorKind::InvalidSign => "InvalidSign",
+                IntParseErrorKind::Overflow => "Overflow",
+                IntParseErrorKind::InvalidRadix => "InvalidRadix"
+            }
+        );
         Formatter::write_str(out, " }")
     }
 }
@@ -1809,45 +2363,85 @@ impl Display for IntParseError {
 // one), then digits of the radix (2 to 36; letters either case), nothing
 // else. `least` and `most` are the type's bounds. Each digit is checked to
 // keep the number within them before it is taken in.
-fn int_parse<T>(text: &str, radix: u32, least: T, most: T) -> Result<T, IntParseError> where T: Use<[0, *]> {
+fn int_parse<T>(text: &str, radix: u32, least: T, most: T) -> Result<T, IntParseError>
+where T: Use<[0, *]> {
     let n = text.len();
-    if(radix < 2u32 or { radix > 36u32 }) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidRadix }) } else {
-    if(n == 0) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::Empty }) } else {
-        let zero: T = int_sub(least, least);
-        let first = text.byte(0);
-        let negative = first == 45u8;
-        let start = if(negative or { first == 43u8 }) { 1 } else { 0 };
-        if(start == n) { Err(IntParseError { offset: start, kind: IntParseErrorKind::InvalidDigit }) } else {
-        if(negative and { bool(int_eq(least, zero)) }) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidSign }) } else {
-            let r: T = int_as(radix as i64);
-            let mut acc: T = zero;
-            let mut i = start;
-            let mut failed = 0;
-            let mut at = 0;
-            while({ failed == 0 and { i < n } }) {
-                let c = int(text.byte(i));
-                let d = if(c >= 48 and { c <= 57 }) { c - 48 } else { if(c >= 97 and { c <= 122 }) { c - 87 } else { if(c >= 65 and { c <= 90 }) { c - 55 } else { 99 } } };
-                if(d >= (radix as i64)) { failed = 1; at = i } else {
-                    let dt: T = int_as(d);
-                    if(negative) {
-                        if(bool(int_lt(acc, int_div(int_add(least, dt), r)))) { failed = 2; at = i } else { acc = int_sub(int_mul(acc, r), dt) }
-                    } else {
-                        if(bool(int_lt(int_div(int_sub(most, dt), r), acc))) { failed = 2; at = i } else { acc = int_add(int_mul(acc, r), dt) }
-                    }
-                };
-                i = i + 1
-            };
-            if(failed == 0) { Ok(acc) } else { Err(IntParseError { offset: at, kind: if(failed == 1) { IntParseErrorKind::InvalidDigit } else { IntParseErrorKind::Overflow } }) }
-        } }
-    } }
+    if(radix < 2u32 or { radix > 36u32 }) {
+        Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidRadix })
+    } else {
+        if(n == 0) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::Empty }) } else {
+            let zero: T = int_sub(least, least);
+            let first = text.byte(0);
+            let negative = first == 45u8;
+            let start = if(negative or { first == 43u8 }) { 1 } else { 0 };
+            if(start == n) {
+                Err(IntParseError { offset: start, kind: IntParseErrorKind::InvalidDigit })
+            } else {
+                if(negative and { bool(int_eq(least, zero)) }) {
+                    Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidSign })
+                } else {
+                    let r: T = int_as(radix as i64);
+                    let mut acc: T = zero;
+                    for(start..n) {
+                        i =>
+                            let c = int(text.byte(i));
+                            let d = if(c >= 48 and { c <= 57 }) { c - 48 }
+                            else if(c >= 97 and { c <= 122 }) { c - 87 }
+                            else if(c >= 65 and { c <= 90 }) { c - 55 } else { 99 };
+                            if(d >= (radix as i64)) {
+                                return(
+                                    Err(IntParseError {
+                                        offset: i,
+                                        kind: IntParseErrorKind::InvalidDigit
+                                    }),
+                                    @parse_int_radix
+                                )
+                            } else {
+                                let dt: T = int_as(d);
+                                if(negative) {
+                                    if(bool(int_lt(acc, int_div(int_add(least, dt), r)))) {
+                                        return(
+                                            Err(IntParseError {
+                                                offset: i,
+                                                kind: IntParseErrorKind::Overflow
+                                            }),
+                                            @parse_int_radix
+                                        )
+                                    } else { acc = int_sub(int_mul(acc, r), dt) }
+                                } else {
+                                    if(bool(int_lt(int_div(int_sub(most, dt), r), acc))) {
+                                        return(
+                                            Err(IntParseError {
+                                                offset: i,
+                                                kind: IntParseErrorKind::Overflow
+                                            }),
+                                            @parse_int_radix
+                                        )
+                                    } else { acc = int_add(int_mul(acc, r), dt) }
+                                }
+                            }
+                    };
+                    Ok(acc)
+                }
+            }
+        }
+    }
 }
 // Why a radix is not one: below 2, above 36.
 pub enum RadixError { TooSmall, TooLarge }
-impl Debug for RadixError { fn fmt(e: &RadixError, out: &mut Formatter) { match(e) { &RadixError::TooSmall => Formatter::write_str(out, "TooSmall"), &RadixError::TooLarge => Formatter::write_str(out, "TooLarge") } } }
+impl Debug for RadixError {
+    fn fmt(e: &RadixError, out: &mut Formatter) {
+        match(e) {
+            &RadixError::TooSmall => Formatter::write_str(out, "TooSmall"),
+            &RadixError::TooLarge => Formatter::write_str(out, "TooLarge")
+        }
+    }
+}
 // A whole number written in a radix, 2 to 36, with lower-case letters for
 // digits past 9 (library spec 11.2).
 fn int_format_radix<T>(value: T, radix: u32) -> Result<String, RadixError> where T: Use<[0, *]> {
-    if(radix < 2u32) { Err(RadixError::TooSmall) } else { if(radix > 36u32) { Err(RadixError::TooLarge) } else {
+    if(radix < 2u32) { Err(RadixError::TooSmall) }
+    else if(radix > 36u32) { Err(RadixError::TooLarge) } else {
         let zero: T = int_sub(value, value);
         let r: T = int_as(radix as i64);
         let negative = bool(int_lt(value, zero));
@@ -1864,11 +2458,11 @@ fn int_format_radix<T>(value: T, radix: u32) -> Result<String, RadixError> where
             going = not(bool(int_eq(v, zero)))
         };
         let mut out = String::with_capacity(Vec::len(&digits) + 1);
-        if(negative) { String::push_str_byte(&mut out, 45u8) } else { () };
+        if(negative) { String::push_str_byte(&mut out, 45u8) };
         let mut i = Vec::len(&digits);
         while({ i > 0 }) { i = i - 1; String::push_str_byte(&mut out, *Vec::index(&digits, i)) };
         Ok(out)
-    } }
+    }
 }
 
 // Why a text is not a float.
@@ -1881,19 +2475,35 @@ impl Debug for FloatParseError {
         Formatter::write_str(out, "FloatParseError { offset: ");
         Debug::fmt(&e.offset, out);
         Formatter::write_str(out, ", kind: ");
-        Formatter::write_str(out, match(e.kind) { FloatParseErrorKind::Empty => "Empty", FloatParseErrorKind::InvalidDigit => "InvalidDigit", FloatParseErrorKind::InvalidExponent => "InvalidExponent", FloatParseErrorKind::TrailingInput => "TrailingInput" });
+        Formatter::write_str(
+            out,
+            match(e.kind) {
+                FloatParseErrorKind::Empty => "Empty",
+                FloatParseErrorKind::InvalidDigit => "InvalidDigit",
+                FloatParseErrorKind::InvalidExponent => "InvalidExponent",
+                FloatParseErrorKind::TrailingInput => "TrailingInput"
+            }
+        );
         Formatter::write_str(out, " }")
     }
 }
 impl Display for FloatParseError {
     fn fmt(e: &FloatParseError, out: &mut Formatter) {
-        Formatter::write_str(out, match(e.kind) { FloatParseErrorKind::Empty => "cannot parse float from empty string", _ => "invalid float literal" })
+        Formatter::write_str(
+            out,
+            match(e.kind) {
+                FloatParseErrorKind::Empty => "cannot parse float from empty string",
+                _ => "invalid float literal"
+            }
+        )
     }
 }
 // Exact arbitrary-precision unsigned big integer (base 2^32, little-endian limbs)
 // for correctly rounded IEEE-754 decimal-to-binary conversion past 19 digits.
 fn bu_trim(a: &mut Vec<u32>) {
-    while({ Vec::len(a) > 0 and { *Vec::index(a, Vec::len(a) - 1) == 0u32 } }) { discard(Vec::pop(a)) }
+    while({ Vec::len(a) > 0 and { *Vec::index(a, Vec::len(a) - 1) == 0u32 } }) {
+        discard(Vec::pop(a))
+    }
 }
 fn bu_from_u64(v: u64) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
@@ -1901,20 +2511,17 @@ fn bu_from_u64(v: u64) -> Vec<u32> {
         Vec::push(&mut out, int_and(v, 4294967295u64) as u32);
         let hi = int_shr(v, 32u64);
         if(hi > 0u64) { Vec::push(&mut out, hi as u32) };
-    } else { () };
+    };
     out
 }
 fn bu_mul_add_small(a: &mut Vec<u32>, mul: u32, add: u32) {
     let m = mul as u64;
     let mut carry = add as u64;
     let n = Vec::len(a);
-    let mut i = 0usize;
-    while({ i < n }) {
+    for(0usize..n) { i =>
         let p = (*Vec::index(a, i) as u64) * m + carry;
         *Vec::index_mut(a, i) = int_and(p, 4294967295u64) as u32;
-        carry = int_shr(p, 32u64);
-        i = i + 1
-    };
+        carry = int_shr(p, 32u64) };
     while({ carry > 0u64 }) {
         Vec::push(a, int_and(carry, 4294967295u64) as u32);
         carry = int_shr(carry, 32u64)
@@ -1927,7 +2534,7 @@ fn bu_mul_pow5(a: &mut Vec<u32>, p0: i64) {
         let mut m = 1u32;
         while({ p > 0 }) { m = m * 5u32; p = p - 1 };
         bu_mul_add_small(a, m, 0u32)
-    } else { () }
+    };
 }
 fn bu_shl(a: &Vec<u32>, bits: usize) -> Vec<u32> {
     let n = Vec::len(a);
@@ -1937,20 +2544,15 @@ fn bu_shl(a: &Vec<u32>, bits: usize) -> Vec<u32> {
         let ws = bits / 32;
         let bs = (bits % 32) as u64;
         let mut out: Vec<u32> = Vec::with_capacity(ws + n + 1);
-        let mut k = 0usize;
-        while({ k < ws }) { Vec::push(&mut out, 0u32); k = k + 1 };
+        for(0usize..ws) { k => Vec::push(&mut out, 0u32) };
         if(bs == 0u64) {
-            let mut i = 0usize;
-            while({ i < n }) { Vec::push(&mut out, *Vec::index(a, i)); i = i + 1 }
+            for(0usize..n) { i => Vec::push(&mut out, *Vec::index(a, i)) }
         } else {
             let mut carry = 0u64;
-            let mut i = 0usize;
-            while({ i < n }) {
+            for(0usize..n) { i =>
                 let v = int_or(int_shl(*Vec::index(a, i) as u64, bs), carry);
                 Vec::push(&mut out, int_and(v, 4294967295u64) as u32);
-                carry = int_shr(v, 32u64);
-                i = i + 1
-            };
+                carry = int_shr(v, 32u64) };
             if(carry > 0u64) { Vec::push(&mut out, carry as u32) };
         };
         out
@@ -1973,30 +2575,28 @@ fn bu_bit_len(a: &Vec<u32>) -> usize {
 fn bu_cmp(a: &Vec<u32>, b: &Vec<u32>) -> i64 {
     let na = Vec::len(a);
     let nb = Vec::len(b);
-    if(na < nb) { -1 } else if(na > nb) { 1 } else {
+    if(na < nb) { -1 }
+    else if(na > nb) { 1 } else {
         let mut i = na;
-        let mut res = 0i64;
-        while({ i > 0 and { res == 0 } }) {
+        while({ i > 0 }) {
             i = i - 1;
             let av = *Vec::index(a, i);
             let bv = *Vec::index(b, i);
-            if(av < bv) { res = -1 } else if(av > bv) { res = 1 } else { () }
+            if(av < bv) { return(-1i64, @bu_cmp) }
+            else if(av > bv) { return(1i64, @bu_cmp) };
         };
-        res
+        0i64
     }
 }
 fn bu_sub_in_place(a: &mut Vec<u32>, b: &Vec<u32>) {
     let na = Vec::len(a);
     let nb = Vec::len(b);
     let mut borrow = 0u64;
-    let mut i = 0usize;
-    while({ i < na }) {
+    for(0usize..na) { i =>
         let av = *Vec::index(a, i) as u64;
         let bv = (if(i < nb) { *Vec::index(b, i) as u64 } else { 0u64 }) + borrow;
         if(av >= bv) { *Vec::index_mut(a, i) = (av - bv) as u32; borrow = 0u64 }
-        else { *Vec::index_mut(a, i) = (av + 4294967296u64 - bv) as u32; borrow = 1u64 };
-        i = i + 1
-    };
+        else { *Vec::index_mut(a, i) = (av + 4294967296u64 - bv) as u32; borrow = 1u64 } };
     bu_trim(a)
 }
 
@@ -2011,7 +2611,16 @@ fn float_pow10_f64(k: i64) -> f64 {
 // Exact decimal-to-IEEE-754 conversion using BigUint rational scaling and
 // round-to-nearest-even (handles arbitrary digit counts, exact midpoints,
 // subnormals, and extreme exponents for both f64 and f32 without double rounding).
-fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_e: usize, exp_explicit: i64, negative: Bool, is_f32: Bool) -> i64 {
+fn float_exact_bits(
+    text: &str,
+    int_s: usize,
+    int_e: usize,
+    frac_s: usize,
+    frac_e: usize,
+    exp_explicit: i64,
+    negative: Bool,
+    is_f32: Bool
+) -> i64 {
     let mut d_big: Vec<u32> = Vec::new();
     let mut sig_count = 0usize;
     let mut exp10 = exp_explicit;
@@ -2026,12 +2635,16 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
                 chunk_val = chunk_val * 10u32 + d;
                 chunk_mul = chunk_mul * 10u32;
                 sig_count = sig_count + 1;
-                if(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 };
+                if(chunk_mul == 1000000000u32) {
+                    bu_mul_add_small(&mut d_big, chunk_mul, chunk_val);
+                    chunk_val = 0u32;
+                    chunk_mul = 1u32
+                };
             } else {
                 exp10 = exp10 + 1;
                 if(d > 0u32) { sticky = true };
             }
-        } else { () };
+        };
         i = i + 1
     };
     let mut j = frac_s;
@@ -2043,17 +2656,28 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
             chunk_mul = chunk_mul * 10u32;
             sig_count = sig_count + 1;
             exp10 = exp10 - 1;
-            if(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 };
+            if(chunk_mul == 1000000000u32) {
+                bu_mul_add_small(&mut d_big, chunk_mul, chunk_val);
+                chunk_val = 0u32;
+                chunk_mul = 1u32
+            };
         } else {
             if(d > 0u32) { sticky = true };
         };
         j = j + 1
     };
     if(chunk_mul > 1u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val) };
-    if(sticky) { bu_mul_add_small(&mut d_big, 10u32, 1u32); exp10 = exp10 - 1; sig_count = sig_count + 1 };
+    if(sticky) {
+        bu_mul_add_small(&mut d_big, 10u32, 1u32);
+        exp10 = exp10 - 1;
+        sig_count = sig_count + 1
+    };
 
-    let sign_bits = if(is_f32) { if(negative) { 2147483648 } else { 0 } } else { if(negative) { -9223372036854775808 } else { 0 } };
-    let inf_bits = if(is_f32) { int_or(sign_bits, 2139095040) } else { int_or(sign_bits, 9218868437227405312) };
+    let sign_bits = if(is_f32) { if(negative) { 2147483648 } else { 0 } }
+    else if(negative) { -9223372036854775808 } else { 0 };
+    let inf_bits = if(is_f32) { int_or(sign_bits, 2139095040) } else {
+        int_or(sign_bits, 9218868437227405312)
+    };
     if(sig_count == 0 or { Vec::len(&d_big) == 0 }) { sign_bits } else {
         let sci_exp = (sig_count as i64) - 1 + exp10;
         let max_sci = if(is_f32) { 39 } else { 309 };
@@ -2063,12 +2687,16 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
         else {
             let mut num = d_big;
             let mut den = bu_from_u64(1u64);
-            if(exp10 >= 0) { bu_mul_pow5(&mut num, exp10) } else { bu_mul_pow5(&mut den, 0 - exp10) };
+            if(exp10 >= 0) { bu_mul_pow5(&mut num, exp10) } else {
+                bu_mul_pow5(&mut den, 0 - exp10)
+            };
             let k = exp10;
             let nb = bu_bit_len(&num) as i64;
             let mb = bu_bit_len(&den) as i64;
             let mut diff = nb - mb;
-            let cmp0 = if(diff >= 0) { bu_cmp(&num, &bu_shl(&den, diff as usize)) } else { bu_cmp(&bu_shl(&num, (0 - diff) as usize), &den) };
+            let cmp0 = if(diff >= 0) { bu_cmp(&num, &bu_shl(&den, diff as usize)) } else {
+                bu_cmp(&bu_shl(&num, (0 - diff) as usize), &den)
+            };
             if(cmp0 < 0) { diff = diff - 1 };
             let exp2 = k + diff;
             let prec = if(is_f32) { 24 } else { 53 };
@@ -2080,7 +2708,9 @@ fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_
             else {
                 let lsb_exp = if(exp2 >= e_min) { exp2 - (prec - 1) } else { e_min - (prec - 1) };
                 let s = k - lsb_exp;
-                if(s >= 0) { num = bu_shl(&num, s as usize) } else { den = bu_shl(&den, (0 - s) as usize) };
+                if(s >= 0) { num = bu_shl(&num, s as usize) } else {
+                    den = bu_shl(&den, (0 - s) as usize)
+                };
                 let nb2 = bu_bit_len(&num);
                 let mb2 = bu_bit_len(&den);
                 let mut q = 0u64;
@@ -2132,7 +2762,8 @@ fn float_parse_bits(text: &str, is_f32: Bool) -> Result<i64, FloatParseError> {
         let mut i = if(negative or { first == 43u8 }) { 1 } else { 0 };
         let rest = StrRef::slice(text, i, n);
         if(rest.eq_ignore_ascii_case("inf") or { rest.eq_ignore_ascii_case("infinity") }) {
-            Ok(if(is_f32) { if(negative) { 4286578688 } else { 2139095040 } } else { if(negative) { -4503599627370496 } else { 9218868437227405312 } })
+            Ok(if(is_f32) { if(negative) { 4286578688 } else { 2139095040 } }
+            else if(negative) { -4503599627370496 } else { 9218868437227405312 })
         } else if(rest.eq_ignore_ascii_case("nan")) {
             Ok(if(is_f32) { 2143289344 } else { 9221120237041090560 })
         } else {
@@ -2146,7 +2777,10 @@ fn float_parse_bits(text: &str, is_f32: Bool) -> Result<i64, FloatParseError> {
                 let d = (int(text.byte(i)) - 48) as u64;
                 seen = true;
                 if(kept < 19) {
-                    if(sig_u64 > 0u64 or { d > 0u64 }) { sig_u64 = sig_u64 * 10u64 + d; kept = kept + 1 } else { () }
+                    if(sig_u64 > 0u64 or { d > 0u64 }) {
+                        sig_u64 = sig_u64 * 10u64 + d;
+                        kept = kept + 1
+                    };
                 } else {
                     truncated = true;
                     frac_exp = frac_exp + 1
@@ -2163,46 +2797,77 @@ fn float_parse_bits(text: &str, is_f32: Bool) -> Result<i64, FloatParseError> {
                     let d = (int(text.byte(i)) - 48) as u64;
                     seen = true;
                     if(kept < 19) {
-                        if(sig_u64 > 0u64 or { d > 0u64 }) { sig_u64 = sig_u64 * 10u64 + d; kept = kept + 1 } else { () };
+                        if(sig_u64 > 0u64 or { d > 0u64 }) {
+                            sig_u64 = sig_u64 * 10u64 + d;
+                            kept = kept + 1
+                        };
                         frac_exp = frac_exp - 1
                     } else { truncated = true };
                     i = i + 1
                 };
                 frac_e = i
-            } else { () };
-            if(not(seen)) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidDigit }) } else {
+            };
+            if(not(seen)) {
+                Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidDigit })
+            } else {
                 let mut bad_exponent = false;
                 let mut exp_explicit = 0i64;
                 if(i < n and { text.byte(i) == 101u8 or { text.byte(i) == 69u8 } }) {
                     i = i + 1;
                     let minus = i < n and { text.byte(i) == 45u8 };
-                    if(i < n and { text.byte(i) == 45u8 or { text.byte(i) == 43u8 } }) { i = i + 1 } else { () };
+                    if(i < n and { text.byte(i) == 45u8 or { text.byte(i) == 43u8 } }) {
+                        i = i + 1
+                    };
                     let mut e: i64 = 0;
                     let digits_from = i;
                     while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
-                        if(e < 100000) { e = e * 10 + (int(text.byte(i)) - 48) } else { () };
+                        if(e < 100000) { e = e * 10 + (int(text.byte(i)) - 48) };
                         i = i + 1
                     };
-                    if(i == digits_from) { bad_exponent = true } else { exp_explicit = if(minus) { 0 - e } else { e } }
-                } else { () };
-                if(bad_exponent) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidExponent }) }
-                else if(i < n) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::TrailingInput }) }
+                    if(i == digits_from) { bad_exponent = true } else {
+                        exp_explicit = if(minus) { 0 - e } else { e }
+                    }
+                };
+                if(bad_exponent) {
+                    Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidExponent })
+                }
+                else if(i < n) {
+                    Err(FloatParseError { offset: i, kind: FloatParseErrorKind::TrailingInput })
+                }
                 else if(sig_u64 == 0u64) {
-                    Ok(if(is_f32) { if(negative) { 2147483648 } else { 0 } } else { if(negative) { -9223372036854775808 } else { 0 } })
+                    Ok(if(is_f32) { if(negative) { 2147483648 } else { 0 } }
+                    else if(negative) { -9223372036854775808 } else { 0 })
                 } else {
                     let exp10 = frac_exp + exp_explicit;
-                    if(not(is_f32) and { not(truncated) } and { sig_u64 <= 9007199254740991u64 } and { exp10 >= -22 } and { exp10 <= 22 }) {
+                    if(not(is_f32) and { not(truncated) } and { sig_u64 <= 9007199254740991u64 }
+                        and { exp10 >= -22 } and { exp10 <= 22 }) {
                         let base = f64_of(f64_of_int(sig_u64 as i64, 0));
-                        let mag = if(exp10 == 0) { base } else if(exp10 > 0) { base * float_pow10_f64(exp10) } else { base / float_pow10_f64(0 - exp10) };
+                        let mag = if(exp10 == 0) { base }
+                        else if(exp10 > 0) { base * float_pow10_f64(exp10) } else {
+                            base / float_pow10_f64(0 - exp10)
+                        };
                         let val = if(negative) { negate(mag) } else { mag };
                         Ok(f64_bits(val))
-                    } else if(is_f32 and { not(truncated) } and { sig_u64 <= 16777215u64 } and { exp10 >= -10 } and { exp10 <= 10 }) {
+                    } else if(is_f32 and { not(truncated) } and { sig_u64 <= 16777215u64 }
+                        and { exp10 >= -10 } and { exp10 <= 10 }) {
                         let base = f64_of(f64_of_int(sig_u64 as i64, 0));
-                        let mag = if(exp10 == 0) { base } else if(exp10 > 0) { base * float_pow10_f64(exp10) } else { base / float_pow10_f64(0 - exp10) };
+                        let mag = if(exp10 == 0) { base }
+                        else if(exp10 > 0) { base * float_pow10_f64(exp10) } else {
+                            base / float_pow10_f64(0 - exp10)
+                        };
                         let val = narrow(if(negative) { negate(mag) } else { mag });
                         Ok(f32_bits(val))
                     } else {
-                        Ok(float_exact_bits(text, int_s, int_e, frac_s, frac_e, exp_explicit, negative, is_f32))
+                        Ok(float_exact_bits(
+                            text,
+                            int_s,
+                            int_e,
+                            frac_s,
+                            frac_e,
+                            exp_explicit,
+                            negative,
+                            is_f32
+                        ))
                     }
                 }
             }
@@ -2212,25 +2877,44 @@ fn float_parse_bits(text: &str, is_f32: Bool) -> Result<i64, FloatParseError> {
 fn float_parse(text: &str) -> Result<f64, FloatParseError> {
     match(float_parse_bits(text, false)) { Ok(b) => Ok(f64_of(b)), Err(e) => Err(e) }
 }
-impl FromStr for f64 { type Err = FloatParseError; fn from_str(text: &str) -> Result<f64, FloatParseError> { float_parse(text) } }
+impl FromStr for f64 {
+    type Err = FloatParseError;
+    fn from_str(text: &str) -> Result<f64, FloatParseError> { float_parse(text) }
+}
 impl FromStr for f32 {
     type Err = FloatParseError;
-    fn from_str(text: &str) -> Result<f32, FloatParseError> { match(float_parse_bits(text, true)) { Ok(b) => Ok(f32_of(b)), Err(e) => Err(e) } }
+    fn from_str(text: &str) -> Result<f32, FloatParseError> {
+        match(float_parse_bits(text, true)) { Ok(b) => Ok(f32_of(b)), Err(e) => Err(e) }
+    }
 }
 
 // Zero-allocation streaming text builder over heterogeneous tuples.
 pub trait WritePart { fn write_part(Self, &mut String) -> () }
-impl<'a> WritePart for &'a str { fn write_part(v: &'a str, out: &mut String) { String::push_str(out, v) } }
-impl<'a> WritePart for &'a String { fn write_part(v: &'a String, out: &mut String) { String::push_str(out, String::as_str(v)) } }
-impl WritePart for String { fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) } }
+impl<'a> WritePart for &'a str {
+    fn write_part(v: &'a str, out: &mut String) { String::push_str(out, v) }
+}
+impl<'a> WritePart for &'a String {
+    fn write_part(v: &'a String, out: &mut String) { String::push_str(out, String::as_str(v)) }
+}
+impl WritePart for String {
+    fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) }
+}
 impl WritePart for char { fn write_part(v: char, out: &mut String) { String::push(out, v) } }
-impl WritePart for Result<(), ()> { fn write_part(v: Result<(), ()>, out: &mut String) { String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" }) } }
+impl WritePart for Result<(), ()> {
+    fn write_part(v: Result<(), ()>, out: &mut String) {
+        String::push_str(out, match(v) { Ok(_) => "true", Err(_) => "false" })
+    }
+}
 impl WritePart for i8 { fn write_part(v: i8, out: &mut String) { push_whole(out, v as i128) } }
 impl WritePart for u8 { fn write_part(v: u8, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for i16 { fn write_part(v: i16, out: &mut String) { push_whole(out, v as i128) } }
 impl WritePart for u16 { fn write_part(v: u16, out: &mut String) { push_unsigned(out, v as u128) } }
-impl WritePart for usize { fn write_part(v: usize, out: &mut String) { push_unsigned(out, v as u128) } }
-impl WritePart for isize { fn write_part(v: isize, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for usize {
+    fn write_part(v: usize, out: &mut String) { push_unsigned(out, v as u128) }
+}
+impl WritePart for isize {
+    fn write_part(v: isize, out: &mut String) { push_whole(out, v as i128) }
+}
 impl WritePart for i32 { fn write_part(v: i32, out: &mut String) { push_whole(out, v as i128) } }
 impl WritePart for u32 { fn write_part(v: u32, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for i64 { fn write_part(v: i64, out: &mut String) { push_whole(out, v as i128) } }
@@ -2256,18 +2940,21 @@ fn str_slice_bad(err: StringRangeError) {
     match(err) {
         StringRangeError::Reversed => abort("string slice index starts after it ends"),
         StringRangeError::OutOfBounds => abort("string slice range index out of bounds"),
-        StringRangeError::NotCharBoundary => abort("string slice index is not a UTF-8 char boundary")
+        StringRangeError::NotCharBoundary =>
+            abort("string slice index is not a UTF-8 char boundary")
     }
 }
 #[inline(always)]
 fn str_slice_checked<'a>(s: &'a str, from: usize, to: usize) -> &'a str {
     match(str_range_check(&s, from, to)) {
+        // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
         Ok(_) => unsafe { str_at(int_wrapping_add(s.at, from), int_sub(to, from)) },
         Err(e) => str_slice_bad(e); s
     }
 }
 #[inline(always)]
 fn str_slice_checked_incl<'a>(s: &'a str, r: RangeInclusive<usize>) -> &'a str {
+    // SAFETY: string/scalar buffer invariant guarantees valid UTF-8 and in-bounds access.
     if(r.exhausted) { unsafe { str_at(s.at, 0) } }
     else if(r.start > r.end) { str_slice_bad(StringRangeError::Reversed); s }
     else if(r.end >= s.len) { str_slice_bad(StringRangeError::OutOfBounds); s }

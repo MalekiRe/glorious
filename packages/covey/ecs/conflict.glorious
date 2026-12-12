@@ -2,12 +2,9 @@
 // bundle-uniqueness, envelope coverage, and read-only condition analysis.
 
 use super::entity::{Entity, Column};
-use super::markers::{
-    Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, OneOf
-};
-use super::query::{
-    Has, To, From, Query, Single, With, Without, Added, Changed, Or, Relinked, MayHave
-};
+use super::markers::{Relates, Links, Sources, Relation, OneToMany, OneToOne, ManyToMany, OneOf};
+use super::query::{Has, To, From, Query, Single, With, Without, Added, Changed, Or, Relinked,
+    MayHave};
 
 pub struct Local<T>(pub T)
 pub struct Localing<T>(T)
@@ -44,22 +41,38 @@ pub struct MaybeOwned<X>(X)
 pub trait AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
 pub trait Apart {}
 impl<X, Y> Apart for (X, Y) {}
-impl<A> Apart for (Writes<A>, Writes<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Writes<A>, Read<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Read<A>, Writes<A>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Writes<A>>, Joined<Writes<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Writes<A>>, Joined<Read<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A> Apart for (Joined<Read<A>>, Joined<Writes<A>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> Apart for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<X> Apart for (Owned<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Owned<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Shared<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> Apart for (Shared<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Writes<A>, Writes<A>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Writes<A>, Read<A>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Read<A>, Writes<A>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Joined<Writes<A>>, Joined<Writes<A>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Joined<Writes<A>>, Joined<Read<A>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A> Apart for (Joined<Read<A>>, Joined<Writes<A>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> Apart for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> Apart for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> Apart for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> Apart for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<X> Apart for (Owned<X>, Owned<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<X> Apart for (Owned<X>, Shared<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<X> Apart for (Shared<X>, Owned<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<X> Apart for (Shared<X>, Shared<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
 // What a query's parameter touches, under its filter.
 pub struct Filtered<K, N>(K, N)
 // Two filters keep apart what they are of where one lets through only
@@ -77,8 +90,12 @@ impl<X> Either for (Yes, X) { type Out = Yes; }
 impl<X> Either for (No, X) { type Out = X; }
 pub trait KeptApart {}
 impl<A, N1, N2> KeptApart for (A, N1, N2)
-    where N1: ExcludesIs<N2>, N2: ExcludesIs<N1>, (<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is): Either,
-    (A, <(<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is) as Either>::Out): Concluded {}
+where
+    N1: ExcludesIs<N2>,
+    N2: ExcludesIs<N1>,
+    (<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is): Either,
+    (A, <(<N1 as ExcludesIs<N2>>::Is, <N2 as ExcludesIs<N1>>::Is) as Either>::Out): Concluded
+{}
 pub trait Concluded {}
 impl<A> Concluded for (A, Yes) {}
 impl<A> Concluded for (A, No) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
@@ -111,22 +128,42 @@ impl<T, U> WithoutOf<T> for Or<U> { type Is = No; }
 impl<U, N> ExcludesIs<N> for Or<U> where U: AllExcluded<N> { type Is = <U as AllExcluded<N>>::Is; }
 pub trait AllExcluded<N> { type Is; }
 impl<N> AllExcluded<N> for () { type Is = Yes; }
-impl<N, H, ..R> AllExcluded<N> for (H, ..R) where H: ExcludesIs<N>, (..R): AllExcluded<N>, (<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is): Both { type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is) as Both>::Out; }
+impl<N, H, ..R> AllExcluded<N> for (H, ..R)
+where
+    H: ExcludesIs<N>,
+    (..R): AllExcluded<N>,
+    (<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is): Both
+{ type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as AllExcluded<N>>::Is) as Both>::Out; }
 pub trait Both { type Out; }
 impl<X> Both for (Yes, X) { type Out = X; }
 impl<X> Both for (No, X) { type Out = No; }
 impl<T> WithOf<T> for () { type Is = No; }
 impl<T> WithoutOf<T> for () { type Is = No; }
 impl<N> ExcludesIs<N> for () { type Is = No; }
-impl<T, H, ..R> WithOf<T> for (H, ..R) where H: WithOf<T>, (..R): WithOf<T>, (<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is): Either { type Is = <(<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is) as Either>::Out; }
-impl<T, H, ..R> WithoutOf<T> for (H, ..R) where H: WithoutOf<T>, (..R): WithoutOf<T>, (<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is): Either { type Is = <(<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is) as Either>::Out; }
-impl<N, H, ..R> ExcludesIs<N> for (H, ..R) where H: ExcludesIs<N>, (..R): ExcludesIs<N>, (<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is): Either { type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is) as Either>::Out; }
+impl<T, H, ..R> WithOf<T> for (H, ..R)
+where H: WithOf<T>, (..R): WithOf<T>, (<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is): Either {
+    type Is = <(<H as WithOf<T>>::Is, <(..R) as WithOf<T>>::Is) as Either>::Out;
+}
+impl<T, H, ..R> WithoutOf<T> for (H, ..R)
+where
+    H: WithoutOf<T>,
+    (..R): WithoutOf<T>,
+    (<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is): Either
+{ type Is = <(<H as WithoutOf<T>>::Is, <(..R) as WithoutOf<T>>::Is) as Either>::Out; }
+impl<N, H, ..R> ExcludesIs<N> for (H, ..R)
+where
+    H: ExcludesIs<N>,
+    (..R): ExcludesIs<N>,
+    (<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is): Either
+{ type Is = <(<H as ExcludesIs<N>>::Is, <(..R) as ExcludesIs<N>>::Is) as Either>::Out; }
 // A list of what is touched, each under a filter.
 pub trait Under<N> { type Out; }
 // (A join's, under no filter: the filter is of the row's entity, not the
 // one it relates to.)
 impl<N> Under<N> for () { type Out = (); }
-impl<H, T, N> Under<N> for (H, T) where H: UnderOne<N>, T: Under<N> { type Out = (<H as UnderOne<N>>::Out, <T as Under<N>>::Out); }
+impl<H, T, N> Under<N> for (H, T) where H: UnderOne<N>, T: Under<N> {
+    type Out = (<H as UnderOne<N>>::Out, <T as Under<N>>::Out);
+}
 pub trait UnderOne<N> { type Out; }
 impl<K, N> UnderOne<N> for K { type Out = Filtered<K, N>; }
 impl<K, N> UnderOne<N> for Joined<K> { type Out = Joined<Filtered<K, ()>>; }
@@ -164,7 +201,14 @@ pub struct Joined<K>(K)
 pub trait Joining { type Out; }
 impl Joining for () { type Out = (); }
 impl<H, T> Joining for (H, T) where T: Joining { type Out = (Joined<H>, <T as Joining>::Out); }
-impl<R, Q, K, C> ItemTouches for To<R, Q> where R: Relation<Kind = K>, K: LinkColumn<R, Col = C>, K: ListJoin<Q>, Q: ItemTouches, K: JoinWrap<<Q as ItemTouches>::List> { type List = (Read<C>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out); }
+impl<R, Q, K, C> ItemTouches for To<R, Q>
+where
+    R: Relation<Kind = K>,
+    K: LinkColumn<R, Col = C>,
+    K: ListJoin<Q>,
+    Q: ItemTouches,
+    K: JoinWrap<<Q as ItemTouches>::List>
+{ type List = (Read<C>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out); }
 // (A many-to-many's targets may be the row's own entity, which relates to
 // itself: what is written through it is not apart from the row's own.)
 pub struct Fan<K>(K)
@@ -180,7 +224,10 @@ pub trait LinkColumn<R> { type Col; }
 impl<R> LinkColumn<R> for OneToMany { type Col = Relates<R>; }
 impl<R> LinkColumn<R> for OneToOne { type Col = Relates<R>; }
 impl<R> LinkColumn<R> for ManyToMany { type Col = Links<R>; }
-impl<R, Q, K> ItemTouches for From<R, Q> where R: Relation<Kind = K>, Q: ItemTouches, Q: OneEach, K: JoinWrap<<Q as ItemTouches>::List> { type List = (Read<Sources<R>>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out); }
+impl<R, Q, K> ItemTouches for From<R, Q>
+where R: Relation<Kind = K>, Q: ItemTouches, Q: OneEach, K: JoinWrap<<Q as ItemTouches>::List> {
+    type List = (Read<Sources<R>>, <K as JoinWrap<<Q as ItemTouches>::List>>::Out);
+}
 // What a list a join gives lends each of (a many-to-many's targets, a
 // `From`'s sources): distinct entities, so a write through a join of each
 // is apart from the others' only where it leads each to its own entity, a
@@ -214,7 +261,8 @@ pub trait ItemReadsOnly {}
 impl<A> ItemReadsOnly for &A {}
 impl<A> ItemReadsOnly for &mut A where A: AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
 impl<A> ItemReadsOnly for Option<&A> {}
-impl<A> ItemReadsOnly for Option<&mut A> where A: AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
+impl<A> ItemReadsOnly for Option<&mut A>
+where A: AWriteThroughJoinsOfAListLeadsEachToItsOwnEntity {}
 impl<A> ItemReadsOnly for Has<A> {}
 impl ItemReadsOnly for Entity {}
 impl ItemReadsOnly for () {}
@@ -222,8 +270,12 @@ impl<H, ..R> ItemReadsOnly for (H, ..R) where H: ItemReadsOnly, (..R): ItemReads
 impl<R, Q> ItemReadsOnly for To<R, Q> where Q: ItemReadsOnly {}
 impl<R, Q> ItemReadsOnly for From<R, Q> where Q: ItemReadsOnly {}
 impl ItemTouches for () { type List = (); }
-impl<H, ..R> ItemTouches for (H, ..R) where H: ItemTouches, (..R): ItemTouches,
-    <H as ItemTouches>::List: Concat<<(..R) as ItemTouches>::List> {
+impl<H, ..R> ItemTouches for (H, ..R)
+where
+    H: ItemTouches,
+    (..R): ItemTouches,
+    <H as ItemTouches>::List: Concat<<(..R) as ItemTouches>::List>
+{
     type List = <<H as ItemTouches>::List as Concat<<(..R) as ItemTouches>::List>>::Out;
 }
 pub trait Touches { type List; }
@@ -239,7 +291,18 @@ impl<X> Touches for Maybe<X> { type List = (Group<(Shared<X>, ())>, ()); }
 impl<X> Touches for MaybeOwned<X> { type List = (Group<(Owned<X>, ())>, ()); }
 impl Touches for Asking { type List = (); }
 impl<T> Touches for Localing<T> { type List = (); }
-impl<Q, N, St> Touches for Querying<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N>, N: FilterTicks, <<Q as ItemTouches>::List as Under<N>>::Out: Concat<<N as FilterTicks>::List> { type List = (Group<<<<Q as ItemTouches>::List as Under<N>>::Out as Concat<<N as FilterTicks>::List>>::Out>, ()); }
+impl<Q, N, St> Touches for Querying<Q, N, St>
+where
+    Q: ItemTouches,
+    <Q as ItemTouches>::List: Under<N>,
+    N: FilterTicks,
+    <<Q as ItemTouches>::List as Under<N>>::Out: Concat<<N as FilterTicks>::List>
+{
+    type List = (
+        Group<<<<Q as ItemTouches>::List as Under<N>>::Out as Concat<<N as FilterTicks>::List>>::Out>,
+        ()
+    );
+}
 // What a query's filters read of a component: when it was added or changed
 // (`Ticks`), which a system writing it beside the query changes. (Within a
 // system it is apart from all: the system runs one thing at a time.)
@@ -250,12 +313,21 @@ impl<U> FilterTicks for Changed<U> { type List = (Filtered<Ticks<U>, ()>, ()); }
 impl<U> FilterTicks for Added<U> { type List = (Filtered<Ticks<U>, ()>, ()); }
 impl<T> FilterTicks for Or<T> where T: FilterTicks { type List = <T as FilterTicks>::List; }
 impl FilterTicks for () { type List = (); }
-impl<H, ..R> FilterTicks for (H, ..R) where H: FilterTicks, (..R): FilterTicks, <H as FilterTicks>::List: Concat<<(..R) as FilterTicks>::List> {
+impl<H, ..R> FilterTicks for (H, ..R)
+where
+    H: FilterTicks,
+    (..R): FilterTicks,
+    <H as FilterTicks>::List: Concat<<(..R) as FilterTicks>::List>
+{
     type List = <<H as FilterTicks>::List as Concat<<(..R) as FilterTicks>::List>>::Out;
 }
-impl<Q, N, St> Touches for Singling<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> { type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ()); }
+impl<Q, N, St> Touches for Singling<Q, N, St>
+where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> {
+    type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ());
+}
 impl<L1, L2> Apart for (Group<L1>, Group<L2>) where L1: CrossApart<L2> {}
-impl<L, Rest> AllApart for (Group<L>, Rest) where L: RowApart, Rest: ApartFrom<Group<L>>, Rest: AllApart {}
+impl<L, Rest> AllApart for (Group<L>, Rest)
+where L: RowApart, Rest: ApartFrom<Group<L>>, Rest: AllApart {}
 // (A query's own items are of one row: two of one component are not kept
 // apart by its filters, which are the row's, even ones nothing passes.)
 pub trait RowApart {}
@@ -266,42 +338,65 @@ impl<X> RowFrom<X> for () {}
 impl<X, F, R> RowFrom<X> for (F, R) where (X, F): SameRow, R: RowFrom<X> {}
 pub trait SameRow {}
 impl<X, Y> SameRow for (X, Y) {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Read<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Filtered<Writes<A>, N2>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>) where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Writes<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Filtered<Read<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Filtered<Writes<A>, N2>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Read<A>, N1>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Filtered<Writes<A>, N1>, Fan<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Writes<A>, N1>>, Joined<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Writes<A>, N1>>, Fan<Filtered<Read<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Fan<Filtered<Read<A>, N1>>, Joined<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> SameRow for (Joined<Filtered<Read<A>, N1>>, Fan<Filtered<Writes<A>, N2>>)
+where A: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
 // Each of one list apart from each of another, a join's as what it joins.
 pub trait CrossApart<L> {}
 impl<L> CrossApart<L> for () {}
-impl<H, T, L> CrossApart<L> for (H, T) where H: Bare, L: CrossFrom<<H as Bare>::Out>, T: CrossApart<L> {}
+impl<H, T, L> CrossApart<L> for (H, T)
+where H: Bare, L: CrossFrom<<H as Bare>::Out>, T: CrossApart<L> {}
 pub trait CrossFrom<X> {}
 impl<X> CrossFrom<X> for () {}
-impl<X, F, R> CrossFrom<X> for (F, R) where F: Bare, (X, <F as Bare>::Out): Apart, R: CrossFrom<X> {}
+impl<X, F, R> CrossFrom<X> for (F, R)
+where F: Bare, (X, <F as Bare>::Out): Apart, R: CrossFrom<X> {}
 pub trait Bare { type Out; }
 impl<K> Bare for K { type Out = K; }
 impl<K> Bare for Joined<K> { type Out = K; }
 impl<K> Bare for Fan<K> { type Out = K; }
 pub trait AllTouches { type List; }
 impl AllTouches for () { type List = (); }
-impl<H, R> AllTouches for (H, R) where H: Touches, R: AllTouches,
-    <H as Touches>::List: Concat<<R as AllTouches>::List> {
+impl<H, R> AllTouches for (H, R)
+where H: Touches, R: AllTouches, <H as Touches>::List: Concat<<R as AllTouches>::List> {
     type List = <<H as Touches>::List as Concat<<R as AllTouches>::List>>::Out;
 }
 
@@ -316,7 +411,9 @@ pub trait AnExclusiveSystemRunsAloneNotBesideAnother {}
 // (A sync point with an envelope, what its envelope touches; any other,
 // everything.)
 pub trait PointGroups { type List; }
-impl<P> PointGroups for P where P: Enveloped, <P as Enveloped>::Env: EnvGroups { type List = <<P as Enveloped>::Env as EnvGroups>::List; }
+impl<P> PointGroups for P where P: Enveloped, <P as Enveloped>::Env: EnvGroups {
+    type List = <<P as Enveloped>::Env as EnvGroups>::List;
+}
 impl<P> PointGroups for P { type List = (Group<(Everything, ())>, ()); }
 pub trait EnvGroups { type List; }
 // What a bridge run at a sync point touches is within the point's envelope:
@@ -325,11 +422,20 @@ pub trait EnvGroups { type List; }
 pub trait ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds {}
 pub trait CoversIs<X> { type Is; }
 impl<X> CoversIs<X> for Everything { type Is = Yes; }
-impl<A, B, N1, N2> CoversIs<Filtered<Writes<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
-impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
+impl<A, B, N1, N2> CoversIs<Filtered<Writes<B>, N2>> for Filtered<Writes<A>, N1>
+where A: SameIs<B> { type Is = <A as SameIs<B>>::Is; }
+impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> {
+    type Is = <A as SameIs<B>>::Is;
+}
+impl<A, B, N1, N2> CoversIs<Filtered<Read<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> {
+    type Is = <A as SameIs<B>>::Is;
+}
+impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Writes<A>, N1> where A: SameIs<B> {
+    type Is = <A as SameIs<B>>::Is;
+}
+impl<A, B, N1, N2> CoversIs<Filtered<Ticks<B>, N2>> for Filtered<Read<A>, N1> where A: SameIs<B> {
+    type Is = <A as SameIs<B>>::Is;
+}
 impl<A, B, N1, N2> CoversIs<Filtered<Writes<B>, N2>> for Filtered<Read<A>, N1> { type Is = No; }
 impl<A, N1, X> CoversIs<Owned<X>> for Filtered<Writes<A>, N1> { type Is = No; }
 impl<A, N1, X> CoversIs<Shared<X>> for Filtered<Writes<A>, N1> { type Is = No; }
@@ -337,32 +443,61 @@ impl<A, N1, X> CoversIs<Owned<X>> for Filtered<Read<A>, N1> { type Is = No; }
 impl<A, N1, X> CoversIs<Shared<X>> for Filtered<Read<A>, N1> { type Is = No; }
 pub trait ItemsCoverIs<X> { type Is; }
 impl<X> ItemsCoverIs<X> for () { type Is = No; }
-impl<X, H, T> ItemsCoverIs<X> for (H, T) where H: Bare, <H as Bare>::Out: CoversIs<X>, T: ItemsCoverIs<X>, (<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is): Either { type Is = <(<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is) as Either>::Out; }
+impl<X, H, T> ItemsCoverIs<X> for (H, T)
+where
+    H: Bare,
+    <H as Bare>::Out: CoversIs<X>,
+    T: ItemsCoverIs<X>,
+    (<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is): Either
+{ type Is = <(<<H as Bare>::Out as CoversIs<X>>::Is, <T as ItemsCoverIs<X>>::Is) as Either>::Out; }
 pub trait GroupsCoverIs<X> { type Is; }
 impl<X> GroupsCoverIs<X> for () { type Is = No; }
-impl<X, L, T> GroupsCoverIs<X> for (Group<L>, T) where L: ItemsCoverIs<X>, T: GroupsCoverIs<X>, (<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is): Either { type Is = <(<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is) as Either>::Out; }
+impl<X, L, T> GroupsCoverIs<X> for (Group<L>, T)
+where
+    L: ItemsCoverIs<X>,
+    T: GroupsCoverIs<X>,
+    (<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is): Either
+{ type Is = <(<L as ItemsCoverIs<X>>::Is, <T as GroupsCoverIs<X>>::Is) as Either>::Out; }
 pub trait Enveloped_ {}
 impl<X> Enveloped_ for (X, Yes) {}
 impl<X> Enveloped_ for (X, No) where X: ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds {}
 pub trait ItemsWithin<Env> {}
 impl<Env> ItemsWithin<Env> for () {}
-impl<Env, H, T> ItemsWithin<Env> for (H, T) where H: Bare, Env: GroupsCoverIs<<H as Bare>::Out>, (<H as Bare>::Out, <Env as GroupsCoverIs<<H as Bare>::Out>>::Is): Enveloped_, T: ItemsWithin<Env> {}
+impl<Env, H, T> ItemsWithin<Env> for (H, T)
+where
+    H: Bare,
+    Env: GroupsCoverIs<<H as Bare>::Out>,
+    (<H as Bare>::Out, <Env as GroupsCoverIs<<H as Bare>::Out>>::Is): Enveloped_,
+    T: ItemsWithin<Env>
+{}
 pub trait WithinEnvelope<Env> {}
 impl<Env> WithinEnvelope<Env> for () {}
-impl<Env, L, T> WithinEnvelope<Env> for (Group<L>, T) where L: ItemsWithin<Env>, T: WithinEnvelope<Env> {}
-impl<Q, N, St> EnvGroups for Query<Q, N, St> where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> { type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ()); }
+impl<Env, L, T> WithinEnvelope<Env> for (Group<L>, T)
+where L: ItemsWithin<Env>, T: WithinEnvelope<Env> {}
+impl<Q, N, St> EnvGroups for Query<Q, N, St>
+where Q: ItemTouches, <Q as ItemTouches>::List: Under<N> {
+    type List = (Group<<<Q as ItemTouches>::List as Under<N>>::Out>, ());
+}
 // (Two at once: what is apart within a system, but a join is as what it
 // joins, and two that read one resource are apart.)
 pub trait ApartAcross {}
 impl<X, Y> ApartAcross for (X, Y) {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Ticks<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<A, N1, N2> ApartAcross for (Filtered<Ticks<A>, N1>, Filtered<Writes<A>, N2>) where (A, N1, N2): KeptApart {}
-impl<X> ApartAcross for (Owned<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> ApartAcross for (Owned<X>, Shared<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
-impl<X> ApartAcross for (Shared<X>, Owned<X>) where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Writes<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Read<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> ApartAcross for (Filtered<Read<A>, N1>, Filtered<Writes<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> ApartAcross for (Filtered<Writes<A>, N1>, Filtered<Ticks<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<A, N1, N2> ApartAcross for (Filtered<Ticks<A>, N1>, Filtered<Writes<A>, N2>)
+where (A, N1, N2): KeptApart {}
+impl<X> ApartAcross for (Owned<X>, Owned<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<X> ApartAcross for (Owned<X>, Shared<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
+impl<X> ApartAcross for (Shared<X>, Owned<X>)
+where X: AComponentWrittenIsUsedOnceUnlessFiltersKeepItApart {}
 impl<Y> ApartAcross for (Everything, Y) where Y: AnExclusiveSystemRunsAloneNotBesideAnother {}
 // (And the other way round.)
 pub trait AloneIfExclusive {}
@@ -370,10 +505,17 @@ impl<X, Y> AloneIfExclusive for (X, Y) {}
 impl<Y> AloneIfExclusive for (Everything, Y) where Y: AnExclusiveSystemRunsAloneNotBesideAnother {}
 pub trait ItemFrom<X> {}
 impl<X> ItemFrom<X> for () {}
-impl<X, F, R> ItemFrom<X> for (F, R) where F: Bare, (X, <F as Bare>::Out): ApartAcross, (<F as Bare>::Out, X): AloneIfExclusive, R: ItemFrom<X> {}
+impl<X, F, R> ItemFrom<X> for (F, R)
+where
+    F: Bare,
+    (X, <F as Bare>::Out): ApartAcross,
+    (<F as Bare>::Out, X): AloneIfExclusive,
+    R: ItemFrom<X>
+{}
 pub trait ItemsAcross<L2> {}
 impl<L2> ItemsAcross<L2> for () {}
-impl<H, T, L2> ItemsAcross<L2> for (H, T) where H: Bare, L2: ItemFrom<<H as Bare>::Out>, T: ItemsAcross<L2> {}
+impl<H, T, L2> ItemsAcross<L2> for (H, T)
+where H: Bare, L2: ItemFrom<<H as Bare>::Out>, T: ItemsAcross<L2> {}
 pub trait GroupsAcross {}
 impl<L1, L2> GroupsAcross for (Group<L1>, Group<L2>) where L1: ItemsAcross<L2> {}
 pub trait GroupFrom<G> {}
@@ -402,10 +544,20 @@ pub trait AComponentIsGivenOnceInABundle {}
 pub trait ABundleHoldsOneMemberOfEachOneOfGroup {}
 pub trait HasGroupIs<G> { type Is; }
 impl<G> HasGroupIs<G> for () { type Is = No; }
-impl<G, H, ..R> HasGroupIs<G> for (H, ..R) where H: SameIs<G>, (..R): HasGroupIs<G>, (<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is): Either { type Is = <(<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is) as Either>::Out; }
+impl<G, H, ..R> HasGroupIs<G> for (H, ..R)
+where
+    H: SameIs<G>,
+    (..R): HasGroupIs<G>,
+    (<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is): Either
+{ type Is = <(<H as SameIs<G>>::Is, <(..R) as HasGroupIs<G>>::Is) as Either>::Out; }
 pub trait SharesIs<L> { type Is; }
 impl<L> SharesIs<L> for () { type Is = No; }
-impl<H, ..R, L> SharesIs<L> for (H, ..R) where L: HasGroupIs<H>, (..R): SharesIs<L>, (<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is): Either { type Is = <(<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is) as Either>::Out; }
+impl<H, ..R, L> SharesIs<L> for (H, ..R)
+where
+    L: HasGroupIs<H>,
+    (..R): SharesIs<L>,
+    (<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is): Either
+{ type Is = <(<L as HasGroupIs<H>>::Is, <(..R) as SharesIs<L>>::Is) as Either>::Out; }
 pub trait GivenOnce {}
 impl<M> GivenOnce for (M, No) {}
 impl<M> GivenOnce for (M, Yes) where M: AComponentIsGivenOnceInABundle {}
@@ -413,12 +565,19 @@ pub trait OneOfEachGroup {}
 impl<M> OneOfEachGroup for (M, No) {}
 impl<M> OneOfEachGroup for (M, Yes) where M: ABundleHoldsOneMemberOfEachOneOfGroup {}
 pub trait MemberPair {}
-impl<M, H> MemberPair for (M, H) where H: SameIs<M>, (M, <H as SameIs<M>>::Is): GivenOnce, M: OneOf, H: OneOf,
-    <M as OneOf>::Groups: SharesIs<<H as OneOf>::Groups>, (M, <<M as OneOf>::Groups as SharesIs<<H as OneOf>::Groups>>::Is): OneOfEachGroup {}
+impl<M, H> MemberPair for (M, H)
+where
+    H: SameIs<M>,
+    (M, <H as SameIs<M>>::Is): GivenOnce,
+    M: OneOf,
+    H: OneOf,
+    <M as OneOf>::Groups: SharesIs<<H as OneOf>::Groups>,
+    (M, <<M as OneOf>::Groups as SharesIs<<H as OneOf>::Groups>>::Is): OneOfEachGroup
+{}
 pub trait MembersApartFrom<M> {}
 impl<M> MembersApartFrom<M> for () {}
-impl<M, H, ..R> MembersApartFrom<M> for (H, ..R) where (M, H): MemberPair, (..R): MembersApartFrom<M> {}
+impl<M, H, ..R> MembersApartFrom<M> for (H, ..R)
+where (M, H): MemberPair, (..R): MembersApartFrom<M> {}
 pub trait MembersApart {}
 impl MembersApart for () {}
 impl<H, ..R> MembersApart for (H, ..R) where (..R): MembersApartFrom<H>, (..R): MembersApart {}
-

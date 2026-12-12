@@ -17,24 +17,13 @@
 
 use std::vec::{Vec};
 
-use covey_ecs::{
-    App, ScopedApp, World, Resource, Holds, NotAState,
-    EffectOn, EffectSys, EffectDispatch
-};
-use covey_window::{
-    Window, WindowWorld, WindowLoop, Flow, Framebuffer, FrameTicket,
-    PixelRect, MouseButton, KeyCode as WinKeyCode, WindowBackend,
-    Entity as WinEntity
-};
-use covey_ui::layout::{
-    Rect, Color, TextMeasure, monospace_measure
-};
-use covey_ui::ui::{
-    UiApp, RawInput, KeyCode as UiKeyCode
-};
-use covey_ui::raster::{
-    Canvas, GlyphCache, paint_cmds_damaged, paint_cmds_full
-};
+use covey_ecs::{App, ScopedApp, World, Resource, Holds, NotAState, EffectOn, EffectSys,
+    EffectDispatch};
+use covey_window::{Window, WindowWorld, WindowLoop, Flow, Framebuffer, FrameTicket, PixelRect,
+    MouseButton, KeyCode as WinKeyCode, WindowBackend, Entity as WinEntity};
+use covey_ui::layout::{Rect, Color, TextMeasure, monospace_measure};
+use covey_ui::ui::{UiApp, RawInput, KeyCode as UiKeyCode};
+use covey_ui::raster::{Canvas, GlyphCache, paint_cmds_damaged, paint_cmds_full};
 
 // ---------------------------------------------------------------- ECS Schedule Labels
 
@@ -175,13 +164,14 @@ pub fn bridge_window_to_ui(win: &WindowRuntime, ui: &mut UiApp, render: &mut UiR
     let mut new_h = 0u32;
     let mut did_resize = false;
     let rn = Vec::len(&win.world.resized);
-    for(0..rn) { i =>
-        let r = win.world.resized[i];
-        if(r.surface.width > 0u32 and { r.surface.height > 0u32 }) {
-            new_w = r.surface.width;
-            new_h = r.surface.height;
-            did_resize = true
-        };
+    for(0..rn) {
+        i =>
+            let r = win.world.resized[i];
+            if(r.surface.width > 0u32 and { r.surface.height > 0u32 }) {
+                new_w = r.surface.width;
+                new_h = r.surface.height;
+                did_resize = true
+            };
     };
     if(did_resize) {
         ui.world.viewport_w = new_w as f32;
@@ -194,79 +184,92 @@ pub fn bridge_window_to_ui(win: &WindowRuntime, ui: &mut UiApp, render: &mut UiR
 
     let mut forwarded = 0u64;
     let pmn = Vec::len(&win.world.pointer_moved);
-    for(0..pmn) { i =>
-        let m = win.world.pointer_moved[i];
-        UiApp::send_input(ui, RawInput::PointerMove { x: m.x, y: m.y });
-        forwarded = forwarded + 1u64
+    for(0..pmn) {
+        i =>
+            let m = win.world.pointer_moved[i];
+            UiApp::send_input(ui, RawInput::PointerMove { x: m.x, y: m.y });
+            forwarded = forwarded + 1u64
     };
     let pln = Vec::len(&win.world.pointer_left);
-    for(0..pln) { _ =>
-        UiApp::send_input(ui, RawInput::PointerLeave);
-        forwarded = forwarded + 1u64
+    for(0..pln) {
+        _ =>
+            UiApp::send_input(ui, RawInput::PointerLeave);
+            forwarded = forwarded + 1u64
     };
     let pbn = Vec::len(&win.world.pointer_buttons);
-    for(0..pbn) { i =>
-        let pb = win.world.pointer_buttons[i];
-        let btn = map_mouse_button(pb.button);
-        if(pb.pressed) {
-            UiApp::send_input(ui, RawInput::MouseDown { button: btn })
-        } else {
-            UiApp::send_input(ui, RawInput::MouseUp { button: btn })
-        };
-        forwarded = forwarded + 1u64
+    for(0..pbn) {
+        i =>
+            let pb = win.world.pointer_buttons[i];
+            let btn = map_mouse_button(pb.button);
+            if(pb.pressed) {
+                UiApp::send_input(ui, RawInput::MouseDown { button: btn })
+            } else {
+                UiApp::send_input(ui, RawInput::MouseUp { button: btn })
+            };
+            forwarded = forwarded + 1u64
     };
     let sn = Vec::len(&win.world.scrolls);
-    for(0..sn) { i =>
-        let sc = win.world.scrolls[i];
-        UiApp::send_input(ui, RawInput::Wheel { dx: sc.dx, dy: sc.dy });
-        forwarded = forwarded + 1u64
+    for(0..sn) {
+        i =>
+            let sc = win.world.scrolls[i];
+            UiApp::send_input(ui, RawInput::Wheel { dx: sc.dx, dy: sc.dy });
+            forwarded = forwarded + 1u64
     };
     let kn = Vec::len(&win.world.key_inputs);
-    for(0..kn) { i =>
-        let ki = win.world.key_inputs[i];
-        if(ki.pressed) {
-            UiApp::send_input(ui, RawInput::KeyDown {
-                key: map_key_code(ki.code),
-                shift: ki.modifiers.shift
-            });
-            forwarded = forwarded + 1u64
-        };
-    };
-    let tn = Vec::len(&win.world.text_inputs);
-    for(0..tn) { i =>
-        let bs = win.world.text_inputs[i].text.as_bytes();
-        for(0..bs.len()) { bi =>
-            let b = bs[bi];
-            if(b >= 32u8 and { b < 127u8 }) {
-                UiApp::send_input(ui, RawInput::TextChar { ch: b as char });
+    for(0..kn) {
+        i =>
+            let ki = win.world.key_inputs[i];
+            if(ki.pressed) {
+                UiApp::send_input(ui, RawInput::KeyDown {
+                    key: map_key_code(ki.code),
+                    shift: ki.modifiers.shift
+                });
                 forwarded = forwarded + 1u64
             };
-        }
+    };
+    let tn = Vec::len(&win.world.text_inputs);
+    for(0..tn) {
+        i =>
+            let bs = win.world.text_inputs[i].text.as_bytes();
+            for(0..bs.len()) {
+                bi =>
+                    let b = bs[bi];
+                    if(b >= 32u8 and { b < 127u8 }) {
+                        UiApp::send_input(ui, RawInput::TextChar { ch: b as char });
+                        forwarded = forwarded + 1u64
+                    };
+            }
     };
     render.inputs_forwarded = render.inputs_forwarded + forwarded
 }
 
 // Run widget fibers, transitions, and Clay flexbox layout (`/ {TextMeasure}`),
 // then push merged UI damage rects to every window `Framebuffer`.
-pub fn layout_ui_and_mark_damage(win: &mut WindowRuntime, ui: &mut UiApp, render: &mut UiRenderState) / {TextMeasure} {
+pub fn layout_ui_and_mark_damage(
+    win: &mut WindowRuntime,
+    ui: &mut UiApp,
+    render: &mut UiRenderState
+) / {TextMeasure} {
     UiApp::update_frame(ui);
     let cmd_count = Vec::len(&ui.world.output.cmds);
     let dirty_count = Vec::len(&ui.world.output.dirty_rects);
     let nfb = Vec::len(&win.world.framebuffers.owners);
     let mw = ui.world.viewport_w as u32;
     let mh = ui.world.viewport_h as u32;
-    for(0..nfb) { fi =>
-        let fb = &mut win.world.framebuffers.dense[fi];
-        if(render.force_full_paint) {
-            Framebuffer::request_all(fb)
-        } else {
-            for(0..dirty_count) { di =>
-                let pr = rect_to_pixel_rect(ui.world.output.dirty_rects[di], mw, mh);
-                if(not(PixelRect::is_empty(pr))) {
-                    Framebuffer::request(fb, pr)
-                };
-            }
-        };
+    for(0..nfb) {
+        fi =>
+            let fb = &mut win.world.framebuffers.dense[fi];
+            if(render.force_full_paint) {
+                Framebuffer::request_all(fb)
+            } else {
+                for(0..dirty_count) {
+                    di =>
+                        let pr = rect_to_pixel_rect(ui.world.output.dirty_rects[di], mw, mh);
+                        if(not(PixelRect::is_empty(pr))) {
+                            Framebuffer::request(fb, pr)
+                        };
+                }
+            };
     };
     render.last_cmd_count = cmd_count;
     render.last_dirty_count = dirty_count
@@ -274,7 +277,11 @@ pub fn layout_ui_and_mark_damage(win: &mut WindowRuntime, ui: &mut UiApp, render
 
 // Acquire linear `FrameTicket` for each ready window, SIMD-paint UI render commands onto
 // `Canvas`, blit ARGB8888 pixels into SHM, and commit via `WindowBackend`.
-pub fn present_ui_to_window(win: &mut WindowRuntime, ui: &UiApp, render: &mut UiRenderState) / {WindowBackend} {
+pub fn present_ui_to_window(
+    win: &mut WindowRuntime,
+    ui: &UiApp,
+    render: &mut UiRenderState
+) / {WindowBackend} {
     let mut drawn_acc = 0u64;
     let mut skipped_acc = 0u64;
     let mut painted = false;
@@ -282,7 +289,11 @@ pub fn present_ui_to_window(win: &mut WindowRuntime, ui: &UiApp, render: &mut Ui
     let clear_col = render.clear_color;
     let canvas_ref = &mut render.canvas;
     let cache_ref = &mut render.glyph_cache;
-    WindowLoop::present_framebuffers(&mut win.lp, &mut win.world, fn(w: &mut WindowWorld, e: WinEntity, mut ticket: FrameTicket) -> FrameTicket {
+    WindowLoop::present_framebuffers(&mut win.lp, &mut win.world, fn(
+        w: &mut WindowWorld,
+        e: WinEntity,
+        mut ticket: FrameTicket
+    ) -> FrameTicket {
         let _ = (w, e);
         let tw = FrameTicket::width(&ticket) as usize;
         let th = FrameTicket::height(&ticket) as usize;
@@ -311,7 +322,12 @@ pub fn present_ui_to_window(win: &mut WindowRuntime, ui: &UiApp, render: &mut Ui
         };
         drawn_acc = drawn_acc + st.cmds_drawn;
         skipped_acc = skipped_acc + st.cmds_skipped;
-        FrameTicket::blit_argb(&mut ticket, &canvas_ref.pixels, canvas_ref.width, canvas_ref.height);
+        FrameTicket::blit_argb(
+            &mut ticket,
+            &canvas_ref.pixels,
+            canvas_ref.width,
+            canvas_ref.height
+        );
         painted = true;
         ticket
     });
@@ -339,20 +355,18 @@ impl WindowPlugin {
     }
 
     pub fn install<S, L>(plugin: WindowPlugin, app: App<S, L>)
-        -> App<
-            (Resource<WindowRuntime>, S),
-            (
-                EffectOn<WindowPresent, EffectSys<fn(&mut WindowRuntime) -> () / {WindowBackend}, ()>>,
-                (
-                    EffectOn<WindowPoll, EffectSys<fn(&mut WindowRuntime) -> () / {WindowBackend}, ()>>,
-                    L
-                )
-            )
-        >
+        -> App<(Resource<WindowRuntime>, S), (
+        EffectOn<WindowPresent, EffectSys<fn(&mut WindowRuntime) -> () / {WindowBackend}, ()>>,
+        (
+            EffectOn<WindowPoll, EffectSys<fn(&mut WindowRuntime) -> () / {WindowBackend}, ()>>,
+            L
+        )
+    )>
     {
-        app.insert_resource(WindowRuntime::new(plugin.timeout_ms))
-           .add_effect_systems(WindowPoll, window_poll_system)
-           .add_effect_systems(WindowPresent, window_sync_system)
+        app
+            .insert_resource(WindowRuntime::new(plugin.timeout_ms))
+            .add_effect_systems(WindowPoll, window_poll_system)
+            .add_effect_systems(WindowPresent, window_sync_system)
     }
 }
 
@@ -399,10 +413,10 @@ impl<S, L> ShellApp<S, L> {
 
     // Scoped linear runner guaranteeing deterministic teardown on normal return or unwind.
     pub fn scope<R, F, Ef: EffectRow>(app: App<S, L>, width: f32, height: f32, body: F) -> R / Ef
-        where
-            F: for<'a> Fn<(&'a mut ShellApp<S, L>,), Output = R, Effects = Ef>,
-            F: Use<[1, 1]>,
-            R: Use<[1, 1]>
+    where
+        F: for<'a> Fn<(&'a mut ShellApp<S, L>,), Output = R, Effects = Ef>,
+        F: Use<[1, 1]>,
+        R: Use<[1, 1]>
     {
         let mut shell = ShellApp::new(app, width, height);
         defer { discard(ShellApp::close(shell)) };
@@ -414,15 +428,15 @@ impl<S, L> ShellApp<S, L> {
     pub fn step<E1: EffectRow, E2: EffectRow, E3: EffectRow, E4: EffectRow>(
         shell: &mut Self
     ) -> Flow / WindowBackend + TextMeasure + E1 + E2 + E3 + E4
-        where
-            S: Holds<WindowRuntime>,
-            S: Holds<UiRenderState>,
-            S: NotAState<WindowRuntime>,
-            S: NotAState<UiRenderState>,
-            L: EffectDispatch<WindowPoll, S, Effects = E1>,
-            L: EffectDispatch<UiInput, S, Effects = E2>,
-            L: EffectDispatch<UiLayout, S, Effects = E3>,
-            L: EffectDispatch<WindowPresent, S, Effects = E4>
+    where
+        S: Holds<WindowRuntime>,
+        S: Holds<UiRenderState>,
+        S: NotAState<WindowRuntime>,
+        S: NotAState<UiRenderState>,
+        L: EffectDispatch<WindowPoll, S, Effects = E1>,
+        L: EffectDispatch<UiInput, S, Effects = E2>,
+        L: EffectDispatch<UiLayout, S, Effects = E3>,
+        L: EffectDispatch<WindowPresent, S, Effects = E4>
     {
         // 1. Poll compositor events & advance StereoKit Pacer (`WindowPoll` -> `/ {WindowBackend}`).
         shell.ecs.emit_effect(&WindowPoll);
@@ -465,18 +479,28 @@ impl<S, L> ShellApp<S, L> {
                                         let _ = shell.ecs.world_mut().insert_resource(render3);
                                         final_flow,
                                     (w3_rem, r3_rem) =>
-                                        match(w3_rem) { Some(w3v) => discard(shell.ecs.world_mut().insert_resource(w3v)), None => () };
-                                        match(r3_rem) { Some(r3v) => discard(shell.ecs.world_mut().insert_resource(r3v)), None => () };
+                                        if(w3_rem) {
+                                            w3v =>
+                                                discard(shell.ecs.world_mut().insert_resource(w3v))
+                                        };
+                                        if(r3_rem) {
+                                            r3v =>
+                                                discard(shell.ecs.world_mut().insert_resource(r3v))
+                                        };
                                         Flow::Done
                                 },
                             (w2_rem, r2_rem) =>
-                                match(w2_rem) { Some(w2v) => discard(shell.ecs.world_mut().insert_resource(w2v)), None => () };
-                                match(r2_rem) { Some(r2v) => discard(shell.ecs.world_mut().insert_resource(r2v)), None => () };
+                                if(w2_rem) {
+                                    w2v => discard(shell.ecs.world_mut().insert_resource(w2v))
+                                };
+                                if(r2_rem) {
+                                    r2v => discard(shell.ecs.world_mut().insert_resource(r2v))
+                                };
                                 Flow::Done
                         },
                     (w_rem, r_rem) =>
-                        match(w_rem) { Some(wv) => discard(shell.ecs.world_mut().insert_resource(wv)), None => () };
-                        match(r_rem) { Some(rv) => discard(shell.ecs.world_mut().insert_resource(rv)), None => () };
+                        if(w_rem) { wv => discard(shell.ecs.world_mut().insert_resource(wv)) };
+                        if(r_rem) { rv => discard(shell.ecs.world_mut().insert_resource(rv)) };
                         Flow::Done
                 }
         }
@@ -485,7 +509,10 @@ impl<S, L> ShellApp<S, L> {
 
 // Convenience handler for deterministic built-in monospace `TextMeasure`.
 pub fn with_monospace_text<R, F, Ef: EffectRow>(body: F) -> R / Ef
-    where F: Fn<(), Output = R, Effects = TextMeasure + Ef>, F: Use<[0, 1]>, R: Use<[1, 1]>
+where
+    F: Fn<(), Output = R, Effects = TextMeasure + Ef>,
+    F: Use<[0, 1]>,
+    R: Use<[1, 1]>
 {
     handle body() {
         x => x,

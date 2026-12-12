@@ -3,7 +3,8 @@
 // error containing: does not implement `ecs::markers::Acyclic`
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};
+use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources,
+    To, From, parallel};
 
 struct Update
 struct Value(i64)
@@ -15,5 +16,18 @@ struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 struct ChildOf
 impl Relation for ChildOf { type Kind = OneToMany; }
-fn system(q: &mut Query<(To<ChildOf, (&Value,)>, (&mut Value,)), ()>) { q.cascade() { (parent, (mut value,)) => value.0 = value.0 + match(parent) { Some((p,)) => p.0, None => 0 }; } }
-fn main() -> i64 { let mut app = App::new().relation<ChildOf>().register<Value>().add_systems(Update, system).build(); app.emit(&Update); 0 }
+fn system(q: &mut Query<(To<ChildOf, (&Value,)>, (&mut Value,)), ()>) {
+    q.cascade() {
+        (parent, (mut value,)) =>
+            value.0 = value.0 + match(parent) { Some((p,)) => p.0, None => 0 };
+    }
+}
+fn main() -> i64 {
+    let mut app = App::new()
+        .relation<ChildOf>()
+        .register<Value>()
+        .add_systems(Update, system)
+        .build();
+    app.emit(&Update);
+    0
+}

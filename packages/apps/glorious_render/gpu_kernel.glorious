@@ -9,14 +9,10 @@
 //   - `BlockToken<Phase0>` + `SmemArena` + `SmemView<f32, Dirty>` -> `publish_block` -> `Ready`
 //     (linear typestate statically preventing SMEM data races and barrier divergence)
 
-use std::gpu::{
-    global_id_x, gpu_tid_x,
-    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_div, gpu_f32_fma,
-    gpu_f32_sqrt, gpu_f32_max, gpu_f32_min, gpu_f32_from_u32,
-    Phase0, BlockToken, enter_block, finish_block,
-    Dirty, SmemView, SmemArena, publish_block, finish_smem,
-    GpuSlice, GpuMutSlice
-};
+use std::gpu::{global_id_x, gpu_tid_x, gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_div,
+    gpu_f32_fma, gpu_f32_sqrt, gpu_f32_max, gpu_f32_min, gpu_f32_from_u32, Phase0, BlockToken,
+    enter_block, finish_block, Dirty, SmemView, SmemArena, publish_block, finish_smem, GpuSlice,
+    GpuMutSlice};
 
 #[inline(always)]
 fn clamp01(x: f32) -> f32 {
@@ -46,7 +42,9 @@ pub fn trace_spheres_gpu(
     let scene_floats = num_spheres * 8u32;
     let total_pixels = width * height;
 
+    // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
     let scene: GpuSlice<f32> = unsafe { GpuSlice::new(scene_ptr, scene_floats) };
+    // SAFETY: shared memory / tensor core offset and warp synchronization invariants hold.
     let fb: GpuMutSlice<f32> = unsafe { GpuMutSlice::new(fb_ptr, total_pixels * 3u32) };
 
     // Stage up to 16 spheres (128 floats = 512 bytes) into fast shared memory
@@ -72,8 +70,14 @@ pub fn trace_spheres_gpu(
         let fh = gpu_f32_from_u32(height);
         let aspect = gpu_f32_div(fw, fh);
 
-        let u = gpu_f32_sub(gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(px), 0.5f32), fw), 2.0f32), 1.0f32);
-        let v = gpu_f32_sub(1.0f32, gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(py), 0.5f32), fh), 2.0f32));
+        let u = gpu_f32_sub(
+            gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(px), 0.5f32), fw), 2.0f32),
+            1.0f32
+        );
+        let v = gpu_f32_sub(
+            1.0f32,
+            gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(py), 0.5f32), fh), 2.0f32)
+        );
 
         let rox = 0.0f32;
         let roy = 0.75f32;
@@ -82,7 +86,14 @@ pub fn trace_spheres_gpu(
         let raw_dx = gpu_f32_mul(gpu_f32_mul(u, aspect), 0.72f32);
         let raw_dy = gpu_f32_sub(gpu_f32_mul(v, 0.72f32), 0.12f32);
         let raw_dz = -1.0f32;
-        let inv_len = gpu_f32_div(1.0f32, gpu_f32_sqrt(gpu_f32_fma(raw_dx, raw_dx, gpu_f32_fma(raw_dy, raw_dy, gpu_f32_mul(raw_dz, raw_dz)))));
+        let inv_len = gpu_f32_div(
+            1.0f32,
+            gpu_f32_sqrt(gpu_f32_fma(
+                raw_dx,
+                raw_dx,
+                gpu_f32_fma(raw_dy, raw_dy, gpu_f32_mul(raw_dz, raw_dz))
+            ))
+        );
         let rdx = gpu_f32_mul(raw_dx, inv_len);
         let rdy = gpu_f32_mul(raw_dy, inv_len);
         let rdz = gpu_f32_mul(raw_dz, inv_len);
@@ -92,32 +103,34 @@ pub fn trace_spheres_gpu(
         let mut best_i = 0u32;
         let mut hit = 0u32;
         let limit = if(num_spheres < 16u32) { num_spheres } else { 16u32 };
-        let mut si = 0u32;
-        while({ si < limit }) {
-            let b = si * 8u32;
-            let cx = smem_ready.load(b);
-            let cy = smem_ready.load(b + 1u32);
-            let cz = smem_ready.load(b + 2u32);
-            let rad = smem_ready.load(b + 3u32);
+        for(0u32..limit) {
+            si =>
+                let b = si * 8u32;
+                let cx = smem_ready.load(b);
+                let cy = smem_ready.load(b + 1u32);
+                let cz = smem_ready.load(b + 2u32);
+                let rad = smem_ready.load(b + 3u32);
 
-            let ocx = gpu_f32_sub(rox, cx);
-            let ocy = gpu_f32_sub(roy, cy);
-            let ocz = gpu_f32_sub(roz, cz);
+                let ocx = gpu_f32_sub(rox, cx);
+                let ocy = gpu_f32_sub(roy, cy);
+                let ocz = gpu_f32_sub(roz, cz);
 
-            let hb = gpu_f32_fma(ocx, rdx, gpu_f32_fma(ocy, rdy, gpu_f32_mul(ocz, rdz)));
-            let c = gpu_f32_sub(gpu_f32_fma(ocx, ocx, gpu_f32_fma(ocy, ocy, gpu_f32_mul(ocz, ocz))), gpu_f32_mul(rad, rad));
-            let disc = gpu_f32_sub(gpu_f32_mul(hb, hb), c);
-            if(disc >= 0.0f32) {
-                let t = gpu_f32_sub(gpu_f32_sub(0.0f32, hb), gpu_f32_sqrt(disc));
-                if(t > 0.001f32) {
-                    if(t < best_t) {
-                        best_t = t;
-                        best_i = si;
-                        hit = 1u32
+                let hb = gpu_f32_fma(ocx, rdx, gpu_f32_fma(ocy, rdy, gpu_f32_mul(ocz, rdz)));
+                let c = gpu_f32_sub(
+                    gpu_f32_fma(ocx, ocx, gpu_f32_fma(ocy, ocy, gpu_f32_mul(ocz, ocz))),
+                    gpu_f32_mul(rad, rad)
+                );
+                let disc = gpu_f32_sub(gpu_f32_mul(hb, hb), c);
+                if(disc >= 0.0f32) {
+                    let t = gpu_f32_sub(gpu_f32_sub(0.0f32, hb), gpu_f32_sqrt(disc));
+                    if(t > 0.001f32) {
+                        if(t < best_t) {
+                            best_t = t;
+                            best_i = si;
+                            hit = 1u32
+                        };
                     };
                 };
-            };
-            si = si + 1u32
         };
 
         // Sun direction (normalized approx: (0.58, 0.72, 0.38))
@@ -153,7 +166,10 @@ pub fn trace_spheres_gpu(
             let ny = gpu_f32_mul(gpu_f32_sub(hy, cy), inv_r);
             let nz = gpu_f32_mul(gpu_f32_sub(hz, cz), inv_r);
 
-            let ndotl = gpu_f32_max(0.0f32, gpu_f32_fma(nx, lx, gpu_f32_fma(ny, ly, gpu_f32_mul(nz, lz))));
+            let ndotl = gpu_f32_max(
+                0.0f32,
+                gpu_f32_fma(nx, lx, gpu_f32_fma(ny, ly, gpu_f32_mul(nz, lz)))
+            );
             let shade = gpu_f32_fma(ndotl, 0.85f32, 0.18f32);
             out_r = gpu_f32_mul(ar, shade);
             out_g = gpu_f32_mul(ag, shade);

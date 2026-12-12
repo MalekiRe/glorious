@@ -6,36 +6,79 @@
 // Each is a devtool, which sees what is private: through the unsafe
 // functions of `std::reflect`. A component kept `Immutable` is not set in
 // place: a new value is inserted instead.
-use std::reflect::{Reflect, Described, FieldInfo, describe_unchecked, set_field_unchecked, type_info_unchecked};
+use std::reflect::{Reflect, Described, FieldInfo, describe_unchecked, set_field_unchecked,
+    type_info_unchecked};
 use std::vec::{Vec};
-use ecs::{World, Column, Resource, Get, Writable, Visible, Entity, Mutability, Mutable, Immutable, Mut};
+use ecs::{World, Column, Resource, Get, Writable, Visible, Entity, Mutability, Mutable, Immutable,
+    Mut};
 
 // What each column of a world's store does, by its component's name.
 pub trait Edits<S> {
     fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>>;
     fn fields_in(name: &str) -> Option<Vec<&'static str>>;
-    fn set_in(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Option<Result<Described, String>>;
+    fn set_in(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Option<Result<Described, String>>;
 }
 impl<S> Edits<S> for () {
-    fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>> { None }
+    fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>> {
+        None
+    }
     fn fields_in(name: &str) -> Option<Vec<&'static str>> { None }
-    fn set_in(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Option<Result<Described, String>> { None }
+    fn set_in(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Option<Result<Described, String>> { None }
 }
 impl<H, R, S> Edits<S> for (Resource<H>, R) where R: Edits<S> {
-    fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>> { <R as Edits<S>>::describe_in(world, entity, name) }
+    fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>> {
+        <R as Edits<S>>::describe_in(world, entity, name)
+    }
     fn fields_in(name: &str) -> Option<Vec<&'static str>> { <R as Edits<S>>::fields_in(name) }
-    fn set_in(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Option<Result<Described, String>> { <R as Edits<S>>::set_in(world, entity, name, path, text) }
+    fn set_in(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Option<Result<Described, String>> {
+        <R as Edits<S>>::set_in(world, entity, name, path, text)
+    }
 }
 // (A component's name: its type's.)
-fn name_of<H>() -> &'static str where H: Reflect { let info = unsafe { type_info_unchecked<H>() }; info.name }
-impl<H, R, S> Edits<S> for (Column<H>, R) where R: Edits<S>, S: Get<H>, H: Reflect, H: Visible, H: Mutability, <H as Mutability>::Writes: WriteBy<H, S> {
+fn name_of<H>() -> &'static str where H: Reflect {
+    // SAFETY: type-checked pointer matches the reflected component layout and lifetime.
+    let info = unsafe { type_info_unchecked<H>() };
+    info.name
+}
+impl<H, R, S> Edits<S> for (Column<H>, R)
+where
+    R: Edits<S>,
+    S: Get<H>,
+    H: Reflect,
+    H: Visible,
+    H: Mutability,
+    <H as Mutability>::Writes: WriteBy<H, S>
+{
     fn describe_in(world: &World<S>, entity: Entity, name: &str) -> Option<Option<Described>> {
         if(name_of<H>() == name) {
-            Some(match(world.get<H>(entity)) { Some(h) => Some(unsafe { describe_unchecked(h) }), None => None })
+            Some(match(world.get<H>(entity)) {
+                // SAFETY: type-checked pointer matches the reflected component layout and lifetime.
+                Some(h) => Some(unsafe { describe_unchecked(h) }),
+                None => None
+            })
         } else { <R as Edits<S>>::describe_in(world, entity, name) }
     }
     fn fields_in(name: &str) -> Option<Vec<&'static str>> {
         if(name_of<H>() == name) {
+            // SAFETY: type-checked pointer matches the reflected component layout and lifetime.
             let info = unsafe { type_info_unchecked<H>() };
             let mut out = Vec::new();
             if(info.variants.len() == 1) {
@@ -45,21 +88,45 @@ impl<H, R, S> Edits<S> for (Column<H>, R) where R: Edits<S>, S: Get<H>, H: Refle
             Some(out)
         } else { <R as Edits<S>>::fields_in(name) }
     }
-    fn set_in(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Option<Result<Described, String>> {
-        if(name_of<H>() == name) { Some(<<H as Mutability>::Writes as WriteBy<H, S>>::set(world, entity, name, path, text)) }
+    fn set_in(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Option<Result<Described, String>> {
+        if(name_of<H>() == name) {
+            Some(<<H as Mutability>::Writes as WriteBy<H, S>>::set(world, entity, name, path, text))
+        }
         else { <R as Edits<S>>::set_in(world, entity, name, path, text) }
     }
 }
 
 // How a component is set in place: through `get_mut`, a change at the
 // world's time; one kept `Immutable` is not.
-pub trait WriteBy<H, S> { fn set(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Result<Described, String> }
-fn set_through<'a, H>(m: Mut<'a, H>, path: &str, text: &str) -> Result<Described, String> where H: Reflect {
+pub trait WriteBy<H, S> {
+    fn set(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Result<Described, String>
+}
+fn set_through<'a, H>(m: Mut<'a, H>, path: &str, text: &str) -> Result<Described, String>
+where H: Reflect {
     let mut m = m;
+    // SAFETY: type-checked pointer matches the reflected component layout and lifetime.
     unsafe { set_field_unchecked(Mut::get_mut(&mut m), path, text) }
 }
 impl<H, S> WriteBy<H, S> for Mutable where S: Get<H>, H: Writable, H: Visible, H: Reflect {
-    fn set(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Result<Described, String> {
+    fn set(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Result<Described, String> {
         match(world.get_mut<H>(entity)) {
             Some(m) => set_through(m, path, text),
             None => Err(String::from("the entity has no `") + name + "`")
@@ -67,7 +134,13 @@ impl<H, S> WriteBy<H, S> for Mutable where S: Get<H>, H: Writable, H: Visible, H
     }
 }
 impl<H, S> WriteBy<H, S> for Immutable {
-    fn set(world: &mut World<S>, entity: Entity, name: &str, path: &str, text: &str) -> Result<Described, String> {
+    fn set(
+        world: &mut World<S>,
+        entity: Entity,
+        name: &str,
+        path: &str,
+        text: &str
+    ) -> Result<Described, String> {
         Err(String::from("`") + name + "` is Immutable: change it by inserting a new value")
     }
 }
@@ -75,17 +148,25 @@ impl<H, S> WriteBy<H, S> for Immutable {
 // The devtools, as the world's: `world.describe_component(e, "Armor")`.
 // An entity's component by its name, described: none where it has none or
 // no component has that name.
-pub fn describe_component<S>(world: &World<S>, entity: Entity, component: &str) -> Option<Described> where S: Edits<S> {
-    match(<S as Edits<S>>::describe_in(world, entity, component)) { Some(d) => d, None => None }
+pub fn describe_component<S>(world: &World<S>, entity: Entity, component: &str) -> Option<Described>
+where S: Edits<S> {
+    (<S as Edits<S>>::describe_in(world, entity, component)) else { None }
 }
 // The fields of a component by its name, which `set_field` sets.
-pub fn editable_fields<S>(world: &World<S>, component: &str) -> Option<Vec<&'static str>> where S: Edits<S> { <S as Edits<S>>::fields_in(component) }
+pub fn editable_fields<S>(world: &World<S>, component: &str) -> Option<Vec<&'static str>>
+where S: Edits<S> { <S as Edits<S>>::fields_in(component) }
 // A field of an entity's component set from text: what it was set to.
-pub fn set_field<S>(world: &mut World<S>, entity: Entity, component: &str, path: &str, text: &str) -> Result<Described, String> where S: Edits<S> {
+pub fn set_field<S>(
+    world: &mut World<S>,
+    entity: Entity,
+    component: &str,
+    path: &str,
+    text: &str
+) -> Result<Described, String>
+where S: Edits<S> {
     if(world.contains(entity)) {
-        match(<S as Edits<S>>::set_in(world, entity, component, path, text)) {
-            Some(r) => r,
-            None => Err(String::from("no component `") + component + "` in this world")
+        (<S as Edits<S>>::set_in(world, entity, component, path, text)) else {
+            Err(String::from("no component `") + component + "` in this world")
         }
     } else { Err(String::from("the entity is not alive")) }
 }

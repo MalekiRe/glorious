@@ -45,7 +45,10 @@ pub fn short_type(name: &str) -> String {
 
 // `file:line`, with ` (function)` after it or not.
 fn parse_frame(text: &str) -> Option<Frame> {
-    let (location, rest) = match(text.find(" (")) { Some(at) => (text.slice(0, at), Some(text.slice(at + 2, text.len()))), None => (text, None) };
+    let (location, rest) = match(text.find(" (")) {
+        Some(at) => (text.slice(0, at), Some(text.slice(at + 2, text.len()))),
+        None => (text, None)
+    };
     let parts = location.split(":");
     let count = parts.len();
     if(count < 2) { None } else {
@@ -56,7 +59,10 @@ fn parse_frame(text: &str) -> Option<Frame> {
                 if(f.starts_with("discriminator")) { None } else { Some(String::from(f)) },
             None => None
         };
-        match(parts[count - 1].parse_int()) { Some(line) => Some(Frame { file: file, line: line, function: function }), None => None }
+        match(parts[count - 1].parse_int()) {
+            Some(line) => Some(Frame { file: file, line: line, function: function }),
+            None => None
+        }
     }
 }
 
@@ -65,7 +71,8 @@ fn matches(target: &Target, frame: &Frame, function: &Option<String>) -> Bool {
     let file = frame.file.as_str();
     let line = frame.line;
     match(target) {
-        Target::Function(name) => match(function) { Some(f) => last_segment(f.as_str()) == name.as_str(), None => false },
+        Target::Function(name) =>
+            match(function) { Some(f) => last_segment(f.as_str()) == name.as_str(), None => false },
         Target::Lines(of, first, last) =>
             let same = file.ends_with(of.as_str()) or { of.as_str().ends_with(file) };
             let end = if(*last < 0) { *first } else { *last };
@@ -79,7 +86,9 @@ fn is_hex(word: &str) -> Bool {
     let mut more = true;
     while({ more }) {
         match(it.next()) {
-            Some(c) => if(std::char::is_digit(c) or { c >= 'a' and { c <= 'f' } } or { c >= 'A' and { c <= 'F' } }) { () } else { hex = false },
+            Some(c) =>
+                if(std::char::is_digit(c) or { c >= 'a' and { c <= 'f' } }
+                    or { c >= 'A' and { c <= 'F' } }) { () } else { hex = false },
             None => more = false
         }
     };
@@ -105,7 +114,8 @@ fn normalize(instruction: &str) -> String {
         } else if(word.starts_with("#")) { going = false }
         else {
             match(word.find("(%rip)")) {
-                Some(at) => Vec::push(&mut out, String::from("<rip>") + word.slice(at + 6, word.len())),
+                Some(at) =>
+                    Vec::push(&mut out, String::from("<rip>") + word.slice(at + 6, word.len())),
                 None => Vec::push(&mut out, String::from(word))
             };
             i = i + 1
@@ -125,31 +135,37 @@ pub fn scan(lines: Vec<&str>, target: Target) -> (Code, Bool) {
     let mut function: Option<String> = None;
     let mut matched = false;
     let mut saw_lines = false;
-    for(0..lines.len()) { i =>
-        let line = lines[i];
-        let white = line.starts_with(" ") or { line.starts_with("\t") };
-        if(line.starts_with("<") and { line.ends_with(">:") }) {
-            symbol = String::from(line.slice(1, line.len() - 2));
-            matched = false
-        } else if(line.starts_with("inlined by ")) {
-            match(parse_frame(line.slice(11, line.len()))) { Some(frame) => if(matches(&target, &frame, &frame.function)) { matched = true };, None => () }
-        } else if(line.starts_with("/") or { line.starts_with("./") }) {
-            match(parse_frame(line)) {
-                Some(frame) => saw_lines = true; matched = matches(&target, &frame, &function),
-                None => ()
-            }
-        } else if(line.ends_with(":") and { not(white) } and { line != ":" }) {
-            let name = line.slice(0, line.len() - 1);
-            function = Some(String::from(if(name.ends_with("()")) { name.slice(0, name.len() - 2) } else { name }))
-        } else if(white and { matched }) {
-            let instruction = line.trim();
-            if(not(instruction.is_empty())) {
-                instructions.push(normalize(instruction));
-                let mut known = false;
-                for(0..symbols.len()) { k => if(symbols[k].as_str() == symbol.as_str()) { known = true }; };
-                if(not(known)) { symbols.push(symbol.clone()) };
-            };
-        } else { () };
+    for(0..lines.len()) {
+        i =>
+            let line = lines[i];
+            let white = line.starts_with(" ") or { line.starts_with("\t") };
+            if(line.starts_with("<") and { line.ends_with(">:") }) {
+                symbol = String::from(line.slice(1, line.len() - 2));
+                matched = false
+            } else if(line.starts_with("inlined by ")) {
+                if(parse_frame(line.slice(11, line.len()))) {
+                    frame => if(matches(&target, &frame, &frame.function)) { matched = true };
+                };
+            } else if(line.starts_with("/") or { line.starts_with("./") }) {
+                if(parse_frame(line)) {
+                    frame => saw_lines = true; matched = matches(&target, &frame, &function)
+                };
+            } else if(line.ends_with(":") and { not(white) } and { line != ":" }) {
+                let name = line.slice(0, line.len() - 1);
+                function = Some(String::from(if(name.ends_with("()")) {
+                    name.slice(0, name.len() - 2)
+                } else { name }))
+            } else if(white and { matched }) {
+                let instruction = line.trim();
+                if(not(instruction.is_empty())) {
+                    instructions.push(normalize(instruction));
+                    let mut known = false;
+                    for(0..symbols.len()) {
+                        k => if(symbols[k].as_str() == symbol.as_str()) { known = true };
+                    };
+                    if(not(known)) { symbols.push(symbol.clone()) };
+                };
+            } else { () };
     };
     symbols.sort();
     (Code { instructions: instructions, symbols: symbols }, saw_lines)
@@ -163,11 +179,18 @@ fn count_of<'a>(code: &'a Code, test: fn(&'a str) -> Bool) -> i64 {
 }
 // Counts that say most about the code.
 pub fn stats(code: &Code) -> String {
-    let vector = count_of(code, fn(i: &str) -> Bool { i.contains("%ymm") or { i.contains("%zmm") } or { i.contains("%xmm") and { i.contains("p") } } });
+    let vector = count_of(code, fn(i: &str) -> Bool {
+        i.contains("%ymm") or { i.contains("%zmm") }
+            or { i.contains("%xmm") and { i.contains("p") } }
+    });
     let mut shortened = Vec::new();
-    for(0..code.symbols.len()) { k => Vec::push(&mut shortened, short_type(code.symbols[k].as_str())); };
-    code.instructions.len().to_string() + " instructions (" + vector.to_string().as_str() + " vector, "
-        + count_of(code, fn(i: &str) -> Bool { i.starts_with("call") }).to_string().as_str() + " calls, "
-        + count_of(code, fn(i: &str) -> Bool { i.starts_with("j") }).to_string().as_str() + " branches) in "
-        + join(shortened, ", ").as_str()
+    for(0..code.symbols.len()) {
+        k => Vec::push(&mut shortened, short_type(code.symbols[k].as_str()));
+    };
+    code.instructions.len().to_string() + " instructions (" + vector.to_string().as_str()
+        + " vector, "
+        + count_of(code, fn(i: &str) -> Bool { i.starts_with("call") }).to_string().as_str()
+        + " calls, "
+        + count_of(code, fn(i: &str) -> Bool { i.starts_with("j") }).to_string().as_str()
+        + " branches) in " + join(shortened, ", ").as_str()
 }

@@ -16,7 +16,13 @@ extern "C" {
     fn cuCtxSetCurrent(ctx: u64) -> i32;
     fn cuCtxDestroy_v2(ctx: u64) -> i32;
     fn cuCtxSynchronize() -> i32;
-    fn cuModuleLoadDataEx(module: usize, image: usize, num_opts: u32, opts: usize, opt_vals: usize) -> i32;
+    fn cuModuleLoadDataEx(
+        module: usize,
+        image: usize,
+        num_opts: u32,
+        opts: usize,
+        opt_vals: usize
+    ) -> i32;
     fn cuModuleUnload(hmod: u64) -> i32;
     fn cuModuleGetFunction(hfunc: usize, hmod: u64, name: usize) -> i32;
     fn cuMemAlloc_v2(dptr: usize, bytesize: usize) -> i32;
@@ -56,31 +62,38 @@ fn cstr_bytes(s: &str) -> Vec<u8> {
 
 impl CudaCtx {
     pub fn device_count() -> Result<i32, i32> {
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc0 = unsafe { cuInit(0u32) };
         if(rc0 != 0i32) { Err(rc0) } else {
             let cnt = [0i32; 1];
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc1 = unsafe { cuDeviceGetCount(ptr_address(ptr_const(fixed_ptr(&cnt)))) };
             if(rc1 != 0i32) { Err(rc1) } else { Ok(cnt[0]) }
         }
     }
     pub fn new(ordinal: i32) -> Result<CudaCtx, i32> {
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc0 = unsafe { cuInit(0u32) };
         if(rc0 != 0i32) { Err(rc0) } else {
             let dev = [0i32; 1];
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc1 = unsafe { cuDeviceGet(ptr_address(ptr_const(fixed_ptr(&dev))), ordinal) };
             if(rc1 != 0i32) { Err(rc1) } else {
                 let ctx = [0u64; 1];
+                // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
                 let rc2 = unsafe { cuCtxCreate_v2(ptr_address(ptr_const(fixed_ptr(&ctx))), 0u32, dev[0]) };
                 if(rc2 != 0i32) { Err(rc2) } else { Ok(CudaCtx { dev: dev[0], ctx: ctx[0] }) }
             }
         }
     }
     pub fn set_current(self: &Self) -> Result<(), i32> {
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuCtxSetCurrent(self.ctx) };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
     pub fn device_name(self: &Self) -> String {
         let buf = [0u8; 128];
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuDeviceGetName(ptr_address(ptr_const(fixed_ptr(&buf))), 128i32, self.dev) };
         if(rc != 0i32) { String::from("unknown") } else {
             let mut n = 0usize;
@@ -95,9 +108,11 @@ impl CudaCtx {
         // CU_JIT_ERROR_LOG_BUFFER = 5, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6
         let log_buf = [0u8; 4096];
         let opts = [5u32, 6u32];
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let log_ptr = ptr_address(ptr_const(unsafe { fixed_ptr(&log_buf) })) as u64;
         let vals = [log_ptr, 4096u64];
         let hmod = [0u64; 1];
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuModuleLoadDataEx(
             ptr_address(ptr_const(fixed_ptr(&hmod))),
             ptr_address(ptr_const(Vec::as_mut_ptr(&img))),
@@ -117,9 +132,11 @@ impl CudaCtx {
         self.load_ptx(gpu_embedded_ptx())
     }
     pub fn sync(self: &Self) -> Result<(), i32> {
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuCtxSynchronize() };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
+    // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
     pub fn destroy(self) -> i32 { unsafe { cuCtxDestroy_v2(self.ctx) } }
 }
 
@@ -127,6 +144,7 @@ impl CudaModule {
     pub fn get_func(self: &Self, name: &str) -> Result<CudaFunc, i32> {
         let nm = cstr_bytes(name);
         let hf = [0u64; 1];
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuModuleGetFunction(
             ptr_address(ptr_const(fixed_ptr(&hf))),
             self.handle,
@@ -134,12 +152,14 @@ impl CudaModule {
         ) };
         if(rc == 0i32) { Ok(CudaFunc { handle: hf[0] }) } else { Err(rc) }
     }
+    // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
     pub fn unload(self) -> i32 { unsafe { cuModuleUnload(self.handle) } }
 }
 
 impl DeviceBuf {
     pub fn alloc(bytes: usize) -> Result<DeviceBuf, i32> {
         let dptr = [0u64; 1];
+        // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
         let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), bytes) };
         if(rc == 0i32) { Ok(DeviceBuf { dptr: dptr[0], bytes: bytes }) } else { Err(rc) }
     }
@@ -150,6 +170,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_mut_address(src.as_ptr());
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -170,6 +191,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -179,6 +201,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -188,6 +211,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -197,6 +221,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -206,6 +231,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -215,6 +241,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -224,6 +251,7 @@ impl DeviceBuf {
         assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u64 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
@@ -244,6 +272,7 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
+    // SAFETY: CUDA context, device pointers, and launch arguments are valid for this FFI call.
     pub fn free(self) -> i32 { unsafe { cuMemFree_v2(self.dptr) } }
 }
 

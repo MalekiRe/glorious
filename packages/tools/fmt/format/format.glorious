@@ -24,9 +24,9 @@ pub mod emit;
 use std::vec::{Vec};
 use doc::{Doc, Docs};
 use crate::front::syntax::{Tree, Kind, parse};
-use emit::{Out, Gap, out, gap, split, sep, tok, skip, verbatim, nil, text, line, hard, cat, cat3, cats,
-    nest, group, width, is_hard, has_comments, has_newline, has_mark, unmark, NONE, SPACE, LINE,
-    SOFT, HARD};
+use emit::{Out, Gap, out, gap, split, sep, tok, skip, verbatim, nil, text, line, hard, cat, cat3,
+    cats, nest, group, width, is_hard, has_comments, has_newline, has_mark, unmark, NONE, SPACE,
+    LINE, SOFT, HARD};
 
 // The width of a line.
 pub fn line_width() -> i64 { 100 }
@@ -164,8 +164,10 @@ fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
                 else if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
                 else if(not(a.node) and { not(b.node) }
                     and { (x == "<" and { y == "<" }) or { x == ">" and { y == ">" } } }) { false }
-                else if(p == Kind::Attr and { y == "(" } and { t.tokens[at].kind == crate::front::lex::Kind::Ident }) { false }
-                else if((p == Kind::RangeExpr or { p == Kind::RangePat }) and { x == "=" or { y == "=" } or { x == "=-" } or { y == "=-" } }) { false }
+                else if(p == Kind::Attr and { y == "(" }
+                    and { t.tokens[at].kind == crate::front::lex::Kind::Ident }) { false }
+                else if((p == Kind::RangeExpr or { p == Kind::RangePat })
+                    and { x == "=" or { y == "=" } or { x == "=-" } or { y == "=-" } }) { false }
                 else if(y == "{") { true }
                 else if(x == "{") { y != "}" and { not(tight(p)) } }
                 else if(y == "}") { not(tight(p)) }
@@ -276,9 +278,10 @@ fn sequence(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>, outer: Bool) -> Doc 
     while({ i < items.len() }) { if(is_hard(o, seps[i])) { broken = true }; i = i + 1 };
     if(broken) { runs(o, items, seps) } else {
         let mut parts = Vec::new();
-        for(0..items.len()) { i =>
-            if(i > 0) { Vec::push(&mut parts, seps[i]) };
-            Vec::push(&mut parts, items[i])
+        for(0..items.len()) {
+            i =>
+                if(i > 0) { Vec::push(&mut parts, seps[i]) };
+                Vec::push(&mut parts, items[i])
         };
         cats(o, &parts)
     }
@@ -348,8 +351,9 @@ fn list(
         // on lines of its own already and a call or a list. And a block of
         // one statement on lines of its own, written so: `or { a and {`.)
         let mut plain = true;
-        for(0..gaps.len()) { j =>
-            if(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false };
+        for(0..gaps.len()) {
+            j =>
+                if(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false };
         };
         let mut before = 0;
         let mut j = 0;
@@ -372,15 +376,12 @@ fn list(
                 let s = sep(o, &gaps[0], SPACE, false, false);
                 Vec::push(&mut parts, s)
             };
-            let mut i = 0;
-            while({ i < m }) {
+            for(0..m) { i =>
                 if(i > 0) {
                     let s = sep(o, &gaps[i], SPACE, false, false);
                     Vec::push(&mut parts, s)
                 };
-                Vec::push(&mut parts, items[i]);
-                i = i + 1
-            };
+                Vec::push(&mut parts, items[i]) };
             if(style == BLOCK) {
                 let s = sep(o, &gaps[m], SPACE, false, false);
                 Vec::push(&mut parts, s)
@@ -463,7 +464,8 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
     let t = o.t;
     let es = elems(t, n);
     // (`#[lang(key)]` written on a trait's function: keep its newline if the source has one.)
-    let attr_end = if(Tree::kind(t, n) == Kind::TraitFn and { es.len() > 0 } and { is_tok(t, es[0], "#") }) {
+    let attr_end = if(Tree::kind(t, n) == Kind::TraitFn and { es.len() > 0 }
+        and { is_tok(t, es[0], "#") }) {
         let close_a = find_tok(t, &es, 0, "]");
         if(close_a + 1 < es.len()) { close_a + 1 } else { 0 }
     } else { 0 };
@@ -504,7 +506,10 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
         group(o, all)
     } else { run(o, n, &es, attr_end, body) };
     let full = if(body >= es.len()) { head } else {
-        let s = if(has_where_body) { Docs::nil(&mut o.d) } else { let g = gap(o); sep(o, &g, SPACE, true, false) };
+        let s = if(has_where_body) { Docs::nil(&mut o.d) } else {
+            let g = gap(o);
+            sep(o, &g, SPACE, true, false)
+        };
         let (b, after) = if(body == open) {
             let close = find_last_tok(t, &es, open, "}");
             let l = list(o, n, &es, open, close, comma, BLOCK, false);
@@ -749,9 +754,12 @@ fn chain_block(t: &Tree, b: usize) -> Bool {
 fn if_call(t: &Tree, e: usize) -> Bool {
     Tree::kind(t, e) == Kind::CallExpr and {
         let es = elems(t, e);
-        es.len() >= 3 and { is_node(t, es[0], Kind::NameExpr) } and { Tree::text_of(t, es[0].at) == "if" }
-            and { is_node(t, es[1], Kind::ArgList) }
-            and { is_node(t, es[es.len() - 1], Kind::Block) or { is_node(t, es[es.len() - 1], Kind::ArmBlock) } }
+        es.len() >= 3 and { is_node(t, es[0], Kind::NameExpr) }
+            and { Tree::text_of(t, es[0].at) == "if" } and { is_node(t, es[1], Kind::ArgList) }
+            and {
+                is_node(t, es[es.len() - 1], Kind::Block)
+                    or { is_node(t, es[es.len() - 1], Kind::ArmBlock) }
+            }
     }
 }
 fn if_chain(t: &Tree, e: usize) -> Bool {
@@ -759,7 +767,11 @@ fn if_chain(t: &Tree, e: usize) -> Bool {
         Tree::kind(t, e) == Kind::BinaryExpr and { op_text(t, e) == "else" } and {
             let es = elems(t, e);
             let r = es[2].at;
-            if_call(t, es[0].at) and { Tree::kind(t, r) == Kind::Block or { Tree::kind(t, r) == Kind::ArmBlock } or { if_chain(t, r) } }
+            if_call(t, es[0].at)
+                and {
+                    Tree::kind(t, r) == Kind::Block or { Tree::kind(t, r) == Kind::ArmBlock }
+                        or { if_chain(t, r) }
+                }
         }
     }
 }
@@ -767,17 +779,18 @@ fn if_chain(t: &Tree, e: usize) -> Bool {
 // no block after a call, so that `else if(c) { .. }` would not be read).
 fn handled(t: &Tree, n: usize) -> Bool {
     let mut cur = n;
-    let mut out = 0;
-    while({ out == 0 }) {
+    loop {
         match(Tree::parent(t, cur)) {
             Some(p) =>
                 let k = Tree::kind(t, p);
                 if(k == Kind::BinaryExpr) { cur = p }
-                else if(k == Kind::HandleExpr and { match(Tree::nth_child(t, p, 0)) { Some(f) => f == cur, None => false } }) { out = 1 } else { out = 2 },
-            None => out = 2
+                else if(k == Kind::HandleExpr
+                    and {
+                        match(Tree::nth_child(t, p, 0)) { Some(f) => f == cur, None => false }
+                    }) { return(true, @handled) } else { return(false, @handled) },
+            None => return(false, @handled)
         }
-    };
-    out == 1
+    }
 }
 
 // `if(c) { a } else { b }`: on a line where it fits; else its blocks broken
@@ -799,8 +812,10 @@ fn else_chain(o: &mut Out, n: usize, es: &Vec<El>) -> Doc {
     let block = chain_block(t, rn);
     // (The statement has no tokens of its own: its expression, as part of
     // this chain.)
-    let inner = if(block) { let bes = elems(t, rn); let ses = elems(t, bes[1].at); ses[0].at } else { rn };
-    let unbraced = block and { if_chain(t, inner) } and { not(handled(t, n)) };
+    let inner = if(block) { let bes = elems(t, rn); let ses = elems(t, bes[1].at); ses[0].at }
+    else { rn };
+    let unbraced = block and { if_chain(t, es[0].at) } and { if_chain(t, inner) }
+        and { not(handled(t, n)) };
     let chained = block or { if_chain(t, rn) };
     let right = if(unbraced) {
         let bes = elems(t, rn);
@@ -872,11 +887,12 @@ fn spine(t: &Tree, n: usize) -> Vec<usize> {
 // How many method calls, `.name(..)`, a spine has.
 fn method_calls(t: &Tree, sp: &Vec<usize>) -> usize {
     let mut count = 0;
-    for(0..sp.len()) { k =>
-        if(Tree::kind(t, sp[k]) == Kind::CallExpr) {
-            let es = elems(t, sp[k]);
-            if(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 };
-        };
+    for(0..sp.len()) {
+        k =>
+            if(Tree::kind(t, sp[k]) == Kind::CallExpr) {
+                let es = elems(t, sp[k]);
+                if(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 };
+            };
     };
     count
 }
@@ -922,22 +938,24 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
         let mut broken = false;
         let mut before = width(o, base);
         let mut last_hard = false;
-        for(0..docs.len()) { i =>
-            if(dot[i] and { has_newline(&gaps[i]) }) { broken = true };
-            let w = width(o, docs[i]);
-            if(i < last_dot) {
-                if(w < 0 or { before < 0 }) { before = -1 } else { before = before + w }
-            }
-            else if(w < 0) { last_hard = true } else { () }
+        for(0..docs.len()) {
+            i =>
+                if(dot[i] and { has_newline(&gaps[i]) }) { broken = true };
+                let w = width(o, docs[i]);
+                if(i < last_dot) {
+                    if(w < 0 or { before < 0 }) { before = -1 } else { before = before + w }
+                }
+                else if(w < 0) { last_hard = true } else { () }
         };
         let chained = broken or { not(last_hard) } or { before < 0 } or { before > 50 };
         let mut parts = Vec::new();
-        for(0..docs.len()) { i =>
-            let s = if(chained and { dot[i] }) { sep(o, &gaps[i], SOFT, true, false) } else {
-                sep(o, &gaps[i], kinds[i], false, false)
-            };
-            Vec::push(&mut parts, s);
-            Vec::push(&mut parts, docs[i])
+        for(0..docs.len()) {
+            i =>
+                let s = if(chained and { dot[i] }) { sep(o, &gaps[i], SOFT, true, false) } else {
+                    sep(o, &gaps[i], kinds[i], false, false)
+                };
+                Vec::push(&mut parts, s);
+                Vec::push(&mut parts, docs[i])
         };
         let rest = cats(o, &parts);
         if(chained) {
@@ -1005,9 +1023,12 @@ fn broken(t: &Tree, n: usize) -> Bool {
         i = i + 1
     };
     let (a, b) = Tree::span(t, n);
-    for(0..t.diags.len()) { k =>
-        let d = &t.diags[k];
-        if((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) { bad = true };
+    for(0..t.diags.len()) {
+        k =>
+            let d = &t.diags[k];
+            if((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) {
+                bad = true
+            };
     };
     bad
 }
@@ -1020,14 +1041,17 @@ fn file_parts(o: &mut Out) -> Vec<Doc> {
     let t = o.t;
     let es = elems(t, 0);
     let mut parts = Vec::new();
-    for(0..es.len()) { k =>
-        let g = gap(o);
-        let s = if(k == 0) { if(has_comments(&g)) { sep(o, &g, NONE, true, true) } else { nil(o) } }
-        else { sep(o, &g, HARD, true, true) };
-        Vec::push(&mut parts, s);
-        let e = es[k];
-        let d = if(e.node and { broken(t, e.at) }) { verbatim(o, e.at) } else { el(o, e) };
-        Vec::push(&mut parts, d)
+    for(0..es.len()) {
+        k =>
+            let g = gap(o);
+            let s = if(k == 0) {
+                if(has_comments(&g)) { sep(o, &g, NONE, true, true) } else { nil(o) }
+            }
+            else { sep(o, &g, HARD, true, true) };
+            Vec::push(&mut parts, s);
+            let e = es[k];
+            let d = if(e.node and { broken(t, e.at) }) { verbatim(o, e.at) } else { el(o, e) };
+            Vec::push(&mut parts, d)
     };
     let g = gap(o);
     let s = sep(o, &g, HARD, true, true);
@@ -1079,12 +1103,13 @@ pub fn format_range(text: String, start: usize, end: usize) -> Result<Option<(
             let items = Tree::items(&t);
             let mut first = items.len();
             let mut last = 0;
-            for(0..items.len()) { k =>
-                let (a, b) = Tree::span(&t, items[k]);
-                if(a <= end and { b >= start }) {
-                    if(first == items.len()) { first = k };
-                    last = k
-                };
+            for(0..items.len()) {
+                k =>
+                    let (a, b) = Tree::span(&t, items[k]);
+                    if(a <= end and { b >= start }) {
+                        if(first == items.len()) { first = k };
+                        last = k
+                    };
             };
             if(first == items.len()) { Ok(None) } else {
                 let mut pieces = Vec::new();

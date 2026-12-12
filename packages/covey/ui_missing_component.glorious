@@ -3,7 +3,8 @@
 // error containing: does not implement `ecs::entity::Get<Other>`
 mod ecs;
 
-use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
+use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if,
+    exclusive, node, ready};
 
 struct Update
 struct Value(i64)
@@ -12,4 +13,8 @@ struct Tag
 struct A
 struct B
 fn read(values: &mut Query<(&Value,), ()>) { () }
-fn main() -> i64 { let mut app = App::new().register<Value>().add_systems(Update, read).build(); discard(app.world.spawn_bundle((Other(1),))); 0 }
+fn main() -> i64 {
+    let mut app = App::new().register<Value>().add_systems(Update, read).build();
+    discard(app.world.spawn_bundle((Other(1),)));
+    0
+}
