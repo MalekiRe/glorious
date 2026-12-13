@@ -20,7 +20,7 @@ use std::vec::{Vec};
 use covey_math::{Vec3, Vec4, Quat, Mat4, abs_f32, sqrt_f32, sin, cos, atan2, clamp_f32, max_f32,
     min_f32, PI, TAU};
 use covey_ui::layout::{Rect, Color as UiColor, CornerRadius, BorderWidth};
-use covey_ui::raster::{Canvas, draw_builtin_text, pack_argb, blend_argb};
+use covey_ui_software::raster::{Canvas, draw_builtin_text, pack_argb, blend_argb};
 use nexus_render::{Texture2D};
 use nexus_script::{ScriptGraph, ScriptTile, ScriptWire, parse_script_graph};
 

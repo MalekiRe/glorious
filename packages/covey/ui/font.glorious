@@ -1,0 +1,566 @@
+// Backend-agnostic Font Engine for Covey UI (`covey_ui::font`):
+//
+// - UTF-8 scalar decoder (`decode_utf8_at`).
+// - Built-in crisp 8x8 ASCII bitmap glyphs (`builtin_glyph_bits`), usable by both
+//   software rasterizers and vector/polygon backends when no `.ttf` is loaded.
+// - Pure-Glorious TrueType `.ttf` parser (`TtfFont`: `head`/`hhea`/`maxp`/`hmtx`/
+//   `cmap` format 4/`loca`/`glyf` simple & compound glyphs).
+// - Zero-allocation algebraic-effect glyph outline walker (`OutlineSink` +
+//   `outline_ttf_glyph`), emitting closed `NonZero`-winding contours (`move_to`,
+//   `line_to`, `quad_to`, `close_path`) consumable by both GPU vector scenes and
+//   software scanline rasterizers.
+
+use std::vec::{Vec};
+
+pub struct Pt { pub x: f32, pub y: f32 }
+impl Use<[0, *]> for Pt {}
+impl Eq for Pt {}
+impl Pt {
+    pub fn new(x: f32, y: f32) -> Pt { Pt { x: x, y: y } }
+    pub fn lerp(a: Pt, t: f32, b: Pt) -> Pt {
+        Pt::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+    }
+}
+
+// Tail-resumptive algebraic effect for streaming glyph contours to any backend
+// (vector scene builder, GPU tessellator, or software scanline rasterizer).
+pub effect OutlineSink {
+    [1, 1] move_to(Pt) -> (),
+    [1, 1] line_to(Pt) -> (),
+    [1, 1] quad_to(Pt, Pt) -> (),
+    [1, 1] close_path() -> ()
+}
+
+// =========================================================================
+// UTF-8 DECODING
+// =========================================================================
+
+// Decode one UTF-8 scalar value at `buf[pos..end]`, returning `(codepoint, bytes_consumed)`.
+// Invalid or truncated sequences consume 1 byte and return U+FFFD.
+pub fn decode_utf8_at(buf: &Vec<u8>, pos: usize, end: usize) -> (u32, usize) {
+    if(pos >= end) { return((0u32, 0usize), @decode_utf8_at) };
+    let b0 = *Vec::index(buf, pos);
+    if(b0 < 128u8) { return((b0 as u32, 1usize), @decode_utf8_at) };
+    if(b0 >= 194u8 and { b0 <= 223u8 } and { pos + 2usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        if(bit_and(b1, 192u8) == 128u8) {
+            let cp = bit_or(shl((bit_and(b0, 31u8)) as u32, 6), (bit_and(b1, 63u8)) as u32);
+            return((cp, 2usize), @decode_utf8_at)
+        };
+    };
+    if(b0 >= 224u8 and { b0 <= 239u8 } and { pos + 3usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        let b2 = *Vec::index(buf, pos + 2usize);
+        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 }) {
+            let cp = bit_or(
+                bit_or(shl((bit_and(b0, 15u8)) as u32, 12), shl((bit_and(b1, 63u8)) as u32, 6)),
+                (bit_and(b2, 63u8)) as u32
+            );
+            return((cp, 3usize), @decode_utf8_at)
+        };
+    };
+    if(b0 >= 240u8 and { b0 <= 244u8 } and { pos + 4usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        let b2 = *Vec::index(buf, pos + 2usize);
+        let b3 = *Vec::index(buf, pos + 3usize);
+        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 }
+            and { bit_and(b3, 192u8) == 128u8 }) {
+            let cp = bit_or(
+                bit_or(shl((bit_and(b0, 7u8)) as u32, 18), shl((bit_and(b1, 63u8)) as u32, 12)),
+                bit_or(shl((bit_and(b2, 63u8)) as u32, 6), (bit_and(b3, 63u8)) as u32)
+            );
+            return((cp, 4usize), @decode_utf8_at)
+        };
+    };
+    (65533u32, 1usize)
+}
+
+// =========================================================================
+// BUILT-IN CRISP 8x8 ASCII BITMAP FONT (ZERO EXTERNAL FILES NEEDED!)
+// Each glyph is an 8x8 crisp mask (8 bytes packed in u64, row 0 = MSB byte).
+// =========================================================================
+
+fn pack8(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64) -> u64 {
+    (((((((r0 * 256u64 + r1) * 256u64 + r2) * 256u64 + r3) * 256u64 + r4) * 256u64 + r5) * 256u64
+        + r6) * 256u64 + r7)
+}
+
+pub fn builtin_glyph_bits(code: u32) -> u64 {
+    match(code) {
+        32u32 => 0u64, // ' '
+        33u32 => pack8(24u64, 24u64, 24u64, 24u64, 24u64, 0u64, 24u64, 0u64), // '!'
+        34u32 => pack8(102u64, 102u64, 36u64, 0u64, 0u64, 0u64, 0u64, 0u64), // '"'
+        35u32 => pack8(36u64, 126u64, 36u64, 36u64, 126u64, 36u64, 0u64, 0u64), // '#'
+        37u32 => pack8(98u64, 100u64, 8u64, 16u64, 38u64, 70u64, 0u64, 0u64), // '%'
+        39u32 => pack8(24u64, 24u64, 16u64, 0u64, 0u64, 0u64, 0u64, 0u64), // '\''
+        40u32 => pack8(12u64, 24u64, 48u64, 48u64, 48u64, 24u64, 12u64, 0u64), // '('
+        41u32 => pack8(48u64, 24u64, 12u64, 12u64, 12u64, 24u64, 48u64, 0u64), // ')'
+        43u32 => pack8(0u64, 24u64, 24u64, 126u64, 24u64, 24u64, 0u64, 0u64), // '+'
+        44u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 24u64, 24u64, 48u64), // ','
+        45u32 => pack8(0u64, 0u64, 0u64, 126u64, 0u64, 0u64, 0u64, 0u64), // '-'
+        46u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 24u64, 24u64, 0u64), // '.'
+        47u32 => pack8(2u64, 4u64, 8u64, 16u64, 32u64, 64u64, 0u64, 0u64), // '/'
+        48u32 => pack8(60u64, 102u64, 110u64, 118u64, 102u64, 102u64, 60u64, 0u64), // '0'
+        49u32 => pack8(24u64, 56u64, 24u64, 24u64, 24u64, 24u64, 126u64, 0u64), // '1'
+        50u32 => pack8(60u64, 102u64, 6u64, 28u64, 48u64, 96u64, 126u64, 0u64), // '2'
+        51u32 => pack8(60u64, 102u64, 6u64, 28u64, 6u64, 102u64, 60u64, 0u64), // '3'
+        52u32 => pack8(12u64, 28u64, 60u64, 108u64, 126u64, 12u64, 12u64, 0u64), // '4'
+        53u32 => pack8(126u64, 96u64, 124u64, 6u64, 6u64, 102u64, 60u64, 0u64), // '5'
+        54u32 => pack8(60u64, 96u64, 124u64, 102u64, 102u64, 102u64, 60u64, 0u64), // '6'
+        55u32 => pack8(126u64, 6u64, 12u64, 24u64, 48u64, 48u64, 48u64, 0u64), // '7'
+        56u32 => pack8(60u64, 102u64, 102u64, 60u64, 102u64, 102u64, 60u64, 0u64), // '8'
+        57u32 => pack8(60u64, 102u64, 102u64, 62u64, 6u64, 12u64, 56u64, 0u64), // '9'
+        58u32 => pack8(0u64, 24u64, 24u64, 0u64, 24u64, 24u64, 0u64, 0u64), // ':'
+        61u32 => pack8(0u64, 0u64, 126u64, 0u64, 126u64, 0u64, 0u64, 0u64), // '='
+        63u32 => pack8(60u64, 102u64, 6u64, 12u64, 24u64, 0u64, 24u64, 0u64), // '?'
+        65u32 => pack8(24u64, 60u64, 102u64, 102u64, 126u64, 102u64, 102u64, 0u64), // 'A'
+        66u32 => pack8(124u64, 102u64, 102u64, 124u64, 102u64, 102u64, 124u64, 0u64), // 'B'
+        67u32 => pack8(60u64, 102u64, 96u64, 96u64, 96u64, 102u64, 60u64, 0u64), // 'C'
+        68u32 => pack8(120u64, 108u64, 102u64, 102u64, 102u64, 108u64, 120u64, 0u64), // 'D'
+        69u32 => pack8(126u64, 96u64, 96u64, 120u64, 96u64, 96u64, 126u64, 0u64), // 'E'
+        70u32 => pack8(126u64, 96u64, 96u64, 120u64, 96u64, 96u64, 96u64, 0u64), // 'F'
+        71u32 => pack8(60u64, 102u64, 96u64, 110u64, 102u64, 102u64, 62u64, 0u64), // 'G'
+        72u32 => pack8(102u64, 102u64, 102u64, 126u64, 102u64, 102u64, 102u64, 0u64), // 'H'
+        73u32 => pack8(60u64, 24u64, 24u64, 24u64, 24u64, 24u64, 60u64, 0u64), // 'I'
+        74u32 => pack8(30u64, 12u64, 12u64, 12u64, 108u64, 108u64, 56u64, 0u64), // 'J'
+        75u32 => pack8(102u64, 108u64, 120u64, 112u64, 120u64, 108u64, 102u64, 0u64), // 'K'
+        76u32 => pack8(96u64, 96u64, 96u64, 96u64, 96u64, 96u64, 126u64, 0u64), // 'L'
+        77u32 => pack8(99u64, 119u64, 127u64, 107u64, 99u64, 99u64, 99u64, 0u64), // 'M'
+        78u32 => pack8(102u64, 118u64, 126u64, 126u64, 110u64, 102u64, 102u64, 0u64), // 'N'
+        79u32 => pack8(60u64, 102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 0u64), // 'O'
+        80u32 => pack8(124u64, 102u64, 102u64, 124u64, 96u64, 96u64, 96u64, 0u64), // 'P'
+        81u32 => pack8(60u64, 102u64, 102u64, 102u64, 106u64, 108u64, 54u64, 0u64), // 'Q'
+        82u32 => pack8(124u64, 102u64, 102u64, 124u64, 108u64, 102u64, 102u64, 0u64), // 'R'
+        83u32 => pack8(60u64, 102u64, 96u64, 60u64, 6u64, 102u64, 60u64, 0u64), // 'S'
+        84u32 => pack8(126u64, 24u64, 24u64, 24u64, 24u64, 24u64, 24u64, 0u64), // 'T'
+        85u32 => pack8(102u64, 102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 0u64), // 'U'
+        86u32 => pack8(102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 24u64, 0u64), // 'V'
+        87u32 => pack8(99u64, 99u64, 99u64, 107u64, 127u64, 119u64, 99u64, 0u64), // 'W'
+        88u32 => pack8(102u64, 102u64, 60u64, 24u64, 60u64, 102u64, 102u64, 0u64), // 'X'
+        89u32 => pack8(102u64, 102u64, 102u64, 60u64, 24u64, 24u64, 24u64, 0u64), // 'Y'
+        90u32 => pack8(126u64, 6u64, 12u64, 24u64, 48u64, 96u64, 126u64, 0u64), // 'Z'
+        95u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 126u64, 0u64), // '_'
+        97u32 => pack8(0u64, 0u64, 60u64, 6u64, 62u64, 102u64, 62u64, 0u64), // 'a'
+        98u32 => pack8(96u64, 96u64, 124u64, 102u64, 102u64, 102u64, 124u64, 0u64), // 'b'
+        99u32 => pack8(0u64, 0u64, 60u64, 96u64, 96u64, 96u64, 60u64, 0u64), // 'c'
+        100u32 => pack8(6u64, 6u64, 62u64, 102u64, 102u64, 102u64, 62u64, 0u64), // 'd'
+        101u32 => pack8(0u64, 0u64, 60u64, 102u64, 126u64, 96u64, 60u64, 0u64), // 'e'
+        102u32 => pack8(28u64, 48u64, 124u64, 48u64, 48u64, 48u64, 48u64, 0u64), // 'f'
+        103u32 => pack8(0u64, 0u64, 62u64, 102u64, 102u64, 62u64, 6u64, 60u64), // 'g'
+        104u32 => pack8(96u64, 96u64, 124u64, 102u64, 102u64, 102u64, 102u64, 0u64), // 'h'
+        105u32 => pack8(24u64, 0u64, 56u64, 24u64, 24u64, 24u64, 60u64, 0u64), // 'i'
+        106u32 => pack8(12u64, 0u64, 28u64, 12u64, 12u64, 108u64, 56u64, 0u64), // 'j'
+        107u32 => pack8(96u64, 96u64, 108u64, 120u64, 120u64, 108u64, 102u64, 0u64), // 'k'
+        108u32 => pack8(56u64, 24u64, 24u64, 24u64, 24u64, 24u64, 60u64, 0u64), // 'l'
+        109u32 => pack8(0u64, 0u64, 108u64, 127u64, 107u64, 107u64, 99u64, 0u64), // 'm'
+        110u32 => pack8(0u64, 0u64, 124u64, 102u64, 102u64, 102u64, 102u64, 0u64), // 'n'
+        111u32 => pack8(0u64, 0u64, 60u64, 102u64, 102u64, 102u64, 60u64, 0u64), // 'o'
+        112u32 => pack8(0u64, 0u64, 124u64, 102u64, 102u64, 124u64, 96u64, 96u64), // 'p'
+        113u32 => pack8(0u64, 0u64, 62u64, 102u64, 102u64, 62u64, 6u64, 6u64), // 'q'
+        114u32 => pack8(0u64, 0u64, 108u64, 118u64, 96u64, 96u64, 96u64, 0u64), // 'r'
+        115u32 => pack8(0u64, 0u64, 62u64, 96u64, 60u64, 6u64, 124u64, 0u64), // 's'
+        116u32 => pack8(48u64, 48u64, 124u64, 48u64, 48u64, 54u64, 28u64, 0u64), // 't'
+        117u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 102u64, 62u64, 0u64), // 'u'
+        118u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 60u64, 24u64, 0u64), // 'v'
+        119u32 => pack8(0u64, 0u64, 99u64, 107u64, 107u64, 127u64, 54u64, 0u64), // 'w'
+        120u32 => pack8(0u64, 0u64, 102u64, 60u64, 24u64, 60u64, 102u64, 0u64), // 'x'
+        121u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 62u64, 6u64, 60u64), // 'y'
+        122u32 => pack8(0u64, 0u64, 126u64, 12u64, 24u64, 48u64, 126u64, 0u64), // 'z'
+        _ => pack8(126u64, 66u64, 66u64, 66u64, 66u64, 66u64, 126u64, 0u64) // fallback box
+    }
+}
+
+// =========================================================================
+// PURE-GLORIOUS TRUETYPE (.ttf) PARSER & OUTLINE WALKER
+// =========================================================================
+
+fn read_u16_be(data: &Vec<u8>, off: usize) -> u16 {
+    let b0 = (*Vec::index(data, off)) as u32;
+    let b1 = (*Vec::index(data, off + 1)) as u32;
+    (b0 * 256u32 + b1) as u16
+}
+fn read_i16_be(data: &Vec<u8>, off: usize) -> i16 {
+    let u = read_u16_be(data, off) as i32;
+    (if(u >= 32768i32) { u - 65536i32 } else { u }) as i16
+}
+fn read_u32_be(data: &Vec<u8>, off: usize) -> u32 {
+    let b0 = (*Vec::index(data, off)) as u32;
+    let b1 = (*Vec::index(data, off + 1)) as u32;
+    let b2 = (*Vec::index(data, off + 2)) as u32;
+    let b3 = (*Vec::index(data, off + 3)) as u32;
+    ((b0 * 256u32 + b1) * 256u32 + b2) * 256u32 + b3
+}
+fn tag_eq(data: &Vec<u8>, off: usize, a: u8, b: u8, c: u8, d: u8) -> Bool {
+    *Vec::index(data, off) == a and { *Vec::index(data, off + 1) == b }
+        and { *Vec::index(data, off + 2) == c } and { *Vec::index(data, off + 3) == d }
+}
+
+pub struct TtfFont {
+    pub data: Vec<u8>,
+    pub units_per_em: u16,
+    pub index_to_loc_format: i16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub num_hmetrics: u16,
+    pub num_glyphs: u16,
+    pub hmtx_off: usize,
+    pub loca_off: usize,
+    pub glyf_off: usize,
+    pub cmap_sub_off: usize
+}
+
+impl TtfFont {
+    pub fn parse(data: Vec<u8>) -> Option<TtfFont> {
+        let n = Vec::len(&data);
+        if(n < 12) { return(None, @parse) };
+        let num_tables = read_u16_be(&data, 4) as usize;
+        if(n < 12 + num_tables * 16) { return(None, @parse) };
+
+        let mut head_off = 0usize;
+        let mut hhea_off = 0usize;
+        let mut maxp_off = 0usize;
+        let mut hmtx_off = 0usize;
+        let mut loca_off = 0usize;
+        let mut glyf_off = 0usize;
+        let mut cmap_off = 0usize;
+        for(0..num_tables) {
+            i =>
+                let rec = 12 + i * 16;
+                let off = read_u32_be(&data, rec + 8) as usize;
+                if(tag_eq(&data, rec, 104u8, 101u8, 97u8, 100u8)) { head_off = off }; // 'head'
+                if(tag_eq(&data, rec, 104u8, 104u8, 101u8, 97u8)) { hhea_off = off }; // 'hhea'
+                if(tag_eq(&data, rec, 109u8, 97u8, 120u8, 112u8)) { maxp_off = off }; // 'maxp'
+                if(tag_eq(&data, rec, 104u8, 109u8, 116u8, 120u8)) { hmtx_off = off }; // 'hmtx'
+                if(tag_eq(&data, rec, 108u8, 111u8, 99u8, 97u8)) { loca_off = off }; // 'loca'
+                if(tag_eq(&data, rec, 103u8, 108u8, 121u8, 102u8)) { glyf_off = off }; // 'glyf'
+                if(tag_eq(&data, rec, 99u8, 109u8, 97u8, 112u8)) { cmap_off = off }; // 'cmap'
+        };
+        if(head_off == 0 or { hhea_off == 0 } or { maxp_off == 0 } or { hmtx_off == 0 }
+            or { loca_off == 0 } or { glyf_off == 0 } or { cmap_off == 0 }) {
+            return(None, @parse)
+        };
+
+        let upem = read_u16_be(&data, head_off + 18);
+        let loc_fmt = read_i16_be(&data, head_off + 50);
+        let asc = read_i16_be(&data, hhea_off + 4);
+        let desc = read_i16_be(&data, hhea_off + 6);
+        let lgap = read_i16_be(&data, hhea_off + 8);
+        let nhm = read_u16_be(&data, hhea_off + 34);
+        let nglyphs = read_u16_be(&data, maxp_off + 4);
+
+        // Find cmap format 4 subtable (prefer platform 3 encoding 1, fallback platform 0)
+        let num_sub = read_u16_be(&data, cmap_off + 2) as usize;
+        let mut cmap_sub = 0usize;
+        for(0..num_sub) {
+            si =>
+                let srec = cmap_off + 4 + si * 8;
+                let plat = read_u16_be(&data, srec);
+                let enc = read_u16_be(&data, srec + 2);
+                let rel = read_u32_be(&data, srec + 4) as usize;
+                let sub_off = cmap_off + rel;
+                if(sub_off + 2 <= n and { read_u16_be(&data, sub_off) == 4u16 }) {
+                    if((plat == 3u16 and { enc == 1u16 })
+                        or { cmap_sub == 0 and { plat == 0u16 } }) {
+                        cmap_sub = sub_off;
+                    };
+                };
+        };
+        if(cmap_sub == 0) { return(None, @parse) };
+
+        Some(TtfFont {
+            data: data,
+            units_per_em: upem,
+            index_to_loc_format: loc_fmt,
+            ascender: asc,
+            descender: desc,
+            line_gap: lgap,
+            num_hmetrics: nhm,
+            num_glyphs: nglyphs,
+            hmtx_off: hmtx_off,
+            loca_off: loca_off,
+            glyf_off: glyf_off,
+            cmap_sub_off: cmap_sub
+        })
+    }
+
+    pub fn scale(font: &TtfFont, size_px: f32) -> f32 {
+        size_px / (font.units_per_em as f32)
+    }
+
+    pub fn ascent(font: &TtfFont, size_px: f32) -> f32 {
+        (font.ascender as f32) * TtfFont::scale(font, size_px)
+    }
+
+    pub fn line_height(font: &TtfFont, size_px: f32) -> f32 {
+        ((font.ascender as f32) - (font.descender as f32) + (font.line_gap as f32))
+            * TtfFont::scale(font, size_px)
+    }
+
+    // cmap Format 4 lookup: Unicode BMP codepoint -> glyph ID.
+    pub fn glyph_id(font: &TtfFont, cp: u32) -> u16 {
+        if(cp > 65535u32) { return(0u16, @glyph_id) };
+        let sub = font.cmap_sub_off;
+        let seg_count_x2 = read_u16_be(&font.data, sub + 6) as usize;
+        let seg_count = seg_count_x2 / 2;
+        let end_base = sub + 14;
+        let start_base = end_base + seg_count_x2 + 2;
+        let delta_base = start_base + seg_count_x2;
+        let range_base = delta_base + seg_count_x2;
+        let c = cp as u16;
+        for(0..seg_count) {
+            i =>
+                let end_c = read_u16_be(&font.data, end_base + i * 2);
+                if(c <= end_c) {
+                    let start_c = read_u16_be(&font.data, start_base + i * 2);
+                    if(c < start_c) { return(0u16, @glyph_id) };
+                    let delta = read_i16_be(&font.data, delta_base + i * 2) as i32;
+                    let roff = read_u16_be(&font.data, range_base + i * 2) as usize;
+                    if(roff == 0) {
+                        let gid = ((c as i32) + delta) % 65536i32;
+                        let g = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
+                        return(g, @glyph_id)
+                    };
+                    let idx_off = range_base + i * 2 + roff + ((c - start_c) as usize) * 2;
+                    if(idx_off + 2 <= Vec::len(&font.data)) {
+                        let raw = read_u16_be(&font.data, idx_off) as i32;
+                        if(raw != 0i32) {
+                            let gid = (raw + delta) % 65536i32;
+                            let g = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
+                            return(g, @glyph_id)
+                        };
+                    };
+                    return(0u16, @glyph_id)
+                };
+        };
+        0u16
+    }
+
+    pub fn advance(font: &TtfFont, gid: u16, size_px: f32) -> f32 {
+        let g = gid as usize;
+        let nhm = font.num_hmetrics as usize;
+        let idx = if(g < nhm) { g } else { nhm - 1 };
+        let aw = read_u16_be(&font.data, font.hmtx_off + idx * 4) as f32;
+        aw * TtfFont::scale(font, size_px)
+    }
+
+    pub fn measure_slice(font: &TtfFont, buf: &Vec<u8>, start: usize, len: usize, size_px: f32) -> (
+        f32,
+        f32
+    ) {
+        let mut w = 0.0f32;
+        let end = start + len;
+        let mut pos = start;
+        while({ pos < end }) {
+            let (cp, adv_bytes) = decode_utf8_at(buf, pos, end);
+            let step = if(adv_bytes > 0usize) { adv_bytes } else { 1usize };
+            let gid = TtfFont::glyph_id(font, cp);
+            w = w + TtfFont::advance(font, gid, size_px);
+            pos = pos + step
+        };
+        (w, TtfFont::line_height(font, size_px))
+    }
+
+    pub fn glyf_range(font: &TtfFont, gid: u16) -> (usize, usize) {
+        let g = gid as usize;
+        if(g >= (font.num_glyphs as usize)) { return((0, 0), @glyf_range) };
+        if(font.index_to_loc_format == 0i16) {
+            let a = (read_u16_be(&font.data, font.loca_off + g * 2) as usize) * 2;
+            let b = (read_u16_be(&font.data, font.loca_off + (g + 1) * 2) as usize) * 2;
+            (a, b)
+        } else {
+            let a = read_u32_be(&font.data, font.loca_off + g * 4) as usize;
+            let b = read_u32_be(&font.data, font.loca_off + (g + 1) * 4) as usize;
+            (a, b)
+        }
+    }
+
+    // Raw font-unit bounding box `(xmin, ymin, xmax, ymax)` for non-empty glyphs.
+    pub fn glyph_bounds(font: &TtfFont, gid: u16) -> Option<(i16, i16, i16, i16)> {
+        let (r0, r1) = TtfFont::glyf_range(font, gid);
+        if(r1 <= r0 + 10) { return(None, @glyph_bounds) };
+        let base = font.glyf_off + r0;
+        Some((
+            read_i16_be(&font.data, base + 2),
+            read_i16_be(&font.data, base + 4),
+            read_i16_be(&font.data, base + 6),
+            read_i16_be(&font.data, base + 8)
+        ))
+    }
+}
+
+// Stream a TrueType simple or compound glyph's closed quadratic-Bezier contours
+// through `OutlineSink` in Y-down coordinates (`x * scale + dx`, `-y * scale + dy`).
+// TrueType's native contour winding is preserved (`NonZero` fill rule: outer contours
+// have positive signed area and inner holes have negative signed area in Y-down space).
+pub fn outline_ttf_glyph(
+    font: &TtfFont,
+    gid: u16,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    depth: usize
+) / {OutlineSink} {
+    if(depth > 2) { return((), @outline_ttf_glyph) };
+    let (r0, r1) = TtfFont::glyf_range(font, gid);
+    if(r1 <= r0 + 10) { return((), @outline_ttf_glyph) };
+    let base = font.glyf_off + r0;
+    let n_contours = read_i16_be(&font.data, base);
+
+    if(n_contours < 0i16) {
+        // Compound glyph: iterate component references
+        let mut p = base + 10;
+        let mut more = true;
+        while({ more and { p + 4 <= Vec::len(&font.data) } }) {
+            let cflags = read_u16_be(&font.data, p) as i64;
+            let sub_gid = read_u16_be(&font.data, p + 2);
+            p = p + 4;
+            let arg_words = (cflags & 1) != 0;
+            let args_xy = (cflags & 2) != 0;
+            let mut ox = 0.0f32;
+            let mut oy = 0.0f32;
+            if(arg_words) {
+                let a1 = read_i16_be(&font.data, p);
+                let a2 = read_i16_be(&font.data, p + 2);
+                p = p + 4;
+                if(args_xy) {
+                    ox = (a1 as f32) * scale;
+                    oy = (0.0f32 - (a2 as f32)) * scale
+                };
+            } else {
+                let b1 = (*Vec::index(&font.data, p)) as i32;
+                let b2 = (*Vec::index(&font.data, p + 1)) as i32;
+                p = p + 2;
+                let s1 = if(b1 >= 128i32) { b1 - 256i32 } else { b1 };
+                let s2 = if(b2 >= 128i32) { b2 - 256i32 } else { b2 };
+                if(args_xy) {
+                    ox = (s1 as f32) * scale;
+                    oy = (0.0f32 - (s2 as f32)) * scale
+                };
+            };
+            if((cflags & 8) != 0) { p = p + 2 }
+            else if((cflags & 64) != 0) { p = p + 4 }
+            else if((cflags & 128) != 0) { p = p + 8 }
+            else { () };
+            outline_ttf_glyph(font, sub_gid, scale, dx + ox, dy + oy, depth + 1);
+            more = (cflags & 32) != 0;
+        };
+        return((), @outline_ttf_glyph)
+    };
+
+    let nc = n_contours as usize;
+    if(nc == 0) { return((), @outline_ttf_glyph) };
+    let mut ends = Vec::with_capacity(nc);
+    for(0..nc) {
+        ci => Vec::push(&mut ends, read_u16_be(&font.data, base + 10 + ci * 2) as usize);
+    };
+    let n_pts = *Vec::index(&ends, nc - 1) + 1;
+    let instr_off = base + 10 + nc * 2;
+    let instr_len = read_u16_be(&font.data, instr_off) as usize;
+    let mut p = instr_off + 2 + instr_len;
+
+    // Unpack flags
+    let mut flags = Vec::with_capacity(n_pts);
+    while({ Vec::len(&flags) < n_pts }) {
+        let f = *Vec::index(&font.data, p);
+        p = p + 1;
+        Vec::push(&mut flags, f);
+        if(((f as i64) & 8) != 0) {
+            let rep = (*Vec::index(&font.data, p)) as usize;
+            p = p + 1;
+            for(0..rep) {
+                _ => if(Vec::len(&flags) < n_pts) { Vec::push(&mut flags, f) };
+            };
+        };
+    };
+
+    // Unpack X & Y delta coordinates
+    let mut xs = Vec::with_capacity(n_pts);
+    let mut cur_x = 0i32;
+    for(0..n_pts) {
+        pi =>
+            let f = (*Vec::index(&flags, pi)) as i64;
+            let x_short = (f & 2) != 0;
+            let x_same = (f & 16) != 0;
+            if(x_short) {
+                let b = (*Vec::index(&font.data, p)) as i32;
+                p = p + 1;
+                cur_x = if(x_same) { cur_x + b } else { cur_x - b };
+            } else if(not(x_same)) {
+                let d = read_i16_be(&font.data, p) as i32;
+                p = p + 2;
+                cur_x = cur_x + d;
+            } else { () };
+            Vec::push(&mut xs, cur_x);
+    };
+    let mut ys = Vec::with_capacity(n_pts);
+    let mut cur_y = 0i32;
+    for(0..n_pts) {
+        pi =>
+            let f = (*Vec::index(&flags, pi)) as i64;
+            let y_short = (f & 4) != 0;
+            let y_same = (f & 32) != 0;
+            if(y_short) {
+                let b = (*Vec::index(&font.data, p)) as i32;
+                p = p + 1;
+                cur_y = if(y_same) { cur_y + b } else { cur_y - b };
+            } else if(not(y_same)) {
+                let d = read_i16_be(&font.data, p) as i32;
+                p = p + 2;
+                cur_y = cur_y + d;
+            } else { () };
+            Vec::push(&mut ys, cur_y);
+    };
+
+    // Trace each contour with implied on-curve midpoints
+    let mut cstart = 0usize;
+    for(0usize..nc) {
+        ci =>
+            let cend = *Vec::index(&ends, ci);
+            let clen = cend - cstart + 1;
+            if(clen >= 2) {
+                let pt_of = fn(idx: usize) -> Pt {
+                    let gx = (*Vec::index(&xs, idx)) as f32;
+                    let gy = (*Vec::index(&ys, idx)) as f32;
+                    Pt::new(gx * scale + dx, (0.0f32 - gy) * scale + dy)
+                };
+                let on_of = fn(idx: usize) -> Bool {
+                    (((*Vec::index(&flags, idx)) as i64) & 1) != 0
+                };
+                let p_first = pt_of(cstart);
+                let p_last = pt_of(cend);
+                let on_first = on_of(cstart);
+                let on_last = on_of(cend);
+                let start_pt = if(on_first) { p_first }
+                else if(on_last) { p_last }
+                else { Pt::lerp(p_last, 0.5f32, p_first) };
+                move_to(start_pt);
+                let mut has_ctrl = false;
+                let mut ctrl = start_pt;
+                let first_i = if(on_first) { 1usize } else { 0usize };
+                for(first_i..clen) {
+                    step =>
+                        let idx = cstart + step;
+                        let pt = pt_of(idx);
+                        if(on_of(idx)) {
+                            if(has_ctrl) {
+                                quad_to(ctrl, pt);
+                                has_ctrl = false;
+                            } else {
+                                line_to(pt);
+                            };
+                        } else {
+                            if(has_ctrl) {
+                                let mid = Pt::lerp(ctrl, 0.5f32, pt);
+                                quad_to(ctrl, mid);
+                            };
+                            ctrl = pt;
+                            has_ctrl = true;
+                        };
+                };
+                if(has_ctrl) { quad_to(ctrl, start_pt) } else { line_to(start_pt) };
+                close_path();
+            };
+            cstart = cend + 1;
+    }
+}

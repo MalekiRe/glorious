@@ -6,14 +6,14 @@
 //      Glorious script status, and clickable preset buttons (`Spinner`, `HoverBob`,
 //      `InteractiveLamp`, `BouncePad`) + quick tool switcher.
 //
-// Renders crisp RGBA8 `Texture2D` buffers via `covey_ui::raster::Canvas` onto oriented
+// Renders crisp RGBA8 `Texture2D` buffers via `covey_ui_software::raster::Canvas` onto oriented
 // 3D world quads, with exact normalized `(u, v)` UV hit-testing (`hit_test_screen`)
 // and 3D laser ray-quad intersection (`ray_intersect_screen`).
 
 use std::vec::{Vec};
 use covey_math::{Vec2, Vec3, Mat4, Ray, abs_f32};
 use covey_ui::layout::{Rect, Color, CornerRadius, BorderWidth};
-use covey_ui::raster::{Canvas, draw_builtin_text};
+use covey_ui_software::raster::{Canvas, draw_builtin_text};
 use nexus_render::{RenderVertex, Texture2D, Material, MeshData, MAT_UNLIT, MAT_UI_SCREEN};
 use super::architecture::{TimeOfDay, time_of_day_label};
 

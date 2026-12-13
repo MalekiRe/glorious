@@ -1,7 +1,7 @@
 // `nexus_social::nametag` — Floating 3D nametags, voice-activity halos, and chat bubbles.
 //
 // `render_nametag_rgba` rasterizes a crisp translucent dark-glass billboard texture (straight-alpha
-// RGBA8, ready for a `rgba8unorm` texture) with `covey_ui::raster::Canvas`: a pill nameplate with
+// RGBA8, ready for a `rgba8unorm` texture) with `covey_ui_software::raster::Canvas`: a pill nameplate with
 // an optional role badge, a glowing green/cyan ring while the user is speaking, and a floating
 // chat bubble right above the nameplate. The plate is bottom-anchored so a billboard quad can be
 // pinned above the avatar's head whether or not a bubble is showing.
@@ -9,7 +9,7 @@
 
 use std::vec::{Vec};
 use covey_ui::layout::{Rect, Color, CornerRadius, BorderWidth};
-use covey_ui::raster::{Canvas, draw_builtin_text};
+use covey_ui_software::raster::{Canvas, draw_builtin_text};
 use super::util::{clone_str, clamp_str, blake3_array};
 
 pub const MAX_CHAT_HISTORY: usize = 64usize;
