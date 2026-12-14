@@ -1,0 +1,392 @@
+// Fast, zero-dependency pure-Glorious XML DOM parser tailored for Khronos `vk.xml`.
+//
+// Uses an arena of `XmlNode` values (`Vec<XmlNode>`) indexed by `usize` so the 3.4 MB
+// Vulkan registry parses in milliseconds with flat memory layout and zero recursive
+// heap-allocated trees.
+
+use std::vec::{Vec};
+use std::intrinsics::{int_and};
+
+pub struct XmlAttr {
+    pub name: String,
+    pub value: String
+}
+
+pub enum XmlNodeKind {
+    Element,
+    Text
+}
+impl Use<[0, *]> for XmlNodeKind {}
+
+pub struct XmlNode {
+    pub kind: XmlNodeKind,
+    pub tag: String,
+    pub text: String,
+    pub attrs: Vec<XmlAttr>,
+    pub children: Vec<usize>
+}
+
+pub struct XmlDoc {
+    pub nodes: Vec<XmlNode>,
+    pub root: usize
+}
+
+impl XmlDoc {
+    pub fn node(self: &Self, id: usize) -> &XmlNode { &self.nodes[id] }
+
+    pub fn tag(self: &Self, id: usize) -> &str { self.nodes[id].tag.as_str() }
+
+    pub fn is_elem(self: &Self, id: usize) -> Bool {
+        match(self.nodes[id].kind) { XmlNodeKind::Element => true, XmlNodeKind::Text => false }
+    }
+
+    pub fn is_text(self: &Self, id: usize) -> Bool {
+        match(self.nodes[id].kind) { XmlNodeKind::Text => true, XmlNodeKind::Element => false }
+    }
+
+    pub fn attr(self: &Self, id: usize, name: &str) -> Option<&str> {
+        let attrs = &self.nodes[id].attrs;
+        for(0..attrs.len()) {
+            i =>
+                if(attrs[i].name.as_str() == name) {
+                    return(Some(attrs[i].value.as_str()), @attr)
+                };
+        };
+        None
+    }
+
+    pub fn attr_or(self: &Self, id: usize, name: &str, fallback: &str) -> String {
+        let v = self.attr(id, name) else { return(String::from(fallback), @attr_or) };
+        String::from(v)
+    }
+
+    pub fn has_attr(self: &Self, id: usize, name: &str) -> Bool {
+        self.attr(id, name).is_some()
+    }
+
+    pub fn find_child(self: &Self, id: usize, tag_name: &str) -> Option<usize> {
+        let kids = &self.nodes[id].children;
+        for(0..kids.len()) {
+            i =>
+                let c = kids[i];
+                if(self.is_elem(c) and { self.nodes[c].tag.as_str() == tag_name }) {
+                    return(Some(c), @find_child)
+                };
+        };
+        None
+    }
+
+    pub fn children_with_tag(self: &Self, id: usize, tag_name: &str) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        let kids = &self.nodes[id].children;
+        for(0..kids.len()) {
+            i =>
+                let c = kids[i];
+                if(self.is_elem(c) and { self.nodes[c].tag.as_str() == tag_name }) {
+                    Vec::push(&mut out, c)
+                };
+        };
+        out
+    }
+
+    /// Concatenates all descendant text nodes (excluding `<comment>` elements).
+    pub fn text_content(self: &Self, id: usize) -> String {
+        let mut out = String::new();
+        self.collect_text(id, &mut out, true);
+        out
+    }
+
+    /// Concatenates all descendant text nodes including `<comment>`.
+    pub fn raw_text_content(self: &Self, id: usize) -> String {
+        let mut out = String::new();
+        self.collect_text(id, &mut out, false);
+        out
+    }
+
+    fn collect_text(self: &Self, id: usize, out: &mut String, skip_comments: Bool) {
+        let n = &self.nodes[id];
+        match(n.kind) {
+            XmlNodeKind::Text => out.push_str(n.text.as_str()),
+            XmlNodeKind::Element =>
+                if(skip_comments and { n.tag.as_str() == "comment" }) {
+                    return((), @collect_text)
+                };
+                for(0..n.children.len()) {
+                    i => self.collect_text(n.children[i], out, skip_comments)
+                }
+        }
+    }
+}
+
+fn is_ws(b: u8) -> Bool {
+    b == 32u8 or { b == 9u8 } or { b == 10u8 } or { b == 13u8 }
+}
+
+fn is_name_char(b: u8) -> Bool {
+    (b >= 65u8 and { b <= 90u8 }) or { b >= 97u8 and { b <= 122u8 } }
+        or { b >= 48u8 and { b <= 57u8 } } or { b == 95u8 } or { b == 45u8 } or { b == 58u8 }
+        or { b == 46u8 }
+}
+
+fn unescape_xml(src: &str, raw: &[u8], start: usize, end: usize) -> String {
+    if(end <= start) { return(String::new(), @unescape_xml) };
+    // Fast path: scan for '&'; if none, slice once with zero per-byte allocations!
+    let mut has_amp = false;
+    for(start..end) {
+        k => if(raw[k] == 38u8) { has_amp = true };
+    };
+    if(not(has_amp)) {
+        return(String::from(src.slice(start, end)), @unescape_xml)
+    };
+    let mut out = String::with_capacity(end - start);
+    let mut i = start;
+    let mut seg = start;
+    while({ i < end }) {
+        if(raw[i] == 38u8) { // '&'
+            if(i > seg) {
+                out.push_str(src.slice(seg, i))
+            };
+            let mut semi = i + 1;
+            while({ semi < end and { raw[semi] != 59u8 } and { semi - i < 12 } }) {
+                semi = semi + 1
+            };
+            if(semi < end and { raw[semi] == 59u8 }) {
+                let ent_len = semi - (i + 1);
+                if(ent_len == 2 and { raw[i + 1] == 108u8 } and { raw[i + 2] == 116u8 }) {
+                    out.push_str("<");
+                    i = semi + 1;
+                    seg = i
+                } else if(ent_len == 2 and { raw[i + 1] == 103u8 } and { raw[i + 2] == 116u8 }) {
+                    out.push_str(">");
+                    i = semi + 1;
+                    seg = i
+                } else if(ent_len == 3 and { raw[i + 1] == 97u8 } and { raw[i + 2] == 109u8 }
+                    and { raw[i + 3] == 112u8 }) {
+                    out.push_str("&");
+                    i = semi + 1;
+                    seg = i
+                } else if(ent_len == 4 and { raw[i + 1] == 113u8 } and { raw[i + 2] == 117u8 }
+                    and { raw[i + 3] == 111u8 } and { raw[i + 4] == 116u8 }) {
+                    out.push_str("\"");
+                    i = semi + 1;
+                    seg = i
+                } else if(ent_len == 4 and { raw[i + 1] == 97u8 } and { raw[i + 2] == 112u8 }
+                    and { raw[i + 3] == 111u8 } and { raw[i + 4] == 115u8 }) {
+                    out.push_str("'");
+                    i = semi + 1;
+                    seg = i
+                } else {
+                    out.push_str("&");
+                    i = i + 1;
+                    seg = i
+                }
+            } else {
+                out.push_str("&");
+                i = i + 1;
+                seg = i
+            }
+        } else {
+            i = i + 1
+        }
+    };
+    if(end > seg) {
+        out.push_str(src.slice(seg, end))
+    };
+    out
+}
+
+fn slice_to_string(src: &str, start: usize, end: usize) -> String {
+    if(end <= start) { return(String::new(), @slice_to_string) };
+    String::from(src.slice(start, end))
+}
+
+fn skip_ws(raw: &[u8], pos: &mut usize) {
+    let n = raw.len();
+    while({ *pos < n and { is_ws(raw[*pos]) } }) {
+        *pos = *pos + 1
+    }
+}
+
+fn starts_at(raw: &[u8], pos: usize, pat: &[u8]) -> Bool {
+    if(pos + pat.len() > raw.len()) { return(false, @starts_at) };
+    for(0..pat.len()) {
+        i =>
+            if(raw[pos + i] != pat[i]) { return(false, @starts_at) };
+    };
+    true
+}
+
+pub fn parse_xml(src: &str) -> Result<XmlDoc, String> {
+    let raw = src.as_bytes();
+    let n = raw.len();
+    let mut nodes: Vec<XmlNode> = Vec::with_capacity(131072);
+    // Synthetic document container at index 0
+    Vec::push(
+        &mut nodes,
+        XmlNode {
+            kind: XmlNodeKind::Element,
+            tag: String::from("#document"),
+            text: String::new(),
+            attrs: Vec::new(),
+            children: Vec::new()
+        }
+    );
+    let mut stack: Vec<usize> = Vec::with_capacity(64);
+    Vec::push(&mut stack, 0usize);
+
+    let mut pos = 0usize;
+    while({ pos < n }) {
+        if(raw[pos] == 60u8) { // '<'
+            if(starts_at(raw, pos, "<!--".as_bytes())) {
+                // XML comment
+                pos = pos + 4;
+                while({ pos + 2 < n and { not(starts_at(raw, pos, "-->".as_bytes())) } }) {
+                    pos = pos + 1
+                };
+                if(pos + 3 <= n) { pos = pos + 3 } else { pos = n }
+            } else if(starts_at(raw, pos, "<?".as_bytes())) {
+                // Processing instruction
+                pos = pos + 2;
+                while({ pos + 1 < n and { not(starts_at(raw, pos, "?>".as_bytes())) } }) {
+                    pos = pos + 1
+                };
+                if(pos + 2 <= n) { pos = pos + 2 } else { pos = n }
+            } else if(starts_at(raw, pos, "<![CDATA[".as_bytes())) {
+                pos = pos + 9;
+                let t0 = pos;
+                while({ pos + 2 < n and { not(starts_at(raw, pos, "]]>".as_bytes())) } }) {
+                    pos = pos + 1
+                };
+                let txt = slice_to_string(src, t0, pos);
+                let tid = nodes.len();
+                Vec::push(
+                    &mut nodes,
+                    XmlNode {
+                        kind: XmlNodeKind::Text,
+                        tag: String::new(),
+                        text: txt,
+                        attrs: Vec::new(),
+                        children: Vec::new()
+                    }
+                );
+                let parent = stack[stack.len() - 1];
+                Vec::push(&mut nodes[parent].children, tid);
+                if(pos + 3 <= n) { pos = pos + 3 } else { pos = n }
+            } else if(starts_at(raw, pos, "<!".as_bytes())) {
+                // DOCTYPE or similar declaration
+                pos = pos + 2;
+                while({ pos < n and { raw[pos] != 62u8 } }) { pos = pos + 1 };
+                if(pos < n) { pos = pos + 1 };
+            } else if(pos + 1 < n and { raw[pos + 1] == 47u8 }) { // '</'
+                pos = pos + 2;
+                while({ pos < n and { raw[pos] != 62u8 } }) { pos = pos + 1 };
+                if(pos < n) { pos = pos + 1 };
+                if(stack.len() > 1) { discard(Vec::pop(&mut stack)) };
+            } else {
+                // Opening element `<tag attr="val" ...>`
+                pos = pos + 1;
+                let tag0 = pos;
+                while({ pos < n and { is_name_char(raw[pos]) } }) { pos = pos + 1 };
+                let tag = slice_to_string(src, tag0, pos);
+                let mut attrs: Vec<XmlAttr> = Vec::new();
+                let mut self_closing = false;
+                loop {
+                    skip_ws(raw, &mut pos);
+                    if(pos >= n) { break(()) };
+                    if(raw[pos] == 62u8) { // '>'
+                        pos = pos + 1;
+                        break(())
+                    };
+                    if(raw[pos] == 47u8 and { pos + 1 < n } and { raw[pos + 1] == 62u8 }) { // '/>'
+                        self_closing = true;
+                        pos = pos + 2;
+                        break(())
+                    };
+                    let an0 = pos;
+                    while({ pos < n and { is_name_char(raw[pos]) } }) { pos = pos + 1 };
+                    if(pos == an0) {
+                        // Safety valve on malformed byte
+                        pos = pos + 1
+                    } else {
+                        let aname = slice_to_string(src, an0, pos);
+                        skip_ws(raw, &mut pos);
+                        let aval = if(pos < n and { raw[pos] == 61u8 }) { // '='
+                            pos = pos + 1;
+                            skip_ws(raw, &mut pos);
+                            if(pos < n and { raw[pos] == 34u8 or { raw[pos] == 39u8 } }) {
+                                let q = raw[pos];
+                                pos = pos + 1;
+                                let v0 = pos;
+                                while({ pos < n and { raw[pos] != q } }) { pos = pos + 1 };
+                                let vstr = unescape_xml(src, raw, v0, pos);
+                                if(pos < n) { pos = pos + 1 };
+                                vstr
+                            } else { String::new() }
+                        } else { String::new() };
+                        Vec::push(&mut attrs, XmlAttr { name: aname, value: aval })
+                    }
+                };
+                let eid = nodes.len();
+                Vec::push(
+                    &mut nodes,
+                    XmlNode {
+                        kind: XmlNodeKind::Element,
+                        tag: tag,
+                        text: String::new(),
+                        attrs: attrs,
+                        children: Vec::new()
+                    }
+                );
+                let parent = stack[stack.len() - 1];
+                Vec::push(&mut nodes[parent].children, eid);
+                if(not(self_closing)) {
+                    Vec::push(&mut stack, eid)
+                };
+            }
+        } else {
+            // Text run up to next '<'
+            let t0 = pos;
+            while({ pos < n and { raw[pos] != 60u8 } }) { pos = pos + 1 };
+            // Only allocate text nodes inside real elements (skip top-level whitespace)
+            if(stack.len() > 1) {
+                let mut all_ws = true;
+                for(t0..pos) {
+                    k => if(not(is_ws(raw[k]))) { all_ws = false };
+                };
+                if(not(all_ws)) {
+                    let txt = unescape_xml(src, raw, t0, pos);
+                    let tid = nodes.len();
+                    Vec::push(
+                        &mut nodes,
+                        XmlNode {
+                            kind: XmlNodeKind::Text,
+                            tag: String::new(),
+                            text: txt,
+                            attrs: Vec::new(),
+                            children: Vec::new()
+                        }
+                    );
+                    let parent = stack[stack.len() - 1];
+                    Vec::push(&mut nodes[parent].children, tid)
+                };
+            };
+        }
+    };
+
+    // Find first element child of synthetic #document
+    let mut root = 0usize;
+    for(0..nodes[0].children.len()) {
+        i =>
+            let c = nodes[0].children[i];
+            match(nodes[c].kind) {
+                XmlNodeKind::Element =>
+                    if(root == 0usize) { root = c };,
+                XmlNodeKind::Text => ()
+            }
+    };
+    if(root == 0usize) {
+        Err(String::from("XML document has no root element"))
+    } else {
+        Ok(XmlDoc { nodes: nodes, root: root })
+    }
+}
