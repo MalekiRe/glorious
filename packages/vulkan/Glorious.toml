@@ -1,0 +1,16 @@
+[package]
+name = "vulkan"
+version = "0.1.0"
+edition = "2026"
+entry = "lib.glorious"
+description = "Full Vulkan 1.4 bindings generated from Khronos vk.xml with dynamic cross-platform dispatch, linear Use<[1, 1]> resource handles, typestated command buffers, and compile-time pNext Extends<T> verification"
+
+[native]
+sources = ["native/vk_dispatch.c"]
+
+[target.linux.native]
+links = ["dl"]
+
+[[bin]]
+name = "vulkan_tests"
+entry = "tests.glorious"

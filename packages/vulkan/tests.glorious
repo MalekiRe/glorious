@@ -1,0 +1,280 @@
+// Comprehensive test suite for `packages/vulkan`:
+//   1. Compile-time ABI layout verification (`size_of` / `align_of` of core Vulkan structs & handles)
+//   2. Bitflag `Bits` operator tests (`|`, `&`, `^`, `~`, `contains`, `intersects`, 32-bit & 64-bit)
+//   3. Automatic `sType` initialization (`new()`) & compile-time `Extends<T>` `pNext` chain tests
+//   4. `len`-derived slice builder tests (`with_*`)
+//   5. Handle `ObjectType` metadata trait tests
+//   6. Live dynamic Vulkan loader smoke test (gracefully skips if headless / no Vulkan ICD)
+
+use std::host::{run_host, println, exit};
+use vulkan::raw::{Handle, TaggedStruct, Extends, ReturnedOnly, push_next, chain_next,
+    API_VERSION_1_0, API_VERSION_1_2, API_VERSION_1_3, API_VERSION_1_4, make_api_version,
+    api_version_major, api_version_minor, api_version_patch, Instance, Device, Buffer, Image,
+    SwapchainKHR, Format, StructureType, ObjectType, VkResult, ImageUsageFlags, BufferUsageFlags,
+    PipelineStageFlags2, AccessFlags2, InstanceCreateInfo, ApplicationInfo, DeviceCreateInfo,
+    DeviceQueueCreateInfo, BufferCreateInfo, ImageCreateInfo, SwapchainCreateInfoKHR,
+    PhysicalDeviceFeatures2, PhysicalDeviceVulkan12Features, PhysicalDeviceVulkan13Features,
+    ClearColorValue, ClearValue, Extent2D, Extent3D, Offset2D, Rect2D, Viewport};
+use vulkan::safe::{VkEntry};
+
+fn check(cond: Bool, label: &str, passed: &mut i64, failed: &mut i64) / {std::host::Console} {
+    if(cond) {
+        *passed = *passed + 1;
+        println(("  [PASS] " + label).as_str())
+    } else {
+        *failed = *failed + 1;
+        println(("  [FAIL] " + label).as_str())
+    }
+}
+
+fn main() -> i64 {
+    run_host({
+        let mut passed = 0i64;
+        let mut failed = 0i64;
+
+        println("=== 1. API Version Helpers ===");
+        let v14 = make_api_version(0u32, 1u32, 4u32, 0u32);
+        check(
+            v14 == API_VERSION_1_4,
+            "make_api_version(0, 1, 4, 0) == API_VERSION_1_4",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            api_version_major(v14) == 1u32 and { api_version_minor(v14) == 4u32 }
+                and { api_version_patch(v14) == 0u32 },
+            "api_version_major/minor/patch roundtrip", &mut passed, &mut failed
+        );
+
+        println("=== 2. Handle ABI & ObjectType Metadata ===");
+        check(
+            size_of<Instance>() == 8usize,
+            "sizeof(Instance) == 8 (dispatchable)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<Device>() == 8usize,
+            "sizeof(Device) == 8 (dispatchable)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<Buffer>() == 8usize,
+            "sizeof(Buffer) == 8 (non-dispatchable u64)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<SwapchainKHR>() == 8usize,
+            "sizeof(SwapchainKHR) == 8",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            Instance::object_type_raw() == ObjectType::INSTANCE.as_raw(),
+            "Instance::object_type_raw() == ObjectType::INSTANCE",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            Buffer::object_type_raw() == ObjectType::BUFFER.as_raw(),
+            "Buffer::object_type_raw() == ObjectType::BUFFER",
+            &mut passed,
+            &mut failed
+        );
+        check(Instance::null().is_null(), "Instance::null().is_null()", &mut passed, &mut failed);
+
+        println("=== 3. Bitflags (32-bit & 64-bit) with Glorious Bits Trait ===");
+        let usage = ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC
+            | ImageUsageFlags::SAMPLED;
+        check(
+            usage.contains(ImageUsageFlags::COLOR_ATTACHMENT),
+            "ImageUsageFlags::contains(COLOR_ATTACHMENT)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            usage.intersects(ImageUsageFlags::TRANSFER_SRC),
+            "ImageUsageFlags::intersects(TRANSFER_SRC)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            not(usage.contains(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)),
+            "!contains(DEPTH_STENCIL_ATTACHMENT)",
+            &mut passed,
+            &mut failed
+        );
+        let masked = usage & ImageUsageFlags::SAMPLED;
+        check(masked == ImageUsageFlags::SAMPLED, "BitAnd masks cleanly", &mut passed, &mut failed);
+
+        let stage2 = PipelineStageFlags2::VERTEX_SHADER | PipelineStageFlags2::FRAGMENT_SHADER
+            | PipelineStageFlags2::COPY;
+        check(
+            size_of<PipelineStageFlags2>() == 8usize,
+            "sizeof(PipelineStageFlags2) == 8 (64-bit Flags2)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            stage2.contains(PipelineStageFlags2::COPY),
+            "64-bit PipelineStageFlags2::contains(COPY)",
+            &mut passed,
+            &mut failed
+        );
+
+        println(
+            "=== 4. Struct ABI Layouts, sType Auto-Init, Extends<T> pNext, & Slice Builders ==="
+        );
+        check(size_of<Extent2D>() == 8usize, "sizeof(Extent2D) == 8", &mut passed, &mut failed);
+        check(size_of<Extent3D>() == 12usize, "sizeof(Extent3D) == 12", &mut passed, &mut failed);
+        check(size_of<Rect2D>() == 16usize, "sizeof(Rect2D) == 16", &mut passed, &mut failed);
+        check(size_of<Viewport>() == 24usize, "sizeof(Viewport) == 24", &mut passed, &mut failed);
+        check(
+            size_of<ClearColorValue>() == 16usize,
+            "sizeof(ClearColorValue) == 16 (union)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<ClearValue>() == 16usize,
+            "sizeof(ClearValue) == 16 (union)",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<InstanceCreateInfo>() == 64usize,
+            "sizeof(InstanceCreateInfo) == 64",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            size_of<DeviceCreateInfo>() == 72usize,
+            "sizeof(DeviceCreateInfo) == 72",
+            &mut passed,
+            &mut failed
+        );
+
+        let ici = InstanceCreateInfo::new();
+        check(
+            ici.s_type == StructureType::INSTANCE_CREATE_INFO,
+            "InstanceCreateInfo::new() auto-sets sType",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            ici.p_next == 0usize,
+            "InstanceCreateInfo::new() zeroes pNext",
+            &mut passed,
+            &mut failed
+        );
+
+        // Compile-time verified variadic Spread pNext chain:
+        // PhysicalDeviceVulkan12Features + PhysicalDeviceVulkan13Features both extend PhysicalDeviceFeatures2!
+        let mut feats2 = PhysicalDeviceFeatures2::new();
+        let mut vk12 = PhysicalDeviceVulkan12Features::new();
+        let mut vk13 = PhysicalDeviceVulkan13Features::new();
+        vk13.dynamic_rendering = 1u32;
+        vk13.synchronization2 = 1u32;
+        // SAFETY: `feats2`, `vk12`, and `vk13` live on the stack for the duration of the checks below.
+        unsafe { chain_next(&mut feats2, (&mut vk12, &mut vk13)) };
+        check(
+            feats2.p_next != 0usize and { vk12.p_next != 0usize },
+            "variadic Spread chain_next(&mut feats2, (&mut vk12, &mut vk13)) links pNext chain",
+            &mut passed,
+            &mut failed
+        );
+        check(
+            vk13.s_type == StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+            "vk13.s_type auto-populated",
+            &mut passed,
+            &mut failed
+        );
+
+        // `len`-derived slice builder
+        let qcis: [DeviceQueueCreateInfo; 1] = [DeviceQueueCreateInfo::new()];
+        let dci = DeviceCreateInfo::new().with_queue_create_infos(&qcis);
+        check(
+            dci.queue_create_info_count == 1u32 and { dci.p_queue_create_infos != 0usize },
+            "DeviceCreateInfo::with_queue_create_infos sets count + ptr", &mut passed, &mut failed
+        );
+
+        println("=== 5. Live Dynamic Vulkan Loader Smoke Test ===");
+        match(VkEntry::load()) {
+            Ok(entry) =>
+                let ver_res = entry.enumerate_instance_version();
+                let exts_res = entry.enumerate_instance_extension_properties();
+                let app_info = ApplicationInfo::new();
+                let mut create_info = InstanceCreateInfo::new();
+                create_info.p_application_info = vulkan::raw::ref_addr(&app_info);
+                let gpus_outcome = match(entry.create_instance(&create_info)) {
+                    Ok(inst) =>
+                        let gr = inst.enumerate_physical_devices();
+                        inst.destroy();
+                        gr,
+                    Err(e) => Err(e)
+                };
+                entry.unload();
+
+                match(ver_res) {
+                    Ok(ver) =>
+                        println(
+                            ("  [INFO] Live Vulkan loader detected: v" + api_version_major(ver)
+                                + "." + api_version_minor(ver) + "."
+                                + api_version_patch(ver)).as_str()
+                        );
+                        check(
+                            api_version_major(ver) >= 1u32,
+                            "live loader reports Vulkan >= 1.x",
+                            &mut passed,
+                            &mut failed
+                        ),
+                    Err(e) =>
+                        check(
+                            false,
+                            ("enumerate_instance_version failed: " + e.as_raw()).as_str(),
+                            &mut passed,
+                            &mut failed
+                        )
+                };
+                match(exts_res) {
+                    Ok(exts) =>
+                        println(("  [INFO] Live instance extensions available: "
+                            + exts.len()).as_str());
+                        check(
+                            true,
+                            "enumerate_instance_extension_properties succeeded",
+                            &mut passed,
+                            &mut failed
+                        ),
+                    Err(e) =>
+                        check(
+                            false,
+                            ("enumerate_instance_extension_properties failed: "
+                                + e.as_raw()).as_str(),
+                            &mut passed,
+                            &mut failed
+                        )
+                };
+                match(gpus_outcome) {
+                    Ok(gpus) =>
+                        println(("  [INFO] Live physical GPUs enumerated: " + gpus.len()).as_str());
+                        check(
+                            true,
+                            "live VkInstance + enumerate_physical_devices succeeded",
+                            &mut passed,
+                            &mut failed
+                        ),
+                    Err(e) =>
+                        println(("  [INFO] VkInstance / GPU enumeration returned: "
+                            + e.as_raw()).as_str())
+                },
+            Err(why) =>
+                println(("  [SKIP] No Vulkan ICD available on host: " + why).as_str())
+        };
+
+        println(("=== Summary: " + passed + " passed, " + failed + " failed ===").as_str());
+        if(failed == 0i64) { exit(0i32) } else { exit(1i32) }
+    })
+}

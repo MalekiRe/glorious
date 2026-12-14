@@ -1,0 +1,343 @@
+// Vulkan Registry IR (`model`): captures all metadata from Khronos `vk.xml`
+// that can be encoded into the Glorious type system.
+
+use std::vec::{Vec};
+use std::intrinsics::{int_wrapping_mul, int_xor};
+
+/// Deterministic, zero-unsafe open-addressing string map (FNV-1a over UTF-8 bytes).
+pub struct StrMap<V> {
+    keys: Vec<String>,
+    vals: Vec<V>,
+    used: Vec<u8>,
+    len: usize
+}
+
+fn fnv1a_str(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut h: i64 = -3750763034362895579i64; // 0xcbf29ce484222325
+    for(0..b.len()) {
+        i =>
+            h = int_xor(h, b[i] as i64);
+            h = int_wrapping_mul(h, 1099511628211i64)
+    };
+    if(h < 0i64) { (0i64 - h) as usize } else { h as usize }
+}
+
+impl<V> StrMap<V> where V: Use<[0, *]> {
+    pub fn new() -> Self {
+        let cap = 32usize;
+        let mut keys: Vec<String> = Vec::with_capacity(cap);
+        let vals: Vec<V> = Vec::with_capacity(cap);
+        let mut used: Vec<u8> = Vec::with_capacity(cap);
+        for(0..cap) {
+            _ =>
+                Vec::push(&mut keys, String::new());
+                Vec::push(&mut used, 0u8)
+        };
+        Self { keys: keys, vals: vals, used: used, len: 0usize }
+    }
+
+    pub fn len(self: &Self) -> usize { self.len }
+
+    fn grow(self: &mut Self) {
+        let old_cap = self.used.len();
+        let new_cap = old_cap * 2usize;
+        let mut nkeys: Vec<String> = Vec::with_capacity(new_cap);
+        let mut nvals: Vec<V> = Vec::with_capacity(new_cap);
+        let mut nused: Vec<u8> = Vec::with_capacity(new_cap);
+        for(0..new_cap) {
+            _ =>
+                Vec::push(&mut nkeys, String::new());
+                Vec::push(&mut nused, 0u8)
+        };
+        // Fill nvals with a dummy value from existing vals[0]
+        if(self.vals.len() > 0) {
+            let dummy = self.vals[0];
+            for(0..new_cap) { _ => Vec::push(&mut nvals, dummy) };
+            let mask = new_cap - 1usize;
+            for(0..old_cap) {
+                i =>
+                    if(self.used[i] != 0u8) {
+                        let mut idx = fnv1a_str(self.keys[i].as_str()) & mask;
+                        while({ nused[idx] != 0u8 }) { idx = (idx + 1usize) & mask };
+                        nkeys[idx] = clone(&self.keys[i]);
+                        nvals[idx] = self.vals[i];
+                        nused[idx] = 1u8
+                    };
+            }
+        };
+        self.keys = nkeys;
+        self.vals = nvals;
+        self.used = nused
+    }
+
+    pub fn insert(self: &mut Self, key: String, val: V) {
+        if(self.vals.len() == 0) {
+            let cap = self.used.len();
+            for(0..cap) { _ => Vec::push(&mut self.vals, val) }
+        };
+        if((self.len + 1usize) * 2usize >= self.used.len()) {
+            self.grow()
+        };
+        let mask = self.used.len() - 1usize;
+        let mut idx = fnv1a_str(key.as_str()) & mask;
+        while({ self.used[idx] != 0u8 and { self.keys[idx].as_str() != key.as_str() } }) {
+            idx = (idx + 1usize) & mask
+        };
+        if(self.used[idx] != 0u8) {
+            self.vals[idx] = val
+        } else {
+            self.keys[idx] = key;
+            self.vals[idx] = val;
+            self.used[idx] = 1u8;
+            self.len = self.len + 1usize
+        }
+    }
+
+    pub fn get(self: &Self, key: &str) -> Option<V> {
+        if(self.len == 0usize) { return(None, @get) };
+        let mask = self.used.len() - 1usize;
+        let mut idx = fnv1a_str(key) & mask;
+        while({ self.used[idx] != 0u8 }) {
+            if(self.keys[idx].as_str() == key) {
+                return(Some(self.vals[idx]), @get)
+            };
+            idx = (idx + 1usize) & mask
+        };
+        None
+    }
+
+    pub fn contains_key(self: &Self, key: &str) -> Bool {
+        self.get(key).is_some()
+    }
+}
+
+/// Deterministic string -> string map (for alias resolution).
+pub struct StrStrMap {
+    keys: Vec<String>,
+    vals: Vec<String>,
+    used: Vec<u8>,
+    len: usize
+}
+
+impl StrStrMap {
+    pub fn new() -> Self {
+        let cap = 32usize;
+        let mut keys: Vec<String> = Vec::with_capacity(cap);
+        let mut vals: Vec<String> = Vec::with_capacity(cap);
+        let mut used: Vec<u8> = Vec::with_capacity(cap);
+        for(0..cap) {
+            _ =>
+                Vec::push(&mut keys, String::new());
+                Vec::push(&mut vals, String::new());
+                Vec::push(&mut used, 0u8)
+        };
+        Self { keys: keys, vals: vals, used: used, len: 0usize }
+    }
+
+    fn grow(self: &mut Self) {
+        let old_cap = self.used.len();
+        let new_cap = old_cap * 2usize;
+        let mut nkeys: Vec<String> = Vec::with_capacity(new_cap);
+        let mut nvals: Vec<String> = Vec::with_capacity(new_cap);
+        let mut nused: Vec<u8> = Vec::with_capacity(new_cap);
+        for(0..new_cap) {
+            _ =>
+                Vec::push(&mut nkeys, String::new());
+                Vec::push(&mut nvals, String::new());
+                Vec::push(&mut nused, 0u8)
+        };
+        let mask = new_cap - 1usize;
+        for(0..old_cap) {
+            i =>
+                if(self.used[i] != 0u8) {
+                    let mut idx = fnv1a_str(self.keys[i].as_str()) & mask;
+                    while({ nused[idx] != 0u8 }) { idx = (idx + 1usize) & mask };
+                    nkeys[idx] = clone(&self.keys[i]);
+                    nvals[idx] = clone(&self.vals[i]);
+                    nused[idx] = 1u8
+                };
+        };
+        self.keys = nkeys;
+        self.vals = nvals;
+        self.used = nused
+    }
+
+    pub fn insert(self: &mut Self, key: String, val: String) {
+        if((self.len + 1usize) * 2usize >= self.used.len()) { self.grow() };
+        let mask = self.used.len() - 1usize;
+        let mut idx = fnv1a_str(key.as_str()) & mask;
+        while({ self.used[idx] != 0u8 and { self.keys[idx].as_str() != key.as_str() } }) {
+            idx = (idx + 1usize) & mask
+        };
+        if(self.used[idx] != 0u8) {
+            self.vals[idx] = val
+        } else {
+            self.keys[idx] = key;
+            self.vals[idx] = val;
+            self.used[idx] = 1u8;
+            self.len = self.len + 1usize
+        }
+    }
+
+    pub fn get(self: &Self, key: &str) -> Option<String> {
+        if(self.len == 0usize) { return(None, @get) };
+        let mask = self.used.len() - 1usize;
+        let mut idx = fnv1a_str(key) & mask;
+        while({ self.used[idx] != 0u8 }) {
+            if(self.keys[idx].as_str() == key) {
+                return(Some(clone(&self.vals[idx])), @get)
+            };
+            idx = (idx + 1usize) & mask
+        };
+        None
+    }
+}
+
+pub struct ApiConst {
+    pub name: String,
+    pub ty: String, // "u32", "u64", "f32", "usize"
+    pub value_expr: String, // Glorious constant expression
+    pub alias: String // non-empty if alias of another constant
+}
+
+pub struct VkHandle {
+    pub name: String, // e.g. "VkInstance"
+    pub alias: String, // non-empty if alias
+    pub dispatchable: Bool, // true = VK_DEFINE_HANDLE (usize), false = NON_DISPATCHABLE (u64)
+    pub parent: String, // e.g. "VkDevice" (from `parent="..."`, first parent if comma-sep)
+    pub obj_type_enum: String // e.g. "VK_OBJECT_TYPE_INSTANCE" (from `objtypeenum="..."`)
+}
+
+pub struct VkEnumVariant {
+    pub name: String,
+    pub value: i64,
+    pub is_unsigned: Bool,
+    pub alias: String, // non-empty if alias of another variant
+    pub is_bitpos: Bool,
+    pub bitpos: i64
+}
+
+pub struct VkEnum {
+    pub name: String, // e.g. "VkFormat", "VkImageUsageFlagBits"
+    pub is_bitmask: Bool,
+    pub bitwidth: i32, // 32 or 64
+    pub variants: Vec<VkEnumVariant>
+}
+
+pub struct VkBitmask {
+    pub name: String, // e.g. "VkImageUsageFlags"
+    pub alias: String, // non-empty if alias
+    pub bitwidth: i32, // 32 (VkFlags) or 64 (VkFlags64)
+    pub requires: String // e.g. "VkImageUsageFlagBits" (from `requires` or `bitvalues`)
+}
+
+pub struct VkMember {
+    pub name: String,
+    pub c_type: String, // base type name from `<type>`
+    pub ptr_depth: i32, // 0 = value, 1 = *, 2 = **
+    pub is_const_ptr: Bool, // true if `const T*`
+    pub is_const_inner: Bool, // true if `const T* const*`
+    pub array_lens: Vec<String>, // e.g. ["VK_MAX_PHYSICAL_DEVICE_NAME_SIZE"] or ["4"]
+    pub values: String, // e.g. "VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO"
+    pub len_attr: String, // e.g. "queueCreateInfoCount", "null-terminated"
+    pub optional: Bool,
+    pub extern_sync: Bool,
+    pub is_bitfield: Bool,
+    pub bitfield_bits: i32
+}
+
+pub struct VkStruct {
+    pub name: String,
+    pub alias: String,
+    pub is_union: Bool,
+    pub returned_only: Bool,
+    pub struct_extends: Vec<String>, // from `structextends="..."`
+    pub allow_duplicate: Bool,
+    pub members: Vec<VkMember>
+}
+
+pub struct VkParam {
+    pub name: String,
+    pub c_type: String,
+    pub ptr_depth: i32,
+    pub is_const_ptr: Bool,
+    pub is_const_inner: Bool,
+    pub array_len: String,
+    pub len_attr: String,
+    pub optional: Bool,
+    pub extern_sync: Bool
+}
+
+pub enum DispatchLevel {
+    Entry, // vkCreateInstance, vkEnumerateInstance*, vkGetInstanceProcAddr
+    Instance, // first param is VkInstance or VkPhysicalDevice (or vkGetDeviceProcAddr)
+    Device // first param is VkDevice, VkQueue, or VkCommandBuffer
+}
+impl Use<[0, *]> for DispatchLevel {}
+
+pub struct VkCommand {
+    pub name: String,
+    pub alias: String,
+    pub ret_type: String, // e.g. "VkResult", "void", "PFN_vkVoidFunction", "uint64_t"
+    pub params: Vec<VkParam>,
+    pub success_codes: Vec<String>, // from `successcodes="..."`
+    pub error_codes: Vec<String>, // from `errorcodes="..."`
+    pub queues: Vec<String>, // from `queues="graphics,compute,transfer"`
+    pub renderpass: String, // "inside", "outside", "both", or ""
+    pub cmdbufferlevel: Vec<String>, // "primary", "secondary"
+    pub level: DispatchLevel,
+    pub is_core: Bool, // true if part of VK_VERSION_1_0..1_4
+    pub ext_name: String, // owning extension if not core
+    pub ext_platform: String // e.g. "win32", "wayland", "xlib", "metal", ""
+}
+
+pub struct VkExtension {
+    pub name: String,
+    pub number: i64,
+    pub ext_type: String, // "instance" or "device"
+    pub platform: String, // "win32", "wayland", etc., or ""
+    pub spec_version: String,
+    pub promoted_to: String,
+    pub deprecated_by: String
+}
+
+pub struct Registry {
+    pub constants: Vec<ApiConst>,
+    pub handles: Vec<VkHandle>,
+    pub enums: Vec<VkEnum>,
+    pub bitmasks: Vec<VkBitmask>,
+    pub structs: Vec<VkStruct>,
+    pub commands: Vec<VkCommand>,
+    pub extensions: Vec<VkExtension>,
+    pub funcpointers: Vec<String>,
+    pub handle_map: StrMap<usize>,
+    pub enum_map: StrMap<usize>,
+    pub bitmask_map: StrMap<usize>,
+    pub struct_map: StrMap<usize>,
+    pub cmd_map: StrMap<usize>,
+    pub const_map: StrMap<i64>,
+    pub active_types: StrMap<Bool>,
+    pub active_cmds: StrMap<Bool>
+}
+
+pub fn empty_registry() -> Registry {
+    Registry {
+        constants: Vec::new(),
+        handles: Vec::new(),
+        enums: Vec::new(),
+        bitmasks: Vec::new(),
+        structs: Vec::new(),
+        commands: Vec::new(),
+        extensions: Vec::new(),
+        funcpointers: Vec::new(),
+        handle_map: StrMap::new(),
+        enum_map: StrMap::new(),
+        bitmask_map: StrMap::new(),
+        struct_map: StrMap::new(),
+        cmd_map: StrMap::new(),
+        const_map: StrMap::new(),
+        active_types: StrMap::new(),
+        active_cmds: StrMap::new()
+    }
+}

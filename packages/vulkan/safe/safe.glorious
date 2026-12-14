@@ -1,0 +1,1477 @@
+// Idiomatic, Correct-by-Construction Glorious Vulkan Layer (`vulkan::safe`).
+//
+// Extracts and enforces `vk.xml` invariants statically via Glorious's type system:
+//   - Linear `Use<[1, 1]>` resource handles (forgetting `destroy` is a compile error!)
+//   - Typestated `CmdRecorder<PassState, Level, Queues>` encoding `renderpass`,
+//     `cmdbufferlevel`, and `queues` from `vk.xml`
+//   - `externsync="true"` encoded via `&mut` borrows
+//   - Two-call slice enumerations (`len` + `optional`) returning `Result<Vec<T>, VkResult>`
+//   - Scoped effect-polymorphic trailing-block combinators (`record_commands`,
+//     `with_render_pass`, `with_rendering`, `with_mapped_memory`)
+
+use std::vec::{Vec};
+use std::intrinsics::{mem_copy, int_and, int_shl};
+use super::raw::{ref_addr, mut_addr, slice_addr};
+use super::raw::{EntryTable, InstanceTable, DeviceTable, VkResult, Bool32, DeviceSize, Flags,
+    Instance, PhysicalDevice, Device, Queue, CommandBuffer, CommandPool, Buffer, Image, ImageView,
+    ShaderModule, PipelineLayout, Pipeline, PipelineCache, RenderPass, Framebuffer,
+    DescriptorSetLayout, DescriptorPool, DescriptorSet, Fence, Semaphore, Sampler, DeviceMemory,
+    SurfaceKHR, SwapchainKHR, InstanceCreateInfo, DeviceCreateInfo, BufferCreateInfo,
+    ImageCreateInfo, ImageViewCreateInfo, ShaderModuleCreateInfo, PipelineLayoutCreateInfo,
+    GraphicsPipelineCreateInfo, ComputePipelineCreateInfo, RenderPassCreateInfo,
+    FramebufferCreateInfo, CommandPoolCreateInfo, CommandBufferAllocateInfo, CommandBufferBeginInfo,
+    RenderPassBeginInfo, RenderingInfo, DescriptorSetLayoutCreateInfo, DescriptorPoolCreateInfo,
+    DescriptorSetAllocateInfo, WriteDescriptorSet, ExternalMemoryHandleTypeFlags,
+    MemoryWin32HandlePropertiesKHR, FenceCreateInfo, SemaphoreCreateInfo, SamplerCreateInfo,
+    MemoryAllocateInfo, SwapchainCreateInfoKHR, Win32SurfaceCreateInfoKHR,
+    WaylandSurfaceCreateInfoKHR, XlibSurfaceCreateInfoKHR, MetalSurfaceCreateInfoEXT,
+    ExtensionProperties, LayerProperties, QueueFamilyProperties, PhysicalDeviceProperties,
+    PhysicalDeviceFeatures, PhysicalDeviceMemoryProperties, MemoryRequirements, MemoryPropertyFlags,
+    SurfaceCapabilitiesKHR, SurfaceFormatKHR, PresentModeKHR, SubpassContents, PipelineBindPoint,
+    BufferCopy, BufferImageCopy, DependencyInfo, SubmitInfo, PresentInfoKHR, MemoryMapFlags,
+    CommandBufferResetFlags, CommandPoolResetFlags, ShaderStageFlags, ImageLayout, AccessFlags,
+    PipelineStageFlags, DependencyFlags, MemoryBarrier, BufferMemoryBarrier, ImageMemoryBarrier,
+    IndexType, Viewport, Rect2D, Handle, Extends, TaggedStruct, ReturnedOnly, push_next,
+    chain_next};
+
+// =========================================================================
+// 0. Zero-Cost Idiomatic Glorious Combinators (`vk_try`, `enumerate_vk`)
+// =========================================================================
+
+/// Zero-cost `Label<T>` early-exit for Vulkan `Result<T, VkResult>` calls
+/// (compiles to a single direct LLVM `br`).
+pub fn vk_try<T, R, L>(r: Result<T, VkResult>, out: L) -> T
+where L: Label<Result<R, VkResult>>, T: Use<[1, 1]> {
+    r else { e => return(Err(e), out) }
+}
+
+/// Generic two-call Vulkan slice enumeration combinator (from `vk.xml` `len` + `optional`).
+pub fn enumerate_vk<T, F>(zero: T, call: F) -> Result<Vec<T>, VkResult>
+where T: Use<[0, *]>, F: Fn<(usize, usize), Output = Result<VkResult, VkResult>, Effects = {}> {
+    let mut count = 0u32;
+    let count_ptr = mut_addr(&mut count);
+    discard(vk_try(call(count_ptr, 0usize), @enumerate_vk));
+    let mut out: Vec<T> = Vec::with_capacity(count as usize);
+    if(count == 0u32) { return(Ok(out), @enumerate_vk) };
+    for(0..(count as usize)) { _ => Vec::push(&mut out, zero) };
+    discard(vk_try(call(count_ptr, mut_addr(&mut out[0])), @enumerate_vk));
+    Ok(out)
+}
+
+/// Generic two-call infallible Vulkan enumeration combinator (void-returning queries).
+pub fn enumerate_vk_void<T, F>(zero: T, call: F) -> Vec<T>
+where T: Use<[0, *]>, F: Fn<(usize, usize), Output = (), Effects = {}> {
+    let mut count = 0u32;
+    let count_ptr = mut_addr(&mut count);
+    call(count_ptr, 0usize);
+    let mut out: Vec<T> = Vec::with_capacity(count as usize);
+    if(count == 0u32) { return(out, @enumerate_vk_void) };
+    for(0..(count as usize)) { _ => Vec::push(&mut out, zero) };
+    call(count_ptr, mut_addr(&mut out[0]));
+    out
+}
+
+/// Finds the first memory type index matching `type_filter` and all `required` flags.
+pub fn find_memory_type(
+    mem_props: &PhysicalDeviceMemoryProperties,
+    type_filter: u32,
+    required: MemoryPropertyFlags
+) -> Option<u32> {
+    let n = mem_props.memory_type_count as usize;
+    for(0..n) {
+        i =>
+            let bit = int_shl(1i64, i as i64) as u32;
+            if((type_filter & bit) != 0u32
+                and { mem_props.memory_types[i].property_flags.contains(required) }) {
+                return(Some(i as u32), @find_memory_type)
+            };
+    };
+    None
+}
+
+// =========================================================================
+// 1. Typestate Phantom Markers (from `vk.xml` renderpass / level / queues)
+// =========================================================================
+
+pub struct OutsideRenderPass {}
+pub struct InsideRenderPass {}
+impl Use<[0, *]> for OutsideRenderPass {}
+impl Use<[0, *]> for InsideRenderPass {}
+
+pub struct Primary {}
+pub struct Secondary {}
+impl Use<[0, *]> for Primary {}
+impl Use<[0, *]> for Secondary {}
+
+pub struct GraphicsQueue {}
+pub struct ComputeQueue {}
+pub struct TransferQueue {}
+impl Use<[0, *]> for GraphicsQueue {}
+impl Use<[0, *]> for ComputeQueue {}
+impl Use<[0, *]> for TransferQueue {}
+
+/// Queue capability traits matching `vk.xml` `queues="graphics,compute,transfer"`.
+pub trait SupportsGraphics {}
+pub trait SupportsCompute {}
+pub trait SupportsTransfer {}
+
+impl SupportsGraphics for GraphicsQueue {}
+impl SupportsCompute for GraphicsQueue {}
+impl SupportsTransfer for GraphicsQueue {}
+impl SupportsCompute for ComputeQueue {}
+impl SupportsTransfer for ComputeQueue {}
+impl SupportsTransfer for TransferQueue {}
+
+// =========================================================================
+// 2. Linear `Use<[1, 1]>` Resource Handles (from `vk.xml` inner + parent)
+// =========================================================================
+
+pub struct VkEntry {
+    table: EntryTable
+}
+impl Use<[1, 1]> for VkEntry {}
+
+pub struct VkInstance {
+    inner: Instance,
+    table: InstanceTable
+}
+impl Use<[1, 1]> for VkInstance {}
+
+pub struct VkDevice {
+    inner: Device,
+    table: DeviceTable
+}
+impl Use<[1, 1]> for VkDevice {}
+
+pub struct VkBuffer { inner: Buffer }
+impl Use<[1, 1]> for VkBuffer {}
+
+pub struct VkImage { inner: Image }
+impl Use<[1, 1]> for VkImage {}
+
+pub struct VkImageView { inner: ImageView }
+impl Use<[1, 1]> for VkImageView {}
+
+pub struct VkShaderModule { inner: ShaderModule }
+impl Use<[1, 1]> for VkShaderModule {}
+
+pub struct VkPipelineLayout { inner: PipelineLayout }
+impl Use<[1, 1]> for VkPipelineLayout {}
+
+pub struct VkPipeline { inner: Pipeline }
+impl Use<[1, 1]> for VkPipeline {}
+
+pub struct VkRenderPass { inner: RenderPass }
+impl Use<[1, 1]> for VkRenderPass {}
+
+pub struct VkFramebuffer { inner: Framebuffer }
+impl Use<[1, 1]> for VkFramebuffer {}
+
+pub struct VkCommandPool { inner: CommandPool }
+impl Use<[1, 1]> for VkCommandPool {}
+
+pub struct VkDescriptorSetLayout { inner: DescriptorSetLayout }
+impl Use<[1, 1]> for VkDescriptorSetLayout {}
+
+pub struct VkDescriptorPool { inner: DescriptorPool }
+impl Use<[1, 1]> for VkDescriptorPool {}
+
+pub struct VkFence { inner: Fence }
+impl Use<[1, 1]> for VkFence {}
+
+pub struct VkSemaphore { inner: Semaphore }
+impl Use<[1, 1]> for VkSemaphore {}
+
+pub struct VkSampler { inner: Sampler }
+impl Use<[1, 1]> for VkSampler {}
+
+pub struct VkDeviceMemory { inner: DeviceMemory }
+impl Use<[1, 1]> for VkDeviceMemory {}
+
+pub struct VkSurfaceKHR { inner: SurfaceKHR }
+impl Use<[1, 1]> for VkSurfaceKHR {}
+
+pub struct VkSwapchainKHR { inner: SwapchainKHR }
+impl Use<[1, 1]> for VkSwapchainKHR {}
+
+// Raw inner accessors for interop with `vulkan::raw`
+impl VkBuffer { pub fn raw(self: &Self) -> Buffer { self.inner } }
+impl VkImage { pub fn raw(self: &Self) -> Image { self.inner } }
+impl VkImageView { pub fn raw(self: &Self) -> ImageView { self.inner } }
+impl VkShaderModule { pub fn raw(self: &Self) -> ShaderModule { self.inner } }
+impl VkPipelineLayout { pub fn raw(self: &Self) -> PipelineLayout { self.inner } }
+impl VkPipeline { pub fn raw(self: &Self) -> Pipeline { self.inner } }
+impl VkRenderPass { pub fn raw(self: &Self) -> RenderPass { self.inner } }
+impl VkFramebuffer { pub fn raw(self: &Self) -> Framebuffer { self.inner } }
+impl VkCommandPool { pub fn raw(self: &Self) -> CommandPool { self.inner } }
+impl VkDescriptorSetLayout { pub fn raw(self: &Self) -> DescriptorSetLayout { self.inner } }
+impl VkDescriptorPool { pub fn raw(self: &Self) -> DescriptorPool { self.inner } }
+impl VkFence { pub fn raw(self: &Self) -> Fence { self.inner } }
+impl VkSemaphore { pub fn raw(self: &Self) -> Semaphore { self.inner } }
+impl VkSampler { pub fn raw(self: &Self) -> Sampler { self.inner } }
+impl VkDeviceMemory { pub fn raw(self: &Self) -> DeviceMemory { self.inner } }
+impl VkSurfaceKHR { pub fn raw(self: &Self) -> SurfaceKHR { self.inner } }
+impl VkSwapchainKHR { pub fn raw(self: &Self) -> SwapchainKHR { self.inner } }
+
+// =========================================================================
+// 3. `VkEntry`: Dynamic Loader & Instance-Level Enumeration
+// =========================================================================
+
+impl VkEntry {
+    pub fn load() -> Result<Self, &str> {
+        let tbl = EntryTable::load() else { e => return(Err(e), @load) };
+        Ok(Self { table: tbl })
+    }
+
+    pub fn raw_table(self: &Self) -> &EntryTable { &self.table }
+
+    pub fn unload(self: Self) {
+        let VkEntry { table } = self;
+        table.unload()
+    }
+
+    /// Queries the highest Vulkan API version supported by the loader (1.0 if `vkEnumerateInstanceVersion` is absent).
+    pub fn enumerate_instance_version(self: &Self) -> Result<u32, VkResult> {
+        let mut ver = super::raw::API_VERSION_1_0;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.enumerate_instance_version(mut_addr(&mut ver))
+        };
+        match(res) {
+            Ok(_) => Ok(ver),
+            Err(e) =>
+                if(e == VkResult::ERROR_EXTENSION_NOT_PRESENT) { Ok(super::raw::API_VERSION_1_0) }
+                else { Err(e) }
+        }
+    }
+
+    /// Two-call enumeration of available instance extensions.
+    pub fn enumerate_instance_extension_properties(
+        self: &Self
+    ) -> Result<Vec<ExtensionProperties>, VkResult> {
+        enumerate_vk(ExtensionProperties::zeroed()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.enumerate_instance_extension_properties(0usize, count, ptr) }
+        }
+    }
+
+    /// Two-call enumeration of available instance validation/utility layers.
+    pub fn enumerate_instance_layer_properties(
+        self: &Self
+    ) -> Result<Vec<LayerProperties>, VkResult> {
+        enumerate_vk(LayerProperties::zeroed()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.enumerate_instance_layer_properties(count, ptr) }
+        }
+    }
+
+    /// Creates a linear `VkInstance` and loads its per-instance dispatch table.
+    pub fn create_instance(self: &Self, info: &InstanceCreateInfo) -> Result<VkInstance, VkResult> {
+        let mut raw_inst = Instance::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_instance(
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut raw_inst)
+            )
+        };
+        res else { e => return(Err(e), @create_instance) };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let inst_tbl = unsafe { self.table.load_instance(raw_inst) } else {
+            _ => return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @create_instance)
+        };
+        Ok(VkInstance { inner: raw_inst, table: inst_tbl })
+    }
+}
+
+// =========================================================================
+// 4. `VkInstance`: Physical Devices, WSI Surfaces, & Device Creation
+// =========================================================================
+
+impl VkInstance {
+    pub fn raw(self: &Self) -> Instance { self.inner }
+    pub fn raw_table(self: &Self) -> &InstanceTable { &self.table }
+
+    pub fn destroy(self: Self) {
+        let VkInstance { inner, table } = self;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { table.destroy_instance(inner, 0usize) };
+        table.unload()
+    }
+
+    /// Two-call enumeration of physical GPUs.
+    pub fn enumerate_physical_devices(self: &Self) -> Result<Vec<PhysicalDevice>, VkResult> {
+        enumerate_vk(PhysicalDevice::null()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.enumerate_physical_devices(self.inner, count, ptr) }
+        }
+    }
+
+    pub fn get_physical_device_properties(
+        self: &Self,
+        pd: PhysicalDevice
+    ) -> PhysicalDeviceProperties {
+        let mut props = PhysicalDeviceProperties::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_physical_device_properties(pd, mut_addr(&mut props))
+        };
+        props
+    }
+
+    pub fn get_physical_device_features(self: &Self, pd: PhysicalDevice) -> PhysicalDeviceFeatures {
+        let mut feats = PhysicalDeviceFeatures::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_physical_device_features(pd, mut_addr(&mut feats))
+        };
+        feats
+    }
+
+    pub fn get_physical_device_memory_properties(
+        self: &Self,
+        pd: PhysicalDevice
+    ) -> PhysicalDeviceMemoryProperties {
+        let mut props = PhysicalDeviceMemoryProperties::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_physical_device_memory_properties(pd, mut_addr(&mut props))
+        };
+        props
+    }
+
+    pub fn get_physical_device_queue_family_properties(
+        self: &Self,
+        pd: PhysicalDevice
+    ) -> Vec<QueueFamilyProperties> {
+        enumerate_vk_void(QueueFamilyProperties::zeroed()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.get_physical_device_queue_family_properties(pd, count, ptr) }
+        }
+    }
+
+    pub fn enumerate_device_extension_properties(
+        self: &Self,
+        pd: PhysicalDevice
+    ) -> Result<Vec<ExtensionProperties>, VkResult> {
+        enumerate_vk(ExtensionProperties::zeroed()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.enumerate_device_extension_properties(pd, 0usize, count, ptr) }
+        }
+    }
+
+    /// Creates a linear `VkDevice` and loads its per-device dispatch table.
+    pub fn create_device(
+        self: &Self,
+        pd: PhysicalDevice,
+        info: &DeviceCreateInfo
+    ) -> Result<VkDevice, VkResult> {
+        let mut raw_dev = Device::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_device(
+                pd,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut raw_dev)
+            )
+        };
+        res else { e => return(Err(e), @create_device) };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let dev_tbl = unsafe { self.table.load_device(raw_dev) } else {
+            _ => return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @create_device)
+        };
+        Ok(VkDevice { inner: raw_dev, table: dev_tbl })
+    }
+
+    // ---- Cross-platform WSI Surface Creation & Queries ----
+
+    pub fn create_win32_surface_khr(
+        self: &Self,
+        info: &Win32SurfaceCreateInfoKHR
+    ) -> Result<VkSurfaceKHR, VkResult> {
+        let mut s = SurfaceKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_win32_surface_khr(
+                self.inner,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut s)
+            )
+        };
+        res else { e => return(Err(e), @create_win32_surface_khr) };
+        Ok(VkSurfaceKHR { inner: s })
+    }
+
+    pub fn create_wayland_surface_khr(
+        self: &Self,
+        info: &WaylandSurfaceCreateInfoKHR
+    ) -> Result<VkSurfaceKHR, VkResult> {
+        let mut s = SurfaceKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_wayland_surface_khr(
+                self.inner,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut s)
+            )
+        };
+        res else { e => return(Err(e), @create_wayland_surface_khr) };
+        Ok(VkSurfaceKHR { inner: s })
+    }
+
+    pub fn create_xlib_surface_khr(
+        self: &Self,
+        info: &XlibSurfaceCreateInfoKHR
+    ) -> Result<VkSurfaceKHR, VkResult> {
+        let mut s = SurfaceKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_xlib_surface_khr(
+                self.inner,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut s)
+            )
+        };
+        res else { e => return(Err(e), @create_xlib_surface_khr) };
+        Ok(VkSurfaceKHR { inner: s })
+    }
+
+    pub fn create_metal_surface_ext(
+        self: &Self,
+        info: &MetalSurfaceCreateInfoEXT
+    ) -> Result<VkSurfaceKHR, VkResult> {
+        let mut s = SurfaceKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.create_metal_surface_ext(
+                self.inner,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut s)
+            )
+        };
+        res else { e => return(Err(e), @create_metal_surface_ext) };
+        Ok(VkSurfaceKHR { inner: s })
+    }
+
+    pub fn destroy_surface_khr(self: &Self, surface: VkSurfaceKHR) {
+        let VkSurfaceKHR { inner } = surface;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_surface_khr(self.inner, inner, 0usize) }
+    }
+
+    pub fn get_physical_device_surface_support_khr(
+        self: &Self,
+        pd: PhysicalDevice,
+        queue_family_index: u32,
+        surface: &VkSurfaceKHR
+    ) -> Result<Bool, VkResult> {
+        let mut supported: Bool32 = 0u32;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.get_physical_device_surface_support_khr(
+                pd,
+                queue_family_index,
+                surface.inner,
+                mut_addr(&mut supported)
+            )
+        };
+        res else { e => return(Err(e), @get_physical_device_surface_support_khr) };
+        Ok(supported != 0u32)
+    }
+
+    pub fn get_physical_device_surface_capabilities_khr(
+        self: &Self,
+        pd: PhysicalDevice,
+        surface: &VkSurfaceKHR
+    ) -> Result<SurfaceCapabilitiesKHR, VkResult> {
+        let mut caps = SurfaceCapabilitiesKHR::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe {
+            self.table.get_physical_device_surface_capabilities_khr(
+                pd,
+                surface.inner,
+                mut_addr(&mut caps)
+            )
+        };
+        res else { e => return(Err(e), @get_physical_device_surface_capabilities_khr) };
+        Ok(caps)
+    }
+
+    pub fn get_physical_device_surface_formats_khr(
+        self: &Self,
+        pd: PhysicalDevice,
+        surface: &VkSurfaceKHR
+    ) -> Result<Vec<SurfaceFormatKHR>, VkResult> {
+        enumerate_vk(SurfaceFormatKHR::zeroed()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe {
+                    self.table.get_physical_device_surface_formats_khr(
+                        pd,
+                        surface.inner,
+                        count,
+                        ptr
+                    )
+                }
+        }
+    }
+
+    pub fn get_physical_device_surface_present_modes_khr(
+        self: &Self,
+        pd: PhysicalDevice,
+        surface: &VkSurfaceKHR
+    ) -> Result<Vec<PresentModeKHR>, VkResult> {
+        enumerate_vk(PresentModeKHR::from_raw(0i32)) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe {
+                    self.table.get_physical_device_surface_present_modes_khr(
+                        pd,
+                        surface.inner,
+                        count,
+                        ptr
+                    )
+                }
+        }
+    }
+}
+
+// =========================================================================
+// 5. `VkDevice`: Linear Resource Create/Destroy & Queue/Swapchain Operations
+// =========================================================================
+
+impl VkDevice {
+    pub fn raw(self: &Self) -> Device { self.inner }
+    pub fn raw_table(self: &Self) -> &DeviceTable { &self.table }
+
+    pub fn destroy(self: Self) {
+        let VkDevice { inner, table } = self;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { table.destroy_device(inner, 0usize) };
+        table.unload()
+    }
+
+    pub fn wait_idle(self: &Self) -> Result<(), VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let res = unsafe { self.table.device_wait_idle(self.inner) };
+        res else { e => return(Err(e), @wait_idle) };
+        Ok(())
+    }
+
+    pub fn get_device_queue(self: &Self, family_index: u32, queue_index: u32) -> Queue {
+        let mut q = Queue::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_device_queue(self.inner, family_index, queue_index, mut_addr(&mut q))
+        };
+        q
+    }
+
+    // ---- Linear Create / Destroy Pairs ----
+
+    pub fn create_buffer(self: &Self, info: &BufferCreateInfo) -> Result<VkBuffer, VkResult> {
+        let mut h = Buffer::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_buffer(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_buffer) };
+        Ok(VkBuffer { inner: h })
+    }
+    pub fn destroy_buffer(self: &Self, buf: VkBuffer) {
+        let VkBuffer { inner } = buf;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_buffer(self.inner, inner, 0usize) }
+    }
+    pub fn get_buffer_memory_requirements(self: &Self, buf: &VkBuffer) -> MemoryRequirements {
+        let mut req = MemoryRequirements::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_buffer_memory_requirements(self.inner, buf.inner, mut_addr(&mut req))
+        };
+        req
+    }
+    pub fn bind_buffer_memory(
+        self: &Self,
+        buf: &VkBuffer,
+        mem: &VkDeviceMemory,
+        offset: DeviceSize
+    ) -> Result<(), VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.bind_buffer_memory(self.inner, buf.inner, mem.inner, offset) };
+        r else { e => return(Err(e), @bind_buffer_memory) };
+        Ok(())
+    }
+
+    pub fn create_image(self: &Self, info: &ImageCreateInfo) -> Result<VkImage, VkResult> {
+        let mut h = Image::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_image(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_image) };
+        Ok(VkImage { inner: h })
+    }
+    pub fn destroy_image(self: &Self, img: VkImage) {
+        let VkImage { inner } = img;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_image(self.inner, inner, 0usize) }
+    }
+    pub fn get_image_memory_requirements(self: &Self, img: &VkImage) -> MemoryRequirements {
+        let mut req = MemoryRequirements::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.get_image_memory_requirements(self.inner, img.inner, mut_addr(&mut req))
+        };
+        req
+    }
+    pub fn bind_image_memory(
+        self: &Self,
+        img: &VkImage,
+        mem: &VkDeviceMemory,
+        offset: DeviceSize
+    ) -> Result<(), VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.bind_image_memory(self.inner, img.inner, mem.inner, offset) };
+        r else { e => return(Err(e), @bind_image_memory) };
+        Ok(())
+    }
+
+    pub fn create_image_view(
+        self: &Self,
+        info: &ImageViewCreateInfo
+    ) -> Result<VkImageView, VkResult> {
+        let mut h = ImageView::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_image_view(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_image_view) };
+        Ok(VkImageView { inner: h })
+    }
+    pub fn destroy_image_view(self: &Self, view: VkImageView) {
+        let VkImageView { inner } = view;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_image_view(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_shader_module(
+        self: &Self,
+        info: &ShaderModuleCreateInfo
+    ) -> Result<VkShaderModule, VkResult> {
+        let mut h = ShaderModule::null();
+        discard(vk_try(
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                self.table.create_shader_module(
+                    self.inner,
+                    ref_addr(info),
+                    0usize,
+                    mut_addr(&mut h)
+                )
+            },
+            @create_shader_module
+        ));
+        Ok(VkShaderModule { inner: h })
+    }
+    /// Ergonomic SPIR-V word-slice shader module constructor.
+    pub fn create_shader_module_words(
+        self: &Self,
+        words: &[u32]
+    ) -> Result<VkShaderModule, VkResult> {
+        let mut info = ShaderModuleCreateInfo::new();
+        info.code_size = words.len() * 4usize;
+        info.p_code = slice_addr(words);
+        self.create_shader_module(&info)
+    }
+    pub fn destroy_shader_module(self: &Self, sm: VkShaderModule) {
+        let VkShaderModule { inner } = sm;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_shader_module(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_pipeline_layout(
+        self: &Self,
+        info: &PipelineLayoutCreateInfo
+    ) -> Result<VkPipelineLayout, VkResult> {
+        let mut h = PipelineLayout::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_pipeline_layout(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_pipeline_layout) };
+        Ok(VkPipelineLayout { inner: h })
+    }
+    pub fn destroy_pipeline_layout(self: &Self, pl: VkPipelineLayout) {
+        let VkPipelineLayout { inner } = pl;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_pipeline_layout(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_graphics_pipeline(
+        self: &Self,
+        cache: PipelineCache,
+        info: &GraphicsPipelineCreateInfo
+    ) -> Result<VkPipeline, VkResult> {
+        let mut h = Pipeline::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_graphics_pipelines(
+                self.inner,
+                cache,
+                1u32,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut h)
+            )
+        };
+        r else { e => return(Err(e), @create_graphics_pipeline) };
+        Ok(VkPipeline { inner: h })
+    }
+    pub fn create_compute_pipeline(
+        self: &Self,
+        cache: PipelineCache,
+        info: &ComputePipelineCreateInfo
+    ) -> Result<VkPipeline, VkResult> {
+        let mut h = Pipeline::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_compute_pipelines(
+                self.inner,
+                cache,
+                1u32,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut h)
+            )
+        };
+        r else { e => return(Err(e), @create_compute_pipeline) };
+        Ok(VkPipeline { inner: h })
+    }
+    pub fn destroy_pipeline(self: &Self, p: VkPipeline) {
+        let VkPipeline { inner } = p;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_pipeline(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_render_pass(
+        self: &Self,
+        info: &RenderPassCreateInfo
+    ) -> Result<VkRenderPass, VkResult> {
+        let mut h = RenderPass::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_render_pass(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_render_pass) };
+        Ok(VkRenderPass { inner: h })
+    }
+    pub fn destroy_render_pass(self: &Self, rp: VkRenderPass) {
+        let VkRenderPass { inner } = rp;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_render_pass(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_framebuffer(
+        self: &Self,
+        info: &FramebufferCreateInfo
+    ) -> Result<VkFramebuffer, VkResult> {
+        let mut h = Framebuffer::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_framebuffer(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_framebuffer) };
+        Ok(VkFramebuffer { inner: h })
+    }
+    pub fn destroy_framebuffer(self: &Self, fb: VkFramebuffer) {
+        let VkFramebuffer { inner } = fb;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_framebuffer(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_command_pool(
+        self: &Self,
+        info: &CommandPoolCreateInfo
+    ) -> Result<VkCommandPool, VkResult> {
+        let mut h = CommandPool::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_command_pool(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_command_pool) };
+        Ok(VkCommandPool { inner: h })
+    }
+    pub fn destroy_command_pool(self: &Self, pool: VkCommandPool) {
+        let VkCommandPool { inner } = pool;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_command_pool(self.inner, inner, 0usize) }
+    }
+    /// `externsync="true"` on `pool` -> takes `&mut VkCommandPool`.
+    pub fn reset_command_pool(
+        self: &Self,
+        pool: &mut VkCommandPool,
+        flags: CommandPoolResetFlags
+    ) -> Result<(), VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.reset_command_pool(self.inner, pool.inner, flags) };
+        r else { e => return(Err(e), @reset_command_pool) };
+        Ok(())
+    }
+    pub fn allocate_command_buffers(
+        self: &Self,
+        info: &CommandBufferAllocateInfo
+    ) -> Result<Vec<CommandBuffer>, VkResult> {
+        let n = info.command_buffer_count as usize;
+        let mut out: Vec<CommandBuffer> = Vec::with_capacity(n);
+        if(n == 0usize) { return(Ok(out), @allocate_command_buffers) };
+        for(0..n) { _ => Vec::push(&mut out, CommandBuffer::null()) };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.allocate_command_buffers(
+                self.inner,
+                ref_addr(info),
+                mut_addr(&mut out[0])
+            )
+        };
+        r else { e => return(Err(e), @allocate_command_buffers) };
+        Ok(out)
+    }
+
+    pub fn create_descriptor_set_layout(
+        self: &Self,
+        info: &DescriptorSetLayoutCreateInfo
+    ) -> Result<VkDescriptorSetLayout, VkResult> {
+        let mut h = DescriptorSetLayout::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_descriptor_set_layout(
+                self.inner,
+                ref_addr(info),
+                0usize,
+                mut_addr(&mut h)
+            )
+        };
+        r else { e => return(Err(e), @create_descriptor_set_layout) };
+        Ok(VkDescriptorSetLayout { inner: h })
+    }
+    pub fn destroy_descriptor_set_layout(self: &Self, l: VkDescriptorSetLayout) {
+        let VkDescriptorSetLayout { inner } = l;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_descriptor_set_layout(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_descriptor_pool(
+        self: &Self,
+        info: &DescriptorPoolCreateInfo
+    ) -> Result<VkDescriptorPool, VkResult> {
+        let mut h = DescriptorPool::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_descriptor_pool(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_descriptor_pool) };
+        Ok(VkDescriptorPool { inner: h })
+    }
+    pub fn destroy_descriptor_pool(self: &Self, p: VkDescriptorPool) {
+        let VkDescriptorPool { inner } = p;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_descriptor_pool(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_fence(self: &Self, info: &FenceCreateInfo) -> Result<VkFence, VkResult> {
+        let mut h = Fence::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_fence(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_fence) };
+        Ok(VkFence { inner: h })
+    }
+    pub fn destroy_fence(self: &Self, f: VkFence) {
+        let VkFence { inner } = f;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_fence(self.inner, inner, 0usize) }
+    }
+    pub fn wait_for_fence(self: &Self, f: &VkFence, timeout_ns: u64) -> Result<(), VkResult> {
+        let h = f.inner;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.wait_for_fences(self.inner, 1u32, ref_addr(&h), 1u32, timeout_ns)
+        };
+        r else { e => return(Err(e), @wait_for_fence) };
+        Ok(())
+    }
+    pub fn reset_fence(self: &Self, f: &mut VkFence) -> Result<(), VkResult> {
+        let h = f.inner;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.reset_fences(self.inner, 1u32, ref_addr(&h)) };
+        r else { e => return(Err(e), @reset_fence) };
+        Ok(())
+    }
+
+    pub fn create_semaphore(
+        self: &Self,
+        info: &SemaphoreCreateInfo
+    ) -> Result<VkSemaphore, VkResult> {
+        let mut h = Semaphore::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_semaphore(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_semaphore) };
+        Ok(VkSemaphore { inner: h })
+    }
+    pub fn destroy_semaphore(self: &Self, s: VkSemaphore) {
+        let VkSemaphore { inner } = s;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_semaphore(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_sampler(self: &Self, info: &SamplerCreateInfo) -> Result<VkSampler, VkResult> {
+        let mut h = Sampler::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_sampler(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_sampler) };
+        Ok(VkSampler { inner: h })
+    }
+    pub fn destroy_sampler(self: &Self, s: VkSampler) {
+        let VkSampler { inner } = s;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_sampler(self.inner, inner, 0usize) }
+    }
+
+    pub fn allocate_memory(
+        self: &Self,
+        info: &MemoryAllocateInfo
+    ) -> Result<VkDeviceMemory, VkResult> {
+        let mut h = DeviceMemory::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.allocate_memory(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @allocate_memory) };
+        Ok(VkDeviceMemory { inner: h })
+    }
+    pub fn free_memory(self: &Self, m: VkDeviceMemory) {
+        let VkDeviceMemory { inner } = m;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.free_memory(self.inner, inner, 0usize) }
+    }
+
+    pub fn create_swapchain_khr(
+        self: &Self,
+        info: &SwapchainCreateInfoKHR
+    ) -> Result<VkSwapchainKHR, VkResult> {
+        let mut h = SwapchainKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.create_swapchain_khr(self.inner, ref_addr(info), 0usize, mut_addr(&mut h))
+        };
+        r else { e => return(Err(e), @create_swapchain_khr) };
+        Ok(VkSwapchainKHR { inner: h })
+    }
+    pub fn destroy_swapchain_khr(self: &Self, sc: VkSwapchainKHR) {
+        let VkSwapchainKHR { inner } = sc;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.destroy_swapchain_khr(self.inner, inner, 0usize) }
+    }
+    pub fn get_swapchain_images_khr(
+        self: &Self,
+        sc: &VkSwapchainKHR
+    ) -> Result<Vec<Image>, VkResult> {
+        enumerate_vk(Image::null()) {
+            count, ptr =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { self.table.get_swapchain_images_khr(self.inner, sc.inner, count, ptr) }
+        }
+    }
+
+    pub fn acquire_next_image_khr(
+        self: &Self,
+        sc: &VkSwapchainKHR,
+        timeout_ns: u64,
+        sem: Semaphore,
+        fence: Fence
+    ) -> Result<(u32, VkResult), VkResult> {
+        let mut idx = 0u32;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.acquire_next_image_khr(
+                self.inner,
+                sc.inner,
+                timeout_ns,
+                sem,
+                fence,
+                mut_addr(&mut idx)
+            )
+        };
+        match(r) {
+            Ok(code) => Ok((idx, code)),
+            Err(e) => Err(e)
+        }
+    }
+
+    pub fn allocate_descriptor_set(
+        self: &Self,
+        pool: &VkDescriptorPool,
+        layout: &VkDescriptorSetLayout
+    ) -> Result<DescriptorSet, VkResult> {
+        let raw_layout = layout.inner;
+        let mut ai = DescriptorSetAllocateInfo::new();
+        ai.descriptor_pool = pool.inner;
+        ai.descriptor_set_count = 1u32;
+        ai.p_set_layouts = ref_addr(&raw_layout);
+        let mut set = DescriptorSet::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.allocate_descriptor_sets(self.inner, ref_addr(&ai), mut_addr(&mut set))
+        };
+        r else { e => return(Err(e), @allocate_descriptor_set) };
+        Ok(set)
+    }
+
+    pub fn update_descriptor_sets(self: &Self, writes: &[WriteDescriptorSet]) {
+        let ptr = slice_addr(writes);
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            self.table.update_descriptor_sets(self.inner, writes.len() as u32, ptr, 0u32, 0usize)
+        }
+    }
+
+    pub fn get_memory_win32_handle_properties_khr(
+        self: &Self,
+        handle_type: ExternalMemoryHandleTypeFlags,
+        nt_handle: usize
+    ) -> Result<MemoryWin32HandlePropertiesKHR, VkResult> {
+        let mut props = MemoryWin32HandlePropertiesKHR::new();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe {
+            self.table.get_memory_win32_handle_properties_khr(
+                self.inner,
+                handle_type,
+                nt_handle,
+                mut_addr(&mut props)
+            )
+        };
+        r else { e => return(Err(e), @get_memory_win32_handle_properties_khr) };
+        Ok(props)
+    }
+
+    /// `externsync="true"` on `queue` -> takes `&mut Queue`.
+    pub fn queue_submit(
+        self: &Self,
+        queue: &mut Queue,
+        submits: &[SubmitInfo],
+        fence: Fence
+    ) -> Result<(), VkResult> {
+        let ptr = slice_addr(submits);
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.queue_submit(*queue, submits.len() as u32, ptr, fence) };
+        r else { e => return(Err(e), @queue_submit) };
+        Ok(())
+    }
+
+    pub fn queue_wait_idle(self: &Self, queue: &mut Queue) -> Result<(), VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r = unsafe { self.table.queue_wait_idle(*queue) };
+        r else { e => return(Err(e), @queue_wait_idle) };
+        Ok(())
+    }
+
+    pub fn queue_present_khr(
+        self: &Self,
+        queue: &mut Queue,
+        info: &PresentInfoKHR
+    ) -> Result<VkResult, VkResult> {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { self.table.queue_present_khr(*queue, ref_addr(info)) }
+    }
+}
+
+// =========================================================================
+// 6. Scoped Effect-Polymorphic Trailing-Block Combinators & Typestated CmdRecorder
+// =========================================================================
+
+/// Maps `VkDeviceMemory` for the duration of `body` and unconditionally unmaps on exit.
+/// `externsync="true"` on `mem` -> takes `&mut VkDeviceMemory`.
+pub fn with_mapped_memory<R, F, e: EffectRow>(
+    dev: &VkDevice,
+    mem: &mut VkDeviceMemory,
+    offset: DeviceSize,
+    size: DeviceSize,
+    body: F
+) -> Result<R, VkResult> / e
+where F: Fn<(usize,), Output = R, Effects = e> {
+    let mut mapped = 0usize;
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r = unsafe {
+        dev.table.map_memory(
+            dev.inner,
+            mem.inner,
+            offset,
+            size,
+            MemoryMapFlags::EMPTY,
+            mut_addr(&mut mapped)
+        )
+    };
+    r else { err => return(Err(err), @with_mapped_memory) };
+    let out = body(mapped);
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dev.table.unmap_memory(dev.inner, mem.inner) };
+    Ok(out)
+}
+
+/// Safely uploads a POD slice `&[T]` into host-visible `VkDeviceMemory` using `with_mapped_memory`.
+pub fn upload_to_memory<T>(
+    dev: &VkDevice,
+    mem: &mut VkDeviceMemory,
+    offset: DeviceSize,
+    data: &[T]
+) -> Result<(), VkResult> where T: Use<[0, *]> {
+    if(data.len() == 0usize) { return(Ok(()), @upload_to_memory) };
+    let byte_len = data.len() * size_of<T>();
+    with_mapped_memory(dev, mem, offset, byte_len as DeviceSize) {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        dst => unsafe { mem_copy(dst, slice_addr(data), byte_len) }
+    }
+}
+
+/// Safely reads `count` POD items from host-visible `VkDeviceMemory` into a `Vec<T>`.
+pub fn read_from_memory<T>(
+    dev: &VkDevice,
+    mem: &mut VkDeviceMemory,
+    offset: DeviceSize,
+    count: usize,
+    zero: T
+) -> Result<Vec<T>, VkResult> where T: Use<[0, *]> {
+    let mut out: Vec<T> = Vec::with_capacity(count);
+    if(count == 0usize) { return(Ok(out), @read_from_memory) };
+    for(0..count) { _ => Vec::push(&mut out, zero) };
+    let byte_len = count * size_of<T>();
+    discard(vk_try(
+        with_mapped_memory(dev, mem, offset, byte_len as DeviceSize) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            src => unsafe { mem_copy(mut_addr(&mut out[0]), src, byte_len) }
+        },
+        @read_from_memory
+    ));
+    Ok(out)
+}
+
+/// Typestated Vulkan command buffer recorder carrying compile-time proofs for:
+///   - `PassState`: `OutsideRenderPass` vs `InsideRenderPass` (`vk.xml` `renderpass="..."`)
+///   - `Level`:     `Primary` vs `Secondary` (`vk.xml` `cmdbufferlevel="..."`)
+///   - `Queues`:    `GraphicsQueue` / `ComputeQueue` / `TransferQueue` (`vk.xml` `queues="..."`)
+pub struct CmdRecorder<PassState, Level, Queues> {
+    tbl: usize,
+    cmd: CommandBuffer
+}
+impl<S, L, Q> Use<[0, *]> for CmdRecorder<S, L, Q> {}
+
+/// Begins a command buffer, invokes `body(CmdRecorder<OutsideRenderPass, L, Q>)`,
+/// and guarantees `vkEndCommandBuffer` runs before returning.
+pub fn record_commands<L, Q, R, F, e: EffectRow>(
+    dev: &VkDevice,
+    cmd: &mut CommandBuffer,
+    begin_info: &CommandBufferBeginInfo,
+    body: F
+) -> Result<R, VkResult> / e
+where F: Fn<(CmdRecorder<OutsideRenderPass, L, Q>,), Output = R, Effects = e> {
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r0 = unsafe { dev.table.begin_command_buffer(*cmd, ref_addr(begin_info)) };
+    r0 else { err => return(Err(err), @record_commands) };
+    let rec: CmdRecorder<OutsideRenderPass, L, Q> = CmdRecorder {
+        tbl: dev.table.tbl,
+        cmd: *cmd
+    };
+    let out = body(rec);
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r1 = unsafe { dev.table.end_command_buffer(*cmd) };
+    r1 else { err => return(Err(err), @record_commands) };
+    Ok(out)
+}
+
+/// Scoped classic RenderPass (`renderpass="outside"`, `cmdbufferlevel="primary"`, `queues="graphics"`).
+/// Automatically transitions `OutsideRenderPass -> InsideRenderPass` inside `body` and ends the pass on exit.
+pub fn with_render_pass<Q, R, F, e: EffectRow>(
+    rec: CmdRecorder<OutsideRenderPass, Primary, Q>,
+    rp_info: &RenderPassBeginInfo,
+    contents: SubpassContents,
+    body: F
+) -> R / e
+where
+    Q: SupportsGraphics,
+    F: Fn<(CmdRecorder<InsideRenderPass, Primary, Q>,), Output = R, Effects = e>
+{
+    let dt = DeviceTable { tbl: rec.tbl };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.cmd_begin_render_pass(rec.cmd, ref_addr(rp_info), contents) };
+    let inner: CmdRecorder<InsideRenderPass, Primary, Q> = CmdRecorder {
+        tbl: rec.tbl,
+        cmd: rec.cmd
+    };
+    let out = body(inner);
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.cmd_end_render_pass(rec.cmd) };
+    out
+}
+
+/// Scoped Vulkan 1.3 Dynamic Rendering (`vkCmdBeginRendering` / `vkCmdEndRendering`).
+pub fn with_rendering<Q, R, F, e: EffectRow>(
+    rec: CmdRecorder<OutsideRenderPass, Primary, Q>,
+    info: &RenderingInfo,
+    body: F
+) -> R / e
+where
+    Q: SupportsGraphics,
+    F: Fn<(CmdRecorder<InsideRenderPass, Primary, Q>,), Output = R, Effects = e>
+{
+    let dt = DeviceTable { tbl: rec.tbl };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.cmd_begin_rendering(rec.cmd, ref_addr(info)) };
+    let inner: CmdRecorder<InsideRenderPass, Primary, Q> = CmdRecorder {
+        tbl: rec.tbl,
+        cmd: rec.cmd
+    };
+    let out = body(inner);
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.cmd_end_rendering(rec.cmd) };
+    out
+}
+
+// ---- Commands valid BOTH inside and outside a render pass (`renderpass="both"`) ----
+impl<S, L, Q> CmdRecorder<S, L, Q> {
+    pub fn raw(self: Self) -> CommandBuffer { self.cmd }
+
+    pub fn bind_pipeline(self: Self, bind_point: PipelineBindPoint, pipeline: &VkPipeline) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_bind_pipeline(self.cmd, bind_point, pipeline.inner) }
+    }
+
+    pub fn bind_descriptor_set(
+        self: Self,
+        bind_point: PipelineBindPoint,
+        layout: &VkPipelineLayout,
+        first_set: u32,
+        set: DescriptorSet
+    ) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.cmd_bind_descriptor_sets(
+                self.cmd,
+                bind_point,
+                layout.inner,
+                first_set,
+                1u32,
+                ref_addr(&set),
+                0u32,
+                0usize
+            )
+        }
+    }
+
+    pub fn set_viewport(self: Self, first: u32, viewports: &[Viewport]) {
+        if(viewports.len() > 0usize) {
+            let dt = DeviceTable { tbl: self.tbl };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                dt.cmd_set_viewport(
+                    self.cmd,
+                    first,
+                    viewports.len() as u32,
+                    ref_addr(&viewports[0])
+                )
+            }
+        };
+    }
+
+    pub fn set_scissor(self: Self, first: u32, scissors: &[Rect2D]) {
+        if(scissors.len() > 0usize) {
+            let dt = DeviceTable { tbl: self.tbl };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                dt.cmd_set_scissor(
+                    self.cmd,
+                    first,
+                    scissors.len() as u32,
+                    ref_addr(&scissors[0])
+                )
+            }
+        };
+    }
+
+    pub fn bind_index_buffer(
+        self: Self,
+        buf: &VkBuffer,
+        offset: DeviceSize,
+        index_type: IndexType
+    ) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_bind_index_buffer(self.cmd, buf.inner, offset, index_type) }
+    }
+
+    pub fn bind_vertex_buffer(self: Self, binding: u32, buf: &VkBuffer, offset: DeviceSize) {
+        let dt = DeviceTable { tbl: self.tbl };
+        let b = buf.inner;
+        let off = offset;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_bind_vertex_buffers(self.cmd, binding, 1u32, ref_addr(&b), ref_addr(&off)) }
+    }
+
+    pub fn push_constants<T>(
+        self: Self,
+        layout: &VkPipelineLayout,
+        stages: ShaderStageFlags,
+        offset: u32,
+        value: &T
+    ) where T: Use<[0, *]> {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.cmd_push_constants(
+                self.cmd,
+                layout.inner,
+                stages,
+                offset,
+                size_of<T>() as u32,
+                ref_addr(value)
+            )
+        }
+    }
+}
+
+// ---- Commands valid ONLY INSIDE a render pass on a Graphics queue (`renderpass="inside"`, `queues="graphics"`) ----
+impl<L, Q> CmdRecorder<InsideRenderPass, L, Q> where Q: SupportsGraphics {
+    pub fn draw(
+        self: Self,
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+        first_instance: u32
+    ) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_draw(self.cmd, vertex_count, instance_count, first_vertex, first_instance) }
+    }
+
+    pub fn draw_indexed(
+        self: Self,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32
+    ) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.cmd_draw_indexed(
+                self.cmd,
+                index_count,
+                instance_count,
+                first_index,
+                vertex_offset,
+                first_instance
+            )
+        }
+    }
+}
+
+// ---- Commands valid ONLY OUTSIDE a render pass on a Compute queue (`renderpass="outside"`, `queues="compute"`) ----
+impl<L, Q> CmdRecorder<OutsideRenderPass, L, Q> where Q: SupportsCompute {
+    pub fn dispatch(self: Self, group_count_x: u32, group_count_y: u32, group_count_z: u32) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_dispatch(self.cmd, group_count_x, group_count_y, group_count_z) }
+    }
+}
+
+// ---- Commands valid ONLY OUTSIDE a render pass on a Transfer queue (`renderpass="outside"`, `queues="transfer"`) ----
+impl<L, Q> CmdRecorder<OutsideRenderPass, L, Q> where Q: SupportsTransfer {
+    pub fn copy_buffer(self: Self, src: &VkBuffer, dst: &VkBuffer, regions: &[BufferCopy]) {
+        if(regions.len() > 0usize) {
+            let dt = DeviceTable { tbl: self.tbl };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                dt.cmd_copy_buffer(
+                    self.cmd,
+                    src.inner,
+                    dst.inner,
+                    regions.len() as u32,
+                    ref_addr(&regions[0])
+                )
+            }
+        };
+    }
+
+    pub fn pipeline_barrier2(self: Self, dep: &DependencyInfo) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.cmd_pipeline_barrier2(self.cmd, ref_addr(dep)) }
+    }
+
+    pub fn pipeline_barrier(
+        self: Self,
+        src_stage: PipelineStageFlags,
+        dst_stage: PipelineStageFlags,
+        dep_flags: DependencyFlags,
+        img_barriers: &[ImageMemoryBarrier]
+    ) {
+        let dt = DeviceTable { tbl: self.tbl };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.cmd_pipeline_barrier(
+                self.cmd,
+                src_stage,
+                dst_stage,
+                dep_flags,
+                0u32,
+                0usize,
+                0u32,
+                0usize,
+                img_barriers.len() as u32,
+                slice_addr(img_barriers)
+            )
+        }
+    }
+
+    pub fn copy_image_to_buffer(
+        self: Self,
+        src_image: &VkImage,
+        src_layout: ImageLayout,
+        dst_buffer: &VkBuffer,
+        regions: &[BufferImageCopy]
+    ) {
+        if(regions.len() > 0usize) {
+            let dt = DeviceTable { tbl: self.tbl };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                dt.cmd_copy_image_to_buffer(
+                    self.cmd,
+                    src_image.inner,
+                    src_layout,
+                    dst_buffer.inner,
+                    regions.len() as u32,
+                    slice_addr(regions)
+                )
+            }
+        };
+    }
+}
