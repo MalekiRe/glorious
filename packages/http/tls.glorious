@@ -26,7 +26,7 @@ extern "C" {
     fn glo_abi_tls_read(stream: usize, buf: usize, max_bytes: usize) -> i32;
     fn glo_abi_tls_write(stream: usize, buf: usize, len: usize) -> i32;
     fn glo_abi_tls_close(stream: usize);
-    fn glo_abi_close(fd: i32) -> i32;
+    fn glo_abi_net_close(fd: i32) -> i32;
 }
 
 // ---- Linear TLS Handles (`Use<[1, 1]>`) ----
@@ -120,7 +120,13 @@ pub fn tls_connect(
     let fd = socket_connect(*Vec::index(&addrs, 0usize), None) else {
         e => return(Err(HttpError::Io(e.code)), @tls_connect)
     };
-    tls_connect_fd(ctx, fd, host, verify_host)
+    match(tls_connect_fd(ctx, fd, host, verify_host)) {
+        Ok(s) => Ok(s),
+        Err(e) =>
+            // SAFETY: Closes owned socket descriptor `fd` when TLS handshake fails.
+            unsafe { discard(glo_abi_net_close(fd)) };
+            Err(e)
+    }
 }
 
 pub fn tls_accept(ctx: &TlsContext, tcp_fd: i32) -> Result<TlsStream, HttpError> {
@@ -186,12 +192,65 @@ pub fn tls_write(s: &TlsStream, bytes: &[u8]) -> Result<usize, HttpError> {
     tls_write_ptr(s.ptr, bytes)
 }
 
+pub fn tls_write_all(s: &TlsStream, bytes: &[u8]) -> Result<(), HttpError> {
+    let n = bytes.len();
+    let mut off = 0usize;
+    while({ off < n }) {
+        let slice = bytes.sub(off, n) else { return(Err(HttpError::Io(32)), @tls_write_all) };
+        let k = tls_write_ptr(s.ptr, slice) else { e => return(Err(e), @tls_write_all) };
+        if(k == 0usize) { return(Err(HttpError::Io(32)), @tls_write_all) };
+        off = off + k
+    };
+    Ok(())
+}
+
 pub fn tls_close(s: TlsStream) {
     match(s) {
         TlsStream { ptr } =>
             // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
             if(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } };
     }
+}
+
+impl TlsContext {
+    pub fn client(verify_peer: Bool) -> Result<Self, HttpError> { tls_client_context(verify_peer) }
+    pub fn server(cert_path: &str, key_path: &str) -> Result<Self, HttpError> {
+        tls_server_context(cert_path, key_path)
+    }
+    pub fn connect(
+        self: &Self,
+        host: &str,
+        port: u16,
+        verify_host: Bool
+    ) -> Result<TlsStream, HttpError> / {Net} {
+        tls_connect(self, host, port, verify_host)
+    }
+    pub fn connect_fd(
+        self: &Self,
+        fd: i32,
+        host: &str,
+        verify_host: Bool
+    ) -> Result<TlsStream, HttpError> {
+        tls_connect_fd(self, fd, host, verify_host)
+    }
+    pub fn accept(self: &Self, tcp_fd: i32) -> Result<TlsStream, HttpError> {
+        tls_accept(self, tcp_fd)
+    }
+    pub fn close(self: Self) { tls_context_free(self) }
+}
+
+impl TlsStream {
+    pub fn alpn(self: &Self) -> String { tls_alpn(self) }
+    pub fn read(self: &Self, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
+        tls_read(self, max_bytes)
+    }
+    pub fn write(self: &Self, bytes: &[u8]) -> Result<usize, HttpError> {
+        tls_write(self, bytes)
+    }
+    pub fn write_all(self: &Self, bytes: &[u8]) -> Result<(), HttpError> {
+        tls_write_all(self, bytes)
+    }
+    pub fn close(self: Self) { tls_close(self) }
 }
 
 // ---- `HttpNet` Effect Handler over a Live `TlsStream` ----
@@ -251,12 +310,15 @@ pub fn https_request_on_fd(
     verify_peer: Bool
 ) -> Result<Response, HttpError> {
     let ctx = tls_client_context(verify_peer) else {
-        // SAFETY: TLS/SChannel/OpenSSL handles and I/O buffer slices are valid for this FFI call.
-        e => unsafe { discard(glo_abi_close(fd)) }; return(Err(e), @https_request_on_fd)
+        // SAFETY: Closes owned socket descriptor `fd` if TLS context init fails.
+        e => unsafe { discard(glo_abi_net_close(fd)) }; return(Err(e), @https_request_on_fd)
     };
     defer { tls_context_free(ctx) };
     let stream_res = tls_connect_fd(&ctx, fd, host, verify_peer);
-    let stream = stream_res else { e => return(Err(e), @https_request_on_fd) };
+    let stream = stream_res else {
+        // SAFETY: Closes owned socket descriptor `fd` if TLS handshake fails.
+        e => unsafe { discard(glo_abi_net_close(fd)) }; return(Err(e), @https_request_on_fd)
+    };
     let alpn = tls_alpn(&stream);
     let authority = if(port == 443u16) { String::from(host) } else {
         "" + host + ":" + format(&int(port))
