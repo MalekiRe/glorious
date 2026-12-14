@@ -428,7 +428,11 @@ pub enum SocketOption {
     // How long a read or a write waits before it fails (`WouldBlock`);
     // `None` waits for ever.
     ReadTimeout(Option<Duration>),
-    WriteTimeout(Option<Duration>)
+    WriteTimeout(Option<Duration>),
+    // Whether socket operations return `WouldBlock` immediately instead of blocking.
+    Nonblocking(Bool),
+    // Allow local address reuse (`SO_REUSEADDR`).
+    ReuseAddr(Bool)
 }
 
 // What a program asks of the network. Sockets are the system's numbers for
@@ -625,12 +629,25 @@ impl TcpStream {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
         socket_set(value.fd, SocketOption::Ttl(ttl))
     }
+    pub fn set_nonblocking(value: &Self, nonblocking: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Nonblocking(nonblocking))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
+    // SAFETY: Caller transfers sole ownership of an open TCP socket descriptor.
+    pub unsafe fn from_raw_fd(fd: i32) -> Self { Self { fd: fd } }
+    // Releases ownership of the underlying descriptor without closing it.
+    pub fn into_raw_fd(mut value: Self) -> i32 {
+        let fd = value.fd;
+        value.fd = 0i32 - 1i32;
+        fd
+    }
 }
 impl Drop for TcpStream {
     fn drop(s: &mut TcpStream) {
-        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
-        unsafe { discard(glo_abi_net_close(s.fd)) }
+        if(s.fd >= 0i32) {
+            // SAFETY: Closes owned socket descriptor `fd` on drop.
+            unsafe { discard(glo_abi_net_close(s.fd)) }
+        };
     }
 }
 
@@ -694,12 +711,25 @@ impl TcpListener {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
         socket_set(value.fd, SocketOption::Ttl(ttl))
     }
+    pub fn set_nonblocking(value: &Self, nonblocking: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Nonblocking(nonblocking))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
+    // SAFETY: Caller transfers sole ownership of an open listening TCP socket descriptor.
+    pub unsafe fn from_raw_fd(fd: i32) -> Self { Self { fd: fd } }
+    // Releases ownership of the underlying descriptor without closing it.
+    pub fn into_raw_fd(mut value: Self) -> i32 {
+        let fd = value.fd;
+        value.fd = 0i32 - 1i32;
+        fd
+    }
 }
 impl Drop for TcpListener {
     fn drop(s: &mut TcpListener) {
-        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
-        unsafe { discard(glo_abi_net_close(s.fd)) }
+        if(s.fd >= 0i32) {
+            // SAFETY: Closes owned socket descriptor `fd` on drop.
+            unsafe { discard(glo_abi_net_close(s.fd)) }
+        };
     }
 }
 
@@ -771,12 +801,28 @@ impl UdpSocket {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} {
         socket_set(value.fd, SocketOption::Ttl(ttl))
     }
+    pub fn set_nonblocking(value: &Self, nonblocking: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::Nonblocking(nonblocking))
+    }
+    pub fn set_reuse_addr(value: &Self, on: Bool) -> Result<(), IoError> / {Net} {
+        socket_set(value.fd, SocketOption::ReuseAddr(on))
+    }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
+    // SAFETY: Caller transfers sole ownership of an open UDP socket descriptor.
+    pub unsafe fn from_raw_fd(fd: i32) -> Self { Self { fd: fd } }
+    // Releases ownership of the underlying descriptor without closing it.
+    pub fn into_raw_fd(mut value: Self) -> i32 {
+        let fd = value.fd;
+        value.fd = 0i32 - 1i32;
+        fd
+    }
 }
 impl Drop for UdpSocket {
     fn drop(s: &mut UdpSocket) {
-        // SAFETY: Closes owned socket descriptor `fd` on error cleanup path.
-        unsafe { discard(glo_abi_net_close(s.fd)) }
+        if(s.fd >= 0i32) {
+            // SAFETY: Closes owned socket descriptor `fd` on drop.
+            unsafe { discard(glo_abi_net_close(s.fd)) }
+        };
     }
 }
 
@@ -923,7 +969,10 @@ unsafe fn set_option(fd: i32, option: SocketOption) -> Result<(), IoError> {
                     Duration::as_secs(d) as i64,
                     int(Duration::subsec_micros(d))
                 )
-        }
+        },
+        SocketOption::Nonblocking(on) =>
+            glo_abi_net_set_option(fd, 6i32, if(on) { 1 } else { 0 }, 0),
+        SocketOption::ReuseAddr(on) => glo_abi_net_set_option(fd, 7i32, if(on) { 1 } else { 0 }, 0)
     };
     if(r < 0i32) { Err(refused()) } else { Ok(()) }
 }
