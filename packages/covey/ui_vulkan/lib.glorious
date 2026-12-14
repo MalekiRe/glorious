@@ -1,0 +1,20 @@
+// Tile-Based GPU (TBDR), Zero-Overdraw Vulkan Renderer for Covey UI (`covey_ui_vulkan`).
+//
+// Consumes `covey_ui::vector::VectorScene` and renders via `packages/vulkan` using:
+//   1. CPU-side opaque-rect occlusion culling (reduces TBDR tiler/binner vertex load)
+//   2. Compact 16-byte `GpuVertex2D` (`x, y, z, rgba8`) + 8-byte push constants
+//   3. Dual-pass Early-Z inside a single `VkRenderPass`:
+//        - Pass 1: Opaque (`a == 255`) sorted FRONT-TO-BACK with depth test + depth write
+//        - Pass 2: Translucent (`0 < a < 255`) sorted BACK-TO-FRONT with depth test, no depth write
+//   4. Transient `D16_UNORM` depth (`TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED`, `store_op = DONT_CARE`)
+//      so depth stays 100% in on-chip tile SRAM on Mali/Adreno/Apple/PowerVR GPUs.
+
+pub mod spirv;
+pub mod batch;
+pub mod slug;
+pub mod renderer;
+pub mod present;
+
+pub use spirv::{ui_vert_spirv, ui_frag_spirv};
+pub use batch::{GpuVertex2D, GpuDrawSpan, PreparedFrame, FrameStats, prepare_frame};
+pub use renderer::{VulkanUiRenderer, RendererConfig, OffscreenTarget};

@@ -1,0 +1,574 @@
+// Slug-Style GPU Quadratic-Bezier Text Engine (`covey_ui_vulkan::slug`).
+//
+// Based on Eric Lengyel's public-domain Slug algorithm ("GPU-Centered Font Rendering
+// Directly from Glyph Outlines", JCGT 2017):
+//   - Static (lazily populated) GPU storage buffers hold unique glyph quadratic Bezier
+//     curves partitioned into horizontal & vertical bands sorted for early-out.
+//   - Every character on screen is just 1 quad (4 vertices, 6 indices = 2 triangles!)
+//     referencing its glyph by `glyph_idx: u32`.
+//   - Zero CPU Bezier flattening, zero ear-clipping, zero atlas baking, infinite zoom!
+
+use std::vec::{Vec};
+use covey_ui::layout::{LayoutArena, Rect, Color, CornerRadius, RenderCmd, RenderCmdKind};
+use covey_ui::font::{TtfFont, Pt, decode_utf8_at, outline_ttf_glyph, move_to, line_to, quad_to,
+    close_path};
+use covey_ui::vector::{VectorScene};
+use super::batch::{pack_rgba8};
+
+/// 32-byte GPU quadratic Bezier curve (`std430`-aligned).
+#[repr(C)]
+pub struct SlugCurveGpu {
+    pub p1x: f32,
+    pub p1y: f32,
+    pub p2x: f32,
+    pub p2y: f32,
+    pub p3x: f32,
+    pub p3y: f32,
+    pub pad0: f32,
+    pub pad1: f32
+}
+impl Use<[0, *]> for SlugCurveGpu {}
+
+/// 8-byte GPU band header pointing into `curves` SSBO (`std430`-aligned).
+#[repr(C)]
+pub struct SlugBandGpu {
+    pub offset: u32,
+    pub count: u32
+}
+impl Use<[0, *]> for SlugBandGpu {}
+
+/// 32-byte GPU glyph metadata (`std430`-aligned).
+#[repr(C)]
+pub struct SlugGlyphGpu {
+    pub x_min: f32,
+    pub y_min: f32,
+    pub x_max: f32,
+    pub y_max: f32,
+    pub h_band_offset: u32,
+    pub v_band_offset: u32,
+    pub num_h_bands: u32,
+    pub num_v_bands: u32
+}
+impl Use<[0, *]> for SlugGlyphGpu {}
+
+/// 32-byte per-corner vertex for a 2-triangle Slug glyph quad.
+#[repr(C)]
+pub struct SlugVertex {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub rgba: u32,
+    pub em_x: f32,
+    pub em_y: f32,
+    pub glyph_idx: u32,
+    pub pad: u32
+}
+impl Use<[0, *]> for SlugVertex {}
+
+pub struct SlugDrawSpan {
+    pub index_start: u32,
+    pub index_count: u32,
+    pub scissor: Rect
+}
+impl Use<[0, *]> for SlugDrawSpan {}
+
+struct PendingGlyphQuad {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub em_x0: f32,
+    pub em_y0: f32,
+    pub em_x1: f32,
+    pub em_y1: f32,
+    pub rgba: u32,
+    pub glyph_idx: u32,
+    pub layer: u32,
+    pub z_index: i32,
+    pub clip: Rect
+}
+impl Use<[0, *]> for PendingGlyphQuad {}
+
+/// Per-frame GPU-ready Slug text draw list (2 triangles per character!).
+pub struct SlugFrame {
+    pub vertices: Vec<SlugVertex>,
+    pub indices: Vec<u32>,
+    pub spans: Vec<SlugDrawSpan>,
+    pub quad_layers: Vec<u32>,
+    pub glyph_count: usize
+}
+
+impl SlugFrame {
+    pub fn empty() -> Self {
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            spans: Vec::new(),
+            quad_layers: Vec::new(),
+            glyph_count: 0usize
+        }
+    }
+
+    /// Recomputes `SlugVertex.z` against `scene.shapes`'s final `max_layer` (e.g. after appending icons).
+    pub fn sync_depths_with_scene(self: &mut Self, scene: &VectorScene) {
+        let mut max_layer = 0u32;
+        for(0..scene.shapes.len()) {
+            i =>
+                let l = scene.shapes[i].layer;
+                if(l > max_layer) { max_layer = l };
+        };
+        let inv_depth_span = 1.0f32 / ((max_layer + 2u32) as f32);
+        for(0..self.quad_layers.len()) {
+            qi =>
+                let z = 1.0f32 - ((self.quad_layers[qi] as f32) + 0.5f32) * inv_depth_span;
+                let base = qi * 4usize;
+                self.vertices[base].z = z;
+                self.vertices[base + 1usize].z = z;
+                self.vertices[base + 2usize].z = z;
+                self.vertices[base + 3usize].z = z
+        }
+    }
+}
+
+/// Static / lazily-populated per-font GPU curve & band cache.
+/// After the first frame sees the active character set, `dirty` stays `false` and
+/// zero GPU uploads are needed for the static curve/band/glyph SSBOs!
+pub struct SlugFontCache {
+    gid_to_slot: Vec<i32>,
+    pub glyphs: Vec<SlugGlyphGpu>,
+    pub bands: Vec<SlugBandGpu>,
+    pub curves: Vec<SlugCurveGpu>,
+    pub dirty: Bool,
+    pub version: u64
+}
+
+fn fmin2(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
+fn fmax2(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
+fn fmin3(a: f32, b: f32, c: f32) -> f32 { fmin2(fmin2(a, b), c) }
+fn fmax3(a: f32, b: f32, c: f32) -> f32 { fmax2(fmax2(a, b), c) }
+
+fn rect_eq(a: Rect, b: Rect) -> Bool {
+    a.x == b.x and { a.y == b.y } and { a.width == b.width } and { a.height == b.height }
+}
+
+/// Insertion-sort `curves` slice in-place by descending `max_x` (horizontal bands) or `max_y` (vertical bands).
+fn sort_band_curves_desc(v: &mut Vec<SlugCurveGpu>, start: usize, count: usize, by_x: Bool) {
+    if(count <= 1usize) { return((), @sort_band_curves_desc) };
+    for(1usize..count) {
+        i =>
+            let key = v[start + i];
+            let key_val = if(by_x) { fmax3(key.p1x, key.p2x, key.p3x) } else {
+                fmax3(key.p1y, key.p2y, key.p3y)
+            };
+            let mut j = i;
+            let mut moving = true;
+            while({ j > 0usize and { moving } }) {
+                let prev = v[start + j - 1usize];
+                let prev_val = if(by_x) { fmax3(prev.p1x, prev.p2x, prev.p3x) } else {
+                    fmax3(prev.p1y, prev.p2y, prev.p3y)
+                };
+                if(prev_val < key_val) {
+                    v[start + j] = prev;
+                    j = j - 1usize
+                } else {
+                    moving = false
+                }
+            };
+            v[start + j] = key
+    }
+}
+
+impl SlugFontCache {
+    pub fn new() -> Self {
+        Self {
+            gid_to_slot: Vec::new(),
+            glyphs: Vec::new(),
+            bands: Vec::new(),
+            curves: Vec::new(),
+            dirty: false,
+            version: 0u64
+        }
+    }
+
+    /// Ensures `gid` is packed into the static curve/band buffers and returns its `glyph_idx`
+    /// (or `-1` if the glyph has no outline contours, e.g. whitespace).
+    pub fn ensure_glyph(self: &mut Self, font: &TtfFont, gid: u16) -> i32 {
+        let g = gid as usize;
+        let ng = font.num_glyphs as usize;
+        if(self.gid_to_slot.len() < ng) {
+            let need = ng - self.gid_to_slot.len();
+            for(0..need) { _ => Vec::push(&mut self.gid_to_slot, -1i32) }
+        };
+        if(g >= self.gid_to_slot.len()) { return(-1i32, @ensure_glyph) };
+        let existing = self.gid_to_slot[g];
+        if(existing >= 0i32) { return(existing, @ensure_glyph) };
+        if(existing == -2i32) { return(-1i32, @ensure_glyph) };
+
+        // Extract em-space quadratic Bezier curves for `gid`
+        let inv_upem = 1.0f32 / (font.units_per_em as f32);
+        let mut raw_curves: Vec<SlugCurveGpu> = Vec::with_capacity(32);
+        let mut cur_pt = Pt::new(0.0f32, 0.0f32);
+        let mut start_pt = Pt::new(0.0f32, 0.0f32);
+        let mut has_open = false;
+
+        handle outline_ttf_glyph(font, gid, inv_upem, 0.0f32, 0.0f32, 0) {
+            x => x,
+            move_to(p, k) =>
+                cur_pt = p;
+                start_pt = p;
+                has_open = true;
+                k(()),
+            line_to(p, k) =>
+                if(cur_pt.x != p.x or { cur_pt.y != p.y }) {
+                    let mx = (cur_pt.x + p.x) * 0.5f32;
+                    let my = (cur_pt.y + p.y) * 0.5f32;
+                    Vec::push(&mut raw_curves, SlugCurveGpu {
+                        p1x: cur_pt.x, p1y: cur_pt.y,
+                        p2x: mx, p2y: my,
+                        p3x: p.x, p3y: p.y,
+                        pad0: 0.0f32, pad1: 0.0f32
+                    })
+                };
+                cur_pt = p;
+                k(()),
+            quad_to(c, p, k) =>
+                Vec::push(&mut raw_curves, SlugCurveGpu {
+                    p1x: cur_pt.x, p1y: cur_pt.y,
+                    p2x: c.x, p2y: c.y,
+                    p3x: p.x, p3y: p.y,
+                    pad0: 0.0f32, pad1: 0.0f32
+                });
+                cur_pt = p;
+                k(()),
+            close_path(k) =>
+                if(has_open and { cur_pt.x != start_pt.x or { cur_pt.y != start_pt.y } }) {
+                    let mx = (cur_pt.x + start_pt.x) * 0.5f32;
+                    let my = (cur_pt.y + start_pt.y) * 0.5f32;
+                    Vec::push(&mut raw_curves, SlugCurveGpu {
+                        p1x: cur_pt.x, p1y: cur_pt.y,
+                        p2x: mx, p2y: my,
+                        p3x: start_pt.x, p3y: start_pt.y,
+                        pad0: 0.0f32, pad1: 0.0f32
+                    })
+                };
+                has_open = false;
+                k(())
+        };
+
+        if(raw_curves.len() == 0usize) {
+            self.gid_to_slot[g] = -2i32;
+            return(-1i32, @ensure_glyph)
+        };
+
+        // Compute em-space bounding box of all control points
+        let c0 = raw_curves[0];
+        let mut x_min = fmin3(c0.p1x, c0.p2x, c0.p3x);
+        let mut x_max = fmax3(c0.p1x, c0.p2x, c0.p3x);
+        let mut y_min = fmin3(c0.p1y, c0.p2y, c0.p3y);
+        let mut y_max = fmax3(c0.p1y, c0.p2y, c0.p3y);
+        for(1usize..raw_curves.len()) {
+            i =>
+                let c = raw_curves[i];
+                x_min = fmin2(x_min, fmin3(c.p1x, c.p2x, c.p3x));
+                x_max = fmax2(x_max, fmax3(c.p1x, c.p2x, c.p3x));
+                y_min = fmin2(y_min, fmin3(c.p1y, c.p2y, c.p3y));
+                y_max = fmax2(y_max, fmax3(c.p1y, c.p2y, c.p3y))
+        };
+        let dx = x_max - x_min;
+        let dy = y_max - y_min;
+        if(dx <= 1.0e-6f32 or { dy <= 1.0e-6f32 }) {
+            self.gid_to_slot[g] = -2i32;
+            return(-1i32, @ensure_glyph)
+        };
+
+        let num_bands: u32 = 8u32;
+        let num_bands_f = num_bands as f32;
+
+        // Horizontal bands (partition along Y, sort each band by descending max_x)
+        let h_band_offset = self.bands.len() as u32;
+        for(0usize..(num_bands as usize)) {
+            bi =>
+                let b_lo = y_min + ((bi as f32) / num_bands_f) * dy;
+                let b_hi = y_min + (((bi + 1usize) as f32) / num_bands_f) * dy;
+                let start = self.curves.len();
+                for(0..raw_curves.len()) {
+                    ci =>
+                        let c = raw_curves[ci];
+                        // Skip purely horizontal curves (cannot cross a horizontal ray)
+                        if(not(c.p1y == c.p2y and { c.p2y == c.p3y })) {
+                            let cy_min = fmin3(c.p1y, c.p2y, c.p3y);
+                            let cy_max = fmax3(c.p1y, c.p2y, c.p3y);
+                            if(cy_max >= b_lo and { cy_min <= b_hi }) {
+                                Vec::push(&mut self.curves, c)
+                            }
+                        };
+                };
+                let cnt = self.curves.len() - start;
+                sort_band_curves_desc(&mut self.curves, start, cnt, true);
+                Vec::push(&mut self.bands, SlugBandGpu { offset: start as u32, count: cnt as u32 })
+        };
+
+        // Vertical bands (partition along X, sort each band by descending max_y)
+        let v_band_offset = self.bands.len() as u32;
+        for(0usize..(num_bands as usize)) {
+            bi =>
+                let b_lo = x_min + ((bi as f32) / num_bands_f) * dx;
+                let b_hi = x_min + (((bi + 1usize) as f32) / num_bands_f) * dx;
+                let start = self.curves.len();
+                for(0..raw_curves.len()) {
+                    ci =>
+                        let c = raw_curves[ci];
+                        // Skip purely vertical curves (cannot cross a vertical ray)
+                        if(not(c.p1x == c.p2x and { c.p2x == c.p3x })) {
+                            let cx_min = fmin3(c.p1x, c.p2x, c.p3x);
+                            let cx_max = fmax3(c.p1x, c.p2x, c.p3x);
+                            if(cx_max >= b_lo and { cx_min <= b_hi }) {
+                                Vec::push(&mut self.curves, c)
+                            }
+                        };
+                };
+                let cnt = self.curves.len() - start;
+                sort_band_curves_desc(&mut self.curves, start, cnt, false);
+                Vec::push(&mut self.bands, SlugBandGpu { offset: start as u32, count: cnt as u32 })
+        };
+
+        let slot = self.glyphs.len() as i32;
+        Vec::push(&mut self.glyphs, SlugGlyphGpu {
+            x_min: x_min,
+            y_min: y_min,
+            x_max: x_max,
+            y_max: y_max,
+            h_band_offset: h_band_offset,
+            v_band_offset: v_band_offset,
+            num_h_bands: num_bands,
+            num_v_bands: num_bands
+        });
+        self.gid_to_slot[g] = slot;
+        self.dirty = true;
+        self.version = self.version + 1u64;
+        slot
+    }
+}
+
+/// Lowers `RenderCmd`s into:
+///   1. `scene: &mut VectorScene` for non-text shapes (rects, rounded borders, overlays), AND
+///   2. `SlugFrame` for all TrueType text (2 triangles per character referencing `cache`'s static SSBOs!).
+///
+/// Shares monotonic layer numbering with `VectorScene` so floating popups (`z_index > 0`)
+/// automatically Early-Z occlude background text AND popup text renders on top!
+pub fn build_scene_and_slug(
+    cmds: &Vec<RenderCmd>,
+    arena: &LayoutArena,
+    ttf_opt: Option<&TtfFont>,
+    width: f32,
+    height: f32,
+    clear: Color,
+    cache: &mut SlugFontCache,
+    scene: &mut VectorScene
+) -> SlugFrame {
+    VectorScene::reset(scene, width, height, clear);
+    let viewport = Rect::new(0.0f32, 0.0f32, width, height);
+    let mut pending: Vec<PendingGlyphQuad> = Vec::with_capacity(256);
+
+    let cn = Vec::len(cmds);
+    for(0..cn) {
+        ci =>
+            let cmd = *Vec::index(cmds, ci);
+            let eff_clip = Rect::intersect(cmd.clip, viewport);
+            match(cmd.kind) {
+                RenderCmdKind::ScissorStart => (),
+                RenderCmdKind::ScissorEnd => (),
+                RenderCmdKind::Rect { color, radius } =>
+                    VectorScene::add_rounded_rect(
+                        scene, cmd.entity_id, cmd.z_index, cmd.rect, color, radius, eff_clip
+                    ),
+                RenderCmdKind::Border { color, width: bw, radius } =>
+                    VectorScene::add_rounded_border(
+                        scene, cmd.entity_id, cmd.z_index, cmd.rect, bw, color, radius, eff_clip
+                    ),
+                RenderCmdKind::Overlay { color } =>
+                    VectorScene::add_rounded_rect(
+                        scene, cmd.entity_id, cmd.z_index, cmd.rect, color,
+                        CornerRadius::zero(), eff_clip
+                    ),
+                RenderCmdKind::Text {
+                    elem_idx,
+                    line,
+                    color,
+                    font_id: _,
+                    font_size,
+                    letter_spacing
+                } =>
+                    let (tstart, _) = LayoutArena::text_range(arena, elem_idx);
+                    let bytes = LayoutArena::text_bytes(arena);
+                    if(ttf_opt) {
+                        font =>
+                            if(color.a != 0u8 and { line.len > 0usize }
+                                and { not(Rect::is_empty(Rect::intersect(cmd.rect, eff_clip))) }) {
+                                // Use the current shape count as monotonic layer just above preceding background!
+                                let text_layer = scene.shapes.len() as u32;
+                                let asc = TtfFont::ascent(font, font_size);
+                                let nat = TtfFont::line_height(font, font_size);
+                                let baseline = cmd.rect.y + (cmd.rect.height - nat) * 0.5f32 + asc;
+                                let mut pen = cmd.rect.x;
+                                let start = tstart + line.start;
+                                let end = start + line.len;
+                                let mut pos = start;
+                                let rgba = pack_rgba8(color);
+                                let pad_px = 1.0f32;
+                                let pad_em = if(font_size > 1.0f32) { pad_px / font_size }
+                                else { 0.05f32 };
+
+                                while({ pos < end }) {
+                                    let (code, adv_bytes) = decode_utf8_at(bytes, pos, end);
+                                    let step = if(adv_bytes > 0usize) { adv_bytes } else { 1usize };
+                                    let gid = TtfFont::glyph_id(font, code);
+                                    let adv = TtfFont::advance(font, gid, font_size);
+                                    let slot = cache.ensure_glyph(font, gid);
+                                    if(slot >= 0i32) {
+                                        let g = cache.glyphs[slot as usize];
+                                        let em_x0 = g.x_min - pad_em;
+                                        let em_y0 = g.y_min - pad_em;
+                                        let em_x1 = g.x_max + pad_em;
+                                        let em_y1 = g.y_max + pad_em;
+                                        let x0 = pen + em_x0 * font_size;
+                                        let y0 = baseline + em_y0 * font_size;
+                                        let x1 = pen + em_x1 * font_size;
+                                        let y1 = baseline + em_y1 * font_size;
+                                        // Cull glyphs completely outside scissor clip
+                                        if(x1 >= eff_clip.x
+                                            and { x0 <= eff_clip.x + eff_clip.width }
+                                            and { y1 >= eff_clip.y }
+                                            and { y0 <= eff_clip.y + eff_clip.height }) {
+                                            Vec::push(&mut pending, PendingGlyphQuad {
+                                                x0: x0, y0: y0, x1: x1, y1: y1,
+                                                em_x0: em_x0,
+                                                em_y0: em_y0,
+                                                em_x1: em_x1,
+                                                em_y1: em_y1,
+                                                rgba: rgba,
+                                                glyph_idx: slot as u32,
+                                                layer: text_layer,
+                                                z_index: cmd.z_index,
+                                                clip: eff_clip
+                                            })
+                                        }
+                                    };
+                                    pen = pen + adv + letter_spacing;
+                                    pos = pos + step
+                                }
+                            };
+                    } else {
+                        VectorScene::add_builtin_text(
+                            scene, cmd.entity_id, cmd.z_index, bytes,
+                            tstart + line.start, line.len, cmd.rect,
+                            font_size, color, eff_clip
+                        )
+                    }
+            };
+    };
+
+    // Match `batch::prepare_frame`'s exact `max_layer` (from `scene.shapes`) so text at
+    // `text_layer = k` sits at `z = 1.0 - (k + 0.5) / (max_layer + 2.0)` — strictly in front
+    // of shape `k - 1` (`1.0 - k / span`) and strictly behind shape `k` (`1.0 - (k + 1) / span`)!
+    let mut max_layer = 0u32;
+    for(0..scene.shapes.len()) {
+        i =>
+            let l = scene.shapes[i].layer;
+            if(l > max_layer) { max_layer = l };
+    };
+    let inv_depth_span = 1.0f32 / ((max_layer + 2u32) as f32);
+
+    let mut verts: Vec<SlugVertex> = Vec::with_capacity(pending.len() * 4usize);
+    let mut idxs: Vec<u32> = Vec::with_capacity(pending.len() * 6usize);
+    let mut spans: Vec<SlugDrawSpan> = Vec::new();
+    let mut quad_layers: Vec<u32> = Vec::with_capacity(pending.len());
+
+    for(0..pending.len()) {
+        i =>
+            let q = pending[i];
+            Vec::push(&mut quad_layers, q.layer);
+            let z = 1.0f32 - ((q.layer as f32) + 0.5f32) * inv_depth_span;
+            let base = verts.len() as u32;
+            let idx_start = idxs.len() as u32;
+
+            Vec::push(
+                &mut verts,
+                SlugVertex {
+                    x: q.x0,
+                    y: q.y0,
+                    z: z,
+                    rgba: q.rgba,
+                    em_x: q.em_x0,
+                    em_y: q.em_y0,
+                    glyph_idx: q.glyph_idx,
+                    pad: 0u32
+                }
+            );
+            Vec::push(
+                &mut verts,
+                SlugVertex {
+                    x: q.x1,
+                    y: q.y0,
+                    z: z,
+                    rgba: q.rgba,
+                    em_x: q.em_x1,
+                    em_y: q.em_y0,
+                    glyph_idx: q.glyph_idx,
+                    pad: 0u32
+                }
+            );
+            Vec::push(
+                &mut verts,
+                SlugVertex {
+                    x: q.x1,
+                    y: q.y1,
+                    z: z,
+                    rgba: q.rgba,
+                    em_x: q.em_x1,
+                    em_y: q.em_y1,
+                    glyph_idx: q.glyph_idx,
+                    pad: 0u32
+                }
+            );
+            Vec::push(
+                &mut verts,
+                SlugVertex {
+                    x: q.x0,
+                    y: q.y1,
+                    z: z,
+                    rgba: q.rgba,
+                    em_x: q.em_x0,
+                    em_y: q.em_y1,
+                    glyph_idx: q.glyph_idx,
+                    pad: 0u32
+                }
+            );
+
+            Vec::push(&mut idxs, base);
+            Vec::push(&mut idxs, base + 1u32);
+            Vec::push(&mut idxs, base + 2u32);
+            Vec::push(&mut idxs, base);
+            Vec::push(&mut idxs, base + 2u32);
+            Vec::push(&mut idxs, base + 3u32);
+
+            let n_sp = spans.len();
+            if(n_sp > 0usize and { rect_eq(spans[n_sp - 1usize].scissor, q.clip) }) {
+                spans[n_sp - 1usize].index_count = spans[n_sp - 1usize].index_count + 6u32
+            } else {
+                Vec::push(&mut spans, SlugDrawSpan {
+                    index_start: idx_start,
+                    index_count: 6u32,
+                    scissor: q.clip
+                })
+            }
+    };
+
+    SlugFrame {
+        vertices: verts,
+        indices: idxs,
+        spans: spans,
+        quad_layers: quad_layers,
+        glyph_count: pending.len()
+    }
+}
