@@ -3704,6 +3704,12 @@ int32_t glo_abi_net_set_option(int32_t fd, int32_t opt, int64_t val1, int64_t va
             ms = (DWORD)total;
         }
         r = setsockopt(s, SOL_SOCKET, (opt == 4) ? SO_RCVTIMEO : SO_SNDTIMEO, (const char *)&ms, (int)sizeof(ms));
+    } else if (opt == 6) { /* Nonblocking */
+        u_long nb = val1 ? 1 : 0;
+        r = ioctlsocket(s, FIONBIO, &nb);
+    } else if (opt == 7) { /* ReuseAddr */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&v, (int)sizeof(v));
     } else {
         errno = EINVAL;
         return -1;
@@ -3740,6 +3746,17 @@ int32_t glo_abi_net_set_option(int32_t fd, int32_t opt, int64_t val1, int64_t va
             tv.tv_usec = (suseconds_t)((val1 == 0 && val2 == 0) ? 1 : val2);
         }
         r = setsockopt(fd, SOL_SOCKET, (opt == 4) ? SO_RCVTIMEO : SO_SNDTIMEO, &tv, sizeof(tv));
+    } else if (opt == 6) { /* Nonblocking */
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl < 0) {
+            r = -1;
+        } else {
+            int next = val1 ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+            r = fcntl(fd, F_SETFL, next);
+        }
+    } else if (opt == 7) { /* ReuseAddr */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &v, sizeof(v));
     } else {
         errno = EINVAL;
         return -1;
