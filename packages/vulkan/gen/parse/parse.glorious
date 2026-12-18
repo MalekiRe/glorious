@@ -1,0 +1,910 @@
+// Parses Khronos `vk.xml` (`XmlDoc`) into our rich `Registry` IR,
+// extracting handles, parent/objtypeenum, enums, bitmasks, structs, unions,
+// sType values, structextends, returnedonly, len/optional/externsync,
+// commands, successcodes/errorcodes, renderpass/queues/cmdbufferlevel,
+// and feature/extension enum extensions.
+
+use std::vec::{Vec};
+use crate::model::{StrMap, StrStrMap};
+use crate::xml::{XmlDoc, XmlNodeKind};
+use crate::model::{Registry, ApiConst, VkHandle, VkEnum, VkEnumVariant, VkBitmask, VkStruct,
+    VkMember, VkCommand, VkParam, VkExtension, DispatchLevel, empty_registry};
+
+fn trim_str(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut lo = 0usize;
+    while({
+        lo < n and { b[lo] == 32u8 or { b[lo] == 9u8 } or { b[lo] == 10u8 } or { b[lo] == 13u8 } }
+    }) {
+        lo = lo + 1
+    };
+    let mut hi = n;
+    while({
+        hi > lo
+            and {
+                b[hi - 1] == 32u8 or { b[hi - 1] == 9u8 } or { b[hi - 1] == 10u8 }
+                    or { b[hi - 1] == 13u8 }
+            }
+    }) {
+        hi = hi - 1
+    };
+    if(lo >= hi) { return(String::new(), @trim_str) };
+    if(lo == 0usize and { hi == n }) { return(String::from(s), @trim_str) };
+    String::from(s.slice(lo, hi))
+}
+
+pub fn split_csv(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let b = s.as_bytes();
+    let n = b.len();
+    if(n == 0usize) { return(out, @split_csv) };
+    let mut start = 0usize;
+    for(0..n) {
+        i =>
+            if(b[i] == 44u8) { // ','
+                if(i > start) {
+                    let tr = trim_str(s.slice(start, i));
+                    if(not(tr.is_empty())) { Vec::push(&mut out, tr) }
+                };
+                start = i + 1
+            };
+    };
+    if(start < n) {
+        let tr = trim_str(s.slice(start, n));
+        if(not(tr.is_empty())) { Vec::push(&mut out, tr) }
+    };
+    out
+}
+
+fn api_is_vulkan(doc: &XmlDoc, id: usize) -> Bool {
+    let api = doc.attr(id, "api") else { return(true, @api_is_vulkan) };
+    let parts = split_csv(api);
+    for(0..parts.len()) {
+        i => if(parts[i].as_str() == "vulkan") { return(true, @api_is_vulkan) };
+    };
+    false
+}
+
+fn supported_is_vulkan(doc: &XmlDoc, id: usize) -> Bool {
+    let sup = doc.attr(id, "supported") else { return(false, @supported_is_vulkan) };
+    let parts = split_csv(sup);
+    for(0..parts.len()) {
+        i => if(parts[i].as_str() == "vulkan") { return(true, @supported_is_vulkan) };
+    };
+    false
+}
+
+pub fn parse_int_i64(raw: &str) -> Option<i64> {
+    let s = trim_str(raw);
+    let b = s.as_bytes();
+    let n = b.len();
+    if(n == 0) { return(None, @parse_int_i64) };
+    let mut neg = false;
+    let mut i = 0usize;
+    if(b[0] == 45u8) { // '-'
+        neg = true;
+        i = 1
+    } else if(b[0] == 43u8) { // '+'
+        i = 1
+    } else { () };
+    if(i >= n) { return(None, @parse_int_i64) };
+    let mut acc = 0i64;
+    if(i + 1 < n and { b[i] == 48u8 } and { b[i + 1] == 120u8 or { b[i + 1] == 88u8 } }) {
+        i = i + 2;
+        if(i >= n) { return(None, @parse_int_i64) };
+        while({ i < n }) {
+            let c = b[i];
+            let d = if(c >= 48u8 and { c <= 57u8 }) { (c as i64) - 48i64 }
+            else if(c >= 97u8 and { c <= 102u8 }) { (c as i64) - 87i64 }
+            else if(c >= 65u8 and { c <= 70u8 }) { (c as i64) - 55i64 }
+            else if(c == 85u8 or { c == 117u8 } or { c == 76u8 } or { c == 108u8 }) {
+                break(())
+            } else { return(None, @parse_int_i64) };
+            acc = acc * 16i64 + d;
+            i = i + 1
+        }
+    } else {
+        while({ i < n }) {
+            let c = b[i];
+            if(c >= 48u8 and { c <= 57u8 }) {
+                acc = acc * 10i64 + ((c as i64) - 48i64);
+                i = i + 1
+            } else if(c == 85u8 or { c == 117u8 } or { c == 76u8 } or { c == 108u8 }) {
+                break(())
+            } else {
+                return(None, @parse_int_i64)
+            }
+        }
+    };
+    if(neg) { Some(0i64 - acc) } else { Some(acc) }
+}
+
+fn parse_c_decl_parts(doc: &XmlDoc, id: usize) -> (
+    String,
+    String,
+    i32,
+    Bool,
+    Bool,
+    Vec<String>,
+    Bool,
+    i32
+) {
+    // Returns: (c_type, name, ptr_depth, is_const_ptr, is_const_inner, array_lens, is_bitfield, bitfield_bits)
+    let mut c_type = String::new();
+    let mut name = String::new();
+    let mut pre_type = String::new();
+    let mut between_type_name = String::new();
+    let mut after_name = String::new();
+    let mut array_lens: Vec<String> = Vec::new();
+    let mut stage = 0i32; // 0 = before <type>, 1 = after <type> before <name>, 2 = after <name>
+
+    let kids = &doc.node(id).children;
+    for(0..kids.len()) {
+        i =>
+            let c = kids[i];
+            let cn = doc.node(c);
+            match(cn.kind) {
+                XmlNodeKind::Text =>
+                    if(stage == 0i32) { pre_type.push_str(cn.text.as_str()) }
+                    else if(stage == 1i32) { between_type_name.push_str(cn.text.as_str()) }
+                    else { after_name.push_str(cn.text.as_str()) },
+                XmlNodeKind::Element =>
+                    let tg = cn.tag.as_str();
+                    if(tg == "type") {
+                        c_type = { let _t = doc.text_content(c); trim_str(_t.as_str()) };
+                        stage = 1i32
+                    } else if(tg == "name") {
+                        name = { let _t = doc.text_content(c); trim_str(_t.as_str()) };
+                        stage = 2i32
+                    } else if(tg == "enum") {
+                        let ev = { let _t = doc.text_content(c); trim_str(_t.as_str()) };
+                        if(stage == 2i32) {
+                            after_name.push_str(ev.as_str())
+                        };
+                    } else if(tg == "comment") {
+                        ()
+                    } else { () }
+            }
+    };
+
+    // Count '*' in between_type_name
+    let mut ptr_depth = 0i32;
+    let btn_b = between_type_name.as_bytes();
+    for(0..btn_b.len()) {
+        i => if(btn_b[i] == 42u8) { ptr_depth = ptr_depth + 1i32 };
+    };
+    let is_const_ptr = pre_type.as_str().contains("const");
+    let is_const_inner = between_type_name.as_str().contains("const");
+
+    // Parse array lengths `[...]` and bitfields `:N` from after_name
+    let af_b = after_name.as_bytes();
+    let af_n = af_b.len();
+    let mut k = 0usize;
+    let mut is_bitfield = false;
+    let mut bitfield_bits = 0i32;
+    while({ k < af_n }) {
+        if(af_b[k] == 91u8) { // '['
+            k = k + 1;
+            let s0 = k;
+            while({ k < af_n and { af_b[k] != 93u8 } }) { k = k + 1 };
+            let dim = if(k > s0 and { k <= after_name.as_str().len() }) {
+                trim_str(after_name.as_str().slice(s0, k))
+            } else { String::new() };
+            if(not(dim.is_empty())) { Vec::push(&mut array_lens, dim) };
+            if(k < af_n) { k = k + 1 };
+        } else if(af_b[k] == 58u8) { // ':'
+            is_bitfield = true;
+            k = k + 1;
+            let s0 = k;
+            while({
+                k < af_n and { af_b[k] >= 48u8 and { af_b[k] <= 57u8 } or { af_b[k] == 32u8 } }
+            }) {
+                k = k + 1
+            };
+            let bstr = if(k > s0 and { k <= after_name.as_str().len() }) {
+                after_name.as_str().slice(s0, k)
+            } else { "" };
+            if(parse_int_i64(bstr)) {
+                bv => bitfield_bits = bv as i32
+            };
+        } else {
+            k = k + 1
+        }
+    };
+
+    (c_type, name, ptr_depth, is_const_ptr, is_const_inner, array_lens, is_bitfield, bitfield_bits)
+}
+
+fn ensure_enum(reg: &mut Registry, name: &str, is_bitmask: Bool, bitwidth: i32) -> usize {
+    let key = String::from(name);
+    if(reg.enum_map.get(key.as_str())) {
+        idx =>
+            if(bitwidth == 64i32) { reg.enums[idx].bitwidth = 64i32 };
+            return(idx, @ensure_enum)
+    };
+    let idx = reg.enums.len();
+    Vec::push(
+        &mut reg.enums,
+        VkEnum {
+            name: String::from(name),
+            is_bitmask: is_bitmask,
+            bitwidth: bitwidth,
+            variants: Vec::new()
+        }
+    );
+    reg.enum_map.insert(key, idx);
+    idx
+}
+
+fn push_enum_variant_unique(en: &mut VkEnum, v: VkEnumVariant) {
+    for(0..en.variants.len()) {
+        i =>
+            if(en.variants[i].name.as_str() == v.name.as_str()) {
+                return((), @push_enum_variant_unique)
+            };
+    };
+    Vec::push(&mut en.variants, v)
+}
+
+fn parse_api_constants(doc: &XmlDoc, enums_id: usize, reg: &mut Registry) {
+    let items = doc.children_with_tag(enums_id, "enum");
+    for(0..items.len()) {
+        i =>
+            let eid = items[i];
+            if(not(api_is_vulkan(doc, eid))) { () } else {
+                let nm = doc.attr_or(eid, "name", "");
+                if(not(nm.is_empty())) {
+                    let alias = doc.attr_or(eid, "alias", "");
+                    if(not(alias.is_empty())) {
+                        Vec::push(
+                            &mut reg.constants,
+                            ApiConst {
+                                name: nm,
+                                ty: String::new(),
+                                value_expr: String::new(),
+                                alias: alias
+                            }
+                        )
+                    } else {
+                        let raw_val = doc.attr_or(eid, "value", "");
+                        let c_ty = doc.attr_or(eid, "type", "");
+                        let mut ty = String::from("u32");
+                        let mut vexpr = String::new();
+                        if(raw_val.as_str() == "(~0U)") {
+                            ty = String::from("u32");
+                            vexpr = String::from("4294967295u32")
+                        } else if(raw_val.as_str() == "(~1U)") {
+                            ty = String::from("u32");
+                            vexpr = String::from("4294967294u32")
+                        } else if(raw_val.as_str() == "(~2U)") {
+                            ty = String::from("u32");
+                            vexpr = String::from("4294967293u32")
+                        } else if(raw_val.as_str() == "(~0ULL)") {
+                            ty = String::from("u64");
+                            vexpr = String::from("18446744073709551615u64")
+                        } else if(raw_val.as_str() == "(~0U-1)") {
+                            ty = String::from("u32");
+                            vexpr = String::from("4294967294u32")
+                        } else if(raw_val.as_str() == "(~0U-2)") {
+                            ty = String::from("u32");
+                            vexpr = String::from("4294967293u32")
+                        } else if(raw_val.as_str().ends_with("F")
+                            or { raw_val.as_str().ends_with("f") }) {
+                            ty = String::from("f32");
+                            let num = raw_val.as_str().slice(0, raw_val.len() - 1);
+                            vexpr = String::from(num) + "f32"
+                        } else {
+                            if(parse_int_i64(raw_val.as_str())) {
+                                iv =>
+                                    reg.const_map.insert(clone(&nm), iv);
+                                    if(c_ty.as_str() == "uint64_t") {
+                                        ty = String::from("u64");
+                                        vexpr = "" + iv + "u64"
+                                    } else if(c_ty.as_str() == "uint8_t") {
+                                        ty = String::from("u8");
+                                        vexpr = "" + iv + "u8"
+                                    } else {
+                                        ty = String::from("usize");
+                                        vexpr = "" + iv + "usize"
+                                    }
+                            };
+                        };
+                        if(not(vexpr.is_empty())) {
+                            Vec::push(
+                                &mut reg.constants,
+                                ApiConst {
+                                    name: nm,
+                                    ty: ty,
+                                    value_expr: vexpr,
+                                    alias: String::new()
+                                }
+                            )
+                        };
+                    }
+                };
+            }
+    }
+}
+
+fn parse_types_section(doc: &XmlDoc, types_id: usize, reg: &mut Registry) {
+    let tnodes = doc.children_with_tag(types_id, "type");
+    for(0..tnodes.len()) {
+        i =>
+            let tid = tnodes[i];
+            if(not(api_is_vulkan(doc, tid))) { () } else {
+                let cat = doc.attr_or(tid, "category", "");
+                if(cat.as_str() == "handle") {
+                    let alias = doc.attr_or(tid, "alias", "");
+                    let mut nm = doc.attr_or(tid, "name", "");
+                    if(nm.is_empty()) {
+                        if(doc.find_child(tid, "name")) {
+                            nid =>
+                                nm = { let _t = doc.text_content(nid); trim_str(_t.as_str()) }
+                        }
+                    };
+                    if(not(nm.is_empty()) and { not(reg.handle_map.contains_key(nm.as_str())) }) {
+                        let mut disp = false;
+                        if(doc.find_child(tid, "type")) {
+                            tyd =>
+                                let tt = { let _t = doc.text_content(tyd); trim_str(_t.as_str()) };
+                                disp = tt.as_str() == "VK_DEFINE_HANDLE"
+                        };
+                        let parent_raw = doc.attr_or(tid, "parent", "");
+                        let parents = split_csv(parent_raw.as_str());
+                        let parent = if(parents.len() > 0) { clone(&parents[0]) }
+                        else { String::new() };
+                        let obj_enum = doc.attr_or(tid, "objtypeenum", "");
+                        let idx = reg.handles.len();
+                        reg.handle_map.insert(clone(&nm), idx);
+                        Vec::push(
+                            &mut reg.handles,
+                            VkHandle {
+                                name: nm,
+                                alias: alias,
+                                dispatchable: disp,
+                                parent: parent,
+                                obj_type_enum: obj_enum
+                            }
+                        )
+                    };
+                } else if(cat.as_str() == "bitmask") {
+                    let alias = doc.attr_or(tid, "alias", "");
+                    let mut nm = doc.attr_or(tid, "name", "");
+                    if(nm.is_empty()) {
+                        if(doc.find_child(tid, "name")) {
+                            nid =>
+                                nm = { let _t = doc.text_content(nid); trim_str(_t.as_str()) }
+                        }
+                    };
+                    if(not(nm.is_empty()) and { not(reg.bitmask_map.contains_key(nm.as_str())) }) {
+                        let mut bw = 32i32;
+                        if(doc.find_child(tid, "type")) {
+                            tyd =>
+                                let tt = { let _t = doc.text_content(tyd); trim_str(_t.as_str()) };
+                                if(tt.as_str() == "VkFlags64") { bw = 64i32 }
+                        };
+                        let mut req = doc.attr_or(tid, "requires", "");
+                        if(req.is_empty()) { req = doc.attr_or(tid, "bitvalues", "") };
+                        let idx = reg.bitmasks.len();
+                        reg.bitmask_map.insert(clone(&nm), idx);
+                        Vec::push(
+                            &mut reg.bitmasks,
+                            VkBitmask {
+                                name: nm,
+                                alias: alias,
+                                bitwidth: bw,
+                                requires: req
+                            }
+                        )
+                    };
+                } else if(cat.as_str() == "funcpointer") {
+                    if(doc.find_child(tid, "name")) {
+                        nid =>
+                            let nm = { let _t = doc.text_content(nid); trim_str(_t.as_str()) };
+                            if(not(nm.is_empty())) { Vec::push(&mut reg.funcpointers, nm) };
+                    };
+                } else if(cat.as_str() == "struct" or { cat.as_str() == "union" }) {
+                    let nm = doc.attr_or(tid, "name", "");
+                    let alias = doc.attr_or(tid, "alias", "");
+                    if(not(nm.is_empty()) and { not(reg.struct_map.contains_key(nm.as_str())) }) {
+                        let is_union = cat.as_str() == "union";
+                        let ret_only = {
+                            let _t = doc.attr_or(tid, "returnedonly", "");
+                            _t.as_str() == "true"
+                        };
+                        let allow_dup = {
+                            let _t = doc.attr_or(tid, "allowduplicate", "");
+                            _t.as_str() == "true"
+                        };
+                        let extends = {
+                            let _t = doc.attr_or(tid, "structextends", "");
+                            split_csv(_t.as_str())
+                        };
+                        let mut members: Vec<VkMember> = Vec::new();
+                        let mnodes = doc.children_with_tag(tid, "member");
+                        for(0..mnodes.len()) {
+                            mi =>
+                                let mid = mnodes[mi];
+                                if(api_is_vulkan(doc, mid)) {
+                                    let (
+                                        ct,
+                                        mn,
+                                        pd,
+                                        icp,
+                                        ici,
+                                        alens,
+                                        is_bf,
+                                        bf_bits
+                                    ) = parse_c_decl_parts(doc, mid);
+                                    let opt_s = doc.attr_or(mid, "optional", "");
+                                    let is_opt = opt_s.as_str() == "true"
+                                        or { opt_s.as_str().starts_with("true,") };
+                                    let esync = {
+                                        let _t = doc.attr_or(mid, "externsync", "");
+                                        _t.as_str() == "true"
+                                    };
+                                    Vec::push(
+                                        &mut members,
+                                        VkMember {
+                                            name: mn,
+                                            c_type: ct,
+                                            ptr_depth: pd,
+                                            is_const_ptr: icp,
+                                            is_const_inner: ici,
+                                            array_lens: alens,
+                                            values: doc.attr_or(mid, "values", ""),
+                                            len_attr: doc.attr_or(mid, "len", ""),
+                                            optional: is_opt,
+                                            extern_sync: esync,
+                                            is_bitfield: is_bf,
+                                            bitfield_bits: bf_bits
+                                        }
+                                    )
+                                };
+                        };
+                        let idx = reg.structs.len();
+                        reg.struct_map.insert(clone(&nm), idx);
+                        Vec::push(
+                            &mut reg.structs,
+                            VkStruct {
+                                name: nm,
+                                alias: alias,
+                                is_union: is_union,
+                                returned_only: ret_only,
+                                struct_extends: extends,
+                                allow_duplicate: allow_dup,
+                                members: members
+                            }
+                        )
+                    };
+                } else { () }
+            }
+    }
+}
+
+fn parse_enums_section(doc: &XmlDoc, enums_id: usize, reg: &mut Registry) {
+    let nm = doc.attr_or(enums_id, "name", "");
+    if(nm.as_str() == "API Constants") {
+        parse_api_constants(doc, enums_id, reg);
+        return((), @parse_enums_section)
+    };
+    let ety = doc.attr_or(enums_id, "type", "");
+    let is_bm = ety.as_str() == "bitmask";
+    let bw = if({ let _t = doc.attr_or(enums_id, "bitwidth", ""); _t.as_str() == "64" }) { 64i32 }
+    else { 32i32 };
+    let eidx = ensure_enum(reg, nm.as_str(), is_bm, bw);
+
+    let items = doc.children_with_tag(enums_id, "enum");
+    for(0..items.len()) {
+        i =>
+            let eid = items[i];
+            if(api_is_vulkan(doc, eid)) {
+                let vname = doc.attr_or(eid, "name", "");
+                let alias = doc.attr_or(eid, "alias", "");
+                if(not(vname.is_empty())) {
+                    if(not(alias.is_empty())) {
+                        push_enum_variant_unique(
+                            &mut reg.enums[eidx],
+                            VkEnumVariant {
+                                name: clone(&vname),
+                                value: 0i64,
+                                is_unsigned: is_bm,
+                                alias: alias,
+                                is_bitpos: false,
+                                bitpos: 0i64
+                            }
+                        )
+                    } else if(doc.has_attr(eid, "bitpos")) {
+                        let bps = doc.attr_or(eid, "bitpos", "0");
+                        let bp = parse_int_i64(bps.as_str()) else { 0i64 };
+                        push_enum_variant_unique(
+                            &mut reg.enums[eidx],
+                            VkEnumVariant {
+                                name: clone(&vname),
+                                value: 0i64,
+                                is_unsigned: true,
+                                alias: String::new(),
+                                is_bitpos: true,
+                                bitpos: bp
+                            }
+                        )
+                    } else if(doc.has_attr(eid, "value")) {
+                        let vs = doc.attr_or(eid, "value", "0");
+                        if(parse_int_i64(vs.as_str())) {
+                            iv =>
+                                push_enum_variant_unique(
+                                    &mut reg.enums[eidx],
+                                    VkEnumVariant {
+                                        name: clone(&vname),
+                                        value: iv,
+                                        is_unsigned: is_bm and { iv >= 0i64 },
+                                        alias: String::new(),
+                                        is_bitpos: false,
+                                        bitpos: 0i64
+                                    }
+                                )
+                        };
+                    } else { () }
+                };
+            };
+    }
+}
+
+fn classify_dispatch(name: &str, params: &Vec<VkParam>) -> DispatchLevel {
+    if(name == "vkGetInstanceProcAddr" or { name == "vkCreateInstance" }
+        or { name == "vkEnumerateInstanceVersion" }
+        or { name == "vkEnumerateInstanceExtensionProperties" }
+        or { name == "vkEnumerateInstanceLayerProperties" }) {
+        return(DispatchLevel::Entry, @classify_dispatch)
+    };
+    if(name == "vkGetDeviceProcAddr") {
+        return(DispatchLevel::Instance, @classify_dispatch)
+    };
+    if(params.len() > 0) {
+        let p0 = params[0].c_type.as_str();
+        if(p0 == "VkDevice" or { p0 == "VkQueue" } or { p0 == "VkCommandBuffer" }) {
+            return(DispatchLevel::Device, @classify_dispatch)
+        };
+        if(p0 == "VkInstance" or { p0 == "VkPhysicalDevice" }) {
+            return(DispatchLevel::Instance, @classify_dispatch)
+        }
+    };
+    DispatchLevel::Entry
+}
+
+fn parse_commands_section(doc: &XmlDoc, cmds_id: usize, reg: &mut Registry) {
+    let cnodes = doc.children_with_tag(cmds_id, "command");
+    for(0..cnodes.len()) {
+        i =>
+            let cid = cnodes[i];
+            if(not(api_is_vulkan(doc, cid))) { () } else {
+                let alias = doc.attr_or(cid, "alias", "");
+                if(not(alias.is_empty())) {
+                    let nm = doc.attr_or(cid, "name", "");
+                    if(not(nm.is_empty()) and { not(reg.cmd_map.contains_key(nm.as_str())) }) {
+                        let idx = reg.commands.len();
+                        reg.cmd_map.insert(clone(&nm), idx);
+                        Vec::push(
+                            &mut reg.commands,
+                            VkCommand {
+                                name: nm,
+                                alias: alias,
+                                ret_type: String::new(),
+                                params: Vec::new(),
+                                success_codes: Vec::new(),
+                                error_codes: Vec::new(),
+                                queues: Vec::new(),
+                                renderpass: String::new(),
+                                cmdbufferlevel: Vec::new(),
+                                level: DispatchLevel::Device,
+                                is_core: false,
+                                ext_name: String::new(),
+                                ext_platform: String::new()
+                            }
+                        )
+                    };
+                } else {
+                    if(doc.find_child(cid, "proto")) {
+                        proto_id =>
+                            let (ret_ty, nm, _, _, _, _, _, _) = parse_c_decl_parts(doc, proto_id);
+                            if(not(nm.is_empty())
+                                and { not(reg.cmd_map.contains_key(nm.as_str())) }) {
+                                let mut params: Vec<VkParam> = Vec::new();
+                                let pnodes = doc.children_with_tag(cid, "param");
+                                for(0..pnodes.len()) {
+                                    pi =>
+                                        let pid = pnodes[pi];
+                                        if(api_is_vulkan(doc, pid)) {
+                                            let (
+                                                pt,
+                                                pn,
+                                                pd,
+                                                icp,
+                                                ici,
+                                                alens,
+                                                _,
+                                                _
+                                            ) = parse_c_decl_parts(doc, pid);
+                                            let opt_s = doc.attr_or(pid, "optional", "");
+                                            let is_opt = opt_s.as_str() == "true"
+                                                or { opt_s.as_str().starts_with("true,") };
+                                            let esync = {
+                                                let _t = doc.attr_or(pid, "externsync", "");
+                                                _t.as_str() == "true"
+                                            };
+                                            let alen = if(alens.len() > 0) { clone(&alens[0]) }
+                                            else { String::new() };
+                                            Vec::push(
+                                                &mut params,
+                                                VkParam {
+                                                    name: pn,
+                                                    c_type: pt,
+                                                    ptr_depth: pd,
+                                                    is_const_ptr: icp,
+                                                    is_const_inner: ici,
+                                                    array_len: alen,
+                                                    len_attr: doc.attr_or(pid, "len", ""),
+                                                    optional: is_opt,
+                                                    extern_sync: esync
+                                                }
+                                            )
+                                        };
+                                };
+                                let lvl = classify_dispatch(nm.as_str(), &params);
+                                let idx = reg.commands.len();
+                                reg.cmd_map.insert(clone(&nm), idx);
+                                Vec::push(
+                                    &mut reg.commands,
+                                    VkCommand {
+                                        name: nm,
+                                        alias: String::new(),
+                                        ret_type: ret_ty,
+                                        params: params,
+                                        success_codes: {
+                                            let _t = doc.attr_or(cid, "successcodes", "");
+                                            split_csv(_t.as_str())
+                                        },
+                                        error_codes: {
+                                            let _t = doc.attr_or(cid, "errorcodes", "");
+                                            split_csv(_t.as_str())
+                                        },
+                                        queues: {
+                                            let _t = doc.attr_or(cid, "queues", "");
+                                            split_csv(_t.as_str())
+                                        },
+                                        renderpass: doc.attr_or(cid, "renderpass", ""),
+                                        cmdbufferlevel: {
+                                            let _t = doc.attr_or(cid, "cmdbufferlevel", "");
+                                            split_csv(_t.as_str())
+                                        },
+                                        level: lvl,
+                                        is_core: false,
+                                        ext_name: String::new(),
+                                        ext_platform: String::new()
+                                    }
+                                )
+                            };
+                    };
+                }
+            }
+    }
+}
+
+fn apply_require_block(
+    doc: &XmlDoc,
+    req_id: usize,
+    default_ext_num: i64,
+    is_core: Bool,
+    ext_name: &str,
+    ext_platform: &str,
+    reg: &mut Registry
+) {
+    if(not(api_is_vulkan(doc, req_id))) { return((), @apply_require_block) };
+    let kids = &doc.node(req_id).children;
+    for(0..kids.len()) {
+        i =>
+            let c = kids[i];
+            if(doc.is_elem(c)) {
+                let tg = doc.tag(c);
+                if(tg == "type") {
+                    let nm = doc.attr_or(c, "name", "");
+                    if(not(nm.is_empty())) {
+                        reg.active_types.insert(nm, true)
+                    };
+                } else if(tg == "command") {
+                    let nm = doc.attr_or(c, "name", "");
+                    if(not(nm.is_empty())) {
+                        reg.active_cmds.insert(clone(&nm), true);
+                        if(reg.cmd_map.get(nm.as_str())) {
+                            cidx =>
+                                if(is_core) {
+                                    reg.commands[cidx].is_core = true
+                                } else if(reg.commands[cidx].ext_name.is_empty()) {
+                                    reg.commands[cidx].ext_name = String::from(ext_name);
+                                    reg.commands[cidx].ext_platform = String::from(ext_platform)
+                                } else { () }
+                        };
+                    };
+                } else if(tg == "enum") {
+                    if(api_is_vulkan(doc, c)) {
+                        let ext_target = doc.attr_or(c, "extends", "");
+                        if(not(ext_target.is_empty())) {
+                            let vname = doc.attr_or(c, "name", "");
+                            let alias = doc.attr_or(c, "alias", "");
+                            let is_bm = ext_target.as_str().contains("FlagBits");
+                            let eidx = ensure_enum(reg, ext_target.as_str(), is_bm, 32i32);
+                            if(not(alias.is_empty())) {
+                                push_enum_variant_unique(
+                                    &mut reg.enums[eidx],
+                                    VkEnumVariant {
+                                        name: clone(&vname),
+                                        value: 0i64,
+                                        is_unsigned: is_bm,
+                                        alias: alias,
+                                        is_bitpos: false,
+                                        bitpos: 0i64
+                                    }
+                                )
+                            } else if(doc.has_attr(c, "bitpos")) {
+                                let bps = doc.attr_or(c, "bitpos", "0");
+                                let bp = parse_int_i64(bps.as_str()) else { 0i64 };
+                                push_enum_variant_unique(
+                                    &mut reg.enums[eidx],
+                                    VkEnumVariant {
+                                        name: clone(&vname),
+                                        value: 0i64,
+                                        is_unsigned: true,
+                                        alias: String::new(),
+                                        is_bitpos: true,
+                                        bitpos: bp
+                                    }
+                                )
+                            } else if(doc.has_attr(c, "offset")) {
+                                let offs = doc.attr_or(c, "offset", "0");
+                                let off = parse_int_i64(offs.as_str()) else { 0i64 };
+                                let extn_s = doc.attr_or(c, "extnumber", "");
+                                let extn = if(not(extn_s.is_empty())) {
+                                    parse_int_i64(extn_s.as_str()) else { default_ext_num }
+                                } else { default_ext_num };
+                                let mut val = 1000000000i64 + (extn - 1i64) * 1000i64 + off;
+                                if({ let _t = doc.attr_or(c, "dir", ""); _t.as_str() == "-" }) {
+                                    val = 0i64 - val
+                                };
+                                push_enum_variant_unique(
+                                    &mut reg.enums[eidx],
+                                    VkEnumVariant {
+                                        name: clone(&vname),
+                                        value: val,
+                                        is_unsigned: false,
+                                        alias: String::new(),
+                                        is_bitpos: false,
+                                        bitpos: 0i64
+                                    }
+                                )
+                            } else if(doc.has_attr(c, "value")) {
+                                let vs = doc.attr_or(c, "value", "0");
+                                if(parse_int_i64(vs.as_str())) {
+                                    iv =>
+                                        push_enum_variant_unique(
+                                            &mut reg.enums[eidx],
+                                            VkEnumVariant {
+                                                name: clone(&vname),
+                                                value: iv,
+                                                is_unsigned: is_bm and { iv >= 0i64 },
+                                                alias: String::new(),
+                                                is_bitpos: false,
+                                                bitpos: 0i64
+                                            }
+                                        )
+                                };
+                            } else { () }
+                        };
+                    };
+                } else { () }
+            };
+    }
+}
+
+pub fn parse_registry(doc: &XmlDoc) -> Registry {
+    let mut reg = empty_registry();
+    let root = doc.root;
+    let kids = &doc.node(root).children;
+
+    // Pass 1: types, enums, commands
+    for(0..kids.len()) {
+        i =>
+            let c = kids[i];
+            if(doc.is_elem(c)) {
+                let tg = doc.tag(c);
+                if(tg == "types") {
+                    parse_types_section(doc, c, &mut reg)
+                } else if(tg == "enums") {
+                    parse_enums_section(doc, c, &mut reg)
+                } else if(tg == "commands") {
+                    parse_commands_section(doc, c, &mut reg)
+                } else { () }
+            };
+    };
+    // Pass 2: features (Vulkan 1.0..1.4)
+    for(0..kids.len()) {
+        i =>
+            let c = kids[i];
+            if(doc.is_elem(c) and { doc.tag(c) == "feature" } and { api_is_vulkan(doc, c) }) {
+                let reqs = doc.children_with_tag(c, "require");
+                for(0..reqs.len()) {
+                    ri => apply_require_block(doc, reqs[ri], 0i64, true, "", "", &mut reg)
+                }
+            };
+    };
+
+    // Pass 3: extensions
+    if(doc.find_child(root, "extensions")) {
+        exts_id =>
+            let enodes = doc.children_with_tag(exts_id, "extension");
+            for(0..enodes.len()) {
+                ei =>
+                    let eid = enodes[ei];
+                    let prov = doc.attr_or(eid, "provisional", "");
+                    if(supported_is_vulkan(doc, eid) and { prov.as_str() != "true" }) {
+                        let ename = doc.attr_or(eid, "name", "");
+                        let enum_num = {
+                            let _t = doc.attr_or(eid, "number", "0");
+                            parse_int_i64(_t.as_str())
+                        } else { 0i64 };
+                        let etype = doc.attr_or(eid, "type", "");
+                        let plat = doc.attr_or(eid, "platform", "");
+                        let mut spec_ver = String::from("1");
+                        let reqs = doc.children_with_tag(eid, "require");
+                        for(0..reqs.len()) {
+                            ri =>
+                                apply_require_block(
+                                    doc,
+                                    reqs[ri],
+                                    enum_num,
+                                    false,
+                                    ename.as_str(),
+                                    plat.as_str(),
+                                    &mut reg
+                                );
+                                // Extract SPEC_VERSION enum if present
+                                let renums = doc.children_with_tag(reqs[ri], "enum");
+                                for(0..renums.len()) {
+                                    k =>
+                                        let rnm = doc.attr_or(renums[k], "name", "");
+                                        if(rnm.as_str().ends_with("_SPEC_VERSION")) {
+                                            let sv = doc.attr_or(renums[k], "value", "");
+                                            if(not(sv.is_empty())) { spec_ver = sv };
+                                        };
+                                }
+                        };
+                        Vec::push(
+                            &mut reg.extensions,
+                            VkExtension {
+                                name: ename,
+                                number: enum_num,
+                                ext_type: etype,
+                                platform: plat,
+                                spec_version: spec_ver,
+                                promoted_to: doc.attr_or(eid, "promotedto", ""),
+                                deprecated_by: doc.attr_or(eid, "deprecatedby", "")
+                            }
+                        )
+                    };
+            }
+    };
+
+    // Pass 4: resolve command aliases so they inherit dispatch level and params
+    for(0..reg.commands.len()) {
+        i =>
+            if(not(reg.commands[i].alias.is_empty())) {
+                let target_nm = clone(&reg.commands[i].alias);
+                if(reg.cmd_map.get(target_nm.as_str())) {
+                    tidx =>
+                        reg.commands[i].level = reg.commands[tidx].level
+                };
+            };
+    };
+
+    reg
+}

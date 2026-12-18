@@ -1,0 +1,395 @@
+// Emits `raw/structs.glorious` from the parsed `Registry`:
+// - Exact `#[repr(C)]` struct layouts (with `Use<[0, *]>`)
+// - C unions with properly aligned opaque storage + zero-cost typed member accessors
+// - Bitfield structs with packed `u32` storage matching C ABI
+// - Automatic `sType` initialization (`new()`) from `values="VK_STRUCTURE_TYPE_..."`
+// - `TaggedStruct` + compile-time `impl Extends<Target> for Ext {}` from `structextends`
+// - `impl ReturnedOnly for T {}` from `returnedonly="true"`
+// - Typed slice/count builder helpers from `len="..."` metadata
+
+use std::vec::{Vec};
+use crate::model::{StrMap, StrStrMap};
+use crate::model::{Registry, VkStruct, VkMember};
+use crate::emit::{strip_vk_type, camel_to_snake, escape_ident, map_c_type_gl, map_base_type,
+    is_video_or_external_opaque, format_i32_lit};
+
+fn rename_gl_type(gl_ty: &str) -> String {
+    if(gl_ty == "Result") { String::from("VkResult") } else { String::from(gl_ty) }
+}
+
+fn struct_is_emittable(reg: &Registry, st: &VkStruct, skip_set: &StrMap<Bool>) -> Bool {
+    if(not(st.alias.is_empty())) { return(false, @struct_is_emittable) };
+    if(st.is_union) { return(true, @struct_is_emittable) };
+    for(0..st.members.len()) {
+        mi =>
+            let m = &st.members[mi];
+            if(m.ptr_depth == 0i32) {
+                if(is_video_or_external_opaque(m.c_type.as_str())) {
+                    return(false, @struct_is_emittable)
+                };
+                if(skip_set.contains_key(m.c_type.as_str())) {
+                    return(false, @struct_is_emittable)
+                };
+                let (_, ok) = map_c_type_gl(
+                    reg,
+                    m.c_type.as_str(),
+                    m.ptr_depth,
+                    m.is_const_ptr,
+                    &m.array_lens
+                );
+                if(not(ok)) { return(false, @struct_is_emittable) };
+            };
+    };
+    true
+}
+
+/// Computes conservative `(size, align)` for Vulkan's 16 C unions (all have well-known fixed layouts).
+fn union_layout(name: &str) -> (usize, usize) {
+    if(name == "VkClearColorValue") { return((16usize, 4usize), @union_layout) };
+    if(name == "VkClearValue") { return((16usize, 4usize), @union_layout) };
+    if(name == "VkDeviceOrHostAddressKHR" or { name == "VkDeviceOrHostAddressConstKHR" }
+        or { name == "VkDeviceOrHostAddressConstAMDX" }) {
+        return((8usize, 8usize), @union_layout)
+    };
+    if(name == "VkPerformanceCounterResultKHR") { return((8usize, 8usize), @union_layout) };
+    if(name == "VkPerformanceValueDataINTEL") { return((8usize, 8usize), @union_layout) };
+    if(name == "VkPipelineExecutableStatisticValueKHR") { return((8usize, 8usize), @union_layout) };
+    if(name == "VkAccelerationStructureGeometryDataKHR") {
+        return((64usize, 8usize), @union_layout)
+    };
+    if(name == "VkAccelerationStructureMotionInstanceDataNV") {
+        return((152usize, 8usize), @union_layout)
+    };
+    if(name == "VkDescriptorDataEXT") { return((16usize, 8usize), @union_layout) };
+    if(name == "VkIndirectExecutionSetInfoEXT") { return((8usize, 8usize), @union_layout) };
+    if(name == "VkIndirectCommandsTokenDataEXT") { return((8usize, 8usize), @union_layout) };
+    if(name == "VkClusterAccelerationStructureOpInputNV") {
+        return((8usize, 8usize), @union_layout)
+    };
+    if(name == "VkResourceDescriptorDataEXT") { return((32usize, 8usize), @union_layout) };
+    if(name == "VkDescriptorMappingSourceDataEXT") { return((64usize, 8usize), @union_layout) };
+    (64usize, 8usize)
+}
+
+pub fn emit_structs(reg: &Registry) -> String {
+    let mut out = String::with_capacity(262144);
+    out.push_str("// ---- Vulkan `#[repr(C)]` Structs & Unions ----\n\n");
+
+    // Lookup StructureType integer values for `values="VK_STRUCTURE_TYPE_..."`
+    let mut stype_vals: StrMap<i64> = StrMap::new();
+    let st_key = String::from("VkStructureType");
+    if(reg.enum_map.get(st_key.as_str())) {
+        eidx =>
+            let en = &reg.enums[eidx];
+            for(0..en.variants.len()) {
+                vi =>
+                    let v = &en.variants[vi];
+                    if(v.alias.is_empty()) {
+                        stype_vals.insert(clone(&v.name), v.value)
+                    };
+            }
+    };
+
+    // Fixed-point pass to find any structs depending by value on unemittable external video structs
+    let mut skip_set: StrMap<Bool> = StrMap::new();
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        for(0..reg.structs.len()) {
+            i =>
+                let st = &reg.structs[i];
+                if(st.alias.is_empty() and { not(skip_set.contains_key(st.name.as_str())) }) {
+                    if(not(struct_is_emittable(reg, st, &skip_set))) {
+                        skip_set.insert(clone(&st.name), true);
+                        changed = true
+                    };
+                };
+        }
+    };
+
+    let mut emitted: StrMap<Bool> = StrMap::new();
+
+    // Emit structs & unions
+    for(0..reg.structs.len()) {
+        i =>
+            let st = &reg.structs[i];
+            if(st.alias.is_empty() and { not(skip_set.contains_key(st.name.as_str())) }) {
+                let sname = strip_vk_type(st.name.as_str());
+                if(not(emitted.contains_key(sname.as_str()))) {
+                    emitted.insert(clone(&sname), true);
+
+                    if(st.is_union) {
+                        let (usz, ual) = union_layout(st.name.as_str());
+                        let storage = if(ual >= 8usize and { usz % 8usize == 0usize }) {
+                            "[u64; " + (usz / 8usize) + "]"
+                        } else if(ual >= 4usize and { usz % 4usize == 0usize }) {
+                            "[u32; " + (usz / 4usize) + "]"
+                        } else {
+                            "[u8; " + usz + "]"
+                        };
+                        out.push_str("// Vulkan C union `");
+                        out.push_str(st.name.as_str());
+                        out.push_str("` (sizeof=");
+                        out.push_str(("" + usz).as_str());
+                        out.push_str(", alignof=");
+                        out.push_str(("" + ual).as_str());
+                        out.push_str(")\n#[repr(C)]\npub struct ");
+                        out.push_str(sname.as_str());
+                        out.push_str(" {\n    pub _storage: ");
+                        out.push_str(storage.as_str());
+                        out.push_str("\n}\nimpl Use<[0, *]> for ");
+                        out.push_str(sname.as_str());
+                        out.push_str(" {}\nimpl ");
+                        out.push_str(sname.as_str());
+                        out.push_str(
+                            " {\n    pub fn zeroed() -> Self { unsafe { std::mem::assume_init(std::mem::MaybeUninit::zeroed()) } }\n"
+                        );
+                        for(0..st.members.len()) {
+                            mi =>
+                                let m = &st.members[mi];
+                                let (mty0, mok) = map_c_type_gl(
+                                    reg,
+                                    m.c_type.as_str(),
+                                    m.ptr_depth,
+                                    m.is_const_ptr,
+                                    &m.array_lens
+                                );
+                                if(mok and { not(skip_set.contains_key(m.c_type.as_str())) }) {
+                                    let mty = rename_gl_type(mty0.as_str());
+                                    let fnm = escape_ident(camel_to_snake(m.name.as_str()).as_str());
+                                    out.push_str("    pub fn ");
+                                    out.push_str(fnm.as_str());
+                                    out.push_str("_ptr(self: &Self) -> *const ");
+                                    out.push_str(mty.as_str());
+                                    out.push_str(
+                                        " {\n        unsafe { ptr_at(ptr_mut_address(fixed_ptr(&self._storage))) }\n    }\n"
+                                    );
+                                    out.push_str("    pub fn ");
+                                    out.push_str(fnm.as_str());
+                                    out.push_str("_mut(self: &mut Self) -> *mut ");
+                                    out.push_str(mty.as_str());
+                                    out.push_str(
+                                        " {\n        unsafe { ptr_mut_at(ptr_mut_address(fixed_ptr(&mut self._storage))) }\n    }\n"
+                                    )
+                                };
+                        };
+                        out.push_str("}\n\n")
+                    } else {
+                        // Regular #[repr(C)] struct (packing contiguous bitfields into u32 words)
+                        out.push_str("#[repr(C)]\npub struct ");
+                        out.push_str(sname.as_str());
+                        out.push_str(" {\n");
+
+                        let mut has_stype = false;
+                        let mut stype_val_num = 0i64;
+                        let mut has_pnext = false;
+                        let mut field_names: Vec<String> = Vec::new();
+                        let mut field_types: Vec<String> = Vec::new();
+                        let mut bf_bits_acc = 0i32;
+                        let mut bf_group = 0i32;
+
+                        for(0..st.members.len()) {
+                            mi =>
+                                let m = &st.members[mi];
+                                if(m.is_bitfield) {
+                                    bf_bits_acc = bf_bits_acc + m.bitfield_bits;
+                                    let next_is_bf = mi + 1 < st.members.len()
+                                        and { st.members[mi + 1].is_bitfield };
+                                    if(bf_bits_acc >= 32i32 or { not(next_is_bf) }) {
+                                        let gname = String::from("_bitfield_") + bf_group;
+                                        bf_group = bf_group + 1i32;
+                                        bf_bits_acc = 0i32;
+                                        Vec::push(&mut field_names, gname);
+                                        Vec::push(&mut field_types, String::from("u32"))
+                                    };
+                                } else {
+                                    let fname = escape_ident(camel_to_snake(m.name.as_str()).as_str());
+                                    let (fty0, _) = map_c_type_gl(
+                                        reg,
+                                        m.c_type.as_str(),
+                                        m.ptr_depth,
+                                        m.is_const_ptr,
+                                        &m.array_lens
+                                    );
+                                    let fty = rename_gl_type(fty0.as_str());
+                                    if(fname.as_str() == "s_type"
+                                        and { not(m.values.is_empty()) }) {
+                                        if(stype_vals.get(m.values.as_str())) {
+                                            vr =>
+                                                has_stype = true;
+                                                stype_val_num = vr
+                                        }
+                                    };
+                                    if(fname.as_str() == "p_next" and { fty.as_str() == "usize" }) {
+                                        has_pnext = true
+                                    };
+                                    Vec::push(&mut field_names, fname);
+                                    Vec::push(&mut field_types, fty)
+                                }
+                        };
+
+                        if(field_names.len() == 0) {
+                            out.push_str("    pub _empty: u8\n")
+                        } else {
+                            for(0..field_names.len()) {
+                                fi =>
+                                    out.push_str("    pub ");
+                                    out.push_str(field_names[fi].as_str());
+                                    out.push_str(": ");
+                                    out.push_str(field_types[fi].as_str());
+                                    if(fi + 1 < field_names.len()) { out.push_str(",") };
+                                    out.push_str("\n")
+                            }
+                        };
+                        out.push_str("}\nimpl Use<[0, *]> for ");
+                        out.push_str(sname.as_str());
+                        out.push_str(" {}\n");
+
+                        // `zeroed()` and `new()` (auto-populating `s_type` from vk.xml `values="..."`!)
+                        out.push_str("impl ");
+                        out.push_str(sname.as_str());
+                        out.push_str(" {\n");
+                        out.push_str(
+                            "    pub fn zeroed() -> Self { unsafe { std::mem::assume_init(std::mem::MaybeUninit::zeroed()) } }\n"
+                        );
+                        out.push_str("    pub fn new() -> Self {\n");
+                        if(has_stype) {
+                            out.push_str("        let mut s = Self::zeroed();\n");
+                            out.push_str("        s.s_type = StructureType { raw: ");
+                            out.push_str(format_i32_lit(stype_val_num).as_str());
+                            out.push_str(" };\n        s\n    }\n")
+                        } else {
+                            out.push_str("        Self::zeroed()\n    }\n")
+                        };
+
+                        // Emit `len`-derived typed slice builders for pointer+count pairs!
+                        let mut seen_builders: StrMap<Bool> = StrMap::new();
+                        for(0..st.members.len()) {
+                            mi =>
+                                let m = &st.members[mi];
+                                if(m.ptr_depth == 1i32 and { not(m.len_attr.is_empty()) }
+                                    and { not(m.len_attr.as_str().contains("null-terminated")) }
+                                    and { not(m.len_attr.as_str().contains(",")) }
+                                    and { not(m.len_attr.as_str().contains("latexmath")) }
+                                    and { m.c_type.as_str() != "void" }
+                                    and { not(is_video_or_external_opaque(m.c_type.as_str())) }
+                                    and { not(skip_set.contains_key(m.c_type.as_str())) }) {
+                                    // Verify count field exists on this struct with type u32
+                                    let count_fnm = escape_ident(camel_to_snake(m.len_attr.as_str()).as_str());
+                                    let ptr_fnm = escape_ident(camel_to_snake(m.name.as_str()).as_str());
+                                    let mut count_is_u32 = false;
+                                    for(0..field_names.len()) {
+                                        fi =>
+                                            if(field_names[fi].as_str() == count_fnm.as_str()
+                                                and { field_types[fi].as_str() == "u32" }) {
+                                                count_is_u32 = true
+                                            };
+                                    };
+                                    if(count_is_u32) {
+                                        let (elem_ty0, eok) = map_base_type(reg, m.c_type.as_str());
+                                        let elem_ty = rename_gl_type(elem_ty0.as_str());
+                                        // Strip leading `p_` from builder name (`p_queue_create_infos` -> `with_queue_create_infos`)
+                                        let stem = if(ptr_fnm.as_str().starts_with("p_")
+                                            and { ptr_fnm.len() > 2 }) {
+                                            let pb = ptr_fnm.as_bytes();
+                                            let mut v: Vec<u8> = Vec::with_capacity(pb.len() - 2);
+                                            for(2usize..pb.len()) { k => Vec::push(&mut v, pb[k]) };
+                                            String::from_utf8_lossy(v.as_slice())
+                                        } else { clone(&ptr_fnm) };
+                                        let bname = String::from("with_") + stem.as_str();
+                                        if(eok
+                                            and {
+                                                not(seen_builders.contains_key(bname.as_str()))
+                                            }) {
+                                            seen_builders.insert(clone(&bname), true);
+                                            out.push_str("    pub fn ");
+                                            out.push_str(bname.as_str());
+                                            out.push_str("(mut self: Self, items: &[");
+                                            out.push_str(elem_ty.as_str());
+                                            out.push_str("]) -> Self {\n        self.");
+                                            out.push_str(count_fnm.as_str());
+                                            out.push_str(" = items.len() as u32;\n        self.");
+                                            out.push_str(ptr_fnm.as_str());
+                                            out.push_str(
+                                                " = slice_addr(items);\n        self\n    }\n"
+                                            )
+                                        };
+                                    };
+                                };
+                        };
+                        out.push_str("}\n");
+
+                        if(has_stype and { has_pnext }) {
+                            out.push_str("impl TaggedStruct for ");
+                            out.push_str(sname.as_str());
+                            out.push_str(" {\n    fn structure_type_raw() -> i32 { ");
+                            out.push_str(format_i32_lit(stype_val_num).as_str());
+                            out.push_str(
+                                " }\n    fn p_next_mut(self: &mut Self) -> &mut usize { &mut self.p_next }\n}\n"
+                            )
+                        };
+
+                        if(st.returned_only) {
+                            out.push_str("impl ReturnedOnly for ");
+                            out.push_str(sname.as_str());
+                            out.push_str(" {}\n")
+                        };
+
+                        out.push_str("\n")
+                    }
+                };
+            };
+    };
+
+    // Struct aliases
+    out.push_str("// ---- Struct Aliases ----\n");
+    for(0..reg.structs.len()) {
+        i =>
+            let st = &reg.structs[i];
+            if(not(st.alias.is_empty())) {
+                let sname = strip_vk_type(st.name.as_str());
+                let tname = strip_vk_type(st.alias.as_str());
+                if(not(emitted.contains_key(sname.as_str()))
+                    and { emitted.contains_key(tname.as_str()) }) {
+                    emitted.insert(clone(&sname), true);
+                    out.push_str("pub type ");
+                    out.push_str(sname.as_str());
+                    out.push_str(" = ");
+                    out.push_str(tname.as_str());
+                    out.push_str(";\n")
+                };
+            };
+    };
+
+    // Compile-time `Extends<Target>` pNext proofs (emitted after all structs & aliases are declared)
+    out.push_str(
+        "\n// ---- Compile-Time `pNext` Chain Proofs (`structextends` from `vk.xml`) ----\n"
+    );
+    let mut emitted_ext: StrMap<Bool> = StrMap::new();
+    for(0..reg.structs.len()) {
+        i =>
+            let st = &reg.structs[i];
+            if(st.alias.is_empty() and { st.struct_extends.len() > 0 }) {
+                let sname = strip_vk_type(st.name.as_str());
+                if(emitted.contains_key(sname.as_str())) {
+                    for(0..st.struct_extends.len()) {
+                        ei =>
+                            let tname = strip_vk_type(st.struct_extends[ei].as_str());
+                            if(emitted.contains_key(tname.as_str())) {
+                                let pair = sname.as_str() + "->" + tname.as_str();
+                                if(not(emitted_ext.contains_key(pair.as_str()))) {
+                                    emitted_ext.insert(pair, true);
+                                    out.push_str("impl Extends<");
+                                    out.push_str(tname.as_str());
+                                    out.push_str("> for ");
+                                    out.push_str(sname.as_str());
+                                    out.push_str(" {}\n")
+                                };
+                            };
+                    }
+                };
+            };
+    };
+
+    out
+}

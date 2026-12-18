@@ -1,0 +1,6 @@
+target/
+gen/target/
+.glorious-cache/
+gen/.glorious-cache/
+Glorious.lock
+gen/Glorious.lock
