@@ -23,7 +23,7 @@ use covey_window::{Window, WindowWorld, WindowLoop, Flow, Framebuffer, FrameTick
     MouseButton, KeyCode as WinKeyCode, WindowBackend, Entity as WinEntity};
 use covey_ui::layout::{Rect, Color, TextMeasure, monospace_measure};
 use covey_ui::ui::{UiApp, RawInput, KeyCode as UiKeyCode};
-use covey_ui::raster::{Canvas, GlyphCache, paint_cmds_damaged, paint_cmds_full};
+use covey_ui_software::raster::{Canvas, GlyphCache, paint_cmds_damaged, paint_cmds_full};
 
 // ---------------------------------------------------------------- ECS Schedule Labels
 

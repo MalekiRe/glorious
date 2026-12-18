@@ -7,6 +7,7 @@ description = "Persistent cryptographic identity, per-tab relay session keys, ze
 [dependencies]
 covey_math = { path = "../../covey/math" }
 covey_ui = { path = "../../covey/ui" }
+covey_ui_software = { path = "../../covey/ui_software" }
 nexus_net = { path = "../net" }
 iroh = { path = "../../iroh" }
 nexus_db = { path = "../db" }

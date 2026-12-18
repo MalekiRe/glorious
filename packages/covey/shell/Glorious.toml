@@ -8,3 +8,4 @@ description = "Unified Covey ECS + Window + UI plugins: algebraic-effect WindowB
 covey_ecs = { path = "../ecs" }
 covey_window = { path = "../window" }
 covey_ui = { path = "../ui" }
+covey_ui_software = { path = "../ui_software" }

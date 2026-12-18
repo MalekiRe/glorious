@@ -1,0 +1,310 @@
+// TBDR & Zero-Overdraw Frame Preparation (`covey_ui_vulkan::batch`):
+//
+// Transforms a `covey_ui::vector::VectorScene` into a GPU-optimal `PreparedFrame`:
+//   1. CPU-side opaque axis-aligned rectangle occlusion culling:
+//        Walks shapes top-to-bottom (highest `layer` first), tracks opaque non-curved
+//        rectangle occluders, and skips any lower shape completely covered by a higher
+//        opaque occluder — eliminating wasted tessellation & TBDR tiler/binner vertices!
+//   2. Splits surviving geometry into two zero-overdraw depth-sorted passes:
+//        - `opaque_spans`:      `a == 255` sorted FRONT-TO-BACK (descending `layer`)
+//                               for 100% hardware Early-Z / HSR rejection!
+//        - `translucent_spans`: `0 < a < 255` sorted BACK-TO-FRONT (ascending `layer`)
+//                               with depth test enabled (rejected behind opaque panels!)
+//   3. Packs vertices into 16-byte `GpuVertex2D { x, y, z, rgba }` (4x smaller than
+//      unpacked float4 color, minimizing TBDR tile-binner memory bandwidth).
+//   4. Coalesces adjacent draw spans with identical scissor rectangles into single draws.
+
+use std::vec::{Vec};
+use std::intrinsics::{int_or, int_shl};
+use covey_ui::layout::{Rect, Color};
+use covey_ui::vector::{VectorScene, VectorShape, PathCmd};
+use covey_ui::tessellate::{PolygonMesh, TessellateConfig, tessellate_scene};
+
+/// Compact 16-byte GPU vertex (`VK_FORMAT_R32G32B32_SFLOAT` + `VK_FORMAT_R8G8B8A8_UNORM`).
+#[repr(C)]
+pub struct GpuVertex2D {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub rgba: u32
+}
+impl Use<[0, *]> for GpuVertex2D {}
+
+pub struct GpuDrawSpan {
+    pub index_start: u32,
+    pub index_count: u32,
+    pub scissor: Rect
+}
+impl Use<[0, *]> for GpuDrawSpan {}
+
+pub struct FrameStats {
+    pub input_shapes: usize,
+    pub culled_shapes: usize,
+    pub opaque_triangles: usize,
+    pub translucent_triangles: usize,
+    pub opaque_draws: usize,
+    pub translucent_draws: usize,
+    pub vertex_count: usize
+}
+impl Use<[0, *]> for FrameStats {}
+
+pub struct PreparedFrame {
+    pub width: f32,
+    pub height: f32,
+    pub clear: Color,
+    pub vertices: Vec<GpuVertex2D>,
+    pub opaque_indices: Vec<u32>,
+    pub translucent_indices: Vec<u32>,
+    pub opaque_spans: Vec<GpuDrawSpan>,
+    pub translucent_spans: Vec<GpuDrawSpan>,
+    pub preview_z: f32,
+    pub stats: FrameStats
+}
+
+pub fn pack_rgba8(c: Color) -> u32 {
+    let r = c.r as i64;
+    let g = int_shl(c.g as i64, 8);
+    let b = int_shl(c.b as i64, 16);
+    let a = int_shl(c.a as i64, 24);
+    int_or(int_or(r, g), int_or(b, a)) as u32
+}
+
+fn rect_contains(outer: Rect, inner: Rect) -> Bool {
+    inner.x >= outer.x and { inner.y >= outer.y }
+        and { inner.x + inner.width <= outer.x + outer.width }
+        and { inner.y + inner.height <= outer.y + outer.height }
+}
+
+fn rect_intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = if(a.x > b.x) { a.x } else { b.x };
+    let y0 = if(a.y > b.y) { a.y } else { b.y };
+    let ax1 = a.x + a.width;
+    let ay1 = a.y + a.height;
+    let bx1 = b.x + b.width;
+    let by1 = b.y + b.height;
+    let x1 = if(ax1 < bx1) { ax1 } else { bx1 };
+    let y1 = if(ay1 < by1) { ay1 } else { by1 };
+    let w = if(x1 > x0) { x1 - x0 } else { 0.0f32 };
+    let h = if(y1 > y0) { y1 - y0 } else { 0.0f32 };
+    Rect::new(x0, y0, w, h)
+}
+
+/// Checks if a `VectorShape` is a single solid axis-aligned rectangle (safe opaque occluder).
+fn shape_is_solid_rect(scene: &VectorScene, s: &VectorShape) -> Bool {
+    if(s.color.a != 255u8 or { s.cmd_len != 5usize }) { return(false, @shape_is_solid_rect) };
+    // Exact 5-cmd rect contour: MoveTo, LineTo, LineTo, LineTo, Close (no QuadTo, no holes)
+    let c0 = scene.cmds[s.cmd_start];
+    let c1 = scene.cmds[s.cmd_start + 1];
+    let c2 = scene.cmds[s.cmd_start + 2];
+    let c3 = scene.cmds[s.cmd_start + 3];
+    let c4 = scene.cmds[s.cmd_start + 4];
+    let ok0 = match(c0) { PathCmd::MoveTo { x: _, y: _ } => true, _ => false };
+    let ok1 = match(c1) { PathCmd::LineTo { x: _, y: _ } => true, _ => false };
+    let ok2 = match(c2) { PathCmd::LineTo { x: _, y: _ } => true, _ => false };
+    let ok3 = match(c3) { PathCmd::LineTo { x: _, y: _ } => true, _ => false };
+    let ok4 = match(c4) { PathCmd::Close => true, _ => false };
+    ok0 and { ok1 } and { ok2 } and { ok3 } and { ok4 }
+}
+
+fn push_coalesced_span(
+    spans: &mut Vec<GpuDrawSpan>,
+    idx_start: u32,
+    idx_count: u32,
+    scissor: Rect
+) {
+    if(idx_count == 0u32) { return((), @push_coalesced_span) };
+    let n = spans.len();
+    if(n > 0usize) {
+        let last = &mut spans[n - 1];
+        if(last.scissor == scissor and { last.index_start + last.index_count == idx_start }) {
+            last.index_count = last.index_count + idx_count;
+            return((), @push_coalesced_span)
+        }
+    };
+    Vec::push(
+        spans,
+        GpuDrawSpan {
+            index_start: idx_start,
+            index_count: idx_count,
+            scissor: scissor
+        }
+    )
+}
+
+/// Converts a `VectorScene` into a TBDR-optimized, occlusion-culled, Early-Z depth-sorted `PreparedFrame`.
+pub fn prepare_frame(scene: &VectorScene, tolerance: f32) -> PreparedFrame {
+    let n_shapes = scene.shapes.len();
+    let viewport = Rect::new(0.0f32, 0.0f32, scene.width, scene.height);
+
+    // 1. CPU-side opaque-rect occlusion culling (walk top-to-bottom: highest layer first).
+    let mut keep: Vec<u8> = Vec::with_capacity(n_shapes);
+    for(0..n_shapes) { _ => Vec::push(&mut keep, 1u8) };
+
+    let mut occluders: Vec<Rect> = Vec::new();
+    let mut culled = 0usize;
+    let mut max_layer = 1u32;
+
+    for(0..n_shapes) {
+        k =>
+            let idx = n_shapes - 1 - k;
+            let sh = &scene.shapes[idx];
+            if(sh.layer > max_layer) { max_layer = sh.layer };
+            let eff_bounds = rect_intersect(rect_intersect(sh.bounds, sh.clip), viewport);
+            if(Rect::is_empty(eff_bounds) or { sh.color.a == 0u8 }) {
+                keep[idx] = 0u8;
+                culled = culled + 1
+            } else {
+                let mut occluded = false;
+                for(0..occluders.len()) {
+                    oi => if(rect_contains(occluders[oi], eff_bounds)) { occluded = true };
+                };
+                if(occluded) {
+                    keep[idx] = 0u8;
+                    culled = culled + 1
+                } else if(shape_is_solid_rect(scene, sh)) {
+                    Vec::push(&mut occluders, eff_bounds)
+                } else { () }
+            }
+    };
+
+    // 2. Build filtered VectorScene with only visible shapes (skipping clear quad — handled by TBDR LOAD_OP_CLEAR!)
+    let mut filtered_cmds: Vec<PathCmd> = Vec::new();
+    let mut filtered_shapes: Vec<VectorShape> = Vec::new();
+    for(0..n_shapes) {
+        i =>
+            if(keep[i] != 0u8) {
+                let mut sh = scene.shapes[i];
+                let new_start = filtered_cmds.len();
+                for(0..sh.cmd_len) {
+                    ci => Vec::push(&mut filtered_cmds, scene.cmds[sh.cmd_start + ci])
+                };
+                sh.cmd_start = new_start;
+                Vec::push(&mut filtered_shapes, sh)
+            };
+    };
+
+    let mut filtered = VectorScene::new();
+    filtered.width = scene.width;
+    filtered.height = scene.height;
+    filtered.clear = Color::transparent(); // Clear color is handled by VkAttachmentLoadOp::CLEAR (zero overdraw!)
+    filtered.cmds = filtered_cmds;
+    filtered.shapes = filtered_shapes;
+
+    // 3. Tessellate visible shapes via Covey's reference tessellator
+    let mut mesh = PolygonMesh::new();
+    let cfg = TessellateConfig {
+        tolerance: tolerance,
+        clip_geometry: false,
+        emit_clear_quad: false
+    };
+    tessellate_scene(&filtered, cfg, &mut mesh);
+
+    // 4. Pack compact 16-byte GPU vertices with monotonic depth:
+    //    Higher `layer` -> smaller `z` in (0.0, 1.0) so `CompareOp::LESS` rejects occluded fragments!
+    let inv_depth_span = 1.0f32 / ((max_layer + 2u32) as f32);
+    let mut gpu_verts: Vec<GpuVertex2D> = Vec::with_capacity(mesh.vertices.len());
+    for(0..mesh.vertices.len()) {
+        vi =>
+            let v = mesh.vertices[vi];
+            let z = 1.0f32 - ((v.layer + 1u32) as f32) * inv_depth_span;
+            Vec::push(
+                &mut gpu_verts,
+                GpuVertex2D {
+                    x: v.x,
+                    y: v.y,
+                    z: z,
+                    rgba: pack_rgba8(v.color)
+                }
+            )
+    };
+
+    // Track base_max_layer (highest layer with z_index <= 0) so an embedded GPU preview
+    // texture sits cleanly above normal UI and below floating popups via Early-Z!
+    let mut base_max_layer = 0u32;
+    for(0..n_shapes) {
+        i =>
+            let s = scene.shapes[i];
+            if(s.z_index <= 0i32 and { s.layer > base_max_layer }) {
+                base_max_layer = s.layer
+            };
+    };
+    let preview_z = 1.0f32 - ((base_max_layer as f32) + 1.5f32) * inv_depth_span;
+
+    // 5. Partition batches into:
+    //    - Opaque (`a == 255`) emitted FRONT-TO-BACK (reverse batch order = descending layer!)
+    //    - Translucent (`0 < a < 255`) emitted BACK-TO-FRONT (forward batch order = ascending layer!)
+    let mut opaque_indices: Vec<u32> = Vec::new();
+    let mut translucent_indices: Vec<u32> = Vec::new();
+    let mut opaque_spans: Vec<GpuDrawSpan> = Vec::new();
+    let mut translucent_spans: Vec<GpuDrawSpan> = Vec::new();
+
+    let n_batches = mesh.batches.len();
+
+    // Opaque pass: reverse order (front-to-back!) for maximum hardware Early-Z rejection
+    for(0..n_batches) {
+        k =>
+            let b = mesh.batches[n_batches - 1 - k];
+            let s0 = opaque_indices.len() as u32;
+            let tri_count = (b.index_count as usize) / 3usize;
+            for(0..tri_count) {
+                t =>
+                    let base = (b.index_start as usize) + t * 3usize;
+                    let i0 = mesh.indices[base];
+                    let i1 = mesh.indices[base + 1];
+                    let i2 = mesh.indices[base + 2];
+                    if(mesh.vertices[i0 as usize].color.a == 255u8) {
+                        Vec::push(&mut opaque_indices, i0);
+                        Vec::push(&mut opaque_indices, i1);
+                        Vec::push(&mut opaque_indices, i2)
+                    };
+            };
+            let added = (opaque_indices.len() as u32) - s0;
+            push_coalesced_span(&mut opaque_spans, s0, added, b.clip)
+    };
+
+    // Translucent pass: forward order (back-to-front!) with depth test enabled against opaque depth
+    for(0..n_batches) {
+        k =>
+            let b = mesh.batches[k];
+            let s0 = translucent_indices.len() as u32;
+            let tri_count = (b.index_count as usize) / 3usize;
+            for(0..tri_count) {
+                t =>
+                    let base = (b.index_start as usize) + t * 3usize;
+                    let i0 = mesh.indices[base];
+                    let i1 = mesh.indices[base + 1];
+                    let i2 = mesh.indices[base + 2];
+                    let alpha = mesh.vertices[i0 as usize].color.a;
+                    if(alpha > 0u8 and { alpha < 255u8 }) {
+                        Vec::push(&mut translucent_indices, i0);
+                        Vec::push(&mut translucent_indices, i1);
+                        Vec::push(&mut translucent_indices, i2)
+                    };
+            };
+            let added = (translucent_indices.len() as u32) - s0;
+            push_coalesced_span(&mut translucent_spans, s0, added, b.clip)
+    };
+
+    let stats = FrameStats {
+        input_shapes: n_shapes,
+        culled_shapes: culled,
+        opaque_triangles: opaque_indices.len() / 3usize,
+        translucent_triangles: translucent_indices.len() / 3usize,
+        opaque_draws: opaque_spans.len(),
+        translucent_draws: translucent_spans.len(),
+        vertex_count: gpu_verts.len()
+    };
+
+    PreparedFrame {
+        width: scene.width,
+        height: scene.height,
+        clear: scene.clear,
+        vertices: gpu_verts,
+        opaque_indices: opaque_indices,
+        translucent_indices: translucent_indices,
+        opaque_spans: opaque_spans,
+        translucent_spans: translucent_spans,
+        preview_z: preview_z,
+        stats: stats
+    }
+}

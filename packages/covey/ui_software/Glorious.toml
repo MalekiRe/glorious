@@ -1,0 +1,12 @@
+[package]
+name = "covey_ui_software"
+version = "0.1.0"
+entry = "lib.glorious"
+description = "Covey UI Software Backend: ARGB8888 SIMD SDF + scanline winding rasterizer and LRU glyph cache"
+
+[dependencies]
+covey_ui = { path = "../ui" }
+
+[[test]]
+name = "tests"
+entry = "tests.glorious"

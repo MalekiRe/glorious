@@ -1,0 +1,3002 @@
+// Win32 Vulkan 1.4 Swapchain Presenter + Zero-Copy D3D11 External Memory Preview
+// (`covey_ui_vulkan::present`).
+//
+// Renders `covey_ui::vector::VectorScene` directly to a native Win32 `HWND` via
+// `VK_KHR_win32_surface` + `VK_KHR_swapchain` in a single TBDR-optimal `VkRenderPass`:
+//   - Transient `D16_UNORM` depth (`TRANSIENT_ATTACHMENT`, `STORE_OP_DONT_CARE`)
+//   - Opaque UI pass (front-to-back, Early-Z)
+//   - Zero-copy WGC preview quad imported via `VK_KHR_external_memory_win32`
+//     (`D3D11_TEXTURE` NT HANDLE -> `VkImage`) at `z = frame.preview_z` so floating
+//     UI popups automatically occlude the preview via hardware Early-Z!
+//   - Translucent UI pass (back-to-front, depth-tested)
+
+use std::vec::{Vec};
+use std::intrinsics::{int_and, int_shl};
+use covey_ui::layout::{Rect};
+use covey_ui::vector::{VectorScene};
+use vulkan::raw::{API_VERSION_1_2, VkResult, DeviceSize, PhysicalDevice, Queue, CommandBuffer,
+    PipelineCache, Format, ColorSpaceKHR, SampleCountFlags, AttachmentLoadOp, AttachmentStoreOp,
+    ImageLayout, PipelineBindPoint, AttachmentDescription, AttachmentReference, SubpassDescription,
+    SubpassDependency, RenderPassCreateInfo, PipelineLayoutCreateInfo, PushConstantRange,
+    ShaderStageFlags, PipelineShaderStageCreateInfo, VertexInputBindingDescription,
+    VertexInputAttributeDescription, VertexInputRate, PipelineVertexInputStateCreateInfo,
+    PipelineInputAssemblyStateCreateInfo, PrimitiveTopology, PipelineViewportStateCreateInfo,
+    PipelineRasterizationStateCreateInfo, PolygonMode, CullModeFlags, FrontFace,
+    PipelineMultisampleStateCreateInfo, PipelineDepthStencilStateCreateInfo, CompareOp,
+    PipelineColorBlendAttachmentState, PipelineColorBlendStateCreateInfo, ColorComponentFlags,
+    BlendFactor, BlendOp, PipelineDynamicStateCreateInfo, DynamicState, GraphicsPipelineCreateInfo,
+    ApplicationInfo, InstanceCreateInfo, DeviceQueueCreateInfo, DeviceCreateInfo, QueueFlags,
+    CommandPoolCreateInfo, CommandPoolCreateFlags, CommandBufferAllocateInfo, CommandBufferLevel,
+    CommandBufferBeginInfo, CommandBufferUsageFlags, RenderPassBeginInfo, SubpassContents,
+    ClearValue, FenceCreateInfo, FenceCreateFlags, SemaphoreCreateInfo, BufferCreateInfo,
+    BufferUsageFlags, SharingMode, MemoryAllocateInfo, MemoryPropertyFlags, ImageCreateInfo,
+    ImageType, ImageTiling, ImageUsageFlags, ImageAspectFlags, ImageViewCreateInfo, ImageViewType,
+    FramebufferCreateInfo, Viewport, Rect2D, Offset2D, Extent2D, Extent3D, IndexType, SubmitInfo,
+    PresentInfoKHR, PhysicalDeviceMemoryProperties, PhysicalDeviceType, PhysicalDeviceProperties2,
+    PhysicalDeviceIDProperties, PipelineStageFlags, AccessFlags, DependencyFlags,
+    ImageMemoryBarrier, ImageSubresourceRange, Win32SurfaceCreateInfoKHR, SwapchainCreateInfoKHR,
+    CompositeAlphaFlagsKHR, PresentModeKHR, SurfaceKHR, SwapchainKHR, Image, ImageView, Framebuffer,
+    DeviceMemory, DescriptorSet, Buffer, Pipeline, PipelineLayout, DescriptorSetLayout,
+    DescriptorPool, DescriptorSetLayoutBinding, DescriptorSetLayoutCreateInfo, DescriptorType,
+    DescriptorPoolSize, DescriptorPoolCreateInfo, DescriptorImageInfo, DescriptorBufferInfo,
+    WriteDescriptorSet, SamplerCreateInfo, Filter, SamplerMipmapMode, SamplerAddressMode,
+    ExternalMemoryImageCreateInfo, ExternalMemoryHandleTypeFlags, ImportMemoryWin32HandleInfoKHR,
+    MemoryDedicatedAllocateInfo, VK_SUBPASS_EXTERNAL, VK_QUEUE_FAMILY_IGNORED, Handle, push_next,
+    ref_addr, mut_addr, slice_addr};
+use vulkan::safe::{VkEntry, VkInstance, VkDevice, VkSurfaceKHR, VkRenderPass, VkPipelineLayout,
+    VkPipeline, VkDescriptorSetLayout, VkDescriptorPool, VkSampler, VkCommandPool, VkFence,
+    VkSemaphore, VkBuffer, VkDeviceMemory, VkImage, VkImageView, Primary, GraphicsQueue, vk_try,
+    find_memory_type, upload_to_memory, record_commands, with_render_pass};
+use super::spirv::{ui_vert_spirv, ui_frag_spirv, tex_vert_spirv, tex_frag_spirv, slug_vert_spirv,
+    slug_frag_spirv};
+use super::batch::{GpuVertex2D, PreparedFrame, prepare_frame};
+use super::slug::{SlugFontCache, SlugFrame};
+
+#[repr(C)]
+struct TwoViews {
+    a: u64,
+    b: u64
+}
+impl Use<[0, *]> for TwoViews {}
+
+#[repr(C)]
+struct ThreeViews {
+    a: u64,
+    b: u64,
+    c: u64
+}
+impl Use<[0, *]> for ThreeViews {}
+
+#[repr(C)]
+struct ViewportPush {
+    inv_w: f32,
+    inv_h: f32
+}
+impl Use<[0, *]> for ViewportPush {}
+
+#[repr(C)]
+struct TexQuadPush {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    inv_w: f32,
+    inv_h: f32,
+    z: f32,
+    pad: f32
+}
+impl Use<[0, *]> for TexQuadPush {}
+
+/// Optional screen-preview quad to draw directly inside the Vulkan UI render pass.
+pub struct PreviewQuad {
+    pub active: Bool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32
+}
+impl Use<[0, *]> for PreviewQuad {}
+
+impl PreviewQuad {
+    pub fn none() -> Self {
+        Self { active: false, x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    }
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { active: true, x: x, y: y, w: w, h: h }
+    }
+}
+
+/// Linear `Use<[1, 1]>` Win32 Vulkan Swapchain + Direct WGC External-Memory Presenter.
+pub struct VulkanWin32Presenter {
+    entry: VkEntry,
+    instance: VkInstance,
+    surface: VkSurfaceKHR,
+    physical_device: PhysicalDevice,
+    mem_props: PhysicalDeviceMemoryProperties,
+    device: VkDevice,
+    queue: Queue,
+    queue_family: u32,
+    surface_format: Format,
+    surface_color_space: ColorSpaceKHR,
+    present_mode: PresentModeKHR,
+    msaa_samples: SampleCountFlags,
+    has_ext_mem_win32: Bool,
+    render_pass: VkRenderPass,
+    ui_layout: VkPipelineLayout,
+    opaque_pipeline: VkPipeline,
+    translucent_pipeline: VkPipeline,
+    tex_dsl: VkDescriptorSetLayout,
+    tex_pool: VkDescriptorPool,
+    tex_set: DescriptorSet,
+    tex_sampler: VkSampler,
+    tex_layout: VkPipelineLayout,
+    tex_pipeline: VkPipeline,
+    cmd_pool: VkCommandPool,
+    cmd_buf: CommandBuffer,
+    in_flight: VkFence,
+    img_avail: VkSemaphore,
+    render_done: VkSemaphore,
+    vbo: VkBuffer,
+    vbo_mem: VkDeviceMemory,
+    ibo: VkBuffer,
+    ibo_mem: VkDeviceMemory,
+    max_vertices: usize,
+    max_indices: usize,
+    curve_tolerance: f32,
+    // Swapchain resources (raw handles so Vec + resize work cleanly; freed in destroy_swapchain_res)
+    swapchain: SwapchainKHR,
+    sc_width: u32,
+    sc_height: u32,
+    sc_dirty: Bool,
+    sc_imgs: Vec<Image>,
+    sc_views: Vec<ImageView>,
+    sc_framebuffers: Vec<Framebuffer>,
+    sc_render_done: Vec<vulkan::raw::Semaphore>,
+    last_img_idx: u32,
+    depth_img: Image,
+    depth_mem: DeviceMemory,
+    depth_view: ImageView,
+    msaa_img: Image,
+    msaa_mem: DeviceMemory,
+    msaa_view: ImageView,
+    // Imported D3D11 WGC shared texture (zero-copy GPU memory!)
+    ext_gen: u64,
+    ext_w: u32,
+    ext_h: u32,
+    ext_img: Image,
+    ext_mem: DeviceMemory,
+    ext_view: ImageView,
+    ext_needs_transition: Bool,
+    // Slug GPU quadratic-Bezier text resources (static SSBOs + per-frame 2-tri-per-glyph quads)
+    slug_dsl: DescriptorSetLayout,
+    slug_pool: DescriptorPool,
+    slug_set: DescriptorSet,
+    slug_layout: PipelineLayout,
+    slug_pipeline: Pipeline,
+    slug_glyph_buf: Buffer,
+    slug_glyph_mem: DeviceMemory,
+    slug_band_buf: Buffer,
+    slug_band_mem: DeviceMemory,
+    slug_curve_buf: Buffer,
+    slug_curve_mem: DeviceMemory,
+    slug_vbo: Buffer,
+    slug_vbo_mem: DeviceMemory,
+    slug_ibo: Buffer,
+    slug_ibo_mem: DeviceMemory,
+    slug_cache_version: u64
+}
+impl Use<[1, 1]> for VulkanWin32Presenter {}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if(v < lo) { lo } else if(v > hi) { hi } else { v }
+}
+
+fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if(v < lo) { lo } else if(v > hi) { hi } else { v }
+}
+
+fn rect_to_scissor(r: Rect, fb_w: u32, fb_h: u32) -> Rect2D {
+    let x0 = clamp_i32(r.x as i32, 0i32, fb_w as i32);
+    let y0 = clamp_i32(r.y as i32, 0i32, fb_h as i32);
+    let x1 = clamp_i32((r.x + r.width + 0.5f32) as i32, x0, fb_w as i32);
+    let y1 = clamp_i32((r.y + r.height + 0.5f32) as i32, y0, fb_h as i32);
+    let mut sc = Rect2D::zeroed();
+    sc.offset = Offset2D { x: x0, y: y0 };
+    sc.extent = Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 };
+    sc
+}
+
+fn ext_name_matches(arr: &[i8; 256], target: &str) -> Bool {
+    let tb = target.as_bytes();
+    if(tb.len() >= 256usize) { return(false, @ext_name_matches) };
+    for(0..tb.len()) {
+        i =>
+            if((arr[i] as u8) != tb[i]) { return(false, @ext_name_matches) };
+    };
+    arr[tb.len()] == 0i8
+}
+
+fn device_supports_ext(inst: &VkInstance, pd: PhysicalDevice, name: &str) -> Bool {
+    match(inst.enumerate_device_extension_properties(pd)) {
+        Ok(exts) =>
+            for(0..exts.len()) {
+                i =>
+                    if(ext_name_matches(&exts[i].extension_name, name)) {
+                        return(true, @device_supports_ext)
+                    };
+            };
+            false,
+        Err(_) => false
+    }
+}
+
+fn create_present_render_pass(
+    dev: &VkDevice,
+    color_format: Format,
+    samples: SampleCountFlags
+) -> Result<VkRenderPass, VkResult> {
+    let use_msaa = samples != SampleCountFlags::E_1;
+
+    let mut color_att = AttachmentDescription::zeroed();
+    color_att.format = color_format;
+    color_att.samples = samples;
+    color_att.load_op = AttachmentLoadOp::CLEAR;
+    color_att.store_op = if(use_msaa) { AttachmentStoreOp::DONT_CARE } else {
+        AttachmentStoreOp::STORE
+    };
+    color_att.stencil_load_op = AttachmentLoadOp::DONT_CARE;
+    color_att.stencil_store_op = AttachmentStoreOp::DONT_CARE;
+    color_att.initial_layout = ImageLayout::UNDEFINED;
+    color_att.final_layout = if(use_msaa) { ImageLayout::COLOR_ATTACHMENT_OPTIMAL } else {
+        ImageLayout::PRESENT_SRC_KHR
+    };
+
+    let mut depth_att = AttachmentDescription::zeroed();
+    depth_att.format = Format::D16_UNORM;
+    depth_att.samples = samples;
+    depth_att.load_op = AttachmentLoadOp::CLEAR;
+    depth_att.store_op = AttachmentStoreOp::DONT_CARE;
+    depth_att.stencil_load_op = AttachmentLoadOp::DONT_CARE;
+    depth_att.stencil_store_op = AttachmentStoreOp::DONT_CARE;
+    depth_att.initial_layout = ImageLayout::UNDEFINED;
+    depth_att.final_layout = ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    let mut resolve_att = AttachmentDescription::zeroed();
+    resolve_att.format = color_format;
+    resolve_att.samples = SampleCountFlags::E_1;
+    resolve_att.load_op = AttachmentLoadOp::DONT_CARE;
+    resolve_att.store_op = AttachmentStoreOp::STORE;
+    resolve_att.stencil_load_op = AttachmentLoadOp::DONT_CARE;
+    resolve_att.stencil_store_op = AttachmentStoreOp::DONT_CARE;
+    resolve_att.initial_layout = ImageLayout::UNDEFINED;
+    resolve_att.final_layout = ImageLayout::PRESENT_SRC_KHR;
+
+    let mut color_ref = AttachmentReference::zeroed();
+    color_ref.attachment = 0u32;
+    color_ref.layout = ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+
+    let mut depth_ref = AttachmentReference::zeroed();
+    depth_ref.attachment = 1u32;
+    depth_ref.layout = ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    let mut resolve_ref = AttachmentReference::zeroed();
+    resolve_ref.attachment = 2u32;
+    resolve_ref.layout = ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+
+    let mut subpass = SubpassDescription::zeroed();
+    subpass.pipeline_bind_point = PipelineBindPoint::GRAPHICS;
+    subpass.color_attachment_count = 1u32;
+    subpass.p_color_attachments = ref_addr(&color_ref);
+    subpass.p_depth_stencil_attachment = ref_addr(&depth_ref);
+    if(use_msaa) {
+        subpass.p_resolve_attachments = ref_addr(&resolve_ref)
+    };
+
+    let mut dep = SubpassDependency::zeroed();
+    dep.src_subpass = VK_SUBPASS_EXTERNAL;
+    dep.dst_subpass = 0u32;
+    dep.src_stage_mask = PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        | PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+    dep.dst_stage_mask = PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        | PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+    dep.src_access_mask = AccessFlags::EMPTY;
+    dep.dst_access_mask = AccessFlags::COLOR_ATTACHMENT_WRITE
+        | AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+    let subpasses: [SubpassDescription; 1] = [subpass];
+    let deps: [SubpassDependency; 1] = [dep];
+    if(use_msaa) {
+        let attachments: [AttachmentDescription; 3] = [color_att, depth_att, resolve_att];
+        let rp_info = RenderPassCreateInfo::new()
+            .with_attachments(&attachments)
+            .with_subpasses(&subpasses)
+            .with_dependencies(&deps);
+        dev.create_render_pass(&rp_info)
+    } else {
+        let attachments: [AttachmentDescription; 2] = [color_att, depth_att];
+        let rp_info = RenderPassCreateInfo::new()
+            .with_attachments(&attachments)
+            .with_subpasses(&subpasses)
+            .with_dependencies(&deps);
+        dev.create_render_pass(&rp_info)
+    }
+}
+
+fn create_ui_pipeline(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    layout: &VkPipelineLayout,
+    vs: &vulkan::safe::VkShaderModule,
+    fs: &vulkan::safe::VkShaderModule,
+    samples: SampleCountFlags,
+    depth_write: Bool,
+    enable_blend: Bool
+) -> Result<VkPipeline, VkResult> {
+    let entry_name = "main\0";
+    let name_ptr = ref_addr(&entry_name.as_bytes()[0]);
+
+    let mut vs_stage = PipelineShaderStageCreateInfo::new();
+    vs_stage.stage = ShaderStageFlags::VERTEX;
+    vs_stage.module = vs.raw();
+    vs_stage.p_name = name_ptr;
+
+    let mut fs_stage = PipelineShaderStageCreateInfo::new();
+    fs_stage.stage = ShaderStageFlags::FRAGMENT;
+    fs_stage.module = fs.raw();
+    fs_stage.p_name = name_ptr;
+
+    let stages: [PipelineShaderStageCreateInfo; 2] = [vs_stage, fs_stage];
+
+    let mut binding = VertexInputBindingDescription::zeroed();
+    binding.binding = 0u32;
+    binding.stride = 16u32;
+    binding.input_rate = VertexInputRate::VERTEX;
+
+    let mut attr_pos = VertexInputAttributeDescription::zeroed();
+    attr_pos.location = 0u32;
+    attr_pos.binding = 0u32;
+    attr_pos.format = Format::R32G32B32_SFLOAT;
+    attr_pos.offset = 0u32;
+
+    let mut attr_col = VertexInputAttributeDescription::zeroed();
+    attr_col.location = 1u32;
+    attr_col.binding = 0u32;
+    attr_col.format = Format::R8G8B8A8_UNORM;
+    attr_col.offset = 12u32;
+
+    let bindings: [VertexInputBindingDescription; 1] = [binding];
+    let attrs: [VertexInputAttributeDescription; 2] = [attr_pos, attr_col];
+    let vi = PipelineVertexInputStateCreateInfo::new()
+        .with_vertex_binding_descriptions(&bindings)
+        .with_vertex_attribute_descriptions(&attrs);
+
+    let mut ia = PipelineInputAssemblyStateCreateInfo::new();
+    ia.topology = PrimitiveTopology::TRIANGLE_LIST;
+
+    let mut vp_state = PipelineViewportStateCreateInfo::new();
+    vp_state.viewport_count = 1u32;
+    vp_state.scissor_count = 1u32;
+
+    let mut rast = PipelineRasterizationStateCreateInfo::new();
+    rast.polygon_mode = PolygonMode::FILL;
+    rast.cull_mode = CullModeFlags::NONE;
+    rast.front_face = FrontFace::CLOCKWISE;
+    rast.line_width = 1.0f32;
+
+    let mut ms = PipelineMultisampleStateCreateInfo::new();
+    ms.rasterization_samples = samples;
+
+    let mut ds = PipelineDepthStencilStateCreateInfo::new();
+    ds.depth_test_enable = 1u32;
+    ds.depth_write_enable = if(depth_write) { 1u32 } else { 0u32 };
+    ds.depth_compare_op = CompareOp::LESS;
+
+    let mut cb_att = PipelineColorBlendAttachmentState::zeroed();
+    cb_att.color_write_mask = ColorComponentFlags::R | ColorComponentFlags::G
+        | ColorComponentFlags::B | ColorComponentFlags::A;
+    if(enable_blend) {
+        cb_att.blend_enable = 1u32;
+        cb_att.src_color_blend_factor = BlendFactor::SRC_ALPHA;
+        cb_att.dst_color_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+        cb_att.color_blend_op = BlendOp::ADD;
+        cb_att.src_alpha_blend_factor = BlendFactor::ONE;
+        cb_att.dst_alpha_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+        cb_att.alpha_blend_op = BlendOp::ADD
+    };
+    let cb_atts: [PipelineColorBlendAttachmentState; 1] = [cb_att];
+    let cb = PipelineColorBlendStateCreateInfo::new().with_attachments(&cb_atts);
+
+    let dyn_states: [DynamicState; 2] = [DynamicState::VIEWPORT, DynamicState::SCISSOR];
+    let dyn_info = PipelineDynamicStateCreateInfo::new().with_dynamic_states(&dyn_states);
+
+    let mut gp = GraphicsPipelineCreateInfo::new().with_stages(&stages);
+    gp.p_vertex_input_state = ref_addr(&vi);
+    gp.p_input_assembly_state = ref_addr(&ia);
+    gp.p_viewport_state = ref_addr(&vp_state);
+    gp.p_rasterization_state = ref_addr(&rast);
+    gp.p_multisample_state = ref_addr(&ms);
+    gp.p_depth_stencil_state = ref_addr(&ds);
+    gp.p_color_blend_state = ref_addr(&cb);
+    gp.p_dynamic_state = ref_addr(&dyn_info);
+    gp.layout = layout.raw();
+    gp.render_pass = rp.raw();
+    gp.subpass = 0u32;
+
+    dev.create_graphics_pipeline(PipelineCache::null(), &gp)
+}
+
+fn create_tex_pipeline(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    layout: &VkPipelineLayout,
+    vs: &vulkan::safe::VkShaderModule,
+    fs: &vulkan::safe::VkShaderModule,
+    samples: SampleCountFlags
+) -> Result<VkPipeline, VkResult> {
+    let entry_name = "main\0";
+    let name_ptr = ref_addr(&entry_name.as_bytes()[0]);
+
+    let mut vs_stage = PipelineShaderStageCreateInfo::new();
+    vs_stage.stage = ShaderStageFlags::VERTEX;
+    vs_stage.module = vs.raw();
+    vs_stage.p_name = name_ptr;
+
+    let mut fs_stage = PipelineShaderStageCreateInfo::new();
+    fs_stage.stage = ShaderStageFlags::FRAGMENT;
+    fs_stage.module = fs.raw();
+    fs_stage.p_name = name_ptr;
+
+    let stages: [PipelineShaderStageCreateInfo; 2] = [vs_stage, fs_stage];
+
+    // No vertex buffer — procedural 4-vertex TRIANGLE_STRIP via gl_VertexIndex!
+    let vi = PipelineVertexInputStateCreateInfo::new();
+
+    let mut ia = PipelineInputAssemblyStateCreateInfo::new();
+    ia.topology = PrimitiveTopology::TRIANGLE_STRIP;
+
+    let mut vp_state = PipelineViewportStateCreateInfo::new();
+    vp_state.viewport_count = 1u32;
+    vp_state.scissor_count = 1u32;
+
+    let mut rast = PipelineRasterizationStateCreateInfo::new();
+    rast.polygon_mode = PolygonMode::FILL;
+    rast.cull_mode = CullModeFlags::NONE;
+    rast.front_face = FrontFace::CLOCKWISE;
+    rast.line_width = 1.0f32;
+
+    let mut ms = PipelineMultisampleStateCreateInfo::new();
+    ms.rasterization_samples = samples;
+
+    let mut ds = PipelineDepthStencilStateCreateInfo::new();
+    ds.depth_test_enable = 1u32;
+    ds.depth_write_enable = 1u32;
+    ds.depth_compare_op = CompareOp::LESS;
+
+    let mut cb_att = PipelineColorBlendAttachmentState::zeroed();
+    cb_att.color_write_mask = ColorComponentFlags::R | ColorComponentFlags::G
+        | ColorComponentFlags::B | ColorComponentFlags::A;
+    let cb_atts: [PipelineColorBlendAttachmentState; 1] = [cb_att];
+    let cb = PipelineColorBlendStateCreateInfo::new().with_attachments(&cb_atts);
+
+    let dyn_states: [DynamicState; 2] = [DynamicState::VIEWPORT, DynamicState::SCISSOR];
+    let dyn_info = PipelineDynamicStateCreateInfo::new().with_dynamic_states(&dyn_states);
+
+    let mut gp = GraphicsPipelineCreateInfo::new().with_stages(&stages);
+    gp.p_vertex_input_state = ref_addr(&vi);
+    gp.p_input_assembly_state = ref_addr(&ia);
+    gp.p_viewport_state = ref_addr(&vp_state);
+    gp.p_rasterization_state = ref_addr(&rast);
+    gp.p_multisample_state = ref_addr(&ms);
+    gp.p_depth_stencil_state = ref_addr(&ds);
+    gp.p_color_blend_state = ref_addr(&cb);
+    gp.p_dynamic_state = ref_addr(&dyn_info);
+    gp.layout = layout.raw();
+    gp.render_pass = rp.raw();
+    gp.subpass = 0u32;
+
+    dev.create_graphics_pipeline(PipelineCache::null(), &gp)
+}
+
+fn create_host_buffer(
+    dev: &VkDevice,
+    mem_props: &PhysicalDeviceMemoryProperties,
+    size: DeviceSize,
+    usage: BufferUsageFlags
+) -> Result<(VkBuffer, VkDeviceMemory), VkResult> {
+    let mut bi = BufferCreateInfo::new();
+    bi.size = size;
+    bi.usage = usage;
+    bi.sharing_mode = SharingMode::EXCLUSIVE;
+    let buf = vk_try(dev.create_buffer(&bi), @create_host_buffer);
+    let req = dev.get_buffer_memory_requirements(&buf);
+    match(find_memory_type(
+        mem_props,
+        req.memory_type_bits,
+        MemoryPropertyFlags::HOST_VISIBLE | MemoryPropertyFlags::HOST_COHERENT
+    )) {
+        None =>
+            dev.destroy_buffer(buf);
+            Err(VkResult::ERROR_OUT_OF_DEVICE_MEMORY),
+        Some(mtype) =>
+            let mut ai = MemoryAllocateInfo::new();
+            ai.allocation_size = req.size;
+            ai.memory_type_index = mtype;
+            match(dev.allocate_memory(&ai)) {
+                Err(e) =>
+                    dev.destroy_buffer(buf);
+                    Err(e),
+                Ok(mem) =>
+                    match(dev.bind_buffer_memory(&buf, &mem, 0u64)) {
+                        Ok(_) => Ok((buf, mem)),
+                        Err(e) =>
+                            dev.destroy_buffer(buf);
+                            dev.free_memory(mem);
+                            Err(e)
+                    }
+            }
+    }
+}
+
+fn create_ui_and_tex_pipelines(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    ui_layout: &VkPipelineLayout,
+    tex_layout: &VkPipelineLayout,
+    samples: SampleCountFlags
+) -> Result<(VkPipeline, VkPipeline, VkPipeline), VkResult> {
+    let vs_w = ui_vert_spirv();
+    let fs_w = ui_frag_spirv();
+    let tvs_w = tex_vert_spirv();
+    let tfs_w = tex_frag_spirv();
+
+    let vs = vk_try(dev.create_shader_module_words(vs_w.as_slice()), @create_ui_and_tex_pipelines);
+    match(dev.create_shader_module_words(fs_w.as_slice())) {
+        Err(e) => dev.destroy_shader_module(vs); Err(e),
+        Ok(fs) =>
+            match(create_ui_pipeline(dev, rp, ui_layout, &vs, &fs, samples, true, false)) {
+                Err(e) =>
+                    dev.destroy_shader_module(fs);
+                    dev.destroy_shader_module(vs);
+                    Err(e),
+                Ok(op_pipe) =>
+                    match(create_ui_pipeline(dev, rp, ui_layout, &vs, &fs, samples, false, true)) {
+                        Err(e) =>
+                            dev.destroy_pipeline(op_pipe);
+                            dev.destroy_shader_module(fs);
+                            dev.destroy_shader_module(vs);
+                            Err(e),
+                        Ok(tr_pipe) =>
+                            dev.destroy_shader_module(fs);
+                            dev.destroy_shader_module(vs);
+                            match(dev.create_shader_module_words(tvs_w.as_slice())) {
+                                Err(e) =>
+                                    dev.destroy_pipeline(tr_pipe);
+                                    dev.destroy_pipeline(op_pipe);
+                                    Err(e),
+                                Ok(tvs) =>
+                                    match(dev.create_shader_module_words(tfs_w.as_slice())) {
+                                        Err(e) =>
+                                            dev.destroy_shader_module(tvs);
+                                            dev.destroy_pipeline(tr_pipe);
+                                            dev.destroy_pipeline(op_pipe);
+                                            Err(e),
+                                        Ok(tfs) =>
+                                            let tr = create_tex_pipeline(
+                                                dev,
+                                                rp,
+                                                tex_layout,
+                                                &tvs,
+                                                &tfs,
+                                                samples
+                                            );
+                                            dev.destroy_shader_module(tfs);
+                                            dev.destroy_shader_module(tvs);
+                                            match(tr) {
+                                                Ok(tex_pipe) => Ok((op_pipe, tr_pipe, tex_pipe)),
+                                                Err(e) =>
+                                                    dev.destroy_pipeline(tr_pipe);
+                                                    dev.destroy_pipeline(op_pipe);
+                                                    Err(e)
+                                            }
+                                    }
+                            }
+                    }
+            }
+    }
+}
+
+fn create_host_buffer_raw(
+    dev: &VkDevice,
+    mem_props: &PhysicalDeviceMemoryProperties,
+    size: DeviceSize,
+    usage: BufferUsageFlags
+) -> Result<(Buffer, DeviceMemory), VkResult> {
+    let dt = dev.raw_table();
+    let raw_dev = dev.raw();
+    let mut bi = BufferCreateInfo::new();
+    bi.size = size;
+    bi.usage = usage;
+    bi.sharing_mode = SharingMode::EXCLUSIVE;
+    let mut buf = Buffer::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r1 = unsafe { dt.create_buffer(raw_dev, ref_addr(&bi), 0usize, mut_addr(&mut buf)) };
+    r1 else { e => return(Err(e), @create_host_buffer_raw) };
+
+    let mut req = vulkan::raw::MemoryRequirements::zeroed();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.get_buffer_memory_requirements(raw_dev, buf, mut_addr(&mut req)) };
+    let mtype = find_memory_type(
+        mem_props,
+        req.memory_type_bits,
+        MemoryPropertyFlags::HOST_VISIBLE | MemoryPropertyFlags::HOST_COHERENT
+    ) else {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.destroy_buffer(raw_dev, buf, 0usize) };
+        return(Err(VkResult::ERROR_OUT_OF_DEVICE_MEMORY), @create_host_buffer_raw)
+    };
+    let mut ai = MemoryAllocateInfo::new();
+    ai.allocation_size = req.size;
+    ai.memory_type_index = mtype;
+    let mut mem = DeviceMemory::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r2 = unsafe { dt.allocate_memory(raw_dev, ref_addr(&ai), 0usize, mut_addr(&mut mem)) };
+    r2 else {
+        e =>
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_buffer(raw_dev, buf, 0usize) };
+            return(Err(e), @create_host_buffer_raw)
+    };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r3 = unsafe { dt.bind_buffer_memory(raw_dev, buf, mem, 0u64) };
+    r3 else {
+        e =>
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_buffer(raw_dev, buf, 0usize) };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, mem, 0usize) };
+            return(Err(e), @create_host_buffer_raw)
+    };
+    Ok((buf, mem))
+}
+
+fn upload_raw_mem<T>(dev: &VkDevice, mem: DeviceMemory, items: &[T]) -> Result<(), VkResult> {
+    if(items.len() == 0usize) { return(Ok(()), @upload_raw_mem) };
+    let bytes = items.len() * size_of<T>();
+    let mut ptr = 0usize;
+    let dt = dev.raw_table();
+    let raw_dev = dev.raw();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r = unsafe {
+        dt.map_memory(
+            raw_dev,
+            mem,
+            0u64,
+            bytes as DeviceSize,
+            vulkan::raw::MemoryMapFlags::EMPTY,
+            mut_addr(&mut ptr)
+        )
+    };
+    r else { e => return(Err(e), @upload_raw_mem) };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { std::intrinsics::mem_copy(ptr, slice_addr(items), bytes) };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { dt.unmap_memory(raw_dev, mem) };
+    Ok(())
+}
+
+fn build_slug_pipe(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    layout: PipelineLayout,
+    vs: &vulkan::safe::VkShaderModule,
+    fs: &vulkan::safe::VkShaderModule,
+    samples: SampleCountFlags
+) -> Result<Pipeline, VkResult> {
+    let entry_name = "main\0";
+    let name_ptr = slice_addr(entry_name.as_bytes());
+    let mut vs_stage = PipelineShaderStageCreateInfo::new();
+    vs_stage.stage = ShaderStageFlags::VERTEX;
+    vs_stage.module = vs.raw();
+    vs_stage.p_name = name_ptr;
+
+    let mut fs_stage = PipelineShaderStageCreateInfo::new();
+    fs_stage.stage = ShaderStageFlags::FRAGMENT;
+    fs_stage.module = fs.raw();
+    fs_stage.p_name = name_ptr;
+    let stages: [PipelineShaderStageCreateInfo; 2] = [vs_stage, fs_stage];
+
+    let mut binding = VertexInputBindingDescription::zeroed();
+    binding.binding = 0u32;
+    binding.stride = 32u32;
+    binding.input_rate = VertexInputRate::VERTEX;
+
+    let mut a_pos = VertexInputAttributeDescription::zeroed();
+    a_pos.location = 0u32;
+    a_pos.binding = 0u32;
+    a_pos.format = Format::R32G32B32_SFLOAT;
+    a_pos.offset = 0u32;
+    let mut a_col = VertexInputAttributeDescription::zeroed();
+    a_col.location = 1u32;
+    a_col.binding = 0u32;
+    a_col.format = Format::R8G8B8A8_UNORM;
+    a_col.offset = 12u32;
+    let mut a_em = VertexInputAttributeDescription::zeroed();
+    a_em.location = 2u32;
+    a_em.binding = 0u32;
+    a_em.format = Format::R32G32_SFLOAT;
+    a_em.offset = 16u32;
+    let mut a_gid = VertexInputAttributeDescription::zeroed();
+    a_gid.location = 3u32;
+    a_gid.binding = 0u32;
+    a_gid.format = Format::R32_UINT;
+    a_gid.offset = 24u32;
+
+    let bindings: [VertexInputBindingDescription; 1] = [binding];
+    let attrs: [VertexInputAttributeDescription; 4] = [a_pos, a_col, a_em, a_gid];
+    let vi = PipelineVertexInputStateCreateInfo::new()
+        .with_vertex_binding_descriptions(&bindings)
+        .with_vertex_attribute_descriptions(&attrs);
+
+    let mut ia = PipelineInputAssemblyStateCreateInfo::new();
+    ia.topology = PrimitiveTopology::TRIANGLE_LIST;
+
+    let mut vp_state = PipelineViewportStateCreateInfo::new();
+    vp_state.viewport_count = 1u32;
+    vp_state.scissor_count = 1u32;
+
+    let mut rast = PipelineRasterizationStateCreateInfo::new();
+    rast.polygon_mode = PolygonMode::FILL;
+    rast.cull_mode = CullModeFlags::NONE;
+    rast.front_face = FrontFace::CLOCKWISE;
+    rast.line_width = 1.0f32;
+
+    let mut ms = PipelineMultisampleStateCreateInfo::new();
+    ms.rasterization_samples = samples;
+
+    let mut ds = PipelineDepthStencilStateCreateInfo::new();
+    ds.depth_test_enable = 1u32;
+    ds.depth_write_enable = 0u32;
+    ds.depth_compare_op = CompareOp::LESS;
+
+    let mut cb_att = PipelineColorBlendAttachmentState::zeroed();
+    cb_att.color_write_mask = ColorComponentFlags::R | ColorComponentFlags::G
+        | ColorComponentFlags::B | ColorComponentFlags::A;
+    cb_att.blend_enable = 1u32;
+    cb_att.src_color_blend_factor = BlendFactor::SRC_ALPHA;
+    cb_att.dst_color_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+    cb_att.color_blend_op = BlendOp::ADD;
+    cb_att.src_alpha_blend_factor = BlendFactor::ONE;
+    cb_att.dst_alpha_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+    cb_att.alpha_blend_op = BlendOp::ADD;
+    let cb_atts: [PipelineColorBlendAttachmentState; 1] = [cb_att];
+    let cb = PipelineColorBlendStateCreateInfo::new().with_attachments(&cb_atts);
+
+    let dyn_states: [DynamicState; 2] = [DynamicState::VIEWPORT, DynamicState::SCISSOR];
+    let dyn_info = PipelineDynamicStateCreateInfo::new().with_dynamic_states(&dyn_states);
+
+    let mut gp = GraphicsPipelineCreateInfo::new().with_stages(&stages);
+    gp.p_vertex_input_state = ref_addr(&vi);
+    gp.p_input_assembly_state = ref_addr(&ia);
+    gp.p_viewport_state = ref_addr(&vp_state);
+    gp.p_rasterization_state = ref_addr(&rast);
+    gp.p_multisample_state = ref_addr(&ms);
+    gp.p_depth_stencil_state = ref_addr(&ds);
+    gp.p_color_blend_state = ref_addr(&cb);
+    gp.p_dynamic_state = ref_addr(&dyn_info);
+    gp.layout = layout;
+    gp.render_pass = rp.raw();
+    gp.subpass = 0u32;
+
+    let mut pipe = Pipeline::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r = unsafe {
+        dev
+            .raw_table()
+            .create_graphics_pipelines(
+                dev.raw(),
+                PipelineCache::null(),
+                1u32,
+                ref_addr(&gp),
+                0usize,
+                mut_addr(&mut pipe)
+            )
+    };
+    r else { e => return(Err(e), @build_slug_pipe) };
+    Ok(pipe)
+}
+
+fn create_slug_pipeline_raw(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    layout: PipelineLayout,
+    samples: SampleCountFlags
+) -> Result<Pipeline, VkResult> {
+    let vs_w = slug_vert_spirv();
+    let fs_w = slug_frag_spirv();
+    let vs = vk_try(dev.create_shader_module_words(vs_w.as_slice()), @create_slug_pipeline_raw);
+    match(dev.create_shader_module_words(fs_w.as_slice())) {
+        Err(e) => dev.destroy_shader_module(vs); Err(e),
+        Ok(fs) =>
+            let res = build_slug_pipe(dev, rp, layout, &vs, &fs, samples);
+            dev.destroy_shader_module(fs);
+            dev.destroy_shader_module(vs);
+            res
+    }
+}
+
+fn create_transient_attachment_raw(
+    dev: &VkDevice,
+    mem_props: &PhysicalDeviceMemoryProperties,
+    width: u32,
+    height: u32,
+    format: Format,
+    samples: SampleCountFlags,
+    usage: ImageUsageFlags,
+    aspect: ImageAspectFlags
+) -> Result<(Image, DeviceMemory, ImageView), VkResult> {
+    let mut di = ImageCreateInfo::new();
+    di.image_type = ImageType::E_2D;
+    di.format = format;
+    di.extent = Extent3D { width: width, height: height, depth: 1u32 };
+    di.mip_levels = 1u32;
+    di.array_layers = 1u32;
+    di.samples = samples;
+    di.tiling = ImageTiling::OPTIMAL;
+    di.usage = usage | ImageUsageFlags::TRANSIENT_ATTACHMENT;
+    di.sharing_mode = SharingMode::EXCLUSIVE;
+    di.initial_layout = ImageLayout::UNDEFINED;
+
+    let mut raw_img = Image::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r1 = unsafe {
+        dev.raw_table().create_image(dev.raw(), ref_addr(&di), 0usize, mut_addr(&mut raw_img))
+    };
+    r1 else { e => return(Err(e), @create_transient_attachment_raw) };
+
+    let mut req = vulkan::raw::MemoryRequirements::zeroed();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe {
+        dev.raw_table().get_image_memory_requirements(dev.raw(), raw_img, mut_addr(&mut req))
+    };
+
+    let mtype_opt = match(find_memory_type(
+        mem_props,
+        req.memory_type_bits,
+        MemoryPropertyFlags::DEVICE_LOCAL | MemoryPropertyFlags::LAZILY_ALLOCATED
+    )) {
+        Some(idx) => Some(idx),
+        None => find_memory_type(mem_props, req.memory_type_bits, MemoryPropertyFlags::DEVICE_LOCAL)
+    };
+    let mtype = mtype_opt else {
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dev.raw_table().destroy_image(dev.raw(), raw_img, 0usize) };
+        return(Err(VkResult::ERROR_OUT_OF_DEVICE_MEMORY), @create_transient_attachment_raw)
+    };
+
+    let mut ai = MemoryAllocateInfo::new();
+    ai.allocation_size = req.size;
+    ai.memory_type_index = mtype;
+    let mut raw_mem = DeviceMemory::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r2 = unsafe {
+        dev.raw_table().allocate_memory(dev.raw(), ref_addr(&ai), 0usize, mut_addr(&mut raw_mem))
+    };
+    r2 else {
+        e =>
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dev.raw_table().destroy_image(dev.raw(), raw_img, 0usize) };
+            return(Err(e), @create_transient_attachment_raw)
+    };
+
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r3 = unsafe { dev.raw_table().bind_image_memory(dev.raw(), raw_img, raw_mem, 0u64) };
+    r3 else {
+        e =>
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dev.raw_table().destroy_image(dev.raw(), raw_img, 0usize) };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dev.raw_table().free_memory(dev.raw(), raw_mem, 0usize) };
+            return(Err(e), @create_transient_attachment_raw)
+    };
+
+    let mut iv = ImageViewCreateInfo::new();
+    iv.image = raw_img;
+    iv.view_type = ImageViewType::E_2D;
+    iv.format = format;
+    iv.subresource_range.aspect_mask = aspect;
+    iv.subresource_range.level_count = 1u32;
+    iv.subresource_range.layer_count = 1u32;
+    let mut raw_view = ImageView::null();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    let r4 = unsafe {
+        dev.raw_table().create_image_view(dev.raw(), ref_addr(&iv), 0usize, mut_addr(&mut raw_view))
+    };
+    r4 else {
+        e =>
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dev.raw_table().destroy_image(dev.raw(), raw_img, 0usize) };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dev.raw_table().free_memory(dev.raw(), raw_mem, 0usize) };
+            return(Err(e), @create_transient_attachment_raw)
+    };
+
+    Ok((raw_img, raw_mem, raw_view))
+}
+
+fn pd_luid_u64(inst: &VkInstance, pd: PhysicalDevice) -> u64 {
+    let mut id_props = PhysicalDeviceIDProperties::new();
+    let mut props2 = PhysicalDeviceProperties2::new();
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { push_next(&mut props2, &mut id_props) };
+    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+    unsafe { inst.raw_table().get_physical_device_properties2(pd, mut_addr(&mut props2)) };
+    if(id_props.device_luid_valid == 0u32) { return(0u64, @pd_luid_u64) };
+    let mut out = 0u64;
+    for(0usize..8usize) {
+        i =>
+            let b = (id_props.device_luid[i] as u64);
+            let sh = (i * 8usize) as i64;
+            out = out + (int_shl(b as i64, sh) as u64)
+    };
+    out
+}
+
+impl VulkanWin32Presenter {
+    /// Creates a Vulkan 1.4 Win32 swapchain presenter attached to `(hinstance, hwnd)`.
+    pub fn new(
+        hinstance: usize,
+        hwnd: usize,
+        width: u32,
+        height: u32
+    ) -> Result<VulkanWin32Presenter, VkResult> {
+        VulkanWin32Presenter::new_for_luid(hinstance, hwnd, width, height, 0u64)
+    }
+
+    /// Creates a Vulkan 1.4 Win32 swapchain presenter preferring the physical GPU matching `preferred_luid`
+    /// (e.g. the DXGI `AdapterLuid` of the D3D11 WGC device so zero-copy external memory sharing is on the same GPU!).
+    pub fn new_for_luid(
+        hinstance: usize,
+        hwnd: usize,
+        width: u32,
+        height: u32,
+        preferred_luid: u64
+    ) -> Result<VulkanWin32Presenter, VkResult> {
+        let app_name = "StreamShare\0";
+        let eng_name = "CoveyVulkan\0";
+        let mut app = ApplicationInfo::new();
+        app.p_application_name = slice_addr(app_name.as_bytes());
+        app.p_engine_name = slice_addr(eng_name.as_bytes());
+        app.api_version = API_VERSION_1_2;
+
+        let ext_surf = "VK_KHR_surface\0";
+        let ext_win32 = "VK_KHR_win32_surface\0";
+        let inst_exts: [usize; 2] = [
+            slice_addr(ext_surf.as_bytes()),
+            slice_addr(ext_win32.as_bytes())
+        ];
+        let mut ici = InstanceCreateInfo::new();
+        ici.p_application_info = ref_addr(&app);
+        ici.enabled_extension_count = 2u32;
+        ici.pp_enabled_extension_names = slice_addr(&inst_exts);
+
+        let entry = VkEntry::load() else {
+            _ => return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @new_for_luid)
+        };
+
+        let instance = entry.create_instance(&ici) else {
+            e => entry.unload(); return(Err(e), @new_for_luid)
+        };
+
+        let mut sci = Win32SurfaceCreateInfoKHR::new();
+        sci.hinstance = hinstance;
+        sci.hwnd = hwnd;
+        let surface = instance.create_win32_surface_khr(&sci) else {
+            e => instance.destroy(); entry.unload(); return(Err(e), @new_for_luid)
+        };
+
+        // Pick best physical device supporting graphics + present on `surface`
+        let pds = instance.enumerate_physical_devices() else {
+            e =>
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+        let mut picked_pd = PhysicalDevice::null();
+        let mut picked_qf = 0u32;
+        let mut picked_score = 0i32;
+        for(0..pds.len()) {
+            pi =>
+                let pd = match(Vec::get(&pds, pi)) {
+                    Some(p) => *p,
+                    None => PhysicalDevice::null()
+                };
+                if(not(pd.is_null())
+                    and { device_supports_ext(&instance, pd, "VK_KHR_swapchain") }) {
+                    let qfs = instance.get_physical_device_queue_family_properties(pd);
+                    let mut found_q = false;
+                    let mut q_idx = 0u32;
+                    for(0..qfs.len()) {
+                        qi =>
+                            if(not(found_q)) {
+                                let flags = match(Vec::get(&qfs, qi)) {
+                                    Some(q) => q.queue_flags,
+                                    None => QueueFlags::EMPTY
+                                };
+                                if(flags.contains(QueueFlags::GRAPHICS)) {
+                                    let qi_u32 = qi as u32;
+                                    match(instance.get_physical_device_surface_support_khr(
+                                        pd,
+                                        qi_u32,
+                                        &surface
+                                    )) {
+                                        Ok(true) => found_q = true; q_idx = qi_u32,
+                                        _ => ()
+                                    }
+                                };
+                            };
+                    };
+                    if(found_q) {
+                        let props = instance.get_physical_device_properties(pd);
+                        let mut score = 10i32;
+                        if(props.device_type == PhysicalDeviceType::DISCRETE_GPU) { score = 100i32 }
+                        else if(props.device_type == PhysicalDeviceType::INTEGRATED_GPU) {
+                            score = 50i32
+                        }
+                        else { () };
+                        if(device_supports_ext(&instance, pd, "VK_KHR_external_memory_win32")) {
+                            score = score + 20i32
+                        };
+                        if(preferred_luid != 0u64
+                            and { pd_luid_u64(&instance, pd) == preferred_luid }) {
+                            score = score + 1000i32
+                        };
+                        if(score > picked_score) {
+                            picked_score = score;
+                            picked_pd = pd;
+                            picked_qf = q_idx
+                        };
+                    };
+                };
+        };
+        match(picked_pd.is_null()) {
+            true =>
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @new_for_luid),
+            false => ()
+        };
+
+        let has_ext_mem = device_supports_ext(&instance, picked_pd, "VK_KHR_external_memory_win32");
+        let mem_props = instance.get_physical_device_memory_properties(picked_pd);
+        let picked_props = instance.get_physical_device_properties(picked_pd);
+        let color_sc = picked_props.limits.framebuffer_color_sample_counts;
+        let depth_sc = picked_props.limits.framebuffer_depth_sample_counts;
+        let both_sc = color_sc & depth_sc;
+        let msaa_samples = if(both_sc.contains(SampleCountFlags::E_4)) {
+            SampleCountFlags::E_4
+        } else if(both_sc.contains(SampleCountFlags::E_2)) {
+            SampleCountFlags::E_2
+        } else {
+            SampleCountFlags::E_1
+        };
+
+        // Pick surface format: prefer B8G8R8A8_UNORM + SRGB_NONLINEAR so UI matches Win32 sRGB directly
+        let formats = instance.get_physical_device_surface_formats_khr(picked_pd, &surface) else {
+            e =>
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+        let mut surf_fmt = Format::B8G8R8A8_UNORM;
+        let mut surf_cs = ColorSpaceKHR::COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        let mut matched_fmt = false;
+        for(0..formats.len()) {
+            fi =>
+                if(Vec::get(&formats, fi)) {
+                    sf =>
+                        if(fi == 0usize and { not(matched_fmt) }) {
+                            surf_fmt = sf.format;
+                            surf_cs = sf.color_space
+                        };
+                        if(sf.format == Format::B8G8R8A8_UNORM
+                            and {
+                                sf.color_space == ColorSpaceKHR::COLOR_SPACE_SRGB_NONLINEAR_KHR
+                            }) {
+                            surf_fmt = sf.format;
+                            surf_cs = sf.color_space;
+                            matched_fmt = true
+                        };
+                };
+        };
+
+        // Cache preferred present mode once (MAILBOX for tear-free uncapped 144Hz+, fallback FIFO)
+        let mut init_present_mode = PresentModeKHR::PRESENT_MODE_FIFO_KHR;
+        match(instance.get_physical_device_surface_present_modes_khr(picked_pd, &surface)) {
+            Ok(modes) =>
+                for(0..modes.len()) {
+                    mi =>
+                        if(modes[mi] == PresentModeKHR::PRESENT_MODE_MAILBOX_KHR) {
+                            init_present_mode = PresentModeKHR::PRESENT_MODE_MAILBOX_KHR
+                        };
+                },
+            Err(_) => ()
+        };
+
+        // Create logical device with VK_KHR_swapchain (+ VK_KHR_external_memory_win32 if available)
+        let prio = 1.0f32;
+        let mut qci = DeviceQueueCreateInfo::new();
+        qci.queue_family_index = picked_qf;
+        qci.queue_count = 1u32;
+        qci.p_queue_priorities = ref_addr(&prio);
+
+        let ext_sc = "VK_KHR_swapchain\0";
+        let ext_win32_mem = "VK_KHR_external_memory_win32\0";
+        let mut dev_ext_ptrs: Vec<usize> = Vec::with_capacity(2);
+        Vec::push(&mut dev_ext_ptrs, slice_addr(ext_sc.as_bytes()));
+        if(has_ext_mem) {
+            Vec::push(&mut dev_ext_ptrs, slice_addr(ext_win32_mem.as_bytes()))
+        };
+
+        let mut dci = DeviceCreateInfo::new();
+        dci.queue_create_info_count = 1u32;
+        dci.p_queue_create_infos = ref_addr(&qci);
+        dci.enabled_extension_count = dev_ext_ptrs.len() as u32;
+        dci.pp_enabled_extension_names = slice_addr(dev_ext_ptrs.as_slice());
+
+        let device = instance.create_device(picked_pd, &dci) else {
+            e =>
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+        let queue = device.get_device_queue(picked_qf, 0u32);
+
+        let render_pass = create_present_render_pass(&device, surf_fmt, msaa_samples) else {
+            e =>
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        // UI pipeline layout (8-byte ViewportPush, 0 descriptor sets)
+        let mut ui_pcr = PushConstantRange::zeroed();
+        ui_pcr.stage_flags = ShaderStageFlags::VERTEX;
+        ui_pcr.offset = 0u32;
+        ui_pcr.size = 8u32;
+        let mut ui_pli = PipelineLayoutCreateInfo::new();
+        ui_pli.push_constant_range_count = 1u32;
+        ui_pli.p_push_constant_ranges = ref_addr(&ui_pcr);
+        let ui_layout = device.create_pipeline_layout(&ui_pli) else {
+            e =>
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        // Preview quad descriptor set layout (set 0, binding 0 = COMBINED_IMAGE_SAMPLER)
+        let mut dsl_b = DescriptorSetLayoutBinding::zeroed();
+        dsl_b.binding = 0u32;
+        dsl_b.descriptor_type = DescriptorType::COMBINED_IMAGE_SAMPLER;
+        dsl_b.descriptor_count = 1u32;
+        dsl_b.stage_flags = ShaderStageFlags::FRAGMENT;
+        let mut dsl_ci = DescriptorSetLayoutCreateInfo::new();
+        dsl_ci.binding_count = 1u32;
+        dsl_ci.p_bindings = ref_addr(&dsl_b);
+        let tex_dsl = device.create_descriptor_set_layout(&dsl_ci) else {
+            e =>
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let mut dp_sz = DescriptorPoolSize::zeroed();
+        dp_sz.type_ = DescriptorType::COMBINED_IMAGE_SAMPLER;
+        dp_sz.descriptor_count = 1u32;
+        let mut dp_ci = DescriptorPoolCreateInfo::new();
+        dp_ci.max_sets = 1u32;
+        dp_ci.pool_size_count = 1u32;
+        dp_ci.p_pool_sizes = ref_addr(&dp_sz);
+        let tex_pool = device.create_descriptor_pool(&dp_ci) else {
+            e =>
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let tex_set = device.allocate_descriptor_set(&tex_pool, &tex_dsl) else {
+            e =>
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let mut samp_ci = SamplerCreateInfo::new();
+        samp_ci.mag_filter = Filter::LINEAR;
+        samp_ci.min_filter = Filter::LINEAR;
+        samp_ci.mipmap_mode = SamplerMipmapMode::LINEAR;
+        samp_ci.address_mode_u = SamplerAddressMode::CLAMP_TO_EDGE;
+        samp_ci.address_mode_v = SamplerAddressMode::CLAMP_TO_EDGE;
+        samp_ci.address_mode_w = SamplerAddressMode::CLAMP_TO_EDGE;
+        let tex_sampler = device.create_sampler(&samp_ci) else {
+            e =>
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        // Preview quad pipeline layout (1 descriptor set + 32-byte TexQuadPush)
+        let raw_dsl = tex_dsl.raw();
+        let mut tex_pcr = PushConstantRange::zeroed();
+        tex_pcr.stage_flags = ShaderStageFlags::VERTEX;
+        tex_pcr.offset = 0u32;
+        tex_pcr.size = 32u32;
+        let mut tex_pli = PipelineLayoutCreateInfo::new();
+        tex_pli.set_layout_count = 1u32;
+        tex_pli.p_set_layouts = ref_addr(&raw_dsl);
+        tex_pli.push_constant_range_count = 1u32;
+        tex_pli.p_push_constant_ranges = ref_addr(&tex_pcr);
+        let tex_layout = device.create_pipeline_layout(&tex_pli) else {
+            e =>
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let (opaque_pipeline, translucent_pipeline, tex_pipeline) = create_ui_and_tex_pipelines(
+            &device,
+            &render_pass,
+            &ui_layout,
+            &tex_layout,
+            msaa_samples
+        ) else {
+            e =>
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let mut cp_ci = CommandPoolCreateInfo::new();
+        cp_ci.queue_family_index = picked_qf;
+        cp_ci.flags = CommandPoolCreateFlags::RESET_COMMAND_BUFFER;
+        let cmd_pool = device.create_command_pool(&cp_ci) else {
+            e =>
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let mut cb_ai = CommandBufferAllocateInfo::new();
+        cb_ai.command_pool = cmd_pool.raw();
+        cb_ai.level = CommandBufferLevel::PRIMARY;
+        cb_ai.command_buffer_count = 1u32;
+        let cbs = device.allocate_command_buffers(&cb_ai) else {
+            e =>
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+        let cmd_buf = match(Vec::get(&cbs, 0usize)) {
+            Some(c) => *c,
+            None => CommandBuffer::null()
+        };
+
+        let mut f_ci = FenceCreateInfo::new();
+        f_ci.flags = FenceCreateFlags::SIGNALED;
+        let in_flight = device.create_fence(&f_ci) else {
+            e =>
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let sem_ci = SemaphoreCreateInfo::new();
+        let img_avail = device.create_semaphore(&sem_ci) else {
+            e =>
+                device.destroy_fence(in_flight);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let render_done = device.create_semaphore(&sem_ci) else {
+            e =>
+                device.destroy_semaphore(img_avail);
+                device.destroy_fence(in_flight);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let max_verts = 262144usize;
+        let max_idxs = 786432usize;
+        let (vbo, vbo_mem) = create_host_buffer(
+            &device,
+            &mem_props,
+            (max_verts * 16usize) as DeviceSize,
+            BufferUsageFlags::VERTEX_BUFFER
+        ) else {
+            e =>
+                device.destroy_semaphore(render_done);
+                device.destroy_semaphore(img_avail);
+                device.destroy_fence(in_flight);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let (ibo, ibo_mem) = create_host_buffer(
+            &device, &mem_props, (max_idxs * 4usize) as DeviceSize, BufferUsageFlags::INDEX_BUFFER
+        ) else {
+            e =>
+                device.destroy_buffer(vbo);
+                device.free_memory(vbo_mem);
+                device.destroy_semaphore(render_done);
+                device.destroy_semaphore(img_avail);
+                device.destroy_fence(in_flight);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(tex_pipeline);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(tex_layout);
+                device.destroy_sampler(tex_sampler);
+                device.destroy_descriptor_pool(tex_pool);
+                device.destroy_descriptor_set_layout(tex_dsl);
+                device.destroy_pipeline_layout(ui_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy_surface_khr(surface);
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @new_for_luid)
+        };
+
+        let mut presenter = VulkanWin32Presenter {
+            entry: entry,
+            instance: instance,
+            surface: surface,
+            physical_device: picked_pd,
+            mem_props: mem_props,
+            device: device,
+            queue: queue,
+            queue_family: picked_qf,
+            surface_format: surf_fmt,
+            surface_color_space: surf_cs,
+            present_mode: init_present_mode,
+            msaa_samples: msaa_samples,
+            has_ext_mem_win32: has_ext_mem,
+            render_pass: render_pass,
+            ui_layout: ui_layout,
+            opaque_pipeline: opaque_pipeline,
+            translucent_pipeline: translucent_pipeline,
+            tex_dsl: tex_dsl,
+            tex_pool: tex_pool,
+            tex_set: tex_set,
+            tex_sampler: tex_sampler,
+            tex_layout: tex_layout,
+            tex_pipeline: tex_pipeline,
+            cmd_pool: cmd_pool,
+            cmd_buf: cmd_buf,
+            in_flight: in_flight,
+            img_avail: img_avail,
+            render_done: render_done,
+            vbo: vbo,
+            vbo_mem: vbo_mem,
+            ibo: ibo,
+            ibo_mem: ibo_mem,
+            max_vertices: max_verts,
+            max_indices: max_idxs,
+            curve_tolerance: 0.75f32,
+            swapchain: SwapchainKHR::null(),
+            sc_width: 0u32,
+            sc_height: 0u32,
+            sc_dirty: false,
+            sc_imgs: Vec::new(),
+            sc_views: Vec::new(),
+            sc_framebuffers: Vec::new(),
+            sc_render_done: Vec::new(),
+            last_img_idx: 0u32,
+            depth_img: Image::null(),
+            depth_mem: DeviceMemory::null(),
+            depth_view: ImageView::null(),
+            msaa_img: Image::null(),
+            msaa_mem: DeviceMemory::null(),
+            msaa_view: ImageView::null(),
+            ext_gen: 0u64,
+            ext_w: 0u32,
+            ext_h: 0u32,
+            ext_img: Image::null(),
+            ext_mem: DeviceMemory::null(),
+            ext_view: ImageView::null(),
+            ext_needs_transition: false,
+            slug_dsl: DescriptorSetLayout::null(),
+            slug_pool: DescriptorPool::null(),
+            slug_set: DescriptorSet::null(),
+            slug_layout: PipelineLayout::null(),
+            slug_pipeline: Pipeline::null(),
+            slug_glyph_buf: Buffer::null(),
+            slug_glyph_mem: DeviceMemory::null(),
+            slug_band_buf: Buffer::null(),
+            slug_band_mem: DeviceMemory::null(),
+            slug_curve_buf: Buffer::null(),
+            slug_curve_mem: DeviceMemory::null(),
+            slug_vbo: Buffer::null(),
+            slug_vbo_mem: DeviceMemory::null(),
+            slug_ibo: Buffer::null(),
+            slug_ibo_mem: DeviceMemory::null(),
+            slug_cache_version: 0u64
+        };
+
+        discard(presenter.init_slug_resources());
+
+        match(presenter.rebuild_swapchain(width, height)) {
+            Ok(_) => Ok(presenter),
+            Err(e) =>
+                presenter.destroy();
+                Err(e)
+        }
+    }
+
+    pub fn has_external_memory(self: &Self) -> Bool { self.has_ext_mem_win32 }
+    pub fn swapchain_extent(self: &Self) -> (u32, u32) { (self.sc_width, self.sc_height) }
+    pub fn swapchain_dirty(self: &Self) -> Bool { self.sc_dirty }
+
+    fn init_slug_resources(self: &mut Self) -> Result<(), VkResult> {
+        let dt = *self.device.raw_table();
+        let raw_dev = self.device.raw();
+
+        // 1. Descriptor set layout: set 0, bindings 0 (glyphs), 1 (bands), 2 (curves) STORAGE_BUFFER
+        let mut b0 = DescriptorSetLayoutBinding::zeroed();
+        b0.binding = 0u32;
+        b0.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        b0.descriptor_count = 1u32;
+        b0.stage_flags = ShaderStageFlags::FRAGMENT;
+        let mut b1 = DescriptorSetLayoutBinding::zeroed();
+        b1.binding = 1u32;
+        b1.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        b1.descriptor_count = 1u32;
+        b1.stage_flags = ShaderStageFlags::FRAGMENT;
+        let mut b2 = DescriptorSetLayoutBinding::zeroed();
+        b2.binding = 2u32;
+        b2.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        b2.descriptor_count = 1u32;
+        b2.stage_flags = ShaderStageFlags::FRAGMENT;
+        let bindings: [DescriptorSetLayoutBinding; 3] = [b0, b1, b2];
+        let dsl_ci = DescriptorSetLayoutCreateInfo::new().with_bindings(&bindings);
+        let mut dsl = DescriptorSetLayout::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r1 = unsafe {
+            dt.create_descriptor_set_layout(raw_dev, ref_addr(&dsl_ci), 0usize, mut_addr(&mut dsl))
+        };
+        r1 else { e => return(Err(e), @init_slug_resources) };
+        self.slug_dsl = dsl;
+
+        // 2. Descriptor pool & set
+        let mut ps = DescriptorPoolSize::zeroed();
+        ps.type_ = DescriptorType::STORAGE_BUFFER;
+        ps.descriptor_count = 3u32;
+        let pss: [DescriptorPoolSize; 1] = [ps];
+        let mut dp_ci = DescriptorPoolCreateInfo::new().with_pool_sizes(&pss);
+        dp_ci.max_sets = 1u32;
+        let mut pool = DescriptorPool::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r2 = unsafe {
+            dt.create_descriptor_pool(raw_dev, ref_addr(&dp_ci), 0usize, mut_addr(&mut pool))
+        };
+        r2 else { e => return(Err(e), @init_slug_resources) };
+        self.slug_pool = pool;
+
+        let mut ai = vulkan::raw::DescriptorSetAllocateInfo::new();
+        ai.descriptor_pool = pool;
+        ai.descriptor_set_count = 1u32;
+        ai.p_set_layouts = ref_addr(&dsl);
+        let mut set = DescriptorSet::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r3 = unsafe { dt.allocate_descriptor_sets(raw_dev, ref_addr(&ai), mut_addr(&mut set)) };
+        r3 else { e => return(Err(e), @init_slug_resources) };
+        self.slug_set = set;
+
+        // 3. Pipeline layout (1 descriptor set + 8-byte ViewportPush)
+        let mut pcr = PushConstantRange::zeroed();
+        pcr.stage_flags = ShaderStageFlags::VERTEX;
+        pcr.offset = 0u32;
+        pcr.size = 8u32;
+        let mut pli = PipelineLayoutCreateInfo::new();
+        pli.set_layout_count = 1u32;
+        pli.p_set_layouts = ref_addr(&dsl);
+        pli.push_constant_range_count = 1u32;
+        pli.p_push_constant_ranges = ref_addr(&pcr);
+        let mut pl = PipelineLayout::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r4 = unsafe {
+            dt.create_pipeline_layout(raw_dev, ref_addr(&pli), 0usize, mut_addr(&mut pl))
+        };
+        r4 else { e => return(Err(e), @init_slug_resources) };
+        self.slug_layout = pl;
+
+        // 4. Slug graphics pipeline
+        let pipe = vk_try(
+            create_slug_pipeline_raw(&self.device, &self.render_pass, pl, self.msaa_samples),
+            @init_slug_resources
+        );
+        self.slug_pipeline = pipe;
+
+        // 5. Static SSBOs (4096 glyphs, 65536 bands, 131072 curves) + per-frame VBO/IBO (8192 chars)
+        let (gb, gm) = vk_try(
+            create_host_buffer_raw(
+                &self.device,
+                &self.mem_props,
+                (4096usize * 32usize) as DeviceSize,
+                BufferUsageFlags::STORAGE_BUFFER
+            ),
+            @init_slug_resources
+        );
+        self.slug_glyph_buf = gb; self.slug_glyph_mem = gm;
+        let (bb, bm) = vk_try(
+            create_host_buffer_raw(
+                &self.device,
+                &self.mem_props,
+                (65536usize * 8usize) as DeviceSize,
+                BufferUsageFlags::STORAGE_BUFFER
+            ),
+            @init_slug_resources
+        );
+        self.slug_band_buf = bb; self.slug_band_mem = bm;
+        let (cb, cm) = vk_try(
+            create_host_buffer_raw(
+                &self.device,
+                &self.mem_props,
+                (131072usize * 32usize) as DeviceSize,
+                BufferUsageFlags::STORAGE_BUFFER
+            ),
+            @init_slug_resources
+        );
+        self.slug_curve_buf = cb; self.slug_curve_mem = cm;
+        let (vb, vm) = vk_try(
+            create_host_buffer_raw(
+                &self.device,
+                &self.mem_props,
+                (32768usize * 32usize) as DeviceSize,
+                BufferUsageFlags::VERTEX_BUFFER
+            ),
+            @init_slug_resources
+        );
+        self.slug_vbo = vb; self.slug_vbo_mem = vm;
+        let (ib, im) = vk_try(
+            create_host_buffer_raw(
+                &self.device,
+                &self.mem_props,
+                (49152usize * 4usize) as DeviceSize,
+                BufferUsageFlags::INDEX_BUFFER
+            ),
+            @init_slug_resources
+        );
+        self.slug_ibo = ib; self.slug_ibo_mem = im;
+
+        // 6. Bind the 3 static SSBOs to descriptor set 0 once!
+        let mut bi0 = DescriptorBufferInfo::zeroed();
+        bi0.buffer = gb;
+        bi0.offset = 0u64;
+        bi0.range = (4096usize * 32usize) as DeviceSize;
+        let mut bi1 = DescriptorBufferInfo::zeroed();
+        bi1.buffer = bb;
+        bi1.offset = 0u64;
+        bi1.range = (65536usize * 8usize) as DeviceSize;
+        let mut bi2 = DescriptorBufferInfo::zeroed();
+        bi2.buffer = cb;
+        bi2.offset = 0u64;
+        bi2.range = (131072usize * 32usize) as DeviceSize;
+        let a0: [DescriptorBufferInfo; 1] = [bi0];
+        let a1: [DescriptorBufferInfo; 1] = [bi1];
+        let a2: [DescriptorBufferInfo; 1] = [bi2];
+
+        let mut w0 = WriteDescriptorSet::new().with_buffer_info(&a0);
+        w0.dst_set = set;
+        w0.dst_binding = 0u32;
+        w0.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        let mut w1 = WriteDescriptorSet::new().with_buffer_info(&a1);
+        w1.dst_set = set;
+        w1.dst_binding = 1u32;
+        w1.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        let mut w2 = WriteDescriptorSet::new().with_buffer_info(&a2);
+        w2.dst_set = set;
+        w2.dst_binding = 2u32;
+        w2.descriptor_type = DescriptorType::STORAGE_BUFFER;
+        let writes: [WriteDescriptorSet; 3] = [w0, w1, w2];
+        self.device.update_descriptor_sets(&writes);
+        Ok(())
+    }
+
+    /// Uploads static Slug glyph/band/curve SSBOs ONLY when `cache.version` changed.
+    pub fn upload_slug_cache(self: &mut Self, cache: &mut SlugFontCache) -> Result<(), VkResult> {
+        if(self.slug_pipeline.is_null() or { cache.version == self.slug_cache_version }) {
+            return(Ok(()), @upload_slug_cache)
+        };
+        if(cache.glyphs.len() <= 4096usize and { cache.bands.len() <= 65536usize }
+            and { cache.curves.len() <= 131072usize }) {
+            discard(vk_try(
+                upload_raw_mem(&self.device, self.slug_glyph_mem, cache.glyphs.as_slice()),
+                @upload_slug_cache
+            ));
+            discard(vk_try(
+                upload_raw_mem(&self.device, self.slug_band_mem, cache.bands.as_slice()),
+                @upload_slug_cache
+            ));
+            discard(vk_try(
+                upload_raw_mem(&self.device, self.slug_curve_mem, cache.curves.as_slice()),
+                @upload_slug_cache
+            ));
+            self.slug_cache_version = cache.version;
+            cache.dirty = false
+        };
+        Ok(())
+    }
+
+    fn destroy_swapchain_views_and_depth(self: &mut Self) {
+        let dt = self.device.raw_table();
+        let raw_dev = self.device.raw();
+        for(0..self.sc_framebuffers.len()) {
+            i =>
+                let fb = self.sc_framebuffers[i];
+                if(not(fb.is_null())) {
+                    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                    unsafe { dt.destroy_framebuffer(raw_dev, fb, 0usize) }
+                };
+        };
+        self.sc_framebuffers = Vec::new();
+        for(0..self.sc_views.len()) {
+            i =>
+                let iv = self.sc_views[i];
+                if(not(iv.is_null())) {
+                    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                    unsafe { dt.destroy_image_view(raw_dev, iv, 0usize) }
+                };
+        };
+        self.sc_views = Vec::new();
+        for(0..self.sc_render_done.len()) {
+            i =>
+                let sem = self.sc_render_done[i];
+                if(not(sem.is_null())) {
+                    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                    unsafe { dt.destroy_semaphore(raw_dev, sem, 0usize) }
+                };
+        };
+        self.sc_render_done = Vec::new();
+        if(not(self.depth_view.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image_view(raw_dev, self.depth_view, 0usize) };
+            self.depth_view = ImageView::null()
+        };
+        if(not(self.depth_img.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image(raw_dev, self.depth_img, 0usize) };
+            self.depth_img = Image::null()
+        };
+        if(not(self.depth_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, self.depth_mem, 0usize) };
+            self.depth_mem = DeviceMemory::null()
+        };
+        if(not(self.msaa_view.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image_view(raw_dev, self.msaa_view, 0usize) };
+            self.msaa_view = ImageView::null()
+        };
+        if(not(self.msaa_img.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image(raw_dev, self.msaa_img, 0usize) };
+            self.msaa_img = Image::null()
+        };
+        if(not(self.msaa_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, self.msaa_mem, 0usize) };
+            self.msaa_mem = DeviceMemory::null()
+        };
+    }
+
+    fn destroy_external_texture(self: &mut Self) {
+        let dt = self.device.raw_table();
+        let raw_dev = self.device.raw();
+        if(not(self.ext_view.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image_view(raw_dev, self.ext_view, 0usize) };
+            self.ext_view = ImageView::null()
+        };
+        if(not(self.ext_img.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image(raw_dev, self.ext_img, 0usize) };
+            self.ext_img = Image::null()
+        };
+        if(not(self.ext_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, self.ext_mem, 0usize) };
+            self.ext_mem = DeviceMemory::null()
+        };
+        self.ext_gen = 0u64;
+        self.ext_w = 0u32;
+        self.ext_h = 0u32;
+        self.ext_needs_transition = false
+    }
+
+    /// Rebuilds the Win32 swapchain, transient depth buffer, and framebuffers for `(req_w, req_h)`.
+    pub fn rebuild_swapchain(self: &mut Self, req_w: u32, req_h: u32) -> Result<(), VkResult> {
+        if(req_w == 0u32 or { req_h == 0u32 }) { return(Ok(()), @rebuild_swapchain) };
+        discard(self.device.wait_idle());
+
+        let caps = vk_try(
+            self.instance.get_physical_device_surface_capabilities_khr(
+                self.physical_device,
+                &self.surface
+            ),
+            @rebuild_swapchain
+        );
+        let w = if(caps.current_extent.width != 0xFFFFFFFFu32
+            and { caps.current_extent.width > 0u32 }) {
+            caps.current_extent.width
+        } else {
+            clamp_u32(req_w, caps.min_image_extent.width, caps.max_image_extent.width)
+        };
+        let h = if(caps.current_extent.height != 0xFFFFFFFFu32
+            and { caps.current_extent.height > 0u32 }) {
+            caps.current_extent.height
+        } else {
+            clamp_u32(req_h, caps.min_image_extent.height, caps.max_image_extent.height)
+        };
+        if(w == 0u32 or { h == 0u32 }) { return(Ok(()), @rebuild_swapchain) };
+
+        let mut img_count = caps.min_image_count + 1u32;
+        if(caps.max_image_count > 0u32 and { img_count > caps.max_image_count }) {
+            img_count = caps.max_image_count
+        };
+
+        let present_mode = self.present_mode;
+        self.sc_dirty = false;
+
+        self.destroy_swapchain_views_and_depth();
+        let old_sc = self.swapchain;
+
+        let mut sci = SwapchainCreateInfoKHR::new();
+        sci.surface = self.surface.raw();
+        sci.min_image_count = img_count;
+        sci.image_format = self.surface_format;
+        sci.image_color_space = self.surface_color_space;
+        sci.image_extent = Extent2D { width: w, height: h };
+        sci.image_array_layers = 1u32;
+        sci.image_usage = if(caps.supported_usage_flags.contains(ImageUsageFlags::TRANSFER_SRC)) {
+            ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC
+        } else {
+            ImageUsageFlags::COLOR_ATTACHMENT
+        };
+        sci.image_sharing_mode = SharingMode::EXCLUSIVE;
+        sci.pre_transform = caps.current_transform;
+        sci.composite_alpha = CompositeAlphaFlagsKHR::OPAQUE_BIT_KHR;
+        sci.present_mode = present_mode;
+        sci.clipped = 1u32;
+        sci.old_swapchain = old_sc;
+
+        let mut new_sc = SwapchainKHR::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r_sc = unsafe {
+            self
+                .device
+                .raw_table()
+                .create_swapchain_khr(
+                    self.device.raw(),
+                    ref_addr(&sci),
+                    0usize,
+                    mut_addr(&mut new_sc)
+                )
+        };
+        if(not(old_sc.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe {
+                self.device.raw_table().destroy_swapchain_khr(self.device.raw(), old_sc, 0usize)
+            };
+            self.swapchain = SwapchainKHR::null()
+        };
+        r_sc else { e => return(Err(e), @rebuild_swapchain) };
+        self.swapchain = new_sc;
+        self.sc_width = w;
+        self.sc_height = h;
+
+        // Create transient D16_UNORM depth image (with matching MSAA sample count)
+        let (d_img, d_mem, d_view) = vk_try(
+            create_transient_attachment_raw(
+                &self.device, &self.mem_props, w, h,
+                Format::D16_UNORM, self.msaa_samples,
+                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, ImageAspectFlags::DEPTH
+            ),
+            @rebuild_swapchain
+        );
+        self.depth_img = d_img;
+        self.depth_mem = d_mem;
+        self.depth_view = d_view;
+
+        // Create transient MSAA color attachment when MSAA > 1x (zero DRAM bandwidth on TBDR!)
+        let use_msaa = self.msaa_samples != SampleCountFlags::E_1;
+        if(use_msaa) {
+            let (m_img, m_mem, m_view) = vk_try(
+                create_transient_attachment_raw(
+                    &self.device, &self.mem_props, w, h,
+                    self.surface_format, self.msaa_samples,
+                    ImageUsageFlags::COLOR_ATTACHMENT, ImageAspectFlags::COLOR
+                ),
+                @rebuild_swapchain
+            );
+            self.msaa_img = m_img;
+            self.msaa_mem = m_mem;
+            self.msaa_view = m_view
+        };
+
+        // Fetch swapchain images & build views + framebuffers
+        let mut count = 0u32;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        discard(unsafe {
+            self
+                .device
+                .raw_table()
+                .get_swapchain_images_khr(self.device.raw(), new_sc, mut_addr(&mut count), 0usize)
+        });
+        let mut sc_imgs: Vec<Image> = Vec::with_capacity(count as usize);
+        for(0..(count as usize)) { _ => Vec::push(&mut sc_imgs, Image::null()) };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r_imgs = unsafe {
+            self.device.raw_table().get_swapchain_images_khr(
+                self.device.raw(),
+                new_sc,
+                mut_addr(&mut count),
+                slice_addr(sc_imgs.as_slice())
+            )
+        };
+        r_imgs else { e => return(Err(e), @rebuild_swapchain) };
+        self.sc_imgs = sc_imgs;
+
+        for(0..self.sc_imgs.len()) {
+            i =>
+                let mut iv_ci = ImageViewCreateInfo::new();
+                iv_ci.image = self.sc_imgs[i];
+                iv_ci.view_type = ImageViewType::E_2D;
+                iv_ci.format = self.surface_format;
+                iv_ci.subresource_range.aspect_mask = ImageAspectFlags::COLOR;
+                iv_ci.subresource_range.level_count = 1u32;
+                iv_ci.subresource_range.layer_count = 1u32;
+                let mut iv = ImageView::null();
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                let r_iv = unsafe {
+                    self
+                        .device
+                        .raw_table()
+                        .create_image_view(
+                            self.device.raw(),
+                            ref_addr(&iv_ci),
+                            0usize,
+                            mut_addr(&mut iv)
+                        )
+                };
+                r_iv else { e => return(Err(e), @rebuild_swapchain) };
+                Vec::push(&mut self.sc_views, iv);
+
+                let att_two = TwoViews { a: iv.raw, b: self.depth_view.raw };
+                let att_three = ThreeViews {
+                    a: self.msaa_view.raw,
+                    b: self.depth_view.raw,
+                    c: iv.raw
+                };
+                let mut fb_ci = FramebufferCreateInfo::new();
+                fb_ci.render_pass = self.render_pass.raw();
+                if(use_msaa) {
+                    fb_ci.attachment_count = 3u32;
+                    fb_ci.p_attachments = ref_addr(&att_three)
+                } else {
+                    fb_ci.attachment_count = 2u32;
+                    fb_ci.p_attachments = ref_addr(&att_two)
+                };
+                fb_ci.width = w;
+                fb_ci.height = h;
+                fb_ci.layers = 1u32;
+                let mut fb = Framebuffer::null();
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                let r_fb = unsafe {
+                    self
+                        .device
+                        .raw_table()
+                        .create_framebuffer(
+                            self.device.raw(),
+                            ref_addr(&fb_ci),
+                            0usize,
+                            mut_addr(&mut fb)
+                        )
+                };
+                r_fb else { e => return(Err(e), @rebuild_swapchain) };
+                Vec::push(&mut self.sc_framebuffers, fb);
+
+                let sem_ci = SemaphoreCreateInfo::new();
+                let mut sem = vulkan::raw::Semaphore::null();
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                let r_sem = unsafe {
+                    self
+                        .device
+                        .raw_table()
+                        .create_semaphore(
+                            self.device.raw(),
+                            ref_addr(&sem_ci),
+                            0usize,
+                            mut_addr(&mut sem)
+                        )
+                };
+                r_sem else { e => return(Err(e), @rebuild_swapchain) };
+                Vec::push(&mut self.sc_render_done, sem)
+        };
+
+        Ok(())
+    }
+
+    /// Imports a D3D11 shared NT `HANDLE` (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`, `B8G8R8A8_UNORM`)
+    /// directly into Vulkan via `VK_KHR_external_memory_win32` with zero GPU->CPU readback!
+    /// Only re-imports when `gen` changes.
+    pub fn set_external_d3d11_texture(
+        self: &mut Self,
+        nt_handle: usize,
+        tex_w: u32,
+        tex_h: u32,
+        gen: u64
+    ) -> Bool {
+        if(not(self.has_ext_mem_win32) or { nt_handle == 0usize } or { tex_w == 0u32 }
+            or { tex_h == 0u32 }) {
+            if(not(self.ext_img.is_null())) {
+                discard(self.device.wait_idle());
+                self.destroy_external_texture()
+            };
+            return(false, @set_external_d3d11_texture)
+        };
+        if(gen == self.ext_gen and { not(self.ext_view.is_null()) } and { self.ext_w == tex_w }
+            and { self.ext_h == tex_h }) {
+            return(true, @set_external_d3d11_texture)
+        };
+
+        discard(self.device.wait_idle());
+        self.destroy_external_texture();
+
+        let mut ext_info = ExternalMemoryImageCreateInfo::new();
+        ext_info.handle_types = ExternalMemoryHandleTypeFlags::D3D11_TEXTURE_KMT;
+
+        let mut img_ci = ImageCreateInfo::new();
+        img_ci.image_type = ImageType::E_2D;
+        img_ci.format = Format::B8G8R8A8_UNORM;
+        img_ci.extent = Extent3D { width: tex_w, height: tex_h, depth: 1u32 };
+        img_ci.mip_levels = 1u32;
+        img_ci.array_layers = 1u32;
+        img_ci.samples = SampleCountFlags::E_1;
+        img_ci.tiling = ImageTiling::OPTIMAL;
+        img_ci.usage = ImageUsageFlags::SAMPLED;
+        img_ci.sharing_mode = SharingMode::EXCLUSIVE;
+        img_ci.initial_layout = ImageLayout::UNDEFINED;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { push_next(&mut img_ci, &mut ext_info) };
+
+        let dt = self.device.raw_table();
+        let raw_dev = self.device.raw();
+        let mut raw_img = Image::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r1 = unsafe {
+            dt.create_image(raw_dev, ref_addr(&img_ci), 0usize, mut_addr(&mut raw_img))
+        };
+        r1 else { _ => return(false, @set_external_d3d11_texture) };
+
+        let mut req = vulkan::raw::MemoryRequirements::zeroed();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe { dt.get_image_memory_requirements(raw_dev, raw_img, mut_addr(&mut req)) };
+
+        let hprops = self.device.get_memory_win32_handle_properties_khr(
+            ExternalMemoryHandleTypeFlags::D3D11_TEXTURE_KMT,
+            nt_handle
+        ) else {
+            _ =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.destroy_image(raw_dev, raw_img, 0usize) };
+                return(false, @set_external_d3d11_texture)
+        };
+        let combined_bits = int_and(
+            req.memory_type_bits as i64,
+            hprops.memory_type_bits as i64
+        ) as u32;
+        let mtype = find_memory_type(
+            &self.mem_props,
+            combined_bits,
+            MemoryPropertyFlags::DEVICE_LOCAL
+        ) else {
+            find_memory_type(
+                &self.mem_props,
+                combined_bits,
+                MemoryPropertyFlags::EMPTY
+            ) else {
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.destroy_image(raw_dev, raw_img, 0usize) };
+                return(false, @set_external_d3d11_texture)
+            }
+        };
+
+        let mut ded = MemoryDedicatedAllocateInfo::new();
+        ded.image = raw_img;
+        let mut imp = ImportMemoryWin32HandleInfoKHR::new();
+        imp.handle_type = ExternalMemoryHandleTypeFlags::D3D11_TEXTURE_KMT;
+        imp.handle_ = nt_handle;
+        imp.p_next = ref_addr(&ded);
+
+        let mut ai = MemoryAllocateInfo::new();
+        ai.allocation_size = req.size;
+        ai.memory_type_index = mtype;
+        ai.p_next = ref_addr(&imp);
+
+        let mut raw_mem = DeviceMemory::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r2 = unsafe {
+            dt.allocate_memory(raw_dev, ref_addr(&ai), 0usize, mut_addr(&mut raw_mem))
+        };
+        r2 else {
+            _ =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.destroy_image(raw_dev, raw_img, 0usize) };
+                return(false, @set_external_d3d11_texture)
+        };
+
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r3 = unsafe { dt.bind_image_memory(raw_dev, raw_img, raw_mem, 0u64) };
+        r3 else {
+            _ =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.destroy_image(raw_dev, raw_img, 0usize) };
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.free_memory(raw_dev, raw_mem, 0usize) };
+                return(false, @set_external_d3d11_texture)
+        };
+
+        let mut iv_ci = ImageViewCreateInfo::new();
+        iv_ci.image = raw_img;
+        iv_ci.view_type = ImageViewType::E_2D;
+        iv_ci.format = Format::B8G8R8A8_UNORM;
+        iv_ci.subresource_range.aspect_mask = ImageAspectFlags::COLOR;
+        iv_ci.subresource_range.level_count = 1u32;
+        iv_ci.subresource_range.layer_count = 1u32;
+        let mut raw_view = ImageView::null();
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let r4 = unsafe {
+            dt.create_image_view(raw_dev, ref_addr(&iv_ci), 0usize, mut_addr(&mut raw_view))
+        };
+        r4 else {
+            _ =>
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.destroy_image(raw_dev, raw_img, 0usize) };
+                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                unsafe { dt.free_memory(raw_dev, raw_mem, 0usize) };
+                return(false, @set_external_d3d11_texture)
+        };
+
+        // Update descriptor set 0, binding 0 with the imported WGC texture view
+        let mut dii = DescriptorImageInfo::zeroed();
+        dii.sampler = self.tex_sampler.raw();
+        dii.image_view = raw_view;
+        dii.image_layout = ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let dii_arr: [DescriptorImageInfo; 1] = [dii];
+
+        let mut wd = WriteDescriptorSet::new().with_image_info(&dii_arr);
+        wd.dst_set = self.tex_set;
+        wd.dst_binding = 0u32;
+        wd.descriptor_type = DescriptorType::COMBINED_IMAGE_SAMPLER;
+        let writes: [WriteDescriptorSet; 1] = [wd];
+        self.device.update_descriptor_sets(&writes);
+
+        self.ext_img = raw_img;
+        self.ext_mem = raw_mem;
+        self.ext_view = raw_view;
+        self.ext_w = tex_w;
+        self.ext_h = tex_h;
+        self.ext_gen = gen;
+        self.ext_needs_transition = true;
+        true
+    }
+
+    /// Prepares `scene` and presents it + optional zero-copy preview quad to the Win32 swapchain.
+    pub fn render_scene(
+        self: &mut Self,
+        scene: &VectorScene,
+        preview: PreviewQuad
+    ) -> Result<(), VkResult> {
+        let frame = prepare_frame(scene, self.curve_tolerance);
+        self.present_prepared(&frame, preview)
+    }
+
+    /// Presents a `PreparedFrame` + optional zero-copy preview quad to the Win32 swapchain.
+    pub fn present_prepared(
+        self: &mut Self,
+        frame: &PreparedFrame,
+        preview: PreviewQuad
+    ) -> Result<(), VkResult> {
+        let empty_slug = SlugFrame::empty();
+        self.present_prepared_with_slug(frame, &empty_slug, preview)
+    }
+
+    /// Presents a `PreparedFrame` + Slug GPU quadratic-Bezier `SlugFrame` + optional zero-copy preview quad.
+    pub fn present_prepared_with_slug(
+        self: &mut Self,
+        frame: &PreparedFrame,
+        slug: &SlugFrame,
+        preview: PreviewQuad
+    ) -> Result<(), VkResult> {
+        if(self.swapchain.is_null() or { self.sc_width == 0u32 } or { self.sc_height == 0u32 }) {
+            return(Ok(()), @present_prepared_with_slug)
+        };
+
+        discard(vk_try(
+            self.device.wait_for_fence(&self.in_flight, 5000000000u64),
+            @present_prepared_with_slug
+        ));
+
+        let mut img_idx = 0u32;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        let acq = unsafe {
+            self.device.raw_table().acquire_next_image_khr(
+                self.device.raw(),
+                self.swapchain,
+                5000000000u64,
+                self.img_avail.raw(),
+                vulkan::raw::Fence::null(),
+                mut_addr(&mut img_idx)
+            )
+        };
+        let need_recreate_pre = match(acq) {
+            Ok(_) => false,
+            Err(e) =>
+                if(e == VkResult::ERROR_OUT_OF_DATE_KHR) { true }
+                else { return(Err(e), @present_prepared_with_slug) }
+        };
+        if(need_recreate_pre) {
+            let w = self.sc_width;
+            let h = self.sc_height;
+            discard(vk_try(self.rebuild_swapchain(w, h), @present_prepared_with_slug));
+            if(self.swapchain.is_null() or { self.sc_width == 0u32 }
+                or { self.sc_height == 0u32 }) {
+                return(Ok(()), @present_prepared_with_slug)
+            };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            let acq2 = unsafe {
+                self.device.raw_table().acquire_next_image_khr(
+                    self.device.raw(),
+                    self.swapchain,
+                    5000000000u64,
+                    self.img_avail.raw(),
+                    vulkan::raw::Fence::null(),
+                    mut_addr(&mut img_idx)
+                )
+            };
+            acq2 else { _ => return(Ok(()), @present_prepared_with_slug) }
+        };
+
+        // Upload vertices & combined indices (opaque first, translucent second)
+        let mut all_indices: Vec<u32> = Vec::with_capacity(frame.opaque_indices.len()
+            + frame.translucent_indices.len());
+        for(0..frame.opaque_indices.len()) {
+            i => Vec::push(&mut all_indices, frame.opaque_indices[i])
+        };
+        let trans_base_idx = all_indices.len() as u32;
+        for(0..frame.translucent_indices.len()) {
+            i => Vec::push(&mut all_indices, frame.translucent_indices[i])
+        };
+
+        if(frame.vertices.len() > 0usize and { frame.vertices.len() <= self.max_vertices }) {
+            discard(vk_try(
+                upload_to_memory(&self.device, &mut self.vbo_mem, 0u64, frame.vertices.as_slice()),
+                @present_prepared_with_slug
+            ))
+        };
+        if(all_indices.len() > 0usize and { all_indices.len() <= self.max_indices }) {
+            discard(vk_try(
+                upload_to_memory(&self.device, &mut self.ibo_mem, 0u64, all_indices.as_slice()),
+                @present_prepared_with_slug
+            ))
+        };
+
+        // Upload per-frame Slug text quads (just 4 verts / 6 indices per character!)
+        let can_draw_slug = not(self.slug_pipeline.is_null()) and { slug.vertices.len() > 0usize }
+            and { slug.vertices.len() <= 32768usize } and { slug.indices.len() <= 49152usize };
+        if(can_draw_slug) {
+            discard(vk_try(
+                upload_raw_mem(&self.device, self.slug_vbo_mem, slug.vertices.as_slice()),
+                @present_prepared_with_slug
+            ));
+            discard(vk_try(
+                upload_raw_mem(&self.device, self.slug_ibo_mem, slug.indices.as_slice()),
+                @present_prepared_with_slug
+            ))
+        };
+
+        // Clear color + depth
+        let mut clr_col = ClearValue::zeroed();
+        let cf: [f32; 4] = [
+            (frame.clear.r as f32) / 255.0f32,
+            (frame.clear.g as f32) / 255.0f32,
+            (frame.clear.b as f32) / 255.0f32,
+            (frame.clear.a as f32) / 255.0f32
+        ];
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            std::intrinsics::mem_copy(mut_addr(&mut clr_col._storage), slice_addr(&cf), 16usize)
+        };
+
+        let mut clr_dep = ClearValue::zeroed();
+        let df: [f32; 1] = [1.0f32];
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            std::intrinsics::mem_copy(mut_addr(&mut clr_dep._storage), slice_addr(&df), 4usize)
+        };
+
+        let clears: [ClearValue; 2] = [clr_col, clr_dep];
+
+        let fb = self.sc_framebuffers[img_idx as usize];
+        let mut rp_begin = RenderPassBeginInfo::new().with_clear_values(&clears);
+        rp_begin.render_pass = self.render_pass.raw();
+        rp_begin.framebuffer = fb;
+        rp_begin.render_area = Rect2D {
+            offset: Offset2D { x: 0i32, y: 0i32 },
+            extent: Extent2D { width: self.sc_width, height: self.sc_height }
+        };
+
+        let mut begin_info = CommandBufferBeginInfo::new();
+        begin_info.flags = CommandBufferUsageFlags::ONE_TIME_SUBMIT;
+
+        let vp = Viewport {
+            x: 0.0f32,
+            y: 0.0f32,
+            width: self.sc_width as f32,
+            height: self.sc_height as f32,
+            min_depth: 0.0f32,
+            max_depth: 1.0f32
+        };
+        let vps: [Viewport; 1] = [vp];
+        let fw = if(frame.width > 1.0f32) { frame.width } else { self.sc_width as f32 };
+        let fh = if(frame.height > 1.0f32) { frame.height } else { self.sc_height as f32 };
+        let ui_push = ViewportPush {
+            inv_w: 1.0f32 / fw,
+            inv_h: 1.0f32 / fh
+        };
+
+        // Compute aspect-preserving letterboxed rect for the preview quad
+        let draw_preview = preview.active and { not(self.ext_view.is_null()) }
+            and { self.ext_w > 0u32 } and { self.ext_h > 0u32 } and { preview.w > 16.0f32 }
+            and { preview.h > 16.0f32 };
+        let tex_push = if(draw_preview) {
+            let tw = self.ext_w as f32;
+            let th = self.ext_h as f32;
+            let sx = preview.w / tw;
+            let sy = preview.h / th;
+            let sc = if(sx < sy) { sx } else { sy };
+            let dw = tw * sc;
+            let dh = th * sc;
+            TexQuadPush {
+                x: preview.x + (preview.w - dw) * 0.5f32,
+                y: preview.y + (preview.h - dh) * 0.5f32,
+                w: dw,
+                h: dh,
+                inv_w: ui_push.inv_w,
+                inv_h: ui_push.inv_h,
+                z: frame.preview_z,
+                pad: 0.0f32
+            }
+        } else {
+            TexQuadPush {
+                x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32,
+                inv_w: ui_push.inv_w, inv_h: ui_push.inv_h, z: frame.preview_z, pad: 0.0f32
+            }
+        };
+
+        let do_ext_barrier = draw_preview and { self.ext_needs_transition };
+        let mut ext_bar = ImageMemoryBarrier::new();
+        ext_bar.old_layout = ImageLayout::UNDEFINED;
+        ext_bar.new_layout = ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        ext_bar.src_queue_family_index = VK_QUEUE_FAMILY_IGNORED;
+        ext_bar.dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED;
+        ext_bar.image = self.ext_img;
+        ext_bar.subresource_range = ImageSubresourceRange {
+            aspect_mask: ImageAspectFlags::COLOR,
+            base_mip_level: 0u32,
+            level_count: 1u32,
+            base_array_layer: 0u32,
+            layer_count: 1u32
+        };
+        ext_bar.src_access_mask = AccessFlags::EMPTY;
+        ext_bar.dst_access_mask = AccessFlags::SHADER_READ;
+        let ext_bars: [ImageMemoryBarrier; 1] = [ext_bar];
+        let empty_mb: [vulkan::raw::MemoryBarrier; 0] = [];
+        let empty_bb: [vulkan::raw::BufferMemoryBarrier; 0] = [];
+
+        let sc_w = self.sc_width;
+        let sc_h = self.sc_height;
+        let tex_set = self.tex_set;
+        let tex_pipe = self.tex_pipeline.raw();
+        let tex_layout = self.tex_layout.raw();
+        let slug_pipe = self.slug_pipeline;
+        let slug_layout = self.slug_layout;
+        let slug_set = self.slug_set;
+        let slug_vbo = self.slug_vbo;
+        let slug_ibo = self.slug_ibo;
+        let dt_rec = *self.device.raw_table();
+        let can_draw_ui = frame.vertices.len() > 0usize
+            and { frame.vertices.len() <= self.max_vertices }
+            and { all_indices.len() <= self.max_indices };
+
+        discard(vk_try(
+            record_commands<Primary, GraphicsQueue, (), _, _>(
+                &self.device,
+                &mut self.cmd_buf,
+                &begin_info
+            ) {
+                rec =>
+                    if(do_ext_barrier) {
+                        rec.pipeline_barrier(
+                            PipelineStageFlags::TOP_OF_PIPE,
+                            PipelineStageFlags::FRAGMENT_SHADER,
+                            DependencyFlags::EMPTY,
+                            &ext_bars
+                        )
+                    };
+                    with_render_pass(rec, &rp_begin, SubpassContents::INLINE) {
+                        rp =>
+                            rp.set_viewport(0u32, &vps);
+
+                            // Pass 1: Opaque UI Front-to-Back (Early-Z rejects occluded pixels!)
+                            if(can_draw_ui and { frame.opaque_spans.len() > 0usize }) {
+                                rp.bind_pipeline(
+                                    PipelineBindPoint::GRAPHICS,
+                                    &self.opaque_pipeline
+                                );
+                                rp.push_constants(
+                                    &self.ui_layout,
+                                    ShaderStageFlags::VERTEX,
+                                    0u32,
+                                    &ui_push
+                                );
+                                rp.bind_vertex_buffer(0u32, &self.vbo, 0u64);
+                                rp.bind_index_buffer(&self.ibo, 0u64, IndexType::UINT32);
+                                for(0..frame.opaque_spans.len()) {
+                                    si =>
+                                        let sp = frame.opaque_spans[si];
+                                        let scs: [Rect2D; 1] = [
+                                            rect_to_scissor(sp.scissor, sc_w, sc_h)
+                                        ];
+                                        rp.set_scissor(0u32, &scs);
+                                        rp.draw_indexed(
+                                            sp.index_count,
+                                            1u32,
+                                            sp.index_start,
+                                            0i32,
+                                            0u32
+                                        )
+                                }
+                            };
+
+                            // Pass 1.5: Zero-Copy WGC Preview Quad (Early-Z tested against floating popups!)
+                            if(draw_preview) {
+                                let cb_raw = rp.raw();
+                                let full_sc: [Rect2D; 1] = [
+                                    Rect2D {
+                                        offset: Offset2D { x: 0i32, y: 0i32 },
+                                        extent: Extent2D { width: sc_w, height: sc_h }
+                                    }
+                                ];
+                                rp.set_scissor(0u32, &full_sc);
+                                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                                unsafe {
+                                    dt_rec.cmd_bind_pipeline(
+                                        cb_raw,
+                                        PipelineBindPoint::GRAPHICS,
+                                        tex_pipe
+                                    );
+                                    dt_rec.cmd_bind_descriptor_sets(
+                                        cb_raw,
+                                        PipelineBindPoint::GRAPHICS,
+                                        tex_layout,
+                                        0u32,
+                                        1u32,
+                                        ref_addr(&tex_set),
+                                        0u32,
+                                        0usize
+                                    );
+                                    dt_rec.cmd_push_constants(
+                                        cb_raw,
+                                        tex_layout,
+                                        ShaderStageFlags::VERTEX,
+                                        0u32,
+                                        32u32,
+                                        ref_addr(&tex_push)
+                                    );
+                                    dt_rec.cmd_draw(cb_raw, 4u32, 1u32, 0u32, 0u32)
+                                }
+                            };
+
+                            // Pass 2: Translucent UI Back-to-Front (Early-Z tested against opaque UI + preview!)
+                            if(can_draw_ui and { frame.translucent_spans.len() > 0usize }) {
+                                rp.bind_pipeline(
+                                    PipelineBindPoint::GRAPHICS,
+                                    &self.translucent_pipeline
+                                );
+                                rp.push_constants(
+                                    &self.ui_layout,
+                                    ShaderStageFlags::VERTEX,
+                                    0u32,
+                                    &ui_push
+                                );
+                                rp.bind_vertex_buffer(0u32, &self.vbo, 0u64);
+                                rp.bind_index_buffer(&self.ibo, 0u64, IndexType::UINT32);
+                                for(0..frame.translucent_spans.len()) {
+                                    si =>
+                                        let sp = frame.translucent_spans[si];
+                                        let scs: [Rect2D; 1] = [
+                                            rect_to_scissor(sp.scissor, sc_w, sc_h)
+                                        ];
+                                        rp.set_scissor(0u32, &scs);
+                                        rp.draw_indexed(
+                                            sp.index_count,
+                                            1u32,
+                                            trans_base_idx + sp.index_start,
+                                            0i32,
+                                            0u32
+                                        )
+                                }
+                            };
+
+                            // Pass 3: Slug GPU Quadratic-Bezier Text (2 triangles per character, Early-Z tested!)
+                            if(can_draw_slug and { slug.spans.len() > 0usize }) {
+                                let cb_raw = rp.raw();
+                                let v_off = 0u64;
+                                // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                                unsafe {
+                                    dt_rec.cmd_bind_pipeline(
+                                        cb_raw,
+                                        PipelineBindPoint::GRAPHICS,
+                                        slug_pipe
+                                    );
+                                    dt_rec.cmd_bind_descriptor_sets(
+                                        cb_raw,
+                                        PipelineBindPoint::GRAPHICS,
+                                        slug_layout,
+                                        0u32,
+                                        1u32,
+                                        ref_addr(&slug_set),
+                                        0u32,
+                                        0usize
+                                    );
+                                    dt_rec.cmd_push_constants(
+                                        cb_raw,
+                                        slug_layout,
+                                        ShaderStageFlags::VERTEX,
+                                        0u32,
+                                        8u32,
+                                        ref_addr(&ui_push)
+                                    );
+                                    dt_rec.cmd_bind_vertex_buffers(
+                                        cb_raw,
+                                        0u32,
+                                        1u32,
+                                        ref_addr(&slug_vbo),
+                                        ref_addr(&v_off)
+                                    );
+                                    dt_rec.cmd_bind_index_buffer(
+                                        cb_raw,
+                                        slug_ibo,
+                                        0u64,
+                                        IndexType::UINT32
+                                    )
+                                };
+                                for(0..slug.spans.len()) {
+                                    si =>
+                                        let sp = slug.spans[si];
+                                        let scs: [Rect2D; 1] = [
+                                            rect_to_scissor(sp.scissor, sc_w, sc_h)
+                                        ];
+                                        rp.set_scissor(0u32, &scs);
+                                        rp.draw_indexed(
+                                            sp.index_count,
+                                            1u32,
+                                            sp.index_start,
+                                            0i32,
+                                            0u32
+                                        )
+                                }
+                            };
+                    }
+            },
+            @present_prepared_with_slug
+        ));
+        if(do_ext_barrier) { self.ext_needs_transition = false };
+
+        // Submit & present
+        discard(vk_try(self.device.reset_fence(&mut self.in_flight), @present_prepared_with_slug));
+        let wait_sems: [vulkan::raw::Semaphore; 1] = [self.img_avail.raw()];
+        let wait_stages: [PipelineStageFlags; 1] = [PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+        let sig_sem = if((img_idx as usize) < self.sc_render_done.len()) {
+            self.sc_render_done[img_idx as usize]
+        } else {
+            self.render_done.raw()
+        };
+        let sig_sems: [vulkan::raw::Semaphore; 1] = [sig_sem];
+        let cbs: [CommandBuffer; 1] = [self.cmd_buf];
+
+        let mut submit = SubmitInfo::new()
+            .with_command_buffers(&cbs)
+            .with_signal_semaphores(&sig_sems);
+        submit.wait_semaphore_count = 1u32;
+        submit.p_wait_semaphores = slice_addr(&wait_sems);
+        submit.p_wait_dst_stage_mask = slice_addr(&wait_stages);
+        let submits: [SubmitInfo; 1] = [submit];
+        discard(vk_try(
+            self.device.queue_submit(&mut self.queue, &submits, self.in_flight.raw()),
+            @present_prepared_with_slug
+        ));
+
+        let scs: [SwapchainKHR; 1] = [self.swapchain];
+        let idxs: [u32; 1] = [img_idx];
+        self.last_img_idx = img_idx;
+        let mut pi = PresentInfoKHR::new()
+            .with_wait_semaphores(&sig_sems)
+            .with_swapchains(&scs);
+        pi.p_image_indices = slice_addr(&idxs);
+        let pr = self.device.queue_present_khr(&mut self.queue, &pi);
+        match(pr) {
+            Ok(code) =>
+                if(code == VkResult::SUBOPTIMAL_KHR) {
+                    self.sc_dirty = true
+                };
+                Ok(()),
+            Err(e) =>
+                if(e == VkResult::ERROR_OUT_OF_DATE_KHR) {
+                    self.sc_dirty = true;
+                    Ok(())
+                } else { Err(e) }
+        }
+    }
+
+    /// Reads back the most recently rendered swapchain image as BGRA8 pixels (`sc_width * sc_height * 4` bytes).
+    pub fn readback_last_frame_bgra(self: &mut Self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        if(self.sc_width == 0u32 or { self.sc_height == 0u32 }
+            or { (self.last_img_idx as usize) >= self.sc_imgs.len() }) {
+            return(out, @readback_last_frame_bgra)
+        };
+        discard(self.device.wait_idle());
+        let img = self.sc_imgs[self.last_img_idx as usize];
+        let byte_len = (self.sc_width as usize) * (self.sc_height as usize) * 4usize;
+        let (rb_buf, rb_mem) = create_host_buffer_raw(
+            &self.device, &self.mem_props, byte_len as DeviceSize, BufferUsageFlags::TRANSFER_DST
+        ) else {
+            _ => return(out, @readback_last_frame_bgra)
+        };
+        let dt = *self.device.raw_table();
+        let raw_dev = self.device.raw();
+
+        let mut b1 = ImageMemoryBarrier::new();
+        b1.old_layout = ImageLayout::PRESENT_SRC_KHR;
+        b1.new_layout = ImageLayout::TRANSFER_SRC_OPTIMAL;
+        b1.src_queue_family_index = VK_QUEUE_FAMILY_IGNORED;
+        b1.dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED;
+        b1.image = img;
+        b1.subresource_range = ImageSubresourceRange {
+            aspect_mask: ImageAspectFlags::COLOR,
+            base_mip_level: 0u32,
+            level_count: 1u32,
+            base_array_layer: 0u32,
+            layer_count: 1u32
+        };
+        b1.src_access_mask = AccessFlags::MEMORY_READ;
+        b1.dst_access_mask = AccessFlags::TRANSFER_READ;
+
+        let mut b2 = b1;
+        b2.old_layout = ImageLayout::TRANSFER_SRC_OPTIMAL;
+        b2.new_layout = ImageLayout::PRESENT_SRC_KHR;
+        b2.src_access_mask = AccessFlags::TRANSFER_READ;
+        b2.dst_access_mask = AccessFlags::MEMORY_READ;
+
+        let mut reg = vulkan::raw::BufferImageCopy::zeroed();
+        reg.image_subresource = vulkan::raw::ImageSubresourceLayers {
+            aspect_mask: ImageAspectFlags::COLOR,
+            mip_level: 0u32,
+            base_array_layer: 0u32,
+            layer_count: 1u32
+        };
+        reg.image_extent = Extent3D { width: self.sc_width, height: self.sc_height, depth: 1u32 };
+
+        let mut bi = CommandBufferBeginInfo::new();
+        bi.flags = CommandBufferUsageFlags::ONE_TIME_SUBMIT;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        discard(unsafe { dt.begin_command_buffer(self.cmd_buf, ref_addr(&bi)) });
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.cmd_pipeline_barrier(
+                self.cmd_buf,
+                PipelineStageFlags::BOTTOM_OF_PIPE,
+                PipelineStageFlags::TRANSFER,
+                DependencyFlags::EMPTY,
+                0u32,
+                0usize,
+                0u32,
+                0usize,
+                1u32,
+                ref_addr(&b1)
+            );
+            dt.cmd_copy_image_to_buffer(
+                self.cmd_buf,
+                img,
+                ImageLayout::TRANSFER_SRC_OPTIMAL,
+                rb_buf,
+                1u32,
+                ref_addr(&reg)
+            );
+            dt.cmd_pipeline_barrier(
+                self.cmd_buf,
+                PipelineStageFlags::TRANSFER,
+                PipelineStageFlags::BOTTOM_OF_PIPE,
+                DependencyFlags::EMPTY,
+                0u32,
+                0usize,
+                0u32,
+                0usize,
+                1u32,
+                ref_addr(&b2)
+            );
+            discard(dt.end_command_buffer(self.cmd_buf))
+        };
+        let cbs: [CommandBuffer; 1] = [self.cmd_buf];
+        let sub = SubmitInfo::new().with_command_buffers(&cbs);
+        let subs: [SubmitInfo; 1] = [sub];
+        discard(self.device.queue_submit(&mut self.queue, &subs, vulkan::raw::Fence::null()));
+        discard(self.device.wait_idle());
+
+        let mut ptr = 0usize;
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(match(unsafe {
+            dt.map_memory(
+                raw_dev,
+                rb_mem,
+                0u64,
+                byte_len as DeviceSize,
+                vulkan::raw::MemoryMapFlags::EMPTY,
+                mut_addr(&mut ptr)
+            )
+        }) { Ok(_) => true, Err(_) => false }) {
+            out = Vec::with_capacity(byte_len);
+            for(0..byte_len) { _ => Vec::push(&mut out, 0u8) };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { std::intrinsics::mem_copy(slice_addr(out.as_slice()), ptr, byte_len) };
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.unmap_memory(raw_dev, rb_mem) }
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            dt.destroy_buffer(raw_dev, rb_buf, 0usize);
+            dt.free_memory(raw_dev, rb_mem, 0usize)
+        };
+        out
+    }
+
+    /// Consumes and destroys all Vulkan resources cleanly.
+    pub fn destroy(self: Self) {
+        let VulkanWin32Presenter {
+            entry,
+            instance,
+            surface,
+            physical_device: _,
+            mem_props: _,
+            device,
+            queue: _,
+            queue_family: _,
+            surface_format: _,
+            surface_color_space: _,
+            present_mode: _,
+            msaa_samples: _,
+            has_ext_mem_win32: _,
+            render_pass,
+            ui_layout,
+            opaque_pipeline,
+            translucent_pipeline,
+            tex_dsl,
+            tex_pool,
+            tex_set: _,
+            tex_sampler,
+            tex_layout,
+            tex_pipeline,
+            cmd_pool,
+            cmd_buf: _,
+            in_flight,
+            img_avail,
+            render_done,
+            vbo,
+            vbo_mem,
+            ibo,
+            ibo_mem,
+            max_vertices: _,
+            max_indices: _,
+            curve_tolerance: _,
+            swapchain,
+            sc_width: _,
+            sc_height: _,
+            sc_dirty: _,
+            sc_imgs: _,
+            sc_views,
+            sc_framebuffers,
+            sc_render_done,
+            last_img_idx: _,
+            depth_img,
+            depth_mem,
+            depth_view,
+            msaa_img,
+            msaa_mem,
+            msaa_view,
+            ext_gen: _,
+            ext_w: _,
+            ext_h: _,
+            ext_img,
+            ext_mem,
+            ext_view,
+            ext_needs_transition: _,
+            slug_dsl,
+            slug_pool,
+            slug_set: _,
+            slug_layout,
+            slug_pipeline,
+            slug_glyph_buf,
+            slug_glyph_mem,
+            slug_band_buf,
+            slug_band_mem,
+            slug_curve_buf,
+            slug_curve_mem,
+            slug_vbo,
+            slug_vbo_mem,
+            slug_ibo,
+            slug_ibo_mem,
+            slug_cache_version: _
+        } = self;
+        discard(device.wait_idle());
+        let dt = *VkDevice::raw_table(&device);
+        let raw_dev = VkDevice::raw(&device);
+        for(0..sc_render_done.len()) {
+            i =>
+                if(not(sc_render_done[i].is_null())) {
+                    // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                    unsafe { dt.destroy_semaphore(raw_dev, sc_render_done[i], 0usize) }
+                };
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(slug_ibo.is_null())) { unsafe { dt.destroy_buffer(raw_dev, slug_ibo, 0usize) } };
+        if(not(slug_ibo_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, slug_ibo_mem, 0usize) }
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(slug_vbo.is_null())) { unsafe { dt.destroy_buffer(raw_dev, slug_vbo, 0usize) } };
+        if(not(slug_vbo_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, slug_vbo_mem, 0usize) }
+        };
+        if(not(slug_curve_buf.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_buffer(raw_dev, slug_curve_buf, 0usize) }
+        };
+        if(not(slug_curve_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, slug_curve_mem, 0usize) }
+        };
+        if(not(slug_band_buf.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_buffer(raw_dev, slug_band_buf, 0usize) }
+        };
+        if(not(slug_band_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, slug_band_mem, 0usize) }
+        };
+        if(not(slug_glyph_buf.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_buffer(raw_dev, slug_glyph_buf, 0usize) }
+        };
+        if(not(slug_glyph_mem.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.free_memory(raw_dev, slug_glyph_mem, 0usize) }
+        };
+        if(not(slug_pipeline.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_pipeline(raw_dev, slug_pipeline, 0usize) }
+        };
+        if(not(slug_layout.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_pipeline_layout(raw_dev, slug_layout, 0usize) }
+        };
+        if(not(slug_pool.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_descriptor_pool(raw_dev, slug_pool, 0usize) }
+        };
+        if(not(slug_dsl.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_descriptor_set_layout(raw_dev, slug_dsl, 0usize) }
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(ext_view.is_null())) { unsafe { dt.destroy_image_view(raw_dev, ext_view, 0usize) } };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(ext_img.is_null())) { unsafe { dt.destroy_image(raw_dev, ext_img, 0usize) } };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(ext_mem.is_null())) { unsafe { dt.free_memory(raw_dev, ext_mem, 0usize) } };
+        for(0..sc_framebuffers.len()) {
+            i =>
+                if(Vec::get(&sc_framebuffers, i)) {
+                    fb =>
+                        if(not((*fb).is_null())) {
+                            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                            unsafe { dt.destroy_framebuffer(raw_dev, *fb, 0usize) }
+                        };
+                };
+        };
+        for(0..sc_views.len()) {
+            i =>
+                if(Vec::get(&sc_views, i)) {
+                    iv =>
+                        if(not((*iv).is_null())) {
+                            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+                            unsafe { dt.destroy_image_view(raw_dev, *iv, 0usize) }
+                        };
+                };
+        };
+        if(not(depth_view.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image_view(raw_dev, depth_view, 0usize) }
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(depth_img.is_null())) { unsafe { dt.destroy_image(raw_dev, depth_img, 0usize) } };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(depth_mem.is_null())) { unsafe { dt.free_memory(raw_dev, depth_mem, 0usize) } };
+        if(not(msaa_view.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_image_view(raw_dev, msaa_view, 0usize) }
+        };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(msaa_img.is_null())) { unsafe { dt.destroy_image(raw_dev, msaa_img, 0usize) } };
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        if(not(msaa_mem.is_null())) { unsafe { dt.free_memory(raw_dev, msaa_mem, 0usize) } };
+        if(not(swapchain.is_null())) {
+            // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+            unsafe { dt.destroy_swapchain_khr(raw_dev, swapchain, 0usize) }
+        };
+        device.destroy_buffer(ibo);
+        device.free_memory(ibo_mem);
+        device.destroy_buffer(vbo);
+        device.free_memory(vbo_mem);
+        device.destroy_semaphore(render_done);
+        device.destroy_semaphore(img_avail);
+        device.destroy_fence(in_flight);
+        device.destroy_command_pool(cmd_pool);
+        device.destroy_pipeline(tex_pipeline);
+        device.destroy_pipeline(translucent_pipeline);
+        device.destroy_pipeline(opaque_pipeline);
+        device.destroy_pipeline_layout(tex_layout);
+        device.destroy_sampler(tex_sampler);
+        device.destroy_descriptor_pool(tex_pool);
+        device.destroy_descriptor_set_layout(tex_dsl);
+        device.destroy_pipeline_layout(ui_layout);
+        device.destroy_render_pass(render_pass);
+        device.destroy();
+        instance.destroy_surface_khr(surface);
+        instance.destroy();
+        entry.unload()
+    }
+}

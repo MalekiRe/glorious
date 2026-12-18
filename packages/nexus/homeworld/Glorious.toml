@@ -7,6 +7,7 @@ description = "Resonite/VRChat-style architectural Nexus Home World, diegetic 3D
 [dependencies]
 covey_math = { path = "../../covey/math" }
 covey_ui = { path = "../../covey/ui" }
+covey_ui_software = { path = "../../covey/ui_software" }
 nexus_physics = { path = "../physics" }
 nexus_render = { path = "../render" }
 

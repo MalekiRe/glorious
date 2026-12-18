@@ -2,4 +2,8 @@
 name = "covey_ui"
 version = "0.1.0"
 entry = "lib.glorious"
-description = "Covey UI: Clay flexbox layout, retained ECS widgets with algebraic-effect behaviors, and ARGB8888 SDF + TTF rasterizer"
+description = "Covey UI: Clay flexbox layout, retained ECS widgets, backend-agnostic font/outline engine, winding-rule VectorScene, and reference PolygonMesh tessellator"
+
+[[test]]
+name = "tests"
+entry = "tests.glorious"

@@ -1,0 +1,6 @@
+[package]
+name = "vkgen"
+version = "0.1.0"
+edition = "2026"
+entry = "main.glorious"
+description = "Pure-Glorious Khronos vk.xml parser and idiomatic Vulkan binding generator"

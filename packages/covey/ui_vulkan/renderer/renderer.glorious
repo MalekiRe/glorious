@@ -1,0 +1,1105 @@
+// Tile-Based GPU (TBDR), Zero-Overdraw Vulkan 1.4 Renderer for Covey UI (`covey_ui_vulkan::renderer`).
+//
+// Built on `packages/vulkan`'s linear `Use<[1, 1]>` handles and typestated `CmdRecorder`:
+//   - Single `VkRenderPass` for both Opaque (front-to-back Early-Z) and Translucent (back-to-front) passes
+//   - Transient `D16_UNORM` depth (`TRANSIENT_ATTACHMENT`, `LAZILY_ALLOCATED` memory when supported,
+//     `load_op = CLEAR`, `store_op = DONT_CARE`) -> zero depth DRAM bandwidth on TBDR GPUs
+//   - Color attachment `load_op = CLEAR`, `store_op = STORE` -> zero background load bandwidth
+//   - 8-byte push constants (`ViewportPush`), zero descriptor sets, compact 16-byte vertices
+
+use std::vec::{Vec};
+use covey_ui::layout::{Rect, Color};
+use covey_ui::vector::{VectorScene};
+use vulkan::raw::{API_VERSION_1_2, VkResult, DeviceSize, PhysicalDevice, Queue, CommandBuffer,
+    PipelineCache, Format, SampleCountFlags, AttachmentLoadOp, AttachmentStoreOp, ImageLayout,
+    PipelineBindPoint, AttachmentDescription, AttachmentReference, SubpassDescription,
+    SubpassDependency, RenderPassCreateInfo, PipelineLayoutCreateInfo, PushConstantRange,
+    ShaderStageFlags, PipelineShaderStageCreateInfo, VertexInputBindingDescription,
+    VertexInputAttributeDescription, VertexInputRate, PipelineVertexInputStateCreateInfo,
+    PipelineInputAssemblyStateCreateInfo, PrimitiveTopology, PipelineViewportStateCreateInfo,
+    PipelineRasterizationStateCreateInfo, PolygonMode, CullModeFlags, FrontFace,
+    PipelineMultisampleStateCreateInfo, PipelineDepthStencilStateCreateInfo, CompareOp,
+    PipelineColorBlendAttachmentState, PipelineColorBlendStateCreateInfo, ColorComponentFlags,
+    BlendFactor, BlendOp, PipelineDynamicStateCreateInfo, DynamicState, GraphicsPipelineCreateInfo,
+    ApplicationInfo, InstanceCreateInfo, DeviceQueueCreateInfo, DeviceCreateInfo, QueueFlags,
+    CommandPoolCreateInfo, CommandPoolCreateFlags, CommandBufferAllocateInfo, CommandBufferLevel,
+    CommandBufferBeginInfo, CommandBufferUsageFlags, RenderPassBeginInfo, SubpassContents,
+    ClearValue, FenceCreateInfo, BufferCreateInfo, BufferUsageFlags, SharingMode,
+    MemoryAllocateInfo, MemoryPropertyFlags, ImageCreateInfo, ImageType, ImageTiling,
+    ImageUsageFlags, ImageAspectFlags, ImageViewCreateInfo, ImageViewType, FramebufferCreateInfo,
+    Viewport, Rect2D, Offset2D, Extent2D, Extent3D, IndexType, SubmitInfo, BufferImageCopy,
+    ImageSubresourceLayers, PhysicalDeviceMemoryProperties, PipelineStageFlags, AccessFlags,
+    DependencyFlags, VK_SUBPASS_EXTERNAL, ref_addr, mut_addr, slice_addr};
+use vulkan::safe::{VkEntry, VkInstance, VkDevice, VkRenderPass, VkPipelineLayout, VkPipeline,
+    VkCommandPool, VkFence, VkBuffer, VkDeviceMemory, VkImage, VkImageView, VkFramebuffer, Primary,
+    GraphicsQueue, vk_try, find_memory_type, upload_to_memory, read_from_memory, record_commands,
+    with_render_pass};
+use super::spirv::{ui_vert_spirv, ui_frag_spirv};
+use super::batch::{GpuVertex2D, GpuDrawSpan, PreparedFrame, prepare_frame};
+
+#[repr(C)]
+struct TwoImageViews {
+    a: u64,
+    b: u64
+}
+impl Use<[0, *]> for TwoImageViews {}
+
+#[repr(C)]
+struct ViewportPush {
+    inv_w: f32,
+    inv_h: f32
+}
+impl Use<[0, *]> for ViewportPush {}
+
+pub struct RendererConfig {
+    pub color_format: Format,
+    pub max_vertices: usize,
+    pub max_indices: usize,
+    pub curve_tolerance: f32
+}
+impl Use<[0, *]> for RendererConfig {}
+
+impl RendererConfig {
+    pub fn default_offscreen() -> Self {
+        Self {
+            color_format: Format::R8G8B8A8_UNORM,
+            max_vertices: 65536usize,
+            max_indices: 196608usize,
+            curve_tolerance: 0.25f32
+        }
+    }
+}
+
+/// Linear `Use<[1, 1]>` offscreen TBDR render target (`R8G8B8A8_UNORM` color + transient `D16_UNORM` depth).
+pub struct OffscreenTarget {
+    pub width: u32,
+    pub height: u32,
+    pub used_lazy_depth: Bool,
+    color_img: VkImage,
+    color_mem: VkDeviceMemory,
+    color_view: VkImageView,
+    depth_img: VkImage,
+    depth_mem: VkDeviceMemory,
+    depth_view: VkImageView,
+    framebuffer: VkFramebuffer,
+    readback_buf: VkBuffer,
+    readback_mem: VkDeviceMemory
+}
+impl Use<[1, 1]> for OffscreenTarget {}
+
+/// Linear `Use<[1, 1]>` Covey UI Vulkan TBDR Renderer.
+pub struct VulkanUiRenderer {
+    entry: VkEntry,
+    instance: VkInstance,
+    physical_device: PhysicalDevice,
+    mem_props: PhysicalDeviceMemoryProperties,
+    device: VkDevice,
+    queue: Queue,
+    queue_family: u32,
+    render_pass: VkRenderPass,
+    pipeline_layout: VkPipelineLayout,
+    opaque_pipeline: VkPipeline,
+    translucent_pipeline: VkPipeline,
+    cmd_pool: VkCommandPool,
+    cmd_buf: CommandBuffer,
+    fence: VkFence,
+    vbo: VkBuffer,
+    vbo_mem: VkDeviceMemory,
+    ibo: VkBuffer,
+    ibo_mem: VkDeviceMemory,
+    max_vertices: usize,
+    max_indices: usize,
+    color_format: Format,
+    curve_tolerance: f32
+}
+impl Use<[1, 1]> for VulkanUiRenderer {}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if(v < lo) { lo } else if(v > hi) { hi } else { v }
+}
+
+fn rect_to_scissor(r: Rect, fb_w: u32, fb_h: u32) -> Rect2D {
+    let x0 = clamp_i32(r.x as i32, 0i32, fb_w as i32);
+    let y0 = clamp_i32(r.y as i32, 0i32, fb_h as i32);
+    let x1 = clamp_i32((r.x + r.width + 0.5f32) as i32, x0, fb_w as i32);
+    let y1 = clamp_i32((r.y + r.height + 0.5f32) as i32, y0, fb_h as i32);
+    let mut sc = Rect2D::zeroed();
+    sc.offset = Offset2D { x: x0, y: y0 };
+    sc.extent = Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 };
+    sc
+}
+
+fn create_tbdr_render_pass(
+    dev: &VkDevice,
+    color_format: Format,
+    final_color_layout: ImageLayout
+) -> Result<VkRenderPass, VkResult> {
+    // Attachment 0: Color — LOAD_OP_CLEAR (zero DRAM load on TBDR), STORE_OP_STORE
+    let mut color_att = AttachmentDescription::zeroed();
+    color_att.format = color_format;
+    color_att.samples = SampleCountFlags::E_1;
+    color_att.load_op = AttachmentLoadOp::CLEAR;
+    color_att.store_op = AttachmentStoreOp::STORE;
+    color_att.stencil_load_op = AttachmentLoadOp::DONT_CARE;
+    color_att.stencil_store_op = AttachmentStoreOp::DONT_CARE;
+    color_att.initial_layout = ImageLayout::UNDEFINED;
+    color_att.final_layout = final_color_layout;
+
+    // Attachment 1: Transient D16_UNORM Depth — LOAD_OP_CLEAR, STORE_OP_DONT_CARE!
+    // Never flushes from on-chip tile memory to DRAM on Mali/Adreno/Apple/PowerVR!
+    let mut depth_att = AttachmentDescription::zeroed();
+    depth_att.format = Format::D16_UNORM;
+    depth_att.samples = SampleCountFlags::E_1;
+    depth_att.load_op = AttachmentLoadOp::CLEAR;
+    depth_att.store_op = AttachmentStoreOp::DONT_CARE;
+    depth_att.stencil_load_op = AttachmentLoadOp::DONT_CARE;
+    depth_att.stencil_store_op = AttachmentStoreOp::DONT_CARE;
+    depth_att.initial_layout = ImageLayout::UNDEFINED;
+    depth_att.final_layout = ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    let attachments: [AttachmentDescription; 2] = [color_att, depth_att];
+
+    let mut color_ref = AttachmentReference::zeroed();
+    color_ref.attachment = 0u32;
+    color_ref.layout = ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+
+    let mut depth_ref = AttachmentReference::zeroed();
+    depth_ref.attachment = 1u32;
+    depth_ref.layout = ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    let mut subpass = SubpassDescription::zeroed();
+    subpass.pipeline_bind_point = PipelineBindPoint::GRAPHICS;
+    subpass.color_attachment_count = 1u32;
+    subpass.p_color_attachments = ref_addr(&color_ref);
+    subpass.p_depth_stencil_attachment = ref_addr(&depth_ref);
+
+    let mut dep = SubpassDependency::zeroed();
+    dep.src_subpass = VK_SUBPASS_EXTERNAL;
+    dep.dst_subpass = 0u32;
+    dep.src_stage_mask = PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        | PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+    dep.dst_stage_mask = PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        | PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+    dep.src_access_mask = AccessFlags::EMPTY;
+    dep.dst_access_mask = AccessFlags::COLOR_ATTACHMENT_WRITE
+        | AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+    let subpasses: [SubpassDescription; 1] = [subpass];
+    let deps: [SubpassDependency; 1] = [dep];
+    let rp_info = RenderPassCreateInfo::new()
+        .with_attachments(&attachments)
+        .with_subpasses(&subpasses)
+        .with_dependencies(&deps);
+    dev.create_render_pass(&rp_info)
+}
+
+fn create_ui_pipeline(
+    dev: &VkDevice,
+    rp: &VkRenderPass,
+    layout: &VkPipelineLayout,
+    vs: &vulkan::safe::VkShaderModule,
+    fs: &vulkan::safe::VkShaderModule,
+    depth_write: Bool,
+    enable_blend: Bool
+) -> Result<VkPipeline, VkResult> {
+    let entry_name = "main\0";
+    let name_ptr = ref_addr(&entry_name.as_bytes()[0]);
+
+    let mut vs_stage = PipelineShaderStageCreateInfo::new();
+    vs_stage.stage = ShaderStageFlags::VERTEX;
+    vs_stage.module = vs.raw();
+    vs_stage.p_name = name_ptr;
+
+    let mut fs_stage = PipelineShaderStageCreateInfo::new();
+    fs_stage.stage = ShaderStageFlags::FRAGMENT;
+    fs_stage.module = fs.raw();
+    fs_stage.p_name = name_ptr;
+
+    let stages: [PipelineShaderStageCreateInfo; 2] = [vs_stage, fs_stage];
+
+    // Compact 16-byte GpuVertex2D binding: location 0 = vec3 pos, location 1 = R8G8B8A8_UNORM color
+    let mut binding = VertexInputBindingDescription::zeroed();
+    binding.binding = 0u32;
+    binding.stride = 16u32;
+    binding.input_rate = VertexInputRate::VERTEX;
+
+    let mut attr_pos = VertexInputAttributeDescription::zeroed();
+    attr_pos.location = 0u32;
+    attr_pos.binding = 0u32;
+    attr_pos.format = Format::R32G32B32_SFLOAT;
+    attr_pos.offset = 0u32;
+
+    let mut attr_col = VertexInputAttributeDescription::zeroed();
+    attr_col.location = 1u32;
+    attr_col.binding = 0u32;
+    attr_col.format = Format::R8G8B8A8_UNORM;
+    attr_col.offset = 12u32;
+
+    let bindings: [VertexInputBindingDescription; 1] = [binding];
+    let attrs: [VertexInputAttributeDescription; 2] = [attr_pos, attr_col];
+    let vi = PipelineVertexInputStateCreateInfo::new()
+        .with_vertex_binding_descriptions(&bindings)
+        .with_vertex_attribute_descriptions(&attrs);
+
+    let mut ia = PipelineInputAssemblyStateCreateInfo::new();
+    ia.topology = PrimitiveTopology::TRIANGLE_LIST;
+
+    let mut vp_state = PipelineViewportStateCreateInfo::new();
+    vp_state.viewport_count = 1u32;
+    vp_state.scissor_count = 1u32;
+
+    let mut rast = PipelineRasterizationStateCreateInfo::new();
+    rast.polygon_mode = PolygonMode::FILL;
+    rast.cull_mode = CullModeFlags::NONE;
+    rast.front_face = FrontFace::CLOCKWISE;
+    rast.line_width = 1.0f32;
+
+    let mut ms = PipelineMultisampleStateCreateInfo::new();
+    ms.rasterization_samples = SampleCountFlags::E_1;
+
+    // Early-Z depth test: LESS (higher layer = smaller z -> front-to-back rejects occluded fragments!)
+    let mut ds = PipelineDepthStencilStateCreateInfo::new();
+    ds.depth_test_enable = 1u32;
+    ds.depth_write_enable = if(depth_write) { 1u32 } else { 0u32 };
+    ds.depth_compare_op = CompareOp::LESS;
+
+    let mut cb_att = PipelineColorBlendAttachmentState::zeroed();
+    cb_att.color_write_mask = ColorComponentFlags::R | ColorComponentFlags::G
+        | ColorComponentFlags::B | ColorComponentFlags::A;
+    if(enable_blend) {
+        cb_att.blend_enable = 1u32;
+        cb_att.src_color_blend_factor = BlendFactor::SRC_ALPHA;
+        cb_att.dst_color_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+        cb_att.color_blend_op = BlendOp::ADD;
+        cb_att.src_alpha_blend_factor = BlendFactor::ONE;
+        cb_att.dst_alpha_blend_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+        cb_att.alpha_blend_op = BlendOp::ADD
+    };
+    let cb_atts: [PipelineColorBlendAttachmentState; 1] = [cb_att];
+    let cb = PipelineColorBlendStateCreateInfo::new().with_attachments(&cb_atts);
+
+    let dyn_states: [DynamicState; 2] = [DynamicState::VIEWPORT, DynamicState::SCISSOR];
+    let dyn_info = PipelineDynamicStateCreateInfo::new().with_dynamic_states(&dyn_states);
+
+    let mut gp = GraphicsPipelineCreateInfo::new().with_stages(&stages);
+    gp.p_vertex_input_state = ref_addr(&vi);
+    gp.p_input_assembly_state = ref_addr(&ia);
+    gp.p_viewport_state = ref_addr(&vp_state);
+    gp.p_rasterization_state = ref_addr(&rast);
+    gp.p_multisample_state = ref_addr(&ms);
+    gp.p_depth_stencil_state = ref_addr(&ds);
+    gp.p_color_blend_state = ref_addr(&cb);
+    gp.p_dynamic_state = ref_addr(&dyn_info);
+    gp.layout = layout.raw();
+    gp.render_pass = rp.raw();
+    gp.subpass = 0u32;
+
+    dev.create_graphics_pipeline(PipelineCache::null(), &gp)
+}
+
+fn create_host_buffer(
+    dev: &VkDevice,
+    mem_props: &PhysicalDeviceMemoryProperties,
+    size: DeviceSize,
+    usage: BufferUsageFlags
+) -> Result<(VkBuffer, VkDeviceMemory), VkResult> {
+    let mut bi = BufferCreateInfo::new();
+    bi.size = size;
+    bi.usage = usage;
+    bi.sharing_mode = SharingMode::EXCLUSIVE;
+    let buf = vk_try(dev.create_buffer(&bi), @create_host_buffer);
+    let req = dev.get_buffer_memory_requirements(&buf);
+    match(find_memory_type(
+        mem_props,
+        req.memory_type_bits,
+        MemoryPropertyFlags::HOST_VISIBLE | MemoryPropertyFlags::HOST_COHERENT
+    )) {
+        None =>
+            dev.destroy_buffer(buf);
+            Err(VkResult::ERROR_OUT_OF_DEVICE_MEMORY),
+        Some(mtype) =>
+            let mut ai = MemoryAllocateInfo::new();
+            ai.allocation_size = req.size;
+            ai.memory_type_index = mtype;
+            match(dev.allocate_memory(&ai)) {
+                Err(e) =>
+                    dev.destroy_buffer(buf);
+                    Err(e),
+                Ok(mem) =>
+                    match(dev.bind_buffer_memory(&buf, &mem, 0u64)) {
+                        Ok(_) => Ok((buf, mem)),
+                        Err(e) =>
+                            dev.destroy_buffer(buf);
+                            dev.free_memory(mem);
+                            Err(e)
+                    }
+            }
+    }
+}
+
+fn create_image_and_view(
+    dev: &VkDevice,
+    mem_props: &PhysicalDeviceMemoryProperties,
+    ci: &ImageCreateInfo,
+    format: Format,
+    aspect: ImageAspectFlags,
+    prefer_lazy: Bool
+) -> Result<(VkImage, VkDeviceMemory, VkImageView, Bool), VkResult> {
+    let img = vk_try(dev.create_image(ci), @create_image_and_view);
+    let req = dev.get_image_memory_requirements(&img);
+    let picked = if(prefer_lazy) {
+        match(find_memory_type(
+            mem_props,
+            req.memory_type_bits,
+            MemoryPropertyFlags::DEVICE_LOCAL | MemoryPropertyFlags::LAZILY_ALLOCATED
+        )) {
+            Some(idx) => Some((idx, true)),
+            None =>
+                match(find_memory_type(
+                    mem_props,
+                    req.memory_type_bits,
+                    MemoryPropertyFlags::DEVICE_LOCAL
+                )) {
+                    Some(idx) => Some((idx, false)),
+                    None => None
+                }
+        }
+    } else {
+        match(find_memory_type(
+            mem_props,
+            req.memory_type_bits,
+            MemoryPropertyFlags::DEVICE_LOCAL
+        )) {
+            Some(idx) => Some((idx, false)),
+            None => None
+        }
+    };
+    match(picked) {
+        None =>
+            dev.destroy_image(img);
+            Err(VkResult::ERROR_OUT_OF_DEVICE_MEMORY),
+        Some((mtype, used_lazy)) =>
+            let mut ai = MemoryAllocateInfo::new();
+            ai.allocation_size = req.size;
+            ai.memory_type_index = mtype;
+            match(dev.allocate_memory(&ai)) {
+                Err(e) =>
+                    dev.destroy_image(img);
+                    Err(e),
+                Ok(mem) =>
+                    match(dev.bind_image_memory(&img, &mem, 0u64)) {
+                        Err(e) =>
+                            dev.destroy_image(img);
+                            dev.free_memory(mem);
+                            Err(e),
+                        Ok(_) =>
+                            let mut vi = ImageViewCreateInfo::new();
+                            vi.image = img.raw();
+                            vi.view_type = ImageViewType::E_2D;
+                            vi.format = format;
+                            vi.subresource_range.aspect_mask = aspect;
+                            vi.subresource_range.level_count = 1u32;
+                            vi.subresource_range.layer_count = 1u32;
+                            match(dev.create_image_view(&vi)) {
+                                Ok(view) => Ok((img, mem, view, used_lazy)),
+                                Err(e) =>
+                                    dev.destroy_image(img);
+                                    dev.free_memory(mem);
+                                    Err(e)
+                            }
+                    }
+            }
+    }
+}
+
+fn pick_graphics_gpu(instance: &VkInstance) -> Result<(PhysicalDevice, u32), VkResult> {
+    let gpus = vk_try(instance.enumerate_physical_devices(), @pick_graphics_gpu);
+    for(0..gpus.len()) {
+        gi =>
+            if(Vec::get(&gpus, gi)) {
+                pd_ref =>
+                    let pd = *pd_ref;
+                    let qfs = instance.get_physical_device_queue_family_properties(pd);
+                    let mut qf_idx = 0u32;
+                    for(0..qfs.len()) {
+                        qi =>
+                            if(Vec::get(&qfs, qi)) {
+                                qf =>
+                                    if(qf.queue_count > 0u32
+                                        and { qf.queue_flags.contains(QueueFlags::GRAPHICS) }) {
+                                        return(Ok((pd, qf_idx)), @pick_graphics_gpu)
+                                    };
+                            };
+                            qf_idx = qf_idx + 1u32
+                    }
+            };
+    };
+    Err(VkResult::ERROR_INITIALIZATION_FAILED)
+}
+
+fn create_pipelines_pair(
+    device: &VkDevice,
+    render_pass: &VkRenderPass,
+    pipeline_layout: &VkPipelineLayout
+) -> Result<(VkPipeline, VkPipeline), VkResult> {
+    let vs_words = ui_vert_spirv();
+    let fs_words = ui_frag_spirv();
+    let vs_mod = vk_try(
+        device.create_shader_module_words(vs_words.as_slice()),
+        @create_pipelines_pair
+    );
+    match(device.create_shader_module_words(fs_words.as_slice())) {
+        Err(e) =>
+            device.destroy_shader_module(vs_mod);
+            Err(e),
+        Ok(fs_mod) =>
+            let op_res = create_ui_pipeline(
+                device,
+                render_pass,
+                pipeline_layout,
+                &vs_mod,
+                &fs_mod,
+                true,
+                false
+            );
+            let tr_res = create_ui_pipeline(
+                device,
+                render_pass,
+                pipeline_layout,
+                &vs_mod,
+                &fs_mod,
+                false,
+                true
+            );
+            device.destroy_shader_module(fs_mod);
+            device.destroy_shader_module(vs_mod);
+            match((op_res, tr_res)) {
+                (Ok(op), Ok(tr)) => Ok((op, tr)),
+                (Ok(op), Err(e)) =>
+                    device.destroy_pipeline(op);
+                    Err(e),
+                (Err(e), Ok(tr)) =>
+                    device.destroy_pipeline(tr);
+                    Err(e),
+                (Err(e), Err(_)) => Err(e)
+            }
+    }
+}
+
+fn make_instance(entry: &VkEntry) -> Result<VkInstance, VkResult> {
+    let mut app = ApplicationInfo::new();
+    app.api_version = API_VERSION_1_2;
+    let mut ici = InstanceCreateInfo::new();
+    ici.p_application_info = ref_addr(&app);
+    entry.create_instance(&ici)
+}
+
+fn make_device(
+    instance: &VkInstance,
+    chosen_pd: PhysicalDevice,
+    chosen_qf: u32
+) -> Result<VkDevice, VkResult> {
+    let prio = 1.0f32;
+    let mut qci = DeviceQueueCreateInfo::new();
+    qci.queue_family_index = chosen_qf;
+    qci.queue_count = 1u32;
+    qci.p_queue_priorities = ref_addr(&prio);
+    let mut dci = DeviceCreateInfo::new();
+    dci.queue_create_info_count = 1u32;
+    dci.p_queue_create_infos = ref_addr(&qci);
+    instance.create_device(chosen_pd, &dci)
+}
+
+impl VulkanUiRenderer {
+    /// Initializes a live Vulkan 1.2+ TBDR UI renderer on the first graphics-capable GPU.
+    pub fn init(cfg: RendererConfig) -> Result<Self, VkResult> {
+        let entry = VkEntry::load() else {
+            _ => return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @init)
+        };
+        let instance = make_instance(&entry) else {
+            e =>
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let (chosen_pd, chosen_qf) = pick_graphics_gpu(&instance) else {
+            e =>
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let mem_props = instance.get_physical_device_memory_properties(chosen_pd);
+        let device = make_device(&instance, chosen_pd, chosen_qf) else {
+            e =>
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let queue = device.get_device_queue(chosen_qf, 0u32);
+        let render_pass = create_tbdr_render_pass(
+            &device,
+            cfg.color_format,
+            ImageLayout::TRANSFER_SRC_OPTIMAL
+        ) else {
+            e =>
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let mut pcr = PushConstantRange::zeroed();
+        pcr.stage_flags = ShaderStageFlags::VERTEX;
+        pcr.offset = 0u32;
+        pcr.size = 8u32;
+        let mut pli = PipelineLayoutCreateInfo::new();
+        pli.push_constant_range_count = 1u32;
+        pli.p_push_constant_ranges = ref_addr(&pcr);
+        let pipeline_layout = device.create_pipeline_layout(&pli) else {
+            e =>
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let (opaque_pipeline, translucent_pipeline) = create_pipelines_pair(
+            &device,
+            &render_pass,
+            &pipeline_layout
+        ) else {
+            e =>
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let mut cpi = CommandPoolCreateInfo::new();
+        cpi.queue_family_index = chosen_qf;
+        cpi.flags = CommandPoolCreateFlags::RESET_COMMAND_BUFFER;
+        let cmd_pool = device.create_command_pool(&cpi) else {
+            e =>
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let mut cbai = CommandBufferAllocateInfo::new();
+        cbai.command_pool = cmd_pool.raw();
+        cbai.level = CommandBufferLevel::PRIMARY;
+        cbai.command_buffer_count = 1u32;
+        let mut cbs = device.allocate_command_buffers(&cbai) else {
+            e =>
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let cmd_buf = Vec::pop(&mut cbs) else {
+            device.destroy_command_pool(cmd_pool);
+            device.destroy_pipeline(translucent_pipeline);
+            device.destroy_pipeline(opaque_pipeline);
+            device.destroy_pipeline_layout(pipeline_layout);
+            device.destroy_render_pass(render_pass);
+            device.destroy();
+            instance.destroy();
+            entry.unload();
+            return(Err(VkResult::ERROR_INITIALIZATION_FAILED), @init)
+        };
+        let fi = FenceCreateInfo::new();
+        let fence = device.create_fence(&fi) else {
+            e =>
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let vbo_bytes = (cfg.max_vertices * size_of<GpuVertex2D>()) as DeviceSize;
+        let ibo_bytes = (cfg.max_indices * 4usize) as DeviceSize;
+        let (vbo, vbo_mem) = create_host_buffer(
+            &device,
+            &mem_props,
+            vbo_bytes,
+            BufferUsageFlags::VERTEX_BUFFER
+        ) else {
+            e =>
+                device.destroy_fence(fence);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        let (ibo, ibo_mem) = create_host_buffer(
+            &device,
+            &mem_props,
+            ibo_bytes,
+            BufferUsageFlags::INDEX_BUFFER
+        ) else {
+            e =>
+                device.destroy_buffer(vbo);
+                device.free_memory(vbo_mem);
+                device.destroy_fence(fence);
+                device.destroy_command_pool(cmd_pool);
+                device.destroy_pipeline(translucent_pipeline);
+                device.destroy_pipeline(opaque_pipeline);
+                device.destroy_pipeline_layout(pipeline_layout);
+                device.destroy_render_pass(render_pass);
+                device.destroy();
+                instance.destroy();
+                entry.unload();
+                return(Err(e), @init)
+        };
+        Ok(VulkanUiRenderer {
+            entry: entry,
+            instance: instance,
+            physical_device: chosen_pd,
+            mem_props: mem_props,
+            device: device,
+            queue: queue,
+            queue_family: chosen_qf,
+            render_pass: render_pass,
+            pipeline_layout: pipeline_layout,
+            opaque_pipeline: opaque_pipeline,
+            translucent_pipeline: translucent_pipeline,
+            cmd_pool: cmd_pool,
+            cmd_buf: cmd_buf,
+            fence: fence,
+            vbo: vbo,
+            vbo_mem: vbo_mem,
+            ibo: ibo,
+            ibo_mem: ibo_mem,
+            max_vertices: cfg.max_vertices,
+            max_indices: cfg.max_indices,
+            color_format: cfg.color_format,
+            curve_tolerance: cfg.curve_tolerance
+        })
+    }
+    /// Creates an offscreen TBDR target with `R8G8B8A8_UNORM` color + transient `D16_UNORM` depth.
+    pub fn create_offscreen_target(
+        self: &Self,
+        width: u32,
+        height: u32
+    ) -> Result<OffscreenTarget, VkResult> {
+        let mut ci = ImageCreateInfo::new();
+        ci.image_type = ImageType::E_2D;
+        ci.format = self.color_format;
+        ci.extent = Extent3D { width: width, height: height, depth: 1u32 };
+        ci.mip_levels = 1u32;
+        ci.array_layers = 1u32;
+        ci.samples = SampleCountFlags::E_1;
+        ci.tiling = ImageTiling::OPTIMAL;
+        ci.usage = ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC;
+        ci.sharing_mode = SharingMode::EXCLUSIVE;
+        ci.initial_layout = ImageLayout::UNDEFINED;
+
+        let (color_img, color_mem, color_view, _) = vk_try(
+            create_image_and_view(
+                &self.device,
+                &self.mem_props,
+                &ci,
+                self.color_format,
+                ImageAspectFlags::COLOR,
+                false
+            ),
+            @create_offscreen_target
+        );
+
+        let mut di = ImageCreateInfo::new();
+        di.image_type = ImageType::E_2D;
+        di.format = Format::D16_UNORM;
+        di.extent = Extent3D { width: width, height: height, depth: 1u32 };
+        di.mip_levels = 1u32;
+        di.array_layers = 1u32;
+        di.samples = SampleCountFlags::E_1;
+        di.tiling = ImageTiling::OPTIMAL;
+        di.usage = ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            | ImageUsageFlags::TRANSIENT_ATTACHMENT;
+        di.sharing_mode = SharingMode::EXCLUSIVE;
+        di.initial_layout = ImageLayout::UNDEFINED;
+
+        match(create_image_and_view(
+            &self.device,
+            &self.mem_props,
+            &di,
+            Format::D16_UNORM,
+            ImageAspectFlags::DEPTH,
+            true
+        )) {
+            Err(e) =>
+                self.device.destroy_image_view(color_view);
+                self.device.destroy_image(color_img);
+                self.device.free_memory(color_mem);
+                Err(e),
+            Ok((depth_img, depth_mem, depth_view, used_lazy)) =>
+                let fb_atts = TwoImageViews { a: color_view.raw().raw, b: depth_view.raw().raw };
+                let mut fbi = FramebufferCreateInfo::new();
+                fbi.attachment_count = 2u32;
+                fbi.p_attachments = ref_addr(&fb_atts);
+                fbi.render_pass = self.render_pass.raw();
+                fbi.width = width;
+                fbi.height = height;
+                fbi.layers = 1u32;
+                match(self.device.create_framebuffer(&fbi)) {
+                    Err(e) =>
+                        self.device.destroy_image_view(depth_view);
+                        self.device.destroy_image(depth_img);
+                        self.device.free_memory(depth_mem);
+                        self.device.destroy_image_view(color_view);
+                        self.device.destroy_image(color_img);
+                        self.device.free_memory(color_mem);
+                        Err(e),
+                    Ok(framebuffer) =>
+                        let rb_bytes = (width as u64) * (height as u64) * 4u64;
+                        match(create_host_buffer(
+                            &self.device,
+                            &self.mem_props,
+                            rb_bytes,
+                            BufferUsageFlags::TRANSFER_DST
+                        )) {
+                            Err(e) =>
+                                self.device.destroy_framebuffer(framebuffer);
+                                self.device.destroy_image_view(depth_view);
+                                self.device.destroy_image(depth_img);
+                                self.device.free_memory(depth_mem);
+                                self.device.destroy_image_view(color_view);
+                                self.device.destroy_image(color_img);
+                                self.device.free_memory(color_mem);
+                                Err(e),
+                            Ok((readback_buf, readback_mem)) =>
+                                Ok(OffscreenTarget {
+                                    width: width,
+                                    height: height,
+                                    used_lazy_depth: used_lazy,
+                                    color_img: color_img,
+                                    color_mem: color_mem,
+                                    color_view: color_view,
+                                    depth_img: depth_img,
+                                    depth_mem: depth_mem,
+                                    depth_view: depth_view,
+                                    framebuffer: framebuffer,
+                                    readback_buf: readback_buf,
+                                    readback_mem: readback_mem
+                                })
+                        }
+                }
+        }
+    }
+
+    pub fn destroy_offscreen_target(self: &Self, target: OffscreenTarget) {
+        let OffscreenTarget {
+            width: _,
+            height: _,
+            used_lazy_depth: _,
+            color_img,
+            color_mem,
+            color_view,
+            depth_img,
+            depth_mem,
+            depth_view,
+            framebuffer,
+            readback_buf,
+            readback_mem
+        } = target;
+        self.device.destroy_buffer(readback_buf);
+        self.device.free_memory(readback_mem);
+        self.device.destroy_framebuffer(framebuffer);
+        self.device.destroy_image_view(depth_view);
+        self.device.destroy_image(depth_img);
+        self.device.free_memory(depth_mem);
+        self.device.destroy_image_view(color_view);
+        self.device.destroy_image(color_img);
+        self.device.free_memory(color_mem)
+    }
+
+    /// Prepares & renders a `covey_ui::vector::VectorScene` offscreen on the GPU,
+    /// returning tightly packed RGBA8 pixels (`width * height * 4` bytes) and `FrameStats`.
+    pub fn render_scene_offscreen(
+        self: &mut Self,
+        target: &mut OffscreenTarget,
+        scene: &VectorScene
+    ) -> Result<(Vec<u8>, super::batch::FrameStats), VkResult> {
+        let frame = prepare_frame(scene, self.curve_tolerance);
+        let pixels = vk_try(
+            self.render_prepared_offscreen(target, &frame),
+            @render_scene_offscreen
+        );
+        Ok((pixels, frame.stats))
+    }
+
+    /// Renders a pre-prepared TBDR `PreparedFrame` offscreen and reads back RGBA8 pixels.
+    pub fn render_prepared_offscreen(
+        self: &mut Self,
+        target: &mut OffscreenTarget,
+        frame: &PreparedFrame
+    ) -> Result<Vec<u8>, VkResult> {
+        let total_indices = frame.opaque_indices.len() + frame.translucent_indices.len();
+        if(frame.vertices.len() > self.max_vertices or { total_indices > self.max_indices }) {
+            return(Err(VkResult::ERROR_OUT_OF_HOST_MEMORY), @render_prepared_offscreen)
+        };
+
+        // 1. Upload vertices + concatenated [opaque_indices | translucent_indices]
+        discard(vk_try(
+            upload_to_memory(&self.device, &mut self.vbo_mem, 0u64, frame.vertices.as_slice()),
+            @render_prepared_offscreen
+        ));
+        let trans_base_idx = frame.opaque_indices.len() as u32;
+        if(frame.opaque_indices.len() > 0usize) {
+            discard(vk_try(
+                upload_to_memory(
+                    &self.device,
+                    &mut self.ibo_mem,
+                    0u64,
+                    frame.opaque_indices.as_slice()
+                ),
+                @render_prepared_offscreen
+            ))
+        };
+        if(frame.translucent_indices.len() > 0usize) {
+            let trans_off = (trans_base_idx as u64) * 4u64;
+            discard(vk_try(
+                upload_to_memory(
+                    &self.device,
+                    &mut self.ibo_mem,
+                    trans_off,
+                    frame.translucent_indices.as_slice()
+                ),
+                @render_prepared_offscreen
+            ))
+        };
+
+        // 2. Build TBDR ClearValues (Color = scene.clear, Depth = 1.0)
+        let mut clr_col = ClearValue::zeroed();
+        let cf: [f32; 4] = [
+            (frame.clear.r as f32) / 255.0f32,
+            (frame.clear.g as f32) / 255.0f32,
+            (frame.clear.b as f32) / 255.0f32,
+            (frame.clear.a as f32) / 255.0f32
+        ];
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            std::intrinsics::mem_copy(
+                vulkan::raw::mut_addr(&mut clr_col._storage),
+                vulkan::raw::slice_addr(&cf),
+                16usize
+            )
+        };
+
+        let mut clr_dep = ClearValue::zeroed();
+        let df: [f32; 1] = [1.0f32];
+        // SAFETY: Vulkan handles, dispatch table, and borrowed/stack pointers are valid for this FFI call.
+        unsafe {
+            std::intrinsics::mem_copy(
+                vulkan::raw::mut_addr(&mut clr_dep._storage),
+                vulkan::raw::slice_addr(&df),
+                4usize
+            )
+        };
+
+        let clears: [ClearValue; 2] = [clr_col, clr_dep];
+
+        let mut rp_begin = RenderPassBeginInfo::new().with_clear_values(&clears);
+        rp_begin.render_pass = self.render_pass.raw();
+        rp_begin.framebuffer = target.framebuffer.raw();
+        rp_begin.render_area = Rect2D {
+            offset: Offset2D { x: 0i32, y: 0i32 },
+            extent: Extent2D { width: target.width, height: target.height }
+        };
+
+        let mut begin_info = CommandBufferBeginInfo::new();
+        begin_info.flags = CommandBufferUsageFlags::ONE_TIME_SUBMIT;
+
+        let vp = Viewport {
+            x: 0.0f32,
+            y: 0.0f32,
+            width: target.width as f32,
+            height: target.height as f32,
+            min_depth: 0.0f32,
+            max_depth: 1.0f32
+        };
+        let vps: [Viewport; 1] = [vp];
+        let push = ViewportPush {
+            inv_w: 1.0f32 / (target.width as f32),
+            inv_h: 1.0f32 / (target.height as f32)
+        };
+
+        let mut copy_reg = BufferImageCopy::zeroed();
+        copy_reg.image_subresource = ImageSubresourceLayers {
+            aspect_mask: ImageAspectFlags::COLOR,
+            mip_level: 0u32,
+            base_array_layer: 0u32,
+            layer_count: 1u32
+        };
+        copy_reg.image_extent = Extent3D {
+            width: target.width,
+            height: target.height,
+            depth: 1u32
+        };
+        let copy_regs: [BufferImageCopy; 1] = [copy_reg];
+
+        // 3. Record typestated single-pass TBDR command buffer
+        discard(vk_try(
+            record_commands<Primary, GraphicsQueue, (), _, _>(
+                &self.device,
+                &mut self.cmd_buf,
+                &begin_info
+            ) {
+                rec =>
+                    with_render_pass(rec, &rp_begin, SubpassContents::INLINE) {
+                        rp =>
+                            rp.set_viewport(0u32, &vps);
+                            rp.push_constants(
+                                &self.pipeline_layout,
+                                ShaderStageFlags::VERTEX,
+                                0u32,
+                                &push
+                            );
+                            if(frame.vertices.len() > 0usize) {
+                                rp.bind_vertex_buffer(0u32, &self.vbo, 0u64);
+                                rp.bind_index_buffer(&self.ibo, 0u64, IndexType::UINT32);
+
+                                // Pass 1: Opaque Front-to-Back (Early-Z writes depth, rejects occluded pixels)
+                                if(frame.opaque_spans.len() > 0usize) {
+                                    rp.bind_pipeline(
+                                        PipelineBindPoint::GRAPHICS,
+                                        &self.opaque_pipeline
+                                    );
+                                    for(0..frame.opaque_spans.len()) {
+                                        si =>
+                                            let sp = frame.opaque_spans[si];
+                                            let scs: [Rect2D; 1] = [
+                                                rect_to_scissor(
+                                                    sp.scissor,
+                                                    target.width,
+                                                    target.height
+                                                )
+                                            ];
+                                            rp.set_scissor(0u32, &scs);
+                                            rp.draw_indexed(
+                                                sp.index_count,
+                                                1u32,
+                                                sp.index_start,
+                                                0i32,
+                                                0u32
+                                            )
+                                    }
+                                };
+
+                                // Pass 2: Translucent Back-to-Front (Early-Z rejects pixels behind opaque panels)
+                                if(frame.translucent_spans.len() > 0usize) {
+                                    rp.bind_pipeline(
+                                        PipelineBindPoint::GRAPHICS,
+                                        &self.translucent_pipeline
+                                    );
+                                    for(0..frame.translucent_spans.len()) {
+                                        si =>
+                                            let sp = frame.translucent_spans[si];
+                                            let scs: [Rect2D; 1] = [
+                                                rect_to_scissor(
+                                                    sp.scissor,
+                                                    target.width,
+                                                    target.height
+                                                )
+                                            ];
+                                            rp.set_scissor(0u32, &scs);
+                                            rp.draw_indexed(
+                                                sp.index_count,
+                                                1u32,
+                                                trans_base_idx + sp.index_start,
+                                                0i32,
+                                                0u32
+                                            )
+                                    }
+                                }
+                            }
+                    };
+                    // Copy resolved color image (already transitioned to TRANSFER_SRC_OPTIMAL by render pass!)
+                    rec.copy_image_to_buffer(
+                        &target.color_img,
+                        ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        &target.readback_buf,
+                        &copy_regs
+                    )
+            },
+            @render_prepared_offscreen
+        ));
+
+        // 4. Submit & wait for fence
+        discard(vk_try(self.device.reset_fence(&mut self.fence), @render_prepared_offscreen));
+        let cbs: [CommandBuffer; 1] = [self.cmd_buf];
+        let submit = SubmitInfo::new().with_command_buffers(&cbs);
+        let submits: [SubmitInfo; 1] = [submit];
+        discard(vk_try(
+            self.device.queue_submit(&mut self.queue, &submits, self.fence.raw()),
+            @render_prepared_offscreen
+        ));
+        discard(vk_try(
+            self.device.wait_for_fence(&self.fence, 5000000000u64),
+            @render_prepared_offscreen
+        ));
+
+        // 5. Read back RGBA8 pixels
+        let byte_count = (target.width as usize) * (target.height as usize) * 4usize;
+        read_from_memory(&self.device, &mut target.readback_mem, 0u64, byte_count, 0u8)
+    }
+
+    /// Consumes and destroys all linear Vulkan resources in exact reverse creation order.
+    pub fn destroy(self: Self) {
+        let VulkanUiRenderer {
+            entry,
+            instance,
+            physical_device: _,
+            mem_props: _,
+            device,
+            queue: _,
+            queue_family: _,
+            render_pass,
+            pipeline_layout,
+            opaque_pipeline,
+            translucent_pipeline,
+            cmd_pool,
+            cmd_buf: _,
+            fence,
+            vbo,
+            vbo_mem,
+            ibo,
+            ibo_mem,
+            max_vertices: _,
+            max_indices: _,
+            color_format: _,
+            curve_tolerance: _
+        } = self;
+        discard(device.wait_idle());
+        device.destroy_buffer(ibo);
+        device.free_memory(ibo_mem);
+        device.destroy_buffer(vbo);
+        device.free_memory(vbo_mem);
+        device.destroy_fence(fence);
+        device.destroy_command_pool(cmd_pool);
+        device.destroy_pipeline(translucent_pipeline);
+        device.destroy_pipeline(opaque_pipeline);
+        device.destroy_pipeline_layout(pipeline_layout);
+        device.destroy_render_pass(render_pass);
+        device.destroy();
+        instance.destroy();
+        entry.unload()
+    }
+}

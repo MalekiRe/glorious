@@ -1,0 +1,440 @@
+// Naming, type-mapping, and helper utilities shared across all `vkgen` emitters.
+
+use std::vec::{Vec};
+use crate::model::{StrMap, StrStrMap};
+use crate::model::{Registry, VkMember, VkParam};
+use crate::parse::{parse_int_i64};
+
+pub fn is_glorious_keyword(s: &str) -> Bool {
+    s == "type" or { s == "in" } or { s == "match" } or { s == "fn" } or { s == "let" }
+        or { s == "mut" } or { s == "mod" } or { s == "pub" } or { s == "use" } or { s == "impl" }
+        or { s == "trait" } or { s == "struct" } or { s == "enum" } or { s == "effect" }
+        or { s == "handle" } or { s == "return" } or { s == "break" } or { s == "loop" }
+        or { s == "while" } or { s == "for" } or { s == "if" } or { s == "else" } or { s == "and" }
+        or { s == "or" } or { s == "as" } or { s == "is" } or { s == "where" } or { s == "unsafe" }
+        or { s == "extern" } or { s == "const" } or { s == "static" } or { s == "self" }
+        or { s == "Self" } or { s == "true" } or { s == "false" } or { s == "ref" }
+        or { s == "move" } or { s == "tail" } or { s == "coerce" } or { s == "infixl" }
+        or { s == "infixr" } or { s == "prefix" } or { s == "continue" } or { s == "with" }
+        or { s == "not" }
+}
+
+pub fn escape_ident(s: &str) -> String {
+    if(is_glorious_keyword(s)) {
+        String::from(s) + "_"
+    } else {
+        String::from(s)
+    }
+}
+
+/// Strips `Vk` prefix from Vulkan type names (`VkInstance` -> `Instance`).
+pub fn strip_vk_type(name: &str) -> String {
+    if(name.starts_with("Vk") and { name.len() > 2 }) {
+        let b = name.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - 2);
+        for(2usize..b.len()) { i => Vec::push(&mut v, b[i]) };
+        String::from_utf8_lossy(v.as_slice())
+    } else {
+        String::from(name)
+    }
+}
+
+/// Strips `vk` prefix from command names and converts to `snake_case`
+/// (`vkCreateInstance` -> `create_instance`).
+pub fn cmd_to_snake(name: &str) -> String {
+    let trimmed = if(name.starts_with("vk") and { name.len() > 2 }) {
+        let b = name.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - 2);
+        for(2usize..b.len()) { i => Vec::push(&mut v, b[i]) };
+        String::from_utf8_lossy(v.as_slice())
+    } else {
+        String::from(name)
+    };
+    escape_ident(camel_to_snake(trimmed.as_str()).as_str())
+}
+
+/// Converts `camelCase` / `PascalCase` to `snake_case`, keeping acronyms clean
+/// (`sType` -> `s_type`, `pNext` -> `p_next`, `SwapchainKHR` -> `swapchain_khr`).
+pub fn camel_to_snake(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n + 8);
+    for(0..n) {
+        i =>
+            let c = b[i];
+            let is_upper = c >= 65u8 and { c <= 90u8 };
+            if(is_upper) {
+                if(i > 0) {
+                    let prev = b[i - 1];
+                    let prev_lower = prev >= 97u8 and { prev <= 122u8 };
+                    let prev_digit = prev >= 48u8 and { prev <= 57u8 };
+                    let next_lower = i + 1 < n and { b[i + 1] >= 97u8 and { b[i + 1] <= 122u8 } };
+                    if(prev_lower or { prev_digit } or { next_lower and { prev != 95u8 } }) {
+                        if(out.len() > 0 and { out[out.len() - 1] != 95u8 }) {
+                            Vec::push(&mut out, 95u8)
+                        }
+                    }
+                };
+                Vec::push(&mut out, c + 32u8)
+            } else {
+                Vec::push(&mut out, c)
+            }
+    };
+    String::from_utf8_lossy(out.as_slice())
+}
+
+/// Converts `PascalCase` enum name to `SCREAMING_SNAKE_CASE` prefix (`VkImageUsageFlagBits` -> `VK_IMAGE_USAGE_`).
+pub fn enum_prefix(enum_name: &str) -> String {
+    let mut base = String::from(enum_name);
+    // Strip trailing FlagBits / FlagBits2 / FlagBitsKHR / etc.
+    if(base.as_str().contains("FlagBits")) {
+        let b = base.as_bytes();
+        let n = b.len();
+        let mut cut = n;
+        for(0..n) {
+            i =>
+                if(i + 8 <= n and { b[i] == 70u8 } and { b[i + 1] == 108u8 }
+                    and { b[i + 2] == 97u8 } and { b[i + 3] == 103u8 } and { b[i + 4] == 66u8 }
+                    and { b[i + 5] == 105u8 } and { b[i + 6] == 116u8 } and { b[i + 7] == 115u8 }) {
+                    cut = i
+                };
+        };
+        let mut v: Vec<u8> = Vec::with_capacity(cut);
+        for(0..cut) { i => Vec::push(&mut v, b[i]) };
+        base = String::from_utf8_lossy(v.as_slice())
+    };
+    let sn = camel_to_snake(base.as_str());
+    let sb = sn.as_bytes();
+    let mut up: Vec<u8> = Vec::with_capacity(sb.len() + 1);
+    for(0..sb.len()) {
+        i =>
+            let c = sb[i];
+            if(c >= 97u8 and { c <= 122u8 }) { Vec::push(&mut up, c - 32u8) }
+            else { Vec::push(&mut up, c) }
+    };
+    Vec::push(&mut up, 95u8);
+    String::from_utf8_lossy(up.as_slice())
+}
+
+/// Strips the enum prefix from a variant name (`VK_FORMAT_R8G8B8A8_SRGB` -> `R8G8B8A8_SRGB`).
+/// Prefixes with `E_` if the result starts with a digit or is a keyword.
+pub fn variant_short_name(enum_name: &str, vname: &str) -> String {
+    let pref = enum_prefix(enum_name);
+    let mut rest = if(vname.starts_with(pref.as_str()) and { vname.len() > pref.len() }) {
+        let b = vname.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - pref.len());
+        for(pref.len()..b.len()) { i => Vec::push(&mut v, b[i]) };
+        String::from_utf8_lossy(v.as_slice())
+    } else if(vname.starts_with("VK_") and { vname.len() > 3 }) {
+        let b = vname.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - 3);
+        for(3usize..b.len()) { i => Vec::push(&mut v, b[i]) };
+        String::from_utf8_lossy(v.as_slice())
+    } else {
+        String::from(vname)
+    };
+    // Strip `2_` prefix on `*FlagBits2` variants (`VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT` -> `VERTEX_SHADER`)
+    if(enum_name.contains("FlagBits2") and { rest.as_str().starts_with("2_") }
+        and { rest.len() > 2 }) {
+        let b = rest.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - 2);
+        for(2usize..b.len()) { i => Vec::push(&mut v, b[i]) };
+        rest = String::from_utf8_lossy(v.as_slice())
+    };
+    // Strip redundant `_BIT` suffix on bitmask flags (only if `_BIT` is at the end)
+    if(enum_name.contains("FlagBits") and { rest.as_str().ends_with("_BIT") }
+        and { rest.len() > 4 }) {
+        let b = rest.as_bytes();
+        let mut v: Vec<u8> = Vec::with_capacity(b.len() - 4);
+        for(0usize..(b.len() - 4)) { i => Vec::push(&mut v, b[i]) };
+        rest = String::from_utf8_lossy(v.as_slice())
+    };
+    if(rest.is_empty()) { return(String::from("E_0"), @variant_short_name) };
+    let c0 = rest.as_bytes()[0];
+    if((c0 >= 48u8 and { c0 <= 57u8 }) or { is_glorious_keyword(rest.as_str()) }) {
+        String::from("E_") + rest.as_str()
+    } else {
+        rest
+    }
+}
+
+/// Checks if a C type name is a known external video-codec or unsupported by-value struct.
+pub fn is_video_or_external_opaque(c_type: &str) -> Bool {
+    c_type.starts_with("StdVideo") or { c_type == "NvSciSyncAttrList" }
+        or { c_type == "NvSciSyncObj" } or { c_type == "NvSciSyncFence" }
+        or { c_type == "NvSciBufAttrList" } or { c_type == "NvSciBufObj" }
+}
+
+/// Maps a base Vulkan / C type name (without pointers) to a Glorious type name.
+/// Returns `(glorious_type, is_supported_by_value)`.
+pub fn map_base_type(reg: &Registry, c_type: &str) -> (String, Bool) {
+    if(c_type == "void") { return((String::from("u8"), false), @map_base_type) };
+    if(c_type == "char") { return((String::from("i8"), true), @map_base_type) };
+    if(c_type == "int8_t") { return((String::from("i8"), true), @map_base_type) };
+    if(c_type == "uint8_t") { return((String::from("u8"), true), @map_base_type) };
+    if(c_type == "int16_t") { return((String::from("i16"), true), @map_base_type) };
+    if(c_type == "uint16_t") { return((String::from("u16"), true), @map_base_type) };
+    if(c_type == "int32_t" or { c_type == "int" }) {
+        return((String::from("i32"), true), @map_base_type)
+    };
+    if(c_type == "uint32_t" or { c_type == "DWORD" } or { c_type == "VisualID" }
+        or { c_type == "xcb_visualid_t" } or { c_type == "xcb_window_t" }
+        or { c_type == "zx_handle_t" } or { c_type == "GgpStreamDescriptor" }
+        or { c_type == "GgpFrameToken" }) {
+        return((String::from("u32"), true), @map_base_type)
+    };
+    if(c_type == "int64_t") { return((String::from("i64"), true), @map_base_type) };
+    if(c_type == "uint64_t" or { c_type == "Window" } or { c_type == "RROutput" }) {
+        return((String::from("u64"), true), @map_base_type)
+    };
+    if(c_type == "size_t") { return((String::from("usize"), true), @map_base_type) };
+    if(c_type == "float") { return((String::from("f32"), true), @map_base_type) };
+    if(c_type == "double") { return((String::from("f64"), true), @map_base_type) };
+    if(c_type == "VkBool32") { return((String::from("u32"), true), @map_base_type) };
+    if(c_type == "VkFlags") { return((String::from("u32"), true), @map_base_type) };
+    if(c_type == "VkFlags64") { return((String::from("u64"), true), @map_base_type) };
+    if(c_type == "VkDeviceSize") { return((String::from("u64"), true), @map_base_type) };
+    if(c_type == "VkDeviceAddress") { return((String::from("u64"), true), @map_base_type) };
+    if(c_type == "VkSampleMask") { return((String::from("u32"), true), @map_base_type) };
+    if(c_type == "VkRemoteAddressNV" or { c_type == "VkInternalHandleNV" }) {
+        return((String::from("usize"), true), @map_base_type)
+    };
+    // Platform handles (all pointer-sized opaque handles on 64-bit)
+    if(c_type == "HINSTANCE" or { c_type == "HWND" } or { c_type == "HMONITOR" }
+        or { c_type == "HANDLE" } or { c_type == "LPCWSTR" } or { c_type == "MTLDevice_id" }
+        or { c_type == "MTLCommandQueue_id" } or { c_type == "MTLBuffer_id" }
+        or { c_type == "MTLTexture_id" } or { c_type == "MTLSharedEvent_id" }
+        or { c_type == "IOSurfaceRef" } or { c_type == "NvSciSyncAttrList" }
+        or { c_type == "NvSciSyncObj" } or { c_type == "NvSciBufAttrList" }
+        or { c_type == "NvSciBufObj" }) {
+        return((String::from("usize"), true), @map_base_type)
+    };
+    if(c_type == "NvSciSyncFence") {
+        return((String::from("[u64; 6]"), true), @map_base_type)
+    };
+    if(c_type == "StdVideoH264ProfileIdc" or { c_type == "StdVideoH265ProfileIdc" }
+        or { c_type == "StdVideoAV1Profile" } or { c_type == "StdVideoVP9Profile" }) {
+        return((String::from("i32"), true), @map_base_type)
+    };
+    if(c_type.starts_with("PFN_vk")) {
+        return((String::from("usize"), true), @map_base_type)
+    };
+    if(reg.handle_map.get(c_type)) {
+        hidx0 =>
+            let mut hidx = hidx0;
+            if(not(reg.handles[hidx].alias.is_empty())) {
+                if(reg.handle_map.get(reg.handles[hidx].alias.as_str())) { t => hidx = t };
+            };
+            return((strip_vk_type(reg.handles[hidx].name.as_str()), true), @map_base_type)
+    };
+    if(reg.bitmask_map.get(c_type)) {
+        bidx0 =>
+            let mut bidx = bidx0;
+            if(not(reg.bitmasks[bidx].alias.is_empty())) {
+                if(reg.bitmask_map.get(reg.bitmasks[bidx].alias.as_str())) { t => bidx = t };
+            };
+            return((strip_vk_type(reg.bitmasks[bidx].name.as_str()), true), @map_base_type)
+    };
+    if(reg.enum_map.get(c_type)) {
+        eidx =>
+            let en = &reg.enums[eidx];
+            if(en.is_bitmask) {
+                // Map FlagBits to its canonical Flags #[repr(C)] struct if one exists
+                for(0..reg.bitmasks.len()) {
+                    bi =>
+                        let bm = &reg.bitmasks[bi];
+                        if(bm.alias.is_empty() and { bm.requires.as_str() == c_type }) {
+                            return((strip_vk_type(bm.name.as_str()), true), @map_base_type)
+                        };
+                }
+            };
+            return((strip_vk_type(c_type), true), @map_base_type)
+    };
+    if(reg.struct_map.get(c_type)) {
+        sidx0 =>
+            let mut sidx = sidx0;
+            if(not(reg.structs[sidx].alias.is_empty())) {
+                if(reg.struct_map.get(reg.structs[sidx].alias.as_str())) { t => sidx = t };
+            };
+            return((strip_vk_type(reg.structs[sidx].name.as_str()), true), @map_base_type)
+    };
+    (String::from("usize"), false)
+}
+
+/// Resolves an array dimension (integer literal or `VK_*` API constant) to a `usize`.
+pub fn resolve_array_dim(reg: &Registry, dim: &str) -> Option<usize> {
+    if(parse_int_i64(dim)) {
+        v =>
+            if(v > 0i64) { return(Some(v as usize), @resolve_array_dim) }
+    };
+    let key = String::from(dim);
+    if(reg.const_map.get(key.as_str())) {
+        v =>
+            if(v > 0i64) { return(Some(v as usize), @resolve_array_dim) }
+    };
+    None
+}
+
+/// Maps a struct member or command parameter to its Glorious ABI type.
+/// Note: pointers use `usize` for raw C ABI compatibility across `extern "C"` boundaries,
+/// while typed safe/builder wrappers expose `&T` / `&mut T` / `&[T]` / `Option<&T>`.
+pub fn map_c_type_gl(
+    reg: &Registry,
+    c_type: &str,
+    ptr_depth: i32,
+    is_const_ptr: Bool,
+    array_lens: &Vec<String>
+) -> (String, Bool) {
+    if(ptr_depth > 0i32) {
+        // Any C pointer (`void*`, `const T*`, `T**`, etc.) is pointer-sized `usize` in raw structs
+        // (matching `std::vulkan` & `glorious-bindgen` ABI), or typed `*const T`/`*mut T` where safe.
+        // Wait: using `usize` avoids circular struct-pointer self-references (e.g. `pNext: *const void`)
+        // and external opaque C structs (`*mut wl_display`, `*const SECURITY_ATTRIBUTES`).
+        let mut ty = String::from("usize");
+        if(array_lens.len() > 0) {
+            for(0..array_lens.len()) {
+                k =>
+                    let idx = array_lens.len() - 1 - k;
+                    match(resolve_array_dim(reg, array_lens[idx].as_str())) {
+                        Some(n) => ty = "[" + ty.as_str() + "; " + n + "]",
+                        None => return((String::from("usize"), false), @map_c_type_gl)
+                    }
+            }
+        };
+        return((ty, true), @map_c_type_gl)
+    };
+    let (base, ok) = map_base_type(reg, c_type);
+    if(not(ok)) { return((base, false), @map_c_type_gl) };
+    let mut ty = base;
+    if(array_lens.len() > 0) {
+        for(0..array_lens.len()) {
+            k =>
+                let idx = array_lens.len() - 1 - k;
+                match(resolve_array_dim(reg, array_lens[idx].as_str())) {
+                    Some(n) => ty = "[" + ty.as_str() + "; " + n + "]",
+                    None => return((String::from("usize"), false), @map_c_type_gl)
+                }
+        }
+    };
+    (ty, true)
+}
+
+/// Computes `1u64 << bitpos` formatted as a Glorious integer literal (`u32` or `u64`).
+pub fn format_bitpos_lit(bp: i64, is_64: Bool) -> String {
+    if(bp < 0i64 or { bp >= 64i64 }) {
+        return(if(is_64) { String::from("0u64") } else { String::from("0u32") }, @format_bitpos_lit)
+    };
+    if(bp == 63i64) {
+        return(String::from("9223372036854775808u64"), @format_bitpos_lit)
+    };
+    let mut v = 1i64;
+    for(0..(bp as usize)) { _ => v = v * 2i64 };
+    if(is_64) { "" + v + "u64" } else { "" + v + "u32" }
+}
+
+/// Formats an `i32` enum value safely (including `INT32_MIN` = -2147483648).
+pub fn format_i32_lit(val: i64) -> String {
+    if(val == -2147483648i64) {
+        String::from("(-2147483647i32 - 1i32)")
+    } else if(val < 0i64) {
+        "(" + val + "i32)"
+    } else {
+        "" + val + "i32"
+    }
+}
+
+/// Maps a Vulkan C type to its raw C ABI type in `native/vk_dispatch.c` and Glorious `extern "C"`.
+/// Returns `(c_type_str, glorious_extern_type_str, unwrap_kind)`:
+///   unwrap_kind: 0 = pass directly, 1 = `.raw`, 2 = `usize` ptr
+pub fn map_abi_scalar(reg: &Registry, c_type: &str, ptr_depth: i32) -> (String, String, i32) {
+    if(ptr_depth > 0i32) {
+        return((String::from("uintptr_t"), String::from("usize"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "void") {
+        return((String::from("void"), String::from("()"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "char" or { c_type == "int8_t" }) {
+        return((String::from("int8_t"), String::from("i8"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "uint8_t") {
+        return((String::from("uint8_t"), String::from("u8"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "int16_t") {
+        return((String::from("int16_t"), String::from("i16"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "uint16_t") {
+        return((String::from("uint16_t"), String::from("u16"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "int32_t" or { c_type == "int" }) {
+        return((String::from("int32_t"), String::from("i32"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "uint32_t" or { c_type == "VkBool32" } or { c_type == "VkFlags" }
+        or { c_type == "VkSampleMask" } or { c_type == "DWORD" } or { c_type == "VisualID" }
+        or { c_type == "xcb_visualid_t" } or { c_type == "xcb_window_t" }
+        or { c_type == "zx_handle_t" } or { c_type == "GgpStreamDescriptor" }
+        or { c_type == "GgpFrameToken" }) {
+        return((String::from("uint32_t"), String::from("u32"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "int64_t") {
+        return((String::from("int64_t"), String::from("i64"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "uint64_t" or { c_type == "VkFlags64" } or { c_type == "VkDeviceSize" }
+        or { c_type == "VkDeviceAddress" } or { c_type == "Window" } or { c_type == "RROutput" }) {
+        return((String::from("uint64_t"), String::from("u64"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "size_t" or { c_type.starts_with("PFN_vk") } or { c_type == "HINSTANCE" }
+        or { c_type == "HWND" } or { c_type == "HMONITOR" } or { c_type == "HANDLE" }
+        or { c_type == "LPCWSTR" } or { c_type == "VkRemoteAddressNV" }
+        or { c_type == "VkInternalHandleNV" } or { c_type == "MTLDevice_id" }
+        or { c_type == "MTLCommandQueue_id" } or { c_type == "MTLBuffer_id" }
+        or { c_type == "MTLTexture_id" } or { c_type == "MTLSharedEvent_id" }
+        or { c_type == "IOSurfaceRef" }) {
+        return((String::from("uintptr_t"), String::from("usize"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "float") {
+        return((String::from("float"), String::from("f32"), 0i32), @map_abi_scalar)
+    };
+    if(c_type == "double") {
+        return((String::from("double"), String::from("f64"), 0i32), @map_abi_scalar)
+    };
+
+    let key = String::from(c_type);
+    if(reg.handle_map.get(key.as_str())) {
+        hidx0 =>
+            let mut hidx = hidx0;
+            if(not(reg.handles[hidx].alias.is_empty())) {
+                if(reg.handle_map.get(reg.handles[hidx].alias.as_str())) { t => hidx = t }
+            };
+            if(reg.handles[hidx].dispatchable) {
+                return((String::from("uintptr_t"), String::from("usize"), 1i32), @map_abi_scalar)
+            } else {
+                return((String::from("uint64_t"), String::from("u64"), 1i32), @map_abi_scalar)
+            }
+    };
+    if(reg.bitmask_map.get(key.as_str())) {
+        bidx0 =>
+            let mut bidx = bidx0;
+            if(not(reg.bitmasks[bidx].alias.is_empty())) {
+                if(reg.bitmask_map.get(reg.bitmasks[bidx].alias.as_str())) { t => bidx = t }
+            };
+            if(reg.bitmasks[bidx].bitwidth == 64i32) {
+                return((String::from("uint64_t"), String::from("u64"), 1i32), @map_abi_scalar)
+            } else {
+                return((String::from("uint32_t"), String::from("u32"), 1i32), @map_abi_scalar)
+            }
+    };
+    if(reg.enum_map.get(key.as_str())) {
+        eidx =>
+            let en = &reg.enums[eidx];
+            if(en.is_bitmask) {
+                if(en.bitwidth == 64i32) {
+                    return((String::from("uint64_t"), String::from("u64"), 1i32), @map_abi_scalar)
+                } else {
+                    return((String::from("uint32_t"), String::from("u32"), 1i32), @map_abi_scalar)
+                }
+            } else {
+                return((String::from("int32_t"), String::from("i32"), 1i32), @map_abi_scalar)
+            }
+    };
+    (String::from("uintptr_t"), String::from("usize"), 2i32)
+}
