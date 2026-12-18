@@ -32,3 +32,6 @@ pub use h2::{H2Frame, H2StreamState, H2Conn, HpackTable, H2_ERR_NO_ERROR, H2_ERR
     hpack_encode_literal_never_indexed, hpack_encode_headers, hpack_encode_block,
     hpack_decode_block, h2_client_handshake, h2_client_request, h2_server_handshake,
     h2_server_read_request, h2_server_send_response, h2_serve_connection};
+pub use tls::{TlsContext, TlsStream, tls_client_context, tls_server_context, tls_context_free,
+    tls_connect_fd, tls_connect, tls_accept, tls_alpn, tls_read, tls_write, tls_write_all,
+    tls_close, run_http_net_tls, https_request, https_request_on_fd, https_serve_connection};
