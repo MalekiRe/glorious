@@ -1,0 +1,229 @@
+// Native Test Suite for Covey UI Software Backend (`covey_ui_software`)!
+// Tests:
+// 1. ARGB8888 SDF rounded rects & borders, linear `ClipGuard`, built-in 8x16 font,
+//    real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU `GlyphCache`,
+//    bit-for-bit `paint_cmds_damaged == paint_cmds_full`, and `write_ppm`.
+// 2. Direct winding-rule `VectorScene` software rasterization (`paint_vector_scene`)
+//    verifying NonZero winding hole cancellation on rounded borders and text.
+
+use std::vec::{Vec};
+use std::fs;
+use std::host::{run_host, FileRead, FileWrite};
+
+use covey_ui::layout::{SizingAxis, Padding, Rect, Color, CornerRadius, BorderWidth};
+use covey_ui::ui::{UiApp, UiWorld, UiStyle, UiBg, UiBorder, Entity, spawn_button, spawn_toggle,
+    spawn_slider, spawn_text_input};
+use covey_ui::font::{TtfFont};
+use covey_ui::vector::{VectorScene};
+use covey_ui_software::raster::{Canvas, ClipGuard, GlyphCache, pack_argb, paint_cmds_full,
+    paint_cmds_damaged, paint_vector_scene, write_ppm};
+
+fn assert_true(cond: Bool, msg: &str) / Console {
+    if(not(cond)) {
+        println(msg);
+        abort("ASSERTION FAILED")
+    };
+}
+
+fn test_rasterizer_full_scene_and_damage() / Console {
+    let mut app = UiApp::new(640.0f32, 400.0f32);
+    defer { UiApp::close(app) };
+    let root = UiWorld::spawn_node(
+        &mut app.world, Entity::none(),
+        UiStyle::with_gap(
+            UiStyle::with_padding(
+                UiStyle::with_height(
+                    UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(640.0f32)),
+                    SizingAxis::fixed(400.0f32)
+                ),
+                Padding::all(16.0f32)
+            ),
+            12.0f32
+        )
+    );
+    UiWorld::set_bg(&mut app.world, root, UiBg::solid(Color::rgb(245u8, 247u8, 252u8)));
+
+    let header = UiWorld::spawn_node(
+        &mut app.world, root,
+        UiStyle::with_padding(
+            UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()),
+            Padding::xy(14.0f32, 10.0f32)
+        )
+    );
+    UiWorld::set_bg(&mut app.world, header, UiBg::rounded(Color::rgb(42u8, 86u8, 198u8), 10.0f32));
+    UiWorld::set_border(
+        &mut app.world,
+        header,
+        UiBorder::all(Color::rgb(25u8, 55u8, 140u8), 2u16, 10.0f32)
+    );
+    discard(UiWorld::spawn_text(
+        &mut app.world, header, "Glorious Covey UI", 20.0f32, Color::white()
+    ));
+
+    let controls = UiWorld::spawn_node(
+        &mut app.world, root, UiStyle::with_gap(UiStyle::row(), 14.0f32)
+    );
+    let btn = spawn_button(&mut app, controls, "Run");
+    discard(spawn_toggle(&mut app, controls, true));
+    discard(spawn_slider(&mut app, controls, 180.0f32, 0.0f32, 100.0f32, 65.0f32));
+    discard(spawn_text_input(&mut app, controls, 160.0f32, "Covey"));
+
+    let ttf_bytes = run_host(fn() -> Vec<u8> / {FileRead} {
+        fs::read(
+            "/tmp/unstable_covey/crates/static-ui-raster/fonts/LiberationSans-Regular.ttf"
+        ) else { Vec::new() }
+    });
+    let ttf_opt = TtfFont::parse(ttf_bytes);
+
+    UiApp::update_frame_monospace(&mut app);
+    let clear = Color::rgb(245u8, 247u8, 252u8);
+    let mut canvas_builtin = Canvas::new(640, 400);
+    let mut cache = GlyphCache::new(256);
+    let st_builtin = paint_cmds_full(
+        &mut canvas_builtin, &app.world.output.cmds, &app.world.arena, None, &mut cache, clear
+    );
+    assert_true(st_builtin.cmds_drawn > 5u64, "builtin scene drew >5 cmds");
+
+    let hdr_r = UiWorld::box_of(&app.world, header);
+    let bg_px = pack_argb(clear);
+    let hdr_px = pack_argb(Color::rgb(42u8, 86u8, 198u8));
+    let mut aa_found = false;
+    for(0usize..12) {
+        dy =>
+            for(0usize..12) {
+                dx =>
+                    let p = Canvas::pixel_at(
+                        &canvas_builtin, (hdr_r.x as usize) + dx, (hdr_r.y as usize) + dy
+                    );
+                    if(p != bg_px and { p != hdr_px }) { aa_found = true };
+            };
+    };
+    assert_true(aa_found, "antialiased rounded-rect corner pixels present");
+
+    let mut text_px_count = 0usize;
+    let hx0 = (hdr_r.x as usize) + 12;
+    let hx1 = (hdr_r.x as usize) + 220;
+    let hy0 = (hdr_r.y as usize) + 6;
+    let hy1 = (hdr_r.y as usize) + 34;
+    let mut py = hy0;
+    while({ py < hy1 }) {
+        let mut px = hx0;
+        while({ px < hx1 }) {
+            let p = Canvas::pixel_at(&canvas_builtin, px, py);
+            let r_ch = (p / 65536u32) % 256u32;
+            if(r_ch > 180u32) { text_px_count = text_px_count + 1 };
+            px = px + 1
+        };
+        py = py + 1
+    };
+    assert_true(text_px_count > 100, "builtin font drew >100 legible text pixels");
+
+    // Linear ClipGuard test
+    let mut clip_canvas = Canvas::new(64, 64);
+    Canvas::clear_all(&mut clip_canvas, Color::black());
+    let cg = Canvas::push_clip(&mut clip_canvas, Rect::new(10.0f32, 10.0f32, 20.0f32, 20.0f32));
+    Canvas::fill_rounded_rect(
+        &mut clip_canvas, Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32),
+        Color::rgb(255u8, 0u8, 0u8), CornerRadius::zero(),
+        Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32)
+    );
+    Canvas::pop_clip(&mut clip_canvas, cg);
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 5, 5) == pack_argb(Color::black()),
+        "ClipGuard kept outside black"
+    );
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 15, 15) == pack_argb(Color::rgb(255u8, 0u8, 0u8)),
+        "ClipGuard drew inside red"
+    );
+    assert_true(
+        Canvas::pixel_at(&clip_canvas, 35, 35) == pack_argb(Color::black()),
+        "ClipGuard kept far outside black"
+    );
+
+    // Damage-rect-only repaint matches full repaint BIT-FOR-BIT
+    UiWorld::set_bg(&mut app.world, btn, UiBg::rounded(Color::rgb(250u8, 120u8, 40u8), 6.0f32));
+    UiApp::update_frame_monospace(&mut app);
+    assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "button restyle -> 1 dirty rect");
+
+    let st_dmg = paint_cmds_damaged(
+        &mut canvas_builtin, &app.world.output.cmds, &app.world.arena,
+        None, &mut cache, clear, &app.world.output.dirty_rects
+    );
+    assert_true(st_dmg.cmds_skipped > 0u64, "damaged paint skipped untouched commands");
+    assert_true(st_dmg.pixels_touched < 20000u64, "damaged paint touched tiny fraction");
+
+    let mut canvas_ref = Canvas::new(640, 400);
+    discard(paint_cmds_full(
+        &mut canvas_ref, &app.world.output.cmds, &app.world.arena, None, &mut cache, clear
+    ));
+    let mut diffs = 0usize;
+    for(0usize..640 * 400) {
+        pi =>
+            if(*Vec::index(&canvas_builtin.pixels, pi) != *Vec::index(&canvas_ref.pixels, pi)) {
+                diffs = diffs + 1;
+            };
+    };
+    assert_true(diffs == 0, "paint_cmds_damaged matches paint_cmds_full BIT-FOR-BIT!");
+
+    match(&ttf_opt) {
+        &Some(font) =>
+            let mut canvas_ttf = Canvas::new(640, 400);
+            let mut ttf_cache = GlyphCache::new(256);
+            discard(paint_cmds_full(
+                &mut canvas_ttf, &app.world.output.cmds, &app.world.arena,
+                Some(font), &mut ttf_cache, clear
+            ));
+            assert_true(ttf_cache.misses >= 10u64, "TTF rasterized >= 10 unique glyphs");
+            let hits_before = ttf_cache.hits;
+            discard(paint_cmds_full(
+                &mut canvas_ttf, &app.world.output.cmds, &app.world.arena,
+                Some(font), &mut ttf_cache, clear
+            ));
+            assert_true(ttf_cache.hits > hits_before, "TTF LRU GlyphCache served cached glyphs");
+            let wrote = run_host(fn() -> Bool / {FileWrite} {
+                match(write_ppm("/tmp/wt-ui-scene.ppm", &canvas_ttf)) {
+                    Ok(_) => true,
+                    Err(_) => false
+                }
+            });
+            assert_true(wrote, "write_ppm wrote /tmp/wt-ui-scene.ppm");
+            println("PASS: test_rasterizer_ttf_and_ppm"),
+        &None =>
+            println("SKIP: LiberationSans-Regular.ttf not found")
+    };
+    println("PASS: test_rasterizer_full_scene_and_damage");
+}
+
+fn test_paint_vector_scene_winding_parity() / Console {
+    let vp = Rect::new(0.0f32, 0.0f32, 200.0f32, 120.0f32);
+    let bg = Color::rgb(20u8, 20u8, 28u8);
+    let ring_col = Color::rgb(181u8, 160u8, 220u8);
+    let mut scene = VectorScene::new();
+    VectorScene::reset(&mut scene, 200.0f32, 120.0f32, bg);
+    // Hollow rounded border at (20, 20) 100x60 with border width 6, radius 8
+    VectorScene::add_rounded_border(
+        &mut scene, 1, 0i32, Rect::new(20.0f32, 20.0f32, 100.0f32, 60.0f32),
+        BorderWidth::all(6u16), ring_col, CornerRadius::all(8.0f32), vp
+    );
+    let mut canvas = Canvas::new(200, 120);
+    let st = paint_vector_scene(&mut canvas, &scene);
+    assert_true(st.cmds_drawn == 1u64, "paint_vector_scene drew 1 vector shape");
+    // Outside border: background color
+    assert_true(Canvas::pixel_at(&canvas, 5, 5) == pack_argb(bg), "outside border is bg");
+    // On top border band (x=70, y=22): ring color!
+    assert_true(Canvas::pixel_at(&canvas, 70, 22) == pack_argb(ring_col), "top border painted");
+    // Center of hollow border (x=70, y=50): canceled by opposing inner winding -> still bg!
+    assert_true(
+        Canvas::pixel_at(&canvas, 70, 50) == pack_argb(bg),
+        "center of hollow border canceled by opposing winding!"
+    );
+    println("PASS: test_paint_vector_scene_winding_parity");
+}
+
+fn main() -> i64 / Console {
+    test_rasterizer_full_scene_and_damage();
+    test_paint_vector_scene_winding_parity();
+    println("ALL COVEY UI SOFTWARE TESTS PASSED!");
+    0
+}

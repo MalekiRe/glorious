@@ -1,23 +1,21 @@
-// Comprehensive Native Test Suite for Covey UI (`layout`, `ui`, `raster`)!
+// Comprehensive Native Test Suite for Covey UI (`layout`, `ui`, `font`, `vector`, `tessellate`)!
 // Tests:
 // 1. Clay Flexbox Layout Engine + Linear `OpenElem` + `effect TextMeasure`
 // 2. Covey ECS UI: `ChildOf` flattening, `Closed`/`Disabled` hiding, pruned hit testing,
 //    `UiClock` + `Transition` animations, merged `UiDamage`
 // 3. Algebraic-Effect `Bridge` Fiber Widgets: `Button`, `Toggle`, `Slider`,
-//    `TextInput`, `ScrollView`, `Tabs`, `Tooltip`, `Modal`
-// 4. ARGB8888 Software Rasterizer: SDF rounded rects & borders, linear `ClipGuard`,
-//    built-in 8x16 font, real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU cache,
-//    bit-for-bit `paint_cmds_damaged` == `paint_cmds_full`, and `write_ppm`!
+//    `TextInput`, `ScrollView`, `Tabs`, `Tooltip`, `Modal`, `Dropdown`
+// 4. Backend-Agnostic `font` (UTF-8 + TrueType), Winding-Rule `VectorScene`, and
+//    Reference `PolygonMesh` Tessellator (holes, rounded borders, VR world-space clipping)!
 
 pub mod layout;
 pub mod ui;
-pub mod raster;
+pub mod font;
 pub mod vector;
+pub mod tessellate;
 
 use std::vec::{Vec};
 use std::text::{String};
-use std::fs;
-use std::host::{run_host, FileRead, FileWrite};
 use std::thread::{Shared, share, with_shared_mut};
 
 use layout::{LayoutArena, OpenElem, ElemConfig, SizingAxis, Padding, Direction, AlignX, AlignY,
@@ -30,14 +28,9 @@ use ui::{UiApp, UiWorld, UiStyle, UiBg, UiBorder, UiText, UiFloating, UiScroll, 
     spawn_toggle, spawn_slider, spawn_text_input, spawn_scroll_view, spawn_tabs, attach_tooltip,
     spawn_modal, spawn_dropdown, dropdown_selected, dropdown_is_open, dropdown_change_count,
     hit_test};
-use raster::{Canvas, ClipGuard, TtfFont, GlyphCache, PaintStats, decode_utf8_at, pack_argb,
-    pack_premul_argb, lerp_color, draw_ttf_text_rotated, paint_cmds_full, paint_cmds_damaged,
-    write_ppm, encode_png, write_png};
-use vector::{PI, TAU, HALF_PI, draw_line, draw_capsule, draw_capsule_tapered, draw_circle,
-    draw_ring, draw_arc, eval_cubic_bezier, draw_cubic_bezier, draw_cubic_bezier_gradient,
-    draw_polyline, draw_area_chart, draw_area_chart_gradient, fill_polygon,
-    fill_polygon_linear_gradient, stroke_polygon, fill_circle_radial_gradient, draw_line_dashed,
-    draw_ring_dashed, draw_capsule_outline_dashed};
+use font::{Pt, decode_utf8_at};
+use vector::{FillRule, PathCmd, VectorShape, VectorScene, push_rect_contour};
+use tessellate::{Vertex2D, DrawBatch, TessellateConfig, PolygonMesh, tessellate_scene};
 
 fn assert_true(cond: Bool, msg: &str) / Console {
     if(not(cond)) {
@@ -798,234 +791,199 @@ fn test_widget_behaviors() / Console {
 }
 
 // =========================================================================
-// 4. RASTERIZER + TTF + BIT-FOR-BIT DAMAGED REPAINT TESTS
+// 4. WINDING-RULE VECTOR SCENE & REFERENCE POLYGON TESSELLATOR TESTS
 // =========================================================================
 
-fn test_rasterizer_full_scene_and_damage() / Console {
-    let mut app = UiApp::new(640.0f32, 400.0f32);
-    defer { UiApp::close(app) };
-    let root = UiWorld::spawn_node(
-        &mut app.world, Entity::none(),
-        UiStyle::with_gap(
-            UiStyle::with_padding(
-                UiStyle::with_height(
-                    UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(640.0f32)),
-                    SizingAxis::fixed(400.0f32)
-                ),
-                Padding::all(16.0f32)
-            ),
-            12.0f32
-        )
-    );
-    UiWorld::set_bg(&mut app.world, root, UiBg::solid(Color::rgb(245u8, 247u8, 252u8)));
-
-    // Header bar with rounded corners + border
-    let header = UiWorld::spawn_node(
-        &mut app.world, root,
-        UiStyle::with_padding(
-            UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()),
-            Padding::xy(14.0f32, 10.0f32)
-        )
-    );
-    UiWorld::set_bg(&mut app.world, header, UiBg::rounded(Color::rgb(42u8, 86u8, 198u8), 10.0f32));
-    UiWorld::set_border(
-        &mut app.world,
-        header,
-        UiBorder::all(Color::rgb(25u8, 55u8, 140u8), 2u16, 10.0f32)
-    );
-    discard(UiWorld::spawn_text(
-        &mut app.world,
-        header,
-        "Glorious Covey UI",
-        20.0f32,
-        Color::white()
-    ));
-
-    // Row with Button, Toggle, Slider, TextInput
-    let controls = UiWorld::spawn_node(
-        &mut app.world,
-        root,
-        UiStyle::with_gap(UiStyle::row(), 14.0f32)
-    );
-    let btn = spawn_button(&mut app, controls, "Run");
-    discard(spawn_toggle(&mut app, controls, true));
-    discard(spawn_slider(&mut app, controls, 180.0f32, 0.0f32, 100.0f32, 65.0f32));
-    discard(spawn_text_input(&mut app, controls, 160.0f32, "Covey"));
-
-    // Load LiberationSans-Regular.ttf if present!
-    let ttf_bytes = run_host(fn() -> Vec<u8> / {FileRead} {
-        fs::read(
-            "/tmp/unstable_covey/crates/static-ui-raster/fonts/LiberationSans-Regular.ttf"
-        ) else { Vec::new() }
-    });
-    let ttf_opt = TtfFont::parse(ttf_bytes);
-
-    // 4A. Test Built-in 8x16 Font Render on 640x400 Canvas!
-    UiApp::update_frame_monospace(&mut app);
-    let clear = Color::rgb(245u8, 247u8, 252u8);
-    let mut canvas_builtin = Canvas::new(640, 400);
-    let mut cache = GlyphCache::new(256);
-    let st_builtin = paint_cmds_full(
-        &mut canvas_builtin,
-        &app.world.output.cmds,
-        &app.world.arena,
-        None,
-        &mut cache,
-        clear
-    );
-    assert_true(st_builtin.cmds_drawn > 5u64, "builtin scene drew >5 cmds");
-
-    // Verify anti-aliased rounded corner pixel on header (header at x=16, y=16, r=10)
-    let hdr_r = UiWorld::box_of(&app.world, header);
-    let bg_px = pack_argb(clear);
-    let hdr_px = pack_argb(Color::rgb(42u8, 86u8, 198u8));
-    let mut aa_found = false;
-    for(0usize..12) {
-        dy =>
-            for(0usize..12) {
-                dx =>
-                    let p = Canvas::pixel_at(
-                        &canvas_builtin,
-                        (hdr_r.x as usize) + dx,
-                        (hdr_r.y as usize) + dy
-                    );
-                    if(p != bg_px and { p != hdr_px }) { aa_found = true };
-            };
+fn mesh_total_area(mesh: &PolygonMesh) -> f32 {
+    let mut area2 = 0.0f32;
+    let n = Vec::len(&mesh.indices);
+    let mut i = 0usize;
+    while({ i + 2 < n }) {
+        let a = *Vec::index(&mesh.vertices, (*Vec::index(&mesh.indices, i)) as usize);
+        let b = *Vec::index(&mesh.vertices, (*Vec::index(&mesh.indices, i + 1)) as usize);
+        let c = *Vec::index(&mesh.vertices, (*Vec::index(&mesh.indices, i + 2)) as usize);
+        let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        area2 = area2 + (if(cross < 0.0f32) { 0.0f32 - cross } else { cross });
+        i = i + 3
     };
-    assert_true(aa_found, "antialiased rounded-rect corner pixels present");
+    area2 * 0.5f32
+}
 
-    // Verify non-zero white text pixels inside header
-    let mut text_px_count = 0usize;
-    let hx0 = (hdr_r.x as usize) + 12;
-    let hx1 = (hdr_r.x as usize) + 220;
-    let hy0 = (hdr_r.y as usize) + 6;
-    let hy1 = (hdr_r.y as usize) + 34;
-    let mut py = hy0;
-    while({ py < hy1 }) {
-        let mut px = hx0;
-        while({ px < hx1 }) {
-            let p = Canvas::pixel_at(&canvas_builtin, px, py);
-            let r_ch = (p / 65536u32) % 256u32;
-            if(r_ch > 180u32) { text_px_count = text_px_count + 1 };
-            px = px + 1
-        };
-        py = py + 1
+fn verify_mesh_indices(mesh: &PolygonMesh) / Console {
+    let vn = Vec::len(&mesh.vertices);
+    let in_len = Vec::len(&mesh.indices);
+    assert_true(in_len % 3 == 0, "index count is a multiple of 3");
+    for(0..in_len) {
+        i =>
+            let idx = (*Vec::index(&mesh.indices, i)) as usize;
+            assert_true(idx < vn, "triangle index within vertex bounds");
     };
-    assert_true(text_px_count > 100, "builtin font drew >100 legible text pixels");
-
-    // 4B. Test Linear `ClipGuard`: draw a bright red rect clipped to a 20x20 box
-    let mut clip_canvas = Canvas::new(64, 64);
-    Canvas::clear_all(&mut clip_canvas, Color::black());
-    let cg = Canvas::push_clip(&mut clip_canvas, Rect::new(10.0f32, 10.0f32, 20.0f32, 20.0f32));
-    Canvas::fill_rounded_rect(
-        &mut clip_canvas, Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32),
-        Color::rgb(255u8, 0u8, 0u8),
-        CornerRadius::zero(),
-        Rect::new(0.0f32, 0.0f32, 64.0f32, 64.0f32)
-    );
-    Canvas::pop_clip(&mut clip_canvas, cg);
-    assert_true(
-        Canvas::pixel_at(&clip_canvas, 5, 5) == pack_argb(Color::black()),
-        "ClipGuard kept outside black"
-    );
-    assert_true(
-        Canvas::pixel_at(&clip_canvas, 15, 15) == pack_argb(Color::rgb(255u8, 0u8, 0u8)),
-        "ClipGuard drew inside red"
-    );
-    assert_true(
-        Canvas::pixel_at(&clip_canvas, 35, 35) == pack_argb(Color::black()),
-        "ClipGuard kept far outside black"
-    );
-
-    // 4C. Test Damage-Rect-Only Repaint Matches Full Repaint BIT-FOR-BIT!
-    // Mutate button color -> compute tight dirty_rects -> repaint ONLY damaged area on `canvas_builtin`,
-    // and compare EVERY SINGLE PIXEL (640x400 = 256,000 pixels) against a fresh full repaint!
-    UiWorld::set_bg(&mut app.world, btn, UiBg::rounded(Color::rgb(250u8, 120u8, 40u8), 6.0f32));
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "button restyle -> 1 dirty rect");
-
-    let st_dmg = paint_cmds_damaged(
-        &mut canvas_builtin, &app.world.output.cmds, &app.world.arena,
-        None, &mut cache, clear, &app.world.output.dirty_rects
-    );
-    assert_true(st_dmg.cmds_skipped > 0u64, "damaged paint skipped untouched commands");
-    assert_true(
-        st_dmg.pixels_touched < 20000u64,
-        "damaged paint touched tiny fraction of 256k pixels"
-    );
-
-    let mut canvas_ref = Canvas::new(640, 400);
-    discard(paint_cmds_full(
-        &mut canvas_ref,
-        &app.world.output.cmds,
-        &app.world.arena,
-        None,
-        &mut cache,
-        clear
-    ));
-    let mut diffs = 0usize;
-    for(0usize..640 * 400) {
-        pi =>
-            if(*Vec::index(&canvas_builtin.pixels, pi) != *Vec::index(&canvas_ref.pixels, pi)) {
-                diffs = diffs + 1;
-            };
+    let mut covered = 0u32;
+    for(0..Vec::len(&mesh.batches)) {
+        bi =>
+            let b = *Vec::index(&mesh.batches, bi);
+            assert_true(b.index_start == covered, "batches are contiguous");
+            covered = covered + b.index_count;
     };
-    assert_true(diffs == 0, "paint_cmds_damaged matches paint_cmds_full BIT-FOR-BIT!");
+    assert_true((covered as usize) == in_len, "batches cover all indices");
+}
 
-    // 4D. Test Real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU GlyphCache + PPM export!
-    match(&ttf_opt) {
-        &Some(font) =>
-            let mut canvas_ttf = Canvas::new(640, 400);
-            let mut ttf_cache = GlyphCache::new(256);
-            discard(paint_cmds_full(
-                &mut canvas_ttf,
-                &app.world.output.cmds,
-                &app.world.arena,
-                Some(font),
-                &mut ttf_cache,
-                clear
+fn test_vector_scene_and_reference_tessellator() / Console {
+    let vp = Rect::new(0.0f32, 0.0f32, 400.0f32, 300.0f32);
+    let mut scene = VectorScene::new();
+    let mut mesh = PolygonMesh::new();
+
+    // 4A. Plain rectangle -> exact 2 triangles, area = 100 * 50 = 5000
+    VectorScene::reset(&mut scene, 400.0f32, 300.0f32, Color::transparent());
+    VectorScene::add_rounded_rect(
+        &mut scene, 1, 0i32, Rect::new(10.0f32, 20.0f32, 100.0f32, 50.0f32),
+        Color::rgb(255u8, 0u8, 0u8), CornerRadius::zero(), vp
+    );
+    let mut cfg_no_clear = TessellateConfig::desktop_2d();
+    cfg_no_clear.emit_clear_quad = false;
+    tessellate_scene(&scene, cfg_no_clear, &mut mesh);
+    verify_mesh_indices(&mesh);
+    assert_true(PolygonMesh::triangle_count(&mesh) == 2, "plain rect -> 2 triangles");
+    assert_true(PolygonMesh::vertex_count(&mesh) == 4, "plain rect shares 4 indexed vertices");
+    assert_true(near(mesh_total_area(&mesh), 5000.0f32, 0.5f32), "plain rect area = 5000");
+
+    // 4A2. FillRule::EvenOdd with two SAME-winding nested squares (100x100 minus 40x40 = 8400)
+    // using scoped `VectorScene::shape`!
+    VectorScene::reset(&mut scene, 400.0f32, 300.0f32, Color::transparent());
+    VectorScene::shape(
+        &mut scene, 10, 0i32, Color::rgb(0u8, 200u8, 255u8), vp,
+        Rect::new(0.0f32, 0.0f32, 100.0f32, 100.0f32), FillRule::EvenOdd,
+        fn(cmds: &mut Vec<PathCmd>) {
+            push_rect_contour(cmds, Rect::new(0.0f32, 0.0f32, 100.0f32, 100.0f32), false);
+            push_rect_contour(cmds, Rect::new(30.0f32, 30.0f32, 40.0f32, 40.0f32), false);
+        }
+    );
+    tessellate_scene(&scene, cfg_no_clear, &mut mesh);
+    verify_mesh_indices(&mesh);
+    assert_true(
+        near(mesh_total_area(&mesh), 8400.0f32, 1.0f32),
+        "EvenOdd nested same-winding = 8400"
+    );
+
+    // 4B. Rounded rectangle (100x60, r=10) -> area = 6000 - (4 - pi) * 100 ~= 5914.16
+    VectorScene::reset(&mut scene, 400.0f32, 300.0f32, Color::transparent());
+    VectorScene::add_rounded_rect(
+        &mut scene, 2, 0i32, Rect::new(10.0f32, 20.0f32, 100.0f32, 60.0f32),
+        Color::rgb(42u8, 86u8, 198u8), CornerRadius::all(10.0f32), vp
+    );
+    tessellate_scene(&scene, cfg_no_clear, &mut mesh);
+    verify_mesh_indices(&mesh);
+    assert_true(PolygonMesh::triangle_count(&mesh) >= 10, "rounded rect flattened into >= 10 tris");
+    let expected_rr = 6000.0f32 - (4.0f32 - 3.1415926f32) * 100.0f32;
+    assert_true(near(mesh_total_area(&mesh), expected_rr, 8.0f32), "rounded rect area accurate");
+
+    // 4C. Rounded border (hollow ring with opposing winding: outer 100x60 r=10, bw=4 -> inner 92x52 r=6)
+    VectorScene::reset(&mut scene, 400.0f32, 300.0f32, Color::transparent());
+    VectorScene::add_rounded_border(
+        &mut scene, 3, 0i32, Rect::new(10.0f32, 20.0f32, 100.0f32, 60.0f32),
+        BorderWidth::all(4u16), Color::rgb(180u8, 160u8, 220u8), CornerRadius::all(10.0f32), vp
+    );
+    tessellate_scene(&scene, cfg_no_clear, &mut mesh);
+    verify_mesh_indices(&mesh);
+    let inner_rr = 92.0f32 * 52.0f32 - (4.0f32 - 3.1415926f32) * 36.0f32;
+    let expected_ring = expected_rr - inner_rr;
+    assert_true(
+        near(mesh_total_area(&mesh), expected_ring, 12.0f32),
+        "rounded border hole-bridging area matches outer - inner"
+    );
+
+    // 4D. VR World-Space Geometric Clipping (clip_geometry = true, zero 2D hardware scissor!)
+    // Place a 100x100 square at (50, 50) clipped to (80, 70, 50, 60) -> overlap is (80..130)x(70..130) = 50x60 = 3000!
+    // Wait: rect is x=[50..150], y=[50..150]; clip is x=[80..130], y=[70..130] -> intersection is 50x60 = 3000.
+    let clip_r = Rect::new(80.0f32, 70.0f32, 50.0f32, 60.0f32);
+    VectorScene::reset(&mut scene, 400.0f32, 300.0f32, Color::transparent());
+    VectorScene::add_rounded_rect(
+        &mut scene, 4, 0i32, Rect::new(50.0f32, 50.0f32, 100.0f32, 100.0f32),
+        Color::rgb(0u8, 255u8, 128u8), CornerRadius::zero(), clip_r
+    );
+    let mut cfg_vr = TessellateConfig::world_space_3d();
+    cfg_vr.emit_clear_quad = false;
+    tessellate_scene(&scene, cfg_vr, &mut mesh);
+    verify_mesh_indices(&mesh);
+    assert_true(near(mesh_total_area(&mesh), 3000.0f32, 1.0f32), "VR geometric clip exact area");
+    for(0..PolygonMesh::vertex_count(&mesh)) {
+        vi =>
+            let v = *Vec::index(&mesh.vertices, vi);
+            assert_true(
+                v.x >= clip_r.x - 0.01f32 and { v.x <= clip_r.x + clip_r.width + 0.01f32 }
+                    and { v.y >= clip_r.y - 0.01f32 }
+                    and { v.y <= clip_r.y + clip_r.height + 0.01f32 },
+                "every VR-clipped vertex lies strictly inside clip rect"
+            );
+    };
+
+    // 4E. Full Covey UI scene -> VectorScene -> both Desktop 2D & VR 3D PolygonMesh!
+    UiApp::scope(640.0f32, 400.0f32) {
+        app =>
+            let root = UiWorld::spawn_node(
+                &mut app.world, Entity::none(),
+                UiStyle::with_gap(
+                    UiStyle::with_padding(
+                        UiStyle::with_height(
+                            UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(640.0f32)),
+                            SizingAxis::fixed(400.0f32)
+                        ),
+                        Padding::all(16.0f32)
+                    ),
+                    12.0f32
+                )
+            );
+            UiWorld::set_bg(&mut app.world, root, UiBg::solid(Color::rgb(23u8, 21u8, 28u8)));
+            let header = UiWorld::spawn_node(
+                &mut app.world, root,
+                UiStyle::with_padding(
+                    UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()),
+                    Padding::xy(14.0f32, 10.0f32)
+                )
+            );
+            UiWorld::set_bg(
+                &mut app.world, header, UiBg::rounded(Color::rgb(42u8, 86u8, 198u8), 10.0f32)
+            );
+            UiWorld::set_border(
+                &mut app.world,
+                header,
+                UiBorder::all(Color::rgb(181u8, 160u8, 220u8), 2u16, 10.0f32)
+            );
+            discard(UiWorld::spawn_text(
+                &mut app.world, header, "Covey Vector UI", 18.0f32, Color::white()
             ));
-            assert_true(ttf_cache.misses >= 10u64, "TTF rasterized >= 10 unique glyphs");
-            // Second paint should hit LRU glyph cache!
-            let hits_before = ttf_cache.hits;
-            discard(paint_cmds_full(
-                &mut canvas_ttf,
-                &app.world.output.cmds,
-                &app.world.arena,
-                Some(font),
-                &mut ttf_cache,
-                clear
-            ));
-            assert_true(ttf_cache.hits > hits_before, "TTF LRU GlyphCache served cached glyphs");
+            let controls = UiWorld::spawn_node(
+                &mut app.world, root, UiStyle::with_gap(UiStyle::row(), 12.0f32)
+            );
+            discard(spawn_button(app, controls, "Go"));
+            discard(spawn_toggle(app, controls, true));
+            discard(spawn_slider(app, controls, 160.0f32, 0.0f32, 100.0f32, 60.0f32));
 
-            // Verify non-zero TTF text pixels in header
-            let mut ttf_px = 0usize;
-            let mut py = hy0;
-            while({ py < hy1 }) {
-                let mut px = hx0;
-                while({ px < hx1 }) {
-                    let p = Canvas::pixel_at(&canvas_ttf, px, py);
-                    let r_ch = (p / 65536u32) % 256u32;
-                    if(r_ch > 150u32) { ttf_px = ttf_px + 1 };
-                    px = px + 1
-                };
-                py = py + 1
+            UiApp::update_frame_monospace(app);
+            VectorScene::build_from_cmds(
+                &mut scene, &app.world.output.cmds, &app.world.arena,
+                None, 640.0f32, 400.0f32, Color::rgb(23u8, 21u8, 28u8)
+            );
+            assert_true(VectorScene::shape_count(&scene) >= 8, "VectorScene emitted >= 8 shapes");
+            // Verify monotonic layer order for 3D depth biasing
+            let mut prev_layer = 0u32;
+            for(0..VectorScene::shape_count(&scene)) {
+                si =>
+                    let sh = *Vec::index(&scene.shapes, si);
+                    if(si > 0) {
+                        assert_true(sh.layer > prev_layer, "VectorShape layers strictly increase");
+                    };
+                    prev_layer = sh.layer;
             };
-            assert_true(ttf_px > 100, "TTF font drew >100 antialiased text pixels");
+            tessellate_scene(&scene, TessellateConfig::desktop_2d(), &mut mesh);
+            verify_mesh_indices(&mesh);
+            assert_true(PolygonMesh::triangle_count(&mesh) > 100, "desktop 2D mesh has >100 tris");
 
-            // Export PPM for visual inspection
-            let wrote = run_host(fn() -> Bool / {FileWrite} {
-                match(write_ppm("/tmp/wt-ui-scene.ppm", &canvas_ttf)) {
-                    Ok(_) => true,
-                    Err(_) => false
-                }
-            });
-            assert_true(wrote, "write_ppm wrote /tmp/wt-ui-scene.ppm");
-            println("PASS: test_rasterizer_ttf_and_ppm"),
-        &None =>
-            println("SKIP: LiberationSans-Regular.ttf not found")
+            tessellate_scene(&scene, TessellateConfig::world_space_3d(), &mut mesh);
+            verify_mesh_indices(&mesh);
+            assert_true(PolygonMesh::triangle_count(&mesh) > 100, "VR 3D mesh has >100 tris");
     };
-    println("PASS: test_rasterizer_full_scene_and_damage");
+    println("PASS: test_vector_scene_and_reference_tessellator");
 }
 
 // =========================================================================
@@ -1396,854 +1354,6 @@ fn test_dropdown_widget() / Console {
     println("PASS: test_dropdown_widget");
 }
 
-fn test_vector_primitives() / Console {
-    let w = 160usize;
-    let h = 160usize;
-    let full = Rect::new(0.0f32, 0.0f32, w as f32, h as f32);
-    let bg = Color::rgba(0u8, 0u8, 0u8, 255u8);
-    let bg_px = pack_argb(bg);
-    let red = Color::rgba(255u8, 0u8, 0u8, 255u8);
-    let red_px = pack_argb(red);
-    let green = Color::rgba(0u8, 255u8, 0u8, 255u8);
-    let green_px = pack_argb(green);
-    let blue = Color::rgba(0u8, 0u8, 255u8, 255u8);
-    let blue_px = pack_argb(blue);
-
-    // 1. Capsule & line + degenerate point + scissor clip
-    let mut c = Canvas::new(w, h);
-    Canvas::clear_all(&mut c, bg);
-    draw_capsule(
-        &mut c,
-        Vec2::new(20.0f32, 40.0f32),
-        Vec2::new(100.0f32, 40.0f32),
-        6.0f32,
-        red,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 60, 40) == red_px, "capsule interior hit");
-    assert_true(Canvas::pixel_at(&c, 16, 40) == red_px, "capsule left rounded endcap hit");
-    assert_true(Canvas::pixel_at(&c, 104, 40) == red_px, "capsule right rounded endcap hit");
-    assert_true(Canvas::pixel_at(&c, 60, 28) == bg_px, "capsule outside untouched");
-    // Anti-aliased edge pixel at boundary (y = 33 -> center 33.5, dist 6.5 -> sdf 0.5 -> 0; y = 34 -> center 34.5, dist 5.5 -> cov 1.0)
-    // Test half-pixel shifted line for genuine fractional AA coverage
-    Canvas::clear_all(&mut c, bg);
-    draw_line(&mut c, Vec2::new(20.0f32, 40.0f32), Vec2::new(100.0f32, 80.0f32), 3.0f32, red, full);
-    let mut aa_pixels = 0usize;
-    let mut solid_pixels = 0usize;
-    for(30..90) {
-        yy =>
-            for(15..105) {
-                xx =>
-                    let p = Canvas::pixel_at(&c, xx, yy);
-                    let r = (p >> 16u32) & 255u32;
-                    if(r == 255u32) { solid_pixels = solid_pixels + 1usize }
-                    else if(r > 0u32) { aa_pixels = aa_pixels + 1usize }
-                    else { () };
-            };
-    };
-    assert_true(solid_pixels > 40usize, "diagonal draw_line has solid interior");
-    assert_true(aa_pixels > 40usize, "diagonal draw_line has anti-aliased edge pixels");
-
-    // Degenerate capsule (p0 == p1) draws a disc; scissor clip blocks outside pixels
-    Canvas::clear_all(&mut c, bg);
-    let clip_guard = Canvas::push_clip(&mut c, Rect::new(0.0f32, 0.0f32, 50.0f32, 160.0f32));
-    draw_capsule(
-        &mut c,
-        Vec2::new(50.0f32, 50.0f32),
-        Vec2::new(50.0f32, 50.0f32),
-        8.0f32,
-        green,
-        full
-    );
-    Canvas::pop_clip(&mut c, clip_guard);
-    assert_true(Canvas::pixel_at(&c, 47, 50) == green_px, "degenerate capsule inside clip");
-    assert_true(Canvas::pixel_at(&c, 52, 50) == bg_px, "degenerate capsule clipped by ClipGuard");
-
-    // Tapered capsule: thick head (r=10) at x=30, thin tail (r=2) at x=90
-    Canvas::clear_all(&mut c, bg);
-    draw_capsule_tapered(
-        &mut c,
-        Vec2::new(30.0f32, 80.0f32),
-        10.0f32,
-        Vec2::new(90.0f32, 80.0f32),
-        2.0f32,
-        blue,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 30, 73) == blue_px, "tapered capsule thick end hit");
-    assert_true(Canvas::pixel_at(&c, 90, 80) == blue_px, "tapered capsule thin end center hit");
-    assert_true(Canvas::pixel_at(&c, 90, 73) == bg_px, "tapered capsule thin end stays narrow");
-
-    // 2. Circle, Ring & Arc
-    Canvas::clear_all(&mut c, bg);
-    draw_circle(&mut c, Vec2::new(80.0f32, 80.0f32), 20.0f32, red, full);
-    assert_true(Canvas::pixel_at(&c, 80, 80) == red_px, "circle center hit");
-    assert_true(Canvas::pixel_at(&c, 80, 62) == red_px, "circle inner edge hit");
-    assert_true(Canvas::pixel_at(&c, 80, 55) == bg_px, "circle outside untouched");
-    // Zero radius / zero alpha edge cases should not crash or paint
-    let touched_before = c.touched;
-    draw_circle(&mut c, Vec2::new(80.0f32, 80.0f32), 0.0f32, green, full);
-    draw_circle(
-        &mut c,
-        Vec2::new(80.0f32, 80.0f32),
-        10.0f32,
-        Color::rgba(0u8, 255u8, 0u8, 0u8),
-        full
-    );
-    assert_true(c.touched == touched_before, "zero radius/alpha no-op");
-
-    Canvas::clear_all(&mut c, bg);
-    draw_ring(&mut c, Vec2::new(80.0f32, 80.0f32), 25.0f32, 6.0f32, green, full);
-    assert_true(Canvas::pixel_at(&c, 80, 80) == bg_px, "ring center hollow");
-    assert_true(Canvas::pixel_at(&c, 105, 80) == green_px, "ring +X painted");
-    assert_true(Canvas::pixel_at(&c, 55, 80) == green_px, "ring -X painted");
-    assert_true(Canvas::pixel_at(&c, 115, 80) == bg_px, "ring outside untouched");
-
-    // Quarter arc from 0 to PI/2 (+X to +Y quadrant)
-    Canvas::clear_all(&mut c, bg);
-    draw_arc(&mut c, Vec2::new(80.0f32, 80.0f32), 30.0f32, 0.0f32, HALF_PI, 6.0f32, blue, full);
-    assert_true(Canvas::pixel_at(&c, 110, 80) == blue_px, "arc start cap (+X) hit");
-    assert_true(Canvas::pixel_at(&c, 80, 110) == blue_px, "arc end cap (+Y) hit");
-    assert_true(Canvas::pixel_at(&c, 101, 101) == blue_px, "arc midpoint (45 deg) hit");
-    assert_true(Canvas::pixel_at(&c, 50, 80) == bg_px, "arc opposite (-X) untouched");
-    assert_true(Canvas::pixel_at(&c, 80, 50) == bg_px, "arc opposite (-Y) untouched");
-
-    // Reflex arc (> 180 deg, 0 to 1.5*PI) and full wrap (>= TAU)
-    Canvas::clear_all(&mut c, bg);
-    draw_arc(&mut c, Vec2::new(80.0f32, 80.0f32), 30.0f32, 0.0f32, PI + HALF_PI, 6.0f32, red, full);
-    assert_true(Canvas::pixel_at(&c, 50, 80) == red_px, "reflex arc -X hit");
-    assert_true(Canvas::pixel_at(&c, 80, 110) == red_px, "reflex arc +Y hit");
-    assert_true(Canvas::pixel_at(&c, 101, 59) == bg_px, "reflex arc missing quadrant untouched");
-
-    Canvas::clear_all(&mut c, bg);
-    draw_arc(&mut c, Vec2::new(80.0f32, 80.0f32), 20.0f32, 0.0f32, TAU, 4.0f32, green, full);
-    assert_true(
-        Canvas::pixel_at(&c, 100, 80) == green_px and { Canvas::pixel_at(&c, 60, 80) == green_px },
-        "full TAU arc draws complete ring"
-    );
-
-    // 3. Cubic Bézier curve (endpoints + curved apex + translucent non-double-blended stroke)
-    let p0 = Vec2::new(20.0f32, 120.0f32);
-    let p1 = Vec2::new(20.0f32, 20.0f32);
-    let p2 = Vec2::new(140.0f32, 20.0f32);
-    let p3 = Vec2::new(140.0f32, 120.0f32);
-    let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5f32);
-    assert_true(
-        near(mid.x, 80.0f32, 0.05f32) and { near(mid.y, 45.0f32, 0.05f32) },
-        "eval_cubic_bezier midpoint exact"
-    );
-
-    Canvas::clear_all(&mut c, bg);
-    let semi_red = Color::rgba(255u8, 0u8, 0u8, 128u8);
-    draw_cubic_bezier(&mut c, p0, p1, p2, p3, 6.0f32, semi_red, full);
-    let p_start = (Canvas::pixel_at(&c, 20, 120) >> 16u32) & 255u32;
-    let p_mid = (Canvas::pixel_at(&c, 80, 45) >> 16u32) & 255u32;
-    let p_chord = (Canvas::pixel_at(&c, 80, 120) >> 16u32) & 255u32;
-    assert_true(
-        p_start >= 126u32 and { p_start <= 130u32 },
-        "bezier start translucent alpha exact"
-    );
-    assert_true(
-        p_mid >= 126u32 and { p_mid <= 130u32 },
-        "bezier apex translucent alpha exact (no joint double-blend)"
-    );
-    assert_true(p_chord == 0u32, "bezier chord stays untouched");
-
-    // 4. Polyline (0 pts, 1 pt, multi-segment translucent with uniform joint alpha)
-    Canvas::clear_all(&mut c, bg);
-    let empty_pts: Vec<Vec2> = Vec::new();
-    draw_polyline(&mut c, &empty_pts, 4.0f32, red, full);
-    let mut one_pt: Vec<Vec2> = Vec::new();
-    Vec::push(&mut one_pt, Vec2::new(40.0f32, 40.0f32));
-    draw_polyline(&mut c, &one_pt, 8.0f32, green, full);
-    assert_true(Canvas::pixel_at(&c, 40, 40) == green_px, "1-point polyline draws disc");
-
-    Canvas::clear_all(&mut c, bg);
-    let mut poly: Vec<Vec2> = Vec::new();
-    Vec::push(&mut poly, Vec2::new(20.0f32, 80.0f32));
-    Vec::push(&mut poly, Vec2::new(70.0f32, 80.0f32));
-    Vec::push(&mut poly, Vec2::new(70.0f32, 30.0f32));
-    Vec::push(&mut poly, Vec2::new(120.0f32, 30.0f32));
-    draw_polyline(&mut c, &poly, 8.0f32, semi_red, full);
-    let seg_r = (Canvas::pixel_at(&c, 45, 80) >> 16u32) & 255u32;
-    let joint_r = (Canvas::pixel_at(&c, 70, 80) >> 16u32) & 255u32;
-    assert_true(seg_r >= 126u32 and { seg_r <= 130u32 }, "polyline segment alpha exact");
-    assert_true(joint_r == seg_r, "polyline joint has zero double-blending");
-
-    // 5. Area chart (filled area under curve to baseline + fractional X seam test + top stroke)
-    Canvas::clear_all(&mut c, bg);
-    let mut chart: Vec<Vec2> = Vec::new();
-    Vec::push(&mut chart, Vec2::new(20.0f32, 60.0f32));
-    Vec::push(&mut chart, Vec2::new(60.4f32, 60.0f32));
-    Vec::push(&mut chart, Vec2::new(100.0f32, 40.0f32));
-    let fill_col = Color::rgba(0u8, 128u8, 255u8, 128u8);
-    let stroke_col = Color::rgba(255u8, 255u8, 0u8, 255u8);
-    draw_area_chart(&mut c, &chart, 120.0f32, fill_col, stroke_col, 3.0f32, full);
-    // Above curve stays untouched
-    assert_true(Canvas::pixel_at(&c, 40, 30) == bg_px, "area chart above curve untouched");
-    // Below baseline stays untouched
-    assert_true(Canvas::pixel_at(&c, 40, 130) == bg_px, "area chart below baseline untouched");
-    // Interior fill at x=40, y=90 AND at fractional seam x=60, y=90 must match with zero seam crack!
-    let fill_mid = Canvas::pixel_at(&c, 40, 90);
-    let fill_seam = Canvas::pixel_at(&c, 60, 90);
-    assert_true((fill_mid & 255u32) >= 126u32, "area chart interior filled");
-    assert_true(fill_seam == fill_mid, "area chart fractional X boundary has zero seam crack");
-    // Top stroke painted bright yellow at x=40, y=60
-    assert_true(Canvas::pixel_at(&c, 40, 60) == pack_argb(stroke_col), "area chart stroke painted");
-
-    println("PASS: test_vector_primitives");
-}
-
-fn test_raster_stage0_primitives() / Console {
-    let w = 160usize;
-    let h = 160usize;
-    let full = Rect::new(0.0f32, 0.0f32, w as f32, h as f32);
-
-    // 1. clear_transparent & premultiplied clear_span
-    let mut c = Canvas::new(w, h);
-    Canvas::clear_transparent(&mut c);
-    assert_true(Canvas::pixel_at(&c, 0, 0) == 0u32, "clear_transparent zeroed pixel 0,0");
-    assert_true(Canvas::pixel_at(&c, 80, 80) == 0u32, "clear_transparent zeroed center");
-
-    let semi_col = Color::rgba(200u8, 100u8, 50u8, 128u8);
-    Canvas::clear_all(&mut c, semi_col);
-    let spx = Canvas::pixel_at(&c, 10, 10);
-    assert_true(spx == pack_premul_argb(semi_col), "clear_span packs premultiplied ARGB");
-    assert_true(((spx >> 24u32) & 255u32) == 128u32, "clear_span preserves alpha 128");
-    let pr = (spx >> 16u32) & 255u32;
-    assert_true(pr >= 99u32 and { pr <= 101u32 }, "clear_span premultiplies R channel");
-
-    let opaque_col = Color::rgb(10u8, 20u8, 30u8);
-    Canvas::clear_all(&mut c, opaque_col);
-    assert_true(Canvas::pixel_at(&c, 5, 5) == pack_argb(opaque_col), "clear_span opaque unchanged");
-
-    // 2. blit_argb_rounded (stretch-blit + bilinear + rounded SDF AA + ClipGuard)
-    let sw = 16usize;
-    let sh = 16usize;
-    let mut src = Vec::filled(sw * sh, 0u32);
-    for(0usize..sh) {
-        sy =>
-            for(0usize..sw) {
-                sx =>
-                    let col = if(sx < 8usize) {
-                        pack_argb(Color::rgb(255u8, 0u8, 0u8))
-                    } else {
-                        pack_argb(Color::rgb(0u8, 0u8, 255u8))
-                    };
-                    *Vec::index_mut(&mut src, sy * sw + sx) = col;
-            };
-    };
-    let bg = Color::black();
-    let bg_px = pack_argb(bg);
-    Canvas::clear_all(&mut c, bg);
-    let dst_rect = Rect::new(20.0f32, 20.0f32, 64.0f32, 64.0f32);
-    let cg = Canvas::push_clip(&mut c, Rect::new(0.0f32, 0.0f32, 76.0f32, 160.0f32));
-    Canvas::blit_argb_rounded(&mut c, &src, sw as i32, sh as i32, dst_rect, 12.0f32, full);
-    Canvas::pop_clip(&mut c, cg);
-    assert_true(
-        Canvas::pixel_at(&c, 36, 52) == pack_argb(Color::rgb(255u8, 0u8, 0u8)),
-        "blit_argb_rounded left half red"
-    );
-    assert_true(
-        Canvas::pixel_at(&c, 68, 52) == pack_argb(Color::rgb(0u8, 0u8, 255u8)),
-        "blit_argb_rounded right half blue"
-    );
-    // Midline seam at x=51..52 should show bilinear blending between red and blue
-    let seam_px = Canvas::pixel_at(&c, 51, 52);
-    let seam_r = (seam_px >> 16u32) & 255u32;
-    let seam_b = seam_px & 255u32;
-    assert_true(seam_r > 40u32 and { seam_b > 40u32 }, "blit_argb_rounded bilinear transition");
-    // Rounded corner outside arc stays black
-    assert_true(Canvas::pixel_at(&c, 20, 20) == bg_px, "blit_argb_rounded corner cut out");
-    // ClipGuard clipped pixels >= 76 stay black
-    assert_true(Canvas::pixel_at(&c, 78, 52) == bg_px, "blit_argb_rounded respects ClipGuard");
-    // Rounded corner AA pixel present
-    let mut blit_aa = false;
-    for(20usize..32usize) {
-        yy =>
-            for(20usize..32usize) {
-                let p = Canvas::pixel_at(&c, yy, yy);
-                let rr = (p >> 16u32) & 255u32;
-                if(rr > 0u32 and { rr < 255u32 }) { blit_aa = true };
-            };
-    };
-    assert_true(blit_aa, "blit_argb_rounded has AA corner pixels");
-
-    // 3. fill_rounded_rect_linear_gradient & stroke_rounded_rect_linear_gradient
-    Canvas::clear_all(&mut c, bg);
-    let gr = Rect::new(20.0f32, 20.0f32, 100.0f32, 40.0f32);
-    Canvas::fill_rounded_rect_linear_gradient(
-        &mut c,
-        gr,
-        CornerRadius::all(8.0f32),
-        20.0f32,
-        40.0f32,
-        Color::rgb(255u8, 0u8, 0u8),
-        120.0f32,
-        40.0f32,
-        Color::rgb(0u8, 0u8, 255u8),
-        full
-    );
-    let gl = Canvas::pixel_at(&c, 24, 40);
-    let gm = Canvas::pixel_at(&c, 70, 40);
-    let gr_p = Canvas::pixel_at(&c, 116, 40);
-    assert_true(((gl >> 16u32) & 255u32) > 230u32, "fill_rounded_rect_linear_gradient left red");
-    assert_true(
-        ((gm >> 16u32) & 255u32) > 110u32 and { (gm & 255u32) > 110u32 },
-        "fill_rounded_rect_linear_gradient middle purple"
-    );
-    assert_true((gr_p & 255u32) > 230u32, "fill_rounded_rect_linear_gradient right blue");
-    assert_true(Canvas::pixel_at(&c, 20, 20) == bg_px, "fill_rounded_rect_linear_gradient corner");
-
-    Canvas::clear_all(&mut c, bg);
-    let bw4 = BorderWidth { left: 4u16, right: 4u16, top: 4u16, bottom: 4u16, between: 0u16 };
-    Canvas::stroke_rounded_rect_linear_gradient(
-        &mut c,
-        gr,
-        bw4,
-        CornerRadius::all(8.0f32),
-        20.0f32,
-        40.0f32,
-        Color::rgb(0u8, 255u8, 0u8),
-        120.0f32,
-        40.0f32,
-        Color::rgb(255u8, 255u8, 0u8),
-        full
-    );
-    assert_true(
-        Canvas::pixel_at(&c, 70, 40) == bg_px,
-        "stroke_rounded_rect_linear_gradient hollow"
-    );
-    let sl = Canvas::pixel_at(&c, 22, 40);
-    let sr_p = Canvas::pixel_at(&c, 118, 40);
-    assert_true(
-        ((sl >> 16u32) & 255u32) < 30u32 and { ((sl >> 8u32) & 255u32) > 230u32 },
-        "stroke_rounded_rect_linear_gradient left green"
-    );
-    assert_true(
-        ((sr_p >> 16u32) & 255u32) > 230u32 and { ((sr_p >> 8u32) & 255u32) > 230u32 },
-        "stroke_rounded_rect_linear_gradient right yellow"
-    );
-
-    // 4. Fast 4096-entry GlyphCache + LRU eviction + draw_ttf_text_rotated
-    let ttf_bytes = run_host(fn() -> Vec<u8> / {FileRead} {
-        let b1 = fs::read("/usr/share/fonts/liberation/LiberationSans-Regular.ttf") else {
-            Vec::new()
-        };
-        if(Vec::len(&b1) > 0usize) {
-            b1
-        } else {
-            fs::read("/usr/share/fonts/noto/NotoSans-Regular.ttf") else { Vec::new() }
-        }
-    });
-    let ttf_opt = TtfFont::parse(ttf_bytes);
-    match(&ttf_opt) {
-        &Some(font) =>
-            // 4A. Small cache LRU eviction integrity test (hash table backward-shift delete)
-            let mut small_cache = GlyphCache::new(4usize);
-            for(0u32..6u32) {
-                k =>
-                    let gid = TtfFont::glyph_id(font, 65u32 + k);
-                    discard(GlyphCache::get_or_raster(
-                        &mut small_cache,
-                        font,
-                        0u16,
-                        gid,
-                        16u16,
-                        0u8
-                    ));
-            };
-            assert_true(
-                Vec::len(&small_cache.entries) == 4usize,
-                "LRU cache capped at max_entries=4"
-            );
-            let misses_before = small_cache.misses;
-            for(2u32..6u32) {
-                k =>
-                    let gid = TtfFont::glyph_id(font, 65u32 + k);
-                    discard(GlyphCache::get_or_raster(
-                        &mut small_cache,
-                        font,
-                        0u16,
-                        gid,
-                        16u16,
-                        0u8
-                    ));
-            };
-            assert_true(small_cache.misses == misses_before, "LRU recent 4 entries hit cleanly");
-
-            // 4B. 4096-entry cache stress test (600 unique glyphs + 2400 cached lookups)
-            let mut big_cache = GlyphCache::new(4096usize);
-            for(10u16..20u16) {
-                sz =>
-                    for(0u32..60u32) {
-                        ch =>
-                            let gid = TtfFont::glyph_id(font, 33u32 + ch);
-                            discard(GlyphCache::get_or_raster(
-                                &mut big_cache,
-                                font,
-                                0u16,
-                                gid,
-                                sz,
-                                (ch % 4u32) as u8
-                            ));
-                    };
-            };
-            let big_misses = big_cache.misses;
-            assert_true(big_misses == 600u64, "big GlyphCache populated 600 entries");
-            for(0usize..4usize) {
-                _rep =>
-                    for(10u16..20u16) {
-                        sz =>
-                            for(0u32..60u32) {
-                                ch =>
-                                    let gid = TtfFont::glyph_id(font, 33u32 + ch);
-                                    discard(GlyphCache::get_or_raster(
-                                        &mut big_cache,
-                                        font,
-                                        0u16,
-                                        gid,
-                                        sz,
-                                        (ch % 4u32) as u8
-                                    ));
-                            };
-                    };
-            };
-            assert_true(big_cache.misses == big_misses, "big GlyphCache 2400 lookups = 0 misses");
-            assert_true(big_cache.hits == 2400u64, "big GlyphCache recorded 2400 hits");
-
-            // 4C. draw_ttf_text_rotated (0 deg horizontal vs +90 deg vertical + clip)
-            Canvas::clear_all(&mut c, bg);
-            draw_ttf_text_rotated(
-                &mut c,
-                font,
-                &mut big_cache,
-                "PELAGIC",
-                20.0f32,
-                20.0f32,
-                30.0f32,
-                0.0f32,
-                Color::white(),
-                full
-            );
-            let mut h_min_x = w;
-            let mut h_max_x = 0usize;
-            let mut h_min_y = h;
-            let mut h_max_y = 0usize;
-            for(0usize..h) {
-                yy =>
-                    for(0usize..w) {
-                        xx =>
-                            if(((Canvas::pixel_at(&c, xx, yy) >> 16u32) & 255u32) > 40u32) {
-                                if(xx < h_min_x) { h_min_x = xx };
-                                if(xx > h_max_x) { h_max_x = xx };
-                                if(yy < h_min_y) { h_min_y = yy };
-                                if(yy > h_max_y) { h_max_y = yy };
-                            };
-                    };
-            };
-            assert_true(
-                h_max_x > h_min_x and { (h_max_x - h_min_x) > (h_max_y - h_min_y) * 2usize },
-                "draw_ttf_text_rotated 0 rad is horizontal"
-            );
-
-            Canvas::clear_all(&mut c, bg);
-            draw_ttf_text_rotated(
-                &mut c,
-                font,
-                &mut big_cache,
-                "PELAGIC",
-                20.0f32,
-                80.0f32,
-                20.0f32,
-                HALF_PI,
-                Color::rgb(120u8, 220u8, 255u8),
-                full
-            );
-            let mut v_min_x = w;
-            let mut v_max_x = 0usize;
-            let mut v_min_y = h;
-            let mut v_max_y = 0usize;
-            let mut v_aa = 0usize;
-            for(0usize..h) {
-                yy =>
-                    for(0usize..w) {
-                        xx =>
-                            let bb = Canvas::pixel_at(&c, xx, yy) & 255u32;
-                            if(bb > 40u32) {
-                                if(xx < v_min_x) { v_min_x = xx };
-                                if(xx > v_max_x) { v_max_x = xx };
-                                if(yy < v_min_y) { v_min_y = yy };
-                                if(yy > v_max_y) { v_max_y = yy };
-                            };
-                            if(bb > 10u32 and { bb < 245u32 }) { v_aa = v_aa + 1usize };
-                    };
-            };
-            assert_true(
-                v_max_y > v_min_y and { (v_max_y - v_min_y) > (v_max_x - v_min_x) * 2usize },
-                "draw_ttf_text_rotated HALF_PI is vertical"
-            );
-            assert_true(v_aa > 20usize, "draw_ttf_text_rotated produces bilinear AA pixels");
-            println("PASS: test_glyph_cache_and_rotated_ttf"),
-        &None =>
-            println("SKIP: system TTF not found for rotated text test")
-    };
-
-    // 5. encode_png & write_png (small transparent+semitransparent+opaque + large multi-block)
-    let mut png_c = Canvas::new(64usize, 48usize);
-    Canvas::clear_transparent(&mut png_c);
-    let png_full = Rect::new(0.0f32, 0.0f32, 64.0f32, 48.0f32);
-    Canvas::fill_rounded_rect(
-        &mut png_c,
-        Rect::new(4.0f32, 4.0f32, 24.0f32, 24.0f32),
-        Color::rgba(255u8, 0u8, 0u8, 128u8),
-        CornerRadius::zero(),
-        png_full
-    );
-    Canvas::fill_rounded_rect(
-        &mut png_c,
-        Rect::new(34.0f32, 4.0f32, 24.0f32, 24.0f32),
-        Color::rgb(0u8, 255u8, 0u8),
-        CornerRadius::zero(),
-        png_full
-    );
-    Canvas::fill_rounded_rect_linear_gradient(
-        &mut png_c,
-        Rect::new(4.0f32, 32.0f32, 56.0f32, 12.0f32),
-        CornerRadius::all(4.0f32),
-        4.0f32,
-        38.0f32,
-        Color::rgb(40u8, 120u8, 255u8),
-        60.0f32,
-        38.0f32,
-        Color::rgb(255u8, 200u8, 40u8),
-        png_full
-    );
-    let png_bytes = encode_png(&png_c);
-    assert_true(Vec::len(&png_bytes) > 64usize, "encode_png produced non-empty PNG");
-    assert_true(
-        *Vec::index(&png_bytes, 0usize) == 137u8 and { *Vec::index(&png_bytes, 1usize) == 80u8 }
-            and { *Vec::index(&png_bytes, 2usize) == 78u8 }
-            and { *Vec::index(&png_bytes, 3usize) == 71u8 },
-        "encode_png has valid PNG magic header"
-    );
-    let wrote_small = run_host(fn() -> Bool / {FileWrite} {
-        match(write_png("/tmp/covey-ui-stage0-test.png", &png_c)) {
-            Ok(_) => true,
-            Err(_) => false
-        }
-    });
-    assert_true(wrote_small, "write_png wrote /tmp/covey-ui-stage0-test.png");
-
-    // Multi-block ZLIB (> 65535 raw bytes: 200x120x4 = 96000+ bytes)
-    let mut big_png = Canvas::new(200usize, 120usize);
-    Canvas::clear_all(&mut big_png, Color::rgb(12u8, 24u8, 48u8));
-    Canvas::fill_rounded_rect_linear_gradient(
-        &mut big_png,
-        Rect::new(10.0f32, 10.0f32, 180.0f32, 100.0f32),
-        CornerRadius::all(12.0f32),
-        10.0f32,
-        10.0f32,
-        Color::rgb(20u8, 180u8, 220u8),
-        190.0f32,
-        110.0f32,
-        Color::rgb(240u8, 90u8, 160u8),
-        Rect::new(0.0f32, 0.0f32, 200.0f32, 120.0f32)
-    );
-    let wrote_big = run_host(fn() -> Bool / {FileWrite} {
-        match(write_png("/tmp/covey-ui-stage0-large.png", &big_png)) {
-            Ok(_) => true,
-            Err(_) => false
-        }
-    });
-    assert_true(wrote_big, "write_png wrote multi-block /tmp/covey-ui-stage0-large.png");
-
-    println("PASS: test_raster_stage0_primitives");
-}
-
-fn test_vector_stage0_primitives() / Console {
-    let w = 160usize;
-    let h = 160usize;
-    let full = Rect::new(0.0f32, 0.0f32, w as f32, h as f32);
-    let bg = Color::black();
-    let bg_px = pack_argb(bg);
-    let red = Color::rgb(255u8, 0u8, 0u8);
-    let red_px = pack_argb(red);
-    let green = Color::rgb(0u8, 255u8, 0u8);
-    let blue = Color::rgb(0u8, 0u8, 255u8);
-    let semi_red = Color::rgba(255u8, 0u8, 0u8, 128u8);
-    let semi_blue = Color::rgba(0u8, 0u8, 255u8, 128u8);
-    let mut c = Canvas::new(w, h);
-
-    // 1. fill_polygon (concave chevron + clipped horizontal edges test)
-    Canvas::clear_all(&mut c, bg);
-    let mut chevron: Vec<Vec2> = Vec::new();
-    Vec::push(&mut chevron, Vec2::new(20.0f32, 20.0f32));
-    Vec::push(&mut chevron, Vec2::new(140.0f32, 20.0f32));
-    Vec::push(&mut chevron, Vec2::new(140.0f32, 120.0f32));
-    Vec::push(&mut chevron, Vec2::new(80.0f32, 60.0f32));
-    Vec::push(&mut chevron, Vec2::new(20.0f32, 120.0f32));
-    fill_polygon(&mut c, &chevron, red, full);
-    assert_true(Canvas::pixel_at(&c, 80, 40) == red_px, "fill_polygon solid top interior");
-    assert_true(Canvas::pixel_at(&c, 35, 90) == red_px, "fill_polygon left wing filled");
-    assert_true(Canvas::pixel_at(&c, 125, 90) == red_px, "fill_polygon right wing filled");
-    assert_true(Canvas::pixel_at(&c, 80, 100) == bg_px, "fill_polygon concave notch hollow");
-
-    // Clipped polygon extending past both left and right of clip rect (tests ScanRaster row clamp!)
-    Canvas::clear_all(&mut c, bg);
-    let mut wide_poly: Vec<Vec2> = Vec::new();
-    Vec::push(&mut wide_poly, Vec2::new(-30.0f32, 40.0f32));
-    Vec::push(&mut wide_poly, Vec2::new(190.0f32, 40.0f32));
-    Vec::push(&mut wide_poly, Vec2::new(190.0f32, 80.0f32));
-    Vec::push(&mut wide_poly, Vec2::new(-30.0f32, 80.0f32));
-    let sub_clip = Rect::new(30.0f32, 30.0f32, 100.0f32, 60.0f32);
-    fill_polygon(&mut c, &wide_poly, red, sub_clip);
-    assert_true(Canvas::pixel_at(&c, 80, 60) == red_px, "clipped wide polygon interior solid");
-    assert_true(Canvas::pixel_at(&c, 31, 60) == red_px, "clipped wide polygon left edge solid");
-    assert_true(Canvas::pixel_at(&c, 128, 60) == red_px, "clipped wide polygon right edge solid");
-    assert_true(
-        Canvas::pixel_at(&c, 25, 60) == bg_px,
-        "clipped wide polygon outside left untouched"
-    );
-    assert_true(
-        Canvas::pixel_at(&c, 135, 60) == bg_px,
-        "clipped wide polygon outside right untouched"
-    );
-    assert_true(Canvas::pixel_at(&c, 80, 35) == bg_px, "clipped wide polygon row above zero bleed");
-    assert_true(Canvas::pixel_at(&c, 80, 85) == bg_px, "clipped wide polygon row below zero bleed");
-
-    // 2. fill_polygon_linear_gradient
-    Canvas::clear_all(&mut c, bg);
-    let mut tri: Vec<Vec2> = Vec::new();
-    Vec::push(&mut tri, Vec2::new(80.0f32, 20.0f32));
-    Vec::push(&mut tri, Vec2::new(140.0f32, 140.0f32));
-    Vec::push(&mut tri, Vec2::new(20.0f32, 140.0f32));
-    fill_polygon_linear_gradient(
-        &mut c,
-        &tri,
-        80.0f32,
-        20.0f32,
-        red,
-        80.0f32,
-        140.0f32,
-        blue,
-        full
-    );
-    let tri_top = Canvas::pixel_at(&c, 80, 32);
-    let tri_bot = Canvas::pixel_at(&c, 80, 132);
-    assert_true(((tri_top >> 16u32) & 255u32) > 200u32, "fill_polygon_linear_gradient top red");
-    assert_true((tri_bot & 255u32) > 200u32, "fill_polygon_linear_gradient bottom blue");
-    assert_true(
-        Canvas::pixel_at(&c, 25, 25) == bg_px,
-        "fill_polygon_linear_gradient outside black"
-    );
-
-    // 3. stroke_polygon (closed + zero double-blend at closing vertex)
-    Canvas::clear_all(&mut c, bg);
-    let mut sq: Vec<Vec2> = Vec::new();
-    Vec::push(&mut sq, Vec2::new(40.0f32, 40.0f32));
-    Vec::push(&mut sq, Vec2::new(120.0f32, 40.0f32));
-    Vec::push(&mut sq, Vec2::new(120.0f32, 120.0f32));
-    Vec::push(&mut sq, Vec2::new(40.0f32, 120.0f32));
-    stroke_polygon(&mut c, &sq, 8.0f32, semi_red, full);
-    let edge_r = (Canvas::pixel_at(&c, 80, 40) >> 16u32) & 255u32;
-    let closing_v_r = (Canvas::pixel_at(&c, 40, 40) >> 16u32) & 255u32;
-    let closing_edge_r = (Canvas::pixel_at(&c, 40, 80) >> 16u32) & 255u32;
-    assert_true(edge_r >= 126u32 and { edge_r <= 130u32 }, "stroke_polygon top edge alpha exact");
-    assert_true(closing_edge_r == edge_r, "stroke_polygon closing edge painted");
-    assert_true(closing_v_r == edge_r, "stroke_polygon closing vertex zero double-blend");
-    assert_true(Canvas::pixel_at(&c, 80, 80) == bg_px, "stroke_polygon interior hollow");
-
-    // 4. fill_circle_radial_gradient
-    Canvas::clear_all(&mut c, bg);
-    fill_circle_radial_gradient(
-        &mut c,
-        80.0f32,
-        80.0f32,
-        10.0f32,
-        Color::white(),
-        30.0f32,
-        Color::rgba(0u8, 0u8, 255u8, 0u8),
-        full
-    );
-    let rc_center = Canvas::pixel_at(&c, 80, 80);
-    let rc_mid = Canvas::pixel_at(&c, 100, 80);
-    let rc_out = Canvas::pixel_at(&c, 114, 80);
-    assert_true(rc_center == pack_argb(Color::white()), "radial gradient inner core white");
-    let mid_r = (rc_mid >> 16u32) & 255u32;
-    let mid_b = rc_mid & 255u32;
-    assert_true(
-        mid_r > 30u32 and { mid_r < 180u32 } and { mid_b > mid_r },
-        "radial gradient falloff"
-    );
-    assert_true(rc_out == bg_px, "radial gradient outside r_outer untouched");
-
-    // 5. draw_cubic_bezier_gradient
-    Canvas::clear_all(&mut c, bg);
-    draw_cubic_bezier_gradient(
-        &mut c,
-        Vec2::new(20.0f32, 120.0f32),
-        Vec2::new(20.0f32, 20.0f32),
-        Vec2::new(140.0f32, 20.0f32),
-        Vec2::new(140.0f32, 120.0f32),
-        6.0f32,
-        semi_red,
-        semi_blue,
-        full
-    );
-    let bz_start = Canvas::pixel_at(&c, 20, 120);
-    let bz_mid = Canvas::pixel_at(&c, 80, 45);
-    let bz_end = Canvas::pixel_at(&c, 140, 120);
-    assert_true(
-        ((bz_start >> 16u32) & 255u32) >= 120u32 and { (bz_start & 255u32) < 15u32 },
-        "bezier gradient starts semi-red"
-    );
-    assert_true(
-        ((bz_mid >> 16u32) & 255u32) >= 55u32 and { (bz_mid & 255u32) >= 55u32 },
-        "bezier gradient midpoint blends red & blue"
-    );
-    assert_true(
-        (bz_end & 255u32) >= 120u32 and { ((bz_end >> 16u32) & 255u32) < 15u32 },
-        "bezier gradient ends semi-blue"
-    );
-    assert_true(Canvas::pixel_at(&c, 80, 120) == bg_px, "bezier gradient chord untouched");
-
-    // 6. draw_area_chart_gradient
-    Canvas::clear_all(&mut c, bg);
-    let mut chart: Vec<Vec2> = Vec::new();
-    Vec::push(&mut chart, Vec2::new(20.0f32, 50.0f32));
-    Vec::push(&mut chart, Vec2::new(60.4f32, 50.0f32));
-    Vec::push(&mut chart, Vec2::new(120.0f32, 30.0f32));
-    draw_area_chart_gradient(
-        &mut c,
-        &chart,
-        130.0f32,
-        green,
-        Color::rgba(0u8, 0u8, 255u8, 128u8),
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 40, 20) == bg_px, "area gradient above curve untouched");
-    assert_true(Canvas::pixel_at(&c, 40, 140) == bg_px, "area gradient below baseline untouched");
-    let ag_top = Canvas::pixel_at(&c, 115, 36);
-    let ag_bot = Canvas::pixel_at(&c, 40, 124);
-    assert_true(((ag_top >> 8u32) & 255u32) > 200u32, "area gradient top greenish");
-    assert_true((ag_bot & 255u32) > ((ag_bot >> 8u32) & 255u32), "area gradient bottom bluish");
-    assert_true(
-        Canvas::pixel_at(&c, 60, 90) == Canvas::pixel_at(&c, 40, 90),
-        "area gradient fractional X seam has zero crack"
-    );
-
-    // 7. draw_line_dashed
-    Canvas::clear_all(&mut c, bg);
-    draw_line_dashed(
-        &mut c,
-        Vec2::new(10.0f32, 80.0f32),
-        Vec2::new(150.0f32, 80.0f32),
-        3.0f32,
-        10.0f32,
-        10.0f32,
-        0.0f32,
-        red,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 15, 80) == red_px, "dashed line first dash lit");
-    assert_true(Canvas::pixel_at(&c, 25, 80) == bg_px, "dashed line first gap empty");
-    assert_true(Canvas::pixel_at(&c, 35, 80) == red_px, "dashed line second dash lit");
-
-    Canvas::clear_all(&mut c, bg);
-    draw_line_dashed(
-        &mut c,
-        Vec2::new(10.0f32, 80.0f32),
-        Vec2::new(150.0f32, 80.0f32),
-        3.0f32,
-        10.0f32,
-        10.0f32,
-        10.0f32,
-        red,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 15, 80) == bg_px, "dashed line phase=10 shifts gap here");
-    assert_true(Canvas::pixel_at(&c, 25, 80) == red_px, "dashed line phase=10 shifts dash here");
-
-    // 8. draw_ring_dashed
-    Canvas::clear_all(&mut c, bg);
-    draw_ring_dashed(
-        &mut c,
-        80.0f32,
-        80.0f32,
-        40.0f32,
-        4.0f32,
-        10.0f32,
-        10.0f32,
-        0.0f32,
-        green,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 80, 80) == bg_px, "dashed ring center hollow");
-    let mut ring_lit = 0usize;
-    let mut ring_gap = 0usize;
-    for(38usize..123usize) {
-        yy =>
-            for(38usize..123usize) {
-                xx =>
-                    let dx = (xx as f32) + 0.5f32 - 80.0f32;
-                    let dy = (yy as f32) + 0.5f32 - 80.0f32;
-                    let d = sqrt(dx * dx + dy * dy);
-                    if(d >= 39.5f32 and { d <= 40.5f32 }) {
-                        if(((Canvas::pixel_at(&c, xx, yy) >> 8u32) & 255u32) > 200u32) {
-                            ring_lit = ring_lit + 1usize
-                        } else if(Canvas::pixel_at(&c, xx, yy) == bg_px) {
-                            ring_gap = ring_gap + 1usize
-                        } else { () };
-                    };
-            };
-    };
-    assert_true(ring_lit > 40usize and { ring_gap > 40usize }, "dashed ring has dashes and gaps");
-
-    // 9. draw_capsule_outline_dashed
-    Canvas::clear_all(&mut c, bg);
-    draw_capsule_outline_dashed(
-        &mut c,
-        Vec2::new(40.0f32, 80.0f32),
-        Vec2::new(120.0f32, 80.0f32),
-        20.0f32,
-        3.0f32,
-        10.0f32,
-        10.0f32,
-        0.0f32,
-        semi_red,
-        full
-    );
-    assert_true(Canvas::pixel_at(&c, 80, 80) == bg_px, "dashed capsule outline interior hollow");
-    assert_true(Canvas::pixel_at(&c, 80, 40) == bg_px, "dashed capsule outline outside untouched");
-    let mut cap_top_lit = 0usize;
-    let mut cap_top_gap = 0usize;
-    for(42usize..118usize) {
-        xx =>
-            let rr = (Canvas::pixel_at(&c, xx, 100) >> 16u32) & 255u32;
-            if(rr >= 120u32) { cap_top_lit = cap_top_lit + 1usize }
-            else if(rr == 0u32) { cap_top_gap = cap_top_gap + 1usize }
-            else { () };
-    };
-    assert_true(
-        cap_top_lit > 20usize and { cap_top_gap > 15usize },
-        "dashed capsule outline straight side has dashes and gaps"
-    );
-    let mut cap_arc_lit = 0usize;
-    for(60usize..100usize) {
-        yy =>
-            for(120usize..144usize) {
-                xx =>
-                    if(((Canvas::pixel_at(&c, xx, yy) >> 16u32) & 255u32) >= 120u32) {
-                        cap_arc_lit = cap_arc_lit + 1usize
-                    };
-            };
-    };
-    assert_true(cap_arc_lit > 20usize, "dashed capsule outline right endcap painted");
-
-    println("PASS: test_vector_stage0_primitives");
-}
-
 fn main() -> i64 / Console {
     test_clay_sizing_and_direction();
     test_clay_align_fit_and_overflow_shrink();
@@ -2252,13 +1362,10 @@ fn main() -> i64 / Console {
     test_widget_behaviors();
     test_utf8_decoding();
     test_dropdown_widget();
-    test_rasterizer_full_scene_and_damage();
+    test_vector_scene_and_reference_tessellator();
     test_issue20_uiapp_rebuild_no_fiber_leak();
     test_issue20_defer_runs_on_cancel();
     test_issue20_scoped_uiapp();
-    test_vector_primitives();
-    test_raster_stage0_primitives();
-    test_vector_stage0_primitives();
     println("ALL COVEY UI TESTS PASSED!");
     0
 }

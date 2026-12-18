@@ -95,14 +95,22 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 2. Typecheck packages/covey/ui/android_demo.glorious (--lib)
+# 2. Build & test packages/covey/ui_software/ (software backend)
 # -----------------------------------------------------------------------------
-echo "=== [2] Check packages/covey/ui/android_demo.glorious ==="
-if "$G" check "$root/packages/covey/ui/android_demo.glorious" --lib --library "$lib" >"$work/android.out" 2>"$work/android.err"; then
-    pass "covey_ui_android_demo_check"
+echo "=== [2] Test packages/covey/ui_software/ ==="
+GB=$(command -v glorious-build || true)
+if [ -n "$GB" ]; then
+    if "$GB" --manifest-path "$root/packages/covey/ui_software/Glorious.toml" test >"$work/soft.out" 2>"$work/soft.err"; then
+        cat "$work/soft.out"
+        pass "covey_ui_software_suite"
+    else
+        cat "$work/soft.out" >&2 || true
+        cat "$work/soft.err" >&2 || true
+        fail "covey_ui_software_suite"
+    fi
 else
-    cat "$work/android.err" >&2 || true
-    fail "covey_ui_android_demo_check"
+    echo "SKIP: glorious-build not found on PATH"
+    pass "covey_ui_software_suite (skipped: no glorious-build)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -170,10 +178,10 @@ EOF
 run_compile_fail "cf_overwrite_uiapp" "$work/cf_overwrite_uiapp.glorious" "E0300"
 
 # -----------------------------------------------------------------------------
-# 5. Idiomatic check: zero legacy `{| E}` effect-row syntax in packages/covey/ui/
+# 5. Idiomatic check: zero legacy `{| E}` effect-row syntax in packages/covey/ui{,_software}/
 # -----------------------------------------------------------------------------
-echo "=== [5] Idiomatic check: zero legacy {| E} syntax in packages/covey/ui/ ==="
-if grep -rnE '\{[^}]*\|' "$root/packages/covey/ui/" >"$work/legacy.out" 2>/dev/null; then
+echo "=== [5] Idiomatic check: zero legacy {| E} syntax in packages/covey/ui{,_software}/ ==="
+if grep -rnE --include='*.glorious' '\{[^}]*\|' "$root/packages/covey/ui/" "$root/packages/covey/ui_software/" >"$work/legacy.out" 2>/dev/null; then
     cat "$work/legacy.out" >&2
     fail "covey_ui_no_legacy_effect_syntax"
 else

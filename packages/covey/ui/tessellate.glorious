@@ -1,0 +1,764 @@
+// Reference Polygon / Triangle Tessellator for Covey UI (`covey_ui::tessellate`):
+//
+// Converts a backend-agnostic `VectorScene` (winding-rule quadratic-Bezier contours)
+// into a flat indexed `PolygonMesh` (`Vec<Vertex2D>` + `Vec<u32>` + `Vec<DrawBatch>`):
+//   - Adaptive quadratic-Bezier flattening controlled by `TessellateConfig.tolerance`
+//     (enables distance-based LOD on mobile / VR).
+//   - Full `FillRule::NonZero` AND `FillRule::EvenOdd` contour classification with
+//     Eberly hole-bridging + ear-clipping triangulation (handles concave shapes,
+//     rounded borders, and TrueType glyphs with holes like 'O', 'A', 'B', '8').
+//   - Shared vertex indexing for unclipped triangles (~2.5x-3x fewer vertices uploaded
+//     to the GPU compared to non-indexed triangle soup).
+//   - Optional Sutherland-Hodgman geometric triangle clipping (`clip_geometry = true`)
+//     so every emitted triangle lies strictly inside `shape.clip` with ZERO 2D
+//     hardware scissor required — ready to upload and transform directly by a 3D
+//     `Mat4` into VR world space with no render-to-texture pass.
+//
+// Treat this as a clean, portable reference tessellator: GPU backends can consume it
+// directly via a single indexed draw call, or bypass it and consume `VectorScene`
+// directly (e.g. analytical SDF quads, Slug/Loop-Blinn curve shaders, or compute).
+
+use std::vec::{Vec};
+use super::layout::{Rect, Color};
+use super::font::{Pt};
+use super::vector::{FillRule, PathCmd, VectorShape, VectorScene};
+
+fn fmax(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
+fn fmin(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
+fn fabs(x: f32) -> f32 { if(x < 0.0f32) { 0.0f32 - x } else { x } }
+fn fceil(x: f32) -> f32 { ceil(x) }
+fn fsqrt(x: f32) -> f32 { sqrt(x) }
+
+const NO_VERTEX: u32 = 4294967295u32;
+
+// ---------------------------------------------------------------- Mesh & Config Types
+
+pub struct Vertex2D {
+    pub x: f32,
+    pub y: f32,
+    pub color: Color,
+    pub layer: u32
+}
+impl Use<[0, *]> for Vertex2D {}
+
+pub struct DrawBatch {
+    pub index_start: u32,
+    pub index_count: u32,
+    pub clip: Rect,
+    pub z_index: i32
+}
+impl Use<[0, *]> for DrawBatch {}
+
+pub struct TessellateConfig {
+    pub tolerance: f32,
+    pub clip_geometry: Bool,
+    pub emit_clear_quad: Bool
+}
+impl Use<[0, *]> for TessellateConfig {}
+impl TessellateConfig {
+    // Default for 2D GPU backends (Vulkan/WebGPU/Metal) using hardware scissor rects.
+    pub fn desktop_2d() -> TessellateConfig {
+        TessellateConfig {
+            tolerance: 0.25f32,
+            clip_geometry: false,
+            emit_clear_quad: true
+        }
+    }
+
+    // Default for 3D / VR world-space polygon rendering (geometrically clipped,
+    // no 2D hardware scissor required, single world-space mesh pass).
+    pub fn world_space_3d() -> TessellateConfig {
+        TessellateConfig {
+            tolerance: 0.35f32,
+            clip_geometry: true,
+            emit_clear_quad: true
+        }
+    }
+}
+
+pub struct PolygonMesh {
+    pub vertices: Vec<Vertex2D>,
+    pub indices: Vec<u32>,
+    pub batches: Vec<DrawBatch>
+}
+
+impl PolygonMesh {
+    pub fn new() -> PolygonMesh {
+        PolygonMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            batches: Vec::new()
+        }
+    }
+
+    pub fn clear(mesh: &mut PolygonMesh) {
+        Vec::clear(&mut mesh.vertices);
+        Vec::clear(&mut mesh.indices);
+        Vec::clear(&mut mesh.batches);
+    }
+
+    pub fn vertex_count(mesh: &PolygonMesh) -> usize { Vec::len(&mesh.vertices) }
+    pub fn index_count(mesh: &PolygonMesh) -> usize { Vec::len(&mesh.indices) }
+    pub fn triangle_count(mesh: &PolygonMesh) -> usize { Vec::len(&mesh.indices) / 3usize }
+    pub fn batch_count(mesh: &PolygonMesh) -> usize { Vec::len(&mesh.batches) }
+}
+
+// ---------------------------------------------------------------- Geometry Helpers
+
+// 2D cross product `(b - a) x (c - a)`.
+// In Y-down coordinates, `> 0` means `(a, b, c)` has positive (outer) winding.
+fn cross2(a: Pt, b: Pt, c: Pt) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn pt_near(a: Pt, b: Pt) -> Bool {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    dx * dx + dy * dy <= 1.0e-7f32
+}
+
+// Twice the signed area of a closed polygon in Y-down space.
+// `> 0` = outer contour, `< 0` = hole contour.
+fn signed_area2(pts: &Vec<Pt>, start: usize, len: usize) -> f32 {
+    if(len < 3) { return(0.0f32, @signed_area2) };
+    let mut sum = 0.0f32;
+    for(0..len) {
+        i =>
+            let a = *Vec::index(pts, start + i);
+            let b = *Vec::index(pts, start + ((i + 1) % len));
+            sum = sum + (a.x * b.y - b.x * a.y);
+    };
+    sum
+}
+
+// Even-odd ray-casting point-in-polygon test.
+fn point_in_poly(p: Pt, pts: &Vec<Pt>, start: usize, len: usize) -> Bool {
+    let mut inside = false;
+    let mut j = len - 1;
+    for(0..len) {
+        i =>
+            let a = *Vec::index(pts, start + i);
+            let b = *Vec::index(pts, start + j);
+            if((a.y > p.y) != (b.y > p.y)) {
+                let x_int = (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x;
+                if(p.x < x_int) { inside = not(inside) };
+            };
+            j = i;
+    };
+    inside
+}
+
+// Check whether `p` lies inside or on the boundary of positive-winding triangle `(a, b, c)`.
+fn point_in_tri(p: Pt, a: Pt, b: Pt, c: Pt) -> Bool {
+    cross2(a, b, p) >= -1.0e-5f32 and { cross2(b, c, p) >= -1.0e-5f32 }
+        and { cross2(c, a, p) >= -1.0e-5f32 }
+}
+
+// ---------------------------------------------------------------- Curve Flattening
+
+struct ContourSpan {
+    start: usize,
+    len: usize,
+    area2: f32,
+    max_x: f32,
+    max_x_idx: usize
+}
+impl Use<[0, *]> for ContourSpan {}
+
+fn push_pt_dedup(out: &mut Vec<Pt>, start: usize, p: Pt) {
+    let cur_len = Vec::len(out) - start;
+    if(cur_len == 0 or { not(pt_near(*Vec::index(out, Vec::len(out) - 1), p)) }) {
+        Vec::push(out, p);
+    };
+}
+
+fn flatten_quad(out: &mut Vec<Pt>, start: usize, p0: Pt, p1: Pt, p2: Pt, tol: f32) {
+    let dx = p0.x - 2.0f32 * p1.x + p2.x;
+    let dy = p0.y - 2.0f32 * p1.y + p2.y;
+    let dev = fsqrt(dx * dx + dy * dy);
+    let safe_tol = fmax(0.01f32, tol);
+    let mut n = fceil(fsqrt(dev / (4.0f32 * safe_tol))) as usize;
+    if(n < 1usize) { n = 1usize };
+    if(n > 64usize) { n = 64usize };
+    let inv = 1.0f32 / (n as f32);
+    for(1usize..n) {
+        i =>
+            let t = (i as f32) * inv;
+            let a = Pt::lerp(p0, t, p1);
+            let b = Pt::lerp(p1, t, p2);
+            push_pt_dedup(out, start, Pt::lerp(a, t, b));
+    };
+    push_pt_dedup(out, start, p2);
+}
+
+fn reverse_contour(pts: &mut Vec<Pt>, span: &mut ContourSpan) {
+    let half = span.len / 2usize;
+    for(0..half) {
+        i =>
+            let a = span.start + i;
+            let b = span.start + span.len - 1usize - i;
+            let tmp = *Vec::index(pts, a);
+            *Vec::index_mut(pts, a) = *Vec::index(pts, b);
+            *Vec::index_mut(pts, b) = tmp;
+    };
+    span.area2 = 0.0f32 - span.area2;
+    span.max_x_idx = span.len - 1usize - span.max_x_idx;
+}
+
+fn finalize_contour(pts: &mut Vec<Pt>, start: usize, spans: &mut Vec<ContourSpan>) {
+    let mut len = Vec::len(pts) - start;
+    if(len >= 2 and { pt_near(*Vec::index(pts, start), *Vec::index(pts, start + len - 1)) }) {
+        discard(Vec::pop(pts));
+        len = len - 1;
+    };
+    if(len < 3) {
+        for(0..len) { _ => discard(Vec::pop(pts)) };
+        return((), @finalize_contour)
+    };
+    let a2 = signed_area2(pts, start, len);
+    if(fabs(a2) <= 1.0e-4f32) {
+        for(0..len) { _ => discard(Vec::pop(pts)) };
+        return((), @finalize_contour)
+    };
+    let mut mx = (*Vec::index(pts, start)).x;
+    let mut mi = 0usize;
+    for(1..len) {
+        i =>
+            let px = (*Vec::index(pts, start + i)).x;
+            if(px > mx) { mx = px; mi = i };
+    };
+    Vec::push(spans, ContourSpan {
+        start: start,
+        len: len,
+        area2: a2,
+        max_x: mx,
+        max_x_idx: mi
+    });
+}
+
+fn flatten_shape_contours(
+    cmds: &Vec<PathCmd>,
+    cmd_start: usize,
+    cmd_len: usize,
+    tol: f32,
+    pts: &mut Vec<Pt>,
+    spans: &mut Vec<ContourSpan>
+) {
+    Vec::clear(pts);
+    Vec::clear(spans);
+    let mut cur_start = 0usize;
+    let mut has_open = false;
+    let mut cur_pt = Pt::new(0.0f32, 0.0f32);
+    for(0..cmd_len) {
+        i =>
+            match(*Vec::index(cmds, cmd_start + i)) {
+                PathCmd::MoveTo { x, y } =>
+                    if(has_open) { finalize_contour(pts, cur_start, spans) };
+                    cur_start = Vec::len(pts);
+                    has_open = true;
+                    cur_pt = Pt::new(x, y);
+                    Vec::push(pts, cur_pt),
+                PathCmd::LineTo { x, y } =>
+                    if(has_open) {
+                        cur_pt = Pt::new(x, y);
+                        push_pt_dedup(pts, cur_start, cur_pt);
+                    };,
+                PathCmd::QuadTo { cx, cy, x, y } =>
+                    if(has_open) {
+                        let p1 = Pt::new(cx, cy);
+                        let p2 = Pt::new(x, y);
+                        flatten_quad(pts, cur_start, cur_pt, p1, p2, tol);
+                        cur_pt = p2;
+                    };,
+                PathCmd::Close =>
+                    if(has_open) {
+                        finalize_contour(pts, cur_start, spans);
+                        has_open = false;
+                    };
+            };
+    };
+    if(has_open) { finalize_contour(pts, cur_start, spans) };
+}
+
+// ---------------------------------------------------------------- Hole Bridging (Eberly)
+
+// Find the best visible vertex index on `outer` to bridge to hole's rightmost vertex `m`.
+fn find_bridge_vertex(outer: &Vec<Pt>, m: Pt) -> usize {
+    let n = Vec::len(outer);
+    let mut best_x = 1.0e30f32;
+    let mut best_edge_p = 0usize;
+    let mut found_ray = false;
+
+    for(0..n) {
+        i =>
+            let a = *Vec::index(outer, i);
+            let b = *Vec::index(outer, (i + 1) % n);
+            if((a.y <= m.y and { b.y > m.y }) or { b.y <= m.y and { a.y > m.y } }) {
+                let t = (m.y - a.y) / (b.y - a.y);
+                let ix = a.x + t * (b.x - a.x);
+                if(ix >= m.x - 1.0e-5f32 and { ix < best_x }) {
+                    best_x = ix;
+                    best_edge_p = if(a.x >= b.x) { i } else { (i + 1) % n };
+                    found_ray = true;
+                };
+            };
+    };
+
+    if(not(found_ray)) {
+        let mut bi = 0usize;
+        let mut bd = 1.0e30f32;
+        for(0..n) {
+            i =>
+                let v = *Vec::index(outer, i);
+                let dx = v.x - m.x;
+                let dy = v.y - m.y;
+                let d2 = dx * dx + dy * dy;
+                if(d2 < bd) { bd = d2; bi = i };
+        };
+        return(bi, @find_bridge_vertex)
+    };
+
+    let p_pt = *Vec::index(outer, best_edge_p);
+    let i_pt = Pt::new(best_x, m.y);
+    let tri_area = cross2(m, i_pt, p_pt);
+    if(fabs(tri_area) < 1.0e-5f32) { return(best_edge_p, @find_bridge_vertex) };
+
+    let (ta, tb, tc) = if(tri_area > 0.0f32) { (m, i_pt, p_pt) } else { (m, p_pt, i_pt) };
+    let mut chosen = best_edge_p;
+    let mut best_tan = 1.0e30f32;
+    let mut best_d2 = 1.0e30f32;
+    for(0..n) {
+        i =>
+            if(i != best_edge_p) {
+                let v = *Vec::index(outer, i);
+                if(v.x >= m.x - 1.0e-5f32 and { point_in_tri(v, ta, tb, tc) }) {
+                    let prev = *Vec::index(outer, (i + n - 1) % n);
+                    let next = *Vec::index(outer, (i + 1) % n);
+                    if(cross2(prev, v, next) <= 1.0e-5f32) {
+                        let dx = fmax(1.0e-5f32, v.x - m.x);
+                        let dy = fabs(v.y - m.y);
+                        let tan_ang = dy / dx;
+                        let d2 = dx * dx + dy * dy;
+                        if(tan_ang < best_tan - 1.0e-5f32
+                            or { fabs(tan_ang - best_tan) <= 1.0e-5f32 and { d2 < best_d2 } }) {
+                            best_tan = tan_ang;
+                            best_d2 = d2;
+                            chosen = i;
+                        };
+                    };
+                };
+            };
+    };
+    chosen
+}
+
+// Splice a negative-winding hole into `outer` via bridge `(bridge_idx <-> hole_max_idx)`.
+fn bridge_hole_into_outer(outer: &mut Vec<Pt>, pts: &Vec<Pt>, hole: ContourSpan) {
+    let m = *Vec::index(pts, hole.start + hole.max_x_idx);
+    let bridge_idx = find_bridge_vertex(outer, m);
+    let n_outer = Vec::len(outer);
+    let mut merged: Vec<Pt> = Vec::with_capacity(n_outer + hole.len + 2);
+    for(0..(bridge_idx + 1)) {
+        i => Vec::push(&mut merged, *Vec::index(outer, i));
+    };
+    for(0..hole.len) {
+        k =>
+            let hi = (hole.max_x_idx + k) % hole.len;
+            Vec::push(&mut merged, *Vec::index(pts, hole.start + hi));
+    };
+    Vec::push(&mut merged, m);
+    Vec::push(&mut merged, *Vec::index(outer, bridge_idx));
+    for((bridge_idx + 1)..n_outer) {
+        i => Vec::push(&mut merged, *Vec::index(outer, i));
+    };
+    *outer = merged;
+}
+
+// ---------------------------------------------------------------- Triangle Emission & Clipping
+
+fn push_vertex(mesh: &mut PolygonMesh, p: Pt, color: Color, layer: u32) -> u32 {
+    let idx = Vec::len(&mesh.vertices) as u32;
+    Vec::push(&mut mesh.vertices, Vertex2D { x: p.x, y: p.y, color: color, layer: layer });
+    idx
+}
+
+fn get_or_push_poly_vertex(
+    mesh: &mut PolygonMesh,
+    poly: &Vec<Pt>,
+    vmap: &mut Vec<u32>,
+    pi: usize,
+    color: Color,
+    layer: u32
+) -> u32 {
+    let existing = *Vec::index(vmap, pi);
+    if(existing != NO_VERTEX) { return(existing, @get_or_push_poly_vertex) };
+    let idx = push_vertex(mesh, *Vec::index(poly, pi), color, layer);
+    *Vec::index_mut(vmap, pi) = idx;
+    idx
+}
+
+fn emit_raw_tri(mesh: &mut PolygonMesh, a: Pt, b: Pt, c: Pt, color: Color, layer: u32) {
+    if(fabs(cross2(a, b, c)) <= 1.0e-5f32) { return((), @emit_raw_tri) };
+    let ia = push_vertex(mesh, a, color, layer);
+    let ib = push_vertex(mesh, b, color, layer);
+    let ic = push_vertex(mesh, c, color, layer);
+    Vec::push(&mut mesh.indices, ia);
+    Vec::push(&mut mesh.indices, ib);
+    Vec::push(&mut mesh.indices, ic);
+}
+
+// Sutherland-Hodgman clip of a convex polygon against one axis-aligned half-plane.
+// `edge`: 0 = x >= bound, 1 = x <= bound, 2 = y >= bound, 3 = y <= bound.
+fn clip_poly_halfplane(inp: &Vec<Pt>, out: &mut Vec<Pt>, edge: i32, bound: f32) {
+    Vec::clear(out);
+    let n = Vec::len(inp);
+    if(n == 0) { return((), @clip_poly_halfplane) };
+    let inside = fn(p: Pt) -> Bool {
+        if(edge == 0i32) { p.x >= bound }
+        else if(edge == 1i32) { p.x <= bound }
+        else if(edge == 2i32) { p.y >= bound }
+        else { p.y <= bound }
+    };
+    let intersect = fn(a: Pt, b: Pt) -> Pt {
+        if(edge == 0i32 or { edge == 1i32 }) {
+            let d = b.x - a.x;
+            let t = if(fabs(d) < 1.0e-7f32) { 0.0f32 } else { (bound - a.x) / d };
+            Pt::new(bound, a.y + t * (b.y - a.y))
+        } else {
+            let d = b.y - a.y;
+            let t = if(fabs(d) < 1.0e-7f32) { 0.0f32 } else { (bound - a.y) / d };
+            Pt::new(a.x + t * (b.x - a.x), bound)
+        }
+    };
+    let mut prev = *Vec::index(inp, n - 1);
+    let mut prev_in = inside(prev);
+    for(0..n) {
+        i =>
+            let cur = *Vec::index(inp, i);
+            let cur_in = inside(cur);
+            if(cur_in) {
+                if(not(prev_in)) { Vec::push(out, intersect(prev, cur)) };
+                Vec::push(out, cur);
+            } else if(prev_in) {
+                Vec::push(out, intersect(prev, cur));
+            } else { () };
+            prev = cur;
+            prev_in = cur_in;
+    }
+}
+
+// Emit indexed triangle `(ia, ib, ic)` from `poly`, sharing vertices when unclipped
+// and Sutherland-Hodgman clipping straddling triangles when `do_clip` is true.
+fn emit_poly_tri(
+    mesh: &mut PolygonMesh,
+    poly: &Vec<Pt>,
+    vmap: &mut Vec<u32>,
+    ia: usize,
+    ib: usize,
+    ic: usize,
+    color: Color,
+    layer: u32,
+    clip: Rect,
+    do_clip: Bool
+) {
+    let a = *Vec::index(poly, ia);
+    let b = *Vec::index(poly, ib);
+    let c = *Vec::index(poly, ic);
+    if(fabs(cross2(a, b, c)) <= 1.0e-5f32) { return((), @emit_poly_tri) };
+
+    if(do_clip) {
+        let cx0 = clip.x;
+        let cy0 = clip.y;
+        let cx1 = clip.x + clip.width;
+        let cy1 = clip.y + clip.height;
+        let min_x = fmin(a.x, fmin(b.x, c.x));
+        let max_x = fmax(a.x, fmax(b.x, c.x));
+        let min_y = fmin(a.y, fmin(b.y, c.y));
+        let max_y = fmax(a.y, fmax(b.y, c.y));
+        if(max_x <= cx0 or { min_x >= cx1 } or { max_y <= cy0 } or { min_y >= cy1 }) {
+            return((), @emit_poly_tri)
+        };
+        if(not(min_x >= cx0 and { max_x <= cx1 } and { min_y >= cy0 } and { max_y <= cy1 })) {
+            let mut buf_a: Vec<Pt> = Vec::with_capacity(8);
+            let mut buf_b: Vec<Pt> = Vec::with_capacity(8);
+            Vec::push(&mut buf_a, a);
+            Vec::push(&mut buf_a, b);
+            Vec::push(&mut buf_a, c);
+            clip_poly_halfplane(&buf_a, &mut buf_b, 0i32, cx0);
+            clip_poly_halfplane(&buf_b, &mut buf_a, 1i32, cx1);
+            clip_poly_halfplane(&buf_a, &mut buf_b, 2i32, cy0);
+            clip_poly_halfplane(&buf_b, &mut buf_a, 3i32, cy1);
+            let pn = Vec::len(&buf_a);
+            if(pn >= 3) {
+                let p0 = *Vec::index(&buf_a, 0);
+                for(1usize..(pn - 1usize)) {
+                    k =>
+                        emit_raw_tri(
+                            mesh, p0, *Vec::index(&buf_a, k), *Vec::index(&buf_a, k + 1),
+                            color, layer
+                        );
+                };
+            };
+            return((), @emit_poly_tri)
+        };
+    };
+
+    // Unclipped fast path: share contour vertices in `mesh.vertices`!
+    let va = get_or_push_poly_vertex(mesh, poly, vmap, ia, color, layer);
+    let vb = get_or_push_poly_vertex(mesh, poly, vmap, ib, color, layer);
+    let vc = get_or_push_poly_vertex(mesh, poly, vmap, ic, color, layer);
+    Vec::push(&mut mesh.indices, va);
+    Vec::push(&mut mesh.indices, vb);
+    Vec::push(&mut mesh.indices, vc);
+}
+
+// ---------------------------------------------------------------- Ear-Clipping Triangulator
+
+fn ear_clip_polygon(
+    poly: &Vec<Pt>,
+    mesh: &mut PolygonMesh,
+    color: Color,
+    layer: u32,
+    clip: Rect,
+    do_clip: Bool
+) {
+    let n0 = Vec::len(poly);
+    if(n0 < 3) { return((), @ear_clip_polygon) };
+    let mut vmap: Vec<u32> = Vec::filled(n0, NO_VERTEX);
+    if(n0 == 3) {
+        emit_poly_tri(mesh, poly, &mut vmap, 0, 1, 2, color, layer, clip, do_clip);
+        return((), @ear_clip_polygon)
+    };
+
+    let mut ring: Vec<usize> = Vec::with_capacity(n0);
+    for(0..n0) { i => Vec::push(&mut ring, i) };
+
+    let mut max_iters = n0 * n0 + 16;
+    while({ Vec::len(&ring) > 3 and { max_iters > 0 } }) {
+        max_iters = max_iters - 1;
+        let m = Vec::len(&ring);
+
+        // Pass 1: find a strict valid ear using zero-cost block labels
+        let ear_pos = @find_ear {
+            for(0..m) {
+                i =>
+                    let ip = *Vec::index(&ring, (i + m - 1) % m);
+                    let ic = *Vec::index(&ring, i);
+                    let inx = *Vec::index(&ring, (i + 1) % m);
+                    let a = *Vec::index(poly, ip);
+                    let b = *Vec::index(poly, ic);
+                    let c = *Vec::index(poly, inx);
+                    if(cross2(a, b, c) > 1.0e-5f32) {
+                        let blocked = @check_tri {
+                            for(0..m) {
+                                j =>
+                                    let ij = *Vec::index(&ring, j);
+                                    if(ij != ip and { ij != ic } and { ij != inx }) {
+                                        let pj = *Vec::index(poly, ij);
+                                        if(not(pt_near(pj, a)) and { not(pt_near(pj, b)) }
+                                            and { not(pt_near(pj, c)) }
+                                            and { point_in_tri(pj, a, b, c) }) {
+                                            return(true, @check_tri);
+                                        };
+                                    };
+                            };
+                            false
+                        };
+                        if(not(blocked)) { return(i, @find_ear) };
+                    };
+            };
+            // Pass 2 (degeneracy fallback): clip first non-negative ear
+            for(0..m) {
+                k =>
+                    let a = *Vec::index(poly, *Vec::index(&ring, (k + m - 1) % m));
+                    let b = *Vec::index(poly, *Vec::index(&ring, k));
+                    let c = *Vec::index(poly, *Vec::index(&ring, (k + 1) % m));
+                    if(cross2(a, b, c) >= -1.0e-5f32) { return(k, @find_ear) };
+            };
+            0usize
+        };
+
+        let ip = *Vec::index(&ring, (ear_pos + m - 1) % m);
+        let ic = *Vec::index(&ring, ear_pos);
+        let inx = *Vec::index(&ring, (ear_pos + 1) % m);
+        emit_poly_tri(mesh, poly, &mut vmap, ip, ic, inx, color, layer, clip, do_clip);
+        discard(Vec::remove(&mut ring, ear_pos));
+    };
+
+    if(Vec::len(&ring) == 3) {
+        emit_poly_tri(
+            mesh, poly, &mut vmap,
+            *Vec::index(&ring, 0), *Vec::index(&ring, 1), *Vec::index(&ring, 2),
+            color, layer, clip, do_clip
+        );
+    };
+}
+
+// ---------------------------------------------------------------- Shape & Scene Tessellation
+
+fn record_batch(mesh: &mut PolygonMesh, idx_start: u32, clip: Rect, z_index: i32, clip_geom: Bool) {
+    let idx_end = Vec::len(&mesh.indices) as u32;
+    let added = idx_end - idx_start;
+    if(added == 0u32) { return((), @record_batch) };
+    let bn = Vec::len(&mesh.batches);
+    let eff_clip = if(clip_geom) { Rect::zero() } else { clip };
+    if(bn > 0) {
+        let last = Vec::index_mut(&mut mesh.batches, bn - 1);
+        let same_clip = clip_geom or { last.clip == eff_clip };
+        if(same_clip and { last.z_index == z_index }
+            and { last.index_start + last.index_count == idx_start }) {
+            last.index_count = last.index_count + added;
+            return((), @record_batch)
+        };
+    };
+    Vec::push(&mut mesh.batches, DrawBatch {
+        index_start: idx_start,
+        index_count: added,
+        clip: eff_clip,
+        z_index: z_index
+    });
+}
+
+fn tessellate_shape(
+    scene: &VectorScene,
+    shape: VectorShape,
+    cfg: TessellateConfig,
+    mesh: &mut PolygonMesh,
+    pts_scratch: &mut Vec<Pt>,
+    spans_scratch: &mut Vec<ContourSpan>
+) {
+    flatten_shape_contours(
+        &scene.cmds, shape.cmd_start, shape.cmd_len, cfg.tolerance, pts_scratch, spans_scratch
+    );
+    let sn = Vec::len(spans_scratch);
+    if(sn == 0) { return((), @tessellate_shape) };
+
+    // For `FillRule::EvenOdd`, orient each contour by parity nesting depth so nested
+    // contours alternate outer (positive) / hole (negative) regardless of input winding.
+    if(shape.fill_rule == FillRule::EvenOdd) {
+        let mut depths: Vec<usize> = Vec::filled(sn, 0usize);
+        for(0..sn) {
+            i =>
+                let sp_i = *Vec::index(spans_scratch, i);
+                let p_i = *Vec::index(pts_scratch, sp_i.start);
+                let mut d = 0usize;
+                for(0..sn) {
+                    j =>
+                        if(i != j) {
+                            let sp_j = *Vec::index(spans_scratch, j);
+                            if(fabs(sp_j.area2) > fabs(sp_i.area2)
+                                and { point_in_poly(p_i, pts_scratch, sp_j.start, sp_j.len) }) {
+                                d = d + 1usize;
+                            };
+                        };
+                };
+                *Vec::index_mut(&mut depths, i) = d;
+        };
+        for(0..sn) {
+            i =>
+                let want_outer = (*Vec::index(&depths, i) % 2usize) == 0usize;
+                let sp = Vec::index_mut(spans_scratch, i);
+                if((want_outer and { sp.area2 < 0.0f32 })
+                    or { not(want_outer) and { sp.area2 > 0.0f32 } }) {
+                    reverse_contour(pts_scratch, sp);
+                };
+        };
+    };
+
+    let mut outers: Vec<usize> = Vec::new();
+    let mut holes: Vec<usize> = Vec::new();
+    for(0..sn) {
+        i =>
+            let sp = *Vec::index(spans_scratch, i);
+            if(sp.area2 > 0.0f32) { Vec::push(&mut outers, i) }
+            else { Vec::push(&mut holes, i) };
+    };
+
+    let on = Vec::len(&outers);
+    let hn = Vec::len(&holes);
+
+    // Assign each hole to the smallest-area outer contour containing its first point.
+    let mut hole_owner: Vec<usize> = Vec::filled(hn, on);
+    for(0..hn) {
+        hi =>
+            let hspan = *Vec::index(spans_scratch, *Vec::index(&holes, hi));
+            let hp = *Vec::index(pts_scratch, hspan.start);
+            let mut best_o = on;
+            let mut best_area = 1.0e30f32;
+            for(0..on) {
+                oi =>
+                    let ospan = *Vec::index(spans_scratch, *Vec::index(&outers, oi));
+                    if(ospan.area2 < best_area
+                        and { point_in_poly(hp, pts_scratch, ospan.start, ospan.len) }) {
+                        best_area = ospan.area2;
+                        best_o = oi;
+                    };
+            };
+            *Vec::index_mut(&mut hole_owner, hi) = best_o;
+    };
+
+    let idx_start = Vec::len(&mesh.indices) as u32;
+    for(0..on) {
+        oi =>
+            let ospan = *Vec::index(spans_scratch, *Vec::index(&outers, oi));
+            let mut poly: Vec<Pt> = Vec::with_capacity(ospan.len);
+            for(0..ospan.len) {
+                k => Vec::push(&mut poly, *Vec::index(pts_scratch, ospan.start + k));
+            };
+            let mut my_holes: Vec<ContourSpan> = Vec::new();
+            for(0..hn) {
+                hi =>
+                    if(*Vec::index(&hole_owner, hi) == oi) {
+                        Vec::push(
+                            &mut my_holes,
+                            *Vec::index(spans_scratch, *Vec::index(&holes, hi))
+                        );
+                    };
+            };
+            // Insertion sort holes descending by max_x so right-to-left bridges never cross
+            let mn = Vec::len(&my_holes);
+            for(1usize..mn) {
+                a =>
+                    let key = *Vec::index(&my_holes, a);
+                    let mut b = a;
+                    while({ b > 0 and { (*Vec::index(&my_holes, b - 1)).max_x < key.max_x } }) {
+                        *Vec::index_mut(&mut my_holes, b) = *Vec::index(&my_holes, b - 1);
+                        b = b - 1
+                    };
+                    *Vec::index_mut(&mut my_holes, b) = key;
+            };
+            for(0..mn) {
+                mi => bridge_hole_into_outer(&mut poly, pts_scratch, *Vec::index(&my_holes, mi));
+            };
+            ear_clip_polygon(&poly, mesh, shape.color, shape.layer, shape.clip, cfg.clip_geometry);
+    };
+    record_batch(mesh, idx_start, shape.clip, shape.z_index, cfg.clip_geometry);
+}
+
+// Tessellate an entire `VectorScene` into `mesh` (reusing `mesh` buffers across frames).
+pub fn tessellate_scene(scene: &VectorScene, cfg: TessellateConfig, mesh: &mut PolygonMesh) {
+    PolygonMesh::clear(mesh);
+    let viewport = Rect::new(0.0f32, 0.0f32, scene.width, scene.height);
+    if(cfg.emit_clear_quad and { scene.clear.a > 0u8 } and { not(Rect::is_empty(viewport)) }) {
+        let idx_start = Vec::len(&mesh.indices) as u32;
+        let v0 = push_vertex(mesh, Pt::new(0.0f32, 0.0f32), scene.clear, 0u32);
+        let v1 = push_vertex(mesh, Pt::new(scene.width, 0.0f32), scene.clear, 0u32);
+        let v2 = push_vertex(mesh, Pt::new(scene.width, scene.height), scene.clear, 0u32);
+        let v3 = push_vertex(mesh, Pt::new(0.0f32, scene.height), scene.clear, 0u32);
+        Vec::push(&mut mesh.indices, v0);
+        Vec::push(&mut mesh.indices, v1);
+        Vec::push(&mut mesh.indices, v2);
+        Vec::push(&mut mesh.indices, v0);
+        Vec::push(&mut mesh.indices, v2);
+        Vec::push(&mut mesh.indices, v3);
+        record_batch(mesh, idx_start, viewport, -2147483648i32, cfg.clip_geometry);
+    };
+    let mut pts_scratch: Vec<Pt> = Vec::new();
+    let mut spans_scratch: Vec<ContourSpan> = Vec::new();
+    let sn = Vec::len(&scene.shapes);
+    for(0..sn) {
+        si =>
+            let shape = *Vec::index(&scene.shapes, si);
+            tessellate_shape(scene, shape, cfg, mesh, &mut pts_scratch, &mut spans_scratch);
+    }
+}

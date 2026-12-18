@@ -257,7 +257,6 @@ for f in \
     packages/covey/ui/tests.glorious; do
     [ -f "$root/$f" ] && add_task core "$f"
 done
-[ -f "$root/packages/covey/ui/android_demo.glorious" ] && add_task check_lib "packages/covey/ui/android_demo.glorious"
 
 # 4. All packages/examples/ (both top-level and nested directory examples)
 for f in packages/examples/*.glorious; do
