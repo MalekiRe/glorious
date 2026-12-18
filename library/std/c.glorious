@@ -1,7 +1,8 @@
 // What C has: its memory, and texts as it writes them. Everything here is
 // unsafe: an address is whatever a program says it is.
 
-use std::intrinsics::{ptr_read, ptr_write, vec_append_raw};
+use std::intrinsics::{ptr_read, ptr_write, ptr_mut_address, vec_append_raw};
+use std::ptr::{ptr, ptr_mut, addr, addr_mut};
 use std::vec::{Vec};
 use std::value::{Rejected};
 
@@ -141,10 +142,16 @@ pub struct c_bool(u8);
 pub fn c_bool_from_bool(value: Bool) -> c_bool { c_bool(if(value) { 1u8 } else { 0u8 }) }
 pub fn bool_from_c_bool(value: c_bool) -> Bool { value.0 != 0u8 }
 
-// Addresses: the one that is nowhere, and one so many bytes on from another.
+// Addresses: the one that is nowhere, one so many bytes on from another,
+// and the raw addresses of references and slices for C FFI without heap allocation.
 pub fn null() -> usize { 0usize }
 pub fn ptr_is_null(at: usize) -> Bool { at == 0usize }
 pub fn ptr_add(at: usize, count: usize) -> usize { at + count }
+pub fn ref_addr<T>(r: &T) -> usize { addr(ptr(r)) }
+pub fn mut_addr<T>(r: &mut T) -> usize { addr_mut(ptr_mut(r)) }
+pub fn slice_addr<T>(s: &[T]) -> usize {
+    if(s.len() == 0usize) { 0usize } else { ptr_mut_address(s.as_ptr()) }
+}
 
 extern "C" {
     fn memset(at: usize, byte: i32, count: usize) -> usize;
