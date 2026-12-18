@@ -627,6 +627,74 @@ cat > "$work/10_heap_collections_asan.expect" << 'EOF'
 EOF
 run_case 10_heap_collections_asan
 
+# ------------------------------------------------------------------ 11. Labeled return inside match inside loop with Drop types
+cat > "$work/11_loop_match_labeled_return.glorious" << 'EOF'
+struct Tracked { id: i64, data: Vec<u8> }
+impl Drop for Tracked {
+    fn drop(t: &mut Tracked) { std::host::console(fn() { println("drop:" + t.id) }) }
+}
+enum Step { Done(Tracked), Retry, Fail(String) }
+fn mk_tracked(id: i64, n: usize) -> Tracked {
+    let mut v: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while({ i < n }) {
+        Vec::push(&mut v, (i % 251usize) as u8);
+        i = i + 1usize
+    };
+    Tracked { id: id, data: v }
+}
+fn fetch_ok(retries: i64) -> Result<Tracked, String> {
+    let mut left = retries;
+    loop {
+        let step = if(left > 0) {
+            left = left - 1;
+            Step::Retry
+        } else {
+            Step::Done(mk_tracked(1, 32usize))
+        };
+        match(step) {
+            Step::Done(t) => return(Ok(t), @fetch_ok),
+            Step::Fail(msg) => return(Err(msg), @fetch_ok),
+            Step::Retry => ()
+        }
+    }
+}
+fn fetch_err(retries: i64) -> Result<Tracked, String> {
+    let mut left = retries;
+    loop {
+        let step = if(left > 0) {
+            left = left - 1;
+            Step::Retry
+        } else {
+            Step::Fail(String::from("boom-payload-heap-allocated"))
+        };
+        match(step) {
+            Step::Done(t) => return(Ok(t), @fetch_err),
+            Step::Fail(msg) => return(Err(msg), @fetch_err),
+            Step::Retry => ()
+        }
+    }
+}
+fn main() {
+    match(fetch_ok(2)) {
+        Ok(t) => println("ok:" + t.id + ":" + (Vec::len(&t.data) as i64)),
+        Err(_) => println("unexpected")
+    };
+    match(fetch_err(1)) {
+        Ok(_) => println("unexpected"),
+        Err(e) => println("err:" + e)
+    };
+    println("done")
+}
+EOF
+cat > "$work/11_loop_match_labeled_return.expect" << 'EOF'
+ok:1:32
+drop:1
+err:boom-payload-heap-allocated
+done
+EOF
+run_case 11_loop_match_labeled_return
+
 echo ""
 echo "========================================"
 echo "test-drop-glue summary:"

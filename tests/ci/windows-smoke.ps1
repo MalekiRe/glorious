@@ -369,7 +369,12 @@ extern "C" {
     fn glo_abi_epoll_wait(epfd: i32, evs: usize, toks: usize, maxevents: i32, timeout_ms: i32) -> i32;
     fn glo_abi_reactor_write(fd: i32, buf: usize, n: usize) -> isize;
     fn glo_abi_close(fd: i32) -> i32;
+    fn glo_abi_net_socket(family: i32, kind: i32, nonblock: i32) -> i32;
+    fn glo_abi_net_close(fd: i32) -> i32;
     fn glo_abi_sleep_ns(secs: i64, nanos: i64);
+    fn glo_alloc_sys_alloc(size: usize, align: usize, zeroed: i32) -> usize;
+    fn glo_alloc_sys_realloc(ptr: usize, size: usize, align: usize, zeroed: i32) -> usize;
+    fn glo_alloc_sys_free(ptr: usize);
     fn __errno_location() -> usize;
 }
 
@@ -423,6 +428,11 @@ fn main() {
             n as i64
         };
         let (s_len, c_len) = join2(srv_task, client_task);
+        let raw_lfd = match(tcp_listen(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0u16), 8i32)) {
+            Ok(fd) => fd,
+            Err(_) => abort("raw_listen")
+        };
+        assert(match(tcp_close(raw_lfd)) { Ok(_) => true, Err(_) => false });
         let aw = spawn_task { sleep_ms(10u64); 42 }.await;
         assert(s_len == 16 and { aw == 42 });
         c_len
@@ -490,10 +500,21 @@ fn main() {
     };
     assert(join_os(notifier) == 64);
 
-    // 6. Regression: closing epfd from another thread wakes blocked epoll_wait(..., -1) with EBADF
+    // 6. Regression: closing epfd wakes ALL blocked epoll_wait(..., -1) threads with EBADF
     let ep4 = unsafe { glo_abi_epoll_create() };
     assert(ep4 >= 0i32);
-    let waiter = spawn_os(fn() -> i64 {
+    let waiter1 = spawn_os(fn() -> i64 {
+        unsafe {
+            let evb = malloc(16usize);
+            let tkb = malloc(32usize);
+            let rc = glo_abi_epoll_wait(ep4, evb, tkb, 4i32, 0i32 - 1i32);
+            let err = ptr_read<i64>(__errno_location(), 32);
+            free(evb);
+            free(tkb);
+            if(rc < 0i32) { err } else { 0 }
+        }
+    });
+    let waiter2 = spawn_os(fn() -> i64 {
         unsafe {
             let evb = malloc(16usize);
             let tkb = malloc(32usize);
@@ -508,7 +529,28 @@ fn main() {
         glo_abi_sleep_ns(0, 25000000);
         assert(glo_abi_close(ep4) == 0i32)
     };
-    assert(join_os(waiter) == EBADF);
+    assert(join_os(waiter1) == EBADF and { join_os(waiter2) == EBADF });
+
+    // 7. Regression: closing a real TCP socket before Epoll::delete auto-detaches it
+    let ep5 = match(Epoll::new()) { Ok(e) => e, Err(_) => abort("ep5") };
+    let sock_fd = unsafe { glo_abi_net_socket(4i32, 1i32, 1i32) };
+    assert(sock_fd >= 0i32);
+    assert(match(Epoll::add(&ep5, sock_fd, EPOLLIN, 555u64)) { Ok(_) => true, Err(_) => false });
+    unsafe { assert(glo_abi_net_close(sock_fd) == 0i32) };
+    let closed_evs = match(Epoll::wait(&ep5, 4usize, 0i32)) { Ok(v) => v, Err(_) => abort("closed_sock_wait") };
+    assert(Vec::len(&closed_evs) == 0);
+
+    // 8. Regression: over-aligned (> 16B) system alloc / realloc / free on Windows CRT
+    unsafe {
+        let p1 = glo_alloc_sys_alloc(128usize, 64usize, 1i32);
+        assert(p1 != 0usize and { (p1 % 64usize) == 0usize });
+        ptr_write(p1, 64, 0x123456789abcdefi64);
+        let p2 = glo_alloc_sys_realloc(p1, 256usize, 64usize, 1i32);
+        assert(p2 != 0usize and { (p2 % 64usize) == 0usize } and { ptr_read<i64>(p2, 64) == 0x123456789abcdefi64 });
+        let p3 = glo_alloc_sys_realloc(p2, 64usize, 8usize, 0i32);
+        assert(p3 != 0usize and { ptr_read<i64>(p3, 64) == 0x123456789abcdefi64 });
+        glo_alloc_sys_free(p3)
+    };
 
     println((String::from("win-reactor-ok echoed=") + echoed + " pool=" + psum + " wakes=" + (got_wakes as i64)).as_str())
 }

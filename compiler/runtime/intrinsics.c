@@ -29,6 +29,13 @@
 /* Avoid <malloc/malloc.h> which requires Darwin-only malloc_type_id_t under Zig 0.14 + _POSIX_C_SOURCE */
 extern size_t malloc_size(const void *ptr);
 #elif defined(_WIN32)
+#  if !defined(WIN32_LEAN_AND_MEAN)
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  if !defined(NOMINMAX)
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
 #  include <malloc.h>
 #else
 #  include <malloc.h>
@@ -554,11 +561,152 @@ static inline size_t glo_norm_align(size_t align) {
     return align;
 }
 
+#if defined(_WIN32)
+/*
+ * Windows CRT `_aligned_malloc` pointers cannot be passed to `free`, `realloc`,
+ * or `_msize` (doing so triggers heap corruption `0xC0000374`). Track over-aligned
+ * (`al > 16`) allocations in a lightweight SRWLOCK-protected open-addressing table
+ * gated by an atomic live count so normal (`al <= 16`) paths pay zero lock overhead.
+ */
+typedef struct GloWinAlEntry {
+    void  *ptr;
+    size_t size;
+} GloWinAlEntry;
+
+static SRWLOCK        glo_sys_al_lock = SRWLOCK_INIT;
+static volatile LONG  glo_sys_al_live = 0;
+static GloWinAlEntry *glo_sys_al_tab  = NULL;
+static size_t         glo_sys_al_cap  = 0;
+static size_t         glo_sys_al_used = 0;
+static size_t         glo_sys_al_tomb = 0;
+
+static inline size_t glo_sys_al_hash(void *ptr) {
+    uintptr_t x = (uintptr_t)ptr;
+    x ^= x >> 16;
+    x *= (uintptr_t)0x9e3779b97f4a7c15ULL;
+    x ^= x >> 16;
+    return (size_t)x;
+}
+
+static int glo_sys_al_rehash(size_t ncap) {
+    GloWinAlEntry *ntab = (GloWinAlEntry *)calloc(ncap, sizeof(GloWinAlEntry));
+    if (!ntab) return 0;
+    size_t mask = ncap - 1;
+    for (size_t i = 0; i < glo_sys_al_cap; i++) {
+        void *p = glo_sys_al_tab[i].ptr;
+        if (p != NULL && p != (void *)(uintptr_t)1) {
+            size_t idx = glo_sys_al_hash(p) & mask;
+            while (ntab[idx].ptr != NULL) idx = (idx + 1) & mask;
+            ntab[idx] = glo_sys_al_tab[i];
+        }
+    }
+    free(glo_sys_al_tab);
+    glo_sys_al_tab = ntab;
+    glo_sys_al_cap = ncap;
+    glo_sys_al_tomb = 0;
+    return 1;
+}
+
+static int glo_sys_al_record(void *ptr, size_t size) {
+    AcquireSRWLockExclusive(&glo_sys_al_lock);
+    if (glo_sys_al_cap == 0) {
+        if (!glo_sys_al_rehash(64)) {
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 0;
+        }
+    } else if ((glo_sys_al_used + glo_sys_al_tomb + 1) * 2 >= glo_sys_al_cap) {
+        size_t ncap = (glo_sys_al_used * 2 >= glo_sys_al_cap) ? (glo_sys_al_cap * 2) : glo_sys_al_cap;
+        if (!glo_sys_al_rehash(ncap)) {
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 0;
+        }
+    }
+    size_t mask = glo_sys_al_cap - 1;
+    size_t idx = glo_sys_al_hash(ptr) & mask;
+    size_t first_tomb = (size_t)-1;
+    for (;;) {
+        void *cur = glo_sys_al_tab[idx].ptr;
+        if (cur == NULL) {
+            size_t dst = (first_tomb != (size_t)-1) ? first_tomb : idx;
+            if (first_tomb != (size_t)-1) glo_sys_al_tomb--;
+            glo_sys_al_tab[dst].ptr = ptr;
+            glo_sys_al_tab[dst].size = size;
+            glo_sys_al_used++;
+            InterlockedIncrement(&glo_sys_al_live);
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 1;
+        }
+        if (cur == (void *)(uintptr_t)1 && first_tomb == (size_t)-1) {
+            first_tomb = idx;
+        } else if (cur == ptr) {
+            glo_sys_al_tab[idx].size = size;
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 1;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static int glo_sys_al_lookup(void *ptr, size_t *out_size) {
+    if (InterlockedCompareExchange(&glo_sys_al_live, 0, 0) <= 0) return 0;
+    AcquireSRWLockShared(&glo_sys_al_lock);
+    if (glo_sys_al_cap == 0) {
+        ReleaseSRWLockShared(&glo_sys_al_lock);
+        return 0;
+    }
+    size_t mask = glo_sys_al_cap - 1;
+    size_t idx = glo_sys_al_hash(ptr) & mask;
+    for (;;) {
+        void *cur = glo_sys_al_tab[idx].ptr;
+        if (cur == NULL) {
+            ReleaseSRWLockShared(&glo_sys_al_lock);
+            return 0;
+        }
+        if (cur == ptr) {
+            if (out_size) *out_size = glo_sys_al_tab[idx].size;
+            ReleaseSRWLockShared(&glo_sys_al_lock);
+            return 1;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static int glo_sys_al_take(void *ptr) {
+    if (InterlockedCompareExchange(&glo_sys_al_live, 0, 0) <= 0) return 0;
+    AcquireSRWLockExclusive(&glo_sys_al_lock);
+    if (glo_sys_al_cap == 0) {
+        ReleaseSRWLockExclusive(&glo_sys_al_lock);
+        return 0;
+    }
+    size_t mask = glo_sys_al_cap - 1;
+    size_t idx = glo_sys_al_hash(ptr) & mask;
+    for (;;) {
+        void *cur = glo_sys_al_tab[idx].ptr;
+        if (cur == NULL) {
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 0;
+        }
+        if (cur == ptr) {
+            glo_sys_al_tab[idx].ptr = (void *)(uintptr_t)1;
+            glo_sys_al_tab[idx].size = 0;
+            glo_sys_al_used--;
+            glo_sys_al_tomb++;
+            InterlockedDecrement(&glo_sys_al_live);
+            ReleaseSRWLockExclusive(&glo_sys_al_lock);
+            return 1;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+#endif
+
 static inline size_t glo_sys_usable_size(void *ptr) {
     if (!ptr) return 0;
 #if defined(__APPLE__)
     return malloc_size(ptr);
 #elif defined(_WIN32)
+    size_t al_sz = 0;
+    if (glo_sys_al_lookup(ptr, &al_sz)) return al_sz;
     return _msize(ptr);
 #else
     return malloc_usable_size(ptr);
@@ -574,7 +722,13 @@ static void *glo_sys_alloc_impl(size_t size, size_t align, int zeroed) {
     } else {
 #if defined(_WIN32)
         p = _aligned_malloc(sz, al);
-        if (p && zeroed) memset(p, 0, sz);
+        if (p) {
+            if (!glo_sys_al_record(p, sz)) {
+                _aligned_free(p);
+                abort();
+            }
+            if (zeroed) memset(p, 0, sz);
+        }
 #else
         if (al < sizeof(void *)) al = sizeof(void *);
         if (posix_memalign(&p, al, sz) != 0) p = NULL;
@@ -587,6 +741,12 @@ static void *glo_sys_alloc_impl(size_t size, size_t align, int zeroed) {
 
 static void glo_sys_free_impl(void *ptr) {
     if (!ptr) return;
+#if defined(_WIN32)
+    if (glo_sys_al_take(ptr)) {
+        _aligned_free(ptr);
+        return;
+    }
+#endif
     free(ptr);
 }
 
@@ -594,16 +754,23 @@ static void *glo_sys_realloc_impl(void *ptr, size_t size, size_t align, int zero
     if (!ptr) return glo_sys_alloc_impl(size, align, zeroed);
     size_t sz = size < 1 ? 1 : size;
     size_t al = glo_norm_align(align);
+#if defined(_WIN32)
+    size_t old_al_sz = 0;
+    int was_aligned = glo_sys_al_lookup(ptr, &old_al_sz);
+    size_t old = was_aligned ? old_al_sz : _msize(ptr);
+#else
+    int was_aligned = 0;
     size_t old = glo_sys_usable_size(ptr);
+#endif
     void *p = NULL;
-    if (al <= 16) {
+    if (al <= 16 && !was_aligned) {
         p = realloc(ptr, sz);
         if (!p) abort();
     } else {
         p = glo_sys_alloc_impl(sz, al, 0);
         size_t n = old < sz ? old : sz;
         if (n > 0) memcpy(p, ptr, n);
-        free(ptr);
+        glo_sys_free_impl(ptr);
     }
     if (zeroed) {
         size_t kept = old < sz ? old : sz;

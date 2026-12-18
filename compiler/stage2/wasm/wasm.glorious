@@ -765,7 +765,7 @@ fn emit_call_ext(
         push_mem(out, OP_I32_STORE, 2u8); // ENOSYS
         i32_const(out, -1i32);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
-    } else if(nm == "glo_abi_close") {
+    } else if(nm == "glo_abi_close" or { nm == "glo_abi_net_close" }) {
         if(rt.fn_vfd_close != NO_IDX) {
             emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
             call_fn(out, rt.fn_vfd_close)

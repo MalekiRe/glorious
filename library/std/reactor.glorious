@@ -76,6 +76,7 @@ extern "C" {
     fn glo_abi_set_nonblocking(fd: i32, on: i32) -> i32;
     fn glo_abi_clock_ns(which: i32) -> i64;
     fn glo_abi_close(fd: i32) -> i32;
+    fn glo_abi_net_close(fd: i32) -> i32;
     fn glo_abi_reactor_read(fd: i32, buf: usize, n: usize) -> isize;
     fn glo_abi_reactor_write(fd: i32, buf: usize, n: usize) -> isize;
     fn __errno_location() -> usize;
@@ -432,7 +433,7 @@ fn write_all_loop(fd: i32, bytes: Vec<u8>) -> Result<(), IoError> / {Net} {
 fn close_fd_result(fd: i32) -> Result<(), IoError> {
     // SAFETY: OS fd and buffer pointers are valid for the duration of this syscall.
     unsafe {
-        if(glo_abi_close(fd) < 0i32) { Err(last_error()) } else { Ok(()) }
+        if(glo_abi_net_close(fd) < 0i32) { Err(last_error()) } else { Ok(()) }
     }
 }
 

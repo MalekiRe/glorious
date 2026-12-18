@@ -278,26 +278,26 @@ pub fn is_supported_ext(nm: &str) -> Bool {
         or { nm == "glo_abi_futex_wake_one" } or { nm == "glo_abi_futex_wake_all" }
         or { nm == "glo3_futex_wait" } or { nm == "glo3_futex_wake" }
         or { nm == "glo_abi_clock_ns" } or { nm == "glo_abi_sleep_ns" } or { nm == "glo_abi_open" }
-        or { nm == "glo_abi_close" } or { is_intr_ext(nm) } or { is_cuda_stub_ext(nm) }
-        or { is_reactor_ext(nm) } or { nm == "glo3_available_parallelism" }
-        or { nm == "glo3_thread_id" } or { nm == "glo3_yield_now" } or { nm == "glo3_par_join" }
-        or { nm == "glo3_par_spawn" } or { nm == "glo3_par_wait" } or { nm == "exit" }
-        or { nm == "_exit" } or { nm == "wasm_exit" } or { nm == "clock_gettime" }
-        or { nm == "wasm_clock_time_ns" } or { nm == "getrandom" } or { nm == "wasm_random_bytes" }
-        or { nm == "wasm_args_count" } or { nm == "wasm_args_buf_size" }
-        or { nm == "wasm_args_get" } or { nm == "wasm_memory_size" } or { nm == "wasm_memory_grow" }
-        or { nm == "wasm_trap" } or { nm == "wasm_print_i64" } or { nm == "wasm_print_u64" }
-        or { nm == "wasm_f64_abs" } or { nm == "wasm_f64_min" } or { nm == "wasm_f64_max" }
-        or { nm == "wasm_f64_floor" } or { nm == "wasm_f64_ceil" } or { nm == "wasm_f64_trunc" }
-        or { nm == "wasm_f64_nearest" } or { nm == "wasm_f64_sqrt" } or { nm == "wasm_f32_abs" }
-        or { nm == "wasm_f32_min" } or { nm == "wasm_f32_max" } or { nm == "wasm_f32_floor" }
-        or { nm == "wasm_f32_ceil" } or { nm == "wasm_f32_trunc" } or { nm == "wasm_f32_nearest" }
-        or { nm == "wasm_f32_sqrt" } or { nm == "floor" } or { nm == "ceil" } or { nm == "trunc" }
-        or { nm == "rint" } or { nm == "fabs" } or { nm == "sqrt" } or { nm == "fmin" }
-        or { nm == "fmax" } or { nm == "floorf" } or { nm == "ceilf" } or { nm == "truncf" }
-        or { nm == "rintf" } or { nm == "fabsf" } or { nm == "sqrtf" } or { nm == "fminf" }
-        or { nm == "fmaxf" } or { nm == "sin" } or { nm == "cos" } or { nm == "sinf" }
-        or { nm == "cosf" }
+        or { nm == "glo_abi_close" } or { nm == "glo_abi_net_close" } or { is_intr_ext(nm) }
+        or { is_cuda_stub_ext(nm) } or { is_reactor_ext(nm) }
+        or { nm == "glo3_available_parallelism" } or { nm == "glo3_thread_id" }
+        or { nm == "glo3_yield_now" } or { nm == "glo3_par_join" } or { nm == "glo3_par_spawn" }
+        or { nm == "glo3_par_wait" } or { nm == "exit" } or { nm == "_exit" }
+        or { nm == "wasm_exit" } or { nm == "clock_gettime" } or { nm == "wasm_clock_time_ns" }
+        or { nm == "getrandom" } or { nm == "wasm_random_bytes" } or { nm == "wasm_args_count" }
+        or { nm == "wasm_args_buf_size" } or { nm == "wasm_args_get" }
+        or { nm == "wasm_memory_size" } or { nm == "wasm_memory_grow" } or { nm == "wasm_trap" }
+        or { nm == "wasm_print_i64" } or { nm == "wasm_print_u64" } or { nm == "wasm_f64_abs" }
+        or { nm == "wasm_f64_min" } or { nm == "wasm_f64_max" } or { nm == "wasm_f64_floor" }
+        or { nm == "wasm_f64_ceil" } or { nm == "wasm_f64_trunc" } or { nm == "wasm_f64_nearest" }
+        or { nm == "wasm_f64_sqrt" } or { nm == "wasm_f32_abs" } or { nm == "wasm_f32_min" }
+        or { nm == "wasm_f32_max" } or { nm == "wasm_f32_floor" } or { nm == "wasm_f32_ceil" }
+        or { nm == "wasm_f32_trunc" } or { nm == "wasm_f32_nearest" } or { nm == "wasm_f32_sqrt" }
+        or { nm == "floor" } or { nm == "ceil" } or { nm == "trunc" } or { nm == "rint" }
+        or { nm == "fabs" } or { nm == "sqrt" } or { nm == "fmin" } or { nm == "fmax" }
+        or { nm == "floorf" } or { nm == "ceilf" } or { nm == "truncf" } or { nm == "rintf" }
+        or { nm == "fabsf" } or { nm == "sqrtf" } or { nm == "fminf" } or { nm == "fmaxf" }
+        or { nm == "sin" } or { nm == "cos" } or { nm == "sinf" } or { nm == "cosf" }
 }
 
 fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
