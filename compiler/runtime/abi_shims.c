@@ -182,8 +182,14 @@ int32_t glo_abi_open(const char *path, int32_t mode) {
 #endif
 }
 
+#if defined(_WIN32)
+static int glo_win_rfd_is_synthetic(int32_t fd);
+static int32_t glo_win_rfd_close(int32_t fd);
+#endif
+
 int32_t glo_abi_close(int32_t fd) {
 #if defined(_WIN32)
+    if (glo_win_rfd_is_synthetic(fd)) return glo_win_rfd_close(fd);
     return (int32_t)_close(fd);
 #else
     return (int32_t)close(fd);
@@ -1706,11 +1712,544 @@ void glo_abi_stdin_buf_put(const uint8_t *src, size_t len) {
 /* ============================================================================
  * Reactor ABI shims (`epoll`, `eventfd`, `timerfd`, `O_NONBLOCK`)
  * Uses exact target-native struct layouts (`struct epoll_event` is 12B packed
- * on x86-64 Linux, 16B aligned on aarch64 Linux!).
+ * on x86-64 Linux, 16B aligned on aarch64 Linux!) and provides a native
+ * Win32 (`WSAPoll` + loopback wake socket + QPC timer) implementation on Windows.
  * ============================================================================ */
+
+#if defined(_WIN32)
+static int glo_net_ensure_init(void);
+static int32_t glo_wsa_to_errno(int wsa);
+
+#define GLO_WIN_RFD_BASE      0x40000000
+#define GLO_WIN_RFD_MAX       65536
+
+#define GLO_WIN_RFD_NONE      0u
+#define GLO_WIN_RFD_EPOLL     1u
+#define GLO_WIN_RFD_EVENTFD   2u
+#define GLO_WIN_RFD_TIMERFD   3u
+
+#define GLO_EPOLLIN           1u
+#define GLO_EPOLLOUT          4u
+#define GLO_EPOLLERR          8u
+#define GLO_EPOLLHUP          16u
+#define GLO_EPOLL_CTL_ADD     1
+#define GLO_EPOLL_CTL_DEL     2
+#define GLO_EPOLL_CTL_MOD     3
+
+typedef struct {
+    uint8_t kind;
+    volatile LONG refcnt;
+} GloWinRfdHdr;
+
+typedef struct {
+    int32_t fd;
+    uint32_t events;
+    uint64_t token;
+} GloWinEpollEntry;
+
+typedef struct {
+    GloWinRfdHdr hdr;
+    SRWLOCK lock;
+    SRWLOCK wake_lock;
+    SOCKET wake_r;
+    SOCKET wake_w;
+    int32_t wake_pending;
+    int32_t closed;
+    GloWinEpollEntry *entries;
+    size_t len;
+    size_t cap;
+} GloWinEpoll;
+
+typedef struct {
+    GloWinRfdHdr hdr;
+    SRWLOCK lock;
+    CONDITION_VARIABLE cv;
+    uint64_t counter;
+    int32_t nonblocking;
+    int32_t closed;
+    int32_t *watchers;
+    size_t watch_len;
+    size_t watch_cap;
+} GloWinEventFd;
+
+typedef struct {
+    GloWinRfdHdr hdr;
+    SRWLOCK lock;
+    int32_t armed;
+    int32_t closed;
+    int64_t deadline_ns;
+    int32_t *watchers;
+    size_t watch_len;
+    size_t watch_cap;
+} GloWinTimerFd;
+
+typedef struct {
+    GloWinRfdHdr *obj;
+    uint8_t closing;
+} GloWinRfdSlot;
+
+static SRWLOCK glo_win_rfd_lock = SRWLOCK_INIT;
+static GloWinRfdSlot *glo_win_rfd_tab = NULL;
+static size_t glo_win_rfd_cap = 0;
+
+static int glo_win_rfd_is_synthetic(int32_t fd) {
+    return (fd >= GLO_WIN_RFD_BASE) && ((fd - GLO_WIN_RFD_BASE) < GLO_WIN_RFD_MAX);
+}
+
+static int glo_win_sockaddr_in_eq(const struct sockaddr_in *a, const struct sockaddr_in *b) {
+    return a->sin_family == AF_INET &&
+           b->sin_family == AF_INET &&
+           a->sin_addr.s_addr == b->sin_addr.s_addr &&
+           a->sin_port == b->sin_port;
+}
+
+static int glo_win_socketpair(SOCKET *out_r, SOCKET *out_w) {
+    if (glo_net_ensure_init() < 0) return -1;
+    SOCKET listener = WSASocketA(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (listener == INVALID_SOCKET) return -1;
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+
+    if (bind(listener, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0 ||
+        listen(listener, 1) != 0) {
+        closesocket(listener);
+        return -1;
+    }
+
+    int alen = (int)sizeof(addr);
+    if (getsockname(listener, (struct sockaddr *)&addr, &alen) != 0) {
+        closesocket(listener);
+        return -1;
+    }
+
+    SOCKET w = WSASocketA(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (w == INVALID_SOCKET) {
+        closesocket(listener);
+        return -1;
+    }
+
+    if (connect(w, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
+        closesocket(w);
+        closesocket(listener);
+        return -1;
+    }
+
+    SOCKET r = accept(listener, NULL, NULL);
+    closesocket(listener);
+    if (r == INVALID_SOCKET) {
+        closesocket(w);
+        return -1;
+    }
+    (void)SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
+
+    /* Verify both endpoints match to prevent local connection hijacking. */
+    struct sockaddr_in w_local, w_peer, r_local, r_peer;
+    int wl_len = (int)sizeof(w_local), wp_len = (int)sizeof(w_peer);
+    int rl_len = (int)sizeof(r_local), rp_len = (int)sizeof(r_peer);
+    if (getsockname(w, (struct sockaddr *)&w_local, &wl_len) != 0 ||
+        getpeername(w, (struct sockaddr *)&w_peer, &wp_len) != 0 ||
+        getsockname(r, (struct sockaddr *)&r_local, &rl_len) != 0 ||
+        getpeername(r, (struct sockaddr *)&r_peer, &rp_len) != 0 ||
+        !glo_win_sockaddr_in_eq(&w_local, &r_peer) ||
+        !glo_win_sockaddr_in_eq(&r_local, &w_peer)) {
+        closesocket(r);
+        closesocket(w);
+        return -1;
+    }
+
+    int one = 1;
+    (void)setsockopt(r, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, (int)sizeof(one));
+    (void)setsockopt(w, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, (int)sizeof(one));
+    u_long nb = 1UL;
+    (void)ioctlsocket(r, FIONBIO, &nb);
+    (void)ioctlsocket(w, FIONBIO, &nb);
+
+    *out_r = r;
+    *out_w = w;
+    return 0;
+}
+
+static void glo_win_rfd_release(GloWinRfdHdr *hdr) {
+    if (!hdr) return;
+    if (InterlockedDecrement(&hdr->refcnt) != 0) return;
+    if (hdr->kind == GLO_WIN_RFD_EPOLL) {
+        GloWinEpoll *ep = (GloWinEpoll *)hdr;
+        if (ep->wake_r != INVALID_SOCKET) closesocket(ep->wake_r);
+        if (ep->wake_w != INVALID_SOCKET) closesocket(ep->wake_w);
+        free(ep->entries);
+        free(ep);
+    } else if (hdr->kind == GLO_WIN_RFD_EVENTFD) {
+        GloWinEventFd *efd = (GloWinEventFd *)hdr;
+        free(efd->watchers);
+        free(efd);
+    } else if (hdr->kind == GLO_WIN_RFD_TIMERFD) {
+        GloWinTimerFd *tfd = (GloWinTimerFd *)hdr;
+        free(tfd->watchers);
+        free(tfd);
+    } else {
+        free(hdr);
+    }
+}
+
+static int32_t glo_win_rfd_alloc(GloWinRfdHdr *hdr) {
+    AcquireSRWLockExclusive(&glo_win_rfd_lock);
+    for (size_t i = 0; i < glo_win_rfd_cap; i++) {
+        if (glo_win_rfd_tab[i].obj == NULL && !glo_win_rfd_tab[i].closing) {
+            glo_win_rfd_tab[i].obj = hdr;
+            ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+            return GLO_WIN_RFD_BASE + (int32_t)i;
+        }
+    }
+    size_t ncap = (glo_win_rfd_cap == 0) ? 64 : glo_win_rfd_cap * 2;
+    if (ncap > (size_t)GLO_WIN_RFD_MAX) {
+        ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+        errno = EMFILE;
+        return -1;
+    }
+    GloWinRfdSlot *ntab = (GloWinRfdSlot *)realloc(glo_win_rfd_tab, ncap * sizeof(GloWinRfdSlot));
+    if (!ntab) {
+        ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+        errno = ENOMEM;
+        return -1;
+    }
+    memset(ntab + glo_win_rfd_cap, 0, (ncap - glo_win_rfd_cap) * sizeof(GloWinRfdSlot));
+    size_t idx = glo_win_rfd_cap;
+    glo_win_rfd_tab = ntab;
+    glo_win_rfd_cap = ncap;
+    glo_win_rfd_tab[idx].obj = hdr;
+    ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+    return GLO_WIN_RFD_BASE + (int32_t)idx;
+}
+
+static GloWinRfdHdr *glo_win_rfd_acquire(int32_t fd, uint8_t expected_kind) {
+    if (!glo_win_rfd_is_synthetic(fd)) return NULL;
+    size_t idx = (size_t)(fd - GLO_WIN_RFD_BASE);
+    AcquireSRWLockShared(&glo_win_rfd_lock);
+    GloWinRfdHdr *hdr = (idx < glo_win_rfd_cap && !glo_win_rfd_tab[idx].closing)
+        ? glo_win_rfd_tab[idx].obj : NULL;
+    if (hdr && (expected_kind == GLO_WIN_RFD_NONE || hdr->kind == expected_kind)) {
+        InterlockedIncrement(&hdr->refcnt);
+    } else {
+        hdr = NULL;
+    }
+    ReleaseSRWLockShared(&glo_win_rfd_lock);
+    return hdr;
+}
+
+static void glo_win_epoll_signal(GloWinEpoll *ep) {
+    if (!ep) return;
+    AcquireSRWLockExclusive(&ep->wake_lock);
+    if (!ep->wake_pending) {
+        char b = 1;
+        int n = send(ep->wake_w, &b, 1, 0);
+        if (n == 1 || (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)) {
+            ep->wake_pending = 1;
+        }
+    }
+    ReleaseSRWLockExclusive(&ep->wake_lock);
+}
+
+static void glo_win_epoll_drain_wake(GloWinEpoll *ep) {
+    if (!ep) return;
+    AcquireSRWLockExclusive(&ep->wake_lock);
+    char buf[64];
+    while (recv(ep->wake_r, buf, (int)sizeof(buf), 0) > 0) {}
+    ep->wake_pending = 0;
+    ReleaseSRWLockExclusive(&ep->wake_lock);
+}
+
+static int glo_win_watcher_add(int32_t **arr, size_t *len, size_t *cap, int32_t epfd) {
+    for (size_t i = 0; i < *len; i++) {
+        if ((*arr)[i] == epfd) return 0;
+    }
+    if (*len >= *cap) {
+        size_t ncap = (*cap == 0) ? 4 : (*cap * 2);
+        int32_t *na = (int32_t *)realloc(*arr, ncap * sizeof(int32_t));
+        if (!na) return -1;
+        *arr = na;
+        *cap = ncap;
+    }
+    (*arr)[(*len)++] = epfd;
+    return 0;
+}
+
+static void glo_win_watcher_del(int32_t *arr, size_t *len, int32_t epfd) {
+    for (size_t i = 0; i < *len; i++) {
+        if (arr[i] == epfd) {
+            arr[i] = arr[*len - 1];
+            (*len)--;
+            return;
+        }
+    }
+}
+
+static void glo_win_signal_epfds(const int32_t *epfds, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        GloWinEpoll *ep = (GloWinEpoll *)glo_win_rfd_acquire(epfds[i], GLO_WIN_RFD_EPOLL);
+        if (ep) {
+            glo_win_epoll_signal(ep);
+            glo_win_rfd_release(&ep->hdr);
+        }
+    }
+}
+
+static void glo_win_detach_from_child(int32_t epfd, int32_t child_fd) {
+    GloWinRfdHdr *ch = glo_win_rfd_acquire(child_fd, GLO_WIN_RFD_NONE);
+    if (!ch) return;
+    if (ch->kind == GLO_WIN_RFD_EVENTFD) {
+        GloWinEventFd *efd = (GloWinEventFd *)ch;
+        AcquireSRWLockExclusive(&efd->lock);
+        glo_win_watcher_del(efd->watchers, &efd->watch_len, epfd);
+        ReleaseSRWLockExclusive(&efd->lock);
+    } else if (ch->kind == GLO_WIN_RFD_TIMERFD) {
+        GloWinTimerFd *tfd = (GloWinTimerFd *)ch;
+        AcquireSRWLockExclusive(&tfd->lock);
+        glo_win_watcher_del(tfd->watchers, &tfd->watch_len, epfd);
+        ReleaseSRWLockExclusive(&tfd->lock);
+    }
+    glo_win_rfd_release(ch);
+}
+
+static void glo_win_detach_from_epfds(int32_t child_fd, const int32_t *epfds, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        GloWinEpoll *ep = (GloWinEpoll *)glo_win_rfd_acquire(epfds[i], GLO_WIN_RFD_EPOLL);
+        if (!ep) continue;
+        AcquireSRWLockExclusive(&ep->lock);
+        for (size_t j = 0; j < ep->len; j++) {
+            if (ep->entries[j].fd == child_fd) {
+                ep->entries[j] = ep->entries[ep->len - 1];
+                ep->len--;
+                break;
+            }
+        }
+        ReleaseSRWLockExclusive(&ep->lock);
+        glo_win_rfd_release(&ep->hdr);
+    }
+}
+
+static int32_t glo_win_rfd_close(int32_t fd) {
+    if (!glo_win_rfd_is_synthetic(fd)) {
+        errno = EBADF;
+        return -1;
+    }
+    size_t idx = (size_t)(fd - GLO_WIN_RFD_BASE);
+    AcquireSRWLockExclusive(&glo_win_rfd_lock);
+    GloWinRfdHdr *hdr = NULL;
+    if (idx < glo_win_rfd_cap && glo_win_rfd_tab[idx].obj != NULL && !glo_win_rfd_tab[idx].closing) {
+        hdr = glo_win_rfd_tab[idx].obj;
+        glo_win_rfd_tab[idx].closing = 1;
+    }
+    ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+    if (!hdr) {
+        errno = EBADF;
+        return -1;
+    }
+    if (hdr->kind == GLO_WIN_RFD_EVENTFD) {
+        GloWinEventFd *efd = (GloWinEventFd *)hdr;
+        int32_t stack_w[16];
+        int32_t *wcopy = stack_w;
+        size_t wlen = 0;
+        AcquireSRWLockExclusive(&efd->lock);
+        efd->closed = 1;
+        WakeAllConditionVariable(&efd->cv);
+        wlen = efd->watch_len;
+        if (wlen > 16) {
+            wcopy = (int32_t *)malloc(wlen * sizeof(int32_t));
+        }
+        if (wcopy && wlen > 0) {
+            memcpy(wcopy, efd->watchers, wlen * sizeof(int32_t));
+        } else {
+            wlen = 0;
+        }
+        efd->watch_len = 0;
+        ReleaseSRWLockExclusive(&efd->lock);
+        glo_win_detach_from_epfds(fd, wcopy, wlen);
+        if (wcopy && wcopy != stack_w) free(wcopy);
+    } else if (hdr->kind == GLO_WIN_RFD_TIMERFD) {
+        GloWinTimerFd *tfd = (GloWinTimerFd *)hdr;
+        int32_t stack_w[16];
+        int32_t *wcopy = stack_w;
+        size_t wlen = 0;
+        AcquireSRWLockExclusive(&tfd->lock);
+        tfd->closed = 1;
+        tfd->armed = 0;
+        wlen = tfd->watch_len;
+        if (wlen > 16) {
+            wcopy = (int32_t *)malloc(wlen * sizeof(int32_t));
+        }
+        if (wcopy && wlen > 0) {
+            memcpy(wcopy, tfd->watchers, wlen * sizeof(int32_t));
+        } else {
+            wlen = 0;
+        }
+        tfd->watch_len = 0;
+        ReleaseSRWLockExclusive(&tfd->lock);
+        glo_win_detach_from_epfds(fd, wcopy, wlen);
+        if (wcopy && wcopy != stack_w) free(wcopy);
+    } else if (hdr->kind == GLO_WIN_RFD_EPOLL) {
+        GloWinEpoll *ep = (GloWinEpoll *)hdr;
+        int32_t stack_children[32];
+        int32_t *children = stack_children;
+        size_t n_ch = 0;
+        AcquireSRWLockExclusive(&ep->lock);
+        ep->closed = 1;
+        if (ep->len > 32) {
+            children = (int32_t *)malloc(ep->len * sizeof(int32_t));
+        }
+        if (children) {
+            for (size_t i = 0; i < ep->len; i++) {
+                if (glo_win_rfd_is_synthetic(ep->entries[i].fd)) {
+                    children[n_ch++] = ep->entries[i].fd;
+                }
+            }
+        }
+        ep->len = 0;
+        ReleaseSRWLockExclusive(&ep->lock);
+        for (size_t i = 0; i < n_ch; i++) {
+            glo_win_detach_from_child(fd, children[i]);
+        }
+        if (children && children != stack_children) free(children);
+        glo_win_epoll_signal(ep);
+    }
+    AcquireSRWLockExclusive(&glo_win_rfd_lock);
+    glo_win_rfd_tab[idx].obj = NULL;
+    glo_win_rfd_tab[idx].closing = 0;
+    ReleaseSRWLockExclusive(&glo_win_rfd_lock);
+    glo_win_rfd_release(hdr);
+    return 0;
+}
+
+static int32_t glo_win_rfd_set_nonblocking(int32_t fd, int32_t on) {
+    GloWinRfdHdr *hdr = glo_win_rfd_acquire(fd, GLO_WIN_RFD_NONE);
+    if (!hdr) {
+        errno = EBADF;
+        return -1;
+    }
+    if (hdr->kind == GLO_WIN_RFD_EVENTFD) {
+        GloWinEventFd *efd = (GloWinEventFd *)hdr;
+        AcquireSRWLockExclusive(&efd->lock);
+        efd->nonblocking = on ? 1 : 0;
+        ReleaseSRWLockExclusive(&efd->lock);
+    }
+    glo_win_rfd_release(hdr);
+    return 0;
+}
+
+static intptr_t glo_win_rfd_read(int32_t fd, void *buf, size_t n) {
+    if (!buf || n < 8) {
+        errno = EINVAL;
+        return -1;
+    }
+    GloWinRfdHdr *hdr = glo_win_rfd_acquire(fd, GLO_WIN_RFD_NONE);
+    if (!hdr) {
+        errno = EBADF;
+        return -1;
+    }
+    if (hdr->kind == GLO_WIN_RFD_EVENTFD) {
+        GloWinEventFd *efd = (GloWinEventFd *)hdr;
+        AcquireSRWLockExclusive(&efd->lock);
+        while (efd->counter == 0) {
+            if (efd->closed) {
+                ReleaseSRWLockExclusive(&efd->lock);
+                glo_win_rfd_release(hdr);
+                errno = EBADF;
+                return -1;
+            }
+            if (efd->nonblocking) {
+                ReleaseSRWLockExclusive(&efd->lock);
+                glo_win_rfd_release(hdr);
+                errno = 11; /* EAGAIN */
+                return -1;
+            }
+            SleepConditionVariableSRW(&efd->cv, &efd->lock, INFINITE, 0);
+        }
+        uint64_t val = efd->counter;
+        efd->counter = 0;
+        ReleaseSRWLockExclusive(&efd->lock);
+        glo_win_rfd_release(hdr);
+        memcpy(buf, &val, 8);
+        return 8;
+    } else if (hdr->kind == GLO_WIN_RFD_TIMERFD) {
+        GloWinTimerFd *tfd = (GloWinTimerFd *)hdr;
+        int64_t now_ns = glo_abi_clock_ns(1);
+        AcquireSRWLockExclusive(&tfd->lock);
+        if (tfd->closed) {
+            ReleaseSRWLockExclusive(&tfd->lock);
+            glo_win_rfd_release(hdr);
+            errno = EBADF;
+            return -1;
+        }
+        if (!tfd->armed || now_ns < tfd->deadline_ns) {
+            ReleaseSRWLockExclusive(&tfd->lock);
+            glo_win_rfd_release(hdr);
+            errno = 11; /* EAGAIN */
+            return -1;
+        }
+        tfd->armed = 0;
+        ReleaseSRWLockExclusive(&tfd->lock);
+        glo_win_rfd_release(hdr);
+        uint64_t exp = 1;
+        memcpy(buf, &exp, 8);
+        return 8;
+    }
+    glo_win_rfd_release(hdr);
+    errno = EINVAL;
+    return -1;
+}
+
+static intptr_t glo_win_rfd_write(int32_t fd, const void *buf, size_t n) {
+    if (!buf || n < 8) {
+        errno = EINVAL;
+        return -1;
+    }
+    GloWinRfdHdr *hdr = glo_win_rfd_acquire(fd, GLO_WIN_RFD_EVENTFD);
+    if (!hdr) {
+        errno = EBADF;
+        return -1;
+    }
+    uint64_t inc = 0;
+    memcpy(&inc, buf, 8);
+    if (inc == 0) {
+        glo_win_rfd_release(hdr);
+        return 8;
+    }
+    GloWinEventFd *efd = (GloWinEventFd *)hdr;
+    int32_t stack_w[16];
+    int32_t *wcopy = stack_w;
+    size_t wlen = 0;
+    AcquireSRWLockExclusive(&efd->lock);
+    if (efd->closed) {
+        ReleaseSRWLockExclusive(&efd->lock);
+        glo_win_rfd_release(hdr);
+        errno = EBADF;
+        return -1;
+    }
+    efd->counter += inc;
+    WakeAllConditionVariable(&efd->cv);
+    wlen = efd->watch_len;
+    if (wlen > 16) {
+        wcopy = (int32_t *)malloc(wlen * sizeof(int32_t));
+    }
+    if (wcopy && wlen > 0) {
+        memcpy(wcopy, efd->watchers, wlen * sizeof(int32_t));
+    } else {
+        wlen = 0;
+    }
+    ReleaseSRWLockExclusive(&efd->lock);
+    glo_win_signal_epfds(wcopy, wlen);
+    if (wcopy && wcopy != stack_w) free(wcopy);
+    glo_win_rfd_release(hdr);
+    return 8;
+}
+#endif
 
 int32_t glo_abi_set_nonblocking(int32_t fd, int32_t on) {
 #if defined(_WIN32)
+    if (glo_win_rfd_is_synthetic(fd)) return glo_win_rfd_set_nonblocking(fd, on);
     u_long mode = on ? 1UL : 0UL;
     if (ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &mode) != 0) {
         errno = EIO;
@@ -1725,9 +2264,54 @@ int32_t glo_abi_set_nonblocking(int32_t fd, int32_t on) {
 #endif
 }
 
+intptr_t glo_abi_reactor_read(int32_t fd, void *buf, size_t n) {
+#if defined(_WIN32)
+    if (glo_win_rfd_is_synthetic(fd)) return glo_win_rfd_read(fd, buf, n);
+    return (intptr_t)_read(fd, buf, (unsigned int)n);
+#else
+    return (intptr_t)read(fd, buf, n);
+#endif
+}
+
+intptr_t glo_abi_reactor_write(int32_t fd, const void *buf, size_t n) {
+#if defined(_WIN32)
+    if (glo_win_rfd_is_synthetic(fd)) return glo_win_rfd_write(fd, buf, n);
+    return (intptr_t)_write(fd, buf, (unsigned int)n);
+#else
+    return (intptr_t)write(fd, buf, n);
+#endif
+}
+
 int32_t glo_abi_epoll_create(void) {
 #if defined(__linux__)
     return (int32_t)epoll_create1(EPOLL_CLOEXEC);
+#elif defined(_WIN32)
+    SOCKET wr = INVALID_SOCKET, ww = INVALID_SOCKET;
+    if (glo_win_socketpair(&wr, &ww) < 0) {
+        errno = EIO;
+        return -1;
+    }
+    GloWinEpoll *ep = (GloWinEpoll *)calloc(1, sizeof(GloWinEpoll));
+    if (!ep) {
+        closesocket(wr);
+        closesocket(ww);
+        errno = ENOMEM;
+        return -1;
+    }
+    ep->hdr.kind = GLO_WIN_RFD_EPOLL;
+    ep->hdr.refcnt = 1;
+    InitializeSRWLock(&ep->lock);
+    InitializeSRWLock(&ep->wake_lock);
+    ep->wake_r = wr;
+    ep->wake_w = ww;
+    ep->wake_pending = 0;
+    ep->closed = 0;
+    int32_t fd = glo_win_rfd_alloc(&ep->hdr);
+    if (fd < 0) {
+        glo_win_rfd_release(&ep->hdr);
+        return -1;
+    }
+    return fd;
 #else
     errno = ENOSYS;
     return -1;
@@ -1744,6 +2328,165 @@ int32_t glo_abi_epoll_ctl(int32_t epfd, int32_t op, int32_t fd, uint32_t events,
     ev.events = events;
     ev.data.u64 = token;
     return (int32_t)epoll_ctl(epfd, op, fd, &ev);
+#elif defined(_WIN32)
+    if (fd < 0 || fd == epfd) {
+        errno = (fd < 0) ? EBADF : EINVAL;
+        return -1;
+    }
+    GloWinEpoll *ep = (GloWinEpoll *)glo_win_rfd_acquire(epfd, GLO_WIN_RFD_EPOLL);
+    if (!ep) {
+        errno = EBADF;
+        return -1;
+    }
+    GloWinRfdHdr *child = NULL;
+    if (glo_win_rfd_is_synthetic(fd)) {
+        child = glo_win_rfd_acquire(fd, GLO_WIN_RFD_NONE);
+        if (op == GLO_EPOLL_CTL_DEL) {
+            if (child && child->kind != GLO_WIN_RFD_EVENTFD && child->kind != GLO_WIN_RFD_TIMERFD) {
+                glo_win_rfd_release(child);
+                glo_win_rfd_release(&ep->hdr);
+                errno = EBADF;
+                return -1;
+            }
+        } else if (!child || (child->kind != GLO_WIN_RFD_EVENTFD && child->kind != GLO_WIN_RFD_TIMERFD)) {
+            if (child) glo_win_rfd_release(child);
+            glo_win_rfd_release(&ep->hdr);
+            errno = EBADF;
+            return -1;
+        }
+    } else if (op == GLO_EPOLL_CTL_ADD) {
+        if (glo_net_ensure_init() < 0) {
+            glo_win_rfd_release(&ep->hdr);
+            errno = EIO;
+            return -1;
+        }
+        int so_type = 0;
+        int optlen = (int)sizeof(so_type);
+        if (getsockopt((SOCKET)(intptr_t)fd, SOL_SOCKET, SO_TYPE, (char *)&so_type, &optlen) != 0) {
+            glo_win_rfd_release(&ep->hdr);
+            errno = EBADF;
+            return -1;
+        }
+    }
+
+    int32_t rc = 0;
+
+    /* Lock order: ep->lock -> child->lock (matches glo_abi_epoll_wait). */
+    AcquireSRWLockExclusive(&ep->lock);
+    if (ep->closed) {
+        errno = EBADF;
+        rc = -1;
+    } else {
+        size_t found = (size_t)-1;
+        for (size_t i = 0; i < ep->len; i++) {
+            if (ep->entries[i].fd == fd) {
+                found = i;
+                break;
+            }
+        }
+        if (op == GLO_EPOLL_CTL_ADD) {
+            if (found != (size_t)-1) {
+                errno = EEXIST;
+                rc = -1;
+            } else {
+                if (ep->len >= ep->cap) {
+                    size_t ncap = (ep->cap == 0) ? 16 : ep->cap * 2;
+                    GloWinEpollEntry *ne = (GloWinEpollEntry *)realloc(ep->entries, ncap * sizeof(GloWinEpollEntry));
+                    if (!ne) {
+                        errno = ENOMEM;
+                        rc = -1;
+                    } else {
+                        ep->entries = ne;
+                        ep->cap = ncap;
+                    }
+                }
+                if (rc == 0 && child) {
+                    if (child->kind == GLO_WIN_RFD_EVENTFD) {
+                        GloWinEventFd *efd = (GloWinEventFd *)child;
+                        AcquireSRWLockExclusive(&efd->lock);
+                        if (efd->closed) {
+                            errno = EBADF;
+                            rc = -1;
+                        } else if (glo_win_watcher_add(&efd->watchers, &efd->watch_len, &efd->watch_cap, epfd) < 0) {
+                            errno = ENOMEM;
+                            rc = -1;
+                        }
+                        ReleaseSRWLockExclusive(&efd->lock);
+                    } else if (child->kind == GLO_WIN_RFD_TIMERFD) {
+                        GloWinTimerFd *tfd = (GloWinTimerFd *)child;
+                        AcquireSRWLockExclusive(&tfd->lock);
+                        if (tfd->closed) {
+                            errno = EBADF;
+                            rc = -1;
+                        } else if (glo_win_watcher_add(&tfd->watchers, &tfd->watch_len, &tfd->watch_cap, epfd) < 0) {
+                            errno = ENOMEM;
+                            rc = -1;
+                        }
+                        ReleaseSRWLockExclusive(&tfd->lock);
+                    }
+                }
+                if (rc == 0) {
+                    ep->entries[ep->len].fd = fd;
+                    ep->entries[ep->len].events = events;
+                    ep->entries[ep->len].token = token;
+                    ep->len++;
+                }
+            }
+        } else if (op == GLO_EPOLL_CTL_MOD) {
+            if (found == (size_t)-1) {
+                errno = ENOENT;
+                rc = -1;
+            } else {
+                if (child) {
+                    if (child->kind == GLO_WIN_RFD_EVENTFD) {
+                        GloWinEventFd *efd = (GloWinEventFd *)child;
+                        AcquireSRWLockShared(&efd->lock);
+                        if (efd->closed) { errno = EBADF; rc = -1; }
+                        ReleaseSRWLockShared(&efd->lock);
+                    } else if (child->kind == GLO_WIN_RFD_TIMERFD) {
+                        GloWinTimerFd *tfd = (GloWinTimerFd *)child;
+                        AcquireSRWLockShared(&tfd->lock);
+                        if (tfd->closed) { errno = EBADF; rc = -1; }
+                        ReleaseSRWLockShared(&tfd->lock);
+                    }
+                }
+                if (rc == 0) {
+                    ep->entries[found].events = events;
+                    ep->entries[found].token = token;
+                }
+            }
+        } else if (op == GLO_EPOLL_CTL_DEL) {
+            if (found == (size_t)-1) {
+                errno = ENOENT;
+                rc = -1;
+            } else {
+                ep->entries[found] = ep->entries[ep->len - 1];
+                ep->len--;
+                if (child) {
+                    if (child->kind == GLO_WIN_RFD_EVENTFD) {
+                        GloWinEventFd *efd = (GloWinEventFd *)child;
+                        AcquireSRWLockExclusive(&efd->lock);
+                        glo_win_watcher_del(efd->watchers, &efd->watch_len, epfd);
+                        ReleaseSRWLockExclusive(&efd->lock);
+                    } else if (child->kind == GLO_WIN_RFD_TIMERFD) {
+                        GloWinTimerFd *tfd = (GloWinTimerFd *)child;
+                        AcquireSRWLockExclusive(&tfd->lock);
+                        glo_win_watcher_del(tfd->watchers, &tfd->watch_len, epfd);
+                        ReleaseSRWLockExclusive(&tfd->lock);
+                    }
+                }
+            }
+        } else {
+            errno = EINVAL;
+            rc = -1;
+        }
+    }
+    ReleaseSRWLockExclusive(&ep->lock);
+
+    if (rc == 0) glo_win_epoll_signal(ep);
+    if (child) glo_win_rfd_release(child);
+    glo_win_rfd_release(&ep->hdr);
+    return rc;
 #else
     (void)epfd; (void)op; (void)fd; (void)events; (void)token;
     errno = ENOSYS;
@@ -1772,6 +2515,221 @@ int32_t glo_abi_epoll_wait(int32_t epfd, uint32_t *out_events, uint64_t *out_tok
     }
     if (evs != stack_evs) free(evs);
     return (int32_t)n;
+#elif defined(_WIN32)
+    if (maxevents <= 0) return 0;
+    GloWinEpoll *ep = (GloWinEpoll *)glo_win_rfd_acquire(epfd, GLO_WIN_RFD_EPOLL);
+    if (!ep) {
+        errno = EBADF;
+        return -1;
+    }
+
+    int64_t overall_deadline_ns = -1;
+    if (timeout_ms >= 0) {
+        overall_deadline_ns = glo_abi_clock_ns(1) + (int64_t)timeout_ms * 1000000LL;
+    }
+
+    WSAPOLLFD stack_pfds[65];
+    uint64_t stack_toks[65];
+    WSAPOLLFD *pfds = stack_pfds;
+    uint64_t *sock_toks = stack_toks;
+    size_t pfd_cap = 65;
+
+    int32_t result = 0;
+    for (;;) {
+        int32_t ready = 0;
+        int64_t now_ns = glo_abi_clock_ns(1);
+        int64_t earliest_timer_ns = -1;
+        size_t nfds = 1;
+
+        AcquireSRWLockShared(&ep->lock);
+        if (ep->closed) {
+            ReleaseSRWLockShared(&ep->lock);
+            errno = EBADF;
+            result = -1;
+            break;
+        }
+        if (ep->len + 1 > pfd_cap) {
+            size_t ncap = ep->len + 1;
+            WSAPOLLFD *np = (WSAPOLLFD *)malloc(ncap * sizeof(WSAPOLLFD));
+            uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
+            if (!np || !nt) {
+                free(np);
+                free(nt);
+                ReleaseSRWLockShared(&ep->lock);
+                errno = ENOMEM;
+                result = -1;
+                break;
+            }
+            if (pfds != stack_pfds) { free(pfds); free(sock_toks); }
+            pfds = np;
+            sock_toks = nt;
+            pfd_cap = ncap;
+        }
+
+        pfds[0].fd = ep->wake_r;
+        pfds[0].events = POLLRDNORM;
+        pfds[0].revents = 0;
+        sock_toks[0] = 0;
+
+        for (size_t i = 0; i < ep->len; i++) {
+            GloWinEpollEntry ent = ep->entries[i];
+            if (glo_win_rfd_is_synthetic(ent.fd)) {
+                GloWinRfdHdr *ch = glo_win_rfd_acquire(ent.fd, GLO_WIN_RFD_NONE);
+                if (!ch) continue;
+                if (ch->kind == GLO_WIN_RFD_EVENTFD) {
+                    GloWinEventFd *efd = (GloWinEventFd *)ch;
+                    AcquireSRWLockShared(&efd->lock);
+                    int is_ready = (efd->counter > 0);
+                    ReleaseSRWLockShared(&efd->lock);
+                    if (is_ready && (ent.events & GLO_EPOLLIN) && ready < maxevents) {
+                        out_events[ready] = GLO_EPOLLIN;
+                        out_tokens[ready] = ent.token;
+                        ready++;
+                    }
+                } else if (ch->kind == GLO_WIN_RFD_TIMERFD) {
+                    GloWinTimerFd *tfd = (GloWinTimerFd *)ch;
+                    AcquireSRWLockShared(&tfd->lock);
+                    int armed = tfd->armed;
+                    int64_t dl = tfd->deadline_ns;
+                    ReleaseSRWLockShared(&tfd->lock);
+                    if (armed) {
+                        if (now_ns >= dl) {
+                            if ((ent.events & GLO_EPOLLIN) && ready < maxevents) {
+                                out_events[ready] = GLO_EPOLLIN;
+                                out_tokens[ready] = ent.token;
+                                ready++;
+                            }
+                        } else if (earliest_timer_ns < 0 || dl < earliest_timer_ns) {
+                            earliest_timer_ns = dl;
+                        }
+                    }
+                }
+                glo_win_rfd_release(ch);
+            } else {
+                short wev = 0;
+                if (ent.events & GLO_EPOLLIN)  wev |= POLLRDNORM;
+                if (ent.events & GLO_EPOLLOUT) wev |= POLLWRNORM;
+                pfds[nfds].fd = (SOCKET)(intptr_t)ent.fd;
+                pfds[nfds].events = wev;
+                pfds[nfds].revents = 0;
+                sock_toks[nfds] = ent.token;
+                nfds++;
+            }
+        }
+        ReleaseSRWLockShared(&ep->lock);
+
+        int poll_ms = 0;
+        if (ready > 0) {
+            poll_ms = 0;
+        } else {
+            int64_t wait_target = -1;
+            if (overall_deadline_ns >= 0) wait_target = overall_deadline_ns;
+            if (earliest_timer_ns >= 0 && (wait_target < 0 || earliest_timer_ns < wait_target)) {
+                wait_target = earliest_timer_ns;
+            }
+            if (wait_target < 0) {
+                poll_ms = -1;
+            } else {
+                int64_t diff_ns = wait_target - now_ns;
+                if (diff_ns <= 0) {
+                    poll_ms = 0;
+                } else {
+                    int64_t ms = (diff_ns + 999999LL) / 1000000LL;
+                    poll_ms = (ms > 2147483647LL) ? 2147483647 : (int)ms;
+                }
+            }
+        }
+
+        /* Only poll sockets if either we need to sleep or there are user sockets to check. */
+        if (ready == 0 || (nfds > 1 && ready < maxevents)) {
+            int prc = WSAPoll(pfds, (ULONG)nfds, poll_ms);
+            if (prc < 0) {
+                errno = glo_wsa_to_errno(WSAGetLastError());
+                result = -1;
+                break;
+            }
+            if (prc > 0) {
+                if (pfds[0].revents & POLLRDNORM) {
+                    glo_win_epoll_drain_wake(ep);
+                }
+                for (size_t k = 1; k < nfds && ready < maxevents; k++) {
+                    short rev = pfds[k].revents;
+                    if (rev == 0) continue;
+                    uint32_t ev = 0;
+                    if (rev & POLLRDNORM) ev |= GLO_EPOLLIN;
+                    if (rev & POLLWRNORM) ev |= GLO_EPOLLOUT;
+                    if (rev & POLLERR)    ev |= GLO_EPOLLERR;
+                    if (rev & POLLHUP)    ev |= GLO_EPOLLHUP;
+                    if (rev & POLLNVAL)   ev |= (GLO_EPOLLERR | GLO_EPOLLHUP);
+                    if (ev != 0) {
+                        out_events[ready] = ev;
+                        out_tokens[ready] = sock_toks[k];
+                        ready++;
+                    }
+                }
+            }
+        }
+
+        if (ready > 0) {
+            result = ready;
+            break;
+        }
+        if (timeout_ms == 0) {
+            result = 0;
+            break;
+        }
+        if (overall_deadline_ns >= 0) {
+            int64_t after_ns = glo_abi_clock_ns(1);
+            if (after_ns >= overall_deadline_ns) {
+                /* Final scan of synthetic EventFd/TimerFd so expirations at deadline aren't dropped. */
+                AcquireSRWLockShared(&ep->lock);
+                if (ep->closed) {
+                    ReleaseSRWLockShared(&ep->lock);
+                    errno = EBADF;
+                    result = -1;
+                    break;
+                }
+                for (size_t i = 0; i < ep->len && ready < maxevents; i++) {
+                    GloWinEpollEntry ent = ep->entries[i];
+                    if (!glo_win_rfd_is_synthetic(ent.fd)) continue;
+                    GloWinRfdHdr *ch = glo_win_rfd_acquire(ent.fd, GLO_WIN_RFD_NONE);
+                    if (!ch) continue;
+                    if (ch->kind == GLO_WIN_RFD_EVENTFD) {
+                        GloWinEventFd *efd = (GloWinEventFd *)ch;
+                        AcquireSRWLockShared(&efd->lock);
+                        int is_r = (efd->counter > 0);
+                        ReleaseSRWLockShared(&efd->lock);
+                        if (is_r && (ent.events & GLO_EPOLLIN)) {
+                            out_events[ready] = GLO_EPOLLIN;
+                            out_tokens[ready] = ent.token;
+                            ready++;
+                        }
+                    } else if (ch->kind == GLO_WIN_RFD_TIMERFD) {
+                        GloWinTimerFd *tfd = (GloWinTimerFd *)ch;
+                        AcquireSRWLockShared(&tfd->lock);
+                        int expired = (tfd->armed && after_ns >= tfd->deadline_ns);
+                        ReleaseSRWLockShared(&tfd->lock);
+                        if (expired && (ent.events & GLO_EPOLLIN)) {
+                            out_events[ready] = GLO_EPOLLIN;
+                            out_tokens[ready] = ent.token;
+                            ready++;
+                        }
+                    }
+                    glo_win_rfd_release(ch);
+                }
+                ReleaseSRWLockShared(&ep->lock);
+                result = ready;
+                break;
+            }
+        }
+    }
+
+    if (pfds != stack_pfds) {
+        free(pfds);
+        free(sock_toks);
+    }
+    glo_win_rfd_release(&ep->hdr);
+    return result;
 #else
     (void)epfd; (void)out_events; (void)out_tokens; (void)maxevents; (void)timeout_ms;
     errno = ENOSYS;
@@ -1783,6 +2741,24 @@ int32_t glo_abi_eventfd_create(uint32_t initval, int32_t nonblocking) {
 #if defined(__linux__)
     int flags = EFD_CLOEXEC | (nonblocking ? EFD_NONBLOCK : 0);
     return (int32_t)eventfd(initval, flags);
+#elif defined(_WIN32)
+    GloWinEventFd *efd = (GloWinEventFd *)calloc(1, sizeof(GloWinEventFd));
+    if (!efd) {
+        errno = ENOMEM;
+        return -1;
+    }
+    efd->hdr.kind = GLO_WIN_RFD_EVENTFD;
+    efd->hdr.refcnt = 1;
+    InitializeSRWLock(&efd->lock);
+    InitializeConditionVariable(&efd->cv);
+    efd->counter = (uint64_t)initval;
+    efd->nonblocking = nonblocking ? 1 : 0;
+    int32_t fd = glo_win_rfd_alloc(&efd->hdr);
+    if (fd < 0) {
+        glo_win_rfd_release(&efd->hdr);
+        return -1;
+    }
+    return fd;
 #else
     (void)initval; (void)nonblocking;
     errno = ENOSYS;
@@ -1793,6 +2769,21 @@ int32_t glo_abi_eventfd_create(uint32_t initval, int32_t nonblocking) {
 int32_t glo_abi_timerfd_create(void) {
 #if defined(__linux__)
     return (int32_t)timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+#elif defined(_WIN32)
+    GloWinTimerFd *tfd = (GloWinTimerFd *)calloc(1, sizeof(GloWinTimerFd));
+    if (!tfd) {
+        errno = ENOMEM;
+        return -1;
+    }
+    tfd->hdr.kind = GLO_WIN_RFD_TIMERFD;
+    tfd->hdr.refcnt = 1;
+    InitializeSRWLock(&tfd->lock);
+    int32_t fd = glo_win_rfd_alloc(&tfd->hdr);
+    if (fd < 0) {
+        glo_win_rfd_release(&tfd->hdr);
+        return -1;
+    }
+    return fd;
 #else
     errno = ENOSYS;
     return -1;
@@ -1806,6 +2797,44 @@ int32_t glo_abi_timerfd_settime(int32_t fd, int32_t abstime, int64_t secs, int64
     spec.it_value.tv_sec = (time_t)secs;
     spec.it_value.tv_nsec = (long)nanos;
     return (int32_t)timerfd_settime(fd, abstime ? TFD_TIMER_ABSTIME : 0, &spec, NULL);
+#elif defined(_WIN32)
+    GloWinTimerFd *tfd = (GloWinTimerFd *)glo_win_rfd_acquire(fd, GLO_WIN_RFD_TIMERFD);
+    if (!tfd) {
+        errno = EBADF;
+        return -1;
+    }
+    int32_t stack_w[16];
+    int32_t *wcopy = stack_w;
+    size_t wlen = 0;
+    AcquireSRWLockExclusive(&tfd->lock);
+    if (tfd->closed) {
+        ReleaseSRWLockExclusive(&tfd->lock);
+        glo_win_rfd_release(&tfd->hdr);
+        errno = EBADF;
+        return -1;
+    }
+    if (secs == 0 && nanos == 0) {
+        tfd->armed = 0;
+        tfd->deadline_ns = 0;
+    } else {
+        int64_t val_ns = secs * 1000000000LL + nanos;
+        tfd->deadline_ns = abstime ? val_ns : (glo_abi_clock_ns(1) + val_ns);
+        tfd->armed = 1;
+    }
+    wlen = tfd->watch_len;
+    if (wlen > 16) {
+        wcopy = (int32_t *)malloc(wlen * sizeof(int32_t));
+    }
+    if (wcopy && wlen > 0) {
+        memcpy(wcopy, tfd->watchers, wlen * sizeof(int32_t));
+    } else {
+        wlen = 0;
+    }
+    ReleaseSRWLockExclusive(&tfd->lock);
+    glo_win_signal_epfds(wcopy, wlen);
+    if (wcopy && wcopy != stack_w) free(wcopy);
+    glo_win_rfd_release(&tfd->hdr);
+    return 0;
 #else
     (void)fd; (void)abstime; (void)secs; (void)nanos;
     errno = ENOSYS;

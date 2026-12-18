@@ -346,6 +346,181 @@ fn main() {
         Pass "warm cache rebuild + execute -> $out"
     }
 
+    # Test 5: Native Windows std::reactor (WSAPoll + EventFd + TimerFd + TCP echo + reactor_pool + .await)
+    Run-Check "native exe: std::reactor (Epoll/EventFd/TimerFd, TCP echo, pool, .await)" {
+        $src = Join-Path $Work "win_reactor.glorious"
+        $exe = Join-Path $Work "win_reactor.exe"
+        @"
+use std::reactor::{
+    ReactorDriver, Epoll, EventFd, TimerFd, EPOLLIN, EBADF,
+    Reactor, AsyncSleep, AsyncIo, sleep_ms, spawn_fiber, run_reactor, run_reactor_pool,
+    SendAsyncTask, send_async_task, monotonic_now_ns
+};
+use std::time::{Sleep, Clock};
+use std::net::{Net, TcpListener, TcpStream, SocketAddr, IpAddr, Ipv4Addr, Shutdown};
+use std::task::{Task, spawn_task, join2};
+use std::thread::{spawn_os, join_os};
+use std::c::{malloc, free};
+use std::intrinsics::{ptr_read, ptr_write};
+use std::vec::{Vec};
+
+extern "C" {
+    fn glo_abi_epoll_create() -> i32;
+    fn glo_abi_epoll_wait(epfd: i32, evs: usize, toks: usize, maxevents: i32, timeout_ms: i32) -> i32;
+    fn glo_abi_reactor_write(fd: i32, buf: usize, n: usize) -> isize;
+    fn glo_abi_close(fd: i32) -> i32;
+    fn glo_abi_sleep_ns(secs: i64, nanos: i64);
+    fn __errno_location() -> usize;
+}
+
+fn main() {
+    // 1. Direct Epoll + EventFd + TimerFd + EBADF validation
+    let mut drv = match(ReactorDriver::try_new()) { Ok(d) => d, Err(_) => abort("drv") };
+    let bad_neg = match(ReactorDriver::try_register_fd(&mut drv, 0i32 - 1i32, EPOLLIN)) {
+        Ok(_) => false,
+        Err(e) => e.code == EBADF
+    };
+    let bad_closed = match(ReactorDriver::try_register_fd(&mut drv, 999999i32, EPOLLIN)) {
+        Ok(_) => false,
+        Err(e) => e.code == EBADF
+    };
+    assert(bad_neg and { bad_closed });
+
+    let ep = match(Epoll::new()) { Ok(e) => e, Err(_) => abort("ep") };
+    let efd = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => abort("efd") };
+    let tfd = match(TimerFd::new()) { Ok(t) => t, Err(_) => abort("tfd") };
+    assert(match(Epoll::add(&ep, EventFd::as_raw_fd(&efd), EPOLLIN, 777u64)) { Ok(_) => true, Err(_) => false });
+    assert(match(EventFd::notify(&efd, 5u64)) { Ok(_) => true, Err(_) => false });
+    let evs = match(Epoll::wait(&ep, 4usize, 500i32)) { Ok(v) => v, Err(_) => abort("wait") };
+    assert(Vec::len(&evs) == 1 and { (*Vec::index(&evs, 0)).token == 777u64 });
+    let drained = match(EventFd::drain(&efd)) { Ok(n) => n, Err(_) => abort("drain") };
+    assert(drained == 5u64);
+    discard(TimerFd::arm_abs_ns(&tfd, monotonic_now_ns() + 5000000));
+    discard(TimerFd::disarm(&tfd));
+
+    // 2. Concurrent TCP echo + postfix .await inside run_reactor
+    let echoed = run_reactor(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let listener = match(TcpListener::bind("127.0.0.1:0")) { Ok(l) => l, Err(_) => abort("bind") };
+        let port = match(TcpListener::local_addr(&listener)) { Ok(a) => SocketAddr::port(a), Err(_) => abort("local") };
+        let srv_task = spawn_task {
+            let l = listener;
+            let (mut cs, _peer) = match(TcpListener::accept(&l)) { Ok(p) => p, Err(_) => abort("acc") };
+            let req = match(TcpStream::read(&mut cs, 64usize)) { Ok(b) => b, Err(_) => abort("srd") };
+            assert(match(TcpStream::write_all(&mut cs, &req)) { Ok(_) => true, Err(_) => false });
+            discard(TcpStream::shutdown(&cs, Shutdown::Both));
+            Vec::len(&req) as i64
+        };
+        let client_task = spawn_task {
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            let mut s = match(TcpStream::connect_addr(addr)) { Ok(x) => x, Err(_) => abort("conn") };
+            let msg = String::from("win-reactor-echo").into_bytes();
+            let n = Vec::len(&msg);
+            assert(match(TcpStream::write_all(&mut s, &msg)) { Ok(_) => true, Err(_) => false });
+            let got = match(TcpStream::read_exact(&mut s, n)) { Ok(b) => b, Err(_) => abort("rd") };
+            let txt = match(String::from_utf8(got)) { Ok(t) => t, Err(_) => abort("utf8") };
+            assert(txt.as_str() == "win-reactor-echo");
+            discard(TcpStream::shutdown(&s, Shutdown::Both));
+            n as i64
+        };
+        let (s_len, c_len) = join2(srv_task, client_task);
+        let aw = spawn_task { sleep_ms(10u64); 42 }.await;
+        assert(s_len == 16 and { aw == 42 });
+        c_len
+    });
+    assert(echoed == 16);
+
+    // 3. Multi-threaded reactor pool (2 worker threads x 4 concurrent sleeps)
+    let mut ptasks: Vec<SendAsyncTask<i64>> = Vec::new();
+    let mut i = 1;
+    while({ i <= 8 }) {
+        let v = i;
+        Vec::push(&mut ptasks, send_async_task(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+            sleep_ms(30u64);
+            v * 10
+        }));
+        i = i + 1
+    };
+    let pres = run_reactor_pool(2usize, ptasks);
+    let mut psum = 0;
+    let mut j = 0usize;
+    while({ j < Vec::len(&pres) }) { psum = psum + *Vec::index(&pres, j); j = j + 1usize };
+    assert(psum == 360);
+
+    // 4. Regression: closing EventFd before Epoll::delete detaches it so reused FD slots cannot be hijacked
+    let ep2 = match(Epoll::new()) { Ok(e) => e, Err(_) => abort("ep2") };
+    let efd1 = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => abort("efd1") };
+    assert(match(Epoll::add(&ep2, EventFd::as_raw_fd(&efd1), EPOLLIN, 111u64)) { Ok(_) => true, Err(_) => false });
+    discard(efd1);
+    let efd2 = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => abort("efd2") };
+    assert(match(EventFd::notify(&efd2, 1u64)) { Ok(_) => true, Err(_) => false });
+    let stale_evs = match(Epoll::wait(&ep2, 4usize, 0i32)) { Ok(v) => v, Err(_) => abort("stale_wait") };
+    assert(Vec::len(&stale_evs) == 0);
+    assert(match(Epoll::add(&ep2, EventFd::as_raw_fd(&efd2), EPOLLIN, 222u64)) { Ok(_) => true, Err(_) => false });
+    let new_evs = match(Epoll::wait(&ep2, 4usize, 500i32)) { Ok(v) => v, Err(_) => abort("new_wait") };
+    assert(Vec::len(&new_evs) == 1 and { (*Vec::index(&new_evs, 0)).token == 222u64 });
+    discard(EventFd::drain(&efd2));
+
+    // 5. Regression: cross-thread wakeup stress (no wake_pending wedge)
+    let ep3 = match(Epoll::new()) { Ok(e) => e, Err(_) => abort("ep3") };
+    let efd3 = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => abort("efd3") };
+    let efd3_raw = EventFd::as_raw_fd(&efd3);
+    assert(match(Epoll::add(&ep3, efd3_raw, EPOLLIN, 333u64)) { Ok(_) => true, Err(_) => false });
+    let notifier = spawn_os(fn() -> i64 {
+        let mut n = 0;
+        unsafe {
+            let buf = malloc(8usize);
+            ptr_write(buf, 32, 1);
+            ptr_write(buf + 4usize, 32, 0);
+            while({ n < 64 }) {
+                let w = glo_abi_reactor_write(efd3_raw, buf, 8usize);
+                assert(w == 8isize);
+                if(n % 4 == 0) { glo_abi_sleep_ns(0, 1000000) };
+                n = n + 1
+            };
+            free(buf)
+        };
+        n
+    });
+    let mut got_wakes = 0u64;
+    while({ got_wakes < 64u64 }) {
+        let wevs = match(Epoll::wait(&ep3, 4usize, 2000i32)) { Ok(v) => v, Err(_) => abort("xthread_wait") };
+        assert(Vec::len(&wevs) >= 1 and { (*Vec::index(&wevs, 0)).token == 333u64 });
+        let d = match(EventFd::drain(&efd3)) { Ok(v) => v, Err(_) => abort("xthread_drain") };
+        got_wakes = got_wakes + d
+    };
+    assert(join_os(notifier) == 64);
+
+    // 6. Regression: closing epfd from another thread wakes blocked epoll_wait(..., -1) with EBADF
+    let ep4 = unsafe { glo_abi_epoll_create() };
+    assert(ep4 >= 0i32);
+    let waiter = spawn_os(fn() -> i64 {
+        unsafe {
+            let evb = malloc(16usize);
+            let tkb = malloc(32usize);
+            let rc = glo_abi_epoll_wait(ep4, evb, tkb, 4i32, 0i32 - 1i32);
+            let err = ptr_read<i64>(__errno_location(), 32);
+            free(evb);
+            free(tkb);
+            if(rc < 0i32) { err } else { 0 }
+        }
+    });
+    unsafe {
+        glo_abi_sleep_ns(0, 25000000);
+        assert(glo_abi_close(ep4) == 0i32)
+    };
+    assert(join_os(waiter) == EBADF);
+
+    println((String::from("win-reactor-ok echoed=") + echoed + " pool=" + psum + " wakes=" + (got_wakes as i64)).as_str())
+}
+"@ | Set-Content -Encoding UTF8 $src
+        & $Glorious native $src -o $exe --library $LibDir --stats
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) { throw "reactor native compile failed (exit=$LASTEXITCODE)" }
+        $out = (& $exe | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "reactor exe exited with $LASTEXITCODE" }
+        if ($out -ne "win-reactor-ok echoed=16 pool=360 wakes=64") { throw "unexpected reactor stdout: '$out'" }
+        Pass "native exe std::reactor (Epoll/EventFd/TimerFd/TCP/.await/pool/regressions) -> $out"
+    }
+
     Write-Host "`n--- [3] End-to-end glorious-build.exe package (native C + embed + for + Debug + +=) ---"
 
     Run-Check "glorious-build.exe run & test on multi-file native+embed package" {
@@ -487,7 +662,8 @@ fn main() {
             throw "docs/site/install.ps1 and tests/release/install.ps1 are out of sync!"
         }
 
-        & pwsh -NoProfile -ExecutionPolicy Bypass -File $siteInst -DryRun -NoModifyPath | Out-Null
+        $psBin = if (Get-Command pwsh -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
+        & $psBin -NoProfile -ExecutionPolicy Bypass -File $siteInst -DryRun -NoModifyPath | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "install.ps1 -DryRun failed (exit=$LASTEXITCODE)" }
 
         # Build a local zip matching the CI release layout and install into an isolated GloriousHome
@@ -505,7 +681,7 @@ fn main() {
         Set-Content -LiteralPath "$zipFile.sha256" -Value "$zipHash  glorious-windows-x86_64.zip" -Encoding ASCII
 
         $fakeHome = Join-Path $Work "glorious-home"
-        & pwsh -NoProfile -ExecutionPolicy Bypass -File $siteInst -FromLocal $zipFile -GloriousHome $fakeHome -NoModifyPath
+        & $psBin -NoProfile -ExecutionPolicy Bypass -File $siteInst -FromLocal $zipFile -GloriousHome $fakeHome -NoModifyPath
         if ($LASTEXITCODE -ne 0) { throw "install.ps1 -FromLocal failed (exit=$LASTEXITCODE)" }
 
         foreach ($tool in $toolEntries) {
