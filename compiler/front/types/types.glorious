@@ -116,26 +116,14 @@ fn tuple_text() -> String {
             };
             push_parts(&mut out, (
                 (
-                    "impl",
-                    &gen,
-                    " Tuple for ",
-                    &t,
-                    " { type Nested = ",
-                    &nest,
-                    "; fn nest(t: ",
-                    &t,
-                    ") -> ",
-                    &nest, " { ", &nb, " } fn flatten(n: ", &nest, ") -> ", &t, " { ", &fb, " } }\n"
+                    "impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ",
+                    &t, ") -> ", &nest, " { ", &nb, " } fn flat(n: ", &nest, ") -> ", &t, " { ",
+                    &fb, " } }\n"
                 ),
                 (
-                    "impl<",
-                    &wr,
-                    "> CallNested<",
-                    &nest,
-                    "> for fn(",
-                    &jp,
-                    ") -> R { type Output = R; fn call_nested(f: &fn(",
-                    &jp, ") -> R, args: ", &nest, ") -> R { ", &cb, " } }\n"
+                    "impl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest,
+                    "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest,
+                    ") -> R { ", &cb, " } }\n"
                 ),
                 (
                     "impl<",
@@ -144,33 +132,34 @@ fn tuple_text() -> String {
                     &t,
                     " { type Out = ",
                     &pushed,
-                    "; fn push_elem(t: ",
-                    &t,
-                    ", x: TX) -> ", &pushed, " { ", &pub_, " } }\n"
+                    "; fn push(t: ",
+                    &t, ", x: TX) -> ", &pushed, " { ", &pub_, " } }\n"
                 ),
                 (
-                    "impl<",
-                    &wtx,
-                    "> Prepend<TX> for ",
-                    &t,
-                    " { type Out = ",
-                    &prepended,
-                    "; fn prepend_elem(x: TX, t: ",
-                    &t, ") -> ", &prepended, " { ", &prb, " } }\n"
+                    "impl<", &wtx, "> Prepend<TX> for ", &t, " { type Out = ", &prepended,
+                    "; fn prepend(x: TX, t: ", &t, ") -> ", &prepended, " { ", &prb, " } }\n"
+                )
+            ));
+            if(n > 0) {
+                let rest = map_n(n - 1) { i => String::from(names[i + 1]) };
+                let rt = tuple_of(&rest);
+                let vrest = map_n(n - 1) { i => clone(&vs[i + 1]) };
+                let vrt = tuple_of(&vrest);
+                let sb = "let " + &vt + " = t; (v0, " + &vrt + ")";
+                push_parts(&mut out, (
+                    "impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt,
+                    "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { ", &sb, " } }\n"
+                ))
+            };
+            push_parts(&mut out, (
+                (
+                    "impl<", &wf, ", TE: EffectRow> Apply<TF, TO> for ", &t, " where TF: Fn<", &t,
+                    ", Output = TO, Effects = TE> { type Effects = TE; fn apply_parts(f: &TF, t: ",
+                    &t, ") -> TO / TE { ", &ab, " } }\n"
                 ),
                 (
-                    "impl<",
-                    &wf,
-                    "> ApplyParts<TF, TO> for ",
-                    &t,
-                    " where TF: Fn<(",
-                    &jp,
-                    "), Output = TO, Effects = {}> { fn apply_parts(f: &TF, t: ",
-                    &t, ") -> TO { ", &ab, " } }\n"
-                ),
-                (
-                    "impl<", &wf, "> ApplyPartsWaiting<TF, TO> for ", &t, " where TF: Fn<(", &jp,
-                    "), Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ",
+                    "impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t,
+                    ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ",
                     &t, ") -> TO / {std::thread::Threads} { ", &ab, " } }\n"
                 )
             ))
