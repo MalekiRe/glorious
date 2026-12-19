@@ -15,14 +15,16 @@ pub use model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT
     K_BLOCK_FN};
 pub use model::{H_NAME, H_DECLARED, H_USE, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
 pub use model::{P_LOAD, P_RESOLVE, P_ALIAS, P_CHECK, P_ELAB};
-pub use load::{read_program, read_program_cached, read_program_ext, read_program_synth};
+pub use load::{read_program, read_program_cached, read_program_ext, read_program_synth,
+    read_program_full, read_program_synth_full};
 
+use std::intrinsics::{os_available_parallelism};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Kind, Tree, each_kid, own_has_text};
 use model::{new_program, space_of, dglobal, ftree};
 use scope::{gather, declare, scope_of, unit_order, find_cycle, no_at, error};
-use body::{module_items, file_items_in_module};
+use body::{file_items_in_module, par_walk_modules, merge_body_out};
 
 pub fn load(path: &str, library: &str) -> Program / {std::host::FileRead} {
     resolve(read_program(path, library))
@@ -40,19 +42,60 @@ pub fn resolve(files: Vec<File>) -> Program {
     gather(&mut p); declare(&mut p);
     for(0..p.decls.len()) {
         k =>
-            let key = "" + dglobal(&p, k) + "#" + space_of(p.decls[k].kind);
-            if(HashMap::get(&p.by_global, &key).is_none()) {
-                HashMap::insert(&mut p.by_global, key, k);
-                ()
+            let dk = p.decls[k].kind;
+            if(dk != K_FIELD and { dk != K_MODULE }) {
+                let key = "" + dglobal(&p, k) + "#" + space_of(dk);
+                if(HashMap::get(&p.by_global, &key).is_none()) {
+                    HashMap::insert(&mut p.by_global, key, k); ()
+                };
             };
     };
-    let order = unit_order(&p);
+    let (order, pre_errs) = (unit_order(&p), p.errors.len());
+    let (mut err_ends, mut work, mut work_slot): (Vec<usize>, Vec<usize>, Vec<usize>) = (
+        Vec::with_capacity(order.len()), Vec::new(), Vec::filled(order.len(), NO)
+    );
     for(0..order.len()) {
         k =>
-            let m = order[k]; scope_of(&mut p, m); let file = p.modules[m].file;
+            let m = order[k]; scope_of(&mut p, m);
+            Vec::push(&mut err_ends, p.errors.len());
+            let file = p.modules[m].file;
             if(m != 0 and { file != NO } and { not(p.files[file].library) }) {
-                module_items(&mut p, m)
+                work_slot[k] = work.len(); Vec::push(&mut work, m)
             };
+    };
+    let par = os_available_parallelism() > 1i64 and { work.len() >= 2 };
+    let mut outs = par_walk_modules(&p, &work, 0, work.len(), par);
+    if(p.errors.len() == pre_errs) {
+        Vec::reverse(&mut outs);
+        while({ outs.len() > 0 }) {
+            if(Vec::pop(&mut outs)) { out => let _ = merge_body_out(&mut p, out, true); () };
+        }
+    } else {
+        let mut scope_errs = replace(&mut p.errors, Vec::new());
+        let mut body_errs: Vec<Vec<NameError>> = Vec::with_capacity(outs.len());
+        Vec::reverse(&mut outs);
+        while({ outs.len() > 0 }) {
+            if(Vec::pop(&mut outs)) {
+                out => Vec::push(&mut body_errs, merge_body_out(&mut p, out, false))
+            };
+        };
+        Vec::reverse(&mut scope_errs);
+        let mut taken = 0usize;
+        while({ taken < pre_errs and { scope_errs.len() > 0 } }) {
+            if(Vec::pop(&mut scope_errs)) { e => Vec::push(&mut p.errors, e) };
+            taken = taken + 1
+        };
+        for(0..order.len()) {
+            k =>
+                while({ taken < err_ends[k] and { scope_errs.len() > 0 } }) {
+                    if(Vec::pop(&mut scope_errs)) { e => Vec::push(&mut p.errors, e) };
+                    taken = taken + 1
+                };
+                if(work_slot[k] != NO) {
+                    let be = replace(&mut body_errs[work_slot[k]], Vec::new());
+                    Vec::append(&mut p.errors, be)
+                };
+        }
     };
     if(find_cycle(&p)) { msg => let at = no_at(0); error(&mut p, &at, 0, 0, msg, P_RESOLVE) };
     declared_twice(&mut p); sort_refs(&mut p); p
@@ -69,42 +112,37 @@ pub fn resolve_library_file(p: &mut Program, file: usize) {
 fn bare(t: &Tree) -> Bool {
     let mut hit = false;
     each_kid(t, 0) {
-        n =>
-            if(not(hit) and { Tree::kind(t, n) == Kind::Attr } and { own_has_text(t, n, "!") }
-                and { not(own_has_text(t, n, "::")) }
-                and {
-                    own_has_text(t, n, "no_std") or { own_has_text(t, n, "no_implicit_prelude") }
-                }) { hit = true };
+        n => if(not(hit) and { Tree::kind(t, n) == Kind::Attr } and { own_has_text(t, n, "!") }
+            and { not(own_has_text(t, n, "::")) }
+            and { own_has_text(t, n, "no_std") or { own_has_text(t, n, "no_implicit_prelude") } }) {
+            hit = true
+        };
     };
     hit
 }
 
 fn declared_twice(p: &mut Program) {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<String, Bool> = HashMap::new();
     for(0..p.decls.len()) {
         k =>
             let (kind, file) = (p.decls[k].kind, p.decls[k].file);
-            let what: i64 = if(kind == K_FN) { 1 }
+            let what: i64 = if(file == NO) { 0 }
+            else if(kind == K_FN) { 1 }
             else if(kind == K_TYPE) {
-                if(file != NO
-                    and { Tree::kind(ftree(p, file), p.decls[k].node) == Kind::TypeAlias }) { 2 }
-                else { 3 }
-            }
-            else if(kind == K_TRAIT) { 4 } else { 0 };
-            if(what != 0 and { file != NO }) {
+                if(Tree::kind(ftree(p, file), p.decls[k].node) == Kind::TypeAlias) { 2 } else { 3 }
+            } else if(kind == K_TRAIT) { 4 } else { 0 };
+            if(what != 0) {
                 let key = "" + dglobal(p, k) + "#" + what;
                 if(HashMap::contains_key(&seen, &key)) {
-                    let (g, s, e, at) = (
-                        clone(dglobal(p, k)),
-                        p.decls[k].start,
-                        p.decls[k].end,
-                        no_at(file)
-                    );
                     let (label, phase) = if(what == 1) { ("function `", P_ELAB) }
                     else if(what == 2) { ("type alias `", P_ALIAS) }
                     else if(what == 3) { ("type `", P_CHECK) } else { ("trait `", P_CHECK) };
-                    error(p, &at, s, e, "" + label + &g + "` is declared twice", phase)
-                } else { HashMap::insert(&mut seen, key, k); () }
+                    let (at, s, e) = (no_at(file), p.decls[k].start, p.decls[k].end);
+                    error(
+                        p, &at, s, e, "" + label + dglobal(p, k).as_str() + "` is declared twice",
+                        phase
+                    )
+                } else { HashMap::insert(&mut seen, key, true); () }
             };
     }
 }
@@ -117,8 +155,7 @@ pub fn said(p: &Program) -> Vec<String> {
     let chosen = checked_errors(p);
     if(chosen.len() == 0) {
         match(find_idx(p.errors.len()) { k => p.errors[k].phase == P_ELAB }) {
-            Some(k) => Vec::from_array([render(p, &p.errors[k])]),
-            None => Vec::new()
+            Some(k) => Vec::from_array([render(p, &p.errors[k])]), None => Vec::new()
         }
     } else {
         let mut keys = map_n(chosen.len()) {
@@ -152,9 +189,8 @@ fn checked_errors(p: &Program) -> Vec<usize> {
             let e = &p.errors[k];
             if(e.phase == P_CHECK) {
                 any = true;
-                if(e.body == NO) { Vec::push(&mut out, k) } else {
-                    if(first[e.body] == NO) { first[e.body] = k };
-                }
+                if(e.body == NO) { Vec::push(&mut out, k) }
+                else { if(first[e.body] == NO) { first[e.body] = k }; }
             };
     };
     if(any) {
