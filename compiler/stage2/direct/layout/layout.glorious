@@ -1,8 +1,7 @@
 // Inline Core layout lowering, export/GPU attribute parsing, literal decoders,
 // and diagnostic helpers (`stage2::direct::layout`).
 
-use std::intrinsics::{f64_narrow, f64_of_decimal, int_or, int_shl, int_wrapping_add,
-    int_wrapping_mul, int_xor};
+use std::intrinsics::{int_or, int_shl, int_wrapping_add, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::front::lex::{Kind as TokenKind, digit_of};
@@ -19,6 +18,7 @@ use crate::stage2::core::{Span, empty, Atom, IntOp, Rhs, MemOp, Pat, Tm, Sig, Pr
     GPU_FLAG_NOUNROLL, GPU_FLAG_THREADED, GPU_FLAG_NOTHREADED};
 use crate::stage2::lower::{Types, Ty, intern, ctor_fields_of, NO, Cache, lay_of, reaches, freeze_ty,
     undecided, boxes_of};
+use crate::stage2::comptime::{ct_parse_float, ct_parse_char, ct_unescape_bytes};
 use super::anf::{LowerDiag, LowerErr, abort_lower_diag};
 
 // ---------------------------------------------------------------- diagnostics
@@ -57,9 +57,7 @@ pub fn classify_lower_diag(msg: &str) -> (&'static str, &'static str) {
     } else if(msg.contains("no `main` function") or { msg.contains("fn without body") }
         or { msg.contains("std::reflect") }) {
         ("E0505", "define a top-level `fn main()`, or pass `--lib` when compiling a library module")
-    } else {
-        ("E0500", "")
-    }
+    } else { ("E0500", "") }
 }
 
 pub fn abort_span(file: usize, start: usize, end: usize, msg: String) -> ! / {LowerErr} {
@@ -75,8 +73,7 @@ pub fn abort_span(file: usize, start: usize, end: usize, msg: String) -> ! / {Lo
 }
 pub fn abort_lower(msg: String) -> ! / {LowerErr} { abort_span(NAMES_NO, 0, 0, msg) }
 pub fn abort_at(p: &Source, file: usize, byte: usize, msg: String) -> ! / {LowerErr} {
-    let f = if(file < p.files.len()) { file } else { NAMES_NO };
-    abort_span(f, byte, byte, msg)
+    abort_span(if(file < p.files.len()) { file } else { NAMES_NO }, byte, byte, msg)
 }
 
 // ---------------------------------------------------------------- hashing, syntax, HIR & scalar helpers
@@ -115,20 +112,9 @@ pub fn tbl_find<'a, T: Use<[0, *]>>(key: &str, xs: &[(&'a str, T)]) -> Option<T>
 
 pub fn scalar_bits(name: &str) -> Option<i128> {
     let t = [
-        ("i8", 8i128),
-        ("i16", 16i128),
-        ("i32", 32i128),
-        ("isize", 64i128),
-        ("f64", 64i128),
-        ("i128", 128i128),
-        ("u8", -8i128),
-        ("u16", -16i128),
-        ("u32", -32i128),
-        ("f32", -32i128),
-        ("char", -32i128),
-        ("u64", -64i128),
-        ("usize", -64i128),
-        ("u128", -128i128)
+        ("i8", 8i128), ("i16", 16i128), ("i32", 32i128), ("isize", 64i128), ("f64", 64i128),
+        ("i128", 128i128), ("u8", -8i128), ("u16", -16i128), ("u32", -32i128), ("f32", -32i128),
+        ("char", -32i128), ("u64", -64i128), ("usize", -64i128), ("u128", -128i128)
     ];
     tbl_find(name, fixed_slice(&t))
 }
@@ -156,12 +142,9 @@ pub fn lower_int_op(op: &str) -> Option<IntOp> {
 }
 pub fn lower_int_cmp(op: &str) -> Option<(IntOp, Bool, Bool)> {
     let t = [
-        ("<", (IntOp::Lt, false, false)),
-        ("==", (IntOp::Eq, false, false)),
-        (">", (IntOp::Lt, true, false)),
-        ("<=", (IntOp::Lt, true, true)),
-        (">=", (IntOp::Lt, false, true)),
-        ("!=", (IntOp::Eq, false, true))
+        ("<", (IntOp::Lt, false, false)), ("==", (IntOp::Eq, false, false)),
+        (">", (IntOp::Lt, true, false)), ("<=", (IntOp::Lt, true, true)),
+        (">=", (IntOp::Lt, false, true)), ("!=", (IntOp::Eq, false, true))
     ];
     tbl_find(op, fixed_slice(&t))
 }
@@ -170,18 +153,16 @@ pub fn lower_int_cmp(op: &str) -> Option<(IntOp, Bool, Bool)> {
 
 pub fn u128_to_i128_bits(v: u128) -> i128 {
     let half = 170141183460469231731687303715884105728u128;
-    if(v < half) { v as i128 } else {
-        ((v - half) as i128 - 170141183460469231731687303715884105727i128) - 1i128
-    }
+    if(v < half) { v as i128 }
+    else { ((v - half) as i128 - 170141183460469231731687303715884105727i128) - 1i128 }
 }
 pub fn parse_int_lit(s: &str) -> i128 {
     let (b, mut neg, mut i, mut base) = (s.as_bytes(), false, 0, 10u128);
     if(b.len() > 0 and { int(b[0]) == 45 }) { neg = true; i = 1 };
     if(i + 1 < b.len() and { int(b[i]) == 48 }) {
         let nxt = int(b[i + 1]);
-        if(nxt == 120 or { nxt == 88 }) { base = 16u128; i = i + 2 } else {
-            if(nxt == 98 or { nxt == 66 }) { base = 2u128; i = i + 2 };
-        }
+        if(nxt == 120 or { nxt == 88 }) { base = 16u128; i = i + 2 }
+        else { if(nxt == 98 or { nxt == 66 }) { base = 2u128; i = i + 2 }; }
     };
     let (mut v, mut going) = (0u128, true);
     while({ going and { i < b.len() } }) {
@@ -199,128 +180,11 @@ pub fn parse_int_lit(s: &str) -> i128 {
         int_wrapping_add(int_xor(v, 340282366920938463463374607431768211455u128), 1u128)
     } else { v })
 }
-pub fn parse_float_lit(s: &str, mut neg: Bool, is_f32: Bool) -> i128 {
-    let (b, mut i) = (s.as_bytes(), 0);
-    if(b.len() > 0 and { int(b[0]) == 45 }) { neg = not(neg); i = 1 };
-    let end = if(s.ends_with("f32") or { s.ends_with("f64") }) { b.len() - 3 } else { b.len() };
-    let (mut digits, mut in_frac, mut frac_digits, mut extra_exp) = (0, false, 0, 0);
-    while({ i < end and { int(b[i]) != 101 } and { int(b[i]) != 69 } }) {
-        let c = int(b[i]);
-        if(c >= 48 and { c <= 57 }) {
-            let d = c - 48;
-            if(digits < 922337203685477580) {
-                if(digits != 0 or { d != 0 }) { digits = digits * 10 + d };
-                if(in_frac) { frac_digits = frac_digits + 1 };
-            }
-            else { if(not(in_frac)) { extra_exp = extra_exp + 1 }; }
-        } else { if(c == 46) { in_frac = true }; };
-        i = i + 1
-    };
-    let mut exp_val = 0;
-    if(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
-        i = i + 1; let mut exp_neg = false;
-        if(i < end and { int(b[i]) == 45 }) { exp_neg = true; i = i + 1 } else {
-            if(i < end and { int(b[i]) == 43 }) { i = i + 1 };
-        };
-        for(i..end) {
-            k =>
-                let c = int(b[k]);
-                if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) {
-                    exp_val = exp_val * 10 + (c - 48)
-                };
-        };
-        if(exp_neg) { exp_val = 0 - exp_val };
-    };
-    let mut bits = if(digits == 0) { 0 } else {
-        f64_of_decimal(digits, exp_val + extra_exp - frac_digits)
-    };
-    if(is_f32) {
-        bits = f64_narrow(bits, 0);
-        (if(neg) { int_xor(bits, 2147483648) } else { bits }) as i128
-    }
-    else { (if(neg) { int_xor(bits, -9223372036854775808) } else { bits }) as i128 }
+pub fn parse_float_lit(s: &str, neg: Bool, is_f32: Bool) -> i128 {
+    ct_parse_float(s, neg, is_f32) as i128
 }
-pub fn push_utf8_cp(out: &mut Vec<u8>, cp: i64) {
-    if(cp < 128) { Vec::push(out, cp as u8) }
-    else if(cp < 2048) {
-        Vec::push(out, (192 + cp / 64) as u8);
-        Vec::push(out, (128 + cp % 64) as u8)
-    }
-    else if(cp < 65536) {
-        Vec::push(out, (224 + cp / 4096) as u8);
-        Vec::push(out, (128 + (cp / 64) % 64) as u8);
-        Vec::push(out, (128 + cp % 64) as u8)
-    }
-    else {
-        Vec::push(out, (240 + cp / 262144) as u8);
-        Vec::push(out, (128 + (cp / 4096) % 64) as u8);
-        Vec::push(out, (128 + (cp / 64) % 64) as u8);
-        Vec::push(out, (128 + cp % 64) as u8)
-    }
-}
-pub fn decode_escape(b: &[u8], i: usize, end: usize) -> (i64, usize, Bool) {
-    let n = int(b[i + 1]);
-    if(n == 110) { (10, i + 2, false) }
-    else if(n == 114) { (13, i + 2, false) }
-    else if(n == 116) { (9, i + 2, false) }
-    else if(n == 48) { (0, i + 2, false) }
-    else if(n == 120 and { i + 3 < end }) {
-        let (h1, h2) = (digit_of(int(b[i + 2])), digit_of(int(b[i + 3])));
-        if(h1 < 16 and { h2 < 16 }) { (h1 * 16 + h2, i + 4, false) } else { (n, i + 2, false) }
-    }
-    else if(n == 117 and { i + 2 < end } and { int(b[i + 2]) == 123 }) {
-        let (mut k, mut cp) = (i + 3, 0);
-        while({ k < end and { int(b[k]) != 125 } }) {
-            let hv = digit_of(int(b[k]));
-            if(hv < 16) { cp = cp * 16 + hv };
-            k = k + 1
-        };
-        (cp, if(k < end) { k + 1 } else { end }, true)
-    } else { (n, i + 2, false) }
-}
-pub fn parse_char_lit(raw: &str) -> i128 {
-    let (b, mut i) = (raw.as_bytes(), 0);
-    if(b.len() > 0 and { int(b[0]) == 98 }) { i = 1 };
-    if(i < b.len() and { int(b[i]) == 39 }) { i = i + 1 };
-    if(i >= b.len()) { return(0i128, @parse_char_lit) };
-    if(int(b[i]) == 92 and { i + 1 < b.len() }) {
-        return(decode_escape(b, i, b.len()).0 as i128, @parse_char_lit)
-    };
-    let c0 = int(b[i]);
-    if(c0 < 128) { c0 as i128 }
-    else if(c0 < 224 and { i + 1 < b.len() }) { ((c0 - 192) * 64 + (int(b[i + 1]) - 128)) as i128 }
-    else if(c0 < 240 and { i + 2 < b.len() }) {
-        ((c0 - 224) * 4096 + (int(b[i + 1]) - 128) * 64 + (int(b[i + 2]) - 128)) as i128
-    }
-    else if(i + 3 < b.len()) {
-        ((c0 - 240) * 262144 + (int(b[i + 1]) - 128) * 4096 + (int(b[i + 2]) - 128) * 64
-            + (int(b[i + 3]) - 128)) as i128
-    }
-    else { c0 as i128 }
-}
-pub fn unescape_str(raw: &str) -> Vec<u8> {
-    let (b, mut out) = (raw.as_bytes(), Vec::new());
-    if(b.len() >= 3 and { int(b[0]) == 114 }) {
-        let (mut hashes, mut i) = (0, 1);
-        while({ i < b.len() and { int(b[i]) == 35 } }) { hashes = hashes + 1; i = i + 1 };
-        if(i < b.len() and { int(b[i]) == 34 }) { i = i + 1 };
-        let end = if(b.len() >= i + 1 + hashes) { b.len() - 1 - hashes } else { b.len() };
-        for(i..end) { k => Vec::push(&mut out, b[k]) }
-    } else {
-        let (mut i, end) = (
-            if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 },
-            if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() }
-        );
-        while({ i < end }) {
-            if(int(b[i]) == 92 and { i + 1 < end }) {
-                let (cp, nxt, is_u) = decode_escape(b, i, end);
-                if(is_u) { push_utf8_cp(&mut out, cp) } else { Vec::push(&mut out, cp as u8) };
-                i = nxt
-            } else { Vec::push(&mut out, b[i]); i = i + 1 }
-        }
-    };
-    out
-}
+pub fn parse_char_lit(raw: &str) -> i128 { ct_parse_char(raw) as i128 }
+pub fn unescape_str(raw: &str) -> Vec<u8> { ct_unescape_bytes(raw) }
 pub fn marker_bytes(tag: &str) -> Vec<u8> {
     let bs = tag.as_bytes();
     let mut out = Vec::with_capacity(bs.len() + 1);
@@ -346,13 +210,11 @@ pub fn parse_uint_opt(s: &str) -> Option<usize> {
 pub fn pat_tys(p: &Program, t: &Types, q: usize, ty: usize, out: &mut Vec<usize>) {
     match(p.pats[q]) {
         Pat::Bind => Vec::push(out, ty),
-        Pat::Ctor(tag, ps) =>
-            if(ctor_fields_of(t, tag, ty)) {
-                fs =>
-                    for(0..(if(ps.len < fs.len()) { ps.len } else { fs.len() })) {
-                        k => pat_tys(p, t, p.nums[ps.start + k], fs[k], out)
-                    }
-            };,
+        Pat::Ctor(tag, ps) => if(ctor_fields_of(t, tag, ty)) {
+            fs =>
+                let n = if(ps.len < fs.len()) { ps.len } else { fs.len() };
+                for(0..n) { k => pat_tys(p, t, p.nums[ps.start + k], fs[k], out) }
+        };,
         _ => ()
     }
 }
@@ -370,15 +232,11 @@ pub fn tm_lays(p: &Program, mut tm: usize, out: &mut Vec<usize>) {
         match(p.tms[tm]) {
             Tm::CellL(l, _, _, _) => Vec::push(out, l.lay),
             Tm::CellTailL(l, _, _) => Vec::push(out, l.lay),
-            Tm::Mem(op, _, _) =>
-                match(op) {
-                    MemOp::LoadL(l) => Vec::push(out, l),
-                    MemOp::StoreL(l) => Vec::push(out, l),
-                    MemOp::SwapL(l) => Vec::push(out, l),
-                    MemOp::TagL(l) => Vec::push(out, l),
-                    MemOp::FocusL(l) => Vec::push(out, l),
-                    _ => ()
-                },
+            Tm::Mem(op, _, _) => match(op) {
+                MemOp::LoadL(l) => Vec::push(out, l), MemOp::StoreL(l) => Vec::push(out, l),
+                MemOp::SwapL(l) => Vec::push(out, l), MemOp::TagL(l) => Vec::push(out, l),
+                MemOp::FocusL(l) => Vec::push(out, l), _ => ()
+            },
             _ => ()
         };
         tm = tm_next(p, tm)
@@ -409,19 +267,17 @@ pub fn ref_attr_str(
 ) -> String {
     match(t.tys[ty]) {
         Ty::Ref(inner) =>
-            let (sz, al) = if(undecided(t, c, inner)) { (0, 0) } else {
-                let ly = lay_of(p, t, c, inner);
-                (ly.size, ly.align)
-            };
+            let (sz, al) = if(undecided(t, c, inner)) { (0, 0) }
+            else { let ly = lay_of(p, t, c, inner); (ly.size, ly.align) };
             let mut s = String::from(base);
             if(sz > 0) {
-                if(s.len() == 0) { s = "dereferenceable(" + sz + ")" } else {
-                    s = s.as_str() + " dereferenceable(" + sz + ")"
+                s = if(s.len() == 0) { "dereferenceable(" + sz + ")" } else {
+                    s.as_str() + " dereferenceable(" + sz + ")"
                 }
             };
             if(al > 1) {
-                if(s.len() == 0) { s = "align(" + al + ")" } else {
-                    s = s.as_str() + " align(" + al + ")"
+                s = if(s.len() == 0) { "align(" + al + ")" } else {
+                    s.as_str() + " align(" + al + ")"
                 }
             };
             s,
@@ -429,21 +285,11 @@ pub fn ref_attr_str(
     }
 }
 pub fn build_sig(
-    p: &mut Program,
-    t: &mut Types,
-    c: &mut Cache,
-    caps: &Vec<usize>,
-    params: &Vec<usize>,
-    ret: usize,
-    param_refs: Span,
-    inline_hint: usize
+    p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>,
+    params: &Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize
 ) -> Sig {
-    let (p_span, c_span, r_laid, rp) = (
-        laids_of(p, t, c, params),
-        laids_of(p, t, c, caps),
-        lay_of(p, t, c, ret),
-        not(reaches(t, c, ret))
-    );
+    let (p_span, c_span) = (laids_of(p, t, c, params), laids_of(p, t, c, caps));
+    let (r_laid, rp) = (lay_of(p, t, c, ret), not(reaches(t, c, ret)));
     let has_cap_refs = caps.len() > 0 and { caps.len() <= 12 }
         and { any_of(caps.len()) { i => t.tys[caps[i]] is Ty::Ref(_) } };
     let attrs = if(param_refs.len == 0 and { not(has_cap_refs) }) { empty() } else {
@@ -452,10 +298,9 @@ pub fn build_sig(
             i =>
                 let pr = if(i < param_refs.len) { t.lists[param_refs.start + i] } else { 2 };
                 let base = match(t.tys[params[i]]) {
-                    Ty::Ref(inner) =>
-                        if(pr == 1) { "noalias" }
-                        else if(pr == 0 and { freeze_ty(t, c, inner) }) { "noalias readonly" }
-                        else { "" },
+                    Ty::Ref(inner) => if(pr == 1) { "noalias" }
+                    else if(pr == 0 and { freeze_ty(t, c, inner) }) { "noalias readonly" }
+                    else { "" },
                     _ => ""
                 };
                 let a = ref_attr_str(p, t, c, params[i], base); Vec::push(&mut p.texts, a)
@@ -473,13 +318,8 @@ pub fn build_sig(
         Span { start: start, len: params.len() + (if(has_cap_refs) { caps.len() } else { 0 }) }
     };
     Sig {
-        known: true,
-        params: p_span,
-        caps: c_span,
-        ret: r_laid,
-        ret_plain: rp,
-        attrs: attrs,
-        inline_hint: inline_hint
+        known: true, params: p_span, caps: c_span, ret: r_laid,
+        ret_plain: rp, attrs: attrs, inline_hint: inline_hint
     }
 }
 pub fn first_type_arg(t: &Types, ty: usize) -> usize {
@@ -496,66 +336,31 @@ pub fn deref_core_ty(t: &Types, ref_ty: usize, fallback: usize) -> usize {
     } else { fallback }
 }
 pub fn lower_mem_op(
-    p: &mut Program,
-    t: &mut Types,
-    c: &mut Cache,
-    op: MemOp,
-    args: Vec<Atom>,
-    arg0_ty: usize,
-    fallback_rty: usize
+    p: &mut Program, t: &mut Types, c: &mut Cache, op: MemOp,
+    args: Vec<Atom>, arg0_ty: usize, fallback_rty: usize
 ) -> (Tm, usize) {
-    let referred = deref_core_ty(t, arg0_ty, NO); let u64_ty = intern(t, Ty::Scalar(-64i128));
+    let (referred, u64_ty) = (deref_core_ty(t, arg0_ty, NO), intern(t, Ty::Scalar(-64i128)));
     match(op) {
-        MemOp::SizeOf =>
-            if(args.len() == 1) {
-                let of = if(referred != NO) { referred } else { first_type_arg(t, arg0_ty) };
-                return(
-                    (
-                        Tm::Let(
-                            Rhs::Atom(Atom::Int(
-                                (if(of != NO) { lay_of(p, t, c, of).size } else { 0 }) as i128
-                            )),
-                            0
-                        ),
-                        u64_ty
-                    ),
-                    @lower_mem_op
-                )
-            };,
-        MemOp::AlignOf =>
-            if(args.len() == 1) {
-                let of = if(referred != NO) { referred } else { first_type_arg(t, arg0_ty) };
-                return(
-                    (
-                        Tm::Let(
-                            Rhs::Atom(Atom::Int(
-                                (if(of != NO) { lay_of(p, t, c, of).align } else { 1 }) as i128
-                            )),
-                            0
-                        ),
-                        u64_ty
-                    ),
-                    @lower_mem_op
-                )
-            };,
-        MemOp::Deref =>
-            if(args.len() == 3) {
-                let of = first_type_arg(t, arg0_ty);
-                return(
-                    (
-                        Tm::Let(Rhs::Atom(args[1]), 0),
-                        if(of != NO) { intern(t, Ty::Ref(of)) } else { fallback_rty }
-                    ),
-                    @lower_mem_op
-                )
-            };,
+        MemOp::SizeOf => if(args.len() == 1) {
+            let of = if(referred != NO) { referred } else { first_type_arg(t, arg0_ty) };
+            let sz = if(of != NO) { lay_of(p, t, c, of).size } else { 0 };
+            return((Tm::Let(Rhs::Atom(Atom::Int(sz as i128)), 0), u64_ty), @lower_mem_op)
+        };,
+        MemOp::AlignOf => if(args.len() == 1) {
+            let of = if(referred != NO) { referred } else { first_type_arg(t, arg0_ty) };
+            let al = if(of != NO) { lay_of(p, t, c, of).align } else { 1 };
+            return((Tm::Let(Rhs::Atom(Atom::Int(al as i128)), 0), u64_ty), @lower_mem_op)
+        };,
+        MemOp::Deref => if(args.len() == 3) {
+            let of = first_type_arg(t, arg0_ty);
+            let rt = if(of != NO) { intern(t, Ty::Ref(of)) } else { fallback_rty };
+            return((Tm::Let(Rhs::Atom(args[1]), 0), rt), @lower_mem_op)
+        };,
         _ => ()
     };
-    let (as_, rl, unit_ty) = (
-        push_span(&mut p.atoms, &args),
-        if(referred != NO) { lay_of(p, t, c, referred).lay } else { 0 },
-        intern(t, Ty::Tuple(empty()))
-    );
+    let as_ = push_span(&mut p.atoms, &args);
+    let rl = if(referred != NO) { lay_of(p, t, c, referred).lay } else { 0 };
+    let unit_ty = intern(t, Ty::Tuple(empty()));
     let (op2, rty) = match(op) {
         MemOp::Load => (MemOp::LoadL(rl), if(referred != NO) { referred } else { fallback_rty }),
         MemOp::Store => (MemOp::StoreL(rl), unit_ty),
@@ -577,14 +382,9 @@ pub fn lower_mem_op(
         MemOp::Atomic(k) =>
             let el_ty = if(k == 1) { first_type_arg(t, arg0_ty) }
             else if(k == 0 or { k == 2 } or { k == 3 }) { fallback_rty } else { NO };
-            (
-                MemOp::AtomicL(
-                    k,
-                    if(el_ty != NO and { el_ty < t.tys.len() }) { lay_of(p, t, c, el_ty).lay }
-                    else { 0 }
-                ),
-                if(k == 1 or { k == 4 }) { unit_ty } else { fallback_rty }
-            ),
+            let ly = if(el_ty != NO and { el_ty < t.tys.len() }) { lay_of(p, t, c, el_ty).lay }
+            else { 0 };
+            (MemOp::AtomicL(k, ly), if(k == 1 or { k == 4 }) { unit_ty } else { fallback_rty }),
         _ => (op, fallback_rty)
     };
     (Tm::Mem(op2, as_, 0), rty)
@@ -602,13 +402,13 @@ pub fn parse_attr_usize(s: &str) -> usize {
     acc
 }
 pub struct GpuHints {
-    pub sym: String,
-    pub gkind: usize,
-    pub max_t: usize,
-    pub min_b: usize,
-    pub smem_b: usize,
+    pub sym: String, pub gkind: usize, pub max_t: usize, pub min_b: usize, pub smem_b: usize,
     pub fast_m: Bool,
-    pub req_t: usize, pub max_r: usize, pub gflags: usize, pub ro_m: usize, pub ptr_m: usize
+    pub req_t: usize,
+    pub max_r: usize,
+    pub gflags: usize,
+    pub ro_m: usize,
+    pub ptr_m: usize
 }
 pub fn parse_export_attr(t: &Tree, n: usize, h: &mut GpuHints) {
     if(own_has_text(t, n, "::")) { return((), @parse_export_attr) };
@@ -636,7 +436,7 @@ pub fn parse_export_attr(t: &Tree, n: usize, h: &mut GpuHints) {
             else if(s == "nounroll") { h.gflags = int_or(h.gflags, GPU_FLAG_NOUNROLL) }
             else if(s == "threaded") { h.gflags = int_or(h.gflags, GPU_FLAG_THREADED) }
             else if(s == "nothreaded") { h.gflags = int_or(h.gflags, GPU_FLAG_NOTHREADED) }
-            else { if(t.tokens[i].kind == TokenKind::Int) {
+            else if(t.tokens[i].kind == TokenKind::Int) {
                 let v = parse_attr_usize(s);
                 if(mode == 1) {
                     if(not(got_first)) { h.max_t = v; got_first = true } else { h.min_b = v }
@@ -644,14 +444,11 @@ pub fn parse_export_attr(t: &Tree, n: usize, h: &mut GpuHints) {
                 else if(mode == 2) { h.smem_b = v }
                 else if(mode == 3) { h.req_t = v }
                 else if(mode == 4) { h.max_r = v }
-                else {
-                    if(mode == 5 and { v < 60 }) {
-                        let bit = int_shl(1usize, v);
-                        h.ro_m = int_or(h.ro_m, bit);
-                        h.ptr_m = int_or(h.ptr_m, bit)
-                    };
-                }
-            }; }
+                else if(mode == 5 and { v < 60 }) {
+                    let bit = int_shl(1usize, v);
+                    h.ro_m = int_or(h.ro_m, bit); h.ptr_m = int_or(h.ptr_m, bit)
+                } else { () }
+            } else { () }
     }
 }
 pub fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
@@ -677,9 +474,8 @@ pub fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
                         flags = int_or(flags, HINT_UNIFORM)
                     }
                     else if(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
-                    else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) } else {
-                        if(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) };
-                    }
+                    else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) }
+                    else { if(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }; }
             }
         };
     };
@@ -693,20 +489,11 @@ pub fn collect_c_export_names(p: &Source) -> HashMap<usize, GpuHints> {
             for(0..items.len()) {
                 i =>
                     let (f, mut cur) = (items[i].file, items[i].node);
-                    let mut h = GpuHints {
-                        sym: String::new(),
-                        gkind: EXP_C,
-                        max_t: 0,
-                        min_b: 0,
-                        smem_b: 0,
-                        fast_m: false,
-                        req_t: 0,
-                        max_r: 0,
-                        gflags: 0,
-                        ro_m: 0,
-                        ptr_m: 0
-                    };
                     if(not(p.files[f].library)) {
+                        let mut h = GpuHints {
+                            sym: String::new(), gkind: EXP_C, max_t: 0, min_b: 0, smem_b: 0,
+                            fast_m: false, req_t: 0, max_r: 0, gflags: 0, ro_m: 0, ptr_m: 0
+                        };
                         let (t, mut going) = (ftree(p, f), true);
                         while({ going and { Tree::kind(t, cur) == Kind::Attr } }) {
                             parse_export_attr(t, cur, &mut h);

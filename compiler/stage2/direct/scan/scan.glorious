@@ -1,7 +1,4 @@
 // Pure HIR/AST static analysis scans (`stage2::direct::scan`).
-//
-// Borrowed-local scanning, mutable-local scanning, local-use counting, move-closure
-// parameter bound classification, extended-pattern detection, and loop-body extraction.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -10,9 +7,9 @@ use crate::front::names::{Program as Source, K_FN, K_BLOCK_FN, K_CTOR, K_OP, K_M
     NO as NAMES_NO};
 use crate::front::names::model::{ftree};
 use crate::front::hir::{HExpr, HStmt, HPat, HPatExt, HSpan, HNONE, any_hex_sub, for_hex_sub,
-    each_kid, borrow_stars as hir_borrow_stars, BLK_PLAIN};
+    each_kid, borrow_stars as hir_borrow_stars, BLK_PLAIN, BLK_MOVE};
 use crate::front::types::{Cx};
-use crate::front::types::model::{find, T_CON, T_FN, T_LIFE, T_PARAM, NONE};
+use crate::front::types::model::{find, T_CON, T_FN, T_LIFE, T_PARAM, T_RIGID, T_VAR, NONE};
 use crate::front::types::declare::{fn_sig, method_sig};
 use super::anf::{MOVE_CLO_NONE, MOVE_CLO_ONCE, MOVE_CLO_MULTI, MOVE_CLO_SCOPED_ONCE};
 use super::layout::{tok_text, expr_store_ty, scalar_bits};
@@ -46,13 +43,12 @@ pub fn is_plain_block(cx: &Cx, e: usize) -> Bool {
 
 pub fn block_last_expr(cx: &Cx, e: usize) -> usize {
     match(cx.hir.ex[e]) {
-        HExpr::Block(stmts, _, bk) =>
-            if(bk == BLK_PLAIN and { stmts.len > 0 }) {
-                match(cx.hir.st[cx.hir.ids[stmts.start + stmts.len - 1]]) {
-                    HStmt::Expr(last_e, _) => last_e,
-                    _ => HNONE
-                }
-            } else { HNONE },
+        HExpr::Block(stmts, _, bk) => if(bk == BLK_PLAIN and { stmts.len > 0 }) {
+            match(cx.hir.st[cx.hir.ids[stmts.start + stmts.len - 1]]) {
+                HStmt::Expr(last_e, _) => last_e,
+                _ => HNONE
+            }
+        } else { HNONE },
         _ => HNONE
     }
 }
@@ -64,13 +60,11 @@ pub fn extract_loop_body(cx: &Cx, body_e: usize) -> Option<(usize, Bool, HSpan)>
             let cl = cx.hir.cl[cx.hir.ids[cs.start]];
             if(cl.guard != HNONE or { cl.pats.len > 1 }) { None }
             else if(cl.pats.len == 0) { Some((HNONE, false, cl.stmts)) }
-            else {
-                match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) {
-                    HPat::Wild => Some((HNONE, false, cl.stmts)),
-                    HPat::Bind(lid, is_mut, _) => Some((lid, is_mut, cl.stmts)),
-                    _ => None
-                }
-            }
+            else { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) {
+                HPat::Wild => Some((HNONE, false, cl.stmts)),
+                HPat::Bind(lid, is_mut, _) => Some((lid, is_mut, cl.stmts)),
+                _ => None
+            } }
         } else { None },
         _ => None
     }
@@ -85,14 +79,11 @@ pub fn is_direct_tail_call(p: &Source, cx: &Cx, file: usize, e: usize) -> Option
                 let special = cname == "cancel" or { is_prelude_fn(p, cdecl, "if") }
                     or { is_prelude_fn(p, cdecl, "match") } or { is_loop_call_decl(p, cdecl) }
                     or { is_prelude_fn(p, cdecl, "not") } or { is_prelude_fn(p, cdecl, "Some") }
-                    or {
-                        cdecl != HNONE
-                            and {
-                                let dk = p.decls[cdecl].kind;
-                                dk == K_CTOR or { dk == K_OP }
-                                    or { p.decls[cdecl].global.as_str() == "host_write" }
-                            }
-                    };
+                    or { cdecl != HNONE and {
+                        let dk = p.decls[cdecl].kind;
+                        dk == K_CTOR or { dk == K_OP }
+                            or { p.decls[cdecl].global.as_str() == "host_write" }
+                    } };
                 if(special) { None } else { Some((callee, args)) },
             _ => None
         },
@@ -129,82 +120,62 @@ pub fn clauses_need_ext(cx: &Cx, cs: HSpan) -> Bool {
     }
 }
 
-pub fn collect_ext_pat_lids_rec(cx: &Cx, q: usize, lids: &mut Vec<usize>, toks: &mut Vec<usize>) {
+fn walk_pat_lids(
+    cx: &Cx, q: usize, only_mut: Bool, lids: &mut Vec<usize>, toks: &mut Vec<usize>
+) {
+    let push_b = fn(
+        l: usize,
+        is_mut: Bool,
+        tok: usize,
+        lids: &mut Vec<usize>,
+        toks: &mut Vec<usize>
+    ) {
+        if(only_mut) { if(is_mut) { Vec::push(lids, l) }; }
+        else { if(not(lids.contains(&l))) { Vec::push(lids, l); Vec::push(toks, tok) }; }
+    };
     match(cx.hir.pt_ext[q]) {
-        HPatExt::At(l, _, tok, sub) =>
-            if(l != HNONE and { not(lids.contains(&l)) }) {
-                Vec::push(lids, l);
-                Vec::push(toks, tok)
-            };
-            collect_ext_pat_lids_rec(cx, sub, lids, toks);
-            return((), @collect_ext_pat_lids_rec),
+        HPatExt::At(l, is_mut, tok, sub) =>
+            if(l != HNONE) { push_b(l, is_mut, tok, lids, toks) };
+            walk_pat_lids(cx, sub, only_mut, lids, toks); return((), @walk_pat_lids),
         HPatExt::Or(sp) =>
-            if(sp.len > 0) { collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start], lids, toks) };
-            return((), @collect_ext_pat_lids_rec),
-        HPatExt::Range(_, _, _, _) => return((), @collect_ext_pat_lids_rec),
+            if(sp.len > 0) { walk_pat_lids(cx, cx.hir.ids[sp.start], only_mut, lids, toks) };
+            return((), @walk_pat_lids),
+        HPatExt::Range(_, _, _, _) => return((), @walk_pat_lids),
         HPatExt::Plain => ()
     };
     match(cx.hir.pt[q]) {
-        HPat::Bind(l, _, tok) =>
-            if(l != HNONE and { not(lids.contains(&l)) }) {
-                Vec::push(lids, l);
-                Vec::push(toks, tok)
-            };,
-        HPat::Ref(inner, _) => collect_ext_pat_lids_rec(cx, inner, lids, toks),
+        HPat::Bind(l, is_mut, tok) => if(l != HNONE) { push_b(l, is_mut, tok, lids, toks) };,
+        HPat::Ref(inner, _) => walk_pat_lids(cx, inner, only_mut, lids, toks),
         HPat::Ctor(_, _, sp, _) =>
             for(0..sp.len) {
-                i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks)
+                i => walk_pat_lids(cx, cx.hir.ids[sp.start + i], only_mut, lids, toks)
             },
         HPat::Tuple(sp, _) =>
             for(0..sp.len) {
-                i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks)
+                i => walk_pat_lids(cx, cx.hir.ids[sp.start + i], only_mut, lids, toks)
             },
         HPat::Array(sp, _) =>
             for(0..sp.len) {
-                i => collect_ext_pat_lids_rec(cx, cx.hir.ids[sp.start + i], lids, toks)
+                i => walk_pat_lids(cx, cx.hir.ids[sp.start + i], only_mut, lids, toks)
             },
         HPat::Record(_, _, fsp, _) =>
             for(0..fsp.len) {
-                i => collect_ext_pat_lids_rec(cx, cx.hir.rf[fsp.start + i].val, lids, toks)
+                i => walk_pat_lids(cx, cx.hir.rf[fsp.start + i].val, only_mut, lids, toks)
             },
         HPat::Rest(inner, l, tok) =>
-            if(inner != HNONE) { collect_ext_pat_lids_rec(cx, inner, lids, toks) }
-            else {
-                if(l != HNONE and { not(lids.contains(&l)) }) {
-                    Vec::push(lids, l);
-                    Vec::push(toks, tok)
-                };
-            },
+            if(inner != HNONE) { walk_pat_lids(cx, inner, only_mut, lids, toks) }
+            else { if(l != HNONE) { push_b(l, false, tok, lids, toks) }; },
         _ => ()
     }
 }
 
+pub fn collect_ext_pat_lids_rec(cx: &Cx, q: usize, lids: &mut Vec<usize>, toks: &mut Vec<usize>) {
+    walk_pat_lids(cx, q, false, lids, toks)
+}
+
 pub fn collect_mut_pat_lids(cx: &Cx, q: usize, out: &mut Vec<usize>) {
-    match(cx.hir.pt_ext[q]) {
-        HPatExt::Or(sp) =>
-            if(sp.len > 0) { collect_mut_pat_lids(cx, cx.hir.ids[sp.start], out) };
-            return((), @collect_mut_pat_lids),
-        HPatExt::At(lid, is_mut, _, sub) =>
-            if(is_mut and { lid != HNONE }) { Vec::push(out, lid) };
-            collect_mut_pat_lids(cx, sub, out);
-            return((), @collect_mut_pat_lids),
-        HPatExt::Range(_, _, _, _) => return((), @collect_mut_pat_lids),
-        HPatExt::Plain => ()
-    };
-    match(cx.hir.pt[q]) {
-        HPat::Bind(lid, is_mut, _) => if(is_mut) { Vec::push(out, lid) };,
-        HPat::Ctor(_, _, sp, _) =>
-            for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Tuple(sp, _) =>
-            for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Array(sp, _) =>
-            for(0..sp.len) { i => collect_mut_pat_lids(cx, cx.hir.ids[sp.start + i], out) },
-        HPat::Record(_, _, fsp, _) =>
-            for(0..fsp.len) { i => collect_mut_pat_lids(cx, cx.hir.rf[fsp.start + i].val, out) },
-        HPat::Ref(inner, _) => collect_mut_pat_lids(cx, inner, out),
-        HPat::Rest(inner, _, _) => if(inner != HNONE) { collect_mut_pat_lids(cx, inner, out) };,
-        _ => ()
-    }
+    let mut dummy = Vec::new();
+    walk_pat_lids(cx, q, true, out, &mut dummy)
 }
 
 // ---------------------------------------------------------------- borrow / mut / local-mention scans
@@ -232,22 +203,14 @@ fn expr_is_builtin_scalar(cx: &Cx, e: usize) -> Bool {
         nm == "i64" or { nm == "Bool" } or { scalar_bits(nm).is_some() }
     }
 }
-pub fn scan_borrowed_expr(
-    p: &Source,
-    cx: &Cx,
-    file: usize,
-    e: usize,
-    m: &mut HashMap<usize, usize>
-) {
+
+fn check_borrow_node(p: &Source, cx: &Cx, file: usize, e: usize, m: &mut HashMap<usize, usize>) {
     match(cx.hir.ex[e]) {
         HExpr::Borrow(inner, flags) =>
-            if(hir_borrow_stars(flags) == 0) {
-                if(root_place_local(cx, inner)) {
-                    (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 })
-                };
-            } else {
-                if(root_place_local(cx, inner)) { (l, _) => mark_borrowed(m, l, 2) };
-            },
+            let bit_d0 = if(hir_borrow_stars(flags) == 0) { 1 } else { 2 };
+            if(root_place_local(cx, inner)) {
+                (l, d) => mark_borrowed(m, l, if(d == 0) { bit_d0 } else { 2 })
+            };,
         HExpr::Deref(inner, _) =>
             if(root_place_local(cx, inner)) { (l, _) => mark_borrowed(m, l, 2) };,
         HExpr::Index(base, _) =>
@@ -265,51 +228,22 @@ pub fn scan_borrowed_expr(
                 if(root_place_local(cx, rhs)) { (l, _) => mark_borrowed(m, l, 2) };
             };,
         _ => ()
-    };
-    match(cx.hir.ex[e]) {
-        HExpr::Block(stmts, _, _) => scan_borrowed_stmts(p, cx, file, stmts, m),
-        HExpr::Closure(cs, _, _) =>
-            for(0..cs.len) {
-                i =>
-                    let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                    if(cl.guard != HNONE) { scan_borrowed_expr(p, cx, file, cl.guard, m) };
-                    scan_borrowed_stmts(p, cx, file, cl.stmts, m)
-            },
-        HExpr::Handle(subj, cs) =>
-            scan_borrowed_expr(p, cx, file, subj, m);
-            for(0..cs.len) {
-                i =>
-                    let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                    if(cl.guard != HNONE) { scan_borrowed_expr(p, cx, file, cl.guard, m) };
-                    scan_borrowed_stmts(p, cx, file, cl.stmts, m)
-            },
-        _ => for_hex_sub(&cx.hir, e) { sub => scan_borrowed_expr(p, cx, file, sub, m) }
     }
 }
-pub fn scan_borrowed_stmts(
-    p: &Source,
-    cx: &Cx,
-    file: usize,
-    stmts: HSpan,
-    m: &mut HashMap<usize, usize>
-) {
-    for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
-        HStmt::Let(_, _, init_e, _) =>
-            if(init_e != HNONE) { scan_borrowed_expr(p, cx, file, init_e, m) };,
-        HStmt::Expr(e, _) => scan_borrowed_expr(p, cx, file, e, m),
-        HStmt::Defer(e) => scan_borrowed_expr(p, cx, file, e, m),
-        HStmt::Assign(lhs, rhs, _, _) =>
-            if(root_place_local(cx, lhs)) {
-                (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 })
-            };
-            scan_borrowed_expr(p, cx, file, lhs, m); scan_borrowed_expr(p, cx, file, rhs, m),
-        HStmt::ItemFn(_) => ()
-    } }
-}
 
-pub fn scan_mut_lids_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, Bool>) {
-    if(e == HNONE) { return((), @scan_mut_lids_expr) };
-    let scan_cs = fn(cs: HSpan, m: &mut HashMap<usize, Bool>) {
+// Single fused HIR pass: collects borrowed locals, mutable locals, and whether any closures exist.
+pub fn scan_fn_lids_expr(
+    p: &Source, cx: &Cx, file: usize, e: usize,
+    borrows: &mut HashMap<usize, usize>, muts: &mut HashMap<usize, Bool>, has_clo: &mut Bool
+) {
+    if(e == HNONE) { return((), @scan_fn_lids_expr) };
+    check_borrow_node(p, cx, file, e, borrows);
+    let scan_cs = fn(
+        cs: HSpan,
+        b: &mut HashMap<usize, usize>,
+        m: &mut HashMap<usize, Bool>,
+        hc: &mut Bool
+    ) {
         for(0..cs.len) {
             i =>
                 let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
@@ -318,52 +252,82 @@ pub fn scan_mut_lids_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, Bool>) {
                     k => collect_mut_pat_lids(cx, cx.hir.ids[cl.pats.start + k], &mut ml)
                 };
                 for(0..ml.len()) { k => HashMap::insert(m, ml[k], true); () };
-                if(cl.guard != HNONE) { scan_mut_lids_expr(cx, cl.guard, m) };
-                scan_mut_lids_stmts(cx, cl.stmts, m)
+                if(cl.guard != HNONE) { scan_fn_lids_expr(p, cx, file, cl.guard, b, m, hc) };
+                scan_fn_lids_stmts(p, cx, file, cl.stmts, b, m, hc)
         }
     };
     match(cx.hir.ex[e]) {
-        HExpr::Block(stmts, _, _) => scan_mut_lids_stmts(cx, stmts, m),
-        HExpr::Closure(cs, _, _) => scan_cs(cs, m),
-        HExpr::Handle(subj, cs) => scan_mut_lids_expr(cx, subj, m); scan_cs(cs, m),
-        _ => for_hex_sub(&cx.hir, e) { sub => scan_mut_lids_expr(cx, sub, m) }
+        HExpr::Block(stmts, _, bk) =>
+            if(not(*has_clo)) {
+                if(bk == BLK_MOVE) { *has_clo = true }
+                else if(bk == BLK_PLAIN) {
+                    let st = expr_store_ty(cx, e);
+                    if(st != NONE) {
+                        let k = cx.s.nodes[find(&cx.s, st)].k;
+                        if(k == T_FN or { k == T_PARAM } or { k == T_RIGID } or { k == T_VAR }) {
+                            *has_clo = true
+                        };
+                    };
+                } else { () }
+            };
+            scan_fn_lids_stmts(p, cx, file, stmts, borrows, muts, has_clo),
+        HExpr::Closure(cs, _, _) => *has_clo = true; scan_cs(cs, borrows, muts, has_clo),
+        HExpr::Handle(subj, cs) =>
+            *has_clo = true;
+            scan_fn_lids_expr(p, cx, file, subj, borrows, muts, has_clo);
+            scan_cs(cs, borrows, muts, has_clo),
+        _ =>
+            for_hex_sub(&cx.hir, e) {
+                sub => scan_fn_lids_expr(p, cx, file, sub, borrows, muts, has_clo)
+            }
     }
 }
-pub fn scan_mut_lids_stmts(cx: &Cx, stmts: HSpan, m: &mut HashMap<usize, Bool>) {
+pub fn scan_fn_lids_stmts(
+    p: &Source, cx: &Cx, file: usize, stmts: HSpan,
+    borrows: &mut HashMap<usize, usize>, muts: &mut HashMap<usize, Bool>, has_clo: &mut Bool
+) {
     for(0..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
         HStmt::Let(pat_q, _, init_e, _) =>
             let mut ml = Vec::new(); collect_mut_pat_lids(cx, pat_q, &mut ml);
-            for(0..ml.len()) { k => HashMap::insert(m, ml[k], true); () };
-            scan_mut_lids_expr(cx, init_e, m),
-        HStmt::Expr(e, _) => scan_mut_lids_expr(cx, e, m),
-        HStmt::Defer(e) => scan_mut_lids_expr(cx, e, m),
+            for(0..ml.len()) { k => HashMap::insert(muts, ml[k], true); () };
+            scan_fn_lids_expr(p, cx, file, init_e, borrows, muts, has_clo),
+        HStmt::Expr(e, _) => scan_fn_lids_expr(p, cx, file, e, borrows, muts, has_clo),
+        HStmt::Defer(e) => scan_fn_lids_expr(p, cx, file, e, borrows, muts, has_clo),
         HStmt::Assign(lhs, rhs, _, _) =>
-            if(root_place_local(cx, lhs)) { (l, _) => HashMap::insert(m, l, true); () };
-            scan_mut_lids_expr(cx, lhs, m); scan_mut_lids_expr(cx, rhs, m),
+            if(root_place_local(cx, lhs)) {
+                (l, d) =>
+                    mark_borrowed(borrows, l, if(d == 0) { 1 } else { 2 });
+                    HashMap::insert(muts, l, true); ()
+            };
+            scan_fn_lids_expr(p, cx, file, lhs, borrows, muts, has_clo);
+            scan_fn_lids_expr(p, cx, file, rhs, borrows, muts, has_clo),
         HStmt::ItemFn(_) => ()
     } }
 }
 
+pub fn scan_borrowed_expr(
+    p: &Source, cx: &Cx, file: usize, e: usize, m: &mut HashMap<usize, usize>
+) {
+    let mut muts = HashMap::new();
+    let mut hc = false;
+    scan_fn_lids_expr(p, cx, file, e, m, &mut muts, &mut hc)
+}
+
 pub fn collect_expr_lids(cx: &Cx, e: usize, out: &mut Vec<usize>) {
     if(e == HNONE) { return((), @collect_expr_lids) };
+    let walk_cs = fn(cs: HSpan, out: &mut Vec<usize>) {
+        for(0..cs.len) {
+            i =>
+                let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
+                if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) };
+                collect_stmts_lids(cx, cl.stmts, 0, out)
+        }
+    };
     match(cx.hir.ex[e]) {
         HExpr::Local(l) => if(not(out.contains(&l))) { Vec::push(out, l) };,
         HExpr::Block(stmts, _, _) => collect_stmts_lids(cx, stmts, 0, out),
-        HExpr::Closure(cs, _, _) =>
-            for(0..cs.len) {
-                i =>
-                    let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                    if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) };
-                    collect_stmts_lids(cx, cl.stmts, 0, out)
-            },
-        HExpr::Handle(subj, cs) =>
-            collect_expr_lids(cx, subj, out);
-            for(0..cs.len) {
-                i =>
-                    let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                    if(cl.guard != HNONE) { collect_expr_lids(cx, cl.guard, out) };
-                    collect_stmts_lids(cx, cl.stmts, 0, out)
-            },
+        HExpr::Closure(cs, _, _) => walk_cs(cs, out),
+        HExpr::Handle(subj, cs) => collect_expr_lids(cx, subj, out); walk_cs(cs, out),
         _ => for_hex_sub(&cx.hir, e) { sub => collect_expr_lids(cx, sub, out) }
     }
 }
@@ -381,26 +345,19 @@ pub fn collect_stmts_lids(cx: &Cx, stmts: HSpan, start: usize, out: &mut Vec<usi
 
 pub fn expr_mentions_lid(cx: &Cx, e: usize, lid: usize) -> Bool {
     if(e == HNONE) { return(false, @expr_mentions_lid) };
+    let cs_has = fn(cs: HSpan) -> Bool {
+        any_of(cs.len) {
+            i =>
+                let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
+                (cl.guard != HNONE and { expr_mentions_lid(cx, cl.guard, lid) })
+                    or { stmts_mention_lid(cx, cl.stmts, 0, lid) }
+        }
+    };
     match(cx.hir.ex[e]) {
         HExpr::Local(l) => l == lid,
         HExpr::Block(stmts, _, _) => stmts_mention_lid(cx, stmts, 0, lid),
-        HExpr::Closure(cs, _, _) =>
-            any_of(cs.len) {
-                i =>
-                    let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                    (cl.guard != HNONE and { expr_mentions_lid(cx, cl.guard, lid) })
-                        or { stmts_mention_lid(cx, cl.stmts, 0, lid) }
-            },
-        HExpr::Handle(subj, cs) =>
-            expr_mentions_lid(cx, subj, lid)
-                or {
-                    any_of(cs.len) {
-                        i =>
-                            let cl = cx.hir.cl[cx.hir.ids[cs.start + i]];
-                            (cl.guard != HNONE and { expr_mentions_lid(cx, cl.guard, lid) })
-                                or { stmts_mention_lid(cx, cl.stmts, 0, lid) }
-                    }
-                },
+        HExpr::Closure(cs, _, _) => cs_has(cs),
+        HExpr::Handle(subj, cs) => expr_mentions_lid(cx, subj, lid) or { cs_has(cs) },
         _ =>
             any_hex_sub(
                 &cx.hir,
@@ -411,16 +368,13 @@ pub fn expr_mentions_lid(cx: &Cx, e: usize, lid: usize) -> Bool {
     }
 }
 pub fn stmts_mention_lid(cx: &Cx, stmts: HSpan, start: usize, lid: usize) -> Bool {
-    start < stmts.len and { any_of(stmts.len - start) { off => match(
-        cx.hir.st[cx.hir.ids[stmts.start + start + off]]
-    ) {
-        HStmt::Let(_, _, init_e, _) => expr_mentions_lid(cx, init_e, lid),
-        HStmt::Expr(e, _) => expr_mentions_lid(cx, e, lid),
-        HStmt::Defer(e) => expr_mentions_lid(cx, e, lid),
-        HStmt::Assign(lhs, rhs, _, _) =>
-            expr_mentions_lid(cx, lhs, lid) or { expr_mentions_lid(cx, rhs, lid) },
-        HStmt::ItemFn(_) => false
-    } } }
+    any_stmt_from(
+        cx,
+        stmts,
+        start,
+        { e => expr_mentions_lid(cx, e, lid) },
+        { lhs => expr_mentions_lid(cx, lhs, lid) }
+    )
 }
 
 pub fn count_lid_uses_expr(
@@ -439,23 +393,15 @@ pub fn count_lid_uses_expr(
             let is_lp = is_prelude_fn(p, cdecl, "while") or { is_prelude_fn(p, cdecl, "loop") }
                 or { cname == "while" };
             let is_for = is_prelude_fn(p, cdecl, "for") or { is_prelude_fn(p, cdecl, "for_all") };
-            let is_branch = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "match") }
-                or { cname == "if" } or { cname == "match" };
-            let is_ret = cname == "return";
+            let is_br = is_prelude_fn(p, cdecl, "if") or { is_prelude_fn(p, cdecl, "match") }
+                or { cname == "if" } or { cname == "match" } or { cname == "return" };
             let mut c = count_lid_uses_expr(p, cx, file, callee, lid, in_loop);
             for(0..args_sp.len) {
                 k =>
-                    let arg_multi = not(is_branch) and { not(is_ret) }
+                    let arg_multi = not(is_br)
                         and { call_arg_move_mode(p, cx, file, callee, k) == MOVE_CLO_NONE };
-                    c = c
-                        + count_lid_uses_expr(
-                            p,
-                            cx,
-                            file,
-                            cx.hir.ids[args_sp.start + k],
-                            lid,
-                            in_loop or { is_lp } or { is_for and { k >= 1 } } or { arg_multi }
-                        )
+                    let il = in_loop or { is_lp } or { is_for and { k >= 1 } } or { arg_multi };
+                    c = c + count_lid_uses_expr(p, cx, file, cx.hir.ids[args_sp.start + k], lid, il)
             };
             c,
         HExpr::Block(stmts, _, _) => count_lid_uses_stmts(p, cx, file, stmts, 0, lid, in_loop),
@@ -490,13 +436,7 @@ pub fn count_lid_uses_expr(
     }
 }
 pub fn count_lid_uses_stmts(
-    p: &Source,
-    cx: &mut Cx,
-    file: usize,
-    stmts: HSpan,
-    start: usize,
-    lid: usize,
-    in_loop: Bool
+    p: &Source, cx: &mut Cx, file: usize, stmts: HSpan, start: usize, lid: usize, in_loop: Bool
 ) -> usize {
     let mut c = 0usize;
     for(start..stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
@@ -558,118 +498,64 @@ pub fn fn_param_written_type_name(t: &Tree, fn_node: usize, param_idx: usize) ->
     };
     out
 }
-pub fn fn_param_bounds_summary(p: &Source, fn_file: usize, fn_node: usize, pname: &str) -> (
-    Bool,
-    Bool,
-    Bool,
-    Bool
-) {
+fn scan_bounds_node(t: &Tree, parent: usize, hc: &mut Bool, hs: &mut Bool, ho: &mut Bool) {
+    if(Tree::child(t, parent, Kind::Bounds)) { bs => each_kid(t, bs) {
+        bnd =>
+            if(Tree::kind(t, bnd) == Kind::Bound) {
+                let bt = Tree::text_of(t, bnd);
+                if(bound_is_callable_txt(bt)) { *hc = true };
+                if(bound_is_static_txt(bt)) { *hs = true };
+                if(bound_is_once_use(t, bnd)) { *ho = true };
+            };
+    } };
+}
+pub fn fn_param_bounds_summary(
+    p: &Source, fn_file: usize, fn_node: usize, pname: &str
+) -> (Bool, Bool, Bool, Bool) {
     if(fn_file == NAMES_NO or { fn_node == NONE } or { pname.len() == 0 }) {
         return((false, false, false, false), @fn_param_bounds_summary)
     };
-    let t = ftree(p, fn_file);
-    let (mut is_gp, mut has_callable, mut has_static, mut has_once_use) = (
-        false,
-        false,
-        false,
-        false
-    );
-    if(Tree::child(t, fn_node, Kind::Generics)) {
-        gs =>
-            each_kid(t, gs) {
-                gp =>
-                    if(Tree::kind(t, gp) == Kind::GenericParam
-                        and { Tree::name_text(t, gp) == pname }) {
-                        is_gp = true;
-                        if(Tree::child(t, gp, Kind::Bounds)) {
-                            bs =>
-                                each_kid(t, bs) {
-                                    bnd =>
-                                        if(Tree::kind(t, bnd) == Kind::Bound) {
-                                            let bt = Tree::text_of(t, bnd);
-                                            if(bound_is_callable_txt(bt)) { has_callable = true };
-                                            if(bound_is_static_txt(bt)) { has_static = true };
-                                            if(bound_is_once_use(t, bnd)) { has_once_use = true };
-                                        };
-                                }
-                        };
-                    };
-            }
-    };
+    let (t, mut is_gp, mut hc, mut hs, mut ho) = (ftree(p, fn_file), false, false, false, false);
+    if(Tree::child(t, fn_node, Kind::Generics)) { gs => each_kid(t, gs) {
+        gp =>
+            if(Tree::kind(t, gp) == Kind::GenericParam and { Tree::name_text(t, gp) == pname }) {
+                is_gp = true; scan_bounds_node(t, gp, &mut hc, &mut hs, &mut ho)
+            };
+    } };
     if(is_gp) {
-        if(Tree::child(t, fn_node, Kind::Where)) {
-            w =>
-                each_kid(t, w) {
-                    pred =>
-                        if(Tree::kind(t, pred) == Kind::WherePred) {
-                            let mut subj_ok = false;
-                            each_kid(t, pred) {
-                                c =>
-                                    if(Tree::kind(t, c) == Kind::PathType
-                                        and { Tree::text_of(t, c) == pname }) { subj_ok = true };
-                            };
-                            if(not(subj_ok)) {
-                                each_own_tok(t, pred) {
-                                    ti => if(Tree::token_text(t, ti) == pname) { subj_ok = true };
-                                }
-                            };
-                            if(subj_ok) {
-                                if(Tree::child(t, pred, Kind::Bounds)) {
-                                    bs =>
-                                        each_kid(t, bs) {
-                                            bnd =>
-                                                if(Tree::kind(t, bnd) == Kind::Bound) {
-                                                    let bt = Tree::text_of(t, bnd);
-                                                    if(bound_is_callable_txt(bt)) {
-                                                        has_callable = true
-                                                    };
-                                                    if(bound_is_static_txt(bt)) {
-                                                        has_static = true
-                                                    };
-                                                    if(bound_is_once_use(t, bnd)) {
-                                                        has_once_use = true
-                                                    };
-                                                };
-                                        }
-                                };
-                            };
-                        };
-                }
-        };
+        if(Tree::child(t, fn_node, Kind::Where)) { w => each_kid(t, w) {
+            pred =>
+                if(Tree::kind(t, pred) == Kind::WherePred) {
+                    let mut subj_ok = false;
+                    each_kid(t, pred) {
+                        c =>
+                            if(Tree::kind(t, c) == Kind::PathType
+                                and { Tree::text_of(t, c) == pname }) { subj_ok = true };
+                    };
+                    if(not(subj_ok)) {
+                        each_own_tok(t, pred) {
+                            ti => if(Tree::token_text(t, ti) == pname) { subj_ok = true };
+                        }
+                    };
+                    if(subj_ok) { scan_bounds_node(t, pred, &mut hc, &mut hs, &mut ho) };
+                };
+        } };
     };
-    (is_gp, has_callable, has_static, has_once_use)
+    (is_gp, hc, hs, ho)
 }
 pub fn param_move_mode_raw(
-    p: &Source,
-    cx: &Cx,
-    sig_ty: usize,
-    gstart: usize,
-    glen: usize,
-    bstart: usize,
-    blen: usize,
-    fn_file: usize,
-    fn_node: usize,
-    param_idx: usize
+    p: &Source, cx: &Cx, sig_ty: usize, _gstart: usize, _glen: usize,
+    bstart: usize, blen: usize, fn_file: usize, fn_node: usize, param_idx: usize
 ) -> usize {
     if(fn_file != NAMES_NO and { fn_node != NONE }) {
         let pname = fn_param_written_type_name(ftree(p, fn_file), fn_node, param_idx);
         if(pname.len() > 0) {
-            let (is_gp, has_callable, has_static, has_once_use) = fn_param_bounds_summary(
-                p,
-                fn_file,
-                fn_node,
-                pname.as_str()
-            );
+            let (is_gp, hc, hs, ho) = fn_param_bounds_summary(p, fn_file, fn_node, pname.as_str());
             if(is_gp) {
-                return(
-                    if(not(has_callable)) { MOVE_CLO_ONCE }
-                    else if(has_static) {
-                        if(has_once_use) { MOVE_CLO_ONCE } else { MOVE_CLO_MULTI }
-                    }
-                    else if(has_once_use) { MOVE_CLO_SCOPED_ONCE }
-                    else { MOVE_CLO_NONE },
-                    @param_move_mode_raw
-                )
+                let m = if(not(hc)) { MOVE_CLO_ONCE }
+                else if(hs) { if(ho) { MOVE_CLO_ONCE } else { MOVE_CLO_MULTI } }
+                else if(ho) { MOVE_CLO_SCOPED_ONCE } else { MOVE_CLO_NONE };
+                return(m, @param_move_mode_raw)
             };
         };
     };
@@ -679,34 +565,27 @@ pub fn param_move_mode_raw(
     };
     let pt = find(&cx.s, cx.s.kids[cx.s.nodes[fty].a + param_idx]);
     if(cx.s.nodes[pt].k == T_PARAM) {
-        let pidx = cx.s.nodes[pt].h;
-        let mut has_static = false;
-        let mut has_callable = false;
+        let (pidx, mut hs, mut hc) = (cx.s.nodes[pt].h, false, false);
         for(0..blen) {
             bi =>
                 let b = cx.bounds[bstart + bi];
                 let bsx = find(&cx.s, b.subject);
                 if(bsx == pt
                     or { cx.s.nodes[bsx].k == T_PARAM and { cx.s.nodes[bsx].h == pidx } }) {
-                    if(b.callable) { has_callable = true }
+                    if(b.callable) { hc = true }
                     else if(b.trait_decl == NONE and { b.args != NONE }) {
                         let lx = find(&cx.s, b.args);
-                        if(cx.s.nodes[lx].k == T_LIFE and { cx.s.nodes[lx].h == 1 }) {
-                            has_static = true
-                        };
+                        if(cx.s.nodes[lx].k == T_LIFE and { cx.s.nodes[lx].h == 1 }) { hs = true };
                     } else {
                         if(b.trait_decl != NONE
                             and { p.decls[b.trait_decl].name.as_str() == "ThreadSafe" }) {
-                            has_static = true
+                            hs = true
                         };
                     }
                 };
         };
-        if(not(has_callable)) { MOVE_CLO_ONCE }
-        else if(has_static) { MOVE_CLO_ONCE }
-        else { MOVE_CLO_NONE }
-    } else if(cx.s.nodes[pt].k != T_FN) { MOVE_CLO_ONCE }
-    else { MOVE_CLO_NONE }
+        if(not(hc) or { hs }) { MOVE_CLO_ONCE } else { MOVE_CLO_NONE }
+    } else if(cx.s.nodes[pt].k != T_FN) { MOVE_CLO_ONCE } else { MOVE_CLO_NONE }
 }
 pub fn call_arg_move_mode(
     p: &Source,
@@ -722,8 +601,9 @@ pub fn call_arg_move_mode(
     if(cdecl == HNONE or { cdecl >= p.decls.len() }) { return(MOVE_CLO_NONE, @call_arg_move_mode) };
     let dk = p.decls[cdecl].kind;
     if(dk == K_CTOR) { MOVE_CLO_ONCE }
-    else if(dk == K_FN or { dk == K_BLOCK_FN }) {
-        let sig = fn_sig(p, cx, cdecl);
+    else if(dk == K_FN or { dk == K_BLOCK_FN } or { dk == K_METHOD }) {
+        let sig = if(dk == K_METHOD) { method_sig(p, cx, cdecl) } else { fn_sig(p, cx, cdecl) };
+        let (f, nd) = (p.decls[cdecl].file, p.decls[cdecl].node);
         param_move_mode_raw(
             p,
             cx,
@@ -732,22 +612,8 @@ pub fn call_arg_move_mode(
             sig.glen,
             sig.bstart,
             sig.blen,
-            p.decls[cdecl].file,
-            p.decls[cdecl].node,
-            arg_idx
-        )
-    } else if(dk == K_METHOD) {
-        let sig = method_sig(p, cx, cdecl);
-        param_move_mode_raw(
-            p,
-            cx,
-            sig.ty,
-            sig.gstart,
-            sig.glen,
-            sig.bstart,
-            sig.blen,
-            p.decls[cdecl].file,
-            p.decls[cdecl].node,
+            f,
+            nd,
             arg_idx
         )
     } else { MOVE_CLO_NONE }
