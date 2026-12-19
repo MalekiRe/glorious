@@ -1,91 +1,192 @@
 // Linear-Scan Register Allocator for Direct x86-64 Backend (`stage2::x86::regalloc`).
-// Callee-saved GPRs (5): RBX, R12..R15; Caller-saved GPRs (5): RDI, RSI, R8..R10;
-// Caller-saved XMMs (13): XMM2..XMM14; Scratch: RAX, RCX, RDX, R11, XMM0, XMM1, XMM15.
+// Callee GPRs: RBX, R12..R15; Caller GPRs: RDI, RSI, R8..R10; Caller XMMs: XMM2..XMM14.
 
 use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_xor};
 use std::vec::{Vec};
-use crate::stage2::ssa::{SNO, STy, SOp, SFn};
+use crate::stage2::ssa::{SNO, STy, SOp, SInst, SFn};
 use crate::stage2::ssa::opt::{for_op_vals, for_term_vals, term_succs, compute_rpo};
-use crate::stage2::x86::enc::{RBX, RSI, RDI, R8, R9, R10, R12, R13, R14, R15, XMM2, XMM3, XMM4,
-    XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14};
+use crate::stage2::x86::enc::{RBX, RSI, RDI, R8, R9, R10, R12, R13, R14, R15};
 
 pub enum Loc {
-    Reg(u8),
-    Xmm(u8),
-    Spill(i32),
-    FrameAddr(i32),
-    Imm(i64),
-    FnAddr(usize),
-    StaticAddr(usize),
-    GlobalAddr(usize)
+    Reg(u8), Xmm(u8), Spill(i32), FrameAddr(i32), Imm(i64),
+    FnAddr(usize), StaticAddr(usize), GlobalAddr(usize)
 }
 impl Use<[0, *]> for Loc {}
-
 pub fn loc_eq(a: Loc, b: Loc) -> Bool {
     match((a, b)) {
         (Loc::Reg(x), Loc::Reg(y)) => x == y, (Loc::Xmm(x), Loc::Xmm(y)) => x == y,
         (Loc::Spill(x), Loc::Spill(y)) => x == y, (Loc::FrameAddr(x), Loc::FrameAddr(y)) => x == y,
         (Loc::Imm(x), Loc::Imm(y)) => x == y, (Loc::FnAddr(x), Loc::FnAddr(y)) => x == y,
         (Loc::StaticAddr(x), Loc::StaticAddr(y)) => x == y,
-        (Loc::GlobalAddr(x), Loc::GlobalAddr(y)) => x == y,
-        _ => false
+        (Loc::GlobalAddr(x), Loc::GlobalAddr(y)) => x == y, _ => false
     }
 }
 pub fn is_fp_ty(t: STy) -> Bool { t is STy::F32 or { t is STy::F64 } }
 
 pub struct RegPlan {
-    pub rpo: Vec<usize>, pub locs: Vec<Loc>, pub used: Vec<Bool>, pub saved_gprs: Vec<u8>,
-    pub local_sz: usize, pub buf_disps: Vec<i32>, pub has_calls: Bool
+    pub rpo: Vec<usize>, pub locs: Vec<Loc>, pub used: Vec<Bool>, pub use_cnt: Vec<usize>,
+    pub saved_gprs: Vec<u8>, pub local_sz: usize, pub buf_disps: Vec<i32>, pub has_calls: Bool
+}
+struct Ra {
+    iv: Vec<(usize, usize)>, used: Vec<Bool>, use_cnt: Vec<usize>, cp: Vec<usize>, nc: usize,
+    ub: Vec<u64>, db: Vec<u64>, rm: Vec<(u8, usize, i64)>, lbuf: Vec<Bool>,
+    locs: Vec<Loc>, spill: Vec<usize>, n_sp: usize, cm: u32
 }
 
-fn is_call_op(op: SOp) -> Bool {
+const CALLEE_MASK: u32 = 61448u32;
+const ALL1: u64 = 18446744073709551615u64;
+
+fn is_call(op: SOp) -> Bool {
     op is SOp::Call(_, _) or { op is SOp::CallExt(_, _) } or { op is SOp::CallInd(_, _) }
         or { op is SOp::Alloc(_, _) } or { op is SOp::Free(_) } or { op is SOp::Realloc(_, _, _) }
         or { op is SOp::Memcpy(_, _, _) } or { op is SOp::MemDiffer(_, _, _) }
 }
-fn bs_set(bs: &mut Vec<u64>, base: usize, v: usize) {
-    let w = base + v / 64;
-    bs[w] = int_or(bs[w], int_shl(1u64, (v % 64) as u64))
+fn bs_set(bs: &mut Vec<u64>, b: usize, v: usize) {
+    bs[b + v / 64] = int_or(bs[b + v / 64], int_shl(1u64, (v % 64) as u64))
 }
-fn bs_get(bs: &Vec<u64>, base: usize, v: usize) -> Bool {
-    int_and(bs[base + v / 64], int_shl(1u64, (v % 64) as u64)) != 0u64
+fn bs_get(bs: &Vec<u64>, b: usize, v: usize) -> Bool {
+    int_and(bs[b + v / 64], int_shl(1u64, (v % 64) as u64)) != 0u64
 }
-
-fn extend_iv(
-    iv_s: &mut Vec<usize>,
-    iv_e: &mut Vec<usize>,
-    used: &mut Vec<Bool>,
-    v: usize,
-    pos: usize
-) {
-    if(v < iv_s.len()) {
-        used[v] = true;
-        if(iv_s[v] == SNO or { pos < iv_s[v] }) { iv_s[v] = pos };
-        if(pos > iv_e[v]) { iv_e[v] = pos };
+fn bit_on(m: u32, r: u8) -> Bool { int_and(m, int_shl(1u32, r as u32)) != 0u32 }
+fn ext_iv(s: &mut Ra, v: usize, p: usize) {
+    if(v < s.iv.len()) {
+        s.used[v] = true; let (mut a, mut b) = s.iv[v];
+        if(a == SNO or { p < a }) { a = p }; if(p > b) { b = p }; s.iv[v] = (a, b)
     };
 }
-fn sort_by_start(vs: &mut Vec<usize>, iv_s: &Vec<usize>, iv_e: &Vec<usize>) {
-    for(0..vs.len()) { i => if(i > 0) {
-        let (key, mut j) = (vs[i], i); let (ks, ke) = (iv_s[key], iv_e[key]);
-        while({
-            j > 0
-                and {
-                    iv_s[vs[j - 1]] > ks or { iv_s[vs[j - 1]] == ks and { iv_e[vs[j - 1]] > ke } }
-                }
-        }) { vs[j] = vs[j - 1]; j = j - 1 };
-        vs[j] = key
-    }; }
+fn note_def(s: &mut Ra, base: usize, v: usize, p: usize) {
+    if(v != SNO and { v < s.iv.len() }) { bs_set(&mut s.db, base, v); ext_iv(s, v, p) };
 }
-fn expire_active(
-    active: &mut Vec<(usize, u8)>,
-    busy: &mut Vec<Bool>,
-    iv_e: &Vec<usize>,
-    st: usize
-) {
-    *active = filter_map_n(active.len()) {
-        ai =>
-            let (av, ar) = active[ai];
-            if(iv_e[av] < st) { busy[ar as usize] = false; None } else { Some((av, ar)) }
+fn note_use(s: &mut Ra, base: usize, u: usize, p: usize) {
+    if(u < s.iv.len()) {
+        s.use_cnt[u] = s.use_cnt[u] + 1;
+        if(not(bs_get(&s.db, base, u))) { bs_set(&mut s.ub, base, u) }; ext_iv(s, u, p)
+    };
+}
+fn crosses(s: &Ra, v: usize) -> Bool {
+    let (a, b) = s.iv[v]; s.nc > 0 and { b > a + 1 } and { s.cp[b - 1] > s.cp[a] }
+}
+fn for_bits(mut m: u64, visit: fn(usize)) {
+    let mut b = 0usize;
+    while({ m != 0u64 }) {
+        if(int_and(m, 255u64) == 0u64) { m = int_shr(m, 8u64); b = b + 8 }
+        else { if(int_and(m, 1u64) != 0u64) { visit(b) }; m = int_shr(m, 1u64); b = b + 1 }
+    }
+}
+fn note_remat(f: &SFn, inst: SInst, s: &mut Ra) {
+    let (r, nv, nb) = (inst.res, f.val_tys.len(), s.lbuf.len());
+    match(inst.op) { SOp::StackAddr(b) => if(b < nb) { s.lbuf[b] = true };, _ => () };
+    if(r == SNO or { r >= nv } or { is_fp_ty(f.val_tys[r]) }) { return((), @note_remat) };
+    match(inst.op) {
+        SOp::StackAddr(b) => if(b < nb) { s.rm[r] = (1u8, b, 0i64) };,
+        SOp::ConstInt(n) => s.rm[r] = (2u8, SNO, n), SOp::FnAddr(fi) => s.rm[r] = (3u8, fi, 0i64),
+        SOp::StaticAddr(si) => s.rm[r] = (4u8, si, 0i64),
+        SOp::GlobalAddr(gi) => s.rm[r] = (5u8, gi, 0i64),
+        SOp::PtrAdd(pv, ov) =>
+            if(pv < nv and { ov < nv } and { s.rm[pv].0 == 1u8 } and { s.rm[ov].0 == 2u8 }
+                and { s.rm[ov].2 >= 0i64 } and { s.rm[ov].2 <= 1048576i64 }) {
+                let noff = s.rm[pv].2 + s.rm[ov].2;
+                if(noff <= 1048576i64) { s.rm[r] = (1u8, s.rm[pv].1, noff) };
+            };,
+        _ => ()
+    }
+}
+fn run_liveness(f: &SFn, rpo: &Vec<usize>, nw: usize, br: &Vec<(usize, usize)>, s: &mut Ra) {
+    let (nb, nl) = (f.blocks.len(), rpo.len());
+    let mut so = Vec::with_capacity(nb + 1); let mut sb = Vec::with_capacity(nb * 2);
+    for(0..nb) { bi => Vec::push(&mut so, sb.len()); term_succs(f, f.blocks[bi].term, &mut sb) };
+    Vec::push(&mut so, sb.len());
+    if(nl == 1 and { sb.len() == 0 }) {
+        let (bi, base) = (rpo[0], rpo[0] * nw);
+        for(0..nw) { w => for_bits(s.ub[base + w]) { b => ext_iv(s, w * 64 + b, br[bi].0) } };
+        return((), @run_liveness)
+    };
+    let mut lin = Vec::filled(nb * nw, 0u64); let mut lout = Vec::filled(nb * nw, 0u64);
+    let mut ch = true;
+    while({ ch }) {
+        ch = false;
+        for(0..nl) {
+            rev =>
+                let bi = rpo[nl - 1 - rev]; let (base, s0, s1) = (bi * nw, so[bi], so[bi + 1]);
+                for(0..nw) {
+                    w =>
+                        let mut ow = 0u64;
+                        for(s0..s1) { si => ow = int_or(ow, lin[sb[si] * nw + w]) };
+                        let iw = int_or(s.ub[base + w], int_and(ow, int_xor(s.db[base + w], ALL1)));
+                        if(ow != lout[base + w] or { iw != lin[base + w] }) {
+                            lout[base + w] = ow; lin[base + w] = iw; ch = true
+                        };
+                }
+        }
+    };
+    for(0..nl) {
+        ri =>
+            let bi = rpo[ri]; let (base, (bs, be)) = (bi * nw, br[bi]);
+            for(0..nw) {
+                w =>
+                    for_bits(lin[base + w]) { b => ext_iv(s, w * 64 + b, bs) };
+                    for_bits(lout[base + w]) { b => ext_iv(s, w * 64 + b, be) }
+            }
+    }
+}
+fn find_free(busy: u32, pool: &[u8]) -> usize {
+    let mut i = 0usize; while({ i < pool.len() and { bit_on(busy, pool[i]) } }) { i = i + 1 }; i
+}
+fn pick_reg(busy: u32, is_fp: Bool, cc: Bool, pr: u8, cm: &mut u32) -> u8 {
+    if(not(cc)) {
+        if(pr != 255u8 and { not(bit_on(busy, pr)) }) { return(pr, @pick_reg) };
+        if(is_fp) {
+            let mut r = 2u8; while({ r < 15u8 and { bit_on(busy, r) } }) { r = r + 1u8 };
+            return(if(r < 15u8) { r } else { 255u8 }, @pick_reg)
+        };
+        let callers = [RDI, RSI, R8, R9, R10]; let ci = find_free(busy, fixed_slice(&callers));
+        if(ci < 5) { return(callers[ci], @pick_reg) };
+    };
+    if(not(is_fp)) {
+        let callees = [RBX, R12, R13, R14, R15]; let ci = find_free(busy, fixed_slice(&callees));
+        if(ci < 5) { *cm = int_or(*cm, int_shl(1u32, ci as u32)); return(callees[ci], @pick_reg) };
+    };
+    255u8
+}
+fn spill_v(s: &mut Ra, v: usize) { s.spill[v] = s.n_sp; s.n_sp = s.n_sp + 1 }
+fn reg_loc(is_fp: Bool, r: u8) -> Loc { if(is_fp) { Loc::Xmm(r) } else { Loc::Reg(r) } }
+fn linear_scan(s: &mut Ra, vs: &mut Vec<usize>, is_fp: Bool, pref: &Vec<u8>) {
+    if(vs.len() == 0) { return((), @linear_scan) };
+    Vec::sort_by(vs, fn(a, b) {
+        let (x, y) = (s.iv[*a], s.iv[*b]); x.0 < y.0 or { x.0 == y.0 and { x.1 < y.1 } }
+    });
+    let mut act: Vec<(usize, u8)> = Vec::with_capacity(14); let mut busy = 0u32;
+    for(0..vs.len()) {
+        i =>
+            let (v, cc) = (vs[i], crosses(s, vs[i]));
+            if(is_fp and { cc }) { spill_v(s, v) } else {
+                let ((s0, en), mut w) = (s.iv[v], 0usize);
+                for(0..act.len()) { ai =>
+                    let (av, ar) = act[ai];
+                    if(s.iv[av].1 < s0) {
+                        busy = int_and(busy, int_xor(int_shl(1u32, ar as u32), 4294967295u32))
+                    } else { act[w] = (av, ar); w = w + 1 } };
+                Vec::truncate(&mut act, w);
+                let ch = pick_reg(busy, is_fp, cc, pref[v], &mut s.cm);
+                if(ch != 255u8) {
+                    busy = int_or(busy, int_shl(1u32, ch as u32));
+                    s.locs[v] = reg_loc(is_fp, ch); Vec::push(&mut act, (v, ch))
+                } else {
+                    let (mut best, mut bend) = (SNO, en);
+                    for(0..act.len()) {
+                        k =>
+                            let (av, ar) = act[k];
+                            if((is_fp or { not(cc) } or { bit_on(CALLEE_MASK, ar) })
+                                and { s.iv[av].1 > bend }) {
+                                bend = s.iv[av].1; best = k
+                            };
+                    };
+                    if(best != SNO) {
+                        let (sv, sr) = act[best]; spill_v(s, sv);
+                        s.locs[v] = reg_loc(is_fp, sr); act[best] = (v, sr)
+                    } else { spill_v(s, v) }
+                }
+            }
     }
 }
 
@@ -93,368 +194,85 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     let (nv, nb) = (f.val_tys.len(), f.blocks.len());
     let (rpo, _) = compute_rpo(f);
     let (nl, nw) = (rpo.len(), if(nv == 0) { 1 } else { (nv + 63) / 64 });
-
-    // 1. Linear RPO program points, call sites, block use/def sets, and rematerializable values
-    let (mut blk_s, mut blk_e) = (Vec::filled(nb, 0usize), Vec::filled(nb, 0usize));
-    let (mut use_b, mut def_b) = (Vec::filled(nb * nw, 0u64), Vec::filled(nb * nw, 0u64));
-    let (mut call_pts, mut iv_s, mut iv_e, mut used): (
-        Vec<usize>,
-        Vec<usize>,
-        Vec<usize>,
-        Vec<Bool>
-    ) = (Vec::new(), Vec::filled(nv, SNO), Vec::filled(nv, 0usize), Vec::filled(nv, false));
-    // remat_kind: 1=FrameAddr, 2=Imm, 3=FnAddr, 4=StaticAddr, 5=GlobalAddr
-    let (mut remat_kind, mut remat_buf, mut remat_off, mut pos) = (
-        Vec::filled(nv, 0u8),
-        Vec::filled(nv, SNO),
-        Vec::filled(nv, 0i64),
-        0usize
-    );
-
+    let mut br = Vec::filled(nb, (0usize, 0usize));
+    let mut s = Ra {
+        iv: Vec::filled(nv, (SNO, 0usize)), used: Vec::filled(nv, false),
+        use_cnt: Vec::filled(nv, 0usize), cp: Vec::with_capacity(f.insts.len() + nl * 2 + 1),
+        nc: 0usize, ub: Vec::filled(nb * nw, 0u64), db: Vec::filled(nb * nw, 0u64),
+        rm: Vec::filled(nv, (0u8, SNO, 0i64)), lbuf: Vec::filled(f.frame_bufs.len(), false),
+        locs: Vec::filled(nv, Loc::Spill(0i32)), spill: Vec::filled(nv, SNO), n_sp: 0usize, cm: 0u32
+    };
+    let mut pos = 0usize;
     for(0..nl) {
         ri =>
-            let (bi, base) = (rpo[ri], rpo[ri] * nw); blk_s[bi] = pos;
-            for(0..f.blocks[bi].params.len()) {
-                pi =>
-                    let pv = f.blocks[bi].params[pi];
-                    bs_set(&mut def_b, base, pv);
-                    extend_iv(&mut iv_s, &mut iv_e, &mut used, pv, pos)
-            };
-            pos = pos + 1;
-            for(0..f.blocks[bi].insts.len()) {
+            let bi = rpo[ri]; let (base, bs, blk) = (bi * nw, pos, &f.blocks[bi]);
+            for(0..blk.params.len()) { pi => note_def(&mut s, base, blk.params[pi], pos) };
+            Vec::push(&mut s.cp, s.nc); pos = pos + 1;
+            for(0..blk.insts.len()) {
                 k =>
-                    let inst = f.insts[f.blocks[bi].insts[k]];
+                    let inst = f.insts[blk.insts[k]];
                     if(not(inst.dead)) {
-                        let p = pos;
-                        if(inst.res != SNO and { inst.res < nv }
-                            and { not(is_fp_ty(f.val_tys[inst.res])) }) {
-                            match(inst.op) {
-                                SOp::StackAddr(bid) =>
-                                    if(bid < f.frame_bufs.len()) {
-                                        remat_kind[inst.res] = 1u8;
-                                        remat_buf[inst.res] = bid
-                                    };,
-                                SOp::ConstInt(n) =>
-                                    remat_kind[inst.res] = 2u8;
-                                    remat_off[inst.res] = n,
-                                SOp::FnAddr(fi) =>
-                                    remat_kind[inst.res] = 3u8;
-                                    remat_buf[inst.res] = fi,
-                                SOp::StaticAddr(si) =>
-                                    remat_kind[inst.res] = 4u8;
-                                    remat_buf[inst.res] = si,
-                                SOp::GlobalAddr(gi) =>
-                                    remat_kind[inst.res] = 5u8;
-                                    remat_buf[inst.res] = gi,
-                                SOp::PtrAdd(pv, ov) =>
-                                    if(pv < nv and { ov < nv } and { remat_kind[pv] == 1u8 }
-                                        and { remat_kind[ov] == 2u8 } and { remat_off[ov] >= 0i64 }
-                                        and { remat_off[ov] <= 1048576i64 }) {
-                                        let noff = remat_off[pv] + remat_off[ov];
-                                        if(noff <= 1048576i64) {
-                                            remat_kind[inst.res] = 1u8;
-                                            remat_buf[inst.res] = remat_buf[pv];
-                                            remat_off[inst.res] = noff
-                                        };
-                                    };,
-                                _ => ()
-                            }
-                        };
-                        for_op_vals(f, inst.op) {
-                            u =>
-                                if(u < nv) {
-                                    if(not(bs_get(&def_b, base, u))) {
-                                        bs_set(&mut use_b, base, u)
-                                    };
-                                    extend_iv(&mut iv_s, &mut iv_e, &mut used, u, p)
-                                };
-                        };
-                        if(is_call_op(inst.op)) { Vec::push(&mut call_pts, p) };
-                        if(inst.res != SNO and { inst.res < nv }) {
-                            bs_set(&mut def_b, base, inst.res);
-                            extend_iv(&mut iv_s, &mut iv_e, &mut used, inst.res, p)
-                        };
+                        let p = pos; note_remat(f, inst, &mut s);
+                        for_op_vals(f, inst.op) { u => note_use(&mut s, base, u, p) };
+                        if(is_call(inst.op)) { s.nc = s.nc + 1 };
+                        note_def(&mut s, base, inst.res, p);
+                        Vec::push(&mut s.cp, s.nc);
                         pos = pos + 1
                     };
             };
             let tend = pos;
-            for_term_vals(f, f.blocks[bi].term) {
-                u =>
-                    if(u < nv) {
-                        if(not(bs_get(&def_b, base, u))) { bs_set(&mut use_b, base, u) };
-                        extend_iv(&mut iv_s, &mut iv_e, &mut used, u, tend)
-                    };
-            };
-            blk_e[bi] = tend; pos = pos + 1
+            for_term_vals(f, f.blocks[bi].term) { u => note_use(&mut s, base, u, tend) };
+            br[bi] = (bs, tend); Vec::push(&mut s.cp, s.nc); pos = pos + 1
     };
-
-    // 2. Exact backward dataflow liveness over RPO blocks + interval extension
-    let (mut live_in, mut live_out) = (Vec::filled(nb * nw, 0u64), Vec::filled(nb * nw, 0u64));
-    let succs = map_n(nb) {
-        bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss
-    };
-    let mut changed = true;
-    while({ changed }) {
-        changed = false;
-        for(0..nl) {
-            rev =>
-                let (bi, base) = (rpo[nl - 1 - rev], rpo[nl - 1 - rev] * nw);
-                for(0..nw) {
-                    w =>
-                        let mut out_w = 0u64;
-                        for(0..succs[bi].len()) {
-                            si => out_w = int_or(out_w, live_in[succs[bi][si] * nw + w])
-                        };
-                        let in_w = int_or(
-                            use_b[base + w],
-                            int_and(out_w, int_xor(def_b[base + w], 18446744073709551615u64))
-                        );
-                        if(out_w != live_out[base + w] or { in_w != live_in[base + w] }) {
-                            live_out[base + w] = out_w;
-                            live_in[base + w] = in_w;
-                            changed = true
-                        };
-                }
-        }
-    };
-    for(0..nl) {
-        ri =>
-            let (bi, base) = (rpo[ri], rpo[ri] * nw); let (bs, be) = (blk_s[bi], blk_e[bi]);
-            for(0..nw) {
-                w =>
-                    let (lin, lout) = (live_in[base + w], live_out[base + w]);
-                    let (mut m, mut bit) = (int_or(lin, lout), 0usize);
-                    while({ m != 0u64 }) {
-                        if(int_and(m, 1u64) != 0u64) {
-                            let v = w * 64 + bit;
-                            if(v < nv) {
-                                let mask = int_shl(1u64, bit as u64);
-                                if(int_and(lin, mask) != 0u64) {
-                                    extend_iv(&mut iv_s, &mut iv_e, &mut used, v, bs)
-                                };
-                                if(int_and(lout, mask) != 0u64) {
-                                    if(not(bs_get(&def_b, base, v))) {
-                                        extend_iv(&mut iv_s, &mut iv_e, &mut used, v, bs)
-                                    };
-                                    extend_iv(&mut iv_s, &mut iv_e, &mut used, v, be)
-                                };
-                            };
-                        };
-                        m = int_shr(m, 1u64); bit = bit + 1
-                    }
-            }
-    };
-
-    // 3. Call-crossing analysis + SysV ABI incoming-param preference hints
-    let crosses_call = map_n(nv) {
-        v =>
-            used[v] and { call_pts.len() > 0 }
-                and {
-                    any_of(call_pts.len()) {
-                        ci => iv_s[v] < call_pts[ci] and { call_pts[ci] < iv_e[v] }
-                    }
-                }
-    };
-    let (mut pref_gpr, mut pref_xmm, abi_gprs) = (
-        Vec::filled(nv, 255u8),
-        Vec::filled(nv, 255u8),
-        [RDI, RSI, 255u8, 255u8, R8, R9]
-    );
+    if(nl > 0) { run_liveness(f, &rpo, nw, &br, &mut s) };
+    let mut pref = Vec::filled(nv, 255u8); let abi = [RDI, RSI, 255u8, 255u8, R8, R9];
     let (mut pgi, mut pxi) = (0usize, 0usize);
     for(0..f.params.len()) {
-        i =>
-            let pv = f.params[i];
+        pi =>
+            let pv = f.params[pi]; let cc = s.used[pv] and { crosses(&s, pv) };
             if(is_fp_ty(f.val_tys[pv])) {
-                if(pxi >= 2 and { pxi < 8 } and { not(crosses_call[pv]) }) {
-                    pref_xmm[pv] = pxi as u8
-                };
-                pxi = pxi + 1
-            }
-            else {
-                if(pgi < 6 and { abi_gprs[pgi] != 255u8 } and { not(crosses_call[pv]) }) {
-                    pref_gpr[pv] = abi_gprs[pgi]
-                };
+                if(pxi >= 2 and { pxi < 8 } and { not(cc) }) { pref[pv] = pxi as u8 }; pxi = pxi + 1
+            } else {
+                if(pgi < 6 and { abi[pgi] != 255u8 } and { not(cc) }) { pref[pv] = abi[pgi] };
                 pgi = pgi + 1
             }
     };
+    let mut gpr_vs = Vec::with_capacity(nv); let mut xmm_vs = Vec::new();
+    for(0..nv) { v => if(s.used[v]) {
+        if(is_fp_ty(f.val_tys[v])) { Vec::push(&mut xmm_vs, v) }
+        else { if(s.rm[v].0 == 0u8) { Vec::push(&mut gpr_vs, v) }; }
+    }; };
+    linear_scan(&mut s, &mut gpr_vs, false, &pref); linear_scan(&mut s, &mut xmm_vs, true, &pref);
 
-    // 4. Poletto-Sarkar Linear Scan for GPRs and XMMs
-    let (mut locs, mut spill_idx, mut n_spills, mut used_callee) = (
-        Vec::filled(nv, Loc::Spill(0i32)),
-        Vec::filled(nv, SNO),
-        0usize,
-        Vec::filled(5, false)
-    );
-    let (callee_pool, caller_pool, xmm_pool) = (
-        [RBX, R12, R13, R14, R15],
-        [RDI, RSI, R8, R9, R10],
-        [XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14]
-    );
-
-    let mut gpr_vs = filter_map_n(nv) {
-        v =>
-            if(used[v] and { remat_kind[v] == 0u8 } and { not(is_fp_ty(f.val_tys[v])) }) { Some(v) }
-            else { None }
-    };
-    sort_by_start(&mut gpr_vs, &iv_s, &iv_e);
-    let (mut g_active, mut g_reg_busy): (Vec<(usize, u8)>, Vec<Bool>) = (
-        Vec::new(),
-        Vec::filled(16, false)
-    );
-    for(0..gpr_vs.len()) {
-        i =>
-            let v = gpr_vs[i]; let (st, en, mut chosen) = (iv_s[v], iv_e[v], 255u8);
-            expire_active(&mut g_active, &mut g_reg_busy, &iv_e, st);
-            if(not(crosses_call[v])) {
-                let pr = pref_gpr[v];
-                if(pr != 255u8 and { not(g_reg_busy[pr as usize]) }) { chosen = pr };
-                if(chosen == 255u8) {
-                    for(0..5) {
-                        pi =>
-                            if(chosen == 255u8 and { not(g_reg_busy[caller_pool[pi] as usize]) }) {
-                                chosen = caller_pool[pi]
-                            };
-                    }
-                };
-            };
-            if(chosen == 255u8) {
-                for(0..5) {
-                    pi =>
-                        if(chosen == 255u8 and { not(g_reg_busy[callee_pool[pi] as usize]) }) {
-                            chosen = callee_pool[pi];
-                            used_callee[pi] = true
-                        };
-                }
-            };
-            if(chosen != 255u8) {
-                g_reg_busy[chosen as usize] = true;
-                locs[v] = Loc::Reg(chosen);
-                Vec::push(&mut g_active, (v, chosen))
-            }
-            else {
-                let (mut best_ai, mut best_end) = (SNO, en);
-                for(0..g_active.len()) {
-                    ai =>
-                        let (av, ar) = g_active[ai];
-                        if((not(crosses_call[v]) or { any_of(5) { pi => callee_pool[pi] == ar } })
-                            and { iv_e[av] > best_end }) { best_end = iv_e[av]; best_ai = ai };
-                };
-                if(best_ai != SNO) {
-                    let (sv, sr) = g_active[best_ai];
-                    spill_idx[sv] = n_spills;
-                    n_spills = n_spills + 1;
-                    locs[v] = Loc::Reg(sr);
-                    g_active[best_ai] = (v, sr)
-                }
-                else { spill_idx[v] = n_spills; n_spills = n_spills + 1 }
-            }
-    };
-
-    let mut xmm_vs = filter_map_n(nv) {
-        v => if(used[v] and { is_fp_ty(f.val_tys[v]) }) { Some(v) } else { None }
-    };
-    sort_by_start(&mut xmm_vs, &iv_s, &iv_e);
-    let (mut x_active, mut x_reg_busy): (Vec<(usize, u8)>, Vec<Bool>) = (
-        Vec::new(),
-        Vec::filled(16, false)
-    );
-    for(0..xmm_vs.len()) {
-        i =>
-            let v = xmm_vs[i];
-            if(crosses_call[v]) { spill_idx[v] = n_spills; n_spills = n_spills + 1 }
-            else {
-                let (st, en, mut chosen) = (iv_s[v], iv_e[v], 255u8);
-                expire_active(&mut x_active, &mut x_reg_busy, &iv_e, st);
-                let pr = pref_xmm[v];
-                if(pr != 255u8 and { not(x_reg_busy[pr as usize]) }) { chosen = pr };
-                if(chosen == 255u8) {
-                    for(0..13) {
-                        pi =>
-                            if(chosen == 255u8 and { not(x_reg_busy[xmm_pool[pi] as usize]) }) {
-                                chosen = xmm_pool[pi]
-                            };
-                    }
-                };
-                if(chosen != 255u8) {
-                    x_reg_busy[chosen as usize] = true;
-                    locs[v] = Loc::Xmm(chosen);
-                    Vec::push(&mut x_active, (v, chosen))
-                }
-                else {
-                    let (mut best_ai, mut best_end) = (SNO, en);
-                    for(0..x_active.len()) {
-                        ai =>
-                            let (av, _) = x_active[ai];
-                            if(iv_e[av] > best_end) { best_end = iv_e[av]; best_ai = ai };
-                    };
-                    if(best_ai != SNO) {
-                        let (sv, sr) = x_active[best_ai];
-                        spill_idx[sv] = n_spills;
-                        n_spills = n_spills + 1;
-                        locs[v] = Loc::Xmm(sr);
-                        x_active[best_ai] = (v, sr)
-                    }
-                    else { spill_idx[v] = n_spills; n_spills = n_spills + 1 }
-                }
-            }
-    };
-
-    // 5. Compact 16-byte-aligned stack frame layout
+    let callees = [RBX, R12, R13, R14, R15];
     let saved_gprs = filter_map_n(5) {
-        pi => if(used_callee[pi]) { Some(callee_pool[pi]) } else { None }
+        i => if(bit_on(s.cm, i as u8)) { Some(callees[i]) } else { None }
     };
-    let k_saved = saved_gprs.len();
+    let ks = saved_gprs.len(); let mut off = (ks + s.n_sp) * 8;
+    let buf_disps = map_n(f.frame_bufs.len()) { i => if(s.lbuf[i]) {
+        let fb = f.frame_bufs[i]; let al = if(fb.align > 8) { fb.align } else { 8 };
+        off = ((off + fb.size + al - 1) / al) * al; 0i32 - (off as i32)
+    } else { 0i32 } };
     for(0..nv) {
         v =>
-            if(spill_idx[v] != SNO) {
-                locs[v] = Loc::Spill(0i32 - ((k_saved + 1 + spill_idx[v]) * 8) as i32)
-            };
-    };
-    let mut live_buf = Vec::filled(f.frame_bufs.len(), false);
-    for(0..nl) { ri => for(0..f.blocks[rpo[ri]].insts.len()) {
-        k =>
-            let inst = f.insts[f.blocks[rpo[ri]].insts[k]];
-            if(not(inst.dead)) {
-                match(inst.op) {
-                    SOp::StackAddr(bid) => if(bid < live_buf.len()) { live_buf[bid] = true };,
-                    _ => ()
-                }
-            };
-    } };
-    let (mut off_from_rbp, mut buf_disps) = (
-        (k_saved + n_spills) * 8,
-        Vec::with_capacity(f.frame_bufs.len())
-    );
-    for(0..f.frame_bufs.len()) {
-        i =>
-            if(live_buf[i]) {
-                let fb = f.frame_bufs[i]; let al = if(fb.align > 8) { fb.align } else { 8 };
-                off_from_rbp = ((off_from_rbp + fb.size + al - 1) / al) * al;
-                Vec::push(&mut buf_disps, 0i32 - (off_from_rbp as i32))
-            } else { Vec::push(&mut buf_disps, 0i32) }
-    };
-    for(0..nv) {
-        v =>
-            if(remat_kind[v] == 1u8) {
-                locs[v] = Loc::FrameAddr(buf_disps[remat_buf[v]] + (remat_off[v] as i32))
+            let (rk, rb, ro) = s.rm[v];
+            if(s.spill[v] != SNO) {
+                s.locs[v] = Loc::Spill(0i32 - ((ks + 1 + s.spill[v]) * 8) as i32)
             }
-            else if(remat_kind[v] == 2u8) { locs[v] = Loc::Imm(remat_off[v]) }
-            else if(remat_kind[v] == 3u8) { locs[v] = Loc::FnAddr(remat_buf[v]) }
-            else if(remat_kind[v] == 4u8) { locs[v] = Loc::StaticAddr(remat_buf[v]) }
-            else { if(remat_kind[v] == 5u8) { locs[v] = Loc::GlobalAddr(remat_buf[v]) }; }
+            else { match(rk) {
+                1u8 => s.locs[v] = Loc::FrameAddr(buf_disps[rb] + (ro as i32)),
+                2u8 => s.locs[v] = Loc::Imm(ro), 3u8 => s.locs[v] = Loc::FnAddr(rb),
+                4u8 => s.locs[v] = Loc::StaticAddr(rb),
+                5u8 => s.locs[v] = Loc::GlobalAddr(rb),
+                _ => ()
+            } }
     };
-    let mut total_below = off_from_rbp;
-    if(total_below % 16 != 0 and { call_pts.len() > 0 or { total_below > k_saved * 8 } }) {
-        total_below = ((total_below + 15) / 16) * 16
-    };
-    let local_sz = if(total_below > k_saved * 8) { total_below - k_saved * 8 } else { 0 };
+    let mut tot = off;
+    if(tot % 16 != 0 and { s.nc > 0 or { tot > ks * 8 } }) { tot = ((tot + 15) / 16) * 16 };
     RegPlan {
-        rpo: rpo,
-        locs: locs,
-        used: used,
-        saved_gprs: saved_gprs,
-        local_sz: local_sz,
+        rpo: rpo, locs: s.locs, used: s.used, use_cnt: s.use_cnt, saved_gprs: saved_gprs,
+        local_sz: if(tot > ks * 8) { tot - ks * 8 } else { 0 },
         buf_disps: buf_disps,
-        has_calls: call_pts.len() > 0
+        has_calls: s.nc > 0
     }
 }

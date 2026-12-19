@@ -1,19 +1,12 @@
 // WebAssembly JS/TS Bindings, Browser Host Runtime & Custom-Section ABI Metadata Generator
 // (`stage2::wasm::bindgen`).
-//
-// Produces:
-//   1. `"glorious.bindgen"` WebAssembly custom section JSON metadata embedded in every `.wasm`
-//   2. Zero-dependency Node.js + Browser `.mjs` ES module loader (`load`, `createBrowserHost`,
-//      `createAsyncWebGpuDispatch`, `loadGloriousBrowser`) forwarding Console, Clock, Random,
-//      OPFS/Virtual FS, Storage, DOM/Canvas, HTTP Fetch, Timers, and WebGPU WGSL Compute Dispatch
-//      across linear memory
-//   3. Full TypeScript `.d.ts` declarations (`WasmLoadOptions`, `GloriousWasmModule`,
-//      `BrowserHostOptions`, `GloriousBrowserHost`, `GloriousBrowserInstance`)
 
 use std::intrinsics::{char_of};
 use std::vec::{Vec};
 use crate::stage2::core::{EXP_C};
 use crate::stage2::ssa::{STy, SFn, SProg};
+
+fn p(s: &mut String, t: &str) { s.push_str(t) }
 
 fn sty_abi_name(t: STy) -> &'static str {
     match(t) {
@@ -23,18 +16,14 @@ fn sty_abi_name(t: STy) -> &'static str {
 }
 
 fn sty_ts_name(t: STy) -> &'static str {
-    match(t) {
-        STy::Void => "void", STy::I64 => "bigint", _ => "number"
-    }
+    match(t) { STy::Void => "void", STy::I64 => "bigint", _ => "number" }
 }
 
 fn export_name_of(f: &SFn) -> String {
     if(not(f.export_sym.is_empty())) { clone(&f.export_sym) } else { clone(&f.name) }
 }
 
-fn is_exported_fn(f: &SFn) -> Bool {
-    f.export_kind == EXP_C or { f.is_pub }
-}
+fn is_exported_fn(f: &SFn) -> Bool { f.export_kind == EXP_C or { f.is_pub } }
 
 fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
@@ -42,9 +31,9 @@ fn push_json_str(out: &mut String, s: &str) {
     for(0..bs.len()) {
         i =>
             let c = bs[i];
-            if(c == 34u8) { out.push_str("\\\"") }
-            else if(c == 92u8) { out.push_str("\\\\") }
-            else if(c == 10u8) { out.push_str("\\n") }
+            if(c == 34u8) { p(out, "\\\"") }
+            else if(c == 92u8) { p(out, "\\\\") }
+            else if(c == 10u8) { p(out, "\\n") }
             else { out.push(char_of(c as i64)) }
     };
     out.push('"')
@@ -52,11 +41,13 @@ fn push_json_str(out: &mut String, s: &str) {
 
 pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> Vec<u8> {
     let mut j = String::with_capacity(512);
-    j.push_str("{\"abi\":\"glorious-wasm-v1\",\"wasi\":");
-    j.push_str(if(has_wasi) { "true" } else { "false" });
-    j.push_str(",\"alloc\":");
-    j.push_str(if(has_alloc) { "true" } else { "false" });
-    j.push_str(",\"browserHost\":true,\"exports\":[");
+    push_parts(&mut j, (
+        "{\"abi\":\"glorious-wasm-v1\",\"wasi\":",
+        if(has_wasi) { "true" } else { "false" },
+        ",\"alloc\":",
+        if(has_alloc) { "true" } else { "false" },
+        ",\"browserHost\":true,\"exports\":["
+    ));
     let mut first = true;
     for(0..sp.fns.len()) {
         i =>
@@ -65,758 +56,354 @@ pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> V
                 if(not(first)) { j.push(',') };
                 first = false;
                 let nm = export_name_of(f);
-                j.push_str("{\"name\":");
-                push_json_str(&mut j, nm.as_str());
-                j.push_str(",\"params\":[");
+                p(&mut j, "{\"name\":"); push_json_str(&mut j, nm.as_str());
+                p(&mut j, ",\"params\":[");
                 for(0..f.params.len()) {
                     pi =>
                         if(pi > 0) { j.push(',') };
                         push_json_str(&mut j, sty_abi_name(f.val_tys[f.params[pi]]))
                 };
-                j.push_str("],\"ret\":");
+                p(&mut j, "],\"ret\":");
                 push_json_str(&mut j, sty_abi_name(f.ret_ty));
                 j.push('}')
             };
     };
-    j.push_str("]}");
+    p(&mut j, "]}");
     let bs = j.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bs.len());
     for(0..bs.len()) { i => Vec::push(&mut out, bs[i]) };
     out
 }
 
+fn push_js_mem_props(s: &mut String, obj: &str, trailing_comma: Bool) {
+    let names = [
+        "glorious_alloc", "glorious_free", "alloc", "free",
+        "readBytes", "writeBytes", "readString", "writeString"
+    ];
+    for(0..names.len()) {
+        i =>
+            let nm = names[i];
+            let sep = if(i + 1 < names.len() or { trailing_comma }) { ",\n" } else { "\n" };
+            push_parts(s, ("    ", nm, ": ", obj, ".", nm, sep))
+    }
+}
+
 fn push_browser_host_js_core(s: &mut String) {
-    s.push_str("const textDecoder = new TextDecoder('utf-8');\n");
-    s.push_str("const textEncoder = new TextEncoder();\n");
-    s.push_str("const FD_BROWSER_RPC = 100;\n\n");
-
-    s.push_str("function toUint8(v) {\n");
-    s.push_str("  if (v instanceof Uint8Array) return v;\n");
-    s.push_str("  if (v instanceof ArrayBuffer) return new Uint8Array(v);\n");
-    s.push_str(
-        "  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);\n"
-    );
-    s.push_str("  if (typeof v === 'string') return textEncoder.encode(v);\n");
-    s.push_str("  return new Uint8Array(0);\n");
-    s.push_str("}\n\n");
-
-    s.push_str("function encodeRpcResp(status, val0, val1, bodyBytes) {\n");
-    s.push_str("  const body = toUint8(bodyBytes);\n");
-    s.push_str("  const out = new Uint8Array(16 + body.length);\n");
-    s.push_str("  const dv = new DataView(out.buffer);\n");
-    s.push_str("  dv.setInt32(0, status | 0, true);\n");
-    s.push_str("  dv.setUint32(4, val0 >>> 0, true);\n");
-    s.push_str("  dv.setUint32(8, val1 >>> 0, true);\n");
-    s.push_str("  dv.setUint32(12, body.length >>> 0, true);\n");
-    s.push_str("  if (body.length > 0) out.set(body, 16);\n");
-    s.push_str("  return out;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export function createAsyncWebGpuDispatch(device) {\n");
-    s.push_str("  return async function dispatchWebGpu(req) {\n");
-    s.push_str("    const dev = (req && req.device) || device;\n");
-    s.push_str("    if (!dev || typeof dev.createShaderModule !== 'function') {\n");
-    s.push_str(
-        "      throw new Error('createAsyncWebGpuDispatch: valid WebGPU GPUDevice required');\n"
-    );
-    s.push_str("    }\n");
-    s.push_str("    const wgsl = String(req.wgsl || '');\n");
-    s.push_str("    const entry = String(req.entry || 'main');\n");
-    s.push_str("    const workgroupsX = Math.max(1, (req.workgroupsX >>> 0) || 1);\n");
-    s.push_str("    const workgroupsY = Math.max(1, (req.workgroupsY >>> 0) || 1);\n");
-    s.push_str("    const workgroupsZ = Math.max(1, (req.workgroupsZ >>> 0) || 1);\n");
-    s.push_str("    const input = toUint8(req.input || new Uint8Array(0));\n");
-    s.push_str(
-        "    const outLen = (typeof req.outLen === 'number' && req.outLen >= 0) ? (req.outLen >>> 0) : input.byteLength;\n"
-    );
-    s.push_str(
-        "    const BUF_MAP_READ = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.MAP_READ) || 0x0001;\n"
-    );
-    s.push_str(
-        "    const BUF_COPY_SRC = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.COPY_SRC) || 0x0004;\n"
-    );
-    s.push_str(
-        "    const BUF_COPY_DST = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.COPY_DST) || 0x0008;\n"
-    );
-    s.push_str(
-        "    const BUF_UNIFORM  = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.UNIFORM)  || 0x0040;\n"
-    );
-    s.push_str(
-        "    const BUF_STORAGE  = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.STORAGE)  || 0x0080;\n"
-    );
-    s.push_str(
-        "    const MAP_READ     = (typeof globalThis.GPUMapMode !== 'undefined' && globalThis.GPUMapMode.READ) || 0x0001;\n"
-    );
-    s.push_str("    const align4 = (n) => Math.max(4, (n + 3) & ~3);\n");
-    s.push_str("    const inSize = align4(input.byteLength);\n");
-    s.push_str("    const outSize = align4(outLen);\n");
-    s.push_str("    const module = dev.createShaderModule({ code: wgsl });\n");
-    s.push_str(
-        "    const pipelineDesc = { layout: 'auto', compute: { module, entryPoint: entry } };\n"
-    );
-    s.push_str("    const pipeline = typeof dev.createComputePipelineAsync === 'function'\n");
-    s.push_str("      ? await dev.createComputePipelineAsync(pipelineDesc)\n");
-    s.push_str("      : dev.createComputePipeline(pipelineDesc);\n");
-    s.push_str(
-        "    const inBuf = dev.createBuffer({ size: inSize, usage: BUF_STORAGE | BUF_COPY_DST });\n"
-    );
-    s.push_str(
-        "    const outBuf = dev.createBuffer({ size: outSize, usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST });\n"
-    );
-    s.push_str(
-        "    const readBuf = dev.createBuffer({ size: outSize, usage: BUF_MAP_READ | BUF_COPY_DST });\n"
-    );
-    s.push_str("    let uniBuf = null;\n");
-    s.push_str("    try {\n");
-    s.push_str("      if (input.byteLength > 0) {\n");
-    s.push_str(
-        "        const paddedIn = input.byteLength === inSize ? input : (() => { const p = new Uint8Array(inSize); p.set(input); return p; })();\n"
-    );
-    s.push_str("        dev.queue.writeBuffer(inBuf, 0, paddedIn);\n");
-    s.push_str("      }\n");
-    s.push_str("      const entries = [\n");
-    s.push_str("        { binding: 0, resource: { buffer: inBuf } },\n");
-    s.push_str("        { binding: 1, resource: { buffer: outBuf } }\n");
-    s.push_str("      ];\n");
-    s.push_str("      if (req.uniforms !== undefined || wgsl.includes('var<uniform>')) {\n");
-    s.push_str("        let uBytes;\n");
-    s.push_str("        if (req.uniforms !== undefined) {\n");
-    s.push_str("          uBytes = toUint8(req.uniforms);\n");
-    s.push_str("        } else {\n");
-    s.push_str("          uBytes = new Uint8Array(16);\n");
-    s.push_str("          new DataView(uBytes.buffer).setUint32(0, outLen >>> 2, true);\n");
-    s.push_str("        }\n");
-    s.push_str("        const uSize = Math.max(16, (uBytes.byteLength + 15) & ~15);\n");
-    s.push_str(
-        "        uniBuf = dev.createBuffer({ size: uSize, usage: BUF_UNIFORM | BUF_COPY_DST });\n"
-    );
-    s.push_str(
-        "        const paddedU = uBytes.byteLength === uSize ? uBytes : (() => { const p = new Uint8Array(uSize); p.set(uBytes); return p; })();\n"
-    );
-    s.push_str("        dev.queue.writeBuffer(uniBuf, 0, paddedU);\n");
-    s.push_str("        entries.push({ binding: 2, resource: { buffer: uniBuf } });\n");
-    s.push_str("      }\n");
-    s.push_str(
-        "      const bindGroup = dev.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });\n"
-    );
-    s.push_str("      const encoder = dev.createCommandEncoder();\n");
-    s.push_str("      const pass = encoder.beginComputePass();\n");
-    s.push_str("      pass.setPipeline(pipeline);\n");
-    s.push_str("      pass.setBindGroup(0, bindGroup);\n");
-    s.push_str("      pass.dispatchWorkgroups(workgroupsX, workgroupsY, workgroupsZ);\n");
-    s.push_str("      pass.end();\n");
-    s.push_str("      encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, outSize);\n");
-    s.push_str("      dev.queue.submit([encoder.finish()]);\n");
-    s.push_str("      await readBuf.mapAsync(MAP_READ);\n");
-    s.push_str("      const mapped = new Uint8Array(readBuf.getMappedRange(0, outSize));\n");
-    s.push_str("      const result = mapped.slice(0, outLen);\n");
-    s.push_str("      readBuf.unmap();\n");
-    s.push_str("      return result;\n");
-    s.push_str("    } finally {\n");
-    s.push_str("      if (typeof inBuf.destroy === 'function') inBuf.destroy();\n");
-    s.push_str("      if (typeof outBuf.destroy === 'function') outBuf.destroy();\n");
-    s.push_str("      if (typeof readBuf.destroy === 'function') readBuf.destroy();\n");
-    s.push_str("      if (uniBuf && typeof uniBuf.destroy === 'function') uniBuf.destroy();\n");
-    s.push_str("    }\n");
-    s.push_str("  };\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export function createBrowserHost(options = {}) {\n");
-    s.push_str("  let mem = null;\n");
-    s.push_str("  let rawExports = null;\n");
-    s.push_str("  let stdoutBuf = '';\n");
-    s.push_str("  let stderrBuf = '';\n");
-    s.push_str("  let sleptMs = 0;\n");
-    s.push_str("  let gpuDevice = options.gpuDevice || null;\n");
-    s.push_str("  const webgpuLog = [];\n\n");
-
-    // Console sinks
-    s.push_str("  const customPrint = options.onPrint || options.onStdout || null;\n");
-    s.push_str("  const customError = options.onError || options.onStderr || null;\n");
-    s.push_str("  const emitPrint = (chunk) => {\n");
-    s.push_str("    stdoutBuf += chunk;\n");
-    s.push_str("    if (customPrint) { customPrint(chunk); return; }\n");
-    s.push_str("    if (options.quiet) return;\n");
-    s.push_str(
-        "    if (typeof process !== 'undefined' && process.stdout) process.stdout.write(chunk);\n"
-    );
-    s.push_str("    else console.log(chunk.replace(/\\n$/, ''));\n");
-    s.push_str("  };\n");
-    s.push_str("  const emitError = (chunk) => {\n");
-    s.push_str("    stderrBuf += chunk;\n");
-    s.push_str("    if (customError) { customError(chunk); return; }\n");
-    s.push_str("    if (options.quiet) return;\n");
-    s.push_str(
-        "    if (typeof process !== 'undefined' && process.stderr) process.stderr.write(chunk);\n"
-    );
-    s.push_str("    else console.error(chunk.replace(/\\n$/, ''));\n");
-    s.push_str("  };\n\n");
-
-    // Stdin queue
-    s.push_str(
-        "  let stdinBytes = typeof options.stdin === 'function' ? new Uint8Array(0) : toUint8(options.stdin || '');\n"
-    );
-    s.push_str("  let stdinOff = 0;\n");
-    s.push_str(
-        "  const argv = Array.isArray(options.args) ? options.args.map(String) : ['glorious-browser'];\n\n"
-    );
-
-    // Virtual FS / OPFS / localStorage backing map
-    s.push_str("  const fsMap = new Map();\n");
-    s.push_str("  const fsDirs = new Set(['/']);\n");
-    s.push_str("  if (options.fs instanceof Map) {\n");
-    s.push_str(
-        "    for (const [k, v] of options.fs.entries()) fsMap.set(String(k), toUint8(v));\n"
-    );
-    s.push_str("  } else if (options.fs && typeof options.fs === 'object') {\n");
-    s.push_str(
-        "    for (const k of Object.keys(options.fs)) fsMap.set(k, toUint8(options.fs[k]));\n"
-    );
-    s.push_str("  }\n\n");
-
-    // Storage (browser localStorage or in-memory Map; avoids Node v26 ExperimentalWarning)
-    s.push_str("  let webStorage = null;\n");
-    s.push_str("  if (!options.storage && typeof globalThis.window !== 'undefined') {\n");
-    s.push_str(
-        "    try { if (globalThis.window.localStorage) webStorage = globalThis.window.localStorage; } catch (_) {}\n"
-    );
-    s.push_str("  }\n");
-    s.push_str("  const hasWebStorage = webStorage !== null;\n");
-    s.push_str("  const storageMap = new Map();\n");
-    s.push_str("  if (options.storage instanceof Map) {\n");
-    s.push_str(
-        "    for (const [k, v] of options.storage.entries()) storageMap.set(String(k), String(v));\n"
-    );
-    s.push_str(
-        "  } else if (options.storage && typeof options.storage.getItem === 'function') {\n"
-    );
-    s.push_str("    // Custom Web Storage interface\n");
-    s.push_str("  } else if (options.storage && typeof options.storage === 'object') {\n");
-    s.push_str(
-        "    for (const k of Object.keys(options.storage)) storageMap.set(k, String(options.storage[k]));\n"
-    );
-    s.push_str("  }\n");
-    s.push_str("  const storageGet = (k) => {\n");
-    s.push_str(
-        "    if (options.storage && typeof options.storage.getItem === 'function') return options.storage.getItem(k);\n"
-    );
-    s.push_str("    if (hasWebStorage) return webStorage.getItem(k);\n");
-    s.push_str("    return storageMap.has(k) ? storageMap.get(k) : null;\n");
-    s.push_str("  };\n");
-    s.push_str("  const storageSet = (k, v) => {\n");
-    s.push_str(
-        "    if (options.storage && typeof options.storage.setItem === 'function') { options.storage.setItem(k, v); return; }\n"
-    );
-    s.push_str("    if (hasWebStorage) { webStorage.setItem(k, v); return; }\n");
-    s.push_str("    storageMap.set(k, v);\n");
-    s.push_str("  };\n");
-    s.push_str("  const storageDel = (k) => {\n");
-    s.push_str(
-        "    if (options.storage && typeof options.storage.removeItem === 'function') { options.storage.removeItem(k); return; }\n"
-    );
-    s.push_str("    if (hasWebStorage) { webStorage.removeItem(k); return; }\n");
-    s.push_str("    storageMap.delete(k);\n");
-    s.push_str("  };\n\n");
-
-    // DOM & Canvas 2D (real document in Browser or mock elements + canvasOps in Node.js)
-    s.push_str(
-        "  const domElements = (options.dom && options.dom.elements instanceof Map) ? options.dom.elements : new Map();\n"
-    );
-    s.push_str(
-        "  const canvasOps = (options.dom && Array.isArray(options.dom.canvasOps)) ? options.dom.canvasOps : [];\n"
-    );
-    s.push_str(
-        "  const hasDocument = !options.dom && typeof globalThis.document !== 'undefined' && typeof globalThis.document.querySelector === 'function';\n"
-    );
-    s.push_str("  const domSetText = (sel, txt) => {\n");
-    s.push_str(
-        "    if (options.dom && typeof options.dom.setText === 'function') { options.dom.setText(sel, txt); return true; }\n"
-    );
-    s.push_str("    if (hasDocument) {\n");
-    s.push_str("      const el = globalThis.document.querySelector(sel);\n");
-    s.push_str("      if (!el) return false;\n");
-    s.push_str("      el.textContent = txt; return true;\n");
-    s.push_str("    }\n");
-    s.push_str("    domElements.set(sel, txt); return true;\n");
-    s.push_str("  };\n");
-    s.push_str("  const domGetText = (sel) => {\n");
-    s.push_str(
-        "    if (options.dom && typeof options.dom.getText === 'function') return options.dom.getText(sel);\n"
-    );
-    s.push_str("    if (hasDocument) {\n");
-    s.push_str("      const el = globalThis.document.querySelector(sel);\n");
-    s.push_str("      return el ? String(el.textContent || '') : null;\n");
-    s.push_str("    }\n");
-    s.push_str("    return domElements.has(sel) ? domElements.get(sel) : null;\n");
-    s.push_str("  };\n");
-    s.push_str("  const domAppendHtml = (sel, html) => {\n");
-    s.push_str(
-        "    if (options.dom && typeof options.dom.appendHtml === 'function') { options.dom.appendHtml(sel, html); return true; }\n"
-    );
-    s.push_str("    if (hasDocument) {\n");
-    s.push_str("      const el = globalThis.document.querySelector(sel);\n");
-    s.push_str("      if (!el) return false;\n");
-    s.push_str("      el.insertAdjacentHTML('beforeend', html); return true;\n");
-    s.push_str("    }\n");
-    s.push_str("    domElements.set(sel, (domElements.get(sel) || '') + html); return true;\n");
-    s.push_str("  };\n");
-    s.push_str("  const canvasDrawRect = (sel, x, y, w, h, color) => {\n");
-    s.push_str("    const op = { selector: sel, x, y, w, h, color };\n");
-    s.push_str("    canvasOps.push(op);\n");
-    s.push_str(
-        "    if (options.dom && typeof options.dom.drawRect === 'function') { options.dom.drawRect(op); return true; }\n"
-    );
-    s.push_str("    if (hasDocument) {\n");
-    s.push_str("      const el = globalThis.document.querySelector(sel);\n");
-    s.push_str("      if (!el || typeof el.getContext !== 'function') return false;\n");
-    s.push_str("      const ctx = el.getContext('2d');\n");
-    s.push_str("      if (!ctx) return false;\n");
-    s.push_str("      ctx.fillStyle = color; ctx.fillRect(x, y, w, h); return true;\n");
-    s.push_str("    }\n");
-    s.push_str("    return true;\n");
-    s.push_str("  };\n\n");
-
-    // Framed RPC dispatcher for fd=100
-    s.push_str("  let rpcResp = new Uint8Array(0);\n");
-    s.push_str("  let rpcOff = 0;\n\n");
-    s.push_str("  function handleBrowserRpc(reqBytes) {\n");
-    s.push_str(
-        "    if (reqBytes.length < 28) return encodeRpcResp(22, 0, 0, 'truncated rpc header');\n"
-    );
-    s.push_str(
-        "    const dv = new DataView(reqBytes.buffer, reqBytes.byteOffset, reqBytes.byteLength);\n"
-    );
-    s.push_str("    const op = dv.getUint32(0, true);\n");
-    s.push_str("    const arg0 = dv.getUint32(4, true);\n");
-    s.push_str("    const arg1 = dv.getUint32(8, true);\n");
-    s.push_str("    const len0 = dv.getUint32(16, true);\n");
-    s.push_str("    const len1 = dv.getUint32(20, true);\n");
-    s.push_str("    const len2 = dv.getUint32(24, true);\n");
-    s.push_str("    const p0 = reqBytes.subarray(28, 28 + len0);\n");
-    s.push_str("    const p1 = reqBytes.subarray(28 + len0, 28 + len0 + len1);\n");
-    s.push_str("    const p2 = reqBytes.subarray(28 + len0 + len1, 28 + len0 + len1 + len2);\n");
-    s.push_str("    try {\n");
-    // FS opcodes (1..9)
-    s.push_str("      if (op === 1) {\n");
-    s.push_str("        const path = textDecoder.decode(p0);\n");
-    s.push_str("        if (!fsMap.has(path)) return encodeRpcResp(2, 0, 0, '');\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, fsMap.get(path));\n");
-    s.push_str("      } else if (op === 2) {\n");
-    s.push_str("        const path = textDecoder.decode(p0);\n");
-    s.push_str("        fsMap.set(path, p1.slice());\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("      } else if (op === 3) {\n");
-    s.push_str("        const path = textDecoder.decode(p0);\n");
-    s.push_str("        const prev = fsMap.get(path) || new Uint8Array(0);\n");
-    s.push_str("        const merged = new Uint8Array(prev.length + p1.length);\n");
-    s.push_str("        merged.set(prev, 0); merged.set(p1, prev.length);\n");
-    s.push_str("        fsMap.set(path, merged);\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("      } else if (op === 4) {\n");
-    s.push_str("        const path = textDecoder.decode(p0);\n");
-    s.push_str(
-        "        return fsMap.delete(path) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, '');\n"
-    );
-    s.push_str("      } else if (op === 5) {\n");
-    s.push_str("        let dir = textDecoder.decode(p0);\n");
-    s.push_str("        if (dir.length > 0 && !dir.endsWith('/')) dir += '/';\n");
-    s.push_str("        const names = [];\n");
-    s.push_str("        for (const k of fsMap.keys()) {\n");
-    s.push_str("          if (k.startsWith(dir)) {\n");
-    s.push_str("            const rest = k.slice(dir.length);\n");
-    s.push_str("            if (rest.length > 0 && !rest.includes('/')) names.push(rest);\n");
-    s.push_str("          }\n");
-    s.push_str("        }\n");
-    s.push_str("        return encodeRpcResp(0, names.length, 0, names.join('\\n'));\n");
-    s.push_str("      } else if (op === 6) {\n");
-    s.push_str("        const path = textDecoder.decode(p0);\n");
-    s.push_str("        if (fsDirs.has(path)) return encodeRpcResp(0, 1, 0, '');\n");
-    s.push_str("        if (fsMap.has(path)) return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("        return encodeRpcResp(2, 0, 0, '');\n");
-    s.push_str("      } else if (op === 7) {\n");
-    s.push_str("        fsDirs.add(textDecoder.decode(p0));\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("      } else if (op === 8) {\n");
-    s.push_str(
-        "        return fsDirs.delete(textDecoder.decode(p0)) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, '');\n"
-    );
-    s.push_str("      } else if (op === 9) {\n");
-    s.push_str("        const from = textDecoder.decode(p0), to = textDecoder.decode(p1);\n");
-    s.push_str("        if (!fsMap.has(from)) return encodeRpcResp(2, 0, 0, '');\n");
-    s.push_str("        fsMap.set(to, fsMap.get(from)); fsMap.delete(from);\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    // Storage opcodes (20..22)
-    s.push_str("      } else if (op === 20) {\n");
-    s.push_str("        const v = storageGet(textDecoder.decode(p0));\n");
-    s.push_str(
-        "        return v === null ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(0, 1, 0, String(v));\n"
-    );
-    s.push_str("      } else if (op === 21) {\n");
-    s.push_str("        storageSet(textDecoder.decode(p0), textDecoder.decode(p1));\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("      } else if (op === 22) {\n");
-    s.push_str("        storageDel(textDecoder.decode(p0));\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    // DOM & Canvas opcodes (30..33)
-    s.push_str("      } else if (op === 30) {\n");
-    s.push_str(
-        "        return domSetText(textDecoder.decode(p0), textDecoder.decode(p1)) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, 'element not found');\n"
-    );
-    s.push_str("      } else if (op === 31) {\n");
-    s.push_str("        const v = domGetText(textDecoder.decode(p0));\n");
-    s.push_str(
-        "        return v === null ? encodeRpcResp(2, 0, 0, 'element not found') : encodeRpcResp(0, 0, 0, String(v));\n"
-    );
-    s.push_str("      } else if (op === 32) {\n");
-    s.push_str(
-        "        return domAppendHtml(textDecoder.decode(p0), textDecoder.decode(p1)) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, 'element not found');\n"
-    );
-    s.push_str("      } else if (op === 33) {\n");
-    s.push_str(
-        "        if (p2.length < 32) return encodeRpcResp(22, 0, 0, 'invalid canvas rect payload');\n"
-    );
-    s.push_str("        const cdv = new DataView(p2.buffer, p2.byteOffset, 32);\n");
-    s.push_str(
-        "        const ok = canvasDrawRect(textDecoder.decode(p0), cdv.getFloat64(0, true), cdv.getFloat64(8, true), cdv.getFloat64(16, true), cdv.getFloat64(24, true), textDecoder.decode(p1));\n"
-    );
-    s.push_str(
-        "        return ok ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, 'canvas not found');\n"
-    );
-    // HTTP Fetch opcodes (40..41)
-    s.push_str("      } else if (op === 40 || op === 41) {\n");
-    s.push_str("        const url = textDecoder.decode(p0);\n");
-    s.push_str("        const body = op === 41 ? textDecoder.decode(p1) : undefined;\n");
-    s.push_str("        const method = op === 41 ? 'POST' : 'GET';\n");
-    s.push_str("        if (typeof options.fetch === 'function') {\n");
-    s.push_str("          const res = options.fetch({ method, url, body });\n");
-    s.push_str("          if (typeof res === 'string') return encodeRpcResp(0, 200, 0, res);\n");
-    s.push_str(
-        "          const st = (res && typeof res.status === 'number') ? res.status : 200;\n"
-    );
-    s.push_str("          const rb = (res && res.body !== undefined) ? String(res.body) : '';\n");
-    s.push_str("          return encodeRpcResp(0, st, 0, rb);\n");
-    s.push_str("        }\n");
-    s.push_str("        if (typeof globalThis.XMLHttpRequest === 'function') {\n");
-    s.push_str("          const xhr = new globalThis.XMLHttpRequest();\n");
-    s.push_str("          xhr.open(method, url, false);\n");
-    s.push_str("          xhr.send(body || null);\n");
-    s.push_str(
-        "          return encodeRpcResp(0, xhr.status || 200, 0, xhr.responseText || '');\n"
-    );
-    s.push_str("        }\n");
-    s.push_str("        return encodeRpcResp(38, 0, 0, 'no browser fetch handler configured');\n");
-    // WebGPU WGSL Compute Dispatch (50)
-    s.push_str("      } else if (op === 50) {\n");
-    s.push_str("        const wgsl = textDecoder.decode(p0);\n");
-    s.push_str("        const entry = textDecoder.decode(p1);\n");
-    s.push_str("        const workgroupsX = arg0 >>> 0;\n");
-    s.push_str("        const outLen = arg1 >>> 0;\n");
-    s.push_str("        const input = p2.slice();\n");
-    s.push_str("        let outBytes;\n");
-    s.push_str("        if (typeof options.webgpu === 'function') {\n");
-    s.push_str(
-        "          outBytes = toUint8(options.webgpu({ wgsl, entry, workgroupsX, input, outLen, device: gpuDevice }));\n"
-    );
-    s.push_str("        } else {\n");
-    s.push_str("          outBytes = new Uint8Array(outLen);\n");
-    s.push_str("          outBytes.set(input.subarray(0, Math.min(input.length, outLen)));\n");
-    s.push_str("        }\n");
-    s.push_str(
-        "        webgpuLog.push({ wgsl, entry, workgroupsX, inputLen: input.length, outputLen: outBytes.length });\n"
-    );
-    s.push_str("        return encodeRpcResp(0, outBytes.length, 0, outBytes);\n");
-    // Timer Sleep (60)
-    s.push_str("      } else if (op === 60) {\n");
-    s.push_str("        const ms = (arg0 >>> 0) + (arg1 >>> 0) * 4294967296;\n");
-    s.push_str("        sleptMs += ms;\n");
-    s.push_str("        if (typeof options.onSleep === 'function') options.onSleep(ms);\n");
-    s.push_str("        return encodeRpcResp(0, 0, 0, '');\n");
-    s.push_str("      }\n");
-    s.push_str("      return encodeRpcResp(38, 0, 0, 'unknown browser rpc opcode ' + op);\n");
-    s.push_str("    } catch (err) {\n");
-    s.push_str(
-        "      return encodeRpcResp(5, 0, 0, String(err && err.message ? err.message : err));\n"
-    );
-    s.push_str("    }\n");
-    s.push_str("  }\n\n");
-
-    // WASI snapshot_preview1 imports wired to Browser Host
-    s.push_str("  const wasiImports = {\n");
-    s.push_str("    wasi_snapshot_preview1: {\n");
-    s.push_str("      fd_write(fd, iovs, iovsLen, nwrittenPtr) {\n");
-    s.push_str("        const dv = new DataView(mem.buffer);\n");
-    s.push_str("        const u8 = new Uint8Array(mem.buffer);\n");
-    s.push_str("        if (fd === FD_BROWSER_RPC) {\n");
-    s.push_str("          let total = 0;\n");
-    s.push_str(
-        "          for (let i = 0; i < iovsLen; i++) total += dv.getUint32(iovs + i * 8 + 4, true);\n"
-    );
-    s.push_str("          const req = new Uint8Array(total);\n");
-    s.push_str("          let off = 0;\n");
-    s.push_str("          for (let i = 0; i < iovsLen; i++) {\n");
-    s.push_str("            const ptr = dv.getUint32(iovs + i * 8, true);\n");
-    s.push_str("            const len = dv.getUint32(iovs + i * 8 + 4, true);\n");
-    s.push_str("            req.set(u8.subarray(ptr, ptr + len), off);\n");
-    s.push_str("            off += len;\n");
-    s.push_str("          }\n");
-    s.push_str("          rpcResp = handleBrowserRpc(req);\n");
-    s.push_str("          rpcOff = 0;\n");
-    s.push_str("          dv.setUint32(nwrittenPtr, total, true);\n");
-    s.push_str("          return 0;\n");
-    s.push_str("        }\n");
-    s.push_str("        let total = 0; let text = '';\n");
-    s.push_str("        for (let i = 0; i < iovsLen; i++) {\n");
-    s.push_str("          const ptr = dv.getUint32(iovs + i * 8, true);\n");
-    s.push_str("          const len = dv.getUint32(iovs + i * 8 + 4, true);\n");
-    s.push_str("          text += textDecoder.decode(u8.subarray(ptr, ptr + len));\n");
-    s.push_str("          total += len;\n");
-    s.push_str("        }\n");
-    s.push_str("        if (fd === 1) emitPrint(text);\n");
-    s.push_str("        else if (fd === 2) emitError(text);\n");
-    s.push_str("        dv.setUint32(nwrittenPtr, total, true);\n");
-    s.push_str("        return 0;\n");
-    s.push_str("      },\n");
-    s.push_str("      fd_read(fd, iovs, iovsLen, nreadPtr) {\n");
-    s.push_str("        const dv = new DataView(mem.buffer);\n");
-    s.push_str("        const u8 = new Uint8Array(mem.buffer);\n");
-    s.push_str("        if (fd === FD_BROWSER_RPC) {\n");
-    s.push_str("          let total = 0;\n");
-    s.push_str("          for (let i = 0; i < iovsLen && rpcOff < rpcResp.length; i++) {\n");
-    s.push_str("            const ptr = dv.getUint32(iovs + i * 8, true);\n");
-    s.push_str("            const cap = dv.getUint32(iovs + i * 8 + 4, true);\n");
-    s.push_str("            const n = Math.min(cap, rpcResp.length - rpcOff);\n");
-    s.push_str("            u8.set(rpcResp.subarray(rpcOff, rpcOff + n), ptr);\n");
-    s.push_str("            rpcOff += n; total += n;\n");
-    s.push_str("          }\n");
-    s.push_str("          dv.setUint32(nreadPtr, total, true);\n");
-    s.push_str("          return 0;\n");
-    s.push_str("        }\n");
-    s.push_str("        if (fd === 0) {\n");
-    s.push_str(
-        "          if (stdinOff >= stdinBytes.length && typeof options.stdin === 'function') {\n"
-    );
-    s.push_str("            const next = options.stdin();\n");
-    s.push_str("            stdinBytes = next ? toUint8(next) : new Uint8Array(0);\n");
-    s.push_str("            stdinOff = 0;\n");
-    s.push_str("          }\n");
-    s.push_str("          let total = 0;\n");
-    s.push_str("          for (let i = 0; i < iovsLen && stdinOff < stdinBytes.length; i++) {\n");
-    s.push_str("            const ptr = dv.getUint32(iovs + i * 8, true);\n");
-    s.push_str("            const cap = dv.getUint32(iovs + i * 8 + 4, true);\n");
-    s.push_str("            const n = Math.min(cap, stdinBytes.length - stdinOff);\n");
-    s.push_str("            u8.set(stdinBytes.subarray(stdinOff, stdinOff + n), ptr);\n");
-    s.push_str("            stdinOff += n; total += n;\n");
-    s.push_str("          }\n");
-    s.push_str("          dv.setUint32(nreadPtr, total, true);\n");
-    s.push_str("          return 0;\n");
-    s.push_str("        }\n");
-    s.push_str("        dv.setUint32(nreadPtr, 0, true);\n");
-    s.push_str("        return 0;\n");
-    s.push_str("      },\n");
-    s.push_str("      proc_exit(code) {\n");
-    s.push_str("        if (typeof options.onExit === 'function') options.onExit(code);\n");
-    s.push_str("        const e = new Error('WASI exit ' + code); e.exitCode = code; throw e;\n");
-    s.push_str("      },\n");
-    s.push_str("      clock_time_get(clk, _prec, outPtr) {\n");
-    s.push_str("        const ms = clk === 0\n");
-    s.push_str(
-        "          ? (typeof options.nowMs === 'function' ? options.nowMs() : Date.now())\n"
-    );
-    s.push_str(
-        "          : (typeof options.monotonicMs === 'function' ? options.monotonicMs() : performance.now());\n"
-    );
-    s.push_str("        const ns = BigInt(Math.round(ms * 1e6));\n");
-    s.push_str("        new DataView(mem.buffer).setBigUint64(outPtr, ns, true);\n");
-    s.push_str("        return 0;\n");
-    s.push_str("      },\n");
-    s.push_str("      random_get(buf, len) {\n");
-    s.push_str("        const slice = new Uint8Array(mem.buffer, buf >>> 0, len >>> 0);\n");
-    s.push_str(
-        "        if (typeof options.randomBytes === 'function') options.randomBytes(slice);\n"
-    );
-    s.push_str("        else globalThis.crypto.getRandomValues(slice);\n");
-    s.push_str("        return 0;\n");
-    s.push_str("      },\n");
-    s.push_str("      args_sizes_get(argcPtr, bufSzPtr) {\n");
-    s.push_str("        const dv = new DataView(mem.buffer);\n");
-    s.push_str(
-        "        let sz = 0; for (const a of argv) sz += textEncoder.encode(a).length + 1;\n"
-    );
-    s.push_str(
-        "        dv.setUint32(argcPtr, argv.length, true); dv.setUint32(bufSzPtr, sz, true); return 0;\n"
-    );
-    s.push_str("      },\n");
-    s.push_str("      args_get(argvPtr, bufPtr) {\n");
-    s.push_str(
-        "        const dv = new DataView(mem.buffer); const u8 = new Uint8Array(mem.buffer);\n"
-    );
-    s.push_str("        let off = bufPtr;\n");
-    s.push_str("        for (let i = 0; i < argv.length; i++) {\n");
-    s.push_str("          dv.setUint32(argvPtr + i * 4, off, true);\n");
-    s.push_str(
-        "          const enc = textEncoder.encode(argv[i]); u8.set(enc, off); u8[off + enc.length] = 0; off += enc.length + 1;\n"
-    );
-    s.push_str("        }\n");
-    s.push_str("        return 0;\n");
-    s.push_str("      }\n");
-    s.push_str("    }\n");
-    s.push_str("  };\n\n");
-
-    // Memory marshaling helpers bound on attach(instance)
-    s.push_str(
-        "  const glorious_alloc = (n, align = 16) => (rawExports && rawExports.__wasm_alloc ? rawExports.__wasm_alloc(n >>> 0, align >>> 0) >>> 0 : 0);\n"
-    );
-    s.push_str(
-        "  const glorious_free = (ptr) => { if (rawExports && rawExports.__wasm_free) rawExports.__wasm_free(ptr >>> 0); };\n"
-    );
-    s.push_str(
-        "  const readBytes = (ptr, len) => new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0).slice();\n"
-    );
-    s.push_str(
-        "  const writeBytes = (u8) => { const b = toUint8(u8); const p = glorious_alloc(b.length, 16); new Uint8Array(mem.buffer, p, b.length).set(b); return p; };\n"
-    );
-    s.push_str(
-        "  const readString = (ptr, len) => textDecoder.decode(new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0));\n"
-    );
-    s.push_str(
-        "  const writeString = (str) => { const enc = textEncoder.encode(str); const ptr = writeBytes(enc); return { ptr, len: enc.length }; };\n\n"
-    );
-
-    s.push_str("  const host = {\n");
-    s.push_str("    imports: wasiImports,\n");
-    s.push_str("    fs: fsMap,\n");
-    s.push_str("    fsDirs,\n");
-    s.push_str(
-        "    storage: hasWebStorage ? webStorage : (options.storage && typeof options.storage.getItem === 'function' ? options.storage : storageMap),\n"
-    );
-    s.push_str(
-        "    dom: { elements: domElements, canvasOps, setText: domSetText, getText: domGetText, appendHtml: domAppendHtml, drawRect: canvasDrawRect },\n"
-    );
-    s.push_str("    webgpuLog,\n");
-    s.push_str(
-        "    hasWebGpu: Boolean(typeof globalThis.navigator !== 'undefined' && globalThis.navigator && globalThis.navigator.gpu),\n"
-    );
-    s.push_str("    async initWebGpu() {\n");
-    s.push_str("      if (gpuDevice) return gpuDevice;\n");
-    s.push_str("      if (!host.hasWebGpu) return null;\n");
-    s.push_str("      const adapter = await globalThis.navigator.gpu.requestAdapter();\n");
-    s.push_str("      if (!adapter) return null;\n");
-    s.push_str("      gpuDevice = await adapter.requestDevice();\n");
-    s.push_str("      return gpuDevice;\n");
-    s.push_str("    },\n");
-    s.push_str("    async dispatchWebGpuAsync(req) {\n");
-    s.push_str(
-        "      const dev = (req && req.device) || gpuDevice || (await host.initWebGpu());\n"
-    );
-    s.push_str("      const dispatch = createAsyncWebGpuDispatch(dev);\n");
-    s.push_str("      const outBytes = await dispatch(req);\n");
-    s.push_str("      const inp = toUint8(req.input || new Uint8Array(0));\n");
-    s.push_str(
-        "      webgpuLog.push({ wgsl: String(req.wgsl || ''), entry: String(req.entry || 'main'), workgroupsX: Math.max(1, (req.workgroupsX >>> 0) || 1), inputLen: inp.length, outputLen: outBytes.length });\n"
-    );
-    s.push_str("      return outBytes;\n");
-    s.push_str("    },\n");
-    s.push_str("    get stdout() { return stdoutBuf; },\n");
-    s.push_str("    get stderr() { return stderrBuf; },\n");
-    s.push_str("    get sleptMs() { return sleptMs; },\n");
-    s.push_str("    get memory() { return mem; },\n");
-    s.push_str("    attach(instance) {\n");
-    s.push_str("      rawExports = instance.exports;\n");
-    s.push_str("      mem = rawExports.memory;\n");
-    s.push_str("    },\n");
-    s.push_str("    glorious_alloc,\n");
-    s.push_str("    glorious_free,\n");
-    s.push_str("    alloc: glorious_alloc,\n");
-    s.push_str("    free: glorious_free,\n");
-    s.push_str("    readBytes,\n");
-    s.push_str("    writeBytes,\n");
-    s.push_str("    readString,\n");
-    s.push_str("    writeString\n");
-    s.push_str("  };\n");
-    s.push_str("  return host;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("async function readWasmSource(source) {\n");
-    s.push_str(
-        "  if (source instanceof Uint8Array || source instanceof ArrayBuffer) return source;\n"
-    );
-    s.push_str(
-        "  if (typeof process !== 'undefined' && process.versions && process.versions.node) {\n"
-    );
-    s.push_str("    const fs = await import('node:fs/promises');\n");
-    s.push_str(
-        "    const url = source instanceof URL ? source : new URL(source, import.meta.url);\n"
-    );
-    s.push_str("    return await fs.readFile(url);\n");
-    s.push_str("  }\n");
-    s.push_str("  const res = await fetch(source);\n");
-    s.push_str("  return await res.arrayBuffer();\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export async function loadGloriousBrowser(wasmBytesOrUrl, options = {}) {\n");
-    s.push_str("  const bytes = await readWasmSource(wasmBytesOrUrl);\n");
-    s.push_str("  const host = options.host || createBrowserHost(options);\n");
-    s.push_str("  const imports = Object.assign({}, host.imports, options.imports || {});\n");
-    s.push_str("  const { instance } = await WebAssembly.instantiate(bytes, imports);\n");
-    s.push_str("  host.attach(instance);\n");
-    s.push_str("  const raw = instance.exports;\n");
-    s.push_str("  return {\n");
-    s.push_str("    instance,\n");
-    s.push_str("    exports: raw,\n");
-    s.push_str("    memory: raw.memory,\n");
-    s.push_str("    host,\n");
-    s.push_str("    run() {\n");
-    s.push_str("      if (typeof raw._start !== 'function') return 0;\n");
-    s.push_str("      try { raw._start(); return 0; }\n");
-    s.push_str(
-        "      catch (e) { if (e && typeof e.exitCode === 'number') return e.exitCode; throw e; }\n"
-    );
-    s.push_str("    },\n");
-    s.push_str("    glorious_alloc: host.glorious_alloc,\n");
-    s.push_str("    glorious_free: host.glorious_free,\n");
-    s.push_str("    alloc: host.alloc,\n");
-    s.push_str("    free: host.free,\n");
-    s.push_str("    readBytes: host.readBytes,\n");
-    s.push_str("    writeBytes: host.writeBytes,\n");
-    s.push_str("    readString: host.readString,\n");
-    s.push_str("    writeString: host.writeString\n");
-    s.push_str("  };\n");
-    s.push_str("}\n")
+    p(s, "const textDecoder = new TextDecoder('utf-8');\nconst textEncoder = new TextEncoder();");
+    p(s, "\nconst FD_BROWSER_RPC = 100;\n\nfunction toUint8(v) {\n  if (v instanceof Uint8Array");
+    p(s, ") return v;\n  if (v instanceof ArrayBuffer) return new Uint8Array(v);\n  if (ArrayBu");
+    p(s, "ffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);\n  if (t");
+    p(s, "ypeof v === 'string') return textEncoder.encode(v);\n  return new Uint8Array(0);\n}\n");
+    p(s, "\nfunction encodeRpcResp(status, val0, val1, bodyBytes) {\n  const body = toUint8(bod");
+    p(s, "yBytes);\n  const out = new Uint8Array(16 + body.length);\n  const dv = new DataView(");
+    p(s, "out.buffer);\n  dv.setInt32(0, status | 0, true);\n  dv.setUint32(4, val0 >>> 0, true");
+    p(s, ");\n  dv.setUint32(8, val1 >>> 0, true);\n  dv.setUint32(12, body.length >>> 0, true)");
+    p(s, ";\n  if (body.length > 0) out.set(body, 16);\n  return out;\n}\n\nexport function cre");
+    p(s, "ateAsyncWebGpuDispatch(device) {\n  return async function dispatchWebGpu(req) {\n    ");
+    p(s, "const dev = (req && req.device) || device;\n    if (!dev || typeof dev.createShaderMo");
+    p(s, "dule !== 'function') {\n      throw new Error('createAsyncWebGpuDispatch: valid WebGP");
+    p(s, "U GPUDevice required');\n    }\n    const wgsl = String(req.wgsl || '');\n    const e");
+    p(s, "ntry = String(req.entry || 'main');\n    const workgroupsX = Math.max(1, (req.workgro");
+    p(s, "upsX >>> 0) || 1);\n    const workgroupsY = Math.max(1, (req.workgroupsY >>> 0) || 1)");
+    p(s, ";\n    const workgroupsZ = Math.max(1, (req.workgroupsZ >>> 0) || 1);\n    const inpu");
+    p(s, "t = toUint8(req.input || new Uint8Array(0));\n    const outLen = (typeof req.outLen =");
+    p(s, "== 'number' && req.outLen >= 0) ? (req.outLen >>> 0) : input.byteLength;\n    const B");
+    p(s, "UF_MAP_READ = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBuff");
+    p(s, "erUsage.MAP_READ) || 0x0001;\n    const BUF_COPY_SRC = (typeof globalThis.GPUBufferUs");
+    p(s, "age !== 'undefined' && globalThis.GPUBufferUsage.COPY_SRC) || 0x0004;\n    const BUF_");
+    p(s, "COPY_DST = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferU");
+    p(s, "sage.COPY_DST) || 0x0008;\n    const BUF_UNIFORM  = (typeof globalThis.GPUBufferUsage");
+    p(s, " !== 'undefined' && globalThis.GPUBufferUsage.UNIFORM)  || 0x0040;\n    const BUF_STO");
+    p(s, "RAGE  = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsag");
+    p(s, "e.STORAGE)  || 0x0080;\n    const MAP_READ     = (typeof globalThis.GPUMapMode !== 'u");
+    p(s, "ndefined' && globalThis.GPUMapMode.READ) || 0x0001;\n    const align4 = (n) => Math.m");
+    p(s, "ax(4, (n + 3) & ~3);\n    const inSize = align4(input.byteLength);\n    const outSize");
+    p(s, " = align4(outLen);\n    const module = dev.createShaderModule({ code: wgsl });\n    c");
+    p(s, "onst pipelineDesc = { layout: 'auto', compute: { module, entryPoint: entry } };\n    ");
+    p(s, "const pipeline = typeof dev.createComputePipelineAsync === 'function'\n      ? await ");
+    p(s, "dev.createComputePipelineAsync(pipelineDesc)\n      : dev.createComputePipeline(pipel");
+    p(s, "ineDesc);\n    const inBuf = dev.createBuffer({ size: inSize, usage: BUF_STORAGE | BU");
+    p(s, "F_COPY_DST });\n    const outBuf = dev.createBuffer({ size: outSize, usage: BUF_STORA");
+    p(s, "GE | BUF_COPY_SRC | BUF_COPY_DST });\n    const readBuf = dev.createBuffer({ size: ou");
+    p(s, "tSize, usage: BUF_MAP_READ | BUF_COPY_DST });\n    let uniBuf = null;\n    try {\n   ");
+    p(s, "   if (input.byteLength > 0) {\n        const paddedIn = input.byteLength === inSize ");
+    p(s, "? input : (() => { const p = new Uint8Array(inSize); p.set(input); return p; })();\n ");
+    p(s, "       dev.queue.writeBuffer(inBuf, 0, paddedIn);\n      }\n      const entries = [\n");
+    p(s, "        { binding: 0, resource: { buffer: inBuf } },\n        { binding: 1, resource:");
+    p(s, " { buffer: outBuf } }\n      ];\n      if (req.uniforms !== undefined || wgsl.include");
+    p(s, "s('var<uniform>')) {\n        let uBytes;\n        if (req.uniforms !== undefined) {");
+    p(s, "\n          uBytes = toUint8(req.uniforms);\n        } else {\n          uBytes = new");
+    p(s, " Uint8Array(16);\n          new DataView(uBytes.buffer).setUint32(0, outLen >>> 2, tr");
+    p(s, "ue);\n        }\n        const uSize = Math.max(16, (uBytes.byteLength + 15) & ~15);");
+    p(s, "\n        uniBuf = dev.createBuffer({ size: uSize, usage: BUF_UNIFORM | BUF_COPY_DST ");
+    p(s, "});\n        const paddedU = uBytes.byteLength === uSize ? uBytes : (() => { const p ");
+    p(s, "= new Uint8Array(uSize); p.set(uBytes); return p; })();\n        dev.queue.writeBuffe");
+    p(s, "r(uniBuf, 0, paddedU);\n        entries.push({ binding: 2, resource: { buffer: uniBuf");
+    p(s, " } });\n      }\n      const bindGroup = dev.createBindGroup({ layout: pipeline.getBi");
+    p(s, "ndGroupLayout(0), entries });\n      const encoder = dev.createCommandEncoder();\n   ");
+    p(s, "   const pass = encoder.beginComputePass();\n      pass.setPipeline(pipeline);\n     ");
+    p(s, " pass.setBindGroup(0, bindGroup);\n      pass.dispatchWorkgroups(workgroupsX, workgro");
+    p(s, "upsY, workgroupsZ);\n      pass.end();\n      encoder.copyBufferToBuffer(outBuf, 0, r");
+    p(s, "eadBuf, 0, outSize);\n      dev.queue.submit([encoder.finish()]);\n      await readBu");
+    p(s, "f.mapAsync(MAP_READ);\n      const mapped = new Uint8Array(readBuf.getMappedRange(0, ");
+    p(s, "outSize));\n      const result = mapped.slice(0, outLen);\n      readBuf.unmap();\n  ");
+    p(s, "    return result;\n    } finally {\n      if (typeof inBuf.destroy === 'function') i");
+    p(s, "nBuf.destroy();\n      if (typeof outBuf.destroy === 'function') outBuf.destroy();\n ");
+    p(s, "     if (typeof readBuf.destroy === 'function') readBuf.destroy();\n      if (uniBuf ");
+    p(s, "&& typeof uniBuf.destroy === 'function') uniBuf.destroy();\n    }\n  };\n}\n\nexport ");
+    p(s, "function createBrowserHost(options = {}) {\n  let mem = null;\n  let rawExports = nul");
+    p(s, "l;\n  let stdoutBuf = '';\n  let stderrBuf = '';\n  let sleptMs = 0;\n  let gpuDevice");
+    p(s, " = options.gpuDevice || null;\n  const webgpuLog = [];\n\n  const customPrint = optio");
+    p(s, "ns.onPrint || options.onStdout || null;\n  const customError = options.onError || opt");
+    p(s, "ions.onStderr || null;\n  const emitPrint = (chunk) => {\n    stdoutBuf += chunk;\n  ");
+    p(s, "  if (customPrint) { customPrint(chunk); return; }\n    if (options.quiet) return;\n ");
+    p(s, "   if (typeof process !== 'undefined' && process.stdout) process.stdout.write(chunk);");
+    p(s, "\n    else console.log(chunk.replace(/\\n$/, ''));\n  };\n  const emitError = (chunk)");
+    p(s, " => {\n    stderrBuf += chunk;\n    if (customError) { customError(chunk); return; }");
+    p(s, "\n    if (options.quiet) return;\n    if (typeof process !== 'undefined' && process.s");
+    p(s, "tderr) process.stderr.write(chunk);\n    else console.error(chunk.replace(/\\n$/, '')");
+    p(s, ");\n  };\n\n  let stdinBytes = typeof options.stdin === 'function' ? new Uint8Array(0");
+    p(s, ") : toUint8(options.stdin || '');\n  let stdinOff = 0;\n  const argv = Array.isArray(");
+    p(s, "options.args) ? options.args.map(String) : ['glorious-browser'];\n\n  const fsMap = n");
+    p(s, "ew Map();\n  const fsDirs = new Set(['/']);\n  if (options.fs instanceof Map) {\n    ");
+    p(s, "for (const [k, v] of options.fs.entries()) fsMap.set(String(k), toUint8(v));\n  } els");
+    p(s, "e if (options.fs && typeof options.fs === 'object') {\n    for (const k of Object.key");
+    p(s, "s(options.fs)) fsMap.set(k, toUint8(options.fs[k]));\n  }\n\n  let webStorage = null;");
+    p(s, "\n  if (!options.storage && typeof globalThis.window !== 'undefined') {\n    try { if");
+    p(s, " (globalThis.window.localStorage) webStorage = globalThis.window.localStorage; } catc");
+    p(s, "h (_) {}\n  }\n  const hasWebStorage = webStorage !== null;\n  const storageMap = new");
+    p(s, " Map();\n  if (options.storage instanceof Map) {\n    for (const [k, v] of options.st");
+    p(s, "orage.entries()) storageMap.set(String(k), String(v));\n  } else if (options.storage ");
+    p(s, "&& typeof options.storage.getItem === 'function') {\n    // Custom Web Storage interf");
+    p(s, "ace\n  } else if (options.storage && typeof options.storage === 'object') {\n    for ");
+    p(s, "(const k of Object.keys(options.storage)) storageMap.set(k, String(options.storage[k]");
+    p(s, "));\n  }\n  const storageGet = (k) => {\n    if (options.storage && typeof options.st");
+    p(s, "orage.getItem === 'function') return options.storage.getItem(k);\n    if (hasWebStora");
+    p(s, "ge) return webStorage.getItem(k);\n    return storageMap.has(k) ? storageMap.get(k) :");
+    p(s, " null;\n  };\n  const storageSet = (k, v) => {\n    if (options.storage && typeof opt");
+    p(s, "ions.storage.setItem === 'function') { options.storage.setItem(k, v); return; }\n    ");
+    p(s, "if (hasWebStorage) { webStorage.setItem(k, v); return; }\n    storageMap.set(k, v);\n");
+    p(s, "  };\n  const storageDel = (k) => {\n    if (options.storage && typeof options.storag");
+    p(s, "e.removeItem === 'function') { options.storage.removeItem(k); return; }\n    if (hasW");
+    p(s, "ebStorage) { webStorage.removeItem(k); return; }\n    storageMap.delete(k);\n  };\n\n");
+    p(s, "  const domElements = (options.dom && options.dom.elements instanceof Map) ? options.");
+    p(s, "dom.elements : new Map();\n  const canvasOps = (options.dom && Array.isArray(options.");
+    p(s, "dom.canvasOps)) ? options.dom.canvasOps : [];\n  const hasDocument = !options.dom && ");
+    p(s, "typeof globalThis.document !== 'undefined' && typeof globalThis.document.querySelecto");
+    p(s, "r === 'function';\n  const domSetText = (sel, txt) => {\n    if (options.dom && typeo");
+    p(s, "f options.dom.setText === 'function') { options.dom.setText(sel, txt); return true; }");
+    p(s, "\n    if (hasDocument) {\n      const el = globalThis.document.querySelector(sel);\n ");
+    p(s, "     if (!el) return false;\n      el.textContent = txt; return true;\n    }\n    dom");
+    p(s, "Elements.set(sel, txt); return true;\n  };\n  const domGetText = (sel) => {\n    if (");
+    p(s, "options.dom && typeof options.dom.getText === 'function') return options.dom.getText(");
+    p(s, "sel);\n    if (hasDocument) {\n      const el = globalThis.document.querySelector(sel");
+    p(s, ");\n      return el ? String(el.textContent || '') : null;\n    }\n    return domElem");
+    p(s, "ents.has(sel) ? domElements.get(sel) : null;\n  };\n  const domAppendHtml = (sel, htm");
+    p(s, "l) => {\n    if (options.dom && typeof options.dom.appendHtml === 'function') { optio");
+    p(s, "ns.dom.appendHtml(sel, html); return true; }\n    if (hasDocument) {\n      const el ");
+    p(s, "= globalThis.document.querySelector(sel);\n      if (!el) return false;\n      el.ins");
+    p(s, "ertAdjacentHTML('beforeend', html); return true;\n    }\n    domElements.set(sel, (do");
+    p(s, "mElements.get(sel) || '') + html); return true;\n  };\n  const canvasDrawRect = (sel,");
+    p(s, " x, y, w, h, color) => {\n    const op = { selector: sel, x, y, w, h, color };\n    c");
+    p(s, "anvasOps.push(op);\n    if (options.dom && typeof options.dom.drawRect === 'function'");
+    p(s, ") { options.dom.drawRect(op); return true; }\n    if (hasDocument) {\n      const el ");
+    p(s, "= globalThis.document.querySelector(sel);\n      if (!el || typeof el.getContext !== ");
+    p(s, "'function') return false;\n      const ctx = el.getContext('2d');\n      if (!ctx) re");
+    p(s, "turn false;\n      ctx.fillStyle = color; ctx.fillRect(x, y, w, h); return true;\n   ");
+    p(s, " }\n    return true;\n  };\n\n  let rpcResp = new Uint8Array(0);\n  let rpcOff = 0;\n");
+    p(s, "\n  function handleBrowserRpc(reqBytes) {\n    if (reqBytes.length < 28) return encod");
+    p(s, "eRpcResp(22, 0, 0, 'truncated rpc header');\n    const dv = new DataView(reqBytes.buf");
+    p(s, "fer, reqBytes.byteOffset, reqBytes.byteLength);\n    const op = dv.getUint32(0, true)");
+    p(s, ";\n    const arg0 = dv.getUint32(4, true);\n    const arg1 = dv.getUint32(8, true);\n");
+    p(s, "    const len0 = dv.getUint32(16, true);\n    const len1 = dv.getUint32(20, true);\n ");
+    p(s, "   const len2 = dv.getUint32(24, true);\n    const p0 = reqBytes.subarray(28, 28 + le");
+    p(s, "n0);\n    const p1 = reqBytes.subarray(28 + len0, 28 + len0 + len1);\n    const p2 = ");
+    p(s, "reqBytes.subarray(28 + len0 + len1, 28 + len0 + len1 + len2);\n    try {\n      if (o");
+    p(s, "p === 1) {\n        const path = textDecoder.decode(p0);\n        if (!fsMap.has(path");
+    p(s, ")) return encodeRpcResp(2, 0, 0, '');\n        return encodeRpcResp(0, 0, 0, fsMap.ge");
+    p(s, "t(path));\n      } else if (op === 2) {\n        const path = textDecoder.decode(p0);");
+    p(s, "\n        fsMap.set(path, p1.slice());\n        return encodeRpcResp(0, 0, 0, '');\n ");
+    p(s, "     } else if (op === 3) {\n        const path = textDecoder.decode(p0);\n        co");
+    p(s, "nst prev = fsMap.get(path) || new Uint8Array(0);\n        const merged = new Uint8Arr");
+    p(s, "ay(prev.length + p1.length);\n        merged.set(prev, 0); merged.set(p1, prev.length");
+    p(s, ");\n        fsMap.set(path, merged);\n        return encodeRpcResp(0, 0, 0, '');\n   ");
+    p(s, "   } else if (op === 4) {\n        const path = textDecoder.decode(p0);\n        retu");
+    p(s, "rn fsMap.delete(path) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, '');\n   ");
+    p(s, "   } else if (op === 5) {\n        let dir = textDecoder.decode(p0);\n        if (dir");
+    p(s, ".length > 0 && !dir.endsWith('/')) dir += '/';\n        const names = [];\n        fo");
+    p(s, "r (const k of fsMap.keys()) {\n          if (k.startsWith(dir)) {\n            const ");
+    p(s, "rest = k.slice(dir.length);\n            if (rest.length > 0 && !rest.includes('/')) ");
+    p(s, "names.push(rest);\n          }\n        }\n        return encodeRpcResp(0, names.leng");
+    p(s, "th, 0, names.join('\\n'));\n      } else if (op === 6) {\n        const path = textDe");
+    p(s, "coder.decode(p0);\n        if (fsDirs.has(path)) return encodeRpcResp(0, 1, 0, '');\n");
+    p(s, "        if (fsMap.has(path)) return encodeRpcResp(0, 0, 0, '');\n        return encod");
+    p(s, "eRpcResp(2, 0, 0, '');\n      } else if (op === 7) {\n        fsDirs.add(textDecoder.");
+    p(s, "decode(p0));\n        return encodeRpcResp(0, 0, 0, '');\n      } else if (op === 8) ");
+    p(s, "{\n        return fsDirs.delete(textDecoder.decode(p0)) ? encodeRpcResp(0, 0, 0, '') ");
+    p(s, ": encodeRpcResp(2, 0, 0, '');\n      } else if (op === 9) {\n        const from = tex");
+    p(s, "tDecoder.decode(p0), to = textDecoder.decode(p1);\n        if (!fsMap.has(from)) retu");
+    p(s, "rn encodeRpcResp(2, 0, 0, '');\n        fsMap.set(to, fsMap.get(from)); fsMap.delete(");
+    p(s, "from);\n        return encodeRpcResp(0, 0, 0, '');\n      } else if (op === 20) {\n  ");
+    p(s, "      const v = storageGet(textDecoder.decode(p0));\n        return v === null ? enco");
+    p(s, "deRpcResp(0, 0, 0, '') : encodeRpcResp(0, 1, 0, String(v));\n      } else if (op === ");
+    p(s, "21) {\n        storageSet(textDecoder.decode(p0), textDecoder.decode(p1));\n        r");
+    p(s, "eturn encodeRpcResp(0, 0, 0, '');\n      } else if (op === 22) {\n        storageDel(");
+    p(s, "textDecoder.decode(p0));\n        return encodeRpcResp(0, 0, 0, '');\n      } else if");
+    p(s, " (op === 30) {\n        return domSetText(textDecoder.decode(p0), textDecoder.decode(");
+    p(s, "p1)) ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, 'element not found');\n   ");
+    p(s, "   } else if (op === 31) {\n        const v = domGetText(textDecoder.decode(p0));\n  ");
+    p(s, "      return v === null ? encodeRpcResp(2, 0, 0, 'element not found') : encodeRpcResp");
+    p(s, "(0, 0, 0, String(v));\n      } else if (op === 32) {\n        return domAppendHtml(te");
+    p(s, "xtDecoder.decode(p0), textDecoder.decode(p1)) ? encodeRpcResp(0, 0, 0, '') : encodeRp");
+    p(s, "cResp(2, 0, 0, 'element not found');\n      } else if (op === 33) {\n        if (p2.l");
+    p(s, "ength < 32) return encodeRpcResp(22, 0, 0, 'invalid canvas rect payload');\n        c");
+    p(s, "onst cdv = new DataView(p2.buffer, p2.byteOffset, 32);\n        const ok = canvasDraw");
+    p(s, "Rect(textDecoder.decode(p0), cdv.getFloat64(0, true), cdv.getFloat64(8, true), cdv.ge");
+    p(s, "tFloat64(16, true), cdv.getFloat64(24, true), textDecoder.decode(p1));\n        retur");
+    p(s, "n ok ? encodeRpcResp(0, 0, 0, '') : encodeRpcResp(2, 0, 0, 'canvas not found');\n    ");
+    p(s, "  } else if (op === 40 || op === 41) {\n        const url = textDecoder.decode(p0);\n");
+    p(s, "        const body = op === 41 ? textDecoder.decode(p1) : undefined;\n        const m");
+    p(s, "ethod = op === 41 ? 'POST' : 'GET';\n        if (typeof options.fetch === 'function')");
+    p(s, " {\n          const res = options.fetch({ method, url, body });\n          if (typeof");
+    p(s, " res === 'string') return encodeRpcResp(0, 200, 0, res);\n          const st = (res &");
+    p(s, "& typeof res.status === 'number') ? res.status : 200;\n          const rb = (res && r");
+    p(s, "es.body !== undefined) ? String(res.body) : '';\n          return encodeRpcResp(0, st");
+    p(s, ", 0, rb);\n        }\n        if (typeof globalThis.XMLHttpRequest === 'function') {");
+    p(s, "\n          const xhr = new globalThis.XMLHttpRequest();\n          xhr.open(method, ");
+    p(s, "url, false);\n          xhr.send(body || null);\n          return encodeRpcResp(0, xh");
+    p(s, "r.status || 200, 0, xhr.responseText || '');\n        }\n        return encodeRpcResp");
+    p(s, "(38, 0, 0, 'no browser fetch handler configured');\n      } else if (op === 50) {\n  ");
+    p(s, "      const wgsl = textDecoder.decode(p0);\n        const entry = textDecoder.decode(");
+    p(s, "p1);\n        const workgroupsX = arg0 >>> 0;\n        const outLen = arg1 >>> 0;\n  ");
+    p(s, "      const input = p2.slice();\n        let outBytes;\n        if (typeof options.we");
+    p(s, "bgpu === 'function') {\n          outBytes = toUint8(options.webgpu({ wgsl, entry, wo");
+    p(s, "rkgroupsX, input, outLen, device: gpuDevice }));\n        } else {\n          outByte");
+    p(s, "s = new Uint8Array(outLen);\n          outBytes.set(input.subarray(0, Math.min(input.");
+    p(s, "length, outLen)));\n        }\n        webgpuLog.push({ wgsl, entry, workgroupsX, inp");
+    p(s, "utLen: input.length, outputLen: outBytes.length });\n        return encodeRpcResp(0, ");
+    p(s, "outBytes.length, 0, outBytes);\n      } else if (op === 60) {\n        const ms = (ar");
+    p(s, "g0 >>> 0) + (arg1 >>> 0) * 4294967296;\n        sleptMs += ms;\n        if (typeof op");
+    p(s, "tions.onSleep === 'function') options.onSleep(ms);\n        return encodeRpcResp(0, 0");
+    p(s, ", 0, '');\n      }\n      return encodeRpcResp(38, 0, 0, 'unknown browser rpc opcode ");
+    p(s, "' + op);\n    } catch (err) {\n      return encodeRpcResp(5, 0, 0, String(err && err.");
+    p(s, "message ? err.message : err));\n    }\n  }\n\n  const wasiImports = {\n    wasi_snaps");
+    p(s, "hot_preview1: {\n      fd_write(fd, iovs, iovsLen, nwrittenPtr) {\n        const dv =");
+    p(s, " new DataView(mem.buffer);\n        const u8 = new Uint8Array(mem.buffer);\n        i");
+    p(s, "f (fd === FD_BROWSER_RPC) {\n          let total = 0;\n          for (let i = 0; i < ");
+    p(s, "iovsLen; i++) total += dv.getUint32(iovs + i * 8 + 4, true);\n          const req = n");
+    p(s, "ew Uint8Array(total);\n          let off = 0;\n          for (let i = 0; i < iovsLen;");
+    p(s, " i++) {\n            const ptr = dv.getUint32(iovs + i * 8, true);\n            const");
+    p(s, " len = dv.getUint32(iovs + i * 8 + 4, true);\n            req.set(u8.subarray(ptr, pt");
+    p(s, "r + len), off);\n            off += len;\n          }\n          rpcResp = handleBrow");
+    p(s, "serRpc(req);\n          rpcOff = 0;\n          dv.setUint32(nwrittenPtr, total, true)");
+    p(s, ";\n          return 0;\n        }\n        let total = 0; let text = '';\n        for");
+    p(s, " (let i = 0; i < iovsLen; i++) {\n          const ptr = dv.getUint32(iovs + i * 8, tr");
+    p(s, "ue);\n          const len = dv.getUint32(iovs + i * 8 + 4, true);\n          text += ");
+    p(s, "textDecoder.decode(u8.subarray(ptr, ptr + len));\n          total += len;\n        }");
+    p(s, "\n        if (fd === 1) emitPrint(text);\n        else if (fd === 2) emitError(text);");
+    p(s, "\n        dv.setUint32(nwrittenPtr, total, true);\n        return 0;\n      },\n     ");
+    p(s, " fd_read(fd, iovs, iovsLen, nreadPtr) {\n        const dv = new DataView(mem.buffer);");
+    p(s, "\n        const u8 = new Uint8Array(mem.buffer);\n        if (fd === FD_BROWSER_RPC) ");
+    p(s, "{\n          let total = 0;\n          for (let i = 0; i < iovsLen && rpcOff < rpcRes");
+    p(s, "p.length; i++) {\n            const ptr = dv.getUint32(iovs + i * 8, true);\n        ");
+    p(s, "    const cap = dv.getUint32(iovs + i * 8 + 4, true);\n            const n = Math.min");
+    p(s, "(cap, rpcResp.length - rpcOff);\n            u8.set(rpcResp.subarray(rpcOff, rpcOff +");
+    p(s, " n), ptr);\n            rpcOff += n; total += n;\n          }\n          dv.setUint32");
+    p(s, "(nreadPtr, total, true);\n          return 0;\n        }\n        if (fd === 0) {\n  ");
+    p(s, "        if (stdinOff >= stdinBytes.length && typeof options.stdin === 'function') {\n");
+    p(s, "            const next = options.stdin();\n            stdinBytes = next ? toUint8(ne");
+    p(s, "xt) : new Uint8Array(0);\n            stdinOff = 0;\n          }\n          let total");
+    p(s, " = 0;\n          for (let i = 0; i < iovsLen && stdinOff < stdinBytes.length; i++) {");
+    p(s, "\n            const ptr = dv.getUint32(iovs + i * 8, true);\n            const cap = ");
+    p(s, "dv.getUint32(iovs + i * 8 + 4, true);\n            const n = Math.min(cap, stdinBytes");
+    p(s, ".length - stdinOff);\n            u8.set(stdinBytes.subarray(stdinOff, stdinOff + n),");
+    p(s, " ptr);\n            stdinOff += n; total += n;\n          }\n          dv.setUint32(n");
+    p(s, "readPtr, total, true);\n          return 0;\n        }\n        dv.setUint32(nreadPtr");
+    p(s, ", 0, true);\n        return 0;\n      },\n      proc_exit(code) {\n        if (typeof");
+    p(s, " options.onExit === 'function') options.onExit(code);\n        const e = new Error('W");
+    p(s, "ASI exit ' + code); e.exitCode = code; throw e;\n      },\n      clock_time_get(clk, ");
+    p(s, "_prec, outPtr) {\n        const ms = clk === 0\n          ? (typeof options.nowMs ===");
+    p(s, " 'function' ? options.nowMs() : Date.now())\n          : (typeof options.monotonicMs ");
+    p(s, "=== 'function' ? options.monotonicMs() : performance.now());\n        const ns = BigI");
+    p(s, "nt(Math.round(ms * 1e6));\n        new DataView(mem.buffer).setBigUint64(outPtr, ns, ");
+    p(s, "true);\n        return 0;\n      },\n      random_get(buf, len) {\n        const slic");
+    p(s, "e = new Uint8Array(mem.buffer, buf >>> 0, len >>> 0);\n        if (typeof options.ran");
+    p(s, "domBytes === 'function') options.randomBytes(slice);\n        else globalThis.crypto.");
+    p(s, "getRandomValues(slice);\n        return 0;\n      },\n      args_sizes_get(argcPtr, b");
+    p(s, "ufSzPtr) {\n        const dv = new DataView(mem.buffer);\n        let sz = 0; for (co");
+    p(s, "nst a of argv) sz += textEncoder.encode(a).length + 1;\n        dv.setUint32(argcPtr,");
+    p(s, " argv.length, true); dv.setUint32(bufSzPtr, sz, true); return 0;\n      },\n      arg");
+    p(s, "s_get(argvPtr, bufPtr) {\n        const dv = new DataView(mem.buffer); const u8 = new");
+    p(s, " Uint8Array(mem.buffer);\n        let off = bufPtr;\n        for (let i = 0; i < argv");
+    p(s, ".length; i++) {\n          dv.setUint32(argvPtr + i * 4, off, true);\n          const");
+    p(s, " enc = textEncoder.encode(argv[i]); u8.set(enc, off); u8[off + enc.length] = 0; off +");
+    p(s, "= enc.length + 1;\n        }\n        return 0;\n      }\n    }\n  };\n\n  const glor");
+    p(s, "ious_alloc = (n, align = 16) => (rawExports && rawExports.__wasm_alloc ? rawExports._");
+    p(s, "_wasm_alloc(n >>> 0, align >>> 0) >>> 0 : 0);\n  const glorious_free = (ptr) => { if ");
+    p(s, "(rawExports && rawExports.__wasm_free) rawExports.__wasm_free(ptr >>> 0); };\n  const");
+    p(s, " readBytes = (ptr, len) => new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0).slice();");
+    p(s, "\n  const writeBytes = (u8) => { const b = toUint8(u8); const p = glorious_alloc(b.le");
+    p(s, "ngth, 16); new Uint8Array(mem.buffer, p, b.length).set(b); return p; };\n  const read");
+    p(s, "String = (ptr, len) => textDecoder.decode(new Uint8Array(mem.buffer, ptr >>> 0, len >");
+    p(s, ">> 0));\n  const writeString = (str) => { const enc = textEncoder.encode(str); const ");
+    p(s, "ptr = writeBytes(enc); return { ptr, len: enc.length }; };\n\n  const host = {\n    i");
+    p(s, "mports: wasiImports,\n    fs: fsMap,\n    fsDirs,\n    storage: hasWebStorage ? webSt");
+    p(s, "orage : (options.storage && typeof options.storage.getItem === 'function' ? options.s");
+    p(s, "torage : storageMap),\n    dom: { elements: domElements, canvasOps, setText: domSetTe");
+    p(s, "xt, getText: domGetText, appendHtml: domAppendHtml, drawRect: canvasDrawRect },\n    ");
+    p(s, "webgpuLog,\n    hasWebGpu: Boolean(typeof globalThis.navigator !== 'undefined' && glo");
+    p(s, "balThis.navigator && globalThis.navigator.gpu),\n    async initWebGpu() {\n      if (");
+    p(s, "gpuDevice) return gpuDevice;\n      if (!host.hasWebGpu) return null;\n      const ad");
+    p(s, "apter = await globalThis.navigator.gpu.requestAdapter();\n      if (!adapter) return ");
+    p(s, "null;\n      gpuDevice = await adapter.requestDevice();\n      return gpuDevice;\n   ");
+    p(s, " },\n    async dispatchWebGpuAsync(req) {\n      const dev = (req && req.device) || g");
+    p(s, "puDevice || (await host.initWebGpu());\n      const dispatch = createAsyncWebGpuDispa");
+    p(s, "tch(dev);\n      const outBytes = await dispatch(req);\n      const inp = toUint8(req");
+    p(s, ".input || new Uint8Array(0));\n      webgpuLog.push({ wgsl: String(req.wgsl || ''), e");
+    p(s, "ntry: String(req.entry || 'main'), workgroupsX: Math.max(1, (req.workgroupsX >>> 0) |");
+    p(s, "| 1), inputLen: inp.length, outputLen: outBytes.length });\n      return outBytes;\n ");
+    p(s, "   },\n    get stdout() { return stdoutBuf; },\n    get stderr() { return stderrBuf; ");
+    p(s, "},\n    get sleptMs() { return sleptMs; },\n    get memory() { return mem; },\n    at");
+    p(s, "tach(instance) {\n      rawExports = instance.exports;\n      mem = rawExports.memory");
+    p(s, ";\n    },\n    glorious_alloc,\n    glorious_free,\n    alloc: glorious_alloc,\n    f");
+    p(s, "ree: glorious_free,\n    readBytes,\n    writeBytes,\n    readString,\n    writeStrin");
+    p(s, "g\n  };\n  return host;\n}\n\nasync function readWasmSource(source) {\n  if (source i");
+    p(s, "nstanceof Uint8Array || source instanceof ArrayBuffer) return source;\n  if (typeof p");
+    p(s, "rocess !== 'undefined' && process.versions && process.versions.node) {\n    const fs ");
+    p(s, "= await import('node:fs/promises');\n    const url = source instanceof URL ? source :");
+    p(s, " new URL(source, import.meta.url);\n    return await fs.readFile(url);\n  }\n  const ");
+    p(s, "res = await fetch(source);\n  return await res.arrayBuffer();\n}\n\nexport async func");
+    p(s, "tion loadGloriousBrowser(wasmBytesOrUrl, options = {}) {\n  const bytes = await readW");
+    p(s, "asmSource(wasmBytesOrUrl);\n  const host = options.host || createBrowserHost(options)");
+    p(s, ";\n  const imports = Object.assign({}, host.imports, options.imports || {});\n  const");
+    p(s, " { instance } = await WebAssembly.instantiate(bytes, imports);\n  host.attach(instanc");
+    p(s, "e);\n  const raw = instance.exports;\n  return {\n    instance,\n    exports: raw,\n ");
+    p(s, "   memory: raw.memory,\n    host,\n    run() {\n      if (typeof raw._start !== 'func");
+    p(s, "tion') return 0;\n      try { raw._start(); return 0; }\n      catch (e) { if (e && t");
+    p(s, "ypeof e.exitCode === 'number') return e.exitCode; throw e; }\n    },\n");
+    push_js_mem_props(s, "host", false);
+    p(s, "  };\n}\n")
 }
 
 pub fn emit_browser_host_js() -> String {
     let mut s = String::with_capacity(12288);
-    s.push_str(
-        "// Auto-generated Glorious Browser Host Runtime (Node.js + Browser ESM, zero dependencies)\n"
-    );
+    p(&mut s, "// Auto-generated Glorious Browser Host Runtime (Node.js + Browser ESM, ");
+    p(&mut s, "zero dependencies)\n");
     push_browser_host_js_core(&mut s);
     s
 }
 
 pub fn emit_js_glue(sp: &SProg, wasm_file: &str) -> String {
     let mut s = String::with_capacity(16384);
-    s.push_str(
-        "// Auto-generated Glorious WebAssembly JS/ESM loader + Browser Host Runtime (Node.js + Browser)\n"
-    );
+    p(&mut s, "// Auto-generated Glorious WebAssembly JS/ESM loader + Browser Host Runtime ");
+    p(&mut s, "(Node.js + Browser)\n");
     push_browser_host_js_core(&mut s);
-    s.push_str("\nexport async function load(source = ");
+    p(&mut s, "\nexport async function load(source = ");
     push_json_str(&mut s, wasm_file);
-    s.push_str(", opts = {}) {\n");
-    s.push_str("  const inst = await loadGloriousBrowser(source, opts);\n");
-    s.push_str("  const raw = inst.exports;\n");
-    s.push_str("  const api = {\n");
-    s.push_str("    memory: inst.memory,\n");
-    s.push_str("    exports: raw,\n");
-    s.push_str("    host: inst.host,\n");
-    s.push_str("    run: inst.run,\n");
-    s.push_str("    glorious_alloc: inst.glorious_alloc,\n");
-    s.push_str("    glorious_free: inst.glorious_free,\n");
-    s.push_str("    alloc: inst.alloc,\n");
-    s.push_str("    free: inst.free,\n");
-    s.push_str("    readBytes: inst.readBytes,\n");
-    s.push_str("    writeBytes: inst.writeBytes,\n");
-    s.push_str("    readString: inst.readString,\n");
-    s.push_str("    writeString: inst.writeString,\n");
+    p(&mut s, ", opts = {}) {\n  const inst = await loadGloriousBrowser(source, opts);\n");
+    p(&mut s, "  const raw = inst.exports;\n  const api = {\n    memory: inst.memory,\n");
+    p(&mut s, "    exports: raw,\n    host: inst.host,\n    run: inst.run,\n");
+    push_js_mem_props(&mut s, "inst", true);
     for(0..sp.fns.len()) {
         i =>
             let f = &sp.fns[i];
@@ -824,176 +411,85 @@ pub fn emit_js_glue(sp: &SProg, wasm_file: &str) -> String {
                 let nm = export_name_of(f);
                 push_parts(&mut s, ("    ", nm.as_str(), "("));
                 for(0..f.params.len()) {
-                    pi =>
-                        if(pi > 0) { s.push_str(", ") };
-                        push_parts(&mut s, ("a", pi))
+                    pi => if(pi > 0) { p(&mut s, ", ") }; push_parts(&mut s, ("a", pi))
                 };
-                push_parts(&mut s, (") { return raw["));
-                push_json_str(&mut s, nm.as_str());
-                s.push_str("](");
+                p(&mut s, ") { return raw["); push_json_str(&mut s, nm.as_str()); p(&mut s, "](");
                 for(0..f.params.len()) {
                     pi =>
-                        if(pi > 0) { s.push_str(", ") };
+                        if(pi > 0) { p(&mut s, ", ") };
                         if(f.val_tys[f.params[pi]] is STy::I64) {
                             push_parts(&mut s, ("BigInt(a", pi, ")"))
-                        }
-                        else { push_parts(&mut s, ("a", pi)) }
+                        } else { push_parts(&mut s, ("a", pi)) }
                 };
-                s.push_str("); },\n")
+                p(&mut s, "); },\n")
             };
     };
-    s.push_str("  };\n");
-    s.push_str("  return api;\n");
-    s.push_str("}\n");
+    p(&mut s, "  };\n  return api;\n}\n");
     s
 }
 
+fn push_dts_mem_api(s: &mut String) {
+    p(s, "  glorious_alloc(bytes: number, align?: number): number;\n  glorious_free(ptr: number");
+    p(s, "): void;\n  alloc(bytes: number, align?: number): number;\n  free(ptr: number): void;");
+    p(s, "\n  readBytes(ptr: number, len: number): Uint8Array;\n  writeBytes(bytes: Uint8Array)");
+    p(s, ": number;\n  readString(ptr: number, len: number): string;\n  writeString(text: strin");
+    p(s, "g): { ptr: number; len: number };\n")
+}
+
 fn push_browser_host_dts_core(s: &mut String) {
-    s.push_str("export interface BrowserHttpRequest {\n");
-    s.push_str("  method: 'GET' | 'POST';\n");
-    s.push_str("  url: string;\n");
-    s.push_str("  body?: string;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserHttpResponse {\n");
-    s.push_str("  status?: number;\n");
-    s.push_str("  body: string;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserCanvasRectOp {\n");
-    s.push_str("  selector: string;\n");
-    s.push_str("  x: number;\n");
-    s.push_str("  y: number;\n");
-    s.push_str("  w: number;\n");
-    s.push_str("  h: number;\n");
-    s.push_str("  color: string;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserDomMock {\n");
-    s.push_str("  elements?: Map<string, string>;\n");
-    s.push_str("  canvasOps?: BrowserCanvasRectOp[];\n");
-    s.push_str("  setText?: (selector: string, text: string) => void;\n");
-    s.push_str("  getText?: (selector: string) => string | null;\n");
-    s.push_str("  appendHtml?: (selector: string, html: string) => void;\n");
-    s.push_str("  drawRect?: (op: BrowserCanvasRectOp) => void;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserWebGpuDispatchRequest {\n");
-    s.push_str("  wgsl: string;\n");
-    s.push_str("  entry: string;\n");
-    s.push_str("  workgroupsX: number;\n");
-    s.push_str("  workgroupsY?: number;\n");
-    s.push_str("  workgroupsZ?: number;\n");
-    s.push_str("  input: Uint8Array;\n");
-    s.push_str("  outLen: number;\n");
-    s.push_str("  uniforms?: Uint8Array | ArrayBuffer | ArrayBufferView;\n");
-    s.push_str("  device?: unknown;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserWebGpuLogEntry {\n");
-    s.push_str("  wgsl: string;\n");
-    s.push_str("  entry: string;\n");
-    s.push_str("  workgroupsX: number;\n");
-    s.push_str("  inputLen: number;\n");
-    s.push_str("  outputLen: number;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface BrowserHostOptions {\n");
-    s.push_str("  onPrint?: (chunk: string) => void;\n");
-    s.push_str("  onError?: (chunk: string) => void;\n");
-    s.push_str("  onStdout?: (chunk: string) => void;\n");
-    s.push_str("  onStderr?: (chunk: string) => void;\n");
-    s.push_str("  quiet?: boolean;\n");
-    s.push_str("  stdin?: string | Uint8Array | (() => string | Uint8Array | null);\n");
-    s.push_str("  args?: string[];\n");
-    s.push_str("  nowMs?: () => number;\n");
-    s.push_str("  monotonicMs?: () => number;\n");
-    s.push_str("  randomBytes?: (out: Uint8Array) => void;\n");
-    s.push_str("  fs?: Map<string, Uint8Array | string> | Record<string, Uint8Array | string>;\n");
-    s.push_str("  storage?: Map<string, string> | Storage | Record<string, string>;\n");
-    s.push_str("  dom?: BrowserDomMock;\n");
-    s.push_str("  fetch?: (req: BrowserHttpRequest) => BrowserHttpResponse | string;\n");
-    s.push_str(
-        "  webgpu?: (req: BrowserWebGpuDispatchRequest) => Uint8Array | ArrayBuffer | ArrayBufferView;\n"
-    );
-    s.push_str("  gpuDevice?: unknown;\n");
-    s.push_str("  onSleep?: (ms: number) => void;\n");
-    s.push_str("  onExit?: (code: number) => void;\n");
-    s.push_str("  host?: GloriousBrowserHost;\n");
-    s.push_str("  imports?: WebAssembly.Imports;\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface GloriousBrowserHost {\n");
-    s.push_str("  readonly imports: WebAssembly.Imports;\n");
-    s.push_str("  readonly fs: Map<string, Uint8Array>;\n");
-    s.push_str("  readonly fsDirs: Set<string>;\n");
-    s.push_str("  readonly storage: Map<string, string> | Storage;\n");
-    s.push_str("  readonly dom: {\n");
-    s.push_str("    elements: Map<string, string>;\n");
-    s.push_str("    canvasOps: BrowserCanvasRectOp[];\n");
-    s.push_str("    setText(selector: string, text: string): boolean;\n");
-    s.push_str("    getText(selector: string): string | null;\n");
-    s.push_str("    appendHtml(selector: string, html: string): boolean;\n");
-    s.push_str(
-        "    drawRect(selector: string, x: number, y: number, w: number, h: number, color: string): boolean;\n"
-    );
-    s.push_str("  };\n");
-    s.push_str("  readonly webgpuLog: BrowserWebGpuLogEntry[];\n");
-    s.push_str("  readonly hasWebGpu: boolean;\n");
-    s.push_str("  readonly stdout: string;\n");
-    s.push_str("  readonly stderr: string;\n");
-    s.push_str("  readonly sleptMs: number;\n");
-    s.push_str("  readonly memory: WebAssembly.Memory | null;\n");
-    s.push_str("  initWebGpu(): Promise<unknown>;\n");
-    s.push_str("  dispatchWebGpuAsync(req: BrowserWebGpuDispatchRequest): Promise<Uint8Array>;\n");
-    s.push_str("  attach(instance: WebAssembly.Instance): void;\n");
-    s.push_str("  glorious_alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  glorious_free(ptr: number): void;\n");
-    s.push_str("  alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  free(ptr: number): void;\n");
-    s.push_str("  readBytes(ptr: number, len: number): Uint8Array;\n");
-    s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
-    s.push_str("  readString(ptr: number, len: number): string;\n");
-    s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
-    s.push_str("}\n\n");
-
-    s.push_str("export interface GloriousBrowserInstance {\n");
-    s.push_str("  readonly instance: WebAssembly.Instance;\n");
-    s.push_str("  readonly exports: WebAssembly.Exports;\n");
-    s.push_str("  readonly memory: WebAssembly.Memory;\n");
-    s.push_str("  readonly host: GloriousBrowserHost;\n");
-    s.push_str("  run(): number;\n");
-    s.push_str("  glorious_alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  glorious_free(ptr: number): void;\n");
-    s.push_str("  alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  free(ptr: number): void;\n");
-    s.push_str("  readBytes(ptr: number, len: number): Uint8Array;\n");
-    s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
-    s.push_str("  readString(ptr: number, len: number): string;\n");
-    s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
-    s.push_str("}\n\n");
-
-    s.push_str(
-        "export function createAsyncWebGpuDispatch(device: unknown): (req: BrowserWebGpuDispatchRequest) => Promise<Uint8Array>;\n"
-    );
-    s.push_str(
-        "export function createBrowserHost(options?: BrowserHostOptions): GloriousBrowserHost;\n"
-    );
-    s.push_str(
-        "export function loadGloriousBrowser(wasmBytesOrUrl: string | URL | Uint8Array | ArrayBuffer, options?: BrowserHostOptions): Promise<GloriousBrowserInstance>;\n"
-    )
+    p(s, "export interface BrowserHttpRequest {\n  method: 'GET' | 'POST';\n  url: string;\n  b");
+    p(s, "ody?: string;\n}\n\nexport interface BrowserHttpResponse {\n  status?: number;\n  bod");
+    p(s, "y: string;\n}\n\nexport interface BrowserCanvasRectOp {\n  selector: string;\n  x: nu");
+    p(s, "mber;\n  y: number;\n  w: number;\n  h: number;\n  color: string;\n}\n\nexport interf");
+    p(s, "ace BrowserDomMock {\n  elements?: Map<string, string>;\n  canvasOps?: BrowserCanvasR");
+    p(s, "ectOp[];\n  setText?: (selector: string, text: string) => void;\n  getText?: (selecto");
+    p(s, "r: string) => string | null;\n  appendHtml?: (selector: string, html: string) => void");
+    p(s, ";\n  drawRect?: (op: BrowserCanvasRectOp) => void;\n}\n\nexport interface BrowserWebG");
+    p(s, "puDispatchRequest {\n  wgsl: string;\n  entry: string;\n  workgroupsX: number;\n  wor");
+    p(s, "kgroupsY?: number;\n  workgroupsZ?: number;\n  input: Uint8Array;\n  outLen: number;");
+    p(s, "\n  uniforms?: Uint8Array | ArrayBuffer | ArrayBufferView;\n  device?: unknown;\n}\n");
+    p(s, "\nexport interface BrowserWebGpuLogEntry {\n  wgsl: string;\n  entry: string;\n  work");
+    p(s, "groupsX: number;\n  inputLen: number;\n  outputLen: number;\n}\n\nexport interface Br");
+    p(s, "owserHostOptions {\n  onPrint?: (chunk: string) => void;\n  onError?: (chunk: string)");
+    p(s, " => void;\n  onStdout?: (chunk: string) => void;\n  onStderr?: (chunk: string) => voi");
+    p(s, "d;\n  quiet?: boolean;\n  stdin?: string | Uint8Array | (() => string | Uint8Array | ");
+    p(s, "null);\n  args?: string[];\n  nowMs?: () => number;\n  monotonicMs?: () => number;\n ");
+    p(s, " randomBytes?: (out: Uint8Array) => void;\n  fs?: Map<string, Uint8Array | string> | ");
+    p(s, "Record<string, Uint8Array | string>;\n  storage?: Map<string, string> | Storage | Rec");
+    p(s, "ord<string, string>;\n  dom?: BrowserDomMock;\n  fetch?: (req: BrowserHttpRequest) =>");
+    p(s, " BrowserHttpResponse | string;\n  webgpu?: (req: BrowserWebGpuDispatchRequest) => Uin");
+    p(s, "t8Array | ArrayBuffer | ArrayBufferView;\n  gpuDevice?: unknown;\n  onSleep?: (ms: nu");
+    p(s, "mber) => void;\n  onExit?: (code: number) => void;\n  host?: GloriousBrowserHost;\n  ");
+    p(s, "imports?: WebAssembly.Imports;\n}\n\nexport interface GloriousBrowserHost {\n  readon");
+    p(s, "ly imports: WebAssembly.Imports;\n  readonly fs: Map<string, Uint8Array>;\n  readonly");
+    p(s, " fsDirs: Set<string>;\n  readonly storage: Map<string, string> | Storage;\n  readonly");
+    p(s, " dom: {\n    elements: Map<string, string>;\n    canvasOps: BrowserCanvasRectOp[];\n ");
+    p(s, "   setText(selector: string, text: string): boolean;\n    getText(selector: string): ");
+    p(s, "string | null;\n    appendHtml(selector: string, html: string): boolean;\n    drawRec");
+    p(s, "t(selector: string, x: number, y: number, w: number, h: number, color: string): boole");
+    p(s, "an;\n  };\n  readonly webgpuLog: BrowserWebGpuLogEntry[];\n  readonly hasWebGpu: bool");
+    p(s, "ean;\n  readonly stdout: string;\n  readonly stderr: string;\n  readonly sleptMs: num");
+    p(s, "ber;\n  readonly memory: WebAssembly.Memory | null;\n  initWebGpu(): Promise<unknown>");
+    p(s, ";\n  dispatchWebGpuAsync(req: BrowserWebGpuDispatchRequest): Promise<Uint8Array>;\n  ");
+    p(s, "attach(instance: WebAssembly.Instance): void;\n");
+    push_dts_mem_api(s);
+    p(s, "}\n\nexport interface GloriousBrowserInstance {\n  readonly instance: WebAssembly.Ins");
+    p(s, "tance;\n  readonly exports: WebAssembly.Exports;\n  readonly memory: WebAssembly.Memo");
+    p(s, "ry;\n  readonly host: GloriousBrowserHost;\n  run(): number;\n");
+    push_dts_mem_api(s);
+    p(s, "}\n\nexport function createAsyncWebGpuDispatch(device: unknown): (req: BrowserWebGpuD");
+    p(s, "ispatchRequest) => Promise<Uint8Array>;\nexport function createBrowserHost(options?: ");
+    p(s, "BrowserHostOptions): GloriousBrowserHost;\nexport function loadGloriousBrowser(wasmBy");
+    p(s, "tesOrUrl: string | URL | Uint8Array | ArrayBuffer, options?: BrowserHostOptions): Pro");
+    p(s, "mise<GloriousBrowserInstance>;\n")
 }
 
 pub fn emit_browser_host_dts(module_name: &str) -> String {
     let mut s = String::with_capacity(4096);
-    push_parts(
-        &mut s,
-        (
-            "// Auto-generated TypeScript declarations for Glorious Browser Host (",
-            module_name,
-            ")\n"
-        )
-    );
+    push_parts(&mut s, (
+        "// Auto-generated TypeScript declarations for Glorious Browser Host (",
+        module_name, ")\n"
+    ));
     push_browser_host_dts_core(&mut s);
     s
 }
@@ -1002,20 +498,11 @@ pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
     let mut s = String::with_capacity(6144);
     push_parts(&mut s, ("// Auto-generated TypeScript declarations for ", module_name, "\n"));
     push_browser_host_dts_core(&mut s);
-    s.push_str("\nexport type WasmLoadOptions = BrowserHostOptions;\n\n");
-    s.push_str("export interface GloriousWasmModule {\n");
-    s.push_str("  readonly memory: WebAssembly.Memory;\n");
-    s.push_str("  readonly exports: WebAssembly.Exports;\n");
-    s.push_str("  readonly host: GloriousBrowserHost;\n");
-    s.push_str("  run(): number;\n");
-    s.push_str("  glorious_alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  glorious_free(ptr: number): void;\n");
-    s.push_str("  alloc(bytes: number, align?: number): number;\n");
-    s.push_str("  free(ptr: number): void;\n");
-    s.push_str("  readBytes(ptr: number, len: number): Uint8Array;\n");
-    s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
-    s.push_str("  readString(ptr: number, len: number): string;\n");
-    s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
+    p(&mut s, "\nexport type WasmLoadOptions = BrowserHostOptions;\n\n");
+    p(&mut s, "export interface GloriousWasmModule {\n  readonly memory: WebAssembly.Memory;\n");
+    p(&mut s, "  readonly exports: WebAssembly.Exports;\n  readonly host: GloriousBrowserHost;\n");
+    p(&mut s, "  run(): number;\n");
+    push_dts_mem_api(&mut s);
     for(0..sp.fns.len()) {
         i =>
             let f = &sp.fns[i];
@@ -1024,7 +511,7 @@ pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
                 push_parts(&mut s, ("  ", nm.as_str(), "("));
                 for(0..f.params.len()) {
                     pi =>
-                        if(pi > 0) { s.push_str(", ") };
+                        if(pi > 0) { p(&mut s, ", ") };
                         let pt = f.val_tys[f.params[pi]];
                         if(pt is STy::I64) { push_parts(&mut s, ("a", pi, ": bigint | number")) }
                         else { push_parts(&mut s, ("a", pi, ": ", sty_ts_name(pt))) }
@@ -1032,9 +519,7 @@ pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
                 push_parts(&mut s, ("): ", sty_ts_name(f.ret_ty), ";\n"))
             };
     };
-    s.push_str("}\n\n");
-    s.push_str(
-        "export function load(source?: string | URL | Uint8Array | ArrayBuffer, opts?: WasmLoadOptions): Promise<GloriousWasmModule>;\n"
-    );
+    p(&mut s, "}\n\nexport function load(source?: string | URL | Uint8Array | ArrayBuffer, ");
+    p(&mut s, "opts?: WasmLoadOptions): Promise<GloriousWasmModule>;\n");
     s
 }

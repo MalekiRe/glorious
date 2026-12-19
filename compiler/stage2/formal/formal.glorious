@@ -1,765 +1,401 @@
 // Pure-Glorious Stage 2 Core IR Formal Validator (`stage2::formal`).
-//
-// Zero Lean invocation at compile time! Re-exports the standalone Lean-mirrored
-// formal validator (`core_check`) AND provides `verify_stage2_core`, a fast O(N)
-// in-process validator checking Stage 2's flat-arena `stage2::core::Program`
-// against all structural, lexical-scoping, pattern, arity, signature, handle,
-// layout, and closure-destructor invariants proven sound offline in
-// `compiler/proofs/Glorious/Formal/Stage2Bridge.lean`.
+// Zero Lean invocation at compile time! Fast parallel O(N) in-process validator checking
+// `stage2::core::Program` against structural, lexical-scoping, pattern, arity, signature,
+// handle, layout, and closure-destructor invariants (`Stage2Bridge.lean`).
 
-// Note: `core_check.glorious` is a standalone Stage 2 formal validator module
-// (compiled & certified by Stage 2 `glorious2` + `glorious-verify`, not Stage 0 C99).
-
+use std::intrinsics::{os_available_parallelism, par_join};
 use std::vec::{Vec};
-use crate::stage2::core::{Program, Span, Atom, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Prim, Rhs, MemOp, Lay, Pat, Tm};
 
 const NO_FN: usize = 1000000000000;
+effect CoreErr { [0, 0] fail(msg: String) -> ! }
 
 pub struct CoreVerifyStats {
-    pub fn_count: usize,
-    pub tm_count: usize,
-    pub lay_count: usize,
-    pub drop_count: usize
+    pub fn_count: usize, pub tm_count: usize, pub lay_count: usize, pub drop_count: usize
 }
 impl Use<[0, *]> for CoreVerifyStats {}
 
-fn span_ok(s: Span, limit: usize) -> Bool {
-    s.start <= limit and { s.len <= limit - s.start }
+fn span_ok(s: Span, limit: usize) -> Bool { s.start <= limit and { s.len <= limit - s.start } }
+fn atom_ok(a: Atom, depth: usize) -> Bool { match(a) { Atom::Var(v) => v < depth, _ => true } }
+fn atoms_ok(p: &Program, s: Span, depth: usize, na: usize) -> Bool {
+    if(not(span_ok(s, na))) { return(false, @atoms_ok) };
+    for(s.start..s.start + s.len) {
+        i => match(p.atoms[i]) {
+            Atom::Var(v) => if(v >= depth) { return(false, @atoms_ok) };, _ => ()
+        }
+    };
+    true
 }
-
-fn check_laid(p: &Program, l: Laid) -> Bool {
-    l.lay < p.lays.len()
-}
-
-fn check_laids_span(p: &Program, s: Span) -> Bool {
-    span_ok(s, p.laids.len()) and { all_of(s.len) { i => check_laid(p, p.laids[s.start + i]) } }
-}
-
-fn check_atom_scope(a: Atom, depth: usize) -> Bool {
-    match(a) {
-        Atom::Var(v) => v < depth,
-        Atom::Int(_) => true
-    }
-}
-
-fn check_atoms_scope(p: &Program, s: Span, depth: usize) -> Bool {
-    span_ok(s, p.atoms.len())
-        and { all_of(s.len) { i => check_atom_scope(p.atoms[s.start + i], depth) } }
-}
-
 fn check_pat_rec(p: &Program, pat_id: usize, binds: &mut usize, fuel: usize) -> Bool {
     if(fuel == 0 or { pat_id >= p.pats.len() }) { return(false, @check_pat_rec) };
     match(p.pats[pat_id]) {
-        Pat::Wild => true,
-        Pat::Bind => *binds = *binds + 1; true,
-        Pat::Int(_) => true,
-        Pat::Ctor(_, sub) =>
-            span_ok(sub, p.nums.len()) and {
-                all_of(sub.len) { i => check_pat_rec(p, p.nums[sub.start + i], binds, fuel - 1) }
-            }
+        Pat::Wild => true, Pat::Int(_) => true, Pat::Bind => *binds = *binds + 1; true,
+        Pat::Ctor(_, sub) => span_ok(sub, p.nums.len()) and {
+            for(sub.start..sub.start + sub.len) {
+                i => if(not(check_pat_rec(p, p.nums[i], binds, fuel - 1))) {
+                    return(false, @check_pat_rec)
+                };
+            };
+            true
+        }
     }
 }
-
-// Exact primitive arity table matching `stage2::core::Prim` and `core_check::prim_arity` (`Typing.lean`).
 fn prim_arity_ok(pr: Prim, n: usize) -> Bool {
     match(pr) {
-        Prim::Int(_, _) => n == 2,
-        Prim::Conv(_, _) => n == 1,
-        Prim::FloatAs(_, _, _) => n == 1,
-        Prim::F64Add => n == 2,
-        Prim::F64Sub => n == 2,
-        Prim::F64Mul => n == 2,
-        Prim::F64Div => n == 2,
-        Prim::F64Lt => n == 2, Prim::F64Eq => n == 2,
-        Prim::F64OfInt => n == 1 or { n == 2 }, Prim::F64ToInt => n == 1 or { n == 2 },
-        Prim::F64Narrow => n == 1 or { n == 2 }, Prim::F64Widen => n == 1 or { n == 2 },
-        Prim::F64Sqrt => n == 1 or { n == 2 }, Prim::F64Round => n == 1 or { n == 2 },
+        Prim::Int(_, _) => n == 2, Prim::Conv(_, _) => n == 1,
+        Prim::FloatAs(_, _, _) => n == 1, Prim::Cast(_, _) => n == 1,
+        Prim::F64Add => n == 2, Prim::F64Sub => n == 2, Prim::F64Mul => n == 2,
+        Prim::F64Div => n == 2, Prim::F64Lt => n == 2, Prim::F64Eq => n == 2,
         Prim::F64OfDecimal => n == 2 or { n == 3 },
-        Prim::F64Digits => n == 1 or { n == 2 },
-        Prim::F64Exp10 => n == 1 or { n == 2 },
-        Prim::Cast(_, _) => n == 1,
-        Prim::Fixed(k) =>
-            if(k == 0) { n == 2 } // repeat(val, count)
-            else if(k == 1) { n == 2 } // index(arr, idx)
-            else if(k == 2) { n == 2 } // index_ref(arr_ref, idx)
-            else if(k == 3) { n == 1 } // fixed_ptr(arr_ref)
-            else if(k == 4) { n == 1 } // fixed_len(arr_ref)
-            else { n <= 4 },
-        Prim::Gpu(_) => n <= 4,
-        Prim::FastFloat(_) => n >= 1 and { n <= 3 }
+        Prim::Fixed(k) => if(k <= 2) { n == 2 } else if(k <= 4) { n == 1 } else { n <= 4 },
+        Prim::Gpu(_) => n <= 4, Prim::FastFloat(_) => n >= 1 and { n <= 3 },
+        _ => n == 1 or { n == 2 }
     }
 }
-
-fn mem_op_ok(p: &Program, op: MemOp, args: Span) -> Bool {
+fn mem_op_ok(p: &Program, op: MemOp, args: Span, nl: usize, ns: usize) -> Bool {
     let n = args.len;
     match(op) {
-        MemOp::Load => n == 1,
-        MemOp::Store => n == 2,
-        MemOp::Swap => n == 2,
-        MemOp::Tag => n >= 1,
-        MemOp::Focus => n == 2 or { n == 3 },
-        MemOp::LoadL(l) => l < p.lays.len() and { n == 1 },
-        MemOp::StoreL(l) => l < p.lays.len() and { n == 2 },
-        MemOp::SwapL(l) => l < p.lays.len() and { n == 2 },
-        MemOp::TagL(l) => l < p.lays.len() and { n >= 1 },
-        MemOp::FocusL(l) => l < p.lays.len() and { n == 2 or { n == 3 } },
-        MemOp::StaticAt =>
-            n == 1 and {
-                match(p.atoms[args.start]) {
-                    Atom::Int(idx) => idx >= 0i128 and { (idx as usize) < p.statics.len() },
-                    _ => false
-                }
-            },
-        MemOp::AtomicL(_, l) => l < p.lays.len() and { n >= 1 and { n <= 5 } },
-        MemOp::Atomic(_) => n >= 1 and { n <= 5 },
-        MemOp::Alloc => n == 2,
-        MemOp::AllocUnset => n == 2,
-        MemOp::Free => n == 1,
-        MemOp::Realloc => n == 3,
-        MemOp::ReallocUnset => n == 3,
-        MemOp::Copy => n == 3,
-        MemOp::Differ => n == 3,
-        MemOp::Offset => n == 2,
-        MemOp::ReadBits => n == 2,
-        MemOp::WriteBits => n == 3,
-        MemOp::SizeOf => n == 1,
-        MemOp::AlignOf => n == 1,
-        MemOp::Deref => n == 3,
-        MemOp::AddressOf => n == 1 or { n == 2 },
-        MemOp::Gpu(_) => n <= 16
+        MemOp::Load => n == 1, MemOp::Free => n == 1, MemOp::SizeOf => n == 1,
+        MemOp::AlignOf => n == 1, MemOp::Store => n == 2, MemOp::Swap => n == 2,
+        MemOp::Alloc => n == 2, MemOp::AllocUnset => n == 2, MemOp::Offset => n == 2,
+        MemOp::ReadBits => n == 2, MemOp::Realloc => n == 3, MemOp::ReallocUnset => n == 3,
+        MemOp::Copy => n == 3, MemOp::Differ => n == 3, MemOp::WriteBits => n == 3,
+        MemOp::Deref => n == 3, MemOp::Tag => n >= 1, MemOp::Focus => n == 2 or { n == 3 },
+        MemOp::AddressOf => n == 1 or { n == 2 }, MemOp::LoadL(l) => l < nl and { n == 1 },
+        MemOp::StoreL(l) => l < nl and { n == 2 }, MemOp::SwapL(l) => l < nl and { n == 2 },
+        MemOp::TagL(l) => l < nl and { n >= 1 },
+        MemOp::FocusL(l) => l < nl and { n == 2 or { n == 3 } },
+        MemOp::StaticAt => n == 1 and {
+            match(p.atoms[args.start]) {
+                Atom::Int(idx) => idx >= 0i128 and { (idx as usize) < ns }, _ => false
+            }
+        },
+        MemOp::AtomicL(_, l) => l < nl and { n >= 1 and { n <= 5 } },
+        MemOp::Atomic(_) => n >= 1 and { n <= 5 }, MemOp::Gpu(_) => n <= 16
     }
 }
-
-fn known_clo_of(known_clo: &Vec<usize>, a: Atom) -> usize {
-    match(a) {
-        Atom::Var(v) => if(v < known_clo.len()) { known_clo[v] } else { NO_FN },
-        Atom::Int(_) => NO_FN
+fn fn_lbl(p: &Program, fi: usize, ci: usize) -> String {
+    if(fi == NO_FN) { String::from("main") }
+    else if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) {
+        "fn " + fi + " (`" + p.names[fi].as_str() + "`) clause " + ci
+    } else { "fn " + fi + " clause " + ci }
+}
+fn tm_fail(p: &Program, fi: usize, ci: usize, msg: &str, cur: usize) -> ! / {CoreErr} {
+    fail(fn_lbl(p, fi, ci) + ": " + msg + " at tm " + cur)
+}
+fn check_lay_fields(p: &Program, fs: Span, li: usize, nl: usize, nlf: usize) / {CoreErr} {
+    if(not(span_ok(fs, nlf))) { fail("check_ctx: fields span OOB at lay " + li) };
+    for(fs.start..fs.start + fs.len) {
+        k => if(p.lay_fields[k].1 >= nl) { fail("check_ctx: field lay OOB at lay " + li) };
     }
 }
-
-// Verify layout table, boxes, statics, and tag-0 reservation (`checkCtx`).
-fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) -> Result<(), String> {
+fn check_ctx_stage2(p: &Program, ctors: &Vec<String>) / {CoreErr} {
     if(ctors.len() > 0) {
         let c0 = ctors[0].as_str();
         if(not(c0.is_empty()) and { c0 != "()" }) {
-            return(
-                Err("check_ctx: constructor tag 0 must be reserved for `()`, found `" + c0 + "`"),
-                @check_ctx_stage2
-            )
+            fail("check_ctx: constructor tag 0 must be reserved for `()`, found `" + c0 + "`")
         };
     };
-    let nl = p.lays.len();
+    let (nl, nlf, nlc, nt) = (p.lays.len(), p.lay_fields.len(), p.lay_ctors.len(), p.texts.len());
     for(0..nl) {
-        li =>
-            match(p.lays[li]) {
-                Lay::Fields(_, fs) =>
-                    if(not(span_ok(fs, p.lay_fields.len()))) {
-                        return(
-                            Err("check_ctx: Lay::Fields span out of bounds at lay " + li),
-                            @check_ctx_stage2
-                        )
-                    };
-                    for(0..fs.len) {
-                        k =>
-                            if(p.lay_fields[fs.start + k].1 >= nl) {
-                                return(
-                                    Err("check_ctx: Lay::Fields field layout out of bounds at lay "
-                                        + li),
-                                    @check_ctx_stage2
-                                )
+        li => match(p.lays[li]) {
+            Lay::Fields(_, fs) => check_lay_fields(p, fs, li, nl, nlf),
+            Lay::Tagged(cs) =>
+                if(not(span_ok(cs, nlc))) { fail("check_ctx: Lay::Tagged OOB at lay " + li) };
+                for(0..cs.len) {
+                    ci =>
+                        let (tag, fs) = p.lay_ctors[cs.start + ci];
+                        check_lay_fields(p, fs, li, nl, nlf);
+                        for(0..ci) {
+                            pj => if(p.lay_ctors[cs.start + pj].0 == tag) {
+                                fail("check_ctx: dup ctor tag " + tag + " at lay " + li)
                             };
-                    },
-                Lay::Tagged(cs) =>
-                    if(not(span_ok(cs, p.lay_ctors.len()))) {
-                        return(
-                            Err("check_ctx: Lay::Tagged span out of bounds at lay " + li),
-                            @check_ctx_stage2
-                        )
-                    };
-                    for(0..cs.len) {
-                        ci =>
-                            let (tag, fs) = p.lay_ctors[cs.start + ci];
-                            if(not(span_ok(fs, p.lay_fields.len()))) {
-                                return(
-                                    Err("check_ctx: Lay::Tagged ctor fields span out of bounds at lay "
-                                        + li),
-                                    @check_ctx_stage2
-                                )
-                            };
-                            for(0..fs.len) {
-                                k =>
-                                    if(p.lay_fields[fs.start + k].1 >= nl) {
-                                        return(
-                                            Err("check_ctx: Lay::Tagged field layout out of bounds at lay "
-                                                + li),
-                                            @check_ctx_stage2
-                                        )
-                                    };
-                            };
-                            for(0..ci) {
-                                pj =>
-                                    if(p.lay_ctors[cs.start + pj].0 == tag) {
-                                        return(
-                                            Err("check_ctx: duplicate constructor tag " + tag
-                                                + " in Lay::Tagged at lay " + li),
-                                            @check_ctx_stage2
-                                        )
-                                    };
-                            }
-                    },
-                Lay::Boxed(k) =>
-                    if(k >= p.texts.len()) {
-                        return(
-                            Err("check_ctx: Lay::Boxed text index out of bounds at lay " + li),
-                            @check_ctx_stage2
-                        )
-                    };,
-                _ => ()
-            }
+                        }
+                },
+            Lay::Boxed(k) => if(k >= nt) { fail("check_ctx: Lay::Boxed OOB at lay " + li) };,
+            _ => ()
+        }
     };
     for(0..p.laids.len()) {
-        i =>
-            if(not(check_laid(p, p.laids[i]))) {
-                return(
-                    Err("check_ctx: invalid Laid layout index at laids[" + i + "]"),
-                    @check_ctx_stage2
-                )
-            };
+        i => if(p.laids[i].lay >= nl) { fail("check_ctx: invalid Laid at laids[" + i + "]") };
     };
     for(0..p.boxes.len()) {
         i =>
             let (k, l) = p.boxes[i];
-            if(k >= p.texts.len() or { not(check_laid(p, l)) }) {
-                return(Err("check_ctx: invalid box entry at boxes[" + i + "]"), @check_ctx_stage2)
-            };
+            if(k >= nt or { l.lay >= nl }) { fail("check_ctx: invalid box at boxes[" + i + "]") };
     };
     for(0..p.statics.len()) {
-        i =>
-            if(not(span_ok(p.statics[i], p.nums.len()))) {
-                return(
-                    Err("check_ctx: static span out of bounds at statics[" + i + "]"),
-                    @check_ctx_stage2
-                )
-            };
-    };
-    Ok(())
+        i => if(not(span_ok(p.statics[i], p.nums.len()))) {
+            fail("check_ctx: static OOB at statics[" + i + "]")
+        };
+    }
 }
-
-// Verify closure drop destructors (`checkDrops` in `Stage2Bridge.lean`).
-fn check_drops_stage2(p: &Program) -> Result<(), String> {
+fn check_drops_stage2(p: &Program) / {CoreErr} {
     let nf = p.fns.len();
     for(0..p.drops.len()) {
         i =>
             let (fn_idx, d_idx) = p.drops[i];
             if(fn_idx >= nf or { d_idx >= nf }) {
-                return(
-                    Err("check_drops: out-of-range drop entry (" + fn_idx + ", " + d_idx + ")"),
-                    @check_drops_stage2
-                )
+                fail("check_drops: out-of-range drop (" + fn_idx + ", " + d_idx + ")")
             };
-            let (fsig, dsig) = (p.sigs[fn_idx], p.sigs[d_idx]);
-            if(fsig.known and { dsig.known }) {
-                if(dsig.caps.len != 0 or { dsig.params.len != fsig.caps.len }) {
-                    return(
-                        Err("check_drops: destructor fn " + d_idx
-                            + " signature mismatch for closure fn " + fn_idx),
-                        @check_drops_stage2
-                    )
+            let (fs, ds) = (p.sigs[fn_idx], p.sigs[d_idx]);
+            if(fs.known and { ds.known }
+                and { ds.caps.len != 0 or { ds.params.len != fs.caps.len } }) {
+                fail("check_drops: destructor fn " + d_idx + " mismatch for fn " + fn_idx)
+            };
+    }
+}
+fn check_arity(
+    p: &Program, fi: usize, ci: usize, cur: usize, a: Atom, want: usize, has_clo: Bool,
+    kclo: &Vec<usize>
+) / {CoreErr} {
+    if(has_clo) {
+        match(a) {
+            Atom::Var(v) => if(v < kclo.len()) {
+                let kfn = kclo[v];
+                if(kfn != NO_FN and { p.sigs[kfn].known } and { p.sigs[kfn].params.len != want }) {
+                    tm_fail(p, fi, ci, "direct call/thunk arity mismatch", cur)
                 };
+            };,
+            _ => ()
+        }
+    };
+}
+fn check_handle_tm(
+    p: &Program, fi: usize, ci: usize, cur: usize, rf: usize, ops: Span, caps: Span, th: Atom,
+    depth: usize, is_tail: Bool, has_clo: Bool, kclo: &Vec<usize>
+) / {CoreErr} {
+    let (nf, na, np) = (p.fns.len(), p.atoms.len(), p.pairs.len());
+    if(rf >= nf or { not(span_ok(ops, np)) } or { not(atoms_ok(p, caps, depth, na)) }
+        or { not(atom_ok(th, depth)) }) { tm_fail(p, fi, ci, "invalid Handle", cur) };
+    let rs = p.sigs[rf];
+    if(rs.known and { rs.params.len != 1 or { rs.caps.len != caps.len } }) {
+        tm_fail(p, fi, ci, "Handle return arm signature mismatch", cur)
+    };
+    for(ops.start..ops.start + ops.len) {
+        oi =>
+            let arm = p.pairs[oi].1;
+            if(arm >= nf) { tm_fail(p, fi, ci, "Handle op arm OOB", cur) };
+            if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
+                tm_fail(p, fi, ci, "Handle op arm capture count mismatch", cur)
             };
     };
-    Ok(())
+    if(not(is_tail)) { check_arity(p, fi, ci, cur, th, 0, has_clo, kclo) };
 }
-
-// Iterative ANF term verifier (`checkTm` in `Stage2Bridge.lean`).
 fn check_tm_chain(
-    p: &Program,
-    label: &str,
-    start_tm: usize,
-    base_depth: usize,
-    expected_lays: usize,
-    known_clo: &mut Vec<usize>
-) -> Result<(), String> {
-    let (nt, nf) = (p.tms.len(), p.fns.len());
-    Vec::truncate(known_clo, 0);
-    for(0..base_depth) { _ => Vec::push(known_clo, NO_FN) };
-    let (mut cur, mut depth, mut steps) = (start_tm, base_depth, 0usize);
-    let max_steps = nt + 1;
+    p: &Program, fi: usize, ci: usize, start_tm: usize, base_depth: usize, expected_lays: usize,
+    kclo: &mut Vec<usize>
+) / {CoreErr} {
+    let (nt, nf, nl, na) = (p.tms.len(), p.fns.len(), p.lays.len(), p.atoms.len());
+    let (nn, ns, max_steps) = (p.nums.len(), p.statics.len(), nt + 1);
+    let (mut cur, mut depth, mut steps, mut has_clo) = (start_tm, base_depth, 0usize, false);
     while({ cur != NO_FN }) {
-        if(cur >= nt) {
-            return(
-                Err("" + label + ": term index " + cur + " out of bounds (tms.len=" + nt + ")"),
-                @check_tm_chain
-            )
-        };
+        if(cur >= nt) { fail(fn_lbl(p, fi, ci) + ": term " + cur + " OOB (len=" + nt + ")") };
         steps = steps + 1;
-        if(steps > max_steps) {
-            return(
-                Err("" + label + ": cyclic ANF term chain detected at tm " + cur),
-                @check_tm_chain
-            )
-        };
-        let mut bound_fn = NO_FN;
-        let mut pushes_binding = true;
+        if(steps > max_steps) { tm_fail(p, fi, ci, "cyclic ANF term chain", cur) };
+        let (mut bound_fn, mut next) = (NO_FN, NO_FN);
         match(p.tms[cur]) {
-            Tm::Ret(a) =>
-                pushes_binding = false;
-                if(not(check_atom_scope(a, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Ret at tm " + cur),
-                        @check_tm_chain
-                    )
+            Tm::Ret(a) => if(not(atom_ok(a, depth))) { tm_fail(p, fi, ci, "bad Ret", cur) };,
+            Tm::LabelTail(a) =>
+                if(not(atom_ok(a, depth))) { tm_fail(p, fi, ci, "bad LabelTail", cur) };,
+            Tm::Cancel(a, nxt) =>
+                next = nxt; if(not(atom_ok(a, depth))) { tm_fail(p, fi, ci, "bad Cancel", cur) };,
+            Tm::Label(th, nxt) =>
+                next = nxt; if(not(atom_ok(th, depth))) { tm_fail(p, fi, ci, "bad Label", cur) };
+                check_arity(p, fi, ci, cur, th, 1, has_clo, kclo),
+            Tm::Guard(a, b, nxt) =>
+                next = nxt;
+                if(not(atom_ok(a, depth)) or { not(atom_ok(b, depth)) }) {
+                    tm_fail(p, fi, ci, "bad Guard", cur)
                 };,
-            Tm::Let(rhs, _) =>
+            Tm::Cell(a, b, nxt) =>
+                next = nxt;
+                if(not(atom_ok(a, depth)) or { not(atom_ok(b, depth)) }) {
+                    tm_fail(p, fi, ci, "bad Cell", cur)
+                };,
+            Tm::GuardTail(a, b) => if(not(atom_ok(a, depth)) or { not(atom_ok(b, depth)) }) {
+                tm_fail(p, fi, ci, "bad GuardTail", cur)
+            };,
+            Tm::CellTail(a, b) => if(not(atom_ok(a, depth)) or { not(atom_ok(b, depth)) }) {
+                tm_fail(p, fi, ci, "bad CellTail", cur)
+            };,
+            Tm::CellL(laid, a, th, nxt) =>
+                next = nxt;
+                if(laid.lay >= nl or { not(atom_ok(a, depth)) } or { not(atom_ok(th, depth)) }) {
+                    tm_fail(p, fi, ci, "invalid CellL", cur)
+                };
+                check_arity(p, fi, ci, cur, th, 1, has_clo, kclo),
+            Tm::CellTailL(laid, a, th) =>
+                if(laid.lay >= nl or { not(atom_ok(a, depth)) } or { not(atom_ok(th, depth)) }) {
+                    tm_fail(p, fi, ci, "invalid CellTailL", cur)
+                };,
+            Tm::Let(rhs, nxt) =>
+                next = nxt;
                 match(rhs) {
                     Rhs::Atom(a) =>
-                        if(not(check_atom_scope(a, depth))) {
-                            return(
-                                Err("" + label + ": out-of-scope atom in Let::Atom at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };,
+                        if(not(atom_ok(a, depth))) { tm_fail(p, fi, ci, "bad Let::Atom", cur) };,
                     Rhs::Prim(pr, args) =>
-                        if(not(check_atoms_scope(p, args, depth))) {
-                            return(
-                                Err("" + label + ": out-of-scope atom in Let::Prim at tm " + cur),
-                                @check_tm_chain
-                            )
+                        if(not(atoms_ok(p, args, depth, na))) {
+                            tm_fail(p, fi, ci, "bad Let::Prim", cur)
                         };
                         if(not(prim_arity_ok(pr, args.len))) {
-                            return(
-                                Err("" + label + ": primitive arity mismatch (got " + args.len
-                                    + ") at tm " + cur),
-                                @check_tm_chain
-                            )
+                            tm_fail(p, fi, ci, "primitive arity mismatch", cur)
                         };,
-                    Rhs::Construct(_, args) =>
-                        if(not(check_atoms_scope(p, args, depth))) {
-                            return(
-                                Err("" + label + ": out-of-scope atom in Let::Construct at tm "
-                                    + cur),
-                                @check_tm_chain
-                            )
-                        };,
-                    Rhs::Place(v, path) =>
-                        if(v >= depth or { not(span_ok(path, p.nums.len())) }) {
-                            return(
-                                Err("" + label + ": invalid Place(v" + v + ") at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };,
+                    Rhs::Construct(_, args) => if(not(atoms_ok(p, args, depth, na))) {
+                        tm_fail(p, fi, ci, "bad Let::Construct", cur)
+                    };,
+                    Rhs::Place(v, path) => if(v >= depth or { not(span_ok(path, nn)) }) {
+                        tm_fail(p, fi, ci, "invalid Place", cur)
+                    };,
                     Rhs::Closure(fn_idx, caps) =>
-                        if(fn_idx >= nf) {
-                            return(
-                                Err("" + label + ": closure references invalid fn " + fn_idx
-                                    + " at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };
-                        if(not(check_atoms_scope(p, caps, depth))) {
-                            return(
-                                Err("" + label + ": out-of-scope capture in Closure(" + fn_idx
-                                    + ") at tm " + cur),
-                                @check_tm_chain
-                            )
+                        if(fn_idx >= nf or { not(atoms_ok(p, caps, depth, na)) }) {
+                            tm_fail(p, fi, ci, "invalid Closure", cur)
                         };
                         if(p.sigs[fn_idx].known and { caps.len != p.sigs[fn_idx].caps.len }) {
-                            return(
-                                Err("" + label + ": closure fn " + fn_idx + " expects "
-                                    + p.sigs[fn_idx].caps.len + " captures, got " + caps.len),
-                                @check_tm_chain
-                            )
+                            tm_fail(p, fi, ci, "closure capture mismatch", cur)
                         };
                         bound_fn = fn_idx
                 },
-            Tm::Call(f, args, _) =>
-                if(not(check_atom_scope(f, depth)) or { not(check_atoms_scope(p, args, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Call at tm " + cur),
-                        @check_tm_chain
-                    )
+            Tm::Call(f, args, nxt) =>
+                next = nxt;
+                if(not(atom_ok(f, depth)) or { not(atoms_ok(p, args, depth, na)) }) {
+                    tm_fail(p, fi, ci, "bad Call", cur)
                 };
-                let kfn = known_clo_of(known_clo, f);
-                if(kfn != NO_FN and { p.sigs[kfn].known }
-                    and { args.len != p.sigs[kfn].params.len }) {
-                    return(
-                        Err("" + label + ": direct Call to fn " + kfn + " expects "
-                            + p.sigs[kfn].params.len + " args, got " + args.len),
-                        @check_tm_chain
-                    )
-                };,
+                check_arity(p, fi, ci, cur, f, args.len, has_clo, kclo),
             Tm::Tail(f, args) =>
-                pushes_binding = false;
-                if(not(check_atom_scope(f, depth)) or { not(check_atoms_scope(p, args, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Tail at tm " + cur),
-                        @check_tm_chain
-                    )
+                if(not(atom_ok(f, depth)) or { not(atoms_ok(p, args, depth, na)) }) {
+                    tm_fail(p, fi, ci, "bad Tail", cur)
                 };
-                let kfn = known_clo_of(known_clo, f);
-                if(kfn != NO_FN and { p.sigs[kfn].known }
-                    and { args.len != p.sigs[kfn].params.len }) {
-                    return(
-                        Err("" + label + ": direct Tail to fn " + kfn + " expects "
-                            + p.sigs[kfn].params.len + " args, got " + args.len),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Handle(rf, ops, caps, th, _) =>
-                if(rf >= nf or { not(span_ok(ops, p.pairs.len())) }
-                    or { not(check_atoms_scope(p, caps, depth)) }
-                    or { not(check_atom_scope(th, depth)) }) {
-                    return(Err("" + label + ": invalid Handle at tm " + cur), @check_tm_chain)
-                };
-                if(p.sigs[rf].known
-                    and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
-                    return(
-                        Err("" + label + ": Handle return arm fn " + rf
-                            + " signature mismatch at tm " + cur),
-                        @check_tm_chain
-                    )
-                };
-                for(0..ops.len) {
-                    oi =>
-                        let arm = p.pairs[ops.start + oi].1;
-                        if(arm >= nf) {
-                            return(
-                                Err("" + label + ": Handle op arm fn " + arm
-                                    + " out of bounds at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };
-                        if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
-                            return(
-                                Err("" + label + ": Handle op arm fn " + arm
-                                    + " capture count mismatch at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };
-                };
-                let tfn = known_clo_of(known_clo, th);
-                if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 0 }) {
-                    return(
-                        Err("" + label + ": Handle thunk fn " + tfn + " must take 0 params at tm "
-                            + cur),
-                        @check_tm_chain
-                    )
-                };,
+                check_arity(p, fi, ci, cur, f, args.len, has_clo, kclo),
+            Tm::Handle(rf, ops, caps, th, nxt) =>
+                next = nxt;
+                check_handle_tm(p, fi, ci, cur, rf, ops, caps, th, depth, false, has_clo, kclo),
             Tm::HandleTail(rf, ops, caps, th) =>
-                pushes_binding = false;
-                if(rf >= nf or { not(span_ok(ops, p.pairs.len())) }
-                    or { not(check_atoms_scope(p, caps, depth)) }
-                    or { not(check_atom_scope(th, depth)) }) {
-                    return(Err("" + label + ": invalid HandleTail at tm " + cur), @check_tm_chain)
-                };
-                if(p.sigs[rf].known
-                    and { p.sigs[rf].params.len != 1 or { p.sigs[rf].caps.len != caps.len } }) {
-                    return(
-                        Err("" + label + ": HandleTail return arm fn " + rf
-                            + " signature mismatch at tm " + cur),
-                        @check_tm_chain
-                    )
-                };
-                for(0..ops.len) {
-                    oi =>
-                        let arm = p.pairs[ops.start + oi].1;
-                        if(arm >= nf) {
-                            return(
-                                Err("" + label + ": HandleTail op arm fn " + arm
-                                    + " out of bounds at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };
-                        if(p.sigs[arm].known and { p.sigs[arm].caps.len != caps.len }) {
-                            return(
-                                Err("" + label + ": HandleTail op arm fn " + arm
-                                    + " capture count mismatch at tm " + cur),
-                                @check_tm_chain
-                            )
-                        };
-                },
+                check_handle_tm(p, fi, ci, cur, rf, ops, caps, th, depth, true, has_clo, kclo),
             Tm::Raise(_, args) =>
-                pushes_binding = false;
-                if(not(check_atoms_scope(p, args, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Raise at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Perform(_, args, _) =>
-                if(not(check_atoms_scope(p, args, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Perform at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Label(th, _) =>
-                if(not(check_atom_scope(th, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope thunk in Label at tm " + cur),
-                        @check_tm_chain
-                    )
+                if(not(atoms_ok(p, args, depth, na))) { tm_fail(p, fi, ci, "bad Raise", cur) };,
+            Tm::Perform(_, args, nxt) =>
+                next = nxt;
+                if(not(atoms_ok(p, args, depth, na))) { tm_fail(p, fi, ci, "bad Perform", cur) };,
+            Tm::Host(_, args, nxt) =>
+                next = nxt;
+                if(not(atoms_ok(p, args, depth, na))) { tm_fail(p, fi, ci, "bad Host", cur) };,
+            Tm::Lend(_, r, th, pre, post, nxt) =>
+                next = nxt;
+                if(not(atom_ok(r, depth)) or { not(atom_ok(th, depth)) }
+                    or { not(atoms_ok(p, pre, depth, na)) }
+                    or { not(atoms_ok(p, post, depth, na)) }) {
+                    tm_fail(p, fi, ci, "bad Lend", cur)
                 };
-                let tfn = known_clo_of(known_clo, th);
-                if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 1 }) {
-                    return(
-                        Err("" + label + ": Label thunk fn " + tfn + " must take 1 param at tm "
-                            + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::LabelTail(th) =>
-                pushes_binding = false;
-                if(not(check_atom_scope(th, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope thunk in LabelTail at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Guard(cl_fn, th, _) =>
-                if(not(check_atom_scope(cl_fn, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Guard at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::GuardTail(cl_fn, th) =>
-                pushes_binding = false;
-                if(not(check_atom_scope(cl_fn, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in GuardTail at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Cancel(k, _) =>
-                if(not(check_atom_scope(k, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope continuation in Cancel at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Cell(init, th, _) =>
-                if(not(check_atom_scope(init, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Cell at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::CellTail(init, th) =>
-                pushes_binding = false;
-                if(not(check_atom_scope(init, depth)) or { not(check_atom_scope(th, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in CellTail at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::CellL(laid, init, th, _) =>
-                if(not(check_laid(p, laid)) or { not(check_atom_scope(init, depth)) }
-                    or { not(check_atom_scope(th, depth)) }) {
-                    return(Err("" + label + ": invalid CellL at tm " + cur), @check_tm_chain)
-                };
-                let tfn = known_clo_of(known_clo, th);
-                if(tfn != NO_FN and { p.sigs[tfn].known } and { p.sigs[tfn].params.len != 1 }) {
-                    return(
-                        Err("" + label + ": CellL thunk fn " + tfn + " must take 1 param at tm "
-                            + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::CellTailL(laid, init, th) =>
-                pushes_binding = false;
-                if(not(check_laid(p, laid)) or { not(check_atom_scope(init, depth)) }
-                    or { not(check_atom_scope(th, depth)) }) {
-                    return(Err("" + label + ": invalid CellTailL at tm " + cur), @check_tm_chain)
-                };,
-            Tm::Lend(_, r, th, pre, post, _) =>
-                if(not(check_atom_scope(r, depth)) or { not(check_atom_scope(th, depth)) }
-                    or { not(check_atoms_scope(p, pre, depth)) }
-                    or { not(check_atoms_scope(p, post, depth)) }) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Lend at tm " + cur),
-                        @check_tm_chain
-                    )
-                };
-                let tfn = known_clo_of(known_clo, th);
-                if(tfn != NO_FN and { p.sigs[tfn].known }
-                    and { p.sigs[tfn].params.len != pre.len + 1 + post.len }) {
-                    return(
-                        Err("" + label + ": Lend thunk fn " + tfn + " arity mismatch at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Mem(op, args, _) =>
-                if(not(check_atoms_scope(p, args, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Mem at tm " + cur),
-                        @check_tm_chain
-                    )
-                };
-                if(not(mem_op_ok(p, op, args))) {
-                    return(
-                        Err("" + label + ": invalid MemOp arity or layout at tm " + cur),
-                        @check_tm_chain
-                    )
-                };,
-            Tm::Host(_, args, _) =>
-                if(not(check_atoms_scope(p, args, depth))) {
-                    return(
-                        Err("" + label + ": out-of-scope atom in Host at tm " + cur),
-                        @check_tm_chain
-                    )
+                check_arity(p, fi, ci, cur, th, pre.len + 1 + post.len, has_clo, kclo),
+            Tm::Mem(op, args, nxt) =>
+                next = nxt;
+                if(not(atoms_ok(p, args, depth, na)) or { not(mem_op_ok(p, op, args, nl, ns)) }) {
+                    tm_fail(p, fi, ci, "invalid Mem", cur)
                 };
         };
-        if(pushes_binding) {
-            depth = depth + 1;
-            Vec::push(known_clo, bound_fn)
+        if(next != NO_FN) {
+            if(bound_fn != NO_FN and { not(has_clo) }) {
+                Vec::truncate(kclo, 0);
+                for(0..depth) { _ => Vec::push(kclo, NO_FN) };
+                has_clo = true
+            };
+            if(has_clo) { Vec::push(kclo, bound_fn) };
+            depth = depth + 1
         };
-        cur = tm_next(p, cur)
+        cur = next
     };
     if(expected_lays > 0 and { depth != expected_lays }) {
-        return(
-            Err("" + label + ": local layout count mismatch (depth=" + depth + ", lays="
-                + expected_lays + ")"),
-            @check_tm_chain
-        )
+        fail(fn_lbl(p, fi, ci) + ": local layout count mismatch (depth=" + depth + ", lays="
+            + expected_lays + ")")
     };
-    Ok(())
 }
-
-// Whole-program pure-Glorious Stage 2 Core IR validator (zero Lean invocation).
-pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerifyStats, String> {
-    match(check_ctx_stage2(p, ctors)) {
-        Err(e) => return(Err(e), @verify_stage2_core),
-        Ok(_) => ()
-    };
-    let nf = p.fns.len();
-    if(p.sigs.len() != nf) {
-        return(
-            Err("check_program: sigs.len (" + p.sigs.len() + ") != fns.len (" + nf + ")"),
-            @verify_stage2_core
-        )
-    };
-    match(check_drops_stage2(p)) { Err(e) => return(Err(e), @verify_stage2_core), Ok(_) => () };
-    for(0..p.exports.len()) {
-        ei =>
-            if(p.exports[ei].fn_id >= nf) {
-                return(
-                    Err("check_exports: export " + ei + " references invalid fn "
-                        + p.exports[ei].fn_id),
-                    @verify_stage2_core
-                )
-            };
-    };
-
-    let mut known_clo: Vec<usize> = Vec::with_capacity(64);
-    for(0..nf) {
+fn check_fns_seq(p: &Program, lo: usize, hi: usize) / {CoreErr} {
+    let (nl, nlaids, nnums, nflags, ntexts, ncl) = (
+        p.lays.len(), p.laids.len(), p.nums.len(), p.flags.len(), p.texts.len(), p.clauses.len()
+    );
+    let mut kclo: Vec<usize> = Vec::with_capacity(64);
+    for(lo..hi) {
         fi =>
-            let sg = p.sigs[fi];
-            let cs = p.fns[fi];
-            if(not(span_ok(cs, p.nums.len())) or { cs.len == 0 }) {
-                return(
-                    Err("check_fn: fn " + fi + " has empty or out-of-bounds clause span"),
-                    @verify_stage2_core
-                )
+            let (sg, cs) = (p.sigs[fi], p.fns[fi]);
+            if(not(span_ok(cs, nnums)) or { cs.len == 0 }) {
+                fail("check_fn: fn " + fi + " empty/OOB clause span")
             };
-            if(sg.known) {
-                if(not(check_laids_span(p, sg.params)) or { not(check_laids_span(p, sg.caps)) }
-                    or { not(check_laid(p, sg.ret)) }
-                    or { not(span_ok(sg.attrs, p.texts.len())) }) {
-                    return(
-                        Err("check_fn: fn " + fi + " has invalid signature layouts or attrs"),
-                        @verify_stage2_core
-                    )
-                };
-            };
+            if(sg.known and {
+                not(span_ok(sg.params, nlaids)) or { not(span_ok(sg.caps, nlaids)) }
+                    or { sg.ret.lay >= nl } or { not(span_ok(sg.attrs, ntexts)) }
+            }) { fail("check_fn: fn " + fi + " invalid sig layouts/attrs") };
             for(0..cs.len) {
                 ci =>
                     let cid = p.nums[cs.start + ci];
-                    if(cid >= p.clauses.len()) {
-                        return(
-                            Err("check_fn: fn " + fi + " clause " + ci + " id " + cid
-                                + " out of bounds"),
-                            @verify_stage2_core
-                        )
-                    };
+                    if(cid >= ncl) { fail("check_fn: fn " + fi + " clause " + ci + " OOB") };
                     let cl = p.clauses[cid];
-                    if(not(span_ok(cl.pats, p.nums.len()))) {
-                        return(
-                            Err("check_fn: fn " + fi + " clause " + ci
-                                + " pats span out of bounds"),
-                            @verify_stage2_core
-                        )
-                    };
-                    if(sg.known and { cl.pats.len != sg.params.len }) {
-                        return(
-                            Err("check_fn: fn " + fi + " clause " + ci + " pat count " + cl.pats.len
-                                + " != param count " + sg.params.len),
-                            @verify_stage2_core
-                        )
+                    if(not(span_ok(cl.pats, nnums))
+                        or { sg.known and { cl.pats.len != sg.params.len } }) {
+                        fail("check_fn: fn " + fi + " clause " + ci + " bad pats")
                     };
                     let mut pat_binds = 0usize;
                     for(0..cl.pats.len) {
-                        pi =>
-                            if(
-                                not(check_pat_rec(
-                                    p,
-                                    p.nums[cl.pats.start + pi],
-                                    &mut pat_binds,
-                                    64
-                                ))
-                            ) {
-                                return(
-                                    Err("check_fn: fn " + fi + " clause " + ci + " invalid pattern "
-                                        + pi),
-                                    @verify_stage2_core
-                                )
-                            };
+                        pi => if(
+                            not(check_pat_rec(
+                                p, p.nums[cl.pats.start + pi], &mut pat_binds,
+                                64
+                            ))
+                        ) { fail("check_fn: fn " + fi + " clause " + ci + " bad pat " + pi) };
                     };
-                    if(not(check_laids_span(p, cl.lays))
-                        or { not(span_ok(cl.plain, p.flags.len())) }
+                    if(not(span_ok(cl.lays, nlaids)) or { not(span_ok(cl.plain, nflags)) }
                         or { cl.lays.len != cl.plain.len }) {
-                        return(
-                            Err("check_fn: fn " + fi + " clause " + ci
-                                + " invalid local lays/plain spans"),
-                            @verify_stage2_core
-                        )
+                        fail("check_fn: fn " + fi + " clause " + ci + " bad lays/plain")
                     };
-                    let base_depth = if(sg.known) { sg.params.len + sg.caps.len + pat_binds } else {
-                        cl.pats.len + pat_binds
-                    };
-                    let lbl = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) {
-                        "fn " + fi + " (`" + p.names[fi].as_str() + "`) clause " + ci
-                    } else {
-                        "fn " + fi + " clause " + ci
-                    };
-                    match(check_tm_chain(
-                        p,
-                        lbl.as_str(),
-                        cl.body,
-                        base_depth,
-                        if(sg.known) { cl.lays.len } else { 0 },
-                        &mut known_clo
-                    )) {
-                        Err(e) => return(Err(e), @verify_stage2_core),
-                        Ok(_) => ()
-                    }
+                    let base = if(sg.known) { sg.params.len + sg.caps.len + pat_binds }
+                    else { cl.pats.len + pat_binds };
+                    check_tm_chain(
+                        p, fi, ci, cl.body, base,
+                        if(sg.known) { cl.lays.len } else { 0 }, &mut kclo
+                    )
             }
-    };
-
-    if(p.has_main) {
-        if(not(check_laids_span(p, p.main_lays))) {
-            return(Err(String::from("check_main: invalid main_lays span")), @verify_stage2_core)
+    }
+}
+fn check_fns_par(p: &Program, lo: usize, hi: usize, split_depth: usize) -> String {
+    if(split_depth == 0 or { hi - lo < 128 }) {
+        handle { check_fns_seq(p, lo, hi); String::new() }() { r => r, fail(e) => e }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut lerr, mut rerr) = (String::new(), String::new());
+        // SAFETY: Both parallel closures read `&Program` immutably and write disjoint error slots.
+        unsafe { par_join(
+            fn() -> i64 { lerr = check_fns_par(p, lo, mid, split_depth - 1); 0 },
+            fn() -> i64 { rerr = check_fns_par(p, mid, hi, split_depth - 1); 0 }
+        ) };
+        if(not(lerr.is_empty())) { lerr } else { rerr }
+    }
+}
+pub fn verify_stage2_core(p: &Program, ctors: &Vec<String>) -> Result<CoreVerifyStats, String> {
+    let mut err = String::new();
+    handle {
+        check_ctx_stage2(p, ctors);
+        let nf = p.fns.len();
+        if(p.sigs.len() != nf) { fail(String::from("check_program: sigs.len != fns.len")) };
+        check_drops_stage2(p);
+        for(0..p.exports.len()) {
+            ei => if(p.exports[ei].fn_id >= nf) { fail(String::from("check_exports: invalid fn")) };
         };
-        match(check_tm_chain(p, "main", p.main, 0, p.main_lays.len, &mut known_clo)) {
-            Err(e) => return(Err(e), @verify_stage2_core),
-            Ok(_) => ()
-        }
-    };
-
-    Ok(CoreVerifyStats {
-        fn_count: nf,
-        tm_count: p.tms.len(),
-        lay_count: p.lays.len(),
-        drop_count: p.drops.len()
-    })
+        if(nf >= 256 and { os_available_parallelism() > 1i64 }) {
+            let pe = check_fns_par(p, 0, nf, 4);
+            if(not(pe.is_empty())) { fail(pe) };
+        } else { check_fns_seq(p, 0, nf) };
+        if(p.has_main) {
+            if(not(span_ok(p.main_lays, p.laids.len()))) {
+                fail(String::from("check_main: invalid main_lays span"))
+            };
+            let mut kclo: Vec<usize> = Vec::with_capacity(64);
+            check_tm_chain(p, NO_FN, 0, p.main, 0, p.main_lays.len, &mut kclo)
+        };
+    }() { _ => (), fail(e) => err = e };
+    if(not(err.is_empty())) { Err(err) } else {
+        Ok(CoreVerifyStats {
+            fn_count: p.fns.len(), tm_count: p.tms.len(), lay_count: p.lays.len(),
+            drop_count: p.drops.len()
+        })
+    }
 }
