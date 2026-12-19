@@ -1,18 +1,13 @@
-// Shared SSA Target-Prep & Pointer-Info Analysis (`stage2::ssa::legalize`):
-//   - `SfnPtrInfo` / `analyze_sfn_ptrs`: defining insts, live `frame_bufs`, pointer alignment,
-//     `dereferenceable` bounds, base object IDs & constant offsets, stack escape analysis, and
-//     backward dereference scans for `inbounds`-safe `PtrAdd`.
-//   - `SfnCfgInfo` / `analyze_sfn_cfg`: pred counts, def blocks, `expect_true` hints, cross-block uses.
+// Shared SSA Target-Prep & Pointer-Info Analysis (`stage2::ssa::legalize`).
 use std::intrinsics::{int_and, int_shl};
 use std::vec::{Vec};
 use crate::stage2::core::{Span};
 use crate::stage2::ssa::ir::{SNO, STy, SBin, SOp, STerm, SFn, SProg};
-use crate::stage2::ssa::dataflow::{visit_op_uses, visit_term_uses};
+use crate::stage2::ssa::dataflow::{visit_op_uses, visit_term_uses, match_const_i64};
 
-// ---------------------------------------------------------------- Basic SSA pointer & attribute queries
+// ---------------------------------------------------------------- Basic SSA pointer & attr queries
 pub fn const_i64_of_sfn(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<i64> {
-    if(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @const_i64_of_sfn) };
-    match(f.insts[def_i[v]].op) { SOp::ConstInt(k) => Some(k), _ => None }
+    match_const_i64(f, def_i, v)
 }
 pub fn pow2_align_of_off(base: usize, off: i64) -> usize {
     let mut al = if(base > 0) { base } else { 1usize };
@@ -42,47 +37,45 @@ pub fn sfn_has_ptr_int_cast(sp: &SProg, f: &SFn) -> Bool {
     let nv = f.val_tys.len();
     let bad_p = fn(p: usize) -> Bool { p < nv and { not(f.val_tys[p] is STy::Ptr) } };
     for(0..f.blocks.len()) { bi =>
-        for(0..f.blocks[bi].insts.len()) {
-            ki =>
-                let inst = f.insts[f.blocks[bi].insts[ki]];
-                if(not(inst.dead)) {
-                    let hit = match(inst.op) {
-                        SOp::Cast(_, a) => a < nv and { ptr_mismatch(f.val_tys[a], inst.ty) },
-                        SOp::Copy(a) => a < nv and { ptr_mismatch(f.val_tys[a], inst.ty) },
-                        SOp::GpuMem(k, _) => k >= 46 and { k <= 51 },
-                        SOp::Load(p, _) => bad_p(p), SOp::Store(p, _, _) => bad_p(p),
-                        SOp::PtrAdd(p, _) => bad_p(p),
-                        SOp::Memcpy(d, s, _) => bad_p(d) or { bad_p(s) },
-                        SOp::AtomicLoad(p, _) => bad_p(p), SOp::AtomicStore(p, _, _) => bad_p(p),
-                        SOp::AtomicCas(p, _, _, _) => bad_p(p),
-                        SOp::AtomicRmw(_, p, _, _) => bad_p(p),
-                        SOp::Call(cid, asp) => cid < sp.fns.len() and {
-                            let cf = &sp.fns[cid];
-                            let n = if(asp.len < cf.params.len()) { asp.len }
-                            else { cf.params.len() };
-                            any_of(n) {
-                                j =>
-                                    let (av, pv) = (f.args[asp.start + j], cf.params[j]);
-                                    av < nv and { pv < cf.val_tys.len() }
-                                        and { ptr_mismatch(f.val_tys[av], cf.val_tys[pv]) }
-                            }
-                        },
-                        _ => false
-                    };
-                    if(hit) { return(true, @sfn_has_ptr_int_cast) };
+        for(0..f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            if(not(inst.dead)) {
+                let hit = match(inst.op) {
+                    SOp::Cast(_, a) | SOp::Copy(a) =>
+                        a < nv and { ptr_mismatch(f.val_tys[a], inst.ty) },
+                    SOp::GpuMem(k, _) => k >= 46 and { k <= 51 },
+                    SOp::Load(p, _) | SOp::Store(p, _, _) | SOp::PtrAdd(p, _) | SOp::AtomicLoad(
+                        p,
+                        _
+                    ) | SOp::AtomicStore(p, _, _) | SOp::AtomicCas(p, _, _, _) | SOp::AtomicRmw(
+                        _,
+                        p,
+                        _,
+                        _
+                    ) =>
+                        bad_p(p),
+                    SOp::Memcpy(d, s, _) => bad_p(d) or { bad_p(s) },
+                    SOp::Call(cid, asp) => cid < sp.fns.len() and {
+                        let cf = &sp.fns[cid];
+                        let n = if(asp.len < cf.params.len()) { asp.len } else { cf.params.len() };
+                        any_of(n) { j =>
+                            let (av, pv) = (f.args[asp.start + j], cf.params[j]);
+                            av < nv and { pv < cf.val_tys.len() }
+                                and { ptr_mismatch(f.val_tys[av], cf.val_tys[pv]) } }
+                    },
+                    _ => false
                 };
-        };
-        match(f.blocks[bi].term) {
-            STerm::Ret(v) =>
-                if(v != SNO and { v < nv } and { ptr_mismatch(f.val_tys[v], f.ret_ty) }) {
-                    return(true, @sfn_has_ptr_int_cast)
-                };,
-            _ => ()
-        } };
+                if(hit) { return(true, @sfn_has_ptr_int_cast) };
+            }; };
+        if(f.blocks[bi].term is STerm::Ret(v)) {
+            if(v != SNO and { v < nv } and { ptr_mismatch(f.val_tys[v], f.ret_ty) }) {
+                return(true, @sfn_has_ptr_int_cast)
+            };
+        }; };
     false
 }
 
-// ---------------------------------------------------------------- Pointer, alignment, object-ID & escape analysis
+// ---------------------------------------------------------------- Pointer, alignment & escape info
 pub struct SfnPtrInfo {
     pub def_i: Vec<usize>, pub buf_used: Vec<Bool>, pub val_al: Vec<usize>,
     pub val_stack: Vec<Bool>, pub may_stack: Vec<Bool>, pub val_deref: Vec<usize>,
@@ -90,276 +83,239 @@ pub struct SfnPtrInfo {
     pub local_obj_max: usize, pub obj_escaped: Vec<Bool>, pub any_alloca_escapes: Bool,
     pub gep_derefed: Vec<Bool>
 }
-fn mark_stack_escape(
-    v: usize, nv: usize, lom: usize, may_stack: &Vec<Bool>, val_obj: &Vec<usize>,
-    obj_escaped: &mut Vec<Bool>, any_alloca_escapes: &mut Bool
-) {
-    if(v < nv and { may_stack[v] }) {
-        *any_alloca_escapes = true; let o = val_obj[v];
-        if(o > 0 and { o <= lom }) { obj_escaped[o] = true }
-        else { for(0..lom + 1) { k => obj_escaped[k] = true } }
-    };
-}
 fn scan_gep_derefed(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
     let (nb, nv) = (f.blocks.len(), f.val_tys.len());
-    let (mut gep_derefed, mut stamp, mut cur) = (
-        Vec::filled(f.insts.len(), false), Vec::filled(nv, 0usize), 0usize
-    );
-    for(0..nb) {
-        bi =>
-            cur = cur + 1; let mut ki = f.blocks[bi].insts.len();
-            while({ ki > 0 }) {
-                ki = ki - 1; let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
-                if(not(inst.dead)) { match(inst.op) {
-                    SOp::Load(p, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::Store(p, _, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::AtomicLoad(p, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::AtomicStore(p, _, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::AtomicCas(p, _, _, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::AtomicRmw(_, p, _, _) => if(p < nv) { stamp[p] = cur };,
-                    SOp::Memcpy(d, s, n) => if(const_i64_of_sfn(f, def_i, n)) {
-                        ln =>
-                            if(ln > 0i64) {
-                                if(d < nv) { stamp[d] = cur }; if(s < nv) { stamp[s] = cur };
-                            };
+    let mut gd = Vec::filled(f.insts.len(), false);
+    let (mut stamp, mut cur) = (Vec::filled(nv, 0usize), 0usize);
+    for(0..nb) { bi =>
+        cur = cur + 1; let mut ki = f.blocks[bi].insts.len();
+        while({ ki > 0 }) {
+            ki = ki - 1; let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
+            if(not(inst.dead)) { match(inst.op) {
+                SOp::Load(p, _) | SOp::Store(p, _, _) | SOp::AtomicLoad(p, _) | SOp::AtomicStore(
+                    p,
+                    _,
+                    _
+                ) | SOp::AtomicCas(p, _, _, _) | SOp::AtomicRmw(_, p, _, _) =>
+                    if(p < nv) { stamp[p] = cur };,
+                SOp::Memcpy(d, s, n) => if(match_const_i64(f, def_i, n)) { ln =>
+                    if(ln > 0i64) {
+                        if(d < nv) { stamp[d] = cur };
+                        if(s < nv) { stamp[s] = cur };
+                    }; };,
+                SOp::Copy(a) =>
+                    if(inst.res < nv and { a < nv } and { stamp[inst.res] == cur }) {
+                        stamp[a] = cur
                     };,
-                    SOp::Copy(a) =>
-                        if(inst.res != SNO and { inst.res < nv } and { a < nv }
-                            and { stamp[inst.res] == cur }) { stamp[a] = cur };,
-                    SOp::PtrAdd(p, _) =>
-                        if(inst.res != SNO and { inst.res < nv } and { stamp[inst.res] == cur }) {
-                            gep_derefed[ii] = true; if(p < nv) { stamp[p] = cur };
-                        };,
-                    SOp::Call(_, _) => cur = cur + 1, SOp::CallExt(_, _) => cur = cur + 1,
-                    SOp::CallInd(_, _) => cur = cur + 1, SOp::CheckedBin(_, _, _) => cur = cur + 1,
-                    SOp::Alloc(_, _) => cur = cur + 1, SOp::Free(_) => cur = cur + 1,
-                    SOp::Realloc(_, _, _) => cur = cur + 1,
-                    SOp::MemDiffer(_, _, _) => cur = cur + 1,
-                    SOp::GpuPrim(_, _) => cur = cur + 1, SOp::GpuMem(_, _) => cur = cur + 1,
-                    SOp::Bin(op, _, _) =>
-                        if(op is SBin::SDiv or { op is SBin::UDiv } or { op is SBin::SRem }
-                            or { op is SBin::URem }) { cur = cur + 1 };,
-                    _ => ()
-                } };
-            }
-    };
-    gep_derefed
+                SOp::PtrAdd(p, _) =>
+                    if(inst.res < nv and { stamp[inst.res] == cur }) {
+                        gd[ii] = true; if(p < nv) { stamp[p] = cur };
+                    };,
+                SOp::Call(_, _) | SOp::CallExt(_, _) | SOp::CallInd(_, _) | SOp::CheckedBin(
+                    _,
+                    _,
+                    _
+                ) | SOp::Alloc(_, _) | SOp::Free(_) | SOp::Realloc(_, _, _) | SOp::MemDiffer(
+                    _,
+                    _,
+                    _
+                ) | SOp::GpuPrim(_, _) | SOp::GpuMem(_, _) =>
+                    cur = cur + 1,
+                SOp::Bin(op, _, _) =>
+                    if(op is SBin::SDiv or { op is SBin::UDiv } or { op is SBin::SRem }
+                        or { op is SBin::URem }) { cur = cur + 1 };,
+                _ => ()
+            } };
+        } };
+    gd
 }
 pub fn analyze_sfn_ptrs_promoted<F>(
     sp: &SProg, f: &SFn, out_p: Bool, out_idx: usize, out_sz: usize,
     my_ap: &Vec<usize>, dbg_var_eid: usize, is_promoted_arg: F
 ) -> SfnPtrInfo where F: Fn<(usize, usize), Output = Bool> {
     let (nb, nv, n_bufs) = (f.blocks.len(), f.val_tys.len(), f.frame_bufs.len());
-    let local_obj_max = 2 + n_bufs + f.params.len();
-    let (mut def_i, mut buf_used, mut val_al, mut val_stack) = (
-        Vec::filled(nv, SNO), Vec::filled(n_bufs, false), Vec::filled(nv, 1usize),
-        Vec::filled(nv, false)
-    );
-    let (mut may_stack, mut val_deref, mut val_obj, mut val_off, mut val_has_off) = (
-        Vec::filled(nv, false), Vec::filled(nv, 0usize), Vec::filled(nv, 0usize),
-        Vec::filled(nv, 0i64), Vec::filled(nv, false)
-    );
-    for(0..nb) { bi => for(0..f.blocks[bi].insts.len()) {
-        ki =>
-            let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
-            if(not(inst.dead)) {
-                if(inst.res != SNO and { inst.res < nv }) { def_i[inst.res] = ii };
-                match(inst.op) {
-                    SOp::StackAddr(bid) => if(bid < buf_used.len()) { buf_used[bid] = true };,
-                    _ => ()
-                }
+    let lom = 2 + n_bufs + f.params.len();
+    let mut def_i = Vec::filled(nv, SNO); let mut buf_used = Vec::filled(n_bufs, false);
+    let mut val_al = Vec::filled(nv, 1usize); let mut val_stack = Vec::filled(nv, false);
+    let mut may_stack = Vec::filled(nv, false); let mut val_deref = Vec::filled(nv, 0usize);
+    let mut val_obj = Vec::filled(nv, 0usize); let mut val_off = Vec::filled(nv, 0i64);
+    let mut val_has_off = Vec::filled(nv, false);
+    for(0..nb) { bi => for(0..f.blocks[bi].insts.len()) { ki =>
+        let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
+        if(not(inst.dead)) {
+            if(inst.res != SNO and { inst.res < nv }) { def_i[inst.res] = ii };
+            if(inst.op is SOp::StackAddr(bid)) {
+                if(bid < buf_used.len()) { buf_used[bid] = true };
             };
-    } };
-    let has_p2i_body = sfn_has_ptr_int_cast(sp, f);
-    for(0..f.params.len()) {
-        pi =>
-            let pv = f.params[pi];
-            if(pv < nv) {
-                let ac = if(pi < my_ap.len()) { my_ap[pi] } else { 0usize };
-                if(out_p and { pi == out_idx }) {
-                    val_al[pv] = if(out_sz >= 8) { 8usize } else { out_sz };
-                    val_stack[pv] = true; may_stack[pv] = true; val_deref[pv] = out_sz;
-                    val_obj[pv] = 1 + n_bufs; val_has_off[pv] = true
-                } else if(ac > 0) {
-                    let nw = if(ac >= 16) { ac - 16 } else { ac };
-                    val_al[pv] = 8usize; val_stack[pv] = true; may_stack[pv] = true;
-                    val_deref[pv] = nw * 8; val_obj[pv] = 2 + n_bufs + pi; val_has_off[pv] = true
-                } else { if(pi < f.param_attrs.len()) {
-                    let attr_s = f.param_attrs[pi].as_str();
-                    let raw_al = parse_param_align(attr_s);
-                    val_al[pv] = if(raw_al > 8) { 8usize }
-                    else if(raw_al > 1) { raw_al } else { 1usize };
-                    val_deref[pv] = parse_param_deref(attr_s);
-                    if(not(has_p2i_body) and { attr_s.contains("noalias") }) {
-                        val_obj[pv] = local_obj_max + 2 + sp.globals.len() + sp.statics.len() + pi;
-                        val_has_off[pv] = true
+        }; } };
+    let has_p2i = sfn_has_ptr_int_cast(sp, f);
+    for(0..f.params.len()) { pi =>
+        let pv = f.params[pi];
+        if(pv < nv) {
+            let ac = if(pi < my_ap.len()) { my_ap[pi] } else { 0usize };
+            if(out_p and { pi == out_idx }) {
+                val_al[pv] = if(out_sz >= 8) { 8usize } else { out_sz };
+                val_stack[pv] = true; may_stack[pv] = true; val_deref[pv] = out_sz;
+                val_obj[pv] = 1 + n_bufs; val_has_off[pv] = true
+            } else if(ac > 0) {
+                let nw = if(ac >= 16) { ac - 16 } else { ac };
+                val_al[pv] = 8usize; val_stack[pv] = true; may_stack[pv] = true;
+                val_deref[pv] = nw * 8; val_obj[pv] = 2 + n_bufs + pi; val_has_off[pv] = true
+            } else { if(pi < f.param_attrs.len()) {
+                let s = f.param_attrs[pi].as_str(); let ra = parse_param_align(s);
+                val_al[pv] = if(ra > 8) { 8usize } else if(ra > 1) { ra } else { 1usize };
+                val_deref[pv] = parse_param_deref(s);
+                if(not(has_p2i) and { s.contains("noalias") }) {
+                    val_obj[pv] = lom + 2 + sp.globals.len() + sp.statics.len() + pi;
+                    val_has_off[pv] = true
+                };
+            }; }
+        }; };
+    for(0..2) { _ => for(0..nb) { bi => for(0..f.blocks[bi].insts.len()) { ki =>
+        let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
+        if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+            let r = inst.res;
+            match(inst.op) {
+                SOp::StackAddr(bid) => if(bid < n_bufs) {
+                    let a = f.frame_bufs[bid].align; val_al[r] = if(a > 0) { a } else { 8 };
+                    val_stack[r] = true; may_stack[r] = true; val_deref[r] = f.frame_bufs[bid].size;
+                    val_obj[r] = 1 + bid; val_off[r] = 0i64; val_has_off[r] = true
+                };,
+                SOp::Copy(a) => if(a < nv) {
+                    val_al[r] = val_al[a]; val_stack[r] = val_stack[a]; may_stack[r] = may_stack[a];
+                    val_deref[r] = val_deref[a]; val_obj[r] = val_obj[a];
+                    val_off[r] = val_off[a]; val_has_off[r] = val_has_off[a]
+                };,
+                SOp::Select(_, tv, fv) => if(tv < nv and { fv < nv }) {
+                    val_al[r] = if(val_al[tv] < val_al[fv]) { val_al[tv] } else { val_al[fv] };
+                    val_stack[r] = val_stack[tv] and { val_stack[fv] };
+                    may_stack[r] = may_stack[tv] or { may_stack[fv] };
+                    val_deref[r] = if(val_deref[tv] < val_deref[fv]) { val_deref[tv] }
+                    else { val_deref[fv] };
+                    if(val_obj[tv] != 0 and { val_obj[tv] == val_obj[fv] }) {
+                        val_obj[r] = val_obj[tv]
                     };
-                }; }
-            };
-    };
-    for(0..2) { _ => for(0..nb) { bi => for(0..f.blocks[bi].insts.len()) {
-        ki =>
-            let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
-            if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
-                let r = inst.res;
-                match(inst.op) {
-                    SOp::StackAddr(bid) => if(bid < n_bufs) {
-                        let a = f.frame_bufs[bid].align; val_al[r] = if(a > 0) { a } else { 8 };
-                        val_stack[r] = true; may_stack[r] = true;
-                        val_deref[r] = f.frame_bufs[bid].size;
-                        val_obj[r] = 1 + bid; val_off[r] = 0i64; val_has_off[r] = true
-                    };,
-                    SOp::Copy(a) => if(a < nv) {
-                        val_al[r] = val_al[a]; val_stack[r] = val_stack[a];
-                        may_stack[r] = may_stack[a];
-                        val_deref[r] = val_deref[a]; val_obj[r] = val_obj[a];
-                        val_off[r] = val_off[a]; val_has_off[r] = val_has_off[a]
-                    };,
-                    SOp::Select(_, tv, fv) => if(tv < nv and { fv < nv }) {
-                        val_al[r] = if(val_al[tv] < val_al[fv]) { val_al[tv] } else { val_al[fv] };
-                        val_stack[r] = val_stack[tv] and { val_stack[fv] };
-                        may_stack[r] = may_stack[tv] or { may_stack[fv] };
-                        val_deref[r] = if(val_deref[tv] < val_deref[fv]) { val_deref[tv] }
-                        else { val_deref[fv] };
-                        if(val_obj[tv] != 0 and { val_obj[tv] == val_obj[fv] }) {
-                            val_obj[r] = val_obj[tv]
-                        };
-                    };,
-                    SOp::PtrAdd(p, o) => if(p < nv) {
-                        val_stack[r] = val_stack[p]; may_stack[r] = may_stack[p];
-                        val_obj[r] = val_obj[p];
-                        match(const_i64_of_sfn(f, &def_i, o)) {
-                            Some(off) =>
-                                if(val_al[p] > 1) { val_al[r] = pow2_align_of_off(val_al[p], off) };
-                                if(off >= 0i64 and { (off as usize) <= val_deref[p] }) {
-                                    val_deref[r] = val_deref[p] - (off as usize)
-                                };
-                                if(val_has_off[p] and { off >= -1000000000i64 }
-                                    and { off <= 1000000000i64 }
-                                    and { val_off[p] >= -1000000000i64 }
-                                    and { val_off[p] <= 1000000000i64 }) {
-                                    val_off[r] = val_off[p] + off; val_has_off[r] = true
-                                };,
-                            None => if(val_al[p] > 1 and { o < nv } and { def_i[o] != SNO }) {
-                                match(f.insts[def_i[o]].op) {
-                                    SOp::Bin(SBin::Shl, _, sh) => if(const_i64_of_sfn(
-                                        f, &def_i, sh
-                                    )) {
-                                        k =>
-                                            if(k >= 0i64 and { k <= 6i64 }) {
-                                                let sa = int_shl(1i64, k) as usize;
-                                                val_al[r] = if(val_al[p] < sa) { val_al[p] }
-                                                else { sa }
-                                            };
-                                    };,
-                                    SOp::Bin(SBin::Mul, x, y) =>
-                                        let mc = match(const_i64_of_sfn(f, &def_i, y)) {
-                                            Some(c) => Some(c),
-                                            None => const_i64_of_sfn(f, &def_i, x)
-                                        };
-                                        if(mc) {
-                                            c => val_al[r] = pow2_align_of_off(val_al[p], c)
-                                        };,
-                                    _ => ()
-                                }
+                };,
+                SOp::PtrAdd(p, o) => if(p < nv) {
+                    val_stack[r] = val_stack[p];
+                    may_stack[r] = may_stack[p];
+                    val_obj[r] = val_obj[p];
+                    match(match_const_i64(f, &def_i, o)) {
+                        Some(off) =>
+                            if(val_al[p] > 1) { val_al[r] = pow2_align_of_off(val_al[p], off) };
+                            if(off >= 0i64 and { (off as usize) <= val_deref[p] }) {
+                                val_deref[r] = val_deref[p] - (off as usize)
                             };
-                        }
-                    };,
-                    SOp::GlobalAddr(gid) =>
-                        val_al[r] = 8; val_off[r] = 0i64; val_has_off[r] = true;
-                        val_deref[r] = if(gid < sp.globals.len() and { sp.globals[gid].size > 0 }) {
-                            sp.globals[gid].size
-                        } else { 8 };
-                        val_obj[r] = local_obj_max + 1 + gid,
-                    SOp::StaticAddr(sid) =>
-                        val_al[r] = 8; val_off[r] = 0i64; val_has_off[r] = true;
-                        val_deref[r] = if(sid < sp.statics.len()) { sp.statics[sid].len() + 1 }
-                        else { 0 };
-                        val_obj[r] = local_obj_max + 1 + sp.globals.len() + sid,
-                    SOp::TlsAddr(off) =>
-                        val_al[r] = pow2_align_of_off(8, off as i64);
-                        val_deref[r] = if(off <= 64) { 64 - off } else { 0 };
-                        val_obj[r] = local_obj_max + 1 + sp.globals.len() + sp.statics.len();
-                        val_off[r] = off as i64; val_has_off[r] = true,
-                    SOp::Alloc(szv, av) =>
-                        if(const_i64_of_sfn(f, &def_i, av)) {
-                            al => if(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize };
+                            if(val_has_off[p] and { off >= -1000000000i64 }
+                                and { off <= 1000000000i64 } and { val_off[p] >= -1000000000i64 }
+                                and { val_off[p] <= 1000000000i64 }) {
+                                val_off[r] = val_off[p] + off; val_has_off[r] = true
+                            };,
+                        None => if(val_al[p] > 1 and { o < nv } and { def_i[o] != SNO }) {
+                            match(f.insts[def_i[o]].op) {
+                                SOp::Bin(SBin::Shl, _, sh) => if(match_const_i64(
+                                    f,
+                                    &def_i,
+                                    sh
+                                )) { k =>
+                                    if(k >= 0i64 and { k <= 6i64 }) {
+                                        let sa = int_shl(1i64, k) as usize;
+                                        val_al[r] = if(val_al[p] < sa) { val_al[p] } else { sa }
+                                    }; };,
+                                SOp::Bin(SBin::Mul, x, y) =>
+                                    let mc = match(match_const_i64(f, &def_i, y)) {
+                                        Some(c) => Some(c), None => match_const_i64(f, &def_i, x)
+                                    };
+                                    if(mc) { c => val_al[r] = pow2_align_of_off(val_al[p], c) };,
+                                _ => ()
+                            }
                         };
-                        if(const_i64_of_sfn(f, &def_i, szv)) {
-                            sz =>
-                                if(sz > 0i64 and { sz <= 1000000000i64 }) {
-                                    val_deref[r] = sz as usize
-                                };
-                        };
-                        val_obj[r] = local_obj_max + 2 + sp.globals.len() + sp.statics.len()
-                            + f.params.len() + ii;
-                        val_off[r] = 0i64; val_has_off[r] = true,
-                    SOp::Realloc(_, _, av) =>
-                        if(const_i64_of_sfn(f, &def_i, av)) {
-                            al => if(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize };
-                        };,
-                    _ => ()
-                }
-            };
-    } } };
-    let (mut obj_escaped, mut any_esc) = (Vec::filled(local_obj_max + 1, false), false);
+                    }
+                };,
+                SOp::GlobalAddr(gid) =>
+                    val_al[r] = 8; val_off[r] = 0i64; val_has_off[r] = true;
+                    val_deref[r] = if(gid < sp.globals.len() and { sp.globals[gid].size > 0 }) {
+                        sp.globals[gid].size
+                    } else { 8 };
+                    val_obj[r] = lom + 1 + gid,
+                SOp::StaticAddr(sid) =>
+                    val_al[r] = 8; val_off[r] = 0i64; val_has_off[r] = true;
+                    val_deref[r] = if(sid < sp.statics.len()) { sp.statics[sid].len() + 1 }
+                    else { 0 };
+                    val_obj[r] = lom + 1 + sp.globals.len() + sid,
+                SOp::TlsAddr(off) =>
+                    val_al[r] = pow2_align_of_off(8, off as i64);
+                    val_deref[r] = if(off <= 64) { 64 - off } else { 0 };
+                    val_obj[r] = lom + 1 + sp.globals.len() + sp.statics.len();
+                    val_off[r] = off as i64; val_has_off[r] = true,
+                SOp::Alloc(szv, av) =>
+                    if(match_const_i64(f, &def_i, av)) { al =>
+                        if(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize }; };
+                    if(match_const_i64(f, &def_i, szv)) { sz =>
+                        if(sz > 0i64 and { sz <= 1000000000i64 }) { val_deref[r] = sz as usize }; };
+                    val_obj[r] = lom + 2 + sp.globals.len() + sp.statics.len() + f.params.len()
+                        + ii;
+                    val_off[r] = 0i64; val_has_off[r] = true,
+                SOp::Realloc(_, _, av) =>
+                    if(match_const_i64(f, &def_i, av)) { al =>
+                        if(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize }; };,
+                _ => ()
+            }
+        }; } } };
+    let (mut obj_esc, mut any_esc) = (Vec::filled(lom + 1, false), false);
     let ev = fn(v: usize) {
-        mark_stack_escape(
-            v, nv, local_obj_max, &may_stack, &val_obj, &mut obj_escaped, &mut any_esc
-        )
+        if(v < nv and { may_stack[v] }) {
+            any_esc = true; let o = val_obj[v];
+            if(o > 0 and { o <= lom }) { obj_esc[o] = true }
+            else { for(0..lom + 1) { k => obj_esc[k] = true } }
+        };
     };
     let esp = fn(asp: Span) { for(0..asp.len) { i => ev(f.args[asp.start + i]) } };
     for(0..nb) { bi =>
-        for(0..f.blocks[bi].insts.len()) {
-            ki =>
-                let inst = f.insts[f.blocks[bi].insts[ki]];
-                if(not(inst.dead)) { match(inst.op) {
-                    SOp::Store(_, v, _) | SOp::AtomicStore(_, v, _) | SOp::AtomicCas(
-                        _, _, v, _
-                    ) | SOp::AtomicRmw(_, _, v, _) | SOp::Cast(_, v) =>
-                        ev(v),
-                    SOp::Call(cid, asp) => for(0..asp.len) {
-                        i =>
-                            let av = f.args[asp.start + i];
-                            if(av < nv and { may_stack[av] } and { not(is_promoted_arg(cid, i)) }) {
-                                let nc = cid < sp.fns.len()
-                                    and { i < sp.fns[cid].param_attrs.len() }
-                                    and {
-                                        sp.fns[cid].param_attrs[i].as_str().contains("nocapture")
-                                    };
-                                if(not(nc)) { ev(av) };
-                            };
-                    },
-                    SOp::CallExt(eid, asp) => if(eid != dbg_var_eid) { esp(asp) };,
-                    SOp::CallInd(fp, asp) => ev(fp); esp(asp),
-                    SOp::GpuPrim(_, asp) | SOp::GpuMem(_, asp) => esp(asp),
-                    _ => ()
-                } };
-        };
+        for(0..f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            if(not(inst.dead)) { match(inst.op) {
+                SOp::Store(_, v, _) | SOp::AtomicStore(_, v, _) | SOp::AtomicCas(
+                    _,
+                    _,
+                    v,
+                    _
+                ) | SOp::AtomicRmw(_, _, v, _) | SOp::Cast(_, v) =>
+                    ev(v),
+                SOp::Call(cid, asp) => for(0..asp.len) { i =>
+                    let av = f.args[asp.start + i];
+                    if(av < nv and { may_stack[av] } and { not(is_promoted_arg(cid, i)) }) {
+                        let nc = cid < sp.fns.len() and { i < sp.fns[cid].param_attrs.len() }
+                            and { sp.fns[cid].param_attrs[i].as_str().contains("nocapture") };
+                        if(not(nc)) { ev(av) };
+                    }; },
+                SOp::CallExt(eid, asp) => if(eid != dbg_var_eid) { esp(asp) };,
+                SOp::CallInd(fp, asp) => ev(fp); esp(asp),
+                SOp::GpuPrim(_, asp) | SOp::GpuMem(_, asp) => esp(asp),
+                _ => ()
+            } }; };
         match(f.blocks[bi].term) {
             STerm::Ret(v) => if(v != SNO) { ev(v) };,
             STerm::RetMulti(s) | STerm::Br(_, s) | STerm::Switch(_, _, s, _) => esp(s),
             STerm::CondBr(_, _, tsp, _, fsp) => esp(tsp); esp(fsp),
             STerm::Unreachable => ()
         } };
-    let gep_derefed = scan_gep_derefed(f, &def_i);
+    let gd = scan_gep_derefed(f, &def_i);
     SfnPtrInfo {
         def_i: def_i, buf_used: buf_used, val_al: val_al, val_stack: val_stack,
         may_stack: may_stack, val_deref: val_deref, val_obj: val_obj, val_off: val_off,
-        val_has_off: val_has_off, local_obj_max: local_obj_max, obj_escaped: obj_escaped,
-        any_alloca_escapes: any_esc, gep_derefed: gep_derefed
+        val_has_off: val_has_off, local_obj_max: lom, obj_escaped: obj_esc,
+        any_alloca_escapes: any_esc, gep_derefed: gd
     }
 }
 pub fn analyze_sfn_ptrs(sp: &SProg, f: &SFn) -> SfnPtrInfo {
-    let empty_ap: Vec<usize> = Vec::new();
-    analyze_sfn_ptrs_promoted(sp, f, false, SNO, 0usize, &empty_ap, SNO, fn(
-        _c: usize, _i: usize
-    ) -> Bool { false })
+    let e: Vec<usize> = Vec::new();
+    analyze_sfn_ptrs_promoted(sp, f, false, SNO, 0usize, &e, SNO) { _c, _i => false }
 }
 pub fn sfn_ptradd_inbounds(f: &SFn, ptrs: &SfnPtrInfo, ii: usize, p: usize, o: usize) -> Bool {
     let nv = f.val_tys.len();
-    not(const_i64_of_sfn(f, &ptrs.def_i, p) is Some(0i64)) and {
-        ptrs.gep_derefed[ii] or { p < nv and { match(const_i64_of_sfn(f, &ptrs.def_i, o)) {
+    not(match_const_i64(f, &ptrs.def_i, p) is Some(0i64)) and {
+        ptrs.gep_derefed[ii] or { p < nv and { match(match_const_i64(f, &ptrs.def_i, o)) {
             Some(off) =>
                 off >= 0i64 and { ((off as usize) <= ptrs.val_deref[p]) or { ptrs.val_stack[p] } },
             None => false
@@ -367,16 +323,14 @@ pub fn sfn_ptradd_inbounds(f: &SFn, ptrs: &SfnPtrInfo, ii: usize, p: usize, o: u
     }
 }
 pub fn sfn_memcpy_disjoint(f: &SFn, ptrs: &SfnPtrInfo, d: usize, s: usize, n: usize) -> Bool {
-    let nv = f.val_tys.len();
-    let (od, os, lom) = (
-        if(d < nv) { ptrs.val_obj[d] } else { 0usize },
-        if(s < nv) { ptrs.val_obj[s] } else { 0usize }, ptrs.local_obj_max
-    );
+    let (nv, lom) = (f.val_tys.len(), ptrs.local_obj_max);
+    let od = if(d < nv) { ptrs.val_obj[d] } else { 0usize };
+    let os = if(s < nv) { ptrs.val_obj[s] } else { 0usize };
     (od != 0 and { os != 0 } and { od != os })
         or { od != 0 and { od <= lom } and { not(ptrs.obj_escaped[od]) } and { os != od } }
         or { os != 0 and { os <= lom } and { not(ptrs.obj_escaped[os]) } and { od != os } }
         or { od != 0 and { od == os } and { ptrs.val_has_off[d] } and { ptrs.val_has_off[s] }
-            and { match(const_i64_of_sfn(f, &ptrs.def_i, n)) {
+            and { match(match_const_i64(f, &ptrs.def_i, n)) {
                 Some(ln) => ln >= 0i64 and { ln <= 1000000000i64 } and {
                     (ptrs.val_off[d] + ln <= ptrs.val_off[s])
                         or { ptrs.val_off[s] + ln <= ptrs.val_off[d] }
@@ -385,28 +339,22 @@ pub fn sfn_memcpy_disjoint(f: &SFn, ptrs: &SfnPtrInfo, d: usize, s: usize, n: us
             } } }
 }
 
-// ---------------------------------------------------------------- CFG predecessor & cross-block use analysis
+// ---------------------------------------------------------------- CFG pred & cross-block use info
 pub struct SfnCfgInfo {
     pub pred_cnt: Vec<usize>, pub def_bb: Vec<usize>, pub expect_true: Vec<Bool>,
     pub ext_used: Vec<Bool>
 }
 pub fn analyze_sfn_cfg(f: &SFn) -> SfnCfgInfo {
     let (nb, nv) = (f.blocks.len(), f.val_tys.len());
-    let (mut pred_cnt, mut def_bb, mut expect_true, mut ext_used) = (
-        Vec::filled(nb, 0usize), Vec::filled(nv, SNO), Vec::filled(nv, false),
-        Vec::filled(nb, false)
-    );
+    let mut pred_cnt = Vec::filled(nb, 0usize); let mut def_bb = Vec::filled(nv, SNO);
+    let mut expect_true = Vec::filled(nv, false); let mut ext_used = Vec::filled(nb, false);
     for(0..nb) { bi =>
-        for(0..f.blocks[bi].insts.len()) {
-            ki =>
-                let inst = f.insts[f.blocks[bi].insts[ki]];
-                if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
-                    def_bb[inst.res] = bi;
-                    if(inst.ty is STy::I1 and { inst.range_hi == 2 }) {
-                        expect_true[inst.res] = true
-                    };
-                };
-        };
+        for(0..f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+                def_bb[inst.res] = bi;
+                if(inst.ty is STy::I1 and { inst.range_hi == 2 }) { expect_true[inst.res] = true };
+            }; };
         match(f.blocks[bi].term) {
             STerm::Br(tb, _) => if(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 };,
             STerm::CondBr(_, tb, _, fb, _) =>
@@ -414,26 +362,18 @@ pub fn analyze_sfn_cfg(f: &SFn) -> SfnCfgInfo {
                 if(fb < nb) { pred_cnt[fb] = pred_cnt[fb] + 1 };,
             STerm::Switch(_, db, _, cs) =>
                 if(db < nb) { pred_cnt[db] = pred_cnt[db] + 1 };
-                for(0..cs.len) {
-                    j =>
-                        let tb = f.sw_cases[cs.start + j].1;
-                        if(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 };
-                },
+                for(0..cs.len) { j =>
+                    let tb = f.sw_cases[cs.start + j].1;
+                    if(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 }; },
             _ => ()
         } };
-    for(0..nb) {
-        bi =>
-            let mark = fn(v: usize) {
-                if(v < nv) {
-                    let d = def_bb[v]; if(d != SNO and { d != bi }) { ext_used[d] = true };
-                };
-            };
-            for(0..f.blocks[bi].insts.len()) {
-                ki =>
-                    let inst = f.insts[f.blocks[bi].insts[ki]];
-                    if(not(inst.dead)) { visit_op_uses(&inst.op, &f.args, mark) };
-            };
-            visit_term_uses(&f.blocks[bi].term, &f.args, mark)
-    };
+    for(0..nb) { bi =>
+        let mark = fn(v: usize) {
+            if(v < nv) { let d = def_bb[v]; if(d != SNO and { d != bi }) { ext_used[d] = true }; };
+        };
+        for(0..f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            if(not(inst.dead)) { visit_op_uses(&inst.op, &f.args, mark) }; };
+        visit_term_uses(&f.blocks[bi].term, &f.args, mark) };
     SfnCfgInfo { pred_cnt: pred_cnt, def_bb: def_bb, expect_true: expect_true, ext_used: ext_used }
 }
