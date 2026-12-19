@@ -1,5 +1,4 @@
-// Reusable Maranget pattern-matrix engine: specialization, usefulness,
-// concrete counterexample witnesses, and decision-tree compilation.
+// Maranget pattern-matrix engine: specialization, usefulness, and concrete counterexample witnesses.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -12,8 +11,6 @@ use crate::front::types::model::{Store, NONE, T_CON, T_TUPLE, find, strip_refs, 
     subst, number_of};
 use crate::front::types::declare::{Cx, ctor_info, path_decl, ctor_of_decl, ctor_of_head};
 
-// ---------------------------------------------------------------- core IR
-
 pub enum CtorHead {
     Ctor(usize, usize),
     Tuple(usize),
@@ -21,39 +18,10 @@ pub enum CtorHead {
     Range(i128, i128),
     SliceLen(usize)
 }
-impl Clone for CtorHead {
-    fn clone(self: &CtorHead) -> CtorHead {
-        match(self) {
-            CtorHead::Ctor(c, ar) => CtorHead::Ctor(*c, *ar),
-            CtorHead::Tuple(ar) => CtorHead::Tuple(*ar),
-            CtorHead::Lit(s) => CtorHead::Lit(clone(s)),
-            CtorHead::Range(lo, hi) => CtorHead::Range(*lo, *hi),
-            CtorHead::SliceLen(n) => CtorHead::SliceLen(*n)
-        }
-    }
-}
-
-pub fn ctor_head_eq(a: &CtorHead, b: &CtorHead) -> Bool {
-    match(a) {
-        CtorHead::Ctor(ca, aa) =>
-            match(b) { CtorHead::Ctor(cb, ab) => *ca == *cb and { *aa == *ab }, _ => false },
-        CtorHead::Tuple(aa) => match(b) { CtorHead::Tuple(ab) => *aa == *ab, _ => false },
-        CtorHead::Lit(sa) =>
-            match(b) { CtorHead::Lit(sb) => sa.as_str() == sb.as_str(), _ => false },
-        CtorHead::Range(la, ha) =>
-            match(b) { CtorHead::Range(lb, hb) => *la == *lb and { *ha == *hb }, _ => false },
-        CtorHead::SliceLen(na) => match(b) { CtorHead::SliceLen(nb) => *na == *nb, _ => false }
-    }
-}
 
 pub enum PatCell {
-    Wild,
-    Ctor(usize, Vec<PatCell>),
-    Tuple(Vec<PatCell>),
-    Lit(String),
-    Range(i128, i128),
-    Or(Vec<PatCell>),
-    Slice(Vec<PatCell>, Bool, Vec<PatCell>)
+    Wild, Ctor(usize, Vec<PatCell>), Tuple(Vec<PatCell>), Lit(String), Range(i128, i128),
+    Or(Vec<PatCell>), Slice(Vec<PatCell>, Bool, Vec<PatCell>)
 }
 impl Clone for PatCell {
     fn clone(self: &PatCell) -> PatCell {
@@ -69,32 +37,19 @@ impl Clone for PatCell {
     }
 }
 
-pub struct PatRow {
-    pub arm: usize,
-    pub guarded: Bool,
-    pub cells: Vec<PatCell>
-}
+pub struct PatRow { pub arm: usize, pub guarded: Bool, pub cells: Vec<PatCell> }
 impl Clone for PatRow {
     fn clone(self: &PatRow) -> PatRow {
         PatRow { arm: self.arm, guarded: self.guarded, cells: clone(&self.cells) }
     }
 }
 
-pub struct PatMatrix {
-    pub rows: Vec<PatRow>,
-    pub col_tys: Vec<usize>
-}
-
+pub struct PatMatrix { pub rows: Vec<PatRow>, pub col_tys: Vec<usize> }
 pub fn new_matrix(col_tys: Vec<usize>) -> PatMatrix {
     PatMatrix { rows: Vec::new(), col_tys: col_tys }
 }
 
-pub enum Witness {
-    Wild,
-    Ctor(usize, Vec<Witness>),
-    Tuple(Vec<Witness>),
-    Slice(Vec<Witness>, Bool)
-}
+pub enum Witness { Wild, Ctor(usize, Vec<Witness>), Tuple(Vec<Witness>), Slice(Vec<Witness>, Bool) }
 impl Clone for Witness {
     fn clone(self: &Witness) -> Witness {
         match(self) {
@@ -105,49 +60,12 @@ impl Clone for Witness {
         }
     }
 }
-
-pub fn witness_is_wild(w: &Witness) -> Bool {
-    match(w) { Witness::Wild => true, _ => false }
-}
-
-pub enum PathStep {
-    Field(usize),
-    SliceElem(usize)
-}
-impl Use<[0, *]> for PathStep {}
-impl Clone for PathStep { fn clone(self: &PathStep) -> PathStep { *self } }
-
-pub struct AccessPath {
-    pub root: usize,
-    pub steps: Vec<PathStep>
-}
-impl Clone for AccessPath {
-    fn clone(self: &AccessPath) -> AccessPath {
-        AccessPath { root: self.root, steps: clone(&self.steps) }
-    }
-}
-
-pub struct SwitchCase {
-    pub head: CtorHead,
-    pub next: usize
-}
-
-pub enum DtNode {
-    Fail,
-    Leaf(usize),
-    Guard(usize, usize),
-    Switch(AccessPath, Vec<SwitchCase>, usize)
-}
-
-pub struct DecisionTree {
-    pub root: usize,
-    pub nodes: Vec<DtNode>
-}
+pub fn witness_is_wild(w: &Witness) -> Bool { match(w) { Witness::Wild => true, _ => false } }
 
 // ---------------------------------------------------------------- literal & type helpers
 
 pub fn scalar_suffix(x: &str) -> &'static str {
-    let names = [
+    let ns = [
         "i128",
         "u128",
         "isize",
@@ -166,22 +84,23 @@ pub fn scalar_suffix(x: &str) -> &'static str {
     let hex = x.starts_with("0x") or { x.starts_with("0X") };
     match(find_idx(14) {
         k =>
-            let s = names[k];
+            let s = ns[k];
             x.ends_with(s) and { x.len() > s.len() } and { not(hex and { s.starts_with("f") }) }
-    }) { Some(k) => names[k], None => "" }
+    }) { Some(k) => ns[k], None => "" }
 }
 
 pub fn pat_parse_int(txt: &str, neg: Bool) -> Option<i128> {
     let suf = scalar_suffix(txt);
-    let body = txt.slice(0, txt.len() - suf.len());
-    let b = body.as_bytes();
+    let b = txt.slice(0, txt.len() - suf.len()).as_bytes();
     if(b.len() == 0) { return(None, @pat_parse_int) };
     let (mut i, mut base) = (0usize, 10i128);
     if(b.len() >= 2 and { int(b[0]) == 48 }) {
-        let c1 = int(b[1]);
-        if(c1 == 120 or { c1 == 88 }) { base = 16i128; i = 2 }
-        else if(c1 == 98 or { c1 == 66 }) { base = 2i128; i = 2 }
-        else { if(c1 == 111 or { c1 == 79 }) { base = 8i128; i = 2 }; }
+        match(int(b[1])) {
+            120 | 88 => base = 16i128; i = 2,
+            98 | 66 => base = 2i128; i = 2,
+            111 | 79 => base = 8i128; i = 2,
+            _ => ()
+        }
     };
     let mut val = 0i128;
     while({ i < b.len() }) {
@@ -203,38 +122,44 @@ pub fn pat_char_val(raw: &str) -> i128 {
     if(i >= b.len()) { return(0i128, @pat_char_val) };
     if(int(b[i]) == 92 and { i + 1 < b.len() }) {
         let n = int(b[i + 1]);
-        if(n == 110) { return(10i128, @pat_char_val) }
-        else if(n == 116) { return(9i128, @pat_char_val) }
-        else if(n == 114) { return(13i128, @pat_char_val) }
-        else if(n == 48) { return(0i128, @pat_char_val) }
-        else if(n == 92) { return(92i128, @pat_char_val) }
-        else if(n == 39) { return(39i128, @pat_char_val) }
-        else if(n == 34) { return(34i128, @pat_char_val) }
-        else if(n == 120 and { i + 3 < b.len() }) {
-            let (d0, d1) = (digit_of(int(b[i + 2])), digit_of(int(b[i + 3])));
-            if(d0 >= 0 and { d1 >= 0 }) { return((d0 * 16 + d1) as i128, @pat_char_val) };
-        } else { if(n == 117 and { i + 2 < b.len() } and { int(b[i + 2]) == 123 }) {
-            let (mut j, mut acc) = (i + 3, 0i128);
-            while({ j < b.len() and { int(b[j]) != 125 } }) {
-                let d = digit_of(int(b[j]));
-                if(d >= 0) { acc = acc * 16i128 + (d as i128) };
-                j = j + 1
-            };
-            return(acc, @pat_char_val)
-        }; };
-        return(n as i128, @pat_char_val)
+        return(
+            match(n) {
+                110 => 10i128,
+                116 => 9i128,
+                114 => 13i128,
+                48 => 0i128,
+                92 => 92i128,
+                39 => 39i128,
+                34 => 34i128,
+                120 =>
+                    if(i + 3 < b.len()) {
+                        let (d0, d1) = (digit_of(int(b[i + 2])), digit_of(int(b[i + 3])));
+                        if(d0 >= 0 and { d1 >= 0 }) { (d0 * 16 + d1) as i128 } else { n as i128 }
+                    } else { n as i128 },
+                117 =>
+                    if(i + 2 < b.len() and { int(b[i + 2]) == 123 }) {
+                        let (mut j, mut acc) = (i + 3, 0i128);
+                        while({ j < b.len() and { int(b[j]) != 125 } }) {
+                            let d = digit_of(int(b[j]));
+                            if(d >= 0) { acc = acc * 16i128 + (d as i128) };
+                            j = j + 1
+                        };
+                        acc
+                    } else { n as i128 },
+                _ => n as i128
+            },
+            @pat_char_val
+        )
     };
     let c0 = int(b[i]);
     if(c0 < 128) { c0 as i128 }
     else if(c0 < 224 and { i + 1 < b.len() }) { ((c0 - 192) * 64 + (int(b[i + 1]) - 128)) as i128 }
     else if(c0 < 240 and { i + 2 < b.len() }) {
         ((c0 - 224) * 4096 + (int(b[i + 1]) - 128) * 64 + (int(b[i + 2]) - 128)) as i128
-    }
-    else if(i + 3 < b.len()) {
+    } else if(i + 3 < b.len()) {
         ((c0 - 240) * 262144 + (int(b[i + 1]) - 128) * 4096 + (int(b[i + 2]) - 128) * 64
             + (int(b[i + 3]) - 128)) as i128
-    }
-    else { c0 as i128 }
+    } else { c0 as i128 }
 }
 
 pub fn pat_lit_i128(t: &Tree, tok: usize, neg: Bool) -> Option<i128> {
@@ -256,36 +181,24 @@ pub fn tuple_elems(s: &Store, base: usize) -> Vec<usize> {
     let bn = s.nodes[base];
     if(bn.k == T_TUPLE) { parts(s, base) }
     else if(is_cons(s, bn)) {
-        let mut out = Vec::new();
-        let mut cur = base;
+        let (mut out, mut cur) = (Vec::new(), base);
         while({ is_cons(s, s.nodes[cur]) and { out.len() < 64 } }) {
-            Vec::push(&mut out, kid(s, cur, 0));
-            cur = find(s, kid(s, cur, 1))
+            Vec::push(&mut out, kid(s, cur, 0)); cur = find(s, kid(s, cur, 1))
         };
-        if(s.nodes[cur].k == T_TUPLE) {
-            let trest = parts(s, cur);
-            for(0..trest.len()) { ti => Vec::push(&mut out, trest[ti]) }
-        };
+        if(s.nodes[cur].k == T_TUPLE) { Vec::append(&mut out, parts(s, cur)) };
         out
     } else if(bn.k == T_CON and { s.heads[bn.h].name.as_str() == "Fixed" } and { bn.n >= 2 }) {
         let cnt = number_of(s, kid(s, base, 1));
-        if(cnt > 0 and { cnt <= 64 }) {
-            let el = kid(s, base, 0);
-            map_n(cnt as usize) { _ => el }
-        } else { Vec::new() }
+        if(cnt > 0 and { cnt <= 64 }) { let el = kid(s, base, 0); map_n(cnt as usize) { _ => el } }
+        else { Vec::new() }
     } else { Vec::new() }
 }
 
 pub fn slice_elem_ty(cx: &Cx, base: usize) -> Option<usize> {
     if(base == NONE) { return(None, @slice_elem_ty) };
     let bn = cx.s.nodes[base];
-    if(bn.k == T_CON and { bn.n >= 2 }
-        and {
-            cx.s.heads[bn.h].name.as_str() == "SliceRef"
-                or { cx.s.heads[bn.h].name.as_str() == "SliceMut" }
-        }) {
-        Some(kid(&cx.s, base, 1))
-    } else { None }
+    let nm = if(bn.k == T_CON and { bn.n >= 2 }) { cx.s.heads[bn.h].name.as_str() } else { "" };
+    if(nm == "SliceRef" or { nm == "SliceMut" }) { Some(kid(&cx.s, base, 1)) } else { None }
 }
 
 pub fn ctor_sub_tys(p: &Program, cx: &mut Cx, c: usize, base: usize) -> Vec<usize> {
@@ -303,18 +216,13 @@ pub fn enum_ctors_of(p: &Program, cx: &Cx, t: usize) -> Vec<usize> {
         let hd = cx.s.heads[n.h].decl;
         match(HashMap::get(&cx.type_ctors, &hd)) {
             Some(v) => clone(v),
-            None =>
-                if(cx.type_ctors.len() > 0) { Vec::new() }
-                else {
-                    let mut out = Vec::new();
-                    for(0..p.decls.len()) {
-                        d =>
-                            if(p.decls[d].kind == K_CTOR and { p.decls[d].owner == hd }) {
-                                Vec::push(&mut out, d)
-                            };
-                    };
-                    out
+            None => if(cx.type_ctors.len() > 0) { Vec::new() } else {
+                filter_map_n(p.decls.len()) {
+                    d =>
+                        if(p.decls[d].kind == K_CTOR and { p.decls[d].owner == hd }) { Some(d) }
+                        else { None }
                 }
+            }
         }
     } else { Vec::new() }
 }
@@ -344,30 +252,35 @@ fn const_ctor_of(p: &Program, d: usize) -> usize {
 
 pub fn lower_pat_cell(p: &Program, cx: &mut Cx, q: usize, ty: usize) -> PatCell {
     if(ty == NONE) { return(PatCell::Wild, @lower_pat_cell) };
-    let t = ftree(p, cx.file);
-    let base = strip_refs(&cx.s, ty);
+    let (t, base) = (ftree(p, cx.file), strip_refs(&cx.s, ty));
     match(cx.hir.pt_ext[q]) {
         HPatExt::Or(alts) =>
-            let ps = map_n(alts.len) { i => lower_pat_cell(p, cx, cx.hir.ids[alts.start + i], ty) };
-            return(PatCell::Or(ps), @lower_pat_cell),
-        HPatExt::Range(lo_tok, lo_neg, hi_tok, hi_neg) =>
-            let lo = pat_lit_i128(t, lo_tok, lo_neg) else { 0i128 };
-            let hi = pat_lit_i128(t, hi_tok, hi_neg) else { 0i128 };
-            return(PatCell::Range(lo, hi), @lower_pat_cell),
+            return(
+                PatCell::Or(map_n(alts.len) {
+                    i => lower_pat_cell(p, cx, cx.hir.ids[alts.start + i], ty)
+                }),
+                @lower_pat_cell
+            ),
+        HPatExt::Range(lt, ln, ht, hn) =>
+            return(
+                PatCell::Range(
+                    pat_lit_i128(t, lt, ln) else { 0i128 },
+                    pat_lit_i128(t, ht, hn) else { 0i128 }
+                ),
+                @lower_pat_cell
+            ),
         HPatExt::At(_, _, _, sub) => return(lower_pat_cell(p, cx, sub, ty), @lower_pat_cell),
         HPatExt::Plain => ()
     };
     match(cx.hir.pt[q]) {
-        HPat::Wild => PatCell::Wild,
-        HPat::Bind(_, _, _) => PatCell::Wild,
+        HPat::Wild | HPat::Bind(_, _, _) => PatCell::Wild,
         HPat::Rest(inner, _, _) =>
             if(inner != HNONE) { lower_pat_cell(p, cx, inner, ty) } else { PatCell::Wild },
         HPat::Ref(inner, _) => lower_pat_cell(p, cx, inner, base),
         HPat::Tuple(subs, rest) =>
-            if(rest != HNONE) { PatCell::Wild }
-            else {
+            if(rest != HNONE) { PatCell::Wild } else {
                 let bpts = tuple_elems(&cx.s, base);
-                let ps = map_n(subs.len) {
+                PatCell::Tuple(map_n(subs.len) {
                     i =>
                         lower_pat_cell(
                             p,
@@ -375,41 +288,24 @@ pub fn lower_pat_cell(p: &Program, cx: &mut Cx, q: usize, ty: usize) -> PatCell 
                             cx.hir.ids[subs.start + i],
                             if(i < bpts.len()) { bpts[i] } else { NONE }
                         )
-                };
-                PatCell::Tuple(ps)
+                })
             },
         HPat::Ctor(d, _, subs, rest) =>
             let c = ctor_of_head(p, d);
-            if(c == NONE) { PatCell::Wild }
-            else {
+            if(c == NONE) { PatCell::Wild } else {
                 let fts = ctor_sub_tys(p, cx, c, base);
-                let mut ps = Vec::with_capacity(fts.len());
-                for(0..fts.len()) {
+                let lim = if(rest == HNONE or { subs.len < rest }) { subs.len } else { rest };
+                PatCell::Ctor(c, map_n(fts.len()) {
                     i =>
-                        if(rest == HNONE and { i < subs.len }) {
-                            Vec::push(
-                                &mut ps,
-                                lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], fts[i])
-                            )
-                        }
-                        else if(rest != HNONE and { i < rest } and { i < subs.len }) {
-                            Vec::push(
-                                &mut ps,
-                                lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], fts[i])
-                            )
-                        }
-                        else { Vec::push(&mut ps, PatCell::Wild) }
-                };
-                PatCell::Ctor(c, ps)
+                        if(i < lim) { lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], fts[i]) }
+                        else { PatCell::Wild }
+                })
             },
         HPat::Record(d, _, fsp, _) =>
             let c = ctor_of_head(p, d);
-            if(c == NONE) { PatCell::Wild }
-            else {
-                let ci = ctor_info(p, cx, c);
-                let fts = ctor_sub_tys(p, cx, c, base);
-                let mut ps = Vec::with_capacity(fts.len());
-                for(0..fts.len()) {
+            if(c == NONE) { PatCell::Wild } else {
+                let (ci, fts) = (ctor_info(p, cx, c), ctor_sub_tys(p, cx, c, base));
+                PatCell::Ctor(c, map_n(fts.len()) {
                     fi =>
                         let fid = if(fi < ci.nlen) { cx.fnames[ci.nstart + fi] } else { NONE };
                         let mut got = PatCell::Wild;
@@ -423,61 +319,56 @@ pub fn lower_pat_cell(p: &Program, cx: &mut Cx, q: usize, ty: usize) -> PatCell 
                                     got = lower_pat_cell(p, cx, rf.val, fts[fi])
                                 };
                         };
-                        Vec::push(&mut ps, got)
-                };
-                PatCell::Ctor(c, ps)
+                        got
+                })
             },
         HPat::Const(d, tok) =>
-            if(d == HNONE) { PatCell::Wild }
-            else {
+            if(d == HNONE) { PatCell::Wild } else {
                 let c = const_ctor_of(p, d);
                 if(c != NONE) {
-                    let fts = ctor_sub_tys(p, cx, c, base);
-                    let ps = map_n(fts.len()) { _ => PatCell::Wild };
-                    PatCell::Ctor(c, ps)
-                } else {
-                    let txt = if(tok != HNONE) { String::from(Tree::token_text(t, tok)) } else {
+                    PatCell::Ctor(
+                        c,
+                        map_n(ctor_sub_tys(p, cx, c, base).len()) { _ => PatCell::Wild }
+                    )
+                }
+                else {
+                    PatCell::Lit(if(tok != HNONE) { String::from(Tree::token_text(t, tok)) } else {
                         clone(&p.decls[d].name)
-                    };
-                    PatCell::Lit(txt)
+                    })
                 }
             },
         HPat::Lit(tok, neg, _) =>
-            let raw = if(tok != HNONE) { Tree::token_text(t, tok) } else { "" };
-            PatCell::Lit("" + (if(neg) { "-" } else { "" }) + raw),
+            PatCell::Lit("" + (if(neg) { "-" } else { "" })
+                + (if(tok != HNONE) { Tree::token_text(t, tok) } else { "" })),
         HPat::Array(subs, rest) =>
-            let bn = cx.s.nodes[base];
-            let is_slice = bn.k == T_CON
-                and {
-                    cx.s.heads[bn.h].name.as_str() == "SliceRef"
-                        or { cx.s.heads[bn.h].name.as_str() == "SliceMut" }
-                };
-            let elem_ty = if(is_slice and { bn.n >= 2 }) { kid(&cx.s, base, 1) }
-            else if(bn.k == T_CON and { cx.s.heads[bn.h].name.as_str() == "Fixed" }
-                and { bn.n >= 1 }) { kid(&cx.s, base, 0) } else { NONE };
-            if(is_slice) {
-                let (mut pre, mut suf): (Vec<PatCell>, Vec<PatCell>) = (Vec::new(), Vec::new());
-                for(0..subs.len) {
-                    i =>
-                        if(i != rest) {
+            match(slice_elem_ty(cx, base)) {
+                Some(elem_ty) =>
+                    let (mut pre, mut suf): (Vec<PatCell>, Vec<PatCell>) = (Vec::new(), Vec::new());
+                    for(0..subs.len) {
+                        i => if(i != rest) {
                             let m = lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], elem_ty);
                             if(rest == HNONE or { i < rest }) { Vec::push(&mut pre, m) } else {
                                 Vec::push(&mut suf, m)
                             }
                         };
-                };
-                if(rest != HNONE and { pre.len() == 0 } and { suf.len() == 0 }) { PatCell::Wild }
-                else { PatCell::Slice(pre, rest != HNONE, suf) }
-            } else {
-                let ftps = tuple_elems(&cx.s, base);
-                if(rest != HNONE or { subs.len == 0 } or { ftps.len() != subs.len }) {
-                    PatCell::Wild
-                }
-                else {
-                    PatCell::Tuple(map_n(subs.len) {
-                        i => lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], elem_ty)
-                    })
-                }
+                    };
+                    if(rest != HNONE and { pre.len() == 0 } and { suf.len() == 0 }) {
+                        PatCell::Wild
+                    }
+                    else { PatCell::Slice(pre, rest != HNONE, suf) },
+                None =>
+                    let bn = cx.s.nodes[base];
+                    let elem_ty = if(bn.k == T_CON and { cx.s.heads[bn.h].name.as_str() == "Fixed" }
+                        and { bn.n >= 1 }) {
+                        kid(&cx.s, base, 0)
+                    } else { NONE };
+                    if(rest != HNONE or { subs.len == 0 }
+                        or { tuple_elems(&cx.s, base).len() != subs.len }) { PatCell::Wild }
+                    else {
+                        PatCell::Tuple(map_n(subs.len) {
+                            i => lower_pat_cell(p, cx, cx.hir.ids[subs.start + i], elem_ty)
+                        })
+                    }
             }
     }
 }
@@ -525,20 +416,21 @@ fn expand_rows_col0(rows: &Vec<PatRow>) -> Vec<PatRow> {
 }
 
 fn tail_tys(tys: &Vec<usize>, prefix: &Vec<usize>) -> Vec<usize> {
-    let rem = if(tys.len() > 0) { tys.len() - 1 } else { 0 };
-    let mut out = Vec::with_capacity(prefix.len() + rem);
+    let mut out = Vec::with_capacity(prefix.len()
+        + (if(tys.len() > 0) { tys.len() - 1 } else { 0 }));
     for(0..prefix.len()) { i => Vec::push(&mut out, prefix[i]) };
     for(1..tys.len()) { i => Vec::push(&mut out, tys[i]) };
     out
 }
 
-fn tail_cells(cells: &Vec<PatCell>, prefix_len: usize) -> Vec<PatCell> {
-    let rem = if(cells.len() > 0) { cells.len() - 1 } else { 0 };
-    Vec::with_capacity(prefix_len + rem)
+fn with_tail_cells(mut nc: Vec<PatCell>, cells: &Vec<PatCell>) -> Vec<PatCell> {
+    for(1..cells.len()) { k => Vec::push(&mut nc, clone(&cells[k])) }; nc
 }
 
-fn append_tail_cells(dst: &mut Vec<PatCell>, cells: &Vec<PatCell>) {
-    for(1..cells.len()) { k => Vec::push(dst, clone(&cells[k])) }
+fn push_wild_row(out: &mut Vec<PatRow>, r: &PatRow, ar: usize) {
+    let mut nc = Vec::with_capacity(ar + r.cells.len() - 1);
+    for(0..ar) { _ => Vec::push(&mut nc, PatCell::Wild) };
+    Vec::push(out, PatRow { arm: r.arm, guarded: r.guarded, cells: with_tail_cells(nc, &r.cells) })
 }
 
 fn mat_has_ctor(rows: &Vec<PatRow>, c: usize) -> Bool {
@@ -548,7 +440,6 @@ fn mat_has_ctor(rows: &Vec<PatRow>, c: usize) -> Bool {
                 and { match(&rows[ri].cells[0]) { PatCell::Ctor(rc, _) => *rc == c, _ => false } }
     }
 }
-
 fn mat_has_any_ctor(rows: &Vec<PatRow>) -> Bool {
     any_of(rows.len()) {
         ri =>
@@ -556,7 +447,6 @@ fn mat_has_any_ctor(rows: &Vec<PatRow>) -> Bool {
                 and { match(&rows[ri].cells[0]) { PatCell::Ctor(_, _) => true, _ => false } }
     }
 }
-
 fn mat_has_slice(rows: &Vec<PatRow>) -> Bool {
     any_of(rows.len()) {
         ri =>
@@ -564,19 +454,15 @@ fn mat_has_slice(rows: &Vec<PatRow>) -> Bool {
                 and { match(&rows[ri].cells[0]) { PatCell::Slice(_, _, _) => true, _ => false } }
     }
 }
-
 fn mat_max_slice_len(rows: &Vec<PatRow>) -> usize {
     let mut m = 0usize;
     for(0..rows.len()) {
-        ri =>
-            if(rows[ri].cells.len() > 0) {
-                match(&rows[ri].cells[0]) {
-                    PatCell::Slice(pre, _, suf) =>
-                        let l = pre.len() + suf.len();
-                        if(l > m) { m = l };,
-                    _ => ()
-                }
-            };
+        ri => if(rows[ri].cells.len() > 0) {
+            match(&rows[ri].cells[0]) {
+                PatCell::Slice(pre, _, suf) => let l = pre.len() + suf.len(); if(l > m) { m = l };,
+                _ => ()
+            }
+        };
     };
     if(m > 16) { 16 } else { m }
 }
@@ -587,7 +473,7 @@ pub fn specialize_matrix(p: &Program, cx: &mut Cx, mat: &PatMatrix, head: &CtorH
     let rows = if(has_or) { &expanded } else { &mat.rows };
     let t0 = if(mat.col_tys.len() > 0) { mat.col_tys[0] } else { NONE };
     let b0 = if(t0 != NONE) { strip_refs(&cx.s, t0) } else { NONE };
-    let mut out_rows: Vec<PatRow> = Vec::new();
+    let mut out: Vec<PatRow> = Vec::new();
     let ntys = match(head) {
         CtorHead::Ctor(c, ar) =>
             let fts = ctor_sub_tys(p, cx, *c, b0);
@@ -598,29 +484,21 @@ pub fn specialize_matrix(p: &Program, cx: &mut Cx, mat: &PatMatrix, head: &CtorH
                     if(r.cells.len() > 0) {
                         match(&r.cells[0]) {
                             PatCell::Ctor(rc, args) => if(*rc == *c) {
-                                let mut nc = tail_cells(&r.cells, *ar);
-                                for(0..*ar) {
+                                let nc = map_n(*ar) {
                                     k =>
-                                        Vec::push(
-                                            &mut nc,
-                                            if(k < args.len()) { clone(&args[k]) }
-                                            else { PatCell::Wild }
-                                        )
+                                        if(k < args.len()) { clone(&args[k]) }
+                                        else { PatCell::Wild }
                                 };
-                                append_tail_cells(&mut nc, &r.cells);
                                 Vec::push(
-                                    &mut out_rows,
-                                    PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
+                                    &mut out,
+                                    PatRow {
+                                        arm: r.arm,
+                                        guarded: r.guarded,
+                                        cells: with_tail_cells(nc, &r.cells)
+                                    }
                                 )
                             };,
-                            PatCell::Wild =>
-                                let mut nc = tail_cells(&r.cells, *ar);
-                                for(0..*ar) { _ => Vec::push(&mut nc, PatCell::Wild) };
-                                append_tail_cells(&mut nc, &r.cells);
-                                Vec::push(
-                                    &mut out_rows,
-                                    PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-                                ),
+                            PatCell::Wild => push_wild_row(&mut out, r, *ar),
                             _ => ()
                         }
                     };
@@ -635,22 +513,17 @@ pub fn specialize_matrix(p: &Program, cx: &mut Cx, mat: &PatMatrix, head: &CtorH
                     if(r.cells.len() > 0) {
                         match(&r.cells[0]) {
                             PatCell::Tuple(args) => if(args.len() == *ar) {
-                                let mut nc = tail_cells(&r.cells, *ar);
-                                for(0..*ar) { k => Vec::push(&mut nc, clone(&args[k])) };
-                                append_tail_cells(&mut nc, &r.cells);
+                                let nc = map_n(*ar) { k => clone(&args[k]) };
                                 Vec::push(
-                                    &mut out_rows,
-                                    PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
+                                    &mut out,
+                                    PatRow {
+                                        arm: r.arm,
+                                        guarded: r.guarded,
+                                        cells: with_tail_cells(nc, &r.cells)
+                                    }
                                 )
                             };,
-                            PatCell::Wild =>
-                                let mut nc = tail_cells(&r.cells, *ar);
-                                for(0..*ar) { _ => Vec::push(&mut nc, PatCell::Wild) };
-                                append_tail_cells(&mut nc, &r.cells);
-                                Vec::push(
-                                    &mut out_rows,
-                                    PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-                                ),
+                            PatCell::Wild => push_wild_row(&mut out, r, *ar),
                             _ => ()
                         }
                     };
@@ -661,44 +534,28 @@ pub fn specialize_matrix(p: &Program, cx: &mut Cx, mat: &PatMatrix, head: &CtorH
             for(0..rows.len()) {
                 ri =>
                     let r = &rows[ri];
-                    if(r.cells.len() > 0) {
-                        let hit = match(&r.cells[0]) {
+                    if(r.cells.len() > 0 and {
+                        match(&r.cells[0]) {
                             PatCell::Lit(rs) => rs.as_str() == s.as_str(),
                             PatCell::Range(lo, hi) =>
                                 match(iv) { Some(v) => v >= *lo and { v <= *hi }, None => false },
                             PatCell::Wild => true,
                             _ => false
-                        };
-                        if(hit) {
-                            let mut nc = tail_cells(&r.cells, 0);
-                            append_tail_cells(&mut nc, &r.cells);
-                            Vec::push(
-                                &mut out_rows,
-                                PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-                            )
-                        };
-                    };
+                        }
+                    }) { push_wild_row(&mut out, r, 0) };
             };
             tail_tys(&mat.col_tys, &Vec::new()),
         CtorHead::Range(lo, hi) =>
             for(0..rows.len()) {
                 ri =>
                     let r = &rows[ri];
-                    if(r.cells.len() > 0) {
-                        let hit = match(&r.cells[0]) {
+                    if(r.cells.len() > 0 and {
+                        match(&r.cells[0]) {
                             PatCell::Range(rlo, rhi) => *rlo <= *lo and { *rhi >= *hi },
                             PatCell::Wild => true,
                             _ => false
-                        };
-                        if(hit) {
-                            let mut nc = tail_cells(&r.cells, 0);
-                            append_tail_cells(&mut nc, &r.cells);
-                            Vec::push(
-                                &mut out_rows,
-                                PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-                            )
-                        };
-                    };
+                        }
+                    }) { push_wild_row(&mut out, r, 0) };
             };
             tail_tys(&mat.col_tys, &Vec::new()),
         CtorHead::SliceLen(len) =>
@@ -711,50 +568,43 @@ pub fn specialize_matrix(p: &Program, cx: &mut Cx, mat: &PatMatrix, head: &CtorH
                         match(&r.cells[0]) {
                             PatCell::Slice(pre, hr, suf) =>
                                 let min_l = pre.len() + suf.len();
-                                let ok = if(*hr) { min_l <= *len } else { min_l == *len };
-                                if(ok) {
-                                    let mut nc = tail_cells(&r.cells, *len);
+                                if(if(*hr) { min_l <= *len } else { min_l == *len }) {
+                                    let mut nc = Vec::with_capacity(*len + r.cells.len() - 1);
                                     for(0..pre.len()) { k => Vec::push(&mut nc, clone(&pre[k])) };
                                     for(0..*len - min_l) { _ => Vec::push(&mut nc, PatCell::Wild) };
                                     for(0..suf.len()) { k => Vec::push(&mut nc, clone(&suf[k])) };
-                                    append_tail_cells(&mut nc, &r.cells);
                                     Vec::push(
-                                        &mut out_rows,
-                                        PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
+                                        &mut out,
+                                        PatRow {
+                                            arm: r.arm,
+                                            guarded: r.guarded,
+                                            cells: with_tail_cells(nc, &r.cells)
+                                        }
                                     )
                                 };,
-                            PatCell::Wild =>
-                                let mut nc = tail_cells(&r.cells, *len);
-                                for(0..*len) { _ => Vec::push(&mut nc, PatCell::Wild) };
-                                append_tail_cells(&mut nc, &r.cells);
-                                Vec::push(
-                                    &mut out_rows,
-                                    PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-                                ),
+                            PatCell::Wild => push_wild_row(&mut out, r, *len),
                             _ => ()
                         }
                     };
             };
             tail_tys(&mat.col_tys, &pref)
     };
-    PatMatrix { rows: out_rows, col_tys: ntys }
+    PatMatrix { rows: out, col_tys: ntys }
 }
 
 pub fn default_matrix(mat: &PatMatrix) -> PatMatrix {
     let has_or = mat_has_col0_or(&mat.rows);
     let expanded = if(has_or) { expand_rows_col0(&mat.rows) } else { Vec::new() };
     let rows = if(has_or) { &expanded } else { &mat.rows };
-    let mut out_rows: Vec<PatRow> = Vec::new();
+    let mut out: Vec<PatRow> = Vec::new();
     for(0..rows.len()) {
         ri =>
             let r = &rows[ri];
             if(r.cells.len() > 0 and { cell_is_wild(&r.cells[0]) }) {
-                let mut nc = tail_cells(&r.cells, 0);
-                append_tail_cells(&mut nc, &r.cells);
-                Vec::push(&mut out_rows, PatRow { arm: r.arm, guarded: r.guarded, cells: nc })
+                push_wild_row(&mut out, r, 0)
             };
     };
-    PatMatrix { rows: out_rows, col_tys: tail_tys(&mat.col_tys, &Vec::new()) }
+    PatMatrix { rows: out, col_tys: tail_tys(&mat.col_tys, &Vec::new()) }
 }
 
 // ---------------------------------------------------------------- usefulness & witness generation
@@ -765,7 +615,6 @@ fn prepend_witness(first: Witness, rest: &Vec<Witness>, skip: usize) -> Vec<Witn
     for(skip..rest.len()) { i => Vec::push(&mut out, clone(&rest[i])) };
     out
 }
-
 fn take_witnesses(ws: &Vec<Witness>, count: usize) -> Vec<Witness> {
     map_n(count) { i => if(i < ws.len()) { clone(&ws[i]) } else { Witness::Wild } }
 }
@@ -787,7 +636,6 @@ fn witness_from_cell(c: &PatCell) -> Witness {
         _ => Witness::Wild
     }
 }
-
 fn witness_to_cell(w: &Witness) -> PatCell {
     match(w) {
         Witness::Wild => PatCell::Wild,
@@ -797,6 +645,21 @@ fn witness_to_cell(w: &Witness) -> PatCell {
             PatCell::Slice(map_n(ws.len()) { i => witness_to_cell(&ws[i]) }, *more, Vec::new())
     }
 }
+
+fn spec_witness(
+    p: &Program,
+    cx: &mut Cx,
+    mat: &PatMatrix,
+    row: &Vec<PatCell>,
+    head: &CtorHead,
+    pref: Vec<PatCell>,
+    depth: usize
+) -> Option<Vec<Witness>> {
+    let smat = specialize_matrix(p, cx, mat, head);
+    let nrow = with_tail_cells(pref, row);
+    find_witness(p, cx, &smat, &nrow, depth + 1)
+}
+fn wild_pref(n: usize) -> Vec<PatCell> { map_n(n) { _ => PatCell::Wild } }
 
 pub fn find_witness(
     p: &Program,
@@ -823,65 +686,47 @@ pub fn find_witness(
         PatCell::Or(alts) =>
             for(0..alts.len()) {
                 ai =>
-                    let mut nrow = Vec::with_capacity(row.len());
-                    Vec::push(&mut nrow, clone(&alts[ai]));
-                    append_tail_cells(&mut nrow, row);
+                    let nrow = with_tail_cells(Vec::from_array([clone(&alts[ai])]), row);
                     if(find_witness(p, cx, mat, &nrow, depth + 1)) {
                         w => return(Some(w), @find_witness)
                     };
             };
             None,
         PatCell::Ctor(c, args) =>
-            let fts = ctor_sub_tys(p, cx, *c, b0);
-            let ar = fts.len();
-            let smat = specialize_matrix(p, cx, mat, &CtorHead::Ctor(*c, ar));
-            let mut nrow = tail_cells(row, ar);
-            for(0..ar) {
-                k =>
-                    Vec::push(
-                        &mut nrow,
-                        if(k < args.len()) { clone(&args[k]) } else { PatCell::Wild }
-                    )
+            let ar = ctor_sub_tys(p, cx, *c, b0).len();
+            let pref = map_n(ar) {
+                k => if(k < args.len()) { clone(&args[k]) } else { PatCell::Wild }
             };
-            append_tail_cells(&mut nrow, row);
-            match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+            match(spec_witness(p, cx, mat, row, &CtorHead::Ctor(*c, ar), pref, depth)) {
                 Some(w) => Some(prepend_witness(Witness::Ctor(*c, take_witnesses(&w, ar)), &w, ar)),
                 None => None
             },
         PatCell::Tuple(args) =>
             let ar = args.len();
-            let smat = specialize_matrix(p, cx, mat, &CtorHead::Tuple(ar));
-            let mut nrow = tail_cells(row, ar);
-            for(0..ar) { k => Vec::push(&mut nrow, clone(&args[k])) };
-            append_tail_cells(&mut nrow, row);
-            match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+            match(spec_witness(p, cx, mat, row, &CtorHead::Tuple(ar), clone(args), depth)) {
                 Some(w) => Some(prepend_witness(Witness::Tuple(take_witnesses(&w, ar)), &w, ar)),
                 None => None
             },
         PatCell::Lit(s) =>
-            let smat = specialize_matrix(p, cx, mat, &CtorHead::Lit(clone(s)));
-            let mut nrow = tail_cells(row, 0);
-            append_tail_cells(&mut nrow, row);
-            match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
-                Some(w) => Some(prepend_witness(Witness::Wild, &w, 0)),
-                None => None
+            match(spec_witness(p, cx, mat, row, &CtorHead::Lit(clone(s)), Vec::new(), depth)) {
+                Some(w) => Some(prepend_witness(Witness::Wild, &w, 0)), None => None
             },
         PatCell::Range(lo, hi) =>
-            let smat = specialize_matrix(p, cx, mat, &CtorHead::Range(*lo, *hi));
-            let mut nrow = tail_cells(row, 0);
-            append_tail_cells(&mut nrow, row);
-            match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
-                Some(w) => Some(prepend_witness(Witness::Wild, &w, 0)),
-                None => None
+            match(spec_witness(p, cx, mat, row, &CtorHead::Range(*lo, *hi), Vec::new(), depth)) {
+                Some(w) => Some(prepend_witness(Witness::Wild, &w, 0)), None => None
             },
         PatCell::Slice(pre, hr, suf) =>
             let min_l = pre.len() + suf.len();
             if(not(*hr)) {
-                let smat = specialize_matrix(p, cx, mat, &CtorHead::SliceLen(min_l));
-                let mut nrow = tail_cells(row, min_l);
-                for(0..pre.len()) { k => Vec::push(&mut nrow, clone(&pre[k])) };
-                append_tail_cells(&mut nrow, row);
-                match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+                match(spec_witness(
+                    p,
+                    cx,
+                    mat,
+                    row,
+                    &CtorHead::SliceLen(min_l),
+                    clone(pre),
+                    depth
+                )) {
                     Some(w) =>
                         Some(prepend_witness(
                             Witness::Slice(take_witnesses(&w, min_l), false),
@@ -893,17 +738,14 @@ pub fn find_witness(
             } else {
                 let m0 = mat_max_slice_len(&mat.rows);
                 let top = if(m0 > min_l) { m0 + 1 } else { min_l + 1 };
-                let count = if(top >= min_l) { top - min_l + 1 } else { 1 };
-                for(0..count) {
+                for(0..(if(top >= min_l) { top - min_l + 1 } else { 1 })) {
                     off =>
                         let len = min_l + off;
-                        let smat = specialize_matrix(p, cx, mat, &CtorHead::SliceLen(len));
-                        let mut nrow = tail_cells(row, len);
-                        for(0..pre.len()) { k => Vec::push(&mut nrow, clone(&pre[k])) };
-                        for(0..len - min_l) { _ => Vec::push(&mut nrow, PatCell::Wild) };
-                        for(0..suf.len()) { k => Vec::push(&mut nrow, clone(&suf[k])) };
-                        append_tail_cells(&mut nrow, row);
-                        if(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+                        let mut pref = Vec::with_capacity(len);
+                        for(0..pre.len()) { k => Vec::push(&mut pref, clone(&pre[k])) };
+                        for(0..len - min_l) { _ => Vec::push(&mut pref, PatCell::Wild) };
+                        for(0..suf.len()) { k => Vec::push(&mut pref, clone(&suf[k])) };
+                        if(spec_witness(p, cx, mat, row, &CtorHead::SliceLen(len), pref, depth)) {
                             w =>
                                 return(
                                     Some(prepend_witness(
@@ -921,54 +763,55 @@ pub fn find_witness(
             let tps = tuple_elems(&cx.s, b0);
             if(tps.len() > 0) {
                 let ar = tps.len();
-                let smat = specialize_matrix(p, cx, mat, &CtorHead::Tuple(ar));
-                let mut nrow = tail_cells(row, ar);
-                for(0..ar) { _ => Vec::push(&mut nrow, PatCell::Wild) };
-                append_tail_cells(&mut nrow, row);
-                match(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+                match(spec_witness(p, cx, mat, row, &CtorHead::Tuple(ar), wild_pref(ar), depth)) {
                     Some(w) =>
                         let elems = take_witnesses(&w, ar);
-                        let all_w = all_of(elems.len()) { i => witness_is_wild(&elems[i]) };
-                        let head_w = if(all_w) { Witness::Wild } else { Witness::Tuple(elems) };
-                        Some(prepend_witness(head_w, &w, ar)),
+                        let hw = if(all_of(elems.len()) { i => witness_is_wild(&elems[i]) }) {
+                            Witness::Wild
+                        } else { Witness::Tuple(elems) };
+                        Some(prepend_witness(hw, &w, ar)),
                     None => None
                 }
             } else if(slice_elem_ty(cx, b0).is_some() and { mat_has_slice(&mat.rows) }) {
                 let max_l = mat_max_slice_len(&mat.rows);
                 for(0..(max_l + 2)) {
-                    len =>
-                        let smat = specialize_matrix(p, cx, mat, &CtorHead::SliceLen(len));
-                        let mut nrow = tail_cells(row, len);
-                        for(0..len) { _ => Vec::push(&mut nrow, PatCell::Wild) };
-                        append_tail_cells(&mut nrow, row);
-                        if(find_witness(p, cx, &smat, &nrow, depth + 1)) {
-                            w =>
-                                return(
-                                    Some(prepend_witness(
-                                        Witness::Slice(take_witnesses(&w, len), len > max_l),
-                                        &w,
-                                        len
-                                    )),
-                                    @find_witness
-                                )
-                        };
+                    len => if(spec_witness(
+                        p,
+                        cx,
+                        mat,
+                        row,
+                        &CtorHead::SliceLen(len),
+                        wild_pref(len),
+                        depth
+                    )) {
+                        w =>
+                            return(
+                                Some(prepend_witness(
+                                    Witness::Slice(take_witnesses(&w, len), len > max_l),
+                                    &w,
+                                    len
+                                )),
+                                @find_witness
+                            )
+                    };
                 };
                 None
             } else {
                 let cs = enum_ctors_of(p, cx, t0);
-                let complete = cs.len() > 0
-                    and { all_of(cs.len()) { ci => mat_has_ctor(&mat.rows, cs[ci]) } };
-                if(complete) {
+                if(cs.len() > 0
+                    and { all_of(cs.len()) { ci => mat_has_ctor(&mat.rows, cs[ci]) } }) {
                     for(0..cs.len()) {
                         ci =>
-                            let c = cs[ci];
-                            let fts = ctor_sub_tys(p, cx, c, b0);
-                            let ar = fts.len();
-                            let smat = specialize_matrix(p, cx, mat, &CtorHead::Ctor(c, ar));
-                            let mut nrow = tail_cells(row, ar);
-                            for(0..ar) { _ => Vec::push(&mut nrow, PatCell::Wild) };
-                            append_tail_cells(&mut nrow, row);
-                            if(find_witness(p, cx, &smat, &nrow, depth + 1)) {
+                            let (c, ar) = (cs[ci], ctor_sub_tys(p, cx, cs[ci], b0).len());
+                            if(spec_witness(
+                                p,
+                                cx,
+                                mat,
+                                row,
+                                &CtorHead::Ctor(c, ar),
+                                wild_pref(ar),
+                                depth
+                            )) {
                                 w =>
                                     return(
                                         Some(prepend_witness(
@@ -983,23 +826,25 @@ pub fn find_witness(
                     None
                 } else {
                     let dmat = default_matrix(mat);
-                    let mut nrow = tail_cells(row, 0);
-                    append_tail_cells(&mut nrow, row);
+                    let nrow = with_tail_cells(Vec::new(), row);
                     match(find_witness(p, cx, &dmat, &nrow, depth + 1)) {
                         None => None,
                         Some(w) =>
-                            let head_w = if(cs.len() > 0 and { mat_has_any_ctor(&mat.rows) }) {
+                            let hw = if(cs.len() > 0 and { mat_has_any_ctor(&mat.rows) }) {
                                 match(find_idx(cs.len()) {
                                     ci => not(mat_has_ctor(&mat.rows, cs[ci]))
                                 }) {
                                     Some(ci) =>
-                                        let c = cs[ci];
-                                        let ar = ctor_sub_tys(p, cx, c, b0).len();
-                                        Witness::Ctor(c, map_n(ar) { _ => Witness::Wild }),
+                                        Witness::Ctor(
+                                            cs[ci],
+                                            map_n(ctor_sub_tys(p, cx, cs[ci], b0).len()) {
+                                                _ => Witness::Wild
+                                            }
+                                        ),
                                     None => Witness::Wild
                                 }
                             } else { Witness::Wild };
-                            Some(prepend_witness(head_w, &w, 0))
+                            Some(prepend_witness(hw, &w, 0))
                     }
                 }
             }
@@ -1018,21 +863,22 @@ pub fn find_missing_witnesses(
 ) -> Vec<Witness> {
     let mut out: Vec<Witness> = Vec::new();
     if(max_count == 0 or { mat.col_tys.len() == 0 }) { return(out, @find_missing_witnesses) };
-    let wild = map_n(mat.col_tys.len()) { _ => PatCell::Wild };
+    let wild = wild_pref(mat.col_tys.len());
     if(max_count == 1) {
         if(find_witness(p, cx, mat, &wild, 0)) {
             ws => if(ws.len() > 0) { Vec::push(&mut out, clone(&ws[0])) };
         };
         return(out, @find_missing_witnesses)
     };
-    let mut work = PatMatrix { rows: clone(&mat.rows), col_tys: clone(&mat.col_tys) };
-    let mut go = true;
+    let (mut work, mut go) = (
+        PatMatrix { rows: clone(&mat.rows), col_tys: clone(&mat.col_tys) },
+        true
+    );
     while({ go and { out.len() < max_count } }) {
         match(find_witness(p, cx, &work, &wild, 0)) {
             None => go = false,
             Some(ws) =>
-                if(ws.len() == 0) { go = false }
-                else {
+                if(ws.len() == 0) { go = false } else {
                     let is_w = witness_is_wild(&ws[0]);
                     Vec::push(&mut out, clone(&ws[0]));
                     if(is_w) { go = false }
@@ -1059,6 +905,23 @@ fn is_unit_ty(s: &Store, t: usize) -> Bool {
     m.k == T_TUPLE and { m.n == 0 }
 }
 
+fn format_wlist(
+    p: &Program,
+    cx: &mut Cx,
+    ws: &Vec<Witness>,
+    tys: &Vec<usize>,
+    uniform: usize,
+    out: &mut String
+) {
+    for(0..ws.len()) {
+        i =>
+            if(i > 0) { out.push_str(", ") };
+            let et = if(uniform != NONE) { uniform }
+            else if(i < tys.len()) { tys[i] } else { NONE };
+            out.push_str(format_witness(p, cx, &ws[i], et).as_str())
+    }
+}
+
 pub fn format_witness(p: &Program, cx: &mut Cx, w: &Witness, ty: usize) -> String {
     let base = if(ty != NONE) { strip_refs(&cx.s, ty) } else { NONE };
     match(w) {
@@ -1066,29 +929,15 @@ pub fn format_witness(p: &Program, cx: &mut Cx, w: &Witness, ty: usize) -> Strin
         Witness::Tuple(ws) =>
             let elems = tuple_elems(&cx.s, base);
             let mut out = String::from("(");
-            for(0..ws.len()) {
-                i =>
-                    if(i > 0) { out.push_str(", ") };
-                    let et = if(i < elems.len()) { elems[i] } else { NONE };
-                    out.push_str(format_witness(p, cx, &ws[i], et).as_str())
-            };
+            format_wlist(p, cx, ws, &elems, NONE, &mut out);
             if(ws.len() == 1) { out.push_str(",") };
-            out.push_str(")");
-            out,
+            out.push_str(")"); out,
         Witness::Slice(ws, more) =>
-            let elem_ty = slice_elem_ty(cx, base) else { NONE };
+            let (elem_ty, empty) = (slice_elem_ty(cx, base) else { NONE }, Vec::new());
             let mut out = String::from("[");
-            for(0..ws.len()) {
-                i =>
-                    if(i > 0) { out.push_str(", ") };
-                    out.push_str(format_witness(p, cx, &ws[i], elem_ty).as_str())
-            };
-            if(*more) {
-                if(ws.len() > 0) { out.push_str(", ") };
-                out.push_str("..")
-            };
-            out.push_str("]");
-            out,
+            format_wlist(p, cx, ws, &empty, elem_ty, &mut out);
+            if(*more) { if(ws.len() > 0) { out.push_str(", ") }; out.push_str("..") };
+            out.push_str("]"); out,
         Witness::Ctor(c, ws) =>
             let cname = p.decls[*c].name.as_str();
             if(base != NONE and { cx.s.nodes[base].k == T_CON }
@@ -1110,199 +959,11 @@ pub fn format_witness(p: &Program, cx: &mut Cx, w: &Witness, ty: usize) -> Strin
                     }
                 };
             };
-            if(ws.len() == 0) { String::from(cname) }
-            else {
+            if(ws.len() == 0) { String::from(cname) } else {
                 let fts = ctor_sub_tys(p, cx, *c, base);
-                let mut out = String::from(cname);
-                out.push_str("(");
-                for(0..ws.len()) {
-                    i =>
-                        if(i > 0) { out.push_str(", ") };
-                        let ft = if(i < fts.len()) { fts[i] } else { NONE };
-                        out.push_str(format_witness(p, cx, &ws[i], ft).as_str())
-                };
-                out.push_str(")");
-                out
+                let mut out = String::from(cname) + "(";
+                format_wlist(p, cx, ws, &fts, NONE, &mut out);
+                out.push_str(")"); out
             }
     }
-}
-
-// ---------------------------------------------------------------- Maranget decision-tree compiler
-
-fn dt_push(nodes: &mut Vec<DtNode>, nd: DtNode) -> usize {
-    Vec::push(nodes, nd);
-    nodes.len() - 1
-}
-
-fn extend_path(base: &AccessPath, step: PathStep) -> AccessPath {
-    let mut steps = Vec::with_capacity(base.steps.len() + 1);
-    for(0..base.steps.len()) { i => Vec::push(&mut steps, base.steps[i]) };
-    Vec::push(&mut steps, step);
-    AccessPath { root: base.root, steps: steps }
-}
-
-fn pick_split_col(mat: &PatMatrix) -> usize {
-    let ncols = mat.col_tys.len();
-    let (mut best_col, mut best_score) = (0usize, 0usize);
-    for(0..ncols) {
-        col =>
-            let mut score = 0usize;
-            let mut counting = true;
-            for(0..mat.rows.len()) {
-                ri =>
-                    if(counting and { col < mat.rows[ri].cells.len() }
-                        and { not(cell_is_wild(&mat.rows[ri].cells[col])) }) {
-                        score = score + 1
-                    } else { counting = false }
-            };
-            if(score > best_score) { best_score = score; best_col = col };
-    };
-    best_col
-}
-
-fn swap_col_to_front(mat: &PatMatrix, paths: &Vec<AccessPath>, col: usize) -> (
-    PatMatrix,
-    Vec<AccessPath>
-) {
-    if(col == 0) {
-        return(
-            (PatMatrix { rows: clone(&mat.rows), col_tys: clone(&mat.col_tys) }, clone(paths)),
-            @swap_col_to_front
-        )
-    };
-    let mut ntys = clone(&mat.col_tys);
-    let ty_c = ntys[col]; ntys[col] = ntys[0]; ntys[0] = ty_c;
-    let mut npaths = clone(paths);
-    let p_c = clone(&npaths[col]); npaths[col] = clone(&npaths[0]); npaths[0] = p_c;
-    let nrows = map_n(mat.rows.len()) {
-        ri =>
-            let r = &mat.rows[ri];
-            let mut nc = clone(&r.cells);
-            if(col < nc.len()) {
-                let tmp = clone(&nc[col]);
-                nc[col] = clone(&nc[0]);
-                nc[0] = tmp
-            };
-            PatRow { arm: r.arm, guarded: r.guarded, cells: nc }
-    };
-    (PatMatrix { rows: nrows, col_tys: ntys }, npaths)
-}
-
-fn push_unique_head(heads: &mut Vec<CtorHead>, h: CtorHead) {
-    if(not(any_of(heads.len()) { i => ctor_head_eq(&heads[i], &h) })) { Vec::push(heads, h) };
-}
-
-fn collect_col0_heads(p: &Program, cx: &mut Cx, rows: &Vec<PatRow>, b0: usize) -> Vec<CtorHead> {
-    let mut heads: Vec<CtorHead> = Vec::new();
-    for(0..rows.len()) {
-        ri =>
-            if(rows[ri].cells.len() > 0) {
-                match(&rows[ri].cells[0]) {
-                    PatCell::Ctor(c, _) =>
-                        let ar = ctor_sub_tys(p, cx, *c, b0).len();
-                        push_unique_head(&mut heads, CtorHead::Ctor(*c, ar)),
-                    PatCell::Tuple(args) =>
-                        push_unique_head(&mut heads, CtorHead::Tuple(args.len())),
-                    PatCell::Lit(s) => push_unique_head(&mut heads, CtorHead::Lit(clone(s))),
-                    PatCell::Range(lo, hi) =>
-                        push_unique_head(&mut heads, CtorHead::Range(*lo, *hi)),
-                    PatCell::Slice(pre, hr, suf) =>
-                        let min_l = pre.len() + suf.len();
-                        if(not(*hr)) { push_unique_head(&mut heads, CtorHead::SliceLen(min_l)) };,
-                    _ => ()
-                }
-            };
-    };
-    heads
-}
-
-fn compile_mat(
-    p: &Program,
-    cx: &mut Cx,
-    mat_in: &PatMatrix,
-    paths_in: &Vec<AccessPath>,
-    nodes: &mut Vec<DtNode>,
-    depth: usize
-) -> usize {
-    if(depth > 64 or { mat_in.rows.len() == 0 }) {
-        return(dt_push(nodes, DtNode::Fail), @compile_mat)
-    };
-    let r0 = &mat_in.rows[0];
-    if(all_of(r0.cells.len()) { i => cell_is_wild(&r0.cells[i]) }) {
-        if(not(r0.guarded)) { return(dt_push(nodes, DtNode::Leaf(r0.arm)), @compile_mat) };
-        let rest_rows = map_n(mat_in.rows.len() - 1) { i => clone(&mat_in.rows[i + 1]) };
-        let rest_mat = PatMatrix { rows: rest_rows, col_tys: clone(&mat_in.col_tys) };
-        let fallback = compile_mat(p, cx, &rest_mat, paths_in, nodes, depth + 1);
-        return(dt_push(nodes, DtNode::Guard(r0.arm, fallback)), @compile_mat)
-    };
-    let split = pick_split_col(mat_in);
-    let (swapped, paths) = swap_col_to_front(mat_in, paths_in, split);
-    let PatMatrix { rows: sw_rows, col_tys: sw_tys } = swapped;
-    let mat = if(mat_has_col0_or(&sw_rows)) {
-        PatMatrix { rows: expand_rows_col0(&sw_rows), col_tys: sw_tys }
-    } else { PatMatrix { rows: sw_rows, col_tys: sw_tys } };
-    let t0 = if(mat.col_tys.len() > 0) { mat.col_tys[0] } else { NONE };
-    let b0 = if(t0 != NONE) { strip_refs(&cx.s, t0) } else { NONE };
-    let p0 = clone(&paths[0]);
-    let heads = collect_col0_heads(p, cx, &mat.rows, b0);
-    if(heads.len() == 0) {
-        let dmat = default_matrix(&mat);
-        let dpaths = map_n(paths.len() - 1) { i => clone(&paths[i + 1]) };
-        return(compile_mat(p, cx, &dmat, &dpaths, nodes, depth + 1), @compile_mat)
-    };
-    // Direct projection for single-constructor tuples without emitting a redundant branch.
-    if(heads.len() == 1) {
-        match(&heads[0]) {
-            CtorHead::Tuple(ar) =>
-                let smat = specialize_matrix(p, cx, &mat, &heads[0]);
-                let mut npaths = Vec::with_capacity(*ar + paths.len() - 1);
-                for(0..*ar) { k => Vec::push(&mut npaths, extend_path(&p0, PathStep::Field(k))) };
-                for(1..paths.len()) { k => Vec::push(&mut npaths, clone(&paths[k])) };
-                return(compile_mat(p, cx, &smat, &npaths, nodes, depth + 1), @compile_mat),
-            _ => ()
-        }
-    };
-    let mut cases: Vec<SwitchCase> = Vec::with_capacity(heads.len());
-    for(0..heads.len()) {
-        hi =>
-            let h = &heads[hi];
-            let smat = specialize_matrix(p, cx, &mat, h);
-            let npaths = match(h) {
-                CtorHead::Ctor(_, ar) =>
-                    let mut np = Vec::with_capacity(*ar + paths.len() - 1);
-                    for(0..*ar) { k => Vec::push(&mut np, extend_path(&p0, PathStep::Field(k))) };
-                    for(1..paths.len()) { k => Vec::push(&mut np, clone(&paths[k])) };
-                    np,
-                CtorHead::Tuple(ar) =>
-                    let mut np = Vec::with_capacity(*ar + paths.len() - 1);
-                    for(0..*ar) { k => Vec::push(&mut np, extend_path(&p0, PathStep::Field(k))) };
-                    for(1..paths.len()) { k => Vec::push(&mut np, clone(&paths[k])) };
-                    np,
-                CtorHead::SliceLen(len) =>
-                    let mut np = Vec::with_capacity(*len + paths.len() - 1);
-                    for(0..*len) {
-                        k => Vec::push(&mut np, extend_path(&p0, PathStep::SliceElem(k)))
-                    };
-                    for(1..paths.len()) { k => Vec::push(&mut np, clone(&paths[k])) };
-                    np,
-                _ => map_n(paths.len() - 1) { i => clone(&paths[i + 1]) }
-            };
-            let child = compile_mat(p, cx, &smat, &npaths, nodes, depth + 1);
-            Vec::push(&mut cases, SwitchCase { head: clone(h), next: child })
-    };
-    let cs = enum_ctors_of(p, cx, t0);
-    let complete = cs.len() > 0 and { all_of(cs.len()) { ci => mat_has_ctor(&mat.rows, cs[ci]) } };
-    let def_node = if(complete) { NONE } else {
-        let dmat = default_matrix(&mat);
-        let dpaths = map_n(paths.len() - 1) { i => clone(&paths[i + 1]) };
-        compile_mat(p, cx, &dmat, &dpaths, nodes, depth + 1)
-    };
-    dt_push(nodes, DtNode::Switch(p0, cases, def_node))
-}
-
-pub fn compile_decision_tree(p: &Program, cx: &mut Cx, mat: &PatMatrix) -> DecisionTree {
-    let mut nodes: Vec<DtNode> = Vec::new();
-    let paths = map_n(mat.col_tys.len()) { i => AccessPath { root: i, steps: Vec::new() } };
-    let root = compile_mat(p, cx, mat, &paths, &mut nodes, 0);
-    DecisionTree { root: root, nodes: nodes }
 }

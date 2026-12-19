@@ -13,13 +13,15 @@ use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
 use crate::front::types::model::{Store, TrailVec, TrailMark, StoreMark, store_mark, store_commit,
-    store_rollback, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_PARAM, T_RIGID, T_LIFE, HRTB_LIFE};
+    store_rollback, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_RIGID, T_LIFE,
+    HRTB_LIFE};
 use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life,
     named_life, life_param, rigid, param, callable, effect, assoc, row_node, head_id, name_id, find,
-    subst, parts as ty_parts, scalar_name, index_of};
+    subst, parts as ty_parts, scalar_name, index_of, is_cons};
 
 pub enum Variance { Bivariant, Covariant, Contravariant, Invariant }
 impl Use<[0, *]> for Variance {}
+impl Clone for Variance { fn clone(self: &Variance) -> Variance { *self } }
 
 pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
 impl Use<[0, *]> for GParam {}
@@ -188,7 +190,14 @@ pub struct Cx {
     pub trait_methods: HashMap<usize, Vec<usize>>,
     pub own_fns_by_name: HashMap<String, Vec<usize>>,
     pub trait_by_name: HashMap<String, usize>,
-    pub decl_ref_flags: Vec<u8>
+    pub decl_ref_flags: Vec<u8>,
+    pub impls_by_head: HashMap<(usize, usize), Vec<usize>>,
+    pub blanket_impls: HashMap<usize, Vec<usize>>,
+    pub lang_ready: Bool,
+    pub lang_ts: usize, pub lang_ff: usize, pub lang_ffm: usize,
+    pub lang_fv: usize, pub lang_fvm: usize, pub lang_ffp: usize, pub lang_fvp: usize,
+    pub has_ct_fields: Bool,
+    pub decl_has_cb: Vec<u8>
 }
 
 pub struct Gx {
@@ -344,8 +353,34 @@ pub fn new_cx(p: &Program) -> Cx {
         trait_methods: trait_methods,
         own_fns_by_name: own_fns_by_name,
         trait_by_name: trait_by_name,
-        decl_ref_flags: Vec::new()
+        decl_ref_flags: Vec::new(),
+        impls_by_head: HashMap::new(),
+        blanket_impls: HashMap::new(),
+        lang_ready: false,
+        lang_ts: NONE, lang_ff: NONE, lang_ffm: NONE,
+        lang_fv: NONE, lang_fvm: NONE, lang_ffp: NONE, lang_fvp: NONE,
+        has_ct_fields: false,
+        decl_has_cb: Vec::new()
     }
+}
+
+pub fn impl_head_key(s: &Store, ty: usize) -> Option<usize> {
+    let x = find(s, ty); let n = s.nodes[x];
+    if(n.k == T_CON) { if(is_cons(s, n)) { Some(NONE - 2) } else { Some(n.h) } }
+    else if(n.k == T_TUPLE) { Some(NONE - 2) }
+    else if(n.k == T_FN) { Some(NONE - 3) }
+    else if(n.k == T_REF) { Some(NONE - 4) }
+    else { None }
+}
+
+pub fn index_impl(cx: &mut Cx, tr: usize, index: usize) {
+    if(tr != NONE) {
+        HashMap::push_at(&mut cx.impls_of, tr, index);
+        match(impl_head_key(&cx.s, cx.impls[index].self_ty)) {
+            Some(hk) => HashMap::push_at(&mut cx.impls_by_head, (tr, hk), index),
+            None => HashMap::push_at(&mut cx.blanket_impls, tr, index)
+        }
+    };
 }
 
 pub struct CxSnapshot {
@@ -1787,71 +1822,59 @@ pub fn method_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
     HashMap::insert(&mut cx.sig_of, d, i); cx.sigs[i]
 }
 
-pub fn collect_lib_impls(p: &Program, cx: &mut Cx) -> Vec<(usize, String, usize)> {
-    let mut inh_log: Vec<(usize, String, usize)> = Vec::new();
-    let before = cx.errors.len();
+fn collect_impls_pass(
+    p: &Program, cx: &mut Cx, want_lib: Bool, mut inh_log: Option<&mut Vec<(usize, String, usize)>>
+) {
     for(0..p.modules.len()) { m => for(0..p.modules[m].items.len()) {
         i =>
             let it = p.modules[m].items[i];
-            if(p.files[it.file].library) {
+            if(if(want_lib) { p.files[it.file].library } else { not(p.files[it.file].library) }) {
                 let t = ftree(p, it.file);
                 let n = Tree::inner_item(t, it.node);
                 let nk = t.nodes[n].kind;
-                if(nk == Kind::Impl) { read_impl_log(p, cx, it.file, n, m, Some(&mut inh_log)) }
-                else {
-                    if(nk == Kind::Coerce) {
-                        if(Tree::name(t, n)) {
-                            tk =>
-                                let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk));
-                                if(d != NONE) { Vec::push(&mut cx.coercions, d) };
-                        };
+                if(nk == Kind::Impl) {
+                    read_impl_log(
+                        p,
+                        cx,
+                        it.file,
+                        n,
+                        m,
+                        match(inh_log.as_mut()) { Ok(lg) => Some(*lg), Err(_) => None }
+                    )
+                } else if(nk == Kind::Coerce) {
+                    if(Tree::name(t, n)) {
+                        tk =>
+                            let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk));
+                            if(d != NONE) { Vec::push(&mut cx.coercions, d) };
                     };
-                }
+                } else { () }
             };
-    } };
+    } }
+}
+fn prune_lib_errors(p: &Program, cx: &mut Cx, before: usize) {
     for((0..cx.errors.len() - before).rev()) {
         off =>
             let k = before + off;
             if(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) {
-                Vec::remove(&mut cx.errors, k);
-                ()
+                Vec::remove(&mut cx.errors, k); ()
             };
-    };
+    }
+}
+
+pub fn collect_lib_impls(p: &Program, cx: &mut Cx) -> Vec<(usize, String, usize)> {
+    let (mut inh_log, before) = (Vec::new(), cx.errors.len());
+    collect_impls_pass(p, cx, true, Some(&mut inh_log));
+    prune_lib_errors(p, cx, before);
     inh_log
 }
 
 pub fn collect_user_impls(p: &Program, cx: &mut Cx) {
-    for(0..p.modules.len()) { m => for(0..p.modules[m].items.len()) {
-        i =>
-            let it = p.modules[m].items[i];
-            if(not(p.files[it.file].library)) {
-                let t = ftree(p, it.file);
-                let n = Tree::inner_item(t, it.node);
-                let nk = t.nodes[n].kind;
-                if(nk == Kind::Impl) { read_impl_log(p, cx, it.file, n, m, None) }
-                else {
-                    if(nk == Kind::Coerce) {
-                        if(Tree::name(t, n)) {
-                            tk =>
-                                let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk));
-                                if(d != NONE) { Vec::push(&mut cx.coercions, d) };
-                        };
-                    };
-                }
-            };
-    } };
+    collect_impls_pass(p, cx, false, None);
     let before = cx.errors.len();
     cx.type_ctors = ctors_by_owner(p);
     nil_impls(p, cx);
     reflect_impls(p, cx);
-    for((0..cx.errors.len() - before).rev()) {
-        off =>
-            let k = before + off;
-            if(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) {
-                Vec::remove(&mut cx.errors, k);
-                ()
-            };
-    }
+    prune_lib_errors(p, cx, before)
 }
 
 pub fn collect_impls(p: &Program, cx: &mut Cx) {
@@ -1921,7 +1944,7 @@ fn written_impl(
             module: p.decls[tr].home
         }
     );
-    HashMap::push_at(&mut cx.impls_of, tr, index)
+    index_impl(cx, tr, index)
 }
 
 fn declared_types(p: &Program) -> Vec<usize> {
@@ -1966,7 +1989,7 @@ fn has_impl(cx: &Cx, tr: usize, d: usize) -> Bool {
 fn nil_impls(p: &Program, cx: &mut Cx) {
     let tr = library_trait(p, "NilRepresented");
     if(tr != NONE) {
-        let (ctors, types) = (ctors_by_owner(p), declared_types(p));
+        let (ctors, types) = (clone(&cx.type_ctors), declared_types(p));
         for(0..types.len()) {
             k =>
                 let d = types[k];
@@ -2031,9 +2054,13 @@ fn nothing(
 }
 
 fn reflect_impls(p: &Program, cx: &mut Cx) {
-    let tr = if(any_of(p.files.len()) {
-        k => p.files[k].tree.text.as_str().contains("std::reflect")
-    }) { library_trait(p, "std::reflect::Reflect") } else { NONE };
+    let tr0 = library_trait(p, "std::reflect::Reflect");
+    let tr = if(tr0 != NONE
+        and {
+            any_of(p.files.len()) { k => p.files[k].tree.text.as_str().contains("std::reflect") }
+        }) {
+        tr0
+    } else { NONE };
     if(tr != NONE) {
         let types = declared_types(p);
         for(0..types.len()) {
@@ -2343,7 +2370,7 @@ fn read_impl_log(
                         module: module
                     }
                 );
-                if(tr != NONE) { HashMap::push_at(&mut cx.impls_of, tr, index) };
+                index_impl(cx, tr, index);
                 each_kid(t, n) {
                     c =>
                         let ic = Tree::inner_item(t, c);

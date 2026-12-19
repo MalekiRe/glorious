@@ -1,203 +1,121 @@
-// The syntax tree of a source: every token (including whitespace/comments) as
-// a leaf, and flat pre-order nodes over token ranges `start..end` with subtree
-// node counts `size`. Reprinting all tokens reproduces the source byte for byte.
-
+// Lossless CST: every token as a leaf and flat pre-order nodes over token ranges `start..end`.
 use std::intrinsics::{int_and, int_or, int_shl, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
-use crate::front::lex::{Token, Kind as TokenKind, kind_code as tok_kind_code,
-    kind_from_code as tok_kind_from_code, is_trivia};
+use crate::front::lex::{Token, Kind as TK, kind_code as tk_code, kind_from_code as tk_from_code,
+    is_trivia};
 
 pub const TREE_NONE: usize = 1000000000000;
 
 pub enum Kind {
-    // File, errors, attributes, visibility, and top-level/member items.
-    File, Error, Attr, Visibility,
-    Fn, Struct, Enum, Variant, TupleFields, RecordFields, Field,
-    Trait, TraitType, TraitConst, TraitFn,
-    Impl, ImplType, ImplConst,
-    Effect, EffectOp,
-    Use, UseTree, Mod, TypeAlias, Const, Let, Coerce, Fixity, Extern, ExternFn,
-    // Generics, bounds, and function signatures.
-    Generics, GenericParam, Where, WherePred, Bounds, Bound, Quantity, Pack, AssocArg,
-    Params, Param, RetType, EffectRow,
-    // Types (`PathType..=SpreadType`).
-    PathType, TypeArgs, RefType, TupleType, SliceType, ArrayType, FnType,
-    NeverType, HoleType, PtrType, QualifiedType, LifetimeType, NumberType, ForType, SpreadType,
-    // Blocks and statements.
-    Block, ArmBlock, Arm, LetStmt, DeferStmt, ExprStmt, AssignStmt,
-    // Expressions (`Literal..=SpreadExpr`, plus `Block` / `ArmBlock`).
-    Literal, NameExpr, ParenExpr, TupleExpr, ArrayExpr, RepeatExpr,
-    CallExpr, ArgList, IndexExpr, FieldExpr, BinaryExpr, PrefixExpr,
-    BorrowExpr, DerefExpr, AsExpr, IsExpr, TailExpr, MoveExpr, MoveBlock,
-    HandleExpr, ConstBlock, FnExpr, UnsafeBlock, LabelExpr, LabelScope,
-    QualifiedExpr, TypePathExpr, RecordExpr, RecordField, SpreadExpr,
-    // Patterns (`WildPat..=AtPat`).
-    WildPat,
-    NamePat,
-    CtorPat,
-    RecordPat,
-    TuplePat,
-    ArrayPat,
-    RestPat,
-    LitPat,
-    RefPat,
-    LetPat,
-    MutPat,
-    OrPat, RangePat, AtPat,
-    // Binary range expression (`a..b` / `a..=b`).
-    RangeExpr
+    File, Error, Attr, Visibility, Fn, Struct, Enum, Variant, TupleFields, RecordFields, Field,
+    Trait, TraitType, TraitConst, TraitFn, Impl, ImplType, ImplConst, Effect, EffectOp, Use,
+    UseTree, Mod, TypeAlias, Const, Let, Coerce, Fixity, Extern, ExternFn, Generics, GenericParam,
+    Where, WherePred, Bounds, Bound, Quantity, Pack, AssocArg, Params, Param, RetType, EffectRow,
+    PathType, TypeArgs, RefType, TupleType, SliceType, ArrayType, FnType, NeverType, HoleType,
+    PtrType, QualifiedType, LifetimeType, NumberType, ForType, SpreadType, Block, ArmBlock, Arm,
+    LetStmt, DeferStmt, ExprStmt, AssignStmt, Literal, NameExpr, ParenExpr, TupleExpr, ArrayExpr,
+    RepeatExpr, CallExpr, ArgList, IndexExpr, FieldExpr, BinaryExpr, PrefixExpr, BorrowExpr,
+    DerefExpr, AsExpr, IsExpr, TailExpr, MoveExpr, MoveBlock, HandleExpr, ConstBlock, FnExpr,
+    UnsafeBlock, LabelExpr, LabelScope, QualifiedExpr, TypePathExpr, RecordExpr, RecordField,
+    SpreadExpr, WildPat, NamePat, CtorPat, RecordPat, TuplePat, ArrayPat, RestPat, LitPat, RefPat,
+    LetPat, MutPat, OrPat, RangePat, AtPat, RangeExpr
 }
 impl Use<[0, *]> for Kind {}
 impl Eq for Kind { fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) } }
 
-// A number for each kind, from 0.
 pub fn kind_code(k: Kind) -> i64 {
     match(k) {
-        File => 0,
-        Error => 1,
-        Attr => 2,
-        Visibility => 3,
-        Fn => 4,
-        Struct => 5,
-        Enum => 6,
-        Variant => 7,
-        TupleFields => 8,
-        RecordFields => 9,
-        Field => 10,
-        Trait => 11,
-        TraitType => 12,
-        TraitConst => 13,
-        TraitFn => 14, Impl => 15, ImplType => 16, ImplConst => 17, Effect => 18, EffectOp => 19,
-        Use => 20, UseTree => 21, Mod => 22, TypeAlias => 23, Const => 24, Let => 25, Coerce => 26,
-        Fixity => 27, Extern => 28, ExternFn => 29, Generics => 30, GenericParam => 31, Where => 32,
-        WherePred => 33, Bounds => 34, Bound => 35, Quantity => 36, Pack => 37, AssocArg => 38,
-        Params => 39, Param => 40, RetType => 41, EffectRow => 42, PathType => 43, TypeArgs => 44,
-        RefType => 45,
-        TupleType => 46,
-        SliceType => 47,
-        ArrayType => 48,
-        FnType => 49,
-        NeverType => 50,
-        HoleType => 51, PtrType => 52, QualifiedType => 53, LifetimeType => 54, NumberType => 55,
-        ForType => 56, SpreadType => 57, Block => 58, ArmBlock => 59, Arm => 60, LetStmt => 61,
-        DeferStmt => 62,
-        ExprStmt => 63,
-        AssignStmt => 64,
-        Literal => 65,
-        NameExpr => 66,
-        ParenExpr => 67,
-        TupleExpr => 68,
-        ArrayExpr => 69,
-        RepeatExpr => 70,
-        CallExpr => 71,
-        ArgList => 72,
-        IndexExpr => 73,
-        FieldExpr => 74,
-        BinaryExpr => 75,
-        PrefixExpr => 76,
-        BorrowExpr => 77,
-        DerefExpr => 78,
-        AsExpr => 79,
-        IsExpr => 80,
-        TailExpr => 81,
-        MoveExpr => 82,
-        MoveBlock => 83,
-        HandleExpr => 84,
-        ConstBlock => 85,
+        File => 0, Error => 1, Attr => 2, Visibility => 3, Fn => 4, Struct => 5, Enum => 6,
+        Variant => 7, TupleFields => 8, RecordFields => 9, Field => 10, Trait => 11,
+        TraitType => 12, TraitConst => 13, TraitFn => 14, Impl => 15, ImplType => 16,
+        ImplConst => 17, Effect => 18, EffectOp => 19, Use => 20, UseTree => 21, Mod => 22,
+        TypeAlias => 23, Const => 24, Let => 25, Coerce => 26, Fixity => 27, Extern => 28,
+        ExternFn => 29, Generics => 30, GenericParam => 31, Where => 32, WherePred => 33,
+        Bounds => 34, Bound => 35, Quantity => 36, Pack => 37, AssocArg => 38, Params => 39,
+        Param => 40, RetType => 41, EffectRow => 42, PathType => 43, TypeArgs => 44,
+        RefType => 45, TupleType => 46, SliceType => 47, ArrayType => 48, FnType => 49,
+        NeverType => 50, HoleType => 51, PtrType => 52, QualifiedType => 53, LifetimeType => 54,
+        NumberType => 55, ForType => 56, SpreadType => 57, Block => 58, ArmBlock => 59, Arm => 60,
+        LetStmt => 61, DeferStmt => 62, ExprStmt => 63, AssignStmt => 64, Literal => 65,
+        NameExpr => 66, ParenExpr => 67, TupleExpr => 68, ArrayExpr => 69, RepeatExpr => 70,
+        CallExpr => 71, ArgList => 72, IndexExpr => 73, FieldExpr => 74, BinaryExpr => 75,
+        PrefixExpr => 76, BorrowExpr => 77, DerefExpr => 78, AsExpr => 79, IsExpr => 80,
+        TailExpr => 81, MoveExpr => 82, MoveBlock => 83, HandleExpr => 84, ConstBlock => 85,
         FnExpr => 86, UnsafeBlock => 87, LabelExpr => 88, LabelScope => 89, QualifiedExpr => 90,
         TypePathExpr => 91, RecordExpr => 92, RecordField => 93, SpreadExpr => 94, WildPat => 95,
-        NamePat => 96,
-        CtorPat => 97,
-        RecordPat => 98,
-        TuplePat => 99,
-        ArrayPat => 100,
-        RestPat => 101,
-        LitPat => 102,
-        RefPat => 103,
-        LetPat => 104,
-        MutPat => 105,
-        OrPat => 106,
-        RangePat => 107,
-        AtPat => 108,
-        RangeExpr => 109
+        NamePat => 96, CtorPat => 97, RecordPat => 98, TuplePat => 99, ArrayPat => 100,
+        RestPat => 101, LitPat => 102, RefPat => 103, LetPat => 104, MutPat => 105, OrPat => 106,
+        RangePat => 107, AtPat => 108, RangeExpr => 109
     }
 }
-
-// The kind's name, as written above.
 pub fn kind_name(k: Kind) -> &'static str {
     match(k) {
         File => "File", Error => "Error", Attr => "Attr", Visibility => "Visibility", Fn => "Fn",
         Struct => "Struct", Enum => "Enum", Variant => "Variant", TupleFields => "TupleFields",
-        RecordFields => "RecordFields",
-        Field => "Field",
-        Trait => "Trait",
-        TraitType => "TraitType",
-        TraitConst => "TraitConst", TraitFn => "TraitFn", Impl => "Impl", ImplType => "ImplType",
-        ImplConst => "ImplConst", Effect => "Effect", EffectOp => "EffectOp", Use => "Use",
-        UseTree => "UseTree",
-        Mod => "Mod",
-        TypeAlias => "TypeAlias",
-        Const => "Const",
-        Let => "Let",
-        Coerce => "Coerce", Fixity => "Fixity", Extern => "Extern", ExternFn => "ExternFn",
-        Generics => "Generics",
-        GenericParam => "GenericParam",
-        Where => "Where",
-        WherePred => "WherePred",
-        Bounds => "Bounds",
-        Bound => "Bound",
-        Quantity => "Quantity",
-        Pack => "Pack",
-        AssocArg => "AssocArg",
-        Params => "Params", Param => "Param", RetType => "RetType", EffectRow => "EffectRow",
-        PathType => "PathType",
-        TypeArgs => "TypeArgs",
-        RefType => "RefType",
-        TupleType => "TupleType",
-        SliceType => "SliceType",
-        ArrayType => "ArrayType",
-        FnType => "FnType",
-        NeverType => "NeverType",
+        RecordFields => "RecordFields", Field => "Field", Trait => "Trait",
+        TraitType => "TraitType", TraitConst => "TraitConst", TraitFn => "TraitFn", Impl => "Impl",
+        ImplType => "ImplType", ImplConst => "ImplConst", Effect => "Effect",
+        EffectOp => "EffectOp", Use => "Use", UseTree => "UseTree", Mod => "Mod",
+        TypeAlias => "TypeAlias", Const => "Const", Let => "Let", Coerce => "Coerce",
+        Fixity => "Fixity", Extern => "Extern", ExternFn => "ExternFn", Generics => "Generics",
+        GenericParam => "GenericParam", Where => "Where", WherePred => "WherePred",
+        Bounds => "Bounds", Bound => "Bound", Quantity => "Quantity", Pack => "Pack",
+        AssocArg => "AssocArg", Params => "Params", Param => "Param", RetType => "RetType",
+        EffectRow => "EffectRow", PathType => "PathType", TypeArgs => "TypeArgs",
+        RefType => "RefType", TupleType => "TupleType", SliceType => "SliceType",
+        ArrayType => "ArrayType", FnType => "FnType", NeverType => "NeverType",
         HoleType => "HoleType", PtrType => "PtrType", QualifiedType => "QualifiedType",
         LifetimeType => "LifetimeType", NumberType => "NumberType", ForType => "ForType",
         SpreadType => "SpreadType", Block => "Block", ArmBlock => "ArmBlock", Arm => "Arm",
-        LetStmt => "LetStmt",
-        DeferStmt => "DeferStmt",
-        ExprStmt => "ExprStmt",
-        AssignStmt => "AssignStmt",
-        Literal => "Literal",
-        NameExpr => "NameExpr",
-        ParenExpr => "ParenExpr",
-        TupleExpr => "TupleExpr",
-        ArrayExpr => "ArrayExpr",
-        RepeatExpr => "RepeatExpr",
-        CallExpr => "CallExpr",
-        ArgList => "ArgList",
+        LetStmt => "LetStmt", DeferStmt => "DeferStmt", ExprStmt => "ExprStmt",
+        AssignStmt => "AssignStmt", Literal => "Literal", NameExpr => "NameExpr",
+        ParenExpr => "ParenExpr", TupleExpr => "TupleExpr", ArrayExpr => "ArrayExpr",
+        RepeatExpr => "RepeatExpr", CallExpr => "CallExpr", ArgList => "ArgList",
         IndexExpr => "IndexExpr", FieldExpr => "FieldExpr", BinaryExpr => "BinaryExpr",
         PrefixExpr => "PrefixExpr", BorrowExpr => "BorrowExpr", DerefExpr => "DerefExpr",
         AsExpr => "AsExpr", IsExpr => "IsExpr", TailExpr => "TailExpr", MoveExpr => "MoveExpr",
-        MoveBlock => "MoveBlock",
-        HandleExpr => "HandleExpr",
-        ConstBlock => "ConstBlock",
-        FnExpr => "FnExpr",
-        UnsafeBlock => "UnsafeBlock", LabelExpr => "LabelExpr", LabelScope => "LabelScope",
-        QualifiedExpr => "QualifiedExpr",
-        TypePathExpr => "TypePathExpr",
-        RecordExpr => "RecordExpr",
-        RecordField => "RecordField",
-        SpreadExpr => "SpreadExpr",
-        WildPat => "WildPat",
-        NamePat => "NamePat",
-        CtorPat => "CtorPat",
-        RecordPat => "RecordPat",
-        TuplePat => "TuplePat",
-        ArrayPat => "ArrayPat",
-        RestPat => "RestPat",
-        LitPat => "LitPat",
-        RefPat => "RefPat",
-        LetPat => "LetPat",
-        MutPat => "MutPat",
-        OrPat => "OrPat", RangePat => "RangePat", AtPat => "AtPat", RangeExpr => "RangeExpr"
+        MoveBlock => "MoveBlock", HandleExpr => "HandleExpr", ConstBlock => "ConstBlock",
+        FnExpr => "FnExpr", UnsafeBlock => "UnsafeBlock", LabelExpr => "LabelExpr",
+        LabelScope => "LabelScope", QualifiedExpr => "QualifiedExpr",
+        TypePathExpr => "TypePathExpr", RecordExpr => "RecordExpr", RecordField => "RecordField",
+        SpreadExpr => "SpreadExpr", WildPat => "WildPat", NamePat => "NamePat",
+        CtorPat => "CtorPat", RecordPat => "RecordPat", TuplePat => "TuplePat",
+        ArrayPat => "ArrayPat", RestPat => "RestPat", LitPat => "LitPat", RefPat => "RefPat",
+        LetPat => "LetPat", MutPat => "MutPat", OrPat => "OrPat", RangePat => "RangePat",
+        AtPat => "AtPat", RangeExpr => "RangeExpr"
+    }
+}
+pub fn kind_from_code(c: u8) -> Kind {
+    match(c as i64) {
+        0 => Kind::File, 1 => Kind::Error, 2 => Kind::Attr, 3 => Kind::Visibility, 4 => Kind::Fn,
+        5 => Kind::Struct, 6 => Kind::Enum, 7 => Kind::Variant, 8 => Kind::TupleFields,
+        9 => Kind::RecordFields, 10 => Kind::Field, 11 => Kind::Trait, 12 => Kind::TraitType,
+        13 => Kind::TraitConst, 14 => Kind::TraitFn, 15 => Kind::Impl, 16 => Kind::ImplType,
+        17 => Kind::ImplConst, 18 => Kind::Effect, 19 => Kind::EffectOp, 20 => Kind::Use,
+        21 => Kind::UseTree, 22 => Kind::Mod, 23 => Kind::TypeAlias, 24 => Kind::Const,
+        25 => Kind::Let, 26 => Kind::Coerce, 27 => Kind::Fixity, 28 => Kind::Extern,
+        29 => Kind::ExternFn, 30 => Kind::Generics, 31 => Kind::GenericParam, 32 => Kind::Where,
+        33 => Kind::WherePred, 34 => Kind::Bounds, 35 => Kind::Bound, 36 => Kind::Quantity,
+        37 => Kind::Pack, 38 => Kind::AssocArg, 39 => Kind::Params, 40 => Kind::Param,
+        41 => Kind::RetType, 42 => Kind::EffectRow, 43 => Kind::PathType, 44 => Kind::TypeArgs,
+        45 => Kind::RefType, 46 => Kind::TupleType, 47 => Kind::SliceType, 48 => Kind::ArrayType,
+        49 => Kind::FnType, 50 => Kind::NeverType, 51 => Kind::HoleType, 52 => Kind::PtrType,
+        53 => Kind::QualifiedType, 54 => Kind::LifetimeType, 55 => Kind::NumberType,
+        56 => Kind::ForType, 57 => Kind::SpreadType, 58 => Kind::Block, 59 => Kind::ArmBlock,
+        60 => Kind::Arm, 61 => Kind::LetStmt, 62 => Kind::DeferStmt, 63 => Kind::ExprStmt,
+        64 => Kind::AssignStmt, 65 => Kind::Literal, 66 => Kind::NameExpr, 67 => Kind::ParenExpr,
+        68 => Kind::TupleExpr, 69 => Kind::ArrayExpr, 70 => Kind::RepeatExpr, 71 => Kind::CallExpr,
+        72 => Kind::ArgList, 73 => Kind::IndexExpr, 74 => Kind::FieldExpr, 75 => Kind::BinaryExpr,
+        76 => Kind::PrefixExpr, 77 => Kind::BorrowExpr, 78 => Kind::DerefExpr, 79 => Kind::AsExpr,
+        80 => Kind::IsExpr, 81 => Kind::TailExpr, 82 => Kind::MoveExpr, 83 => Kind::MoveBlock,
+        84 => Kind::HandleExpr, 85 => Kind::ConstBlock, 86 => Kind::FnExpr,
+        87 => Kind::UnsafeBlock, 88 => Kind::LabelExpr, 89 => Kind::LabelScope,
+        90 => Kind::QualifiedExpr, 91 => Kind::TypePathExpr, 92 => Kind::RecordExpr,
+        93 => Kind::RecordField, 94 => Kind::SpreadExpr, 95 => Kind::WildPat, 96 => Kind::NamePat,
+        97 => Kind::CtorPat, 98 => Kind::RecordPat, 99 => Kind::TuplePat, 100 => Kind::ArrayPat,
+        101 => Kind::RestPat, 102 => Kind::LitPat, 103 => Kind::RefPat, 104 => Kind::LetPat,
+        105 => Kind::MutPat, 106 => Kind::OrPat, 107 => Kind::RangePat, 108 => Kind::AtPat,
+        109 => Kind::RangeExpr, _ => Kind::Error
     }
 }
 
@@ -205,28 +123,21 @@ pub struct Node { pub kind: Kind, pub start: usize, pub end: usize, pub size: us
 impl Use<[0, *]> for Node {}
 pub struct Diag { pub start: usize, pub end: usize, pub message: String }
 pub struct Tree {
-    pub text: String,
-    pub tokens: Vec<Token>,
-    pub nodes: Vec<Node>,
-    pub parents: Vec<usize>,
-    pub diags: Vec<Diag>,
-    pub lines: Vec<usize>
+    pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>,
+    pub parents: Vec<usize>, pub diags: Vec<Diag>, pub lines: Vec<usize>
 }
 
 pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
-    let mut out = Vec::filled(nodes.len(), TREE_NONE);
-    let mut stk: Vec<(usize, usize)> = Vec::new();
-    for(0..nodes.len()) {
-        i =>
-            while({ stk.len() > 0 and { stk[stk.len() - 1].1 < i } }) { Vec::pop(&mut stk); () };
-            if(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
-            Vec::push(&mut stk, (i, i + nodes[i].size))
-    };
+    let (mut out, mut stk) = (Vec::filled(nodes.len(), TREE_NONE), Vec::with_capacity(64));
+    for(0..nodes.len()) { i =>
+        while({ stk.len() > 0 and { stk[stk.len() - 1].1 < i } }) { Vec::pop(&mut stk); () };
+        if(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
+        Vec::push(&mut stk, (i, i + nodes[i].size)) };
     out
 }
-
 pub fn compute_lines(text: &str) -> Vec<usize> {
-    let (src, mut out) = (text.as_bytes(), Vec::from_array([0]));
+    let src = text.as_bytes();
+    let mut out = Vec::with_capacity(src.len() / 40 + 4); Vec::push(&mut out, 0usize);
     for(0..src.len()) { i => if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) }; }; out
 }
 pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e
@@ -238,57 +149,48 @@ pub fn find_child<F, e: EffectRow>(t: &Tree, n: usize, pred: F) -> Option<usize>
 where F: Fn<(usize,), Output = Bool, Effects = e> {
     let (last, mut c) = (n + t.nodes[n].size, n + 1);
     while({ c <= last }) {
-        if(pred(c)) { return(Some(c), @find_child) };
-        c = c + 1 + t.nodes[c].size
+        if(pred(c)) { return(Some(c), @find_child) }; c = c + 1 + t.nodes[c].size
     };
     None
 }
 pub fn each_kid<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e
 where F: Fn<(usize,), Output = (), Effects = e> { each_child(t, n, f) }
 
-pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e
-where F: Fn<(usize,), Output = (), Effects = e> {
-    let node = t.nodes[n]; let (last, mut c, mut i) = (n + node.size, n + 1, node.start);
-    while({ i < node.end }) {
+pub fn find_own_tok<F, e: EffectRow>(t: &Tree, n: usize, pred: F) -> Option<usize> / e
+where F: Fn<(usize,), Output = Bool, Effects = e> {
+    let nd = t.nodes[n]; let (last, mut c, mut i) = (n + nd.size, n + 1, nd.start);
+    while({ i < nd.end }) {
         while({ c <= last and { t.nodes[c].end <= i } and { t.nodes[c].start <= i } }) {
             c = c + 1 + t.nodes[c].size
         };
         if(c <= last and { t.nodes[c].start <= i } and { i < t.nodes[c].end }) {
-            i = t.nodes[c].end;
-            c = c + 1 + t.nodes[c].size
+            let cn = t.nodes[c]; i = cn.end; c = c + 1 + cn.size
+        } else {
+            if(not(is_trivia(t.tokens[i].kind)) and { pred(i) }) { return(Some(i), @find_own_tok) };
+            i = i + 1
         }
-        else { if(not(is_trivia(t.tokens[i].kind))) { f(i) }; i = i + 1 }
-    }
-}
-
-pub fn own_first_ident(t: &Tree, n: usize) -> usize {
-    let mut r = TREE_NONE;
-    each_own_tok(t, n) {
-        i => if(r == TREE_NONE and { t.tokens[i].kind == TokenKind::Ident }) { r = i };
     };
-    r
+    None
+}
+pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / e
+where F: Fn<(usize,), Output = (), Effects = e> { find_own_tok(t, n) { i => f(i); false }; () }
+pub fn own_first_ident(t: &Tree, n: usize) -> usize {
+    find_own_tok(t, n) { i => t.tokens[i].kind == TK::Ident } else { TREE_NONE }
 }
 pub fn own_last_ident(t: &Tree, n: usize) -> usize {
     let mut r = TREE_NONE;
-    each_own_tok(t, n) { i => if(t.tokens[i].kind == TokenKind::Ident) { r = i }; };
-    r
+    each_own_tok(t, n) { i => if(t.tokens[i].kind == TK::Ident) { r = i }; }; r
 }
 pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool {
-    let mut h = false;
-    each_own_tok(t, n) { i => if(not(h) and { Tree::token_text(t, i) == s }) { h = true }; };
-    h
+    find_own_tok(t, n) { i => Tree::token_text(t, i) == s }.is_some()
 }
 pub fn own_token_after(t: &Tree, n: usize, marker: &str) -> usize {
-    let (mut seen, mut r) = (false, TREE_NONE);
-    each_own_tok(t, n) {
+    let mut seen = false;
+    find_own_tok(t, n) {
         i =>
-            if(seen and { r == TREE_NONE }) { r = i } else {
-                if(Tree::token_text(t, i) == marker) { seen = true };
-            }
-    };
-    r
+            if(seen) { true } else { if(Tree::token_text(t, i) == marker) { seen = true }; false }
+    } else { TREE_NONE }
 }
-
 pub fn first_expr_kid(t: &Tree, n: usize) -> usize {
     find_child(t, n) { c => is_expr(t.nodes[c].kind) } else { TREE_NONE }
 }
@@ -307,17 +209,14 @@ impl Tree {
     pub fn node(t: &Tree, n: usize) -> Node { t.nodes[n] }
     pub fn kind(t: &Tree, n: usize) -> Kind { t.nodes[n].kind }
     pub fn children(t: &Tree, n: usize) -> Vec<usize> {
-        let mut o = Vec::new();
-        each_child(t, n) { c => Vec::push(&mut o, c) };
-        o
+        let mut o = Vec::new(); each_child(t, n) { c => Vec::push(&mut o, c) }; o
     }
     pub fn child(t: &Tree, n: usize, k: Kind) -> Option<usize> {
         find_child(t, n) { c => t.nodes[c].kind == k }
     }
     pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> {
         let mut o = Vec::new();
-        each_child(t, n) { c => if(t.nodes[c].kind == k) { Vec::push(&mut o, c) }; };
-        o
+        each_child(t, n) { c => if(t.nodes[c].kind == k) { Vec::push(&mut o, c) }; }; o
     }
     pub fn nth_child(t: &Tree, n: usize, i: usize) -> Option<usize> {
         let (last, mut c, mut k) = (n + t.nodes[n].size, n + 1, 0);
@@ -325,118 +224,86 @@ impl Tree {
         if(c <= last) { Some(c) } else { None }
     }
     pub fn last_child(t: &Tree, n: usize) -> Option<usize> {
-        let mut r = None;
-        each_child(t, n) { c => r = Some(c) };
-        r
+        let mut r = None; each_child(t, n) { c => r = Some(c) }; r
     }
     pub fn parent(t: &Tree, n: usize) -> Option<usize> {
         if(n < t.parents.len() and { t.parents[n] != TREE_NONE }) { Some(t.parents[n]) }
         else { None }
     }
     pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> {
-        let mut o = Vec::new();
-        each_own_tok(t, n) { i => Vec::push(&mut o, i) };
-        o
+        let mut o = Vec::new(); each_own_tok(t, n) { i => Vec::push(&mut o, i) }; o
     }
     pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> {
-        let mut r = None;
-        each_own_tok(t, n) {
-            i => if(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) };
-        };
-        r
+        find_own_tok(t, n) { i => Tree::token_text(t, i) == s }
     }
     pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str {
-        let tok = t.tokens[i];
-        t.text.as_str().slice(tok.start, tok.end)
+        let tok = t.tokens[i]; t.text.as_str().slice(tok.start, tok.end)
     }
     pub fn binary_op_text<'a>(t: &'a Tree, i: usize) -> &'a str {
         let a = Tree::token_text(t, i);
         if((a == "<" or { a == ">" }) and { i + 1 < t.tokens.len() }
-            and { t.tokens[i + 1].kind == TokenKind::Op } and { Tree::token_text(t, i + 1) == a }) {
+            and { t.tokens[i + 1].kind == TK::Op } and { Tree::token_text(t, i + 1) == a }) {
             if(a == "<") { "<<" } else { ">>" }
         } else { a }
     }
     pub fn span(t: &Tree, n: usize) -> (usize, usize) {
-        let node = t.nodes[n];
-        if(node.start < node.end) { (t.tokens[node.start].start, t.tokens[node.end - 1].end) }
-        else if(node.start < t.tokens.len()) { let s = t.tokens[node.start].start; (s, s) } else {
-            (t.text.len(), t.text.len())
-        }
+        let nd = t.nodes[n];
+        if(nd.start < nd.end) { (t.tokens[nd.start].start, t.tokens[nd.end - 1].end) }
+        else if(nd.start < t.tokens.len()) { let s = t.tokens[nd.start].start; (s, s) }
+        else { (t.text.len(), t.text.len()) }
     }
     pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str {
-        let (a, b) = Tree::span(t, n);
-        t.text.as_str().slice(a, b)
+        let (a, b) = Tree::span(t, n); t.text.as_str().slice(a, b)
     }
     pub fn reprint(t: &Tree) -> String {
         let mut o = String::with_capacity(t.text.len());
-        for(0..t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) };
-        o
+        for(0..t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o
     }
     pub fn items(t: &Tree) -> Vec<usize> { Tree::children(t, 0) }
     pub fn items_of(t: &Tree, n: usize) -> Vec<usize> {
-        if(n == 0) { Tree::children(t, 0) } else {
-            let mut o = Vec::new();
-            each_child(t, n) {
-                c => if(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) };
-            };
-            o
-        }
+        if(n == 0) { return(Tree::children(t, 0), @items_of) }; let mut o = Vec::new();
+        each_child(t, n) { c => if(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) }; };
+        o
     }
     pub fn inner_item(t: &Tree, n: usize) -> usize {
         if(t.nodes[n].kind == Kind::Attr) {
             if(Tree::last_child(t, n)) { c => tail Tree::inner_item(t, c) } else { n }
         } else { n }
     }
-    pub fn enclosing_parent(t: &Tree, n: usize) -> Option<usize> {
-        let mut cur = n;
-        loop {
-            match(Tree::parent(t, cur)) {
-                None => return(None, @enclosing_parent),
-                Some(p) =>
-                    if(t.nodes[p].kind == Kind::Attr) { cur = p }
-                    else { return(Some(p), @enclosing_parent) }
-            }
-        }
+    pub fn enclosing_parent(t: &Tree, mut n: usize) -> Option<usize> {
+        loop { match(Tree::parent(t, n)) {
+            None => return(None, @enclosing_parent),
+            Some(p) =>
+                if(t.nodes[p].kind == Kind::Attr) { n = p } else {
+                    return(Some(p), @enclosing_parent)
+                }
+        } }
     }
     pub fn is_pub(t: &Tree, n: usize) -> Bool { Tree::child(t, n, Kind::Visibility).is_some() }
-
-    // The token naming a declaration (after its keyword, or first own token).
     pub fn name(t: &Tree, n: usize) -> Option<usize> {
         let k = t.nodes[n].kind;
         let kw: Option<&'static str> = match(k) {
-            Kind::Fn => Some("fn"), Kind::TraitFn => Some("fn"), Kind::ExternFn => Some("fn"),
+            Kind::Fn | Kind::TraitFn | Kind::ExternFn => Some("fn"),
+            Kind::TypeAlias | Kind::TraitType | Kind::ImplType => Some("type"),
+            Kind::Const | Kind::TraitConst | Kind::ImplConst => Some("const"),
             Kind::Struct => Some("struct"),
             Kind::Enum => Some("enum"),
             Kind::Trait => Some("trait"),
-            Kind::Effect => Some("effect"),
-            Kind::Let => Some("let"),
-            Kind::Mod => Some("mod"),
-            Kind::Coerce => Some("coerce"),
-            Kind::TypeAlias => Some("type"),
-            Kind::TraitType => Some("type"),
-            Kind::ImplType => Some("type"),
-            Kind::Const => Some("const"),
-            Kind::TraitConst => Some("const"),
-            Kind::ImplConst => Some("const"),
-            _ => None
+            Kind::Effect => Some("effect"), Kind::Let => Some("let"), Kind::Mod => Some("mod"),
+            Kind::Coerce => Some("coerce"), _ => None
         };
         match(kw) {
             Some(w) =>
-                let tok = own_token_after(t, n, w);
-                if(tok != TREE_NONE) { Some(tok) } else { None },
+                let i = own_token_after(t, n, w);
+                if(i != TREE_NONE) { Some(i) } else { None },
             None =>
-                let (mut idx, mut skip, mut found) = (
-                    0,
-                    if(k == Kind::Fixity) { 2 } else { 0 },
-                    None
-                );
-                each_own_tok(t, n) {
+                let (mut idx, mut sk) = (0usize, if(k == Kind::Fixity) { 2usize } else { 0usize });
+                find_own_tok(t, n) {
                     i =>
                         if(idx == 0 and { k == Kind::GenericParam }
-                            and { Tree::token_text(t, i) == "const" }) { skip = 1 };
-                        if(idx == skip and { found.is_none() }) { found = Some(i) }; idx = idx + 1
-                };
-                found
+                            and { Tree::token_text(t, i) == "const" }) { sk = 1 };
+                        let h = idx == sk; idx = idx + 1; h
+                }
         }
     }
     pub fn name_text<'a>(t: &'a Tree, n: usize) -> &'a str {
@@ -465,420 +332,161 @@ impl Tree {
         Tree::child(t, r, Kind::EffectRow)
     }
     pub fn statements(t: &Tree, b: usize) -> Vec<usize> {
-        if(t.nodes[b].kind != Kind::Arm) { Tree::children(t, b) }
-        else {
-            let (arrow, mut o) = (Tree::own_token(t, b, "=>") else { 0 }, Vec::new());
-            each_child(t, b) { c => if(t.nodes[c].start > arrow) { Vec::push(&mut o, c) }; };
-            o
-        }
+        if(t.nodes[b].kind != Kind::Arm) { return(Tree::children(t, b), @statements) };
+        let (arrow, mut o) = (Tree::own_token(t, b, "=>") else { 0 }, Vec::new());
+        each_child(t, b) { c => if(t.nodes[c].start > arrow) { Vec::push(&mut o, c) }; }; o
     }
-    // O(log L) line and column lookup using `t.lines`.
     pub fn line_col_at(t: &Tree, at: usize) -> (usize, usize) {
-        let (src, mut lo, mut hi) = (t.text.as_bytes(), 0, t.lines.len());
+        let (src, mut lo, mut hi) = (t.text.as_bytes(), 0usize, t.lines.len());
         let to = if(at > src.len()) { src.len() } else { at };
         while({ lo + 1 < hi }) {
-            let mid = lo + (hi - lo) / 2;
-            if(t.lines[mid] <= to) { lo = mid } else { hi = mid }
+            let m = lo + (hi - lo) / 2; if(t.lines[m] <= to) { lo = m } else { hi = m }
         };
-        let mut col = 1;
-        for((if(lo < t.lines.len()) { t.lines[lo] } else { 0 })..to) {
-            i => let b = int(src[i]); if(b < 128 or { b >= 192 }) { col = col + 1 };
-        };
+        let mut col = 1usize;
+        for((if(lo < t.lines.len()) { t.lines[lo] } else { 0 })..to) { i =>
+            let b = int(src[i]); if(b < 128 or { b >= 192 }) { col = col + 1 }; };
         (lo + 1, col)
     }
 }
 
 pub fn is_expr(k: Kind) -> Bool {
-    let c = kind_code(k);
-    (c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) })
-        or { k == Kind::RangeExpr } or { k == Kind::Block } or { k == Kind::ArmBlock }
+    let c = kind_code(k); (c >= 65 and { c <= 94 }) or { c == 109 } or { c == 58 } or { c == 59 }
 }
-pub fn is_type(k: Kind) -> Bool {
-    let c = kind_code(k);
-    c >= kind_code(Kind::PathType) and { c <= kind_code(Kind::SpreadType) }
-}
-pub fn is_pattern(k: Kind) -> Bool {
-    let c = kind_code(k);
-    c >= kind_code(Kind::WildPat) and { c <= kind_code(Kind::AtPat) }
-}
-
-// 1-based line and UTF-8 character column at byte offset `at`.
+pub fn is_type(k: Kind) -> Bool { let c = kind_code(k); c >= 43 and { c <= 57 } }
+pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= 95 and { c <= 108 } }
 pub fn line_col(text: &str, at: usize) -> (usize, usize) {
-    let (src, mut line, mut col) = (text.as_bytes(), 1, 1);
-    for(0..(if(at > src.len()) { src.len() } else { at })) {
-        i =>
-            let b = int(src[i]);
-            if(b == 10) { line = line + 1; col = 1 } else {
-                if(b < 128 or { b >= 192 }) { col = col + 1 };
-            }
-    };
+    let (src, mut line, mut col) = (text.as_bytes(), 1usize, 1usize);
+    for(0..(if(at > src.len()) { src.len() } else { at })) { i =>
+        let b = int(src[i]);
+        if(b == 10) { line = line + 1; col = 1 }
+        else if(b < 128 or { b >= 192 }) { col = col + 1 } else { () } };
     (line, col)
 }
 
-// ---------------------------------------------------------------- Flat Binary CST Cache Codec (GAST01)
-
-pub fn kind_from_code(c: u8) -> Kind {
-    let tbl = [
-        Kind::File,
-        Kind::Error,
-        Kind::Attr,
-        Kind::Visibility,
-        Kind::Fn,
-        Kind::Struct,
-        Kind::Enum,
-        Kind::Variant,
-        Kind::TupleFields,
-        Kind::RecordFields,
-        Kind::Field,
-        Kind::Trait,
-        Kind::TraitType,
-        Kind::TraitConst,
-        Kind::TraitFn,
-        Kind::Impl,
-        Kind::ImplType,
-        Kind::ImplConst,
-        Kind::Effect,
-        Kind::EffectOp,
-        Kind::Use,
-        Kind::UseTree,
-        Kind::Mod,
-        Kind::TypeAlias,
-        Kind::Const,
-        Kind::Let,
-        Kind::Coerce,
-        Kind::Fixity,
-        Kind::Extern,
-        Kind::ExternFn,
-        Kind::Generics,
-        Kind::GenericParam,
-        Kind::Where,
-        Kind::WherePred,
-        Kind::Bounds,
-        Kind::Bound,
-        Kind::Quantity,
-        Kind::Pack,
-        Kind::AssocArg,
-        Kind::Params,
-        Kind::Param,
-        Kind::RetType,
-        Kind::EffectRow,
-        Kind::PathType,
-        Kind::TypeArgs,
-        Kind::RefType,
-        Kind::TupleType,
-        Kind::SliceType,
-        Kind::ArrayType,
-        Kind::FnType,
-        Kind::NeverType,
-        Kind::HoleType,
-        Kind::PtrType,
-        Kind::QualifiedType,
-        Kind::LifetimeType,
-        Kind::NumberType,
-        Kind::ForType,
-        Kind::SpreadType,
-        Kind::Block,
-        Kind::ArmBlock,
-        Kind::Arm,
-        Kind::LetStmt,
-        Kind::DeferStmt,
-        Kind::ExprStmt,
-        Kind::AssignStmt,
-        Kind::Literal,
-        Kind::NameExpr,
-        Kind::ParenExpr,
-        Kind::TupleExpr,
-        Kind::ArrayExpr,
-        Kind::RepeatExpr,
-        Kind::CallExpr,
-        Kind::ArgList,
-        Kind::IndexExpr,
-        Kind::FieldExpr,
-        Kind::BinaryExpr,
-        Kind::PrefixExpr,
-        Kind::BorrowExpr,
-        Kind::DerefExpr,
-        Kind::AsExpr,
-        Kind::IsExpr,
-        Kind::TailExpr,
-        Kind::MoveExpr,
-        Kind::MoveBlock,
-        Kind::HandleExpr,
-        Kind::ConstBlock,
-        Kind::FnExpr,
-        Kind::UnsafeBlock,
-        Kind::LabelExpr,
-        Kind::LabelScope,
-        Kind::QualifiedExpr,
-        Kind::TypePathExpr,
-        Kind::RecordExpr,
-        Kind::RecordField,
-        Kind::SpreadExpr,
-        Kind::WildPat,
-        Kind::NamePat,
-        Kind::CtorPat,
-        Kind::RecordPat,
-        Kind::TuplePat,
-        Kind::ArrayPat,
-        Kind::RestPat,
-        Kind::LitPat,
-        Kind::RefPat,
-        Kind::LetPat,
-        Kind::MutPat, Kind::OrPat, Kind::RangePat, Kind::AtPat, Kind::RangeExpr
-    ];
-    let idx = c as usize;
-    if(idx < 110) { tbl[idx] } else { Kind::Error }
-}
+// ---------------------------------------------------------------- GAST01 Binary CST Cache Codec
 
 fn c_put_u32(o: &mut Vec<u8>, v: usize) {
-    Vec::push(o, int_and(v, 255usize) as u8);
-    Vec::push(o, int_and(int_shr(v, 8usize), 255usize) as u8);
-    Vec::push(o, int_and(int_shr(v, 16usize), 255usize) as u8);
-    Vec::push(o, int_and(int_shr(v, 24usize), 255usize) as u8)
+    for(0..4) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as usize), 255usize) as u8) }
 }
-
 fn c_put_i64(o: &mut Vec<u8>, v: i64) {
     for(0..8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
 }
-
 fn c_get_u32(b: &Vec<u8>, p: usize) -> usize {
-    int_or(
-        int_or(b[p] as usize, int_shl(b[p + 1] as usize, 8usize)),
-        int_or(int_shl(b[p + 2] as usize, 16usize), int_shl(b[p + 3] as usize, 24usize))
-    )
+    let lo = int_or(b[p] as usize, int_shl(b[p + 1] as usize, 8usize));
+    int_or(lo, int_or(int_shl(b[p + 2] as usize, 16usize), int_shl(b[p + 3] as usize, 24usize)))
 }
-
 fn c_i64_eq(b: &Vec<u8>, p: usize, want: i64) -> Bool {
     all_of(8) { i => b[p + i] == int_and(int_shr(want, (i * 8) as i64), 255i64) as u8 }
 }
-
+fn hash_step(h1: i64, h2: i64, v: i64) -> (i64, i64) {
+    let a = int_wrapping_mul(int_xor(h1, v), 1099511628211i64);
+    (a, int_wrapping_mul(int_xor(h2, v), 6364136223846793005i64))
+}
+fn hash_bytes(mut h1: i64, mut h2: i64, bs: &[u8]) -> (i64, i64) {
+    for(0..bs.len()) { i => let (a, b) = hash_step(h1, h2, int(bs[i])); h1 = a; h2 = b }; (h1, h2)
+}
 pub fn ast_hash_text(s: &str) -> (i64, i64) {
-    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
-    let bs = s.as_bytes();
-    let (n, mut i) = (bs.len(), 0usize);
-    while({ i < n }) {
-        let b = int(bs[i]);
-        h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
-        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64);
-        i = i + 1
-    };
-    (h1, h2)
+    hash_bytes(1469598103934665603i64, 3735928559i64, s.as_bytes())
 }
-
 pub fn ast_hash_recs(recs: &Vec<String>) -> (i64, i64) {
-    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
-    h1 = int_wrapping_mul(int_xor(h1, recs.len() as i64), 1099511628211i64);
-    h2 = int_wrapping_mul(int_xor(h2, recs.len() as i64), 6364136223846793005i64);
-    for(0..recs.len()) {
-        i =>
-            let bs = recs[i].as_bytes();
-            for(0..bs.len()) {
-                j =>
-                    let b = int(bs[j]);
-                    h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
-                    h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
-            };
-            h1 = int_wrapping_mul(int_xor(h1, 255i64), 1099511628211i64);
-            h2 = int_wrapping_mul(int_xor(h2, 255i64), 6364136223846793005i64)
-    };
+    let (mut h1, mut h2) = hash_step(1469598103934665603i64, 3735928559i64, recs.len() as i64);
+    for(0..recs.len()) { i =>
+        let (a, b) = hash_bytes(h1, h2, recs[i].as_bytes());
+        let (c, d) = hash_step(a, b, 255i64); h1 = c; h2 = d };
     (h1, h2)
 }
-
 pub fn ast_hex(h1: i64, h2: i64) -> String {
-    let digits = "0123456789abcdef".as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(32);
-    let mut sh = 60i64;
-    while({ sh >= 0i64 }) {
-        Vec::push(&mut out, digits[int_and(int_shr(h1, sh), 15i64) as usize]);
-        sh = sh - 4i64
-    };
-    sh = 60i64;
-    while({ sh >= 0i64 }) {
-        Vec::push(&mut out, digits[int_and(int_shr(h2, sh), 15i64) as usize]);
-        sh = sh - 4i64
-    };
+    let (digits, hs, mut out) = ("0123456789abcdef".as_bytes(), [h1, h2], Vec::with_capacity(32));
+    for(0..2) { k =>
+        let mut sh = 60i64;
+        while({ sh >= 0i64 }) {
+            Vec::push(&mut out, digits[int_and(int_shr(hs[k], sh), 15i64) as usize]); sh = sh - 4i64
+        } };
     String::from_utf8(out) else { _ => String::from("0") }
 }
-
 pub fn encode_tree(t: &Tree, rec_h1: i64, rec_h2: i64) -> Option<Vec<u8>> {
     if(t.diags.len() > 0 or { t.text.len() > 100000000 }) { return(None, @encode_tree) };
-    let nt = t.tokens.len();
-    for(0usize..nt) {
-        i =>
-            if(t.tokens[i].kind == TokenKind::Bad) { return(None, @encode_tree) };
-    };
-    let (nn, nl) = (t.nodes.len(), t.lines.len());
+    let (nt, nn, nl) = (t.tokens.len(), t.nodes.len(), t.lines.len());
+    if(any_of(nt) { i => t.tokens[i].kind == TK::Bad }) { return(None, @encode_tree) };
     let mut out: Vec<u8> = Vec::with_capacity(36 + nt * 9 + nl * 4 + nn * 17);
-    Vec::push(&mut out, 71u8); Vec::push(&mut out, 65u8); Vec::push(&mut out, 83u8);
-    Vec::push(&mut out, 84u8); Vec::push(&mut out, 48u8); Vec::push(&mut out, 49u8);
-    Vec::push(&mut out, 1u8); Vec::push(&mut out, 0u8);
-    c_put_i64(&mut out, rec_h1);
-    c_put_i64(&mut out, rec_h2);
-    c_put_u32(&mut out, nt);
-    c_put_u32(&mut out, nn);
-    c_put_u32(&mut out, nl);
-    for(0usize..nt) {
-        i =>
-            let tk = t.tokens[i];
-            Vec::push(&mut out, tok_kind_code(tk.kind) as u8);
-            c_put_u32(&mut out, tk.start);
-            c_put_u32(&mut out, tk.end)
-    };
+    let hdr = [71u8, 65u8, 83u8, 84u8, 48u8, 49u8, 1u8, 0u8];
+    for(0..8) { i => Vec::push(&mut out, hdr[i]) };
+    c_put_i64(&mut out, rec_h1); c_put_i64(&mut out, rec_h2);
+    c_put_u32(&mut out, nt); c_put_u32(&mut out, nn); c_put_u32(&mut out, nl);
+    for(0usize..nt) { i =>
+        let tk = t.tokens[i]; Vec::push(&mut out, tk_code(tk.kind) as u8);
+        c_put_u32(&mut out, tk.start); c_put_u32(&mut out, tk.end) };
     for(0usize..nl) { i => c_put_u32(&mut out, t.lines[i]) };
-    for(0usize..nn) {
-        i =>
-            let nd = t.nodes[i];
-            Vec::push(&mut out, kind_code(nd.kind) as u8);
-            c_put_u32(&mut out, nd.start);
-            c_put_u32(&mut out, nd.end);
-            c_put_u32(&mut out, nd.size)
-    };
-    for(0usize..nn) {
-        i =>
-            let pa = t.parents[i];
-            c_put_u32(&mut out, if(pa == TREE_NONE) { 4294967295usize } else { pa })
-    };
+    for(0usize..nn) { i =>
+        let nd = t.nodes[i]; Vec::push(&mut out, kind_code(nd.kind) as u8);
+        c_put_u32(&mut out, nd.start); c_put_u32(&mut out, nd.end); c_put_u32(&mut out, nd.size) };
+    for(0usize..nn) { i =>
+        let pa = t.parents[i];
+        c_put_u32(&mut out, if(pa == TREE_NONE) { 4294967295usize } else { pa }) };
     Some(out)
 }
-
-fn ast_magic_ok(b: &Vec<u8>) -> Bool {
-    b.len() >= 36 and { b[0] == 71u8 } and { b[1] == 65u8 } and { b[2] == 83u8 }
-        and { b[3] == 84u8 } and { b[4] == 48u8 } and { b[5] == 49u8 }
+fn magic_at(b: &Vec<u8>, s: usize, bl: usize) -> Bool {
+    let m = [71u8, 65u8, 83u8, 84u8, 48u8, 49u8];
+    bl >= 36 and { all_of(6) { i => b[s + i] == m[i] } }
 }
-
-pub fn decode_tokens(b: &Vec<u8>) -> Option<Vec<Token>> {
-    if(not(ast_magic_ok(b))) { return(None, @decode_tokens) };
-    let nt = c_get_u32(b, 24);
-    if(b.len() < 36 + nt * 9) { return(None, @decode_tokens) };
+fn header_ok(b: &Vec<u8>, s: usize, bl: usize, h1: i64, h2: i64) -> Option<(usize, usize, usize)> {
+    let ok = magic_at(b, s, bl) and { c_i64_eq(b, s + 8, h1) } and { c_i64_eq(b, s + 16, h2) };
+    if(not(ok)) { return(None, @header_ok) };
+    let (nt, nn, nl) = (c_get_u32(b, s + 24), c_get_u32(b, s + 28), c_get_u32(b, s + 32));
+    if(bl == 36 + nt * 9 + nl * 4 + nn * 17) { Some((nt, nn, nl)) } else { None }
+}
+fn decode_toks_at(b: &Vec<u8>, mut p: usize, nt: usize) -> Vec<Token> {
     let mut toks: Vec<Token> = Vec::with_capacity(nt);
-    let (mut p, mut i) = (36usize, 0usize);
-    while({ i < nt }) {
-        let k = tok_kind_from_code(b[p]);
-        let s = c_get_u32(b, p + 1);
-        let e = c_get_u32(b, p + 5);
-        Vec::push(&mut toks, Token { kind: k, start: s, end: e, why: "" });
-        p = p + 9; i = i + 1
-    };
-    Some(toks)
+    for(0usize..nt) { _ =>
+        let (k, s, e) = (tk_from_code(b[p]), c_get_u32(b, p + 1), c_get_u32(b, p + 5));
+        Vec::push(&mut toks, Token { kind: k, start: s, end: e, why: "" }); p = p + 9 };
+    toks
 }
-
-pub fn decode_tree_with_toks(
-    text: String,
-    toks: Vec<Token>,
+fn decode_body_at(
+    tx: String,
+    ts: Vec<Token>,
     b: &Vec<u8>,
-    want_h1: i64,
-    want_h2: i64
+    mut p: usize,
+    nn: usize,
+    nl: usize
+) -> Tree {
+    let mut ls: Vec<usize> = Vec::with_capacity(nl);
+    let (mut nds, mut ps) = (Vec::with_capacity(nn), Vec::with_capacity(nn));
+    for(0usize..nl) { _ => Vec::push(&mut ls, c_get_u32(b, p)); p = p + 4 };
+    for(0usize..nn) { _ =>
+        let (k, s) = (kind_from_code(b[p]), c_get_u32(b, p + 1));
+        let (e, sz) = (c_get_u32(b, p + 5), c_get_u32(b, p + 9));
+        Vec::push(&mut nds, Node { kind: k, start: s, end: e, size: sz }); p = p + 13 };
+    for(0usize..nn) { _ =>
+        let pv = c_get_u32(b, p);
+        Vec::push(&mut ps, if(pv == 4294967295usize) { TREE_NONE } else { pv }); p = p + 4 };
+    Tree { text: tx, tokens: ts, nodes: nds, parents: ps, diags: Vec::new(), lines: ls }
+}
+pub fn decode_tokens(b: &Vec<u8>) -> Option<Vec<Token>> {
+    if(not(magic_at(b, 0, b.len()))) { return(None, @decode_tokens) }; let nt = c_get_u32(b, 24);
+    if(b.len() < 36 + nt * 9) { None } else { Some(decode_toks_at(b, 36, nt)) }
+}
+pub fn decode_tree_with_toks(
+    text: String, toks: Vec<Token>, b: &Vec<u8>, want_h1: i64, want_h2: i64
 ) -> Result<Tree, (String, Vec<Token>)> {
-    let ok = ast_magic_ok(b) and { c_i64_eq(b, 8, want_h1) } and { c_i64_eq(b, 16, want_h2) }
-        and {
-            let (nt, nn, nl) = (c_get_u32(b, 24), c_get_u32(b, 28), c_get_u32(b, 32));
-            nt == toks.len() and { b.len() == 36 + nt * 9 + nl * 4 + nn * 17 }
-        };
-    if(not(ok)) {
-        Err((text, toks))
-    } else {
-        let (nt, nn, nl) = (c_get_u32(b, 24), c_get_u32(b, 28), c_get_u32(b, 32));
-        let mut p = 36 + nt * 9;
-        let mut lines: Vec<usize> = Vec::with_capacity(nl);
-        for(0usize..nl) { _ => Vec::push(&mut lines, c_get_u32(b, p)); p = p + 4 };
-        let mut nodes: Vec<Node> = Vec::with_capacity(nn);
-        for(0usize..nn) {
-            _ =>
-                let k = kind_from_code(b[p]);
-                let s = c_get_u32(b, p + 1);
-                let e = c_get_u32(b, p + 5);
-                let sz = c_get_u32(b, p + 9);
-                Vec::push(&mut nodes, Node { kind: k, start: s, end: e, size: sz });
-                p = p + 13
-        };
-        let mut parents: Vec<usize> = Vec::with_capacity(nn);
-        for(0usize..nn) {
-            _ =>
-                let pv = c_get_u32(b, p);
-                Vec::push(&mut parents, if(pv == 4294967295usize) { TREE_NONE } else { pv });
-                p = p + 4
-        };
-        Ok(Tree {
-            text: text,
-            tokens: toks,
-            nodes: nodes,
-            parents: parents,
-            diags: Vec::new(),
-            lines: lines
-        })
+    match(header_ok(b, 0, b.len(), want_h1, want_h2)) {
+        Some((nt, nn, nl)) => if(nt == toks.len()) {
+            Ok(decode_body_at(text, toks, b, 36 + nt * 9, nn, nl))
+        } else { Err((text, toks)) },
+        None => Err((text, toks))
     }
 }
-
 pub fn decode_tree(text: String, b: &Vec<u8>, want_h1: i64, want_h2: i64) -> Result<Tree, String> {
     decode_tree_slice(text, b, 0usize, b.len(), want_h1, want_h2)
 }
-
 pub fn decode_tree_slice(
-    text: String,
-    b: &Vec<u8>,
-    start: usize,
-    end: usize,
-    want_h1: i64,
-    want_h2: i64
+    text: String, b: &Vec<u8>, start: usize, end: usize, want_h1: i64, want_h2: i64
 ) -> Result<Tree, String> {
-    let blen = if(end >= start and { end <= b.len() }) { end - start } else { 0usize };
-    let magic_ok = blen >= 36 and { b[start] == 71u8 } and { b[start + 1] == 65u8 }
-        and { b[start + 2] == 83u8 } and { b[start + 3] == 84u8 } and { b[start + 4] == 48u8 }
-        and { b[start + 5] == 49u8 };
-    let ok = magic_ok and { c_i64_eq(b, start + 8, want_h1) }
-        and { c_i64_eq(b, start + 16, want_h2) }
-        and {
-            let (nt, nn, nl) = (
-                c_get_u32(b, start + 24),
-                c_get_u32(b, start + 28),
-                c_get_u32(b, start + 32)
-            );
-            blen == 36 + nt * 9 + nl * 4 + nn * 17
-        };
-    if(not(ok)) {
-        Err(text)
-    } else {
-        let (nt, nn, nl) = (
-            c_get_u32(b, start + 24),
-            c_get_u32(b, start + 28),
-            c_get_u32(b, start + 32)
-        );
-        let mut p = start + 36;
-        let mut toks: Vec<Token> = Vec::with_capacity(nt);
-        for(0usize..nt) {
-            _ =>
-                let k = tok_kind_from_code(b[p]);
-                let s = c_get_u32(b, p + 1);
-                let e = c_get_u32(b, p + 5);
-                Vec::push(&mut toks, Token { kind: k, start: s, end: e, why: "" });
-                p = p + 9
-        };
-        let mut lines: Vec<usize> = Vec::with_capacity(nl);
-        for(0usize..nl) { _ => Vec::push(&mut lines, c_get_u32(b, p)); p = p + 4 };
-        let mut nodes: Vec<Node> = Vec::with_capacity(nn);
-        for(0usize..nn) {
-            _ =>
-                let k = kind_from_code(b[p]);
-                let s = c_get_u32(b, p + 1);
-                let e = c_get_u32(b, p + 5);
-                let sz = c_get_u32(b, p + 9);
-                Vec::push(&mut nodes, Node { kind: k, start: s, end: e, size: sz });
-                p = p + 13
-        };
-        let mut parents: Vec<usize> = Vec::with_capacity(nn);
-        for(0usize..nn) {
-            _ =>
-                let pv = c_get_u32(b, p);
-                Vec::push(&mut parents, if(pv == 4294967295usize) { TREE_NONE } else { pv });
-                p = p + 4
-        };
-        Ok(Tree {
-            text: text,
-            tokens: toks,
-            nodes: nodes,
-            parents: parents,
-            diags: Vec::new(),
-            lines: lines
-        })
+    let bl = if(end >= start and { end <= b.len() }) { end - start } else { 0usize };
+    match(header_ok(b, start, bl, want_h1, want_h2)) {
+        Some((nt, nn, nl)) =>
+            let toks = decode_toks_at(b, start + 36, nt);
+            Ok(decode_body_at(text, toks, b, start + 36 + nt * 9, nn, nl)),
+        None => Err(text)
     }
 }
