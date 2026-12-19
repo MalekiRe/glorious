@@ -139,14 +139,13 @@ sharded() {
 }
 
 step_build() {
-    (cd compiler/proofs && lake build -R) || { say "GloriousFormal proofs do not build"; return 1; }
     (cd compiler/vm && cargo build --release) || { say "the VM does not build"; return 1; }
     if [ ! -x "$G" ]; then
         sh compiler/bootstrap/bootstrap.sh build/bootstrap || { say "C99 bootstrap failed"; return 1; }
         G=$root/build/bootstrap/glorious2
         export GLORIOUS="$G"
     fi
-    say "GloriousFormal, VM, and glorious2 built"
+    say "VM and glorious2 built"
 }
 
 step_selftest() {

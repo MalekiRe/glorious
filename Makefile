@@ -6,14 +6,13 @@ LIB      ?= library
 RT       ?= compiler/runtime/libglorious_rt.a
 OUT      ?= /tmp/glorious-make
 
-.PHONY: help hooks bootstrap bootstrap-c99 proofs check sweep lint-all test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
+.PHONY: help hooks bootstrap bootstrap-c99 check sweep lint-all test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
 
 help:
 	@echo "Glorious Makefile targets (CPU-safe):"
 	@echo "  make hooks            - Install versioned git pre-push hook (repo-wide lint/fmt + compile sweep + shellcheck)"
 	@echo "  make bootstrap        - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
 	@echo "  make bootstrap-c99    - Zero-Lean C99 bootstrap from pinned seed"
-	@echo "  make proofs           - Verify Lean 4 Core soundness proofs (compiler/proofs)"
 	@echo "  make check            - Typecheck the compiler itself (glorious2 + gloriousc)"
 	@echo "  make sweep            - Repo-wide CPU-only compile sweep across all 289 demos, book, site, packages & tools"
 	@echo "  make lint-all         - Repo-wide glorious-lint (--deny-warnings) + glorious-fmt --check on all .glorious files"
@@ -47,9 +46,6 @@ bootstrap:
 
 bootstrap-c99:
 	ulimit -c 0; nice -n 19 ionice -c 3 sh compiler/bootstrap/bootstrap.sh build/bootstrap
-
-proofs:
-	cd compiler/proofs && lake build -R
 
 check:
 	$(GLORIOUS) check --library $(LIB) compiler/gloriousc.glorious

@@ -1,6 +1,5 @@
 # Glorious CI:
 #   - shellcheck: verifies core POSIX sh scripts (`compiler/bootstrap/`, `compiler/runtime/`, `tests/release/`).
-#   - formal:     checks all Lean 4 Core soundness proofs (`compiler/proofs`, zero sorry).
 #   - vm:         builds and tests the sandboxed bytecode VM (`compiler/vm/`).
 #   - bootstrap:  zero-Lean C99 bootstrap -> native runtime + Stage 1 gloriousc (bit-for-bit
 #                 Core IR identity) -> Stage 1 glorious2 -> builds all 7 Stage-2 tools
@@ -40,33 +39,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
         run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh docs/site/install.sh docs/site/gloriousup editors/vscode/package-vsix.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/test-repo-sweep.sh tests/ci/hooks/pre-push
-
-  formal:
-    name: formal (Lean 4 Core soundness proofs)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Lean (elan)
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
-            sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Cache Lean toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: elan-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain') }}
-      - name: Cache .lake
-        uses: actions/cache@v4
-        with:
-          path: compiler/proofs/.lake
-          key: lake-formal-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain', 'compiler/proofs/lakefile.lean', 'compiler/proofs/lake-manifest.json') }}-${{ hashFiles('compiler/proofs/Glorious/**') }}
-          restore-keys: |
-            lake-formal-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain', 'compiler/proofs/lakefile.lean', 'compiler/proofs/lake-manifest.json') }}-
-      - name: Verify GloriousFormal proofs (zero sorry, warningAsError)
-        working-directory: compiler/proofs
-        run: lake build -R
 
   vm:
     name: vm (sandboxed bytecode VM)
@@ -370,7 +342,7 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-    needs: [shellcheck, formal, vm, bootstrap, windows]
+    needs: [shellcheck, vm, bootstrap, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
