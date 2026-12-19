@@ -2070,11 +2070,48 @@ pub struct X86ShardPlan {
 }
 
 pub fn plan_x86_shards(sp: SProg, n_shards: usize, lib_mode: Bool) -> X86ShardPlan {
-    let ((rodata, static_offs), static_syms, nf) = (
-        build_rodata(&sp),
-        compute_static_syms(&sp),
-        sp.fns.len()
-    );
+    plan_x86_shards_opts(sp, n_shards, lib_mode, false)
+}
+
+pub fn plan_x86_shards_opts(
+    sp: SProg,
+    n_shards: usize,
+    lib_mode: Bool,
+    skip_hash: Bool
+) -> X86ShardPlan {
+    let ((rodata, static_offs), nf) = (build_rodata(&sp), sp.fns.len());
+    let k = if(nf == 0) { 0 }
+    else if(n_shards <= 1 or { nf < 128 }) { 1 } else if(n_shards > nf) { nf } else { n_shards };
+    let large = nf >= 2048;
+    if(skip_hash) {
+        let static_syms = map_n(sp.statics.len()) { i => "__gxs_" + i };
+        let fn_syms = map_n(nf) {
+            fi =>
+                let f = &sp.fns[fi];
+                if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) {
+                    clone(&f.export_sym)
+                } else { "__gx_" + fi }
+        };
+        let mut shard_fns: Vec<Vec<usize>> = map_n(k) { _ => Vec::with_capacity((nf + k - 1) / k) };
+        for(0..nf) { fi => Vec::push(&mut shard_fns[fi % k], fi) };
+        let shard_hashes = Vec::filled(k, (0i64, 0i64));
+        return(
+            X86ShardPlan {
+                sp: sp,
+                rodata: rodata,
+                static_offs: static_offs,
+                static_syms: static_syms,
+                fn_syms: fn_syms,
+                data_hash: (0i64, 0i64),
+                shard_fns: shard_fns,
+                shard_hashes: shard_hashes,
+                large: large,
+                lib_mode: lib_mode
+            },
+            @plan_x86_shards_opts
+        )
+    };
+    let static_syms = compute_static_syms(&sp);
     let h0 = base_hash_range_par(&sp, &static_syms, 0, nf);
     let h1 = refine_hash_range_par(&sp, &h0, 0, nf);
     let (mut fn_syms, mut used_syms): (Vec<String>, HashMap<String, usize>) = (
@@ -2114,8 +2151,6 @@ pub fn plan_x86_shards(sp: SProg, n_shards: usize, lib_mode: Bool) -> X86ShardPl
     if(has_c_main and { sp.main_fn < fn_syms.len() }) {
         sh_str(&mut dh, fn_syms[sp.main_fn].as_str())
     };
-    let k = if(nf == 0) { 0 }
-    else if(n_shards <= 1 or { nf < 128 }) { 1 } else if(n_shards > nf) { nf } else { n_shards };
     let mut raw_buckets: Vec<Vec<usize>> = map_n(k) { _ => Vec::new() };
     for(0..nf) {
         fi =>
@@ -2136,7 +2171,6 @@ pub fn plan_x86_shards(sp: SProg, n_shards: usize, lib_mode: Bool) -> X86ShardPl
                 Vec::push(&mut shard_fns, bk)
             };
     };
-    let large = nf >= 2048;
     let shard_hashes = if(shard_fns.len() >= 2 and { os_available_parallelism() > 1i64 }) {
         hash_shards_par_x86(&sp, &fn_syms, &static_syms, &shard_fns, large, 0, shard_fns.len())
     } else {

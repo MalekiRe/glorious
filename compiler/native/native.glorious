@@ -2509,8 +2509,9 @@ fn link_compiled_with_rt(
     if(use_x86) {
         let rt = String::from(rt_path);
         let mut obj_files: Vec<String> = Vec::new();
+        let mut temp_objs: Vec<String> = Vec::new();
         let (mut ssa_ms, mut cg_ms, mut hits, mut total_sh) = (0i64, 0i64, 0usize, 1usize);
-        if(no_cache or { compiled.program.fns.len() < 128 }) {
+        if(compiled.program.fns.len() < 128) {
             let (h1, h2) = if(no_cache) { (0i64, 0i64) } else { program_fingerprint(compiled) };
             let obj_path = if(no_cache) {
                 String::from(target) + ".o"
@@ -2537,27 +2538,37 @@ fn link_compiled_with_rt(
                         @link_compiled_with_rt(Err(String::from("glorious-build: cannot write .o")))
                 }
             };
+            if(no_cache) { Vec::push(&mut temp_objs, clone(&obj_path)) };
             Vec::push(&mut obj_files, obj_path)
         } else {
-            ensure_dir(obj_cache_root.as_str());
+            if(not(no_cache)) { ensure_dir(obj_cache_root.as_str()) };
             let x86_n = match(env(String::from("GLORIOUS_X86_SHARDS"))) {
                 Ok(Some(v)) => parse_pos_usize(v.as_str(), 32),
                 _ => 32
             };
-            let (mut plan, s_ms, h_ms) = plan_x86_native(compiled, x86_n, false) else {
+            let (mut plan, s_ms, h_ms) = plan_x86_native(compiled, x86_n, false, no_cache) else {
                 why => @link_compiled_with_rt(Err(why))
             };
             ssa_ms = s_ms;
             let t_cg0 = monotonic();
             let k = plan.shard_fns.len();
             total_sh = k + 1;
-            let data_path = obj_cache_root.as_str() + "/x86-d3-"
-                + hex_i64(plan.data_hash.0).as_str() + hex_i64(plan.data_hash.1).as_str() + ".o";
-            if(match(file_kind(clone(&data_path))) { Ok(_) => true, Err(_) => false }) {
+            let data_path = if(no_cache) {
+                String::from(target) + ".x86.d.o"
+            } else {
+                obj_cache_root.as_str() + "/x86-d3-" + hex_i64(plan.data_hash.0).as_str()
+                    + hex_i64(plan.data_hash.1).as_str() + ".o"
+            };
+            let dhit = not(no_cache)
+                and { match(file_kind(clone(&data_path))) { Ok(_) => true, Err(_) => false } };
+            if(dhit) {
                 hits = hits + 1
             } else {
                 let dobj = build_x86_data_obj(&plan);
-                match(write_file_atomic(clone(&data_path), dobj)) {
+                let wr = if(no_cache) { write_file(clone(&data_path), dobj) } else {
+                    write_file_atomic(clone(&data_path), dobj)
+                };
+                match(wr) {
                     Ok(_) => (),
                     Err(_) =>
                         @link_compiled_with_rt(Err(String::from(
@@ -2565,19 +2576,28 @@ fn link_compiled_with_rt(
                         )))
                 }
             };
+            if(no_cache) { Vec::push(&mut temp_objs, clone(&data_path)) };
             Vec::push(&mut obj_files, data_path);
             let mut shard_paths: Vec<String> = Vec::with_capacity(k);
             let mut miss_indices: Vec<usize> = Vec::new();
             for(0..k) {
                 si =>
                     let sh = plan.shard_hashes[si];
-                    let spath = obj_cache_root.as_str() + "/x86-s3-" + hex_i64(sh.0).as_str()
-                        + hex_i64(sh.1).as_str() + ".o";
-                    if(match(file_kind(clone(&spath))) { Ok(_) => true, Err(_) => false }) {
+                    let spath = if(no_cache) {
+                        String::from(target) + ".x86.s" + si + ".o"
+                    } else {
+                        obj_cache_root.as_str() + "/x86-s3-" + hex_i64(sh.0).as_str()
+                            + hex_i64(sh.1).as_str() + ".o"
+                    };
+                    if(not(no_cache)
+                        and {
+                            match(file_kind(clone(&spath))) { Ok(_) => true, Err(_) => false }
+                        }) {
                         hits = hits + 1
                     } else {
                         Vec::push(&mut miss_indices, si)
                     };
+                    if(no_cache) { Vec::push(&mut temp_objs, clone(&spath)) };
                     Vec::push(&mut shard_paths, clone(&spath));
                     Vec::push(&mut obj_files, spath)
             };
@@ -2588,7 +2608,10 @@ fn link_compiled_with_rt(
                 Vec::reverse(&mut built);
                 while({ built.len() > 0 }) { if(Vec::pop(&mut built)) {
                     (si, bytes) =>
-                        match(write_file_atomic(clone(&shard_paths[si]), bytes)) {
+                        let wr = if(no_cache) { write_file(clone(&shard_paths[si]), bytes) } else {
+                            write_file_atomic(clone(&shard_paths[si]), bytes)
+                        };
+                        match(wr) {
                             Ok(_) => (),
                             Err(_) =>
                                 @link_compiled_with_rt(Err(String::from(
@@ -2614,7 +2637,9 @@ fn link_compiled_with_rt(
         push_unique_flag(&mut cc, "-lpthread");
         push_unique_flag(&mut cc, "-ldl");
         push_unique_flag(&mut cc, "-lm");
-        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+        let link_res = run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new());
+        for(0..temp_objs.len()) { ti => let _ = remove_file(clone(&temp_objs[ti])); () };
+        match(link_res) {
             Ok(r) => if(r.code != 0i32) {
                 let e = String::from_utf8(clone(&r.stderr)) else {
                     _ => String::from("x86 link failed")

@@ -43,7 +43,7 @@ use crate::stage2::native::opt::{prepare_module_base};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
 use crate::stage2::x86::{X86ShardPlan, emit_x86_elf, emit_x86_native_elf, emit_x86_sprog,
-    plan_x86_shards, emit_x86_data_shard, emit_x86_code_shards};
+    plan_x86_shards, plan_x86_shards_opts, emit_x86_data_shard, emit_x86_code_shards};
 use crate::stage2::x86::elf::{write_elf64_meta_only_o};
 use crate::stage2::x86::meta::{build_auto_meta_bytes_backend};
 use crate::stage2::wasm::{emit_wasm_module};
@@ -1731,17 +1731,18 @@ pub fn emit_x86_native_timed(c: &mut Compiled, lib_mode: Bool) -> Result<(
     Ok((obj, (t1 - t0) / 1000000, (t2 - t1) / 1000000, (t3 - t2) / 1000000))
 }
 
-pub fn plan_x86_native(c: &mut Compiled, n_shards: usize, lib_mode: Bool) -> Result<(
-    X86ShardPlan,
-    i64,
-    i64
-), String> / {Clock} {
+pub fn plan_x86_native(
+    c: &mut Compiled,
+    n_shards: usize,
+    lib_mode: Bool,
+    skip_hash: Bool
+) -> Result<(X86ShardPlan, i64, i64), String> / {Clock} {
     let t0 = monotonic();
     let sp = build_ssa_full(&mut c.program, &c.ctors, lib_mode, false, false) else {
         e => return(Err(e), @plan_x86_native)
     };
     let t1 = monotonic();
-    let plan = plan_x86_shards(sp, n_shards, lib_mode);
+    let plan = plan_x86_shards_opts(sp, n_shards, lib_mode, skip_hash);
     let t2 = monotonic();
     Ok((plan, (t1 - t0) / 1000000, (t2 - t1) / 1000000))
 }

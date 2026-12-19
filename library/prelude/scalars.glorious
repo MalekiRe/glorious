@@ -515,31 +515,42 @@ fn str_eq_i64(a: &str, b: &str) -> i32 {
 // in a block the program has, which no address passes); what a pointer
 // points to, as a reference. (A pointer from a pointer: what it reaches
 // stays known natively.)
+#[inline(always)]
 fn ptr_elem<T>(at: *mut T, i: usize) -> *mut T {
     ptr_offset_bytes(at, int_wrapping_mul(i, size_of_at(at)))
 }
+#[inline(always)]
 unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, ptr_mut_address(p)) }
+#[inline(always)]
 unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, ptr_mut_address(p)) }
 #[intrinsic] unsafe fn ptr_mut_ref_at<'a, T>(base: *mut T, at: usize) -> &'a mut T;
 // Where a `[T; N]`'s elements are, one after another, in memory.
 #[intrinsic] unsafe fn fixed_ptr<T, N>(a: &[T; N]) -> *mut T;
 #[intrinsic] fn fixed_len_at<T, N>(a: &[T; N]) -> usize;
+#[inline(always)]
 #[lang(ptr_mut_at)]
 fn ptr_mut_at<T>(address: usize) -> *mut T { PtrMut(address) }
 // A pointer of the same type as `base`, at another address: of what it is
 // made, its type is the base's (where one made of an address alone is of
 // whatever is asked of it).
+#[inline(always)]
 fn ptr_mut_beside<T>(base: *mut T, address: usize) -> *mut T { let mut p = base; p.0 = address; p }
+#[inline(always)]
 #[lang(ptr_address)]
 fn ptr_address<T>(p: *const T) -> usize { p.0 }
+#[inline(always)]
 #[lang(ptr_mut_address)]
 fn ptr_mut_address<T>(p: *mut T) -> usize { p.0 }
+#[inline(always)]
 fn ptr_const<T>(p: *mut T) -> *const T { Ptr(p.0) }
 // The address so many `T`s on.
+#[inline(always)]
 fn ptr_offset<T>(p: *mut T, n: usize) -> *mut T { PtrMut(int_add(p.0, int_mul(n, size_of<T>()))) }
 // What is at the address, copied out; and what is put there, moved in, what
 // was there neither given back nor destroyed. The address is a `T`'s.
+#[inline(always)]
 unsafe fn ptr_load<T>(p: *const T) -> T { repr_load(p.0) }
+#[inline(always)]
 unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> { repr_store(p.0, value) }
 // Memory for so many `T`s, zeroed; and memory freed. Each is the memory's
 // owner's to get right.

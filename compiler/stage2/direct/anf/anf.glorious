@@ -156,11 +156,7 @@ pub fn vec3<T>(x: T, y: T, z: T) -> Vec<T> { Vec::from_array([x, y, z]) }
 pub fn append_vec<T: Use<[0, *]>>(dest: &mut Vec<T>, xs: &Vec<T>) {
     for(0..xs.len()) { i => Vec::push(dest, xs[i]) }
 }
-pub fn copy_vec<T: Use<[0, *]>>(xs: &Vec<T>) -> Vec<T> {
-    let mut out = Vec::with_capacity(xs.len());
-    append_vec(&mut out, xs);
-    out
-}
+pub fn copy_vec<T: Use<[0, *]>>(xs: &Vec<T>) -> Vec<T> { Vec::duplicate(xs) }
 pub fn grow_none(v: &mut Vec<usize>, idx: usize) {
     while({ v.len() <= idx }) { Vec::push(v, NONE) }
 }

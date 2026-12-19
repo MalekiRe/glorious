@@ -9,7 +9,7 @@
 //   - Uniform `(env: ptr, out: ptr, a0: ptr, ...) -> i32` ABI (0 = ok, 1 = unwind)
 //   - Self-tail loops & single-caller tail-inlining into SSA loops + shared `opt_sprog`
 
-use std::intrinsics::{int_and, int_shr, os_available_parallelism, par_join};
+use std::intrinsics::{int_and, int_shr, os_available_parallelism, par_join, ptr_mut_at, ptr_ref};
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause,
@@ -113,6 +113,7 @@ struct FullCtx {
     raw_exports: Bool,
     inline_small: Bool,
     par_mode: Bool,
+    par_sh_ptr: usize,
     fn_base: usize,
     stat_base: usize,
     local_desc: HashMap<usize, usize>,
@@ -125,6 +126,40 @@ struct FullCtx {
     core_dbg_vars: HashMap<usize, Vec<CoreDbgVar>>,
     shard_of: Vec<usize>,
     cross_ok: Vec<Bool>
+}
+
+#[inline(always)]
+fn par_sh_ref<'a>(cx: &'a FullCtx) -> &'a ParShared {
+    // SAFETY: `par_sh_ptr` is non-zero only inside `lower_chunk_strided` while `&ParShared` outlives `wcx`.
+    unsafe { ptr_ref(ptr_mut_at(cx.par_sh_ptr)) }
+}
+#[inline(always)]
+fn cx_core_to_sfn<'a>(cx: &'a FullCtx) -> &'a Vec<usize> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).core_to_sfn } else { &cx.core_to_sfn }
+}
+#[inline(always)]
+fn cx_addr_fns<'a>(cx: &'a FullCtx) -> &'a Vec<Bool> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).addr_fns } else { &cx.addr_fns }
+}
+#[inline(always)]
+fn cx_core_static<'a>(cx: &'a FullCtx) -> &'a Vec<usize> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).core_static } else { &cx.core_static }
+}
+#[inline(always)]
+fn cx_box_by_text<'a>(cx: &'a FullCtx) -> &'a Vec<usize> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).box_by_text } else { &cx.box_by_text }
+}
+#[inline(always)]
+fn cx_box_shift<'a>(cx: &'a FullCtx) -> &'a Vec<usize> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).box_shift } else { &cx.box_shift }
+}
+#[inline(always)]
+fn cx_shard_of<'a>(cx: &'a FullCtx) -> &'a Vec<usize> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).shard_of } else { &cx.shard_of }
+}
+#[inline(always)]
+fn cx_cross_ok<'a>(cx: &'a FullCtx) -> &'a Vec<Bool> {
+    if(cx.par_sh_ptr != 0) { &par_sh_ref(cx).cross_ok } else { &cx.cross_ok }
 }
 
 fn same_shard(shard_of: &Vec<usize>, a: usize, b: usize) -> Bool {
@@ -500,7 +535,7 @@ fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
             Some(id) => *id,
             None =>
                 let mut bs: Vec<usize> = Vec::new();
-                enc_lay(p, &cx.box_by_text, l, &mut bs);
+                enc_lay(p, cx_box_by_text(cx), l, &mut bs);
                 let sid = add_static_bytes(cx, &bs);
                 HashMap::insert(&mut cx.local_desc, l, sid);
                 sid
@@ -508,7 +543,7 @@ fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
     } else if(l < cx.desc_static.len() and { cx.desc_static[l] != SNO }) { cx.desc_static[l] }
     else {
         let mut bs: Vec<usize> = Vec::new();
-        enc_lay(p, &cx.box_by_text, l, &mut bs);
+        enc_lay(p, cx_box_by_text(cx), l, &mut bs);
         let sid = add_static_bytes(cx, &bs);
         if(l < cx.desc_static.len()) { cx.desc_static[l] = sid };
         sid
@@ -516,11 +551,13 @@ fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
 }
 
 fn ensure_core_sfn(cx: &mut FullCtx, p: &Program, fi: usize, addr_taken: Bool) -> usize {
-    if(fi >= cx.core_to_sfn.len()) { return(0, @ensure_core_sfn) };
+    let c2s = cx_core_to_sfn(cx);
+    if(fi >= c2s.len()) { return(0, @ensure_core_sfn) };
     if(cx.par_mode) {
+        let sid = c2s[fi];
         Vec::push(&mut cx.todo_fns, fi);
         if(addr_taken) { Vec::push(&mut cx.addr_list, fi) };
-        if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] } else { cx.miss_fn = fi; 0 }
+        if(sid != SNO) { sid } else { cx.miss_fn = fi; 0 }
     } else {
         if(addr_taken and { not(cx.addr_fns[fi]) }) {
             cx.addr_fns[fi] = true;
@@ -1060,13 +1097,13 @@ fn f_lay(fr: &FFrame, i: usize) -> Laid / {FullErr} {
     }
 }
 fn box_laid(cx: &FullCtx, p: &Program, k: usize) -> Laid / {FullErr} {
-    find_box(&cx.box_by_text, p, k) else { fail_full("ssa::full: no box " + &p.texts[k]) }
+    find_box(cx_box_by_text(cx), p, k) else { fail_full("ssa::full: no box " + &p.texts[k]) }
 }
 fn box_shift_of(cx: &FullCtx, k: usize) -> usize {
-    if(k < cx.box_by_text.len() and { cx.box_by_text[k] != NO }
-        and { cx.box_by_text[k] < cx.box_shift.len() }) {
-        cx.box_shift[cx.box_by_text[k]]
-    } else { 0usize }
+    let bbt = cx_box_by_text(cx);
+    let bsh = cx_box_shift(cx);
+    if(k < bbt.len() and { bbt[k] != NO } and { bbt[k] < bsh.len() }) { bsh[bbt[k]] }
+    else { 0usize }
 }
 
 // Compute per-box leading-tag shift for 2-variant null-niche recursive enums not inspected by
@@ -3423,7 +3460,7 @@ fn emit_mem(
             let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Memcpy(a, b, n)); (),
         (MemOp::StaticAt, _) => match(int_arg_at(p, args, 1, 0)) {
             Some(i) =>
-                let idx = cx.core_static[i as usize];
+                let idx = cx_core_static(cx)[i as usize];
                 let sp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(idx));
                 store_int(fc, p, dst, dl.lay, sp, false),
             None => fail_full(String::from("ssa::full: static_at"))
@@ -3698,11 +3735,12 @@ fn emit_host(
                     let (code_p, _) = ld_clo(fc, ensure_slot(cx, fc, p, fr, fv));
                     let mut cands: Vec<usize> = Vec::new();
                     let mut any_pre = false;
+                    let afs = cx_addr_fns(cx);
+                    let c2s = cx_core_to_sfn(cx);
                     for(0..p.fns.len()) {
                         fi =>
-                            if(fi < cx.addr_fns.len() and { cx.addr_fns[fi] }
-                                and { fi < cx.core_to_sfn.len() } and { cx.core_to_sfn[fi] != SNO }
-                                and { not(p.names[fi].is_empty()) }
+                            if(fi < afs.len() and { afs[fi] } and { fi < c2s.len() }
+                                and { c2s[fi] != SNO } and { not(p.names[fi].is_empty()) }
                                 and { not(p.names[fi].as_str().starts_with("%")) }) {
                                 Vec::push(&mut cands, fi); any_pre = true
                             };
@@ -3717,8 +3755,7 @@ fn emit_host(
                                             and {
                                                 not(cx.par_mode)
                                                     or {
-                                                        fi < cx.core_to_sfn.len()
-                                                            and { cx.core_to_sfn[fi] != SNO }
+                                                        fi < c2s.len() and { c2s[fi] != SNO }
                                                     }
                                             } and { not(p.names[fi].is_empty()) }
                                             and { not(p.names[fi].as_str().starts_with("%")) }) {
@@ -4477,7 +4514,7 @@ fn emit_call_expr(
             sg =>
                 let spec_info = match(active_pure_handle(fc, g)) {
                     Some((h_env, h_ds)) =>
-                        if(same_shard(&cx.shard_of, fc.root_fi, fun)
+                        if(same_shard(cx_shard_of(cx), fc.root_fi, fun)
                             and { can_spec_pure_handle(p, g, fun, &h_ds) }) {
                             let ssid = ensure_pure_spec_sfn(cx, p, g, fun, sg, &h_ds);
                             Some((ssid, h_env))
@@ -4767,8 +4804,8 @@ fn emit_cell_scope(
                     dst_lay,
                     is_tail,
                     cx.inline_small,
-                    &cx.shard_of,
-                    &cx.cross_ok
+                    cx_shard_of(cx),
+                    cx_cross_ok(cx)
                 )) {
                     if(cx.dbg_enabled) {
                         let dbg_eid = cx.dbg_var_eid;
@@ -5625,7 +5662,8 @@ fn inlined_body_uses_tls(
                             any_of(resumptive.len()) {
                                 k =>
                                     let da = direct_of(&g.direct, resumptive[k].1);
-                                    da < cx.core_to_sfn.len() and { cx.core_to_sfn[da] == cid }
+                                    let c2s = cx_core_to_sfn(cx);
+                                    da < c2s.len() and { c2s[da] == cid }
                             }
                         }
                         or {
@@ -6589,7 +6627,7 @@ fn emit_inline_tail(
     let sg = sig_of(p, fun) else { return(false, @emit_inline_tail) };
     let im = int_and(sg.inline_hint, 3usize);
     if(not(force_lbl) and { im != INLINE_ALWAYS }
-        and { not(can_cross_inline(&cx.shard_of, &cx.cross_ok, fc.root_fi, fun)) }) {
+        and { not(can_cross_inline(cx_shard_of(cx), cx_cross_ok(cx), fc.root_fi, fun)) }) {
         return(false, @emit_inline_tail)
     };
     if(not(force_lbl)
@@ -6836,7 +6874,7 @@ fn emit_inline_call(
     if(fun >= LABEL_BASE) { return(false, @emit_inline_call) };
     let force_lbl = HashMap::contains_key(&fc.cap_labels, &env) or { has_local_label_arg(fr, av) };
     let ho_tiny = not(force_lbl)
-        and { can_cross_inline(&cx.shard_of, &cx.cross_ok, fc.root_fi, fun) }
+        and { can_cross_inline(cx_shard_of(cx), cx_cross_ok(cx), fc.root_fi, fun) }
         and { fun < p.fns.len() } and { not(get_bool(&g.cyclic, fun)) }
         and { not(get_bool(&g.loops, fun)) } and { not(get_bool(&g.cold, fun)) }
         and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 }
@@ -6851,7 +6889,7 @@ fn emit_inline_call(
             and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 }
     }
     else if(ho_tiny) { true } else {
-        can_inline_small(p, g, fc, fun, env, cx.inline_small, 4, &cx.shard_of, &cx.cross_ok)
+        can_inline_small(p, g, fc, fun, env, cx.inline_small, 4, cx_shard_of(cx), cx_cross_ok(cx))
     };
     if(not(ok_sz)) { return(false, @emit_inline_call) };
     let sg = sig_of(p, fun) else { return(false, @emit_inline_call) };
@@ -8312,17 +8350,19 @@ fn lower_chunk_strided(
     selective: Bool
 ) -> ParChunk {
     let (lbase, n_r) = (1000000000usize, fis.len());
+    // SAFETY: `sh` is borrowed for the entire duration of `lower_chunk_strided` and never mutated.
+    let sh_addr: usize = unsafe { transmute(sh) };
     let mut wcx = FullCtx {
         sp: new_sprog(),
-        core_to_sfn: copy_vec(&sh.core_to_sfn),
+        core_to_sfn: Vec::new(),
         todo_fns: Vec::new(),
-        addr_fns: copy_vec(&sh.addr_fns),
+        addr_fns: Vec::new(),
         addr_list: Vec::new(),
         ext_map: HashMap::new(),
         desc_static: Vec::new(),
         loc_static: Vec::new(),
-        core_static: copy_vec(&sh.core_static),
-        box_by_text: copy_vec(&sh.box_by_text), box_shift: copy_vec(&sh.box_shift),
+        core_static: Vec::new(),
+        box_by_text: Vec::new(), box_shift: Vec::new(),
         names_static: sh.names_static,
         names_len: sh.names_len,
         boxes_static: sh.boxes_static,
@@ -8341,6 +8381,7 @@ fn lower_chunk_strided(
         raw_exports: sh.raw_exports,
         inline_small: sh.inline_small,
         par_mode: true,
+        par_sh_ptr: sh_addr,
         fn_base: lbase,
         stat_base: lbase,
         local_desc: HashMap::new(),
@@ -8349,7 +8390,7 @@ fn lower_chunk_strided(
         pure_specs: Vec::new(),
         pure_spec_sids: HashMap::new(),
         dbg_enabled: false, dbg_var_eid: SNO, core_dbg_vars: HashMap::new(),
-        shard_of: copy_vec(&sh.shard_of), cross_ok: copy_vec(&sh.cross_ok)
+        shard_of: Vec::new(), cross_ok: Vec::new()
     };
     let (mut emitted, mut extra_owners, mut err): (Vec<(usize, SFn)>, Vec<usize>, String) = (
         Vec::with_capacity((n_r + nc - 1) / nc),
@@ -8367,7 +8408,7 @@ fn lower_chunk_strided(
                             Vec::clear(&mut wcx.pure_specs);
                             wcx.pure_spec_sids = HashMap::new()
                         };
-                        let (e0, sid) = (wcx.sp.fns.len(), wcx.core_to_sfn[fi]);
+                        let (e0, sid) = (wcx.sp.fns.len(), sh.core_to_sfn[fi]);
                         let sf = emit_core_fn_build(&mut wcx, p, g, fi, sid, sg);
                         if(selective) {
                             for(e0..wcx.sp.fns.len()) { _ => Vec::push(&mut extra_owners, fi) }
@@ -8701,6 +8742,7 @@ fn init_full_ctx(
         raw_exports: raw_exports,
         inline_small: inline_small,
         par_mode: false,
+        par_sh_ptr: 0usize,
         fn_base: 0,
         stat_base: 0,
         local_desc: HashMap::new(),

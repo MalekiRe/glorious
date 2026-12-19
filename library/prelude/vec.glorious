@@ -875,28 +875,36 @@ fn vec_parts_of<T>(value: Vec<T>) -> VecParts<T> {
 fn vec_parts_at<T>(v: &Vec<T>) -> VecParts<T> { VecParts { at: v.at, cap: v.cap, len: v.len } }
 
 // How many bytes one element takes.
+#[inline(always)]
 fn vec_elem_size<T>(v: &Vec<T>) -> usize { size_of_at(v.at) }
 // The address of the element at a place.
 // (Wrapping: a place of a block the program has, which no address passes.)
+#[inline(always)]
 fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { ptr_mut_address(ptr_elem(v.at, i)) }
 // The element at a place, which is there, by reference.
 // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
+#[inline(always)]
 fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { unsafe { ptr_ref(ptr_elem(v.at, i)) } }
+#[inline(always)]
 fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T {
     let p = ptr_elem(v.at, i);
     // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
     unsafe { ptr_mut_ref(p) }
 }
 // The element at a place moved out, what is left there not to be used again.
+#[inline(always)]
 unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
 // An element moved to a place where none is.
 // As if it held only so many: those after not destroyed, as Rust's
 // `Vec::set_len`. The caller's to get right.
+#[inline(always)]
 unsafe fn vec_set_len<T>(v: &mut Vec<T>, length: usize) { v.len = length }
+#[inline(always)]
 unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> {
     overwrite(vec_at_mut(v, i), item)
 }
 // The same, where the place is one an element was taken out of.
+#[inline(always)]
 fn vec_place<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> {
     // SAFETY: index is bounds-checked within valid Vec storage and ownership is tracked.
     unsafe { vec_put_at(v, i, item) }
@@ -935,12 +943,14 @@ fn vec_grow<T>(v: &mut Vec<T>, want: usize) {
     v.cap = cap
 }
 // Room for at least so many in all: more memory, what is there moved to it.
+#[inline(always)]
 fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
     if(want > v.cap) { vec_grow(v, want) };
 }
 // A place that is not there stops the program.
 #[inline(never)]
 fn vec_oob(index: usize, len: usize) { slice_index_oob(index, len) }
+#[inline(always)]
 fn vec_must_be_at<T>(v: &Vec<T>, i: usize) {
     if(i >= v.len) { vec_oob(i, v.len) };
 }
@@ -984,10 +994,13 @@ impl<T> IndexMut for Vec<T> {
 }
 impl<T> Indexed for Vec<T> where T: Use<[1, 1]> {
     type Element = T;
+    #[inline(always)]
     fn element_at(v: &Vec<T>, i: usize) -> &T { vec_must_be_at(v, i); vec_at_ref(v, i) }
+    #[inline(always)]
     fn size_at(v: &Vec<T>) -> usize { v.len }
 }
 impl<T> IndexedMut for Vec<T> where T: Use<[1, 1]> {
+    #[inline(always)]
     fn place_at(i: usize, v: &mut Vec<T>) -> &mut <Vec<T> as Indexed>::Element {
         vec_must_be_at(&*v, i);
         vec_at_mut(v, i)
@@ -1020,6 +1033,7 @@ impl<T> Clone for Vec<T> where T: Clone, T: Use<[1, 1]> {
 }
 
 impl<T> Vec<T> {
+    #[inline(always)]
     pub fn new() -> Self { Self { at: ptr_mut_at(0usize), cap: 0, len: 0 } }
     pub fn with_capacity(capacity: usize) -> Self {
         if(capacity == 0) { Vec::new() } else {
@@ -1047,17 +1061,22 @@ impl<T> Vec<T> {
     pub fn as_mut_ptr(value: &Self) -> *mut T { value.at }
     #[inline(always)]
     pub fn is_empty(value: &Self) -> Bool { value.len == 0 }
+    #[inline(always)]
     pub fn get<'a>(value: &'a Self, index: usize) -> Option<&'a T> where T: Use<[1, 1]> {
         if(index >= value.len) { None } else { Some(vec_at_ref(value, index)) }
     }
+    #[inline(always)]
     pub fn get_mut<'a>(value: &'a mut Self, index: usize) -> Option<&'a mut T>
     where T: Use<[1, 1]> {
         if(index >= value.len) { None } else { Some(vec_at_mut(value, index)) }
     }
+    #[inline(always)]
     pub fn first<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { Vec::get(value, 0) }
+    #[inline(always)]
     pub fn last<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> {
         if(value.len == 0) { None } else { Vec::get(value, value.len - 1) }
     }
+    #[inline(always)]
     pub fn push(value: &mut Self, item: T) where T: Use<[1, 1]> {
         let n = value.len;
         vec_reserve_total(value, n + 1);
@@ -1065,6 +1084,7 @@ impl<T> Vec<T> {
         unsafe { vec_put_at(value, n, item) };
         value.len = n + 1
     }
+    #[inline(always)]
     pub fn pop(value: &mut Self) -> Option<T> where T: Use<[1, 1]> {
         if(value.len == 0) { None } else {
             value.len = value.len - 1;
@@ -1326,6 +1346,19 @@ impl<T> Vec<T> {
         }
     }
     pub fn clear(value: &mut Self) { Vec::truncate(value, 0) }
+    #[inline(always)]
+    pub fn duplicate(value: &Self) -> Self where T: Use<[0, *]> {
+        let n = value.len;
+        if(n == 0) { Vec::new() } else {
+            let mut out = Vec::with_capacity(n);
+            // SAFETY: T is unrestricted copyable (`Use<[0, *]>`), buffers are disjoint and valid for `n` items.
+            unsafe {
+                vec_copy_elems(out.at, value.at, n);
+                vec_set_len(&mut out, n)
+            };
+            out
+        }
+    }
     // The elements as a slice: looked at where they are.
     #[inline(always)]
     pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> {

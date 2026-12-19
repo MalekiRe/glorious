@@ -2594,7 +2594,7 @@ pub fn pow2u(n: usize) -> u128 { let mut m = 1u128; for(0..n) { _ => m = m * 2u1
 pub fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
 pub fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
 pub fn abs_i128(x: i128) -> i128 { if(x < 0i128) { 0i128 - x } else { x } }
-pub fn copy_vec<T: Use<[0, *]>>(v: &Vec<T>) -> Vec<T> { map_n(v.len()) { i => v[i] } }
+pub fn copy_vec<T: Use<[0, *]>>(v: &Vec<T>) -> Vec<T> { Vec::duplicate(v) }
 pub fn align_up(size: usize, align: usize) -> usize {
     let m = max1(align);
     let top = size + align;

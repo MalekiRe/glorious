@@ -41,6 +41,7 @@ fn mix(h: i64) -> i64 {
     let y = int_wrapping_mul(int_xor(x, int_shr(x, 33)), -4265267296055464877);
     int_xor(y, int_shr(y, 33))
 }
+#[inline(always)]
 pub fn combine(a: i64, b: i64) -> i64 {
     mix(int_xor(mix(a), int_wrapping_add(int_and(b, 4611686018427387903), 1)))
 }
@@ -54,20 +55,22 @@ impl Hash for i64 {
 }
 // The other whole numbers: by the value, an `i64` where it is one; else
 // mixed directly with wrapping bit ops (zero divisions).
-impl Hash for i8 { fn hash(n: &i8) -> i64 { mix(*n as i64) } }
-impl Hash for i16 { fn hash(n: &i16) -> i64 { mix(*n as i64) } }
-impl Hash for i32 { fn hash(n: &i32) -> i64 { mix(*n as i64) } }
-impl Hash for u8 { fn hash(n: &u8) -> i64 { mix(*n as i64) } }
-impl Hash for u16 { fn hash(n: &u16) -> i64 { mix(*n as i64) } }
-impl Hash for u32 { fn hash(n: &u32) -> i64 { mix(*n as i64) } }
-impl Hash for isize { fn hash(n: &isize) -> i64 { mix(*n as i64) } }
+impl Hash for i8 { #[inline(always)] fn hash(n: &i8) -> i64 { mix(*n as i64) } }
+impl Hash for i16 { #[inline(always)] fn hash(n: &i16) -> i64 { mix(*n as i64) } }
+impl Hash for i32 { #[inline(always)] fn hash(n: &i32) -> i64 { mix(*n as i64) } }
+impl Hash for u8 { #[inline(always)] fn hash(n: &u8) -> i64 { mix(*n as i64) } }
+impl Hash for u16 { #[inline(always)] fn hash(n: &u16) -> i64 { mix(*n as i64) } }
+impl Hash for u32 { #[inline(always)] fn hash(n: &u32) -> i64 { mix(*n as i64) } }
+impl Hash for isize { #[inline(always)] fn hash(n: &isize) -> i64 { mix(*n as i64) } }
 impl Hash for u64 {
+    #[inline(always)]
     fn hash(m: &u64) -> i64 {
         let x = int_wrapping_mul(*m, 11400714819323198485u64);
         int_and(int_xor(x, int_shr(x, 32u64)), 9223372036854775807u64) as i64
     }
 }
 impl Hash for usize {
+    #[inline(always)]
     fn hash(m: &usize) -> i64 {
         let x = int_wrapping_mul(*m, 11400714819323198485usize);
         int_and(int_xor(x, int_shr(x, 32usize)), 9223372036854775807usize) as i64
@@ -286,7 +289,9 @@ impl<K, V> HashMap<K, V> {
             ptr_read<u64>(int_wrapping_add(ptr_mut_address(Vec::as_mut_ptr(&value.tags)), i), -64)
         }
     }
+    #[inline(always)]
     pub fn len(value: &Self) -> usize { value.count }
+    #[inline(always)]
     pub fn is_empty(value: &Self) -> Bool { value.count == 0 }
     // The key in a full slot.
     #[inline(always)]

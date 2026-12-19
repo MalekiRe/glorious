@@ -3016,93 +3016,76 @@ fn infer_index_expr(
 
 fn cache_lang<F>(cx: &mut Cx, tag: String, find_d: F) -> usize
 where F: Fn<(), Output = usize>, F: Use<[0, 1]> {
-    match(find_idx(cx.langs.len()) { k => cx.langs[k].0.as_str() == tag.as_str() }) {
-        Some(k) => cx.langs[k].1,
-        None => let found = find_d(); Vec::push(&mut cx.langs, (tag, found)); found
+    match(HashMap::get(&cx.langs, &tag)) {
+        Some(v) => *v,
+        None => let found = find_d(); HashMap::insert(&mut cx.langs, tag, found); found
     }
+}
+
+fn ensure_lang_index(p: &Program, cx: &mut Cx) {
+    if(HashMap::contains_key(&cx.langs, &"__init")) { return((), @ensure_lang_index) };
+    HashMap::insert(&mut cx.langs, String::from("__init"), NONE);
+    for(0..p.decls.len()) {
+        d =>
+            let f = p.decls[d].file;
+            let k = p.decls[d].kind;
+            if(f != NO and { k == K_FN or { k == K_TRAIT } }) {
+                if(k == K_FN and { p.files[f].library }) {
+                    let ik = "%" + p.decls[d].name.as_str();
+                    if(not(HashMap::contains_key(&cx.langs, &ik))) {
+                        HashMap::insert(&mut cx.langs, ik, d);
+                        ()
+                    };
+                };
+                let (t, mut cur, mut up) = (ftree(p, f), p.decls[d].node, true);
+                let pfx = if(k == K_FN) { "fn:" } else { "trait:" };
+                while({ up }) {
+                    match(Tree::parent(t, cur)) {
+                        Some(par) => if(t.nodes[par].kind == Kind::Attr) {
+                            if(not(own_has_text(t, par, "::"))) {
+                                let mut st = 0;
+                                each_own_tok(t, par) {
+                                    ti =>
+                                        let tx = Tree::token_text(t, ti);
+                                        if(st == 2) {
+                                            let lk = pfx + tx;
+                                            if(not(HashMap::contains_key(&cx.langs, &lk))) {
+                                                HashMap::insert(&mut cx.langs, lk, d);
+                                                ()
+                                            };
+                                            st = 0
+                                        } else if(st == 1) { st = 2 } else {
+                                            if(tx == "lang") { st = 1 };
+                                        }
+                                }
+                            };
+                            cur = par
+                        } else { up = false },
+                        None => up = false
+                    }
+                }
+            };
+    }
+}
+
+fn lookup_lang(p: &Program, cx: &mut Cx, tag: &str) -> usize {
+    ensure_lang_index(p, cx);
+    HashMap::get_or(&cx.langs, &tag, NONE)
 }
 
 fn intrinsic_decl(p: &Program, cx: &mut Cx, name: &str) -> usize {
-    cache_lang(cx, "%" + name) {
-        find_idx(p.decls.len()) {
-            d =>
-                let f = p.decls[d].file;
-                p.decls[d].kind == K_FN and { f != NO } and { p.files[f].library }
-                    and { p.decls[d].name.as_str() == name }
-        } else { NONE }
-    }
+    let k = "%" + name;
+    lookup_lang(p, cx, k.as_str())
 }
 
 pub fn lang_trait(p: &Program, cx: &mut Cx, key: &str) -> usize {
-    cache_lang(cx, "trait:" + key) {
-        find_idx(p.decls.len()) {
-            d =>
-                p.decls[d].kind == K_TRAIT and { p.decls[d].file != NO } and {
-                    let (t, mut cur, mut hit, mut up) = (
-                        ftree(p, p.decls[d].file),
-                        p.decls[d].node,
-                        false,
-                        true
-                    );
-                    while({ up and { not(hit) } }) {
-                        match(Tree::parent(t, cur)) {
-                            Some(par) => if(t.nodes[par].kind == Kind::Attr) {
-                                if(not(own_has_text(t, par, "::"))) {
-                                    let mut st = 0;
-                                    each_own_tok(t, par) {
-                                        ti =>
-                                            let tx = Tree::token_text(t, ti);
-                                            if(st == 2) { if(tx == key) { hit = true }; st = 0 }
-                                            else if(st == 1) { st = 2 } else {
-                                                if(tx == "lang") { st = 1 };
-                                            }
-                                    }
-                                };
-                                cur = par
-                            } else { up = false },
-                            None => up = false
-                        }
-                    };
-                    hit
-                }
-        } else { NONE }
-    }
+    let k = "trait:" + key;
+    lookup_lang(p, cx, k.as_str())
 }
 
 pub fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
-    cache_lang(cx, "fn:" + key) {
-        find_idx(p.decls.len()) {
-            d =>
-                p.decls[d].kind == K_FN and { p.decls[d].file != NO } and {
-                    let (t, mut cur, mut hit, mut up) = (
-                        ftree(p, p.decls[d].file),
-                        p.decls[d].node,
-                        false,
-                        true
-                    );
-                    while({ up and { not(hit) } }) {
-                        match(Tree::parent(t, cur)) {
-                            Some(par) => if(t.nodes[par].kind == Kind::Attr) {
-                                if(not(own_has_text(t, par, "::"))) {
-                                    let mut st = 0;
-                                    each_own_tok(t, par) {
-                                        ti =>
-                                            let tx = Tree::token_text(t, ti);
-                                            if(st == 2) { if(tx == key) { hit = true }; st = 0 }
-                                            else if(st == 1) { st = 2 } else {
-                                                if(tx == "lang") { st = 1 };
-                                            }
-                                    }
-                                };
-                                cur = par
-                            } else { up = false },
-                            None => up = false
-                        }
-                    };
-                    hit
-                }
-        } else { NONE }
-    }
+    let k = "fn:" + key;
+    lookup_lang(p, cx, k.as_str())
 }
 
 enum CallName { Plain, Tok(usize), Unary(usize), Local(usize), Decl(usize) }
