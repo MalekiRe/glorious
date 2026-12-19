@@ -1,37 +1,25 @@
-// Core IR (`Glorious/Core/Ast.lean`, `Value.lean`, `Lay.lean`): elaborated
-// kernel language kept flat in `Program` arrays indexed by `usize` and `Span`.
-// `exchange` serializes a program as deterministic Core text (`glorious2 core`).
+// Core IR (`Glorious/Core/Ast.lean`, `Value.lean`, `Lay.lean`): flat `Program` arrays + `Span`.
 pub mod exchange;
-
 use std::vec::{Vec};
 
 pub struct Span { pub start: usize, pub len: usize }
 impl Use<[0, *]> for Span {}
 pub fn empty() -> Span { Span { start: 0, len: 0 } }
-
 pub enum Atom { Var(usize), Int(i128) }
 impl Use<[0, *]> for Atom {}
-
 pub enum IntOp { Add, Sub, Mul, Div, Rem, Lt, Eq, And, Or, Xor, Shl, Shr, Below, Wadd, Wmul }
 impl Use<[0, *]> for IntOp {}
-
 pub enum Prim {
     Int(IntOp, i128), Conv(i128, i128), FloatAs(usize, i128, i128),
     F64Add, F64Sub, F64Mul, F64Div, F64Lt, F64Eq, F64OfInt, F64ToInt, F64Narrow, F64Widen,
-    F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round,
-    Cast(i128, Bool), Fixed(usize), Gpu(usize), FastFloat(usize)
+    F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round, Cast(i128, Bool), Fixed(usize),
+    Gpu(usize), FastFloat(usize)
 }
 impl Use<[0, *]> for Prim {}
-
 pub enum Rhs {
-    Atom(Atom),
-    Prim(Prim, Span),
-    Construct(usize, Span),
-    Place(usize, Span),
-    Closure(usize, Span)
+    Atom(Atom), Prim(Prim, Span), Construct(usize, Span), Place(usize, Span), Closure(usize, Span)
 }
 impl Use<[0, *]> for Rhs {}
-
 pub enum MemOp {
     Load, Store, Swap, Tag, Focus, Alloc, Free, Offset, Realloc, ReadBits, WriteBits, Copy,
     SizeOf, AlignOf, Deref, StaticAt, AddressOf, AllocUnset, ReallocUnset, Differ,
@@ -40,7 +28,6 @@ pub enum MemOp {
 }
 impl Use<[0, *]> for MemOp {}
 
-// Neutral GPU/SIMD pure opcodes (`Prim::Gpu`).
 pub const GPU_TID_X: usize = 0;
 pub const GPU_TID_Y: usize = 1;
 pub const GPU_TID_Z: usize = 2;
@@ -121,8 +108,6 @@ pub const GPU_F16X2_FMA: usize = 76;
 pub const GPU_DP4A_S32: usize = 77;
 pub const GPU_F32_TANH: usize = 78;
 pub const GPU_F16X2_SUB: usize = 79;
-
-// Neutral fast-math float opcodes (`Prim::FastFloat`): LLVM `fast` flags on CPU, PTX `.ftz`/`.approx` on GPU.
 pub const FF_F32_ADD: usize = 0;
 pub const FF_F32_SUB: usize = 1;
 pub const FF_F32_MUL: usize = 2;
@@ -149,8 +134,6 @@ pub const FF_F16X2_FMA: usize = 22;
 pub const FF_F16X2_PACK: usize = 23;
 pub const FF_F16X2_LO: usize = 24;
 pub const FF_F16X2_HI: usize = 25;
-
-// Neutral GPU/SIMD memory, sync, mbarrier, TMA & tcgen05 opcodes (`MemOp::Gpu`).
 pub const GM_SYNCTHREADS: usize = 0;
 pub const GM_SYNCWARP: usize = 1;
 pub const GM_BAR_NAMED_SYNC: usize = 2;
@@ -232,56 +215,11 @@ pub const GM_ATOMIC_CAS_SYS_U32: usize = 77;
 pub const GM_ATOMIC_EXCH_SYS_U32: usize = 78;
 pub const GM_LD_ACQUIRE_SYS_U32: usize = 79;
 pub const GM_ST_RELEASE_SYS_U32: usize = 80;
-
-// `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;
 pub const EXP_GPU_KERNEL: usize = 1;
 pub const EXP_SPIRV_COMPUTE: usize = 2;
 pub const EXP_SPIRV_VERTEX: usize = 3;
 pub const EXP_SPIRV_FRAGMENT: usize = 4;
-
-// Memory layout (`Lay`): fields in `lay_fields`, tagged ctors in `lay_ctors`, box keys in `texts`.
-pub enum Lay {
-    Int(usize, Bool), Fields(usize, Span), Tagged(Span),
-    Addr, Pointer, Boxed(usize), Callable, Held, Nothing
-}
-impl Use<[0, *]> for Lay {}
-
-pub struct Laid { pub lay: usize, pub size: usize, pub align: usize }
-impl Use<[0, *]> for Laid {}
-
-pub enum Pat { Wild, Bind, Int(i128), Ctor(usize, Span) }
-impl Use<[0, *]> for Pat {}
-
-// Core ANF computation (`Core.Tm`); lists are `Span` runs in `Program`.
-pub enum Tm {
-    Ret(Atom),
-    Let(Rhs, usize),
-    Call(Atom, Span, usize),
-    Tail(Atom, Span),
-    Handle(usize, Span, Span, Atom, usize),
-    Raise(usize, Span),
-    Perform(usize, Span, usize),
-    Label(Atom, usize),
-    HandleTail(usize, Span, Span, Atom),
-    LabelTail(Atom),
-    Guard(Atom, Atom, usize),
-    GuardTail(Atom, Atom),
-    Cancel(Atom, usize),
-    Cell(Atom, Atom, usize),
-    CellTail(Atom, Atom),
-    CellL(Laid, Atom, Atom, usize),
-    CellTailL(Laid, Atom, Atom),
-    Lend(Bool, Atom, Atom, Span, Span, usize),
-    Mem(MemOp, Span, usize),
-    Host(usize, Span, usize)
-}
-impl Use<[0, *]> for Tm {}
-
-pub struct Clause { pub pats: Span, pub body: usize, pub lays: Span, pub plain: Span }
-impl Use<[0, *]> for Clause {}
-
-// `Sig.inline_hint` tags (low 2 bits = inline mode; bit 2 = `#[fast_math]`).
 pub const INLINE_DEFAULT: usize = 0;
 pub const INLINE_ALWAYS: usize = 1;
 pub const INLINE_NEVER: usize = 2;
@@ -291,189 +229,126 @@ pub const HINT_UNIFORM: usize = 16;
 pub const HINT_NOUNROLL: usize = 32;
 pub const HINT_THREADED: usize = 64;
 pub const HINT_NOTHREADED: usize = 128;
-
 pub const GPU_FLAG_FTZ: usize = 1;
 pub const GPU_FLAG_UNIFORM: usize = 2;
 pub const GPU_FLAG_NOUNROLL: usize = 4;
 pub const GPU_FLAG_THREADED: usize = 8;
 pub const GPU_FLAG_NOTHREADED: usize = 16;
 
+pub enum Lay {
+    Int(usize, Bool), Fields(usize, Span), Tagged(Span),
+    Addr, Pointer, Boxed(usize), Callable, Held, Nothing
+}
+impl Use<[0, *]> for Lay {}
+pub struct Laid { pub lay: usize, pub size: usize, pub align: usize }
+impl Use<[0, *]> for Laid {}
+pub enum Pat { Wild, Bind, Int(i128), Ctor(usize, Span) }
+impl Use<[0, *]> for Pat {}
+pub enum Tm {
+    Ret(Atom), Let(Rhs, usize), Call(Atom, Span, usize), Tail(Atom, Span),
+    Handle(usize, Span, Span, Atom, usize), Raise(usize, Span), Perform(usize, Span, usize),
+    Label(Atom, usize), HandleTail(usize, Span, Span, Atom), LabelTail(Atom),
+    Guard(Atom, Atom, usize), GuardTail(Atom, Atom), Cancel(Atom, usize),
+    Cell(Atom, Atom, usize), CellTail(Atom, Atom), CellL(Laid, Atom, Atom, usize),
+    CellTailL(Laid, Atom, Atom), Lend(Bool, Atom, Atom, Span, Span, usize),
+    Mem(MemOp, Span, usize), Host(usize, Span, usize)
+}
+impl Use<[0, *]> for Tm {}
+pub struct Clause { pub pats: Span, pub body: usize, pub lays: Span, pub plain: Span }
+impl Use<[0, *]> for Clause {}
 pub struct Sig {
-    pub known: Bool,
-    pub params: Span,
-    pub caps: Span,
-    pub ret: Laid,
-    pub ret_plain: Bool,
-    pub attrs: Span,
-    pub inline_hint: usize
+    pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid,
+    pub ret_plain: Bool, pub attrs: Span, pub inline_hint: usize
 }
 impl Use<[0, *]> for Sig {}
-
 pub struct CExport {
-    pub fn_id: usize,
-    pub sym: String,
-    pub is_pub: Bool,
-    pub ret_kind: i128,
-    pub param_kinds: Vec<i128>,
-    pub export_kind: usize,
-    pub max_threads: usize,
-    pub min_blocks: usize,
-    pub smem_bytes: usize,
-    pub fast_math: Bool,
-    pub req_threads: usize,
-    pub max_nreg: usize,
-    pub gpu_flags: usize,
-    pub ro_mask: usize,
-    pub ptr_mask: usize
+    pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128,
+    pub param_kinds: Vec<i128>, pub export_kind: usize, pub max_threads: usize,
+    pub min_blocks: usize, pub smem_bytes: usize, pub fast_math: Bool, pub req_threads: usize,
+    pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize
 }
-
 pub struct Program {
-    pub tms: Vec<Tm>,
-    pub atoms: Vec<Atom>,
-    pub nums: Vec<usize>,
-    pub pairs: Vec<(usize, usize)>,
-    pub pats: Vec<Pat>,
-    pub clauses: Vec<Clause>,
-    pub laids: Vec<Laid>,
-    pub flags: Vec<Bool>,
-    pub lays: Vec<Lay>,
-    pub lay_fields: Vec<(usize, usize)>,
-    pub lay_ctors: Vec<(usize, Span)>,
-    pub texts: Vec<String>,
-    pub fns: Vec<Span>,
-    pub main: usize,
-    pub has_main: Bool,
-    pub drops: Vec<(usize, usize)>,
-    pub names: Vec<String>,
-    pub statics: Vec<Span>,
-    pub main_lays: Span,
-    pub boxes: Vec<(usize, Laid)>,
-    pub sigs: Vec<Sig>,
-    pub exports: Vec<CExport>,
-    pub loc_texts: Vec<String>,
-    pub tm_locs: Vec<usize>
+    pub tms: Vec<Tm>, pub atoms: Vec<Atom>, pub nums: Vec<usize>, pub pairs: Vec<(usize, usize)>,
+    pub pats: Vec<Pat>, pub clauses: Vec<Clause>, pub laids: Vec<Laid>, pub flags: Vec<Bool>,
+    pub lays: Vec<Lay>, pub lay_fields: Vec<(usize, usize)>, pub lay_ctors: Vec<(usize, Span)>,
+    pub texts: Vec<String>, pub fns: Vec<Span>, pub main: usize, pub has_main: Bool,
+    pub drops: Vec<(usize, usize)>, pub names: Vec<String>, pub statics: Vec<Span>,
+    pub main_lays: Span, pub boxes: Vec<(usize, Laid)>, pub sigs: Vec<Sig>,
+    pub exports: Vec<CExport>, pub loc_texts: Vec<String>, pub tm_locs: Vec<usize>
 }
 
 pub fn new_program() -> Program {
     Program {
         tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
-        clauses: Vec::new(),
-        laids: Vec::new(),
-        flags: Vec::new(),
-        lays: Vec::new(),
-        lay_fields: Vec::new(),
-        lay_ctors: Vec::new(),
-        texts: Vec::new(),
-        fns: Vec::new(),
-        main: 0,
-        has_main: true,
-        drops: Vec::new(),
-        names: Vec::new(),
-        statics: Vec::new(),
-        main_lays: empty(),
-        boxes: Vec::new(),
-        sigs: Vec::new(),
-        exports: Vec::new(),
+        clauses: Vec::new(), laids: Vec::new(), flags: Vec::new(), lays: Vec::new(),
+        lay_fields: Vec::new(), lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(),
+        main: 0, has_main: true, drops: Vec::new(), names: Vec::new(), statics: Vec::new(),
+        main_lays: empty(), boxes: Vec::new(), sigs: Vec::new(), exports: Vec::new(),
         loc_texts: Vec::new(), tm_locs: Vec::new()
     }
 }
-
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
-
 pub fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span {
-    let s = dst.len();
-    for(0..src.len()) { i => Vec::push(dst, src[i]) };
+    let s = dst.len(); for(0..src.len()) { i => Vec::push(dst, src[i]) };
     Span { start: s, len: src.len() }
 }
-
 pub fn tm_next(p: &Program, t: usize) -> usize {
     match(p.tms[t]) {
         Tm::Let(_, b) => b, Tm::Call(_, _, b) => b, Tm::Host(_, _, b) => b, Tm::Mem(_, _, b) => b,
-        Tm::Perform(_, _, b) => b,
-        Tm::Label(_, b) => b,
-        Tm::Guard(_, _, b) => b,
-        Tm::Handle(_, _, _, _, b) => b,
-        Tm::Cancel(_, b) => b,
-        Tm::Cell(_, _, b) => b,
-        Tm::CellL(_, _, _, b) => b,
-        Tm::Lend(_, _, _, _, _, b) => b,
-        _ => 1000000000000
+        Tm::Perform(_, _, b) => b, Tm::Label(_, b) => b, Tm::Guard(_, _, b) => b,
+        Tm::Handle(_, _, _, _, b) => b, Tm::Cancel(_, b) => b, Tm::Cell(_, _, b) => b,
+        Tm::CellL(_, _, _, b) => b, Tm::Lend(_, _, _, _, _, b) => b, _ => 1000000000000
     }
 }
-
 pub fn set_tm_next(t: Tm, b: usize) -> Tm {
     match(t) {
-        Tm::Let(r, _) => Tm::Let(r, b),
-        Tm::Call(f, a, _) => Tm::Call(f, a, b),
+        Tm::Let(r, _) => Tm::Let(r, b), Tm::Call(f, a, _) => Tm::Call(f, a, b),
         Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
         Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b),
-        Tm::Label(th, _) => Tm::Label(th, b),
-        Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
-        Tm::Cancel(a, _) => Tm::Cancel(a, b),
-        Tm::Cell(i, th, _) => Tm::Cell(i, th, b),
+        Tm::Label(th, _) => Tm::Label(th, b), Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
+        Tm::Cancel(a, _) => Tm::Cancel(a, b), Tm::Cell(i, th, _) => Tm::Cell(i, th, b),
         Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
         Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b),
-        Tm::Mem(op, a, _) => Tm::Mem(op, a, b),
-        Tm::Host(id, a, _) => Tm::Host(id, a, b),
-        x => x
+        Tm::Mem(op, a, _) => Tm::Mem(op, a, b), Tm::Host(id, a, _) => Tm::Host(id, a, b), x => x
     }
 }
 
-// Rust-style niche representation for unboxed `Lay::Tagged(cs)`:
-//   - `Niche::NoNiche`: standard 1-byte tag at offset 0 (all constructor fields at offset >= 1).
-//   - `Niche::NullPtr(pay_ix, null_ix, byte_off)`: 1 payload variant + 1 unit variant;
-//     NULL pointer at `byte_off` encodes `null_ix`, non-NULL encodes `pay_ix`.
-//   - `Niche::TagByte(pay_ix, byte_off, base_tag)`: 1 payload variant + m unit variants (`base_tag + m <= 256`);
-//     byte at `byte_off` < `base_tag` encodes `pay_ix`; `base_tag + u` encodes u-th unit variant skipping `pay_ix`.
 pub enum Niche { NoNiche, NullPtr(usize, usize, usize), TagByte(usize, usize, usize) }
 impl Use<[0, *]> for Niche {}
-
 pub fn niche_unit_code(n: Niche, k: usize) -> usize {
-    match(n) {
-        Niche::TagByte(pay_ix, _, btag) => btag + (if(k < pay_ix) { k } else { k - 1 }),
-        _ => k
-    }
+    match(n) { Niche::TagByte(p, _, b) => b + (if(k < p) { k } else { k - 1 }), _ => k }
 }
-
-pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize, usize, Bool)> {
-    if(need_vals == 0 or { l >= p.lays.len() }) { return(None, @find_lay_niche) };
+pub fn find_lay_niche(p: &Program, l: usize, need: usize) -> Option<(usize, usize, Bool)> {
+    if(need == 0 or { l >= p.lays.len() }) { return(None, @find_lay_niche) };
     match(p.lays[l]) {
-        Lay::Addr => if(need_vals == 1) { Some((0, 0, true)) } else { None },
-        Lay::Callable => if(need_vals == 1) { Some((0, 0, true)) } else { None },
-        Lay::Tagged(cs) =>
-            match(niche_of_tagged(p, cs)) {
-                Niche::NoNiche =>
-                    if(cs.len > 0 and { cs.len + need_vals <= 256 }) { Some((0, cs.len, false)) }
-                    else { None },
-                Niche::TagByte(_, boff, btag) =>
-                    let hi = btag + cs.len - 1;
-                    if(hi + need_vals <= 256) { Some((boff, hi, false)) } else { None },
-                Niche::NullPtr(_, _, _) => None
-            },
-        Lay::Fields(_, fs) =>
-            if(fs.len <= 16) { find_fields_niche(p, fs, need_vals) } else { None },
+        Lay::Addr => if(need == 1) { Some((0, 0, true)) } else { None },
+        Lay::Callable => if(need == 1) { Some((0, 0, true)) } else { None },
+        Lay::Tagged(cs) => match(niche_of_tagged(p, cs)) {
+            Niche::NoNiche =>
+                if(cs.len > 0 and { cs.len + need <= 256 }) { Some((0, cs.len, false)) }
+                else { None },
+            Niche::TagByte(_, boff, btag) =>
+                let hi = btag + cs.len - 1;
+                if(hi + need <= 256) { Some((boff, hi, false)) } else { None },
+            Niche::NullPtr(_, _, _) => None
+        },
+        Lay::Fields(_, fs) => if(fs.len <= 16) { find_fields_niche(p, fs, need) } else { None },
         _ => None
     }
 }
-
-pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usize, usize, Bool)> {
+pub fn find_fields_niche(p: &Program, fs: Span, need: usize) -> Option<(usize, usize, Bool)> {
     let mut best_null: Option<(usize, usize, Bool)> = None;
     for(0..fs.len) {
         k =>
             let (foff, fl) = p.lay_fields[fs.start + k];
-            if(find_lay_niche(p, fl, need_vals)) {
-                (sub_off, btag, is_null) =>
-                    if(not(is_null)) {
-                        return(Some((foff + sub_off, btag, false)), @find_fields_niche)
-                    }
-                    else {
-                        if(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) };
-                    }
+            if(find_lay_niche(p, fl, need)) {
+                (sub, btag, is_null) =>
+                    if(not(is_null)) { return(Some((foff + sub, btag, false)), @find_fields_niche) }
+                    else if(best_null.is_none()) { best_null = Some((foff + sub, 0, true)) }
             };
     };
     best_null
 }
-
 pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
     if(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
     let mut pay_ix = 1000000000000usize;
@@ -483,9 +358,8 @@ pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
             if(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k };
     };
     if(pay_ix == 1000000000000usize) { return(Niche::NoNiche, @niche_of_tagged) };
-    let fs = p.lay_ctors[cs.start + pay_ix].1;
     let m = cs.len - 1;
-    match(find_fields_niche(p, fs, m)) {
+    match(find_fields_niche(p, p.lay_ctors[cs.start + pay_ix].1, m)) {
         Some((boff, _, true)) =>
             if(m == 1) { Niche::NullPtr(pay_ix, 1 - pay_ix, boff) } else { Niche::NoNiche },
         Some((boff, btag, false)) => Niche::TagByte(pay_ix, boff, btag),

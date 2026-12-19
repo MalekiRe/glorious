@@ -1,14 +1,5 @@
 // Zero-overhead ELF `.note.glorious.meta` semantic metadata extractor, encoder,
-// and parser (`stage2::x86::meta`).
-//
-// Embedded in every normal x86-64 ELF binary as a non-allocated `SHT_NOTE`
-// section (`sh_flags = 0` -> 0 bytes RAM at runtime!). Records:
-//   - Every function's ELF symbol, Glorious name, `.text` offset/size, ABI & source
-//     signature hashes, effect row & hash, SSA + AST body hashes, direct callees,
-//     and transitive inlined-callee closure.
-//   - Every user `struct` & `enum` schema: FFI/repr(C) status, total byte size,
-//     alignment, field offsets/sizes/types, and enum variant tags/payload layouts.
-//   - Global symbols for live address resolution.
+// and parser (`stage2::x86::meta`). Embedded as non-allocated `SHT_NOTE` (`sh_flags = 0`).
 
 use std::intrinsics::{int_and, int_shr, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
@@ -23,1383 +14,794 @@ use crate::front::types::model::{NONE as TY_NONE, T_CON, T_TUPLE, T_REF, T_FN, T
 use crate::front::types::declare::{fn_sig, ctor_info, impl_fn_sig};
 use crate::stage2::core::{Program as CoreProg, EXP_C, INLINE_NEVER};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_tag, sty_name,
+use crate::stage2::ssa::{SNO, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_tag, sty_name,
     i64_bits};
 
 pub struct FnMeta {
-    pub elf_sym: String,
-    pub glorious_name: String,
-    pub sfn_id: usize,
-    pub core_id: usize,
-    pub text_off: usize,
-    pub code_size: usize,
-    pub is_pub: Bool,
-    pub export_kind: usize,
-    pub export_sym: String,
-    pub abi_sig: String,
-    pub abi_sig_hash: String,
-    pub src_sig: String,
-    pub src_sig_hash: String,
-    pub eff_row: String,
-    pub eff_hash: String,
-    pub body_hash: String,
-    pub ast_hash: String,
-    pub direct_callees: Vec<String>,
-    pub inlined_callees: Vec<String>,
+    pub elf_sym: String, pub glorious_name: String, pub sfn_id: usize, pub core_id: usize,
+    pub text_off: usize, pub code_size: usize, pub is_pub: Bool, pub export_kind: usize,
+    pub export_sym: String, pub abi_sig: String, pub abi_sig_hash: String, pub src_sig: String,
+    pub src_sig_hash: String, pub eff_row: String, pub eff_hash: String, pub body_hash: String,
+    pub ast_hash: String, pub direct_callees: Vec<String>, pub inlined_callees: Vec<String>,
     pub noinline: Bool
 }
-
 pub struct FieldMeta {
-    pub name: String,
-    pub type_repr: String,
-    pub byte_offset: usize,
-    pub byte_size: usize
+    pub name: String, pub type_repr: String, pub byte_offset: usize, pub byte_size: usize
 }
-
 pub struct StructMeta {
-    pub name: String,
-    pub is_ffi: Bool,
-    pub byte_size: usize,
-    pub align: usize,
+    pub name: String, pub is_ffi: Bool, pub byte_size: usize, pub align: usize,
     pub fields: Vec<FieldMeta>
 }
-
 pub struct VariantMeta {
-    pub name: String,
-    pub tag: usize,
-    pub payload_type: String,
-    pub payload_offset: usize,
+    pub name: String, pub tag: usize, pub payload_type: String, pub payload_offset: usize,
     pub payload_size: usize
 }
-
 pub struct EnumMeta {
-    pub name: String,
-    pub is_ffi: Bool,
-    pub byte_size: usize,
-    pub align: usize,
-    pub tag_size: usize,
-    pub variants: Vec<VariantMeta>
+    pub name: String, pub is_ffi: Bool, pub byte_size: usize, pub align: usize,
+    pub tag_size: usize, pub variants: Vec<VariantMeta>
 }
-
-pub struct GlobalMeta {
-    pub name: String,
-    pub size: usize
-}
-
+pub struct GlobalMeta { pub name: String, pub size: usize }
 pub struct SrcFnMeta {
-    pub glorious_name: String,
-    pub src_sig: String,
-    pub src_sig_hash: String,
-    pub eff_row: String,
-    pub eff_hash: String,
-    pub ast_hash: String,
-    pub src_callees: Vec<String>
+    pub glorious_name: String, pub src_sig: String, pub src_sig_hash: String, pub eff_row: String,
+    pub eff_hash: String, pub ast_hash: String, pub src_callees: Vec<String>
 }
-
 pub struct MetaInfo {
-    pub src_path: String,
-    pub backend: String,
-    pub fns: Vec<FnMeta>,
-    pub src_fns: Vec<SrcFnMeta>,
-    pub structs: Vec<StructMeta>,
-    pub enums: Vec<EnumMeta>,
-    pub globals: Vec<GlobalMeta>
+    pub src_path: String, pub backend: String, pub fns: Vec<FnMeta>, pub src_fns: Vec<SrcFnMeta>,
+    pub structs: Vec<StructMeta>, pub enums: Vec<EnumMeta>, pub globals: Vec<GlobalMeta>
 }
-
 pub fn new_meta_info(src_path: String) -> MetaInfo {
     MetaInfo {
-        src_path: src_path,
-        backend: String::from("x86"),
-        fns: Vec::new(),
-        src_fns: Vec::new(),
-        structs: Vec::new(),
-        enums: Vec::new(),
-        globals: Vec::new()
+        src_path: src_path, backend: String::from("x86"), fns: Vec::new(), src_fns: Vec::new(),
+        structs: Vec::new(), enums: Vec::new(), globals: Vec::new()
     }
 }
 
-// ---------------------------------------------------------------- Hashing helpers
-
-fn h_mix(h: i64, v: i64) -> i64 { int_wrapping_mul(int_xor(h, v), 1099511628211i64) }
-fn h_str_raw(mut h: i64, s: &str) -> i64 {
-    let bs = s.as_bytes();
-    h = h_mix(h, bs.len() as i64);
-    for(0..bs.len()) { i => h = h_mix(h, int(bs[i])) };
-    h
+// Hashing & text helpers
+fn hm(h: &mut i64, v: i64) { *h = int_wrapping_mul(int_xor(*h, v), 1099511628211i64) }
+fn h2(h: &mut i64, a: i64, b: i64) { hm(h, a); hm(h, b) }
+fn h3(h: &mut i64, a: i64, b: i64, c: i64) { h2(h, a, b); hm(h, c) }
+fn h4(h: &mut i64, a: i64, b: i64, c: i64, d: i64) { h2(h, a, b); h2(h, c, d) }
+fn hs(h: &mut i64, s: &str) {
+    let bs = s.as_bytes(); hm(h, bs.len() as i64); for(0..bs.len()) { i => hm(h, int(bs[i])) }
 }
-pub fn hash_str_hex16(s: &str) -> String { hex16_i64(h_str_raw(1469598103934665603i64, s)) }
+pub fn hash_str_hex16(s: &str) -> String {
+    let mut h = 1469598103934665603i64; hs(&mut h, s); hex16_i64(h)
+}
 pub fn hex16_i64(v: i64) -> String {
-    let digits = "0123456789abcdef".as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(16);
-    let mut sh = 60i64;
-    while({ sh >= 0i64 }) {
-        Vec::push(&mut out, digits[int_and(int_shr(v, sh), 15i64) as usize]);
-        sh = sh - 4i64
+    let d = "0123456789abcdef".as_bytes(); let mut o: Vec<u8> = Vec::with_capacity(16);
+    for(0..16) {
+        i => Vec::push(&mut o, d[int_and(int_shr(v, (60 - i * 4) as i64), 15i64) as usize])
     };
-    String::from_utf8(out) else { _ => String::from("0000000000000000") }
+    String::from_utf8(o) else { _ => String::from("0000000000000000") }
 }
-fn str_lt(a: &str, b: &str) -> Bool {
+pub fn str_lt(a: &str, b: &str) -> Bool {
     let (ab, bb) = (a.as_bytes(), b.as_bytes());
     let (n, mut i) = (if(ab.len() < bb.len()) { ab.len() } else { bb.len() }, 0usize);
     while({ i < n and { ab[i] == bb[i] } }) { i = i + 1 };
     if(i < n) { int(ab[i]) < int(bb[i]) } else { ab.len() < bb.len() }
 }
-fn sanitize_field(s: &str) -> String {
+fn sort_s(xs: &mut Vec<String>) { Vec::sort_by(xs, fn(a, b) { str_lt(a.as_str(), b.as_str()) }) }
+fn has_s(xs: &Vec<String>, s: &str) -> Bool { any_of(xs.len()) { i => xs[i].as_str() == s } }
+fn push_uniq(v: &mut Vec<String>, s: String) {
+    if(not(s.is_empty()) and { not(has_s(v, s.as_str())) }) { Vec::push(v, s) };
+}
+fn is_bad(c: u8) -> Bool { c == 9u8 or { c == 10u8 } or { c == 13u8 } }
+fn san(s: &str) -> String {
     let bs = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bs.len());
+    if(not(any_of(bs.len()) { i => is_bad(bs[i]) })) { return(String::from(s), @san) };
+    let o = map_n(bs.len()) { i => if(is_bad(bs[i])) { 32u8 } else { bs[i] } };
+    String::from_utf8(o) else { _ => String::new() }
+}
+fn push_san(o: &mut String, s: &str) {
+    let bs = s.as_bytes();
+    if(any_of(bs.len()) { i => is_bad(bs[i]) }) { o.push_str(san(s).as_str()) }
+    else { o.push_str(s) }
+}
+fn push_csv(o: &mut String, xs: &Vec<String>) {
+    for(0..xs.len()) { i => if(i > 0) { o.push(',') }; o.push_str(xs[i].as_str()) }
+}
+fn split_ch(s: &str, sep: u8) -> Vec<String> {
+    let (bs, mut o, mut st) = (s.as_bytes(), Vec::new(), 0usize);
+    if(bs.len() == 0) { return(o, @split_ch) };
     for(0..bs.len()) {
-        i =>
-            let c = bs[i];
-            if(c == 9u8 or { c == 10u8 } or { c == 13u8 }) { Vec::push(&mut out, 32u8) }
-            else { Vec::push(&mut out, c) }
+        i => if(bs[i] == sep) { Vec::push(&mut o, String::from(s.slice(st, i))); st = i + 1 };
     };
-    String::from_utf8(out) else { _ => String::new() }
+    Vec::push(&mut o, String::from(s.slice(st, bs.len()))); o
 }
-fn join_csv(xs: &Vec<String>) -> String {
-    let mut out = String::new();
-    for(0..xs.len()) { i => if(i > 0) { out.push(',') }; out.push_str(xs[i].as_str()) };
-    out
-}
-fn split_char(s: &str, sep: u8) -> Vec<String> {
-    let (bs, mut out, mut start) = (s.as_bytes(), Vec::new(), 0usize);
-    if(bs.len() == 0) { out } else {
-        for(0..bs.len()) {
-            i =>
-                if(bs[i] == sep) {
-                    Vec::push(&mut out, String::from(s.slice(start, i)));
-                    start = i + 1
-                };
-        };
-        Vec::push(&mut out, String::from(s.slice(start, bs.len())));
-        out
-    }
-}
-fn split_tab(s: &str) -> Vec<String> { split_char(s, 9u8) }
-fn split_csv(s: &str) -> Vec<String> {
-    if(s.is_empty()) { Vec::new() } else { split_char(s, 44u8) }
-}
-fn parse_usize_s(s: &str) -> usize {
-    let bs = s.as_bytes();
-    let (mut acc, mut i) = (0usize, 0usize);
-    while({ i < bs.len() }) {
-        let c = int(bs[i]);
-        if(c >= 48 and { c <= 57 }) { acc = acc * 10usize + ((c - 48) as usize) };
-        i = i + 1
+fn split_csv(s: &str) -> Vec<String> { if(s.is_empty()) { Vec::new() } else { split_ch(s, 44u8) } }
+fn cu(c: &Vec<String>, i: usize) -> usize {
+    let (bs, mut a) = (c[i].as_str().as_bytes(), 0usize);
+    for(0..bs.len()) {
+        k => if(bs[k] >= 48u8 and { bs[k] <= 57u8 }) { a = a * 10usize + (bs[k] - 48u8) as usize };
     };
-    acc
+    a
 }
-fn push_unique(v: &mut Vec<String>, s: String) {
-    if(not(s.is_empty()) and { not(any_of(v.len()) { i => v[i].as_str() == s.as_str() }) }) {
-        Vec::push(v, s)
-    };
-}
+fn cs(c: &Vec<String>, i: usize) -> String { clone(&c[i]) }
+fn ts(o: &mut String, s: &String) { o.push('\t'); o.push_str(s.as_str()) }
+fn t2(o: &mut String, a: &String, b: &String) { ts(o, a); ts(o, b) }
+fn tn(o: &mut String, n: usize) { push_parts(o, ("\t", n)) }
+fn t2u(o: &mut String, a: usize, b: usize) { tn(o, a); tn(o, b) }
+fn tb(o: &mut String, b: Bool) { o.push_str(if(b) { "\t1" } else { "\t0" }) }
+fn ty_s(cx: &Cx, t: usize) -> String { san(show_ty(&cx.s, t, false).as_str()) }
 
-// ---------------------------------------------------------------- SSA signature & body hashing
-
-fn sbin_id(b: SBin) -> i64 {
+// SSA signature & body hashing
+pub fn sbin_id(b: SBin) -> i64 {
     match(b) {
-        SBin::Add => 1,
-        SBin::Sub => 2,
-        SBin::Mul => 3,
-        SBin::SDiv => 4,
-        SBin::UDiv => 5,
-        SBin::SRem => 6,
-        SBin::URem => 7,
-        SBin::And => 8,
-        SBin::Or => 9,
-        SBin::Xor => 10,
-        SBin::Shl => 11,
-        SBin::LShr => 12,
-        SBin::AShr => 13,
-        SBin::FAdd => 14,
-        SBin::FSub => 15,
-        SBin::FMul => 16,
-        SBin::FDiv => 17
+        SBin::Add => 1, SBin::Sub => 2, SBin::Mul => 3, SBin::SDiv => 4, SBin::UDiv => 5,
+        SBin::SRem => 6, SBin::URem => 7, SBin::And => 8, SBin::Or => 9, SBin::Xor => 10,
+        SBin::Shl => 11, SBin::LShr => 12, SBin::AShr => 13, SBin::FAdd => 14, SBin::FSub => 15,
+        SBin::FMul => 16, SBin::FDiv => 17
     }
 }
-fn scmp_id(c: SCmp) -> i64 {
+pub fn scmp_id(c: SCmp) -> i64 {
     match(c) {
-        SCmp::Eq => 1,
-        SCmp::Ne => 2,
-        SCmp::SLt => 3,
-        SCmp::SLe => 4,
-        SCmp::SGt => 5,
-        SCmp::SGe => 6,
-        SCmp::ULt => 7,
-        SCmp::ULe => 8,
-        SCmp::UGt => 9,
-        SCmp::UGe => 10,
-        SCmp::FOEq => 11,
-        SCmp::FONe => 12,
-        SCmp::FOLt => 13,
-        SCmp::FOLe => 14,
-        SCmp::FOGt => 15,
+        SCmp::Eq => 1, SCmp::Ne => 2, SCmp::SLt => 3, SCmp::SLe => 4, SCmp::SGt => 5,
+        SCmp::SGe => 6, SCmp::ULt => 7, SCmp::ULe => 8, SCmp::UGt => 9, SCmp::UGe => 10,
+        SCmp::FOEq => 11, SCmp::FONe => 12, SCmp::FOLt => 13, SCmp::FOLe => 14, SCmp::FOGt => 15,
         SCmp::FOGe => 16
     }
 }
-fn scast_id(c: SCast) -> i64 {
+pub fn scast_id(c: SCast) -> i64 {
     match(c) {
-        SCast::ZExt => 1,
-        SCast::SExt => 2,
-        SCast::Trunc => 3,
-        SCast::Bitcast => 4,
-        SCast::SIToFP => 5,
-        SCast::UIToFP => 6,
-        SCast::FPToSI => 7,
-        SCast::FPToUI => 8,
-        SCast::FPExt => 9,
-        SCast::FPTrunc => 10
+        SCast::ZExt => 1, SCast::SExt => 2, SCast::Trunc => 3, SCast::Bitcast => 4,
+        SCast::SIToFP => 5, SCast::UIToFP => 6, SCast::FPToSI => 7, SCast::FPToUI => 8,
+        SCast::FPExt => 9, SCast::FPTrunc => 10
     }
 }
-
 fn sfn_abi_sig(f: &SFn) -> String {
-    let mut out = String::from("(");
+    let mut o = String::with_capacity(f.params.len() * 4 + 8); o.push('(');
     for(0..f.params.len()) {
         i =>
-            if(i > 0) { out.push(',') };
-            let pv = f.params[i];
-            out.push_str(if(pv < f.val_tys.len()) { sty_name(f.val_tys[pv]) } else { "i64" })
+            if(i > 0) { o.push(',') }; let pv = f.params[i];
+            o.push_str(if(pv < f.val_tys.len()) { sty_name(f.val_tys[pv]) } else { "i64" })
     };
-    push_parts(&mut out, (")->", sty_name(f.ret_ty)));
-    out
+    push_parts(&mut o, (")->", sty_name(f.ret_ty))); o
 }
-
-fn hash_sfn_semantic(sp: &SProg, f: &SFn, gnames: &Vec<String>) -> String {
-    let mut h = 1469598103934665603i64;
-    h = h_mix(h, sty_tag(f.ret_ty));
-    h = h_mix(h, f.params.len() as i64);
+fn hash_op(h: &mut i64, sp: &SProg, gn: &Vec<String>, op: SOp) {
+    match(op) {
+        SOp::Nop => hm(h, 1), SOp::Copy(a) => h2(h, 2, a as i64),
+        SOp::ConstInt(n) => h2(h, 3, n), SOp::ConstF32(b) => h2(h, 4, int(b)),
+        SOp::ConstF64(b) => h2(h, 5, i64_bits(b)),
+        SOp::Bin(o, a, b) => h4(h, 6, sbin_id(o), a as i64, b as i64),
+        SOp::CheckedBin(o, a, b) => h4(h, 7, o as i64, a as i64, b as i64),
+        SOp::Cmp(o, a, b) => h4(h, 8, scmp_id(o), a as i64, b as i64),
+        SOp::Cast(o, a) => h3(h, 9, scast_id(o), a as i64),
+        SOp::Select(c, a, b) => h4(h, 10, c as i64, a as i64, b as i64),
+        SOp::Fma(a, b, c) => h4(h, 11, a as i64, b as i64, c as i64),
+        SOp::PtrAdd(p, o) => h3(h, 14, p as i64, o as i64),
+        SOp::Load(p, sz) => h3(h, 15, p as i64, sz as i64),
+        SOp::Store(p, v, sz) => h4(h, 16, p as i64, v as i64, sz as i64),
+        SOp::StaticAddr(idx) =>
+            hm(h, 23);
+            if(idx < sp.statics.len()) {
+                let st = &sp.statics[idx]; hm(h, st.len() as i64);
+                for(0..st.len()) { si => hm(h, int(st[si])) }
+            };,
+        SOp::FnAddr(c) => hm(h, 24); if(c < gn.len()) { hs(h, gn[c].as_str()) };,
+        SOp::GlobalAddr(g) =>
+            hm(h, 25);
+            if(g < sp.globals.len()) { hs(h, sp.globals[g].name.as_str()) };,
+        SOp::Call(c, a) => h2(h, 32, a.len as i64); if(c < gn.len()) { hs(h, gn[c].as_str()) };,
+        SOp::CallExt(e, a) =>
+            h2(h, 33, a.len as i64);
+            if(e < sp.ext_names.len()) { hs(h, sp.ext_names[e].as_str()) };,
+        SOp::CallInd(fp, a) => h3(h, 34, fp as i64, a.len as i64), _ => hm(h, 40)
+    }
+}
+fn hash_sfn_semantic(sp: &SProg, f: &SFn, gn: &Vec<String>) -> String {
+    let mut h = 1469598103934665603i64; h2(&mut h, sty_tag(f.ret_ty), f.params.len() as i64);
     for(0..f.params.len()) {
-        i =>
-            let pv = f.params[i];
-            if(pv < f.val_tys.len()) { h = h_mix(h, sty_tag(f.val_tys[pv])) };
+        i => if(f.params[i] < f.val_tys.len()) { hm(&mut h, sty_tag(f.val_tys[f.params[i]])) };
     };
-    h = h_mix(h, f.blocks.len() as i64);
+    hm(&mut h, f.blocks.len() as i64);
     for(0..f.blocks.len()) {
         bi =>
-            let blk = &f.blocks[bi];
-            h = h_mix(h, blk.params.len() as i64);
-            h = h_mix(h, blk.insts.len() as i64);
+            let blk = &f.blocks[bi]; h2(&mut h, blk.params.len() as i64, blk.insts.len() as i64);
             for(0..blk.insts.len()) {
                 k =>
                     let inst = &f.insts[blk.insts[k]];
                     if(not(inst.dead)) {
-                        h = h_mix(h, sty_tag(inst.ty));
-                        match(inst.op) {
-                            SOp::Nop => h = h_mix(h, 1i64),
-                            SOp::Copy(a) => h = h_mix(h, 2i64); h = h_mix(h, a as i64),
-                            SOp::ConstInt(n) => h = h_mix(h, 3i64); h = h_mix(h, n),
-                            SOp::ConstF32(b) => h = h_mix(h, 4i64); h = h_mix(h, int(b)),
-                            SOp::ConstF64(b) => h = h_mix(h, 5i64); h = h_mix(h, i64_bits(b)),
-                            SOp::Bin(op, a, b) =>
-                                h = h_mix(h, 6i64);
-                                h = h_mix(h, sbin_id(op));
-                                h = h_mix(h, a as i64);
-                                h = h_mix(h, b as i64),
-                            SOp::CheckedBin(op, a, b) =>
-                                h = h_mix(h, 7i64);
-                                h = h_mix(h, op as i64);
-                                h = h_mix(h, a as i64);
-                                h = h_mix(h, b as i64),
-                            SOp::Cmp(op, a, b) =>
-                                h = h_mix(h, 8i64);
-                                h = h_mix(h, scmp_id(op));
-                                h = h_mix(h, a as i64);
-                                h = h_mix(h, b as i64),
-                            SOp::Cast(op, a) =>
-                                h = h_mix(h, 9i64);
-                                h = h_mix(h, scast_id(op));
-                                h = h_mix(h, a as i64),
-                            SOp::Select(c, a, b) =>
-                                h = h_mix(h, 10i64);
-                                h = h_mix(h, c as i64);
-                                h = h_mix(h, a as i64);
-                                h = h_mix(h, b as i64),
-                            SOp::Fma(a, b, c) =>
-                                h = h_mix(h, 11i64);
-                                h = h_mix(h, a as i64);
-                                h = h_mix(h, b as i64);
-                                h = h_mix(h, c as i64),
-                            SOp::PtrAdd(p, o) =>
-                                h = h_mix(h, 14i64);
-                                h = h_mix(h, p as i64);
-                                h = h_mix(h, o as i64),
-                            SOp::Load(p, sz) =>
-                                h = h_mix(h, 15i64);
-                                h = h_mix(h, p as i64);
-                                h = h_mix(h, sz as i64),
-                            SOp::Store(p, v, sz) =>
-                                h = h_mix(h, 16i64);
-                                h = h_mix(h, p as i64);
-                                h = h_mix(h, v as i64);
-                                h = h_mix(h, sz as i64),
-                            SOp::StaticAddr(idx) =>
-                                h = h_mix(h, 23i64);
-                                if(idx < sp.statics.len()) {
-                                    let st = &sp.statics[idx]; h = h_mix(h, st.len() as i64);
-                                    for(0..st.len()) { si => h = h_mix(h, int(st[si])) }
-                                };,
-                            SOp::FnAddr(c) =>
-                                h = h_mix(h, 24i64);
-                                if(c < gnames.len()) { h = h_str_raw(h, gnames[c].as_str()) };,
-                            SOp::GlobalAddr(gi) =>
-                                h = h_mix(h, 25i64);
-                                if(gi < sp.globals.len()) {
-                                    h = h_str_raw(h, sp.globals[gi].name.as_str())
-                                };,
-                            SOp::Call(c, asp) =>
-                                h = h_mix(h, 32i64); h = h_mix(h, asp.len as i64);
-                                if(c < gnames.len()) { h = h_str_raw(h, gnames[c].as_str()) };,
-                            SOp::CallExt(eid, asp) =>
-                                h = h_mix(h, 33i64); h = h_mix(h, asp.len as i64);
-                                if(eid < sp.ext_names.len()) {
-                                    h = h_str_raw(h, sp.ext_names[eid].as_str())
-                                };,
-                            SOp::CallInd(fp, asp) =>
-                                h = h_mix(h, 34i64);
-                                h = h_mix(h, fp as i64);
-                                h = h_mix(h, asp.len as i64),
-                            _ => h = h_mix(h, 40i64)
-                        }
+                        hm(&mut h, sty_tag(inst.ty));
+                        hash_op(&mut h, sp, gn, inst.op)
                     };
             };
             match(blk.term) {
-                STerm::Unreachable => h = h_mix(h, 101i64),
-                STerm::Ret(v) => h = h_mix(h, 102i64); h = h_mix(h, v as i64),
-                STerm::RetMulti(sp) => h = h_mix(h, 106i64); h = h_mix(h, sp.len as i64),
-                STerm::Br(tb, _) => h = h_mix(h, 103i64); h = h_mix(h, tb as i64),
-                STerm::CondBr(cv, tb, _, fb, _) =>
-                    h = h_mix(h, 104i64);
-                    h = h_mix(h, cv as i64);
-                    h = h_mix(h, tb as i64);
-                    h = h_mix(h, fb as i64),
+                STerm::Unreachable => hm(&mut h, 101), STerm::Ret(v) => h2(&mut h, 102, v as i64),
+                STerm::RetMulti(s) => h2(&mut h, 106, s.len as i64),
+                STerm::Br(tb, _) => h2(&mut h, 103, tb as i64),
+                STerm::CondBr(cv, tb, _, fb, _) => h4(&mut h, 104, cv as i64, tb as i64, fb as i64),
                 STerm::Switch(vv, db, _, cs) =>
-                    h = h_mix(h, 105i64);
-                    h = h_mix(h, vv as i64);
-                    h = h_mix(h, db as i64);
-                    h = h_mix(h, cs.len as i64);
-                    for(0..cs.len) { j => h = h_mix(h, f.sw_cases[cs.start + j].0) }
+                    h4(&mut h, 105, vv as i64, db as i64, cs.len as i64);
+                    for(0..cs.len) { j => hm(&mut h, f.sw_cases[cs.start + j].0) }
             }
     };
     hex16_i64(h)
 }
-
-fn collect_ssa_direct_callees(f: &SFn, gnames: &Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for(0..f.blocks.len()) {
-        bi =>
-            let blk = &f.blocks[bi];
-            for(0..blk.insts.len()) {
-                k =>
-                    let inst = &f.insts[blk.insts[k]];
-                    if(not(inst.dead)) {
-                        match(inst.op) {
-                            SOp::Call(c, _) =>
-                                if(c < gnames.len()) { push_unique(&mut out, clone(&gnames[c])) };,
-                            SOp::FnAddr(c) =>
-                                if(c < gnames.len()) { push_unique(&mut out, clone(&gnames[c])) };,
-                            _ => ()
-                        }
-                    };
-            }
-    };
-    Vec::sort_by(&mut out, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-    out
+fn collect_ssa_direct_callees(f: &SFn, gn: &Vec<String>) -> Vec<String> {
+    let mut ids: Vec<usize> = Vec::new();
+    for(0..f.blocks.len()) { bi => for(0..f.blocks[bi].insts.len()) {
+        k =>
+            let inst = &f.insts[f.blocks[bi].insts[k]];
+            if(not(inst.dead)) {
+                let c = match(inst.op) { SOp::Call(x, _) => x, SOp::FnAddr(x) => x, _ => SNO };
+                if(c < gn.len() and { not(any_of(ids.len()) { i => ids[i] == c }) }) {
+                    Vec::push(&mut ids, c)
+                };
+            };
+    } };
+    let mut o: Vec<String> = Vec::with_capacity(ids.len());
+    for(0..ids.len()) { i => push_uniq(&mut o, clone(&gn[ids[i]])) }; sort_s(&mut o); o
 }
 
-// ---------------------------------------------------------------- Source-level type, effect & layout extraction
-
+// Source-level type, effect & layout extraction
 fn align_up(sz: usize, al: usize) -> usize {
-    let m = if(al > 1) { al } else { 1 };
-    (if(sz + m >= 1) { sz + m - 1 } else { 0 }) / m * m
+    let m = if(al > 1) { al } else { 1 }; (if(sz + m >= 1) { sz + m - 1 } else { 0 }) / m * m
 }
-
-fn has_repr_c(t: &Tree, node: usize) -> Bool {
-    let mut cur = node;
+fn has_repr_c(t: &Tree, mut cur: usize) -> Bool {
     while({
         cur < t.parents.len() and { t.parents[cur] != NAMES_NO }
             and { t.nodes[t.parents[cur]].kind == Kind::Attr }
     }) {
         cur = t.parents[cur];
         if(not(crate::front::syntax::own_has_text(t, cur, "::"))) {
-            let (mut saw_repr, mut saw_c) = (false, false);
+            let (mut sr, mut sc) = (false, false);
             each_own_tok(t, cur) {
                 ti =>
                     let s = Tree::token_text(t, ti);
-                    if(s == "repr") { saw_repr = true } else {
-                        if(saw_repr and { s == "C" }) { saw_c = true };
-                    }
+                    if(s == "repr") { sr = true } else { if(sr and { s == "C" }) { sc = true }; }
             };
-            if(saw_c) { return(true, @has_repr_c) };
+            if(sc) { return(true, @has_repr_c) };
         };
     };
     false
 }
-
-fn size_align_ty_rec(p: &Source, cx: &mut Cx, ty: usize, seen: &mut Vec<usize>, depth: usize) -> (
-    usize,
-    usize
-) {
-    if(depth > 12 or { ty == TY_NONE }) { return((8usize, 8usize), @size_align_ty_rec) };
-    let x = ty_find(&cx.s, ty);
-    let nd = cx.s.nodes[x];
-    if(nd.k == T_REF or { nd.k == T_FN }) {
-        (8usize, 8usize)
-    } else if(nd.k == T_TUPLE) {
+fn layout_tys(
+    p: &Source, cx: &mut Cx, cm: &HashMap<usize, Vec<usize>>, fs: &Vec<usize>, init: usize,
+    seen: &mut Vec<usize>, d: usize
+) -> (usize, usize) {
+    let (mut sz, mut al) = (init, 1usize);
+    for(0..fs.len()) {
+        i =>
+            let (fsz, fal) = size_align_rec(p, cx, cm, fs[i], seen, d + 1);
+            sz = align_up(sz, fal) + fsz; if(fal > al) { al = fal };
+    };
+    (sz, al)
+}
+fn size_align_rec(
+    p: &Source, cx: &mut Cx, cm: &HashMap<usize, Vec<usize>>, ty: usize, seen: &mut Vec<usize>,
+    d: usize
+) -> (usize, usize) {
+    if(d > 12 or { ty == TY_NONE }) { return((8, 8), @size_align_rec) };
+    let x = ty_find(&cx.s, ty); let nd = cx.s.nodes[x];
+    if(nd.k == T_REF or { nd.k == T_FN }) { (8, 8) }
+    else if(nd.k == T_TUPLE) {
         let ps = ty_parts(&cx.s, x);
-        if(ps.len() == 0) { (0usize, 1usize) }
-        else {
-            let (mut sz, mut al) = (0usize, 1usize);
-            for(0..ps.len()) {
-                i =>
-                    let (fs, fa) = size_align_ty_rec(p, cx, ps[i], seen, depth + 1);
-                    sz = align_up(sz, fa) + fs;
-                    if(fa > al) { al = fa };
-            };
-            (align_up(sz, al), al)
+        if(ps.len() == 0) { (0, 1) } else {
+            let (sz, al) = layout_tys(p, cx, cm, &ps, 0, seen, d); (align_up(sz, al), al)
         }
     } else if(nd.k == T_CON) {
-        let h = &cx.s.heads[nd.h];
-        let nm = h.name.as_str();
-        let decl = h.decl;
-        if(nm == "i8" or { nm == "u8" } or { nm == "Bool" } or { nm == "c_bool" }) {
-            (1usize, 1usize)
-        }
-        else if(nm == "i16" or { nm == "u16" }) { (2usize, 2usize) }
-        else if(nm == "i32" or { nm == "u32" } or { nm == "f32" } or { nm == "char" }) {
-            (4usize, 4usize)
-        }
-        else if(nm == "i64" or { nm == "u64" } or { nm == "isize" } or { nm == "usize" }
-            or { nm == "f64" } or { nm == "Ptr" } or { nm == "PtrMut" } or { nm == "Int" }) {
-            (8usize, 8usize)
-        }
-        else if(nm == "i128" or { nm == "u128" }) { (16usize, 16usize) }
-        else if(nm == "StrRef" or { nm == "str" }) { (16usize, 8usize) }
-        else if(nm == "String" or { nm == "Vec" }) { (24usize, 8usize) }
-        else if(decl != TY_NONE and { decl < p.decls.len() } and { p.decls[decl].kind == K_TYPE }) {
-            // Recursive types are boxed pointers (8 bytes, align 8) in Glorious!
-            if(any_of(seen.len()) { si => seen[si] == decl }) {
-                return((8usize, 8usize), @size_align_ty_rec)
-            };
+        let (nm, decl) = (cx.s.heads[nd.h].name.as_str(), cx.s.heads[nd.h].decl);
+        if(nm == "i8" or { nm == "u8" } or { nm == "Bool" } or { nm == "c_bool" }) { (1, 1) }
+        else if(nm == "i16" or { nm == "u16" }) { (2, 2) }
+        else if(nm == "i32" or { nm == "u32" } or { nm == "f32" } or { nm == "char" }) { (4, 4) }
+        else if(nm == "i128" or { nm == "u128" }) { (16, 16) }
+        else if(nm == "StrRef" or { nm == "str" }) { (16, 8) }
+        else if(nm == "String" or { nm == "Vec" }) { (24, 8) }
+        else if(decl != TY_NONE and { decl < p.decls.len() } and { p.decls[decl].kind == K_TYPE }
+            and { not(any_of(seen.len()) { si => seen[si] == decl }) }) {
             Vec::push(seen, decl);
-            let mut ctors: Vec<usize> = Vec::new();
-            for(0..p.decls.len()) {
-                d =>
-                    if(p.decls[d].kind == K_CTOR and { p.decls[d].owner == decl }) {
-                        Vec::push(&mut ctors, d)
-                    };
-            };
-            let res = if(ctors.len() == 0) { (8usize, 8usize) }
-            else if(ctors.len() == 1) {
-                let ci = ctor_info(p, cx, ctors[0]);
-                let fs = ty_parts(&cx.s, ci.fields);
-                let (mut sz, mut al) = (0usize, 1usize);
-                for(0..fs.len()) {
-                    i =>
-                        let (fsz, fal) = size_align_ty_rec(p, cx, fs[i], seen, depth + 1);
-                        sz = align_up(sz, fal) + fsz;
-                        if(fal > al) { al = fal };
-                };
-                (align_up(sz, al), al)
-            } else {
-                let (mut max_sz, mut max_al) = (1usize, 1usize);
-                for(0..ctors.len()) {
-                    k =>
-                        let ci = ctor_info(p, cx, ctors[k]);
-                        let fs = ty_parts(&cx.s, ci.fields);
-                        let (mut sz, mut al) = (1usize, 1usize);
-                        for(0..fs.len()) {
-                            i =>
-                                let (fsz, fal) = size_align_ty_rec(p, cx, fs[i], seen, depth + 1);
-                                sz = align_up(sz, fal) + fsz;
-                                if(fal > al) { al = fal };
-                        };
-                        if(sz > max_sz) { max_sz = sz };
-                        if(al > max_al) { max_al = al };
-                };
-                (align_up(max_sz, max_al), max_al)
-            };
-            let _ = Vec::pop(seen);
-            res
-        } else { (8usize, 8usize) }
-    } else { (8usize, 8usize) }
-}
-
-fn size_align_ty(p: &Source, cx: &mut Cx, ty: usize, depth: usize) -> (usize, usize) {
-    let mut seen: Vec<usize> = Vec::new();
-    size_align_ty_rec(p, cx, ty, &mut seen, depth)
-}
-
-fn collect_ffi_type_names(p: &Source, cx: &mut Cx) -> HashMap<String, Bool> {
-    let mut ffi: HashMap<String, Bool> = HashMap::new();
-    for(0..p.decls.len()) {
-        d =>
-            if(p.decls[d].kind == K_TYPE and { not(p.files[p.decls[d].file].library) }) {
-                let t = ftree(p, p.decls[d].file);
-                if(has_repr_c(t, p.decls[d].node)) {
-                    let dg = &p.decls[d].global; let dn = &p.decls[d].name;
-                    HashMap::insert(&mut ffi, clone(dg), true);
-                    HashMap::insert(&mut ffi, clone(dn), true); ()
-                };
-            };
-    };
-    // Also mark types referenced in `extern "C"` function signatures as FFI-constrained.
-    for(0..p.files.len()) {
-        fi =>
-            if(not(p.files[fi].library)) {
-                let t = &p.files[fi].tree;
-                for(0..t.nodes.len()) {
-                    ni =>
-                        if(t.nodes[ni].kind == Kind::ExternFn) {
-                            let s = Tree::text_of(t, ni);
-                            for(0..p.decls.len()) {
-                                d =>
-                                    if(p.decls[d].kind == K_TYPE
-                                        and { not(p.files[p.decls[d].file].library) }) {
-                                        if(s.contains(p.decls[d].name.as_str())) {
-                                            let dg = &p.decls[d].global; let dn = &p.decls[d].name;
-                                            HashMap::insert(&mut ffi, clone(dg), true);
-                                            HashMap::insert(&mut ffi, clone(dn), true); ()
-                                        };
-                                    };
-                            }
-                        };
-                }
-            };
-    };
-    let _ = cx;
-    ffi
-}
-
-fn extract_user_types(p: &Source, cx: &mut Cx) -> (Vec<StructMeta>, Vec<EnumMeta>) {
-    let ffi_map = collect_ffi_type_names(p, cx);
-    let (mut structs, mut enums): (Vec<StructMeta>, Vec<EnumMeta>) = (Vec::new(), Vec::new());
-    for(0..p.decls.len()) {
-        d =>
-            if(p.decls[d].kind == K_TYPE and { not(p.files[p.decls[d].file].library) }) {
-                let mut ctors: Vec<usize> = Vec::new();
-                for(0..p.decls.len()) {
-                    c =>
-                        if(p.decls[c].kind == K_CTOR and { p.decls[c].owner == d }) {
-                            Vec::push(&mut ctors, c)
-                        };
-                };
-                let tname = clone(&p.decls[d].global);
-                let dname_ref = &p.decls[d].name;
-                let is_ffi = HashMap::contains_key(&ffi_map, &tname)
-                    or { HashMap::contains_key(&ffi_map, dname_ref) };
-                if(ctors.len() == 1) {
-                    let ci = ctor_info(p, cx, ctors[0]);
-                    let fts = ty_parts(&cx.s, ci.fields);
-                    let mut fields: Vec<FieldMeta> = Vec::with_capacity(fts.len());
-                    let (mut cur_off, mut max_al) = (0usize, 1usize);
-                    for(0..fts.len()) {
-                        i =>
-                            let fname = if(i < ci.nlen and { ci.nstart + i < cx.fnames.len() }) {
-                                let nid = cx.fnames[ci.nstart + i];
-                                if(nid < cx.s.names.len()) { clone(&cx.s.names[nid]) }
-                                else { "_" + i }
-                            } else { "_" + i };
-                            let trepr = sanitize_field(show_ty(&cx.s, fts[i], false).as_str());
-                            let (fsz, fal) = size_align_ty(p, cx, fts[i], 0);
-                            let off = align_up(cur_off, fal);
-                            cur_off = off + fsz;
-                            if(fal > max_al) { max_al = fal };
-                            Vec::push(
-                                &mut fields,
-                                FieldMeta {
-                                    name: fname,
-                                    type_repr: trepr,
-                                    byte_offset: off,
-                                    byte_size: fsz
-                                }
-                            )
-                    };
-                    Vec::push(
-                        &mut structs,
-                        StructMeta {
-                            name: clone(&tname),
-                            is_ffi: is_ffi,
-                            byte_size: align_up(cur_off, max_al),
-                            align: max_al,
-                            fields: fields
-                        }
-                    )
-                } else { if(ctors.len() > 1) {
-                    let mut variants: Vec<VariantMeta> = Vec::with_capacity(ctors.len());
-                    let (mut max_sz, mut max_al) = (1usize, 1usize);
-                    for(0..ctors.len()) {
+            let res = match(HashMap::get(cm, &decl)) {
+                None => (8, 8),
+                Some(cs) =>
+                    let init = if(cs.len() == 1) { 0usize } else { 1usize };
+                    let (mut ms, mut ma) = (init, 1usize);
+                    for(0..cs.len()) {
                         k =>
-                            let cd = ctors[k];
-                            let ci = ctor_info(p, cx, cd);
-                            let fts = ty_parts(&cx.s, ci.fields);
-                            let mut ptype = String::new();
-                            let (mut cur_off, mut val_al, mut first_off) = (1usize, 1usize, 1usize);
-                            for(0..fts.len()) {
-                                i =>
-                                    if(i > 0) { ptype.push_str(",") };
-                                    ptype.push_str(sanitize_field(show_ty(
-                                        &cx.s,
-                                        fts[i],
-                                        false
-                                    ).as_str()).as_str());
-                                    let (fsz, fal) = size_align_ty(p, cx, fts[i], 0);
-                                    let off = align_up(cur_off, fal);
-                                    if(i == 0) { first_off = off };
-                                    cur_off = off + fsz;
-                                    if(fal > val_al) { val_al = fal };
-                            };
-                            let psz = if(fts.len() == 0) { 0usize } else { cur_off - first_off };
-                            let poff = if(fts.len() == 0) { 0usize } else { first_off };
-                            if(cur_off > max_sz) { max_sz = cur_off };
-                            if(val_al > max_al) { max_al = val_al };
-                            let vname = clone(&p.decls[cd].name);
-                            Vec::push(&mut variants, VariantMeta {
-                                name: vname, tag: k,
-                                payload_type: if(ptype.is_empty()) { String::from("()") }
-                                else { ptype },
-                                payload_offset: poff, payload_size: psz
-                            })
+                            let fs = ty_parts(&cx.s, ctor_info(p, cx, cs[k]).fields);
+                            let (sz, al) = layout_tys(p, cx, cm, &fs, init, seen, d);
+                            if(sz > ms) { ms = sz }; if(al > ma) { ma = al };
                     };
-                    Vec::push(&mut enums, EnumMeta {
-                        name: clone(&tname), is_ffi: is_ffi, byte_size: align_up(max_sz, max_al),
-                        align: max_al, tag_size: 1usize, variants: variants
-                    })
-                }; }
+                    (align_up(ms, ma), ma)
             };
+            let _ = Vec::pop(seen); res
+        } else { (8, 8) }
+    } else { (8, 8) }
+}
+fn build_user_type(
+    p: &Source, cx: &mut Cx, cm: &HashMap<usize, Vec<usize>>, cs: &Vec<usize>, d: usize,
+    is_ffi: Bool, seen: &mut Vec<usize>, structs: &mut Vec<StructMeta>, enums: &mut Vec<EnumMeta>
+) {
+    let tname = clone(&p.decls[d].global);
+    if(cs.len() == 1) {
+        let ci = ctor_info(p, cx, cs[0]); let fts = ty_parts(&cx.s, ci.fields);
+        let (mut fields, mut cur, mut mal) = (Vec::with_capacity(fts.len()), 0usize, 1usize);
+        for(0..fts.len()) {
+            i =>
+                let fnm = if(i < ci.nlen and { ci.nstart + i < cx.fnames.len() }
+                    and { cx.fnames[ci.nstart + i] < cx.s.names.len() }) {
+                    clone(&cx.s.names[cx.fnames[ci.nstart + i]])
+                } else { "_" + i };
+                let (fsz, fal) = size_align_rec(p, cx, cm, fts[i], seen, 0);
+                let off = align_up(cur, fal); cur = off + fsz; if(fal > mal) { mal = fal };
+                Vec::push(&mut fields, FieldMeta {
+                    name: fnm, type_repr: ty_s(cx, fts[i]), byte_offset: off, byte_size: fsz
+                })
+        };
+        Vec::push(structs, StructMeta {
+            name: tname, is_ffi: is_ffi, byte_size: align_up(cur, mal), align: mal, fields: fields
+        })
+    } else { if(cs.len() > 1) {
+        let (mut vars, mut msz, mut mal) = (Vec::with_capacity(cs.len()), 1usize, 1usize);
+        for(0..cs.len()) {
+            k =>
+                let cd = cs[k]; let fts = ty_parts(&cx.s, ctor_info(p, cx, cd).fields);
+                let (mut pty, mut cur, mut val, mut fo) = (String::new(), 1usize, 1usize, 1usize);
+                for(0..fts.len()) {
+                    i =>
+                        if(i > 0) { pty.push(',') };
+                        push_san(&mut pty, show_ty(&cx.s, fts[i], false).as_str());
+                        let (fsz, fal) = size_align_rec(p, cx, cm, fts[i], seen, 0);
+                        let off = align_up(cur, fal); if(i == 0) { fo = off };
+                        cur = off + fsz; if(fal > val) { val = fal };
+                };
+                if(cur > msz) { msz = cur }; if(val > mal) { mal = val };
+                let cdecl = &p.decls[cd];
+                Vec::push(&mut vars, VariantMeta {
+                    name: clone(&cdecl.name), tag: k,
+                    payload_type: if(pty.is_empty()) { String::from("()") } else { pty },
+                    payload_offset: if(fts.len() == 0) { 0 } else { fo },
+                    payload_size: if(fts.len() == 0) { 0 } else { cur - fo }
+                })
+        };
+        Vec::push(enums, EnumMeta {
+            name: tname, is_ffi: is_ffi, byte_size: align_up(msz, mal), align: mal,
+            tag_size: 1, variants: vars
+        })
+    }; }
+}
+fn extract_user_types(p: &Source, cx: &mut Cx) -> (Vec<StructMeta>, Vec<EnumMeta>) {
+    let (mut cm, mut utypes, mut ffi) = (HashMap::new(), Vec::new(), Vec::new());
+    for(0..p.decls.len()) {
+        d =>
+            if(p.decls[d].kind == K_CTOR) { HashMap::push_at(&mut cm, p.decls[d].owner, d) }
+            else { if(p.decls[d].kind == K_TYPE and { not(p.files[p.decls[d].file].library) }) {
+                Vec::push(&mut utypes, d);
+                Vec::push(&mut ffi, has_repr_c(ftree(p, p.decls[d].file), p.decls[d].node))
+            }; }
     };
+    for(0..p.files.len()) { fi => if(not(p.files[fi].library)) {
+        let t = &p.files[fi].tree;
+        for(0..t.nodes.len()) { ni => if(t.nodes[ni].kind == Kind::ExternFn) {
+            let s = Tree::text_of(t, ni);
+            for(0..utypes.len()) {
+                ui =>
+                    if(not(ffi[ui]) and { s.contains(p.decls[utypes[ui]].name.as_str()) }) {
+                        ffi[ui] = true
+                    };
+            }
+        }; }
+    }; };
+    let (mut structs, mut enums, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+    for(0..utypes.len()) { ui => if(HashMap::get(&cm, &utypes[ui])) {
+        cs =>
+            build_user_type(
+                p,
+                cx,
+                &cm,
+                cs,
+                utypes[ui],
+                ffi[ui],
+                &mut seen,
+                &mut structs,
+                &mut enums
+            )
+    }; };
     (structs, enums)
 }
-
-fn format_fn_src_sig_and_effs(cx: &Cx, sig_ty: usize) -> (String, String) {
+fn fmt_sig_effs(cx: &Cx, sig_ty: usize) -> (String, String) {
     let x = ty_find(&cx.s, sig_ty);
-    if(cx.s.nodes[x].k != T_FN) {
-        return(
-            (sanitize_field(show_ty(&cx.s, x, false).as_str()), String::from("{}")),
-            @format_fn_src_sig_and_effs
-        )
-    };
-    let ps = fn_params(&cx.s, x);
-    let rt = fn_ret(&cx.s, x);
-    let es = fn_effs(&cx.s, x);
+    if(cx.s.nodes[x].k != T_FN) { return((ty_s(cx, x), String::from("{}")), @fmt_sig_effs) };
+    let (ps, rt, es) = (fn_params(&cx.s, x), fn_ret(&cx.s, x), fn_effs(&cx.s, x));
     let mut s = String::from("(");
     for(0..ps.len()) {
         i =>
-            if(i > 0) { s.push_str(", ") };
-            s.push_str(sanitize_field(show_ty(&cx.s, ps[i], false).as_str()).as_str())
+            if(i > 0) { s.push_str(", ") }; push_san(&mut s, show_ty(&cx.s, ps[i], false).as_str())
     };
-    push_parts(&mut s, (") -> ", sanitize_field(show_ty(&cx.s, rt, false).as_str()).as_str()));
-    let mut enames: Vec<String> = Vec::with_capacity(es.len());
+    s.push_str(") -> "); push_san(&mut s, show_ty(&cx.s, rt, false).as_str());
+    let mut ens: Vec<String> = Vec::with_capacity(es.len());
     for(0..es.len()) {
         i =>
-            let ex = ty_find(&cx.s, es[i]);
-            let end_nd = cx.s.nodes[ex];
-            let en = if(end_nd.k == T_EFF and { end_nd.h < cx.s.heads.len() }) {
-                sanitize_field(cx.s.heads[end_nd.h].name.as_str())
-            } else {
-                sanitize_field(show_ty(&cx.s, ex, false).as_str())
-            };
-            push_unique(&mut enames, en)
+            let ex = ty_find(&cx.s, es[i]); let nd = cx.s.nodes[ex];
+            push_uniq(&mut ens, if(nd.k == T_EFF and { nd.h < cx.s.heads.len() }) {
+                san(cx.s.heads[nd.h].name.as_str())
+            } else { ty_s(cx, ex) })
     };
-    Vec::sort_by(&mut enames, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-    let mut eff_s = String::from("{");
-    for(0..enames.len()) { i => if(i > 0) { eff_s.push(',') }; eff_s.push_str(enames[i].as_str()) };
-    eff_s.push('}');
-    (s, eff_s)
+    sort_s(&mut ens); let mut ef = String::from("{"); push_csv(&mut ef, &ens); ef.push('}'); (s, ef)
 }
-
-struct SrcFnInfo {
-    src_sig: String,
-    eff_row: String,
-    ast_hash: String,
-    src_callees: Vec<String>
+fn add_src_fn(
+    p: &Source, cx: &Cx, nm: String, ty: usize, file: usize, nd: usize, self_d: usize,
+    fr: &Vec<Vec<usize>>, out: &mut Vec<SrcFnMeta>, seen: &mut HashMap<String, Bool>
+) {
+    if(nm.is_empty() or { HashMap::contains_key(seen, &nm) }) { return((), @add_src_fn) };
+    HashMap::insert(seen, clone(&nm), true);
+    let (ssig, erow) = fmt_sig_effs(cx, ty);
+    let t = ftree(p, file); let (st, en) = Tree::span(t, nd); let txt = t.text.as_str();
+    let ah = hash_str_hex16(if(st <= en and { en <= txt.len() }) { txt.slice(st, en) } else { "" });
+    let (mut cs, rs) = (Vec::new(), &fr[file]);
+    for(0..rs.len()) {
+        i =>
+            let r = p.refs[rs[i]];
+            if(r.start >= st and { r.end <= en } and { r.index != self_d }) {
+                let rd = &p.decls[r.index]; push_uniq(&mut cs, clone(&rd.global))
+            };
+    };
+    sort_s(&mut cs);
+    let (sh, eh) = (hash_str_hex16(ssig.as_str()), hash_str_hex16(erow.as_str()));
+    Vec::push(out, SrcFnMeta {
+        glorious_name: nm, src_sig: ssig, src_sig_hash: sh, eff_row: erow, eff_hash: eh,
+        ast_hash: ah, src_callees: cs
+    })
 }
-
-fn collect_src_fn_info(p: &Source, cx: &mut Cx) -> HashMap<String, SrcFnInfo> {
-    let mut out: HashMap<String, SrcFnInfo> = HashMap::new();
-    // 1. Free functions (`K_FN`)
+fn collect_src_fns(p: &Source, cx: &mut Cx, mi: &mut MetaInfo) -> HashMap<String, usize> {
+    let mut fr: Vec<Vec<usize>> = map_n(p.files.len()) { _ => Vec::new() };
+    for(0..p.refs.len()) {
+        ri =>
+            let r = p.refs[ri];
+            if(r.what == W_DECL and { r.index < p.decls.len() } and { r.file < p.files.len() }
+                and { not(p.files[r.file].library) } and { p.decls[r.index].kind == K_FN }
+                and { not(p.files[p.decls[r.index].file].library) }) {
+                Vec::push(&mut fr[r.file], ri)
+            };
+    };
+    let mut seen: HashMap<String, Bool> = HashMap::new();
     for(0..p.decls.len()) {
         d =>
             if(p.decls[d].kind == K_FN and { not(p.files[p.decls[d].file].library) }) {
-                let sg = fn_sig(p, cx, d);
-                let (ssig, erow) = format_fn_src_sig_and_effs(cx, sg.ty);
-                let f = p.decls[d].file;
-                let t = ftree(p, f);
-                let (st, en) = Tree::span(t, p.decls[d].node);
-                let txt = t.text.as_str();
-                let slice = if(st <= en and { en <= txt.len() }) { txt.slice(st, en) } else { "" };
-                let ahash = hash_str_hex16(slice);
-                let mut callees: Vec<String> = Vec::new();
-                for(0..p.refs.len()) {
-                    ri =>
-                        let r = p.refs[ri];
-                        if(r.file == f and { r.start >= st } and { r.end <= en }
-                            and { r.what == W_DECL } and { r.index < p.decls.len() }) {
-                            let td = &p.decls[r.index];
-                            if(td.kind == K_FN and { not(p.files[td.file].library) }
-                                and { r.index != d }) {
-                                push_unique(&mut callees, clone(&td.global))
-                            };
-                        };
-                };
-                Vec::sort_by(&mut callees, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-                let dglob = clone(&p.decls[d].global);
-                HashMap::insert(
-                    &mut out,
-                    dglob,
-                    SrcFnInfo {
-                        src_sig: ssig,
-                        eff_row: erow,
-                        ast_hash: ahash,
-                        src_callees: callees
-                    }
-                );
-                ()
+                let sg = fn_sig(p, cx, d); let dd = &p.decls[d];
+                add_src_fn(
+                    p, cx, clone(&dd.global), sg.ty, dd.file, dd.node,
+                    d, &fr, &mut mi.src_fns, &mut seen
+                )
             };
     };
-    // 2. Impl methods
     for(0..cx.impl_fns.len()) {
         j =>
-            let (ii, fnode) = cx.impl_fns[j];
-            let im = cx.impls[ii];
+            let (ii, fn_) = cx.impl_fns[j]; let im = cx.impls[ii];
             if(not(p.files[im.file].library)) {
-                let t = ftree(p, im.file);
-                let mnm = Tree::name_text(t, fnode);
-                let full_nm = impl_fn_name(p, cx, ii, mnm);
+                let nm = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), fn_));
                 let sg = impl_fn_sig(p, cx, j);
-                let (ssig, erow) = format_fn_src_sig_and_effs(cx, sg.ty);
-                let (st, en) = Tree::span(t, fnode);
-                let slice = if(st <= en and { en <= t.text.len() }) {
-                    t.text.as_str().slice(st, en)
-                } else { "" };
-                let ahash = hash_str_hex16(slice);
-                let mut callees: Vec<String> = Vec::new();
-                for(0..p.refs.len()) {
-                    ri =>
-                        let r = p.refs[ri];
-                        if(r.file == im.file and { r.start >= st } and { r.end <= en }
-                            and { r.what == W_DECL } and { r.index < p.decls.len() }) {
-                            let td = &p.decls[r.index];
-                            if(td.kind == K_FN and { not(p.files[td.file].library) }) {
-                                push_unique(&mut callees, clone(&td.global))
-                            };
-                        };
-                };
-                Vec::sort_by(&mut callees, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-                HashMap::insert(
-                    &mut out,
-                    full_nm,
-                    SrcFnInfo {
-                        src_sig: ssig,
-                        eff_row: erow,
-                        ast_hash: ahash,
-                        src_callees: callees
-                    }
-                );
-                ()
+                add_src_fn(
+                    p,
+                    cx,
+                    nm,
+                    sg.ty,
+                    im.file,
+                    fn_,
+                    NAMES_NO,
+                    &fr,
+                    &mut mi.src_fns,
+                    &mut seen
+                )
             };
     };
-    out
-}
-
-// Compute transitive inlined-callee closure for function `fn_name`:
-// Any source callee `c` of `fn_name` that is NOT in `ssa_direct_callees(fn_name)`
-// was inlined into `fn_name`; transitively include `c`'s own source callees that
-// were also inlined or absorbed!
-fn compute_inlined_closure(
-    fn_name: &str,
-    direct_ssa: &Vec<String>,
-    src_info: &HashMap<String, SrcFnInfo>
-) -> Vec<String> {
-    let mut inlined: Vec<String> = Vec::new();
-    let mut work: Vec<String> = Vec::new();
-    if(HashMap::get(src_info, &String::from(fn_name))) {
-        info =>
-            for(0..info.src_callees.len()) {
-                i =>
-                    let c = &info.src_callees[i];
-                    let called_directly = any_of(direct_ssa.len()) {
-                        j => direct_ssa[j].as_str() == c.as_str()
-                    };
-                    if(not(called_directly) and { c.as_str() != fn_name }) {
-                        push_unique(&mut inlined, clone(c));
-                        Vec::push(&mut work, clone(c))
-                    };
-            }
+    Vec::sort_by(&mut mi.src_fns, fn(a, b) {
+        str_lt(a.glorious_name.as_str(), b.glorious_name.as_str())
+    });
+    let mut idx: HashMap<String, usize> = HashMap::with_capacity(mi.src_fns.len());
+    for(0..mi.src_fns.len()) {
+        i =>
+            let sf = &mi.src_fns[i]; HashMap::insert(&mut idx, clone(&sf.glorious_name), i); ()
     };
-    let mut fuel = 256usize;
+    idx
+}
+fn compute_inlined(
+    nm: &str, dir: &Vec<String>, sfs: &Vec<SrcFnMeta>, sm: &HashMap<String, usize>
+) -> Vec<String> {
+    let (mut inl, mut work, mut fuel) = (Vec::new(), Vec::from_array([String::from(nm)]), 257usize);
     while({ work.len() > 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
-        if(Vec::pop(&mut work)) {
-            cur =>
-                if(HashMap::get(src_info, &cur)) {
-                    info =>
-                        for(0..info.src_callees.len()) {
-                            i =>
-                                let c = &info.src_callees[i];
-                                let called_directly = any_of(direct_ssa.len()) {
-                                    j => direct_ssa[j].as_str() == c.as_str()
-                                };
-                                if(not(called_directly) and { c.as_str() != fn_name }
-                                    and {
-                                        not(any_of(inlined.len()) {
-                                            j => inlined[j].as_str() == c.as_str()
-                                        })
-                                    }) {
-                                    Vec::push(&mut inlined, clone(c));
-                                    Vec::push(&mut work, clone(c))
-                                };
-                        }
-                };
-        };
+        if(Vec::pop(&mut work)) { cur => if(HashMap::get(sm, &cur)) {
+            idx =>
+                let cs = &sfs[*idx].src_callees;
+                for(0..cs.len()) {
+                    i =>
+                        let c = &cs[i];
+                        if(c.as_str() != nm and { not(has_s(dir, c.as_str())) }
+                            and { not(has_s(&inl, c.as_str())) }) {
+                            Vec::push(&mut inl, clone(c)); Vec::push(&mut work, clone(c))
+                        };
+                }
+        }; };
     };
-    Vec::sort_by(&mut inlined, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-    inlined
+    sort_s(&mut inl); inl
 }
 
-// ---------------------------------------------------------------- MetaInfo constructors
-
+// MetaInfo constructors
+fn fill_fns_globals(
+    mi: &mut MetaInfo, sp: &SProg, cnames: Option<&Vec<String>>, fsyms: &Vec<String>,
+    foffs: &Vec<usize>, fszs: &Vec<usize>, smap: Option<&HashMap<String, usize>>
+) {
+    let gn = map_n(sp.fns.len()) {
+        i =>
+            let f = &sp.fns[i];
+            if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
+            else { match(cnames) {
+                Some(cn) => if(f.core_id < cn.len() and { not(cn[f.core_id].is_empty()) }) {
+                    clone(&cn[f.core_id])
+                } else { clone(&f.name) },
+                None => clone(&f.name)
+            } }
+    };
+    let e_eff = hash_str_hex16("{}");
+    for(0..sp.fns.len()) { i =>
+        let f = &sp.fns[i];
+        if(not(f.blocks.is_empty())) {
+            let esym = if(i < fsyms.len()) { clone(&fsyms[i]) } else { "__glo_x86_" + f.id };
+            let gnm = clone(&gn[i]);
+            let asig = sfn_abi_sig(f);
+            let ah = hash_str_hex16(asig.as_str());
+            let bh = hash_sfn_semantic(sp, f, &gn); let dir = collect_ssa_direct_callees(f, &gn);
+            let (ss, sh, er, eh, ast_h, inl) = match(smap) {
+                Some(sm) =>
+                    let lnm = if(gnm.as_str() == "%entry") { String::from("main") }
+                    else { clone(&gnm) };
+                    let inl = compute_inlined(lnm.as_str(), &dir, &mi.src_fns, sm);
+                    match(HashMap::get(sm, &lnm)) {
+                        Some(k) =>
+                            let si = &mi.src_fns[*k];
+                            (
+                                clone(&si.src_sig), clone(&si.src_sig_hash), clone(&si.eff_row),
+                                clone(&si.eff_hash), clone(&si.ast_hash), inl
+                            ),
+                        None => (
+                            clone(&asig), clone(&ah), String::from("{}"), clone(&e_eff),
+                            clone(&bh), inl
+                        )
+                    },
+                None =>
+                    (
+                        clone(&asig),
+                        clone(&ah),
+                        String::from("{}"),
+                        clone(&e_eff),
+                        clone(&bh),
+                        Vec::new()
+                    )
+            };
+            Vec::push(&mut mi.fns, FnMeta {
+                elf_sym: esym, glorious_name: gnm, sfn_id: f.id, core_id: f.core_id,
+                text_off: if(i < foffs.len()) { foffs[i] } else { 0 },
+                code_size: if(i < fszs.len()) { fszs[i] } else { 0 },
+                is_pub: f.is_pub, export_kind: f.export_kind, export_sym: clone(&f.export_sym),
+                abi_sig: asig, abi_sig_hash: ah, src_sig: ss, src_sig_hash: sh, eff_row: er,
+                eff_hash: eh, body_hash: bh, ast_hash: ast_h, direct_callees: dir,
+                inlined_callees: inl, noinline: int_and(f.inline_hint, 3usize) == INLINE_NEVER
+            })
+        }; };
+    for(0..sp.globals.len()) {
+        i =>
+            let g = &sp.globals[i];
+            Vec::push(&mut mi.globals, GlobalMeta { name: clone(&g.name), size: g.size })
+    }
+}
 pub fn extract_meta_from_compiled(
-    src_path: &str, src: &Source, cx: &mut Cx, core_prog: &CoreProg,
-    sp: &SProg, fn_syms: &Vec<String>, fn_offs: &Vec<usize>, fn_sizes: &Vec<usize>
+    src_path: &str, src: &Source, cx: &mut Cx, cp: &CoreProg, sp: &SProg,
+    fsyms: &Vec<String>, foffs: &Vec<usize>, fszs: &Vec<usize>
 ) -> MetaInfo {
     let mut mi = new_meta_info(String::from(src_path));
-    let nf = sp.fns.len();
-    let gnames: Vec<String> = map_n(nf) {
-        i =>
-            let f = &sp.fns[i];
-            if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
-            else if(f.core_id < core_prog.names.len()
-                and { not(core_prog.names[f.core_id].is_empty()) }) {
-                clone(&core_prog.names[f.core_id])
-            }
-            else { clone(&f.name) }
-    };
-    let src_info = collect_src_fn_info(src, cx);
-    let mut src_names: Vec<String> = Vec::new();
-    for(0..src.decls.len()) {
-        d =>
-            if(src.decls[d].kind == K_FN and { not(src.files[src.decls[d].file].library) }) {
-                let dg = clone(&src.decls[d].global);
-                push_unique(&mut src_names, dg)
-            };
-    };
-    for(0..cx.impl_fns.len()) {
-        j =>
-            let (ii, fnode) = cx.impl_fns[j];
-            let im = cx.impls[ii];
-            if(not(src.files[im.file].library)) {
-                let t = ftree(src, im.file);
-                let mnm = Tree::name_text(t, fnode);
-                push_unique(&mut src_names, impl_fn_name(src, cx, ii, mnm))
-            };
-    };
-    Vec::sort_by(&mut src_names, fn(a, b) { str_lt(a.as_str(), b.as_str()) });
-    for(0..src_names.len()) {
-        i =>
-            let nm = &src_names[i];
-            if(HashMap::get(&src_info, nm)) {
-                si =>
-                    Vec::push(&mut mi.src_fns, SrcFnMeta {
-                        glorious_name: clone(nm),
-                        src_sig: clone(&si.src_sig),
-                        src_sig_hash: hash_str_hex16(si.src_sig.as_str()),
-                        eff_row: clone(&si.eff_row), eff_hash: hash_str_hex16(si.eff_row.as_str()),
-                        ast_hash: clone(&si.ast_hash), src_callees: clone(&si.src_callees)
-                    })
-            };
-    };
-    for(0..nf) {
-        i =>
-            let f = &sp.fns[i];
-            if(not(f.blocks.is_empty())) {
-                let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else {
-                    "__glo_x86_" + f.id
-                };
-                let gname = clone(&gnames[i]);
-                let lookup_name = if(gname.as_str() == "%entry") { String::from("main") }
-                else { clone(&gname) };
-                let off = if(i < fn_offs.len()) { fn_offs[i] } else { 0usize };
-                let csz = if(i < fn_sizes.len()) { fn_sizes[i] } else { 0usize };
-                let abi_sig = sfn_abi_sig(f);
-                let abi_sig_hash = hash_str_hex16(abi_sig.as_str());
-                let body_hash = hash_sfn_semantic(sp, f, &gnames);
-                let direct = collect_ssa_direct_callees(f, &gnames);
-                let (src_sig, eff_row, ast_hash) = match(HashMap::get(&src_info, &lookup_name)) {
-                    Some(si) => (clone(&si.src_sig), clone(&si.eff_row), clone(&si.ast_hash)),
-                    None => (clone(&abi_sig), String::from("{}"), clone(&body_hash))
-                };
-                let inlined = compute_inlined_closure(lookup_name.as_str(), &direct, &src_info);
-                Vec::push(&mut mi.fns, FnMeta {
-                    elf_sym: elf_sym, glorious_name: gname, sfn_id: f.id, core_id: f.core_id,
-                    text_off: off, code_size: csz, is_pub: f.is_pub, export_kind: f.export_kind,
-                    export_sym: clone(&f.export_sym), abi_sig: abi_sig, abi_sig_hash: abi_sig_hash,
-                    src_sig: clone(&src_sig), src_sig_hash: hash_str_hex16(src_sig.as_str()),
-                    eff_row: clone(&eff_row), eff_hash: hash_str_hex16(eff_row.as_str()),
-                    body_hash: body_hash, ast_hash: ast_hash,
-                    direct_callees: direct, inlined_callees: inlined,
-                    noinline: int_and(f.inline_hint, 3usize) == INLINE_NEVER
-                })
-            };
-    };
-    let (structs, enums) = extract_user_types(src, cx);
-    mi.structs = structs;
-    mi.enums = enums;
-    for(0..sp.globals.len()) {
-        i =>
-            let g = &sp.globals[i];
-            Vec::push(&mut mi.globals, GlobalMeta { name: clone(&g.name), size: g.size })
-    };
-    mi
+    let sm = collect_src_fns(src, cx, &mut mi);
+    fill_fns_globals(&mut mi, sp, Some(&cp.names), fsyms, foffs, fszs, Some(&sm));
+    let (structs, enums) = extract_user_types(src, cx); mi.structs = structs; mi.enums = enums; mi
 }
-
 pub fn extract_meta_sprog_only(
-    sp: &SProg,
-    fn_syms: &Vec<String>,
-    fn_offs: &Vec<usize>,
-    fn_sizes: &Vec<usize>
+    sp: &SProg, fsyms: &Vec<String>, foffs: &Vec<usize>, fszs: &Vec<usize>
 ) -> MetaInfo {
     let mut mi = new_meta_info(String::new());
-    let nf = sp.fns.len();
-    let gnames: Vec<String> = map_n(nf) {
-        i =>
-            let f = &sp.fns[i];
-            if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
-            else { clone(&f.name) }
-    };
-    for(0..nf) {
-        i =>
-            let f = &sp.fns[i];
-            if(not(f.blocks.is_empty())) {
-                let elf_sym = if(i < fn_syms.len()) { clone(&fn_syms[i]) } else {
-                    "__glo_x86_" + f.id
-                };
-                let gname = clone(&gnames[i]);
-                let off = if(i < fn_offs.len()) { fn_offs[i] } else { 0usize };
-                let csz = if(i < fn_sizes.len()) { fn_sizes[i] } else { 0usize };
-                let abi_sig = sfn_abi_sig(f);
-                let abi_sig_hash = hash_str_hex16(abi_sig.as_str());
-                let body_hash = hash_sfn_semantic(sp, f, &gnames);
-                let direct = collect_ssa_direct_callees(f, &gnames);
-                Vec::push(&mut mi.fns, FnMeta {
-                    elf_sym: elf_sym, glorious_name: gname, sfn_id: f.id, core_id: f.core_id,
-                    text_off: off, code_size: csz, is_pub: f.is_pub, export_kind: f.export_kind,
-                    export_sym: clone(&f.export_sym),
-                    abi_sig: clone(&abi_sig),
-                    abi_sig_hash: clone(&abi_sig_hash),
-                    src_sig: abi_sig, src_sig_hash: abi_sig_hash,
-                    eff_row: String::from("{}"), eff_hash: hash_str_hex16("{}"),
-                    body_hash: clone(&body_hash), ast_hash: body_hash,
-                    direct_callees: direct, inlined_callees: Vec::new(),
-                    noinline: int_and(f.inline_hint, 3usize) == INLINE_NEVER
-                })
-            };
-    };
-    for(0..sp.globals.len()) {
-        i =>
-            let g = &sp.globals[i];
-            Vec::push(&mut mi.globals, GlobalMeta { name: clone(&g.name), size: g.size })
-    };
-    mi
+    fill_fns_globals(&mut mi, sp, None, fsyms, foffs, fszs, None); mi
 }
 
-// ---------------------------------------------------------------- Encoding & decoding
-
+// Encoding & decoding
 pub fn encode_meta(mi: &MetaInfo) -> Vec<u8> {
-    let mut out = String::with_capacity(4096);
-    push_parts(
-        &mut out,
-        (
-            "GLOMETA1\t",
-            sanitize_field(mi.src_path.as_str()).as_str(),
-            "\t",
-            mi.fns.len(),
-            "\t",
-            mi.structs.len() + mi.enums.len(),
-            "\n"
-        )
-    );
+    let mut o = String::with_capacity(mi.fns.len() * 256 + mi.src_fns.len() * 128 + 4096);
+    o.push_str("GLOMETA1\t"); push_san(&mut o, mi.src_path.as_str());
+    t2u(&mut o, mi.fns.len(), mi.structs.len() + mi.enums.len()); o.push('\n');
     if(not(mi.backend.is_empty()) and { mi.backend.as_str() != "x86" }) {
-        push_parts(&mut out, ("BACKEND\t", mi.backend.as_str(), "\n"))
+        o.push_str("BACKEND"); ts(&mut o, &mi.backend); o.push('\n')
     };
     for(0..mi.fns.len()) {
         i =>
-            let f = &mi.fns[i];
-            push_parts(&mut out, (
-                (
-                    "FN\t",
-                    f.elf_sym.as_str(),
-                    "\t",
-                    sanitize_field(f.glorious_name.as_str()).as_str(),
-                    "\t",
-                    f.sfn_id,
-                    "\t",
-                    f.core_id,
-                    "\t",
-                    f.text_off,
-                    "\t",
-                    f.code_size,
-                    "\t"
-                ),
-                (
-                    if(f.is_pub) { "1" } else { "0" },
-                    "\t",
-                    f.export_kind,
-                    "\t",
-                    f.export_sym.as_str(),
-                    "\t",
-                    f.abi_sig.as_str(),
-                    "\t",
-                    f.abi_sig_hash.as_str(),
-                    "\t"
-                ),
-                (
-                    f.src_sig.as_str(),
-                    "\t",
-                    f.src_sig_hash.as_str(),
-                    "\t",
-                    f.eff_row.as_str(),
-                    "\t",
-                    f.eff_hash.as_str(),
-                    "\t",
-                    f.body_hash.as_str(),
-                    "\t",
-                    f.ast_hash.as_str(),
-                    "\t"
-                ),
-                (
-                    join_csv(&f.direct_callees).as_str(),
-                    "\t",
-                    join_csv(&f.inlined_callees).as_str(),
-                    "\n"
-                )
-            ));
+            let f = &mi.fns[i]; o.push_str("FN"); ts(&mut o, &f.elf_sym); o.push('\t');
+            push_san(&mut o, f.glorious_name.as_str()); t2u(&mut o, f.sfn_id, f.core_id);
+            t2u(&mut o, f.text_off, f.code_size); tb(&mut o, f.is_pub); tn(&mut o, f.export_kind);
+            t2(&mut o, &f.export_sym, &f.abi_sig); t2(&mut o, &f.abi_sig_hash, &f.src_sig);
+            t2(&mut o, &f.src_sig_hash, &f.eff_row); t2(&mut o, &f.eff_hash, &f.body_hash);
+            ts(&mut o, &f.ast_hash);
+            o.push('\t');
+            push_csv(&mut o, &f.direct_callees);
+            o.push('\t');
+            push_csv(&mut o, &f.inlined_callees); o.push('\n');
             if(f.noinline) {
-                push_parts(
-                    &mut out,
-                    ("NOINLINE\t", sanitize_field(f.glorious_name.as_str()).as_str(), "\n")
-                )
+                o.push_str("NOINLINE\t");
+                push_san(&mut o, f.glorious_name.as_str());
+                o.push('\n')
             };
     };
     for(0..mi.src_fns.len()) {
         i =>
             let sf = &mi.src_fns[i];
-            push_parts(&mut out, (
-                (
-                    "SRCFN\t",
-                    sanitize_field(sf.glorious_name.as_str()).as_str(),
-                    "\t",
-                    sf.src_sig.as_str(),
-                    "\t",
-                    sf.src_sig_hash.as_str(),
-                    "\t"
-                ),
-                (
-                    sf.eff_row.as_str(),
-                    "\t",
-                    sf.eff_hash.as_str(),
-                    "\t",
-                    sf.ast_hash.as_str(),
-                    "\t",
-                    join_csv(&sf.src_callees).as_str(),
-                    "\n"
-                )
-            ))
+            o.push_str("SRCFN\t");
+            push_san(&mut o, sf.glorious_name.as_str());
+            t2(&mut o, &sf.src_sig, &sf.src_sig_hash); t2(&mut o, &sf.eff_row, &sf.eff_hash);
+            ts(&mut o, &sf.ast_hash); o.push('\t'); push_csv(&mut o, &sf.src_callees); o.push('\n')
     };
     for(0..mi.structs.len()) {
         i =>
-            let s = &mi.structs[i];
-            push_parts(
-                &mut out,
-                (
-                    "STRUCT\t",
-                    s.name.as_str(),
-                    "\t",
-                    if(s.is_ffi) { "1" } else { "0" },
-                    "\t",
-                    s.byte_size,
-                    "\t",
-                    s.align,
-                    "\t",
-                    s.fields.len(),
-                    "\n"
-                )
-            );
+            let s = &mi.structs[i]; o.push_str("STRUCT"); ts(&mut o, &s.name); tb(&mut o, s.is_ffi);
+            t2u(&mut o, s.byte_size, s.align); tn(&mut o, s.fields.len()); o.push('\n');
             for(0..s.fields.len()) {
                 j =>
-                    let fl = &s.fields[j];
-                    push_parts(
-                        &mut out,
-                        (
-                            "FIELD\t",
-                            s.name.as_str(),
-                            "\t",
-                            fl.name.as_str(),
-                            "\t",
-                            fl.type_repr.as_str(),
-                            "\t",
-                            fl.byte_offset,
-                            "\t",
-                            fl.byte_size,
-                            "\n"
-                        )
-                    )
+                    let fl = &s.fields[j]; o.push_str("FIELD");
+                    t2(&mut o, &s.name, &fl.name); ts(&mut o, &fl.type_repr);
+                    t2u(&mut o, fl.byte_offset, fl.byte_size); o.push('\n')
             }
     };
     for(0..mi.enums.len()) {
         i =>
-            let e = &mi.enums[i];
-            push_parts(
-                &mut out,
-                (
-                    "ENUM\t",
-                    e.name.as_str(),
-                    "\t",
-                    if(e.is_ffi) { "1" } else { "0" },
-                    "\t",
-                    e.byte_size,
-                    "\t",
-                    e.align,
-                    "\t",
-                    e.tag_size,
-                    "\t",
-                    e.variants.len(),
-                    "\n"
-                )
-            );
+            let e = &mi.enums[i]; o.push_str("ENUM"); ts(&mut o, &e.name); tb(&mut o, e.is_ffi);
+            t2u(&mut o, e.byte_size, e.align);
+            t2u(&mut o, e.tag_size, e.variants.len());
+            o.push('\n');
             for(0..e.variants.len()) {
                 j =>
-                    let v = &e.variants[j];
-                    push_parts(
-                        &mut out,
-                        (
-                            "VARIANT\t",
-                            e.name.as_str(),
-                            "\t",
-                            v.name.as_str(),
-                            "\t",
-                            v.tag,
-                            "\t",
-                            v.payload_type.as_str(),
-                            "\t",
-                            v.payload_offset,
-                            "\t",
-                            v.payload_size,
-                            "\n"
-                        )
-                    )
+                    let v = &e.variants[j]; o.push_str("VARIANT");
+                    t2(&mut o, &e.name, &v.name); tn(&mut o, v.tag); ts(&mut o, &v.payload_type);
+                    t2u(&mut o, v.payload_offset, v.payload_size); o.push('\n')
             }
     };
     for(0..mi.globals.len()) {
         i =>
-            push_parts(
-                &mut out,
-                ("GLOBAL\t", mi.globals[i].name.as_str(), "\t", mi.globals[i].size, "\n")
-            )
+            let g = &mi.globals[i];
+            o.push_str("GLOBAL");
+            ts(&mut o, &g.name);
+            tn(&mut o, g.size);
+            o.push('\n')
     };
-    out.push_str("ENDMETA\n");
-    String::into_bytes(out)
+    o.push_str("ENDMETA\n"); String::into_bytes(o)
 }
-
+fn decode_line(
+    c: &Vec<String>, mi: &mut MetaInfo, si_m: &mut HashMap<String, usize>,
+    ei_m: &mut HashMap<String, usize>, saw_hdr: &mut Bool
+) {
+    if(c.len() == 0) { return((), @decode_line) };
+    let (tag, n) = (c[0].as_str(), c.len());
+    if(tag == "GLOMETA1" and { n >= 4 }) { *saw_hdr = true; mi.src_path = cs(c, 1) }
+    else if(tag == "BACKEND" and { n >= 2 }) { mi.backend = cs(c, 1) }
+    else if(tag == "NOINLINE" and { n >= 2 }) {
+        let (gnm, nf) = (c[1].as_str(), mi.fns.len());
+        if(nf > 0 and { mi.fns[nf - 1].glorious_name.as_str() == gnm }) {
+            mi.fns[nf - 1].noinline = true
+        } else {
+            for(0..nf) {
+                k => if(mi.fns[k].glorious_name.as_str() == gnm) { mi.fns[k].noinline = true };
+            }
+        }
+    } else if(tag == "FN" and { n >= 20 }) {
+        Vec::push(&mut mi.fns, FnMeta {
+            elf_sym: cs(c, 1), glorious_name: cs(c, 2), sfn_id: cu(c, 3), core_id: cu(c, 4),
+            text_off: cu(c, 5), code_size: cu(c, 6), is_pub: c[7].as_str() == "1",
+            export_kind: cu(c, 8), export_sym: cs(c, 9), abi_sig: cs(c, 10),
+            abi_sig_hash: cs(c, 11), src_sig: cs(c, 12), src_sig_hash: cs(c, 13),
+            eff_row: cs(c, 14), eff_hash: cs(c, 15), body_hash: cs(c, 16), ast_hash: cs(c, 17),
+            direct_callees: split_csv(c[18].as_str()), inlined_callees: split_csv(c[19].as_str()),
+            noinline: false
+        })
+    } else if(tag == "SRCFN" and { n >= 8 }) {
+        Vec::push(&mut mi.src_fns, SrcFnMeta {
+            glorious_name: cs(c, 1), src_sig: cs(c, 2), src_sig_hash: cs(c, 3),
+            eff_row: cs(c, 4), eff_hash: cs(c, 5), ast_hash: cs(c, 6),
+            src_callees: split_csv(c[7].as_str())
+        })
+    } else if(tag == "STRUCT" and { n >= 6 }) {
+        HashMap::insert(si_m, cs(c, 1), mi.structs.len());
+        Vec::push(&mut mi.structs, StructMeta {
+            name: cs(c, 1), is_ffi: c[2].as_str() == "1", byte_size: cu(c, 3), align: cu(c, 4),
+            fields: Vec::new()
+        })
+    } else if(tag == "FIELD" and { n >= 6 }) {
+        if(HashMap::get(si_m, &c[1])) { si => Vec::push(&mut mi.structs[*si].fields, FieldMeta {
+            name: cs(c, 2), type_repr: cs(c, 3), byte_offset: cu(c, 4), byte_size: cu(c, 5)
+        }) };
+    } else if(tag == "ENUM" and { n >= 7 }) {
+        HashMap::insert(ei_m, cs(c, 1), mi.enums.len());
+        Vec::push(&mut mi.enums, EnumMeta {
+            name: cs(c, 1), is_ffi: c[2].as_str() == "1", byte_size: cu(c, 3), align: cu(c, 4),
+            tag_size: cu(c, 5), variants: Vec::new()
+        })
+    } else if(tag == "VARIANT" and { n >= 7 }) {
+        if(HashMap::get(ei_m, &c[1])) { ei => Vec::push(&mut mi.enums[*ei].variants, VariantMeta {
+            name: cs(c, 2), tag: cu(c, 3), payload_type: cs(c, 4),
+            payload_offset: cu(c, 5), payload_size: cu(c, 6)
+        }) };
+    } else { if(tag == "GLOBAL" and { n >= 3 }) {
+        Vec::push(&mut mi.globals, GlobalMeta { name: cs(c, 1), size: cu(c, 2) })
+    }; }
+}
 pub fn decode_meta(raw: &Vec<u8>) -> Result<MetaInfo, String> {
     let text = String::from_utf8(clone(raw)) else {
         _ => return(Err(String::from("meta: invalid UTF-8")), @decode_meta)
     };
-    let bs = text.as_bytes();
-    let (mut pos, mut saw_hdr) = (0usize, false);
-    let mut mi = new_meta_info(String::new());
-    let mut struct_idx: HashMap<String, usize> = HashMap::new();
-    let mut enum_idx: HashMap<String, usize> = HashMap::new();
+    let (bs, mut pos, mut saw_hdr) = (text.as_bytes(), 0usize, false);
+    let (mut mi, mut si, mut ei) = (new_meta_info(String::new()), HashMap::new(), HashMap::new());
     while({ pos < bs.len() }) {
         let start = pos;
         while({ pos < bs.len() and { bs[pos] != 10u8 } }) { pos = pos + 1 };
-        let line = text.as_str().slice(start, pos);
-        if(pos < bs.len()) { pos = pos + 1 };
+        let line = text.as_str().slice(start, pos); if(pos < bs.len()) { pos = pos + 1 };
         if(not(line.is_empty())) {
-            let cols = split_tab(line);
-            if(cols.len() > 0) {
-                let tag = cols[0].as_str();
-                if(tag == "GLOMETA1" and { cols.len() >= 4 }) {
-                    saw_hdr = true;
-                    mi.src_path = clone(&cols[1])
-                } else if(tag == "BACKEND" and { cols.len() >= 2 }) {
-                    mi.backend = clone(&cols[1])
-                } else if(tag == "NOINLINE" and { cols.len() >= 2 }) {
-                    let gnm = cols[1].as_str();
-                    for(0..mi.fns.len()) {
-                        k =>
-                            if(mi.fns[k].glorious_name.as_str() == gnm) {
-                                mi.fns[k].noinline = true
-                            };
-                    }
-                } else if(tag == "FN" and { cols.len() >= 20 }) {
-                    Vec::push(&mut mi.fns, FnMeta {
-                        elf_sym: clone(&cols[1]), glorious_name: clone(&cols[2]),
-                        sfn_id: parse_usize_s(cols[3].as_str()),
-                        core_id: parse_usize_s(cols[4].as_str()),
-                        text_off: parse_usize_s(cols[5].as_str()),
-                        code_size: parse_usize_s(cols[6].as_str()),
-                        is_pub: cols[7].as_str() == "1",
-                        export_kind: parse_usize_s(cols[8].as_str()),
-                        export_sym: clone(&cols[9]),
-                        abi_sig: clone(&cols[10]),
-                        abi_sig_hash: clone(&cols[11]),
-                        src_sig: clone(&cols[12]), src_sig_hash: clone(&cols[13]),
-                        eff_row: clone(&cols[14]), eff_hash: clone(&cols[15]),
-                        body_hash: clone(&cols[16]), ast_hash: clone(&cols[17]),
-                        direct_callees: split_csv(cols[18].as_str()),
-                        inlined_callees: split_csv(cols[19].as_str()),
-                        noinline: false
-                    })
-                } else if(tag == "SRCFN" and { cols.len() >= 8 }) {
-                    Vec::push(&mut mi.src_fns, SrcFnMeta {
-                        glorious_name: clone(&cols[1]),
-                        src_sig: clone(&cols[2]),
-                        src_sig_hash: clone(&cols[3]),
-                        eff_row: clone(&cols[4]),
-                        eff_hash: clone(&cols[5]),
-                        ast_hash: clone(&cols[6]),
-                        src_callees: split_csv(cols[7].as_str())
-                    })
-                } else if(tag == "STRUCT" and { cols.len() >= 6 }) {
-                    let idx = mi.structs.len();
-                    HashMap::insert(&mut struct_idx, clone(&cols[1]), idx);
-                    Vec::push(&mut mi.structs, StructMeta {
-                        name: clone(&cols[1]), is_ffi: cols[2].as_str() == "1",
-                        byte_size: parse_usize_s(cols[3].as_str()),
-                        align: parse_usize_s(cols[4].as_str()),
-                        fields: Vec::new()
-                    })
-                } else if(tag == "FIELD" and { cols.len() >= 6 }) {
-                    if(HashMap::get(&struct_idx, &cols[1])) {
-                        si =>
-                            Vec::push(&mut mi.structs[*si].fields, FieldMeta {
-                                name: clone(&cols[2]), type_repr: clone(&cols[3]),
-                                byte_offset: parse_usize_s(cols[4].as_str()),
-                                byte_size: parse_usize_s(cols[5].as_str())
-                            })
-                    };
-                } else if(tag == "ENUM" and { cols.len() >= 7 }) {
-                    let idx = mi.enums.len();
-                    HashMap::insert(&mut enum_idx, clone(&cols[1]), idx);
-                    Vec::push(&mut mi.enums, EnumMeta {
-                        name: clone(&cols[1]), is_ffi: cols[2].as_str() == "1",
-                        byte_size: parse_usize_s(cols[3].as_str()),
-                        align: parse_usize_s(cols[4].as_str()),
-                        tag_size: parse_usize_s(cols[5].as_str()), variants: Vec::new()
-                    })
-                } else if(tag == "VARIANT" and { cols.len() >= 7 }) {
-                    if(HashMap::get(&enum_idx, &cols[1])) {
-                        ei =>
-                            Vec::push(&mut mi.enums[*ei].variants, VariantMeta {
-                                name: clone(&cols[2]), tag: parse_usize_s(cols[3].as_str()),
-                                payload_type: clone(&cols[4]),
-                                payload_offset: parse_usize_s(cols[5].as_str()),
-                                payload_size: parse_usize_s(cols[6].as_str())
-                            })
-                    };
-                } else { if(tag == "GLOBAL" and { cols.len() >= 3 }) {
-                    Vec::push(
-                        &mut mi.globals,
-                        GlobalMeta { name: clone(&cols[1]), size: parse_usize_s(cols[2].as_str()) }
-                    )
-                }; }
-            };
+            decode_line(&split_ch(line, 9u8), &mut mi, &mut si, &mut ei, &mut saw_hdr)
         };
     };
     if(saw_hdr) { Ok(mi) } else { Err(String::from("meta: missing GLOMETA1 header")) }
 }
 
-// ---------------------------------------------------------------- Auto-extraction during normal `glorious2 native`
-
+// Auto-extraction during normal `glorious2 native`
+fn env_str(k: &str, def: &str) -> String {
+    run_host(fn() { match(env(String::from(k))) { Ok(Some(v)) => v, _ => String::from(def) } })
+}
 fn try_extract_cli_meta(
-    sp: &SProg, fn_syms: &Vec<String>, fn_offs: &Vec<usize>, fn_sizes: &Vec<usize>,
+    sp: &SProg, fsyms: &Vec<String>, foffs: &Vec<usize>, fszs: &Vec<usize>,
     lib_mode: Bool, backend: &str
 ) -> Option<Vec<u8>> {
+    if(env_str("GLORIOUS_HOTPATCH_META", "").as_str() == "0") {
+        return(Some(Vec::new()), @try_extract_cli_meta)
+    };
     run_host(fn() {
-        let disabled = match(env(String::from("GLORIOUS_HOTPATCH_META"))) {
-            Ok(Some(v)) => v.as_str() == "0",
-            _ => false
-        };
-        if(disabled) { return(Some(Vec::new()), @try_extract_cli_meta) };
         let argv = args() else { _ => return(None, @try_extract_cli_meta) };
-        let (mut src_path, mut lib_path) = (String::new(), String::new());
-        let (mut i, mut is_compile) = (1usize, false);
+        let skip = [
+            "-o", "--target", "--sm", "--opt", "--backend", "--cpu", "--lto",
+            "--cache-dir", "-l", "-L", "--link-arg", "--link-lib", "--link-search"
+        ];
+        let (mut sp_, mut lp_, mut i, mut ok) = (String::new(), String::new(), 1usize, false);
         while({ i < argv.len() }) {
             let a = argv[i].as_str();
-            if(a == "native" or { a == "x86" }) { is_compile = true }
+            if(a == "native" or { a == "x86" }) { ok = true }
             else if(a == "--library" and { i + 1 < argv.len() }) {
-                lib_path = clone(&argv[i + 1]);
+                lp_ = clone(&argv[i + 1]);
                 i = i + 1
             }
-            else if(a == "-o" or { a == "--target" } or { a == "--sm" } or { a == "--opt" }
-                or { a == "--backend" } or { a == "--cpu" } or { a == "--lto" }
-                or { a == "--cache-dir" } or { a == "-l" } or { a == "-L" } or { a == "--link-arg" }
-                or { a == "--link-lib" } or { a == "--link-search" }) { i = i + 1 }
-            else {
-                if(not(a.starts_with("-")) and { a.ends_with(".glorious") }
-                    and { src_path.is_empty() }) { src_path = clone(&argv[i]) };
-            };
+            else if(any_of(13) { j => a == skip[j] }) { i = i + 1 }
+            else { if(not(a.starts_with("-")) and { a.ends_with(".glorious") }
+                and { sp_.is_empty() }) {
+                sp_ = clone(&argv[i])
+            }; };
             i = i + 1
         };
-        if(not(is_compile) or { src_path.is_empty() }) { return(None, @try_extract_cli_meta) };
-        if(lib_path.is_empty()) {
-            lib_path = match(env(String::from("GLORIOUS_LIBRARY"))) {
-                Ok(Some(v)) => v,
-                _ => String::from("library")
-            }
-        };
-        if(match(file_kind(clone(&src_path))) { Ok(_) => false, Err(_) => true }) {
+        if(not(ok) or { sp_.is_empty() }) { return(None, @try_extract_cli_meta) };
+        let lp = if(lp_.is_empty()) { env_str("GLORIOUS_LIBRARY", "library") } else { lp_ };
+        if(match(file_kind(clone(&sp_))) { Ok(_) => false, Err(_) => true }) {
             return(None, @try_extract_cli_meta)
         };
-        let mut src = front_load(src_path.as_str(), lib_path.as_str());
-        let mut cx = check_fast(&src);
-        let d = lower_direct_opts(&mut src, &mut cx, lib_mode);
+        let mut src = front_load(sp_.as_str(), lp.as_str());
+        let mut cx = check_fast(&src); let d = lower_direct_opts(&mut src, &mut cx, lib_mode);
         if(d.error.is_empty()) {
             let mut mi = extract_meta_from_compiled(
-                src_path.as_str(),
-                &src,
-                &mut cx,
-                &d.program,
-                sp,
-                fn_syms,
-                fn_offs,
-                fn_sizes
+                sp_.as_str(), &src, &mut cx, &d.program, sp, fsyms, foffs, fszs
             );
-            mi.backend = String::from(backend);
-            Some(encode_meta(&mi))
+            mi.backend = String::from(backend); Some(encode_meta(&mi))
         } else { None }
     })
 }
-
 pub fn build_auto_meta_bytes(
-    sp: &SProg,
-    fn_syms: &Vec<String>,
-    fn_offs: &Vec<usize>,
-    fn_sizes: &Vec<usize>,
-    lib_mode: Bool
-) -> Vec<u8> {
-    build_auto_meta_bytes_backend(sp, fn_syms, fn_offs, fn_sizes, lib_mode, "x86")
-}
-
+    sp: &SProg, fsyms: &Vec<String>, foffs: &Vec<usize>, fszs: &Vec<usize>, lib_mode: Bool
+) -> Vec<u8> { build_auto_meta_bytes_backend(sp, fsyms, foffs, fszs, lib_mode, "x86") }
 pub fn build_auto_meta_bytes_backend(
-    sp: &SProg, fn_syms: &Vec<String>, fn_offs: &Vec<usize>, fn_sizes: &Vec<usize>,
+    sp: &SProg, fsyms: &Vec<String>, foffs: &Vec<usize>, fszs: &Vec<usize>,
     lib_mode: Bool, backend: &str
 ) -> Vec<u8> {
-    let forced = run_host(fn() {
-        match(env(String::from("GLORIOUS_HOTPATCH_META"))) {
-            Ok(Some(v)) => v.as_str() == "1",
-            _ => false
-        }
-    });
-    if(sp.fns.len() < 1024 or { forced }) {
-        try_extract_cli_meta(sp, fn_syms, fn_offs, fn_sizes, lib_mode, backend) else {
-            let mut mi = extract_meta_sprog_only(sp, fn_syms, fn_offs, fn_sizes);
-            mi.backend = String::from(backend);
-            encode_meta(&mi)
-        }
-    } else {
-        let mut mi = extract_meta_sprog_only(sp, fn_syms, fn_offs, fn_sizes);
-        mi.backend = String::from(backend);
-        encode_meta(&mi)
-    }
+    if(sp.fns.len() < 1024 or { env_str("GLORIOUS_HOTPATCH_META", "").as_str() == "1" }) {
+        if(try_extract_cli_meta(sp, fsyms, foffs, fszs, lib_mode, backend)) {
+            bs => return(bs, @build_auto_meta_bytes_backend)
+        };
+    };
+    let mut mi = extract_meta_sprog_only(sp, fsyms, foffs, fszs);
+    mi.backend = String::from(backend); encode_meta(&mi)
 }
