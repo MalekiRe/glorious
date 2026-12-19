@@ -1482,6 +1482,13 @@ fn merge_shard(
     for(base_kids..sh.s.kids.len()) { i => Vec::push(&mut cx.s.kids, rty(sh.s.kids[i])) };
     TrailVec::reserve(&mut cx.s.binds, sh.s.binds.len() - base_binds);
     TrailVec::reserve(&mut cx.s.lits, sh.s.lits.len() - base_binds);
+    for(0..base_binds) {
+        i =>
+            if(cx.s.binds.data[i] == NONE and { sh.s.binds.data[i] != NONE }) {
+                cx.s.binds.data[i] = rty(sh.s.binds.data[i]);
+                cx.s.lits.data[i] = sh.s.lits.data[i]
+            };
+    };
     for(base_binds..sh.s.binds.len()) {
         i =>
             TrailVec::push(&mut cx.s.binds, rty(sh.s.binds.data[i]));
