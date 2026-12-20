@@ -12,6 +12,13 @@ fn has_drive(p: &str) -> Bool {
     }
 }
 
+fn drive_letter(p: &str) -> u8 {
+    if(has_drive(p)) {
+        let c = p.as_bytes()[0];
+        if(c >= 65u8 and { c <= 90u8 }) { c + 32u8 } else { c }
+    } else { 0u8 }
+}
+
 fn to_slashes(p: &str) -> String {
     let bs = p.as_bytes();
     let mut has_bs = false;
@@ -87,10 +94,20 @@ pub fn file_name(p: &str) -> String {
 }
 
 // `path` as said from `base`, both plain and starting with `/`: `../x/y`
-// from `/a/b` for `/a/x/y`; `.` for `base` itself.
+// from `/a/b` for `/a/x/y`; `.` for `base` itself. Across different Windows
+// drives (where no relative path exists), returns the normalized `path`.
 pub fn relative(path: &str, base: &str) -> String {
-    let to = parts(path);
-    let from = parts(base);
+    let p = normalize(path);
+    let b = normalize(base);
+    let dp = drive_letter(p.as_str());
+    let db = drive_letter(b.as_str());
+    if(dp != db) { @relative(p) };
+    let ps = p.as_str();
+    let bs = b.as_str();
+    let to_s = if(dp != 0u8) { ps.slice(2, ps.len()) } else { ps };
+    let from_s = if(db != 0u8) { bs.slice(2, bs.len()) } else { bs };
+    let to = parts(to_s);
+    let from = parts(from_s);
     let mut same = 0;
     while({
         same < to.len() and { same < from.len() } and { to[same].as_str() == from[same].as_str() }
