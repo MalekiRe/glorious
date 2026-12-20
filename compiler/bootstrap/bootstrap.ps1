@@ -31,8 +31,10 @@
 
 .PARAMETER OutDir      Output directory (default: `<repo>\build\bootstrap`).
 .PARAMETER Library     Stdlib directory to bootstrap against (default: `<repo>\library`).
-.PARAMETER Clang       Explicit `clang.exe` path (must be >= 22 with MinGW-w64 runtime).
+.PARAMETER Clang       Explicit `clang.exe` path (must be LLVM 22 with MinGW-w64 runtime).
+.PARAMETER Compiler    Existing `glorious2.exe` to use with `-RuntimeOnly`.
 .PARAMETER Jobs        Parallel compile jobs (default: `$env:GLORIOUS_JOBS` or logical CPUs).
+.PARAMETER RuntimeOnly Fast path (~2s): rebuild only `libglorious_rt_win64.a` using an existing `glorious2.exe`.
 .PARAMETER NoDownload  Fail instead of downloading the pinned llvm-mingw release.
 .PARAMETER KeepTemp    Keep the temporary scratch directory for debugging.
 #>
@@ -41,7 +43,9 @@ param(
     [string]$OutDir,
     [string]$Library,
     [string]$Clang,
+    [string]$Compiler,
     [int]$Jobs = 0,
+    [switch]$RuntimeOnly,
     [switch]$NoDownload,
     [switch]$KeepTemp
 )
@@ -153,24 +157,27 @@ New-Item -ItemType Directory -Force $OutDir, (Split-Path -Parent $RtOut), $Tmp |
 $tBoot = [Diagnostics.Stopwatch]::StartNew()
 
 try {
-    # ---- Locate git and awk ------------------------------------------------------------
-    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
-    if (-not $gitCmd) { Die 'git not found on PATH' }
-    $Git = $gitCmd.Source
-
+    # ---- Locate git and awk (only needed for full bootstrap) ---------------------------
+    $Git = $null
     $Awk = $null
-    $awkCmd = Get-Command awk.exe -ErrorAction SilentlyContinue
-    if ($awkCmd) {
-        $Awk = $awkCmd.Source
-    } else {
-        $gitDir = Split-Path -Parent $Git
-        foreach ($rel in '..\usr\bin\awk.exe', '..\..\usr\bin\awk.exe') {
-            $cand = Join-Path $gitDir $rel
-            if (Test-Path $cand) { $Awk = (Resolve-Path $cand).Path; break }
+    if (-not $RuntimeOnly) {
+        $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+        if (-not $gitCmd) { Die 'git not found on PATH' }
+        $Git = $gitCmd.Source
+
+        $awkCmd = Get-Command awk.exe -ErrorAction SilentlyContinue
+        if ($awkCmd) {
+            $Awk = $awkCmd.Source
+        } else {
+            $gitDir = Split-Path -Parent $Git
+            foreach ($rel in '..\usr\bin\awk.exe', '..\..\usr\bin\awk.exe') {
+                $cand = Join-Path $gitDir $rel
+                if (Test-Path $cand) { $Awk = (Resolve-Path $cand).Path; break }
+            }
         }
-    }
-    if (-not $Awk) {
-        Die 'awk.exe not found on PATH or in Git for Windows (<git>\usr\bin\awk.exe)'
+        if (-not $Awk) {
+            Die 'awk.exe not found on PATH or in Git for Windows (<git>\usr\bin\awk.exe)'
+        }
     }
 
     # ---- Locate LLVM >= 22 (MinGW-w64 target) ------------------------------------------
@@ -379,6 +386,56 @@ try {
         (New-Object Text.UTF8Encoding($false))
     )
 
+    $RtDir = Join-Path $Root 'compiler\runtime'
+    $SwO = Join-Path $Tmp 'sw.o'
+    $IntrO = Join-Path $Tmp 'intrinsics.o'
+    $AbiO = Join-Path $Tmp 'abi_shims.o'
+
+    # ---- Fast path: -RuntimeOnly -------------------------------------------------------
+    if ($RuntimeOnly) {
+        $g2Cand = New-Object System.Collections.ArrayList
+        if ($Compiler) { [void]$g2Cand.Add($Compiler) }
+        [void]$g2Cand.Add((Join-Path $OutDir 'glorious2.exe'))
+        if ($env:GLORIOUS) { [void]$g2Cand.Add($env:GLORIOUS) }
+        $g2Path = Get-Command glorious2.exe -ErrorAction SilentlyContinue
+        if ($g2Path) { [void]$g2Cand.Add($g2Path.Source) }
+        $G2Bin = $null
+        foreach ($c in ($g2Cand | Select-Object -Unique)) {
+            if ($c -and (Test-Path $c)) { $G2Bin = $c; break }
+        }
+        if (-not $G2Bin) {
+            Die 'no existing glorious2.exe found for -RuntimeOnly (pass -Compiler or run a full bootstrap first)'
+        }
+        $LibFwd = Fwd $LibDir
+        Write-Host "[bootstrap runtime-only] rebuilding $RtOut using $G2Bin..."
+        $RtBc = Join-Path $Tmp 'rt.bc'
+        $RtO = Join-Path $Tmp 'rt.o'
+        $irTask = Start-Tool $G2Bin @(
+            'ir', (Fwd (Join-Path $RtDir 'rt.glorious')), '--raw-rt',
+            '-o', (Fwd $RtBc), '--library', $LibFwd, '--stats'
+        ) (Join-Path $Tmp 'rt-ir.log') $null
+        Invoke-Pool @(
+            @{ Exe = $ClangExe; Args = @("--target=$Triple", '-O2', '-c', $WinShimC, '-o', $SwO); Log = "$Tmp\sw.log" },
+            @{ Exe = $ClangExe; Args = @("--target=$Triple", '-O2', '-ffunction-sections', '-fdata-sections', '-c', (Join-Path $RtDir 'intrinsics.c'), '-o', $IntrO); Log = "$Tmp\intr.log" },
+            @{ Exe = $ClangExe; Args = @("--target=$Triple", '-O2', '-ffunction-sections', '-fdata-sections', '-c', (Join-Path $RtDir 'abi_shims.c'), '-o', $AbiO); Log = "$Tmp\abi.log" }
+        ) $Jobs
+        $null = Wait-Tool $irTask
+        Invoke-Tool $ClangExe @(
+            "--target=$Triple", '-O2', '-ffunction-sections', '-fdata-sections',
+            '-Wno-override-module', '-c', $RtBc, '-o', $RtO
+        ) (Join-Path $Tmp 'rt-cc.log')
+        Invoke-Tool $ObjcopyExe @(
+            '--redefine-sym', 'free=glo3_win_free',
+            '--redefine-sym', 'realloc=glo3_win_realloc',
+            $RtO
+        ) (Join-Path $Tmp 'rt-objcopy.log')
+        $RtTmp = Join-Path $Tmp 'libglorious_rt_win64.a'
+        Invoke-Tool $ArExe @('rcs', $RtTmp, $RtO, $SwO, $IntrO, $AbiO) (Join-Path $Tmp 'rt-ar.log')
+        Move-Item -Force $RtTmp $RtOut
+        Write-Host "[bootstrap runtime-only] done in $(Format-Duration $tBoot.Elapsed): $RtOut"
+        return
+    }
+
     # ---- Step 1: Stage 0 (sharded parallel C99 compile) --------------------------------
     $tStep = [Diagnostics.Stopwatch]::StartNew()
     Write-Host "[bootstrap 1/5] obtaining and verifying C99 seeds, compiling Stage 0 ($Stage0Shards shards, $Jobs jobs)..."
@@ -388,10 +445,6 @@ try {
     Expand-VerifiedGzip (Join-Path $Tmp 'gloriousc.c.gz') $Seed['GLORIOUSC_SHA256'] $SeedC
     Expand-VerifiedGzip (Join-Path $Tmp 'glorious_rt.c.gz') $Seed['GLORIOUS_RT_SHA256'] $SeedRtC
 
-    $RtDir = Join-Path $Root 'compiler\runtime'
-    $SwO = Join-Path $Tmp 'sw.o'
-    $IntrO = Join-Path $Tmp 'intrinsics.o'
-    $AbiO = Join-Path $Tmp 'abi_shims.o'
     $SeedRtO = Join-Path $Tmp 's0-rt.o'
 
     $S0Dir = Join-Path $Tmp 's0'
