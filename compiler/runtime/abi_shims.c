@@ -3856,13 +3856,24 @@ void *glo_abi_alpn_select_h2_ptr(void) {
 typedef PSecurityFunctionTableA (SEC_ENTRY *GloInitSecIfFn)(void);
 typedef HCERTSTORE (WINAPI *GloPfxImportFn)(CRYPT_DATA_BLOB *, LPCWSTR, DWORD);
 typedef PCCERT_CONTEXT (WINAPI *GloCertEnumFn)(HCERTSTORE, PCCERT_CONTEXT);
+typedef PCCERT_CONTEXT (WINAPI *GloCertDupCtxFn)(PCCERT_CONTEXT);
+typedef BOOL (WINAPI *GloCertGetPropFn)(PCCERT_CONTEXT, DWORD, void *, DWORD *);
 typedef BOOL (WINAPI *GloCertFreeCtxFn)(PCCERT_CONTEXT);
 typedef BOOL (WINAPI *GloCertCloseStoreFn)(HCERTSTORE, DWORD);
+
+#ifndef PKCS12_PREFER_CNG_KSP
+#define PKCS12_PREFER_CNG_KSP 0x00000100
+#endif
+#ifndef CERT_NCRYPT_KEY_HANDLE_PROP_ID
+#define CERT_NCRYPT_KEY_HANDLE_PROP_ID 78
+#endif
 
 static INIT_ONCE glo_sspi_once = INIT_ONCE_STATIC_INIT;
 static PSecurityFunctionTableA glo_sspi = NULL;
 static GloPfxImportFn glo_pfx_import = NULL;
 static GloCertEnumFn glo_cert_enum = NULL;
+static GloCertDupCtxFn glo_cert_dup_ctx = NULL;
+static GloCertGetPropFn glo_cert_get_prop = NULL;
 static GloCertFreeCtxFn glo_cert_free_ctx = NULL;
 static GloCertCloseStoreFn glo_cert_close_store = NULL;
 
@@ -3877,6 +3888,8 @@ static BOOL CALLBACK glo_sspi_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) 
     if (crypt) {
         glo_pfx_import = (GloPfxImportFn)(uintptr_t)GetProcAddress(crypt, "PFXImportCertStore");
         glo_cert_enum = (GloCertEnumFn)(uintptr_t)GetProcAddress(crypt, "CertEnumCertificatesInStore");
+        glo_cert_dup_ctx = (GloCertDupCtxFn)(uintptr_t)GetProcAddress(crypt, "CertDuplicateCertificateContext");
+        glo_cert_get_prop = (GloCertGetPropFn)(uintptr_t)GetProcAddress(crypt, "CertGetCertificateContextProperty");
         glo_cert_free_ctx = (GloCertFreeCtxFn)(uintptr_t)GetProcAddress(crypt, "CertFreeCertificateContext");
         glo_cert_close_store = (GloCertCloseStoreFn)(uintptr_t)GetProcAddress(crypt, "CertCloseStore");
     }
@@ -4012,11 +4025,34 @@ void *glo_abi_tls_server_ctx(const char *cert_path, const char *key_path) {
     CRYPT_DATA_BLOB blob;
     blob.cbData = (DWORD)fsz;
     blob.pbData = raw;
-    HCERTSTORE store = glo_pfx_import(&blob, L"", 0);
+    HCERTSTORE store = glo_pfx_import(&blob, L"", PKCS12_PREFER_CNG_KSP | CRYPT_USER_KEYSET);
+    if (!store) store = glo_pfx_import(&blob, L"", 0);
     free(raw);
     if (!store) return NULL;
 
-    PCCERT_CONTEXT cert = glo_cert_enum(store, NULL);
+    /* Multi-cert PFX bundles (e.g. intermediate CA + leaf) may enumerate CA certs
+     * first; pick the certificate that owns a private key, falling back to the first. */
+    PCCERT_CONTEXT cert = NULL;
+    PCCERT_CONTEXT first = NULL;
+    PCCERT_CONTEXT cur = NULL;
+    while ((cur = glo_cert_enum(store, cur)) != NULL) {
+        if (!first && glo_cert_dup_ctx) first = glo_cert_dup_ctx(cur);
+        if (glo_cert_get_prop) {
+            DWORD sz = 0;
+            if (glo_cert_get_prop(cur, CERT_KEY_PROV_INFO_PROP_ID, NULL, &sz) ||
+                glo_cert_get_prop(cur, CERT_NCRYPT_KEY_HANDLE_PROP_ID, NULL, &sz)) {
+                cert = glo_cert_dup_ctx ? glo_cert_dup_ctx(cur) : cur;
+                if (glo_cert_dup_ctx && glo_cert_free_ctx) glo_cert_free_ctx(cur);
+                break;
+            }
+        }
+    }
+    if (!cert) {
+        cert = first;
+        first = NULL;
+    } else if (first && glo_cert_free_ctx) {
+        glo_cert_free_ctx(first);
+    }
     if (!cert) {
         if (glo_cert_close_store) glo_cert_close_store(store, 0);
         return NULL;
